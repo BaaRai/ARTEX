@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -132,6 +133,9 @@ type DockerBackend struct {
 	// cfg.HostKeysRoot: tasks are set up concurrently and each setup may
 	// record a host root discovered from the runner's own mounts.
 	hostRootMu sync.Mutex
+	// engineKnown/podman record which engine answered /_ping.
+	engineKnown atomic.Bool
+	podman      atomic.Bool
 }
 
 // hostRoot reads one of the host roots hostRootMu guards.
@@ -242,7 +246,22 @@ func (b *DockerBackend) Ping(ctx context.Context) error {
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("%w: ping HTTP %d", ErrDockerUnavailable, resp.StatusCode)
 	}
+	b.podman.Store(resp.Header.Get("Libpod-Api-Version") != "")
+	b.engineKnown.Store(true)
 	return nil
+}
+
+// tmpfsOwner returns the tmpfs options that give the worker user ownership.
+// Podman rejects Docker's uid=/gid= tmpfs options ("unknown mount option");
+// its U option chowns the tmpfs to the container user (WorkerUID:WorkerGID).
+func (b *DockerBackend) tmpfsOwner(ctx context.Context) string {
+	if !b.engineKnown.Load() {
+		_ = b.Ping(ctx) // unreachable engine: the create right after reports the real error
+	}
+	if b.podman.Load() {
+		return "U"
+	}
+	return fmt.Sprintf("uid=%d,gid=%d", WorkerUID, WorkerGID)
 }
 
 // WorkerCount returns the number of tracked task workers.
@@ -485,47 +504,52 @@ func (b *DockerBackend) removeNetwork(ctx context.Context, name string) error {
 	return nil
 }
 
-// removeContainer force-deletes one container. As with removeNetwork, 404 means
-// the container is proven absent, and every other failure is reported.
-// containerRemovalInProgress reports Docker's conflict for a container another
-// client is already removing. A pause or a delete racing an exec cleanup hits
-// it routinely, and it is idempotent success: the container is on its way out.
-func containerRemovalInProgress(body string) bool {
-	return strings.Contains(body, "already in progress") || strings.Contains(body, "marked for removal")
+// Docker also returns 409 for conflicts unrelated to removal.
+func containerRemovalInProgress(idOrName string, body []byte) bool {
+	var conflict struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &conflict) != nil {
+		return false
+	}
+	return conflict.Message == "removal of container "+idOrName+" is already in progress" ||
+		conflict.Message == "container is marked for removal"
 }
 
-// waitContainerGone polls until an in-flight removal is visible as a 404. It
-// gives up when the caller's cleanup context ends or after removalWait, so the
-// caller keeps its state and retries rather than assuming success.
+// waitContainerGone bounds the inspect requests and the pauses between them.
+// Only an inspect 404 confirms that the container has disappeared.
 func (b *DockerBackend) waitContainerGone(ctx context.Context, idOrName string) error {
-	const poll = 100 * time.Millisecond
-	deadline := time.Now().Add(removalWait)
-	for {
-		resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(idOrName)+"/json", nil)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	path := "/containers/" + url.PathEscape(idOrName) + "/json"
+	for ctx.Err() == nil {
+		resp, err := b.dockerDo(ctx, http.MethodGet, path, nil)
 		if err == nil {
 			resp.Body.Close()
-			if resp.StatusCode == http.StatusNotFound {
-				return nil
-			}
 		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("remove container %s: removal still in progress: %w", idOrName, err)
+		if ctx.Err() != nil {
+			break
 		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf("remove container %s: removal still in progress after %s", idOrName, removalWait)
+		if err != nil {
+			return fmt.Errorf("inspect container %s during removal: %w", idOrName, err)
+		}
+		switch resp.StatusCode {
+		case http.StatusNotFound:
+			return nil
+		case http.StatusOK:
+			// The container is still present.
+		default:
+			return fmt.Errorf("inspect container %s during removal: HTTP %d", idOrName, resp.StatusCode)
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("remove container %s: removal still in progress: %w", idOrName, ctx.Err())
-		case <-time.After(poll):
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
+	return fmt.Errorf("remove container %s: removal still in progress: %w", idOrName, ctx.Err())
 }
 
-// removalWait bounds how long a removal another client already started is
-// waited for before cleanup reports a retryable failure.
-var removalWait = 5 * time.Second
-
+// removeContainer force-deletes one container. A 404 also proves absence.
 func (b *DockerBackend) removeContainer(ctx context.Context, idOrName string) error {
 	if idOrName == "" {
 		return nil
@@ -534,22 +558,15 @@ func (b *DockerBackend) removeContainer(ctx context.Context, idOrName string) er
 	if err != nil {
 		return fmt.Errorf("remove container %s: %w", idOrName, err)
 	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode < 300 {
 		return nil
 	}
-	body := strings.TrimSpace(string(raw))
-	if resp.StatusCode == http.StatusConflict && containerRemovalInProgress(body) {
-		// Another cleanup (a pause or a delete) is removing the same container.
-		// Reporting a failure here made the runner answer HTTP 500, which the
-		// panel classifies as "runner unavailable" and pauses the task for.
+	if resp.StatusCode == http.StatusConflict && readErr == nil && containerRemovalInProgress(idOrName, raw) {
 		return b.waitContainerGone(ctx, idOrName)
 	}
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("remove container %s: HTTP %d: %s", idOrName, resp.StatusCode, body)
-	}
-	return nil
+	return fmt.Errorf("remove container %s: HTTP %d: %s", idOrName, resp.StatusCode, strings.TrimSpace(string(raw)))
 }
 
 func (b *DockerBackend) startContainer(ctx context.Context, id string) error {
@@ -1374,6 +1391,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		}
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
+		owner := b.tmpfsOwner(ctx)
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
@@ -1413,10 +1431,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				// the prebuilt stdlib entries stay on the read-only rootfs.
 				"Tmpfs": map[string]string{
 					"/tmp":                             "rw,noexec,nosuid,size=512m",
-					"/home/exec":                       fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/workspace": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					"/home/exec":                       "rw,nosuid,size=128m," + owner + ",mode=0700",
+					WorkerPycachePrefix + "/workspace": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
+					WorkerPycachePrefix + "/tmp":       "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
+					WorkerPycachePrefix + "/home/exec": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
 				},
 				"Binds": append(
 					[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},

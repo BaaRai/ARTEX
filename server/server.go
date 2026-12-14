@@ -3788,10 +3788,17 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no") // disable proxy buffering
 
-	// Subscribe BEFORE replaying history so events in between aren't lost; dedup the
-	// overlap by skipping channel events whose id was already replayed.
+	// Subscribe BEFORE opening the stream and replaying history so events in
+	// between aren't lost; dedup the overlap by skipping channel events whose
+	// id was already replayed.
 	ch, unsub := s.engine.Broadcaster().Subscribe(t.ID)
 	defer unsub()
+
+	// Open the stream before the history replay below, which runs DB queries:
+	// until the first bytes arrive the client keeps showing "Reconnecting".
+	// A comment line is body data, so buffering proxies pass it on too.
+	_, _ = io.WriteString(w, ": ok\n\n")
+	flusher.Flush()
 
 	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
 	// auto-reconnect (see cursor precedence above).
