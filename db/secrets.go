@@ -474,6 +474,8 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 	// rotation commits (see proxyPoolTx).
 	proxyPoolKeyMu.Lock()
 	defer proxyPoolKeyMu.Unlock()
+	codexAuthMu.Lock()
+	defer codexAuthMu.Unlock()
 	err = withSchemaMigrationLock(ctx, d.DB, func(conn *sql.Conn) error {
 		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
@@ -573,10 +575,26 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 			}
 		}
 
+		pending, err := stageCodexRotation(oldBox, newBox)
+		if err != nil {
+			for _, file := range pending {
+				_ = os.Remove(file.stage)
+			}
+			return fmt.Errorf("stage Codex credential rotation: %w", err)
+		}
+		// Commit may return an ambiguous result. Keep staged ciphertext for
+		// recovery with either key until publication succeeds.
 		if err := tx.Commit(); err != nil {
 			return err
 		}
 		activeSecretBox.Store(newBox)
+		for _, file := range pending {
+			if err := os.Rename(file.stage, file.path); err != nil {
+				// SQL is committed: the operator must still install the new key.
+				slog.Warn("Codex snapshot publication deferred until next read", "err", err)
+			}
+			rotated++
+		}
 		sub := deriveSubKey(newKey, trafficTraceDomain)
 		trafficTraceKey.Store(&sub)
 		return nil

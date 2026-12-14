@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/tool"
@@ -46,6 +47,46 @@ done
 	got, err := c.Models(ctx)
 	if err != nil || strings.Join(got.Models, ",") != "a,b" || got.Default != "b" {
 		t.Fatalf("Models = %+v, %v", got, err)
+	}
+}
+
+func TestChatGPTDivergentLegacyCredentials(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	ensureTestSecrets(t, d)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "auth.enc")
+	legacy := filepath.Join(dir, "auth.json")
+	const current = `{"test":"secret-current"}`
+	const other = `{"test":"secret-other"}`
+	if err := db.WriteCodexAuth(path, []byte(current)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte(other), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := restoreCodexCredentials(dir); err == nil || !strings.Contains(err.Error(), "conflicting Codex credentials") {
+			t.Fatalf("expected persistent conflict, got %v", err)
+		}
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("expected two encrypted files, got %d: %v", len(files), err)
+	}
+	for _, file := range files {
+		p := filepath.Join(dir, file.Name())
+		raw, err := os.ReadFile(p)
+		if err != nil || !strings.HasSuffix(p, ".enc") || strings.Contains(string(raw), "secret-") {
+			t.Fatal("plaintext or invalid file in credential volume")
+		}
+		want := other
+		if p == path {
+			want = current
+		}
+		if got, err := db.ReadCodexAuth(p); err != nil || string(got) != want {
+			t.Fatal("lost credential version")
+		}
 	}
 }
 

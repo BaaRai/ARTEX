@@ -32,38 +32,40 @@ func restoreCodexCredentials(dir string) (*codexCredentials, error) {
 
 func (s *codexCredentials) restore(dir string) error {
 	legacy := filepath.Join(dir, "auth.json")
-	raw, err := os.ReadFile(s.snapshot)
+	raw, err := db.ReadCodexAuth(s.snapshot)
 	if errors.Is(err, os.ErrNotExist) {
 		raw, err = os.ReadFile(legacy)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if err := s.persist(raw); err != nil {
-			return err
+		if err == nil {
+			if err := s.persist(raw); err != nil {
+				return err
+			}
 		}
-	} else {
-		if err != nil {
-			return err
-		}
-		plain, err := db.OpenCodexAuth(string(raw))
-		if err != nil {
-			return err
-		}
-		raw = []byte(plain)
+	} else if err != nil {
+		return err
 	}
 	// A crash can leave both files. Never silently discard a different login.
 	if old, err := os.ReadFile(legacy); err == nil {
 		if sha256.Sum256(old) != sha256.Sum256(raw) {
-			return errors.New("conflicting Codex credentials")
+			if err := db.ArchiveCodexConflict(dir, old); err != nil {
+				return err
+			}
 		}
 		if err := os.Remove(legacy); err != nil {
 			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if conflict, err := db.HasCodexConflict(dir); err != nil {
+		return err
+	} else if conflict {
+		return errors.New("conflicting Codex credentials: resolve the encrypted auth.conflict-*.enc files before reconnecting")
+	}
+	if raw == nil {
+		return nil
 	}
 	s.last = sha256.Sum256(raw)
 	return os.WriteFile(filepath.Join(s.home, "auth.json"), raw, 0600)
@@ -75,7 +77,7 @@ func (s *codexCredentials) sync() error {
 		if s.last == ([sha256.Size]byte{}) {
 			return nil
 		}
-		if err := os.Remove(s.snapshot); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := db.RemoveCodexAuth(s.snapshot); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		s.last = [sha256.Size]byte{}
@@ -95,26 +97,7 @@ func (s *codexCredentials) persist(raw []byte) error {
 	if !json.Valid(raw) {
 		return errors.New("invalid Codex credential file")
 	}
-	sealed, err := db.SealCodexAuth(string(raw))
-	if err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(s.snapshot), ".auth-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.WriteString(sealed)
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(f.Name(), s.snapshot); err != nil {
+	if err := db.WriteCodexAuth(s.snapshot, raw); err != nil {
 		return err
 	}
 	s.last = hash
