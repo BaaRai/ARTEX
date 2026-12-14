@@ -267,7 +267,6 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		if status == 401 || status == 403 {
 			refusing[sigHost+"|"+method+"|"+tmpl] = true
 		}
-		access.observe(sigHost, method, tmpl, id, status, mime, reqHeaders)
 
 		// Header-level detectors run regardless of response body MIME type.
 		detectCORSMisconfig(id, method, tmpl, rawURL, reqOrigin, respHeaders, emit)
@@ -286,6 +285,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			respText = string(decodedResp)
 		}
 
+		access.observe(sigHost, method, tmpl, id, rawURL, status, mime, reqCT, reqHeaders, respHeaders, reqBody, respText)
 		detectSourceMaps(id, method, tmpl, rawURL, status, mime, respText, emit)
 		if respText != "" {
 			detectSecretLeaks(id, method, tmpl, respText, emit)
