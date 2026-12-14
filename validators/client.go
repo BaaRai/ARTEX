@@ -18,7 +18,9 @@ const maxCaptureBody = 8 << 20
 // requestFromSnapshot rebuilds the recorded request. Callers pass a ctx with
 // the per-probe deadline already attached. Framing headers (Content-Length,
 // Transfer-Encoding) are dropped: the transport recomputes them from the body
-// it actually sends, so a mutated probe body cannot desync them.
+// it actually sends, so a mutated probe body cannot desync them. Accept-Encoding
+// is dropped too: an explicit one stops the transport from decoding gzip, and
+// every body check would then read compressed bytes.
 func requestFromSnapshot(ctx context.Context, snap Snapshot) (*http.Request, error) {
 	var body io.Reader
 	if len(snap.Body) > 0 {
@@ -29,7 +31,8 @@ func requestFromSnapshot(ctx context.Context, snap Snapshot) (*http.Request, err
 		return nil, err
 	}
 	for k, vs := range snap.Headers {
-		if k == "Content-Length" || k == "Transfer-Encoding" {
+		switch textproto.CanonicalMIMEHeaderKey(k) {
+		case "Content-Length", "Transfer-Encoding", "Accept-Encoding":
 			continue
 		}
 		for _, v := range vs {
