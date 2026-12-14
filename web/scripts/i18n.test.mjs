@@ -1,10 +1,32 @@
 import ts from "typescript";
 
+import { literalTranslationKeys } from "./i18n-keys.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 import vm from "node:vm";
+
+test("literal translation keys use TypeScript escapes and allow comments before the key", () => {
+  const source = String.raw`
+    t('Caf\u00e9');
+    t("Save\x21");
+    t(/* translators */ "Open");
+  `;
+  assert.deepEqual(literalTranslationKeys("labels.ts", source), ["Café", "Save!", "Open"]);
+});
+
+test("TSX checks static templates and nested calls but skips examples, methods and dynamic keys", () => {
+  const source = `
+    // t("Removed")
+    const example = 't("Example")';
+    other.t("Method");
+    t("Prefix " + suffix);
+    t(\`Count \${n}\`);
+    const view = <p>{t(\`Ready\`)}{t(key, { label: t("Name") })}</p>;
+  `;
+  assert.deepEqual(literalTranslationKeys("view.tsx", source), ["Ready", "Name"]);
+});
 
 const sourceURL = new URL("../src/i18n/index.ts", import.meta.url);
 const require = createRequire(sourceURL);
