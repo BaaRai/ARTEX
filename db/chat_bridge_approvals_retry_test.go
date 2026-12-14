@@ -37,7 +37,11 @@ var registerCaptureDriverOnce sync.Once
 // TestChatBridgeApprovalRetrySQLShape pins the re-arm guards in the two
 // statements that decide whether a push may be retried: ToPush must offer a
 // send-failed pair again (bounded by attempts and backoff), and Create must
-// re-arm only a never-delivered row, rotating the nonce.
+// re-arm only a never-delivered row, rotating the nonce. Create re-checks
+// every eligibility condition ToPush applied (request still pending,
+// backoff passed, attempts remain) in its own WHERE, so a caller holding a
+// stale ToPush listing cannot re-claim a row that stopped being eligible
+// after the listing was read.
 func TestChatBridgeApprovalRetrySQLShape(t *testing.T) {
 	var queries []string
 	registerCaptureDriverOnce.Do(func() {
@@ -66,7 +70,7 @@ func TestChatBridgeApprovalRetrySQLShape(t *testing.T) {
 			t.Errorf("ToPush query missing %q:\n%s", want, toPush)
 		}
 	}
-	for _, want := range []string{"DO UPDATE", "nonce_hash=EXCLUDED.nonce_hash", "closed_at=NULL", "closed_by=''", "send_attempts=chat_bridge_approvals.send_attempts+1", "closed_by='send-failed'", "message_id=''"} {
+	for _, want := range []string{"DO UPDATE", "nonce_hash=EXCLUDED.nonce_hash", "closed_at=NULL", "closed_by=''", "send_attempts=chat_bridge_approvals.send_attempts+1", "closed_by='send-failed'", "message_id=''", "chat_bridge_approvals.send_attempts < $7", "chat_bridge_approvals.closed_at < NOW() - ($8 * INTERVAL '1 second')", "EXISTS (SELECT 1 FROM intercept_pending p WHERE p.id=chat_bridge_approvals.pending_id AND p.status='pending')"} {
 		if !strings.Contains(create, want) {
 			t.Errorf("Create query missing %q:\n%s", want, create)
 		}
@@ -149,6 +153,11 @@ func TestChatBridgeApprovalSendFailedRetry(t *testing.T) {
 	if toPushHas(retry) {
 		t.Fatal("send-failed pair offered again inside the backoff")
 	}
+	// A stale caller that listed the pair before this failure still cannot
+	// re-claim it inside the backoff: Create re-checks the backoff itself.
+	if _, created := create(retry, "retry-hash-stale"); created {
+		t.Fatal("send-failed row re-armed inside the backoff by a stale caller")
+	}
 	age(id)
 	if !toPushHas(retry) {
 		t.Fatal("send-failed pair not offered again after the backoff")
@@ -199,6 +208,28 @@ func TestChatBridgeApprovalSendFailedRetry(t *testing.T) {
 	age(capID)
 	if toPushHas(capped) {
 		t.Fatal("pair offered again past the attempt cap")
+	}
+	// Nor can a stale caller re-claim it past the cap directly.
+	if _, created := create(capped, "cap-hash-stale"); created {
+		t.Fatal("send-failed row re-armed past the attempt cap by a stale caller")
+	}
+
+	// A send-failed row whose request was decided after the listing is not
+	// re-armed either, even once the backoff has passed.
+	decided := newPending()
+	decidedID, _ := create(decided, "decided-hash-1")
+	if ok, err := d.CloseChatBridgeApproval(ctx, decidedID, "send-failed"); err != nil || !ok {
+		t.Fatalf("close decided send-failed = %v %v", ok, err)
+	}
+	age(decidedID)
+	if err := d.DecideInterceptPending(decided, "allowed"); err != nil {
+		t.Fatal(err)
+	}
+	if toPushHas(decided) {
+		t.Fatal("decided pair offered again")
+	}
+	if _, created := create(decided, "decided-hash-stale"); created {
+		t.Fatal("send-failed row re-armed after the request was decided")
 	}
 
 	// Rows that were delivered, decided, expired or spent never come back,
