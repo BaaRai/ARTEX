@@ -21,12 +21,11 @@ func TestPlanningSnapshotFingerprintIsSHA256(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The fingerprint starts with the SHA-256 hex digest of the aggregated
-	// nodes (64 lowercase hex chars, not md5's 32), followed by the task
-	// segments the query concatenates in cleartext.
-	sha256Hex := regexp.MustCompile(`^[0-9a-f]{64}`)
+	// Ensure the fingerprint is a SHA-256 hex digest of the aggregated
+	// nodes (64 lowercase hex chars, not md5's 32)
+	sha256Hex := regexp.MustCompile(`^[0-9a-f]{64}$`)
 	if !sha256Hex.MatchString(snap.Fingerprint) {
-		t.Fatalf("fingerprint %q does not start with a 64-char lowercase hex SHA-256 digest", snap.Fingerprint)
+		t.Fatalf("fingerprint %q is not a 64-char lowercase hex SHA-256 digest", snap.Fingerprint)
 	}
 
 	// Deterministic on unchanged input.
