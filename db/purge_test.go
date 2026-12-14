@@ -12,7 +12,10 @@ import (
 // fixture row, restart identity sequences, and keep schema_migrations intact
 // so already-applied migrations are not replayed.
 func TestPurgeAllTables(t *testing.T) {
-	dsn := testDSN(t)
+	// A scratch database, not the shared suite one: purging that mid-run wipes the
+	// builtin and migration-seeded rows later tests rely on, and Open's test fast
+	// path (testSchemaReady) never re-seeds them.
+	dsn := scratchDSN(t, "purge")
 	d, err := Open(dsn)
 	if err != nil {
 		SkipPGUnavailable(t, err)
