@@ -11,6 +11,7 @@ func TestIsQuotaExhaustedMessage(t *testing.T) {
 		`billing_not_active`,
 		`credit balance is too low`,
 		`insufficient funds, please top up`,
+		`Your daily usage quota has been exhausted.`, // kept in sync with agent.IsQuotaExhaustedMessage
 	}
 	for _, message := range positive {
 		if !IsQuotaExhaustedMessage(message) {
