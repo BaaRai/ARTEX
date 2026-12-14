@@ -215,3 +215,88 @@ func TestInsertAssetsSeedsCoverageFrontier(t *testing.T) {
 		t.Fatalf("expected route_discovery ranked first for inserted endpoint, got %+v", rep.TopUncovered)
 	}
 }
+
+func TestDeviceRequiredCellDoesNotBlockStaticStop(t *testing.T) {
+	ts := guardTaskStore(t)
+	addGuardNode(t, ts, db.KindGoal, map[string]any{"text": "Static audit"}, "met")
+	before, err := ts.PlanningSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := NewToolSet(ts, "planner")
+	report := func(cells ...db.FrontierCell) {
+		tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+			return db.BuildFrontierSummary(db.TaskModeCoverage, "", []string{"authn_bypass"}, cells, 5), nil
+		}
+	}
+	deviceCell := db.FrontierCell{Surface: "com.example/.MainActivity", RiskArea: "authn_bypass", Vector: "device_only", State: db.FrontierStateUntested, RequiresDevice: true}
+	staticCell := db.FrontierCell{Surface: "com.example/.MainActivity", RiskArea: "authn_bypass", Vector: "exported_activity", State: db.FrontierStateUntested}
+
+	report(deviceCell)
+	if open, err := tools.coverageFrontierOpen(); err != nil || open != 0 {
+		t.Fatalf("device-only frontier open=%d err=%v, want 0 blocking", open, err)
+	}
+	if block, err := tools.coverageFrontierBlocker(); err != nil || block != "" {
+		t.Fatalf("device-only frontier blocked static phase: %q, %v", block, err)
+	}
+	if err := (&Planner{}).checkPlanningProgress(t.Context(), ts, tools, before, harness.ReasonCompleted, false, nil); err != nil {
+		t.Fatalf("device-only frontier failed an idle planning round: %v", err)
+	}
+
+	report(staticCell, deviceCell)
+	if open, err := tools.coverageFrontierOpen(); err != nil || open != 1 {
+		t.Fatalf("static+device open=%d err=%v, want 1 blocking", open, err)
+	}
+	var idle *PlanningNoProgressError
+	if err := (&Planner{}).checkPlanningProgress(t.Context(), ts, tools, before, harness.ReasonCompleted, false, nil); !errors.As(err, &idle) || !strings.Contains(idle.Detail, "uncovered_frontier_cells=1") {
+		t.Fatalf("static cell must still block with count 1, got %v", err)
+	}
+	got := renderCoverageFrontier(db.BuildFrontierSummary(db.TaskModeCoverage, "", []string{"authn_bypass"}, []db.FrontierCell{deviceCell}, 5), false, newDataEnvelope())
+	if !strings.Contains(got, "[vector=device_only]") || !strings.Contains(got, "[device]") {
+		t.Fatalf("render missed device markers: %q", got)
+	}
+}
+
+func TestWorkerIntentAutoScopeSeedsOnlyDeclaredScope(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("worker scope seed", "scope-safe intent assets", db.TaskCreateOptions{
+		TaskMode:            db.TaskModeCoverage,
+		CoverageRiskClasses: []string{"injection"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", "example.test", "declared root"); err != nil {
+		t.Fatal(err)
+	}
+	inID, err := as.UpsertEndpoint(db.UpsertEndpointReq{URL: "https://api.example.test/in", Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outID, err := as.UpsertEndpoint(db.UpsertEndpointReq{URL: "https://outside.example.org/out", Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets, err := as.GetByIDs([]int64{inID, outID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeIntentAutoScope(as, task.ID, assets, true)
+	rep, err := as.CoverageFrontierSummary(task.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.OpenCount != 1 || len(rep.TopUncovered) != 1 || rep.TopUncovered[0].Surface != "https://api.example.test/in" {
+		t.Fatalf("worker intent frontier = %+v, want only the declared-scope asset", rep.TopUncovered)
+	}
+}
