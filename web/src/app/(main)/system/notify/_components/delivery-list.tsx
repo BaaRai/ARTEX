@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCwIcon, RotateCcwIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -12,6 +13,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { refreshQueries } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import { statusMeta, toneClasses } from "@/lib/status";
 import type { NotificationChannel } from "@/lib/types";
 
@@ -22,39 +26,34 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
   const [listState, dispatch] = React.useReducer(deliveryListReducer, initialDeliveryListState);
   const { channelID, state } = listState.filters;
   const { page, size: pageSize } = listState.pagination;
-  const { items: rows, total, loading, requestId, error } = listState;
 
+  const queryClient = useQueryClient();
+  const q = { channelId: channelID, state, page, pageSize };
+  const deliveries = useQuery({
+    queryKey: queryKeys.notifyDeliveries(q),
+    queryFn: () => api.notifyDeliveries(q),
+  });
+  useQueryErrorToast(deliveries, (message) => t("Failed to load delivery records: {error}", { error: message }));
+  const rows = deliveries.data?.deliveries ?? [];
+  const total = deliveries.data?.total ?? 0;
+  const loading = deliveries.isFetching;
+  const settledTotal = deliveries.isSuccess && !deliveries.isFetching ? total : null;
   React.useEffect(() => {
-    let active = true;
-    api
-      .notifyDeliveries({ channelId: channelID, state, page, pageSize })
-      .then(({ deliveries, total }) => {
-        if (active) dispatch({ type: "pageLoaded", requestId, items: deliveries, total });
-      })
-      .catch((e: unknown) => {
-        if (active) dispatch({ type: "pageFailed", requestId, error: e instanceof Error ? e.message : String(e) });
-      });
-    return () => {
-      active = false;
-    };
-  }, [channelID, state, page, pageSize, requestId]);
-
-  React.useEffect(() => {
-    if (error !== null) toast.error(t("Failed to load delivery records: {error}", { error }));
-  }, [error]);
+    if (settledTotal !== null) dispatch({ type: "pageClamped", total: settledTotal });
+  }, [settledTotal]);
+  const emptyLabel = deliveries.isError ? t("Failed to load") : t("No delivery records");
 
   async function retry(id: number) {
     try {
       await api.notifyRetryDelivery(id);
       toast.success(t("Re-queued"));
-      dispatch({ type: "refreshRequested" });
+      void refreshQueries(queryClient, { queryKey: queryKeys.notifyDeliveriesAll() });
     } catch (e) {
       toast.error(t("Retry failed: {error}", { error: (e as Error).message }));
     }
   }
 
-  const maxPage = Math.max(1, Math.ceil(total / pageSize));
-  const emptyLabel = error === null ? t("No delivery records") : t("Failed to load");
+  const maxPage = Math.max(1, page, Math.ceil(total / pageSize));
 
   return (
     <div className="flex flex-col gap-3">
@@ -95,7 +94,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
             ))}
           </SelectContent>
         </Select>
-        <Button size="sm" variant="outline" onClick={() => dispatch({ type: "refreshRequested" })} disabled={loading}>
+        <Button size="sm" variant="outline" onClick={() => void deliveries.refetch()} disabled={loading}>
           <RefreshCwIcon className={loading ? "animate-spin" : ""} /> {t("Refresh")}
         </Button>
         <span className="text-muted-foreground ml-auto text-xs">{t("{count} in total", { count: total })}</span>

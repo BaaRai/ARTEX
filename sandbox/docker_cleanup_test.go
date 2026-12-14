@@ -118,18 +118,25 @@ func (f *fakeDocker) seen(prefix string) bool {
 
 func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 	t.Helper()
-	// Windows caps unix-socket paths at ~108 chars; t.TempDir() embeds the full
-	// test name (TestExecFailsClosedAndRemovesWorker<subtest><rand>) and overflows
-	// it. Anchor the socket at the base temp dir with a short unique name instead
-	// (honouring GOTMPDIR when the go command set one).
-	root, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "artex-dk")
+	return newFakeDockerBackendWithConfig(t, DockerConfig{}, f)
+}
+
+func newFakeDockerBackendWithConfig(t *testing.T, cfg DockerConfig, f http.Handler) *DockerBackend {
+	t.Helper()
+	// t.TempDir includes the subtest name, which can exceed the Unix socket
+	// path limit before the cancellation and cleanup checks even start.
+	dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "artex-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(root, "docker.sock")
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	sock := filepath.Join(dir, "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
-		_ = os.RemoveAll(root)
 		t.Fatal(err)
 	}
 	// Release stalled handlers on teardown even if the client never cancels.
@@ -139,9 +146,9 @@ func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 	t.Cleanup(func() {
 		_ = srv.Close()
 		_ = ln.Close()
-		_ = os.RemoveAll(root)
 	})
-	return NewDockerBackend(DockerConfig{SocketPath: sock})
+	cfg.SocketPath = sock
+	return NewDockerBackend(cfg)
 }
 
 func seedTask(b *DockerBackend, taskID, workerID, proxyID, netName string) *taskContainers {
