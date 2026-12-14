@@ -675,7 +675,7 @@ export default function DashboardPage() {
             {/* Total */}
             <div>
               <div className="text-[10px] text-muted-foreground">{t("Total (input+output)")}</div>
-              <div className="mt-0.5 text-3xl font-bold tabular-nums tracking-tight">
+              <div className="mt-0.5 text-3xl font-semibold tabular-nums tracking-tight">
                 {formatTokens(displayedTokens.input + displayedTokens.output) || "—"}
               </div>
               <div className="mt-0.5 text-[10px] text-muted-foreground">
@@ -717,7 +717,7 @@ export default function DashboardPage() {
                       </div>
                       <div className="h-1.5 overflow-hidden rounded-full bg-muted">
                         <div
-                          className="h-full rounded-full transition-all duration-500"
+                          className="h-full rounded-full transition-[width] duration-500"
                           style={{ width: `${pct}%`, background: barColor }}
                         />
                       </div>
@@ -965,13 +965,14 @@ export default function DashboardPage() {
             </Link>
           </div>
         </div>
+        <div className="w-full overflow-x-auto">
         <table className="w-full border-collapse text-xs">
           <thead>
             <tr className="border-b">
               {["Task", "Status", "Engine", "Goal progress", "In flight", "Last activity"].map((h) => (
                 <th
                   key={h}
-                  className="px-4 py-2 text-left text-[9px] font-semibold uppercase tracking-widest text-muted-foreground first:pl-4"
+                  className="px-4 py-2 text-left text-[11px] font-medium text-muted-foreground first:pl-4"
                 >
                   {t(h)}
                 </th>
@@ -1034,6 +1035,7 @@ export default function DashboardPage() {
             )}
           </tbody>
         </table>
+        </div>
       </Card>
 
       {/* ── Row 5: Asset distribution | Traffic status codes | Interception & pending approvals ── */}

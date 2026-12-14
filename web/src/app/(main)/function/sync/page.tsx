@@ -378,7 +378,7 @@ function SyncWorkbench() {
         </div>
 
         {/* Search + actions */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative max-w-xs flex-1">
             <SearchIcon className="absolute top-1/2 left-2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -400,7 +400,7 @@ function SyncWorkbench() {
           <div className="flex-1" />
           <span className="text-muted-foreground text-xs">{t("{count} selected", { count: selected.size })}</span>
           <Button onClick={runSync} disabled={syncing || selected.size === 0}>
-            <DownloadIcon className={syncing ? "size-4 animate-pulse" : "size-4"} /> {t("Sync selected")}
+            <DownloadIcon className="size-4" /> {t("Sync selected")}
           </Button>
         </div>
 
