@@ -1,10 +1,32 @@
 import ts from "typescript";
 
+import { literalTranslationKeys } from "./i18n-keys.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 import vm from "node:vm";
+
+test("literal translation keys use TypeScript escapes and allow comments before the key", () => {
+  const source = String.raw`
+    t('Caf\u00e9');
+    t("Save\x21");
+    t(/* translators */ "Open");
+  `;
+  assert.deepEqual(literalTranslationKeys("labels.ts", source), ["Café", "Save!", "Open"]);
+});
+
+test("TSX checks static templates and nested calls but skips examples, methods and dynamic keys", () => {
+  const source = `
+    // t("Removed")
+    const example = 't("Example")';
+    other.t("Method");
+    t("Prefix " + suffix);
+    t(\`Count \${n}\`);
+    const view = <p>{t(\`Ready\`)}{t(key, { label: t("Name") })}</p>;
+  `;
+  assert.deepEqual(literalTranslationKeys("view.tsx", source), ["Ready", "Name"]);
+});
 
 const sourceURL = new URL("../src/i18n/index.ts", import.meta.url);
 const require = createRequire(sourceURL);
@@ -74,6 +96,20 @@ test("Chinese browser tags, fallback languages, invalid preferences and blocked 
   assert.equal(load({ languages: ["de-DE"] }).api.locale, "en");
 });
 
+test("Traditional Chinese browser tags use the Taiwan dictionary", () => {
+  for (const tag of ["zh-TW", "zh-Hant", "zh-Hant-TW", "ZH-hk", "zh-MO", "zh-Hant-HK"]) {
+    const { api, document } = load({ languages: ["de-DE", tag] });
+    assert.equal(api.locale, "zh-TW");
+    assert.equal(api.intlLocale, "zh-TW");
+    assert.equal(document.documentElement.lang, "zh-TW");
+    assert.equal(api.t("Language"), "語言");
+    assert.equal(api.t("{count} tasks", { count: 3 }), "3 個任務");
+  }
+  assert.equal(load({ languages: ["zh-Hans-TW"] }).api.locale, "zh-CN");
+  assert.equal(load({ saved: "zh-CN", languages: ["zh-TW"] }).api.locale, "zh-CN");
+  assert.equal(load({ saved: "zh-TW", languages: ["zh-CN"] }).api.locale, "zh-TW");
+});
+
 test("saved Brazilian Portuguese preference wins and sets the document and Intl locale", () => {
   const { api, document } = load({ saved: "pt-BR", languages: ["tr-TR"] });
   assert.equal(api.locale, "pt-BR");
@@ -139,6 +175,13 @@ test("switching persists the existing storage key and reloads once", () => {
   const blocked = load({ blocked: true });
   assert.doesNotThrow(() => blocked.api.setLocale("zh-CN"));
   assert.equal(blocked.reloads(), 1);
+});
+
+test("switching to Traditional Chinese persists the locale and reloads once", () => {
+  const state = load();
+  state.api.setLocale("zh-TW");
+  assert.deepEqual(state.writes, [["artex.locale", "zh-TW"]]);
+  assert.equal(state.reloads(), 1);
 });
 
 test("switching to Brazilian Portuguese persists the locale and reloads once", () => {

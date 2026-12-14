@@ -1,6 +1,6 @@
 // Unapproved task scope rows: the worker's egress stays closed until an operator
 // promotes each one through POST /api/tasks/{id}/scope.
-import type { TaskScopeRow } from "@/lib/types";
+import type { TaskEgressGrant, TaskScopeRow } from "@/lib/types";
 
 export type ScopeApproval = {
   key: string;
@@ -332,19 +332,33 @@ const defaultDeniedPrefixes = [
 // prefix cannot safely cover another row.
 const coverageUnsafePrefixes = [...defaultDeniedPrefixes, parseScopeNetwork("64:ff9b::/96") as ScopeNetwork];
 
+// enforceableGrant returns the CIDR a grant opens for ip/cidr coverage, or null
+// when the sandbox cannot enforce it: a mapped prefix, or one overlapping a
+// range both backends refuse to allow.
+function enforceableGrant(value: string): ScopeNetwork | null {
+  const grant = parseScopeNetwork(value);
+  if (grant === null || grant.mapped) return null;
+  return coverageUnsafePrefixes.some((denied) => networkOverlaps(grant, denied)) ? null : grant;
+}
+
 // Mirrors intercept/target_gate.go scopeGrantCover and sandbox egress CIDR
-// containment for ip/cidr grants. Company snapshots and domain coverage are
-// deliberately not considered; when enforcement differs, the row stays pending.
+// containment for ip/cidr grants. Domain coverage is deliberately not
+// considered; when enforcement differs, the row stays pending.
 function scopeGrantCovers(grants: ScopeNetwork[], pending: TaskScopeRow): boolean {
   if (pending.kind !== "ip" && pending.kind !== "cidr") return false;
   const pendingNet = parseScopeNetwork(pending.net ?? "");
   return pendingNet !== null && grants.some((grant) => networkContains(grant, pendingNet));
 }
 
-// Egress is granted only by an approved, unexpanded row of THIS task (db/task_scope_egress.go);
-// an approved row inherited from a source task grants nothing, so it must not mask a pending
-// own row. A key approved here still clears identical inherited rows from the list.
-export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): ScopeApproval[] {
+// Egress is granted only by an approved, unexpanded row of THIS task (db/task_scope_egress.go),
+// or by a CIDR frozen there from an approved company grant (egress, as db.TaskEgressGrants
+// reports it); an approved row inherited from a source task grants nothing, so it must not
+// mask a pending own row. A key approved here still clears identical inherited rows.
+export function pendingScopeApprovals(
+  rows: TaskScopeRow[],
+  taskId: string,
+  egress: TaskEgressGrant[] = [],
+): ScopeApproval[] {
   const ownTaskID = Number(taskId);
   const approved = new Set<string>();
   const grants: ScopeNetwork[] = [];
@@ -354,10 +368,13 @@ export function pendingScopeApprovals(rows: TaskScopeRow[], taskId: string): Sco
     if (!target) continue;
     approved.add(`${target.kind}:${target.value}`);
     if (row.kind !== "ip" && row.kind !== "cidr") continue;
-    const grant = parseScopeNetwork(row.net ?? "");
-    if (grant !== null && !grant.mapped && !coverageUnsafePrefixes.some((denied) => networkOverlaps(grant, denied))) {
-      grants.push(grant);
-    }
+    const grant = enforceableGrant(row.net ?? "");
+    if (grant !== null) grants.push(grant);
+  }
+  for (const entry of egress) {
+    if (entry.kind !== "cidr") continue;
+    const grant = enforceableGrant(entry.value);
+    if (grant !== null) grants.push(grant);
   }
   const seen = new Set<string>();
   const pending: ScopeApproval[] = [];
