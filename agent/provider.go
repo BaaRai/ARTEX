@@ -284,7 +284,7 @@ func FromEnv() (Config, bool) {
 		if !settings.Enabled || !settings.AllowProfileSelect {
 			return Config{}, false
 		}
-		c.BaseURL, c.Proxy = "", ""
+		c.BaseURL = ""
 		if c.Model == "" {
 			c.Model = settings.Model
 		}

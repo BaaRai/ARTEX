@@ -1,8 +1,7 @@
 package agent
 
 // This file is the deliberately small ARTEX boundary to the Codex App Server.
-// The app-server owns ChatGPT OAuth credentials; ARTEX only sees account state,
-// device-code metadata, model output and dynamic-tool results.
+// Codex manages OAuth and ARTEX seals its credential file between sessions.
 
 import (
 	"bufio"
@@ -70,6 +69,7 @@ type ChatGPTAppServerConfig struct {
 	Model              string
 	MaxConcurrentTurns int
 	AllowProfileSelect bool
+	proxy              string
 }
 
 func ChatGPTAppServerConfigFromEnv() ChatGPTAppServerConfig {
@@ -79,6 +79,7 @@ func ChatGPTAppServerConfigFromEnv() ChatGPTAppServerConfig {
 		Executable:         strings.TrimSpace(envOrDefault(ChatGPTExecutableEnv, defaultChatGPTExecutable)),
 		ExecutableVersion:  strings.TrimSpace(os.Getenv(ChatGPTVersionEnv)),
 		CredentialDir:      strings.TrimSpace(os.Getenv(ChatGPTCredentialsEnv)),
+		proxy:              strings.TrimSpace(os.Getenv("ARTEX_LLM_PROXY")),
 		WorkingDir:         strings.TrimSpace(os.Getenv(ChatGPTWorkingDirEnv)),
 		Model:              strings.TrimSpace(envOrDefault(ChatGPTModelEnv, DefaultChatGPTModel)),
 		MaxConcurrentTurns: envInt(ChatGPTMaxTurnsEnv),
@@ -170,7 +171,8 @@ type chatGPTPending struct{ ch chan chatGPTRPCMessage }
 // ARTEX process. It is safe for concurrent calls and restarts a crashed child
 // on the next request.
 type ChatGPTAppServerClient struct {
-	cfg ChatGPTAppServerConfig
+	cfg         ChatGPTAppServerConfig
+	credentials *codexCredentials
 
 	mu       sync.Mutex
 	startMu  sync.Mutex
@@ -455,17 +457,39 @@ func (c *ChatGPTAppServerClient) ensure(ctx context.Context) error {
 	if files, err := os.ReadDir(work); err != nil || len(files) != 0 {
 		return fmt.Errorf("%w: working directory must be empty", ErrChatGPTUnavailable)
 	}
+	if c.cfg.proxy != "" {
+		if _, err := quotaAwareHTTPClient(c.cfg.proxy, "", ""); err != nil {
+			return fmt.Errorf("%w: invalid LLM proxy", ErrChatGPTUnavailable)
+		}
+	}
+	store, err := restoreCodexCredentials(cred)
+	if err != nil {
+		return fmt.Errorf("%w: cannot restore encrypted credentials: %w", ErrChatGPTUnavailable, err)
+	}
+	owned := false
+	defer func() {
+		if !owned {
+			_ = os.RemoveAll(store.home)
+		}
+	}()
+	env := withoutOpenAIKeys(os.Environ(), store.home)
+	if proxy := c.cfg.proxy; proxy != "" {
+		for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+			env = append(env, k+"="+proxy)
+		}
+	}
 	if c.cfg.ExecutableVersion != "" {
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		check := exec.CommandContext(checkCtx, c.cfg.Executable, "--version")
-		check.Dir, check.Env = work, withoutOpenAIKeys(os.Environ(), cred)
+		check.Dir, check.Env = work, env
 		out, err := check.Output()
 		if err != nil || strings.TrimSpace(string(out)) != "codex-cli "+c.cfg.ExecutableVersion {
 			return fmt.Errorf("%w: App Server version mismatch (wanted %q)", ErrChatGPTUnavailable, c.cfg.ExecutableVersion)
 		}
 	}
 	cmd := exec.Command(c.cfg.Executable, "app-server", "--listen", "stdio://",
+		"-c", `cli_auth_credentials_store="file"`,
 		"-c", "forced_login_method=\"chatgpt\"", "-c", "web_search=\"disabled\"",
 		"-c", "features.shell_tool=false", "-c", "features.apps=false", "-c", "mcp_servers={}",
 		// ARTEX supplies its own instructions. Never discover AGENTS.md from the host.
@@ -474,7 +498,7 @@ func (c *ChatGPTAppServerClient) ensure(ctx context.Context) error {
 		"-c", `permissions.artex.filesystem={":workspace_roots"="read"}`,
 		"-c", "permissions.artex.network.enabled=false")
 	cmd.Dir = work
-	cmd.Env = withoutOpenAIKeys(os.Environ(), cred)
+	cmd.Env = env
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrChatGPTUnavailable, err)
@@ -499,6 +523,7 @@ func (c *ChatGPTAppServerClient) ensure(ctx context.Context) error {
 	// are still serialized by the JSON-RPC pending map and fail closed if the
 	// handshake fails.
 	c.cmd, c.stdin, c.ready = cmd, stdin, true
+	c.credentials, owned = store, true
 	c.mu.Unlock()
 	go c.readLoop(stdout, cmd)
 	go c.waitLoop(cmd)
@@ -551,6 +576,19 @@ func (c *ChatGPTAppServerClient) readLoop(r io.Reader, cmd *exec.Cmd) {
 			c.mu.Unlock()
 			_ = cmd.Process.Kill()
 			return
+		}
+		if msg.Method == "" || strings.HasPrefix(msg.Method, "account/") || msg.Method == "turn/completed" {
+			c.mu.Lock()
+			if c.cmd != cmd {
+				c.mu.Unlock()
+				return
+			}
+			if err := c.credentials.sync(); err != nil {
+				c.invalidateLocked(ErrChatGPTUnavailable)
+				c.mu.Unlock()
+				return
+			}
+			c.mu.Unlock()
 		}
 		if msg.Method == "item/tool/call" && len(msg.ID) > 0 {
 			c.handleNotification(msg)
@@ -682,6 +720,11 @@ func (c *ChatGPTAppServerClient) invalidateLocked(err error) {
 		_ = c.cmd.Process.Kill()
 	}
 	c.login = nil
+	if c.credentials != nil {
+		_ = c.credentials.sync()
+		_ = os.RemoveAll(c.credentials.home)
+		c.credentials = nil
+	}
 	c.account = ChatGPTStatus{State: "disconnected"}
 	c.ready = false
 	for id, p := range c.pending {

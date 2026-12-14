@@ -253,6 +253,26 @@ func (b *secretBox) open(c secretColumn, v string) (string, error) {
 
 var errNoSecretKey = errors.New("secrets at rest: key not initialized")
 
+// Codex credentials live outside SQL. Bind the ciphertext to this purpose and
+// never accept plaintext through the legacy column backfill path.
+const codexAAD = "artex.chatgpt.auth.json.v1"
+
+func SealCodexAuth(plain string) (string, error) {
+	b := activeSecretBox.Load()
+	if b == nil {
+		return "", errNoSecretKey
+	}
+	return b.encrypt(codexAAD, plain)
+}
+
+func OpenCodexAuth(ciphertext string) (string, error) {
+	b := activeSecretBox.Load()
+	if b == nil {
+		return "", errNoSecretKey
+	}
+	return b.decrypt(codexAAD, ciphertext)
+}
+
 // sealSecret encrypts a value before it is written to column c.
 func sealSecret(c secretColumn, v string) (string, error) {
 	if b := activeSecretBox.Load(); b != nil {

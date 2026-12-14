@@ -15,6 +15,10 @@ type chatgptProvider struct {
 	model  string
 }
 
+func (p *chatgptProvider) UsesChatGPTOAuth() bool {
+	return p.client != nil && p.client.cfg.Enabled && p.client.cfg.AllowProfileSelect
+}
+
 func (p *chatgptProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
 		stopped := false

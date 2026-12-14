@@ -281,6 +281,14 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	return agent.Config{}, false
 }
 
+func (r *taskLLMRuntime) UsesChatGPTOAuth() bool {
+	if r.s == nil || r.s.chatgpt == nil || !r.s.chatgpt.Config().AllowProfileSelect || !r.s.chatgpt.Config().Enabled {
+		return false
+	}
+	cfg, ok := r.activeCfg()
+	return ok && cfg.Format == agent.FormatChatGPT
+}
+
 // nonStreaming reports whether the task's currently-active LLM source is set to
 // non-streaming. Unresolvable → streaming (false), the safe default.
 func (r *taskLLMRuntime) nonStreaming() bool {

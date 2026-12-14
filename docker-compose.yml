@@ -77,8 +77,8 @@ services:
       ARTEX_LLM_PROXY: ${ARTEX_LLM_PROXY:-}
       # Exact host:port list the model-list fetch may reach on private addresses (e.g. host.docker.internal:11434 for Ollama).
       ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-}
-      # Experimental/test-only ChatGPT OAuth; credentials stay in the mounted
-      # Codex directory and are never exposed as an ARTEX API key.
+      # Experimental ChatGPT OAuth. Keep the encrypted snapshot in the volume
+      # and Codex's private runtime home on the container's /dev/shm tmpfs.
       ARTEX_CHATGPT_ENABLED: ${ARTEX_CHATGPT_ENABLED:-false}
       ARTEX_CHATGPT_APP_SERVER: ${ARTEX_CHATGPT_APP_SERVER:-/opt/chatgpt-bin/codex}
       ARTEX_CHATGPT_APP_SERVER_VERSION: ${ARTEX_CHATGPT_APP_SERVER_VERSION:-0.177.4}

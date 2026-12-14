@@ -1572,7 +1572,11 @@ export default function LLMPage() {
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate font-medium text-sm">{p.name}</span>
-                          <Badge variant="outline" className={p.format === "chatgpt" ? undefined : "uppercase"} lang="en">
+                          <Badge
+                            variant="outline"
+                            className={p.format === "chatgpt" ? undefined : "uppercase"}
+                            lang="en"
+                          >
                             {p.format === "chatgpt" ? "ChatGPT OAuth" : p.format}
                           </Badge>
                           <Badge variant="outline" className={cn("ml-auto", h.cls)} title={h.hint}>
