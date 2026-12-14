@@ -20,10 +20,11 @@ export function formatBytes(bytes: number | null | undefined, { empty = "0 B" }:
 
 /** Compact token count: 950, 1.2k, 25k, 123.5k, 12.5M (one decimal, a trailing ".0" dropped). */
 export function formatTokens(n: number): string {
-  const oneDecimal = (v: number) => v.toFixed(1).replace(/\.0$/, "");
+  // Round in tenths of the unit first: 1150 / 100 is exactly 11.5, but
+  // (1150 / 1000).toFixed(1) rounds down to "1.1" in binary floating point.
   // From 999,950 the "k" value would round up to "1000k", so switch to "M" there.
-  if (n >= 999_950) return `${oneDecimal(n / 1_000_000)}M`;
-  if (n >= 1000) return `${oneDecimal(n / 1000)}k`;
+  if (n >= 999_950) return `${Math.round(n / 100_000) / 10}M`;
+  if (n >= 1000) return `${Math.round(n / 100) / 10}k`;
   return String(n);
 }
 
