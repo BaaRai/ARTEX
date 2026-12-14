@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/tool"
@@ -51,19 +50,9 @@ done
 }
 
 func TestChatGPTEncryptedCredentials(t *testing.T) {
-	dsn, _, err := db.DSN()
-	if err != nil {
-		db.SkipPGUnavailable(t, err)
-	}
-	d, err := db.Open(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
+	d := testDB(t)
 	defer d.Close()
-	t.Setenv("ARTEX_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
-	if err := d.InitSecrets(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	ensureTestSecrets(t, d)
 	dir := t.TempDir()
 	legacy := filepath.Join(dir, "auth.json")
 	if err := os.WriteFile(legacy, []byte(`{"test":"secret-before"}`), 0600); err != nil {
