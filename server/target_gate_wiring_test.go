@@ -367,3 +367,56 @@ func TestHostToolsDeclareNoTarget(t *testing.T) {
 		t.Errorf("tools that no longer exist: %v", scanned)
 	}
 }
+
+func TestManagerWorkerCommandGateEndpointsFollowEnv(t *testing.T) {
+	m := &Manager{}
+	t.Setenv(intercept.ADBEndpointsEnv, "")
+	if got := m.workerCommandGateEndpoints(); len(got) != 0 {
+		t.Fatalf("empty env = %v, want empty", got)
+	}
+	t.Setenv(intercept.ADBEndpointsEnv, "192.168.1.50:5555, tcp:127.0.0.1:5037, 169.254.169.254:5555")
+	got := m.workerCommandGateEndpoints()
+	want := []string{"192.168.1.50:5555", "127.0.0.1:5037"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("workerCommandGateEndpoints = %v, want %v", got, want)
+	}
+}
+
+func TestManagerADBExemptionWiringPG(t *testing.T) {
+	g := newGateServer(t)
+	t.Setenv(intercept.ADBEndpointsEnv, "192.168.1.50:5555")
+	on := true
+	task, err := g.m.pg.CreateTaskWithOptions("adb wiring test", "test", db.TaskCreateOptions{TargetGate: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.m.pg.DeleteTask(task.ID) })
+
+	scope := intercept.TargetScope{
+		TaskID:      fmt.Sprintf("%d", task.ID),
+		Enabled:     func() bool { return true },
+		Interceptor: g.m.interceptor,
+	}
+	ctx := intercept.WithTargetScope(context.Background(), scope)
+
+	// Worker command to configured ADB endpoint passes without approval and writes no task_scope.
+	if reqs, res := g.m.interceptor.CheckTargets(ctx, scope, "Bash", []byte(`{"command":"adb -s 192.168.1.50:5555 shell pm list packages"}`)); res.Code != "" || len(reqs) != 0 {
+		t.Fatalf("Bash ADB call: requests=%+v result=%+v, want exempt pass", reqs, res)
+	}
+	if grants, err := g.m.pg.TaskEgressGrants(task.ID); err != nil || len(grants) != 0 {
+		t.Fatalf("TaskEgressGrants = %+v, %v; want empty", grants, err)
+	}
+	// Never exposed in global DerivedExemptions.
+	for _, e := range g.m.interceptor.DerivedExemptions() {
+		if db.TargetKey(e.Host, e.Port) == "192.168.1.50:5555" {
+			t.Fatalf("ADB endpoint leaked into global DerivedExemptions: %+v", e)
+		}
+	}
+	// Non-worker tool (WebFetch) and different ADB endpoint stay gated.
+	if reqs, res := g.m.interceptor.CheckTargets(ctx, scope, "WebFetch", []byte(`{"url":"http://192.168.1.50:5555/"}`)); res.Code != "" || len(reqs) != 1 || reqs[0].Host != "192.168.1.50" || reqs[0].Port != 5555 {
+		t.Fatalf("WebFetch to ADB endpoint: requests=%+v result=%+v, want approval request", reqs, res)
+	}
+	if reqs, res := g.m.interceptor.CheckTargets(ctx, scope, "Bash", []byte(`{"command":"adb -s 192.168.1.51:5555 shell id"}`)); res.Code != "" || len(reqs) != 1 || reqs[0].Host != "192.168.1.51" || reqs[0].Port != 5555 {
+		t.Fatalf("Bash to other ADB endpoint: requests=%+v result=%+v, want approval request", reqs, res)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // TrafficEnabled reports whether traffic capture is on (default off). When off,
@@ -232,4 +233,13 @@ func (m *Manager) targetGateEndpoints() []string {
 		out = append(out, searchBackendEndpoints[backend])
 	}
 	return append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy())
+}
+
+// workerCommandGateEndpoints lists platform endpoints (such as configured ADB
+// device endpoints from ARTEX_ADB_ENDPOINTS) that only worker commands may name
+// without target approval. They are read on every gated worker command check,
+// never stored in task_scope, and never applied to direct panel connections or
+// non-worker tools.
+func (m *Manager) workerCommandGateEndpoints() []string {
+	return intercept.ADBEndpointsFromEnv()
 }

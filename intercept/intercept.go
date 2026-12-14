@@ -396,6 +396,10 @@ type Interceptor struct {
 	// derivedExempt lists the endpoints of the platform's own services (nil =
 	// none). Injected by the server layer. See SetDerivedExemptions.
 	derivedExempt func() []string
+	// workerExempt lists platform endpoints (such as configured ADB device
+	// endpoints) exempt only for worker commands (nil = none). Injected by the
+	// server layer. See SetWorkerCommandExemptions.
+	workerExempt func() []string
 	// targets is what the target gate reads and writes; resolve resolves the
 	// names it checks. firstUse holds the exemptions and pin versions whose first
 	// use this process has logged.

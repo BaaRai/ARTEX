@@ -31,10 +31,15 @@ RUN set -eux; \
     [ -x /out/ffuf ] || { echo "ffuf not found in ${asset}" >&2; exit 1; }; \
     rm -rf /tmp/ffuf
 COPY go.mod go.sum ./
+COPY android/ ./android/
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 COPY cmd/artex-nmap/ ./cmd/artex-nmap/
+COPY cmd/artex-adb-relay/ ./cmd/artex-adb-relay/
+COPY cmd/artex-android-surface/ ./cmd/artex-android-surface/
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-relay ./cmd/artex-adb-relay \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-android-surface ./cmd/artex-android-surface
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN set -eux; \
@@ -64,6 +69,14 @@ RUN chmod 0755 /usr/local/bin/artex-exec-wrap
 # /usr/local/bin comes before /usr/bin, and the stock /usr/bin/nmap has no route.
 COPY --from=wrap-build /out/artex-nmap /usr/local/bin/nmap
 RUN chmod 0755 /usr/local/bin/nmap
+
+# Worker-side ADB relay: SOCKS5 CONNECT through the task egress proxy (cmd/artex-adb-relay).
+COPY --from=wrap-build /out/artex-adb-relay /usr/local/bin/artex-adb-relay
+RUN chmod 0755 /usr/local/bin/artex-adb-relay
+
+# Offline APK static surface extraction (cmd/artex-android-surface).
+COPY --from=wrap-build /out/artex-android-surface /usr/local/bin/artex-android-surface
+RUN chmod 0755 /usr/local/bin/artex-android-surface
 
 # Bundled ffuf binary + wordlists: the agent runs in this image, not in the panel.
 COPY --from=wrap-build /out/ffuf /usr/local/bin/ffuf

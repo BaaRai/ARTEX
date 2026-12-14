@@ -147,6 +147,12 @@ type EgressPolicy struct {
 	// Never lists prefixes denied even when a scope CIDR covers them (the
 	// Kubernetes backend passes cluster and metadata ranges here).
 	Never []netip.Prefix
+	// ADBEndpoints are exact ip:port platform endpoints (a worker-only ADB
+	// broker or device). A SOCKS5 CONNECT to one of these exact endpoints is
+	// allowed without a task scope CIDR even when the address is private or
+	// in Never; block rules still win, and HTTP CONNECT/plain HTTP never
+	// take this exception.
+	ADBEndpoints []netip.AddrPort
 
 	domainSet    map[string]struct{}
 	domainSetLen int
@@ -521,6 +527,7 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	current := *fresh
 	current.Reload = nil
 	current.Never = append(append([]netip.Prefix{}, fresh.Never...), p.Never...)
+	current.ADBEndpoints = append(append([]netip.AddrPort{}, fresh.ADBEndpoints...), p.ADBEndpoints...)
 	if p.Resolver != nil {
 		current.Resolver = p.Resolver
 	}
@@ -751,7 +758,7 @@ func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protoco
 		p.logDecision(host, port, "", protocol, "deny", 0)
 		return netip.Addr{}, fmt.Errorf("egress denied: invalid port %d", port)
 	}
-	addr, err := p.ResolveAndCheck(ctx, host)
+	addr, err := p.checkTarget(ctx, host, port, protocol)
 	if err != nil {
 		ipStr := ""
 		if addr.IsValid() {
@@ -765,6 +772,37 @@ func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protoco
 		return addr, err
 	}
 	return addr, nil
+}
+
+// checkTarget adds the SOCKS5-only exact ADB endpoint allowance in front of
+// ResolveAndCheck. Only a literal IP destination over SOCKS5 that matches a
+// configured ip:port is exempted from the scope CIDR and never-list checks;
+// block rules still win, and HTTP CONNECT/plain HTTP never take this path.
+func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, protocol string) (netip.Addr, error) {
+	if p.Reload != nil {
+		current, err := p.current(ctx)
+		if err != nil {
+			return netip.Addr{}, err
+		}
+		return current.checkTarget(ctx, host, port, protocol)
+	}
+	if strings.HasSuffix(protocol, "socks5") {
+		h := strings.TrimSpace(host)
+		h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+		if rawAddr, err := netip.ParseAddr(h); err == nil && rawAddr.Zone() == "" {
+			addr := rawAddr.Unmap()
+			if managementnet.Contains(addr) {
+				return addr, errManagementNetwork
+			}
+			if r, hit := p.deniedAddr(addr); hit {
+				return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
+			}
+			if p.IsADBEndpoint(addr, port) {
+				return addr, nil
+			}
+		}
+	}
+	return p.ResolveAndCheck(ctx, host)
 }
 
 // DialPinned enforces the policy, pins the resolved IP, and dials directly to that IP.
