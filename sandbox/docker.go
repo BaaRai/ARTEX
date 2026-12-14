@@ -57,6 +57,8 @@ type DockerConfig struct {
 	// are on it; a proxy joins it while it is chained and its subnet is on
 	// every proxy's never-list.
 	CaptureNet string
+	// WorkerMemoryMiB limits each new Docker worker. Zero uses the 2 GiB default.
+	WorkerMemoryMiB int64
 	// WorkerKVM hands /dev/kvm to the task worker so an Android emulator runs
 	// with hardware acceleration instead of TCG. Off by default: the device
 	// lets the agent create virtual machines, which widens the sandbox.
@@ -144,6 +146,14 @@ func (b *DockerBackend) setHostRoot(field *string, v string) {
 	b.hostRootMu.Lock()
 	defer b.hostRootMu.Unlock()
 	*field = v
+}
+
+func (b *DockerBackend) workerMemoryBytes() int64 {
+	mib := b.cfg.WorkerMemoryMiB
+	if mib <= 0 {
+		mib = DefaultWorkerMemoryMiB
+	}
+	return mib << 20
 }
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
@@ -1350,7 +1360,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				"CapDrop":        []string{"ALL"},
 				"SecurityOpt":    []string{"no-new-privileges:true"},
 				"PidsLimit":      int64(512),
-				"Memory":         int64(2 << 30),
+				"Memory":         b.workerMemoryBytes(),
 				"NanoCpus":       int64(2_000_000_000),
 				// The pycache prefix mirrors absolute source paths. Only the subtrees for
 				// writable source directories are writable, so py_compile still works and

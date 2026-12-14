@@ -53,6 +53,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- **Configurable Docker worker memory (#1331).** New worker containers use the limit set by `ARTEX_WORKER_MEMORY_MIB` on the runner. The default remains 2 GiB. See [worker memory limits](docs/SANDBOX.md#worker-memory-limits).
+
 - **Capture-chain exchanges carry their task.** A chained sandbox egress proxy includes the task id in its capture marker, and the recording proxy stores it on the exchange (`task_id`). `GET /api/traffic?task_id=` and the HAR export filter can then narrow worker-recorded traffic to one task. The task id is attribution only; the capture token still authenticates the chain.
 
 - **Traffic retention for recorded exchanges.** Recorded exchanges can now be pruned by age: the `traffic_retention_days` setting (System → Settings, `0` = keep forever, the default) drives an hourly sweep and an on-demand **Prune now** action (`POST /api/traffic/retention/run`). Deletion uses the same staged host-tree removal, blob GC and index reclamation as the manual deletes (`traffic.DeleteOlderThan`), and bound finding evidence is untouched because snapshots live in the evidence store.
