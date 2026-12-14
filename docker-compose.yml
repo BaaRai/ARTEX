@@ -24,8 +24,7 @@ services:
     # pins the default network's subnet, compose recreates that network on next `up`.
     # Pre-existing containers can get re-attached WITHOUT their service-name alias in that
     # case, and the panel then fails with "lookup postgres ... no such host". Declaring the
-    # alias here keeps it part of the declarative config. scripts/deploy.ps1 also repairs it
-    # at runtime as a second line of defense.
+    # alias here keeps it part of the declarative config.
     networks:
       default:
         aliases:

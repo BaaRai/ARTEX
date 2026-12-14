@@ -65,7 +65,7 @@ convention; behavior is covered by the package they wire and by the deploy/verif
 | `cmd/artex-runner` | `artex-runner` | `artex-runner:local` (`Dockerfile.runner`) | Sandbox runner on :8789 (health bearer-token gated, `ARTEX_RUNNER_TOKEN`): owns the Docker backend — creates per-intent worker containers and per-task egress proxies/networks, recovers managed containers by label at startup |
 | `cmd/artex-egress-proxy` | `artex-egress-guard` (platform) / `artex-egress-<task>` (per task) | egress-proxy image (`Dockerfile.egress-proxy`) | Worker egress: :3128 HTTP + :1080 SOCKS5, DNS pinning (no rebinding window), JSONL audit per connection |
 | `cmd/artex-exec-wrap` | (inside worker containers) | — | In-worker process wrapper: `--init` PID1 reaper, `--kill-uid` orphan kill, timeout exec |
-| `cmd/artex-archive-check` | (ops, run ad hoc) | — | Object-store smoke probe: put/get/verify a canary package (used by verify-deploy) |
+| `cmd/artex-archive-check` | (ops, run ad hoc) | — | Object-store smoke probe: put/get/verify a canary package |
 | postgres | `postgres` | `postgres:16-alpine` (pinned digest) | :5432 internal only |
 
 Mailhog (host-side dev mailer, :8025) and `artex-worker` (ephemeral, one container
@@ -178,5 +178,4 @@ register note here. No open debt.
 - `docs/OPS.md` for startup, configuration precedence, backup and key rotation.
 - `docs/vulnerability-traffic-evidence.md` for how a finding keeps its receipts.
 - `docs/traffic-rewrite-rules.md` for the rewrite engine.
-- `scripts/verify.sh` (CI checks) and `scripts/gates/full_gate.ps1` (the full local
-  gate: build + vet + all packages + live sandbox e2e) to reproduce verification.
+- `scripts/verify.sh` (CI checks) to reproduce verification.
