@@ -70,7 +70,9 @@ func (m *meteredSkill) record(input json.RawMessage) {
 			}
 		}
 	}
-	name = cutLedgerSkillName(name)
+	if !found {
+		name = cutLedgerSkillName(name)
+	}
 	err := m.pg.InsertSkillUsage(&db.SkillUsage{
 		Skill:         name,
 		AgentKey:      m.agentKey,

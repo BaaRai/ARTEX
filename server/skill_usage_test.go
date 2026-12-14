@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/Autumn-27/norma/skill"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -45,7 +48,7 @@ func (c *skillUsageCaptureConn) ExecContext(_ context.Context, _ string, args []
 	return driver.RowsAffected(1), nil
 }
 
-func TestSkillUsageRecordCutsNameAtRuneBoundary(t *testing.T) {
+func TestSkillUsageRecordTruncatesUnknownNameAtRuneBoundary(t *testing.T) {
 	cases := []struct {
 		label string
 		name  string
@@ -96,5 +99,47 @@ func TestSkillUsageRecordCutsNameAtRuneBoundary(t *testing.T) {
 				t.Errorf("record(%q) stored %q, want %q", tc.name, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSkillUsageRecordPreservesLongInstalledSkillNames(t *testing.T) {
+	registerSkillUsageOnce.Do(func() {
+		sql.Register("skill_usage_capture", &skillUsageCaptureDriver{skills: skillUsageCaptured})
+	})
+	sqlDB, err := sql.Open("skill_usage_capture", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+
+	prefix := strings.Repeat("a", maxLedgerSkillName)
+	first := prefix + "-first"
+	second := prefix + "-second"
+	reg := skill.NewRegistry(
+		skill.Skill{Name: "first", Dir: filepath.Join("skills", first)},
+		skill.Skill{Name: "second", Dir: filepath.Join("skills", second)},
+	)
+	m := &meteredSkill{pg: &db.DB{DB: sqlDB}, reg: reg}
+
+	for _, tc := range []struct {
+		invoked string
+		want    string
+	}{
+		{invoked: "first", want: first},
+		{invoked: "second", want: second},
+	} {
+		raw, err := json.Marshal(map[string]string{"name": tc.invoked})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.record(raw)
+		select {
+		case got := <-skillUsageCaptured:
+			if got != tc.want {
+				t.Errorf("record(%q) stored %q, want full canonical name %q", tc.invoked, got, tc.want)
+			}
+		default:
+			t.Fatalf("record(%q) did not insert a skill_usage row", tc.invoked)
+		}
 	}
 }
