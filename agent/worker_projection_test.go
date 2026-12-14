@@ -246,7 +246,7 @@ func TestWorkerIntentProjectionKeepsTaskCredentials(t *testing.T) {
 	ensureTestSecrets(t, d)
 	for _, in := range []db.TaskCredentialInput{
 		{Domain: "alpha.test", Username: "op-user", Password: "fixture-only-not-a-real-secret", Source: "user", Note: "OPERATOR_CRED_NOTE"},
-		{Domain: "alpha.test", Username: "bot-user", Password: "fixture-only-not-a-real-secret", Source: agentCredentialSource, Note: "AGENT_CRED_NOTE"},
+		{Domain: "alpha.test", Username: "bot-user", Password: "fixture-only-not-a-real-secret", Source: db.TaskCredentialSourceAgent, Note: "AGENT_CRED_NOTE"},
 	} {
 		if _, err := ts.UpsertTaskCredential(taskID, in); err != nil {
 			t.Fatal(err)
