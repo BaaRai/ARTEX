@@ -117,3 +117,51 @@ func TestDecisionLedgerIgnoresUpdatesAfterResolution(t *testing.T) {
 		t.Errorf("ledger row drifted: status=%q reason=%q, want denied/first", rows[0].Status, rows[0].Reason)
 	}
 }
+
+// An archive restore re-inserts the task's intercept rows. A row decided
+// before the archive keeps its single ledger entry; a row still pending is
+// timed out by the restore, and that new decision is logged once.
+func TestDecisionLedgerArchiveRestoreLogsOnlyNewDecisions(t *testing.T) {
+	d := openTargetDB(t)
+	task, err := d.CreateTaskWithOptions("decision ledger", "archive restore", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+
+	decided := ledgerPending(t, d, task.ID)
+	if _, err := d.ResolveInterceptBy(decided, "denied", "deny", "before archive", "human", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	open := ledgerPending(t, d, task.ID)
+	var raw []byte
+	if err := d.QueryRow(`SELECT json_agg(p ORDER BY p.id) FROM intercept_pending p WHERE id IN ($1,$2)`, decided, open).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM intercept_pending WHERE id IN ($1,$2)`, decided, open); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := restoreInterceptRows(tx, raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := d.ListDecisionLedger(strconv.FormatInt(task.ID, 10), 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[int64][]string{}
+	for _, r := range rows {
+		got[r.PendingID] = append(got[r.PendingID], r.Status)
+	}
+	if len(rows) != 2 || len(got[decided]) != 1 || got[decided][0] != "denied" || len(got[open]) != 1 || got[open][0] != "timeout" {
+		t.Fatalf("ledger after restore = %v, want {%d:[denied] %d:[timeout]}", got, decided, open)
+	}
+}

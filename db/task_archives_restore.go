@@ -788,6 +788,9 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	// Rows decided before the archive already have their decision_ledger entry;
+	// only the rows this restore times out are new decisions.
+	var decided, timedOut []map[string]any
 	for _, row := range rows {
 		// Archives predating approval snapshots lack this NOT NULL column.
 		if source, _ := row["decision_source"].(string); source == "" {
@@ -813,17 +816,36 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
 				audit["decision_reason"] = "approval timed out while the task was archived"
 				audit["execution_status"] = "not_executed"
 			}
+			timedOut = append(timedOut, row)
+			continue
 		} else if audit, ok := row["audit"].(map[string]any); ok && audit["execution_status"] == "awaiting_result" {
 			// An archived run cannot resume its former result callback.
 			audit["execution_status"] = "unknown"
 		}
+		decided = append(decided, row)
 	}
 	if len(rows) == 0 {
 		return nil
 	}
-	encoded, _ := json.Marshal(rows)
-	_, err = tx.Exec(`INSERT INTO intercept_pending SELECT * FROM json_populate_recordset(NULL::intercept_pending,$1::json)`, string(encoded))
-	return err
+	insert := func(batch []map[string]any) error {
+		if len(batch) == 0 {
+			return nil
+		}
+		encoded, _ := json.Marshal(batch)
+		_, err := tx.Exec(`INSERT INTO intercept_pending SELECT * FROM json_populate_recordset(NULL::intercept_pending,$1::json)`, string(encoded))
+		return err
+	}
+	// The decision_ledger insert trigger skips rows while this switch is on.
+	if _, err := tx.Exec(`SET LOCAL artex.ledger_skip = '1'`); err != nil {
+		return err
+	}
+	if err := insert(decided); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`SET LOCAL artex.ledger_skip = '0'`); err != nil {
+		return err
+	}
+	return insert(timedOut)
 }
 
 func liveTaskExists(tx *sql.Tx, id int64) bool {
