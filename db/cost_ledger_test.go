@@ -100,3 +100,49 @@ func TestCostLedgerGroupsAndPrices(t *testing.T) {
 		t.Fatalf("other-task rows = %+v, want none", other)
 	}
 }
+
+// TestCostLedgerFreshInputPerCall pins the dashboard's fresh-input rule in the
+// cost ledger and cell costs: each call's cache is subtracted from that call's
+// input only. Call A has 10k fresh input; call B reports more cache read than
+// input. Subtracting the group's summed cache would bill 0 fresh input.
+func TestCostLedgerFreshInputPerCall(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	const taskID = "987652" // numeric: CellCosts casts it for the findings join
+	cleanup := func() {
+		_, _ = d.Exec(`DELETE FROM llm_records WHERE task_id=$1`, taskID)
+		_, _ = d.Exec(`DELETE FROM llm_profiles WHERE name='cf-cache'`)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+
+	if _, err := d.Exec(`INSERT INTO llm_profiles(name, format, model, price_input_per_m, price_output_per_m, price_cache_read_per_m, price_cache_write_per_m)
+		VALUES ('cf-cache', 'anthropic', 'claude-c', 1, 1, 0.1, 1)`); err != nil {
+		t.Fatalf("seed profile: %v", err)
+	}
+	for _, c := range []struct{ in, cr int }{{10_000, 0}, {1_000, 50_000}} {
+		if _, err := d.Exec(`INSERT INTO llm_records (worker, model, profile_name, task_id, session_id, input_tokens, output_tokens, cache_read, cache_write, status)
+			VALUES ('main', 'claude-c', 'cf-cache', $1, 'exp1-main', $2, 0, $3, 0, 'ok')`, taskID, c.in, c.cr); err != nil {
+			t.Fatalf("seed record: %v", err)
+		}
+	}
+	want := 10_000/1e6*1 + 50_000/1e6*0.1
+
+	rows, err := d.CostLedger(context.Background(), taskID, time.Time{})
+	if err != nil {
+		t.Fatalf("CostLedger: %v", err)
+	}
+	if len(rows) != 1 || !rows[0].Priced || math.Abs(rows[0].EstCostEur-want) > 1e-9 {
+		t.Errorf("CostLedger = %+v, want one priced row costing %v", rows, want)
+	}
+	cells, err := d.CellCosts(context.Background(), taskID)
+	if err != nil {
+		t.Fatalf("CellCosts: %v", err)
+	}
+	if len(cells) != 1 || cells[0].Cell != "main" || math.Abs(cells[0].EstCostEur-want) > 1e-9 {
+		t.Errorf("CellCosts = %+v, want one main cell costing %v", cells, want)
+	}
+}
