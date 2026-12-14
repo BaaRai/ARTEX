@@ -25,6 +25,7 @@ import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { MentionTextarea } from "@/components/mention-textarea";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { ScrollToBottomButton, useStickyBottomScroll } from "@/components/scroll-to-bottom-button";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
@@ -1082,6 +1083,8 @@ export default function ChatPage() {
   const queryClient = useQueryClient();
   const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
   const profiles = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles }).data ?? [];
+  useReadState(queryKeys.agents());
+  useReadState(queryKeys.llmProfiles());
   // One list poll supplies runtime state for all sidebar rows, including the
   // unselected ones.
   const conversationsQuery = useQuery({
@@ -1091,7 +1094,7 @@ export default function ChatPage() {
     ...POLL,
   });
   const convs = conversationsQuery.data ?? NO_CONVERSATIONS;
-  const convsLoaded = useReadState(queryKeys.conversations(), { quietAfterSeen: true }).seen;
+  const convsLoaded = conversationsQuery.isFetchedAfterMount && conversationsQuery.data !== undefined;
   const [conversationID] = useQueryState("c", "");
   const selectedId = /^[1-9]\d*$/.test(conversationID) ? Number(conversationID) : null;
   const setSelectedId = React.useCallback((next: React.SetStateAction<number | null>) => {
@@ -1407,10 +1410,18 @@ export default function ChatPage() {
             className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!"
           >
             <div className="flex min-w-0 flex-col gap-0.5 p-2">
-              {filteredConversations.length === 0 && (
-                <p className="text-muted-foreground px-2 py-6 text-center text-xs">
-                  {agentFilter === null ? t("No conversations yet") : t("No conversations for this agent")}
-                </p>
+              {conversationsQuery.data === undefined ? (
+                conversationsQuery.isError ? (
+                  <ReadErrorNotice error={conversationsQuery.error} onRetry={() => void conversationsQuery.refetch()} />
+                ) : (
+                  <p className="text-muted-foreground px-2 py-6 text-center text-xs">{t("Loading…")}</p>
+                )
+              ) : (
+                filteredConversations.length === 0 && (
+                  <p className="text-muted-foreground px-2 py-6 text-center text-xs">
+                    {agentFilter === null ? t("No conversations yet") : t("No conversations for this agent")}
+                  </p>
+                )
               )}
               {pinnedConversations.map((c) => (
                 <ConversationItem
@@ -1508,7 +1519,7 @@ export default function ChatPage() {
                 // it on this render (switching to ChatView right away, before the
                 // async reloadConvs lands); reloadConvs then reconciles titles etc.
                 void writeQueryData<Conversation[]>(queryClient, queryKeys.conversations(), (items) =>
-                  withStartedConversation(items ?? [], c),
+                  items ? withStartedConversation(items, c) : undefined,
                 );
                 dispatch({ type: "conversationStarted", conversation: c, pending });
                 setSelectedId(c.id);

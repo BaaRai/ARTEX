@@ -468,10 +468,12 @@ export default function DashboardPage() {
                 <LiveDot />
                 <span>{t("Recording")}</span>
               </>
-            ) : (
+            ) : settings ? (
               <Link href="/system/settings" className="text-amber-500 hover:underline">
                 {t("Capture is off · required for provable findings")}
               </Link>
+            ) : (
+              <span>—</span>
             )}
           </CardContent>
         </Card>
@@ -1072,10 +1074,10 @@ export default function DashboardPage() {
                     "text-[10px]",
                     settings?.traffic_capture
                       ? "border-violet-500/30 bg-violet-500/10 text-violet-400"
-                      : "border-amber-500/30 bg-amber-500/10 text-amber-500",
+                      : settings && "border-amber-500/30 bg-amber-500/10 text-amber-500",
                   )}
                 >
-                  {settings?.traffic_capture ? t("On") : t("Off")}
+                  {settings ? (settings.traffic_capture ? t("On") : t("Off")) : "—"}
                 </Badge>
               </div>
               {settings && !settings.traffic_capture && (
