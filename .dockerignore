@@ -7,6 +7,9 @@ server/webui/dist
 /data
 keys
 backups
+# Backup archives also appear under custom --output-dir directories.
+**/artex-db-*.sql.gz
+**/artex-data-*.tar.gz
 .env
 config.json
 jwt.key
