@@ -165,7 +165,7 @@ func unmarshalList[T any](raw string, dst *[]T) error {
 	return json.Unmarshal([]byte(raw), dst)
 }
 
-// Brief rendering pins (docs/superpowers/plans/2026-12-03-artex-onda5):
+// Brief rendering pins:
 //   - fixed section order, each section omitted when empty;
 //   - items with an empty primary field are dropped (avoid needs kind+value);
 //   - optional parts (note/severity/username/location) vanish with their
