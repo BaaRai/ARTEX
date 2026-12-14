@@ -97,8 +97,12 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
               <div key={c.id} className="flex flex-wrap items-center gap-2 py-2.5">
                 <code className="text-sm font-medium">{c.domain}</code>
                 <span className="text-muted-foreground text-sm">{c.username}</span>
-                <Badge variant={c.source === "agent" ? "secondary" : "outline"}>
-                  {c.source === "agent" ? t("agent-recorded") : t("declared")}
+                <Badge variant={c.source === "agent" || c.source === "target" ? "secondary" : "outline"}>
+                  {c.source === "agent"
+                    ? t("agent-recorded")
+                    : c.source === "target"
+                      ? t("target-supplied")
+                      : t("declared")}
                 </Badge>
                 <div className="ml-auto flex items-center gap-1">
                   <code className="max-w-40 truncate rounded bg-muted px-2 py-0.5 text-sm">
