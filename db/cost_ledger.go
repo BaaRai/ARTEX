@@ -54,8 +54,8 @@ const costFreshInputSQL = `sum(greatest(coalesce(lr.input_tokens,0)::bigint - co
 // in EUR from the profile price columns (EUR per 1M tokens): each bucket is
 // tokens/1e6 * price. since.IsZero() means full history. The group label is
 // the model that ANSWERED (served_model, else the requested model); the price
-// follows costPriceJoin. A group without a priced profile reads "unpriced" at
-// zero cost instead of guessing.
+// follows costPriceJoin. A lane x model with any call lacking a priced profile
+// reads "unpriced" at zero cost instead of guessing.
 func (d *DB) CostLedger(ctx context.Context, taskID string, since time.Time) ([]CostRow, error) {
 	var sinceArg any
 	if !since.IsZero() {
@@ -99,6 +99,23 @@ func (d *DB) CostLedger(ctx context.Context, taskID string, since time.Time) ([]
 				float64(r.OutputTokens)/1e6*(*pout) +
 				float64(r.CacheRead)/1e6*(*pread) +
 				float64(r.CacheWrite)/1e6*(*pwr)
+		}
+		// Profiles that price one lane x model differently are separate SQL
+		// groups (adjacent, by the ORDER BY): fold them into one line, priced
+		// only when every group was.
+		if n := len(out); n > 0 && out[n-1].Lane == r.Lane && out[n-1].Model == r.Model {
+			m := &out[n-1]
+			m.Calls += r.Calls
+			m.InputTokens += r.InputTokens
+			m.OutputTokens += r.OutputTokens
+			m.CacheRead += r.CacheRead
+			m.CacheWrite += r.CacheWrite
+			m.Priced = m.Priced && r.Priced
+			m.EstCostEur += r.EstCostEur
+			if !m.Priced {
+				m.EstCostEur = 0
+			}
+			continue
 		}
 		out = append(out, r)
 	}
