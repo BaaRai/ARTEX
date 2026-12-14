@@ -150,9 +150,14 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
       nmap openssh-client perl python3 procps tmux unzip xz-utils \
-      hydra john hashcat ncrack sshpass; \
+      hydra john hashcat ncrack sshpass \
+      postgresql-client default-mysql-client redis-tools; \
     rm -rf /var/lib/apt/lists/*; \
     command -v hydra john hashcat ncrack sshpass; \
+    # Onda 14 / E9: read-only clients are the NON-HTTP evidence channel — a
+    # finding about a payout, a wallet or a queue is proven by querying the
+    # datastore, not by an HTTP request.
+    command -v psql mysql redis-cli; \
     john --version | head -1; hashcat --version | head -1; sshpass -V
 # Python packages needed by agent-generated scripts (main Dockerfile pins).
 RUN pip install --no-cache-dir --break-system-packages \
@@ -202,8 +207,8 @@ RUN set -eux; \
     tar -xJf "/tmp/$asset" -C /usr/local --strip-components=1 --no-same-owner; \
     rm -f "/tmp/$asset"; \
     node --version; npm --version
-ARG PLAYWRIGHT_CLI_VERSION=0.1.22
-ARG PLAYWRIGHT_VERSION=1.64.1
+ARG PLAYWRIGHT_CLI_VERSION=0.1.25
+ARG PLAYWRIGHT_VERSION=1.65.1
 RUN set -eux; \
     npm install -g "@playwright/cli@${PLAYWRIGHT_CLI_VERSION}" "playwright@${PLAYWRIGHT_VERSION}"; \
     playwright-cli --help >/dev/null; \
@@ -216,13 +221,15 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
 # bbot recursive recon orchestrator (#117): own venv, fully hashed lock,
 # deps preinstalled so scans never need pip under the egress allowlist
 # (main Dockerfile stage, verbatim).
-ARG BBOT_VERSION=3.0.2
+ARG BBOT_VERSION=3.1.0
 COPY requirements-bbot.lock /tmp/requirements-bbot.lock
+COPY requirements-bbot-meteorjson.lock /tmp/requirements-bbot-meteorjson.lock
 RUN set -eux; \
     python -m venv /opt/bbot; \
     /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot.lock; \
+    /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot-meteorjson.lock; \
+    rm -f /tmp/requirements-bbot.lock /tmp/requirements-bbot-meteorjson.lock; \
     /opt/bbot/bin/python -c 'import bbot, sys; assert bbot.__version__ == sys.argv[1], bbot.__version__' "$BBOT_VERSION"; \
-    rm -f /tmp/requirements-bbot.lock; \
     ln -s /opt/bbot/bin/bbot /usr/local/bin/bbot; \
     if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
       apt-get update; \
@@ -236,6 +243,8 @@ RUN set -eux; \
       printf '\nmodules:\n  gowitness:\n    chrome_path: /usr/bin/chromium\n' >> /root/.config/bbot/bbot.yml; \
     fi; \
     bbot --version >/dev/null; \
+    /opt/bbot/bin/pip uninstall -y orjson; \
+    /opt/bbot/bin/python -c 'import orjson, meteorjson; assert orjson is meteorjson, orjson.__file__'; \
     bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs >/dev/null 2>&1 || true; \
     bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs --no-color >/tmp/bbot-dry.log 2>&1 || true; \
     # Guard: fail the build if bbot deps are broken. gowitness lines are
@@ -248,20 +257,42 @@ RUN set -eux; \
 RUN set -eux; \
     groupadd -g 10001 exec; \
     useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
-    mkdir -p /workspace /home/exec; \
-    chown -R 10001:10001 /workspace /home/exec
-COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
-COPY --from=wrap-build /out/artex-nmap /usr/local/bin/nmap
-# 0711 on /root lets the executor traverse into root's playwright browser cache
-# (same arrangement as the main image, whose stage-3 does this chmod too).
-RUN chmod 0755 /usr/local/bin/artex-exec-wrap && chmod 0711 /root
+    mkdir -p /workspace /home/exec /mnt/extra; \
+    chown -R 10001:10001 /workspace /home/exec; \
+    chown 0:0 /mnt/extra; \
+    chmod 0755 /mnt/extra
 # No setuid or setgid programs (bbot's chrome_sandbox, ...): a worker process
 # runs as the executor and must not regain root through one.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
-      nmap openssh-client perl python3 procps unzip xz-utils; \
-    rm -rf /var/lib/apt/lists/*
-# Python packages needed by agent-generated scripts (main Dockerfile pins).
-RUN pip install --no-cache-dir --break-system-packages \
+
+# artex-runner sets PYTHONPYCACHEPREFIX to this directory so Python never reads
+# a __pycache__ shipped inside /workspace. Prebuilding the system modules here
+# keeps imports from recompiling the stdlib on every run. -f because the python
+# base image ships in-tree __pycache__ dirs that compileall would otherwise
+# treat as up to date; no -j0, whose workers trip over those read-only dirs.
+RUN python3 -X pycache_prefix=/usr/local/lib/artex-pycache -m compileall -q -f \
+      "$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" /usr/lib/python3/dist-packages
+
+COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
+# 0711 on /root lets the executor traverse into root's playwright browser cache
+# (same arrangement as the main image, whose stage-3 does this chmod too).
+RUN chmod 0755 /usr/local/bin/artex-exec-wrap && chmod 0711 /root
+
+# nmap on the worker PATH is the task-proxy TCP connect scan (cmd/artex-nmap):
+# /usr/local/bin comes before /usr/bin, and the stock /usr/bin/nmap has no route.
+COPY --from=wrap-build /out/artex-nmap /usr/local/bin/nmap
+RUN chmod 0755 /usr/local/bin/nmap
+
+# Bundled ffuf binary + wordlists: the agent runs in this image, not in the panel.
+COPY --from=wrap-build /out/ffuf /usr/local/bin/ffuf
+RUN chmod 0755 /usr/local/bin/ffuf
+COPY wordlists/ /opt/wordlists/
+RUN chmod -R a+rX /opt/wordlists
+
+# Panel's default skill dir, so ${SKILL_DIR} paths resolve for Bash run here.
+COPY skills/ /app/skills/
+RUN chmod -R a+rX /app/skills
+
 USER 10001:10001
 WORKDIR /workspace
 # GPG_KEY="" clears the python base image's build-time signing key so no
@@ -269,5 +300,7 @@ WORKDIR /workspace
 ENV HOME=/home/exec \
     LANG=C.UTF-8 \
     TERM=xterm \
-    GPG_KEY="" \     WORDLISTS_DIR=/opt/wordlists \     FFUF_WORDLISTS_DIR=/opt/wordlists
+    GPG_KEY="" \
+    WORDLISTS_DIR=/opt/wordlists \
+    FFUF_WORDLISTS_DIR=/opt/wordlists
 CMD ["sleep", "infinity"]
