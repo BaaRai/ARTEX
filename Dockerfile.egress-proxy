@@ -4,6 +4,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY landlock/ ./landlock/
 COPY sandbox/ ./sandbox/
+COPY gitpolicy/ ./gitpolicy/
 COPY internal/managementnet/ ./internal/managementnet/
 COPY cmd/artex-egress-proxy/ ./cmd/artex-egress-proxy/
 ARG TARGETOS=linux

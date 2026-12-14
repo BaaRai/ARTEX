@@ -5,6 +5,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY landlock/ ./landlock/
 COPY sandbox/ ./sandbox/
+COPY gitpolicy/ ./gitpolicy/
 COPY internal/managementnet/ ./internal/managementnet/
 COPY cmd/artex-runner/ ./cmd/artex-runner/
 ARG ARTEX_VERSION=dev
