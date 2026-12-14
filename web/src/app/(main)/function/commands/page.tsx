@@ -5,6 +5,7 @@ import * as React from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { BarChart3Icon, ChevronLeftIcon, ChevronRightIcon, Loader2Icon, SearchIcon, TerminalIcon } from "lucide-react";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -18,7 +19,6 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
 import { queryKeys } from "@/lib/query/keys";
-import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { CommandRecord } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -57,7 +57,6 @@ export default function CommandsPage() {
     queryFn: () => api.commands({ ...filterParams, page, size }),
     placeholderData: keepPreviousData,
   });
-  useQueryErrorToast(listQuery, (message) => t("Load failed: {error}", { error: message }));
   const commands = (!listQuery.isError && listQuery.data?.commands) || [];
   const total = (!listQuery.isError && listQuery.data?.total) || 0;
   const loading = listQuery.isFetching;
@@ -90,7 +89,6 @@ export default function CommandsPage() {
     enabled: stats.open,
     placeholderData: keepPreviousData,
   });
-  useQueryErrorToast(statsQuery, (message) => t("Load failed: {error}", { error: message }));
   const statsItems = (!statsQuery.isError && statsQuery.data?.stats) || [];
   const statsLoading = statsQuery.isFetching;
 
@@ -205,6 +203,12 @@ export default function CommandsPage() {
                       <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
                     </TableCell>
                   </TableRow>
+                ) : listQuery.isError ? (
+                  <TableRow>
+                    <TableCell colSpan={6} className="py-12">
+                      <ReadErrorNotice error={listQuery.error} onRetry={() => void listQuery.refetch()} />
+                    </TableCell>
+                  </TableRow>
                 ) : commands.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={6} className="py-12 text-center text-sm text-muted-foreground">
@@ -286,6 +290,10 @@ export default function CommandsPage() {
           {statsLoading && statsItems.length === 0 ? (
             <div className="py-10 text-center">
               <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
+            </div>
+          ) : statsQuery.isError ? (
+            <div className="py-10">
+              <ReadErrorNotice error={statsQuery.error} onRetry={() => void statsQuery.refetch()} />
             </div>
           ) : statsItems.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted-foreground">{t("No stats data")}</div>

@@ -71,7 +71,7 @@ export default function WorkspacePage() {
     queryKey: queryKeys.workspaceList(path),
     queryFn: ({ signal }) => api.workspaceList(path, signal),
   });
-  const entries = listQuery.data?.entries ?? [];
+  const entries = (!listQuery.isError && listQuery.data?.entries) || [];
   const loading = listQuery.isFetching;
   const refresh = () => void refreshQueries(queryClient, { queryKey: queryKeys.workspaceList(path) });
   const { editor: edit, mkdir } = state;
@@ -243,7 +243,7 @@ export default function WorkspacePage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {listQuery.isError && !listQuery.data ? (
+              {listQuery.isError ? (
                 <TableRow>
                   <TableCell colSpan={4} className="py-10 text-center text-sm">
                     <p role="alert">{t("Failed to read directory: {error}", { error: listQuery.error.message })}</p>

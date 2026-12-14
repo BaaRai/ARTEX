@@ -20,6 +20,7 @@ import {
 import { toast } from "sonner";
 
 import { AssetDslSearch } from "@/components/asset-dsl-search";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { ScopeTextEditor } from "@/components/scope-text-editor";
 import {
   AlertDialog,
@@ -231,6 +232,8 @@ export default function AssetsPage() {
   const listFresh = settled && listReadFresh && !listQuery.isPlaceholderData;
   const loading = tab !== "company" && (!settled || listQuery.isFetching);
   const loaded = requested.tab === tab && !listQuery.isPending;
+  const listError = requested.tab === tab && listQuery.isError ? listQuery.error : null;
+  const retryList = () => void listQuery.refetch();
   const rowsTab = requested.tab === tab && listQuery.data ? tab : "";
 
   const totalSettled = settled && listQuery.isSuccess && !listQuery.isPlaceholderData && !listQuery.isFetching;
@@ -248,7 +251,10 @@ export default function AssetsPage() {
 
   const companyName = (id?: number) => (id ? (companyById.get(id) ?? "") : "");
 
-  const tabCounts: Record<string, number> = { ...counts, company: companies.length };
+  const tabCounts: Record<string, number | undefined> = {
+    ...counts,
+    company: companiesQuery.data ? companies.length : undefined,
+  };
   const totalAssets = Object.values(counts).reduce((a, b) => a + b, 0);
 
   // rows are already the current server-side page.
@@ -375,7 +381,18 @@ export default function AssetsPage() {
                       </TableCell>
                     </TableRow>
                   ))}
-                  {companies.length === 0 && (
+                  {!companiesQuery.data && (
+                    <TableRow>
+                      <TableCell colSpan={4} className="py-10 text-center text-sm text-muted-foreground">
+                        {companiesQuery.isError ? (
+                          <ReadErrorNotice error={companiesQuery.error} onRetry={() => void companiesQuery.refetch()} />
+                        ) : (
+                          t("Loading…")
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  )}
+                  {companiesQuery.data && companies.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={4} className="py-10 text-center text-sm text-muted-foreground">
                         {t(
@@ -396,6 +413,8 @@ export default function AssetsPage() {
           <AssetCard
             cols={["", "Domain", "ICP filing", "Company", ""]}
             loaded={loaded}
+            error={listError}
+            onRetry={retryList}
             total={total}
             page={page}
             size={size}
@@ -442,6 +461,8 @@ export default function AssetsPage() {
           <AssetCard
             cols={["", "IP", "C-segment", "Bound domains", "Open ports", ""]}
             loaded={loaded}
+            error={listError}
+            onRetry={retryList}
             total={total}
             page={page}
             size={size}
@@ -494,6 +515,8 @@ export default function AssetsPage() {
           <AssetCard
             cols={["", "Domain", "Root domain", "Record type", "Record value", ""]}
             loaded={loaded}
+            error={listError}
+            onRetry={retryList}
             total={total}
             page={page}
             size={size}
@@ -541,6 +564,8 @@ export default function AssetsPage() {
           <AssetCard
             cols={["", "App name", "Bundle ID", "Category", "ICP filing", ""]}
             loaded={loaded}
+            error={listError}
+            onRetry={retryList}
             total={total}
             page={page}
             size={size}
@@ -586,6 +611,8 @@ export default function AssetsPage() {
           <AssetCard
             cols={["", "Service", "Domain", "IP", "Port", "Status", "Title", "Fingerprint", "Auth", ""]}
             loaded={loaded}
+            error={listError}
+            onRetry={retryList}
             total={total}
             page={page}
             size={size}
@@ -690,6 +717,8 @@ export default function AssetsPage() {
           <AssetCard
             cols={["", "Method", "Full URL", "Params", ""]}
             loaded={loaded}
+            error={listError}
+            onRetry={retryList}
             total={total}
             page={page}
             size={size}
@@ -829,6 +858,8 @@ export default function AssetsPage() {
 function AssetCard({
   cols,
   loaded,
+  error,
+  onRetry,
   total,
   page,
   size,
@@ -841,6 +872,8 @@ function AssetCard({
 }: {
   cols: string[];
   loaded: boolean;
+  error: Error | null;
+  onRetry: () => void;
   total: number;
   page: number;
   size: number;
@@ -886,7 +919,7 @@ function AssetCard({
             ) : (
               <TableRow>
                 <TableCell colSpan={cols.length} className="py-12 text-center text-sm text-muted-foreground">
-                  {loaded ? t("No data.") : t("Loading…")}
+                  {error ? <ReadErrorNotice error={error} onRetry={onRetry} /> : loaded ? t("No data.") : t("Loading…")}
                 </TableCell>
               </TableRow>
             )}

@@ -6,6 +6,7 @@ import { type UseMutationResult, useMutation, useQuery, useQueryClient } from "@
 import { AlertCircleIcon, CheckCircle2Icon, DownloadIcon, PlugZapIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,7 +20,6 @@ import { api } from "@/lib/api";
 import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
-import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { SSProject, SSTask } from "@/lib/types";
 
 import { type Dimension, initialSyncWorkbenchState, syncWorkbenchReducer } from "./_state/sync-workbench.reducer";
@@ -89,6 +89,7 @@ function ScopeSentryPanel() {
         ready={statusFresh}
         status={status}
         loading={loadingStatus}
+        error={statusQuery.isError && !status ? statusQuery.error : null}
         onRefresh={() => void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true })}
         onChanged={() => {
           void refreshQueries(queryClient, { queryKey: queryKeys.ssStatus(), exact: true });
@@ -115,12 +116,14 @@ function DataSourceCard({
   ready,
   status,
   loading,
+  error,
   onChanged,
   onRefresh,
 }: {
   ready: boolean;
   status: SSStatus | null;
   loading: boolean;
+  error: Error | null;
   onChanged: () => void;
   onRefresh: () => void;
 }) {
@@ -151,7 +154,10 @@ function DataSourceCard({
   });
 
   const busy = createMutation.isPending || saveMutation.isPending;
-  const create = () => createMutation.mutate();
+  const create = () => {
+    if (!ready) return;
+    createMutation.mutate();
+  };
   const save = () => {
     if (!ready) return;
     if (!url.trim()) return toast.error(t("Please enter the MCP URL"));
@@ -163,19 +169,25 @@ function DataSourceCard({
       <CardHeader className="flex flex-row items-center justify-between">
         <CardTitle className="flex items-center gap-2 text-base">
           <PlugZapIcon className="size-4" /> {t("Data source status")}
-          <StatusBadge status={status} loading={loading} />
+          <StatusBadge status={status} loading={loading} failed={!!error} />
         </CardTitle>
         <Button variant="ghost" size="sm" onClick={onRefresh} disabled={loading}>
           <RefreshCwIcon className={loading ? "size-4 animate-spin" : "size-4"} /> {t("Refresh")}
         </Button>
       </CardHeader>
       <CardContent className="space-y-3">
-        {!status?.exists ? (
+        {!status ? (
+          error ? (
+            <ReadErrorNotice error={error} onRetry={onRefresh} />
+          ) : (
+            <p className="text-muted-foreground text-sm">{t("Loading…")}</p>
+          )
+        ) : !status.exists ? (
           <div className="flex items-center justify-between gap-4">
             <p className="text-muted-foreground text-sm">
               {t("No ScopeSentry data source yet. Creating one adds a placeholder MCP (empty URL/key, disabled).")}
             </p>
-            <Button onClick={create} disabled={busy}>
+            <Button onClick={create} disabled={busy || !ready}>
               {t("Create data source")}
             </Button>
           </div>
@@ -223,7 +235,8 @@ function DataSourceCard({
   );
 }
 
-function StatusBadge({ status, loading }: { status: SSStatus | null; loading: boolean }) {
+function StatusBadge({ status, loading, failed }: { status: SSStatus | null; loading: boolean; failed: boolean }) {
+  if (failed && !loading) return <Badge variant="destructive">{t("Failed")}</Badge>;
   if (loading || !status) return <Badge variant="secondary">{t("Checking…")}</Badge>;
   if (!status.exists) return <Badge variant="destructive">{t("Not created")}</Badge>;
   if (!status.configured) return <Badge variant="outline">{t("Not configured")}</Badge>;
@@ -276,7 +289,6 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
   const projects = projectsQuery.data ?? [];
   const tasks = tasksQuery.data ?? [];
   const listQuery = dimension === "project" ? projectsQuery : tasksQuery;
-  useQueryErrorToast(listQuery, (message) => t("Failed to load the list: {error}", { error: message }));
   const listReady = listQuery.isSuccess && !listQuery.isPlaceholderData && !listQuery.isFetching;
   const loading = listQuery.isFetching;
   const load = () => {
@@ -318,6 +330,15 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
         <TableRow>
           <TableCell colSpan={4} className="py-8 text-center text-muted-foreground text-sm">
             {t("Loading…")}
+          </TableCell>
+        </TableRow>
+      );
+    }
+    if (listQuery.isError && !listQuery.data) {
+      return (
+        <TableRow>
+          <TableCell colSpan={4} className="py-8">
+            <ReadErrorNotice error={listQuery.error} onRetry={load} />
           </TableCell>
         </TableRow>
       );
