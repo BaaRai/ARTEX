@@ -156,10 +156,6 @@ services:
       # read-only, at the SAME host path, so the runner can resolve the real
       # (symlink-followed) source and prove it stays inside the root. Example:
       # - /srv/kb:/srv/kb:ro
-      # O6 CA lens: captureCADirHost stats the CONTAINER mirror of the CA dir
-      # (the resolved host path is a Windows path the Linux runner cannot stat);
-      # the worker bind still uses the host path — the daemon resolves that side.
-      - ./data/traffic:/app/data/traffic:ro
     environment:
       DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
@@ -191,7 +187,6 @@ services:
       # targets directly).
       ARTEX_CAPTURE_UPSTREAM: ${ARTEX_CAPTURE_UPSTREAM-artex:8788}
       ARTEX_CAPTURE_NET: ${ARTEX_CAPTURE_NET:-capture-net}
-      ARTEX_MAIN_NET: _default
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
       interval: 5s

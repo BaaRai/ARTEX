@@ -32,12 +32,6 @@ type EgressProxy struct {
 	httpServer *http.Server
 	httpLn     net.Listener
 	socksLn    net.Listener
-
-	// captureUpstream chains every pinned dial through a parent HTTP proxy
-	// (the panel's MITM capture lane, O6): worker traffic then keeps landing
-	// in the global traffic store instead of bypassing it behind the sidecar.
-	// Empty = direct dials, the pre-chain behaviour.
-	captureUpstream string
 }
 
 // CaptureChain chains an egress proxy to the traffic recording proxy. The
@@ -143,24 +137,6 @@ func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
 	return ep
 }
 
-// SetCaptureUpstream points every lane at a parent HTTP proxy for tunneling
-// (host:port). Capture is best-effort: a parent that fails the CONNECT falls
-// back to the direct pinned dial (audited as "tunnel-fallback"), so a dead or
-// restarted panel never stalls worker traffic.
-func (p *EgressProxy) SetCaptureUpstream(addr string) {
-	p.captureUpstream = strings.TrimSpace(addr)
-	if p.Policy == nil {
-		return
-	}
-	if p.captureUpstream == "" {
-		p.Policy.Tunnel = nil
-		return
-	}
-	p.Policy.Tunnel = func(ctx context.Context, host string, port int) (net.Conn, error) {
-		return p.tunnelViaUpstream(ctx, host, port)
-	}
-}
-
 // ServeHTTP handles both HTTP CONNECT tunnels and plain HTTP proxy requests.
 func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
@@ -168,75 +144,6 @@ func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.handlePlainHTTP(w, r)
-}
-
-// tunnelViaUpstream opens CONNECT host:port against the parent proxy and
-// returns the tunnelled conn. Any pre-buffered bytes after the response head
-// stay readable through the returned wrapper.
-func (p *EgressProxy) tunnelViaUpstream(ctx context.Context, host string, port int) (net.Conn, error) {
-	d := net.Dialer{Timeout: 10 * time.Second}
-	c, err := d.DialContext(ctx, "tcp", p.captureUpstream)
-	if err != nil {
-		return nil, err
-	}
-	target := net.JoinHostPort(host, strconv.Itoa(port))
-	if _, err := io.WriteString(c, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n"); err != nil {
-		_ = c.Close()
-		return nil, err
-	}
-	br := bufio.NewReader(c)
-	// Manual head parse: http.ReadResponse hands back a Body that blocks until
-	// the tunnel moves bytes (C1 deadlock on the happy path) — only the status
-	// line matters here, and every byte past it belongs to the payload.
-	line, err := br.ReadString('\n')
-	if err != nil {
-		_ = c.Close()
-		return nil, err
-	}
-	fields := strings.SplitN(strings.TrimRight(line, "\r\n"), " ", 3)
-	if len(fields) < 2 {
-		_ = c.Close()
-		return nil, fmt.Errorf("parent CONNECT %s: bad status line %q", target, line)
-	}
-	// Consume the remaining head lines INCLUDING the trailing blank one: any
-	// byte left here would be the first thing the tunnelled protocol reads and
-	// corrupt its first line (audit C1 follow-up — the empty first line was
-	// surfacing as "malformed HTTP response").
-	for {
-		h, herr := br.ReadString('\n')
-		if herr != nil || h == "\r\n" || h == "\n" {
-			break
-		}
-	}
-	if fields[1] != "200" {
-		reason := ""
-		if len(fields) > 2 {
-			reason = strings.TrimSpace(fields[2])
-		}
-		_ = c.Close()
-		return nil, fmt.Errorf("parent CONNECT %s replied %s %s", target, fields[1], reason)
-	}
-	return &prependConn{Conn: c, r: io.MultiReader(br, c)}, nil
-}
-
-// prependConn serves buffered bytes (the parent's head reader) before the
-// raw conn — Write goes straight to the conn.
-type prependConn struct {
-	net.Conn
-	r io.Reader
-}
-
-func (c *prependConn) Read(p []byte) (int, error) { return c.r.Read(p) }
-
-// halfCloser lets the relay finish one direction without tearing the whole
-// conn down (N2): the tunnel wrapper forwards it to the underlying TCP conn.
-type halfCloser interface{ CloseWrite() error }
-
-func (c *prependConn) CloseWrite() error {
-	if hw, ok := c.Conn.(halfCloser); ok {
-		return hw.CloseWrite()
-	}
-	return nil
 }
 
 func splitHostPortDefault(raw string, defaultPort int) (string, int, error) {
@@ -462,15 +369,15 @@ func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn)
 	go func() {
 		defer wg.Done()
 		c2u, _ = io.Copy(upstream, clientBuf)
-		if hw, ok := upstream.(halfCloser); ok {
-			_ = hw.CloseWrite()
+		if tc, ok := upstream.(interface{ CloseWrite() error }); ok {
+			_ = tc.CloseWrite()
 		}
 	}()
 	go func() {
 		defer wg.Done()
 		u2c, _ = io.Copy(client, upstream)
-		if hw, ok := client.(halfCloser); ok {
-			_ = hw.CloseWrite()
+		if tc, ok := client.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
 		}
 	}()
 	wg.Wait()

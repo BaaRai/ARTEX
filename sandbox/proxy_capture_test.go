@@ -24,107 +24,6 @@ import (
 	"time"
 )
 
-// O6 capture chain: with a capture upstream set, every lane tunnels through
-// the parent proxy (the panel MITM lane), so worker traffic keeps landing in
-// the global traffic store; a dead parent falls back to the direct dial —
-// capture is best-effort, the policy decision already happened.
-func TestEgressProxyCaptureUpstreamChainsAndFallsBack(t *testing.T) {
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "hello-capture")
-	}))
-	defer target.Close()
-	_, tPort, err := net.SplitHostPort(target.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	parentCalls := 0
-	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect {
-			http.Error(w, "only CONNECT here", http.StatusMethodNotAllowed)
-			return
-		}
-		parentCalls++
-		hj, ok := w.(http.Hijacker)
-		if !ok {
-			t.Error("parent hijack unsupported")
-			return
-		}
-		clientConn, _, herr := hj.Hijack()
-		if herr != nil {
-			return
-		}
-		defer clientConn.Close()
-		// Dial the LOOPBACK port of the target, not its name: the test process
-		// cannot resolve target.test, and a 502 here used to let the fallback
-		// path pass while the tunnel itself stayed unexercised (audit I4).
-		_, tPortFromHost, derr := net.SplitHostPort(r.Host)
-		if derr != nil {
-			tPortFromHost = tPort
-		}
-		up, uerr := net.Dial("tcp", "127.0.0.1:"+tPortFromHost)
-		if uerr != nil {
-			_, _ = io.WriteString(clientConn, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
-			return
-		}
-		defer up.Close()
-		_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
-		done := make(chan struct{}, 2)
-		go func() { _, _ = io.Copy(up, clientConn); done <- struct{}{} }()
-		go func() { _, _ = io.Copy(clientConn, up); done <- struct{}{} }()
-		<-done
-	}))
-	defer parent.Close()
-
-	logger := NewEgressLogger("task-cap", filepath.Join(t.TempDir(), "egress.jsonl"), io.Discard)
-	defer logger.Close() // the fd would otherwise pin TempDir on Windows (audit I2)
-	pol, err := NewEgressPolicy("task-cap", []string{"target.test"}, []string{"127.0.0.1/32"}, logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pol.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
-		if host == "target.test" {
-			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
-		}
-		return nil, errors.New("nxdomain")
-	}
-
-	ep := NewEgressProxy(pol)
-	ep.SetCaptureUpstream(parent.Listener.Addr().String())
-	httpLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer httpLn.Close()
-	go func() { _ = ep.httpServer.Serve(httpLn) }()
-
-	proxyURL, _ := url.Parse("http://" + httpLn.Addr().String())
-	cl := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
-
-	// Chained lane: the request must transite the parent tunnel.
-	resp, err := cl.Get("http://target.test:" + tPort + "/x")
-	if err != nil {
-		t.Fatalf("chained HTTP via sidecar+parent failed: %v", err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if string(body) != "hello-capture" || parentCalls != 1 {
-		t.Fatalf("chained lane: body=%q parentCalls=%d (want hello-capture/1)", body, parentCalls)
-	}
-
-	// Dead parent: fallback keeps the lane alive without new parent calls.
-	ep.SetCaptureUpstream("127.0.0.1:1")
-	resp2, err := cl.Get("http://target.test:" + tPort + "/y")
-	if err != nil {
-		t.Fatalf("fallback lane failed: %v", err)
-	}
-	body2, _ := io.ReadAll(resp2.Body)
-	resp2.Body.Close()
-	if string(body2) != "hello-capture" || parentCalls != 1 {
-		t.Fatalf("fallback lane: body=%q parentCalls=%d (want hello-capture/1)", body2, parentCalls)
-	}
-}
-
 // fakeRecorder stands in for the recording proxy: it records each request
 // (CONNECT target or absolute URL, with its Proxy-Authorization) and, like
 // the real one for a marked connection, opens every upstream connection
@@ -135,6 +34,66 @@ type fakeRecorder struct {
 	mu     sync.Mutex
 	seen   []string
 	auth   []string
+}
+
+func (f *fakeRecorder) log(what, auth string) {
+	f.mu.Lock()
+	f.seen = append(f.seen, what)
+	f.auth = append(f.auth, auth)
+	f.mu.Unlock()
+}
+
+func (f *fakeRecorder) requests() ([]string, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.seen...), append([]string(nil), f.auth...)
+}
+
+func (f *fakeRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodConnect {
+		f.log("CONNECT "+r.Host, r.Header.Get("Proxy-Authorization"))
+		up, err := net.Dial("tcp", f.direct)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer up.Close()
+		fmt.Fprintf(up, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", r.Host, r.Host)
+		br := bufio.NewReader(up)
+		resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+		if err != nil || resp.StatusCode != http.StatusOK {
+			code := http.StatusBadGateway
+			if resp != nil {
+				code = resp.StatusCode
+			}
+			http.Error(w, "direct leg refused", code)
+			return
+		}
+		c, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		relayBidirectional(c, buf, &bufferedConn{Conn: up, r: br})
+		return
+	}
+	f.log(r.Method+" "+r.URL.Host+r.URL.RequestURI(), r.Header.Get("Proxy-Authorization"))
+	du, _ := url.Parse("http://" + f.direct)
+	out := r.Clone(r.Context())
+	out.RequestURI = ""
+	out.Header.Del("Proxy-Authorization")
+	resp, err := (&http.Transport{Proxy: http.ProxyURL(du), DisableKeepAlives: true}).RoundTrip(out)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	for k, v := range resp.Header {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 // testCaptureToken is the capture token of the test chains.
@@ -478,63 +437,4 @@ func TestCaptureMarkerPasswordTaskID(t *testing.T) {
 	if got := c.markerPassword(); got != "3129:tok" {
 		t.Fatalf("invalid task id: marker password = %q, want 3129:tok", got)
 	}
-}
-func (f *fakeRecorder) log(what, auth string) {
-	f.mu.Lock()
-	f.seen = append(f.seen, what)
-	f.auth = append(f.auth, auth)
-	f.mu.Unlock()
-}
-
-func (f *fakeRecorder) requests() ([]string, []string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.seen...), append([]string(nil), f.auth...)
-}
-
-func (f *fakeRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodConnect {
-		f.log("CONNECT "+r.Host, r.Header.Get("Proxy-Authorization"))
-		up, err := net.Dial("tcp", f.direct)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		defer up.Close()
-		fmt.Fprintf(up, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", r.Host, r.Host)
-		br := bufio.NewReader(up)
-		resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
-		if err != nil || resp.StatusCode != http.StatusOK {
-			code := http.StatusBadGateway
-			if resp != nil {
-				code = resp.StatusCode
-			}
-			http.Error(w, "direct leg refused", code)
-			return
-		}
-		c, buf, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			return
-		}
-		defer c.Close()
-		_, _ = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
-		relayBidirectional(c, buf, &bufferedConn{Conn: up, r: br})
-		return
-	}
-	f.log(r.Method+" "+r.URL.Host+r.URL.RequestURI(), r.Header.Get("Proxy-Authorization"))
-	du, _ := url.Parse("http://" + f.direct)
-	out := r.Clone(r.Context())
-	out.RequestURI = ""
-	out.Header.Del("Proxy-Authorization")
-	resp, err := (&http.Transport{Proxy: http.ProxyURL(du), DisableKeepAlives: true}).RoundTrip(out)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	defer resp.Body.Close()
-	for k, v := range resp.Header {
-		w.Header()[k] = v
-	}
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
 }

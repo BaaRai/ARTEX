@@ -65,7 +65,6 @@ type DockerConfig struct {
 	// The worker runs as uid 10001, so it needs this supplementary group to open
 	// the device. 0 adds no group.
 	WorkerKVMGID int
-	MainNet      string
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -1086,82 +1085,6 @@ func scopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
 	return b.String()
 }
 
-// probeNetwork checks a network EXISTS without creating it (audit I3): a wrong
-// ARTEX_MAIN_NET must degrade the capture chain to direct dials, never fail
-// task provisioning with a 404.
-func (b *DockerBackend) probeNetwork(ctx context.Context, name string) error {
-	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks/"+url.PathEscape(name), nil)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("network %s: HTTP %d", name, resp.StatusCode)
-	}
-	return nil
-}
-
-// captureChainKey folds the O6 capture-chain settings into the sidecar
-// recreate fingerprint, so changing MainNet/CaptureUpstream rebuilds sidecars
-// instead of leaving them chained through stale config. Empty when the chain
-// is off (the key then adds nothing and old behaviour is byte-identical).
-func captureChainKey(mainNet, upstream string) string {
-	mainNet, upstream = strings.TrimSpace(mainNet), strings.TrimSpace(upstream)
-	if mainNet == "" || upstream == "" {
-		return ""
-	}
-	return "|cap=" + mainNet + "," + upstream
-}
-
-// captureUpstreamEnv renders the optional sidecar env for the capture chain;
-// an unset upstream keeps the variable empty and the sidecar dials direct.
-func captureUpstreamEnv(upstream string) string {
-	return "ARTEX_CAPTURE_UPSTREAM=" + strings.TrimSpace(upstream)
-}
-
-// captureCADirHost derives the HOST path of the panel's mitmproxy CA directory
-// from the workspace root (compose layout puts <host>/data/traffic/_ca right
-// next to <host>/data/tasks). Returns "" when the chain is off or the bundle
-// is not there yet — the worker then keeps plain system-CAS behaviour.
-//
-// Two lenses, because the runner outlives its own filesystem assumptions:
-//   - the RESOLVED host root (mount inspect) feeds the path that goes into the
-//     worker bind — the Docker daemon resolves that side on the host;
-//   - the existence check runs against the CONTAINER mirror
-//     (<WorkspaceRoot>/../traffic/_ca): inside the runner container the resolved
-//     host path is e.g. "C:\Users\...\data\tasks" — a Windows path os.Stat cannot
-//     see — while ./data/traffic is mounted read-only at /app/data/traffic.
-//
-// Measured failure this fixes: relative ARTEX_HOST_WORKSPACE_ROOT + no traffic
-// mount => silent "" => worker-24 born without /artex-ca => every curl died on
-// "(77) error setting certificate file".
-func (b *DockerBackend) captureCADirHost(ctx context.Context) string {
-	if strings.TrimSpace(b.cfg.MainNet) == "" || strings.TrimSpace(b.cfg.CaptureUpstream) == "" {
-		return ""
-	}
-	root := b.resolveHostWorkspaceRoot(ctx)
-	if strings.TrimSpace(root) == "" {
-		return ""
-	}
-	// The resolved host path can be WINDOWS-shaped ("C:\Users\...\data\tasks")
-	// while this process runs on Linux, where filepath only splits on "/":
-	// Dir("C:\a\b") == "." and the join silently degraded to the RELATIVE
-	// "traffic/_ca", which dockerd rejected as a volume name. Normalize before
-	// touching it — forward-slash Windows paths are valid bind sources.
-	rootFs := strings.ReplaceAll(root, `\`, `/`)
-	dir := filepath.Join(filepath.Dir(strings.TrimRight(rootFs, `/`)), "traffic", "_ca")
-	if st, err := os.Stat(dir); err == nil && st.IsDir() {
-		return dir
-	}
-	if mirror := strings.TrimSpace(b.cfg.WorkspaceRoot); mirror != "" {
-		mirrorDir := filepath.Join(filepath.Dir(strings.TrimRight(mirror, `/\`)), "traffic", "_ca")
-		if st, err := os.Stat(mirrorDir); err == nil && st.IsDir() {
-			return dir // bind by HOST path; the mirror only proved existence
-		}
-	}
-	return ""
-}
-
 func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*taskContainers, error) {
 	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil)
 }
@@ -1222,7 +1145,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// Capture off keeps the fingerprint of before, so the proxy of a task
 	// that never turns capture on is not recreated. A new capture token (the
 	// panel restarted) recreates a chained proxy, which holds the old one.
-	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules) + captureChainKey(b.cfg.MainNet, b.cfg.CaptureUpstream)
+	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
@@ -1320,21 +1243,6 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				EnvCaptureToken+"="+tc.captureToken,
 				fmt.Sprintf("ARTEX_CAPTURE_DIRECT_PORT=%d", DefaultCaptureDirectPort))
 		}
-		// CAIXA-6/O6 topology: with the capture chain on, the sidecar's default
-		// route MUST exit through the PANEL network — egress-net alone was pinned
-		// to a WAN exit that could not reach every customer CDN, and attaching
-		// MainNet later would not move the default route. The worker keeps
-		// reaching the sidecar over the task network (secondary attach below).
-		// Probed, never created (I3): a wrong MainNet degrades the chain, it
-		// does not kill task provisioning.
-		proxyNet := netName
-		if strings.TrimSpace(b.cfg.MainNet) != "" && strings.TrimSpace(b.cfg.CaptureUpstream) != "" {
-			if perr := b.probeNetwork(ctx, b.cfg.MainNet); perr != nil {
-				log.Printf("[runner] panel network %s unavailable (%v); sidecars stay on %s — capture chain off", b.cfg.MainNet, perr, netName)
-			} else {
-				proxyNet = b.cfg.MainNet
-			}
-		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
@@ -1351,7 +1259,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				"PidsLimit":      int64(128),
 				"Memory":         int64(256 << 20),
 				"NanoCpus":       int64(500_000_000),
-				"NetworkMode":    proxyNet,
+				"NetworkMode":    netName,
 				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
 			},
 		}
@@ -1387,24 +1295,6 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				return nil, err
 			}
 		}
-		// Created on the panel network (capture chain)? The task network then
-		// joins as a secondary attach — it is where the worker resolves the
-		// sidecar by name.
-		if proxyNet != netName {
-			if err := b.connectNetwork(ctx, netName, pid); err != nil {
-				b.removeContainer(ctx, pid)
-				return nil, err
-			}
-		}
-		// O6 capture chain: join the panel network so the sidecar resolves the
-		// parent MITM proxy by DNS. Best-effort — a failure only turns capture
-		// chaining off for this sidecar (it keeps dialing direct). Skipped when
-		// MainNet is already the creation network above.
-		if proxyNet != b.cfg.MainNet && strings.TrimSpace(b.cfg.MainNet) != "" && strings.TrimSpace(b.cfg.CaptureUpstream) != "" {
-			if err := b.connectNetwork(ctx, b.cfg.MainNet, pid); err != nil {
-				log.Printf("[runner] sidecar %s could not join %s; capture chain stays off: %v", proxyName, b.cfg.MainNet, err)
-			}
-		}
 		if err := b.startContainer(ctx, pid); err != nil {
 			b.removeContainer(ctx, pid)
 			return nil, err
@@ -1428,38 +1318,6 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		}
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
-		workerEnv := []string{
-			"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-			"HOME=/home/exec",
-			"LANG=C.UTF-8",
-			"TERM=xterm",
-			"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix,
-			"PYTHONDONTWRITEBYTECODE=1",
-			"PYTHONNOUSERSITE=1",
-			"HTTP_PROXY=" + proxyURL,
-			"HTTPS_PROXY=" + proxyURL,
-			"ALL_PROXY=" + socksURL,
-			"NO_PROXY=localhost,127.0.0.1",
-			"http_proxy=" + proxyURL,
-			"https_proxy=" + proxyURL,
-			"all_proxy=" + socksURL,
-			"no_proxy=localhost,127.0.0.1",
-		}
-		workerBinds := []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"}
-		// O6 capture chain: the parent MITM proxy RE-SIGNS every TLS session,
-		// so the toolchain inside the worker must trust the panel CA bundle or
-		// every HTTPS call dies on verification (measured: curl 60 without it).
-		if caDir := b.captureCADirHost(ctx); caDir != "" {
-			workerBinds = append(workerBinds, caDir+":/artex-ca:ro")
-			workerEnv = append(workerEnv,
-				"SSL_CERT_FILE=/artex-ca/full-ca-bundle.pem",
-				"CURL_CA_BUNDLE=/artex-ca/full-ca-bundle.pem",
-				"REQUESTS_CA_BUNDLE=/artex-ca/full-ca-bundle.pem",
-				"NODE_EXTRA_CA_CERTS=/artex-ca/mitmproxy-ca-cert.pem",
-			)
-		} else if strings.TrimSpace(b.cfg.CaptureUpstream) != "" {
-			log.Printf("[runner] capture chain on but %s not found; worker keeps system CAs (re-signed TLS may fail verification)", b.cfg.HostWorkspaceRoot)
-		}
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},

@@ -55,8 +55,6 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | LLM streaming | `ARTEX_LLM_STREAM` (`false`/`0`/`off` switches providers to non-streaming; streaming is the default) | `agent/provider.go` |
 | Egress audit log path | `ARTEX_EGRESS_LOG_PATH` (JSONL audit log for `artex-egress-proxy`; task sidecars set `/audit/egress.jsonl` inside the sandbox) | `cmd/artex-egress-proxy/main.go` |
 | Shared-browser binary | `ARTEX_BROWSER_EXECUTABLE` (explicit Chromium executable for the shared browser lane; unset = newest found on the system) | `server/sharedbrowser.go` |
-| Sandbox capture chain (panel net) | `ARTEX_MAIN_NET` (network shared with the panel container so sidecars resolve its DNS name; set by both compose presets) | `sandbox/docker.go` |
-| Sandbox capture chain (parent proxy) | `ARTEX_CAPTURE_UPSTREAM` (e.g. `artex:8788`: sidecars tunnel every dial through the panel MITM proxy so worker traffic keeps landing in the traffic store; fallback to direct dials when the parent is down) | `cmd/artex-egress-proxy/main.go` |
 
 Agent profiles, providers, notifications and other runtime settings live in the database
 and are edited in **System → LLM / Settings / Notify**, not in `config.json`.
