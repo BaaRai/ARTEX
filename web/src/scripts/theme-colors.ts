@@ -7,7 +7,7 @@ export function readThemeColors(css: string, preset?: string): { light: string; 
 
   parse(css).walkDecls("--primary", (declaration) => {
     const rule = declaration.parent;
-    if (rule?.type !== "rule") return;
+    if (rule?.type !== "rule" || rule.parent?.type !== "root") return;
 
     if (rule.selectors.includes(light)) primary.light = declaration.value.trim();
     if (rule.selectors.includes(dark)) primary.dark = declaration.value.trim();

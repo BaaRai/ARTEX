@@ -28,6 +28,21 @@ test("a missing dark color cannot come from another rule or preset", () => {
   assert.deepEqual(readThemeColors(css, "ocean"), { light: "#fff", dark: "" });
 });
 
+test("print rules cannot override a top-level color or supply a missing one", () => {
+  const css = `
+    :root { --primary: #fff; }
+    .dark:root[data-theme-preset="ocean"] { --primary: #111; }
+    @media print {
+      :root { --primary: black; }
+      .dark { --primary: white; }
+      :root[data-theme-preset="ocean"] { --primary: red; }
+      .dark:root[data-theme-preset="ocean"] { --primary: green; }
+    }
+  `;
+  assert.deepEqual(readThemeColors(css), { light: "#fff", dark: "" });
+  assert.deepEqual(readThemeColors(css, "ocean"), { light: "", dark: "#111" });
+});
+
 test("the default colors come from the global :root and .dark rules", () => {
   const css = `
     :root { --primary: oklch(0.205 0 0); }
