@@ -32,10 +32,10 @@ var moneyParamRe = regexp.MustCompile(`(?i)^(amount|value|price|quantity|qty|tot
 //   - No numeric amount-like parameter -> inconclusive with ZERO requests.
 //   - CleanReplay next; unstable baseline -> inconclusive (probes skipped).
 //   - Every amount-like query param (sorted) and the first two form fields
-//     with a NUMERIC value are perturbed: doubled first, then zeroed, cut to
-//     the moneyProbeCap.
-//   - confirmed when a probe response contains the perturbed value verbatim:
-//     the application tracks the mutated number (echo or derived total).
+//     with a NUMERIC value are perturbed (doubled), cut to the moneyProbeCap.
+//   - confirmed when a probe response contains the perturbed value as a
+//     number that the stable baseline body does not: the application tracks
+//     the mutated number (echo or derived total).
 //   - inert bodies across all probes -> refuted; no numeric amount-like
 //     parameter -> inconclusive (nothing to probe).
 //
@@ -56,7 +56,7 @@ func ValidateMoney(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 		return res
 	}
 
-	stable, ev := CleanReplay(ctx, c, snap)
+	base, stable, ev := cleanReplay(ctx, c, snap)
 	res.Stable = stable
 	res.Evidence = append(res.Evidence, ev...)
 	if !stable {
@@ -84,7 +84,9 @@ func ValidateMoney(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 			}
 			return res // inconclusive: transport/hang carries no money signal
 		}
-		if tracksMoneyNumber(string(cap.Body), p.wantF) {
+		// A number the stable baseline already shows ("limit":20) is not the
+		// application tracking our perturbation.
+		if tracksMoneyNumber(string(cap.Body), p.wantF) && !tracksMoneyNumber(string(base.Body), p.wantF) {
 			res.Outcome = Confirmed
 			res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s: response tracks the perturbed value (%d bytes body)", p.label, len(cap.Body)))
 			return res
@@ -125,7 +127,7 @@ func tracksMoneyNumber(body string, want float64) bool {
 	return false
 }
 
-// buildMoneyProbes doubles then zeroes every numeric amount-like param
+// buildMoneyProbes doubles every numeric amount-like param
 // (query sorted, then the first two form fields), cut to the hard cap.
 func buildMoneyProbes(snap Snapshot) []moneyProbe {
 	u, err := url.Parse(snap.URL)
@@ -146,16 +148,13 @@ func buildMoneyProbes(snap Snapshot) []moneyProbe {
 		if cerr != nil {
 			return // numeric perturbation only; prose values carry no arithmetic
 		}
-		// Reviewer R2: amount=0 would double to the SAME bare "0" probe — drop
-		// the duplicate instead of burning cap slots on identical draws.
+		// Doubled only: a zeroed amount "matches" any standalone 0 (an error
+		// count, the balance on a rejection page) and proves nothing.
 		type pert struct {
 			s string
 			f float64
 		}
 		perts := []pert{{strconv.FormatFloat(f*2, 'f', -1, 64), f * 2}}
-		if f != 0 {
-			perts = append(perts, pert{"0", 0})
-		}
 		for _, pr := range perts {
 			q := cloneValues(query_)
 			var fv url.Values
