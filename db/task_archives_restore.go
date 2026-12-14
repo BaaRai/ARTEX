@@ -91,6 +91,24 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	if !bytes.Equal(current, snapshot.Tables["task_dreamer_state"]) {
 		return fmt.Errorf("%w: Dreamer settings changed during archive", ErrTaskArchiveState)
 	}
+	currentTraps, _, err := queryArchiveRows(tx, `SELECT * FROM task_artifact_traps WHERE task_id=$1 ORDER BY sha256 FOR UPDATE`, taskID)
+	if err != nil {
+		return err
+	}
+	trapSnapshot := snapshot.Tables["task_artifact_traps"]
+	if len(trapSnapshot) == 0 {
+		trapSnapshot = json.RawMessage("[]")
+	}
+	if !bytes.Equal(currentTraps, trapSnapshot) {
+		return fmt.Errorf("%w: artifact traps changed during archive", ErrTaskArchiveState)
+	}
+	trapDelete, err := tx.Exec(`DELETE FROM task_artifact_traps WHERE task_id=$1`, taskID)
+	if err != nil {
+		return err
+	}
+	if n, err := trapDelete.RowsAffected(); err != nil || n != snapshot.DataCounts["task_artifact_traps"] {
+		return fmt.Errorf("%w: task_artifact_traps changed during archive", ErrTaskArchiveState)
+	}
 	for _, table := range dreamerArchiveTables {
 		if len(snapshot.Tables[table]) == 0 {
 			return fmt.Errorf("%w: missing %s", ErrTaskArchiveFormatMismatch, table)
@@ -141,7 +159,6 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 		query string
 		args  []any
 	}{
-		{`DELETE FROM task_artifact_traps WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_relations WHERE task_id=$1 OR source_task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_asset_links WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_llm_profiles WHERE task_id=$1`, []any{taskID}},
