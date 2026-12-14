@@ -2,6 +2,38 @@ package db
 
 import "testing"
 
+func TestTargetObservationCannotOverwriteOperatorCredential(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("credential source precedence", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	input := TaskCredentialInput{Domain: "target.example", Username: "operator", Password: "declared-test-password", Source: TaskCredentialSourceUser}
+	if _, err := d.UpsertTaskCredential(task.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{TaskCredentialSourceTarget, TaskCredentialSourceAgent} {
+		got, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+			Domain: input.Domain, Username: input.Username, Password: "observed-test-password", Source: source, Note: "target observation",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Source != TaskCredentialSourceUser || got.Password != input.Password || got.Note != "" {
+			t.Fatalf("%s observation replaced operator credential: %+v", source, got)
+		}
+	}
+	input.Password = "operator-updated-test-password"
+	got, err := d.UpsertTaskCredential(task.ID, input)
+	if err != nil || got.Source != TaskCredentialSourceUser || got.Password != input.Password {
+		t.Fatalf("operator update = %+v, err=%v", got, err)
+	}
+}
 func TestTaskCredentialSource(t *testing.T) {
 	got, err := (TaskCredentialInput{Domain: "app.example", Username: "u", Password: "p", Source: TaskCredentialSourceTarget}).normalize()
 	if err != nil || got.Source != TaskCredentialSourceTarget {

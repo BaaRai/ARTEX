@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -103,10 +104,24 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 		    source   = EXCLUDED.source,
 		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
 		    updated_at = now()
+		WHERE task_credentials.source <> 'user' OR EXCLUDED.source = 'user'
+		   OR (EXCLUDED.source = 'agent' AND task_credentials.password = '')
 		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
 		taskID, in.Domain, in.Username, pass, in.Source, in.Note).
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
-	c.Password = in.Password
+	if errors.Is(err, sql.ErrNoRows) {
+		err = d.QueryRow(`SELECT id, task_id, domain, username, password, source, note, created_at, updated_at
+			FROM task_credentials WHERE task_id=$1 AND domain=$2 AND username=$3`,
+			taskID, in.Domain, in.Username).
+			Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+	}
+	if err == nil {
+		if c.Source == in.Source {
+			c.Password = in.Password
+		} else {
+			c.Password, err = openSecret(colCredPass, c.Password)
+		}
+	}
 	return c, err
 }
 
