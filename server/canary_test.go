@@ -84,6 +84,32 @@ func TestCanaryRotateRouteReturnsNewToken(t *testing.T) {
 	}
 }
 
+// A terminal task stops planting its token on the shared proxy; the token row
+// stays, so a resumed task's next bundle build re-plants the same token.
+func TestTerminalStatusDropsCanaryHook(t *testing.T) {
+	ctx := context.Background()
+	pg, task, s := testCanaryServer(t)
+	tok, _, err := pg.EnsureTaskCanary(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("EnsureTaskCanary: %v", err)
+	}
+	if err := s.m.SetTaskStatus(strconv.FormatInt(task.ID, 10), "done"); err != nil {
+		t.Fatalf("SetTaskStatus: %v", err)
+	}
+	var n int
+	if err := pg.QueryRow(`SELECT count(*) FROM traffic_tamper_hooks WHERE name=$1`, db.CanaryHookName(task.ID)).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("terminal task kept %d canary hook rows (err %v)", n, err)
+	}
+	again, _, err := pg.EnsureTaskCanary(ctx, task.ID)
+	if err != nil || again != tok {
+		t.Fatalf("re-plant = (%q, %v), want the same token %q", again, err, tok)
+	}
+	var enabled bool
+	if err := pg.QueryRow(`SELECT enabled FROM traffic_tamper_hooks WHERE name=$1`, db.CanaryHookName(task.ID)).Scan(&enabled); err != nil || !enabled {
+		t.Fatalf("re-planted hook enabled=%v err=%v; want enabled", enabled, err)
+	}
+}
+
 func TestCanaryRotateRouteErrors(t *testing.T) {
 	_, task, s := testCanaryServer(t)
 	cases := []struct {

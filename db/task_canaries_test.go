@@ -106,6 +106,38 @@ func TestTaskCanaryEnsureIdempotentAndDistinct(t *testing.T) {
 	}
 }
 
+// EnsureTaskCanary runs on every bundle build: it must not re-enable a hook the
+// operator switched off. Deleting the task removes its hook too (no FK
+// cascades it, and a leftover keeps planting the token on the shared proxy).
+func TestTaskCanaryKeepsOperatorToggleAndDiesWithTask(t *testing.T) {
+	ctx := context.Background()
+	d, a, _ := openCanaryTasks(t)
+	if _, _, err := d.EnsureTaskCanary(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	var hid int64
+	if err := d.QueryRow(`SELECT id FROM traffic_tamper_hooks WHERE name=$1`, CanaryHookName(a.ID)).Scan(&hid); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ToggleTrafficTamperHook(hid, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.EnsureTaskCanary(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	var enabled bool
+	if err := d.QueryRow(`SELECT enabled FROM traffic_tamper_hooks WHERE id=$1`, hid).Scan(&enabled); err != nil || enabled {
+		t.Fatalf("operator-disabled canary hook: enabled=%v err=%v; want it left disabled", enabled, err)
+	}
+	if err := d.DeleteTask(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM traffic_tamper_hooks WHERE name=$1`, CanaryHookName(a.ID)).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("deleted task left %d canary hook rows (err %v)", n, err)
+	}
+}
+
 func TestTaskCanaryRecordFindingMarksMatch(t *testing.T) {
 	ctx := context.Background()
 	d, a, b := openCanaryTasks(t)

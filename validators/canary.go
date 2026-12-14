@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/Autumn-27/artex/canary"
 )
 
 // CanarySpec describes a planted secret for the XBOW "canary-based" validator
@@ -27,6 +29,7 @@ type CanarySpec struct {
 // Pinned semantics (mirror the class validators in this package):
 //
 //   - no Token          => Inconclusive (nothing to check; ZERO requests sent);
+//   - unusable Token    => Inconclusive, ZERO requests (proxy prefix / too short);
 //   - unstable baseline => Inconclusive (a leak would be unattributable);
 //   - transport failure => Inconclusive;
 //   - token present     => Confirmed ("canary recovered" — the boundary leaked,
@@ -37,6 +40,13 @@ func ValidateCanary(ctx context.Context, c Client, snap Snapshot, spec CanarySpe
 	token := strings.TrimSpace(spec.Token)
 	if token == "" {
 		res.Evidence = append(res.Evidence, "no canary token declared")
+		return res
+	}
+	// The replay goes through the capture proxy, whose task hooks plant
+	// "<!-- axc-<16 hex> -->" into every HTML page: a token carrying that
+	// prefix, or shorter than a generated one, is "recovered" from any page.
+	if strings.Contains(token, canary.Prefix) || len(token) < len(canary.Prefix)+16 {
+		res.Evidence = append(res.Evidence, "canary token rejected: proxy-planted prefix or shorter than a real token")
 		return res
 	}
 
