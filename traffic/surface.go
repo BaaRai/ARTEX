@@ -268,10 +268,7 @@ func extractQueryParamNames(rawURL string, dst map[string]bool) {
 	if err != nil || u.RawQuery == "" {
 		return
 	}
-	vals, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return
-	}
+	vals, _ := url.ParseQuery(u.RawQuery)
 	for k := range vals {
 		addParamName(dst, k)
 	}
@@ -287,10 +284,9 @@ func extractBodyParamNames(contentType string, body []byte, dst map[string]bool)
 			}
 		}
 	case strings.Contains(contentType, "application/x-www-form-urlencoded"):
-		if vals, err := url.ParseQuery(string(body)); err == nil {
-			for k := range vals {
-				addParamName(dst, k)
-			}
+		vals, _ := url.ParseQuery(string(body))
+		for k := range vals {
+			addParamName(dst, k)
 		}
 	}
 }
