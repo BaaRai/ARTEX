@@ -86,7 +86,11 @@ func (d *DB) CostLedger(ctx context.Context, taskID string, since time.Time) ([]
 		}
 		if priced && pin != nil && pout != nil && pread != nil && pwr != nil {
 			r.Priced = true
-			r.EstCostUSD = float64(r.InputTokens)/1e6*(*pin) +
+			// InputTokens already includes both cached subsets (Norma's input +
+			// cache read + cache write), so only the fresh share bills at the
+			// input price — same rule as applyCostEur.
+			fresh := max(r.InputTokens-r.CacheRead-r.CacheWrite, 0)
+			r.EstCostUSD = float64(fresh)/1e6*(*pin) +
 				float64(r.OutputTokens)/1e6*(*pout) +
 				float64(r.CacheRead)/1e6*(*pread) +
 				float64(r.CacheWrite)/1e6*(*pwr)

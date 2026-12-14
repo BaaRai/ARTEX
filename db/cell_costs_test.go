@@ -118,7 +118,8 @@ func TestCellCostsAggregation(t *testing.T) {
 	// intent cell: exact token sums, IntentID, findings merge, exact priced cost.
 	wantCell := fmt.Sprintf("intent %d", nodeID)
 	got := byCell[wantCell]
-	wantCost := 6_000_000/1e6*0.30 + 700_000/1e6*1.20 + 50_000/1e6*0.006 + 70_000/1e6*0.375
+	// input_tokens includes the 120k cached tokens: only 5.88M bill as fresh input.
+	wantCost := 5_880_000/1e6*0.30 + 700_000/1e6*1.20 + 50_000/1e6*0.006 + 70_000/1e6*0.375
 	if got.IntentID != nodeID || got.Calls != 3 || got.InputTokens != 6_000_000 ||
 		got.OutputTokens != 700_000 || got.CacheRead != 50_000 || got.CacheWrite != 70_000 ||
 		math.Abs(got.EstCostUSD-wantCost) > 1e-9 || got.Findings != 1 {
