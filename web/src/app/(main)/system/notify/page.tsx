@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BellIcon, PlusIcon, SendIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -18,7 +19,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { NotificationChannel, NotificationFilter } from "@/lib/types";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
+import type { NotificationChannel, NotificationFilter, NotificationMeta } from "@/lib/types";
 
 import {
   CHANNEL_FIELDS,
@@ -53,44 +57,60 @@ function limitInvalid(raw: string, max: number): boolean {
 // they are split out because each stays readable on its own, whereas crammed into one file this page neared 1100 lines.
 export default function NotifyPage() {
   const [state, dispatch] = React.useReducer(notifyPageReducer, emptyForm("dingtalk"), initNotifyPageState);
-  const { meta, channels } = state;
   const [tab, setTab] = useQueryState("tab", "channels", ["channels", "deliveries"]);
 
   const { open, editing, form } = state.editor;
-  const saving = state.requests.save.pending;
-  const testing = state.requests.test.pending;
-
-  const globalSaving = state.requests.globalSave.pending;
   const { baseURL, digestMin, summaryMax, assetsMax } = state.globals;
 
-  const load = React.useCallback(() => {
-    api
-      .notifyMeta()
-      .then((m) => dispatch({ type: "metaLoaded", meta: m }))
-      .catch((e) => toast.error(t("Failed to load notification settings: {error}", { error: (e as Error).message })));
-    // The two render limits are not part of /notify/meta; they are only exposed through /api/settings.
-    api
-      .settings()
-      .then((s) =>
-        dispatch({
-          type: "globalsChanged",
-          patch: {
-            summaryMax: String(s.notify_summary_max_runes ?? ""),
-            assetsMax: String(s.notify_assets_max_shown ?? ""),
-          },
-        }),
-      )
-      .catch((e) => toast.error(t("Failed to load message limits: {error}", { error: (e as Error).message })));
-    // Channel-list load failures must be reported: failing silently would render as "no channels at all",
-    // and users would think their config was lost — scarier than a straight-up error.
-    api
-      .notifyChannels()
-      .then((channels) => dispatch({ type: "channelsLoaded", channels }))
-      .catch((e) => toast.error(t("Failed to load channels: {error}", { error: (e as Error).message })));
-  }, []);
+  const queryClient = useQueryClient();
+  const metaQuery = useQuery({ queryKey: queryKeys.notifyMeta(), queryFn: api.notifyMeta });
+  const meta = metaQuery.data ?? null;
+  const metaFresh = useFreshRead(queryKeys.notifyMeta());
+  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
+  const settingsFresh = useFreshRead(queryKeys.settings());
+  const { globalLoad } = state;
+  const globalsBase = React.useRef({ baseURL: "", digestMin: "", summaryMax: "", assetsMax: "" });
+  // Both reads are needed before the URL (including an intentional empty URL) can be safely submitted.
   React.useEffect(() => {
-    load();
-  }, [load]);
+    const m = metaQuery.data;
+    const s = settingsQuery.data;
+    if (globalLoad === "ready" || !metaFresh || !settingsFresh || !m || !s) return;
+    globalsBase.current = {
+      baseURL: m.public_base_url,
+      digestMin: String(m.digest_interval_min),
+      summaryMax: String(s.notify_summary_max_runes ?? ""),
+      assetsMax: String(s.notify_assets_max_shown ?? ""),
+    };
+    dispatch({ type: "globalsLoaded", meta: m, settings: s });
+  }, [globalLoad, metaFresh, settingsFresh, metaQuery.data, settingsQuery.data]);
+  const readFailed = (q: { isError: boolean; isFetchedAfterMount: boolean; isFetching: boolean }) =>
+    q.isError && q.isFetchedAfterMount && !q.isFetching;
+  const globalsFailed = readFailed(metaQuery) || readFailed(settingsQuery);
+  React.useEffect(() => {
+    if (globalLoad === "loading" && globalsFailed) dispatch({ type: "globalsLoadFailed" });
+  }, [globalLoad, globalsFailed]);
+  const retryGlobals = async () => {
+    await Promise.all([
+      refreshQueries(queryClient, { queryKey: queryKeys.notifyMeta() }),
+      refreshQueries(queryClient, { queryKey: queryKeys.settings() }),
+    ]);
+    dispatch({ type: "globalsRetried" });
+  };
+  // Channel-list load failures must be reported: failing silently would render as "no channels at all",
+  // and users would think their config was lost — scarier than a straight-up error.
+  const channelsQuery = useQuery({
+    queryKey: queryKeys.notifyChannels(),
+    queryFn: () => api.notifyChannels(),
+  });
+  const channels = channelsQuery.data ?? [];
+  const channelsRead = useReadState(queryKeys.notifyChannels());
+  const channelsFresh = channelsRead.fresh;
+
+  const reload = () => {
+    void refreshQueries(queryClient, { queryKey: queryKeys.notifyMeta() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.settings() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.notifyChannels() });
+  };
 
   const draft = React.useRef<ChannelForm | null>(null);
   React.useEffect(() => {
@@ -161,14 +181,39 @@ export default function NotifyPage() {
     };
   }
 
-  async function saveForm() {
+  const save = useMutation({
+    mutationFn: async ({
+      id,
+      payload,
+    }: {
+      id: number | null;
+      payload: Parameters<typeof api.notifyCreateChannel>[0];
+    }) => {
+      if (id !== null) await api.notifyUpdateChannel(id, payload);
+      else await api.notifyCreateChannel(payload);
+    },
+    onSuccess: (_, { id }) => {
+      toast.success(id !== null ? t("Saved") : t("Channel added"));
+      if (id === null) draft.current = null;
+      dispatch({ type: "editorOpenChanged", open: false });
+      reload();
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+    gcTime: 0,
+    onSettled: () => {
+      save.reset();
+    },
+  });
+
+  function saveForm() {
+    if (editing && !channelsFresh) return;
     if (!form.name.trim()) {
       toast.error(t("Please fill in a channel name"));
       return;
     }
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      const payload = {
+    save.mutate({
+      id: editing ? editing.id : null,
+      payload: {
         name: form.name.trim(),
         kind: form.kind,
         mode: form.mode,
@@ -176,45 +221,24 @@ export default function NotifyPage() {
         config: buildConfig(),
         filter: buildFilter(),
         rate_per_min: form.ratePerMin.trim() === "" ? undefined : Number(form.ratePerMin),
-      };
-      if (editing) {
-        await api.notifyUpdateChannel(editing.id, payload);
-        toast.success(t("Saved"));
-        dispatch({ type: "editorOpenChanged", open: false });
-      } else {
-        await api.notifyCreateChannel(payload);
-        toast.success(t("Channel added"));
-        draft.current = null;
-        dispatch({ type: "editorOpenChanged", open: false });
-      }
-      load();
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+      },
+    });
   }
 
-  async function testChannel() {
-    if (!editing) return;
-    dispatch({ type: "request/started", key: "test" });
-    try {
-      const r = await api.notifyTestChannel(editing.id);
-      toast.success(t("Test message sent ({ms} ms); check the group to confirm", { ms: r.latency_ms }));
-    } catch (e) {
-      // The backend relays the raw error returned by the channel verbatim — the only clue for debugging the config — so show it as-is.
-      toast.error(t("Test failed: {error}", { error: (e as Error).message }), { duration: 12000 });
-    } finally {
-      dispatch({ type: "request/finished", key: "test" });
-    }
-  }
+  const test = useMutation({
+    mutationFn: (id: number) => api.notifyTestChannel(id),
+    onSuccess: (r) => toast.success(t("Test message sent ({ms} ms); check the group to confirm", { ms: r.latency_ms })),
+    // The backend relays the raw error returned by the channel verbatim — the only clue for debugging the config — so show it as-is.
+    onError: (e) => toast.error(t("Test failed: {error}", { error: e.message }), { duration: 12000 }),
+  });
 
   async function removeChannel(ch: NotificationChannel) {
+    if (!channelsRead.seen) return;
     try {
       await api.notifyDeleteChannel(ch.id);
       toast.success(t("Deleted: {name}", { name: ch.name }));
       dispatch({ type: "editorOpenChanged", open: false });
-      load();
+      reload();
     } catch (e) {
       toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
     }
@@ -223,26 +247,40 @@ export default function NotifyPage() {
   async function toggleEnabled(ch: NotificationChannel) {
     try {
       await api.notifyUpdateChannel(ch.id, { enabled: !ch.enabled });
-      load();
+      reload();
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
     }
   }
 
-  async function toggleGlobal(on: boolean) {
-    dispatch({ type: "request/started", key: "globalSave" });
-    try {
-      await api.setSettings({ notify_enabled: on });
-      dispatch({ type: "pushToggled", enabled: on });
+  const toggleGlobal = useMutation({
+    mutationFn: (on: boolean) => api.setSettings({ notify_enabled: on }),
+    onSuccess: (_, on) => {
+      void writeQueryData<NotificationMeta>(queryClient, queryKeys.notifyMeta(), (m) => m && { ...m, enabled: on });
       toast.success(on ? t("Push enabled") : t("Push paused"));
-    } catch (e) {
-      toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "globalSave" });
-    }
-  }
+    },
+    onError: (e) => toast.error(t("Operation failed: {error}", { error: e.message })),
+  });
 
-  async function saveGlobal() {
+  const saveGlobal = useMutation({
+    mutationFn: (patch: Record<string, unknown>) => api.setSettings(patch),
+    onSuccess: (settings) => {
+      toast.success(t("Saved"));
+      const base = globalsBase.current;
+      globalsBase.current = {
+        baseURL: settings.notify_public_base_url ?? base.baseURL,
+        digestMin: String(settings.notify_digest_interval_min ?? base.digestMin),
+        summaryMax: String(settings.notify_summary_max_runes ?? base.summaryMax),
+        assetsMax: String(settings.notify_assets_max_shown ?? base.assetsMax),
+      };
+      dispatch({ type: "globalsSaved", settings });
+      reload();
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
+
+  function submitGlobal() {
+    if (globalDisabled) return;
     // Checked before anything is sent: the backend applies the fields of one PUT in order,
     // so a 400 on a limit would leave the URL and digest interval already saved.
     if (limitInvalid(summaryMax, SUMMARY_LIMIT_MAX)) {
@@ -253,22 +291,19 @@ export default function NotifyPage() {
       toast.error(t("Assets listed must be a whole number between 0 and {max}", { max: ASSETS_LIMIT_MAX }));
       return;
     }
-    dispatch({ type: "request/started", key: "globalSave" });
-    try {
-      const patch: Record<string, unknown> = { notify_public_base_url: baseURL.trim() };
-      const n = Number(digestMin);
-      if (Number.isFinite(n) && n > 0) patch.notify_digest_interval_min = n;
-      if (summaryMax.trim() !== "") patch.notify_summary_max_runes = Number(summaryMax);
-      if (assetsMax.trim() !== "") patch.notify_assets_max_shown = Number(assetsMax);
-      await api.setSettings(patch);
-      toast.success(t("Saved"));
-      load();
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "globalSave" });
-    }
+    const base = globalsBase.current;
+    const patch: Record<string, unknown> = {};
+    if (baseURL.trim() !== base.baseURL.trim()) patch.notify_public_base_url = baseURL.trim();
+    const n = Number(digestMin);
+    if (String(digestMin) !== base.digestMin && Number.isFinite(n) && n > 0) patch.notify_digest_interval_min = n;
+    if (summaryMax !== base.summaryMax && summaryMax.trim() !== "") patch.notify_summary_max_runes = Number(summaryMax);
+    if (assetsMax !== base.assetsMax && assetsMax.trim() !== "") patch.notify_assets_max_shown = Number(assetsMax);
+    if (Object.keys(patch).length === 0) return;
+    saveGlobal.mutate(patch);
   }
+
+  const globalSaving = toggleGlobal.isPending || saveGlobal.isPending;
+  const globalDisabled = globalLoad !== "ready" || globalSaving;
 
   const fields = CHANNEL_FIELDS[form.kind] ?? [];
   const secretKeys = new Set(meta?.kinds.find((k) => k.kind === form.kind)?.secret_keys ?? []);
@@ -293,7 +328,7 @@ export default function NotifyPage() {
             <Switch
               checked={meta.enabled}
               disabled={globalSaving}
-              onCheckedChange={toggleGlobal}
+              onCheckedChange={(on) => toggleGlobal.mutate(on)}
               aria-label={t("Push master switch")}
             />
           </div>
@@ -333,6 +368,7 @@ export default function NotifyPage() {
             <Label htmlFor="n-base">{t("Link-back URL")}</Label>
             <Input
               id="n-base"
+              disabled={globalDisabled}
               placeholder="https://artex.example.com"
               value={baseURL}
               onChange={(e) => dispatch({ type: "globalsChanged", patch: { baseURL: e.target.value } })}
@@ -345,6 +381,7 @@ export default function NotifyPage() {
             <Label htmlFor="n-digest">{t("Digest interval (minutes)")}</Label>
             <Input
               id="n-digest"
+              disabled={globalDisabled}
               type="number"
               min={1}
               max={1440}
@@ -358,6 +395,7 @@ export default function NotifyPage() {
             <Label htmlFor="n-summary-max">{t("Summary length (characters)")}</Label>
             <Input
               id="n-summary-max"
+              disabled={globalDisabled}
               type="number"
               min={0}
               max={SUMMARY_LIMIT_MAX}
@@ -375,6 +413,7 @@ export default function NotifyPage() {
             <Label htmlFor="n-assets-max">{t("Assets listed per finding")}</Label>
             <Input
               id="n-assets-max"
+              disabled={globalDisabled}
               type="number"
               min={0}
               max={ASSETS_LIMIT_MAX}
@@ -391,9 +430,15 @@ export default function NotifyPage() {
             </p>
           </div>
           <div className="sm:col-span-2">
-            <Button onClick={saveGlobal} disabled={globalSaving}>
-              {t("Save global settings")}
-            </Button>
+            {globalLoad === "failed" ? (
+              <Button variant="outline" onClick={() => void retryGlobals()}>
+                {t("Retry")}
+              </Button>
+            ) : (
+              <Button onClick={submitGlobal} disabled={globalDisabled}>
+                {globalLoad === "loading" ? t("Loading…") : t("Save global settings")}
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -418,7 +463,7 @@ export default function NotifyPage() {
             {channels.map((ch) => (
               <Card
                 key={ch.id}
-                onClick={() => dispatch({ type: "editChannelOpened", channel: ch })}
+                onClick={() => channelsFresh && dispatch({ type: "editChannelOpened", channel: ch })}
                 className="hover:border-primary/60 cursor-pointer gap-3 transition hover:shadow-sm"
               >
                 <CardHeader>
@@ -440,6 +485,7 @@ export default function NotifyPage() {
                         size="icon"
                         variant="outline"
                         aria-label={t("Delete")}
+                        disabled={!channelsRead.seen}
                         onClick={(e) => {
                           e.stopPropagation();
                           // void explicitly discards the Promise: removeChannel catches and toasts on its own,
@@ -660,11 +706,11 @@ export default function NotifyPage() {
             </div>
 
             <div className="flex gap-2 pt-2 pb-6">
-              <Button onClick={saveForm} disabled={saving}>
+              <Button onClick={saveForm} disabled={save.isPending}>
                 {editing ? t("Save") : t("Add")}
               </Button>
               {editing && (
-                <Button variant="outline" onClick={testChannel} disabled={testing}>
+                <Button variant="outline" onClick={() => test.mutate(editing.id)} disabled={test.isPending}>
                   <SendIcon /> {t("Send test message")}
                 </Button>
               )}
