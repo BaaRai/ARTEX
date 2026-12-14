@@ -37,6 +37,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
+import { findingReportMarkdown } from "@/lib/finding-report";
 import { formatShortDateTime } from "@/lib/format";
 import { statusMeta, type Tone, toneClasses } from "@/lib/status";
 import type {
@@ -233,6 +234,11 @@ export function FindingsTable({
         {items.map((f) => {
           const rowKey = findingRowKey(f);
           const open = expandedKey === rowKey;
+          const rep = reports[rowKey];
+          const report =
+            open && rep?.status === "done"
+              ? findingReportMarkdown({ report: rep.text, traffic_count: f.traffic_count })
+              : "";
           const retest = f.finding_id ? activeRetests[f.finding_id] : undefined;
           return (
             <React.Fragment key={rowKey}>
@@ -503,9 +509,9 @@ export function FindingsTable({
                               <FileTextIcon className="size-3.5" />
                               {t("Detailed report")}
                             </span>
-                            {reports[rowKey]?.status === "done" && reports[rowKey]?.text.trim() && (
+                            {report && (
                               <CopyButton
-                                text={reports[rowKey]?.text}
+                                text={report}
                                 successMessage={t("Detailed report copied")}
                                 variant="ghost"
                                 className="h-6 px-2 text-xs"
@@ -513,19 +519,18 @@ export function FindingsTable({
                             )}
                           </div>
                           {(() => {
-                            const rep = reports[rowKey];
                             if (!rep || rep.status === "loading")
                               return <p className="text-xs text-muted-foreground">{t("Loading…")}</p>;
                             if (rep.status === "error")
                               return <p className="text-xs text-muted-foreground">{t("Failed to load the report.")}</p>;
-                            if (!rep.text.trim())
+                            if (!report)
                               return <p className="text-xs text-muted-foreground">{t("No detailed report yet.")}</p>;
                             return (
                               // break-words inherits into paragraphs/lists; pre additionally gets
                               // whitespace-pre-wrap so code blocks wrap too — otherwise long code lines/URLs
                               // would stretch the colSpan cell and push the whole table into horizontal scrolling.
                               <div className="min-w-0 break-words rounded-md border bg-background px-3 py-2 [&_pre]:whitespace-pre-wrap">
-                                <Markdown text={rep.text} />
+                                <Markdown text={report} />
                               </div>
                             );
                           })()}
