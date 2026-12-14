@@ -62,9 +62,15 @@ type DockerConfig struct {
 	WorkerMemoryMiB int64
 	// ADBAllowEndpoints are exact ip:port ADB platform endpoints passed to
 	// each task egress proxy (SOCKS5 CONNECT only) and the first one to the
-	// worker as ARTEX_ADB_ENDPOINT for artex-adb-relay. Never a CIDR, never
-	// written to task_scope, never an HTTP/HTTPS target.
+	// worker and MCP containers as ARTEX_ADB_ENDPOINT for the task-scoped ADB
+	// broker. Never a CIDR, never written to task_scope, never an HTTP/HTTPS
+	// target.
 	ADBAllowEndpoints []netip.AddrPort
+	// ADBSerial is the single ADB device serial exposed to tasks when
+	// ADBAllowEndpoints is set. The egress proxy's ADB protocol filter and the
+	// task broker refuse every other device serial. Empty refuses all ADB
+	// protocol traffic on the configured endpoints.
+	ADBSerial string
 	// WorkerKVM hands /dev/kvm to the task worker so an Android emulator runs
 	// with hardware acceleration instead of TCG. Off by default: the device
 	// lets the agent create virtual machines, which widens the sandbox.
@@ -1316,6 +1322,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			"ARTEX_NEVER_CIDRS=" + never,
 			EnvADBAllowEndpoints + "=" + FormatADBAllowEndpoints(b.cfg.ADBAllowEndpoints),
 		}
+		if b.cfg.ADBSerial != "" {
+			proxyEnv = append(proxyEnv, EnvADBSerial+"="+b.cfg.ADBSerial)
+		}
 		if tc.capture {
 			proxyEnv = append(proxyEnv,
 				EnvCaptureUpstream+"="+b.cfg.CaptureUpstream,
@@ -1416,7 +1425,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			"no_proxy=localhost,127.0.0.1",
 		}
 		if len(b.cfg.ADBAllowEndpoints) > 0 {
-			workerEnvList = append(workerEnvList, "ARTEX_ADB_ENDPOINT="+b.cfg.ADBAllowEndpoints[0].String())
+			workerEnvList = append(workerEnvList, adbClientEnv(b.cfg.ADBAllowEndpoints[0], socksURL, b.cfg.ADBSerial)...)
 		}
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,

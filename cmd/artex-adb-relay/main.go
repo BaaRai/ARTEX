@@ -10,7 +10,6 @@ package main
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,6 +23,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 const (
@@ -136,92 +137,13 @@ func acceptLoop(ln net.Listener, endpoint netip.AddrPort, proxyAddr string) {
 
 func handleConn(client net.Conn, endpoint netip.AddrPort, proxyAddr string) {
 	defer client.Close()
-	up, err := dialThroughProxy(proxyAddr, endpoint, dialTimeout)
+	up, err := sandbox.ADBDialSOCKS5(proxyAddr, endpoint, dialTimeout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "artex-adb-relay: connect %s via %s: %v\n", endpoint, proxyAddr, err)
 		return
 	}
 	defer up.Close()
 	relayBidirectional(client, up)
-}
-
-// dialThroughProxy opens one SOCKS5 CONNECT (RFC 1928, no authentication) to
-// endpoint through the task egress proxy. The proxy decides whether the exact
-// destination is allowed; a refusal closes the connection.
-func dialThroughProxy(proxyAddr string, endpoint netip.AddrPort, timeout time.Duration) (net.Conn, error) {
-	c, err := net.DialTimeout("tcp", proxyAddr, timeout)
-	if err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(timeout)
-	_ = c.SetDeadline(deadline)
-	fail := func(err error) (net.Conn, error) {
-		_ = c.Close()
-		return nil, err
-	}
-	if _, err := c.Write([]byte{0x05, 0x01, 0x00}); err != nil {
-		return fail(err)
-	}
-	buf := make([]byte, 4)
-	if _, err := io.ReadFull(c, buf[:2]); err != nil {
-		return fail(err)
-	}
-	if buf[0] != 0x05 || buf[1] != 0x00 {
-		return fail(errors.New("proxy refused SOCKS5 no-auth method"))
-	}
-	addr := endpoint.Addr().Unmap()
-	req := []byte{0x05, 0x01, 0x00}
-	if addr.Is4() {
-		b := addr.As4()
-		req = append(req, 0x01)
-		req = append(req, b[:]...)
-	} else {
-		b := addr.As16()
-		req = append(req, 0x04)
-		req = append(req, b[:]...)
-	}
-	req = binary.BigEndian.AppendUint16(req, endpoint.Port())
-	if _, err := c.Write(req); err != nil {
-		return fail(err)
-	}
-	if _, err := io.ReadFull(c, buf); err != nil {
-		return fail(err)
-	}
-	if buf[0] != 0x05 {
-		return fail(errors.New("invalid SOCKS5 reply"))
-	}
-	if buf[1] != 0x00 {
-		return fail(fmt.Errorf("SOCKS5 CONNECT refused (reply %d)", buf[1]))
-	}
-	// Drain the variable-length bind address of the success reply.
-	var addrLen int
-	switch buf[3] {
-	case 0x01:
-		addrLen = 4
-	case 0x04:
-		addrLen = 16
-	case 0x03:
-		l, err := readByte(c)
-		if err != nil {
-			return fail(err)
-		}
-		addrLen = int(l)
-	default:
-		return fail(errors.New("invalid SOCKS5 reply address type"))
-	}
-	if _, err := io.ReadFull(c, make([]byte, addrLen+2)); err != nil {
-		return fail(err)
-	}
-	_ = c.SetDeadline(time.Time{})
-	return c, nil
-}
-
-func readByte(c net.Conn) (byte, error) {
-	var b [1]byte
-	if _, err := io.ReadFull(c, b[:]); err != nil {
-		return 0, err
-	}
-	return b[0], nil
 }
 
 func relayBidirectional(client, upstream net.Conn) {
