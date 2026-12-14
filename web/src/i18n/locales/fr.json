@@ -1150,6 +1150,8 @@
   "http (API request)": "http (requête API)",
   "http (remote)": "http (distant)",
   "HTTP 200 with a normal stop finish_reason, yet not a single content block in the response — gateway empty frames, dropped thinking-field frames and sampling hiccups all look like this.": "HTTP 200 avec un finish_reason d'arrêt normal, mais pas un seul bloc de contenu dans la réponse — les trames vides de la passerelle, les trames de champ thinking perdues et les aléas d'échantillonnage ont tous cet aspect.",
+  "HTTP excerpts are part of the report text.": "Les extraits HTTP font partie du texte du rapport.",
+  "See linked traffic for original captured messages.": "Consultez le trafic lié pour voir les messages capturés à l’origine.",
   "HTTP message code": "Code de message HTTP",
   "HTTP method": "Méthode HTTP",
   "HTTP method GET/POST/PUT/…": "Méthode HTTP GET/POST/PUT/…",

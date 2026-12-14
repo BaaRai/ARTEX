@@ -1151,6 +1151,8 @@
   "http (remote)": "http（遠端）",
   "HTTP 200 with a normal stop finish_reason, yet not a single content block in the response — gateway empty frames, dropped thinking-field frames and sampling hiccups all look like this.": "HTTP 200、finish_reason 是正常 stop，但整條響應一個內容塊都沒有——閘道器空幀、思考欄位丟幀、取樣打嗝都會長這樣。",
   "HTTP message code": "HTTP 報文程式碼",
+  "HTTP excerpts are part of the report text.": "HTTP 摘錄屬於報告正文。",
+  "See linked traffic for original captured messages.": "請檢視關聯流量中的原始擷取訊息。",
   "HTTP method": "請求方法",
   "HTTP method GET/POST/PUT/…": "HTTP 方法 GET/POST/PUT/…",
   "HTTP status code (integer)": "HTTP 狀態碼（整數）",
