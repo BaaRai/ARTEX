@@ -19,6 +19,8 @@ import (
 const (
 	archiveVersionV1 = 1
 	archiveVersionV2 = 2
+	// maxIndexCompressedInput leaves room for framing overhead and incompressible data.
+	maxIndexCompressedInput = 2 * maxIndexBody
 )
 
 // ArchiveSnapshot is the portable traffic subset embedded in one task archive.
@@ -324,10 +326,23 @@ func archiveBodyHeaders(item ArchiveExchange) (http.Header, http.Header) {
 		request.Set(name, findHeaderValue(reqHeaders, name))
 		response.Set(name, findHeaderValue(respHeaders, name))
 	}
-	if response.Get("Content-Type") == "" {
+	request.Set("Content-Type", externalContentType(parsedHeaderMap(reqHeaders)))
+	// content_type is the exact response value selected at capture time. It can
+	// intentionally differ from the first rendered header when duplicate header
+	// spellings exist, so use it for both spill classification and FTS indexing.
+	// Legacy v1 entries can leave it empty and still rely on the stored header.
+	if item.ContentType != "" {
 		response.Set("Content-Type", item.ContentType)
 	}
 	return request, response
+}
+
+func parsedHeaderMap(headers []HARHeader) map[string]string {
+	flat := make(map[string]string, len(headers))
+	for _, header := range headers {
+		flat[header.Name] = header.Value
+	}
+	return flat
 }
 
 // archiveBody preserves archived previews and hashes. A large legacy inline
@@ -358,8 +373,8 @@ func (t *Traffic) archiveBody(body []byte, hash, contentType string, created map
 }
 
 // archiveIndex mirrors writeViews: spill supplies raw text, while indexBody
-// replaces it when Content-Encoding can be decoded. Encoded input is read in
-// full because indexBody caps the decoded output, not the compressed input.
+// replaces it when Content-Encoding can be decoded. Compressed input and
+// decoded output are independently capped.
 // Missing or invalid unlisted blobs keep the historical preview-only index
 // behavior; errors opening or reading a found blob abort.
 func (t *Traffic) archiveIndex(body storedBody, header http.Header) (string, error) {
@@ -378,14 +393,7 @@ func (t *Traffic) archiveIndex(body storedBody, header http.Header) (string, err
 			return "", err
 		}
 		defer f.Close()
-		reader := io.Reader(io.LimitReader(f, int64(maxIndexBody)))
-		if archiveIndexDecodes(header) {
-			reader = f
-		}
-		raw, err = io.ReadAll(reader)
-		if err != nil {
-			return "", err
-		}
+		return archiveIndexBlob(f, header)
 	}
 	text := ""
 	if !isBinaryBody(header.Get("Content-Type"), raw) {
@@ -393,6 +401,26 @@ func (t *Traffic) archiveIndex(body storedBody, header http.Header) (string, err
 	}
 	if decoded, ok := indexBody(header, raw); ok {
 		text = decoded
+	}
+	return text, nil
+}
+
+func archiveIndexBlob(blob io.ReadSeeker, header http.Header) (string, error) {
+	if archiveIndexDecodes(header) {
+		if decoded, ok := indexBodyReader(header, io.LimitReader(blob, int64(maxIndexCompressedInput))); ok {
+			return decoded, nil
+		}
+		if _, err := blob.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+	}
+	raw, err := io.ReadAll(io.LimitReader(blob, int64(maxIndexBody)))
+	if err != nil {
+		return "", err
+	}
+	text := ""
+	if !isBinaryBody(header.Get("Content-Type"), raw) {
+		text = string(raw)
 	}
 	return text, nil
 }
