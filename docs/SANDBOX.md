@@ -18,7 +18,7 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    one egress proxy per task by Docker label (`artex.task=<id>`).
 3. **`artex-worker-<id>` (`artex-worker:local`)**: Runs as `10001:10001`,
    `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`,
-   `--pids-limit 512`, `--memory 2g`, `--cpus 2`, bounded `tmpfs` on `/tmp` and
+   `--pids-limit 512`, `--memory 2g` by default ([configurable](#worker-memory-limits)), `--cpus 2`, bounded `tmpfs` on `/tmp` and
    `/home/exec`, mounted **only** with `/app/data/tasks/<id>:/workspace:rw` (plus
    optional operator-allowlisted read-only binds strictly under `/mnt/extra/<subpath>`,
    a root-owned prefix on the read-only rootfs outside `/workspace`, when
@@ -146,7 +146,8 @@ target approval gate still applies.
 The worker, proxy and network are removed when the retest finishes, fails or is
 cancelled; workspace files and the conversation transcript are retained. A new
 retest uses a new workspace. Follow-up discussion of a completed retest and
-ordinary standalone chats do not gain sandbox execution context (see #805).
+ordinary standalone chats do not gain sandbox execution context, so they are not
+offered Bash, WebFetch or custom command, script and HTTP tools (see #805).
 Check the transcript before interpreting **Cannot confirm**: a denied target,
 missing worker dependency or unavailable runner still prevents verification.
 
@@ -211,6 +212,20 @@ ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetac
 - **Traffic capture and the panel tools**: with traffic capture on, `WebFetch` and http tools with `use_recording_proxy` go through the recording proxy (`traffic.ProxyAddr()`, `127.0.0.1:8788` by default). The sandbox dialer opens exactly that `host:port` as a proxy hop, registered by the panel at startup (`agent.SetSandboxRecordingProxy`), and only for a call whose proxy it is; the target URL and every redirect hop are checked against the task's `sandbox.EgressPolicy` before the proxy is asked for them, as behind any proxy. The recording proxy has no destination check and would resolve the name again, so the dialer also pins each connection it opens to the proxy (`traffic.PinUpstream`): the proxy sends every upstream connection of that client connection to a loopback leg of the panel, where the same policy (the task's current one at each connection) resolves, checks and dials the target. The address it approves is opened the way the recording proxy leaves the panel: through the global egress proxy when one is set, directly otherwise. A name that rebinds to loopback or a metadata address between the URL check and the dial is refused there. Without a registered pin there is no hop. Loopback is not added to the task scope, and any other loopback address, port or proxy is still checked as a target.
 
 - **No scope drift (`approved_by_operator`)**: Only operator-approved `task_scope` rows (`approved_by_operator = true`, set exclusively via the operator API/UI or `TaskCreateOptions.CompanyIDs`) and operator `task_intercept_rules` grant sandbox egress to Bash, `WebFetch`, and the shared browser. Agent-added (`add_task_scope`), auto-added (`insert_assets`), and expanded rows are coverage-only (`approved_by_operator = false`). Tasks with no approved scope deny all egress by default.
+
+### Worker memory limits
+
+Each Docker worker defaults to **2048 MiB (2 GiB)**. At startup, `artex-runner`
+reads `ARTEX_WORKER_MEMORY_MIB` as an integer from **512 to 32768**. An empty
+value keeps the default. Invalid values log a warning and fall back to 2048 MiB.
+
+The limit applies when Docker creates the worker. Existing containers keep
+their previous limits, even after a runner restart. A replacement worker for
+the same task uses the current setting.
+
+Kubernetes uses `ARTEX_KUBE_WORKER_MEMORY_LIMIT` (default `2Gi`). The Docker
+egress proxy keeps its 256 MiB limit, and [MCP containers](MCP-CONTAINERS.md)
+use the `memory_mib` value from their own profiles.
 
 ### Traffic capture of worker commands
 
