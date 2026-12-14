@@ -1248,6 +1248,13 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
 		case met:
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
+			// Onda 3.1: the Reason pass confirms the verdict before done lands
+			// (settings.goal_oracle, default on). A deny reopens the met goals
+			// and simply ends the round — the next wake re-judges with more
+			// evidence or newly produced facts.
+			if !e.oracleConfirms(ectx, t, planner, reason) {
+				break
+			}
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
 			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
 				log.Printf("[planner] task %s failed to persist completion: %v", t.ID, err)
@@ -2005,8 +2012,8 @@ func (e *Engine) emitSweepLoopOperatorHandoff(t *Task, workerName string, intent
 }
 
 // oracleConfirms gates one completion verdict through the Reason pass
-// (onda 3.1). Knob off ÔçÆ confirms without any provider call (byte parity
-// with pre-oracle ARTEx). Provider failure or malformed verdict ÔçÆ FAIL OPEN
+// (onda 3.1). Knob off ⇒ confirms without any provider call (byte parity
+// with pre-oracle ARTEx). Provider failure or malformed verdict ⇒ FAIL OPEN
 // toward done (the log carries the miss — a broken oracle must never block
 // completion forever). An explicit deny reopens every met goal (precedent:
 // finding-status reopen in notification.go) and wakes the task, so the next

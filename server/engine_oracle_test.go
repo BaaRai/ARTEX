@@ -4,12 +4,79 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
 )
+
+// oracleLoopProvider plays a planner whose first round meets the task's last
+// goal and calls goal_met, and an oracle that denies the verdict.
+type oracleLoopProvider struct {
+	store   *db.ExplorationStore
+	goal    int64
+	turn    atomic.Int64
+	oracles atomic.Int64
+}
+
+func (p *oracleLoopProvider) Stream(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	events := []llm.StreamEvent{{Type: llm.SETextDelta, Text: "done"}, {Type: llm.SEMessageDelta, StopReason: "end_turn"}}
+	switch {
+	case len(req.System) > 0 && strings.Contains(req.System[0], "You are the ORACLE"):
+		p.oracles.Add(1)
+		events = []llm.StreamEvent{{Type: llm.SETextDelta, Text: `{"met":false,"reason":"no bound evidence"}`}, {Type: llm.SEMessageDelta, StopReason: "end_turn"}}
+	case p.turn.Add(1) == 1:
+		_ = p.store.SetNodeState(p.goal, "met") // stands in for prove_goal
+		events = []llm.StreamEvent{
+			{Type: llm.SEToolUseStart, ToolID: "call-1", ToolName: "goal_met"},
+			{Type: llm.SEToolInputJSON, Text: `{"reason":"goal proved by the fixture"}`},
+			{Type: llm.SEMessageDelta, StopReason: "tool_use"},
+		}
+	}
+	return func(yield func(llm.StreamEvent, error) bool) {
+		for _, ev := range events {
+			if !yield(ev, nil) {
+				return
+			}
+		}
+	}
+}
+
+func (p *oracleLoopProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return accumulateStreamForTest(ctx, p.Stream, req)
+}
+
+// The planner loop's "all goals met" verdict goes through the oracle before the
+// task lands done: with the knob on, a deny keeps the task open and reopens the
+// goal instead of settling it.
+func TestPlannerLoopGoalMetConsultsOracle(t *testing.T) {
+	f := newTargetScopeFixture(t)
+	if err := f.m.SetGoalOracle(true); err != nil {
+		t.Fatal(err)
+	}
+	task := f.newTask(t)
+	goals, err := task.Store.ListByKind(db.KindGoal, 10)
+	if err != nil || len(goals) != 1 {
+		t.Fatalf("goals = %+v, %v", goals, err)
+	}
+	p := &oracleLoopProvider{store: task.Store, goal: goals[0].ID}
+	f.usePlanner(p)
+	f.runPlannerLoop(t, task)
+	task.Notify()
+	waitUntil(t, "the oracle verdict or a settled task", func() bool {
+		return p.oracles.Load() > 0 || isTerminalStatus(f.m.TaskStatus(task.ID))
+	})
+	if st := f.m.TaskStatus(task.ID); st == "done" {
+		t.Fatalf("planner loop settled done with %d oracle calls, want the oracle to gate it", p.oracles.Load())
+	}
+	waitUntil(t, "the denied goal to reopen", func() bool { return goalState(t, task, goals[0].ID) == "open" })
+	if st := f.m.TaskStatus(task.ID); st == "done" {
+		t.Fatal("denied completion still settled the task done")
+	}
+}
 
 // Onda 3.1 oracle gate tests: the engine's completion verdict goes through a
 // Reason pass before "done" lands — knob off = byte-parity with today,
