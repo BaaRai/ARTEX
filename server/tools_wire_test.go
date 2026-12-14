@@ -68,8 +68,19 @@ func TestWireTools(t *testing.T) {
 		t.Error("Bash description lost its SDK base")
 	} else if note := strings.TrimPrefix(bash.Description(), base); !strings.Contains(note, "- hydra:") || !strings.Contains(note, "- playwright-cli:") {
 		t.Errorf("Bash toolbelt note unexpected: %q", note)
-	} else if _, ok := bash.(*diagnosedShellTool); !ok {
-		t.Error("Bash is missing the runtime missing-executable diagnostic wrapper")
+	}
+	// The resolved Bash (DB row + toolbelt note on top) reports a missing
+	// executable exactly once.
+	missing := actool.Build(actool.Spec{Name: "Bash", Description: actool.NewBash().Description(), Schema: actool.NewBash().InputSchema(),
+		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+			return actool.Errorf("bash: line 1: nmapx: command not found"), nil
+		}})
+	if bash := names(agent.ToolResolve()(ctx, "worker", []actool.CoreTool{missing}))["Bash"]; bash == nil {
+		t.Error("worker lost Bash")
+	} else if res, err := bash.Call(ctx, json.RawMessage(`{"command":"nmapx"}`), nil); err != nil {
+		t.Fatal(err)
+	} else if n := strings.Count(res.Flatten(), "[ARTEX diagnostic: missing_executable]"); n != 1 {
+		t.Errorf("missing-executable diagnostic shown %d times, want 1: %s", n, res.Flatten())
 	}
 	// planner is not bound to record_fact → resolving a base that contains it drops it.
 	planner := names(agent.ToolResolve()(ctx, "planner", base))
