@@ -51,4 +51,28 @@ func TestAddOneIntentFoldsLiveDuplicateSummary(t *testing.T) {
 	if id3 == id1 {
 		t.Fatalf("a done intent must not absorb a fresh plan (both %d)", id3)
 	}
+
+	// Every other finished state must release the summary too; folding into
+	// one of them would swallow the new plan, since those intents never run again.
+	prev := id3
+	for _, state := range []string{"blocked", "exhausted", "stopped", "deleted"} {
+		if err := ts.SetNodeState(prev, state); err != nil {
+			t.Fatal(err)
+		}
+		next, err := tsx.addOneIntent(intentItem{Summary: "probe admin endpoint"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if next == prev {
+			t.Fatalf("a %s intent absorbed a fresh plan (both %d)", state, next)
+		}
+		prev = next
+	}
+	// A paused intent still runs, so it keeps absorbing duplicates.
+	if err := ts.SetNodeState(prev, "paused"); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := tsx.addOneIntent(intentItem{Summary: "probe admin endpoint"}); err != nil || again != prev {
+		t.Fatalf("a paused intent must absorb its duplicate: got %d want %d (%v)", again, prev, err)
+	}
 }

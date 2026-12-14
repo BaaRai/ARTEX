@@ -1499,15 +1499,13 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	return id, nil
 }
 
-// terminalIntentStates are the intent states a finished direction lives in; a
-// duplicate over any of them no longer folds (the plan may run again).
-var terminalIntentStates = map[string]bool{
-	"done": true, "closed": true, "completed": true,
-	"failed": true, "cancelled": true, "canceled": true,
-}
+// liveIntentStates are the states of an intent that will still run (the same set
+// db.ExplorationStore treats as live). A duplicate folds only into one of these;
+// done/blocked/exhausted/stopped/deleted intents never run again, so the plan may.
+var liveIntentStates = map[string]bool{"open": true, "running": true, "paused": true}
 
-// liveDuplicateIntent returns the oldest non-terminal intent whose summary
-// matches exactly (case/whitespace-insensitive), or false when none exists.
+// liveDuplicateIntent returns the oldest live intent whose summary matches
+// exactly (case/whitespace-insensitive), or false when none exists.
 func (t *ToolSet) liveDuplicateIntent(summary string) (int64, bool) {
 	if t.ts == nil {
 		return 0, false
@@ -1521,7 +1519,7 @@ func (t *ToolSet) liveDuplicateIntent(summary string) (int64, bool) {
 		return 0, false
 	}
 	for _, n := range nodes {
-		if terminalIntentStates[n.State] {
+		if !liveIntentStates[n.State] {
 			continue
 		}
 		var p struct {
