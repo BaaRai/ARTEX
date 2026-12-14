@@ -79,3 +79,31 @@ func TestParseDNSList(t *testing.T) {
 		})
 	}
 }
+
+func TestParseWorkerMemoryMiB(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  int64
+	}{
+		{name: "unset keeps the backend default", input: "", want: 0},
+		{name: "whitespace only keeps the default", input: "   ", want: 0},
+		{name: "a MiB value", input: "4096", want: 4096},
+		{name: "surrounding whitespace", input: " 4096 ", want: 4096},
+		{name: "lower bound", input: "512", want: 512},
+		{name: "upper bound", input: "32768", want: 32768},
+		{name: "below the lower bound", input: "511", want: 0},
+		{name: "above the upper bound", input: "32769", want: 0},
+		{name: "zero keeps the default", input: "0", want: 0},
+		{name: "negative", input: "-1", want: 0},
+		{name: "non-integer", input: "4096.5", want: 0},
+		{name: "a size suffix is not a MiB integer", input: "4g", want: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseWorkerMemoryMiB(tc.input); got != tc.want {
+				t.Fatalf("parseWorkerMemoryMiB(%q) = %d, want %d", tc.input, got, tc.want)
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -54,15 +55,18 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 	}
 
 	host := u.Hostname()
-	reqHead := fmt.Sprintf("%s %s %s\n%s", method, u.RequestURI(), "HTTP/1.1", headerLines(toHeaderMap(e.RequestHeaders)))
-	respHead := fmt.Sprintf("HTTP %d\n%s", status, headerLines(toHeaderMap(e.ResponseHeaders)))
-	respCT := e.ResponseHeaders["content-type"]
+	reqHeaders := toHeaderMap(e.RequestHeaders)
+	respHeaders := toHeaderMap(e.ResponseHeaders)
+	reqHead := fmt.Sprintf("%s %s %s\n%s", method, u.RequestURI(), "HTTP/1.1", headerLines(reqHeaders))
+	respHead := fmt.Sprintf("HTTP %d\n%s", status, headerLines(respHeaders))
+	reqCT := externalContentType(e.RequestHeaders)
+	respCT := externalContentType(e.ResponseHeaders)
 
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 
 	// Bodies are spilled before the transaction opens, matching record().
-	reqB := t.spill([]byte(e.RequestBody), e.RequestHeaders["content-type"])
+	reqB := t.spill([]byte(e.RequestBody), reqCT)
 	respB := t.spill([]byte(e.ResponseBody), respCT)
 
 	n := t.seq.Add(1)
@@ -148,4 +152,24 @@ func toHeaderMap(flat map[string]string) map[string][]string {
 		m[k] = []string{v}
 	}
 	return m
+}
+
+func externalContentType(headers map[string]string) string {
+	// Prefer the extension's exact lowercase convention, preserving main's
+	// behavior when duplicate spellings exist. Otherwise use the first
+	// case-insensitive match in sorted key order for deterministic conflicts.
+	if value, ok := headers["content-type"]; ok {
+		return value
+	}
+	keys := make([]string, 0, len(headers))
+	for key := range headers {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if strings.EqualFold(key, "content-type") {
+			return headers[key]
+		}
+	}
+	return ""
 }

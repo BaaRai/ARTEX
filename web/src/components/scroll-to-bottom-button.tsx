@@ -31,8 +31,8 @@ export function scrollViewportToBottom(
   el: Pick<HTMLElement, "scrollTop" | "scrollHeight"> & Partial<Pick<HTMLElement, "scrollTo">>,
   behavior: ScrollBehavior = "instant",
 ): void {
-  if (behavior === "smooth" && typeof el.scrollTo === "function") {
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  if (typeof el.scrollTo === "function") {
+    el.scrollTo({ top: el.scrollHeight, behavior });
     return;
   }
   el.scrollTop = el.scrollHeight;
@@ -142,6 +142,10 @@ export function useStickyBottomScroll({
   }, [atBottomRef, autoScroll, getViewport, suppressAutoScroll, threshold]);
 
   const scrollToBottom = React.useCallback(() => {
+    if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      resetToBottom();
+      return;
+    }
     const vp = getViewport();
     if (!vp) return;
     clearScrollTimer();
@@ -161,7 +165,7 @@ export function useStickyBottomScroll({
       trackerRef.current = { atBottom, scrollingToBottom: false, lastScrollTop: current.scrollTop };
       setShowScrollToBottom(!atBottom);
     }, 900);
-  }, [atBottomRef, clearScrollTimer, getViewport, threshold]);
+  }, [atBottomRef, clearScrollTimer, getViewport, resetToBottom, threshold]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: rebindKey reattaches listeners when the scrollable pane switches sessions/conversations.
   React.useEffect(() => {
