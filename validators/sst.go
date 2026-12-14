@@ -17,10 +17,11 @@ const (
 
 // sstiPayloads covers the four template syntaxes seen in the wild (Jinja2,
 // EL/JSP-style, ERB, Mustache-variant). A rendered engine collapses any of
-// them to 49 at the mutated point.
-var sstiPayloads = []string{"{{7*7}}", "${7*7}", `<%= 7*7 %>`, "#{7*7}"}
+// them to 1787569 at the mutated point — a product unlikely to be on the page
+// already (a "49" is everywhere: prices, counts, ids).
+var sstiPayloads = []string{"{{1337*1337}}", "${1337*1337}", `<%= 1337*1337 %>`, "#{1337*1337}"}
 
-const sstiEvaluatedTo = "49"
+const sstiEvaluatedTo = "1787569"
 
 // ValidateSSTI confirms or refutes a reported server-side template injection
 // on one captured request. Pinned semantics (onda 2.4):
@@ -28,13 +29,14 @@ const sstiEvaluatedTo = "49"
 //   - CleanReplay first; unstable baseline -> inconclusive (probes skipped).
 //   - Each of the 4 payloads is appended to every query param (sorted), cut
 //     to the 6-probe cap.
-//   - confirmed when 49 appears in the response where the stable baseline had
-//     no 49 (rendered evaluation, attributed by delta).
+//   - confirmed when the product appears in the response where the stable
+//     baseline had none (rendered evaluation, attributed by delta).
+//   - a baseline that already carries the product defeats attribution ->
+//     inconclusive, no probes sent.
 //   - stable baseline + every probe rendered nothing -> refuted.
 //
-// Documented limitations: a baseline that already contains "49" defeats
-// attribution (treated as not evaluated); form-encoded and POST JSON templates
-// are out of scope — the retester weighs that risk.
+// Documented limitation: form-encoded and POST JSON templates are out of
+// scope — the retester weighs that risk.
 func ValidateSSTI(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 	res := ProbeResult{Class: "ssti", Outcome: Inconclusive}
 	start := time.Now()
@@ -57,8 +59,12 @@ func ValidateSSTI(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 		res.Evidence = append(res.Evidence, "baseline request error: "+err.Error())
 		return res
 	}
-	// SSTI attributes by the 49-delta against this baseline body, not by hash.
-	baseHasEval := bytes.Contains(baseline.Body, []byte(sstiEvaluatedTo))
+	// SSTI attributes by the product's delta against this baseline body, not by
+	// hash: a baseline that already shows it can neither confirm nor refute.
+	if bytes.Contains(baseline.Body, []byte(sstiEvaluatedTo)) {
+		res.Evidence = append(res.Evidence, fmt.Sprintf("baseline already contains %s: evaluation unattributable", sstiEvaluatedTo))
+		return res
+	}
 
 	u, err := url.Parse(snap.URL)
 	if err != nil {
@@ -100,7 +106,7 @@ func ValidateSSTI(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 				res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s: %v", label, err))
 				return res // transport failure -> inconclusive
 			}
-			if !baseHasEval && bytes.Contains(cap.Body, []byte(sstiEvaluatedTo)) {
+			if bytes.Contains(cap.Body, []byte(sstiEvaluatedTo)) {
 				res.Outcome = Confirmed
 				res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s evaluated to %s (absent in baseline)", label, sstiEvaluatedTo))
 				return res

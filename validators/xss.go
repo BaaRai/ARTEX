@@ -33,8 +33,9 @@ const (
 //   - The payload is appended to every query param (sorted) and to the first
 //     two form-urlencoded fields, cut to the 6-probe cap.
 //   - confirmed on an unescaped reflection of the full payload.
-//   - refuted on an escaped reflection (&lt;img ...) — output encoding kills
-//     the vector, that is a definitive negative, stop early.
+//   - an escaped reflection (&lt;img ...) neutralizes THAT field only: the
+//     other fields are still probed, and the result is refuted only when no
+//     probe reflected raw.
 //   - neither raw nor escaped reflection across all probes -> inconclusive:
 //     non-reflected storage is how DOM XSS looks from the wire (documented
 //     limitation — the retester weighs that risk).
@@ -70,7 +71,7 @@ func ValidateXSS(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 		return res
 	}
 
-	sawRawUnattributed := false
+	sawRawUnattributed, escapedIn := false, ""
 	for _, p := range probes {
 		if time.Since(start) >= xssTotalBudget {
 			res.Evidence = append(res.Evidence, "probe budget exhausted")
@@ -96,11 +97,14 @@ func ValidateXSS(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 			res.Outcome = Confirmed
 			res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s reflected payload unescaped", p.label))
 			return res
-		case bytes.Contains(cap.Body, []byte(xssEscapedMarker)):
-			res.Outcome = Refuted
-			res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s reflected but html-escaped (&lt;img)", p.label))
-			return res
+		case bytes.Contains(cap.Body, []byte(xssEscapedMarker)) && escapedIn == "":
+			escapedIn = p.label
 		}
+	}
+	if escapedIn != "" && !sawRawUnattributed {
+		res.Outcome = Refuted
+		res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s reflected but html-escaped (&lt;img); no probe reflected raw", escapedIn))
+		return res
 	}
 	if sawRawUnattributed {
 		res.Evidence = append(res.Evidence, "raw reflection present in baseline already (unattributable)")
