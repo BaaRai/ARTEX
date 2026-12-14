@@ -10,7 +10,7 @@ import (
 // TestCostLedgerGroupsAndPrices pins the ledger SQL shape: grouping by lane x
 // model, the since filter, the LEFT JOIN pricing semantics (profile missing or
 // without all four prices -> unpriced row at zero cost, never NaN) and the
-// exact USD math (tokens/1e6 * price per bucket).
+// exact USD math (tokens/1e6 * price per bucket, input minus its cached share).
 func TestCostLedgerGroupsAndPrices(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
@@ -86,7 +86,9 @@ func TestCostLedgerGroupsAndPrices(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CostLedger(full): %v", err)
 	}
-	wantFull := 3_000_000/1e6*0.30 + 1_500_000/1e6*1.20 + 100_000/1e6*0.006 + 50_000/1e6*0.375
+	// input_tokens already includes the 150k cached tokens: only the fresh
+	// 2.85M bill at the input price, the cached ones at their own prices.
+	wantFull := 2_850_000/1e6*0.30 + 1_500_000/1e6*1.20 + 100_000/1e6*0.006 + 50_000/1e6*0.375
 	checkRow(full, "worker", "claude-x", CostRow{Calls: 2, InputTokens: 3_000_000, OutputTokens: 1_500_000, CacheRead: 100_000, CacheWrite: 50_000, Priced: true, EstCostUSD: wantFull})
 
 	// Another task is invisible.

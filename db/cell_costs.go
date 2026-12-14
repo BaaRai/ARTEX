@@ -145,7 +145,8 @@ func (d *DB) CellCosts(ctx context.Context, taskID string) ([]CellRow, error) {
 		g.cr += cr
 		g.cw += cw
 		if priced && pin != nil && pout != nil && pread != nil && pwr != nil {
-			g.cost += float64(in)/1e6*(*pin) + float64(out)/1e6*(*pout) +
+			fresh := max(in-cr-cw, 0) // input already includes the cached subsets (see CostLedger)
+			g.cost += float64(fresh)/1e6*(*pin) + float64(out)/1e6*(*pout) +
 				float64(cr)/1e6*(*pread) + float64(cw)/1e6*(*pwr)
 		}
 	}
