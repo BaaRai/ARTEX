@@ -555,6 +555,12 @@ Engine inside WSL2 with the repository under `/mnt/c` hits the same `0777` bind-
 Docker Desktop — either use this overlay or move the repository onto WSL2's native Linux ext4
 filesystem.)
 
+The overlay also mounts the `data` volume into `artex-runner`. The panel and each task container must share one tree. Without this mount, each worker gets an empty `/workspace`, and sandboxed commands fail. The runner needs Docker Engine 26 or later (Engine API 1.45). Docker Desktop 4.29 and later include it. Use Docker Compose 2.24.4 or later, because the overlay uses the `!override` tag. On an older engine, the runner refuses the task with a clear error.
+
+To upgrade, pull the new code and recreate the stack with the same `-f` pair. For example, run `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d --build`. The `docker-compose.ghcr.yml` pair works without `--build`. At start, the runner finds workers and MCP containers that mount the old host directory. The next command of a task replaces its worker. The `data` volume is kept.
+
+Delete the `ARTEX_HOST_WORKSPACE_ROOT` and `ARTEX_HOST_AUDIT_ROOT` lines that point into `/var/lib/docker/volumes/` from `.env`. An absolute value in these variables overrides the lookup, so a stale value keeps the old behaviour. Egress audit files written before the upgrade stay in `./data/egress-audit`. New audit files go to the `data` volume.
+
 For remote MCP you can choose `http` (Streamable HTTP) or `sse` (legacy SSE) in system settings.
 Legacy SSE servers usually establish the event stream with `GET /sse` and receive JSON-RPC over
 `/message?sessionId=...`; configure the URL as `/sse` and send `Authorization: Bearer <token>`.

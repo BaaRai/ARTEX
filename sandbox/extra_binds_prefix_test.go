@@ -163,7 +163,7 @@ func TestEnsureTaskStoppedWorkerRestartCannotRedirectExtraBindViaWorkspaceSymlin
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/json"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"Mounts": []mountPair{{Type: "bind", Source: kbRoot, Destination: kbRoot}},
+				"Mounts": []mountPair{runDirMount(wsRoot), {Type: "bind", Source: kbRoot, Destination: kbRoot}},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/networks":
 			_ = json.NewEncoder(w).Encode([]map[string]any{{
@@ -271,7 +271,7 @@ func TestEnsureTaskConcurrentMCPWorkspaceSymlinkCannotRedirectExtraBind(t *testi
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/json"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"Mounts": []mountPair{{Type: "bind", Source: kbRoot, Destination: kbRoot}},
+				"Mounts": []mountPair{runDirMount(wsRoot), {Type: "bind", Source: kbRoot, Destination: kbRoot}},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/networks":
 			_ = json.NewEncoder(w).Encode([]map[string]any{{

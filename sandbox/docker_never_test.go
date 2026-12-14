@@ -37,6 +37,11 @@ func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if isSelfInspect(r) {
+			// The runner is not in a container here, so its paths are host paths.
+			http.NotFound(w, r)
+			return
+		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /networks":
 			if f.nets == "" {

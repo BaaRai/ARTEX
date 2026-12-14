@@ -524,6 +524,11 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 	var workerCreates atomic.Int32
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		if isSelfInspect(r) {
+			// The runner is not in a container here, so its paths are host paths.
+			http.NotFound(w, r)
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/artex-task-"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -599,6 +604,11 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 	var workerTmpfs map[string]string
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		if isSelfInspect(r) {
+			// The runner is not in a container here, so its paths are host paths.
+			http.NotFound(w, r)
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && p == "/networks":
 			_ = json.NewEncoder(w).Encode([]map[string]any{

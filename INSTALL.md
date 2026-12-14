@@ -93,6 +93,8 @@ WSL2 native filesystem. See the README section
 [Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) for the
 migration of an existing `keys` and `data` directory.
 
+The overlay also mounts the `data` volume into `artex-runner`. It needs Docker Engine 26 or later and Docker Compose 2.24.4 or later. To upgrade and remove the old `ARTEX_HOST_*` workaround lines, follow the README section linked above.
+
 ### Access from another machine
 
 The console binds `127.0.0.1` by default. To reach it from Windows when ARTEX runs in WSL, from a
