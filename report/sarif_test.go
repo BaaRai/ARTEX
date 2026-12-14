@@ -89,11 +89,18 @@ func sarifRules(t *testing.T, b []byte) map[string]map[string]any {
 	return idx
 }
 
+// resultFP reads the result's stable fingerprint (SARIF 2.1.0 result.fingerprints).
+func resultFP(r map[string]any) string {
+	fps, _ := r["fingerprints"].(map[string]any)
+	fp, _ := fps["artex/v1"].(string)
+	return fp
+}
+
 func findResult(t *testing.T, b []byte, id int64) map[string]any {
 	t.Helper()
 	want := wantFP(t, id)
 	for _, r := range sarifResults(t, b) {
-		if fp, _ := r["fingerprint"].(string); fp == want {
+		if resultFP(r) == want {
 			return r
 		}
 	}
@@ -118,6 +125,20 @@ func TestSarifEnvelope(t *testing.T) {
 	if _, present := run["originalUriBaseIds"]; present {
 		t.Fatal("originalUriBaseIds must be absent")
 	}
+	// SARIF 2.1.0 run/result objects reject unknown properties: the timestamp
+	// lives on an invocation, the fingerprint in the fingerprints map.
+	if _, present := run["invocationTimestamp"]; present {
+		t.Fatal("run.invocationTimestamp is not a SARIF 2.1.0 property")
+	}
+	inv, _ := run["invocations"].([]any)
+	if len(inv) != 1 || inv[0].(map[string]any)["executionSuccessful"] != true || inv[0].(map[string]any)["startTimeUtc"] != "2026-12-04T12:00:00Z" {
+		t.Fatalf("invocations = %v", run["invocations"])
+	}
+	for _, r := range sarifResults(t, b) {
+		if _, present := r["fingerprint"]; present {
+			t.Fatal("result.fingerprint is not a SARIF 2.1.0 property (use fingerprints)")
+		}
+	}
 	driver := run["tool"].(map[string]any)["driver"].(map[string]any)
 	if driver["name"] != "ARTEx" || driver["informationUri"] != "https://drael.sh/artex" || driver["version"] != "artex-bench-v2" {
 		t.Fatalf("driver = %v", driver)
@@ -132,7 +153,7 @@ func TestSarifLevelMatrix(t *testing.T) {
 	want := map[int64]string{11: "error", 14: "error", 12: "warning", 13: "note", 15: "note"}
 	got := map[int64]string{}
 	for _, r := range sarifResults(t, b) {
-		got[findingIDByFP(t, r["fingerprint"].(string))] = r["level"].(string)
+		got[findingIDByFP(t, resultFP(r))] = r["level"].(string)
 	}
 	for id, lvl := range want {
 		if got[id] != lvl {
@@ -250,7 +271,7 @@ func TestSarifFingerprintStableAndDeterministic(t *testing.T) {
 		t.Fatal("two calls must produce identical bytes")
 	}
 	for _, id := range []int64{11, 12, 13, 14, 15} {
-		if got := findResult(t, b1, id)["fingerprint"].(string); got != wantFP(t, id) {
+		if got := resultFP(findResult(t, b1, id)); got != wantFP(t, id) {
 			t.Fatalf("fingerprint(%d) = %q, want %q", id, got, wantFP(t, id))
 		}
 	}
