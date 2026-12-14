@@ -322,23 +322,22 @@ func TestDefaultJudgeFailActionIsAsk(t *testing.T) {
 // H3 (onda 6): an exhausted judge credential is not a verdict a human should
 // answer — it drops straight to the configured fail_action instead of clogging
 // the intercept queue with judge_failed asks that wait out the full timeout on
-// a provider that keeps failing the same way. Non-credential errors keep the
-// old ask-judge_failed path.
+// a provider that keeps failing the same way. It is classified on the HTTP
+// status only, and a configured allow is read as ask: no model reviewed the
+// call. Non-credential errors keep the old ask-judge_failed path.
 func TestClosedJudgeCredentialFailFast(t *testing.T) {
 	credErrs := []error{
-		errors.New("HTTP 401: credit balance too low"),
-		errors.New("403 permission denied on key"),
-		errors.New("insufficient_quota: top up your account"),
-		errors.New("unauthorized"),
-		errors.New("forbidden by provider"),
+		errors.New(`anthropic: status 401: {"type":"error","error":{"type":"authentication_error"}}`),
+		errors.New(`openai: status 403: {"error":{"message":"permission denied on key"}}`),
+		errors.New(`openai-responses: status 402: payment required`),
 	}
 	for _, err := range credErrs {
 		t.Run(err.Error(), func(t *testing.T) {
 			cfg := closedCfg() // FailAction allow
 			f := &fakeCompleter{err: err}
 			dec, ok := judgeWith(t.Context(), cfg, nil, f.complete, "Bash", benignArgs)
-			if !ok || dec.Action != "allow" {
-				t.Fatalf("got ok=%v action=%q reason=%q, want fail_action=allow", ok, dec.Action, dec.Message)
+			if !ok || dec.Action != "ask" {
+				t.Fatalf("got ok=%v action=%q reason=%q, want ask (fail_action=allow never allows)", ok, dec.Action, dec.Message)
 			}
 			if !dec.ModelFallback {
 				t.Fatalf("ModelFallback=false: %+v", dec)
@@ -354,14 +353,18 @@ func TestClosedJudgeCredentialFailFast(t *testing.T) {
 	// The configured action must be honored, whatever it is.
 	cfg := closedCfg()
 	cfg.FailAction = "deny"
-	f := &fakeCompleter{err: errors.New("HTTP 401: credit balance too low")}
+	f := &fakeCompleter{err: errors.New("anthropic: status 401: invalid x-api-key")}
 	if dec, _ := judgeWith(t.Context(), cfg, nil, f.complete, "Bash", benignArgs); dec.Action != "deny" || !strings.Contains(dec.Message, "judge_credential") {
 		t.Fatalf("fail_action=deny: %+v", dec)
 	}
-	// Non-credential failures stay on the old path: ask + judge_failed.
+	// Non-credential failures stay on the old path: ask + judge_failed — also
+	// when the provider text happens to carry "401", "403", "quota" or "auth".
 	oldPath := []error{
 		errors.New("connection reset by peer"),
 		context.DeadlineExceeded,
+		errors.New(`openai: status 429: {"error":{"message":"Rate limit reached for gpt-4o on tokens per min (TPM): Limit 30000, Used 29401, Requested 1403."}}`),
+		errors.New(`anthropic: status 529: {"error":{"type":"overloaded_error","message":"auth service overloaded"}}`),
+		errors.New(`openai: status 500: quota service unavailable`),
 	}
 	for _, err := range oldPath {
 		t.Run("old:"+err.Error(), func(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -126,11 +127,11 @@ func operatorPolicy(prompt string) *ReviewPolicy {
 	return &ReviewPolicy{Text: string([]rune(text)[:PolicyRuneLimit]) + PolicyTruncatedMarker, Truncated: true}
 }
 
-// judgeClosed runs the closed-question judge. Every failure is ask — except an
-// exhausted or missing credential (HTTP 401/403, credit/quota, unauthorized,
-// forbidden), which drops straight to the configured fail action: retrying it
-// until the human-ask timeout would just clog the intercept queue on a
-// provider that keeps failing the same way. Arguments above the cap, invalid
+// judgeClosed runs the closed-question judge. Every failure is ask — except a
+// rejected or unpaid credential (HTTP 401/402/403), which drops straight to the
+// configured fail action (allow is read as ask: an unreviewed call never runs
+// on its own): retrying it until the human-ask timeout would just clog the
+// intercept queue on a provider that keeps failing the same way. Arguments above the cap, invalid
 // arguments, a judge that is not wired, other call failures, and a reply that
 // is not the exact answer object all stay ask. The cap is checked before the
 // input is built.
@@ -151,6 +152,10 @@ func judgeClosed(ctx context.Context, cp Completer, profileID int64, failAction,
 	text, profileID, err := cp(ctx, profileID, ClosedJudgePrompt, string(modelInput))
 	if err != nil {
 		if judgeCredentialError(err) {
+			// No model reviewed the call: a failure may deny or ask, never allow.
+			if failAction != "deny" {
+				failAction = "ask"
+			}
 			return Decision{ProfileID: profileID, ModelFallback: true, Action: failAction, Message: "judge_credential: " + failAction + " " + err.Error()}, modelInput
 		}
 		return Decision{ProfileID: profileID, ModelFallback: true, Action: "ask", Message: "ask judge_failed: " + err.Error()}, modelInput
@@ -213,19 +218,20 @@ func closedTrigger(action string, a db.JudgeAnswer) string {
 	return s
 }
 
-// judgeCredentialError reports whether a judge model error is an exhausted or
-// missing credential rather than a transient fault: a 401/403, credit or quota
-// exhaustion, or an auth word anywhere in the message. Such errors do not
-// self-heal within the ask window, so they apply the configured fail action
-// instead of the ask-judge_failed path.
+// judgeStatus matches the HTTP status the llm providers put ahead of the body
+// of a failed request's error ("<provider>: status 401: <body>"); the leftmost
+// match is the status, never body text.
+var judgeStatus = regexp.MustCompile(`\bstatus (\d{3}):`)
+
+// judgeCredentialError reports whether a judge model error is a rejected or
+// unpaid credential (HTTP 401, 402 or 403) rather than a transient fault. Such
+// errors do not self-heal within the ask window, so they apply the configured
+// fail action instead of the ask-judge_failed path. Only the status counts:
+// the body is provider text, and a 429 "Used 29401, Requested 1403" is a rate
+// limit, not a credential failure.
 func judgeCredentialError(err error) bool {
-	s := strings.ToLower(err.Error())
-	for _, marker := range []string{"401", "403", "credit", "quota", "auth", "insufficient", "unauthorized", "forbidden"} {
-		if strings.Contains(s, marker) {
-			return true
-		}
-	}
-	return false
+	m := judgeStatus.FindStringSubmatch(err.Error())
+	return m != nil && (m[1] == "401" || m[1] == "402" || m[1] == "403")
 }
 
 // parseClosedAnswers accepts the exact answer object: one JSON object with
