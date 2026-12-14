@@ -56,6 +56,19 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    because they have no safe raw-socket equivalent. Logs one JSON line per connection to
    `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
 
+### Task data on a named volume
+
+The runner finds the host storage for task data in this order:
+
+1. An absolute `ARTEX_HOST_WORKSPACE_ROOT` or `ARTEX_HOST_AUDIT_ROOT` value wins.
+2. Otherwise the runner reads the mounts of its own container. It uses the deepest mount over the task data root.
+3. A bind mount gives a host bind mount, as before.
+4. A named volume gives a subpath mount of that volume.
+
+The worker sees only its task directory as `/workspace`. The egress proxy sees only its audit directory as `/audit`. The capture CA directory and stdio MCP containers get the same per-task subpath. A task never receives the whole volume.
+
+Subpath mounts need Docker Engine 26 or later (Engine API 1.45). The runner refuses the task with an error in three cases. The first case is a named volume on an engine older than Docker Engine 26. The second case is no mount over the task data root in the runner container. The third case is an engine that cannot describe the runner container at that moment.
+
 ## Running with the sandbox
 
 The runner, worker and proxy are part of `docker-compose.yml` and

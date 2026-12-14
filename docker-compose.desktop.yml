@@ -25,6 +25,19 @@
 # The default docker-compose.yml is left untouched, so native-Linux installs,
 # where host bind mounts work, keep their ./data, ./keys and ./skills directories.
 #
+# artex-runner gets the same `data` volume at /app/data. The runner makes the
+# worker, the egress proxy and the stdio MCP containers of each task, and it
+# takes their mounts from the /app/data that it sees. The panel writes each run
+# directory (tasks/<id>/i<n>) into this volume, so the runner must see the same
+# volume: with the base file's ./data/tasks host bind the worker got an empty
+# host directory and every command failed with
+# `chdir to cwd ("/workspace/i<n>") ... no such file or directory`.
+# The runner mounts only the task's own directory into each task container, as a
+# subpath of the volume. That needs Docker Engine 26 or later (API 1.45); on an
+# older engine the runner refuses the task instead of mounting the whole volume.
+# Leave ARTEX_HOST_WORKSPACE_ROOT and ARTEX_HOST_AUDIT_ROOT unset with this
+# overlay: an absolute value replaces this lookup.
+#
 # Named volumes persist across rebuilds. /app/skills is seeded from the image's
 # baked skills the first time the volume is created; later image skill updates do
 # not overwrite it. Inspect or refresh the volumes from the host with, e.g.:
@@ -39,6 +52,16 @@ services:
       - data:/app/data
       - keys:/app/keys
       - skills:/app/skills
+
+  artex-runner:
+    # !override replaces the base list. A plain merge keeps the base file's
+    # ./data/tasks and ./data/egress-audit host binds, and those hide the volume
+    # at the two paths that matter. The socket line repeats the base file's.
+    # If you added mounts to the base file's artex-runner (the identity mounts of
+    # ARTEX_WORKER_EXTRA_BIND_ROOTS, for example), add them to this list too.
+    volumes: !override
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - data:/app/data
 
 volumes:
   data:

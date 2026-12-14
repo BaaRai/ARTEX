@@ -250,6 +250,14 @@ func TestWorkerExtraBindsUnsetIsNil(t *testing.T) {
 	}
 }
 
+// runDirMount is the identity bind of the directory that holds both the workspace
+// root and the audit root. A runner in a container resolves each root through the
+// mount that holds it, so this mount keeps the roots at their local paths.
+func runDirMount(wsRoot string) mountPair {
+	dir := filepath.Dir(wsRoot)
+	return mountPair{Type: "bind", Source: dir, Destination: dir}
+}
+
 // ensureTaskBindsHandler fakes the Engine calls ensureTask makes for a fresh task
 // and records the worker container's HostConfig.Binds. The GET /networks case
 // feeds proxyNeverList (which lists networks to build the proxy's
@@ -302,7 +310,7 @@ func TestEnsureTaskWorkerBindsDefault(t *testing.T) {
 	b := newExtraBindsBackend(t, DockerConfig{
 		WorkspaceRoot: wsRoot,
 		AuditRoot:     auditRoot,
-	}, ensureTaskBindsHandler(nil, &workerBinds))
+	}, ensureTaskBindsHandler([]mountPair{runDirMount(wsRoot)}, &workerBinds))
 
 	if _, err := b.ensureTask(context.Background(), "t1", nil, nil, nil); err != nil {
 		t.Fatalf("ensureTask: %v", err)
@@ -325,6 +333,7 @@ func TestEnsureTaskAppendsExtraBinds(t *testing.T) {
 		WorkspaceRoot: wsRoot,
 		AuditRoot:     auditRoot,
 	}, ensureTaskBindsHandler([]mountPair{
+		runDirMount(wsRoot),
 		{Type: "bind", Source: kbRoot, Destination: kbRoot},
 	}, &workerBinds))
 

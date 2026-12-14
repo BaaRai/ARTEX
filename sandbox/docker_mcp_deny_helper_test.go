@@ -19,6 +19,11 @@ type denyDocker struct {
 
 func (f *denyDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
+	if isSelfInspect(r) {
+		// The runner is not in a container here, so its paths are host paths.
+		http.NotFound(w, r)
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && p == "/networks":
 		_ = json.NewEncoder(w).Encode([]map[string]any{

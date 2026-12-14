@@ -142,17 +142,26 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 	env := mcpContainerEnv(proxy)
 	// The bridge applies only the administrator's explicit process environment.
 	containerName := mcpContainerName(tc.taskID, name)
+	hostCfg := map[string]any{
+		"Init":           true, // reap orphaned MCP children; Docker owns container teardown
+		"ReadonlyRootfs": true, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges:true"},
+		"PidsLimit": int64(256), "Memory": p.MemoryMiB << 20, "MemorySwap": p.MemoryMiB << 20, "NanoCpus": int64(2_000_000_000),
+		"NetworkMode": tc.netName,
+		"Tmpfs":       map[string]string{"/tmp": "rw,noexec,nosuid,size=128m", "/home/exec": "rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=0700"},
+	}
+	// The MCP server works on the same task directory as Bash, from the same storage.
+	workspaceRoot, err := b.workspaceDataRoot(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := b.mountData(ctx, hostCfg, workspaceRoot, tc.taskID, "/workspace", false); err != nil {
+		return "", err
+	}
 	id, err := b.createContainer(ctx, containerName, map[string]any{
 		"Image": p.Image, "User": "10001:10001", "WorkingDir": "/workspace", "Env": env,
 		"Entrypoint": []string{MCPBridge}, "Cmd": append([]string{"--serve", name}, mcpPayloadArgs(config)...),
-		"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: tc.taskID, LabelComponent: componentMCP, labelMCPName: name, labelMCPConfig: fingerprint},
-		"HostConfig": map[string]any{
-			"Init":           true, // reap orphaned MCP children; Docker owns container teardown
-			"ReadonlyRootfs": true, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges:true"},
-			"PidsLimit": int64(256), "Memory": p.MemoryMiB << 20, "MemorySwap": p.MemoryMiB << 20, "NanoCpus": int64(2_000_000_000),
-			"NetworkMode": tc.netName, "Binds": []string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw"},
-			"Tmpfs": map[string]string{"/tmp": "rw,noexec,nosuid,size=128m", "/home/exec": "rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=0700"},
-		},
+		"Labels":     map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: tc.taskID, LabelComponent: componentMCP, labelMCPName: name, labelMCPConfig: fingerprint},
+		"HostConfig": hostCfg,
 	})
 	if err != nil {
 		// Docker may have created the container before the response was lost.
