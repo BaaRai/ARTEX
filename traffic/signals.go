@@ -179,6 +179,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	}
 	// Routes seen answering 401/403: the evidence that a route checks credentials.
 	refusing := make(map[string]bool)
+	access := newAccessObserver()
 
 	scanned := 0
 	scanTruncated := false
@@ -266,6 +267,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		if status == 401 || status == 403 {
 			refusing[sigHost+"|"+method+"|"+tmpl] = true
 		}
+		access.observe(sigHost, method, tmpl, id, status, mime, reqHeaders)
 
 		// Header-level detectors run regardless of response body MIME type.
 		detectCORSMisconfig(id, method, tmpl, rawURL, reqOrigin, respHeaders, emit)
@@ -313,6 +315,10 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			upgradeRefusedRequestJWT(s)
 		}
 		signals = append(signals, acc.sig)
+	}
+	if !timedOut {
+		// "Never requested" cannot be read from a scan the deadline cut short.
+		signals = append(signals, access.gaps()...)
 	}
 	sort.Slice(signals, func(i, j int) bool {
 		ri, rj := severityRank(signals[i].Severity), severityRank(signals[j].Severity)
@@ -1368,7 +1374,8 @@ func (t *Traffic) signalsTool() actool.CoreTool {
 		Description: "Run deterministic passive vulnerability detectors over already-recorded HTTP traffic for a host. " +
 			"Surfaces deduplicated high-signal leads (reflected parameters and context, SQL/template/stack-trace error disclosures, " +
 			"served JS source maps, CORS with credentials misconfigurations, accepted/issued weak JWTs, missing session cookie flags, " +
-			"and redacted secret leaks) with sample exchange IDs for direct inspection via traffic_get. " +
+			"redacted secret leaks, and access gaps: routes refused to one identity that other recorded identities never requested, " +
+			"object routes answered to a single identity) with sample exchange IDs for direct inspection via traffic_get. " +
 			"Read-only: sends no network requests and never exposes cookie, JWT, or secret values.",
 		Schema: map[string]any{
 			"type": "object",

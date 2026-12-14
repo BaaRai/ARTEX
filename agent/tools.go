@@ -1664,7 +1664,8 @@ func (t *ToolSet) listGoals() actool.CoreTool {
 }
 
 // SetTrafficProofChecker wires a live capture-store verifier used by prove_goal
-// when checking a finding's bound traffic_ref. Returning an error fails closed.
+// when checking a finding's bound traffic_ref, and by record_coverage for the
+// traffic ids its evidence cites. Returning an error fails closed.
 func (t *ToolSet) SetTrafficProofChecker(fn func(ctx context.Context, trafficID string) (bool, error)) {
 	t.trafficProofChecker = fn
 }

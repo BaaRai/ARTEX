@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -23,7 +24,7 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 		"record_coverage",
 		"Record what you examined on a surface for one canonical risk class (reuse the seeded frontier risk_area verbatim when present, e.g. route_discovery, authn_authz, idor_bola, injection, ssrf, business_logic, misconfig; or a concise lowercase class like sqli, xss, secrets_leakage), including negative results, so an absent finding is never read as a clean target.",
 		recordCoverageSchema(),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if t.coverageDisabled {
 				return actool.Errorf("record_coverage is disabled: the coverage feature is off for this task"), nil
 			}
@@ -37,6 +38,11 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 			e := raw.CoverageEntry
 			e.Outcome = strings.ToLower(strings.TrimSpace(e.Outcome))
 			e.Worker, e.IntentID = t.worker, t.ownerNode
+			if e.Outcome == db.OutcomeNoIssueFound {
+				if err := t.checkCitedTraffic(ctx, e.Evidence); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+			}
 			exhaustClaim := isRouteDiscoveryRiskArea(e.RiskArea) && (e.Outcome == db.OutcomeNoIssueFound || e.Outcome == db.OutcomeRuledOut)
 			if raw.DiscoveryArtifact != nil || exhaustClaim {
 				if raw.DiscoveryArtifact == nil {
@@ -61,6 +67,30 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 			}
 			return actool.Text("recorded"), nil
 		})
+}
+
+// coverageTrafficIDRe matches the exchange ids the capture store assigns (unix
+// seconds, a dash, four digits).
+var coverageTrafficIDRe = regexp.MustCompile(`\b[0-9]{10}-[0-9]{4}\b`)
+
+// checkCitedTraffic refuses a clean result whose evidence cites a traffic id
+// the live capture does not hold: that citation shows no test, and the entry
+// would close its coverage cell. Evidence citing no traffic id is left alone,
+// and so is a tool set with no capture wired. A failed lookup refuses.
+func (t *ToolSet) checkCitedTraffic(ctx context.Context, evidence string) error {
+	if t.trafficProofChecker == nil {
+		return nil
+	}
+	for _, id := range coverageTrafficIDRe.FindAllString(evidence, -1) {
+		ok, err := t.trafficProofChecker(ctx, id)
+		if err != nil {
+			return fmt.Errorf("cannot verify traffic id %s cited as evidence: %w", id, err)
+		}
+		if !ok {
+			return fmt.Errorf("evidence cites traffic id %s, which is not in the recorded traffic; cite the id of a recorded exchange that shows the test", id)
+		}
+	}
+	return nil
 }
 
 func recordCoverageSchema() map[string]any {

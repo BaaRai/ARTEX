@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -240,5 +242,42 @@ func TestRecordCoverageDescriptionNamesCanonicalClasses(t *testing.T) {
 	custRA, _ := custom.InputSchema()["properties"].(map[string]any)["risk_area"].(map[string]any)["description"].(string)
 	if custRA != "Operator custom risk_area guidance" {
 		t.Fatalf("custom operator risk_area description lost: %q", custRA)
+	}
+}
+
+// PG: a clean result whose evidence cites a traffic id must cite one the capture holds.
+func TestRecordCoverageChecksCitedTrafficIDs(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("record_coverage_traffic", "g", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	ts := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
+	ts.SetTaskID(task.ID)
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	ts.SetTrafficProofChecker(func(_ context.Context, id string) (bool, error) { return id == "1700000000-0001", nil })
+	record := func(surface, outcome, evidence string) (bool, string) {
+		res := callGuardTool(t, ts.recordCoverage(), fmt.Sprintf(`{"surface":%q,"risk_area":"sqli","outcome":%q,"evidence":%q}`, surface, outcome, evidence))
+		return res.IsError, res.Flatten()
+	}
+	if isErr, out := record("/q", "no_issue_found", "traffic 1700000000-0002 shows the probe"); !isErr || !strings.Contains(out, "1700000000-0002") {
+		t.Fatalf("an id the capture does not hold was accepted: %q", out)
+	}
+	if n, err := d.Assets().CoverageEntryCount(task.ID); err != nil || n != 0 {
+		t.Fatalf("the refused entry was stored: n=%d err=%v", n, err)
+	}
+	for surface, evidence := range map[string]string{
+		"/held":  "traffic 1700000000-0001 shows the probe",
+		"/prose": "fact 12: no error and no delay on 40 payloads",
+	} {
+		if isErr, out := record(surface, "no_issue_found", evidence); isErr {
+			t.Fatalf("evidence %q refused: %q", evidence, out)
+		}
+	}
+	// Only a clean result closes a cell: other outcomes are not checked.
+	if isErr, out := record("/later", "needs_follow_up", "1700000000-0002 was inconclusive"); isErr {
+		t.Fatalf("needs_follow_up refused: %q", out)
 	}
 }
