@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 )
 
 // AvoidItem is one do-not-touch entry. Kind ∈ {window, ip, endpoint, other};
@@ -262,22 +261,6 @@ func (a Assessment) Brief() string {
 	out := briefHeader + strings.Join(secs, "\n") + "\n"
 	if len(out) > 8192 {
 		return cutUTF8(out, 8192-len(briefTruncSuffix)) + briefTruncSuffix
-	}
-	return out
-}
-
-// cutUTF8 truncates s to at most maxBytes bytes, backing off whole runes so
-// the result stays valid UTF-8 (Brief's cap test relies on it).
-func cutUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	out := s[:maxBytes]
-	for len(out) > 0 && !utf8.ValidString(out) {
-		out = out[:len(out)-1]
 	}
 	return out
 }
