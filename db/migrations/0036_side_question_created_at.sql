@@ -4,4 +4,4 @@
 -- a primeira poda das antigas só morde depois de uma janela completa pós-deploy
 -- (documentado em docs/OPS.md, seção de retenção).
 ALTER TABLE side_question_sessions
-    ADD COLUMN created_at TIMESTAMPTZ NOT NULL DEFAULT now();
+    ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
