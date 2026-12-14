@@ -187,9 +187,9 @@ func slackBatchLine(it Item, idx int, lim Limits) string {
 
 func slackBatchLineRaw(it Item, idx int, lim Limits) string {
 	if a := assetLine(it.Assets, lim.AssetsShown); a != "" {
-		return fmt.Sprintf("%d. %s · %s — %s", idx, SeverityLabel(it.Severity), it.Title(), a)
+		return fmt.Sprintf("%d. %s — %s", idx, withSeverity("%s · %s", it.Severity, it.Title()), a)
 	}
-	return fmt.Sprintf("%d. %s · %s", idx, SeverityLabel(it.Severity), it.Title())
+	return fmt.Sprintf("%d. %s", idx, withSeverity("%s · %s", it.Severity, it.Title()))
 }
 
 // slackBatchTitle renders the digest title. The count shown first is the batch

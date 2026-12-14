@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -205,25 +206,61 @@ func TestApprovingNameRequestPinsResolvedAddresses(t *testing.T) {
 		t.Fatalf("dialled %v, want nothing", calls)
 	}
 
-	// A name that does not resolve on approval: refused, the row stays open.
-	res.errs["gone.example.com"] = errors.New("no such host")
-	gone := []byte(`{"url":"https://gone.example.com/"}`)
-	reqs, out = ic.CheckTargets(ctx, scope, "WebFetch", gone)
-	if out.Code != "" || len(reqs) != 1 {
-		t.Fatalf("check: %+v %+v, want one request by name", reqs, out)
+	requestByName := func(host string) int64 {
+		t.Helper()
+		input := []byte(`{"url":"https://` + host + `/"}`)
+		reqs, out := ic.CheckTargets(ctx, scope, "WebFetch", input)
+		if out.Code != "" || len(reqs) != 1 {
+			t.Fatalf("check %s: %+v %+v, want one request by name", host, reqs, out)
+		}
+		noWait := scope
+		noWait.WaitBound = 0
+		r := ic.RequestTargets(ctx, noWait, "WebFetch", input, reqs, nil)
+		if r.Code != TargetApprovalPending || r.PendingID == 0 {
+			t.Fatalf("request %s: %+v", host, r)
+		}
+		return r.PendingID
 	}
-	noWait := scope
-	noWait.WaitBound = 0
-	r := ic.RequestTargets(ctx, noWait, "WebFetch", gone, reqs, nil)
-	if r.Code != TargetApprovalPending || r.PendingID == 0 {
-		t.Fatalf("request: %+v", r)
+	statusOf := func(id int64) string {
+		t.Helper()
+		row, err := d.GetInterceptPending(id)
+		if err != nil || row == nil {
+			t.Fatalf("row %d = %+v, %v", id, row, err)
+		}
+		return row.Status
 	}
-	pendingID := r.PendingID
-	if err := ic.Decide(pendingID, true, "ARTEX", "198.51.100.9"); !errors.Is(err, db.ErrTargetPinEmpty) {
-		t.Fatalf("approving an unresolvable name: %v, want %v", err, db.ErrTargetPinEmpty)
+
+	// A lookup that fails for a reason that may pass, such as a timeout: the
+	// approval is refused and the row stays open, so it can be approved again.
+	res.errs["flaky.example.com"] = errors.New("server misbehaving")
+	flaky := requestByName("flaky.example.com")
+	if err := ic.Decide(flaky, true, "ARTEX", "198.51.100.9"); !errors.Is(err, db.ErrTargetPinEmpty) || errors.Is(err, ErrAlreadyDecided) {
+		t.Fatalf("approving a name whose lookup failed: %v, want %v and the row left open", err, db.ErrTargetPinEmpty)
 	}
-	if row, err := d.GetInterceptPending(pendingID); err != nil || row == nil || row.Status != "pending" {
-		t.Fatalf("row after the refused approval = %+v, %v; want it still pending", row, err)
+	if s := statusOf(flaky); s != "pending" {
+		t.Fatalf("row after a failed lookup = %s, want pending", s)
+	}
+	// Once the row is closed, approving it again reports that, not a failed lookup.
+	if err := ic.Decide(flaky, false, "ARTEX", "198.51.100.9"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ic.Decide(flaky, true, "ARTEX", "198.51.100.9"); !errors.Is(err, ErrAlreadyDecided) || errors.Is(err, db.ErrTargetPinEmpty) {
+		t.Fatalf("approving a closed row: %v, want %v", err, ErrAlreadyDecided)
+	}
+
+	// A name the resolver says does not exist: nothing can ever pin it, so the
+	// row is closed as denied by the system instead of held open (#1196).
+	res.errs["gone.example.com"] = &net.DNSError{Err: "no such host", Name: "gone.example.com", IsNotFound: true}
+	gone := requestByName("gone.example.com")
+	err = ic.Decide(gone, true, "ARTEX", "198.51.100.9")
+	if !errors.Is(err, db.ErrTargetPinEmpty) || !errors.Is(err, ErrAlreadyDecided) || !strings.Contains(err.Error(), "no such host") {
+		t.Fatalf("approving a name that does not exist: %v, want %v with the lookup error", err, db.ErrTargetPinEmpty)
+	}
+	if s := statusOf(gone); s != "denied" {
+		t.Fatalf("row after the refused approval = %s, want denied", s)
+	}
+	if p := pins(t, d, scope); slices.ContainsFunc(p, func(p *db.TargetPin) bool { return p.Host == "gone.example.com" }) {
+		t.Fatalf("pins = %+v, want none for gone.example.com", p)
 	}
 }
 
