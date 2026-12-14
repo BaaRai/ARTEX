@@ -153,3 +153,30 @@ func TestPatchFindingCVSSEnvironmental(t *testing.T) {
 		t.Errorf("envScoreFor(invalid) = %v, want nil", *got)
 	}
 }
+
+// A finding deleted between the score UPDATE and the read-back must answer
+// 404 instead of dereferencing a nil finding. The trigger deletes the row
+// right after the UPDATE touches it, which is exactly that race.
+func TestPatchFindingCVSSVanishedFinding(t *testing.T) {
+	s, _, req := trafficEvidenceServer(t)
+	id, err := s.m.pg.AddFinding(0, 0, "sqli", "vanishing finding", "high", "s", "e", "w", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("artex_test_cvss_vanish_%d", id)
+	t.Cleanup(func() {
+		_, _ = s.m.pg.Exec(`DROP TRIGGER IF EXISTS ` + name + ` ON findings`)
+		_, _ = s.m.pg.Exec(`DROP FUNCTION IF EXISTS ` + name + `()`)
+		_, _ = s.m.pg.Exec(`DELETE FROM findings WHERE id=$1`, id)
+	})
+	if _, err := s.m.pg.Exec(`CREATE FUNCTION ` + name + `() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN DELETE FROM findings WHERE id = NEW.id; RETURN NULL; END $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.pg.Exec(fmt.Sprintf(`CREATE TRIGGER %s AFTER UPDATE ON findings FOR EACH ROW WHEN (NEW.id = %d) EXECUTE FUNCTION %s()`, name, id, name)); err != nil {
+		t.Fatal(err)
+	}
+	w := req("PATCH", fmt.Sprintf("/api/exploration/findings/%d/cvss", id), `{"vector":"AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N","confirmed":true}`)
+	if w.Code != 404 {
+		t.Fatalf("vanished finding: %d %s", w.Code, w.Body)
+	}
+}

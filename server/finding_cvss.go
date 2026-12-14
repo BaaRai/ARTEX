@@ -55,6 +55,10 @@ func (s *Server) patchFindingCVSS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if f == nil { // deleted between the UPDATE and this read
+		writeErr(w, 404, "finding not found")
+		return
+	}
 	resp := map[string]any{
 		"id":             i64s(id),
 		"cvss_vector":    f.CvssVector,
