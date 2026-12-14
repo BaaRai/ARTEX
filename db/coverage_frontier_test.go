@@ -288,3 +288,92 @@ func TestFrontierActorInvariantsAndRunningLifecyclePG(t *testing.T) {
 		}
 	}
 }
+
+func TestGenericRiskAreaActorRecordClosesActorAgnosticCellAndSanitizesSurfaces(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("generic convergence", "actor-labeled generic coverage closes actor-empty cell", TaskCreateOptions{
+		TaskMode:            TaskModeCoverage,
+		CoverageRiskClasses: []string{"injection", "idor_bola"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	as := d.Assets()
+
+	// SeedFrontierSurfaces must strip URL credentials and collapse mixed-case hosts.
+	added, _, err := as.SeedFrontierSurfaces(task.ID, []*Asset{
+		{ID: 1, URL: "https://alice:TopSecret@API.example.test/search"},
+		{ID: 1, URL: "https://api.example.test/search"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1 generic (injection, actor='') + 1 actor-scoped (idor_bola, actor='') = 2 cells.
+	if added != 2 {
+		t.Fatalf("expected 2 deduplicated normalized cells, got %d", added)
+	}
+	rep, err := as.CoverageFrontierSummary(task.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rep.TopUncovered {
+		if strings.Contains(c.Surface, "TopSecret") || strings.Contains(c.Surface, "alice:") {
+			t.Fatalf("credentials leaked into coverage_frontier.surface: %+v", c)
+		}
+		if c.Surface != "https://api.example.test/search" {
+			t.Fatalf("surface not normalized: %q", c.Surface)
+		}
+	}
+
+	// Recording a clean generic check with an explicit actor must close the seeded
+	// actor='' cell without leaving it open or inserting an orphan actor='alice' row.
+	if err := as.RecordCoverage(task.ID, CoverageEntry{
+		Surface:  "https://api.example.test/search",
+		RiskArea: "injection",
+		Actor:    "alice",
+		Outcome:  OutcomeNoIssueFound,
+		Evidence: "fact#501",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = as.CoverageFrontierSummary(task.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.TotalCount != 2 {
+		t.Fatalf("generic actor-labeled record created an orphan cell: total=%d want 2 (%+v)", rep.TotalCount, rep.TopUncovered)
+	}
+	if rep.OpenCount != 1 || rep.TopUncovered[0].RiskArea != "idor_bola" {
+		t.Fatalf("expected injection cell closed and only idor_bola open, got open=%d (%+v)", rep.OpenCount, rep.TopUncovered)
+	}
+
+	// Contrast: on an actor-scoped class (idor_bola), an actor-labeled clean result
+	// must still NEVER close a seeded actor='' cell.
+	if err := as.RecordCoverage(task.ID, CoverageEntry{
+		Surface:  "https://api.example.test/search",
+		RiskArea: "idor_bola",
+		Actor:    "bob",
+		Outcome:  OutcomeNoIssueFound,
+		Evidence: "fact#502",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = as.CoverageFrontierSummary(task.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundUnscopedIDOR := false
+	for _, c := range rep.TopUncovered {
+		if c.RiskArea == "idor_bola" && c.Actor == "" {
+			foundUnscopedIDOR = true
+		}
+	}
+	if !foundUnscopedIDOR {
+		t.Fatalf("actor-labeled clean record must NOT close actor='' cell on actor-scoped risk area: %+v", rep.TopUncovered)
+	}
+}

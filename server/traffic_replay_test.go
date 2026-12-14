@@ -21,8 +21,7 @@ import (
 // replayServer wires a Server like ingestServer. With traffic off,
 // s.m.Traffic() is nil. With trafficOn but not live, the store is open and the
 // proxy is not listening. With live, NewManager opens the store and starts the
-// recording proxy on a free loopback port, as in production; the proxy has no
-// exported stop, so it keeps listening until the test binary exits.
+// recording proxy on a free loopback port. Manager.Close releases the port.
 func replayServer(t *testing.T, trafficOn, live bool) (*Server, func(body string) *httptest.ResponseRecorder) {
 	t.Helper()
 	skipWithoutDSN(t)
