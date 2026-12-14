@@ -20,10 +20,10 @@ func (c canaryWiringClient) Do(context.Context, *http.Request) (*validators.Capt
 // A declared canary supersedes the class heuristic: the boundary-leak check is
 // authoritative. Token recovered in the replayed response => Confirmed.
 func TestRunDeterministicPrecheckCanaryRecoversConfirms(t *testing.T) {
-	f := &db.DBFinding{VulnClass: "idor", Canary: "CANARY-9"}
+	f := &db.DBFinding{VulnClass: "idor", Canary: "CANARY-9f2c4d1e8b7a6"}
 	snap := validators.Snapshot{Method: http.MethodGet, URL: "http://x.test/p?id=1"}
 	var recorded []validators.ProbeResult
-	block, err := RunDeterministicPrecheck(context.Background(), canaryWiringClient{b: []byte(`{"id":2,"token":"CANARY-9"}`)}, f, snap,
+	block, err := RunDeterministicPrecheck(context.Background(), canaryWiringClient{b: []byte(`{"id":2,"token":"CANARY-9f2c4d1e8b7a6"}`)}, f, snap,
 		func(pr validators.ProbeResult) error { recorded = append(recorded, pr); return nil })
 	if err != nil {
 		t.Fatalf("err: %v", err)
@@ -41,7 +41,7 @@ func TestRunDeterministicPrecheckCanaryRecoversConfirms(t *testing.T) {
 
 // Canary declared but the token never appears (stable across replays) => Refuted.
 func TestRunDeterministicPrecheckCanaryAbsentRefutes(t *testing.T) {
-	f := &db.DBFinding{VulnClass: "idor", Canary: "CANARY-9"}
+	f := &db.DBFinding{VulnClass: "idor", Canary: "CANARY-9f2c4d1e8b7a6"}
 	snap := validators.Snapshot{Method: http.MethodGet, URL: "http://x.test/p?id=1"}
 	var recorded []validators.ProbeResult
 	_, err := RunDeterministicPrecheck(context.Background(), canaryWiringClient{b: []byte(`{"id":2,"name":"other"}`)}, f, snap,

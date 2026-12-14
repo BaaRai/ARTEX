@@ -1854,6 +1854,7 @@ func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, 
 	}
 	m.mu.Unlock()
 	m.extractLessons(n)
+	m.dropTaskCanary(n)
 	m.notifyTerminal(id)
 	return true, nil
 }
@@ -1888,9 +1889,22 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	m.mu.Unlock()
 	if pgdb.IsTerminal(status) {
 		m.extractLessons(n)
+		m.dropTaskCanary(n)
 		m.notifyTerminal(id)
 	}
 	return nil
+}
+
+// dropTaskCanary removes a terminal task's canary hook from the shared proxy
+// (best-effort). A resumed task re-plants it on its next bundle build.
+func (m *Manager) dropTaskCanary(taskID int64) {
+	dropped, err := m.pg.DropTaskCanaryHook(context.Background(), taskID)
+	if err != nil {
+		log.Printf("[canary] task %d hook not dropped: %v", taskID, err)
+	}
+	if dropped {
+		m.reloadTamperHooks()
+	}
 }
 
 // extractLessons derives RSI candidate lessons from a task that just reached a
@@ -1974,6 +1988,7 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 			finalizeErrs = append(finalizeErrs, fmt.Errorf("finalize task file deletion: %w", err))
 		}
 	}
+	m.reloadTamperHooks() // the cascade removed the task's canary hook
 	m.forgetTask(id, n)
 	if err := errors.Join(finalizeErrs...); err != nil {
 		return result, &taskDeleteCommittedError{err: err}

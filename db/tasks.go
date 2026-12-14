@@ -943,6 +943,10 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 	if err := settleTaskTargetRequests(tx, id); err != nil {
 		return result, err
 	}
+	// task_canaries cascades with the task; its planting hook has no FK.
+	if _, err := tx.Exec(`DELETE FROM traffic_tamper_hooks WHERE name=$1`, CanaryHookName(id)); err != nil {
+		return result, err
+	}
 	if _, err := tx.Exec(`DELETE FROM tasks WHERE id=$1`, id); err != nil {
 		return result, err
 	}

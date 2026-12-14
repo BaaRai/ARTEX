@@ -67,8 +67,9 @@ func (d *DB) EnsureTaskCanary(ctx context.Context, taskID int64) (token string, 
 	return token, true, nil
 }
 
-// ensureCanaryHook creates (or repairs) the tampering hook that plants the
-// token and leaves it enabled with the current hook id recorded.
+// ensureCanaryHook creates the tampering hook that plants the token (enabled),
+// or refreshes an existing hook's source without touching its enabled state,
+// and records the current hook id.
 func (d *DB) ensureCanaryHook(ctx context.Context, taskID int64, token string) error {
 	name := CanaryHookName(taskID)
 	source := canary.HookSource(token)
@@ -89,6 +90,13 @@ func (d *DB) ensureCanaryHook(ctx context.Context, taskID int64, token string) e
 			return e
 		}
 		id = hook.ID
+		// Only a hook created here is switched on: an existing one keeps the
+		// operator's toggle (this runs on every bundle build). A hook that
+		// cannot be enabled is removed so the next call creates it again.
+		if e := d.ToggleTrafficTamperHook(id, true); e != nil {
+			_ = d.DeleteTrafficTamperHook(id)
+			return e
+		}
 	case err != nil:
 		return err
 	default:
@@ -106,11 +114,25 @@ func (d *DB) ensureCanaryHook(ctx context.Context, taskID int64, token string) e
 			}
 		}
 	}
-	if e := d.ToggleTrafficTamperHook(id, true); e != nil {
-		return e
-	}
 	_, e := d.ExecContext(ctx, `UPDATE task_canaries SET hook_id=$2 WHERE task_id=$1`, taskID, id)
 	return e
+}
+
+// DropTaskCanaryHook deletes the task's planting hook so the shared proxy stops
+// marking pages once the task is over; the token row stays (findings already
+// matched keep their mark), and the next EnsureTaskCanary — a resumed task's
+// bundle build — recreates the hook. dropped=false when there was none.
+func (d *DB) DropTaskCanaryHook(ctx context.Context, taskID int64) (dropped bool, err error) {
+	res, err := d.ExecContext(ctx, `DELETE FROM traffic_tamper_hooks WHERE name=$1`, CanaryHookName(taskID))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	_, err = d.ExecContext(ctx, `UPDATE task_canaries SET hook_id=0 WHERE task_id=$1`, taskID)
+	return true, err
 }
 
 // RotateTaskCanary issues a fresh token for a task that already has a canary
