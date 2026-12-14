@@ -273,6 +273,9 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 
 			var results []result
 			var errs []errEntry
+			// Batch frontier seeding after the asset loop so multi-asset inserts
+			// filter by declared scope and use normalized stored labels in one pass.
+			frontierAssetIDs := make([]int64, 0, len(a.Assets))
 
 			// Interception rules = global ∪ task-level block; allow rules = task-level allow.
 			// Fail closed: a rule-load error must not evaluate as an empty set (allow all).
@@ -426,8 +429,15 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					if svcIP == "" {
 						svcIP = item.IP
 					}
-					_ = t.as.AddAutoScope(taskID, typ, item.Domain, item.URL, svcIP)
+					_ = t.as.AddAutoScope(taskID, typ, notSandboxProxy(taskID, item.Domain),
+						notSandboxProxy(taskID, item.URL), notSandboxProxy(taskID, svcIP))
+					if taskID > 0 && !t.coverageDisabled {
+						frontierAssetIDs = append(frontierAssetIDs, id)
+					}
 				}
+			}
+			if len(frontierAssetIDs) > 0 {
+				_, _, _ = t.as.SeedFrontierAssetsInDeclaredScope(taskID, frontierAssetIDs)
 			}
 
 			if len(results) > 0 && t.notify != nil {
@@ -540,6 +550,10 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			var added []map[string]any
 			errs := map[string]string{}
 			for i, e := range items {
+				if isSandboxProxy(t.taskID, e.Value) {
+					errs[strconv.Itoa(i)] = e.Value + " is this task's own sandbox egress proxy, not a target"
+					continue
+				}
 				ts, err := t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()

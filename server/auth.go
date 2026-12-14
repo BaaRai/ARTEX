@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -38,6 +37,9 @@ const (
 	authPwdVersionKey = "auth.password_version"
 	jwtTTL            = 7 * 24 * time.Hour
 	keyChars          = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+	// authLegacyRefusedKey set to "1" refuses tokens without a session row.
+	authLegacyRefusedKey = "auth.legacy_tokens_refused"
 
 	// The lower bound matches the setup page's frontend validation — validation that
 	// lives only in the frontend is as good as none: hitting the API directly bypasses
@@ -198,20 +200,20 @@ type sessionClaims struct {
 	jwt.RegisteredClaims
 }
 
-// signSessionJWT issues an HS256 token for user ARTEX, bound to a password
-// version and to the session row jti, expiring at exp. Only issueSession calls
-// it, after creating that row. A token without a jti is refused here, so no
-// new token can skip the session row.
-func signSessionJWT(key []byte, version int64, jti string, exp time.Time) (string, error) {
-	if jti == "" {
-		return "", errors.New("session token without a session id")
+// signSessionJWT issues an HS256 token for the user named sub, bound to a
+// password version and to the session row jti, expiring at exp. Only
+// issueSession calls it, after creating that row. A token without a jti or a
+// subject is refused here, so no new token can skip the session row.
+func signSessionJWT(key []byte, version int64, jti, sub string, exp time.Time) (string, error) {
+	if jti == "" || sub == "" {
+		return "", errors.New("session token without a session id or user")
 	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{
 		Pwd: version,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    jwtIssuer,
 			Audience:  jwt.ClaimStrings{jwtAudience},
-			Subject:   artexUsername,
+			Subject:   sub,
 			ID:        jti,
 			ExpiresAt: jwt.NewNumericDate(exp),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -260,37 +262,60 @@ func verifiedClaims(tokenStr string, key []byte, version int64) (*sessionClaims,
 	return claims, true
 }
 
-// sessionOK reports whether token is a live session (checkSession). A failed
-// password version read or a failed session lookup rejects the token.
+// sessionOK reports whether token is a live session (principalForToken). A
+// failed password version read or a failed session lookup rejects the token.
+// Streams call it on every event and keep-alive, so a revoked session ends
+// them.
 func (s *Server) sessionOK(token string) bool {
-	claims, _ := s.checkSession(token)
-	return claims != nil
+	_, err := s.principalForToken(token)
+	return err == nil
 }
 
-// checkSession returns the claims of token when it is a live session: a valid
-// token for the password version this process has loaded, whose session row
-// is active. It returns nil otherwise. err is set when the session store
-// could not be read; the token is rejected then too, and a caller that can
-// ask the client to retry answers 503 instead of 401.
-func (s *Server) checkSession(token string) (*sessionClaims, error) {
+// principalForToken returns the principal of token when it is a live session:
+// a valid token for the password version this process has loaded, whose
+// session row is active and belongs to the user the token names (sub), or a
+// token from before session rows (legacyTokenOK) while ARTEX was enabled at
+// the last password state read. Every other token gets errInvalidSession. A
+// store error is returned as it is: the token is rejected then too, and the
+// caller answers 503 instead of 401 (writeAuthError).
+//
+// While the password state is unreadable every token gets errInvalidSession,
+// not a store error: only a login reads that state again, so a 503 would
+// leave the console waiting with no way back.
+func (s *Server) principalForToken(token string) (Principal, error) {
 	if token == "" || s.pwdState.Load() == pwdUnreadable {
-		return nil, nil
+		return Principal{}, errInvalidSession
 	}
 	claims, ok := verifiedClaims(token, s.jwtKey, s.pwdVersion.Load())
-	if !ok {
-		return nil, nil
+	// Every token this server issued has iat (signSessionJWT, and
+	// legacyTokenOK requires it), so the principal always has an issue time.
+	if !ok || claims.IssuedAt == nil {
+		return Principal{}, errInvalidSession
+	}
+	p := Principal{
+		Username:  claims.Subject,
+		SessionID: claims.ID,
+		Method:    AuthPassword,
+		IssuedAt:  claims.IssuedAt.Time,
+		ExpiresAt: claims.ExpiresAt.Time, // parseSessionJWT requires exp
 	}
 	if claims.ID == "" {
-		if !legacyTokenOK(claims) {
-			return nil, nil
+		userID, allowed := s.sessCache.legacyUser()
+		if !legacyTokenOK(claims) || !allowed {
+			return Principal{}, errInvalidSession
 		}
-		return claims, nil
+		p.UserID, p.Method = userID, AuthLegacyToken
+		return p, nil
 	}
-	active, err := s.sessionActive(claims.ID)
-	if err != nil || !active {
-		return nil, err
+	userID, active, err := s.sessionActive(claims.ID, claims.Subject)
+	if err != nil {
+		return Principal{}, err
 	}
-	return claims, nil
+	if !active {
+		return Principal{}, errInvalidSession
+	}
+	p.UserID = userID
+	return p, nil
 }
 
 // legacyIssuedBefore is when this process started. Tokens without a jti were
@@ -304,20 +329,18 @@ var legacyTokenLog sync.Once
 // legacyTokenOK decides whether a valid token without a jti is accepted. Such
 // tokens were issued before session rows existed. They stay accepted until
 // they expire, so an upgrade signs no one out, but only in the shape those
-// releases issued: issued before this process started, with an expiry at most
-// jwtTTL after issue. So no token without a jti outlives the start of this
-// process by more than jwtTTL. They have no row, so logout cannot revoke them;
-// a password change or rotate-secrets still does, through the password
-// version. Returning false here forces them to sign in again (#790,
-// question 4); once jwtTTL has passed after the upgrade, this can go.
-//
-// The disabled state of the user is not checked here: these tokens are all
-// for ARTEX, the break-glass account, which db.DisableUser refuses to
-// disable while it is the last enabled break-glass user, and no code in this
-// release disables users. The phase that adds other users and their
-// disabling must check it or drop this function.
+// releases issued: for ARTEX, issued before this process started, with an
+// expiry at most jwtTTL after issue. So no token without a jti outlives the
+// start of this process by more than jwtTTL. They have no row, so logout
+// cannot revoke them; a password change or rotate-secrets still does, through
+// the password version. principalForToken also refuses them while ARTEX is
+// disabled, and for good once a moved password replaced another
+// (auth.legacy_tokens_refused), both read with that version
+// (loadPasswordVersion). Returning false
+// here forces them to sign in again (#790, question 4); once jwtTTL has
+// passed after the upgrade, this can go.
 func legacyTokenOK(c *sessionClaims) bool {
-	if c.IssuedAt == nil || c.ExpiresAt == nil ||
+	if c.Subject != artexUsername || c.IssuedAt == nil || c.ExpiresAt == nil ||
 		!c.IssuedAt.Before(legacyIssuedBefore) || c.ExpiresAt.Sub(c.IssuedAt.Time) > jwtTTL {
 		return false
 	}
@@ -327,7 +350,8 @@ func legacyTokenOK(c *sessionClaims) bool {
 	return true
 }
 
-// artexUsername is the single account login accepts.
+// artexUsername is the break-glass account that migration 0029 seeds: the
+// first-time setup sets its password, and /api/auth/status reports on it.
 const artexUsername = "ARTEX"
 
 // sessionStore is the part of *db.DB that backs session tokens. A field on
@@ -353,45 +377,47 @@ func (s *Server) sessionStore() sessionStore {
 	return nil
 }
 
-// sessionActive reports whether the session row id exists, is not revoked and
-// has not expired. Any store error rejects the session. A row found active is
+// sessionActive reports whether the session row id exists, is not revoked,
+// has not expired, and belongs to the user named sub whose account is not
+// disabled. Any store error rejects the session. A row found active is
 // trusted for sessionRecheck without another read (sessionCache), so a
 // streaming handler that checks its token on every event does not read the
 // table on every event. The use is recorded in last_seen_at at most once per
 // sessionTouchInterval per session and process, roughly: an entry dropped
-// from the bounded cache or by revokedAll is touched again early.
-func (s *Server) sessionActive(id string) (bool, error) {
+// from the bounded cache or by revokedAll is touched again early. userID is
+// the row's user id.
+func (s *Server) sessionActive(id, sub string) (userID int64, active bool, err error) {
 	store := s.sessionStore()
 	if store == nil {
-		return false, errNoSessionStore
+		return 0, false, errNoSessionStore
 	}
 	now := time.Now()
-	if s.sessCache.fresh(id, now) {
-		return true, nil
+	if userID, ok := s.sessCache.fresh(id, sub, now); ok {
+		return userID, true, nil
 	}
 	gen := s.sessCache.generation()
 	sess, err := store.GetSession(id)
 	if err != nil {
 		logSessionStoreError("session lookup", err)
-		return false, err
+		return 0, false, err
 	}
-	if sess == nil || !sess.Active(now) {
-		return false, nil
+	if sess == nil || !sess.Active(now) || sess.Username != sub {
+		return 0, false, nil
 	}
 	if s.sessCache.touchDue(id, now) {
 		ok, err := store.TouchSession(id)
 		if err != nil {
 			s.sessCache.forget(id)
 			logSessionStoreError("session touch", err)
-			return false, err
+			return 0, false, err
 		}
 		if !ok { // revoked or expired since the read
 			s.sessCache.forget(id)
-			return false, nil
+			return 0, false, nil
 		}
 	}
-	s.sessCache.remember(id, gen, now, sess.ExpiresAt)
-	return true, nil
+	s.sessCache.remember(id, sub, sess.UserID, gen, now, sess.ExpiresAt)
+	return sess.UserID, true, nil
 }
 
 var sessionErrLogAt atomic.Int64
@@ -433,11 +459,42 @@ type sessionCache struct {
 	mu      sync.Mutex
 	gen     uint64
 	entries map[string]sessionCacheEntry
+	// legacyRefused: tokens without a session row are refused, because
+	// ARTEX, the only user they were issued for, was disabled or missing, or
+	// auth.legacy_tokens_refused was set, at the last password state read
+	// (loadPasswordVersion). legacyUserID is
+	// the ARTEX user's id from that read; it is 0 only before the first read,
+	// which a server without a database never makes.
+	legacyRefused bool
+	legacyUserID  int64
+}
+
+// setLegacyUser records the ARTEX user and the refusal setting read with the
+// password state: tokens without a session row are refused while the user is
+// missing or disabled, or when refused is set.
+func (c *sessionCache) setLegacyUser(artex *db.User, refused bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.legacyRefused = refused || artex == nil || artex.DisabledAt != nil
+	c.legacyUserID = 0
+	if artex != nil {
+		c.legacyUserID = artex.ID
+	}
+}
+
+// legacyUser reports whether tokens without a session row may be accepted,
+// and the id of the user they act for.
+func (c *sessionCache) legacyUser() (userID int64, allowed bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.legacyUserID, !c.legacyRefused
 }
 
 type sessionCacheEntry struct {
 	activeUntil time.Time // zero: not trusted, read the row
 	touched     time.Time
+	user        string // the token subject the row was found active for
+	userID      int64  // the row's user id
 }
 
 func (c *sessionCache) generation() uint64 {
@@ -446,12 +503,16 @@ func (c *sessionCache) generation() uint64 {
 	return c.gen
 }
 
-// fresh reports whether id was found active recently enough to skip the read.
-func (c *sessionCache) fresh(id string, now time.Time) bool {
+// fresh reports whether id was found active for user recently enough to skip
+// the read, and returns the row's user id then.
+func (c *sessionCache) fresh(id, user string, now time.Time) (userID int64, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.entries[id]
-	return ok && now.Before(e.activeUntil)
+	e, found := c.entries[id]
+	if !found || e.user != user || !now.Before(e.activeUntil) {
+		return 0, false
+	}
+	return e.userID, true
 }
 
 // touchDue reports whether last_seen_at should be written now, and if so
@@ -468,16 +529,16 @@ func (c *sessionCache) touchDue(id string, now time.Time) bool {
 	return true
 }
 
-// remember trusts id as active until now+sessionRecheck (never past its
-// expiry), unless a revocation happened since gen was read.
-func (c *sessionCache) remember(id string, gen uint64, now, expires time.Time) {
+// remember trusts id as active for user (userID) until now+sessionRecheck
+// (never past its expiry), unless a revocation happened since gen was read.
+func (c *sessionCache) remember(id, user string, userID int64, gen uint64, now, expires time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if gen != c.gen {
 		return
 	}
 	e := c.entries[id]
-	e.activeUntil = now.Add(sessionRecheck)
+	e.activeUntil, e.user, e.userID = now.Add(sessionRecheck), user, userID
 	if expires.Before(e.activeUntil) {
 		e.activeUntil = expires
 	}
@@ -540,21 +601,15 @@ func newSessionID() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-// issueSession creates a session row for the ARTEX user and returns a token
-// that carries its id. The row expires with the token. Expired rows are
-// deleted here too: login is rare and rate limited, so this keeps the table
-// small without a background job; a failed delete is logged and login goes on.
-func (s *Server) issueSession(r *http.Request, version int64) (string, error) {
+// issueSession creates a session row for user u and returns a token that
+// carries its id and u's name. The row expires with the token. Expired rows
+// are deleted here too: login is rare and rate limited, so this keeps the
+// table small without a background job; a failed delete is logged and login
+// goes on.
+func (s *Server) issueSession(r *http.Request, u *db.User, version int64) (string, error) {
 	store := s.sessionStore()
 	if store == nil {
 		return "", errNoSessionStore
-	}
-	u, err := store.GetUserByUsername(artexUsername)
-	if err != nil {
-		return "", err
-	}
-	if u == nil {
-		return "", errors.New("user ARTEX is missing (migration 0029 seeds it)")
 	}
 	if u.DisabledAt != nil {
 		return "", errAccountDisabled
@@ -569,15 +624,15 @@ func (s *Server) issueSession(r *http.Request, version int64) (string, error) {
 	// NumericDate keeps whole seconds; the row gets the same instant.
 	exp := time.Now().Add(jwtTTL).Truncate(time.Second)
 	if _, err := store.CreateSession(jti, u.ID, exp, sessionUserAgent(r), clientIP(r, s.trustedProxies)); err != nil {
-		// db.ErrUserDisabled covers a missing user too; the user was read
-		// just above, so here it means disabled (or deleted) since then.
+		// db.ErrUserDisabled covers a missing user too; the caller read the
+		// user, so here it means disabled (or deleted) since then.
 		if errors.Is(err, db.ErrUserDisabled) {
 			return "", errAccountDisabled
 		}
 		return "", err
 	}
 	// The only call of signSessionJWT: the row exists before the token.
-	return signSessionJWT(s.jwtKey, version, jti, exp)
+	return signSessionJWT(s.jwtKey, version, jti, u.Username, exp)
 }
 
 var errAccountDisabled = errors.New("account is disabled")
@@ -610,6 +665,9 @@ func sessionUserAgent(r *http.Request) string {
 	}, strings.ToValidUTF8(ua, ""))
 }
 
+// passwordHashKey is the setting where releases before the users table kept
+// the ARTEX password hash. loadPasswordVersion moves a hash found there onto
+// the ARTEX row.
 func (s *Server) passwordHashKey() string {
 	if s.authHashKey != "" {
 		return s.authHashKey
@@ -624,46 +682,31 @@ func (s *Server) passwordVersionKey() string {
 	return authPwdVersionKey
 }
 
+// legacyRefusedKey is the setting that, set to "1", refuses every token
+// without a session row (MovePasswordSetting sets it).
+func (s *Server) legacyRefusedKey() string {
+	if s.authVersionKey != "" {
+		return s.authVersionKey + ".legacy_refused"
+	}
+	return authLegacyRefusedKey
+}
+
 // applyPasswordVersion records a version that was just committed.
 func (s *Server) applyPasswordVersion(n int64) {
 	s.pwdVersion.Store(n)
 	s.pwdState.Store(pwdReady)
 }
 
-// jwtSubject returns the subject of tokenStr when it is a valid, non-expired
-// session token (parseSessionJWT), and "" otherwise.
-func jwtSubject(tokenStr string, key []byte) string {
-	claims, ok := parseSessionJWT(tokenStr, key)
+// approver is who a human decision is recorded for: the user name of the
+// request's principal. The decision is recorded for the session that was let
+// in, without a second check that a concurrent logout could fail. A request
+// without a principal (a handler called outside requireAuth) gets "".
+func (s *Server) approver(r *http.Request) string {
+	p, ok := requestPrincipal(r)
 	if !ok {
 		return ""
 	}
-	return claims.Subject
-}
-
-// sessionClaimsKey holds, in a request context, the claims requireAuth
-// validated for the request.
-type sessionClaimsKey struct{}
-
-// requestClaims returns the claims requireAuth validated for r, or nil.
-func requestClaims(r *http.Request) *sessionClaims {
-	c, _ := r.Context().Value(sessionClaimsKey{}).(*sessionClaims)
-	return c
-}
-
-// approver is who a human decision is recorded for: the subject of the
-// request's session token. It uses the claims requireAuth validated, so the
-// decision is recorded for the session that was let in, without a second
-// check that a concurrent logout could fail. Without them (a handler called
-// directly) it checks the token itself.
-func (s *Server) approver(r *http.Request) string {
-	if c := requestClaims(r); c != nil {
-		return c.Subject
-	}
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		return ""
-	}
-	return jwtSubject(tok, s.jwtKey)
+	return p.Username
 }
 
 // extractToken reads the JWT from Authorization: Bearer only. URLs must never
@@ -732,8 +775,11 @@ func isLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// requireAuth wraps h with JWT validation.
-// /api/auth/*, /api/health and /api/ready are exempt. The session is only ever
+// requireAuth resolves the request's principal (authenticate) and puts it in
+// the request context for h; without a valid session it answers 401, and 503
+// when the session store cannot be read. /api/auth/*, /api/health and
+// /api/ready are exempt: they get no principal here (requirePerm resolves one
+// for an authenticated route under those paths). The session is only ever
 // the bearer token (extractToken), so a foreign page cannot act with the
 // operator's session through a cookie the browser attaches on its own.
 func (s *Server) requireAuth(h http.Handler) http.Handler {
@@ -743,21 +789,12 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 			h.ServeHTTP(w, r)
 			return
 		}
-		tok := extractToken(r)
-		if tok == "" {
-			writeErr(w, 401, "Unauthorized")
-			return
-		}
-		claims, err := s.checkSession(tok)
+		pr, err := s.authenticate(r)
 		if err != nil {
-			writeErr(w, 503, errDataSourceUnavailable)
+			writeAuthError(w, err)
 			return
 		}
-		if claims == nil {
-			writeErr(w, 401, "token is invalid or expired")
-			return
-		}
-		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sessionClaimsKey{}, claims)))
+		h.ServeHTTP(w, withPrincipal(r, pr))
 	})
 }
 
@@ -770,12 +807,19 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	hash, _, err := pg.GetSetting(s.passwordHashKey())
+	// While the password state is unreadable, a hash may still wait in the
+	// old setting (loadPasswordVersion): answering from the row could send
+	// the console to the setup page.
+	if s.pwdState.Load() == pwdUnreadable {
+		writeErr(w, 503, errDataSourceUnavailable)
+		return
+	}
+	u, err := pg.GetUserByUsername(artexUsername)
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"initialized": hash != ""})
+	writeJSON(w, 200, map[string]any{"initialized": u != nil && u.PasswordHash != ""})
 }
 
 // setupTokenOut is where the setup token is printed: the stderr of the process.
@@ -794,10 +838,17 @@ func (s *Server) initSetupToken() {
 	var hash string
 	var err error
 	for attempt := 1; attempt <= 3; attempt++ {
-		var ok bool
-		hash, ok, err = s.m.pg.GetSetting(s.passwordHashKey())
+		// A hash still in the old setting counts: loadPasswordVersion
+		// moves it onto the ARTEX row after this.
+		hash, _, err = s.m.pg.GetSetting(s.passwordHashKey())
+		if err == nil && hash == "" {
+			var u *db.User
+			if u, err = s.m.pg.GetUserByUsername(artexUsername); u != nil {
+				hash = u.PasswordHash
+			}
+		}
 		if err == nil {
-			if ok && hash != "" {
+			if hash != "" {
 				return
 			}
 			break
@@ -823,19 +874,42 @@ func (s *Server) initSetupToken() {
 	log.Printf("[auth] no admin password is set. The setup token for the /setup page was printed on the server console (stderr); it is not kept in this log")
 }
 
-// loadPasswordVersion reads auth.password_version. A missing key leaves the
-// version at zero, which accepts every valid token. A read that still fails
-// after three tries rejects every token. Login calls this again when the
-// state is unreadable, and stays closed if that read fails too.
+// loadPasswordVersion reads the password state: it moves a password hash
+// left in the old setting (passwordHashKey) onto the ARTEX row, reads
+// auth.password_version, and reads whether ARTEX is enabled and whether
+// auth.legacy_tokens_refused is set, which tokens from before session rows
+// need (legacyUser). A missing version key leaves the version at zero,
+// which accepts every valid token. A step that
+// still fails after three tries rejects every token, and setup and the status
+// check answer 503. Login calls this again while the state is unreadable, and
+// stays closed if that fails too.
 func (s *Server) loadPasswordVersion() {
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
-	var raw string
+	var raw, refused string
 	var ok bool
+	var artex *db.User
 	var err error
 	for attempt := 1; attempt <= 3; attempt++ {
-		raw, ok, err = s.m.pg.GetSetting(s.passwordVersionKey())
+		var moved bool
+		if moved, err = s.m.pg.MovePasswordSetting(s.passwordHashKey(), s.passwordVersionKey(), s.legacyRefusedKey(), artexUsername); moved {
+			log.Printf("[auth] the %s password moved from the setting %s to the users table", artexUsername, s.passwordHashKey())
+		} else if errors.Is(err, db.ErrUserInvalid) {
+			// No ARTEX row to move the hash onto: keep the setting and go on, so
+			// other users can still sign in. ARTEX itself cannot sign in then.
+			log.Printf("[auth] the setting %s holds a password but there is no local %s user; it is kept: %v", s.passwordHashKey(), artexUsername, err)
+			err = nil
+		}
+		if err == nil {
+			raw, ok, err = s.m.pg.GetSetting(s.passwordVersionKey())
+		}
+		if err == nil {
+			refused, _, err = s.m.pg.GetSetting(s.legacyRefusedKey())
+		}
+		if err == nil {
+			artex, err = s.m.pg.GetUserByUsername(artexUsername)
+		}
 		if err == nil {
 			break
 		}
@@ -845,10 +919,11 @@ func (s *Server) loadPasswordVersion() {
 		}
 	}
 	if err != nil {
-		log.Printf("[auth] password version unreadable; rejecting sessions until login can read it: %v", err)
+		log.Printf("[auth] password state unreadable; rejecting sessions until login can read it: %v", err)
 		s.pwdState.Store(pwdUnreadable)
 		return
 	}
+	s.sessCache.setLegacyUser(artex, refused == "1")
 	if !ok || raw == "" {
 		s.pwdVersion.Store(0)
 		s.pwdState.Store(pwdReady)
@@ -878,12 +953,17 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	existing, _, err := pg.GetSetting(s.passwordHashKey())
+	// As in authStatus: a hash may still wait in the old setting.
+	if s.pwdState.Load() == pwdUnreadable {
+		writeErr(w, 503, errDataSourceUnavailable)
+		return
+	}
+	existing, err := pg.GetUserByUsername(artexUsername)
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	if existing != "" {
+	if existing != nil && existing.PasswordHash != "" {
 		writeErr(w, 403, "Password is already set")
 		return
 	}
@@ -909,10 +989,12 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "Password encryption failed")
 		return
 	}
-	// The hash and version commit in one transaction. ON CONFLICT DO NOTHING on the
-	// hash keeps the first password: the GetSetting above is only a fast-fail path.
-	// bcrypt runs tens of milliseconds, another request may set the password meanwhile, and the read check itself can fail under an outage.
-	version, inserted, err := pg.InsertPassword(s.passwordHashKey(), string(hash), s.passwordVersionKey(), artexUsername)
+	// The hash and version commit in one transaction. InsertPassword writes the
+	// hash only while the row has none, so the first password stays: the read
+	// above is only a fast-fail path. bcrypt runs tens of milliseconds, another
+	// request may set the password meanwhile, and the read itself can fail
+	// under an outage.
+	version, inserted, err := pg.InsertPassword(artexUsername, string(hash), s.passwordVersionKey())
 	if err != nil {
 		log.Printf("[auth] saving the password failed: %v", err)
 		writeErr(w, 500, "Save failed")
@@ -927,7 +1009,15 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	s.setupMu.Unlock()
 	s.applyPasswordVersion(version)
 	s.sessCache.revokedAll()
-	tok, err := s.issueSession(r, version)
+	u, err := pg.GetUserByUsername(artexUsername)
+	if err == nil && u == nil {
+		err = errors.New("user " + artexUsername + " is missing")
+	}
+	if err != nil {
+		issueSessionFailed(w, err)
+		return
+	}
+	tok, err := s.issueSession(r, u, version)
 	if err != nil {
 		issueSessionFailed(w, err)
 		return
@@ -935,19 +1025,18 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"token": tok})
 }
 
-// POST /api/auth/change-password — changes the admin password. Requires a valid
-// token (this route is under /api/auth/* which requireAuth exempts, so the token
-// is validated here) AND the current password.
+// POST /api/auth/change-password — changes the password of the request's
+// user. Requires a valid session (this route is under /api/auth/* which
+// requireAuth exempts, so the session is checked here) AND the current
+// password.
 func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	if claims, err := s.checkSession(extractToken(r)); err != nil {
-		writeErr(w, 503, errDataSourceUnavailable)
-		return
-	} else if claims == nil {
-		writeErr(w, 401, "Unauthorized")
+	p, err := s.authenticate(r)
+	if err != nil {
+		writeAuthError(w, err)
 		return
 	}
 	if wait := s.passwordChangeWait(r); wait > 0 {
@@ -972,16 +1061,24 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, msg)
 		return
 	}
-	hash, ok, err := pg.GetSetting(s.passwordHashKey())
+	// authenticate matched the token's subject to its session row, or, for a
+	// token from before session rows, to an enabled ARTEX. The row found by
+	// name must still be the principal's user: a session check trusted from
+	// the cache can be up to sessionRecheck old.
+	u, err := pg.GetUserByUsername(p.Username)
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	if !ok || hash == "" {
+	if u == nil || u.DisabledAt != nil || (p.UserID != 0 && u.ID != p.UserID) {
+		writeErr(w, 401, "Unauthorized")
+		return
+	}
+	if u.PasswordHash == "" {
 		writeErr(w, 403, "Password not initialized; set a password first")
 		return
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.OldPassword)); err != nil {
+	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.OldPassword)); err != nil {
 		// 403, not 401: the frontend treats any 401 as an expired session and
 		// redirects to /login. A wrong current password is a failed re-check on
 		// a valid session, like authInit's bad setup token.
@@ -994,9 +1091,11 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Hash and version commit together, and every session of the user is
-	// revoked in the same transaction. A failed write returns 500 and leaves
-	// the previous session valid. This response has no replacement token.
-	version, err := pg.RotatePassword(s.passwordHashKey(), string(newHash), s.passwordVersionKey(), artexUsername)
+	// revoked in the same transaction. The version is shared by all users, so
+	// this signs out every user, as before users existed. A failed write
+	// returns 500 and leaves the previous session valid. This response has no
+	// replacement token.
+	version, err := pg.RotatePassword(u.ID, string(newHash), s.passwordVersionKey())
 	if err != nil {
 		log.Printf("[auth] saving the password failed: %v", err)
 		writeErr(w, 500, "Save failed")
@@ -1014,23 +1113,19 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 // nothing to revoke; it gets 204 too and stays valid until it expires
 // (legacyTokenOK).
 func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
-	claims, err := s.checkSession(extractToken(r))
+	p, err := s.authenticate(r)
 	if err != nil {
-		writeErr(w, 503, errDataSourceUnavailable)
+		writeAuthError(w, err)
 		return
 	}
-	if claims == nil {
-		writeErr(w, 401, "Unauthorized")
-		return
-	}
-	if claims.ID != "" {
-		// checkSession found a store, so sessionStore is not nil here.
-		if _, err := s.sessionStore().RevokeSession(claims.ID); err != nil {
+	if p.SessionID != "" {
+		// authenticate read the session row, so sessionStore is not nil here.
+		if _, err := s.sessionStore().RevokeSession(p.SessionID); err != nil {
 			logSessionStoreError("revoking a session", err)
 			writeErr(w, 503, errDataSourceUnavailable)
 			return
 		}
-		s.sessCache.revoked(claims.ID)
+		s.sessCache.revoked(p.SessionID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1057,18 +1152,27 @@ func (s *Server) passwordChangeReset(r *http.Request) {
 
 // POST /api/auth/login — validates username/password and returns a JWT.
 func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
+	if s.pg(w) == nil {
 		return
 	}
-	s.login(w, r, pg.GetSetting)
+	s.login(w, r)
 }
 
-// login is authLogin past the data-source check; getSetting is pg.GetSetting,
-// a parameter so tests can run it without PostgreSQL. Every attempt counts
-// against the caller's IP (s.loginLimit, keyed by clientIP) and a successful
-// one clears it. There is no per-account lockout and no password length check here.
-func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(string) (string, bool, error)) {
+// dummyPasswordHash is a bcrypt hash, at bcrypt.DefaultCost, of a random
+// value nobody knows. login compares the password with it when the user does
+// not exist or has no password, so those failures take as long as a wrong
+// password.
+const dummyPasswordHash = "$2a$10$q3PtCPdK54phQysOf2IZZOHePImU5CNoJzh0KZMQzAGcM38h3tthy"
+
+// login is authLogin past the data-source check; it reads users through
+// sessionStore, so tests can run it without PostgreSQL. It checks the
+// password of the users row named by the request (any letter case, as the
+// unique index compares). An unknown user, a user without a password and a
+// wrong password get the same 401 after one bcrypt comparison; a disabled
+// user with the right password gets 403. Every attempt counts against the
+// caller's IP (s.loginLimit, keyed by clientIP) and a successful one clears
+// it. There is no per-account lockout and no password length check here.
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
 		secs := int((wait + time.Second - 1) / time.Second)
@@ -1084,10 +1188,6 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		writeErr(w, 400, "Invalid request format")
 		return
 	}
-	if req.Username != artexUsername {
-		writeErr(w, 401, "Incorrect username or password")
-		return
-	}
 	// The version is read before the hash. A password change that commits
 	// after the hash read also applies a new version, so a login that
 	// matched the old password gets a token at the old version, which is
@@ -1100,24 +1200,50 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, getSetting func(s
 		return
 	}
 	version := s.pwdVersion.Load()
-	hash, ok, err := getSetting(s.passwordHashKey())
-	if err != nil {
+	store := s.sessionStore()
+	if store == nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	if !ok || hash == "" {
+	var u *db.User
+	if name := strings.TrimSpace(req.Username); possibleUsername(name) {
+		var err error
+		if u, err = store.GetUserByUsername(name); err != nil {
+			logSessionStoreError("user lookup", err)
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+	}
+	hash := dummyPasswordHash
+	if u != nil && u.PasswordHash != "" {
+		hash = u.PasswordHash
+	}
+	match := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) == nil
+	if u != nil && u.PasswordHash == "" && strings.EqualFold(u.Username, artexUsername) {
 		writeErr(w, 403, "Password not initialized; set a password first")
 		return
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
+	if u == nil || u.PasswordHash == "" || !match {
 		writeErr(w, 401, "Incorrect username or password")
 		return
 	}
-	s.loginLimit.reset(ip)
-	tok, err := s.issueSession(r, version)
+	tok, err := s.issueSession(r, u, version)
 	if err != nil {
 		issueSessionFailed(w, err)
 		return
 	}
+	// Only a login that gets a token clears the IP's count: a disabled
+	// account with its right password does not.
+	s.loginLimit.reset(ip)
 	writeJSON(w, 200, map[string]any{"token": tok})
+}
+
+// possibleUsername reports whether name could be stored in users (the
+// users_username_* checks): not empty, valid UTF-8, at most
+// db.UsernameMaxChars characters, no control character. login looks up only
+// such a name: no user has another, and PostgreSQL rejects a NUL byte or
+// invalid UTF-8 with an error, not a miss.
+func possibleUsername(name string) bool {
+	return name != "" && utf8.ValidString(name) && utf8.RuneCountInString(name) <= db.UsernameMaxChars &&
+		strings.IndexFunc(name, unicode.IsControl) < 0
 }
