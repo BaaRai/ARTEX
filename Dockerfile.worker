@@ -31,6 +31,7 @@ RUN set -eux; \
     [ -x /out/ffuf ] || { echo "ffuf not found in ${asset}" >&2; exit 1; }; \
     rm -rf /tmp/ffuf
 COPY go.mod go.sum ./
+COPY android/ ./android/
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 COPY cmd/artex-nmap/ ./cmd/artex-nmap/
 COPY cmd/artex-android-surface/ ./cmd/artex-android-surface/

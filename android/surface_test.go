@@ -6,8 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -160,8 +163,16 @@ func TestParseAPKPlainXMLManifest(t *testing.T) {
 	if hosts["open"] {
 		t.Fatalf("deep-link host must not be listed as a network host: %+v", s.Hosts)
 	}
-	if len(s.Secrets) != 1 || s.Secrets[0].Kind != "google_api_key" {
+	if len(s.Secrets) != 1 || s.Secrets[0].Kind != "google_api_key" ||
+		s.Secrets[0].Preview != "AIza...stuv" || len(s.Secrets[0].SHA256) != 64 {
 		t.Fatalf("secrets = %+v", s.Secrets)
+	}
+	encoded, err := json.Marshal(s)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	if strings.Contains(string(encoded), "AIzaSyA1234567890abcdefghijklmnopqrstuv") {
+		t.Fatalf("raw secret value leaked into JSON output: %s", encoded)
 	}
 	if len(s.NetworkSecurity) != 1 {
 		t.Fatalf("network security = %+v", s.NetworkSecurity)
@@ -492,5 +503,125 @@ func TestAPKInfoHashMatches(t *testing.T) {
 	}
 	if s.APK.Size != int64(len(raw)) {
 		t.Fatalf("size = %d want %d", s.APK.Size, len(raw))
+	}
+}
+
+func TestAXMLUTF16HugeVarLenDoesNotOOM(t *testing.T) {
+	// Craft a UTF-16 string pool (flags=0) where the first string declares
+	// 0x7fffffff UTF-16 code units inside a tiny chunk. Must not panic/OOM.
+	var pool bytes.Buffer
+	writeU16(&pool, 0xffff) // high bit set -> 32-bit varLen16
+	writeU16(&pool, 0xffff) // units = 0x7fffffff
+	pool.Write([]byte{'A', 0, 'B', 0, 0, 0})
+	poolBytes := pool.Bytes()
+	for len(poolBytes)%4 != 0 {
+		poolBytes = append(poolBytes, 0)
+	}
+	stringsStart := 28 + 4
+	var chunk bytes.Buffer
+	writeChunkHeader(&chunk, resChunkStringPool, 28, uint32(stringsStart+len(poolBytes)))
+	writeU32(&chunk, 1)                    // stringCount
+	writeU32(&chunk, 0)                    // styleCount
+	writeU32(&chunk, 0)                    // UTF-16 mode
+	writeU32(&chunk, uint32(stringsStart)) // stringsStart
+	writeU32(&chunk, 0)                    // stylesStart
+	writeU32(&chunk, 0)                    // offset[0]
+	chunk.Write(poolBytes)
+
+	strs, err := parseStringPool(chunk.Bytes())
+	if err != nil {
+		t.Fatalf("parseStringPool: %v", err)
+	}
+	if len(strs) != 1 || !strings.HasPrefix(strs[0], "AB") {
+		t.Fatalf("strs = %q, want prefix AB", strs)
+	}
+}
+
+func TestXMLDeepNestingRejected(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < maxXMLDepth+5; i++ {
+		b.WriteString("<a>")
+	}
+	for i := 0; i < maxXMLDepth+5; i++ {
+		b.WriteString("</a>")
+	}
+	if _, err := parsePlainXML([]byte(b.String())); err == nil {
+		t.Fatal("expected error for excessive XML nesting depth")
+	}
+}
+
+func TestThirdPartySDKHostsTagged(t *testing.T) {
+	manifest := []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app"><application/></manifest>`)
+	dex := []byte("https://api.example.com/v1 https://demo.firebaseio.com/db https://settings.crashlytics.com/a http://schemas.android.com/apk/res/android")
+	apk := buildZip(t, map[string][]byte{
+		"AndroidManifest.xml": manifest,
+		"classes.dex":         dex,
+	})
+	s, err := ParseAPK(apk)
+	if err != nil {
+		t.Fatalf("ParseAPK: %v", err)
+	}
+	byHost := map[string]bool{}
+	for _, h := range s.Hosts {
+		byHost[h.Host] = h.ThirdParty
+	}
+	if byHost["api.example.com"] {
+		t.Fatal("first-party host api.example.com must not be marked third_party")
+	}
+	for _, tp := range []string{"demo.firebaseio.com", "settings.crashlytics.com", "schemas.android.com"} {
+		if !byHost[tp] {
+			t.Fatalf("expected %s to be marked third_party=true, got %+v", tp, s.Hosts)
+		}
+	}
+}
+
+func TestAssetsDeterministicCapAndBinarySkip(t *testing.T) {
+	manifest := []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app"><application/></manifest>`)
+	entries := map[string][]byte{
+		"AndroidManifest.xml": manifest,
+		"assets/logo.png":     []byte("https://png-noise.example.com/should-not-scan"),
+	}
+	for i := 0; i < maxAssetsListed+25; i++ {
+		entries[fmt.Sprintf("assets/item-%03d.txt", i)] = []byte("ok")
+	}
+	apk := buildZip(t, entries)
+	s1, err := ParseAPK(apk)
+	if err != nil {
+		t.Fatalf("ParseAPK 1: %v", err)
+	}
+	s2, err := ParseAPK(apk)
+	if err != nil {
+		t.Fatalf("ParseAPK 2: %v", err)
+	}
+	if len(s1.Assets) != maxAssetsListed || s1.Assets[0] != "assets/item-000.txt" {
+		t.Fatalf("unexpected assets cap/sort: len=%d first=%q", len(s1.Assets), s1.Assets[0])
+	}
+	for i := range s1.Assets {
+		if s1.Assets[i] != s2.Assets[i] {
+			t.Fatalf("non-deterministic asset ordering at %d: %q vs %q", i, s1.Assets[i], s2.Assets[i])
+		}
+	}
+	for _, h := range s1.Hosts {
+		if h.Host == "png-noise.example.com" {
+			t.Fatal("binary .png asset should not have been scanned for URLs")
+		}
+	}
+}
+
+func TestNativeLibStreamingHashMatches(t *testing.T) {
+	manifest := []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app"><application/></manifest>`)
+	payload := bytes.Repeat([]byte("ELF-PAYLOAD-"), 4096)
+	want := sha256.Sum256(payload)
+	apk := buildZip(t, map[string][]byte{
+		"AndroidManifest.xml":   manifest,
+		"lib/arm64-v8a/libx.so": payload,
+	})
+	s, err := ParseAPK(apk)
+	if err != nil {
+		t.Fatalf("ParseAPK: %v", err)
+	}
+	if len(s.NativeLibs) != 1 || s.NativeLibs[0].Size != int64(len(payload)) ||
+		s.NativeLibs[0].SHA256 != hex.EncodeToString(want[:]) {
+		t.Fatalf("native lib mismatch: %+v", s.NativeLibs)
 	}
 }

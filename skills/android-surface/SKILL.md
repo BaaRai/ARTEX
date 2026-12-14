@@ -28,9 +28,11 @@ The JSON contains:
   `intent_filters` (`actions`, `categories`, `data` schemes/hosts/ports/paths).
 - `network_security_config`: parsed `res/xml/*` configs with base and
   per-domain cleartext flags and certificate pins.
-- `urls`, `hosts` (with the files that mention each host), `secrets`
-  (high-confidence patterns such as Google API keys, AWS key ids, JWTs,
-  private key headers), `native_libs` (paths, sizes, SHA-256), `assets`.
+- `urls`, `hosts` (with `third_party: true` tagged for known SDK/analytics/XML
+  hosts and the files that mention each host), `secrets` (high-confidence
+  patterns emitted as redacted `preview` + `sha256` fingerprint, never raw
+  values, alongside their source files), `native_libs` (paths, sizes, SHA-256),
+  `assets`.
 - `apk`: path, SHA-256, size.
 
 ## Workflow

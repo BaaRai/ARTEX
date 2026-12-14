@@ -24,6 +24,7 @@ const (
 	resChunkResourceMap = 0x0180
 
 	axmlAttrStride = 20
+	maxXMLDepth    = 512
 )
 
 // xmlNode is the small element tree both the binary and the plain XML parsers
@@ -62,6 +63,9 @@ func parsePlainXML(data []byte) (*xmlNode, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if len(stack) >= maxXMLDepth {
+				return nil, fmt.Errorf("xml: nesting depth exceeds %d", maxXMLDepth)
+			}
 			n := &xmlNode{Tag: t.Name.Local, Attrs: map[string]string{}}
 			for _, a := range t.Attr {
 				if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") {
@@ -141,6 +145,9 @@ func parseBinaryXML(data []byte) (*xmlNode, error) {
 				resIDs[i] = binary.LittleEndian.Uint32(chunk[p : p+4])
 			}
 		case resChunkStartElem:
+			if len(stack) >= maxXMLDepth {
+				return nil, fmt.Errorf("axml: nesting depth exceeds %d", maxXMLDepth)
+			}
 			node, err := parseStartElement(chunk, chs, strs, resIDs)
 			if err != nil {
 				return nil, err
@@ -195,26 +202,30 @@ func parseStringPool(chunk []byte) ([]string, error) {
 		}
 		if utf8Mode {
 			_, n1 := readVarLen8(chunk[p:])
+			if p+n1 >= len(chunk) {
+				continue
+			}
 			byteLen, n2 := readVarLen8(chunk[p+n1:])
 			start := p + n1 + n2
-			end := start + byteLen
-			if end > len(chunk) {
-				end = len(chunk)
-			}
-			if start < 0 || start > len(chunk) {
+			if start < 0 || start > len(chunk) || byteLen < 0 {
 				continue
+			}
+			end := start + byteLen
+			if end < start || end > len(chunk) {
+				end = len(chunk)
 			}
 			out[i] = string(chunk[start:end])
 		} else {
 			units, n := readVarLen16(chunk[p:])
 			start := p + n
-			end := start + units*2
-			if end > len(chunk) {
-				end = len(chunk)
-			}
-			if start < 0 || start > len(chunk) {
+			if start < 0 || start > len(chunk) || units < 0 {
 				continue
 			}
+			maxUnits := (len(chunk) - start) / 2
+			if units > maxUnits {
+				units = maxUnits
+			}
+			end := start + units*2
 			raw := make([]uint16, 0, units)
 			for j := start; j+1 < end; j += 2 {
 				raw = append(raw, binary.LittleEndian.Uint16(chunk[j:j+2]))

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -21,13 +22,15 @@ import (
 const SchemaVersion = "artex.android_surface.v1"
 
 const (
-	maxManifestBytes = 8 << 20
-	maxNSCBytes      = 2 << 20
-	maxDexBytes      = 48 << 20
-	maxArscBytes     = 32 << 20
-	maxAssetBytes    = 8 << 20
-	maxAssetsListed  = 200
-	maxScanEntry     = 4000
+	maxManifestBytes       = 8 << 20
+	maxNSCBytes            = 2 << 20
+	maxDexBytes            = 48 << 20
+	maxArscBytes           = 32 << 20
+	maxAssetBytes          = 8 << 20
+	maxTotalAssetScanBytes = 32 << 20
+	maxNativeLibBytes      = 512 << 20
+	maxAssetsListed        = 200
+	maxScanEntry           = 4000
 )
 
 // APKInfo identifies the inspected package.
@@ -103,14 +106,17 @@ type NetworkSecurityConfig struct {
 
 // HostRef is a host discovered in the package with the files that mention it.
 type HostRef struct {
-	Host    string   `json:"host"`
-	Sources []string `json:"sources"`
+	Host       string   `json:"host"`
+	ThirdParty bool     `json:"third_party,omitempty"`
+	Sources    []string `json:"sources"`
 }
 
-// SecretRef is a high-confidence credential pattern found in the package.
+// SecretRef is a high-confidence credential pattern found in the package. Raw
+// values are never emitted; Preview and SHA256 identify the match safely.
 type SecretRef struct {
 	Kind    string   `json:"kind"`
-	Value   string   `json:"value"`
+	Preview string   `json:"preview"`
+	SHA256  string   `json:"sha256"`
 	Sources []string `json:"sources"`
 }
 
@@ -209,9 +215,9 @@ func ParseAPK(apkPath string) (*Surface, error) {
 	for i := range secretSets {
 		secretSets[i] = map[string]map[string]struct{}{}
 	}
-	secretValues := make([]map[string]string, len(secretPatterns))
-	for i := range secretValues {
-		secretValues[i] = map[string]string{}
+	secretPreviews := make([]map[string]string, len(secretPatterns))
+	for i := range secretPreviews {
+		secretPreviews[i] = map[string]string{}
 	}
 	noteHost := func(host, source string) {
 		host = strings.ToLower(strings.TrimSpace(host))
@@ -236,7 +242,15 @@ func ParseAPK(apkPath string) (*Surface, error) {
 		noteHost(host, source)
 	}
 
-	for name, zf := range files {
+	fileNames := make([]string, 0, len(files))
+	for name := range files {
+		fileNames = append(fileNames, name)
+	}
+	sort.Strings(fileNames)
+
+	var totalAssetScanBytes int64
+	for _, name := range fileNames {
+		zf := files[name]
 		switch {
 		case strings.HasPrefix(name, "res/xml/") && strings.HasSuffix(strings.ToLower(name), ".xml"):
 			data, err := readZipFile(zf, maxNSCBytes)
@@ -255,30 +269,38 @@ func ParseAPK(apkPath string) (*Surface, error) {
 			if err != nil {
 				continue
 			}
-			scanText(data, name, noteURL, secretSets, secretValues)
+			scanText(data, name, noteURL, secretSets, secretPreviews)
 		case name == "resources.arsc":
 			data, err := readZipFile(zf, maxArscBytes)
 			if err != nil {
 				continue
 			}
-			scanText(data, name, noteURL, secretSets, secretValues)
+			scanText(data, name, noteURL, secretSets, secretPreviews)
 		case strings.HasPrefix(name, "assets/"):
 			assetNames = append(assetNames, name)
-			data, err := readZipFile(zf, maxAssetBytes)
+			if isBinaryAssetExt(name) || totalAssetScanBytes >= maxTotalAssetScanBytes {
+				continue
+			}
+			remain := maxTotalAssetScanBytes - totalAssetScanBytes
+			limit := int64(maxAssetBytes)
+			if remain < limit {
+				limit = remain
+			}
+			data, err := readZipFile(zf, limit)
 			if err != nil {
 				continue
 			}
-			scanText(data, name, noteURL, secretSets, secretValues)
+			totalAssetScanBytes += int64(len(data))
+			scanText(data, name, noteURL, secretSets, secretPreviews)
 		case strings.HasPrefix(name, "lib/") && strings.HasSuffix(name, ".so"):
-			data, err := readZipFile(zf, 0)
+			size, sum, err := hashZipFile(zf, maxNativeLibBytes)
 			if err != nil {
 				continue
 			}
-			sum := sha256.Sum256(data)
 			s.NativeLibs = append(s.NativeLibs, FileRef{
 				Path:   name,
-				Size:   int64(len(data)),
-				SHA256: hex.EncodeToString(sum[:]),
+				Size:   size,
+				SHA256: sum,
 			})
 		}
 	}
@@ -292,10 +314,10 @@ func ParseAPK(apkPath string) (*Surface, error) {
 	})
 	sort.Slice(s.NetworkSecurity, func(i, j int) bool { return s.NetworkSecurity[i].File < s.NetworkSecurity[j].File })
 	sort.Slice(s.NativeLibs, func(i, j int) bool { return s.NativeLibs[i].Path < s.NativeLibs[j].Path })
+	sort.Strings(assetNames)
 	if len(assetNames) > maxAssetsListed {
 		assetNames = assetNames[:maxAssetsListed]
 	}
-	sort.Strings(assetNames)
 	s.Assets = assetNames
 
 	for raw := range urlSet {
@@ -306,15 +328,20 @@ func ParseAPK(apkPath string) (*Surface, error) {
 		s.URLs = s.URLs[:maxScanEntry]
 	}
 	for host, srcs := range hostSources {
-		s.Hosts = append(s.Hosts, HostRef{Host: host, Sources: sortedKeys(srcs)})
+		s.Hosts = append(s.Hosts, HostRef{
+			Host:       host,
+			ThirdParty: isThirdPartySDKHost(host),
+			Sources:    sortedKeys(srcs),
+		})
 	}
 	sort.Slice(s.Hosts, func(i, j int) bool { return s.Hosts[i].Host < s.Hosts[j].Host })
 	for i, pat := range secretPatterns {
-		for value := range secretSets[i] {
+		for digest := range secretSets[i] {
 			s.Secrets = append(s.Secrets, SecretRef{
 				Kind:    pat.kind,
-				Value:   secretValues[i][value],
-				Sources: sortedKeys(secretSets[i][value]),
+				Preview: secretPreviews[i][digest],
+				SHA256:  digest,
+				Sources: sortedKeys(secretSets[i][digest]),
 			})
 		}
 	}
@@ -322,7 +349,7 @@ func ParseAPK(apkPath string) (*Surface, error) {
 		if s.Secrets[i].Kind != s.Secrets[j].Kind {
 			return s.Secrets[i].Kind < s.Secrets[j].Kind
 		}
-		return s.Secrets[i].Value < s.Secrets[j].Value
+		return s.Secrets[i].SHA256 < s.Secrets[j].SHA256
 	})
 	return s, nil
 }
@@ -479,7 +506,7 @@ func parseNetworkSecurityConfig(name string, data []byte) (NetworkSecurityConfig
 	return nsc, true
 }
 
-func scanText(data []byte, source string, noteURL func(string, string), secretSets []map[string]map[string]struct{}, secretValues []map[string]string) {
+func scanText(data []byte, source string, noteURL func(string, string), secretSets []map[string]map[string]struct{}, secretPreviews []map[string]string) {
 	for _, raw := range urlPattern.FindAll(data, maxScanEntry) {
 		clean := strings.TrimRight(string(raw), ".,;:!?)]}'\"")
 		noteURL(clean, source)
@@ -489,16 +516,106 @@ func scanText(data []byte, source string, noteURL func(string, string), secretSe
 			continue
 		}
 		for _, m := range pat.re.FindAll(data, maxScanEntry) {
-			val := string(m)
-			if secretSets[i][val] == nil {
-				secretSets[i][val] = map[string]struct{}{}
+			sum := sha256.Sum256(m)
+			digest := hex.EncodeToString(sum[:])
+			if secretSets[i][digest] == nil {
+				secretSets[i][digest] = map[string]struct{}{}
 			}
-			secretSets[i][val][source] = struct{}{}
-			if _, ok := secretValues[i][val]; !ok {
-				secretValues[i][val] = val
+			secretSets[i][digest][source] = struct{}{}
+			if _, ok := secretPreviews[i][digest]; !ok {
+				secretPreviews[i][digest] = redactSecret(pat.kind, string(m))
 			}
 		}
 	}
+}
+
+func redactSecret(kind, raw string) string {
+	if kind == "private_key" {
+		return raw
+	}
+	if len(raw) < 12 {
+		return "***"
+	}
+	return raw[:4] + "..." + raw[len(raw)-4:]
+}
+
+var thirdPartySDKSuffixes = []string{
+	"googleapis.com",
+	"google.com",
+	"gstatic.com",
+	"googleusercontent.com",
+	"googlesyndication.com",
+	"googletagmanager.com",
+	"google-analytics.com",
+	"googleadservices.com",
+	"doubleclick.net",
+	"firebaseio.com",
+	"firebaseapp.com",
+	"crashlytics.com",
+	"app-measurement.com",
+	"sentry.io",
+	"amplitude.com",
+	"mixpanel.com",
+	"appsflyer.com",
+	"adjust.com",
+	"branch.io",
+	"segment.io",
+	"segment.com",
+	"bugsnag.com",
+	"datadoghq.com",
+	"newrelic.com",
+	"facebook.com",
+	"fbcdn.net",
+	"unity3d.com",
+	"applovin.com",
+	"ironsrc.com",
+	"mopub.com",
+	"braze.com",
+	"onesignal.com",
+	"intercom.io",
+	"akamaihd.net",
+	"cloudflare.com",
+	"schemas.android.com",
+	"w3.org",
+	"xmlpull.org",
+}
+
+func isThirdPartySDKHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	for _, sfx := range thirdPartySDKSuffixes {
+		if h == sfx || strings.HasSuffix(h, "."+sfx) {
+			return true
+		}
+	}
+	return false
+}
+
+var binaryAssetExts = map[string]struct{}{
+	".png": {}, ".jpg": {}, ".jpeg": {}, ".webp": {}, ".gif": {}, ".ico": {}, ".bmp": {},
+	".ttf": {}, ".otf": {}, ".woff": {}, ".woff2": {},
+	".mp3": {}, ".mp4": {}, ".m4a": {}, ".ogg": {}, ".wav": {}, ".webm": {},
+	".so": {}, ".bin": {}, ".tflite": {}, ".onnx": {}, ".pdf": {},
+	".zip": {}, ".gz": {}, ".bz2": {}, ".xz": {}, ".7z": {}, ".rar": {}, ".jar": {}, ".apk": {},
+}
+
+func isBinaryAssetExt(name string) bool {
+	ext := strings.ToLower(path.Ext(name))
+	_, ok := binaryAssetExts[ext]
+	return ok
+}
+
+func hashZipFile(zf *zip.File, limit int64) (int64, string, error) {
+	rc, err := zf.Open()
+	if err != nil {
+		return 0, "", err
+	}
+	defer rc.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(rc, limit))
+	if err != nil {
+		return 0, "", err
+	}
+	return n, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func isDexName(name string) bool {
@@ -515,14 +632,14 @@ func isDexName(name string) bool {
 }
 
 func readZipFile(zf *zip.File, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("readZipFile requires positive limit")
+	}
 	rc, err := zf.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer rc.Close()
-	if limit <= 0 {
-		return io.ReadAll(rc)
-	}
 	return io.ReadAll(io.LimitReader(rc, limit))
 }
 
