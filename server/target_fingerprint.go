@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -154,7 +156,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 
 	var redirects []string
 	var crossHostRedirect string
-	transport := fingerprintTransport(sandboxPolicy)
+	transport := s.fingerprintTransport(sandboxPolicy)
 	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Transport: transport,
@@ -344,17 +346,73 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 }
 
 // fingerprintTransport is the transport of the fingerprint client. It never
-// reads the *_PROXY environment: a proxy would be dialled instead of the target
-// and would resolve the name itself. It connects through the target gate's
-// pinned dialer: in a gated scope every connection (the goal URL, a redirect
-// hop, a probe path) resolves the name again at the dial and goes only to the
-// addresses a pin covers, so a name that answers another address after the
-// gate check (loopback, private, instance metadata) is not reached. When a
-// sandbox egress policy is active (ARTEX_SANDBOX=required), every dial is also
-// resolved, validated and pinned against that policy first, even when the
-// target gate is off. The fingerprint always runs with the task's scope on its
-// context; a scope lost on the way fails the dial closed.
-func fingerprintTransport(policy *sandbox.EgressPolicy) *http.Transport {
+// reads the *_PROXY environment: an environment proxy would be dialled instead
+// of the target and would resolve the name itself.
+//
+// With traffic capture on, the request goes through the recording proxy, the
+// way panel WebFetch goes: the exchange is recorded, and the recording proxy
+// leaves through global_proxy when one is set, so the first contact with the
+// target takes the operator's configured egress route instead of bypassing it.
+// The capture state is read once, here, so a toggle during the fingerprint
+// cannot move a later hop onto another route. A recording proxy address that
+// cannot be used fails the request instead of falling back to a direct dial
+// the operator did not configure. With capture off, the current pinned direct
+// route is kept.
+//
+// The address checks do not move behind the proxy. Every connection to the
+// recording proxy is pinned (traffic.Traffic.PinUpstream), so the proxy dials
+// no target itself: each upstream connection is decided here, by the same
+// layers as on the direct route, and only the approved address is handed to
+// the proxy's way out of this host (through global_proxy when one is set). In
+// a gated scope the target gate's pinned dialer resolves the name again at
+// the dial and goes only to the addresses a pin covers, so a name that answers
+// another address after the gate check (loopback, private, instance metadata)
+// is not reached, whatever state the pin was approved in. When a sandbox
+// egress policy is active (ARTEX_SANDBOX=required), the policy resolves,
+// validates and pins the address first, even when the target gate is off, and
+// the gate then decides on that address under the name it stands for, the
+// order the direct route uses. The hop to the recording proxy itself is opened
+// through the pinned dialer, which exempts it as a configured endpoint; it is
+// not checked against the egress policy, since it is not a target. The
+// fingerprint always runs with the task's scope on its context; a scope lost
+// on the way fails the dial closed.
+func (s *Server) fingerprintTransport(policy *sandbox.EgressPolicy) *fingerprintRoundTripper {
+	if s != nil && s.m != nil && s.m.TrafficEnabled() {
+		if rec := s.m.Traffic(); rec != nil {
+			proxyURL := proxyURLString(rec.ProxyAddr())
+			tr, _ := s.httpProxyTransport(httpToolProxy{url: proxyURL, caFile: rec.CACertPath()})
+			if tr == nil {
+				tr = &http.Transport{Proxy: func(*http.Request) (*url.URL, error) {
+					return nil, fmt.Errorf("target_fingerprint: recording proxy address %q is not usable", proxyURL)
+				}}
+			}
+			rt := &fingerprintRoundTripper{tr: tr}
+			pinned := intercept.PinnedDialer("target_fingerprint", true)
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := pinned(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				values := context.WithoutCancel(ctx)
+				release, err := rec.PinUpstream(ctx, conn.LocalAddr(), func(legCtx context.Context, network, target string, open func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error) {
+					dialCtx, cancel := context.WithCancel(values)
+					defer cancel()
+					defer context.AfterFunc(legCtx, cancel)()
+					up, err := fingerprintUpstreamDial(dialCtx, policy, network, target, open)
+					if err != nil {
+						rt.notePinError(err)
+					}
+					return up, err
+				})
+				if err != nil {
+					conn.Close()
+					return nil, fmt.Errorf("target_fingerprint: pin the recording proxy connection: %w", err)
+				}
+				return &pinnedFingerprintConn{Conn: conn, release: release}, nil
+			}
+			return rt
+		}
+	}
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		base = &http.Transport{}
@@ -366,7 +424,72 @@ func fingerprintTransport(policy *sandbox.EgressPolicy) *http.Transport {
 		dial = agent.SandboxScopeDialContext("target_fingerprint", policy, dial)
 	}
 	tr.DialContext = dial
-	return tr
+	return &fingerprintRoundTripper{tr: tr}
+}
+
+// fingerprintUpstreamDial opens one upstream connection of a pinned recording
+// proxy connection: target is the host:port the proxy was asked for, open
+// leaves this host the way the proxy does. The sandbox egress policy, when
+// active, resolves and checks target first and the gate decides on the
+// address it allowed; without one the gate decides on target itself. Either
+// way open is called only with an approved address.
+func fingerprintUpstreamDial(ctx context.Context, policy *sandbox.EgressPolicy, network, target string, open func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error) {
+	via := intercept.PinnedDialerVia("target_fingerprint", true)
+	if policy == nil {
+		return via(ctx, network, target, open)
+	}
+	return agent.SandboxScopeDialContext("target_fingerprint", policy, func(ctx context.Context, network, pinnedAddr string) (net.Conn, error) {
+		return via(ctx, network, pinnedAddr, open)
+	})(ctx, network, target)
+}
+
+// fingerprintRoundTripper is the fingerprint client's transport. On the
+// recording proxy route a refused upstream dial reaches the client only as
+// the proxy's error response, which would read as a target that answered;
+// the refusal is kept here and returned as the request's error instead, the
+// way the direct route returns it.
+type fingerprintRoundTripper struct {
+	tr *http.Transport
+
+	mu     sync.Mutex
+	pinErr error
+}
+
+func (rt *fingerprintRoundTripper) notePinError(err error) {
+	rt.mu.Lock()
+	if rt.pinErr == nil {
+		rt.pinErr = err
+	}
+	rt.mu.Unlock()
+}
+
+func (rt *fingerprintRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := rt.tr.RoundTrip(req)
+	rt.mu.Lock()
+	pinErr := rt.pinErr
+	rt.mu.Unlock()
+	if pinErr != nil {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return nil, pinErr
+	}
+	return resp, err
+}
+
+func (rt *fingerprintRoundTripper) CloseIdleConnections() { rt.tr.CloseIdleConnections() }
+
+// pinnedFingerprintConn ends the upstream pin of a recording proxy connection
+// when the connection closes.
+type pinnedFingerprintConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *pinnedFingerprintConn) Close() error {
+	c.once.Do(c.release)
+	return c.Conn.Close()
 }
 
 func probeHeadThenGet(ctx context.Context, client *http.Client, target string) int {

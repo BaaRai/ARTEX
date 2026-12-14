@@ -218,6 +218,50 @@ func TestPinnedDialConnectsOnlyToPinnedAddresses(t *testing.T) {
 	}
 }
 
+// PinnedDialerVia decides on the address exactly as PinnedDialer does and
+// hands only the approved address to open: a pinned name is opened at the
+// address the pin holds, and with the gate off open receives the address as
+// received. A nil open fails closed. A rebound name is refused before open
+// is called, as the fingerprint's recording proxy test covers with a
+// database: the refusal opens an approval request.
+func TestPinnedDialViaOpensOnlyApprovedAddresses(t *testing.T) {
+	g, rec := dialGate(t)
+	srv, _, port := pinnedServer(t, "via")
+	rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
+	g.res.set("app.example.com", "203.0.113.7")
+	g.pin("app.example.com", atoiPort(t, port), "203.0.113.7")
+
+	var opened []string
+	open := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		opened = append(opened, addr)
+		return rec.dial(ctx, network, addr)
+	}
+	via := PinnedDialerVia("target_fingerprint", true)
+	conn, err := via(g.ctx(), "tcp", "app.example.com:"+port, open)
+	if err != nil {
+		t.Fatalf("pinned via dial: %v", err)
+	}
+	conn.Close()
+	if !slices.Equal(opened, []string{"203.0.113.7:" + port}) {
+		t.Fatalf("opened %v; want the pinned address only", opened)
+	}
+
+	off := WithTargetScope(context.Background(), TargetScope{TaskID: "7", Enabled: func() bool { return false }, Interceptor: g.ic})
+	rec.route("app.example.com:"+port, srv.Listener.Addr().String())
+	conn, err = via(off, "tcp", "app.example.com:"+port, open)
+	if err != nil {
+		t.Fatalf("gate-off via dial: %v", err)
+	}
+	conn.Close()
+	if got := opened[len(opened)-1]; got != "app.example.com:"+port {
+		t.Fatalf("gate-off opened %q, want the address as received", got)
+	}
+
+	if _, err := via(g.ctx(), "tcp", "app.example.com:"+port, nil); err == nil || !strings.Contains(err.Error(), TargetGateUnavailable) {
+		t.Fatalf("nil open: %v, want TARGET_GATE_UNAVAILABLE", err)
+	}
+}
+
 // A name that does not resolve at the dial is blocked without a request (the
 // fixture has no database: a request would fail the test), nothing is dialled.
 func TestPinnedDialResolveFailureBlocksWithoutRequest(t *testing.T) {

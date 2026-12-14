@@ -9,8 +9,10 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 )
 
-// The target fingerprint and asset enrichment dial the target themselves,
-// through the pinned dialer, without a proxy. Whatever makes other traffic go
+// Asset enrichment dials the target itself, through the pinned dialer, without
+// a proxy. The target fingerprint goes through the recording proxy while
+// traffic capture is on, with the proxy connection pinned so its upstream
+// dial is decided by the same pinned dialer. Whatever makes other traffic go
 // through a proxy (traffic capture with no global proxy, a global proxy, or a
 // pin approved while capture was on and capture turned off since), their
 // connection goes only to the addresses the pin holds: a name that rebinds to
