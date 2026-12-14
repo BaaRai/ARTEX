@@ -214,3 +214,22 @@ func TestOracleConfirmsProviderErrorFailsOpen(t *testing.T) {
 		t.Fatalf("fail-open must not reopen, state = %q", got)
 	}
 }
+
+// A pause, delete or timeout settlement cancels the round's ctx during the
+// oracle call: that error is no provider failure, and confirming it would
+// set the task done over the pause. The goals stay met for the next round.
+func TestOracleConfirmsCancelledCallDoesNotConfirm(t *testing.T) {
+	m, e, task := newOracleGateFixture(t)
+	m.SetGoalOracle(true)
+	gid := plantMetGoal(t, task)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	stub := &oracleGateStub{err: context.Canceled}
+	planner := agent.NewPlanner(stub, "test-model", t.TempDir(), nil, 0, 3)
+	if e.oracleConfirms(ctx, task, planner, "all goals met") {
+		t.Fatal("a cancelled oracle call confirmed completion")
+	}
+	if got := goalState(t, task, gid); got != "met" {
+		t.Fatalf("a cancelled call is no deny, state = %q, want met", got)
+	}
+}

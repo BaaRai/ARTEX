@@ -2036,7 +2036,7 @@ func (e *Engine) emitSweepLoopOperatorHandoff(t *Task, workerName string, intent
 // (onda 3.1). Knob off ⇒ confirms without any provider call (byte parity
 // with pre-oracle ARTEx). Provider failure or malformed verdict ⇒ FAIL OPEN
 // toward done (the log carries the miss — a broken oracle must never block
-// completion forever). An explicit deny reopens every met goal (precedent:
+// completion forever); a cancelled or expired ctx never confirms. An explicit deny reopens every met goal (precedent:
 // finding-status reopen in notification.go) and wakes the task, so the next
 // round proves better or dispatches more work instead of stamping done.
 func (e *Engine) oracleConfirms(ctx context.Context, t *Task, planner *agent.Planner, reason string) bool {
@@ -2044,6 +2044,12 @@ func (e *Engine) oracleConfirms(ctx context.Context, t *Task, planner *agent.Pla
 		return true
 	}
 	v, err := planner.OraclePass(ctx, t.Store)
+	if err != nil && ctx.Err() != nil {
+		// Our own pause, delete or timeout settlement cut the call: that is no
+		// verdict, and confirming would land done over it.
+		log.Printf("[oracle] task %s verdict pass cancelled, not confirming: %v", t.ID, err)
+		return false
+	}
 	if err != nil {
 		log.Printf("[oracle] task %s verdict pass failed (fail-open toward done): %v", t.ID, err)
 		return true
