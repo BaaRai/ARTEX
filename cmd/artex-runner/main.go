@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strconv"
@@ -65,12 +66,44 @@ func parseDNSList(v string) []string {
 	return out
 }
 
+func validExtraHostName(host string) bool {
+	if host == "" || len(host) > 253 || net.ParseIP(host) != nil {
+		return false
+	}
+	lower := strings.ToLower(host)
+	if lower == "artex" || lower == "artex-runner" || lower == "localhost" || strings.HasSuffix(lower, ".localhost") ||
+		strings.HasPrefix(lower, "artex-proxy-") || strings.HasPrefix(lower, "artex-egress-") ||
+		strings.HasPrefix(lower, "artex-worker-") || strings.HasPrefix(lower, "artex-mcp-") {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validExtraHostAddress(address string) bool {
+	if address == "host-gateway" {
+		return true
+	}
+	addr, err := netip.ParseAddr(address)
+	return err == nil && addr.Zone() == "" && !sandbox.IsNeverAllowedIP(addr)
+}
+
 func parseExtraHosts(v string) []string {
 	var out []string
 	for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
 		host, address, ok := strings.Cut(f, ":")
-		if !ok || host == "" || (address != "host-gateway" && net.ParseIP(address) == nil) {
-			log.Printf("[runner] ARTEX_TASK_EXTRA_HOSTS: ignoring invalid entry %q", f)
+		if !ok || !validExtraHostName(host) || !validExtraHostAddress(address) {
+			log.Printf("[runner] ARTEX_TASK_EXTRA_HOSTS: ignoring invalid or reserved entry %q", f)
 			continue
 		}
 		out = append(out, f)
