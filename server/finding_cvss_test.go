@@ -90,3 +90,32 @@ func TestPatchFindingCVSS(t *testing.T) {
 		t.Fatalf("row disturbed by rejected vectors: %+v", detail)
 	}
 }
+
+// A finding deleted between the CVSS write and the read-back answers 404, not
+// a nil dereference. The test trigger deletes the row right after the update.
+func TestPatchFindingCVSSFindingVanishes(t *testing.T) {
+	s, f, req := trafficEvidenceServer(t)
+	fn := fmt.Sprintf("test_cvss_vanish_%d", f.FindingID)
+	drop := func() {
+		_, _ = s.m.pg.Exec(`DROP TRIGGER IF EXISTS ` + fn + ` ON findings`)
+		_, _ = s.m.pg.Exec(`DROP FUNCTION IF EXISTS ` + fn + `()`)
+	}
+	t.Cleanup(drop)
+	for _, q := range []string{
+		`CREATE FUNCTION ` + fn + `() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN DELETE FROM findings WHERE id = OLD.id; RETURN NULL; END $$`,
+		fmt.Sprintf(`CREATE TRIGGER %s AFTER UPDATE ON findings FOR EACH ROW WHEN (OLD.id = %d) EXECUTE FUNCTION %s()`, fn, f.FindingID, fn),
+	} {
+		if _, err := s.m.pg.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() { // a panicking handler fails this test, not the whole binary
+		if r := recover(); r != nil {
+			t.Fatalf("handler panicked: %v", r)
+		}
+	}()
+	w := req("PATCH", fmt.Sprintf("/api/exploration/findings/%d/cvss", f.FindingID), `{"vector":"AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N","confirmed":true}`)
+	if w.Code != 404 {
+		t.Fatalf("vanished finding: %d %s", w.Code, w.Body)
+	}
+}
