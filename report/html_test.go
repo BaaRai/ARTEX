@@ -24,6 +24,18 @@ func exportFixtures() []*db.DBFinding {
 	}
 }
 
+// No canary verdict is computed in this build (CanaryMatched is never set), so
+// the markdown export must not print "Canary: absent" on every scored finding.
+func TestFindingsMarkdownNoCanaryLine(t *testing.T) {
+	md := FindingsMarkdown(exportFixtures(), exportNow)
+	if !strings.Contains(md, "- **CVSS**: ") {
+		t.Fatal("fixture lost its CVSS line")
+	}
+	if strings.Contains(md, "Canary") {
+		t.Fatalf("markdown prints an uncomputed canary verdict:\n%s", md)
+	}
+}
+
 func TestFindingsHTML(t *testing.T) {
 	out := FindingsHTML(exportFixtures(), exportNow)
 	if !strings.Contains(out, `<!doctype html>`) {

@@ -107,7 +107,6 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 		}
 		fmt.Fprintf(&b, "- **Found at**: %s\n", f.CreatedAt.Format("2006-01-02 15:04:05"))
 		if l := cvssMarkdownLine(f); l != "" {
-			fmt.Fprintf(&b, "- **Canary**: %s\n", canaryVerdict(f.CanaryMatched))
 			b.WriteString(l + "\n")
 		}
 		q := qualityFromDBFinding(f)
