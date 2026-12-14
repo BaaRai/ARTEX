@@ -259,8 +259,6 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 		}
 		toCreate = append(toCreate, b)
 	}
-	// Supersede stale digests FIRST (atomic drop of their covers edges) so a member
-	// is never covered by both an old and a new digest (§5.1 one-member-one-digest).
 	var stale []int64
 	for _, d := range active {
 		sig, _ := digestSigGen(d)
@@ -268,28 +266,65 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 			stale = append(stale, d.ID)
 		}
 	}
-	if err := ts.SupersedeDigests(stale); err != nil {
-		slog.Warn("[compaction] supersede failed", "exp", ts.ID(), "err", err)
-	}
+	// Prepare EVERY replacement before retiring anything. Superseding first
+	// meant one failed compression (provider error, truncation, empty body)
+	// left the stale digest retired with no replacement written, and the
+	// stranded members sat below both retry thresholds (minor needs n
+	// uncovered cold nodes, major needs m active digests, and the failed
+	// major had just dropped the active count below m), so cold history
+	// silently vanished from the planner overview. Aborting the whole major
+	// untouched keeps the active count at the threshold, so the next round
+	// after cooldown retries the regrouping; the cost is re-compressing the
+	// blocks that succeeded.
+	prepared := make([]db.PreparedDigest, 0, len(toCreate))
 	for _, b := range toCreate {
-		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, active))
+		p, err := c.prepareBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, active))
+		if err != nil {
+			slog.Warn("[compaction] major aborted, digests left untouched", "exp", ts.ID(), "block", b.Members, "err", err)
+			return
+		}
+		if p != nil { // nil: block dissolved below K on the liveness recheck, nothing to insert
+			prepared = append(prepared, *p)
+		}
+	}
+	// Commit phase: supersede stale and insert replacements in one
+	// transaction, so a member is never covered by both an old and a new
+	// digest (§5.1 one-member-one-digest) and never by neither.
+	if err := ts.ReplaceDigests(stale, prepared); err != nil {
+		slog.Warn("[compaction] replace digests failed", "exp", ts.ID(), "err", err)
 	}
 }
 
-// foldBlock compresses one block and writes its digest — with a commit-time
-// liveness recheck (§ concurrency): between grouping and write the graph may have
-// changed, so any member that has since gone hot (revived) is dropped from the
-// covers set. If the block dissolves below K it is skipped.
+// foldBlock compresses one block and writes its digest (minor's per-block
+// path: existing digests are untouched, so a failure just skips this block).
 func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) {
+	p, err := c.prepareBlock(ctx, ts, g, b, nodeByID, cvers, generation)
+	if err != nil || p == nil {
+		return
+	}
+	if _, err := ts.AddDigest(p.Payload, p.MemberIDs); err != nil {
+		slog.Warn("[compaction] add digest failed", "exp", ts.ID(), "err", err)
+	}
+}
+
+// prepareBlock compresses one block and builds its digest payload, writing
+// nothing. It carries the commit-time liveness recheck (§ concurrency):
+// between grouping and write the graph may have changed, so any member that
+// has since gone hot (revived) is dropped from the covers set. Returns
+// (nil, nil) when the block dissolves below K: prepared-with-nothing, so a
+// major still retires the stale digest that covered those now-hot members.
+// A non-nil error means preparation failed and the caller must not retire
+// or replace anything on this block's behalf.
+func (c *Compactor) prepareBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) (*db.PreparedDigest, error) {
 	body, err := c.compress(ctx, g, b, nodeByID)
 	if err != nil {
 		slog.Warn("[compaction] compress failed", "exp", ts.ID(), "block", b.Members, "err", err)
-		return
+		return nil, err
 	}
 	// Re-read fresh state and drop any member that revived while we compressed.
 	fresh, _, err := loadColdGraph(ts)
 	if err != nil {
-		return
+		return nil, err
 	}
 	freshHot := fresh.hotSet()
 	members := make([]int64, 0, len(b.Members))
@@ -299,13 +334,11 @@ func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *c
 		}
 	}
 	if len(members) < c.params.K {
-		return // block revived out from under us — leave those nodes hot, don't fold
+		return nil, nil // block revived out from under us: leave those nodes hot, don't fold
 	}
 	final := block{Members: members, Anchors: b.Anchors}
 	payload := digestPayload(body, final, nodeByID, generation, blockSignature(final, cvers))
-	if _, err := ts.AddDigest(payload, members); err != nil {
-		slog.Warn("[compaction] add digest failed", "exp", ts.ID(), "err", err)
-	}
+	return &db.PreparedDigest{Payload: payload, MemberIDs: members}, nil
 }
 
 // generationFor computes a digest's re-digestion generation (§1): 1 for a fresh fold; for a major
