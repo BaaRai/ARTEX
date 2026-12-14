@@ -12,6 +12,7 @@ const {
   isViewportAtBottom,
   scrollViewportToBottom,
   stepStickyScrollOnScroll,
+  useStickyBottomScroll,
 } = await import("@/components/scroll-to-bottom-button");
 
 test("isViewportAtBottom returns true when within threshold or without overflow", () => {
@@ -63,6 +64,38 @@ test("scrollViewportToBottom uses smooth scrollTo when available and falls back 
   const fallback = { scrollTop: 0, scrollHeight: 900 };
   scrollViewportToBottom(fallback, "smooth");
   assert.equal(fallback.scrollTop, 900);
+});
+
+test("scrollToBottom respects the motion preference on each click and resumes sticky scrolling immediately", (t) => {
+  const calls = [];
+  const viewport = { scrollTop: 0, clientHeight: 300, scrollHeight: 900, scrollTo: (opts) => calls.push(opts) };
+  let scroll;
+  function Harness() {
+    scroll = useStickyBottomScroll({ getViewport: () => viewport });
+    return null;
+  }
+  renderToStaticMarkup(createElement(Harness));
+
+  const media = { matches: false };
+  globalThis.window = {
+    matchMedia(query) {
+      assert.equal(query, "(prefers-reduced-motion: reduce)");
+      return media;
+    },
+  };
+  t.after(() => {
+    delete globalThis.window;
+  });
+  scroll.scrollToBottom();
+  media.matches = true;
+  scroll.scrollToBottom();
+  viewport.scrollHeight = 1000;
+  scroll.syncBottom();
+  assert.deepEqual(calls, [
+    { top: 900, behavior: "smooth" },
+    { top: 900, behavior: "instant" },
+    { top: 1000, behavior: "instant" },
+  ]);
 });
 
 test("ScrollToBottomButton renders only when visible", () => {
