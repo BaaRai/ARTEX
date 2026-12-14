@@ -17,8 +17,10 @@ build-only services the runner instantiates per task, and a plain `docker compos
 skips them (the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
 Open `http://localhost:8787`. The first visit to `/setup` asks for the one-time setup
-token printed at startup (`[auth] no admin password is set. Setup token for the /setup
-page: ...` in `server/auth.go`).
+token printed to the server's startup console (stderr). Compose collects this
+stream for the command above. The persisted application log only records that
+a token was issued. Remove the line containing the token before sharing
+startup logs or screenshots.
 
 From source (no embedded UI):
 
@@ -40,7 +42,7 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Config file | `ARTEX_CONFIG` → `./config.json` → `config.json` next to the binary | `config.Path` |
 | PostgreSQL DSN | `ARTEX_PG_DSN` → `ARTEX_PG_HOST` / `ARTEX_PG_PORT` / `ARTEX_PG_USER` / `ARTEX_PG_PASSWORD` / `ARTEX_PG_DBNAME` / `ARTEX_PG_SSLMODE` → `database.dsn` → assembled `host/port/user/password/dbname` | `config.PostgresDSN` |
 | Skill directory | `ARTEX_SKILL_DIR` → `skill_dir` → `<binary dir>/skills` | `config.SkillDir` |
-| JWT / secret key directory | `ARTEX_JWT_KEY_DIR` → `<binary dir>` (never the browsable data dir) | `config.KeyDir` |
+| JWT / secret key directory | `ARTEX_JWT_KEY_DIR` → `<binary dir>` when `jwt.key` or `secret.key` is already there (installs from before `keys/` was the default) → `<binary dir>/keys` (never the browsable data dir) | `config.KeyDir` |
 | Secret encryption key | `ARTEX_SECRET_KEY` → `<key dir>/secret.key` → newly generated key file | `db.InitSecrets` |
 | Noise profile | `ARTEX_NOISE_PROFILE` (`off` default; `quiet`, `balanced`, `aggressive`), also settable in UI | `egress.ProfileFromEnv` |
 | Untrusted-output boundary | on by default; `ARTEX_UNTRUSTED_BOUNDARY=0\|false\|off\|no` disables it | `agent/untrusted_boundary.go` |
@@ -100,6 +102,19 @@ Plan a short maintenance window for either rotation.
 - `GET /api/health` — liveness, build version and provider health.
 - `GET /api/logs`, `GET /api/logs/stream` — live backend log sink; the UI shows it under
   **System → Logs**. The startup snapshot line is here too.
+- At startup the log sink allows five seconds to restore the last 100 rows.
+  If stderr reports `[logsink] db restore`, the live stream still works and
+  the writer continues with queued entries. Each database insert has its own
+  five-second deadline. Match `[logsink] db write: timeout seq=…` or
+  `[logsink] db write: failed seq=…` to the live entry's `seq` within the same
+  process. Only `db_id` survives a restart. A timed-out insert may already
+  have committed, so the writer skips retries to avoid duplicate rows.
+  A full queue or shutdown can also leave gaps in persisted history.
+- `GET /api/logs/history` returns persisted entries oldest first. Use the first
+  entry's `db_id` as `before` to read the next older page while `has_more` is true.
+  The database read has a five-second timeout, including time spent waiting for
+  a connection. HTTP 504 indicates a timeout. For HTTP 500, check server stderr
+  for `[logsink] history read`. Disconnecting cancels the read.
 - `scripts/verify.sh` — reproduces the CI checks locally (gofmt, build, vet, tests,
   web type-check and unit tests, shellcheck, python checks). `--full` adds `-race` and
   the web static build; `--go-only` / `--web-only` narrow the run.

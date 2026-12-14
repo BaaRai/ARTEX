@@ -91,15 +91,12 @@ func TestTargetOnlyGuardSkipsRules(t *testing.T) {
 	}
 
 	// Control: on the same store-less interceptor the full guard does reach the
-	// rule store, which is what makes the absence of a panic below meaningful.
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Fatal("control: the full guard was expected to read the rule store")
-			}
-		}()
-		NewWithInterceptor(intercept.New(nil)).Hooks().PreToolUse(context.Background(), calls[0].tool, []byte(calls[0].input))
-	}()
+	// rule store and panics, which hook.Registry.PreToolUse recovers fail-closed
+	// into a hook-failure block; that is what makes the unblocked passes below
+	// meaningful.
+	if block, msg, _ := NewWithInterceptor(intercept.New(nil)).Hooks().PreToolUse(context.Background(), calls[0].tool, []byte(calls[0].input)); !block || msg != "a PreToolUse hook failed; the call was blocked" {
+		t.Fatalf("control: the full guard was expected to fail reading the rule store, got block=%v msg=%q", block, msg)
+	}
 
 	g := NewTargetOnly(intercept.New(nil))
 	scopes := map[string]context.Context{

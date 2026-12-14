@@ -91,7 +91,19 @@ Returns an `application/json` HAR 1.2 document (`Content-Disposition: attachment
 
 It reuses the same filter parser and SQL predicate builder as `GET /api/traffic`, supporting:
 
-- `host`, `method`, `path`, `status`, `q`, `body`, `rewritten` (`all` | `rewritten` | `original` | `true` | `false`), `resp_min`, `resp_max`.
+- `host`, `method`, `path`, `status`, `q`, `body`, `rewritten` (`all` | `rewritten` | `original` | `true` | `false`), `resp_min`, `resp_max`, `since`, `until`.
+
+`since` and `until` are optional, inclusive capture-time bounds in RFC 3339 format
+with a timezone, for example `2026-06-01T08:00:00Z`. Numeric offsets must be URL-encoded
+(for example, `+02:00` as `%2B02:00`). Bounds use the store's Unix-second precision;
+fractional seconds are truncated. Either bound can be used alone. Empty values are
+ignored, malformed timestamps return `400 Bad Request`, and an inverted range
+matches no exchanges. The bounds combine with the other filters and apply to the
+list, its matching total, and HAR export.
+
+The Traffic page's **Captured from** and **Captured until**
+inputs use the browser's local timezone and convert to UTC for API requests.
+**Export HAR** uses the same applied time bounds; **Clear filters** removes them.
 
 ### HAR 1.2 compliance & unknown placeholders
 

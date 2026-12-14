@@ -167,26 +167,10 @@ ORDER BY t.id, p.position NULLS LAST`, ids)
 			continue
 		}
 		context.revision = revision
-		if legacy.Valid {
-			id := legacy.Int64
-			context.legacyProfileID = &id
-		}
-		if active.Valid {
-			id := active.Int64
-			context.activeProfileID = &id
-		}
+		context.legacyProfileID = nullInt64Ptr(legacy)
+		context.activeProfileID = nullInt64Ptr(active)
 		if profileID.Valid {
-			entry := TaskLLMProfile{
-				ProfileID: profileID.Int64,
-				Position:  int(position.Int64),
-				Status:    status.String,
-				LastError: lastError.String,
-			}
-			if exhaustedAt.Valid {
-				ts := exhaustedAt.Time
-				entry.ExhaustedAt = &ts
-			}
-			context.chain = append(context.chain, entry)
+			context.chain = append(context.chain, chainEntry(profileID, position, status, lastError, exhaustedAt))
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -195,7 +179,7 @@ ORDER BY t.id, p.position NULLS LAST`, ids)
 	}
 	rows.Close()
 
-	rows, err = d.Query(`
+	sources, err := queryList(d, scanIDPair, `
 SELECT task_id, source_task_id
 FROM task_relations
 WHERE task_id=ANY($1::bigint[])
@@ -203,23 +187,13 @@ ORDER BY task_id, created_at, source_task_id`, ids)
 	if err != nil {
 		return err
 	}
-	for rows.Next() {
-		var taskID, sourceID int64
-		if err := rows.Scan(&taskID, &sourceID); err != nil {
-			rows.Close()
-			return err
-		}
-		if context := contexts[taskID]; context != nil {
-			context.sourceIDs = append(context.sourceIDs, sourceID)
+	for _, p := range sources {
+		if context := contexts[p[0]]; context != nil {
+			context.sourceIDs = append(context.sourceIDs, p[1])
 		}
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
 
-	rows, err = d.Query(`
+	companies, err := queryList(d, scanIDPair, `
 SELECT task_id, company_id
 FROM task_scope
 WHERE task_id=ANY($1::bigint[]) AND kind='company' AND company_id IS NOT NULL
@@ -227,21 +201,11 @@ ORDER BY task_id, id`, ids)
 	if err != nil {
 		return err
 	}
-	for rows.Next() {
-		var taskID, companyID int64
-		if err := rows.Scan(&taskID, &companyID); err != nil {
-			rows.Close()
-			return err
-		}
-		if context := contexts[taskID]; context != nil {
-			context.companyIDs = append(context.companyIDs, companyID)
+	for _, p := range companies {
+		if context := contexts[p[0]]; context != nil {
+			context.companyIDs = append(context.companyIDs, p[1])
 		}
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
 
 	for id, context := range contexts {
 		task := byID[id]
@@ -292,29 +256,12 @@ ORDER BY p.position NULLS LAST`, taskID)
 		if !found {
 			found = true
 			revision = rowRevision
-			if legacy.Valid {
-				id := legacy.Int64
-				legacyProfileID = &id
-			}
-			if active.Valid {
-				id := active.Int64
-				activeProfileID = &id
-			}
+			legacyProfileID = nullInt64Ptr(legacy)
+			activeProfileID = nullInt64Ptr(active)
 		}
-		if !profileID.Valid {
-			continue
+		if profileID.Valid {
+			chain = append(chain, chainEntry(profileID, position, status, lastError, exhaustedAt))
 		}
-		entry := TaskLLMProfile{
-			ProfileID: profileID.Int64,
-			Position:  int(position.Int64),
-			Status:    status.String,
-			LastError: lastError.String,
-		}
-		if exhaustedAt.Valid {
-			ts := exhaustedAt.Time
-			entry.ExhaustedAt = &ts
-		}
-		chain = append(chain, entry)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, 0, nil, err
@@ -325,21 +272,28 @@ ORDER BY p.position NULLS LAST`, taskID)
 	return legacyProfileID, activeProfileID, revision, chain, nil
 }
 
+func nullInt64Ptr(n sql.NullInt64) *int64 {
+	if !n.Valid {
+		return nil
+	}
+	return &n.Int64
+}
+
+func chainEntry(profileID, position sql.NullInt64, status, lastError sql.NullString, exhaustedAt sql.NullTime) TaskLLMProfile {
+	entry := TaskLLMProfile{
+		ProfileID: profileID.Int64,
+		Position:  int(position.Int64),
+		Status:    status.String,
+		LastError: lastError.String,
+	}
+	if exhaustedAt.Valid {
+		entry.ExhaustedAt = &exhaustedAt.Time
+	}
+	return entry
+}
+
 func (d *DB) TaskSourceIDs(taskID int64) ([]int64, error) {
-	rows, err := d.Query(`SELECT source_task_id FROM task_relations WHERE task_id=$1 ORDER BY created_at, source_task_id`, taskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
+	return queryList(d, scanInt64, `SELECT source_task_id FROM task_relations WHERE task_id=$1 ORDER BY created_at, source_task_id`, taskID)
 }
 
 // TaskCompanyIDs returns the companies whose asset scopes are available to the
@@ -350,63 +304,32 @@ func (d *DB) TaskCompanyIDs(taskID int64) ([]int64, error) {
 
 // TaskCompanyIDsContext is the context-aware form of TaskCompanyIDs.
 func (d *DB) TaskCompanyIDsContext(ctx context.Context, taskID int64) ([]int64, error) {
-	rows, err := d.QueryContext(ctx, `
+	return queryListContext(ctx, d, scanInt64, `
 SELECT company_id FROM task_scope
 WHERE task_id=$1 AND kind='company' AND company_id IS NOT NULL AND approved_by_operator=true
 ORDER BY id`, taskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
 }
 
 func (d *DB) TaskSources(taskID int64) ([]TaskSource, error) {
-	rows, err := d.Query(`
+	return queryList(d, func(rows *sql.Rows) (TaskSource, error) {
+		var source TaskSource
+		err := rows.Scan(&source.TaskID, &source.ExplorationID, &source.Description, &source.Goal, &source.Status)
+		return source, err
+	}, `
 SELECT t.id, t.exploration_id, t.description, t.goal, t.status
 FROM task_relations r
 JOIN tasks t ON t.id=r.source_task_id AND t.deleted_at IS NULL
 WHERE r.task_id=$1
 ORDER BY r.created_at, r.source_task_id`, taskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []TaskSource
-	for rows.Next() {
-		var source TaskSource
-		if err := rows.Scan(&source.TaskID, &source.ExplorationID, &source.Description, &source.Goal, &source.Status); err != nil {
-			return nil, err
-		}
-		out = append(out, source)
-	}
-	return out, rows.Err()
 }
 
 func (d *DB) TaskLLMProfiles(taskID int64) ([]TaskLLMProfile, error) {
-	rows, err := d.Query(`SELECT profile_id, position, status, COALESCE(last_error,''), exhausted_at
-FROM task_llm_profiles WHERE task_id=$1 ORDER BY position`, taskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []TaskLLMProfile
-	for rows.Next() {
+	return queryList(d, func(rows *sql.Rows) (TaskLLMProfile, error) {
 		var entry TaskLLMProfile
-		if err := rows.Scan(&entry.ProfileID, &entry.Position, &entry.Status, &entry.LastError, &entry.ExhaustedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, entry)
-	}
-	return out, rows.Err()
+		err := rows.Scan(&entry.ProfileID, &entry.Position, &entry.Status, &entry.LastError, &entry.ExhaustedAt)
+		return entry, err
+	}, `SELECT profile_id, position, status, COALESCE(last_error,''), exhausted_at
+FROM task_llm_profiles WHERE task_id=$1 ORDER BY position`, taskID)
 }
 
 // ReplaceTaskLLMProfiles atomically replaces and resets the explicit task chain.
