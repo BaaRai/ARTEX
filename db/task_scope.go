@@ -311,6 +311,37 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		}
 		ts.Expanded = expanded
 	}
+	if approvedByOperator && ts.Kind == "ip" {
+		// A host row written before single-host prefixes were normalized is
+		// stored as kind "cidr" with a /32 or /128 mask. The upsert conflict
+		// key includes kind, so approving the bare host as "ip" would insert a
+		// twin and leave the old row unapproved: the scope banner would keep
+		// asking for the same host after every refresh (#1268). Drop a legacy
+		// cidr twin when an ip row already exists, and normalize the row that
+		// remains so later lookups see one approved single-host grant.
+		var ex egressExecer = s.db
+		if s.tx != nil {
+			ex = s.tx
+		}
+		if _, err := ex.Exec(`DELETE FROM task_scope c
+			WHERE c.task_id=$1 AND c.net=$2::cidr AND c.kind='cidr'
+			  AND EXISTS (SELECT 1 FROM task_scope i
+			              WHERE i.task_id=$1 AND i.net=$2::cidr AND i.kind='ip')`, taskID, ts.Net); err != nil {
+			return ts, err
+		}
+		res, err := ex.Exec(`UPDATE task_scope
+			SET kind = 'ip', approved_by_operator = TRUE, source = 'manual', expanded = FALSE
+			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, ts.Net)
+		if err != nil {
+			return ts, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return ts, err
+		} else if n > 0 {
+			ts.Kind = "ip"
+			return ts, nil
+		}
+	}
 	if err := s.upsertTaskScope(ts); err != nil {
 		return ts, err
 	}
