@@ -487,6 +487,45 @@ func (b *DockerBackend) removeNetwork(ctx context.Context, name string) error {
 
 // removeContainer force-deletes one container. As with removeNetwork, 404 means
 // the container is proven absent, and every other failure is reported.
+// containerRemovalInProgress reports Docker's conflict for a container another
+// client is already removing. A pause or a delete racing an exec cleanup hits
+// it routinely, and it is idempotent success: the container is on its way out.
+func containerRemovalInProgress(body string) bool {
+	return strings.Contains(body, "already in progress") || strings.Contains(body, "marked for removal")
+}
+
+// waitContainerGone polls until an in-flight removal is visible as a 404. It
+// gives up when the caller's cleanup context ends or after removalWait, so the
+// caller keeps its state and retries rather than assuming success.
+func (b *DockerBackend) waitContainerGone(ctx context.Context, idOrName string) error {
+	const poll = 100 * time.Millisecond
+	deadline := time.Now().Add(removalWait)
+	for {
+		resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(idOrName)+"/json", nil)
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusNotFound {
+				return nil
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("remove container %s: removal still in progress: %w", idOrName, err)
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("remove container %s: removal still in progress after %s", idOrName, removalWait)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("remove container %s: removal still in progress: %w", idOrName, ctx.Err())
+		case <-time.After(poll):
+		}
+	}
+}
+
+// removalWait bounds how long a removal another client already started is
+// waited for before cleanup reports a retryable failure.
+var removalWait = 5 * time.Second
+
 func (b *DockerBackend) removeContainer(ctx context.Context, idOrName string) error {
 	if idOrName == "" {
 		return nil
@@ -495,13 +534,20 @@ func (b *DockerBackend) removeContainer(ctx context.Context, idOrName string) er
 	if err != nil {
 		return fmt.Errorf("remove container %s: %w", idOrName, err)
 	}
-	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		return nil
 	}
+	body := strings.TrimSpace(string(raw))
+	if resp.StatusCode == http.StatusConflict && containerRemovalInProgress(body) {
+		// Another cleanup (a pause or a delete) is removing the same container.
+		// Reporting a failure here made the runner answer HTTP 500, which the
+		// panel classifies as "runner unavailable" and pauses the task for.
+		return b.waitContainerGone(ctx, idOrName)
+	}
 	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("remove container %s: HTTP %d: %s", idOrName, resp.StatusCode, strings.TrimSpace(string(raw)))
+		return fmt.Errorf("remove container %s: HTTP %d: %s", idOrName, resp.StatusCode, body)
 	}
 	return nil
 }
