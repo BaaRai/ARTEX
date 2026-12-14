@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlugZapIcon, SaveIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -104,6 +105,7 @@ export default function ChatBridgePage() {
   const saving = save.isPending;
   const testing = test.isPending;
 
+  const statusKnown = bridges.data !== undefined;
   const status: ChatBridgeStatus = bridge?.status ?? { state: "off" };
   const chats = parseIDs(form.chats);
   const chatCount = chats.length;
@@ -126,16 +128,22 @@ export default function ChatBridgePage() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             {t("Status")}
-            <StatusBadge status={status} />
+            {statusKnown && <StatusBadge status={status} />}
           </CardTitle>
         </CardHeader>
         <CardContent className="grid gap-1 text-sm">
+          {!statusKnown &&
+            (bridges.isError ? (
+              <ReadErrorNotice error={bridges.error} onRetry={() => void bridges.refetch()} />
+            ) : (
+              <p className="text-muted-foreground">{t("Loading…")}</p>
+            ))}
           {status.bot && (
             <p>
               {t("Bot")}: <span className="font-mono">@{status.bot.username}</span>
             </p>
           )}
-          {status.state === "off" && (
+          {statusKnown && status.state === "off" && (
             <p className="text-muted-foreground">{t("The bot is off. Enter a token and switch it on.")}</p>
           )}
           {status.last_poll_at && (

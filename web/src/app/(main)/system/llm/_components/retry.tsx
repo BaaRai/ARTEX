@@ -15,6 +15,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2Icon, SaveIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -321,6 +322,10 @@ export function RetryPolicyPanel() {
   }
 
   const set = (k: LayerKey) => (r: LLMRetryRule) => setPolicy((p) => ({ ...p, [k]: r }));
+
+  if (policyQuery.isError && !policyQuery.data) {
+    return <ReadErrorNotice error={policyQuery.error} onRetry={() => void policyQuery.refetch()} />;
+  }
 
   if (loading) {
     return (
