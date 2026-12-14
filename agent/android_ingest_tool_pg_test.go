@@ -1,0 +1,242 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/Autumn-27/artex/android"
+	"github.com/Autumn-27/artex/db"
+	actool "github.com/Autumn-27/norma/tool"
+)
+
+func manyAndroidSources() []string {
+	out := make([]string, 0, 30)
+	for i := 0; i < 30; i++ {
+		out = append(out, fmt.Sprintf("res/source_%02d.xml", i))
+	}
+	return out
+}
+
+func androidTestSurface() android.Surface {
+	yes, no := true, false
+	return android.Surface{
+		Schema: android.SchemaVersion,
+		APK:    android.APKInfo{SHA256: "not-a-sha", Size: 1234},
+		App: android.AppInfo{
+			Package: "com.example.lab", Label: "Artex Lab", Debuggable: &yes, AllowBackup: &no,
+		},
+		Components: []android.Component{
+			{
+				Type: "activity", Name: "com.example.lab.MainActivity", ExportedEffective: true,
+				IntentFilters: []android.IntentFilter{{Actions: []string{"android.intent.action.VIEW"}, Data: []android.DataSpec{{Scheme: "lab", Host: "open"}}}},
+			},
+			{Type: "provider", Name: "com.example.lab.DataProvider", ExportedEffective: true, Authorities: []string{"com.example.lab.data"}},
+			{Type: "service", Name: "com.example.lab.InternalService", ExportedEffective: false},
+		},
+		Hosts: []android.HostRef{
+			{Host: "API.example.test", Sources: []string{"classes.dex"}},
+			{Host: "firebaseio.com", ThirdParty: true, Sources: append([]string{"classes.dex", "classes.dex"}, manyAndroidSources()...)},
+			{Host: "outside.example.org", Sources: []string{"classes.dex"}},
+		},
+		Secrets: []android.SecretRef{
+			{Kind: "google_api_key", Preview: "AIza...abcd", SHA256: "aa", Sources: []string{"res/values.xml"}},
+		},
+	}
+}
+
+func TestIngestAndroidSurfacePG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("android ingest", "static APK surface", db.TaskCreateOptions{
+		TaskMode:        db.TaskModeCoverage,
+		CoverageProfile: "android_apk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.lab", "authorized APK package"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", "example.test", "declared root"); err != nil {
+		t.Fatal(err)
+	}
+	store := d.Exploration(task.ExplorationID)
+	tsx := NewToolSet(store, "worker-1")
+	tsx.SetTaskID(task.ID)
+	tsx.SetAssetStore(as, d.Companies())
+
+	dir := t.TempDir()
+	surfacePath := filepath.Join(dir, "android_surface.json")
+	surf := androidTestSurface()
+	raw, _ := json.Marshal(surf)
+	if err := os.WriteFile(surfacePath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	call := func(ts *ToolSet, file string) (map[string]any, actool.Result) {
+		t.Helper()
+		in, _ := json.Marshal(map[string]string{"path": file})
+		res, err := ts.ingestAndroidSurface().Call(context.Background(), in, &actool.ToolContext{WorkingDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.Unmarshal([]byte(res.Flatten()), &out)
+		return out, res
+	}
+	count := func(q string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := d.QueryRow(q, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	first, res := call(tsx, "android_surface.json")
+	if res.IsError {
+		t.Fatalf("first ingestion failed: %s", res.Flatten())
+	}
+	if first["package"] != "com.example.lab" || first["app_in_declared_scope"] != true || first["coverage_mode"] != true {
+		t.Fatalf("first result = %s", res.Flatten())
+	}
+	if first["app_asset_id"] == nil || first["app_asset_id"].(float64) <= 0 {
+		t.Fatalf("missing app asset id: %s", res.Flatten())
+	}
+	if first["exported_components"] != 2.0 || first["frontier_candidates"] != 6.0 || first["frontier_cells_added"] != 6.0 || first["ledger_entries_added"] != 6.0 || first["frontier_capped"] != false {
+		t.Fatalf("frontier counters = %s", res.Flatten())
+	}
+	if first["hosts_in_scope"] != 1.0 || first["hosts_third_party_intel"] != 1.0 || first["hosts_out_of_scope_intel"] != 1.0 || first["assets_written"] != 1.0 {
+		t.Fatalf("host counters = %s", res.Flatten())
+	}
+	if n := count(`SELECT count(*) FROM assets WHERE type='app' AND bundle_id='com.example.lab' AND $1 = ANY(task_ids)`, task.ID); n != 1 {
+		t.Fatalf("app asset count = %d", n)
+	}
+	if n := count(`SELECT count(*) FROM assets WHERE type='subdomain' AND domain='api.example.test'`); n != 1 {
+		t.Fatalf("in-scope host asset count = %d", n)
+	}
+	if n := count(`SELECT count(*) FROM assets WHERE domain IN ('firebaseio.com','outside.example.org')`); n != 0 {
+		t.Fatalf("out-of-scope hosts became assets: %d", n)
+	}
+	if n := count(`SELECT count(*) FROM task_scope WHERE task_id=$1 AND domain IN ('firebaseio.com','outside.example.org')`, task.ID); n != 0 {
+		t.Fatalf("out-of-scope hosts reached task_scope: %d", n)
+	}
+	if n := count(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND payload->>'summary' LIKE '%firebaseio.com%' AND payload->>'source'='third_party_intel'`, task.ExplorationID); n != 1 {
+		t.Fatalf("third-party host intel fact count = %d", n)
+	}
+	var rawDetail string
+	if err := d.QueryRow(`SELECT payload->>'detail' FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND payload->>'summary' LIKE '%firebaseio.com%'`, task.ExplorationID).Scan(&rawDetail); err != nil {
+		t.Fatal(err)
+	}
+	detailJSON, err := strconv.Unquote(rawDetail)
+	if err != nil {
+		t.Fatalf("fact detail is not a quoted string: %v", err)
+	}
+	var detail struct {
+		Sources []string `json:"sources"`
+	}
+	if err := json.Unmarshal([]byte(detailJSON), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Sources) != androidIngestMaxHostSources {
+		t.Fatalf("bound host sources = %d, want %d", len(detail.Sources), androidIngestMaxHostSources)
+	}
+	seenSources := map[string]bool{}
+	for _, src := range detail.Sources {
+		if seenSources[src] {
+			t.Fatalf("duplicate host source %q in %v", src, detail.Sources)
+		}
+		seenSources[src] = true
+	}
+	if n := count(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND payload->>'summary' LIKE '%outside.example.org%'`, task.ExplorationID); n != 1 {
+		t.Fatalf("out-of-scope host intel fact count = %d", n)
+	}
+
+	rep, err := as.CoverageFrontierSummary(task.ID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only Android surface cells: android-only risk classes must not be seeded
+	// onto the in-scope host asset by the generic asset matrix.
+	if rep.TotalCount != 6 || rep.StaticOpenCount != 4 || rep.DeviceOpenCount != 2 || rep.BlockingOpenCount() != 4 {
+		t.Fatalf("android frontier summary = %+v", rep)
+	}
+	vectors := map[string]int{}
+	for _, c := range rep.TopUncovered {
+		if c.Surface == "api.example.test" {
+			t.Fatalf("APK-only cells seeded on network host: %+v", c)
+		}
+		vectors[c.Vector]++
+		if strings.Contains(c.Surface, "firebaseio") || strings.Contains(c.Surface, "outside.example.org") {
+			t.Fatalf("out-of-scope host cell leaked into frontier: %+v", c)
+		}
+		if c.Surface == "content://com.example.lab.data" && !c.RequiresDevice {
+			t.Fatalf("provider authority cell must require a device: %+v", c)
+		}
+	}
+	for _, v := range []string{"activity", "deeplink", "provider", "manifest", "secret:google_api_key"} {
+		if vectors[v] == 0 {
+			t.Fatalf("missing vector %q in %+v", v, vectors)
+		}
+	}
+
+	// The static observations are in the coverage ledger but never overwrite the
+	// frontier cell's requires_device flag.
+	ledger, err := as.CoverageLedger(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ledger.Entries) != 6 {
+		t.Fatalf("ledger entries = %d, want 6", len(ledger.Entries))
+	}
+	for _, e := range ledger.Entries {
+		if e.Outcome != db.OutcomeNeedsFollowUp || e.Vector == "" || e.Evidence != "android_surface.json sha256=unknown" {
+			t.Fatalf("ledger observation = %+v", e)
+		}
+	}
+
+	// Re-ingestion adds no frontier cell, no ledger observation and no duplicated host fact.
+	again, res := call(tsx, "android_surface.json")
+	if res.IsError || again["frontier_cells_added"] != 0.0 || again["ledger_entries_added"] != 0.0 || again["intel_facts_written"] != 0.0 || again["intel_facts_existing"] != 3.0 {
+		t.Fatalf("re-ingestion = %s", res.Flatten())
+	}
+	if n := count(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1`, task.ID); n != 6 {
+		t.Fatalf("frontier rows after re-ingestion = %d", n)
+	}
+	if n := count(`SELECT count(*) FROM coverage_ledger WHERE task_id=$1`, task.ID); n != 6 {
+		t.Fatalf("ledger rows after re-ingestion = %d", n)
+	}
+	if n := count(`SELECT count(*) FROM coverage_ledger_history WHERE task_id=$1`, task.ID); n != 6 {
+		t.Fatalf("ledger history rows after re-ingestion = %d", n)
+	}
+
+	// Without a declared app scope, an APK produces no blocking frontier cells.
+	task2, err := d.CreateTaskWithOptions("android no app scope", "unscoped APK", db.TaskCreateOptions{
+		TaskMode:        db.TaskModeCoverage,
+		CoverageProfile: "android_apk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task2.ID) })
+	ts2 := NewToolSet(d.Exploration(task2.ExplorationID), "worker-2")
+	ts2.SetTaskID(task2.ID)
+	ts2.SetAssetStore(d.Assets(), d.Companies())
+	out2, res := call(ts2, "android_surface.json")
+	if res.IsError {
+		t.Fatalf("unscoped ingestion failed: %s", res.Flatten())
+	}
+	if out2["app_in_declared_scope"] != false || out2["frontier_cells_added"] != 0.0 || out2["frontier_skipped"] == nil {
+		t.Fatalf("unscoped app result = %s", res.Flatten())
+	}
+	if n := count(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1`, task2.ID); n != 0 {
+		t.Fatalf("unscoped APK created %d frontier cells", n)
+	}
+}

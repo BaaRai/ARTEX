@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,7 +22,7 @@ import (
 type TaskScope struct {
 	ID        int64  `json:"id"`
 	TaskID    int64  `json:"task_id"`
-	Kind      string `json:"kind"` // company|root_domain|subdomain|ip|cidr|icp|keyword
+	Kind      string `json:"kind"` // company|root_domain|subdomain|ip|cidr|icp|keyword|app
 	CompanyID *int64 `json:"company_id,omitempty"`
 	// CompanyName is resolved for kind=company so callers can label a scope row
 	// without a second lookup. Empty when the row is not a company reference.
@@ -292,8 +293,14 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			return ts, err
 		}
 		ts.Value = parsed.Value
+	case "app":
+		pkg, err := NormalizeAndroidPackage(value)
+		if err != nil {
+			return ts, err
+		}
+		ts.Value = pkg
 	default:
-		return ts, fmt.Errorf("unsupported kind: %s (company/root_domain/subdomain/ip/cidr/icp/keyword)", kind)
+		return ts, fmt.Errorf("unsupported kind: %s (company/root_domain/subdomain/ip/cidr/icp/keyword/app)", kind)
 	}
 	if source == "agent" {
 		expanded, err := s.isScopeExpansion(taskID, ts)
@@ -389,7 +396,7 @@ func scopeRowCovers(existing, cand TaskScope) bool {
 		return eBits == cBits && eOnes <= cOnes && eNet.Contains(cIP)
 	case "company":
 		return existing.Kind == "company" && existing.CompanyID != nil && cand.CompanyID != nil && *existing.CompanyID == *cand.CompanyID
-	case "icp", "keyword":
+	case "icp", "keyword", "app":
 		return existing.Kind == cand.Kind && strings.EqualFold(existing.Value, cand.Value)
 	}
 	return false
@@ -907,4 +914,111 @@ ORDER BY t.id LIMIT $`+limPos+` OFFSET $`+offPos, pageArgs...)
 		out = append(out, a)
 	}
 	return out, total, rows.Err()
+}
+
+// NormalizeAndroidPackage validates and folds an Android application package id
+// used by task_scope kind='app' (for example com.example.lab). Package ids are
+// lower-case dot-separated identifiers; the app scope row is a coverage root for
+// APK surface candidates, never an egress grant.
+func NormalizeAndroidPackage(raw string) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	if p == "" || len(p) > 200 || strings.HasPrefix(p, ".") || strings.HasSuffix(p, ".") || strings.Contains(p, "..") {
+		return "", fmt.Errorf("invalid Android package id: %q", raw)
+	}
+	parts := strings.Split(p, ".")
+	if len(parts) < 2 {
+		return "", fmt.Errorf("invalid Android package id %q: expected at least two dot-separated segments", raw)
+	}
+	for _, part := range parts {
+		if part == "" {
+			return "", fmt.Errorf("invalid Android package id: %q", raw)
+		}
+		for i := 0; i < len(part); i++ {
+			c := part[i]
+			alpha := (c >= 'a' && c <= 'z') || c == '_'
+			digit := c >= '0' && c <= '9'
+			if i == 0 && !alpha {
+				return "", fmt.Errorf("invalid Android package id %q: each segment must start with a letter or underscore", raw)
+			}
+			if !alpha && !digit {
+				return "", fmt.Errorf("invalid Android package id: %q", raw)
+			}
+		}
+	}
+	return p, nil
+}
+
+// AppInDeclaredScope reports whether the task has a declared (non-auto) app
+// scope row for the Android package. Auto rows never declare an app root.
+func (s *AssetStore) AppInDeclaredScope(taskID int64, pkg string) (bool, error) {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return false, nil
+	}
+	p, err := NormalizeAndroidPackage(pkg)
+	if err != nil {
+		return false, err
+	}
+	var ok bool
+	err = s.db.QueryRow(`SELECT EXISTS (
+  SELECT 1 FROM task_scope
+  WHERE task_id=$1 AND kind='app' AND source <> 'auto' AND value=$2
+)`, taskID, p).Scan(&ok)
+	return ok, err
+}
+
+// HostInDeclaredScope reports whether host (a hostname or an IP literal) is
+// covered by a declared (non-auto) domain or IP root of the task. Company, ICP,
+// keyword and app rows do not cover hosts by themselves; auto rows never declare
+// a root.
+func (s *AssetStore) HostInDeclaredScope(taskID int64, host string) (bool, error) {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return false, nil
+	}
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" {
+		return false, nil
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		addr = addr.Unmap()
+		rows, err := s.db.Query(`SELECT COALESCE(net::text,'') FROM task_scope
+WHERE task_id=$1 AND source <> 'auto' AND kind IN ('ip','cidr')`, taskID)
+		if err != nil {
+			return false, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw string
+			if err := rows.Scan(&raw); err != nil {
+				return false, err
+			}
+			pfx, err := netip.ParsePrefix(raw)
+			if err == nil && pfx.Contains(addr) {
+				return true, nil
+			}
+		}
+		return false, rows.Err()
+	}
+	if strings.ContainsAny(h, " \t\r\n/:@") {
+		return false, nil
+	}
+	rows, err := s.db.Query(`SELECT kind, COALESCE(domain,'') FROM task_scope
+WHERE task_id=$1 AND source <> 'auto' AND kind IN ('root_domain','subdomain')`, taskID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, raw string
+		if err := rows.Scan(&kind, &raw); err != nil {
+			return false, err
+		}
+		d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
+		if d == "" {
+			continue
+		}
+		if h == d || (kind == "root_domain" && strings.HasSuffix(h, "."+d)) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
