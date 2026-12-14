@@ -1613,7 +1613,9 @@ export default function LLMPage() {
                         size="sm"
                         variant="outline"
                         className="flex-1"
-                        disabled={p.is_default || !profilesRead.seen || (p.format === "chatgpt" && chatGPTState !== "connected")}
+                        disabled={
+                          p.is_default || !profilesRead.seen || (p.format === "chatgpt" && chatGPTState !== "connected")
+                        }
                         onClick={(e) => {
                           e.stopPropagation();
                           void activate(p.id, p.name);
