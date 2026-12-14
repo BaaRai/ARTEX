@@ -93,7 +93,7 @@ func (d *DB) CellCosts(ctx context.Context, taskID string) ([]CellRow, error) {
 		       coalesce(sum(lr.output_tokens),0)::bigint,
 		       coalesce(sum(lr.cache_read),0)::bigint,
 		       coalesce(sum(lr.cache_write),0)::bigint,
-		       pr.pin, pr.pout, pr.pread, pr.pwr
+		       pr.pin, pr.pout, pr.pread, pr.pwr, `+costFreshInputSQL+`
 		FROM llm_records lr`+costPriceJoin+`
 		WHERE lr.task_id = $1
 		GROUP BY 1, 2, 8, 9, 10, 11
@@ -111,8 +111,9 @@ func (d *DB) CellCosts(ctx context.Context, taskID string) ([]CellRow, error) {
 			in, out, cr, cw int64
 			pin, pout       *float64
 			pread, pwr      *float64
+			fresh           int64
 		)
-		if err := rows.Scan(&session, &worker, &calls, &in, &out, &cr, &cw, &pin, &pout, &pread, &pwr); err != nil {
+		if err := rows.Scan(&session, &worker, &calls, &in, &out, &cr, &cw, &pin, &pout, &pread, &pwr, &fresh); err != nil {
 			return nil, err
 		}
 		cell, intentID := classifySessionCell(session, worker)
@@ -128,7 +129,6 @@ func (d *DB) CellCosts(ctx context.Context, taskID string) ([]CellRow, error) {
 		g.cr += cr
 		g.cw += cw
 		if pin != nil && pout != nil && pread != nil && pwr != nil {
-			fresh := max(in-cr-cw, 0) // input already includes the cached subsets (see CostLedger)
 			g.cost += float64(fresh)/1e6*(*pin) + float64(out)/1e6*(*pout) +
 				float64(cr)/1e6*(*pread) + float64(cw)/1e6*(*pwr)
 		}

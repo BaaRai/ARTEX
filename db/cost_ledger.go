@@ -44,6 +44,12 @@ const costPriceJoin = `
 			LIMIT 1
 		) pr ON true`
 
+// costFreshInputSQL sums a group's fresh input (billed at the input price)
+// with the dashboard's rule (freshInputSumSQL in llm_usage.go): input already
+// includes both cache subsets, so each call is clamped at zero before summing
+// and one call's excess cache cannot erase another call's fresh input.
+const costFreshInputSQL = `sum(greatest(coalesce(lr.input_tokens,0)::bigint - coalesce(lr.cache_read,0) - coalesce(lr.cache_write,0), 0))::bigint`
+
 // CostLedger groups a task's LLM records by lane x model and estimates cost
 // in EUR from the profile price columns (EUR per 1M tokens): each bucket is
 // tokens/1e6 * price. since.IsZero() means full history. The group label is
@@ -63,7 +69,7 @@ func (d *DB) CostLedger(ctx context.Context, taskID string, since time.Time) ([]
 		       coalesce(sum(lr.output_tokens),0)::bigint,
 		       coalesce(sum(lr.cache_read),0)::bigint,
 		       coalesce(sum(lr.cache_write),0)::bigint,
-		       pr.pin, pr.pout, pr.pread, pr.pwr
+		       pr.pin, pr.pout, pr.pread, pr.pwr, `+costFreshInputSQL+`
 		FROM llm_records lr`+costPriceJoin+`
 		WHERE lr.task_id = $1
 		  AND lr.ts >= COALESCE($2::timestamptz, '-infinity'::timestamptz)
@@ -80,17 +86,15 @@ func (d *DB) CostLedger(ctx context.Context, taskID string, since time.Time) ([]
 			r          CostRow
 			pin, pout  *float64
 			pread, pwr *float64
+			fresh      int64
 		)
 		if err := rows.Scan(&r.Lane, &r.Model, &r.Calls, &r.InputTokens, &r.OutputTokens,
-			&r.CacheRead, &r.CacheWrite, &pin, &pout, &pread, &pwr); err != nil {
+			&r.CacheRead, &r.CacheWrite, &pin, &pout, &pread, &pwr, &fresh); err != nil {
 			return nil, err
 		}
 		if pin != nil && pout != nil && pread != nil && pwr != nil {
 			r.Priced = true
-			// InputTokens already includes both cached subsets (Norma's input +
-			// cache read + cache write), so only the fresh share bills at the
-			// input price — same rule as applyCostEur.
-			fresh := max(r.InputTokens-r.CacheRead-r.CacheWrite, 0)
+			// Only the fresh share bills at the input price (costFreshInputSQL).
 			r.EstCostEur = float64(fresh)/1e6*(*pin) +
 				float64(r.OutputTokens)/1e6*(*pout) +
 				float64(r.CacheRead)/1e6*(*pread) +
