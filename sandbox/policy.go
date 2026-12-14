@@ -153,6 +153,10 @@ type EgressPolicy struct {
 	// in Never; block rules still win, and HTTP CONNECT/plain HTTP never
 	// take this exception.
 	ADBEndpoints []netip.AddrPort
+	// ADBSerial is the single device serial the egress proxy's ADB protocol
+	// filter exposes for ADBEndpoints. Empty refuses all ADB protocol streams
+	// on those endpoints.
+	ADBSerial string
 
 	domainSet    map[string]struct{}
 	domainSetLen int
@@ -528,6 +532,9 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	current.Reload = nil
 	current.Never = append(append([]netip.Prefix{}, fresh.Never...), p.Never...)
 	current.ADBEndpoints = append(append([]netip.AddrPort{}, fresh.ADBEndpoints...), p.ADBEndpoints...)
+	if current.ADBSerial == "" {
+		current.ADBSerial = p.ADBSerial
+	}
 	if p.Resolver != nil {
 		current.Resolver = p.Resolver
 	}
@@ -798,11 +805,18 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, p
 				return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
 			}
 			if p.IsADBEndpoint(addr, port) {
+				if !ValidADBSerial(p.ADBSerial) {
+					return addr, errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+				}
 				return addr, nil
 			}
 		}
 	}
-	return p.ResolveAndCheck(ctx, host)
+	addr, err := p.ResolveAndCheck(ctx, host)
+	if err == nil && strings.HasSuffix(protocol, "socks5") && p.IsADBEndpoint(addr, port) && !ValidADBSerial(p.ADBSerial) {
+		return addr, errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+	}
+	return addr, err
 }
 
 // DialPinned enforces the policy, pins the resolved IP, and dials directly to that IP.
@@ -811,6 +825,14 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 	if err != nil {
 		return nil, addr, err
 	}
+	conn, err := p.dialPinnedAddr(ctx, host, port, addr, protocol)
+	if err != nil {
+		return nil, addr, err
+	}
+	return conn, addr, nil
+}
+
+func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int, addr netip.Addr, protocol string) (net.Conn, error) {
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
 	dialFn := p.Dialer
 	if dialFn == nil {
@@ -820,9 +842,9 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {
 		p.logDecision(host, port, addr.String(), protocol, EgressDecisionError, 0)
-		return nil, addr, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
+		return nil, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
 	}
-	return conn, addr, nil
+	return conn, nil
 }
 
 func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64) {

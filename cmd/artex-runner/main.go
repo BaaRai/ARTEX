@@ -106,7 +106,15 @@ func buildBackend() (sandbox.Backend, error) {
 		if len(droppedADB) > 0 {
 			log.Printf("[runner] ignoring invalid ARTEX_ADB_ENDPOINTS entries: %s", strings.Join(droppedADB, ","))
 		}
-		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d", sock, len(adbEndpoints))
+		adbSerial := strings.TrimSpace(os.Getenv(sandbox.EnvADBSerial))
+		if adbSerial != "" && !sandbox.ValidADBSerial(adbSerial) {
+			log.Printf("[runner] ignoring invalid %s: expected one device serial", sandbox.EnvADBSerial)
+			adbSerial = ""
+		}
+		if len(adbEndpoints) > 0 && adbSerial == "" {
+			log.Printf("[runner] %s is not set; ADB protocol traffic on configured endpoints will be refused", sandbox.EnvADBSerial)
+		}
+		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t", sock, len(adbEndpoints), adbSerial != "")
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			SocketPath:        sock,
 			MCPProfiles:       profiles,
@@ -127,6 +135,7 @@ func buildBackend() (sandbox.Backend, error) {
 			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
 			WorkerMemoryMiB:   parseWorkerMemoryMiB(os.Getenv(sandbox.EnvWorkerMemoryMiB)),
 			ADBAllowEndpoints: adbEndpoints,
+			ADBSerial:         adbSerial,
 		}), nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()
