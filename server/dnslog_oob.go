@@ -95,7 +95,11 @@ func (s *Server) pollDNSLogOnce(ctx context.Context) int {
 	if len(sessions) == 0 {
 		return 0
 	}
-	cfg, err := s.dnslogConfig()
+	readCfg := s.dnslogConfig
+	if s.dnslogCfgFn != nil {
+		readCfg = s.dnslogCfgFn
+	}
+	cfg, err := readCfg()
 	if err != nil || !cfg.Enabled {
 		return 0
 	}
@@ -124,10 +128,15 @@ func (s *Server) pollDNSLogOnce(ctx context.Context) int {
 type dnslogParsedEvent struct {
 	Protocol      string `json:"protocol"`
 	UniqueID      string `json:"unique_id,omitempty"`
+	FullID        string `json:"full_id,omitempty"`
 	QType         string `json:"q_type,omitempty"`
 	RemoteAddress string `json:"remote_address,omitempty"`
 	Timestamp     string `json:"timestamp,omitempty"`
 	RawRequest    string `json:"raw_request,omitempty"`
+}
+
+func stripNUL(s string) string {
+	return strings.ReplaceAll(s, "\x00", "")
 }
 
 func parseDNSLogEvent(raw json.RawMessage) dnslogParsedEvent {
@@ -140,7 +149,7 @@ func parseDNSLogEvent(raw json.RawMessage) dnslogParsedEvent {
 		if json.Unmarshal(fields[key], &v) != nil {
 			return ""
 		}
-		v = strings.TrimSpace(v)
+		v = strings.TrimSpace(stripNUL(v))
 		if limit > 0 && len(v) > limit {
 			v = v[:limit]
 		}
@@ -149,6 +158,7 @@ func parseDNSLogEvent(raw json.RawMessage) dnslogParsedEvent {
 	return dnslogParsedEvent{
 		Protocol:      strings.ToLower(readStr("protocol", 32)),
 		UniqueID:      readStr("unique-id", 128),
+		FullID:        strings.ToLower(readStr("full-id", 256)),
 		QType:         strings.ToUpper(readStr("q-type", 32)),
 		RemoteAddress: readStr("remote-address", 128),
 		Timestamp:     readStr("timestamp", 64),
@@ -162,7 +172,7 @@ func dnslogInteractionDedupeKey(raw json.RawMessage) string {
 	if proto == "" {
 		proto = "unknown"
 	}
-	return proto + "|" + ev.RemoteAddress + "|" + ev.UniqueID + "|" + ev.QType
+	return proto + "|" + ev.RemoteAddress + "|" + ev.FullID + "|" + ev.UniqueID + "|" + ev.QType
 }
 
 func formatDNSLogAttribution(handle dnslogSessionHandle) string {
@@ -207,6 +217,9 @@ func (s *Server) recordDNSLogOOBHits(task *Task, handle dnslogSessionHandle, eve
 		}
 		if i < 4 {
 			line := fmt.Sprintf("dnslog_oob protocol=%s remote=%s unique_id=%s", p, ev.RemoteAddress, ev.UniqueID)
+			if ev.FullID != "" && ev.FullID != ev.UniqueID {
+				line += " full_id=" + ev.FullID
+			}
 			if ev.QType != "" {
 				line += " qtype=" + ev.QType
 			}
@@ -218,14 +231,17 @@ func (s *Server) recordDNSLogOOBHits(task *Task, handle dnslogSessionHandle, eve
 	}
 
 	attrText := formatDNSLogAttribution(handle)
-	summary := fmt.Sprintf("OOB DNSLog callback (%s, %d hit(s)) on %s", strings.Join(protos, "/"), len(events), handle.Domain)
+	summary := stripNUL(fmt.Sprintf("OOB DNSLog callback (%s, %d hit(s)) on %s", strings.Join(protos, "/"), len(events), handle.Domain))
 	if handle.Attr.PayloadClass != "" || handle.Attr.Target != "" {
-		summary += " [" + attrText + "]"
+		summary += " [" + stripNUL(attrText) + "]"
 	}
-	evidence := strings.Join(evidenceLines, "\n")
+	evidence := stripNUL(strings.Join(evidenceLines, "\n"))
 	detail := summary + "\n" + evidence
 	if firstReq := parsed[0].RawRequest; firstReq != "" {
-		detail += "\nraw_request_preview: " + preview(firstReq, 240)
+		detail += "\nraw_request_preview: " + stripNUL(preview(firstReq, 240))
+	}
+	if handle.UnreadDropped > 0 || handle.NotifiedCapped {
+		detail += fmt.Sprintf("\n[dnslog buffer/dedupe cap reached: unread_dropped=%d notified_capped=%v]", handle.UnreadDropped, handle.NotifiedCapped)
 	}
 
 	var actID int64

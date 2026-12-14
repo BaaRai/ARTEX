@@ -53,6 +53,7 @@ type Server struct {
 	dreamer       *dreamerService
 	dnslogService dnslogService
 	dnslogWG      sync.WaitGroup
+	dnslogCfgFn   func() (dnslogConfigValue, error) // optional test seam; nil reads DB setting
 	m             *Manager
 	engine        *Engine
 	ctx           context.Context

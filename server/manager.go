@@ -2415,6 +2415,19 @@ func (t *Task) NotifyOOB(intentID int64, detail string) {
 	t.Notify()
 }
 
+// hasPendingOOB reports whether an asynchronous OOB callback trigger is queued.
+// Quiet-mode edge suppression never drops an OOB callback.
+func (t *Task) hasPendingOOB() bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "oob_callback" {
+			return true
+		}
+	}
+	return false
+}
+
 // NotifyGoal records that one OR MORE goals were added in a single set_goals call —
 // by the human via the main agent — then wakes the planner, so the next round spells
 // out "the human added N goals: ..." instead of the planner having to spot new open goals in

@@ -90,6 +90,7 @@ type dnslogAttribution struct {
 }
 
 func sanitizeDNSLogAttrField(s string) string {
+	s = strings.ReplaceAll(s, "\x00", "")
 	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
 	if len(s) > dnslogMaxAttrField {
 		s = s[:dnslogMaxAttrField]
@@ -116,7 +117,9 @@ type dnslogSession struct {
 	key                       *rsa.PrivateKey
 	attr                      dnslogAttribution
 	unread                    []json.RawMessage // background-polled interactions buffered for manual poll
+	unreadDropped             int               // count of background events dropped past dnslogMaxBuffered
 	notified                  map[string]bool   // dedupe keys already surfaced asynchronously
+	notifiedCapped            bool              // true once dnslogMaxNotified unique keys have been reached
 	closed                    bool
 	expires                   time.Time
 }
@@ -393,10 +396,12 @@ func (s *dnslogService) pollRemote(ctx context.Context, x *dnslogSession, cfg dn
 }
 
 type dnslogSessionHandle struct {
-	ID     string
-	Owner  string
-	Domain string
-	Attr   dnslogAttribution
+	ID             string
+	Owner          string
+	Domain         string
+	Attr           dnslogAttribution
+	UnreadDropped  int
+	NotifiedCapped bool
 }
 
 // ActiveTaskSessions snapshots live, non-expired task-owned allocations.
@@ -443,6 +448,8 @@ func (s *dnslogService) PollBackground(ctx context.Context, owner, id string, cf
 	for _, ev := range remote {
 		if len(x.unread) < dnslogMaxBuffered {
 			x.unread = append(x.unread, ev)
+		} else {
+			x.unreadDropped++
 		}
 	}
 	if x.notified == nil {
@@ -455,11 +462,14 @@ func (s *dnslogService) PollBackground(ctx context.Context, owner, id string, cf
 			continue
 		}
 		if len(x.notified) >= dnslogMaxNotified {
+			x.notifiedCapped = true
 			break
 		}
 		x.notified[key] = true
 		novel = append(novel, ev)
 	}
+	handle.UnreadDropped = x.unreadDropped
+	handle.NotifiedCapped = x.notifiedCapped
 	return handle, novel, nil
 }
 
@@ -651,7 +661,20 @@ func (s *Server) dnslogTool() actool.CoreTool {
 func (s *Server) seedDNSLog() error {
 	t := s.dnslogTool()
 	schema, _ := json.Marshal(t.InputSchema())
-	return s.m.pg.SeedTool(t.Name(), t.Description(), schema, json.RawMessage(`["worker","planner","pentest","assistant"]`))
+	if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, json.RawMessage(`["worker","planner","pentest","assistant"]`)); err != nil {
+		return err
+	}
+	// SeedTool is insert-only; upgrade existing installations once so the
+	// attribution parameters (target, param, payload_class, note) reach the DB
+	// schema without altering operator-edited agent bindings or enabled state.
+	const upgradeFlag = "tool_schema_refresh_v9_dnslog_oob_attr"
+	if v, _, _ := s.m.pg.GetSetting(upgradeFlag); v != "true" {
+		if err := s.m.pg.RefreshToolDefaults(t.Name(), t.Description(), schema); err != nil {
+			return err
+		}
+		_ = s.m.pg.SetSetting(upgradeFlag, "true")
+	}
+	return nil
 }
 
 // Control sees the resolved socket address, including a changed/rebound DNS answer.

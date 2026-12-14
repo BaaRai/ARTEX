@@ -22,6 +22,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/llm"
 )
 
 type encryptedDNSLogStub struct {
@@ -231,7 +232,12 @@ func TestDNSLogOOBWakesActiveTaskPlannerAndSkipsPausedTasks(t *testing.T) {
 		notify: make(chan struct{}, 1),
 	}
 	m := &Manager{tasks: map[string]*Task{"77": task, "78": paused}}
-	s := &Server{m: m}
+	s := &Server{
+		m: m,
+		dnslogCfgFn: func() (dnslogConfigValue, error) {
+			return cfg, nil
+		},
+	}
 
 	allocActive, err := s.dnslogService.CreateWithAttribution(t.Context(), "task:77", cfg, dnslogAttribution{
 		TaskID:       77,
@@ -253,6 +259,7 @@ func TestDNSLogOOBWakesActiveTaskPlannerAndSkipsPausedTasks(t *testing.T) {
 	stub.enqueue(allocActive.ID, map[string]any{
 		"protocol":       "http",
 		"unique-id":      uidActive,
+		"full-id":        "xxe1." + uidActive,
 		"remote-address": "203.0.113.42",
 		"timestamp":      "2026-12-14T18:05:00Z",
 		"raw-request":    "GET /xxe-probe HTTP/1.1\r\nHost: " + allocActive.Domain,
@@ -264,39 +271,87 @@ func TestDNSLogOOBWakesActiveTaskPlannerAndSkipsPausedTasks(t *testing.T) {
 		"remote-address": "203.0.113.43",
 	})
 
-	// Test recordDNSLogOOBHits + PollBackground directly on active task and verify
-	// dnslogTaskActive rejects paused/terminal tasks before any poll occurs.
-	if !s.dnslogTaskActive(task) {
-		t.Fatal("expected active task to be eligible")
+	// Run the real pollDNSLogOnce path: only active task 77 may be polled; paused task 78 must be skipped.
+	woke := s.pollDNSLogOnce(t.Context())
+	if woke != 1 {
+		t.Fatalf("pollDNSLogOnce woke = %d, want 1", woke)
 	}
-	if s.dnslogTaskActive(paused) {
-		t.Fatal("expected paused task to be skipped")
+	if stub.polls.Load() != 1 {
+		t.Fatalf("polls = %d, want 1 (paused task must not be polled)", stub.polls.Load())
 	}
-	handle, novel, err := s.dnslogService.PollBackground(t.Context(), "task:77", allocActive.ID, cfg)
-	if err != nil || len(novel) != 1 {
-		t.Fatalf("PollBackground = (%d, %v), want (1, nil)", len(novel), err)
-	}
-	s.recordDNSLogOOBHits(task, handle, novel)
 
 	select {
 	case <-task.notify:
 	default:
 		t.Fatal("planner notify channel was not signaled on OOB hit")
 	}
+	if !task.hasPendingOOB() {
+		t.Fatal("expected hasPendingOOB()=true before triggers are drained")
+	}
 	trigs := task.drainTriggers()
+	if task.hasPendingOOB() {
+		t.Fatal("expected hasPendingOOB()=false after triggers are drained")
+	}
 	if len(trigs) != 1 {
 		t.Fatalf("triggers = %+v, want 1", trigs)
 	}
 	if trigs[0].Kind != "oob_callback" || trigs[0].IntentID != 314 {
 		t.Fatalf("unexpected trigger: %+v", trigs[0])
 	}
-	for _, want := range []string{"http", "203.0.113.42", "class=xxe", "param=xml_url", "app.example.com/api/import"} {
+	for _, want := range []string{"http", "203.0.113.42", "full_id=xxe1." + uidActive, "class=xxe", "param=xml_url", "app.example.com/api/import"} {
 		if !strings.Contains(trigs[0].Detail, want) {
 			t.Fatalf("trigger detail missing %q: %s", want, trigs[0].Detail)
 		}
 	}
-	if stub.polls.Load() != 1 {
-		t.Fatalf("polls = %d, want 1 (paused task must not be polled)", stub.polls.Load())
+}
+
+func TestDNSLogOOBDedupeUsesFullIDAndStripsNULBytes(t *testing.T) {
+	stub, cfg := newEncryptedDNSLogStub(t)
+	var svc dnslogService
+
+	alloc, err := svc.CreateWithAttribution(t.Context(), "task:88", cfg, dnslogAttribution{
+		TaskID:       88,
+		Target:       "https://app.example.com/\x00api",
+		Param:        "url\x00",
+		PayloadClass: "ssrf",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(alloc.Target, "\x00") || strings.Contains(alloc.Param, "\x00") {
+		t.Fatalf("attribution retained NUL bytes: %+v", alloc)
+	}
+	uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+
+	// Two DNS hits from the SAME resolver with DIFFERENT full-id prefixes must both surface.
+	stub.enqueue(alloc.ID, map[string]any{
+		"protocol": "dns", "unique-id": uid, "full-id": "probe1." + uid, "q-type": "A",
+		"remote-address": "198.51.100.50", "raw-request": "GET /\x00secret HTTP/1.1",
+	})
+	stub.enqueue(alloc.ID, map[string]any{
+		"protocol": "dns", "unique-id": uid, "full-id": "probe2." + uid, "q-type": "A",
+		"remote-address": "198.51.100.50", "raw-request": "GET /probe2 HTTP/1.1",
+	})
+	// Exact duplicate of probe1 must be deduped.
+	stub.enqueue(alloc.ID, map[string]any{
+		"protocol": "dns", "unique-id": uid, "full-id": "probe1." + uid, "q-type": "A",
+		"remote-address": "198.51.100.50",
+	})
+
+	_, novel, err := svc.PollBackground(t.Context(), "task:88", alloc.ID, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(novel) != 2 {
+		t.Fatalf("novel = %d, want 2 (distinct full-ids must not collide)", len(novel))
+	}
+	ev0 := parseDNSLogEvent(novel[0])
+	rawJSON, _ := json.Marshal(ev0)
+	if strings.Contains(string(rawJSON), `\u0000`) || strings.Contains(ev0.RawRequest, "\x00") {
+		t.Fatalf("parsed event retained NUL byte: %s", rawJSON)
+	}
+	if ev0.FullID != "probe1."+uid {
+		t.Fatalf("FullID = %q, want %q", ev0.FullID, "probe1."+uid)
 	}
 }
 
@@ -375,4 +430,69 @@ func TestDNSLogOOBRecordsFactAndWakesPlannerPG(t *testing.T) {
 	if len(trigs) == 0 || trigs[len(trigs)-1].Kind != "oob_callback" || trigs[len(trigs)-1].IntentID != intentID {
 		t.Fatalf("expected oob_callback trigger for intent %d, got %+v", intentID, trigs)
 	}
+
+	// Verify seedDNSLog upgrades an older pre-existing DB row to include the new attribution schema.
+	_, _ = s.m.pg.Exec(`DELETE FROM settings WHERE key='tool_schema_refresh_v9_dnslog_oob_attr'`)
+	_, _ = s.m.pg.Exec(`UPDATE tools SET schema='{"type":"object","properties":{"action":{"type":"string"},"id":{"type":"string"}}}'::jsonb WHERE key='dnslog'`)
+	if err := s.seedDNSLog(); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := s.m.pg.GetTool("dnslog")
+	if err != nil || upgraded == nil || !strings.Contains(string(upgraded.Schema), `"payload_class"`) || !strings.Contains(string(upgraded.Schema), `"target"`) {
+		t.Fatalf("seedDNSLog did not upgrade existing dnslog schema: %+v, %v", upgraded, err)
+	}
+
+	// Verify a NUL byte in callback raw-request does not break PostgreSQL JSONB persistence.
+	stub.enqueue(alloc.ID, map[string]any{
+		"protocol":       "http",
+		"unique-id":      uid,
+		"full-id":        "nulprobe." + uid,
+		"remote-address": "198.51.100.78",
+		"raw-request":    "GET /a\x00b HTTP/1.1",
+	})
+	if woke2 := s.pollDNSLogOnce(t.Context()); woke2 != 1 {
+		t.Fatalf("NUL callback pollDNSLogOnce woke = %d, want 1", woke2)
+	}
+}
+
+// Under PlanQuietMode (the default), ordinary edge wake-ups are skipped while
+// work is in flight and goals are unchanged, but an asynchronous oob_callback
+// must still wake the real plannerLoop immediately.
+func TestDNSLogOOBWakesPlannerLoopUnderQuietModePG(t *testing.T) {
+	skipWithoutDSN(t)
+	_, task, e := planningLoopFixture(t)
+	task.PlanQuietMode = true
+	// Keep an open intent in flight so quietSkipEdge(task) evaluates to true.
+	if _, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "in-flight probe"}, 1, "running", "planner", nil); err != nil {
+		t.Fatal(err)
+	}
+	if fp, err := task.Store.OpenGoalFingerprint(); err == nil {
+		e.goalFP.Store(task.ID, fp)
+	}
+	var sawOOB atomic.Bool
+	provider := &planningLoopProvider{}
+	provider.response = func(_ int, req llm.CompletionRequest) (llm.Message, string, error) {
+		raw, _ := json.Marshal(req.Messages)
+		if strings.Contains(string(raw), "oob_callback") && strings.Contains(string(raw), "198.51.100.88") {
+			sawOOB.Store(true)
+		}
+		return planningText("acknowledged"), "end_turn", nil
+	}
+	p := agent.NewPlanner(provider, "fixture", t.TempDir(), nil, 100000, 2)
+	p.SetNonStreaming(func() bool { return true })
+	w, _ := fixtureWorker(t)
+	e.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) { return p, w })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	e.Run(ctx, task)
+	// First confirm an ordinary edge wake is skipped under quiet mode.
+	task.NotifyDone(999999)
+	time.Sleep(150 * time.Millisecond)
+	if provider.calls.Load() != 0 {
+		t.Fatalf("ordinary edge woke planner under quiet mode: calls=%d", provider.calls.Load())
+	}
+	// Now deliver an OOB callback: quiet mode must NOT suppress it.
+	task.NotifyOOB(0, "OOB DNSLog callback (dns, 1 hit) remote=198.51.100.88")
+	waitPlanning(t, 5*time.Second, func() bool { return sawOOB.Load() })
+	e.StopTask(task.ID)
 }
