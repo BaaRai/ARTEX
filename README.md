@@ -658,6 +658,14 @@ runtime supports it.
 `/chat/completions` (or `/responses` for `openai-responses`), so their base **does** end in `/v1`
 (for example `https://api.openai.com/v1`).
 
+**Responses extra arguments**: For an **OpenAI (Responses API)** profile, enter a JSON
+object in **Extra arguments (JSON)** to add top-level fields to each request. ARTEX rejects
+fields it already controls, including `store` and `prompt_cache_key`. For example, an
+approved [Daybreak Blue](https://developers.openai.com/api/docs/guides/daybreak) project
+using `gpt-5.6-sol` can enter `{"access_programs":{"cyber":"daybreak_blue"}}`.
+Choose the model and access-program value from the linked guide; the UI does not infer a
+program from a model name. Test the connection before using the profile.
+
 **OpenAI-compatible gateways**: any provider that serves an OpenAI-style
 `/v1/chat/completions` endpoint works through the **OpenAI** format — no dedicated format
 needed. Create a profile with format **OpenAI**, set **Base URL** to the gateway's `/v1`
@@ -702,6 +710,42 @@ integrity checks, temporary disk requirements and recovery.
 agent are framed between nonce-tagged markers so the model treats them as data, not instructions.
 Unset or empty, the boundary is on; set `ARTEX_UNTRUSTED_BOUNDARY=0` (or `false` / `off` / `no`) to
 disable it. Cost: about 154 bytes per tool result plus one system note.
+
+**Polling and failure loops**: a worker that repeats the same read-only Bash or WebFetch call, with
+a sleep between the calls, and gets the same response pauses for operator input. The same guard
+covers `ExecuteExtraTool` (every deferred custom tool and every MCP tool) and a direct `mcp__…`
+call. The signature is the tool name plus a canonical JSON fingerprint of its parameters, so key
+order and whitespace do not hide a repeat, and a wrapped Bash or WebFetch call keeps that tool's
+existing rule. By default, a changed response starts a new streak, even for browser reads.
+Automatic classification uses only the tool part of `mcp__<server>__<tool>` to recognize
+waits and writes. An extra `__` makes the boundary ambiguous and resets the streak.
+Writes (such as `click`, `type`, `fill`, `submit`, or an HTTP
+`POST` / `PUT` / `PATCH` / `DELETE`) break the streak. `SearchExtraTools`, `ask_operator`,
+`record_fact`, and the other platform tools keep resetting it. Three repeats is the default
+(`ARTEX_ANTIPOLL_REPEAT`, integer 2–100; unset or invalid stays 3).
+Set `ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH=0` (or `false` / `off` / `no`) to count extra-tool reads
+by call signature alone. Otherwise, the responses must match.
+`ARTEX_ANTIPOLL_EXTRA_TOOLS` is a comma-separated list of additional exact tool names or prefixes
+ending in `*` (`browser_*`) for tools that run outside `ExecuteExtraTool` and `mcp__…`.
+To override automatic classification, list full tool names separated by commas. These lists are
+empty by default, ignore case and do not accept wildcards. Use the same name for a direct call
+and for the tool inside `ExecuteExtraTool`. No separate `ARTEX_ANTIPOLL_EXTRA_TOOLS` entry is needed.
+
+```dotenv
+ARTEX_ANTIPOLL_READ_TOOLS=mcp__foo__get_status
+ARTEX_ANTIPOLL_WAIT_TOOLS=mcp__foo__wait
+ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__foo__custom_action
+```
+
+A read uses the normal response check. A wait acts like `Sleep`: its result, even `OK` or an empty
+string, does not replace the previous read. A write resets the streak. If a name appears in several
+lists, a write takes priority over a wait, and a wait over a read. The fixed rules for `Bash`,
+`WebFetch`, `Sleep` and reserved names such as `record_fact` and `knowledge_lookup` still apply.
+
+A separate failure loop pauses the worker after the same
+call fails with the same error three times (`ARTEX_FAILLOOP_REPEAT`, same default and range), and
+an `ExecuteExtraTool` or MCP failure is counted under the inner tool name. Neither knob changes
+Bash or WebFetch matching.
 
 **Noise profile (off by default)**: `ARTEX_NOISE_PROFILE` paces the requests ARTEX sends to targets
 (WebFetch, HTTP custom tools, the enrich probe). Unset or `off` keeps today's behaviour: no limit,
