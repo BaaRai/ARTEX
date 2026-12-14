@@ -16,12 +16,15 @@ const (
 	travTotalBudget  = 20 * time.Second
 )
 
-// Traversal markers: two percent-encoded path-segment variants appended to the
-// last path segment plus one query-string candidate (servers that LFI off a
-// ?page= style parameter see the same ..\x2f chains in the raw query).
+// Traversal markers: two variants that replace the last path segment plus one
+// query-string candidate (servers that LFI off a ?page= style parameter see the
+// same ../ chain in the decoded query value). The segment markers are already
+// percent-encoded; the query one is decoded because url.Values.Encode adds the
+// single encoding layer itself.
 const (
 	travSegEncoded = "..%2f..%2f..%2fetc%2fpasswd"
-	travSegDots    = "....//....//"
+	travSegDots    = "....//....//....//etc/passwd"
+	travQueryValue = "../../../etc/passwd"
 )
 
 // travMarkers are the proof signatures of served secret content: the first
@@ -32,8 +35,8 @@ var travMarkers = []string{"root:", "PRIVATE KEY"}
 // captured request. Pinned semantics (onda 2.4):
 //
 //   - CleanReplay first; unstable baseline -> inconclusive (probes skipped).
-//   - Probes: both segment markers appended to the LAST path segment, then one
-//     query candidate on the first sorted param. At most 3 probes.
+//   - Probes: both segment markers replace the LAST path segment, then the
+//     first sorted query param is set to ../../../etc/passwd. At most 3 probes.
 //   - confirmed when a secret-content marker appears in a probe response and
 //     not in the baseline (attribution by baseline diff).
 //   - marker-free responses across all probes -> refuted; a URL with no path
@@ -107,22 +110,21 @@ func buildTravProbes(snap Snapshot) []sqliProbe {
 	dir, lastSeg := splitLastSegment(u.Path)
 
 	var out []sqliProbe
-	// rawPath keeps the literal %2f bytes: assigning u.Path would re-escape %.
-	rawPath := func(suffix string) string {
-		return dir + lastSeg + suffix
-	}
+	// The marker REPLACES the last segment ("doc..%2f.." would only resolve when
+	// a "doc.." directory exists). The raw path keeps the literal %2f bytes:
+	// assigning u.Path would re-escape %.
 	if lastSeg != "" {
 		out = append(out,
-			sqliProbe{label: "path+" + travSegEncoded, snap: travSnap(snap, u, rawPath(travSegEncoded))},
-			sqliProbe{label: "path+" + travSegDots, snap: travSnap(snap, u, rawPath(travSegDots))},
+			sqliProbe{label: "path=" + travSegEncoded, snap: travSnap(snap, u, dir+travSegEncoded)},
+			sqliProbe{label: "path=" + travSegDots, snap: travSnap(snap, u, dir+travSegDots)},
 		)
 	}
 	query := u.Query()
 	if n := firstField(sortedKeys(query), nil); n != "" {
 		q := cloneValues(query)
-		q.Set(n, q.Get(n)+travSegEncoded)
+		q.Set(n, travQueryValue)
 		out = append(out, sqliProbe{
-			label: "query:" + n + "+" + travSegEncoded,
+			label: "query:" + n + "=" + travQueryValue,
 			snap:  travSnap(snap, u, u.Path), // query carried via nu below
 		})
 		out[len(out)-1].snap.URL = rawURLString(u, q)
@@ -180,7 +182,7 @@ func splitLastSegment(path string) (dir, last string) {
 	if i < 0 {
 		return "/", trimmed
 	}
-	return "/" + trimmed[:i], trimmed[i+1:]
+	return "/" + trimmed[:i+1], trimmed[i+1:]
 }
 
 func hasTravMarker(body []byte) bool {
