@@ -744,6 +744,27 @@ func (s *Server) resolveChatAgent(c *db.Conversation) *agent.ChatAgent {
 	return ca
 }
 
+type globalEngineLLM struct {
+	Configured bool   `json:"configured"`
+	Format     string `json:"format"`
+	Model      string `json:"model"`
+}
+
+// globalEngineLLM reports only the non-secret parts of the global default LLM.
+// Task/agent profile pins and the failover pool may select a different model.
+func (s *Server) globalEngineLLM() globalEngineLLM {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if !s.llmOn {
+		return globalEngineLLM{}
+	}
+	return globalEngineLLM{
+		Configured: true,
+		Format:     s.llmCfg.Provider(),
+		Model:      s.llmCfg.Model,
+	}
+}
+
 // chatUnavailableReason explains why no ChatAgent could be resolved, so the user
 // knows whether to add a config, activate one, or pick one for this conversation
 // — rather than a flat "not configured" that hides which of those it is.
@@ -2457,7 +2478,18 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"scope": rows})
+	// The banner needs the same grants the target gate honors, including the
+	// CIDRs frozen from approved company grants (task_scope_egress). They are
+	// not task_scope rows, so they cannot be derived from the list above.
+	grants, err := s.m.PG().TaskEgressGrants(taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if grants == nil {
+		grants = []db.ScopeEgress{}
+	}
+	writeJSON(w, 200, map[string]any{"scope": rows, "egress": grants})
 }
 
 func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
@@ -3771,10 +3803,17 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no") // disable proxy buffering
 
-	// Subscribe BEFORE replaying history so events in between aren't lost; dedup the
-	// overlap by skipping channel events whose id was already replayed.
+	// Subscribe BEFORE opening the stream and replaying history so events in
+	// between aren't lost; dedup the overlap by skipping channel events whose
+	// id was already replayed.
 	ch, unsub := s.engine.Broadcaster().Subscribe(t.ID)
 	defer unsub()
+
+	// Open the stream before the history replay below, which runs DB queries:
+	// until the first bytes arrive the client keeps showing "Reconnecting".
+	// A comment line is body data, so buffering proxies pass it on too.
+	_, _ = io.WriteString(w, ": ok\n\n")
+	flusher.Flush()
 
 	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
 	// auto-reconnect (see cursor precedence above).

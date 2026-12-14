@@ -116,28 +116,25 @@ func (f *fakeDocker) seen(prefix string) bool {
 	return false
 }
 
-// fakeSockDir returns a temp directory that can host a "docker.sock" unix
-// socket. sockaddr_un.sun_path is 108 bytes including the NUL, so
-// net.Listen("unix", ...) fails with EINVAL once the full path is longer than
-// ~107 chars; on Windows t.TempDir() under %TEMP% already burns ~50 of those,
-// and long test names push the socket past the limit. Fall back to a dir at
-// the drive root when that happens.
-func fakeSockDir(t *testing.T) string {
+func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 	t.Helper()
-	if d := t.TempDir(); len(filepath.Join(d, "docker.sock")) <= 107 {
-		return d
-	}
-	d, err := os.MkdirTemp(filepath.VolumeName(os.TempDir()), "artex")
+	return newFakeDockerBackendWithConfig(t, DockerConfig{}, f)
+}
+
+func newFakeDockerBackendWithConfig(t *testing.T, cfg DockerConfig, f http.Handler) *DockerBackend {
+	t.Helper()
+	// t.TempDir includes the subtest name, which can exceed the Unix socket
+	// path limit before the cancellation and cleanup checks even start.
+	dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "artex-")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(d) })
-	return d
-}
-
-func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
-	t.Helper()
-	sock := filepath.Join(fakeSockDir(t), "docker.sock")
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	sock := filepath.Join(dir, "docker.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +147,8 @@ func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 		_ = srv.Close()
 		_ = ln.Close()
 	})
-	return NewDockerBackend(DockerConfig{SocketPath: sock})
+	cfg.SocketPath = sock
+	return NewDockerBackend(cfg)
 }
 
 func seedTask(b *DockerBackend, taskID, workerID, proxyID, netName string) *taskContainers {

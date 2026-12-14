@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
@@ -1449,18 +1447,13 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			return 0, fmt.Errorf("%s", b.String())
 		}
 	}
-	payload := map[string]any{"summary": it.Summary}
-	// Audit R5, #1193: under a stalled egress the planner re-proposed the
-	// identical probe every round (~20 copies per goal), and it dispatched the
-	// same PoC twice while the first ran. A restated direction on targets a
-	// live intent already covers folds into that intent instead of stacking;
-	// once that intent is terminal the summary may be planned again.
-	// Runs AFTER every validation so rejection contracts (strict gains, closed
-	// hypothesis, asset intercept) keep their meaning for each submission.
-	if dupID, ok := t.liveDuplicateIntent(it.Summary, anchors); ok {
-		slog.Info("[add_intent] duplicate folded into live intent", "intent_id", dupID, "summary", it.Summary)
-		return dupID, nil
+	// Duplicate dispatch: refuse a direction an in-flight intent already
+	// covers (#1193). Prompt-only dedup let the planner run two workers
+	// on the same PoC; the server now enforces it.
+	if err := t.checkDuplicateIntent(it); err != nil {
+		return 0, err
 	}
+	payload := map[string]any{"summary": it.Summary}
 	if it.NotBefore != "" {
 		payload["not_before"] = it.NotBefore
 	}
@@ -1504,59 +1497,6 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 	}
 	return id, nil
-}
-
-// intentDedupKey folds case, whitespace and punctuation out of a summary, so a
-// restatement ("Exploit X on 10.0.0.5." / "exploit  X on 10.0.0.5") matches.
-// Digits stay: another CVE, port or address is another direction.
-func intentDedupKey(summary string) string {
-	return strings.Join(strings.FieldsFunc(strings.ToLower(summary), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}), " ")
-}
-
-// liveDuplicateIntent returns the most RECENT non-terminal intent whose summary
-// matches (intentDedupKey) and whose asset_ids already include every asset of
-// the new plan, or false when none exists. The asset check keeps a generic
-// summary aimed at another target from being folded away (approach of #1397).
-// Terminal vocabulary comes from db.IntentTerminalState (the schema CHECK
-// truth): done/blocked/exhausted/stopped/deleted no longer fold — the same
-// plan may run again after its previous attempt ended; open/running/paused DO
-// fold (the R5 anti-pile-up case).
-func (t *ToolSet) liveDuplicateIntent(summary string, assets []int64) (int64, bool) {
-	if t.ts == nil {
-		return 0, false
-	}
-	key := intentDedupKey(summary)
-	if key == "" {
-		return 0, false
-	}
-	// shortcut: only the newest 500 intents are compared; an older live duplicate
-	// is planned again (never lost). Query live intents directly if that shows up.
-	nodes, err := t.ts.ListByKind(db.KindIntent, 500)
-	if err != nil {
-		return 0, false
-	}
-next:
-	for _, n := range nodes {
-		if db.IntentTerminalState(n.State) {
-			continue
-		}
-		var p struct {
-			Summary  string  `json:"summary"`
-			AssetIDs []int64 `json:"asset_ids"`
-		}
-		if json.Unmarshal(n.Payload, &p) != nil || intentDedupKey(p.Summary) != key {
-			continue
-		}
-		for _, a := range assets {
-			if !slices.Contains(p.AssetIDs, a) {
-				continue next
-			}
-		}
-		return n.ID, true
-	}
-	return 0, false
 }
 
 func (t *ToolSet) addIntent() actool.CoreTool {

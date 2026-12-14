@@ -691,3 +691,17 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 		t.Fatalf("pycache prefix root is writable, stdlib cache could be replaced: %v", tmpfs)
 	}
 }
+
+// fakeSockDir returns a short directory for a fake docker.sock. t.TempDir
+// embeds the test name, which can push the socket past the Unix path limit;
+// this mirrors newFakeDockerBackendWithConfig (GOTMPDIR when the go command
+// set one).
+func fakeSockDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "artex-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
