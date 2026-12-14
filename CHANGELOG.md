@@ -108,6 +108,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- **The session composer stays on screen when the task header grows.** The sessions tab reserved a fixed height for the task page header, so the scope approval banner, which shows one chip per pending entry and can hold hundreds on a busy task, pushed the message box below the viewport. The tab now sizes its panes from the header's measured height, and the banner folds a list of more than 6 entries behind an Expand/Collapse toggle, with Approve all still on its first row.
+
 - **Quiet notification channels keep their rate-limit burst.** The notifier took tokens on every 3-second tick before checking whether anything was ready to send and never returned unused tokens, so idle ticks (or local render failures that made no HTTP request) drained a low-rate channel's bucket and delayed the first finding after a quiet period by up to `60/rate` seconds. Unused tokens are now returned to the bucket at the end of each channel round.
 
 - **A container removal that another cleanup already started no longer pauses the task as a runner outage.** While a pause or a delete removed a task's container, a concurrent exec cleanup could get Docker's 409 `removal of container ... is already in progress`; the runner reported it as an error, answered HTTP 500, and the panel classified the runner as unavailable and paused a healthy task. The runner now treats that conflict, and `container is marked for removal`, as an in-flight removal: it waits (up to 5s, bounded by the cleanup context) until the container is gone and only then reports success, so a removal that never completes is still a retryable error. Other 409 conflicts stay errors.
