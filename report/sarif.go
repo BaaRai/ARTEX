@@ -108,11 +108,11 @@ func FindingsSARIF(findings []*db.DBFinding, resolve ResolveCWE, now time.Time) 
 
 		sum := sha1.Sum([]byte("artex-finding-" + strconv.FormatInt(f.ID, 10)))
 		result := map[string]any{
-			"ruleId":      ruleID,
-			"ruleIndex":   idx,
-			"level":       msg,
-			"fingerprint": hex.EncodeToString(sum[:]),
-			"message":     map[string]any{"text": text},
+			"ruleId":       ruleID,
+			"ruleIndex":    idx,
+			"level":        msg,
+			"fingerprints": map[string]any{"artex/v1": hex.EncodeToString(sum[:])},
+			"message":      map[string]any{"text": text},
 			"locations": []any{
 				map[string]any{
 					"physicalLocation": map[string]any{
@@ -132,7 +132,7 @@ func FindingsSARIF(findings []*db.DBFinding, resolve ResolveCWE, now time.Time) 
 		"version": sarifVersion,
 		"runs": []any{
 			map[string]any{
-				"invocationTimestamp": now.UTC().Format(time.RFC3339),
+				"invocations": []any{map[string]any{"executionSuccessful": true, "startTimeUtc": now.UTC().Format(time.RFC3339)}},
 				"tool": map[string]any{
 					"driver": map[string]any{
 						"name":           sarifToolName,
