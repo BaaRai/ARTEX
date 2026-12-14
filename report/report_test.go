@@ -22,7 +22,7 @@ func TestMarkdownCoverageGaps(t *testing.T) {
 		l    *db.CoverageLedger
 		want []string
 	}{
-		{"ledger", l, []string{"## Coverage gaps", "timeout", "Incomplete scan", "open gaps: 2", "- unrecorded_risk_class sqli", "- needs_follow_up /a xss"}},
+		{"ledger", l, []string{"## Coverage gaps", "timeout", "Incomplete scan", "open gaps: 2", "- unrecorded_risk_class sqli", "- **Still open**: /a (xss) \u2014 no explanation was recorded for why this needs a follow-up."}},
 		{"coverage off", nil, nil},
 	}
 	for _, c := range cases {
@@ -45,7 +45,7 @@ func TestMarkdownCoverageGapsCap(t *testing.T) {
 		entries = append(entries, db.CoverageEntry{Surface: "/p", RiskArea: "xss", Outcome: db.OutcomeNeedsFollowUp})
 	}
 	md := Markdown(Input{Title: "t", Coverage: db.BuildCoverageLedger(entries, nil, db.CoverageCompleteness{})})
-	if n := strings.Count(md, "\n- needs_follow_up /p xss"); n != reportMaxGaps {
+	if n := strings.Count(md, "\n- **Still open**: /p (xss) \u2014 "); n != reportMaxGaps {
 		t.Fatalf("listed %d gaps, want %d", n, reportMaxGaps)
 	}
 	if !strings.Contains(md, "- and 30 more (see the coverage API)") {
