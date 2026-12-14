@@ -79,11 +79,9 @@ type cellGroup struct {
 }
 
 // CellCosts groups a task's llm_records into cells and attaches findings by
-// node_id. Pricing follows onda 21 D2 (price-by-served): the price comes from
-// the profile whose `model` matches the SERVED model (ties: priority ASC,
-// name ASC), falling back to the requested profile by name; a group bills
-// only when every one of the four price columns is non-NULL, otherwise its
-// contribution is 0. Findings whose intent never produced records keep
+// node_id. Pricing follows costPriceJoin (the calling profile, or the served
+// model's profile when the served model differs); an unpriced group
+// contributes 0. Findings whose intent never produced records keep
 // their row as an orphan cell with zero calls (deleted intents stay visible).
 // Rows come back sorted by cell name for a stable report.
 func (d *DB) CellCosts(ctx context.Context, taskID string) ([]CellRow, error) {
@@ -95,27 +93,10 @@ func (d *DB) CellCosts(ctx context.Context, taskID string) ([]CellRow, error) {
 		       coalesce(sum(lr.output_tokens),0)::bigint,
 		       coalesce(sum(lr.cache_read),0)::bigint,
 		       coalesce(sum(lr.cache_write),0)::bigint,
-		       (sp.pin IS NOT NULL AND sp.pout IS NOT NULL AND sp.pread IS NOT NULL AND sp.pwr IS NOT NULL)
-		         OR (pn.price_input_per_m IS NOT NULL AND pn.price_output_per_m IS NOT NULL
-		             AND pn.price_cache_read_per_m IS NOT NULL AND pn.price_cache_write_per_m IS NOT NULL),
-		       coalesce(sp.pin,  pn.price_input_per_m)::double precision,
-		       coalesce(sp.pout, pn.price_output_per_m)::double precision,
-		       coalesce(sp.pread, pn.price_cache_read_per_m)::double precision,
-		       coalesce(sp.pwr,  pn.price_cache_write_per_m)::double precision
-		FROM llm_records lr
-		LEFT JOIN LATERAL (
-			SELECT p.price_input_per_m AS pin, p.price_output_per_m AS pout,
-			       p.price_cache_read_per_m AS pread, p.price_cache_write_per_m AS pwr
-			FROM llm_profiles p
-			WHERE p.model = COALESCE(NULLIF(lr.served_model,''), lr.model)
-			  AND p.price_input_per_m IS NOT NULL AND p.price_output_per_m IS NOT NULL
-			  AND p.price_cache_read_per_m IS NOT NULL AND p.price_cache_write_per_m IS NOT NULL
-			ORDER BY p.priority ASC, p.name ASC
-			LIMIT 1
-		) sp ON true
-		LEFT JOIN llm_profiles pn ON pn.name = lr.profile_name
+		       pr.pin, pr.pout, pr.pread, pr.pwr
+		FROM llm_records lr`+costPriceJoin+`
 		WHERE lr.task_id = $1
-		GROUP BY 1, 2, 8, 9, 10, 11, 12
+		GROUP BY 1, 2, 8, 9, 10, 11
 		ORDER BY 1, 2`, taskID)
 	if err != nil {
 		return nil, err
@@ -128,11 +109,10 @@ func (d *DB) CellCosts(ctx context.Context, taskID string) ([]CellRow, error) {
 			session, worker string
 			calls           int
 			in, out, cr, cw int64
-			priced          bool
 			pin, pout       *float64
 			pread, pwr      *float64
 		)
-		if err := rows.Scan(&session, &worker, &calls, &in, &out, &cr, &cw, &priced, &pin, &pout, &pread, &pwr); err != nil {
+		if err := rows.Scan(&session, &worker, &calls, &in, &out, &cr, &cw, &pin, &pout, &pread, &pwr); err != nil {
 			return nil, err
 		}
 		cell, intentID := classifySessionCell(session, worker)
@@ -147,7 +127,7 @@ func (d *DB) CellCosts(ctx context.Context, taskID string) ([]CellRow, error) {
 		g.out += out
 		g.cr += cr
 		g.cw += cw
-		if priced && pin != nil && pout != nil && pread != nil && pwr != nil {
+		if pin != nil && pout != nil && pread != nil && pwr != nil {
 			fresh := max(in-cr-cw, 0) // input already includes the cached subsets (see CostLedger)
 			g.cost += float64(fresh)/1e6*(*pin) + float64(out)/1e6*(*pout) +
 				float64(cr)/1e6*(*pread) + float64(cw)/1e6*(*pwr)
