@@ -2407,7 +2407,7 @@
   "The task is directly inherited by unarchived task #{id}; archive the dependent task first": "La tâche est directement héritée par la tâche non archivée #{id} ; archivez d'abord la tâche dépendante",
   "The two new passwords do not match": "Les deux nouveaux mots de passe ne correspondent pas",
   "The two passwords do not match": "Les deux mots de passe ne correspondent pas",
-  "The username is fixed as {username}. Enter the current password to verify; login tokens issued before the change stay valid until they expire.": "Le nom d'utilisateur est fixé à {username}. Saisissez le mot de passe actuel pour vérification ; les tokens de connexion émis avant le changement restent valides jusqu'à leur expiration.",
+  "The username is fixed as {username}. Enter the current password to verify. Changing the password signs out other active sessions immediately; this session is refreshed automatically.": "Le nom d'utilisateur est fixé à {username}. Saisissez le mot de passe actuel pour vérification. Changer le mot de passe déconnecte immédiatement les autres sessions actives ; cette session est actualisée automatiquement.",
   "Theme Mode": "Mode du thème",
   "Theme Preset": "Préréglage du thème",
   "These task-level rules are prefilled when the template is applied (intercept/allow, effective only for new tasks, never global).": "Ces règles au niveau de la tâche sont pré-remplies lorsque le template est appliqué (interception/autorisation, effectives uniquement pour les nouvelles tâches, jamais globales).",
