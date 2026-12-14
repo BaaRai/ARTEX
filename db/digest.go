@@ -116,16 +116,35 @@ func (s *ExplorationStore) ActiveDigests() ([]*Node, error) {
 	return scanNodes(rows)
 }
 
+// PreparedDigest is a digest ready to write: the payload (body + member_ids +
+// generation + signature, cold-digest §1) and the members its covers edges
+// point at. Callers prepare every replacement (the LLM compression) before
+// handing them to ReplaceDigests, so a compression failure never retires the
+// digest it was meant to replace.
+type PreparedDigest struct {
+	Payload   map[string]any
+	MemberIDs []int64
+}
+
 // AddDigest writes one digest node and its covers edges (digest→member) in a
 // single transaction. payload is the digest body + member_ids + generation +
 // signature (see cold-digest §1). Returns the new digest id.
 func (s *ExplorationStore) AddDigest(payload map[string]any, memberIDs []int64) (int64, error) {
-	raw, _ := json.Marshal(payload)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	id, err := s.addDigestTx(tx, payload, memberIDs)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// addDigestTx is AddDigest's statement body, shared with ReplaceDigests.
+func (s *ExplorationStore) addDigestTx(tx *sql.Tx, payload map[string]any, memberIDs []int64) (int64, error) {
+	raw, _ := json.Marshal(payload)
 	var id int64
 	if err := tx.QueryRow(`
 INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
@@ -143,7 +162,7 @@ ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, id, RelC
 			return 0, err
 		}
 	}
-	return id, tx.Commit()
+	return id, nil
 }
 
 // CoveredMembers maps member id → covering digest id, for ACTIVE digests only
@@ -207,6 +226,15 @@ func (s *ExplorationStore) SupersedeDigests(ids []int64) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.supersedeDigestsTx(tx, ids); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// supersedeDigestsTx is SupersedeDigests' statement body, shared with
+// ReplaceDigests.
+func (s *ExplorationStore) supersedeDigestsTx(tx *sql.Tx, ids []int64) error {
 	for _, id := range ids {
 		if _, err := tx.Exec(`DELETE FROM exploration_edges
 			WHERE exploration_id=$1 AND src_id=$2 AND rel=$3`, s.expID, id, RelCovers); err != nil {
@@ -214,6 +242,32 @@ func (s *ExplorationStore) SupersedeDigests(ids []int64) error {
 		}
 		if _, err := tx.Exec(`UPDATE exploration_nodes SET state=$1 WHERE id=$2 AND exploration_id=$3 AND kind=$4`,
 			StateDigestSuperseded, id, s.expID, KindDigest); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReplaceDigests supersedes the stale digests and inserts their prepared
+// replacements in ONE transaction, so a major recompaction either lands
+// whole or not at all: no member is ever left uncovered by a half-applied
+// replace, and none is covered by both an old and a new digest (§5.1
+// one-member-one-digest). The caller must have prepared (compressed) every
+// replacement before calling; this is the commit phase only.
+func (s *ExplorationStore) ReplaceDigests(staleIDs []int64, prepared []PreparedDigest) error {
+	if len(staleIDs) == 0 && len(prepared) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.supersedeDigestsTx(tx, staleIDs); err != nil {
+		return err
+	}
+	for _, p := range prepared {
+		if _, err := s.addDigestTx(tx, p.Payload, p.MemberIDs); err != nil {
 			return err
 		}
 	}
