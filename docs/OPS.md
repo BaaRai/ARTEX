@@ -5,10 +5,16 @@
 Docker (recommended):
 
 ```bash
-cp .env.example .env          # set POSTGRES_PASSWORD; optionally an LLM key
-docker compose up -d --build
+cp .env.example .env          # set POSTGRES_PASSWORD and ARTEX_RUNNER_TOKEN; optionally an LLM key
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose up -d
 docker compose logs artex | grep "Setup token"
 ```
+
+The `--profile build-only` build is required: `artex-worker` and `artex-egress-proxy` are
+build-only services the runner instantiates per task, and a plain `docker compose up -d --build`
+skips them (the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
 Open `http://localhost:8787`. The first visit to `/setup` asks for the one-time setup
 token printed at startup (`[auth] no admin password is set. Setup token for the /setup
@@ -41,16 +47,15 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Trusted proxies for login rate limit | `ARTEX_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; empty trusts none) | `server.ParseTrustedProxies` |
 | Target user agent | `ARTEX_TARGET_USER_AGENT` (applied by non-`off` noise profiles) | `egress.ProfileByName` |
 | Budgets | `ARTEX_TASK_BUDGET_TOKENS` / `_TURNS`, `ARTEX_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
-| Live model judge test | `ARTEX_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_review_test.go` |
+| Live model judge test | `ARTEX_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_live_test.go` |
 | Gate-constant threshold | `ARTEX_GATE_CONSTANT_N` (2–100, default 5): N identical probe responses confirm a "constant endpoint" fact | `agent/gate_constant.go` |
 | Sweep-loop threshold | `ARTEX_SWEEP_LOOP_N` (≥ gate threshold, ≤200, default threshold+3): consecutive repeats that mark a sweep loop | `agent/gate_constant.go` |
 | Fingerprint extra probes | `ARTEX_FINGERPRINT_PROBES` (`on`/`off` override; default auto-enables only for CTF/console-style goals) | `server/target_fingerprint.go` |
 | Capability strict mode | `ARTEX_CAPABILITY_STRICT=1` turns proof-of-capability enforcement strict for findings | `agent/capability.go` |
 | LLM streaming | `ARTEX_LLM_STREAM` (`false`/`0`/`off` switches providers to non-streaming; streaming is the default) | `agent/provider.go` |
 | Egress audit log path | `ARTEX_EGRESS_LOG_PATH` (JSONL audit log for `artex-egress-proxy`; task sidecars set `/audit/egress.jsonl` inside the sandbox) | `cmd/artex-egress-proxy/main.go` |
-| Shared-browser binary | `ARTEX_BROWSER_EXECUTABLE` (explicit Chromium executable for the shared browser lane; unset = newest found on the system) | `server/sharedbrowser.go` |
-| Sandbox capture chain (panel net) | `ARTEX_MAIN_NET` (network shared with the panel container so sidecars resolve its DNS name; set by both compose presets) | `sandbox/docker.go` |
-| Sandbox capture chain (parent proxy) | `ARTEX_CAPTURE_UPSTREAM` (e.g. `artex:8788`: sidecars tunnel every dial through the panel MITM proxy so worker traffic keeps landing in the traffic store; fallback to direct dials when the parent is down) | `cmd/artex-egress-proxy/main.go` |
+| Shared-browser binary | `ARTEX_BROWSER_EXECUTABLE` (explicit Chromium executable for the shared browser lane; unset = newest found on the system) | `sharedbrowser/browser.go` |
+| Sandbox capture chain (parent proxy) | `ARTEX_CAPTURE_UPSTREAM` (e.g. `artex:8788`: sidecars tunnel every dial through the panel MITM proxy so worker traffic keeps landing in the traffic store; fallback to direct dials when the parent is down) | `sandbox/types.go` |
 | Retention: llm_records | `ARTEX_RETENTION_LLM_DAYS` (default 14): age after which metadata-only rows (every payload column NULL) are pruned by the panel's own ticker; 0 disables | `server/retention.go` |
 | Retention: intercept_pending | `ARTEX_RETENTION_INTERCEPT_DAYS` (default 30): age after which decided rows are pruned; pending rows never are; 0 disables | `server/retention.go` |
 | Retention: transcripts | `ARTEX_RETENTION_TRANSCRIPT_DAYS` (default 90): age of the last write after which `conv-*.jsonl` files are removed; an appended transcript refreshes mtime; 0 disables | `server/retention.go` |
@@ -66,11 +71,11 @@ scripts/backup.sh                       # database dump only, 14 rotations
 scripts/backup.sh --with-data --keep 30 # also archive the data/ bind mount
 ```
 
-The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore:
+The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore into an empty database:
 
 ```bash
 gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
-  psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+  sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
 Back up the key directory as well: without it, JWTs cannot be verified and sealed
@@ -81,6 +86,13 @@ Schema migrations are forward-only (`db/migrations/`, rules in `db/db.go`): ther
 no down migrations. An older binary refuses to start against a database that has a
 migration it does not ship. To roll back an upgrade, take a dump before upgrading,
 then restore that dump into an empty database and start the previous release.
+
+When rehearsing a restore with v0.7.0, keep the ARTEX server stopped if the restored
+tasks and integrations must stay idle. This release has no read-only console mode.
+During startup the server starts the scheduler, restores eligible tasks,
+and starts tool discovery for enabled MCP servers with an empty tool cache.
+To verify saved records without starting this work, inspect the restored PostgreSQL
+copy in a read-only transaction.
 
 ## 4. Key rotation
 
@@ -100,6 +112,19 @@ Plan a short maintenance window for either rotation.
 - `GET /api/health` — liveness, build version and provider health.
 - `GET /api/logs`, `GET /api/logs/stream` — live backend log sink; the UI shows it under
   **System → Logs**. The startup snapshot line is here too.
+- At startup the log sink allows five seconds to restore the last 100 rows.
+  If stderr reports `[logsink] db restore`, the live stream still works and
+  the writer continues with queued entries. Each database insert has its own
+  five-second deadline. Match `[logsink] db write: timeout seq=…` or
+  `[logsink] db write: failed seq=…` to the live entry's `seq` within the same
+  process. Only `db_id` survives a restart. A timed-out insert may already
+  have committed, so the writer skips retries to avoid duplicate rows.
+  A full queue or shutdown can also leave gaps in persisted history.
+- `GET /api/logs/history` returns persisted entries oldest first. Use the first
+  entry's `db_id` as `before` to read the next older page while `has_more` is true.
+  The database read has a five-second timeout, including time spent waiting for
+  a connection. HTTP 504 indicates a timeout. For HTTP 500, check server stderr
+  for `[logsink] history read`. Disconnecting cancels the read.
 - `scripts/verify.sh` — reproduces the CI checks locally (gofmt, build, vet, tests,
   web type-check and unit tests, shellcheck, python checks). `--full` adds `-race` and
   the web static build; `--go-only` / `--web-only` narrow the run.
@@ -135,103 +160,3 @@ What the script does:
 4. Invalidates all existing JWT sessions (both by replacing `jwt.key` and by
    incrementing `auth.password_version`). Restart ARTEX immediately afterwards so
    the running server loads the new keys.
-
-## 6. RAM watchdog (onda 6)
-
-The Docker Desktop WSL2 VM shares host RAM and cannot page; under parallel test
-load the host has OOM-rebooted. A silent host-side automation runs
-`scripts/ops/ram_watchdog.ps1` every 10 minutes:
-
-- Free RAM < 1.0 GB → logs `LOW`; < 0.5 GB for two consecutive runs → kills every
-  container whose IMAGE name starts with `golang` (anonymous test-leg containers
-  only; compose services are never touched).
-- State: `%TEMP%\opencode\ram_watch.state` (`{"lowSince":"<iso|null>"}`);
-  log: `%TEMP%\opencode\ram_watch.log` (last 200 lines); one status line per run.
-- `-ForceFreeMB <n>` simulates a free-RAM reading for drill runs; `-NoKill` logs
-  the decision instead of killing.
-- Drill: `pwsh -NoProfile -File scripts\ops\ram_watchdog.ps1 -ForceFreeMB 400 -NoKill`
-  then a second identical run to cross the 2-consecutive threshold.
-
-## 7. Host-side services and disk retention (onda 6)
-
-- Panel token lives in `%TEMP%\opencode\artex_token.txt` (re-login with the
-  operator credentials if it 401s). Ops scripts live in `scripts/ops/` and gate
-  legs in `scripts/gates/` — this is now the canonical location for both (the
-  `%TEMP%` copies are historical).
-- **Known-good image retention:** keep only the 3 most recent
-  `artex:local-known-good-*` tags. After each deploy, delete the oldest once the
-  tag count exceeds 3 (`docker rmi artex:local-known-good-<oldest>`).
-- **Periodic prune:** when `docker system df` shows reclaimable > ~5 GB, run
-  `docker builder prune -f` and `docker image prune -f`. The build cache has
-  grown >22 GB before an onda 6 cleanup reclaimed ~7.5 GB.
-- Do not delete the currently deployed tag (see `scripts/verify-deploy.ps1` step 7
-  parity checks) or any image in use by a running container.
-
-## 8. Norma fork no build hermético (`third_party/normodl`, onda 3/4)
-
-O go.mod aponta `replace github.com/Autumn-27/norma => github.com/BaaRai/Norma vX`.
-O host de ops autentica como `royalvittamatriz`, que tem **READ** em `BaaRai/*`
-(`gh repo view … --json viewerPermission`) — tags novas podem existir só LOCALMENTE
-e o buildkit (que busca do GitHub/proxy, sem acesso ao `artex-gocache`) morre com
-`unknown revision v0.4.14`. Remédio: a entrada `@v/` semeada do módulo vive em
-`third_party/normodl/` e cada Dockerfile com comandos go faz
-`COPY third_party/normodl /go/pkg/mod/cache/download/github.com/!baa!rai/!norma/@v/`
-antes do primeiro `go mod download|build` (Dockerfile, .runner, .worker,
-.egress-proxy).
-
-**Atualizar o fork:** bumpar o replace → `go mod tidy -e` (o `-e` é obrigatório:
-`web/node_modules` estoura o scan do tidy no mount) → re-semear via container:
-
-```
-docker run --rm -v <repo>:/art -v artex-gocache:/go golang:<pin> sh -c \
-  'mkdir -p /art/third_party/normodl && cd "/go/pkg/mod/cache/download/github.com/!baa!rai/!norma/@v" && cp vNEW.info vNEW.mod vNEW.zip vNEW.ziphash /art/third_party/normodl/'
-```
-
-(zip prefixado com `github.com/BaaRai/Norma@vNEW/` — repo-case SEM escape;
-`git archive --prefix` no clone local gera exatamente isso.) **Gotchas:** o
-alvo do `go mod download` é sempre `github.com/Autumn-27/norma` (o caminho
-require — com `replace`, o BaaRai não é "known dependency"); apague as linhas
-`BaaRai/Norma` do go.sum antes de re-semear para o go regravar os hashes do
-zip novo (`GOPRIVATE='github.com/BaaRai/*' GOPROXY=off GOSUMDB=off`); o
-`ziphash` NÃO vai pro repo (o go o recalcula). Confira a tag antes de arquivar:
-`git rev-parse vNEW^{commit}` tem que ser o commit do fork — a primeira vez a
-tag ficou no commit pai e o seed veio sem os hooks. Quando o operador der
-WRITE em `BaaRai/*`, `git push origin main --tags` passa a funcionar e o
-semeado continua valendo como offline-fallback.
-
-**Seed no host de dev (Windows):** Docker/CI semeiam via COPY, mas um checkout
-novo roda `go build ./...` VERMELHO até o module cache local ter as entradas —
-copie uma vez por máquina:
-
-```powershell
-$dst = Join-Path (go env GOMODCACHE) 'cache/download/github.com/!baa!rai/!norma/@v'
-New-Item -ItemType Directory -Force $dst | Out-Null
-Copy-Item third_party/normodl/* $dst
-```
-
-(Sem `.ziphash`: o proxy `file://` e o build a partir do zip bastam — verificado
-no reviewer da onda 4; o go recalcula o hash.)
-
-## 9. CVP Defense Access — regras de chave/antrópico (até 15/dez/2026)
-
-Grant individual emitido 13/nov (portal.anthropic.com → Cyber Verification Program). Requisitos que afetam a operação:
-
-- **Chaves API estáticas**: até o cutoff (15/dez) vale no máximo UMA chave, em secret store, sem share/código, **rotacionada ≥ a cada 7 dias**; a partir do cutoff chaves estáticas/long-lived param de acessar o modelo (OAuth p/ superfícies app; WIF p/ workloads onde houver). A ANTHROPIC_API_KEY do engine entra nesse regime — anotar a data da última rotação ao trocar.
-- **MFA anti-phishing** na conta até 15/dez: passkey/chave FIDO2/smartcard (SMS, código de app e magic-link NÃO valem); login via Google/IdP equivalente.
-- Tráfego retento/monitorado (zero-data-retention indisponível p/ individuals) — sem impacto ARTEX.
-- Lembrete armado: automação wif-cvp-1213-reminder (13/dez 09:00 BRT).
-
-## 10. Notas operacionais medidas (onda 13)
-
-Fatos que a auditoria de operação mediu no host e que mudam runbook — cada linha tem o número dela.
-
-- **`intercept_pending` mora no banco `artex`**, não em `artex_intercept` (homônimo de schema legado, 0 linhas). Toda query de operação/ledger precisa apontar para o banco certo — as automações que liam o homônimo reportavam "0 pendentes" com 13.248 linhas na frente (11.943 allowed / 893 timeout / 412 denied).
-- **Pin da imagem Go**: `scripts/pins/go-image.txt` é a fonte única. Bump = editar esse arquivo; os harnesses leem, e `server/repo_hygiene_test.go` falha se um Dockerfile/compose/ps1 divergir do pin (o digest estava copiado à mão em 8 lugares).
-- **`EGRESS_MODE` precisa chegar ao container do painel.** O `.env` diz `enforce` e o guard recebe, mas sem a variável no ambiente do artex o boot imprimia "EGRESS ENFORCEMENT IS OFF" — warning falso. Já corrigido no compose; lembrar ao recriar override local.
-- **Backup semanal**: automação `artex-db-backup-semanal` (cron `0 4 * * 0` America/Sao_Paulo) chama `scripts/backup.sh`, que já tem rotação `--keep 14`. Antes dela ninguém chamava o script: existia um único backup inaugural, `backups/artex-db-20261206T161118Z.sql.gz` (~3,75 GB, `gzip -t` validado).
-- **`t9-watch-v6` expira ~10/dez** (check-in da task 9/Caixa-5): renovar antes disso ou o cron para de rodar em silêncio.
-- **Distro WSL quebrada**: `Ubuntu` falha com `ERROR_PATH_NOT_FOUND` no `ext4.vhdx`; só `docker-desktop` roda. Por isso os legs de gate usam o binário do Docker, e o buildvet tem leg ext4 próprio (bind mount 9p é o gargalo).
-- **Espaço**: `docker system df` mostrava 36,27 GB de imagens (5,53 reclaimable), 36,01 GB de build cache (10,15) e 2 dangling de 8,51 GB — ~15,7 GB recuperáveis. Rodar o prune **depois** do gate final: a cache acelera o próximo gate. Feito no fechamento da onda 13: **10,76 GB** de cache + 173,9 MB de dangling recuperados, known-good podado para as 3 tags mais novas, C: com 590,3 GB livres.
-- **Parity de imagem não se assume**: depois do deploy #5 o `docker compose up -d` reportou "Container … Running" para os três serviços e o verify mostrou `runner_image_parity=DRIFT` (+ painel/worker rodando imagem antiga). Só o `--force-recreate` alinhou. Rotina: deploy → `verify-deploy.ps1` → se DRIFT, `docker compose -f docker-compose.yml -f docker-compose.egress.yml up -d --no-deps --force-recreate artex artex-runner artex-worker`.
-- **`config.json` do host** é estado local (não está no git) e hoje guarda uma entrada `task_user_agents` da task 9 arquivada; todo boot avisa `task ID 9 is unavailable, ignoring its entry`. Aviso benigno — apagar/migrar é decisão do operador.
-- **Boot frio do painel pode levar ~5 min após rebuild grande** (onda 12, deploy #4): `PrepareExecPrivilege` → `shareRunDirs` caminha `data/tasks/*` (milhares de entradas) via 9p; com a cache do Docker Desktop fria o `ReadDirent` pendura minutos sem log nenhum — o processo fica dormindo SEM listener e SEM conexão PG, o que parece hang mas não é. Um container NOVO com o mesmo bind lê rápido (a patology é da sessão de mount do container velho). Runbook: esperar ~5 min antes de Recreate/restart; se precisar de diagnóstico, `kill -QUIT <pid>` despeja o stack e o supervisor re-subo sozinho.
