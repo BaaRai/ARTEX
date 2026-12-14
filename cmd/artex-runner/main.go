@@ -97,7 +97,7 @@ func buildBackend() (sandbox.Backend, error) {
 			HostKeysRoot:      envOr("ARTEX_HOST_KEYS_ROOT", keysRoot),
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
-			MainNet:           envOr(sandbox.EnvMainNet, ")"),
+			MainNet:           envOr(sandbox.EnvMainNet, ""),
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
 			WorkerKVM:         envBool("ARTEX_WORKER_KVM"),
 			WorkerKVMGID:      envInt("ARTEX_WORKER_KVM_GID"),
