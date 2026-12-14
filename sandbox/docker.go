@@ -1383,6 +1383,8 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		if tc.capture {
 			// The recording proxy is on the capture network only.
 			if err := b.connectNetwork(ctx, b.cfg.CaptureNet, pid); err != nil {
+				b.removeContainer(ctx, pid)
+				return nil, err
 			}
 		}
 		// Created on the panel network (capture chain)? The task network then

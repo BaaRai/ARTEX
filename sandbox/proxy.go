@@ -170,15 +170,6 @@ func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.handlePlainHTTP(w, r)
 }
 
-// dialTarget resolves+checks host:port against the policy and returns the conn
-// to relay through. The capture chain lives INSIDE DialPinned now (the
-// EgressPolicy.Tunnel hook is tried BEFORE the direct dial — on the broken-WAN
-// hosts the direct path errors out first, CAIXA-6); this stays the single
-// chokepoint the three lanes call.
-func (p *EgressProxy) dialTarget(ctx context.Context, host string, port int, lane string) (net.Conn, netip.Addr, error) {
-	return p.Policy.DialPinned(ctx, host, port, lane)
-}
-
 // tunnelViaUpstream opens CONNECT host:port against the parent proxy and
 // returns the tunnelled conn. Any pre-buffered bytes after the response head
 // stay readable through the returned wrapper.
@@ -268,9 +259,22 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad CONNECT host", http.StatusBadRequest)
 		return
 	}
-	up, addr, err := p.dialTarget(r.Context(), host, port, "https-connect")
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusForbidden)
+	var up net.Conn
+	var addr netip.Addr
+	if p.Capture != nil {
+		// The policy decides first, exactly as for a direct tunnel; only an
+		// allowed target is handed to the recording proxy.
+		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("https-connect")); err != nil {
+			http.Error(w, err.Error(), egressErrorStatus(err))
+			return
+		}
+		if up, err = p.Capture.connect(r.Context(), net.JoinHostPort(host, strconv.Itoa(port))); err != nil {
+			p.Policy.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionError, 0)
+			http.Error(w, "traffic capture upstream unavailable: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+	} else if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("https-connect")); err != nil {
+		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
 	}
 	defer up.Close()
@@ -305,23 +309,38 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad target host", http.StatusBadRequest)
 		return
 	}
-	up, addr, err := p.dialTarget(r.Context(), host, port, "http")
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusForbidden)
-		return
-	}
-	defer up.Close()
-
 	outReq := r.Clone(r.Context())
 	outReq.RequestURI = ""
 	outReq.Header.Del("Proxy-Connection")
 	outReq.Header.Del("Proxy-Authorization")
 
-	tr := &http.Transport{
-		DialContext: func(context.Context, string, string) (net.Conn, error) {
-			return up, nil
-		},
-		DisableKeepAlives: true,
+	var tr *http.Transport
+	var addr netip.Addr
+	if p.Capture != nil && strings.EqualFold(r.URL.Scheme, "http") {
+		// The policy decides first; an allowed request goes to the recording
+		// proxy, which sends it back through the direct leg.
+		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("http")); err != nil {
+			http.Error(w, err.Error(), egressErrorStatus(err))
+			return
+		}
+		tr = &http.Transport{
+			Proxy:             http.ProxyURL(p.Capture.proxyURL()),
+			DialContext:       p.Capture.dial,
+			DisableKeepAlives: true,
+		}
+	} else {
+		var up net.Conn
+		if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("http")); err != nil {
+			http.Error(w, err.Error(), egressErrorStatus(err))
+			return
+		}
+		defer up.Close()
+		tr = &http.Transport{
+			DialContext: func(context.Context, string, string) (net.Conn, error) {
+				return up, nil
+			},
+			DisableKeepAlives: true,
+		}
 	}
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
@@ -423,7 +442,7 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	}
 	port := int(binary.BigEndian.Uint16(portBuf))
 
-	up, addr, err := p.dialTarget(ctx, host, port, "socks5")
+	up, addr, err := p.Policy.DialPinned(ctx, host, port, p.proto("socks5"))
 	if err != nil {
 		_, _ = c.Write([]byte{0x05, socksReplyCode(err), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
