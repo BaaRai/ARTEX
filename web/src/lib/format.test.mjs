@@ -37,6 +37,19 @@ test("formatTokens keeps one decimal and drops a trailing .0", () => {
   assert.equal(formatTokens(50_000_000), "50M");
 });
 
+test("formatTokens rounds half steps up in both units", () => {
+  for (const [scale, suffix] of [
+    [1, "k"],
+    [1000, "M"],
+  ]) {
+    const midpoint = 1150 * scale;
+    assert.equal(formatTokens(midpoint - 1), `1.1${suffix}`);
+    assert.equal(formatTokens(midpoint), `1.2${suffix}`);
+    assert.equal(formatTokens(midpoint + 1), `1.2${suffix}`);
+    assert.equal(formatTokens(9950 * scale), `10${suffix}`);
+  }
+});
+
 test("formatTokens switches to M where k would round up to 1000k", () => {
   assert.equal(formatTokens(999_949), "999.9k");
   assert.equal(formatTokens(999_950), "1M");

@@ -231,10 +231,10 @@ func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority
 		return 0, err
 	}
 	defer tx.Rollback()
-	// Validate fact anchors before creating a node. Key-share locks retain the
+	// Validate asset anchors before creating a node. Key-share locks retain the
 	// checked assets through commit, closing the check/insert deletion race.
-	if kind == KindFact && len(anchors) > 0 {
-		if err := checkFactAnchorAssets(tx, anchors); err != nil {
+	if len(anchors) > 0 {
+		if err := checkAnchorAssets(tx, anchors); err != nil {
 			return 0, err
 		}
 	}
@@ -253,7 +253,7 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 	return id, tx.Commit()
 }
 
-func checkFactAnchorAssets(tx *sql.Tx, ids []int64) error {
+func checkAnchorAssets(tx *sql.Tx, ids []int64) error {
 	rows, err := tx.Query("SELECT id FROM assets WHERE id = ANY($1::bigint[]) ORDER BY id FOR KEY SHARE", ids)
 	if err != nil {
 		return err
@@ -275,16 +275,23 @@ func checkFactAnchorAssets(tx *sql.Tx, ids []int64) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	var missing []int64
-	for _, id := range ids {
-		if !found[id] {
-			missing = append(missing, id)
-		}
-	}
-	if len(missing) != 0 {
+	if missing := missingAnchorAssetIDs(ids, found); len(missing) != 0 {
 		return fmt.Errorf("asset IDs do not exist: %v; use existing IDs or register the assets first", missing)
 	}
 	return nil
+}
+
+func missingAnchorAssetIDs(ids []int64, found map[int64]bool) []int64 {
+	var missing []int64
+	seen := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if found[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		missing = append(missing, id)
+	}
+	return missing
 }
 
 // AddIntent is a convenience: an open intent.
@@ -441,19 +448,22 @@ func (s *ExplorationStore) DeleteGoal(id int64) error {
 // the takeover are one atomic UPDATE on the database clock, and clearing
 // unclaim_token fences the previous claimer out. The engine also calls this
 // periodically, so a claim that was still live at startup is taken over once it
-// expires.
+// expires. A crashed server never ran its deferred cell cleanup, so release
+// unfinished cells of exactly the reclaimed intents in the same statement.
 func (s *ExplorationStore) ResetRunningIntents() (int64, error) {
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, unclaim_token=NULL
-WHERE exploration_id=$1 AND kind='intent' AND state='running'
-  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < now() - $2 * INTERVAL '1 second')`, s.expID, IntentClaimTTL.Seconds())
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return n, nil
+	var n int64
+	err := s.db.QueryRow(`WITH reclaimed AS (
+    UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, unclaim_token=NULL
+    WHERE exploration_id=$1 AND kind='intent' AND state='running'
+      AND (last_heartbeat_at IS NULL OR last_heartbeat_at < now() - $2 * INTERVAL '1 second')
+    RETURNING id
+), released AS (
+    UPDATE coverage_frontier SET state='untested', updated_at=now()
+    WHERE task_id=(SELECT id FROM tasks WHERE exploration_id=$1)
+      AND state='running' AND intent_id IN (SELECT id FROM reclaimed)
+)
+SELECT count(*) FROM reclaimed`, s.expID, IntentClaimTTL.Seconds()).Scan(&n)
+	return n, err
 }
 
 // ReopenIntent flips ONE not-successfully-finished intent (blocked/exhausted/stopped)
@@ -2495,6 +2505,42 @@ ORDER BY en.id DESC`, assetID, s.expID)
 			}
 		}
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// NodeIDsAnchoredToAssets returns the set of fact/finding node IDs in this
+// exploration anchored to any of assetIDs.
+func (s *ExplorationStore) NodeIDsAnchoredToAssets(assetIDs []int64) (map[int64]bool, error) {
+	out := make(map[int64]bool)
+	if s == nil || s.db == nil || len(assetIDs) == 0 {
+		return out, nil
+	}
+	clean := make([]int64, 0, len(assetIDs))
+	for _, id := range assetIDs {
+		if id > 0 {
+			clean = append(clean, id)
+		}
+	}
+	if len(clean) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.Query(`
+SELECT DISTINCT ea.node_id
+FROM exploration_anchors ea
+JOIN exploration_nodes en ON en.id = ea.node_id
+WHERE ea.asset_id = ANY($1::bigint[]) AND en.exploration_id = $2 AND en.kind IN ('fact','finding')`,
+		clean, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
 	}
 	return out, rows.Err()
 }
