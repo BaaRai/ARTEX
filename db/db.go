@@ -117,19 +117,21 @@ func DSN() (dsn, source string, err error) {
 // (the under-load deadlock family, #80). No-op when ARTEX_PG_DSN is unset —
 // config-file and production paths are untouched. Open creates the suffixed
 // database automatically (ensureDatabase) and builds its schema only on the
-// first Open of the process.
-func SuffixTestDatabase(suffix string) {
+// first Open of the process. It reports whether it rewrote the DSN: only then
+// does DSN() name a database that belongs to the calling test package.
+func SuffixTestDatabase(suffix string) bool {
 	v := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
 	if v == "" {
-		return
+		return false
 	}
 	u, err := url.Parse(v)
 	if err != nil || u.Path == "" || u.Path == "/" {
-		return
+		return false
 	}
 	u.Path = "/" + strings.TrimPrefix(u.Path, "/") + "_" + suffix
 	suffixedTestDSN = u.String()
 	_ = os.Setenv("ARTEX_PG_DSN", suffixedTestDSN)
+	return true
 }
 
 var (

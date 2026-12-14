@@ -39,7 +39,7 @@ func TestMain(m *testing.M) {
 	// Own database per package (#80): with separate databases, packages stop
 	// contending on shared tables and the advisory lock below stops
 	// serializing go test ./... across packages.
-	db.SuffixTestDatabase("server")
+	suffixed := db.SuffixTestDatabase("server")
 	// Fixed test key via env: NewManager's InitSecrets then writes no key file.
 	// Not in the sealed-environment helper process (envseal_linux_test.go): it must see
 	// the empty ARTEX_SECRET_KEY the parent test set.
@@ -61,9 +61,12 @@ func TestMain(m *testing.M) {
 	defer conn.Exec(`SELECT pg_advisory_unlock(7337741002)`) //nolint:errcheck
 	// Self-heal: a run killed mid-way (timeout, SIGTERM) leaks its fixture rows,
 	// and leaked tamper hooks eventually trip the 20-enabled/50-total caps so
-	// unrelated tests fail on the next start. This database belongs to this
-	// package's suite only, so a pristine start is always safe.
-	if err := (&db.DB{DB: conn}).PurgeAllTables(); err != nil {
+	// unrelated tests fail on the next start. Only the suffixed database belongs
+	// to this package's suite: without ARTEX_PG_DSN, DSN() falls back to
+	// ARTEX_PG_HOST/... or config.json, which can name a live database.
+	if !suffixed {
+		log.Printf("test database purge skipped: ARTEX_PG_DSN names no database to suffix, so this may not be a test database")
+	} else if err := (&db.DB{DB: conn}).PurgeAllTables(); err != nil {
 		log.Fatalf("test database purge: %v", err)
 	}
 	os.Exit(run())

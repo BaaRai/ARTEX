@@ -2,8 +2,32 @@ package db
 
 import (
 	"context"
+	"os"
 	"testing"
 )
+
+// The server suite purges its database at start only when SuffixTestDatabase
+// reports a rewrite: otherwise DSN() falls back to ARTEX_PG_HOST/... or
+// config.json, which can name a live database.
+func TestSuffixTestDatabaseReportsRewrite(t *testing.T) {
+	prev := suffixedTestDSN
+	t.Cleanup(func() { suffixedTestDSN = prev })
+	for _, c := range []struct{ in, want string }{
+		{"", ""},
+		{"postgres://u:p@db:5432", ""},
+		{"postgres://u:p@db:5432/", ""},
+		{"postgres://u:p@db:5432/artex?sslmode=disable", "postgres://u:p@db:5432/artex_probe?sslmode=disable"},
+	} {
+		t.Setenv("ARTEX_PG_DSN", c.in)
+		got := SuffixTestDatabase("probe")
+		if got != (c.want != "") {
+			t.Errorf("SuffixTestDatabase(%q) = %v, want %v", c.in, got, c.want != "")
+		}
+		if env := os.Getenv("ARTEX_PG_DSN"); c.want != "" && env != c.want {
+			t.Errorf("ARTEX_PG_DSN = %q, want %q", env, c.want)
+		}
+	}
+}
 
 // TestPurgeAllTables pins the self-heal contract for suite starts: an
 // interrupted run (timeout, SIGTERM) leaks fixture rows that t.Cleanup never
