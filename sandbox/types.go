@@ -24,6 +24,12 @@ const (
 	EnvEgressNet     = "ARTEX_EGRESS_NET"
 	EnvRunnerBackend = "ARTEX_RUNNER_BACKEND"
 
+	// Docker worker memory limits, in MiB.
+	EnvWorkerMemoryMiB     = "ARTEX_WORKER_MEMORY_MIB"
+	DefaultWorkerMemoryMiB = 2048
+	MinWorkerMemoryMiB     = 512
+	MaxWorkerMemoryMiB     = 32768
+
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"
 
