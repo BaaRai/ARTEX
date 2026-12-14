@@ -451,7 +451,7 @@ func decodeArchiveRows(raw json.RawMessage) ([]map[string]any, error) {
 }
 
 func rowExists(tx *sql.Tx, table string, id int64) bool {
-	if table != "task_categories" && table != "llm_profiles" && table != "companies" && table != "tasks" && table != "assets" && table != "intercept_rules" && table != "conversations" {
+	if table != "task_categories" && table != "llm_profiles" && table != "companies" && table != "tasks" && table != "assets" {
 		return false
 	}
 	var exists bool
@@ -841,7 +841,11 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 			cacheKey := ref.table + "/" + strconv.FormatInt(id, 10)
 			live, checked := exists[cacheKey]
 			if !checked {
-				live = rowExists(tx, ref.table, id)
+				var err error
+				live, err = lockArchivedReference(tx, ref.table, id)
+				if err != nil {
+					return nil, err
+				}
 				exists[cacheKey] = live
 				if !live {
 					warnings = append(warnings, fmt.Sprintf("%s %d has been deleted; restored approval history no longer references it", ref.label, id))
@@ -858,6 +862,29 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	encoded, _ := json.Marshal(rows)
 	_, err = tx.Exec(`INSERT INTO intercept_pending SELECT * FROM json_populate_recordset(NULL::intercept_pending,$1::json)`, string(encoded))
 	return warnings, err
+}
+
+// lockArchivedReference reports whether an intercept_pending foreign key
+// parent (an intercept rule or a conversation) still exists, and holds it
+// for the rest of the restore transaction. FOR KEY SHARE keeps the parent
+// from being deleted between this check and the restore INSERT, which would
+// otherwise fail the whole restore with SQLSTATE 23503, while still allowing
+// concurrent shared access and non-key updates. Only sql.ErrNoRows means the
+// parent is gone; any other error is a genuine query failure and propagates
+// instead of being mistaken for a deleted parent.
+func lockArchivedReference(tx *sql.Tx, table string, id int64) (bool, error) {
+	if table != "intercept_rules" && table != "conversations" {
+		return false, fmt.Errorf("unsupported archived reference table %q", table)
+	}
+	var lockedID int64
+	err := tx.QueryRow(`SELECT id FROM `+table+` WHERE id=$1 FOR KEY SHARE`, id).Scan(&lockedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func liveTaskExists(tx *sql.Tx, id int64) bool {
