@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
@@ -1448,13 +1450,14 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
-	// Audit R5: under a stalled egress the planner re-proposed the identical
-	// probe every round (~20 copies per goal). Fold an exact duplicate —
-	// case/whitespace-insensitive — into the still-live intent instead of
-	// stacking; once that intent is terminal the summary may be planned again.
+	// Audit R5, #1193: under a stalled egress the planner re-proposed the
+	// identical probe every round (~20 copies per goal), and it dispatched the
+	// same PoC twice while the first ran. A restated direction on targets a
+	// live intent already covers folds into that intent instead of stacking;
+	// once that intent is terminal the summary may be planned again.
 	// Runs AFTER every validation so rejection contracts (strict gains, closed
 	// hypothesis, asset intercept) keep their meaning for each submission.
-	if dupID, ok := t.liveDuplicateIntent(it.Summary); ok {
+	if dupID, ok := t.liveDuplicateIntent(it.Summary, anchors); ok {
 		slog.Info("[add_intent] duplicate folded into live intent", "intent_id", dupID, "summary", it.Summary)
 		return dupID, nil
 	}
@@ -1503,39 +1506,55 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	return id, nil
 }
 
+// intentDedupKey folds case, whitespace and punctuation out of a summary, so a
+// restatement ("Exploit X on 10.0.0.5." / "exploit  X on 10.0.0.5") matches.
+// Digits stay: another CVE, port or address is another direction.
+func intentDedupKey(summary string) string {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(summary), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}), " ")
+}
+
 // liveDuplicateIntent returns the most RECENT non-terminal intent whose summary
-// matches exactly (case/whitespace-insensitive), or false when none exists.
+// matches (intentDedupKey) and whose asset_ids already include every asset of
+// the new plan, or false when none exists. The asset check keeps a generic
+// summary aimed at another target from being folded away (approach of #1397).
 // Terminal vocabulary comes from db.IntentTerminalState (the schema CHECK
 // truth): done/blocked/exhausted/stopped/deleted no longer fold — the same
 // plan may run again after its previous attempt ended; open/running/paused DO
-// fold (the R5 anti-pile-up case). ListByKind is newest-first capped at 500:
-// duplicates older than that window simply do not fold — accepted cost of the
-// cheap scan rather than a paginated rescan per add_intent item.
-func (t *ToolSet) liveDuplicateIntent(summary string) (int64, bool) {
+// fold (the R5 anti-pile-up case).
+func (t *ToolSet) liveDuplicateIntent(summary string, assets []int64) (int64, bool) {
 	if t.ts == nil {
 		return 0, false
 	}
-	key := strings.ToLower(strings.TrimSpace(summary))
+	key := intentDedupKey(summary)
 	if key == "" {
 		return 0, false
 	}
+	// shortcut: only the newest 500 intents are compared; an older live duplicate
+	// is planned again (never lost). Query live intents directly if that shows up.
 	nodes, err := t.ts.ListByKind(db.KindIntent, 500)
 	if err != nil {
 		return 0, false
 	}
+next:
 	for _, n := range nodes {
 		if db.IntentTerminalState(n.State) {
 			continue
 		}
 		var p struct {
-			Summary string `json:"summary"`
+			Summary  string  `json:"summary"`
+			AssetIDs []int64 `json:"asset_ids"`
 		}
-		if json.Unmarshal(n.Payload, &p) != nil {
+		if json.Unmarshal(n.Payload, &p) != nil || intentDedupKey(p.Summary) != key {
 			continue
 		}
-		if strings.ToLower(strings.TrimSpace(p.Summary)) == key {
-			return n.ID, true
+		for _, a := range assets {
+			if !slices.Contains(p.AssetIDs, a) {
+				continue next
+			}
 		}
+		return n.ID, true
 	}
 	return 0, false
 }
