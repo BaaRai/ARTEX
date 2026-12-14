@@ -1,6 +1,8 @@
 package db
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 	"time"
 )
@@ -74,6 +76,44 @@ func TestPlanningProgressWaitValidationAndRestart(t *testing.T) {
 		t.Fatal("goal edit must reopen recovery", allowed, err)
 	}
 }
+
+// A FIPS-enabled PostgreSQL rejects md5 (SQLSTATE XX000, "could not compute MD5
+// hash: unsupported"); the snapshot must hash with sha256 instead (#1374).
+func TestPlanningSnapshotFingerprintIsSHA256(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("planning fingerprint", "compare fingerprints", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	s := d.Exploration(task.ExplorationID)
+	if _, err = s.AddGoal(map[string]any{"text": "compare fingerprints"}, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.PlanningSnapshot(t.Context())
+	if err != nil {
+		t.Fatalf("snapshot must not need md5: %v", err)
+	}
+	if b, err := hex.DecodeString(snap.Fingerprint); err != nil || len(b) != sha256.Size {
+		t.Fatalf("fingerprint is not a sha256 hex digest: %q", snap.Fingerprint)
+	}
+	again, err := s.PlanningSnapshot(t.Context())
+	if err != nil || again.Fingerprint != snap.Fingerprint {
+		t.Fatalf("fingerprint of unchanged input changed: %v", err)
+	}
+	if err = s.UpdateGoalPayload(mustPlanningGoal(t, d, task.ExplorationID), "changed goal", ""); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := s.PlanningSnapshot(t.Context())
+	if err != nil || changed.Fingerprint == snap.Fingerprint {
+		t.Fatalf("goal change did not change the fingerprint: %v", err)
+	}
+}
+
 func mustPlanningGoal(t *testing.T, d *DB, exp int64) int64 {
 	t.Helper()
 	var id int64
