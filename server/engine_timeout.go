@@ -245,11 +245,12 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 		log.Printf("[deadline] task %s reached the timeout limit, entering the settle sequence", t.ID)
 	}
 
-	hardBudget := budget && e.budgetHardExhausted(t.ID)
-	if hardBudget {
-		// Lifetime spend already exceeded budget + wrap-up reserve: cancel any
-		// in-flight planner/worker calls immediately instead of letting them burn
-		// through the full drain grace window.
+	// A deadline can win the race to settle an already over-budget task.
+	ledger, budgetErr := e.budgetFor(t.ID)
+	hardBudget := ledger != nil && ledger.State().HardExhausted
+	if budgetErr != nil || hardBudget {
+		// Stop in-flight calls immediately when spend cannot be verified or the
+		// ledger already exceeds the ceiling including its wrap-up reserve.
 		e.cancelExec(t.ID, agent.AbortSettleDrainTimeout)
 	}
 
@@ -274,11 +275,13 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 	// its wrap-up reserve, skip the final planner round so an over-budget task never
 	// burns extra LLM calls while settling.
 	var met bool
-	if hardBudget || (budget && e.budgetHardExhausted(t.ID)) {
+	if budgetErr != nil {
+		log.Printf("[budget] task %s: skipping final planner round because spend is unknown", t.ID)
+	} else if hardBudget || (ledger != nil && ledger.State().HardExhausted) {
 		hardBudget = true
 		log.Printf("[budget] task %s lifetime spend exceeded hard ceiling, skipping final planner round", t.ID)
 	} else {
-		met = e.runFinalPlannerRound(ctx, t, budget)
+		met = e.runFinalPlannerRound(ctx, t, budget, ledger)
 	}
 	if !e.beginTaskOperation(t.ID) {
 		return
@@ -323,7 +326,7 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 // runFinalPlannerRound drives exactly ONE terminal planner round with the
 // task-timeout planner words (final goal judgment; no new intents). Waits for the
 // LLM to be ready (bounded by ctx) so a completable task isn't mis-judged timeout.
-func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool) (met bool) {
+func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool, ledger *agent.BudgetLedger) (met bool) {
 	if e.IsDeleting(t.ID) {
 		return false
 	}
@@ -345,7 +348,7 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool)
 	fctx := e.clockCtx(ctx, t, !budget)
 	label := "task timeout settle"
 	if budget {
-		fctx = e.budgetRoundCtx(fctx, t, true)
+		fctx = budgetRoundCtx(fctx, ledger, true)
 		label = "task budget settle"
 	}
 	if !e.beginTaskOperation(t.ID) {
