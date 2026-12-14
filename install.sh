@@ -332,6 +332,11 @@ install_docker(){
 
 # ── 2) Local build & run ──────────────────────────────
 install_local(){
+  # The binary refuses to start (fail-closed isolation self-test) unless it can run
+  # agent processes as the unprivileged executor, which needs Linux and root.
+  if [ "$(id -u)" != "0" ]; then
+    warn "not running as root: ./artex will stop at start-up with 'agent isolation self-test failed'; rerun with sudo (see INSTALL.md, Troubleshooting)"
+  fi
   echo "Database setup:"
   echo "  1) Connect to an existing PostgreSQL"
   echo "  2) Start a PostgreSQL with Docker (requires docker)"

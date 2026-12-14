@@ -108,6 +108,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- **A local build started as root passes the isolation self-test.** Without `ARTEX_JWT_KEY_DIR`, the key directory was the directory of the `artex` binary, which the server chmods to 0700; the Bash shim then could not run that binary as the executor, and `./install.sh` option 2, `./start.sh` and `./artex` stopped at start-up with `the probe did not run through the Bash shim: exit status 126 ... Permission denied`. The default key directory is now `keys/` next to the binary, as in the Docker layout. An install that already has `jwt.key` or `secret.key` next to the binary keeps that location, so its stored secrets stay readable; Docker, the GHCR stack and any explicit `ARTEX_JWT_KEY_DIR` are unchanged.
+
 - **The session composer stays on screen when the task header grows.** The sessions tab reserved a fixed height for the task page header, so the scope approval banner, which shows one chip per pending entry and can hold hundreds on a busy task, pushed the message box below the viewport. The tab now sizes its panes from the header's measured height, and the banner folds a list of more than 6 entries behind an Expand/Collapse toggle, with Approve all still on its first row.
 
 - **Quiet notification channels keep their rate-limit burst.** The notifier took tokens on every 3-second tick before checking whether anything was ready to send and never returned unused tokens, so idle ticks (or local render failures that made no HTTP request) drained a low-rate channel's bucket and delayed the first finding after a quiet period by up to `60/rate` seconds. Unused tokens are now returned to the bucket at the end of each channel round.
