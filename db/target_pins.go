@@ -362,6 +362,25 @@ type TargetAddresses struct {
 // approves it): on approval, resolved gives the addresses to pin when the
 // request displays none. A request that displays addresses ignores resolved.
 func (d *DB) ResolveTargetRequestWith(id int64, allowed bool, approver, remoteAddr string, resolved *TargetAddresses) (pin *TargetPin, ok bool, err error) {
+	return d.resolveTargetRequest(id, allowed, decisionActor{class: "human", approver: approver, remoteAddr: remoteAddr}, resolved)
+}
+
+// decisionActor is who settles a target request: a human, named by the subject
+// of the session token and the remote address of the request, or Turbo.
+type decisionActor struct {
+	class      string // human | turbo
+	approver   string
+	remoteAddr string
+}
+
+// resolveTargetRequest is the one transaction that settles an open target
+// request, for a human and for Turbo alike. Turbo only ever allows, and only
+// while the task of the request is in Turbo mode: the task row is locked first,
+// as a switch of the mode locks it, so a decision never commits after the
+// switch off did. A request Turbo may not decide is left as it was
+// (ErrTurboNotApplied).
+func (d *DB) resolveTargetRequest(id int64, allowed bool, by decisionActor, resolved *TargetAddresses) (pin *TargetPin, ok bool, err error) {
+	turbo := by.class == DecidedByTurbo
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, false, err
@@ -376,17 +395,20 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL`, id).Scan(&initialT
 	if err != nil {
 		return nil, false, err
 	}
-	taskGateEnabled := true
+	if turbo && !initialTaskID.Valid {
+		return nil, false, ErrTurboNotApplied
+	}
+	taskGateEnabled, taskTurbo := true, false
 	if allowed && initialTaskID.Valid {
 		taskIDValue, parseErr := strconv.ParseInt(initialTaskID.String, 10, 64)
 		if parseErr != nil {
 			return nil, false, fmt.Errorf("target request %d: task id %q: %w", id, initialTaskID.String, parseErr)
 		}
 		// Lock task before pending, matching task deletion's lock order.
-		lockErr := tx.QueryRow(`SELECT target_gate FROM tasks
-WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskIDValue).Scan(&taskGateEnabled)
+		lockErr := tx.QueryRow(`SELECT target_gate, turbo FROM tasks
+WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskIDValue).Scan(&taskGateEnabled, &taskTurbo)
 		if errors.Is(lockErr, sql.ErrNoRows) {
-			taskGateEnabled = false
+			taskGateEnabled, taskTurbo = false, false
 		} else if lockErr != nil {
 			return nil, false, lockErr
 		}
@@ -401,6 +423,9 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	if turbo && !(taskID.Valid && taskTurbo) {
+		return nil, false, ErrTurboNotApplied
 	}
 	if allowed && taskID.Valid && !taskGateEnabled {
 		if err := systemDenyTargetRequest(tx, id, TargetGateDisabledReason); err != nil {
@@ -417,15 +442,24 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 			return nil, false, err
 		}
 	}
+	if turbo && audit.HumanOnly {
+		return nil, false, ErrTurboNotApplied
+	}
+	// who is the subject of the recorded reason; the approver of the pin is the
+	// session subject of a human, and the actor class for Turbo.
+	who, approver := "user", by.approver
+	if turbo {
+		who, approver = "Turbo", DecidedByTurbo
+	}
 	status, action, reason, execution := "denied", "deny", "user rejected the target; nothing was pinned", "not_executed"
 	if allowed {
 		if len(audit.Targets) != 1 {
 			return nil, false, fmt.Errorf("target request %d records %d targets, want 1", id, len(audit.Targets))
 		}
-		reason = "user approved the target; the displayed addresses were pinned"
+		reason = who + " approved the target; the displayed addresses were pinned"
 		if t := &audit.Targets[0]; len(t.ResolvedIPs) == 0 && resolved != nil {
 			t.ResolvedIPs, t.Resolver, t.ResolvedAt = resolved.IPs, resolved.Resolver, resolved.ResolvedAt
-			reason = "user approved the target by name; the addresses it resolved to after the approval were pinned"
+			reason = who + " approved the target by name; the addresses it resolved to after the approval were pinned"
 		}
 		scope := TargetScopeRef{ConversationID: convID.Int64}
 		if taskID.Valid {
@@ -433,7 +467,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 				return nil, false, fmt.Errorf("target request %d: task id %q: %w", id, taskID.String, err)
 			}
 		}
-		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, remoteAddr); err != nil {
+		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, by.remoteAddr); err != nil {
 			return nil, false, err
 		}
 		status, action = "allowed", "allow"
@@ -449,18 +483,18 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 		"effective_action": action, "decision_reason": reason, "execution_status": execution,
 		"targets": audit.Targets,
 	}
-	if approver != "" {
-		fields["approver"] = approver
+	if by.approver != "" {
+		fields["approver"] = by.approver
 	}
-	if remoteAddr != "" {
-		fields["approver_addr"] = remoteAddr
+	if by.remoteAddr != "" {
+		fields["approver_addr"] = by.remoteAddr
 	}
 	patch, err := json.Marshal(fields)
 	if err != nil {
 		return nil, false, err
 	}
-	if _, err := tx.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by='human',
-	audit=COALESCE(audit,'{}'::jsonb) || $3::jsonb WHERE id=$1`, id, status, patch); err != nil {
+	if _, err := tx.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$4,
+	audit=COALESCE(audit,'{}'::jsonb) || $3::jsonb WHERE id=$1`, id, status, patch, by.class); err != nil {
 		return nil, false, err
 	}
 	if err := tx.Commit(); err != nil {

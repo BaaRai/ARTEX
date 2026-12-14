@@ -191,7 +191,7 @@ function FindingDetailInner() {
       <div className="flex-1 p-4 lg:p-6">
         {/* Overview: left (digest + evidence) / right (status panel) */}
         <TabsContent value="overview" className="mt-0">
-          <div className="grid gap-4 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             {/* Left column */}
             <div className="flex flex-col gap-4 lg:col-span-2">
               <Card>
@@ -371,7 +371,9 @@ function FindingDetailInner() {
                 {/* Vulnerability type */}
                 <FieldRow label={t("Vulnerability type")}>
                   {finding.vulnclass ? (
-                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{finding.vulnclass}</code>
+                    <code className="wrap-anywhere rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+                      {finding.vulnclass}
+                    </code>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
@@ -384,7 +386,7 @@ function FindingDetailInner() {
                       {finding.assets.map((a) => (
                         <code
                           key={a.id}
-                          className="max-w-[16rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
+                          className="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs sm:max-w-[16rem]"
                           title={`${a.type} · ${a.label}`}
                         >
                           {a.label}
@@ -401,7 +403,7 @@ function FindingDetailInner() {
                   {finding.task_id ? (
                     <Link
                       href={`/function/tasks/detail?id=${finding.task_id}`}
-                      className="inline-flex max-w-[16rem] items-center gap-1 text-primary hover:underline"
+                      className="inline-flex max-w-full items-center gap-1 text-primary hover:underline sm:max-w-[16rem]"
                       title={finding.task_description}
                     >
                       <span className="truncate">{finding.task_description || `#${finding.task_id}`}</span>
