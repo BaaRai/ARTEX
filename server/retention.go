@@ -33,9 +33,10 @@ import (
 //     default 180 — it is the money-trail, kept long) and
 //     side_question_sessions (ARTEX_RETENTION_SIDE_QUESTION_DAYS, default 45)
 //     whose created_at only exists since migration 0036 — old rows age from
-//     the deploy forward. Side-question pruning is lifecycle-aware: a session
-//     whose task is still alive (any status but done/timeout) survives however
-//     old it is, because it is working memory of a run that can resume;
+//     the deploy forward. Activity and side-question pruning are
+//     lifecycle-aware: rows whose task is still alive (any status but
+//     done/timeout) survive however old they are, because they are working
+//     memory (and prove_goal provenance) of a run that can resume;
 //   - ANALYZE after the database prunes so the planner sees the new reality.
 //
 // Every knob accepts 0 to disable that source. The job runs once at boot and
@@ -151,9 +152,14 @@ WHERE status <> 'pending'
 	// Audit A2: the four tables that grew without a ceiling. Time-windowed on
 	// created_at (side_question_sessions only got one in migration 0036).
 	if r.activityDays > 0 {
+		// Lifecycle-aware like side questions: prove_goal re-checks a fact's
+		// provenance_activity_id, so a task that can still run keeps its rows.
 		res, err := r.pg.ExecContext(ctx, `
-DELETE FROM activity
-WHERE created_at < NOW() - ($1 || ' days')::interval`, strconv.Itoa(r.activityDays))
+DELETE FROM activity a
+WHERE a.created_at < NOW() - ($1 || ' days')::interval
+  AND NOT EXISTS (
+        SELECT 1 FROM tasks t
+        WHERE t.exploration_id = a.exploration_id AND t.status NOT IN ('done','timeout'))`, strconv.Itoa(r.activityDays))
 		if err != nil {
 			return out, fmt.Errorf("activity: %w", err)
 		}

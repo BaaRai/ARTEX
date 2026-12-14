@@ -192,6 +192,10 @@ func TestRetentionPruneOnceA2Tables(t *testing.T) {
 
 	mustExec(t, ctx, m, `INSERT INTO activity(exploration_id, summary, created_at) VALUES ($1, 'a2-act-old', NOW() - INTERVAL '60 days')`, expID)
 	mustExec(t, ctx, m, `INSERT INTO activity(exploration_id, summary, created_at) VALUES ($1, 'a2-act-fresh', NOW())`, expID)
+	// Activity is lifecycle-aware like side questions: prove_goal re-checks a
+	// fact's provenance_activity_id, so a live task's old rows must survive.
+	mustExec(t, ctx, m, `INSERT INTO activity(exploration_id, summary, created_at) VALUES ($1, 'a2-act-alive-old', NOW() - INTERVAL '60 days')`, expAlive)
+	mustExec(t, ctx, m, `INSERT INTO activity(exploration_id, summary, created_at) VALUES ($1, 'a2-act-done-old', NOW() - INTERVAL '60 days')`, expDone)
 	mustExec(t, ctx, m, `INSERT INTO conversation_activities(conversation_id, summary, created_at) VALUES ($1, 'a2-ca-old', NOW() - INTERVAL '60 days')`, convID)
 	mustExec(t, ctx, m, `INSERT INTO conversation_activities(conversation_id, summary, created_at) VALUES ($1, 'a2-ca-fresh', NOW())`, convID)
 	mustExec(t, ctx, m, `INSERT INTO decision_ledger(pending_id, status, reason, created_at) VALUES (1, 'allowed', 'a2-ledger-old', NOW() - INTERVAL '60 days')`)
@@ -235,6 +239,12 @@ func TestRetentionPruneOnceA2Tables(t *testing.T) {
 	}
 	if countWhere(`activity`, `summary = 'a2-act-old'`) != 0 {
 		t.Fatal("old activity survived the 30-day window")
+	}
+	if countWhere(`activity`, `summary = 'a2-act-alive-old'`) != 1 {
+		t.Fatal("old activity of a paused (alive) task was pruned — prove_goal provenance lost")
+	}
+	if countWhere(`activity`, `summary = 'a2-act-done-old'`) != 0 {
+		t.Fatal("old activity of a done task survived the 30-day window")
 	}
 	if countWhere(`conversation_activities`, `summary = 'a2-ca-old'`) != 0 {
 		t.Fatal("old conversation_activities survived the 30-day window")
