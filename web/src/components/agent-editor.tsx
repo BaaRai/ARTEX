@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { agentEditorReducer, initialAgentEditorState } from "@/components/_state/agent-editor.reducer";
 import { agentTriggersTabReducer, createAgentTriggersTabState } from "@/components/_state/agent-triggers-tab.reducer";
 import { Markdown } from "@/components/markdown";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -29,11 +30,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { intlLocale, t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
-import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { Agent, AgentDetail, AgentTrigger, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -69,9 +69,8 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const [state, dispatch] = React.useReducer(agentEditorReducer, initialAgentEditorState);
   const queryClient = useQueryClient();
   const agentQuery = useQuery({ queryKey: queryKeys.getAgent(agentKey), queryFn: () => api.getAgent(agentKey) });
-  const detail = agentQuery.isError ? null : (agentQuery.data ?? null);
+  const detail = agentQuery.data ?? null;
   const agentFresh = useFreshRead(queryKeys.getAgent(agentKey));
-  const loaded = !agentQuery.isPending;
   const { versions, variables, llmProfiles } = agentLists(agentQuery.data);
   const {
     wrapup: wrapupDefault,
@@ -101,11 +100,9 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
   const toolsFresh = useFreshRead(queryKeys.tools());
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
-  const loadFailed = (message: string) => t("Load failed: {error}", { error: message });
-  useQueryErrorToast(mcpQuery, loadFailed);
-  useQueryErrorToast(skillsQuery, loadFailed);
-  useQueryErrorToast(toolsQuery, loadFailed);
-  useQueryErrorToast(settingsQuery, loadFailed);
+  useReadState(queryKeys.mcpServers());
+  useReadState(queryKeys.skills());
+  useReadState(queryKeys.settings());
   const mcp = mcpQuery.data ?? [];
   const skills = skillsQuery.data ?? [];
   const tools = toolsQuery.data ?? [];
@@ -284,16 +281,22 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       onSaved?.(); // refresh the list so the card's tool count stays in sync
     } catch (e) {
       toast.error(t("Failed to save tool bindings: {error}", { error: (e as Error).message }));
-      reload();
     } finally {
       void refreshQueries(queryClient, { queryKey: queryKeys.tools() });
     }
   }
 
-  if (loaded && !detail) {
+  if (!detail && agentQuery.error instanceof ApiError && agentQuery.error.status === 404) {
     return (
       <div className="text-muted-foreground p-6 text-center text-sm">
         {t("Agent not found: {key}", { key: agentKey })}
+      </div>
+    );
+  }
+  if (!detail && agentQuery.isError) {
+    return (
+      <div className="p-6">
+        <ReadErrorNotice error={agentQuery.error} onRetry={() => void agentQuery.refetch()} />
       </div>
     );
   }
@@ -407,13 +410,19 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                     <Label htmlFor="web-search" className="text-sm">
                       {t("Web search")}
                     </Label>
-                    <span className="text-muted-foreground text-xs">
-                      {webSearchGlobalOn
-                        ? t(
-                            "Once enabled for this Agent (click Save above to apply), web_search can search the internet",
-                          )
-                        : t("Enable web search in System settings and configure a backend before enabling it here")}
-                    </span>
+                    {settingsQuery.isError && !settings ? (
+                      <ReadErrorNotice error={settingsQuery.error} onRetry={() => void settingsQuery.refetch()} />
+                    ) : (
+                      <span className="text-muted-foreground text-xs">
+                        {!settings
+                          ? t("Loading…")
+                          : webSearchGlobalOn
+                            ? t(
+                                "Once enabled for this Agent (click Save above to apply), web_search can search the internet",
+                              )
+                            : t("Enable web search in System settings and configure a backend before enabling it here")}
+                      </span>
+                    )}
                   </div>
                 </div>
               )}
@@ -802,7 +811,15 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
               <span className="text-muted-foreground ml-auto text-xs">{m.transport}</span>
             </div>
           ))}
-          {mcp.length === 0 && <span className="text-muted-foreground text-xs">{t("(no MCP servers)")}</span>}
+          {mcpQuery.data === undefined ? (
+            mcpQuery.isError ? (
+              <ReadErrorNotice error={mcpQuery.error} onRetry={() => void mcpQuery.refetch()} />
+            ) : (
+              <span className="text-muted-foreground text-xs">{t("Loading…")}</span>
+            )
+          ) : (
+            mcp.length === 0 && <span className="text-muted-foreground text-xs">{t("(no MCP servers)")}</span>
+          )}
         </div>
       </TabsContent>
 
@@ -822,7 +839,15 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
               {s.description && <span className="text-muted-foreground ml-auto truncate text-xs">{s.description}</span>}
             </div>
           ))}
-          {skills.length === 0 && <span className="text-muted-foreground text-xs">{t("(no Skills)")}</span>}
+          {skillsQuery.data === undefined ? (
+            skillsQuery.isError ? (
+              <ReadErrorNotice error={skillsQuery.error} onRetry={() => void skillsQuery.refetch()} />
+            ) : (
+              <span className="text-muted-foreground text-xs">{t("Loading…")}</span>
+            )
+          ) : (
+            skills.length === 0 && <span className="text-muted-foreground text-xs">{t("(no Skills)")}</span>
+          )}
         </div>
       </TabsContent>
 
@@ -1400,7 +1425,15 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
       {/* existing triggers */}
       <div className="grid gap-2">
         <Label className="text-muted-foreground text-xs">{t("Existing triggers")}</Label>
-        {triggers.length === 0 && <span className="text-muted-foreground text-xs">{t("(none)")}</span>}
+        {triggersQuery.data === undefined ? (
+          triggersQuery.isError ? (
+            <ReadErrorNotice error={triggersQuery.error} onRetry={() => void triggersQuery.refetch()} />
+          ) : (
+            <span className="text-muted-foreground text-xs">{t("Loading…")}</span>
+          )
+        ) : (
+          triggers.length === 0 && <span className="text-muted-foreground text-xs">{t("(none)")}</span>
+        )}
         {triggers.map((trg) => (
           <div
             key={trg.id}

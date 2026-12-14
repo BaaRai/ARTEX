@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlayIcon, PlusIcon, RotateCcwIcon, SaveIcon, SearchIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -389,6 +390,13 @@ export default function ToolsPage() {
   const customTools = tools.filter((t) => !t.system && matchTool(t));
   const allSystemCount = tools.filter((t) => t.system).length;
   const allCustomCount = tools.filter((t) => !t.system).length;
+  const toolsPending =
+    toolsQuery.data === undefined &&
+    (toolsQuery.isError ? (
+      <ReadErrorNotice error={toolsQuery.error} onRetry={() => void toolsQuery.refetch()} />
+    ) : (
+      <p className="text-muted-foreground py-6 text-center text-sm">{t("Loading…")}</p>
+    ));
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
@@ -421,34 +429,36 @@ export default function ToolsPage() {
             <CardHeader>
               <CardTitle>{t("System tools")}</CardTitle>
               <CardDescription>
-                {query.trim()
-                  ? t(
-                      "{count} / {total} matching; click a card to edit the description, parameter defaults and agent bindings",
-                      { count: systemTools.length, total: allSystemCount },
-                    )
-                  : t("{total} total; click a card to edit the description, parameter defaults and agent bindings", {
-                      total: allSystemCount,
-                    })}
+                {toolsQuery.data !== undefined &&
+                  (query.trim()
+                    ? t(
+                        "{count} / {total} matching; click a card to edit the description, parameter defaults and agent bindings",
+                        { count: systemTools.length, total: allSystemCount },
+                      )
+                    : t("{total} total; click a card to edit the description, parameter defaults and agent bindings", {
+                        total: allSystemCount,
+                      }))}
               </CardDescription>
             </CardHeader>
             <CardContent>
-              {systemTools.length === 0 ? (
-                <p className="text-muted-foreground py-6 text-center text-sm">
-                  {query.trim()
-                    ? t("No matching system tools")
-                    : t("(no system tools yet, waiting for the backend seed)")}
-                </p>
-              ) : (
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {systemTools.map((t) => (
-                    <ToolGridCard
-                      key={t.key}
-                      tool={t}
-                      onClick={() => toolsFresh && dispatch({ type: "toolOpened", tool: t })}
-                    />
-                  ))}
-                </div>
-              )}
+              {toolsPending ||
+                (systemTools.length === 0 ? (
+                  <p className="text-muted-foreground py-6 text-center text-sm">
+                    {query.trim()
+                      ? t("No matching system tools")
+                      : t("(no system tools yet, waiting for the backend seed)")}
+                  </p>
+                ) : (
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {systemTools.map((t) => (
+                      <ToolGridCard
+                        key={t.key}
+                        tool={t}
+                        onClick={() => toolsFresh && dispatch({ type: "toolOpened", tool: t })}
+                      />
+                    ))}
+                  </div>
+                ))}
             </CardContent>
           </Card>
         </TabsContent>
@@ -460,15 +470,16 @@ export default function ToolsPage() {
                 <div>
                   <CardTitle>{t("Custom tools")}</CardTitle>
                   <CardDescription>
-                    {query.trim()
-                      ? t("shell/command/script/http, {count} / {total} matching; click a card to edit", {
-                          count: customTools.length,
-                          total: allCustomCount,
-                        })
-                      : t(
-                          "shell (bash declaration) / command (command template) / script (Python) / http (API), {total} total; click a card to edit",
-                          { total: allCustomCount },
-                        )}
+                    {toolsQuery.data !== undefined &&
+                      (query.trim()
+                        ? t("shell/command/script/http, {count} / {total} matching; click a card to edit", {
+                            count: customTools.length,
+                            total: allCustomCount,
+                          })
+                        : t(
+                            "shell (bash declaration) / command (command template) / script (Python) / http (API), {total} total; click a card to edit",
+                            { total: allCustomCount },
+                          ))}
                   </CardDescription>
                 </div>
                 <Button size="sm" onClick={() => dispatch({ type: "customToolCreateStarted" })}>
@@ -477,23 +488,24 @@ export default function ToolsPage() {
               </div>
             </CardHeader>
             <CardContent>
-              {customTools.length === 0 ? (
-                <p className="text-muted-foreground py-6 text-center text-sm">
-                  {query.trim()
-                    ? t("No matching custom tools")
-                    : t("(no custom tools yet; click 'Create custom tool' in the top right)")}
-                </p>
-              ) : (
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {customTools.map((t) => (
-                    <ToolGridCard
-                      key={t.key}
-                      tool={t}
-                      onClick={() => toolsFresh && dispatch({ type: "toolOpened", tool: t })}
-                    />
-                  ))}
-                </div>
-              )}
+              {toolsPending ||
+                (customTools.length === 0 ? (
+                  <p className="text-muted-foreground py-6 text-center text-sm">
+                    {query.trim()
+                      ? t("No matching custom tools")
+                      : t("(no custom tools yet; click 'Create custom tool' in the top right)")}
+                  </p>
+                ) : (
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {customTools.map((t) => (
+                      <ToolGridCard
+                        key={t.key}
+                        tool={t}
+                        onClick={() => toolsFresh && dispatch({ type: "toolOpened", tool: t })}
+                      />
+                    ))}
+                  </div>
+                ))}
             </CardContent>
           </Card>
         </TabsContent>

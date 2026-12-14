@@ -7,6 +7,7 @@ import { Bot, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
 import { AgentEditor } from "@/components/agent-editor";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -215,7 +216,8 @@ export default function AgentsPage() {
   const [editKey, setEditKey] = React.useState<string | null>(null);
 
   const queryClient = useQueryClient();
-  const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
+  const agentsQuery = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents });
+  const agents = agentsQuery.data ?? [];
   const agentsSeen = useReadState(queryKeys.agents()).seen;
   const reload = React.useCallback(() => {
     void refreshQueries(queryClient, { queryKey: queryKeys.agents() });
@@ -243,10 +245,18 @@ export default function AgentsPage() {
       <Card>
         <CardHeader>
           <CardTitle>{t("Agent list")}</CardTitle>
-          <CardDescription>{t("{count} total", { count: agents.length })}</CardDescription>
+          <CardDescription>
+            {agentsQuery.data !== undefined && t("{count} total", { count: agents.length })}
+          </CardDescription>
         </CardHeader>
         <CardContent>
-          {agents.length === 0 ? (
+          {agentsQuery.data === undefined ? (
+            agentsQuery.isError ? (
+              <ReadErrorNotice error={agentsQuery.error} onRetry={() => void agentsQuery.refetch()} />
+            ) : (
+              <p className="text-muted-foreground py-6 text-center text-sm">{t("Loading…")}</p>
+            )
+          ) : agents.length === 0 ? (
             <p className="text-muted-foreground py-6 text-center text-sm">{t("(no agents)")}</p>
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
