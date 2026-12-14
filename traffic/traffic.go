@@ -3075,7 +3075,7 @@ func clipRaw(s string, max int) string {
 	}
 	preview, ptr := s[:loc[0]], s[loc[0]:]
 	if len(preview) > max {
-		preview = preview[:max] + "\n... [preview truncated; read the full body with traffic_blob] ..."
+		preview = truncateUTF8([]byte(preview), max) + "\n... [preview truncated; read the full body with traffic_blob] ..."
 	}
 	return preview + ptr
 }
@@ -3084,5 +3084,5 @@ func clip(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + fmt.Sprintf("\n... [truncated, %d bytes total; full content in the traffic file tree] ...", len(s))
+	return truncateUTF8([]byte(s), max) + fmt.Sprintf("\n... [truncated, %d bytes total; full content in the traffic file tree] ...", len(s))
 }
