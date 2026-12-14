@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -164,6 +166,90 @@ func TestTrafficArchiveRestoreKeepsSpilledBodySearchable(t *testing.T) {
 				t.Fatalf("restored body search = (%d rows, total %d, %v), want (%d, %d, nil)", len(rows), total, err, tc.wantHits, tc.wantHits)
 			}
 		})
+	}
+}
+
+func TestTrafficArchiveRoundTripPreservesCapturedContentTypeForFTS(t *testing.T) {
+	const (
+		host           = "archive-content-type.example"
+		requestMarker  = "ARCHIVEREQUESTFIXEDORDERMARKER"
+		responseMarker = "ARCHIVERESPONSEFIXEDORDERMARKER"
+	)
+	requestBody := strings.Repeat("searchable request padding ", maxInlineBody/27+2) + requestMarker
+	responseBody := strings.Repeat("searchable response padding ", maxInlineBody/28+2) + responseMarker
+	src, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	if !src.fts {
+		t.Skip("driver does not have FTS5 enabled")
+	}
+	// Capture selects the exact lowercase value, as required by
+	// externalContentType. Map rendering order is deliberately unspecified; the
+	// fixed-order archiveBodyHeaders case is covered separately below.
+	if err := src.RecordExternal(ExternalExchange{
+		Method: "GET", URL: "https://" + host + "/fixed-order", Status: 200,
+		RequestHeaders: map[string]string{
+			"Content-Type": "application/pdf",
+			"content-type": "text/plain",
+		},
+		RequestBody: requestBody,
+		ResponseHeaders: map[string]string{
+			"Content-Type": "application/pdf",
+			"content-type": "text/plain",
+		},
+		ResponseBody: responseBody,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{requestMarker, responseMarker} {
+		_, before, err := src.Page(PageQuery{Body: marker, RespMin: -1, RespMax: -1}, 0, 10)
+		if err != nil || before != 1 {
+			t.Fatalf("captured body %q matches = %d, err=%v; want 1, nil", marker, before, err)
+		}
+	}
+
+	archiveDir := filepath.Join(t.TempDir(), "traffic")
+	if count, err := src.ExportHosts([]string{host}, archiveDir); err != nil || count != 1 {
+		t.Fatalf("ExportHosts = (%d, %v), want (1, nil)", count, err)
+	}
+	dst, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	if imported, err := dst.ImportArchive(archiveDir); err != nil || imported != 1 {
+		t.Fatalf("ImportArchive = (%d, %v), want (1, nil)", imported, err)
+	}
+	for _, marker := range []string{requestMarker, responseMarker} {
+		_, after, err := dst.Page(PageQuery{Body: marker, RespMin: -1, RespMax: -1}, 0, 10)
+		if err != nil || after != 1 {
+			t.Fatalf("restored body %q matches = %d, err=%v; want 1, nil", marker, after, err)
+		}
+	}
+	var reqInline, respInline []byte
+	if err := dst.DB().QueryRow(`SELECT req_body,resp_body FROM exchange_bodies`).Scan(&reqInline, &respInline); err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(string(reqInline), "[binary ") || strings.HasPrefix(string(respInline), "[binary ") {
+		t.Fatalf("restored spill used rendered header instead of captured content type: req=%q resp=%q", reqInline, respInline)
+	}
+}
+
+func TestArchiveBodyHeadersPreferCapturedContentType(t *testing.T) {
+	item := ArchiveExchange{
+		ReqHead:     "POST / HTTP/1.1\nContent-Type: application/pdf\ncontent-type: text/plain",
+		RespHead:    "HTTP/1.1 200 OK\nContent-Type: application/pdf\ncontent-type: text/plain",
+		ContentType: "text/plain",
+	}
+
+	request, response := archiveBodyHeaders(item)
+	if got := request.Get("Content-Type"); got != "text/plain" {
+		t.Fatalf("request Content-Type = %q, want %q", got, "text/plain")
+	}
+	if got := response.Get("Content-Type"); got != "text/plain" {
+		t.Fatalf("response Content-Type = %q, want %q", got, "text/plain")
 	}
 }
 
@@ -329,7 +415,6 @@ func TestTrafficArchiveRestoreIndexesSpilledGzipText(t *testing.T) {
 	if compressed.Len() <= maxIndexBody {
 		t.Fatalf("compressed fixture is %d bytes, want more than %d", compressed.Len(), maxIndexBody)
 	}
-
 	const host = "gzip.example"
 	src, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
@@ -364,6 +449,58 @@ func TestTrafficArchiveRestoreIndexesSpilledGzipText(t *testing.T) {
 	if err != nil || total != 1 || len(rows) != 1 {
 		t.Fatalf("restored gzip body search = (%d rows, total %d, %v), want (1, 1, nil)", len(rows), total, err)
 	}
+}
+
+func TestArchiveIndexBlobBoundsCompressedInput(t *testing.T) {
+	var member bytes.Buffer
+	zw := gzip.NewWriter(&member)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	const margin = 64 * 1024
+	memberCount := (maxIndexCompressedInput+margin)/member.Len() + 1
+	compressed := bytes.Repeat(member.Bytes(), memberCount)
+	if len(compressed) <= maxIndexCompressedInput+margin {
+		t.Fatalf("compressed fixture is %d bytes, want more than %d", len(compressed), maxIndexCompressedInput+margin)
+	}
+	tracked := &trackingReadSeeker{ReadSeeker: bytes.NewReader(compressed)}
+	if _, err := archiveIndexBlob(tracked, http.Header{
+		"Content-Type":     {"text/plain"},
+		"Content-Encoding": {"gzip"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	decodeRead := tracked.read
+	if tracked.seeks > 0 {
+		decodeRead = tracked.readBeforeSeek
+	}
+	if decodeRead > maxIndexCompressedInput {
+		t.Fatalf("archiveIndexBlob decode read %d compressed bytes, want at most %d", decodeRead, maxIndexCompressedInput)
+	}
+	if decodeRead <= maxIndexBody {
+		t.Fatalf("archiveIndexBlob decode read %d compressed bytes, want more than %d", decodeRead, maxIndexBody)
+	}
+}
+
+type trackingReadSeeker struct {
+	io.ReadSeeker
+	read           int
+	readBeforeSeek int
+	seeks          int
+}
+
+func (r *trackingReadSeeker) Read(p []byte) (int, error) {
+	n, err := r.ReadSeeker.Read(p)
+	r.read += n
+	return n, err
+}
+
+func (r *trackingReadSeeker) Seek(offset int64, whence int) (int64, error) {
+	if r.seeks == 0 {
+		r.readBeforeSeek = r.read
+	}
+	r.seeks++
+	return r.ReadSeeker.Seek(offset, whence)
 }
 
 func TestTrafficArchiveSkipsExistingLargeBodyWithoutOrphan(t *testing.T) {
