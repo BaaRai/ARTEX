@@ -23,6 +23,7 @@ import { toast } from "sonner";
 
 import { HttpCodeBlock } from "@/components/http-code-block";
 import { LinkTrafficDialog } from "@/components/link-traffic-dialog";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -133,16 +134,16 @@ export default function TrafficPage() {
   };
   // Auto-refresh only on page 0 (newest) so paging back through history isn't yanked out from under the user.
   const poll = page === 0 ? { refetchInterval: 5000, ...POLL } : {};
-  const traffic =
-    useQuery({
-      queryKey: queryKeys.traffic(page, size, listQuery),
-      queryFn: () => {
-        const { host, method, q, ...opts } = listQuery;
-        return api.traffic(page, size, host, method, q, opts);
-      },
-      placeholderData: keepPreviousData,
-      ...poll,
-    }).data ?? null;
+  const trafficQuery = useQuery({
+    queryKey: queryKeys.traffic(page, size, listQuery),
+    queryFn: () => {
+      const { host, method, q, ...opts } = listQuery;
+      return api.traffic(page, size, host, method, q, opts);
+    },
+    placeholderData: keepPreviousData,
+    ...poll,
+  });
+  const traffic = trafficQuery.data ?? null;
   const hosts =
     useQuery({
       queryKey: queryKeys.trafficHosts(),
@@ -162,9 +163,14 @@ export default function TrafficPage() {
     enabled: selected !== null,
     gcTime: 0,
   });
-  const detail: TrafficDetail | null =
-    detailQuery.data ?? (detailQuery.isError ? { req: t("(failed to load the messages)"), resp: "" } : null);
+  const detail: TrafficDetail | null = detailQuery.data ?? null;
   const detailLoading = selected !== null && detailQuery.isPending;
+  const detailFailed = detailQuery.isError && !detailQuery.data;
+  const detailError = (
+    <div className="p-5">
+      <ReadErrorNotice error={detailQuery.error} onRetry={() => void detailQuery.refetch()} />
+    </div>
+  );
   const streamKind = detail?.stream_kind === "websocket" || detail?.stream_kind === "sse" ? detail.stream_kind : null;
   const hasStream = streamKind !== null;
 
@@ -269,6 +275,7 @@ export default function TrafficPage() {
   const autoTabFor = React.useRef<string | null>(null);
   React.useEffect(() => {
     const id = selected?.id ?? null;
+    if (!id) autoTabFor.current = null;
     if (!id || !detailQuery.data || autoTabFor.current === id) return;
     autoTabFor.current = id;
     dispatch({ type: "detailLoaded", streamKind: detailQuery.data.stream_kind });
@@ -324,10 +331,13 @@ export default function TrafficPage() {
   const harImporting = harImport.isPending;
   const { summary: harSummary, error: harError } = harResult;
 
+  const dismissHarResult = () => setHarResult({ summary: null, error: null });
+
   const handleHarFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    dismissHarResult();
     harImport.mutate(file);
   };
 
@@ -378,25 +388,29 @@ export default function TrafficPage() {
           <p className="text-muted-foreground text-sm">{t("Global recording proxy · all HTTP traffic")}</p>
         </div>
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-4 text-sm">
-          <span
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
-              traffic?.enabled
-                ? "border-emerald-500/20 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                : "border-transparent bg-muted text-muted-foreground",
-            )}
-          >
-            <RadioTowerIcon className="size-3.5" />
-            {traffic?.enabled ? t("Recording") : t("Disabled")}
-          </span>
+          {traffic && (
+            <span
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium",
+                traffic.enabled
+                  ? "border-emerald-500/20 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                  : "border-transparent bg-muted text-muted-foreground",
+              )}
+            >
+              <RadioTowerIcon className="size-3.5" />
+              {traffic.enabled ? t("Recording") : t("Disabled")}
+            </span>
+          )}
           {traffic?.proxy && (
             <span title={traffic.proxy} className="max-w-full truncate font-mono text-xs text-muted-foreground">
               {traffic.proxy}
             </span>
           )}
-          <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
-            {t("{count} records", { count: traffic?.count ?? 0 })}
-          </span>
+          {traffic && (
+            <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+              {t("{count} records", { count: traffic.count ?? 0 })}
+            </span>
+          )}
           <input
             ref={harInputRef}
             type="file"
@@ -445,7 +459,7 @@ export default function TrafficPage() {
           {harError ? (
             <Alert variant="destructive" className="flex items-center justify-between gap-2 py-2">
               <AlertDescription className="text-xs">{harError}</AlertDescription>
-              <Button variant="ghost" size="icon-xs" aria-label={t("Dismiss")} onClick={() => harImport.reset()}>
+              <Button variant="ghost" size="icon-xs" aria-label={t("Dismiss")} onClick={dismissHarResult}>
                 <XIcon className="size-3.5" />
               </Button>
             </Alert>
@@ -476,7 +490,7 @@ export default function TrafficPage() {
                   </ul>
                 ) : null}
               </AlertDescription>
-              <Button variant="ghost" size="icon-xs" aria-label={t("Dismiss")} onClick={() => harImport.reset()}>
+              <Button variant="ghost" size="icon-xs" aria-label={t("Dismiss")} onClick={dismissHarResult}>
                 <XIcon className="size-3.5" />
               </Button>
             </Alert>
@@ -914,7 +928,13 @@ export default function TrafficPage() {
                     {exchanges.length === 0 && (
                       <TableRow>
                         <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
-                          {traffic === null ? t("Loading…") : t("No matching traffic.")}
+                          {trafficQuery.isError && !trafficQuery.data ? (
+                            <ReadErrorNotice error={trafficQuery.error} onRetry={() => void trafficQuery.refetch()} />
+                          ) : traffic === null ? (
+                            t("Loading…")
+                          ) : (
+                            t("No matching traffic.")
+                          )}
                         </TableCell>
                       </TableRow>
                     )}
@@ -986,7 +1006,9 @@ export default function TrafficPage() {
                       )}
                     </TabsList>
                     <TabsContent value="request" className="min-h-0 overflow-auto">
-                      {detailLoading ? (
+                      {detailFailed ? (
+                        detailError
+                      ) : detailLoading ? (
                         <div className="flex items-center gap-2 p-5 text-xs text-muted-foreground">
                           <Loader2Icon className="size-3.5 animate-spin" />
                           {t("Loading messages…")}
@@ -996,7 +1018,9 @@ export default function TrafficPage() {
                       )}
                     </TabsContent>
                     <TabsContent value="response" className="min-h-0 overflow-auto">
-                      {detailLoading ? (
+                      {detailFailed ? (
+                        detailError
+                      ) : detailLoading ? (
                         <div className="flex items-center gap-2 p-5 text-xs text-muted-foreground">
                           <Loader2Icon className="size-3.5 animate-spin" />
                           {t("Loading messages…")}
@@ -1017,7 +1041,9 @@ export default function TrafficPage() {
                         forceMount
                         className="min-h-0 overflow-auto data-[state=inactive]:hidden"
                       >
-                        {detailLoading || !detail ? (
+                        {detailFailed ? (
+                          detailError
+                        ) : detailLoading || !detail ? (
                           <div className="flex items-center gap-2 p-5 text-muted-foreground text-xs">
                             <Loader2Icon className="size-3.5 animate-spin" />
                             {t("Loading…")}

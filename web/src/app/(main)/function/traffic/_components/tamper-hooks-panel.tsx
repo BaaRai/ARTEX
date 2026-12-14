@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -56,7 +57,6 @@ import { formatShortDateTime } from "@/lib/format";
 import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
-import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import {
   buildMatchers,
   DEFAULT_REQUEST_HOOK_SOURCE,
@@ -137,7 +137,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
   const loading = hooksQuery.isFetching;
   const hooksRead = useReadState(queryKeys.trafficHooks());
   const hooksFresh = hooksRead.fresh;
-  const listError = hooksQuery.isFetching ? null : (hooksQuery.error?.message ?? null);
+  const listError = hooksQuery.isFetching || !hooksQuery.data ? null : (hooksQuery.error?.message ?? null);
   const reloadHooks = () => refreshQueries(queryClient, { queryKey: queryKeys.trafficHooks() });
 
   const versionsQuery = useQuery({
@@ -148,7 +148,6 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
     gcTime: 0,
   });
   const versions = versionsQuery.data ?? [];
-  useQueryErrorToast(versionsQuery, (message) => message);
 
   const toggle = useMutation({
     mutationFn: ({ hook, next }: { hook: TamperHook; next: boolean }) => api.toggleTrafficHook(hook.id, next),
@@ -380,6 +379,12 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                 <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
                   <Loader2Icon className="mx-auto mb-2 size-5 animate-spin" />
                   {t("Loading hooks…")}
+                </TableCell>
+              </TableRow>
+            ) : hooksQuery.isError && !hooksQuery.data ? (
+              <TableRow>
+                <TableCell colSpan={7} className="py-10">
+                  <ReadErrorNotice error={hooksQuery.error} onRetry={() => void hooksQuery.refetch()} />
                 </TableCell>
               </TableRow>
             ) : hooks.length === 0 ? (
@@ -814,6 +819,10 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
               <div className="py-10 text-center text-sm text-muted-foreground">
                 <Loader2Icon className="mx-auto mb-2 size-5 animate-spin" />
                 {t("Loading versions…")}
+              </div>
+            ) : versionsQuery.isError && !versionsQuery.data ? (
+              <div className="py-8">
+                <ReadErrorNotice error={versionsQuery.error} onRetry={() => void versionsQuery.refetch()} />
               </div>
             ) : versions.length === 0 ? (
               <div className="py-8 text-center text-sm text-muted-foreground">{t("No stored versions.")}</div>

@@ -10,6 +10,7 @@ import {
   linkTrafficReducer,
   PAGE_SIZE,
 } from "@/components/_state/link-traffic-dialog.reducer";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -75,7 +76,8 @@ export function LinkTrafficDialog({
   const items = findings.data?.items ?? [];
   const total = findings.data?.total ?? 0;
   const loading = findings.isFetching || requested?.page !== page || requested.query !== query;
-  const error = busy ? "" : save.error?.message || (!loading && findings.isError ? findings.error.message : "");
+  const readFailed = !loading && findings.isError && !findings.data;
+  const error = busy ? "" : save.error?.message || "";
   return (
     <Dialog
       open
@@ -126,7 +128,11 @@ export function LinkTrafficDialog({
               </span>
             </Button>
           ))}
-          {!items.length ? (
+          {readFailed ? (
+            <div className="py-6">
+              <ReadErrorNotice error={findings.error} onRetry={() => void findings.refetch()} />
+            </div>
+          ) : !items.length ? (
             <p className="py-6 text-center text-sm text-muted-foreground">
               {loading ? t("Loading…") : t("No matching vulnerabilities; register one first")}
             </p>
