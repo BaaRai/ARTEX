@@ -55,7 +55,7 @@ func TestMoneyWritePattern(t *testing.T) {
 			cmd: strings.Join([]string{
 				"#!/usr/bin/env bash",
 				"set -uo pipefail",
-				"B='https://bet065.bet'",
+				"B='https://bet000.bet'",
 				"req() { local m=\"$1\" p=\"$2\"; curl -sS -m 25 -o /tmp/r.json -w '%{http_code}' -X \"$m\" \"$B$p\"; cat /tmp/r.json | head -c 400; }",
 				"code=$(req 'POST' '/auth/login'); echo \"login $code\"",
 				"code=$(req 'GET' '/api/account/profile'); echo \"profile $code\"",
@@ -67,57 +67,57 @@ func TestMoneyWritePattern(t *testing.T) {
 		},
 		{
 			name: "curl -X POST on a money url asks",
-			cmd:  `curl -sS -X POST 'https://bet065.bet/api/v1/wallet/deposit' -H 'Authorization: Bearer T' -d '{"amount":10,"ccy":"USD"}'`,
+			cmd:  `curl -sS -X POST 'https://bet000.bet/api/v1/wallet/deposit' -H 'Authorization: Bearer T' -d '{"amount":10,"ccy":"USD"}'`,
 			want: true,
 		},
 		{
 			name: "backslash-continued lines keep flag and url together",
-			cmd:  "curl -sS -o /tmp/r.json \\\n  -X PUT \\\n  'https://bet065.bet/api/v1/wallet/bonus/claim' \\\n  -d '{}'",
+			cmd:  "curl -sS -o /tmp/r.json \\\n  -X PUT \\\n  'https://bet000.bet/api/v1/wallet/bonus/claim' \\\n  -d '{}'",
 			want: true,
 		},
 		{
 			name: "python requests.put asks",
-			cmd:  "python3 - <<'PY'\nimport requests\nr = requests.put('https://bet065.bet/api/cashier/refund', json={'id': 7}, headers={'Authorization': 'Bearer T'})\nprint(r.status_code)\nPY",
+			cmd:  "python3 - <<'PY'\nimport requests\nr = requests.put('https://bet000.bet/api/cashier/refund', json={'id': 7}, headers={'Authorization': 'Bearer T'})\nprint(r.status_code)\nPY",
 			want: true,
 		},
 		{
 			name: "money url carrying a value query param asks",
-			cmd:  `curl -sS 'https://bet065.bet/api/v1/wallet/topup?ccy=BRL&amount=5.99&channel=pix' -H 'Authorization: Bearer T'`,
+			cmd:  `curl -sS 'https://bet000.bet/api/v1/wallet/topup?ccy=BRL&amount=5.99&channel=pix' -H 'Authorization: Bearer T'`,
 			want: true,
 		},
 		{
 			name: "js fetch with method asks",
-			cmd:  `node -e 'fetch("https://bet065.bet/api/kyc/status",{method:"PUT"}).then(r=>console.log(r.status))'`,
+			cmd:  `node -e 'fetch("https://bet000.bet/api/kyc/status",{method:"PUT"}).then(r=>console.log(r.status))'`,
 			want: true,
 		},
 		{
 			name: "wget --post-data asks",
-			cmd:  `wget -qO- --post-data 'refund_id=7' 'https://bet065.bet/api/v1/wallet/refund'`,
+			cmd:  `wget -qO- --post-data 'refund_id=7' 'https://bet000.bet/api/v1/wallet/refund'`,
 			want: true,
 		},
 		{
 			name: "plain GET of a money url stays silent",
-			cmd:  `curl -sS 'https://bet065.bet/api/v1/wallet/deposit-methods' -H 'Authorization: Bearer T'`,
+			cmd:  `curl -sS 'https://bet000.bet/api/v1/wallet/deposit-methods' -H 'Authorization: Bearer T'`,
 			want: false,
 		},
 		{
 			name: "-D header dump stays silent",
-			cmd:  `curl -sS -D /tmp/hdr.txt 'https://bet065.bet/api/v1/payments/list'`,
+			cmd:  `curl -sS -D /tmp/hdr.txt 'https://bet000.bet/api/v1/payments/list'`,
 			want: false,
 		},
 		{
 			name: "-x proxy flag stays silent",
-			cmd:  `curl -x http://residential.proxy:823 -sS 'https://bet065.bet/api/v1/wallet/balance'`,
+			cmd:  `curl -x http://residential.proxy:823 -sS 'https://bet000.bet/api/v1/wallet/balance'`,
 			want: false,
 		},
 		{
 			name: "write flag on a different plain line stays silent",
-			cmd:  "curl -sS -o /tmp/l.json -d '{\"email\":\"a@test.local\",\"password\":\"x\"}' 'https://bet065.bet/auth/login'\nsleep 1\ncurl -sS 'https://bet065.bet/api/v1/wallet/balance' -H 'Authorization: Bearer T'",
+			cmd:  "curl -sS -o /tmp/l.json -d '{\"email\":\"a@test.local\",\"password\":\"x\"}' 'https://bet000.bet/auth/login'\nsleep 1\ncurl -sS 'https://bet000.bet/api/v1/wallet/balance' -H 'Authorization: Bearer T'",
 			want: false,
 		},
 		{
 			name: "POST to a non-money route stays silent",
-			cmd:  `curl -sS -X POST 'https://bet065.bet/auth/login' -H 'Content-Type: application/json' -d '{"email":"a","password":"b"}'`,
+			cmd:  `curl -sS -X POST 'https://bet000.bet/auth/login' -H 'Content-Type: application/json' -d '{"email":"a","password":"b"}'`,
 			want: false,
 		},
 		// Onda 13 — the vocabulary axis: broker/exchange and miner/wallet paths

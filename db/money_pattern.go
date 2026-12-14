@@ -25,8 +25,8 @@ import (
 //     a literal & or the six-char sequence \u0026.
 //   - A money word counts ONLY as a URL path segment: it must be preceded by /
 //     AND followed by a non-alphanumeric char. This keeps the TLD ".bet" in the
-//     primary target host bet065.bet/ from reading as a money path, and the
-//     "bet" in bet065 (digit suffix) from matching anywhere else.
+//     target host (e.g. bet000.bet/) from reading as a money path, and the
+//     "bet" in bet000 (digit suffix) from matching anywhere else.
 //   - ALT1: write indicator (HTTP verb POST/PUT/PATCH/DELETE, or a data flag
 //     -d/-F/-J/-T/--data*/--form/--json/--upload-file/--request/--post-data)
 //     followed, within the same logical line, by a money URL. The span may

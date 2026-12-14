@@ -27,7 +27,7 @@ func nastyP2Message() Message {
 			VulnClass:  "BOLA",
 			Severity:   "high",
 			Summary:    "Unauth read of balance: \"amount\": 999\nvia /api/v1/wallet/deposits",
-			Assets:     []string{"bet065.bet"},
+			Assets:     []string{"bet000.bet"},
 			DetailURL:  "http://127.0.0.1:8787/tasks/1/findings/1",
 			FromStatus: "pending",
 			ToStatus:   "confirmed",
