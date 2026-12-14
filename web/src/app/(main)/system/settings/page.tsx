@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CpuIcon,
   EraserIcon,
@@ -29,8 +29,10 @@ import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
 import type { Settings } from "@/lib/types";
 
+import { globalProxyMutationKey, keepProxyFields } from "./_state/proxy-views";
 import { initialSystemSettingsPageState, systemSettingsPageReducer } from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
+import { ProxyPoolCard, refreshProxyViews } from "./proxy-pool-card";
 import { SSRFVerificationCard } from "./ssrf-verification-card";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
@@ -74,7 +76,19 @@ export default function SystemSettingsPage() {
     dispatch({ type: "settingsLoaded", settings: s });
   }, [loaded, settingsQuery.data]);
 
-  const apply = (s: Settings) => {
+  // Routing status and the active pool entry are read from the shared settings
+  // cache, which the proxy pool card refreshes after each write, so the two
+  // cards always show the same state. The input below is only a draft.
+  const cachedProxy = settingsQuery.data?.global_proxy ?? "";
+  const globalProxyPoolEntry = settingsQuery.data?.global_proxy_pool_entry ?? null;
+  React.useEffect(() => {
+    if (loaded) dispatch({ type: "globalProxySynced", value: cachedProxy });
+  }, [loaded, cachedProxy]);
+
+  // A save's response may predate the last proxy change, so the proxy fields
+  // keep their cached values: they are refreshed by reading the settings again.
+  const apply = (saved: Settings) => {
+    const s = keepProxyFields(saved, queryClient.getQueryData<Settings>(queryKeys.settings()));
     reseed.current = false;
     dispatch({ type: "settingsLoaded", settings: s });
     void writeQueryData(queryClient, queryKeys.settings(), s);
@@ -273,14 +287,28 @@ export default function SystemSettingsPage() {
     onError: saveFailed,
   });
 
+  // Shares its mutation key with the proxy pool's writes, so only one of them
+  // runs at a time.
   const globalProxySave = useMutation({
+    mutationKey: globalProxyMutationKey,
     mutationFn: () => api.setSettings({ global_proxy: globalProxyInput.trim() }),
+    // The settings cache is refreshed below, with the pool list.
     onSuccess: (s) => {
-      apply(s);
+      dispatch({ type: "globalProxySaved", value: s.global_proxy ?? "" });
       toast.success(s.global_proxy ? t("Saved global proxy") : t("Cleared global proxy (direct connection)"));
     },
+    // The typed draft is kept on failure.
     onError: saveFailed,
+    // A manual save deactivates the proxy pool, and the server saves before it
+    // applies, so even a failed save may have changed both: read the
+    // settings and the pool list again.
+    onSettled: () => refreshProxyViews(queryClient),
   });
+  const globalProxyBusy = useIsMutating({ mutationKey: globalProxyMutationKey }) > 0;
+  const saveGlobalProxy = () => {
+    if (queryClient.isMutating({ mutationKey: globalProxyMutationKey }) > 0) return;
+    globalProxySave.mutate();
+  };
 
   // Test the proxy currently in the field (the masked placeholder means the saved one). Saves nothing.
   const globalProxyTest = useMutation({
@@ -330,7 +358,7 @@ export default function SystemSettingsPage() {
   const savingTavilyKey = tavilyKeySave.isPending;
   const savingKeenableKey = keenableKeySave.isPending;
   const savingProxy = proxySave.isPending;
-  const savingGlobalProxy = globalProxySave.isPending;
+  const savingGlobalProxy = globalProxyBusy;
   const savingWorkers = workersSave.isPending;
   const testing = searchTest.isPending;
   const testingGlobalProxy = globalProxyTest.isPending;
@@ -505,6 +533,7 @@ export default function SystemSettingsPage() {
             <div className="flex items-center gap-2">
               <Input
                 id="global-proxy"
+                type="password"
                 autoComplete="off"
                 placeholder={t("socks5://user:pass@host:1080 or http://host:port (empty = direct)")}
                 value={globalProxyInput}
@@ -519,17 +548,28 @@ export default function SystemSettingsPage() {
               >
                 {testingGlobalProxy ? t("Testing…") : t("Test connection")}
               </Button>
-              <Button type="button" onClick={() => globalProxySave.mutate()} disabled={!loaded || savingGlobalProxy}>
+              <Button type="button" onClick={saveGlobalProxy} disabled={!loaded || savingGlobalProxy}>
                 {t("Save")}
               </Button>
             </div>
-            <p className="text-muted-foreground text-xs">
-              {globalProxyInput.trim()
-                ? t("Configured · all target traffic egresses through this proxy")
-                : t("Not configured · target traffic egresses directly")}
-            </p>
+            {settingsQuery.data && (
+              <p className="text-muted-foreground text-xs">
+                {cachedProxy
+                  ? t("Configured · all target traffic egresses through this proxy")
+                  : t("Not configured · target traffic egresses directly")}
+              </p>
+            )}
+            {globalProxyPoolEntry && (
+              <p className="text-muted-foreground text-xs">
+                {t("Activated from the proxy pool entry {label}. Saving an address here deactivates the pool.", {
+                  label: globalProxyPoolEntry.label,
+                })}
+              </p>
+            )}
           </CardContent>
         </Card>
+
+        <ProxyPoolCard />
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
