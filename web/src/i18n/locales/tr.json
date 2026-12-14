@@ -3011,5 +3011,8 @@
   "Traffic IDs": "Trafik kimlikleri",
   "Fact IDs": "Olgu kimlikleri",
   "View the full value in Raw.": "Değerin tamamını ham görünümde inceleyin.",
-  "PoE L{level}": "PoE düzeyi {level}"
+  "PoE L{level}": "PoE düzeyi {level}",
+  "Test target and background, e.g. test the example.com site": "Hedef sistem ve arka plan bilgisi, ör. example.com sitesini test et",
+  "What to achieve, e.g. gain admin panel access or server privileges": "Ulaşılacak hedef, ör. yönetim paneline erişim veya sunucu yetkisi elde etmek",
+  "Could not load the approval threshold. Save stays disabled until a fresh read succeeds.": "Onay eşiği yüklenemedi. Kaydet, yeni bir okuma başarılı olana kadar devre dışı kalır."
 }

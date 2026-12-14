@@ -3011,5 +3011,8 @@
   "Traffic IDs": "IDs de tráfego",
   "Fact IDs": "IDs de fatos",
   "View the full value in Raw.": "Confira o valor completo na visualização bruta.",
-  "PoE L{level}": "PoE N{level}"
+  "PoE L{level}": "PoE N{level}",
+  "Test target and background, e.g. test the example.com site": "Alvo e contexto do teste, p. ex. testar o site example.com",
+  "What to achieve, e.g. gain admin panel access or server privileges": "O que alcançar, por exemplo, obter acesso ao painel administrativo ou privilégios de servidor",
+  "Could not load the approval threshold. Save stays disabled until a fresh read succeeds.": "Não foi possível carregar o limite de aprovação. Salvar permanece desativado até uma leitura nova ser bem-sucedida."
 }

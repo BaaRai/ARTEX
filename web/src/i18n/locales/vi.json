@@ -3011,5 +3011,8 @@
   "Traffic IDs": "ID lưu lượng",
   "Fact IDs": "ID dữ kiện",
   "View the full value in Raw.": "Xem giá trị đầy đủ ở chế độ thô.",
-  "PoE L{level}": "PoE cấp {level}"
+  "PoE L{level}": "PoE cấp {level}",
+  "Test target and background, e.g. test the example.com site": "Đối tượng và bối cảnh kiểm thử, ví dụ kiểm thử trang example.com",
+  "What to achieve, e.g. gain admin panel access or server privileges": "Cần đạt được gì, ví dụ chiếm quyền truy cập bảng quản trị hoặc đặc quyền máy chủ",
+  "Could not load the approval threshold. Save stays disabled until a fresh read succeeds.": "Không thể tải ngưỡng phê duyệt. Nút Lưu vẫn bị vô hiệu hóa cho đến khi một lần đọc lại thành công."
 }

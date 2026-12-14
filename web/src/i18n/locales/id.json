@@ -3001,5 +3001,18 @@
   "Fact IDs": "ID fakta",
   "View the full value in Raw.": "Lihat nilai lengkap dalam tampilan mentah.",
   "PoE L{level}": "PoE L{level}",
-  "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.": "Browser bersama ini berjalan dalam mode headless. Login interaktif yang memerlukan browser nyata (MFA, SSO, WebAuthn, pemeriksaan anti-otomatisasi) dapat gagal. Mulai ARTEX dengan -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) dan server DISPLAY/X untuk memakai mode headed."
+  "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.": "Browser bersama ini berjalan dalam mode headless. Login interaktif yang memerlukan browser nyata (MFA, SSO, WebAuthn, pemeriksaan anti-otomatisasi) dapat gagal. Mulai ARTEX dengan -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) dan server DISPLAY/X untuk memakai mode headed.",
+  "Approval threshold": "Approval threshold",
+  "Approval threshold saved": "Approval threshold saved",
+  "Could not load the approval threshold. Save stays disabled until a fresh read succeeds.": "Could not load the approval threshold. Save stays disabled until a fresh read succeeds.",
+  "Deterministic risk floor for tool calls that match no interception rule. Below the threshold the call is allowed without review; at or above it, the model fallback judge reviews it, or a human approves it when the judge is off. 0 disables the threshold.": "Deterministic risk floor for tool calls that match no interception rule. Below the threshold the call is allowed without review; at or above it, the model fallback judge reviews it, or a human approves it when the judge is off. 0 disables the threshold.",
+  "Failed to load the approval threshold: {error}": "Failed to load the approval threshold: {error}",
+  "Minimum risk score (0-100)": "Minimum risk score (0-100)",
+  "Risk bands: low <30 · medium 30-69 · high ≥70. Current review floor: {band}": "Risk bands: low <30 · medium 30-69 · high ≥70. Current review floor: {band}",
+  "Test target and background, e.g. test the example.com site": "Test target and background, e.g. test the example.com site",
+  "Unmatched calls keep today's behavior.": "Unmatched calls keep today's behavior.",
+  "What to achieve, e.g. gain admin panel access or server privileges": "What to achieve, e.g. gain admin panel access or server privileges",
+  "high only (score {threshold})": "high only (score {threshold})",
+  "low and above (score {threshold})": "low and above (score {threshold})",
+  "medium and above (score {threshold})": "medium and above (score {threshold})"
 }

@@ -3011,5 +3011,8 @@
   "Traffic IDs": "流量 ID",
   "Fact IDs": "事实 ID",
   "View the full value in Raw.": "切换到原始视图以查看完整内容。",
-  "PoE L{level}": "PoE 等级 {level}"
+  "PoE L{level}": "PoE 等级 {level}",
+  "Test target and background, e.g. test the example.com site": "测试对象与背景，例如：测试 example.com 这个站点",
+  "What to achieve, e.g. gain admin panel access or server privileges": "要达成什么，例如：拿下后台管理权限、获取服务器权限",
+  "Could not load the approval threshold. Save stays disabled until a fresh read succeeds.": "无法加载审批阈值。在重新读取成功之前，保存按钮保持禁用。"
 }

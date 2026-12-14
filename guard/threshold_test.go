@@ -98,3 +98,23 @@ func TestRiskThresholdDecision(t *testing.T) {
 		})
 	}
 }
+
+// TestRiskThresholdHumanOnlyWithoutJudge is the regression for the review on
+// #1173: a risk-threshold escalation with no judge configured must not be
+// auto-accepted by Turbo, so it has to carry HumanOnly.
+func TestRiskThresholdHumanOnlyWithoutJudge(t *testing.T) {
+	risk := intercept.RiskReport{Score: 80, Level: "High"}
+	got := riskThresholdDecision(risk, 50, nil)
+	if got.Action != "ask" {
+		t.Fatalf("action = %q, want ask", got.Action)
+	}
+	if !got.HumanOnly {
+		t.Fatal("threshold escalation without judge must be HumanOnly so Turbo cannot auto-accept it")
+	}
+	got = riskThresholdDecision(risk, 50, func() (intercept.Decision, bool) {
+		return intercept.Decision{}, false
+	})
+	if !got.HumanOnly {
+		t.Fatal("threshold escalation with a non-judging judge must be HumanOnly")
+	}
+}

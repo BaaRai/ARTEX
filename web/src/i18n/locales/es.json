@@ -3001,5 +3001,18 @@
   "Traffic IDs": "ID de tráfico",
   "Fact IDs": "ID de hechos",
   "View the full value in Raw.": "Consulta el valor completo en la vista sin formato.",
-  "PoE L{level}": "PoE N{level}"
+  "PoE L{level}": "PoE N{level}",
+  "medium and above (score {threshold})": "medium and above (score {threshold})",
+  "Minimum risk score (0-100)": "Minimum risk score (0-100)",
+  "Deterministic risk floor for tool calls that match no interception rule. Below the threshold the call is allowed without review; at or above it, the model fallback judge reviews it, or a human approves it when the judge is off. 0 disables the threshold.": "Deterministic risk floor for tool calls that match no interception rule. Below the threshold the call is allowed without review; at or above it, the model fallback judge reviews it, or a human approves it when the judge is off. 0 disables the threshold.",
+  "Risk bands: low <30 · medium 30-69 · high ≥70. Current review floor: {band}": "Risk bands: low <30 · medium 30-69 · high ≥70. Current review floor: {band}",
+  "Failed to load the approval threshold: {error}": "Failed to load the approval threshold: {error}",
+  "What to achieve, e.g. gain admin panel access or server privileges": "What to achieve, e.g. gain admin panel access or server privileges",
+  "Approval threshold": "Approval threshold",
+  "Unmatched calls keep today's behavior.": "Unmatched calls keep today's behavior.",
+  "low and above (score {threshold})": "low and above (score {threshold})",
+  "Test target and background, e.g. test the example.com site": "Test target and background, e.g. test the example.com site",
+  "high only (score {threshold})": "high only (score {threshold})",
+  "Approval threshold saved": "Approval threshold saved",
+  "Could not load the approval threshold. Save stays disabled until a fresh read succeeds.": "Could not load the approval threshold. Save stays disabled until a fresh read succeeds."
 }
