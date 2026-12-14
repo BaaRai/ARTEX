@@ -26,9 +26,12 @@ var classPatterns = []struct {
 	{"ssrf", regexp.MustCompile(`(?i)\bssrf\b`)},
 	// Onda 7: business classes LAST — pattern order is priority, so an
 	// injection label that merely mentions money ("SQL injection in payment
-	// endpoint") keeps its injection class.
-	{"money", regexp.MustCompile(`(?i)\b(money|double[- ]spend|balance|rounding|currency|payment|wallet|deposit|withdraw\w*|payout|ledger|top[- ]?up|cashout|jackpot)\b`)},
+	// endpoint") keeps its injection class. Money is the very last: it is the
+	// only class the precheck lets replay non-idempotent requests, so a label
+	// that also names another class ("IDOR on wallet withdrawal") must not
+	// route there.
 	{"access_control", regexp.MustCompile(`(?i)\b(bola|idor|broken object level authorization|horizontal privilege|vertical privilege|privilege escalation|access control|authorization bypass)\b`)},
+	{"money", regexp.MustCompile(`(?i)\b(money|double[- ]spend|balance|rounding|currency|payment|wallet|deposit|withdraw\w*|payout|ledger|top[- ]?up|cashout|jackpot)\b`)},
 }
 
 func MatchClass(vulnclassText string) (canonical string, ok bool) {

@@ -80,6 +80,10 @@ func TestValidateMoneyInconclusiveWithoutAmountParam(t *testing.T) {
 	if res.Outcome != Inconclusive || !strings.Contains(strings.Join(res.Evidence, " "), "no amount-like parameter") {
 		t.Fatalf("outcome=%q ev=%v; want inconclusive with 'no amount-like parameter'", res.Outcome, res.Evidence)
 	}
+	// Nothing to perturb: a (possibly mutating) binding must not be replayed.
+	if n := cs.hits.Load(); n != 0 {
+		t.Fatalf("target received %d requests; want 0 (no probe, no replay)", n)
+	}
 }
 
 func TestValidateMoneyInconclusiveOnUnstableBaseline(t *testing.T) {

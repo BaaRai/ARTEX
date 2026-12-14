@@ -32,7 +32,8 @@ var moneyParamRe = regexp.MustCompile(`(?i)^(amount|values?|prices?|quantit(?:y|
 // captured request. Pinned semantics (onda 7, builder-check decision #1 lets
 // mutating bindings through the confirmed-gate for this class only):
 //
-//   - CleanReplay first; unstable baseline -> inconclusive (probes skipped).
+//   - No numeric amount-like parameter -> inconclusive with ZERO requests.
+//   - CleanReplay next; unstable baseline -> inconclusive (probes skipped).
 //   - Every amount-like query param (sorted) and the first two form fields
 //     with a NUMERIC value are perturbed: doubled first, then zeroed, cut to
 //     the moneyProbeCap.
@@ -50,17 +51,19 @@ func ValidateMoney(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 	res := ProbeResult{Class: "money", Outcome: Inconclusive}
 	start := time.Now()
 
+	// Probes first: the binding may mutate state, so with nothing to perturb it
+	// is not replayed at all.
+	probes := buildMoneyProbes(snap)
+	if len(probes) == 0 {
+		res.Evidence = append(res.Evidence, "no amount-like parameter")
+		return res
+	}
+
 	stable, ev := CleanReplay(ctx, c, snap)
 	res.Stable = stable
 	res.Evidence = append(res.Evidence, ev...)
 	if !stable {
 		res.Evidence = append(res.Evidence, "probes skipped: unstable baseline")
-		return res
-	}
-
-	probes := buildMoneyProbes(snap)
-	if len(probes) == 0 {
-		res.Evidence = append(res.Evidence, "no amount-like parameter")
 		return res
 	}
 
