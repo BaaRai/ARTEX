@@ -41,10 +41,10 @@ const EndReasonBudget = "budget"
 // Ledger field limits (characters, after normalisation). Over a limit the write
 // is refused, never truncated.
 const (
-	maxCoverageSurface  = 200
-	maxCoverageRiskArea = 64
-	maxCoverageEvidence = 500
-	maxCoverageReason   = 500
+	MaxCoverageSurface  = 200
+	MaxCoverageRiskArea = 64
+	MaxCoverageEvidence = 500
+	MaxCoverageReason   = 500
 	// MaxCoverageRowsPerTask caps the current rows of one task: a new key beyond
 	// it is refused, an update of an existing key is always allowed. The history
 	// is append-only and not capped.
@@ -64,6 +64,7 @@ func ValidCoverageOutcome(o string) bool {
 type CoverageEntry struct {
 	Surface   string    `json:"surface"`
 	RiskArea  string    `json:"risk_area"`
+	Actor     string    `json:"actor,omitempty"`
 	Outcome   string    `json:"outcome"`
 	Evidence  string    `json:"evidence"`
 	Reason    string    `json:"reason"`
@@ -125,6 +126,11 @@ func NormalizeCoverageField(s string) string {
 func normalizeCoverageEntry(e CoverageEntry) (CoverageEntry, error) {
 	e.Surface, e.RiskArea = NormalizeCoverageField(e.Surface), normRiskArea(e.RiskArea)
 	e.Evidence, e.Reason = NormalizeCoverageField(e.Evidence), NormalizeCoverageField(e.Reason)
+	actor, err := normCoverageActor(e.Actor)
+	if err != nil {
+		return e, err
+	}
+	e.Actor = actor
 	if e.Surface == "" || e.RiskArea == "" {
 		return e, fmt.Errorf("task, surface and risk_area are required")
 	}
@@ -134,8 +140,8 @@ func normalizeCoverageEntry(e CoverageEntry) (CoverageEntry, error) {
 	for _, f := range []struct {
 		name, v string
 		max     int
-	}{{"surface", e.Surface, maxCoverageSurface}, {"risk_area", e.RiskArea, maxCoverageRiskArea},
-		{"evidence", e.Evidence, maxCoverageEvidence}, {"reason", e.Reason, maxCoverageReason}} {
+	}{{"surface", e.Surface, MaxCoverageSurface}, {"risk_area", e.RiskArea, MaxCoverageRiskArea},
+		{"evidence", e.Evidence, MaxCoverageEvidence}, {"reason", e.Reason, MaxCoverageReason}} {
 		if utf8.RuneCountInString(f.v) > f.max {
 			return e, fmt.Errorf("%s too long (max %d)", f.name, f.max)
 		}
@@ -172,15 +178,18 @@ func (s *AssetStore) RecordCoverage(taskID int64, e CoverageEntry) error {
 	if !exists && current >= MaxCoverageRowsPerTask {
 		return fmt.Errorf("coverage ledger full for this task (max %d entries): update an existing surface and risk_area instead", MaxCoverageRowsPerTask)
 	}
-	args := []any{taskID, e.Surface, e.RiskArea, e.Outcome, e.Evidence, e.Reason, e.Worker, nullID(e.IntentID)}
-	if _, err := tx.Exec(`INSERT INTO coverage_ledger_history(task_id, surface, risk_area, outcome, evidence, reason, worker, intent_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, args...); err != nil {
+	args := []any{taskID, e.Surface, e.RiskArea, e.Actor, e.Outcome, e.Evidence, e.Reason, e.Worker, nullID(e.IntentID)}
+	if _, err := tx.Exec(`INSERT INTO coverage_ledger_history(task_id, surface, risk_area, actor, outcome, evidence, reason, worker, intent_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, args...); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO coverage_ledger(task_id, surface, risk_area, outcome, evidence, reason, worker, intent_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-ON CONFLICT (task_id, surface, risk_area) DO UPDATE SET outcome=EXCLUDED.outcome, evidence=EXCLUDED.evidence,
+	if _, err := tx.Exec(`INSERT INTO coverage_ledger(task_id, surface, risk_area, actor, outcome, evidence, reason, worker, intent_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+ON CONFLICT (task_id, surface, risk_area) DO UPDATE SET actor=EXCLUDED.actor, outcome=EXCLUDED.outcome, evidence=EXCLUDED.evidence,
   reason=EXCLUDED.reason, worker=EXCLUDED.worker, intent_id=EXCLUDED.intent_id, updated_at=now()`, args...); err != nil {
+		return err
+	}
+	if err := syncFrontierFromEntryTx(tx, taskID, e); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -204,7 +213,7 @@ func (s *AssetStore) CoverageEntryCount(taskID int64) (int, error) {
 // classes (goal vulnclass), the findings per class and the task's end state.
 func (s *AssetStore) CoverageLedger(taskID int64) (*CoverageLedger, error) {
 	var entries []CoverageEntry
-	rows, err := s.db.Query(`SELECT surface, risk_area, outcome, evidence, reason, worker, COALESCE(intent_id,0), updated_at
+	rows, err := s.db.Query(`SELECT surface, risk_area, COALESCE(actor,''), outcome, evidence, reason, worker, COALESCE(intent_id,0), updated_at
 FROM coverage_ledger WHERE task_id=$1 ORDER BY risk_area, surface`, taskID)
 	if err != nil {
 		return nil, err
@@ -212,7 +221,7 @@ FROM coverage_ledger WHERE task_id=$1 ORDER BY risk_area, surface`, taskID)
 	defer rows.Close()
 	for rows.Next() {
 		var e CoverageEntry
-		if err := rows.Scan(&e.Surface, &e.RiskArea, &e.Outcome, &e.Evidence, &e.Reason, &e.Worker, &e.IntentID, &e.UpdatedAt); err != nil {
+		if err := rows.Scan(&e.Surface, &e.RiskArea, &e.Actor, &e.Outcome, &e.Evidence, &e.Reason, &e.Worker, &e.IntentID, &e.UpdatedAt); err != nil {
 			return nil, err
 		}
 		entries = append(entries, e)
