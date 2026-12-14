@@ -259,7 +259,8 @@ WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)
 }
 
 // seedFindingEvidenceSchema adds the optional counterevidence /
-// confidence_rationale properties to the report_finding schema of existing
+// confidence_rationale / fact_ids / canary properties and the "sibling"
+// traffic_refs role to the report_finding schema of existing
 // databases (SeedTool is first-insert only, so without this the model would never
 // see them). Idempotent: a property is added only when the stored schema lacks it,
 // and user edits are preserved.
@@ -281,7 +282,7 @@ func (s *Server) seedFindingEvidenceSchema() {
 		if err := json.Unmarshal(obj["properties"], &properties); err != nil {
 			return
 		}
-		for _, name := range []string{"counterevidence", "confidence_rationale", "fact_ids"} {
+		for _, name := range []string{"counterevidence", "confidence_rationale", "fact_ids", "canary"} {
 			if len(properties[name]) == 0 {
 				continue
 			}
@@ -290,6 +291,13 @@ WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)
 			if err != nil {
 				log.Printf("[evidence] upgrade report_finding.%s: %v", name, err)
 			}
+		}
+		// traffic_refs predates the sibling role: append it to a stored role enum
+		// that lacks it, keeping any other edit.
+		const rolePath = `'{properties,traffic_refs,items,properties,role,enum}'`
+		if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,`+rolePath+`,(schema#>`+rolePath+`)||'["sibling"]'::jsonb),updated_at=now()
+WHERE key=$1 AND system AND jsonb_typeof(schema#>`+rolePath+`)='array' AND NOT((schema#>`+rolePath+`) ? 'sibling')`, "report_finding"); err != nil {
+			log.Printf("[evidence] upgrade report_finding.traffic_refs role enum: %v", err)
 		}
 		return
 	}
