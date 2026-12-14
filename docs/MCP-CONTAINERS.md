@@ -65,6 +65,45 @@ are discovered on the first task run. Standalone chat without task context
 does not start a container. Agent tools cannot create/update these runtime
 profiles; an operator registers the server through the management page.
 
+## The built-in browser MCP
+
+ARTEX seeds an MCP server named `browser` (command `playwright-mcp`). It is disabled by default.
+With `ARTEX_SANDBOX=required`, ARTEX ships no runner profile for `browser`.
+An enabled `browser` row therefore shows `DOWN`. Its error contains this text:
+
+```text
+stdio MCP "browser" has no administrator runtime profile: set ARTEX_MCP_PROFILES_FILE on the runner (see docs/MCP-CONTAINERS.md)
+```
+
+Enabling the row is not enough. The worker image has no Playwright MCP and no Chromium. This is intended.
+
+### Supported: the shared browser
+
+Use the shared browser for web browsing in required mode. Follow these steps:
+
+1. Set `ARTEX_SHARED_BROWSER=true` in `.env`.
+2. Recreate the panel.
+
+The panel attaches the shared browser to a worker only when the Target Gate is on for the task.
+It also attaches when an explicit egress proxy is configured.
+The panel checks every navigation URL against the task scope.
+See [docs/SANDBOX.md](SANDBOX.md) for the details and the limit on subresource isolation.
+
+### A private browser profile
+
+An administrator can build a private browser profile with the recipe in [Other MCP images and files](#other-mcp-images-and-files).
+The profile must respect these rules:
+
+- The runner profile is authoritative. The command, arguments and environment of the `browser` row are not used.
+- This includes `--proxy-server http://127.0.0.1:8788` and `NODE_EXTRA_CA_CERTS`. The panel adds them while traffic capture is on.
+- The MCP container reaches a target only through the egress proxy of the task.
+- The runner sets `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy` and `https_proxy`. It sets no `ALL_PROXY`.
+- The root file system is read-only. `/tmp` and `/home/exec` are `noexec` tmpfs of 128 MiB each.
+- The container has 256 PIDs, 2 CPUs, the memory limit of the profile and no added capability.
+- The container does not hold the capture certificate authority (CA). The runner mounts it into the worker only.
+- While traffic capture is on, HTTPS passes through the recording proxy. The browser cannot validate those certificates.
+- Do not turn off certificate validation. Use the shared browser when browser traffic must be captured.
+
 ## Other MCP images and files
 
 The `runtime` target of `Dockerfile.mcp-rea` supplies the bridge, exec wrapper,
