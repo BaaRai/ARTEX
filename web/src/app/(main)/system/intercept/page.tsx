@@ -2,10 +2,11 @@
 
 import * as React from "react";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { isCancelledError, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BotIcon, ListFilterIcon, PencilIcon, PlusIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -26,7 +27,6 @@ import { formatTokens } from "@/lib/format";
 import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
-import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { InterceptAction, InterceptRule, JudgeConfig, JudgeDayUsage, Tool } from "@/lib/types";
 
 import { initialInterceptPageState, interceptPageReducer, type RuleForm } from "./_state/intercept-page.reducer";
@@ -166,20 +166,20 @@ function JudgeCard() {
   const configQuery = useQuery({ queryKey: queryKeys.interceptGetJudgeConfig(), queryFn: api.interceptGetJudgeConfig });
   const profilesQuery = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles });
   const profiles = profilesQuery.data ?? [];
+  const profilesSeen = useReadState(queryKeys.llmProfiles()).seen;
   const [seeded, setSeeded] = React.useState(false);
-  const loading = !seeded || profilesQuery.isPending;
+  const reseed = React.useRef(false);
+  const loading = !seeded || !profilesSeen;
   const judgeConfig = configQuery.data;
+  const configUpdatedAt = configQuery.dataUpdatedAt;
   const configFresh = useFreshRead(queryKeys.interceptGetJudgeConfig());
 
   React.useEffect(() => {
-    if (seeded || !judgeConfig || !configFresh) return;
+    if (!judgeConfig || !configFresh || !configUpdatedAt || (seeded && !reseed.current)) return;
+    reseed.current = false;
     setSeeded(true);
     dispatch({ type: "configLoaded", cfg: judgeConfig });
-  }, [seeded, judgeConfig, configFresh]);
-
-  useQueryErrorToast(profilesQuery, (message) =>
-    t("Failed to load model fallback config: {error}", { error: message }),
-  );
+  }, [seeded, judgeConfig, configFresh, configUpdatedAt]);
 
   // Approval usage stats: failures must not break the config page; fetched only when enabled.
   const usageQuery = useQuery({
@@ -194,14 +194,9 @@ function JudgeCard() {
     onSuccess: async () => {
       toast.success(t("Model fallback config saved"));
       // read back: if the prompt was cleared, the built-in template is refilled
-      await queryClient.cancelQueries({ queryKey: queryKeys.interceptGetJudgeConfig() });
+      reseed.current = true;
       await Promise.all([
-        queryClient
-          .fetchQuery({ queryKey: queryKeys.interceptGetJudgeConfig(), queryFn: api.interceptGetJudgeConfig })
-          .then(
-            (j) => dispatch({ type: "configLoaded", cfg: j }),
-            () => undefined,
-          ),
+        refreshQueries(queryClient, { queryKey: queryKeys.interceptGetJudgeConfig() }),
         refreshQueries(queryClient, { queryKey: queryKeys.llmProfiles() }),
       ]);
     },
@@ -471,7 +466,8 @@ export default function InterceptPage() {
   const rulesFresh = rulesRead.fresh;
   // header info bar: tools currently under interception
   const scopeQuery = useQuery({ queryKey: queryKeys.interceptGetToolConfig(), queryFn: api.interceptGetToolConfig });
-  useQueryErrorToast(scopeQuery, (message) => t("Load failed: {error}", { error: message }));
+  const scopeSeen = useReadState(queryKeys.interceptGetToolConfig()).seen;
+  const scopeKnown = scopeQuery.data !== undefined;
   const scopeTools = scopeQuery.data?.enabled_tools ?? [];
   const allTools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools, enabled: false }).data ?? [];
 
@@ -563,13 +559,19 @@ export default function InterceptPage() {
         queryClient.cancelQueries({ queryKey: queryKeys.tools() }),
         queryClient.cancelQueries({ queryKey: queryKeys.interceptGetToolConfig() }),
       ]);
-      return Promise.all([
+      const [tools, cfg] = await Promise.allSettled([
         queryClient.fetchQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }),
         queryClient.fetchQuery({ queryKey: queryKeys.interceptGetToolConfig(), queryFn: api.interceptGetToolConfig }),
       ]);
+      if (cfg.status === "rejected") throw cfg.reason;
+      if (tools.status === "rejected") throw tools.reason;
+      return cfg.value;
     },
-    onSuccess: ([, cfg]) => dispatch({ type: "scopeLoaded", enabledTools: cfg.enabled_tools }),
-    onError: (e) => toast.error(t("Load failed: {error}", { error: e.message })),
+    onSuccess: (cfg) => dispatch({ type: "scopeLoaded", enabledTools: cfg.enabled_tools }),
+    onError: (e) => {
+      if (isCancelledError(e) || e === queryClient.getQueryState(queryKeys.interceptGetToolConfig())?.error) return;
+      toast.error(t("Load failed: {error}", { error: e.message }));
+    },
   });
   const scopeLoading = scopeLoadRequest.isPending;
 
@@ -611,13 +613,21 @@ export default function InterceptPage() {
       {/* ---- interception scope info bar (shared by rule matching and the model fallback: tools outside the scope are handled by neither) ---- */}
       <div
         className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 ${
-          scopeTools.length === 0 ? "border-amber-400/60 bg-amber-50/50 dark:bg-amber-950/20" : "bg-muted/40"
+          scopeKnown && scopeTools.length === 0
+            ? "border-amber-400/60 bg-amber-50/50 dark:bg-amber-950/20"
+            : "bg-muted/40"
         }`}
       >
         <div className="flex min-w-0 items-center gap-2 text-sm">
           <ListFilterIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
           <span className="shrink-0 font-medium">{t("Interception scope")}</span>
-          {scopeTools.length === 0 ? (
+          {!scopeKnown ? (
+            !scopeSeen && scopeQuery.isError ? (
+              <ReadErrorNotice error={scopeQuery.error} onRetry={() => void scopeQuery.refetch()} />
+            ) : (
+              <span className="text-muted-foreground">{t("Loading…")}</span>
+            )
+          ) : scopeTools.length === 0 ? (
             <span className="text-amber-700 dark:text-amber-500">
               {t("No tools enabled — neither interception rules nor the model fallback take effect")}
             </span>
@@ -663,7 +673,11 @@ export default function InterceptPage() {
 
           <Card>
             <CardContent className="p-0">
-              {loading ? (
+              {!rulesRead.seen && rulesQuery.isError ? (
+                <div className="p-6">
+                  <ReadErrorNotice error={rulesQuery.error} onRetry={() => void load()} />
+                </div>
+              ) : loading ? (
                 <p className="p-6 text-sm text-muted-foreground">{t("Loading…")}</p>
               ) : rules.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
