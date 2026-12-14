@@ -17,7 +17,6 @@ IPv4-mapped prefixes: mapped addresses leave the pod as IPv4, where the
 {{- $proxy := include "artex.image" (list . .Values.images.egressProxy) }}
 {{- $ranges := include "artex.sandboxRanges" . | fromJson }}
 {{- $never := without $ranges.never "::ffff:0.0.0.0/96" }}
-{{- $selinux := .Values.sandbox.selinuxLevel }}
 {{- /* When sandbox.selinuxLevel is set, task pods must carry exactly that
      seLinuxOptions.level (the panel and the runner set it too), so every pod
      mounting the sandbox claim shares one MCS label on SELinux-enforcing nodes
@@ -25,6 +24,11 @@ IPv4-mapped prefixes: mapped addresses leave the pod as IPv4, where the
      Otherwise seLinuxOptions is refused outright. */}}
 {{- /* seLinuxOptions is a struct, not a map: compare its level and require
      user, role and type to be absent. */}}
+{{- $selinux := .Values.sandbox.selinuxLevel | default "" }}
+{{- $cat := "c([0-9]|[1-9][0-9]{1,2}|10[01][0-9]|102[0-3])" }}
+{{- if and $selinux (or (not (regexMatch (printf "^s0:%s,%s$" $cat $cat) $selinux)) (ne (len (regexFindAll "c[0-9]+" $selinux -1 | uniq)) 2)) }}
+{{- fail (printf "Invalid sandbox.selinuxLevel %q : expected s0:cN,cM with N != M in {0..1023}" $selinux) }}
+{{- end }}
 {{- $sePod := ternary (printf "has(object.spec.securityContext.seLinuxOptions) && object.spec.securityContext.seLinuxOptions.level == '%s' && !has(object.spec.securityContext.seLinuxOptions.user) && !has(object.spec.securityContext.seLinuxOptions.role) && !has(object.spec.securityContext.seLinuxOptions.type)" $selinux) "!has(object.spec.securityContext.seLinuxOptions)" (ne $selinux "") }}
 {{- $seCtr := ternary (printf "has(variables.c.securityContext.seLinuxOptions) && variables.c.securityContext.seLinuxOptions.level == '%s' && !has(variables.c.securityContext.seLinuxOptions.user) && !has(variables.c.securityContext.seLinuxOptions.role) && !has(variables.c.securityContext.seLinuxOptions.type)" $selinux) "!has(variables.c.securityContext.seLinuxOptions)" (ne $selinux "") }}
 {{- $podName := "^artex-[wp]-[0-9a-f]{32}-[0-9a-f]{6}$" }}

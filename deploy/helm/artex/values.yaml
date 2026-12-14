@@ -160,7 +160,7 @@ sandbox:
   # categories, the kubelet relabels only the volume's mount root, and subPath
   # mounts of pre-existing directories fail with EACCES even as root
   # (mkdir /app/data/tasks/<id>: permission denied). Example: "s0:c900,c901".
-  # Use High number and differents to avoid collisions
+  # Use High number (0-1023) for category. They must be and different to avoid collisions
   selinuxLevel: ""
   # How long the runner waits for a task's pods and network policies.
   podReadyTimeout: 2m
