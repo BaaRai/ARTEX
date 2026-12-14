@@ -102,7 +102,11 @@ func buildBackend() (sandbox.Backend, error) {
 		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
 			sock = strings.TrimPrefix(dh, "unix://")
 		}
-		log.Printf("[runner] backend=docker socket=%s", sock)
+		adbEndpoints, droppedADB := sandbox.ParseADBAllowEndpoints(os.Getenv("ARTEX_ADB_ENDPOINTS"))
+		if len(droppedADB) > 0 {
+			log.Printf("[runner] ignoring invalid ARTEX_ADB_ENDPOINTS entries: %s", strings.Join(droppedADB, ","))
+		}
+		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d", sock, len(adbEndpoints))
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			SocketPath:        sock,
 			MCPProfiles:       profiles,
@@ -122,6 +126,7 @@ func buildBackend() (sandbox.Backend, error) {
 			CaptureUpstream:   strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)),
 			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
 			WorkerMemoryMiB:   parseWorkerMemoryMiB(os.Getenv(sandbox.EnvWorkerMemoryMiB)),
+			ADBAllowEndpoints: adbEndpoints,
 		}), nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()
