@@ -35,6 +35,14 @@ func Contains(s, tok string) bool {
 // Comment renders the token as the HTML comment planted by the hook.
 func Comment(tok string) string { return "<!-- " + tok + " -->" }
 
+// IsHookSource reports whether src is exactly the program HookSource renders
+// for some token, which tells the generated canary hook from any other hook.
+func IsHookSource(src string) bool {
+	_, rest, ok := strings.Cut(src, `const canaryToken = "`)
+	tok, _, ok2 := strings.Cut(rest, `"`)
+	return ok && ok2 && src == HookSource(tok)
+}
+
 // HookSource returns the hookvm Go-subset program that plants Comment(tok)
 // before the first </html> (or appends it when the page has no closing tag).
 // Non-HTML responses (by Content-Type) and bodies that already carry the

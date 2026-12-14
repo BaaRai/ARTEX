@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/canary"
 	"github.com/Autumn-27/artex/traffic/hookvm"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 )
@@ -62,6 +63,10 @@ type compiledHook struct {
 	snapshot string
 	matchers *rewrite.CompiledMatchers
 	prog     *hookvm.Program
+	// decode lets the hook see a compressed response decoded. Only the
+	// generated canary program gets it: most target HTML is gzip/br, and the
+	// program only ever plants its marker into the body.
+	decode bool
 }
 
 type hookErrorTable struct {
@@ -150,6 +155,7 @@ func compileHookDef(def HookDef) (*compiledHook, error) {
 	return &compiledHook{
 		id: def.ID, name: def.Name, phase: def.Phase, priority: def.Priority,
 		version: ver, snapshot: string(snap), matchers: cm, prog: prog,
+		decode: def.Phase == rewrite.PhaseResponse && canary.IsHookSource(def.Source),
 	}, nil
 }
 
@@ -265,11 +271,18 @@ func (s *HookSet) Apply(phase rewrite.Phase, in rewrite.Input, tainted map[strin
 			lines = append(lines, hookTraceSkip(h, phase, rewrite.ReasonStream))
 			continue
 		}
-		if reason := hookBodyIneligible(phase, in, curReq, curResp); reason != "" {
+		resp, decoded := curResp, false
+		reason := hookBodyIneligible(phase, in, curReq, curResp)
+		if reason == rewrite.ReasonContentEncoding && h.decode {
+			if resp, decoded = decodedResponse(curResp); decoded {
+				reason = hookBodyIneligible(phase, in, curReq, resp)
+			}
+		}
+		if reason != "" {
 			lines = append(lines, hookTraceSkip(h, phase, reason))
 			continue
 		}
-		if !h.matchers.MatchBody(curReq, curResp) {
+		if !h.matchers.MatchBody(curReq, resp) {
 			continue
 		}
 
@@ -287,13 +300,17 @@ func (s *HookSet) Apply(phase rewrite.Phase, in rewrite.Input, tainted map[strin
 			timeout = remaining
 		}
 
-		nextReq, nextResp, hLines, errClass := s.runOne(h, phase, curReq, curResp, tainted, timeout)
+		nextReq, nextResp, hLines, errClass := s.runOne(h, phase, curReq, resp, tainted, timeout)
 		if errClass != "" {
 			s.errors.record(h.id, errClass)
 			lines = append(lines, hookTraceError(h, phase, errClass))
 			continue
 		}
 		if len(hLines) > 0 {
+			if decoded {
+				// Without it net/http chunks any body over 2 KiB.
+				nextResp.Header.Set("Content-Length", strconv.Itoa(len(nextResp.Body)))
+			}
 			curReq, curResp, changed = nextReq, nextResp, true
 			lines = append(lines, hLines...)
 		}
@@ -333,6 +350,24 @@ func hookBodyIneligible(phase rewrite.Phase, in rewrite.Input, req rewrite.Reque
 		return rewrite.ReasonNoBodyAllowed
 	}
 	return check(resp.Header, resp.Body)
+}
+
+// decodedResponse is resp with its Content-Encoding undone and the headers
+// that described the encoded bytes dropped; ok is false when decodeBody cannot
+// decode it. A hook that changes nothing still sends the original resp.
+// shortcut: a corrupt stream yields the prefix decodeBody recovered; make the
+// decode strict before a hook other than the canary opts in.
+func decodedResponse(resp rewrite.Response) (rewrite.Response, bool) {
+	dec, ok := decodeBody(resp.Header, resp.Body, rewrite.MaxBodySize+1)
+	if !ok {
+		return resp, false
+	}
+	resp.Header = resp.Header.Clone()
+	for _, k := range rewrite.BodyDependentHeaders() {
+		resp.Header.Del(k)
+	}
+	resp.Body = dec
+	return resp, true
 }
 
 func (s *HookSet) runOne(h *compiledHook, phase rewrite.Phase, req rewrite.Request, resp rewrite.Response, tainted map[string]bool, timeout time.Duration) (rewrite.Request, rewrite.Response, []rewrite.TraceLine, string) {
