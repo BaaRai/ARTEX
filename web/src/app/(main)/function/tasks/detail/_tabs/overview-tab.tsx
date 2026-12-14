@@ -33,6 +33,7 @@ import { api, type TaskEgressView } from "@/lib/api";
 import { canSubmitWaiver, frontierProgressPct, MAX_WAIVER_REASON_LEN } from "@/lib/coverage-frontier";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
+import { scopeAddTarget } from "@/lib/scope-approval";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
   egressEntryKey,
@@ -125,6 +126,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const { pending: goalBusy, error: goalErr } = state.requests.goals;
   const { text: goalText, vulnclass: goalVuln } = state.goals.form;
   const { id: editingGoalId, text: editText, vulnclass: editVuln } = state.goals.editor;
+  // Inline operator-waiver form for a single goal (see waiveGoal below).
+  const [goalWaiveId, setGoalWaiveId] = React.useState<string | null>(null);
+  const [goalWaiveReason, setGoalWaiveReason] = React.useState("");
+  const [goalWaiveBusy, setGoalWaiveBusy] = React.useState(false);
+  const [goalWaiveErr, setGoalWaiveErr] = React.useState("");
   // Constraint management: constraint list + add form + inline edit state.
   const { items: constraints } = state.constraints;
   const { pending: conBusy, error: conErr } = state.requests.constraints;
@@ -197,6 +203,25 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
+  // Operator waiver of a single goal. Kept in local state: it is a transient
+  // inline form, unlike the add/edit forms the reducer owns.
+  const waiveGoal = async (g: TaskGoal) => {
+    const reason = goalWaiveReason.trim();
+    if (!reason || goalWaiveBusy) return;
+    setGoalWaiveBusy(true);
+    setGoalWaiveErr("");
+    try {
+      await api.waiveGoal(taskId, g.id, reason);
+      setGoalWaiveId(null);
+      setGoalWaiveReason("");
+      await loadGoals();
+    } catch (e) {
+      setGoalWaiveErr(e instanceof Error ? e.message : t("Failed to save"));
+    } finally {
+      setGoalWaiveBusy(false);
+    }
+  };
+
   const loadConstraints = React.useCallback(async () => {
     try {
       const resp = await api.taskConstraints(taskId);
@@ -258,7 +283,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     if (!value) return;
     dispatch({ type: "request/started", key: "scope" });
     try {
-      await api.addTaskScope(taskId, scopeKind, value);
+      // Read scope first: the banner may have approved a host since this tab
+      // loaded, and reusing a stale row would create a second grant because the
+      // server's conflict key includes kind.
+      const current = (await api.taskScope(taskId)).scope;
+      const target = scopeAddTarget(scopeKind, value, current, taskId);
+      await api.addTaskScope(taskId, target.kind, target.value);
       dispatch({ type: "scopeAdded" });
       await loadScope();
     } catch (e) {
@@ -483,7 +513,41 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           {goals.length > 0 ? (
             <div className="flex flex-col gap-1.5">
               {goals.map((g) =>
-                editingGoalId === g.id ? (
+                goalWaiveId === g.id ? (
+                  <div key={g.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
+                    <Input
+                      className="h-7 flex-1 text-sm"
+                      maxLength={MAX_WAIVER_REASON_LEN}
+                      placeholder={t("Reason for waiving (required, max 500 chars)")}
+                      value={goalWaiveReason}
+                      disabled={goalWaiveBusy}
+                      onChange={(e) => setGoalWaiveReason(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && canSubmitWaiver(goalWaiveReason)) void waiveGoal(g);
+                        if (e.key === "Escape") setGoalWaiveId(null);
+                      }}
+                      autoFocus
+                    />
+                    <Button
+                      size="sm"
+                      className="h-7 px-2.5 text-xs"
+                      disabled={goalWaiveBusy || !canSubmitWaiver(goalWaiveReason)}
+                      onClick={() => void waiveGoal(g)}
+                    >
+                      {t("Confirm waive")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      disabled={goalWaiveBusy}
+                      onClick={() => setGoalWaiveId(null)}
+                    >
+                      {t("Cancel")}
+                    </Button>
+                    {goalWaiveErr && <span className="text-xs text-red-500">{goalWaiveErr}</span>}
+                  </div>
+                ) : editingGoalId === g.id ? (
                   <div key={g.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5">
                     <Input
                       className="h-7 min-w-56 flex-1 text-sm"
@@ -535,15 +599,43 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                         {g.vulnclass}
                       </span>
                     )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy}
-                      onClick={() => dispatch({ type: "goalEditStarted", goal: g })}
-                    >
-                      <PencilIcon className="size-3.5" />
-                    </Button>
+                    {g.state === "abandoned" && (g.waiver_reason || g.waived_by || g.waived_at) && (
+                      <span
+                        className="text-muted-foreground max-w-64 shrink-0 truncate text-xs"
+                        title={[g.waiver_reason, g.waived_by, g.waived_at].filter(Boolean).join(" · ")}
+                      >
+                        {g.waiver_reason ? `${t("Abandoned")}: ${g.waiver_reason}` : t("Abandoned")}
+                        {g.waived_by ? ` — ${g.waived_by}` : ""}
+                        {g.waived_at ? `, ${g.waived_at}` : ""}
+                      </span>
+                    )}
+                    {g.state === "open" && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 shrink-0 px-1.5"
+                        disabled={goalBusy}
+                        title={t("Waive")}
+                        onClick={() => {
+                          setGoalWaiveId(g.id);
+                          setGoalWaiveReason("");
+                          setGoalWaiveErr("");
+                        }}
+                      >
+                        <ShieldCheckIcon className="size-3.5 text-amber-500" />
+                      </Button>
+                    )}
+                    {g.state === "open" && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 shrink-0 px-1.5"
+                        disabled={goalBusy}
+                        onClick={() => dispatch({ type: "goalEditStarted", goal: g })}
+                      >
+                        <PencilIcon className="size-3.5" />
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="ghost"
@@ -1383,6 +1475,11 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [taskFinished, setTaskFinished] = React.useState(false);
   const [gateBusy, setGateBusy] = React.useState(false);
   const [gateErr, setGateErr] = React.useState("");
+  // Turbo is read with the gate (same task row) but written on its own. undefined = not read yet,
+  // null = the backend did not report the field, so the switch never shows a guessed state.
+  const [turbo, setTurbo] = React.useState<boolean | null | undefined>(undefined);
+  const [turboBusy, setTurboBusy] = React.useState(false);
+  const [turboErr, setTurboErr] = React.useState("");
   // Switching between two task details keeps this card mounted, so a response can arrive after the
   // operator moved to another task. Two things guard every state write: taskIdRef names the task the
   // card shows now (a write started for the previous task returns early), and the request counters drop
@@ -1391,6 +1488,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   taskIdRef.current = taskId;
   const rulesRequestRef = React.useRef(0);
   const gateRequestRef = React.useRef(0);
+  const turboRequestRef = React.useRef(0);
 
   const load = React.useCallback(async () => {
     if (taskIdRef.current !== taskId) return;
@@ -1407,12 +1505,15 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const loadGate = React.useCallback(async () => {
     if (taskIdRef.current !== taskId) return;
     const request = ++gateRequestRef.current;
+    // A Turbo toggle that starts while this read is in flight wins over the read's Turbo value.
+    const turboRequest = turboRequestRef.current;
     setGateErr("");
     try {
       const task = await api.task(taskId);
       if (taskIdRef.current !== taskId || gateRequestRef.current !== request) return;
       // A backend that omits the field reads as unknown, never as "off".
       setTargetGate(typeof task.target_gate === "boolean" ? task.target_gate : undefined);
+      if (turboRequestRef.current === turboRequest) setTurbo(typeof task.turbo === "boolean" ? task.turbo : null);
       setTaskFinished(task.status === "done" || task.status === "failed" || task.status === "timeout");
     } catch (e) {
       if (taskIdRef.current !== taskId || gateRequestRef.current !== request) return;
@@ -1429,6 +1530,9 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     setTaskFinished(false);
     setGateErr("");
     setGateBusy(false);
+    setTurbo(undefined);
+    setTurboErr("");
+    setTurboBusy(false);
     void load();
     void loadGate();
   }, [load, loadGate]);
@@ -1448,6 +1552,24 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       setGateErr((e as Error).message);
     } finally {
       if (taskIdRef.current === taskId && gateRequestRef.current === request) setGateBusy(false);
+    }
+  }
+
+  // toggleTurbo flips the task's Turbo mode the same way: the switch shows the value the backend stored.
+  // The PATCH goes through http(), which fires the posture refresh event so the global banner updates.
+  async function toggleTurbo(next: boolean) {
+    const request = ++turboRequestRef.current;
+    setTurboBusy(true);
+    setTurboErr("");
+    try {
+      const task = await api.setTaskTurbo(taskId, next);
+      if (taskIdRef.current !== taskId || turboRequestRef.current !== request) return;
+      setTurbo(typeof task.turbo === "boolean" ? task.turbo : null);
+    } catch (e) {
+      if (taskIdRef.current !== taskId || turboRequestRef.current !== request) return;
+      setTurboErr((e as Error).message);
+    } finally {
+      if (taskIdRef.current === taskId && turboRequestRef.current === request) setTurboBusy(false);
     }
   }
 
@@ -1546,6 +1668,11 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
           <label htmlFor={`task-target-gate-${taskId}`} className="cursor-pointer font-medium">
             {t("Target gate (approve outbound network targets)")}
           </label>
+          {turbo === true && (
+            <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-300">
+              {t("Turbo on")}
+            </Badge>
+          )}
           <span
             id={`task-target-gate-note-${taskId}`}
             className={`text-xs ${
@@ -1579,6 +1706,37 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
               {t("This task has finished, so no tool call reads this gate.")}
             </span>
           )}
+        </div>
+        {/* Turbo: accepts this task's approval requests automatically. It does not touch the gate above,
+            the block rules or any network control. Editable mid-run like the gate. */}
+        <div className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
+          <Switch
+            id={`task-turbo-${taskId}`}
+            aria-describedby={`task-turbo-note-${taskId}`}
+            checked={turbo === true}
+            disabled={turboBusy || typeof turbo !== "boolean" || taskFinished}
+            onCheckedChange={(checked) => void toggleTurbo(checked)}
+          />
+          <label htmlFor={`task-turbo-${taskId}`} className="cursor-pointer font-medium">
+            {t("Turbo mode (accept approvals automatically)")}
+          </label>
+          <span
+            id={`task-turbo-note-${taskId}`}
+            className={`text-xs ${turbo === true ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"}`}
+          >
+            {turbo === undefined
+              ? gateErr
+                ? t("The Turbo state could not be read.")
+                : t("Reading the Turbo state...")
+              : turbo === null
+                ? t("This server does not report Turbo mode.")
+                : turbo
+                  ? t(
+                      "On: approvals of this task are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.",
+                    )
+                  : t("Off: approvals of this task wait for an operator.")}
+          </span>
+          {turboErr && <span className="text-red-500 text-xs">{turboErr}</span>}
         </div>
         <p className="text-muted-foreground text-xs">
           {t(

@@ -1458,7 +1458,7 @@ export function SessionsTab({
                   </>
                 )}
               </button>
-              {!MOCK && (
+              {!MOCK && sseLive !== null && (
                 <span
                   className={cn(
                     "inline-flex items-center gap-1 text-[10px]",

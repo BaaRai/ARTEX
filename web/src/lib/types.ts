@@ -47,6 +47,7 @@ export interface Task {
   coverage_risk_classes?: string[]; // normalized risk classes tracked in coverage mode
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
+  turbo?: boolean; // Turbo mode (on by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
@@ -423,6 +424,13 @@ export interface TaskScopeRow {
   expanded?: boolean; // omitted when false (json omitempty)
 }
 
+// One operator-approved egress entry of a task: an approved unexpanded task_scope
+// row or an entry frozen from an approved company grant (task_scope_egress).
+export interface TaskEgressGrant {
+  kind: "domain" | "cidr";
+  value: string;
+}
+
 export type CompanyScopeKind = "domain" | "ip" | "cidr" | "icp" | "keyword";
 
 // Structured asset scope rules submitted when creating a company.
@@ -513,6 +521,11 @@ export interface TaskGoal {
   state: string; // GoalState
   origin?: string;
   ts: string;
+  // Operator waiver sign-off, present only on a waived (state === "abandoned") goal.
+  waived_by_operator?: boolean;
+  waiver_reason?: string;
+  waived_by?: string;
+  waived_at?: string;
 }
 
 // Operation constraints for the constraint management card (allow=permit / deny=forbid).
@@ -1105,6 +1118,9 @@ export interface Settings {
   global_proxy?: string;
   python_interpreter?: string; // python interpreter path for custom script tools (empty = detect at runtime)
   workers?: number; // concurrent worker agent count (default 3); applies to tasks started afterwards
+  // Traffic retention: delete recorded exchanges older than this many days.
+  // 0 (default) keeps traffic forever. Bound finding evidence is unaffected.
+  traffic_retention_days?: number;
   // Task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the limit queue and start automatically when a slot frees up.
   task_concurrency_enabled?: boolean; // false by default
   task_concurrency_limit?: number; // defaults to 5 when enabled
@@ -1555,7 +1571,7 @@ export interface InterceptPending {
   decision_source?: "rule" | "model" | "unknown" | "";
   // Actor that settled the request, exactly as stored: "" while pending and on
   // rows decided before the column existed (shown as "Legacy").
-  decided_by?: "human" | "rule" | "model" | "system" | "";
+  decided_by?: "human" | "rule" | "model" | "system" | "turbo" | "";
   id: number;
   rule_id?: number;
   conversation_id?: number;
@@ -1615,7 +1631,7 @@ export interface JudgeUsage {
 export interface InterceptApprovalFilter {
   status?: InterceptPending["status"];
   decision_source?: "rule" | "model" | "unknown";
-  decided_by?: "human" | "rule" | "model" | "system";
+  decided_by?: "human" | "rule" | "model" | "system" | "turbo";
 }
 
 // InterceptApprovalRow enriches InterceptPending with conversation/task and rule context.

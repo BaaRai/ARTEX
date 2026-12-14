@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -35,23 +37,87 @@ func NewClient(baseURL, token string) *Client {
 	}
 }
 
+// Runner failures that a second attempt can fix: the panel and the runner share
+// a Docker network, so a runner restart makes its name unresolvable for a
+// moment, and a 5xx on a read is worth retrying once the runner is back.
+const (
+	runnerRetries   = 2
+	runnerRetryBase = 300 * time.Millisecond
+)
+
+// runnerStatusError carries a non-2xx runner response so the retry decision can
+// read the status code without parsing the message.
+type runnerStatusError struct {
+	code int
+	msg  string
+}
+
+func (e *runnerStatusError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.code, e.msg) }
+
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out any) error {
 	if c == nil || c.baseURL == "" {
 		return fmt.Errorf("%w: runner URL is empty", ErrRunnerUnavailable)
 	}
-	var body io.Reader
+	var raw []byte
 	if reqBody != nil {
-		raw, err := json.Marshal(reqBody)
+		var err error
+		raw, err = json.Marshal(reqBody)
 		if err != nil {
 			return err
 		}
+	}
+	var lastErr error
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return lastErr
+			case <-time.After(time.Duration(attempt) * runnerRetryBase):
+			}
+		}
+		lastErr = c.doOnce(ctx, method, path, raw, out)
+		if lastErr == nil {
+			return nil
+		}
+		if attempt >= runnerRetries || !retryableRunnerFailure(lastErr, method) {
+			return lastErr
+		}
+	}
+}
+
+// retryableRunnerFailure reports whether a failed call can be attempted again.
+// A dial failure never reached the runner, so retrying it cannot repeat a
+// command; a 5xx is retried only for a read.
+func retryableRunnerFailure(err error, method string) bool {
+	if errors.Is(err, ErrBadRequest) || errors.Is(err, ErrUnauthorized) ||
+		errors.Is(err, ErrNotFound) || errors.Is(err, ErrDockerUnavailable) {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	var status *runnerStatusError
+	if errors.As(err, &status) {
+		return method == http.MethodGet && status.code >= 500
+	}
+	return false
+}
+
+func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, out any) error {
+	var body io.Reader
+	if raw != nil {
 		body = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
 		return err
 	}
-	if reqBody != nil {
+	if raw != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if c.token != "" {
@@ -62,7 +128,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 		if ctx.Err() != nil {
 			return fmt.Errorf("runner request canceled: %w", ctx.Err())
 		}
-		return fmt.Errorf("%w: %v", ErrRunnerUnavailable, err)
+		return fmt.Errorf("%w: %w", ErrRunnerUnavailable, err)
 	}
 	defer resp.Body.Close()
 
@@ -86,7 +152,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 		case http.StatusConflict:
 			return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
 		default:
-			return fmt.Errorf("%w: HTTP %d: %s", ErrRunnerUnavailable, resp.StatusCode, msg)
+			return fmt.Errorf("%w: %w", ErrRunnerUnavailable, &runnerStatusError{code: resp.StatusCode, msg: msg})
 		}
 	}
 	if out != nil && len(respRaw) > 0 {

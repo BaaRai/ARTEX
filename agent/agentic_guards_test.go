@@ -281,3 +281,65 @@ func TestRenderTriggersHintOrigin(t *testing.T) {
 		t.Errorf("batch: got %q", got)
 	}
 }
+
+// A waived (abandoned) goal is settled: goal_met must succeed when the only
+// non-met goal was settled by an operator waiver.
+func TestGoalMetSucceedsWithWaivedGoal(t *testing.T) {
+	s := guardTaskStore(t)
+	addGuardNode(t, s, db.KindGoal, map[string]any{"text": "get admin"}, "met")
+	addGuardNode(t, s, db.KindGoal, map[string]any{"text": "residual sweep"}, "abandoned")
+
+	tsx := NewToolSet(s, "planner")
+	res := callGuardTool(t, tsx.goalMet(), `{"reason":"the remaining goal was waived by the operator"}`)
+	if res.IsError || !tsx.GoalMet {
+		t.Fatalf("met+abandoned goals: IsError=%v GoalMet=%v %q", res.IsError, tsx.GoalMet, res.Flatten())
+	}
+}
+
+// prove_goal must not relabel a goal the operator waived.
+func TestProveGoalRefusesWaivedGoal(t *testing.T) {
+	s := guardTaskStore(t)
+	waived := addGuardNode(t, s, db.KindGoal, map[string]any{"text": "residual sweep"}, "abandoned")
+
+	tsx := NewToolSet(s, "planner")
+	// The waiver is refused before evidence is read, so any non-zero id will do.
+	res := callGuardTool(t, tsx.proveGoal(), `{"goal_id":`+strconv.FormatInt(waived, 10)+`,"evidence_id":1,"reason":"x"}`)
+	if !res.IsError || !strings.Contains(res.Flatten(), "operator waiver") {
+		t.Fatalf("waived goal: want a refusal naming the waiver, got IsError=%v %q", res.IsError, res.Flatten())
+	}
+	if st := nodeState(t, s, waived); st != "abandoned" {
+		t.Fatalf("waived goal state changed to %q", st)
+	}
+}
+
+// Marking the last open goal met completes the task even when another goal was
+// settled by an operator waiver (abandoned must count as settled in the all-met
+// check, not keep the task open forever).
+func TestProveGoalCompletesWithWaivedGoal(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("agentic guards", "prove with a waived sibling goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	s := d.Exploration(task.ExplorationID)
+
+	addGuardNode(t, s, db.KindGoal, map[string]any{"text": "residual sweep"}, "abandoned")
+	goal := addGuardNode(t, s, db.KindGoal, map[string]any{"text": "dump the users"}, "open")
+	f := seedProvenFinding(t, d, task, "ex-waived-1", "https://guard.example.test/api/users",
+		[]int64{seedFindingAsset(t, d, task, "https://guard.example.test/api/users")})
+
+	tsx := NewToolSet(s, "planner")
+	tsx.SetTrafficProofChecker(func(_ context.Context, id string) (bool, error) { return id == "ex-waived-1", nil })
+	res := callGuardTool(t, tsx.proveGoal(), `{"goal_id":`+strconv.FormatInt(goal, 10)+`,"evidence_id":`+strconv.FormatInt(f.NodeID, 10)+`,"reason":"x"}`)
+	if res.IsError {
+		t.Fatalf("prove with a waived sibling goal: %q", res.Flatten())
+	}
+	if st := nodeState(t, s, goal); st != "met" {
+		t.Fatalf("goal state %q, want met", st)
+	}
+	if !tsx.GoalMet {
+		t.Fatalf("task not completed; want GoalMet true, got %q", res.Flatten())
+	}
+}
