@@ -920,8 +920,3 @@ WHERE task.archived_at IS NOT NULL`)
 	}
 	return out, rows.Err()
 }
-
-// Leases are process-local and must never survive an archive round trip.
-const archiveDreamerState = `SELECT task_id,enabled,revision,cursor_id,
-'' AS lease_token,NULL::timestamptz AS lease_until,next_at,budget_day,passes_today,
-input_tokens,output_tokens,last_error,last_run_at FROM task_dreamer_state WHERE task_id=$1`
