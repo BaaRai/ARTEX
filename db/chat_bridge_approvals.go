@@ -103,7 +103,12 @@ type ChatBridgeApproval struct {
 // A row whose send failed before any message was stored is re-armed for the
 // retry: the nonce rotates, so buttons of an earlier attempt that did land
 // stop working, and created_at restarts, so the close loop does not treat
-// the retry as a stale send. Any other existing row (open, sent, spent,
+// the retry as a stale send. The re-arm re-checks every eligibility
+// condition ChatBridgeApprovalsToPush applied, in the statement itself:
+// the request is still pending, the retry backoff has passed and attempts
+// remain. A caller holding a stale listing therefore cannot re-claim a row
+// that was decided, re-closed inside its backoff, or spent its last attempt
+// after the listing was read. Any other existing row (open, sent, spent,
 // decided or expired) is left untouched and created is false.
 func (d *DB) CreateChatBridgeApproval(ctx context.Context, kind, chatID string, pendingID int64, nonceHash, text string, expires time.Time) (id int64, created bool, err error) {
 	err = d.QueryRowContext(ctx, `
@@ -120,7 +125,10 @@ ON CONFLICT (kind, chat_id, pending_id) DO UPDATE SET
 WHERE chat_bridge_approvals.closed_by='send-failed'
   AND chat_bridge_approvals.message_id=''
   AND chat_bridge_approvals.closed_at IS NOT NULL
-RETURNING id`, kind, chatID, pendingID, nonceHash, text, expires).Scan(&id)
+  AND chat_bridge_approvals.send_attempts < $7
+  AND chat_bridge_approvals.closed_at < NOW() - ($8 * INTERVAL '1 second')
+  AND EXISTS (SELECT 1 FROM intercept_pending p WHERE p.id=chat_bridge_approvals.pending_id AND p.status='pending')
+RETURNING id`, kind, chatID, pendingID, nonceHash, text, expires, chatBridgeApprovalMaxSendAttempts, chatBridgeApprovalSendRetryBackoff.Seconds()).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
