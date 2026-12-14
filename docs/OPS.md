@@ -5,10 +5,16 @@
 Docker (recommended):
 
 ```bash
-cp .env.example .env          # set POSTGRES_PASSWORD; optionally an LLM key
-docker compose up -d --build
+cp .env.example .env          # set POSTGRES_PASSWORD and ARTEX_RUNNER_TOKEN; optionally an LLM key
+docker compose build artex artex-runner
+docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose up -d
 docker compose logs artex | grep "Setup token"
 ```
+
+The `--profile build-only` build is required: `artex-worker` and `artex-egress-proxy` are
+build-only services the runner instantiates per task, and a plain `docker compose up -d --build`
+skips them (the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
 Open `http://localhost:8787`. The first visit to `/setup` asks for the one-time setup
 token printed at startup (`[auth] no admin password is set. Setup token for the /setup
@@ -41,7 +47,7 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Trusted proxies for login rate limit | `ARTEX_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; empty trusts none) | `server.ParseTrustedProxies` |
 | Target user agent | `ARTEX_TARGET_USER_AGENT` (applied by non-`off` noise profiles) | `egress.ProfileByName` |
 | Budgets | `ARTEX_TASK_BUDGET_TOKENS` / `_TURNS`, `ARTEX_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
-| Live model judge test | `ARTEX_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_review_test.go` |
+| Live model judge test | `ARTEX_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_live_test.go` |
 | Gate-constant threshold | `ARTEX_GATE_CONSTANT_N` (2–100, default 5): N identical probe responses confirm a "constant endpoint" fact | `agent/gate_constant.go` |
 | Sweep-loop threshold | `ARTEX_SWEEP_LOOP_N` (≥ gate threshold, ≤200, default threshold+3): consecutive repeats that mark a sweep loop | `agent/gate_constant.go` |
 | Fingerprint extra probes | `ARTEX_FINGERPRINT_PROBES` (`on`/`off` override; default auto-enables only for CTF/console-style goals) | `server/target_fingerprint.go` |
@@ -62,11 +68,11 @@ scripts/backup.sh                       # database dump only, 14 rotations
 scripts/backup.sh --with-data --keep 30 # also archive the data/ bind mount
 ```
 
-The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore:
+The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore into an empty database:
 
 ```bash
 gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
-  psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+  sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
 Back up the key directory as well: without it, JWTs cannot be verified and sealed
@@ -77,6 +83,13 @@ Schema migrations are forward-only (`db/migrations/`, rules in `db/db.go`): ther
 no down migrations. An older binary refuses to start against a database that has a
 migration it does not ship. To roll back an upgrade, take a dump before upgrading,
 then restore that dump into an empty database and start the previous release.
+
+When rehearsing a restore with v0.7.0, keep the ARTEX server stopped if the restored
+tasks and integrations must stay idle. This release has no read-only console mode.
+During startup the server starts the scheduler, restores eligible tasks,
+and starts tool discovery for enabled MCP servers with an empty tool cache.
+To verify saved records without starting this work, inspect the restored PostgreSQL
+copy in a read-only transaction.
 
 ## 4. Key rotation
 
@@ -96,6 +109,19 @@ Plan a short maintenance window for either rotation.
 - `GET /api/health` — liveness, build version and provider health.
 - `GET /api/logs`, `GET /api/logs/stream` — live backend log sink; the UI shows it under
   **System → Logs**. The startup snapshot line is here too.
+- At startup the log sink allows five seconds to restore the last 100 rows.
+  If stderr reports `[logsink] db restore`, the live stream still works and
+  the writer continues with queued entries. Each database insert has its own
+  five-second deadline. Match `[logsink] db write: timeout seq=…` or
+  `[logsink] db write: failed seq=…` to the live entry's `seq` within the same
+  process. Only `db_id` survives a restart. A timed-out insert may already
+  have committed, so the writer skips retries to avoid duplicate rows.
+  A full queue or shutdown can also leave gaps in persisted history.
+- `GET /api/logs/history` returns persisted entries oldest first. Use the first
+  entry's `db_id` as `before` to read the next older page while `has_more` is true.
+  The database read has a five-second timeout, including time spent waiting for
+  a connection. HTTP 504 indicates a timeout. For HTTP 500, check server stderr
+  for `[logsink] history read`. Disconnecting cancels the read.
 - `scripts/verify.sh` — reproduces the CI checks locally (gofmt, build, vet, tests,
   web type-check and unit tests, shellcheck, python checks). `--full` adds `-race` and
   the web static build; `--go-only` / `--web-only` narrow the run.
@@ -147,72 +173,3 @@ load the host has OOM-rebooted. A silent host-side automation runs
   the decision instead of killing.
 - Drill: `pwsh -NoProfile -File scripts\ops\ram_watchdog.ps1 -ForceFreeMB 400 -NoKill`
   then a second identical run to cross the 2-consecutive threshold.
-
-## 7. Host-side services and disk retention (onda 6)
-
-- Panel token lives in `%TEMP%\opencode\artex_token.txt` (re-login with the
-  operator credentials if it 401s). Ops scripts live in `scripts/ops/` and gate
-  legs in `scripts/gates/` — this is now the canonical location for both (the
-  `%TEMP%` copies are historical).
-- **Known-good image retention:** keep only the 3 most recent
-  `artex:local-known-good-*` tags. After each deploy, delete the oldest once the
-  tag count exceeds 3 (`docker rmi artex:local-known-good-<oldest>`).
-- **Periodic prune:** when `docker system df` shows reclaimable > ~5 GB, run
-  `docker builder prune -f` and `docker image prune -f`. The build cache has
-  grown >22 GB before an onda 6 cleanup reclaimed ~7.5 GB.
-- Do not delete the currently deployed tag (see `scripts/verify-deploy.ps1` step 7
-  parity checks) or any image in use by a running container.
-
-## 8. Norma fork no build hermético (`third_party/normodl`, onda 3/4)
-
-O go.mod aponta `replace github.com/Autumn-27/norma => github.com/BaaRai/Norma vX`.
-O host de ops autentica como `royalvittamatriz`, que tem **READ** em `BaaRai/*`
-(`gh repo view … --json viewerPermission`) — tags novas podem existir só LOCALMENTE
-e o buildkit (que busca do GitHub/proxy, sem acesso ao `artex-gocache`) morre com
-`unknown revision v0.4.14`. Remédio: a entrada `@v/` semeada do módulo vive em
-`third_party/normodl/` e cada Dockerfile com comandos go faz
-`COPY third_party/normodl /go/pkg/mod/cache/download/github.com/!baa!rai/!norma/@v/`
-antes do primeiro `go mod download|build` (Dockerfile, .runner, .worker,
-.egress-proxy).
-
-**Atualizar o fork:** bumpar o replace → `go mod tidy -e` (o `-e` é obrigatório:
-`web/node_modules` estoura o scan do tidy no mount) → re-semear via container:
-
-```
-docker run --rm -v <repo>:/art -v artex-gocache:/go golang:<pin> sh -c \
-  'mkdir -p /art/third_party/normodl && cd "/go/pkg/mod/cache/download/github.com/!baa!rai/!norma/@v" && cp vNEW.info vNEW.mod vNEW.zip vNEW.ziphash /art/third_party/normodl/'
-```
-
-(zip prefixado com `github.com/BaaRai/Norma@vNEW/` — repo-case SEM escape;
-`git archive --prefix` no clone local gera exatamente isso.) **Gotchas:** o
-alvo do `go mod download` é sempre `github.com/Autumn-27/norma` (o caminho
-require — com `replace`, o BaaRai não é "known dependency"); apague as linhas
-`BaaRai/Norma` do go.sum antes de re-semear para o go regravar os hashes do
-zip novo (`GOPRIVATE='github.com/BaaRai/*' GOPROXY=off GOSUMDB=off`); o
-`ziphash` NÃO vai pro repo (o go o recalcula). Confira a tag antes de arquivar:
-`git rev-parse vNEW^{commit}` tem que ser o commit do fork — a primeira vez a
-tag ficou no commit pai e o seed veio sem os hooks. Quando o operador der
-WRITE em `BaaRai/*`, `git push origin main --tags` passa a funcionar e o
-semeado continua valendo como offline-fallback.
-
-**Seed no host de dev (Windows):** Docker/CI semeiam via COPY, mas um checkout
-novo roda `go build ./...` VERMELHO até o module cache local ter as entradas —
-copie uma vez por máquina:
-
-```powershell
-$dst = Join-Path (go env GOMODCACHE) 'cache/download/github.com/!baa!rai/!norma/@v'
-New-Item -ItemType Directory -Force $dst | Out-Null
-Copy-Item third_party/normodl/* $dst
-```
-
-(Sem `.ziphash`: o proxy `file://` e o build a partir do zip bastam — verificado
-no reviewer da onda 4; o go recalcula o hash.)
-
-## 9. CVP Defense Access — regras de chave/antrópico (até 15/dez/2026)
-
-Grant individual emitido 13/nov (portal.anthropic.com → Cyber Verification Program). Requisitos que afetam a operação:
-
-- **Chaves API estáticas**: até o cutoff (15/dez) vale no máximo UMA chave, em secret store, sem share/código, **rotacionada ≥ a cada 7 dias**; a partir do cutoff chaves estáticas/long-lived param de acessar o modelo (OAuth p/ superfícies app; WIF p/ workloads onde houver). A ANTHROPIC_API_KEY do engine entra nesse regime — anotar a data da última rotação ao trocar.
-- **MFA anti-phishing** na conta até 15/dez: passkey/chave FIDO2/smartcard (SMS, código de app e magic-link NÃO valem); login via Google/IdP equivalente.
-- Tráfego retento/monitorado (zero-data-retention indisponível p/ individuals) — sem impacto ARTEX.
-- Lembrete armado: automação wif-cvp-1213-reminder (13/dez 09:00 BRT).
