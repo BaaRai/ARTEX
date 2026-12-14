@@ -461,10 +461,14 @@ func rowExists(tx *sql.Tx, table string, id int64) bool {
 // written. json_populate_recordset inserts NULL for an absent key, bypassing the
 // SQL default, and a NOT NULL column then rejects the whole restore.
 var archiveDefaults = map[string]map[string]string{
-	"side_question_sessions": {"memory": `{}`},
+	"side_question_sessions": {"memory": `{}`, "created_at": archiveNow},
 	"side_question_requests": {"context_info": `{}`},
-	"findings":               {"report_state": `"none"`},
+	"findings":               {"report_state": `"none"`, "canary_matched": `false`, "cvss_vector": `""`, "cvss_confirmed": `false`},
 }
+
+// archiveNow stands for a now() column default: the row ages from the restore,
+// as rows that predate migration 0036 age from its deploy.
+const archiveNow = "now()"
 
 // fillArchiveDefaults restores the default of a column an older archive
 // predates, so a restore keeps working across schema additions.
@@ -477,9 +481,13 @@ func fillArchiveDefaults(table string, raw json.RawMessage) (json.RawMessage, er
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		return nil, err
 	}
+	now, _ := json.Marshal(time.Now().UTC())
 	for _, row := range rows {
 		for field, def := range defaults {
 			if len(row[field]) == 0 || string(row[field]) == "null" {
+				if def == archiveNow {
+					def = string(now)
+				}
 				row[field] = json.RawMessage(def)
 			}
 		}

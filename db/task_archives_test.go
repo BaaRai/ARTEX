@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/sidequestion"
+	"github.com/Autumn-27/norma/llm"
 )
 
 type archiveJSONTestRows struct {
@@ -609,6 +612,116 @@ func TestFillArchiveDefaults(t *testing.T) {
 	out, err = fillArchiveDefaults("activity", in)
 	if err != nil || string(out) != string(in) {
 		t.Fatalf("activity changed: %s err=%v", out, err)
+	}
+
+	// NOT NULL columns of migrations 0036/0039/0043 get their defaults too.
+	out, err = fillArchiveDefaults("findings", json.RawMessage(`[{"id":1}]`))
+	for _, want := range []string{`"canary_matched":false`, `"cvss_vector":""`, `"cvss_confirmed":false`} {
+		if err != nil || !strings.Contains(string(out), want) {
+			t.Fatalf("findings default %s missing: %s err=%v", want, out, err)
+		}
+	}
+	out, err = fillArchiveDefaults("side_question_sessions", json.RawMessage(`[{"id":1}]`))
+	var sessions []struct {
+		CreatedAt time.Time `json:"created_at"`
+	}
+	if err != nil || json.Unmarshal(out, &sessions) != nil || time.Since(sessions[0].CreatedAt) > time.Hour {
+		t.Fatalf("side session created_at default missing: %s err=%v", out, err)
+	}
+}
+
+// archiveForRestore archives a paused task, then queues and claims its restore.
+// It returns the job id and the snapshot the restore reads.
+func archiveForRestore(t *testing.T, d *DB, taskID int64) (int64, *TaskArchiveSnapshot) {
+	t.Helper()
+	if err := d.EnsureLLMRecordsTable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.EnsureLLMUsageTable(); err != nil {
+		t.Fatal(err)
+	}
+	job, err := d.QueueTaskArchive(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || claimed == nil || claimed.ID != job.ID {
+		t.Fatalf("archive claim = %+v, %v", claimed, err)
+	}
+	snapshot, err := d.SnapshotTaskArchive(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CompleteTaskArchive(job.ID, snapshot, "/tmp/restore-fixture.tar.zst", "fixture", 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.QueueTaskArchiveRestore(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || claimed == nil || claimed.ID != job.ID {
+		t.Fatalf("restore claim = %+v, %v", claimed, err)
+	}
+	return job.ID, snapshot
+}
+
+// newPausedArchiveTask creates a paused task that is removed when the test ends.
+func newPausedArchiveTask(t *testing.T, d *DB, name string) *Task {
+	t.Helper()
+	task, err := d.CreateTask(name, name, nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, task.ID)
+		_ = d.DeleteTask(task.ID)
+	})
+	if err := d.SetPaused(task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	return task
+}
+
+// An archive written before migrations 0036/0039/0043 has no key for their
+// NOT NULL columns; json_populate_recordset turns the missing key into NULL,
+// so the restore must fill the default instead of failing with 23502.
+func TestRestoreArchiveWithoutNewColumns(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task := newPausedArchiveTask(t, d, "legacy archive columns")
+	if _, err := d.AddFinding(task.ID, 0, "XSS", "legacy finding", "medium", "summary", "evidence", "worker", nil); err != nil {
+		t.Fatal(err)
+	}
+	side := sidequestion.Snapshot{Parent: sidequestion.Parent{TaskID: task.ID, ExplorationID: task.ExplorationID}, RunID: 1, Version: 1, CapturedAt: time.Now().UTC(), Request: llm.CompletionRequest{Messages: []llm.Message{llm.UserText("legacy context")}}}
+	if err := d.SaveSideSnapshot(t.Context(), side); err != nil {
+		t.Fatal(err)
+	}
+	jobID, snapshot := archiveForRestore(t, d, task.ID)
+	strip := func(table string, keys ...string) {
+		t.Helper()
+		var rows []map[string]json.RawMessage
+		if err := json.Unmarshal(snapshot.Tables[table], &rows); err != nil || len(rows) != 1 {
+			t.Fatalf("%s rows = %d, %v", table, len(rows), err)
+		}
+		for _, key := range keys {
+			delete(rows[0], key)
+		}
+		snapshot.Tables[table], _ = json.Marshal(rows)
+	}
+	strip("side_question_sessions", "created_at")
+	strip("findings", "canary_matched", "cvss_vector", "cvss_confirmed")
+	if _, err := d.RestoreTaskArchive(jobID, snapshot, 0); err != nil {
+		t.Fatalf("restore of a pre-0036/0039/0043 archive: %v", err)
+	}
+	var vector string
+	var canary, confirmed bool
+	if err := d.QueryRow(`SELECT cvss_vector,canary_matched,cvss_confirmed FROM findings WHERE task_id=$1`, task.ID).Scan(&vector, &canary, &confirmed); err != nil || vector != "" || canary || confirmed {
+		t.Fatalf("restored finding defaults = %q %v %v, %v", vector, canary, confirmed, err)
+	}
+	var recent bool
+	if err := d.QueryRow(`SELECT created_at > now() - interval '1 hour' FROM side_question_sessions WHERE task_id=$1`, task.ID).Scan(&recent); err != nil || !recent {
+		t.Fatalf("restored side session created_at recent = %v, %v", recent, err)
 	}
 }
 
