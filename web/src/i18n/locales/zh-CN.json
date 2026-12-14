@@ -2946,7 +2946,7 @@
   "Last completed pass: {time}": "上次完成整理：{time}",
   "Configure an available LLM profile to run Dreamer.": "请配置可用的 LLM 以运行 Dreamer。",
   "The last attempt did not complete. It will retry within the normal limits.": "上次尝试未完成，将按常规频率和额度重试。",
-  "View Dreamer candidates": "查看 Dreamer 候选",
+  "View Dreamer candidates": "查看 Dreamer 候选项",
   "Catalog": "模型目录",
   "Deprecated": "即将停用",
   "From API": "API 返回",
@@ -3021,5 +3021,8 @@
   "{count} already present": "已存在 {count} 个",
   "{count} invalid": "{count} 个无效",
   "Company scope updated: {summary}": "公司范围已更新：{summary}",
-  "Assign failed: {error}": "分配失败：{error}"
+  "Assign failed: {error}": "分配失败：{error}",
+  "Assigning…": "正在分配。",
+  "Nothing assigned: {count} invalid rules.": "未分配任何内容：{count} 条规则无效。",
+  "Assign warnings: {list}": "分配警告：{list}"
 }

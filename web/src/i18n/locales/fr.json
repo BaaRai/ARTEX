@@ -3021,5 +3021,8 @@
   "{count} already present": "{count} déjà présents",
   "{count} invalid": "{count} invalides",
   "Company scope updated: {summary}": "Périmètre de l'entreprise mis à jour : {summary}",
-  "Assign failed: {error}": "Échec de l'assignation : {error}"
+  "Assign failed: {error}": "Échec de l'assignation : {error}",
+  "Assigning…": "Attribution…",
+  "Nothing assigned: {count} invalid rules.": "Rien n'a été attribué : {count} règles non valides.",
+  "Assign warnings: {list}": "Avertissements d'attribution : {list}"
 }

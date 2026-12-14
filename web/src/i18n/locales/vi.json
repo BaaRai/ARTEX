@@ -2946,7 +2946,7 @@
   "Last completed pass: {time}": "Lần xử lý hoàn tất gần nhất: {time}",
   "Configure an available LLM profile to run Dreamer.": "Hãy cấu hình một hồ sơ LLM khả dụng để chạy Dreamer.",
   "The last attempt did not complete. It will retry within the normal limits.": "Lần thử gần nhất chưa hoàn tất. Hệ thống sẽ thử lại trong giới hạn thông thường.",
-  "View Dreamer candidates": "Xem nội dung đề xuất của Dreamer",
+  "View Dreamer candidates": "Xem các ứng viên Dreamer",
   "Catalog": "Danh mục",
   "Deprecated": "Sắp ngừng hỗ trợ",
   "From API": "Từ API",
@@ -3021,5 +3021,8 @@
   "{count} already present": "{count} đã có sẵn",
   "{count} invalid": "{count} không hợp lệ",
   "Company scope updated: {summary}": "Đã cập nhật phạm vi công ty: {summary}",
-  "Assign failed: {error}": "Gán thất bại: {error}"
+  "Assign failed: {error}": "Gán thất bại: {error}",
+  "Assigning…": "Đang gán.",
+  "Nothing assigned: {count} invalid rules.": "Không gán được gì: {count} quy tắc không hợp lệ.",
+  "Assign warnings: {list}": "Cảnh báo gán: {list}"
 }

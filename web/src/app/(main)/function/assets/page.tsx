@@ -134,17 +134,18 @@ export default function AssetsPage() {
   const assignable = tab === "root_domain" || tab === "subdomain";
   const [assignOpen, setAssignOpen] = React.useState(false);
   const assignRules = React.useMemo<CompanyScopeRule[]>(() => {
+    if (rowsTab !== tab) return [];
     const seen = new Set<string>();
     const rules: CompanyScopeRule[] = [];
     for (const asset of rows) {
       if (!selected.has(asset.id)) continue;
-      const host = (asset.domain ?? asset.root_domain ?? "").trim().toLowerCase();
+      const host = (asset.root_domain ?? "").trim().toLowerCase();
       if (!host || seen.has(host)) continue;
       seen.add(host);
       rules.push({ kind: "domain", value: host });
     }
     return rules;
-  }, [rows, selected]);
+  }, [rows, selected, rowsTab, tab]);
 
   // company delete
   const {
@@ -1128,7 +1129,7 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
       const errCount = res.invalid ?? 0;
       if (errCount > 0) toast.warning(t("Saved; {count} invalid lines", { count: errCount }));
       else toast.success(t("Scope updated, {count} entries in total", { count: res.added }));
-      showScopeWarnings(res.warnings);
+      showScopeWarnings(res.warnings ?? []);
       setOpen(false);
       onSaved();
     } catch (e) {
@@ -1213,7 +1214,7 @@ function AppendScopeDialog({ company, onSaved }: { company: Company; onSaved: ()
       const errCount = res.invalid ?? 0;
       if (errCount > 0) toast.warning(t("Saved; {count} invalid lines", { count: errCount }));
       else toast.success(t("Appended {count} scopes", { count: res.added }));
-      showScopeWarnings(res.warnings);
+      showScopeWarnings(res.warnings ?? []);
       setOpen(false);
       onSaved();
     } catch (e) {
@@ -1301,10 +1302,18 @@ function AssignToCompanyDialog({
     setSaving(true);
     try {
       const res = await api.addCompanyScope(Number(companyID), rules, reason.trim());
+      if (res.added === 0 && res.invalid > 0) {
+        toast.error(t("Nothing assigned: {count} invalid rules.", { count: res.invalid }));
+        return;
+      }
       const parts = [t("{count} added", { count: res.added })];
       if (res.skipped > 0) parts.push(t("{count} already present", { count: res.skipped }));
       if (res.invalid > 0) parts.push(t("{count} invalid", { count: res.invalid }));
       toast.success(t("Company scope updated: {summary}", { summary: parts.join(", ") }));
+      const warnings = res.warnings ?? [];
+      if (warnings.length) {
+        toast.warning(t("Assign warnings: {list}", { list: warnings.join("; ") }));
+      }
       onOpenChange(false);
       onAssigned();
     } catch (e) {
@@ -1314,8 +1323,13 @@ function AssignToCompanyDialog({
     }
   };
 
+  const handleOpenChange = (o: boolean) => {
+    if (!o && saving) return;
+    onOpenChange(o);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t("Assign to company")}</DialogTitle>
@@ -1374,7 +1388,7 @@ function AssignToCompanyDialog({
             {t("Cancel")}
           </Button>
           <Button onClick={submit} disabled={!canSubmit}>
-            {saving ? t("Assigning.") : t("Assign {count}", { count: rules.length })}
+            {saving ? t("Assigning…") : t("Assign {count}", { count: rules.length })}
           </Button>
         </DialogFooter>
       </DialogContent>

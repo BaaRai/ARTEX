@@ -3021,5 +3021,8 @@
   "{count} already present": "{count} já presentes",
   "{count} invalid": "{count} inválidos",
   "Company scope updated: {summary}": "Escopo da empresa atualizado: {summary}",
-  "Assign failed: {error}": "Falha ao atribuir: {error}"
+  "Assign failed: {error}": "Falha ao atribuir: {error}",
+  "Assigning…": "Atribuindo.",
+  "Nothing assigned: {count} invalid rules.": "Nada atribuído: {count} regras inválidas.",
+  "Assign warnings: {list}": "Avisos de atribuição: {list}"
 }
