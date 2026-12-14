@@ -58,8 +58,14 @@ func startTaskRunnerDown(t *testing.T, s *Server, m *Manager, task *Task) {
 	}
 }
 
+type watchCtxKey struct{}
+
 func TestSandboxWatchAutoResumesWhenRunnerRecovers(t *testing.T) {
 	s, m, _ := newSandboxWatchFixture(t)
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, defaultConcurrencyLimit); err != nil {
+		t.Fatal(err)
+	}
 	task, err := m.CreateTask("watch recovery", "auto resume drill", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -68,8 +74,17 @@ func TestSandboxWatchAutoResumesWhenRunnerRecovers(t *testing.T) {
 
 	startTaskRunnerDown(t, s, m, task)
 
-	// Runner comes back up: a single watchdog tick must resume the task.
+	// Runner comes back up: a single watchdog tick must resume the task, and
+	// its loops run under the server context (side-question publisher and
+	// the rest of what New wires into s.ctx), not the tick's.
+	s.ctx = context.WithValue(s.ctx, watchCtxKey{}, "server")
 	s.sandboxWatchTick(context.Background())
+	s.engine.runtimeMu.Lock()
+	rt := s.engine.runtimes[task.ID]
+	s.engine.runtimeMu.Unlock()
+	if rt == nil || rt.ctx.Value(watchCtxKey{}) != "server" {
+		t.Fatalf("resumed loops do not run under the server context (runtime=%v)", rt != nil)
+	}
 	if s.engine.IsPaused(task.ID) {
 		t.Fatalf("task %s still paused after runner recovery", task.ID)
 	}
@@ -154,6 +169,40 @@ func TestSandboxWatchChurnGuardBlocksResumeStorm(t *testing.T) {
 	s.sandboxWatchTick(context.Background())
 	if !s.engine.IsPaused(task.ID) || s.engine.Started(task.ID) {
 		t.Fatalf("churn guard did not block resume: paused=%v started=%v", s.engine.IsPaused(task.ID), s.engine.Started(task.ID))
+	}
+}
+
+// The watch resumes through admission: at the concurrency limit the task is
+// queued instead of over-admitted, and a task waiting in the FIFO queue is
+// left to queue promotion.
+func TestSandboxWatchResumesThroughAdmission(t *testing.T) {
+	s, m, _ := newSandboxWatchFixture(t)
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(true, 1); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := m.CreateTask("watch slot holder", "holds the only slot", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask("watch admission", "queue behind the limit", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = m.DeleteTask(holder.ID, DeleteTaskOptions{})
+		_, _ = m.DeleteTask(task.ID, DeleteTaskOptions{})
+	}()
+
+	startTaskRunnerDown(t, s, m, task)
+	s.sandboxWatchTick(context.Background())
+	if s.engine.Started(task.ID) || !task.lifecycleSnapshot().Queued {
+		t.Fatalf("watch bypassed the concurrency limit: started=%v queued=%v", s.engine.Started(task.ID), task.lifecycleSnapshot().Queued)
+	}
+	s.engine.markSandboxAutoPaused(task.ID)
+	s.sandboxWatchTick(context.Background())
+	if s.engine.Started(task.ID) || !task.lifecycleSnapshot().Queued || !s.engine.IsPaused(task.ID) {
+		t.Fatalf("watch started a queued task: started=%v queued=%v", s.engine.Started(task.ID), task.lifecycleSnapshot().Queued)
 	}
 }
 

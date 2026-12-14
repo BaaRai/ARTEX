@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -111,6 +112,9 @@ func (s *Server) sandboxWatchTick(ctx context.Context) {
 		switch {
 		case isTerminalStatus(lifecycle.Status):
 			s.engine.clearSandboxAutoPaused(taskID)
+		case lifecycle.Queued:
+			// The admission queue owns it: FIFO promotion starts it within the
+			// concurrency limit (a later stale mark clears once it runs).
 		case lifecycle.Paused:
 			// Persisted operator/orchestrator pause wins over runner state:
 			// never auto-resume it. Keep the mark so a later manual resume can
@@ -120,13 +124,14 @@ func (s *Server) sandboxWatchTick(ctx context.Context) {
 		case s.sandboxWatchChurnBlocked(taskID, now):
 			// Runner flapping: hold off until the churn window drains.
 		default:
-			if !s.engine.Started(taskID) {
-				s.engine.Run(ctx, t)
-				if !s.engine.Started(taskID) {
-					continue // health regressed mid-resume: Run re-paused + re-marked
-				}
+			queued, err := s.sandboxWatchAdmit(t)
+			if err != nil {
+				log.Printf("[sandbox] runner recovered: task %s not resumed: %v", taskID, err)
+				continue
 			}
-			s.engine.Resume(t)
+			if !queued && !s.engine.Started(taskID) {
+				continue // health regressed mid-resume: Run re-marked the task
+			}
 			s.recordSandboxAutoResume(taskID, now)
 			s.engine.clearSandboxAutoPaused(taskID)
 			log.Printf("[sandbox] runner recovered: auto-resumed task %s", taskID)
@@ -138,6 +143,20 @@ func (s *Server) sandboxWatchTick(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// sandboxWatchAdmit resumes a task the runner outage paused through the normal
+// admission path (FIFO queue, concurrency limit, paused-time credit, s.ctx).
+// The task state is re-read under concMu, which every pause and admission
+// holds: a pause or queueing that lands after the tick read the task wins.
+func (s *Server) sandboxWatchAdmit(t *Task) (queued bool, err error) {
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	lifecycle := t.lifecycleSnapshot()
+	if _, marked := s.engine.sandboxAutoPausedTasks()[t.ID]; !marked || lifecycle.Paused || lifecycle.Queued {
+		return false, errors.New("paused, queued or resumed meanwhile")
+	}
+	return s.admitTaskLocked(t, "resume", false, true)
 }
 
 // recordSandboxAutoResume appends a watchdog-resume stamp for the task,
