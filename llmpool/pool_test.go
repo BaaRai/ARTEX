@@ -199,6 +199,84 @@ func TestNoFailoverAfterEmit(t *testing.T) {
 	}
 }
 
+// An Anthropic-format stream can accept the request, send message_start and then
+// end with an error event (overloaded_error) before any content. message_start
+// carries no output, so the request still fails over, the caller sees exactly
+// one message_start (the backup's), and the failed profile's health is recorded.
+func TestFailoverOnErrorAfterMessageStart(t *testing.T) {
+	a := &fakeProv{
+		name:   "a",
+		events: [][]llm.StreamEvent{{{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 100}}}},
+		errs:   []error{errors.New("anthropic: Overloaded")},
+	}
+	b := &fakeProv{name: "b", events: [][]llm.StreamEvent{{
+		{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 7}},
+		{Type: llm.SETextDelta, Text: "hello"},
+	}}}
+	reg := NewRegistry(nil, nil)
+	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, reg)
+
+	var starts []llm.Usage
+	var text strings.Builder
+	for ev, err := range p.Stream(context.Background(), llm.CompletionRequest{}) {
+		if err != nil {
+			t.Fatalf("stream error = %v, want a failover to b", err)
+		}
+		switch ev.Type {
+		case llm.SEMessageStart:
+			starts = append(starts, ev.Usage)
+		case llm.SETextDelta:
+			text.WriteString(ev.Text)
+		}
+	}
+	if text.String() != "hello" || b.calls != 1 {
+		t.Fatalf("text = %q, backup calls = %d; want %q from one backup call", text.String(), b.calls, "hello")
+	}
+	if len(starts) != 1 || starts[0].InputTokens != 7 {
+		t.Fatalf("message_start events = %+v, want only the backup's", starts)
+	}
+	if st := reg.Get(1); st.Fails != 1 || st.LastError == "" {
+		t.Fatalf("profile a state = %+v, want one recorded transient failure", st)
+	}
+}
+
+// A held message_start is still delivered when the member's stream ends with a
+// non-failover error or ends with no content at all.
+func TestHeldMessageStartIsDelivered(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err     error
+		wantErr bool
+	}{
+		"non-failover error": {err: fmt.Errorf("anthropic: status 400: bad request"), wantErr: true},
+		"clean finish":       {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := &fakeProv{
+				name:   "a",
+				events: [][]llm.StreamEvent{{{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 3}}}},
+				errs:   []error{tc.err},
+			}
+			b := okProv("b", "x")
+			p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, NewRegistry(nil, nil))
+			var types []llm.StreamEventType
+			var gotErr error
+			for ev, err := range p.Stream(context.Background(), llm.CompletionRequest{}) {
+				if err != nil {
+					gotErr = err
+					break
+				}
+				types = append(types, ev.Type)
+			}
+			if (gotErr != nil) != tc.wantErr || b.calls != 0 {
+				t.Fatalf("err = %v, backup calls = %d", gotErr, b.calls)
+			}
+			if len(types) == 0 || types[0] != llm.SEMessageStart {
+				t.Fatalf("events = %v, want message_start first", types)
+			}
+		})
+	}
+}
+
 // Cancelling a task must not burn a backup key, and must not be diagnosed as an
 // LLM fault.
 func TestNoFailoverOnCancel(t *testing.T) {

@@ -15,6 +15,8 @@ import (
 
 const maxBatchControlIDs = 100
 
+var errLocalPauseIncomplete = errors.New("local pause is incomplete; retry pause before resuming")
+
 type taskControlResult struct {
 	ID     string `json:"id"`
 	Paused bool   `json:"paused"`
@@ -115,7 +117,7 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		if isTerminalStatus(lifecycle.Status) {
 			return out, fmt.Errorf("cannot pause a task in a terminal state")
 		}
-		if lifecycle.Paused {
+		if lifecycle.Paused && !t.localPauseIncomplete {
 			return out, fmt.Errorf("task is already paused")
 		}
 		wasQueued := lifecycle.Queued
@@ -123,23 +125,32 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		if pauseCause == nil {
 			pauseCause = agent.AbortPausedByUser
 		}
-		s.engine.Pause(t.ID, pauseCause)
-		if err := s.m.ApplyTaskPause(t.ID); err != nil {
-			// A safety pause must remain fail-closed if persistence fails. The
-			// operator can retry pause or explicitly resume after recovery.
-			if !wasEnginePaused && !wasQueued && !errors.Is(pauseCause, agent.AbortSandboxUnavailable) {
+		cleanupErr := s.engine.pause(t.ID, pauseCause)
+		if cleanupErr != nil {
+			t.localPauseIncomplete = true
+		}
+		var persistErr error
+		if !lifecycle.Paused {
+			persistErr = s.m.ApplyTaskPause(t.ID)
+		}
+		if persistErr != nil {
+			// A failed local cleanup keeps the pause in place until a retry
+			// succeeds. A sandbox safety pause also keeps its engine barrier.
+			if !t.localPauseIncomplete && !wasEnginePaused && !wasQueued && !errors.Is(pauseCause, agent.AbortSandboxUnavailable) {
 				s.engine.Resume(t)
 			}
-			if errors.Is(pauseCause, agent.AbortSandboxUnavailable) {
+			if t.localPauseIncomplete || errors.Is(pauseCause, agent.AbortSandboxUnavailable) {
 				s.cancelTaskChat(t.ID, pauseCause)
 			}
-			return out, err
+			return out, errors.Join(persistErr, cleanupErr)
 		}
-		// Main Agent is independently cancellable. Only cancel its current turn
-		// after the persistent pause commits, so a failed control request is fully
-		// compensated and does not lose an otherwise valid conversation turn.
+		// The pause is persisted. Cancel the independent chat turn as well.
 		s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
 		out.Paused, out.Status = true, "paused"
+		if cleanupErr != nil {
+			return out, fmt.Errorf("task paused; retry pause to finish local process cleanup: %w", cleanupErr)
+		}
+		t.localPauseIncomplete = false
 		go s.reconcileConcurrency()
 	case "resume":
 		// Admission lifts the pause through Engine.Resume, or keeps it as the
@@ -174,6 +185,9 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		lifecycle := t.lifecycleSnapshot()
 		if isTerminalStatus(lifecycle.Status) {
 			return out, fmt.Errorf("a terminal task cannot resume planning")
+		}
+		if t.localPauseIncomplete {
+			return out, errLocalPauseIncomplete
 		}
 		if lifecycle.Paused {
 			return out, fmt.Errorf("task was paused meanwhile, resume it instead")
