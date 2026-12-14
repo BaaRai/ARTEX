@@ -441,7 +441,6 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 						}
 					}
 				}
-				}
 			}
 		}
 		return out

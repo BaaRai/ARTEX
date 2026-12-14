@@ -124,7 +124,7 @@ spec:
       message: no environment from Secrets or other objects, host ports or block devices
     # The worker's environment is exactly workerBaseEnv's, in its order, with
     # these values: nothing can preload code or move the Python caches.
-    - expression: "!variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.workerEnv.map(p, p[0]) && variables.c.env.all(e, has(e.value) && variables.workerEnv.exists(p, p[0] == e.name && e.value.matches(p[1]))))"
+    - expression: "!variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.workerEnv.map(p, p[0]) && variables.c.env.all(e, variables.workerEnv.exists(p, p[0] == e.name && (has(e.value) ? e.value : '').matches(p[1]))))"
       message: the worker has exactly the environment the runner sets (PATH, HOME, LANG, TERM, the Python settings and the task proxy address)
     # The egress proxy's environment is exactly proxyPodObj's, in its order:
     # nothing can switch off its checks or preload code. The task ID must be
