@@ -51,7 +51,7 @@ func (d *DB) ListDecisionLedger(taskID string, limit, offset int) ([]DecisionLed
 		return nil, err
 	}
 	defer rows.Close()
-	var out []DecisionLedger
+	out := []DecisionLedger{} // an empty ledger is [] in the API, not null
 	for rows.Next() {
 		var r DecisionLedger
 		if err := rows.Scan(

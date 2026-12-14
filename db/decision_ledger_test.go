@@ -83,6 +83,10 @@ func TestDecisionLedgerCapturesResolution(t *testing.T) {
 	if len(other) != 0 {
 		t.Fatalf("filter by foreign task returned %d rows, want 0", len(other))
 	}
+	// GET /api/intercept/decisions encodes this slice: empty is [], not null.
+	if b, _ := json.Marshal(other); string(b) != "[]" {
+		t.Fatalf("empty ledger encodes as %s, want []", b)
+	}
 }
 
 func TestDecisionLedgerIgnoresUpdatesAfterResolution(t *testing.T) {
