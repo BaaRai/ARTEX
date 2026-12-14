@@ -306,7 +306,7 @@ func canaryVerdict(matched bool) string {
 }
 
 // cvssMarkdownLine renders the optional CVSS v3.1 export line
-// "- **CVSS**: <canonical vector> (<base score>[, confirmed])" ÔÇö present only
+// "- **CVSS**: <canonical vector> (<base score>[, confirmed])" — present only
 // when the finding has a scored vector; empty string otherwise.
 func cvssMarkdownLine(f *db.DBFinding) string {
 	if f.CvssVector == "" || f.CvssScore == nil {

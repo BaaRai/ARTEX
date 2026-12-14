@@ -32,7 +32,7 @@ var sharedBrowserStaleLockFiles = []string{
 //     (and <scope> relative to rootFD via openat), so a planted symlink at
 //     <root> or <scope> is rejected with ELOOP before any fchown or unlinkat.
 //   - Ownership is changed only via fchown on the verified directory descriptor
-//     ÔÇö never via filepath.Walk over executor-owned children, which would allow
+//     — never via filepath.Walk over executor-owned children, which would allow
 //     an intermediate-component symlink swap race into root-only paths.
 //   - Stale Chromium lock files are removed via unlinkat on scopeFD.
 func prepareSharedBrowserProfileDir(root, scope string, priv Executor) (string, error) {

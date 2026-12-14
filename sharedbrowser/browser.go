@@ -32,7 +32,7 @@ import (
 //
 // Now ARTEX launches one persistent Chromium itself and points every browser MCP
 // at it over CDP (--cdp-endpoint). The operator watches the same browser live in
-// the web UI (Function ÔåÆ Browser), can take over to solve a CAPTCHA or sign in,
+// the web UI (Function → Browser), can take over to solve a CAPTCHA or sign in,
 // and hands it back; the agent continues in the same tab with the same cookies.
 //
 // Security & policy:
@@ -52,7 +52,7 @@ import (
 //     (--disable-blink-features=AutomationControlled or HeadlessChrome UA
 //     rewriting). Human verification challenges are detected and handed off to
 //     the operator via ask_operator. The single exception (onda 8 D4): a
-//     --user-agent carrying the task's ASSESSMENT identity on task-N scopes ÔÇö
+//     --user-agent carrying the task's ASSESSMENT identity on task-N scopes —
 //     engagement face, not stealth rewriting.
 
 const (
@@ -171,7 +171,7 @@ type Browser struct {
 	lastErr      string
 
 	pages    map[string]*Page
-	sessions map[string]string // target id ÔåÆ flatten session id
+	sessions map[string]string // target id → flatten session id
 	viewed   string            // target id of the page the live view shows
 	pinned   bool              // the operator picked the viewed tab; do not follow the agent
 	castSess string            // session id the screencast runs on
@@ -183,8 +183,8 @@ type Browser struct {
 	operator      bool
 	operatorSince time.Time
 	lease         sbLease
-	acks          map[string]time.Time // holder ÔåÆ time of its last ask_operator call
-	captcha       map[string]sbCaptcha // target id ÔåÆ detected human check
+	acks          map[string]time.Time // holder → time of its last ask_operator call
+	captcha       map[string]sbCaptcha // target id → detected human check
 }
 
 func New(parent context.Context, cfg Config) *Browser {
@@ -327,7 +327,7 @@ func findChromium() (string, error) {
 //     SPKI pin (--ignore-certificate-errors-spki-list) when caSPKI is non-empty.
 //   - Never passes anti-bot stealth flags (--disable-blink-features=AutomationControlled
 //     or --user-agent HeadlessChrome rewriting). The sole --user-agent it may emit is
-//     the task's assessment identity (onda 8 D4) ÔÇö engagement face, not stealth.
+//     the task's assessment identity (onda 8 D4) — engagement face, not stealth.
 func sharedBrowserArgs(profileDir, proxy, caSPKI, goos, identityUA string) []string {
 	args := []string{
 		"--headless=new", // a container has no display; the live view uses screencasts
@@ -1208,7 +1208,7 @@ func (b *Browser) AgentGate(ctx context.Context, holder, label, tool string) str
 		return "" // the operator was asked after the check appeared
 	}
 	return fmt.Sprintf("A human check (%s) is on the page %s. Do not try to solve, click through or bypass it. "+
-		"Call ask_operator now with a short question such as \"Please solve the %s in the shared browser (Function ÔåÆ Browser), then reply 'done'\" "+
+		"Call ask_operator now with a short question such as \"Please solve the %s in the shared browser (Function → Browser), then reply 'done'\" "+
 		"and attach a browser screenshot. The operator completes it in the same browser you are driving; after their reply, take a new snapshot and continue. "+
 		"Reading tools (snapshot, screenshot, console, network) still work.", kind, url, kind)
 }
@@ -1254,7 +1254,7 @@ func (b *Browser) UsedRecentlyBy(holder string) bool {
 }
 
 // browserToolIsReadOnly lists the Playwright MCP tools that only observe. Anything
-// else (click, type, navigate, evaluate, run_code, file upload, ÔÇª) acts on the page.
+// else (click, type, navigate, evaluate, run_code, file upload, …) acts on the page.
 func browserToolIsReadOnly(tool string) bool {
 	name := tool
 	if i := strings.LastIndex(name, "__"); i >= 0 {
@@ -1284,7 +1284,7 @@ var captchaFrameHosts = []struct {
 }
 
 // humanCheckWording is the wording of human-verification interstitials.
-var humanCheckWording = regexp.MustCompile(`(?i)verify (that )?you('| a)re (a )?human|i('|ÔÇÖ)?m not a robot|are you a robot|complete the security check|press (&|and) hold|checking (if the site connection is secure|your browser)|our systems have detected unusual traffic|please solve the challenge`)
+var humanCheckWording = regexp.MustCompile(`(?i)verify (that )?you('| a)re (a )?human|i('|’)?m not a robot|are you a robot|complete the security check|press (&|and) hold|checking (if the site connection is secure|your browser)|our systems have detected unusual traffic|please solve the challenge`)
 
 // classifyHumanCheck names the human check a page shows, or "" for none. frames
 // are the page's frame URLs; widget is a CAPTCHA kind the DOM probe found; text is

@@ -323,17 +323,17 @@ func TestSharedBrowserConfigurableOperatorLockTimeout(t *testing.T) {
 func TestAgentGateLeaseAndOperator(t *testing.T) {
 	ctx := context.Background()
 	b := fakeRunning()
-	if r := b.AgentGate(ctx, "t1/i1", "task 1 ┬À intent 1", "browser_click"); r != "" {
+	if r := b.AgentGate(ctx, "t1/i1", "task 1 · intent 1", "browser_click"); r != "" {
 		t.Fatalf("first run should get the browser: %s", r)
 	}
-	if r := b.AgentGate(ctx, "t1/i2", "task 1 ┬À intent 2", "browser_snapshot"); !strings.Contains(r, "in use by another agent run") {
+	if r := b.AgentGate(ctx, "t1/i2", "task 1 · intent 2", "browser_snapshot"); !strings.Contains(r, "in use by another agent run") {
 		t.Fatalf("second run must be told the browser is busy, got %q", r)
 	}
 	// The lease expires after the idle window.
 	b.mu.Lock()
 	b.lease.last = time.Now().Add(-2 * sharedBrowserLeaseIdle)
 	b.mu.Unlock()
-	if r := b.AgentGate(ctx, "t1/i2", "task 1 ┬À intent 2", "browser_click"); r != "" {
+	if r := b.AgentGate(ctx, "t1/i2", "task 1 · intent 2", "browser_click"); r != "" {
 		t.Fatalf("idle lease should pass to the next run: %s", r)
 	}
 	// A finished run releases the lease at once.
@@ -569,8 +569,8 @@ func TestPrepareSharedBrowserProfileDirRefusesSymlink(t *testing.T) {
 	}
 }
 
-// Onda 8 T4 ÔÇö the shared browser carries the task's session face when the
-// engagement owns the scope: identityUA feeds --user-agent, and scopeÔåÆtask
+// Onda 8 T4 — the shared browser carries the task's session face when the
+// engagement owns the scope: identityUA feeds --user-agent, and scope→task
 // resolution is a pure lookup (session scopes get nothing). Empty identity
 // keeps the pre-onda-8 args byte-identical (the hardening pin above).
 func TestSharedBrowserArgsCarriesIdentityUA(t *testing.T) {

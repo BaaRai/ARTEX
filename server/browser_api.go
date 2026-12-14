@@ -13,7 +13,7 @@ import (
 	"github.com/Autumn-27/artex/sharedbrowser"
 )
 
-// Shared browser API (Function ÔåÆ Browser in the web UI).
+// Shared browser API (Function → Browser in the web UI).
 //
 //	GET  /api/browser/status   state: running, tabs, who drives it, CAPTCHA seen
 //	GET  /api/browser/stream   SSE: status and JPEG frame events of the viewed tab
