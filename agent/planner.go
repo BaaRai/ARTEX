@@ -52,6 +52,11 @@ type Planner struct {
 	// rendered system prompt. The server renders the text from outcome records.
 	lessonsBlock string
 
+	// assessmentBlock is the operator-provided F9 guidance, already rendered
+	// (with its own heading) by db.Assessment.Brief(). Empty = off. Plan()
+	// appends it to the system body as operator text, outside any data envelope.
+	assessmentBlock string
+
 	// egressDenials reports the hosts the sandbox egress proxy refused (nil = off).
 	egressDenials func(taskID int64) []EgressDeniedHost
 
@@ -124,6 +129,17 @@ func (p *Planner) SetConstraintInject(fn func() bool) { p.injectConstraints = fn
 // frames it as data. The server renders it from outcome records; it is never
 // editable through the prompt UI.
 func (p *Planner) SetLessonsBlock(block string) { p.lessonsBlock = block }
+
+// SetAssessmentBlock sets the operator-provided F9 guidance (rendered by
+// db.Assessment.Brief). Empty disables it.
+func (p *Planner) SetAssessmentBlock(block string) { p.assessmentBlock = block }
+
+// AssessmentBlock reports the guidance currently attached ("" = off).
+func (p *Planner) AssessmentBlock() string { return p.assessmentBlock }
+
+// RunDir returns the per-task run directory Plan() uses for this task, so
+// server-side wiring (TAREFA.md) lands on the path the planner sees.
+func (p *Planner) RunDir(taskID int64) string { return ensureRunDir(p.workDir, taskID, 0) }
 
 // wantConstraints reports whether constraint injection is enabled (default yes).
 func (p *Planner) wantConstraints() bool { return p.injectConstraints == nil || p.injectConstraints() }
@@ -663,6 +679,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystem(goal, p.workDir, taskDir)
+	if p.assessmentBlock != "" {
+		sysBody += "\n\n" + p.assessmentBlock // operator guidance (F9): not data, so no envelope; Brief() carries its heading
+	}
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)
