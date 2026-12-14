@@ -12,10 +12,10 @@ func TestPatchFindingCVSS(t *testing.T) {
 	base := fmt.Sprintf("/api/exploration/findings/%d/cvss", f.FindingID)
 
 	var out struct {
-		ID            string   `json:"id"`
-		CvssVector    string   `json:"cvss_vector"`
-		CvssScore     float64  `json:"cvss_score"`
-		CvssConfirmed bool     `json:"cvss_confirmed"`
+		ID            string  `json:"id"`
+		CvssVector    string  `json:"cvss_vector"`
+		CvssScore     float64 `json:"cvss_score"`
+		CvssConfirmed bool    `json:"cvss_confirmed"`
 	}
 
 	// 200: valid vector is scored, recorded, returned canonical (prefix stripped).

@@ -15,10 +15,10 @@ import (
 // exports SARIF-valid: ruleId stays unique per finding class and the raw slug
 // remains visible downstream (the finding's vulnclass is unchanged in the DB).
 type CWERef struct {
-	ID    string // "CWE-79" or "ARTX-http-verb-clash"
-	Name  string // canonical CWE name; "" for fallback refs
+	ID     string // "CWE-79" or "ARTX-http-verb-clash"
+	Name   string // canonical CWE name; "" for fallback refs
 	Source string // "table" | "pack" | "fallback"
-	URL   string // cwe.mitre.org definition URL; "" when the source has none
+	URL    string // cwe.mitre.org definition URL; "" when the source has none
 }
 
 // ResolveCWE is the resolver callback contract SARIF takes: (ref, true) means

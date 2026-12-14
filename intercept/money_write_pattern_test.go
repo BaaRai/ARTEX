@@ -77,7 +77,7 @@ func TestMoneyWritePattern(t *testing.T) {
 		},
 		{
 			name: "python requests.put asks",
-			cmd: "python3 - <<'PY'\nimport requests\nr = requests.put('https://bet065.bet/api/cashier/refund', json={'id': 7}, headers={'Authorization': 'Bearer T'})\nprint(r.status_code)\nPY",
+			cmd:  "python3 - <<'PY'\nimport requests\nr = requests.put('https://bet065.bet/api/cashier/refund', json={'id': 7}, headers={'Authorization': 'Bearer T'})\nprint(r.status_code)\nPY",
 			want: true,
 		},
 		{
@@ -112,7 +112,7 @@ func TestMoneyWritePattern(t *testing.T) {
 		},
 		{
 			name: "write flag on a different plain line stays silent",
-			cmd: "curl -sS -o /tmp/l.json -d '{\"email\":\"a@test.local\",\"password\":\"x\"}' 'https://bet065.bet/auth/login'\nsleep 1\ncurl -sS 'https://bet065.bet/api/v1/wallet/balance' -H 'Authorization: Bearer T'",
+			cmd:  "curl -sS -o /tmp/l.json -d '{\"email\":\"a@test.local\",\"password\":\"x\"}' 'https://bet065.bet/auth/login'\nsleep 1\ncurl -sS 'https://bet065.bet/api/v1/wallet/balance' -H 'Authorization: Bearer T'",
 			want: false,
 		},
 		{

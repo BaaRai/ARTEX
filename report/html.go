@@ -64,21 +64,21 @@ p.empty { color: #666; font-style: italic; }
 `))
 
 type htmlFindingCard struct {
-	SevClass    string
-	Severity    string
-	Title       string
-	CVSSLine    string
-	VulnClass   string
-	Task        string
-	URLs        []string
-	Summary     string
-	Evidence    string
-	Status      string
-	ReportState string
+	SevClass     string
+	Severity     string
+	Title        string
+	CVSSLine     string
+	VulnClass    string
+	Task         string
+	URLs         []string
+	Summary      string
+	Evidence     string
+	Status       string
+	ReportState  string
 	Verification string
-	PoE         int
-	Canary      string
-	Worker      string
+	PoE          int
+	Canary       string
+	Worker       string
 }
 
 func sevChipClass(severity string) string {

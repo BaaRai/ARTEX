@@ -506,10 +506,7 @@ export function FindingsTable({
                             <code className="rounded bg-muted px-1.5 py-0.5 font-mono">{f.cvss_score.toFixed(1)}</code>
                           )}
                           {f.cvss_env_score !== undefined && (
-                            <code
-                              className="rounded bg-muted px-1.5 py-0.5 font-mono"
-                              title={t("Environmental score")}
-                            >
+                            <code className="rounded bg-muted px-1.5 py-0.5 font-mono" title={t("Environmental score")}>
                               ENV {f.cvss_env_score.toFixed(1)}
                             </code>
                           )}

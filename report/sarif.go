@@ -36,9 +36,9 @@ func FindingsSARIF(findings []*db.DBFinding, resolve ResolveCWE, now time.Time) 
 	}
 
 	type ruleRef struct {
-		id   string
-		idx  int
-		obj  map[string]any
+		id  string
+		idx int
+		obj map[string]any
 	}
 	var rules []map[string]any
 	ruleIdx := map[string]int{}

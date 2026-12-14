@@ -1,10 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2702,19 +2702,19 @@ func (s *Server) getFinding(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, dto)
 }
 
-// findingsExport exports the Findings page's vulnerabilities.
-//
-//	scope   = filtered (keep the page filters) | all (everything) | selected (checked ids)
-//	format  = md-single (one combined .md) | md-zip (one .md per vulnerability, zipped)
-	//	          | csv | json | sarif (SARIF 2.1.0 log, CWE-mapped rules)
-	//	          | html (self-contained zero-JS page) | pdf (A4 portrait via gofpdf)
-//	ids     = comma-separated finding ids (required when scope=selected)
-//	Filter params severity/status/report_state/vulnclass/task_id/q/sort match the list endpoint (used when scope=filtered).
 // cweResolver maps finding classes to CWEs for SARIF export. The knowledge
 // pack loads lazily on first use; if it ever fails to load the resolver
 // degrades to table + ARTX-<slug> fallbacks (exports never break).
 var cweResolver = report.DefaultCWEResolver().Callback()
 
+// findingsExport exports the Findings page's vulnerabilities.
+//
+//	scope   = filtered (keep the page filters) | all (everything) | selected (checked ids)
+//	format  = md-single (one combined .md) | md-zip (one .md per vulnerability, zipped)
+//	          | csv | json | sarif (SARIF 2.1.0 log, CWE-mapped rules)
+//	          | html (self-contained zero-JS page) | pdf (A4 portrait via gofpdf)
+//	ids     = comma-separated finding ids (required when scope=selected)
+//	Filter params severity/status/report_state/vulnclass/task_id/q/sort match the list endpoint (used when scope=filtered).
 func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	scope := q.Get("scope")

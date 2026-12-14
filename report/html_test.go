@@ -20,7 +20,7 @@ func exportFixtures() []*db.DBFinding {
 		},
 		{ID: 23, Severity: "high", VulnClass: "sqli", Name: "SQLi admin", CvssVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", CvssScore: &f98,
 			TrafficBindings: []db.FindingTrafficBinding{{Snapshot: db.TrafficEvidenceSnapshot{URL: "https://victim.tld/q"}}},
-			CreatedAt: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)},
+			CreatedAt:       time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)},
 	}
 }
 
