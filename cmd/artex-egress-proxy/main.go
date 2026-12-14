@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Autumn-27/artex/sandbox"
 )
@@ -61,6 +62,15 @@ func main() {
 		log.Fatalf("[egress-proxy] invalid deny policy: %v", err)
 	}
 	proxy := sandbox.NewEgressProxy(policy)
+	if enabled, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("ARTEX_SOCKS_UDP_ENABLED"))); enabled {
+		proxy.UDPEnabled = true
+		proxy.UDPBounds = sandbox.UDPRelayConfig{
+			MaxDatagrams:  envInt("ARTEX_SOCKS_UDP_MAX_DATAGRAMS", 10000),
+			MaxBytes:      int64(envInt("ARTEX_SOCKS_UDP_MAX_BYTES", 32<<20)),
+			IdleTimeout:   30 * time.Second,
+			MaxConcurrent: 4,
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

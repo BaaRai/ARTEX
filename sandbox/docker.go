@@ -65,6 +65,9 @@ type DockerConfig struct {
 	// The worker runs as uid 10001, so it needs this supplementary group to open
 	// the device. 0 adds no group.
 	WorkerKVMGID int
+	// UDPEgress enables SOCKS5 UDP ASSOCIATE on the per-task egress proxy.
+	// Default false; toggling it recreates the proxy.
+	UDPEgress bool
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -1085,6 +1088,25 @@ func scopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
 	return b.String()
 }
 
+// proxyFingerprint is the proxy recreate trigger: the scope fingerprint plus
+// the UDP egress flag. With UDP off it equals scopeFingerprint exactly.
+func proxyFingerprint(domains, cidrs []string, deny []DenyRule, udpEgress bool) string {
+	fingerprint := scopeFingerprint(domains, cidrs, deny)
+	if udpEgress {
+		fingerprint += "|udp"
+	}
+	return fingerprint
+}
+
+// withUDPEnv appends the UDP flag to the egress proxy environment only when
+// enabled, so the disabled spec stays byte-identical to the pre-feature form.
+func withUDPEnv(env []string, udpEgress bool) []string {
+	if udpEgress {
+		env = append(env, "ARTEX_SOCKS_UDP_ENABLED=1")
+	}
+	return env
+}
+
 func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*taskContainers, error) {
 	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil)
 }
@@ -1145,7 +1167,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// Capture off keeps the fingerprint of before, so the proxy of a task
 	// that never turns capture on is not recreated. A new capture token (the
 	// panel restarted) recreates a chained proxy, which holds the old one.
-	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+	sh := proxyFingerprint(scopeDomains, scopeCIDRs, denyRules, b.cfg.UDPEgress)
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
@@ -1246,7 +1268,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
-			"Env":   proxyEnv,
+			"Env":   withUDPEnv(proxyEnv, b.cfg.UDPEgress),
 			"Labels": map[string]string{
 				LabelTask:      taskID,
 				LabelComponent: ComponentProxy,

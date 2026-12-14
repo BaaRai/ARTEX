@@ -83,7 +83,9 @@ func buildBackend() (sandbox.Backend, error) {
 		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
 			sock = strings.TrimPrefix(dh, "unix://")
 		}
-		log.Printf("[runner] backend=docker socket=%s", sock)
+		// Same truthiness as ARTEX_SOCKS_UDP_ENABLED in the egress proxy.
+		udpEgress, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv(sandbox.EnvSandboxUDPEgress)))
+		log.Printf("[runner] backend=docker socket=%s udp_egress=%t", sock, udpEgress)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			SocketPath:        sock,
 			MCPProfiles:       profiles,
@@ -102,6 +104,7 @@ func buildBackend() (sandbox.Backend, error) {
 			WorkerKVMGID:      envInt("ARTEX_WORKER_KVM_GID"),
 			CaptureUpstream:   strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)),
 			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
+			UDPEgress:         udpEgress,
 		}), nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()
