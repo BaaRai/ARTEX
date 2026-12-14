@@ -2943,5 +2943,8 @@
   "Last completed pass: {time}": "Lần xử lý hoàn tất gần nhất: {time}",
   "Configure an available LLM profile to run Dreamer.": "Hãy cấu hình một hồ sơ LLM khả dụng để chạy Dreamer.",
   "The last attempt did not complete. It will retry within the normal limits.": "Lần thử gần nhất chưa hoàn tất. Hệ thống sẽ thử lại trong giới hạn thông thường.",
-  "View Dreamer candidates": "Xem nội dung đề xuất của Dreamer"
+  "View Dreamer candidates": "Xem nội dung đề xuất của Dreamer",
+  "Also allow this target for the task's egress": "Đồng thời cho phép mục tiêu này trong egress của tác vụ",
+  "The target was approved, but its egress grant could not be written.": "Mục tiêu đã được duyệt, nhưng quyền egress không được ghi.",
+  "Approved, but {count} egress grant(s) could not be written.": "Đã duyệt, nhưng {count} quyền egress không được ghi."
 }

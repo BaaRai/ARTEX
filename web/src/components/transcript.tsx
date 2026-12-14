@@ -27,6 +27,7 @@ import { ApprovalDetail } from "@/components/approval-records";
 import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { intlLocale, t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
@@ -203,6 +204,8 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
   const { detail, expanded } = state;
   const { pending, decided, statusError, retry } = state.approval;
   const deciding = state.requests.decide.pending;
+  const [allowEgress, setAllowEgress] = React.useState(false);
+  const egressID = React.useId();
   // Stable: ApprovalDetail reloads whenever onResolved changes.
   const onResolved = React.useCallback((decision: InterceptDecision) => dispatch({ type: "decided", decision }), []);
 
@@ -252,9 +255,10 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
     if (step.inherited || !pendingId || deciding) return;
     dispatch({ type: "request/started", key: "decide" });
     try {
-      await api.interceptDecide(pendingId, decision);
+      const res = await api.interceptDecide(pendingId, decision, decision === "allowed" && allowEgress);
       dispatch({ type: "decided", decision });
-      toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
+      if (res.egress_error) toast.error(t("The target was approved, but its egress grant could not be written."));
+      else toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
     } catch (e) {
       toast.error((e as Error).message);
       // 409: the request was already decided, possibly by the system. Reload
@@ -327,6 +331,17 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
           </div>
         )}
       </div>
+      {!step.inherited && !decided && pending?.decision_source === "target" && pending.task_id ? (
+        <div className="mt-2 flex items-start gap-2 text-muted-foreground">
+          <Checkbox
+            id={egressID}
+            checked={allowEgress}
+            disabled={deciding || !pendingId}
+            onCheckedChange={(value) => setAllowEgress(value === true)}
+          />
+          <label htmlFor={egressID}>{t("Also allow this target for the task's egress")}</label>
+        </div>
+      ) : null}
       {pendingId ? (
         <Collapsible
           open={expanded}

@@ -361,20 +361,36 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
   );
 }
 
-type Decide = (id: number, decision: "allowed" | "denied") => Promise<void>;
+type Decide = (id: number, decision: "allowed" | "denied", allowEgress?: boolean) => Promise<void>;
 
 function DecisionActions({ row, busy, decide }: { row: InterceptApprovalRow; busy: boolean; decide: Decide }) {
+  const [allowEgress, setAllowEgress] = React.useState(false);
+  const egressID = React.useId();
   if (row.status !== "pending") return null;
+  const canGrantEgress = row.decision_source === "target" && Boolean(row.task_id);
   return (
-    <div className="flex flex-wrap gap-2">
-      <Button size="sm" disabled={busy} onClick={() => void decide(row.id, "allowed")}>
-        <CheckIcon data-icon="inline-start" />
-        {t("Allow")}
-      </Button>
-      <Button size="sm" variant="destructive" disabled={busy} onClick={() => void decide(row.id, "denied")}>
-        <XIcon data-icon="inline-start" />
-        {t("Deny")}
-      </Button>
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" disabled={busy} onClick={() => void decide(row.id, "allowed", allowEgress)}>
+          <CheckIcon data-icon="inline-start" />
+          {t("Allow")}
+        </Button>
+        <Button size="sm" variant="destructive" disabled={busy} onClick={() => void decide(row.id, "denied")}>
+          <XIcon data-icon="inline-start" />
+          {t("Deny")}
+        </Button>
+      </div>
+      {canGrantEgress ? (
+        <div className="flex items-start gap-2 text-muted-foreground text-xs">
+          <Checkbox
+            id={egressID}
+            checked={allowEgress}
+            disabled={busy}
+            onCheckedChange={(value) => setAllowEgress(value === true)}
+          />
+          <label htmlFor={egressID}>{t("Also allow this target for the task's egress")}</label>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -902,6 +918,8 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const request = React.useRef(0);
   const decisionLock = React.useRef(false);
   const filterID = React.useId();
+  const [allowEgress, setAllowEgress] = React.useState(false);
+  const egressID = React.useId();
   const filtered = Boolean(filter.status || filter.decision_source || filter.decided_by);
 
   // A task can stay mounted while the user switches between task details.
@@ -965,18 +983,19 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     dispatch({ type: "filterChanged", filter: next });
   };
 
-  const decide: Decide = async (id, decision) => {
+  const decide: Decide = async (id, decision, allowEgress) => {
     if (decisionLock.current) return;
     decisionLock.current = true;
     dispatch({ type: "request/started", key: "decide" });
     try {
-      await api.interceptDecide(id, decision);
+      const res = await api.interceptDecide(id, decision, allowEgress);
       // Invalidate a list request started before this decision.
       request.current++;
       // Optimistically drop the decided item from the independent pending queue
       // for instant feedback; the re-fetch below reconciles with server truth.
       dispatch({ type: "decided", id, decision, at: new Date().toISOString() });
-      toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
+      if (res.egress_error) toast.error(t("The target was approved, but its egress grant could not be written."));
+      else toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
       // Re-fetch counts and rows: a decided item may no longer match the filter.
       await latestLoad.current(true);
     } catch (e) {
@@ -1025,13 +1044,21 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     decisionLock.current = true;
     dispatch({ type: "request/started", key: "decide" });
     let decided = 0;
+    let egressFailed = 0;
     const failed: { id: number; error: string }[] = [];
     try {
       for (let start = 0; start < ids.length; start += batchDecideMax) {
         try {
-          const res = await api.interceptBatchDecide(ids.slice(start, start + batchDecideMax), decision);
+          const res = await api.interceptBatchDecide(
+            ids.slice(start, start + batchDecideMax),
+            decision,
+            decision === "allowed" && allowEgress,
+          );
           decided += res.decided;
-          for (const r of res.results) if (!r.ok) failed.push({ id: r.id, error: r.error || t("Not decided") });
+          for (const r of res.results) {
+            if (!r.ok) failed.push({ id: r.id, error: r.error || t("Not decided") });
+            else if (r.egress_error) egressFailed += 1;
+          }
         } catch (e) {
           const error = t("Not sent: {error}", { error: (e as Error).message || t("request failed") });
           for (const id of ids.slice(start)) failed.push({ id, error });
@@ -1056,10 +1083,13 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
         toast.success(
           decision === "allowed" ? t("{count} allowed", { count: decided }) : t("{count} denied", { count: decided }),
         );
+      if (egressFailed)
+        toast.error(t("Approved, but {count} egress grant(s) could not be written.", { count: egressFailed }));
     } finally {
       decisionLock.current = false;
       dispatch({ type: "request/finished", key: "decide" });
       dispatch({ type: "batchChanged", patch: { decision: null } });
+      setAllowEgress(false);
       await latestLoad.current(true);
     }
   };
@@ -1234,7 +1264,10 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       <AlertDialog
         open={batchDecision != null}
         onOpenChange={(open) => {
-          if (!open && !deciding) dispatch({ type: "batchChanged", patch: { decision: null } });
+          if (!open && !deciding) {
+            dispatch({ type: "batchChanged", patch: { decision: null } });
+            setAllowEgress(false);
+          }
         }}
       >
         <AlertDialogContent>
@@ -1251,6 +1284,18 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
               {t("Each request is decided on its own; one that cannot be decided stays pending and is listed.")}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {batchDecision === "allowed" &&
+          selectedRows.some((row) => row.decision_source === "target" && row.task_id) ? (
+            <div className="flex items-start gap-2 text-sm">
+              <Checkbox
+                id={egressID}
+                checked={allowEgress}
+                disabled={deciding}
+                onCheckedChange={(value) => setAllowEgress(value === true)}
+              />
+              <label htmlFor={egressID}>{t("Also allow this target for the task's egress")}</label>
+            </div>
+          ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deciding}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction

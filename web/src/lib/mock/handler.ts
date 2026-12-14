@@ -2589,6 +2589,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       detail.execution_status = b.decision === "allowed" ? "unknown" : "not_executed";
       detail.output = b.decision === "allowed" ? "Demo mode did not execute the tool." : "";
     }
+    if (b.allow_egress && b.decision === "allowed") {
+      if (row.decision_source === "target" && row.task_id) return { ok: true, egress_granted: ["app.example.com"] };
+      return { ok: true, egress_granted: [] };
+    }
     return { ok: true };
   }
   if (seg[0] === "intercept" && seg[1] === "history" && seg.length === 3) {
@@ -2603,7 +2607,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const decisionSource = q.get("decision_source") || "";
     if (status && !["pending", "allowed", "denied", "timeout"].includes(status))
       throw new Error("invalid approval status");
-    if (decisionSource && !["model", "rule", "unknown"].includes(decisionSource))
+    if (decisionSource && !["model", "rule", "target", "unknown"].includes(decisionSource))
       throw new Error("invalid decision source");
     const decidedBy = q.get("decided_by") || "";
     if (decidedBy && !["human", "rule", "model", "system", "turbo"].includes(decidedBy))

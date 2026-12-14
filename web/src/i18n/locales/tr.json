@@ -2943,5 +2943,8 @@
   "Last completed pass: {time}": "Son tamamlanan işlem: {time}",
   "Configure an available LLM profile to run Dreamer.": "Dreamer’ı çalıştırmak için kullanılabilir bir LLM profili yapılandırın.",
   "The last attempt did not complete. It will retry within the normal limits.": "Son deneme tamamlanmadı. Normal sınırlar içinde yeniden denenecek.",
-  "View Dreamer candidates": "Dreamer adaylarını görüntüle"
+  "View Dreamer candidates": "Dreamer adaylarını görüntüle",
+  "Also allow this target for the task's egress": "Bu hedefe görevin çıkışı için de izin ver",
+  "The target was approved, but its egress grant could not be written.": "Hedef onaylandı, ancak çıkış izni yazılamadı.",
+  "Approved, but {count} egress grant(s) could not be written.": "Onaylandı, ancak {count} çıkış izni yazılamadı."
 }

@@ -2943,5 +2943,8 @@
   "Last completed pass: {time}": "上次完成整理：{time}",
   "Configure an available LLM profile to run Dreamer.": "請配置可用的 LLM 以執行 Dreamer。",
   "The last attempt did not complete. It will retry within the normal limits.": "上次嘗試未完成，將按常規頻率和額度重試。",
-  "View Dreamer candidates": "檢視 Dreamer 候選"
+  "View Dreamer candidates": "檢視 Dreamer 候選",
+  "Also allow this target for the task's egress": "同時允許此目標用於此任務的對外連線",
+  "The target was approved, but its egress grant could not be written.": "目標已核准，但對外授權未能寫入。",
+  "Approved, but {count} egress grant(s) could not be written.": "已核准，但有 {count} 筆對外授權未能寫入。"
 }

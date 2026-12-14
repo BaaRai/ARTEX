@@ -400,6 +400,10 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Decision string `json:"decision"` // "allowed" | "denied"
+		// AllowEgress writes operator-approved task scope for the host and
+		// addresses this target approval pins. The host comes from the stored
+		// request. A denial ignores the flag.
+		AllowEgress bool `json:"allow_egress"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -428,6 +432,10 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 	if req.Decision == "allowed" && s.sandboxMode == sandbox.ModeRequired {
 		resp["sandbox_egress_note"] = sandboxGateApprovalNote
 	}
+	if req.AllowEgress && req.Decision == "allowed" {
+		granted, err := s.grantApprovedTargetEgress(id)
+		applyEgressGrant(resp, granted, err)
+	}
 	writeJSON(w, 200, resp)
 }
 
@@ -438,9 +446,11 @@ const sandboxGateApprovalNote = "Target-gate approval clears the tool approval g
 const maxBatchDecide = 100
 
 type batchDecideResult struct {
-	ID    int64  `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ID            int64    `json:"id"`
+	OK            bool     `json:"ok"`
+	Error         string   `json:"error,omitempty"`
+	EgressGranted []string `json:"egress_granted,omitempty"`
+	EgressError   string   `json:"egress_error,omitempty"`
 }
 
 // interceptBatchDecide applies one human decision to several pending requests.
@@ -450,8 +460,9 @@ type batchDecideResult struct {
 // target pin) is reported for that id and does not stop the others.
 func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		IDs      []int64 `json:"ids"`
-		Decision string  `json:"decision"` // "allowed" | "denied"
+		IDs         []int64 `json:"ids"`
+		Decision    string  `json:"decision"` // "allowed" | "denied"
+		AllowEgress bool    `json:"allow_egress"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -486,6 +497,9 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 			res.OK, res.Error = false, err.Error()
 		} else {
 			decided++
+			if req.AllowEgress && req.Decision == "allowed" {
+				res.EgressGranted, res.EgressError = egressGrantFields(s.grantApprovedTargetEgress(id))
+			}
 		}
 		results = append(results, res)
 	}
