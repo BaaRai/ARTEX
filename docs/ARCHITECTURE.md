@@ -87,18 +87,18 @@ moves, one commit per cluster (git log `onda 6 H5`), gate green after each.
 
 | File | Lines | Domain |
 |------|-------|--------|
-| `server/server.go` | 2566 | routing, task lifecycle, orchestration core |
+| `server/server.go` | 2614 | routing, task lifecycle, orchestration core |
 | `server/server_mgmt.go` | 536 | task-delete flow + prompt template helpers (shared by all agent sections) |
-| `server/findings_api.go` | 628 | findings HTTP API |
+| `server/findings_api.go` | 613 | findings HTTP API |
 | `server/chat_api.go` | 305 | chat/sessions HTTP API |
 | `server/settings_api.go` | 484 | app settings + runtime toggles |
 | `server/traffic_api.go` | 365 | traffic capture HTTP API |
-| `server/activity_api.go` | 513 | activity / worker-log HTTP API |
-| `server/llm_config.go` | 228 | LLM config handlers + profile load/save/apply internals + provider cache |
+| `server/activity_api.go` | 521 | activity / worker-log HTTP API |
+| `server/llm_config.go` | 229 | LLM config handlers + profile load/save/apply internals + provider cache |
 | `server/agent_admin_api.go` | 855 | agent, tool & MCP admin handlers |
 | `server/skills_api.go` | 981 | skills filesystem API + visibility endpoints |
-| `server/profile_model_api.go` | 919 | LLM profile admin + SSRF-safe model URL guard |
-| `agent/tools.go` | 3114 | ToolSet + per-tool builder closures |
+| `server/profile_model_api.go` | 922 | LLM profile admin + SSRF-safe model URL guard |
+| `agent/tools.go` | 3120 | ToolSet + per-tool builder closures |
 
 **Documented exceptions** (reviewed during H5, intentionally NOT split — not open debt):
 
