@@ -27,6 +27,8 @@ export function createQueryClient() {
   });
 }
 
+export const POLL = { refetchOnWindowFocus: true } as const;
+
 export type WriteOptions = { restart?: boolean };
 
 export async function writeQueryData<T>(

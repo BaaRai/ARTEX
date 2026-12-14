@@ -59,10 +59,12 @@ func TestCostSeparatesFreshReadAndWriteBuckets(t *testing.T) {
 		{"inconsistent_gateway", 100_000, 200_000, 300_000, 1.19}, // fresh clamped to 0 + 0.04 + 0.75 + 0.40
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out := []ProfileUsage{
-				{ProfileName: priced, InputTokens: tc.in, CacheReadTokens: tc.read, CacheWriteTokens: tc.write, OutputTokens: 100_000},
-				{ProfileName: unpriced, InputTokens: tc.in, CacheReadTokens: tc.read, CacheWriteTokens: tc.write, OutputTokens: 100_000},
-				{ProfileName: "t-cost-unknown-profile", InputTokens: tc.in, OutputTokens: 100_000},
+			var out []profileUsageBucket
+			for _, name := range []string{priced, unpriced, "t-cost-unknown-profile"} {
+				out = append(out, profileUsageBucket{ProfileUsage: ProfileUsage{
+					ProfileName: name, InputTokens: tc.in, OutputTokens: 100_000,
+					CacheReadTokens: tc.read, CacheWriteTokens: tc.write,
+				}})
 			}
 			if err := applyCostEur(d, out); err != nil {
 				t.Fatal(err)
@@ -75,8 +77,7 @@ func TestCostSeparatesFreshReadAndWriteBuckets(t *testing.T) {
 	}
 }
 
-// Several ledger rows of one profile are summed before pricing; with no clamp
-// involved the profile cost equals the sum of the per-row costs.
+// One gateway's excess cache tokens must not cancel another call's fresh input.
 func TestUsageByProfileCostAggregatesRows(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
@@ -90,6 +91,8 @@ func TestUsageByProfileCostAggregatesRows(t *testing.T) {
 		{InputTokens: 600_000, CacheRead: 200_000, OutputTokens: 40_000},
 		// fresh 100k×2.00 + 300k×2.50 + 60k×4.00 = 0.20 + 0.75 + 0.24 = 1.19
 		{InputTokens: 400_000, CacheWrite: 300_000, OutputTokens: 60_000},
+		// 0 fresh + 200k×0.20 + 300k×2.50 = 0.79
+		{InputTokens: 100_000, CacheRead: 200_000, CacheWrite: 300_000},
 	}
 	for _, profile := range []string{priced, unpriced} {
 		for _, r := range rows {
@@ -108,13 +111,13 @@ func TestUsageByProfileCostAggregatesRows(t *testing.T) {
 		switch p.ProfileName {
 		case priced:
 			found++
-			if p.Calls != 2 || p.InputTokens != 1_000_000 || p.CacheReadTokens != 200_000 || p.CacheWriteTokens != 300_000 || p.OutputTokens != 100_000 {
+			if p.Calls != 3 || p.InputTokens != 1_100_000 || p.CacheReadTokens != 400_000 || p.CacheWriteTokens != 600_000 || p.OutputTokens != 100_000 {
 				t.Fatalf("aggregate %+v", p)
 			}
-			assertCost(t, p.CostEur, 2.19) // = 1.00 + 1.19, the mixed case
+			assertCost(t, p.CostEur, 2.98) // 1.00 + 1.19 + 0.79
 		case unpriced:
 			found++
-			if p.Calls != 2 || p.CostEur != nil {
+			if p.Calls != 3 || p.CostEur != nil {
 				t.Fatalf("unpriced aggregate %+v", p)
 			}
 		}
@@ -122,4 +125,72 @@ func TestUsageByProfileCostAggregatesRows(t *testing.T) {
 	if found != 2 {
 		t.Fatalf("profiles missing from UsageByProfile: found %d of 2", found)
 	}
+}
+
+func TestUsageByProfileCostAcrossArchives(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	priced, _ := costProfiles(t, d)
+	task, err := d.CreateTaskWithOptions("archive profile cost", "cost", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		d.Exec(`DELETE FROM llm_usage WHERE profile_name=$1`, priced)
+		d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, task.ID)
+		_ = d.DeleteTask(task.ID)
+	})
+	for _, row := range []LLMUsage{
+		{InputTokens: 100_000},
+		{InputTokens: 100_000, CacheRead: 200_000, CacheWrite: 300_000},
+	} {
+		row.TaskID, row.ProfileName = fmt.Sprint(task.ID), priced
+		if err := d.InsertLLMUsage(&row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.SetPaused(task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := d.QueueTaskArchive(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE task_archives SET state=$2 WHERE id=$1`, archive.ID, Archiving); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := d.SnapshotTaskArchive(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CompleteTaskArchive(archive.ID, snapshot, "/tmp/profile-cost.tar.zst", "abc", 100, 50); err != nil {
+		t.Fatal(err)
+	}
+	check := func(t *testing.T, want float64) {
+		t.Helper()
+		profiles, err := d.UsageByProfile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range profiles {
+			if p.ProfileName == priced {
+				assertCost(t, p.CostEur, want)
+				return
+			}
+		}
+		t.Fatal("archived profile missing")
+	}
+	t.Run("archived", func(t *testing.T) { check(t, 0.99) }) // 100k fresh + cache
+	if err := d.InsertLLMUsage(&LLMUsage{ProfileName: priced, InputTokens: 1_000_000}); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("mixed", func(t *testing.T) { check(t, 2.99) })
+	// Legacy summaries lost the per-call split. Clamp within that archive only.
+	if _, err := d.Exec(`UPDATE task_archives SET aggregate_stats=aggregate_stats #- '{token_profiles,0,fresh_input_tokens}' WHERE id=$1`, archive.ID); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("legacy", func(t *testing.T) { check(t, 2.79) })
 }
