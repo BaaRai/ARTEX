@@ -137,20 +137,11 @@ func (d *pollLoopDetector) onToolUse(toolUseID, toolName, inputJSON string) {
 
 // classifyPollCall decides whether a tool use is a sleep, a read poll, or a
 // streak reset. Bash and WebFetch keep their historical signatures. An
-// ExecuteExtraTool call is judged on the tool it runs. A direct mcp__* call,
-// and any name listed in ARTEX_ANTIPOLL_EXTRA_TOOLS, is judged the same way.
+// ExecuteExtraTool call is judged on the tool it runs, just like a direct call.
 func classifyPollCall(toolName, inputJSON string) pollCall {
-	if inner, params, ok := unwrapExecuteExtraTool(toolName, inputJSON); ok {
-		// Platform tools already reset the streak when called directly. The
-		// wrapper must not turn ask_operator or record_fact into a poll.
-		if platformToolResetsPoll(inner) {
-			return pollCall{reset: true}
-		}
-		c := classifyPollCall(inner, params)
-		if c.reset && !builtinPollTool(inner) {
-			return classifyExtraPoll(inner, params)
-		}
-		return c
+	inner, params, wrapped := unwrapExecuteExtraTool(toolName, inputJSON)
+	if wrapped {
+		toolName, inputJSON = inner, params
 	}
 	switch toolName {
 	case "Sleep":
@@ -159,12 +150,11 @@ func classifyPollCall(toolName, inputJSON string) pollCall {
 		return classifyBashPoll(inputJSON)
 	case "WebFetch":
 		return classifyWebFetchPoll(inputJSON)
-	default:
-		if extraToolParticipates(toolName) {
-			return classifyExtraPoll(toolName, inputJSON)
-		}
+	}
+	if toolName == executeExtraToolName || platformToolResetsPoll(toolName) {
 		return pollCall{reset: true}
 	}
+	return classifyExtraPoll(toolName, inputJSON, wrapped || extraToolParticipates(toolName))
 }
 
 func builtinPollTool(name string) bool {
@@ -182,7 +172,7 @@ func builtinPollTool(name string) bool {
 func platformToolResetsPoll(name string) bool {
 	switch name {
 	case "SearchExtraTools", "ask_operator", "record_fact", "record_coverage",
-		"Skill", "TodoWrite",
+		"Skill", "TodoWrite", "knowledge_lookup",
 		"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
 		"report_finding", "insert_assets", "report_planning_wait":
 		return true
@@ -230,10 +220,20 @@ func classifyWebFetchPoll(inputJSON string) pollCall {
 	}
 }
 
+func pollToolListed(key, name string) bool {
+	for entry := range strings.SplitSeq(os.Getenv(key), ",") {
+		entry = strings.TrimSpace(entry)
+		if entry != "" && strings.EqualFold(entry, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // classifyExtraPoll builds the signature of one MCP or other extra tool:
 // lower-cased tool name plus a canonical JSON fingerprint of its parameters.
 // A write resets. A pure wait only sets the sleep bit.
-func classifyExtraPoll(name, paramsJSON string) pollCall {
+func classifyExtraPoll(name, paramsJSON string, autoClassify bool) pollCall {
 	name = strings.ToLower(strings.TrimSpace(name))
 	// The server identifies the call, but only the tool describes the action.
 	tool := name
@@ -245,10 +245,19 @@ func classifyExtraPoll(name, paramsJSON string) pollCall {
 		}
 		tool = qualified[i+2:]
 	}
-	if extraSleepNameRe.MatchString(tool) {
+	// Exact full names override heuristics. A conflicting write must break the streak.
+	switch {
+	case pollToolListed("ARTEX_ANTIPOLL_MUTATE_TOOLS", name):
+		return pollCall{reset: true}
+	case pollToolListed("ARTEX_ANTIPOLL_WAIT_TOOLS", name):
 		return pollCall{sleep: true}
-	}
-	if extraCallMutates(tool, paramsJSON) {
+	case pollToolListed("ARTEX_ANTIPOLL_READ_TOOLS", name):
+		// Use the normal read signature below, regardless of name or input hints.
+	case !autoClassify:
+		return pollCall{reset: true}
+	case extraSleepNameRe.MatchString(tool):
+		return pollCall{sleep: true}
+	case extraCallMutates(tool, paramsJSON):
 		return pollCall{reset: true}
 	}
 	return pollCall{
@@ -267,8 +276,8 @@ func pollExtraRequireResponseHash() bool {
 	}
 }
 
-// extraToolParticipates reports whether a tool name is an MCP or configured
-// extra tool even when it is not wrapped in ExecuteExtraTool. The mcp__ prefix
+// extraToolParticipates selects direct calls for automatic classification
+// and name normalization in the failure guard. The mcp__ prefix
 // is matched case-insensitively. ARTEX_ANTIPOLL_EXTRA_TOOLS is a comma-separated
 // list of exact names or prefixes (a trailing *): browser_* covers
 // browser_navigate. Unset means only ExecuteExtraTool inners and mcp__* names.

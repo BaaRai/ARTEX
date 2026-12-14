@@ -6,8 +6,18 @@ import (
 	"testing"
 )
 
-func TestPollLoopDetector(t *testing.T) {
+func setPollDefaults(t *testing.T) {
+	t.Helper()
 	t.Setenv("ARTEX_ANTIPOLL_REPEAT", "")
+	t.Setenv("ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH", "")
+	t.Setenv("ARTEX_ANTIPOLL_EXTRA_TOOLS", "")
+	t.Setenv("ARTEX_ANTIPOLL_READ_TOOLS", "")
+	t.Setenv("ARTEX_ANTIPOLL_WAIT_TOOLS", "")
+	t.Setenv("ARTEX_ANTIPOLL_MUTATE_TOOLS", "")
+}
+
+func TestPollLoopDetector(t *testing.T) {
+	setPollDefaults(t)
 	cases := []struct {
 		name  string
 		steps []struct {
@@ -100,8 +110,7 @@ func extraCall(tool string, params any) string {
 }
 
 func TestPollSignatureCanonicalizesExtraTools(t *testing.T) {
-	t.Setenv("ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH", "")
-	t.Setenv("ARTEX_ANTIPOLL_EXTRA_TOOLS", "")
+	setPollDefaults(t)
 	wrapped := classifyPollCall("ExecuteExtraTool", `{ "params" : { "url" : "https://app.example/sign-in" } , "tool_name" : "MCP__Camofox__navigate" }`)
 	reordered := classifyPollCall("ExecuteExtraTool", `{"tool_name":"mcp__camofox__navigate","params":{"url":"https://app.example/sign-in"}}`)
 	direct := classifyPollCall("mcp__camofox__navigate", `{"url":"https://app.example/sign-in"}`)
@@ -178,13 +187,12 @@ func TestPollSignatureCanonicalizesExtraTools(t *testing.T) {
 		t.Fatal("wrapping record_fact must not turn it into a poll")
 	}
 	if !classifyPollCall("browser_navigate", `{"url":"https://x/sign-in"}`).reset {
-		t.Fatal("a direct non-mcp name is not a poll until ARTEX_ANTIPOLL_EXTRA_TOOLS says so")
+		t.Fatal("a direct non-mcp name is not a poll unless configured")
 	}
 }
 
 func TestPollLoopExtraToolReads(t *testing.T) {
-	t.Setenv("ARTEX_ANTIPOLL_REPEAT", "")
-	t.Setenv("ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH", "")
+	setPollDefaults(t)
 	nav := extraCall("mcp__camofox__navigate", map[string]string{"url": "https://app.example/sign-in"})
 	navOther := extraCall("mcp__camofox__navigate", map[string]string{"url": "https://app.example/home"})
 	eval := extraCall("mcp__browser__evaluate_js", map[string]string{"expression": "document.title"})
@@ -318,8 +326,7 @@ func TestPollLoopExtraToolReads(t *testing.T) {
 }
 
 func TestPollLoopExtraConfig(t *testing.T) {
-	t.Setenv("ARTEX_ANTIPOLL_REPEAT", "")
-	t.Setenv("ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH", "")
+	setPollDefaults(t)
 	nav := extraCall("mcp__camofox__navigate", map[string]string{"url": "https://app.example/sign-in"})
 	status := extraCall("mcp__scan__status", map[string]string{"job": "1"})
 
@@ -343,6 +350,51 @@ func TestPollLoopExtraConfig(t *testing.T) {
 			{id: "s2", tool: "Bash", input: `{"command":"sleep 5"}`, output: ""},
 			{id: "3", tool: "ExecuteExtraTool", input: status, output: "done", want: true},
 		})
+	})
+
+	t.Run("configured_reads_and_waits_share_a_streak", func(t *testing.T) {
+		// Without the overrides, check_status looks like a write and wait like a read.
+		t.Setenv("ARTEX_ANTIPOLL_READ_TOOLS", "mcp__foo__get_status, mcp__foo__check_status")
+		t.Setenv("ARTEX_ANTIPOLL_WAIT_TOOLS", "mcp__foo__wait")
+		runPoll(t, []pollStep{
+			{id: "0", tool: "mcp__foo__check_status", input: `{}`, output: "queued"},
+			{id: "w0", tool: "Sleep"},
+			{id: "1", tool: "mcp__foo__check_status", input: `{}`, output: "running"},
+			{id: "w1", tool: "MCP__Foo__Wait", input: `{}`, output: "OK"},
+			{id: "2", tool: "ExecuteExtraTool", input: extraCall("mcp__foo__check_status", nil), output: "running"},
+			{id: "w2", tool: "ExecuteExtraTool", input: extraCall("mcp__foo__wait", nil), output: ""},
+			{id: "3", tool: "mcp__foo__check_status", input: `{}`, output: "running", want: true},
+		})
+	})
+
+	t.Run("configured_mutation_breaks_the_streak", func(t *testing.T) {
+		const name = "mcp__foo__custom_action"
+		t.Setenv("ARTEX_ANTIPOLL_MUTATE_TOOLS", name)
+		if !classifyPollCall(name, `{}`).reset || !classifyPollCall("ExecuteExtraTool", extraCall(name, nil)).reset {
+			t.Fatal("a configured write must reset both directly and through the wrapper")
+		}
+	})
+
+	t.Run("overrides_use_full_names_and_mutate_then_wait_then_read", func(t *testing.T) {
+		t.Setenv("ARTEX_ANTIPOLL_READ_TOOLS", "custom_read,mcp__foo__wait,mcp__foo__sleep,record_fact")
+		t.Setenv("ARTEX_ANTIPOLL_WAIT_TOOLS", "mcp__foo__wait,mcp__foo__sleep,WebFetch,knowledge_lookup")
+		t.Setenv("ARTEX_ANTIPOLL_MUTATE_TOOLS", "mcp__foo__sleep")
+		for _, name := range []string{"mcp__bar__wait", "mcp__foo__wait_more", "custom_read"} {
+			if c := classifyPollCall(name, `{}`); c.sig == "" || !c.requireHash {
+				t.Errorf("%s = %#v, want a read with response matching", name, c)
+			}
+		}
+		if !classifyPollCall("mcp__foo__wait", `{}`).sleep || !classifyPollCall("mcp__foo__sleep", `{}`).reset {
+			t.Fatal("conflicting overrides must prefer writes over waits and waits over reads")
+		}
+		for _, name := range []string{"record_fact", "knowledge_lookup"} {
+			if !classifyPollCall(name, `{}`).reset || !classifyPollCall("ExecuteExtraTool", extraCall(name, nil)).reset {
+				t.Errorf("overrides must not reclassify %s", name)
+			}
+		}
+		if !classifyPollCall("WebFetch", `{"url":"https://example.org"}`).requireHash {
+			t.Fatal("WebFetch must still require a matching response")
+		}
 	})
 
 	t.Run("configured_prefix_covers_a_direct_tool", func(t *testing.T) {
