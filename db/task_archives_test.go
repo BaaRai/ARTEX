@@ -217,6 +217,11 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if findingID, err = d.AddFinding(task.ID, nodeID, vulnclass, "archive finding", SeverityCritical, "summary", "evidence", "worker", []int64{assetID}); err != nil {
 		t.Fatal(err)
 	}
+	// Validator verdicts cascade away with the finding on compaction: the
+	// archive has to carry them.
+	if _, err := d.Exec(`INSERT INTO finding_validations(finding_id,vulnclass,outcome,detail) VALUES($1,'sqli','confirmed','{"evidence":["archived verdict"]}')`, findingID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.Exec(`INSERT INTO task_dreamer_state(task_id,enabled,passes_today,input_tokens,output_tokens,cursor_id,lease_token,lease_until)
 VALUES ($1,true,3,17,23,9007199254740993,'expired-fixture',now()-interval '1 hour')`, task.ID); err != nil {
 		t.Fatal(err)
@@ -390,6 +395,10 @@ AND b.payload->'proposals'->0->>'text'='preserved note' AND b.record_ids[1]=9007
 	}
 	if nodes < 2 || assets != 1 || usage != 1 {
 		t.Fatalf("restore incomplete nodes=%d assets=%d usage=%d", nodes, assets, usage)
+	}
+	var validations int
+	if err := d.QueryRow(`SELECT count(*) FROM finding_validations WHERE finding_id=$1 AND outcome='confirmed' AND detail->'evidence'->>0='archived verdict'`, findingID).Scan(&validations); err != nil || validations != 1 {
+		t.Fatalf("restored finding validations = %d, %v; want the archived verdict back", validations, err)
 	}
 	var restoredRawRequest, restoredRawResponse string
 	if err := d.QueryRow(`SELECT COALESCE(raw_request,''),COALESCE(raw_response,'') FROM llm_records WHERE task_id=$1`, fmt.Sprint(task.ID)).
@@ -597,6 +606,10 @@ func TestFillArchiveDefaults(t *testing.T) {
 	for i, row := range rows {
 		if string(row["report_state"]) != want[i] {
 			t.Fatalf("row %d report_state=%s, want %s", i, row["report_state"], want[i])
+		}
+		// Pre-canary archives lack both NOT NULL canary columns.
+		if string(row["canary_matched"]) != "false" || string(row["canary"]) != `""` {
+			t.Fatalf("row %d canary_matched=%s canary=%s, want false and \"\"", i, row["canary_matched"], row["canary"])
 		}
 	}
 
