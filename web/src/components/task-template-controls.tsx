@@ -459,6 +459,9 @@ export function TaskTemplateControls({
   };
 
   let pickerPlaceholder = loading ? t("Loading templates") : t("No task templates yet");
+  if (templatesQuery.isError && !templatesQuery.data) {
+    pickerPlaceholder = t("Failed to load templates: {error}", { error: templatesQuery.error.message });
+  }
   if (!loading && templates.length > 0) pickerPlaceholder = t("Search and select a task template");
 
   return (

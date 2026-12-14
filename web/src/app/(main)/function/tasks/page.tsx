@@ -130,8 +130,7 @@ import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { POLL, refreshQueries, writeQueriesData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
-import { useFreshRead } from "@/lib/query/use-fresh-read";
-import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
+import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
   Company,
@@ -931,7 +930,11 @@ export default function TasksPage() {
               </div>
             )}
             {!tasksFailed &&
-              (tasks.length === 0 ? (
+              (tasksQuery.isPending ? (
+                <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
+                  {t("Loading…")}
+                </div>
+              ) : tasks.length === 0 ? (
                 <div className="mx-4 flex items-center justify-center rounded-lg border border-dashed py-20 text-muted-foreground text-sm lg:mx-6">
                   {t('No tasks yet. Click "New task" at the top right to start.')}
                 </div>
@@ -1148,7 +1151,7 @@ function ConcurrencySettingsDialog() {
               id="task-concurrency-enabled"
               checked={enabled}
               onCheckedChange={(checked) => dispatch({ type: "formChanged", patch: { enabled: checked } })}
-              disabled={loading}
+              disabled={loading || loadFailed}
             />
           </div>
           {enabled && (
@@ -1161,7 +1164,7 @@ function ConcurrencySettingsDialog() {
                 className="w-32"
                 value={limit}
                 onChange={(event) => dispatch({ type: "formChanged", patch: { limit: event.target.value } })}
-                disabled={loading}
+                disabled={loading || loadFailed}
               />
             </div>
           )}
@@ -1749,8 +1752,9 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const archives = archivesQuery.data?.items ?? NO_ARCHIVES;
   const total = archivesQuery.data?.total ?? 0;
   const loading = archivesQuery.isPending;
+  const archivesFailed = archivesQuery.isError && !archivesQuery.data;
 
-  useQueryErrorToast(archivesQuery, (message) => t("Failed to load the archive list: {error}", { error: message }));
+  useReadState(queryKeys.taskArchives(archivesInput));
 
   React.useEffect(() => {
     if (!archivesQuery.dataUpdatedAt) return;
@@ -1913,7 +1917,11 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             </>
           )}
         </div>
-        {loading ? (
+        {archivesFailed ? (
+          <div className="mx-4 rounded-lg border border-dashed p-6 lg:mx-6">
+            <ReadErrorNotice error={archivesQuery.error} onRetry={() => void archivesQuery.refetch()} />
+          </div>
+        ) : loading ? (
           <div className="flex justify-center py-20">
             <Spinner />
           </div>
@@ -3232,6 +3240,8 @@ function CreateTaskSheet({
 
   const profiles = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles }).data ?? NO_PROFILES;
   const companies = useQuery({ queryKey: queryKeys.companies(), queryFn: api.companies }).data ?? NO_COMPANIES;
+  useReadState(queryKeys.llmProfiles(), { enabled: open });
+  useReadState(queryKeys.companies(), { enabled: open });
 
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const uploadMutation = useMutation({
