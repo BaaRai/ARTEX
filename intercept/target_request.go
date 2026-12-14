@@ -231,10 +231,12 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 				// Closed as denied by the system: an asset block rule refuses an
 				// address the name resolved to, in a Turbo task as in any other.
 				return blocked(w, TargetRuleBlocked, blockedAddressReason(w.target))
+			case errors.Is(err, db.ErrTargetPinEmpty):
+				// Before ErrAlreadyDecided: a name that does not exist closes the
+				// row as denied by the system and wraps both.
+				return blocked(w, TargetResolveFailed, unresolvedNameReason(w.target))
 			case errors.Is(err, ErrAlreadyDecided):
 				// Decided in between, or closed with the gate: the wait reads it.
-			case errors.Is(err, db.ErrTargetPinEmpty):
-				return blocked(w, TargetResolveFailed, err.Error())
 			default:
 				return blocked(w, TargetGateUnavailable, err.Error())
 			}
@@ -285,6 +287,8 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			return blocked(merged, TargetGateUnavailable, "the approval request no longer exists")
 		case waitRuleBlocked:
 			return blocked(merged, TargetRuleBlocked, blockedAddressReason(merged.target))
+		case waitResolveFailed:
+			return blocked(merged, TargetResolveFailed, unresolvedNameReason(merged.target))
 		default:
 			return blocked(merged, TargetDenied, "the request was denied")
 		}
@@ -332,6 +336,8 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			return blocked(w, TargetGateUnavailable, "the approval request no longer exists")
 		case waitRuleBlocked:
 			return blocked(w, TargetRuleBlocked, blockedAddressReason(w.target))
+		case waitResolveFailed:
+			return blocked(w, TargetResolveFailed, unresolvedNameReason(w.target))
 		default:
 			return blocked(w, TargetDenied, "the request was denied")
 		}
@@ -412,6 +418,10 @@ const (
 	// call waited, and an asset block rule refuses an address its name resolved
 	// to: the row is closed as denied by the system.
 	waitRuleBlocked = "wait_rule_blocked"
+	// waitResolveFailed means Turbo asked for the acceptance of the row while
+	// the call waited, and its name does not exist: the row is closed as
+	// denied by the system.
+	waitResolveFailed = "wait_resolve_failed"
 )
 
 // awaitTarget waits for the decision on one request row and returns its status
@@ -461,6 +471,10 @@ func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTime
 				continue // decided: the next read returns it
 			case errors.Is(err, ErrTargetAddressBlocked):
 				return waitRuleBlocked
+			case errors.Is(err, ErrAlreadyDecided) && errors.Is(err, db.ErrTargetPinEmpty):
+				// The name does not exist and the row was closed. Any other
+				// lookup failure leaves the row open for a human.
+				return waitResolveFailed
 			}
 		}
 		select {
@@ -517,6 +531,12 @@ func (i *Interceptor) targetAllowed(id int64) bool {
 // accept because an asset block rule refuses an address of its name.
 func blockedAddressReason(t TargetRequest) string {
 	return targetName(t) + " resolved to an address an asset rule blocks; nothing was pinned"
+}
+
+// unresolvedNameReason is the model-facing reason of a request Turbo could not
+// accept because its name did not resolve.
+func unresolvedNameReason(t TargetRequest) string {
+	return targetName(t) + " did not resolve on approval; nothing was pinned"
 }
 
 // targetsAllowed reports whether every request the call holds is allowed. A
