@@ -72,3 +72,30 @@ func TestADBEndpointAllowedOverSOCKS5Only(t *testing.T) {
 		t.Fatal("blocked IP must stay denied even over SOCKS5")
 	}
 }
+
+func TestADBEndpointPreservedAcrossReloadAndBlocksManagementNet(t *testing.T) {
+	ctx := context.Background()
+	pol, err := NewEgressPolicy("t1", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := netip.MustParseAddrPort("172.22.0.3:5037")
+	pol.ADBEndpoints = []netip.AddrPort{ep}
+	pol.Reload = func(context.Context) (*EgressPolicy, error) {
+		return NewEgressPolicy("t1", nil, nil, nil)
+	}
+	if addr, err := pol.Check(ctx, "172.22.0.3", 5037, "socks5"); err != nil || addr.String() != "172.22.0.3" {
+		t.Fatalf("reload dropped ADBEndpoints: addr=%v err=%v", addr, err)
+	}
+
+	// Defense-in-depth: even if a caller populates ADBEndpoints directly with a
+	// management-network IP, checkTarget must still refuse it.
+	pol2, err := NewEgressPolicy("t2", nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol2.ADBEndpoints = []netip.AddrPort{netip.MustParseAddrPort("100.64.0.1:5037")}
+	if _, err := pol2.Check(ctx, "100.64.0.1", 5037, "socks5"); err == nil {
+		t.Fatal("management-network ADB endpoint must stay denied")
+	}
+}

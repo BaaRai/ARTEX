@@ -20,14 +20,14 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
 const (
-	dialTimeout    = 10 * time.Second
-	handshakeLimit = 30 * time.Second
+	dialTimeout = 10 * time.Second
 )
 
 func main() {
@@ -92,8 +92,8 @@ func parseEndpoint(raw string) (netip.AddrPort, error) {
 	if err != nil {
 		return netip.AddrPort{}, fmt.Errorf("ADB endpoint %q must be an IP literal (no hostname)", s)
 	}
-	port, err := net.LookupPort("tcp", portStr)
-	if err != nil || port <= 0 {
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
 		return netip.AddrPort{}, fmt.Errorf("ADB endpoint %q has an invalid port", s)
 	}
 	return netip.AddrPortFrom(addr.Unmap().WithZone(""), uint16(port)), nil
@@ -138,6 +138,7 @@ func handleConn(client net.Conn, endpoint netip.AddrPort, proxyAddr string) {
 	defer client.Close()
 	up, err := dialThroughProxy(proxyAddr, endpoint, dialTimeout)
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "artex-adb-relay: connect %s via %s: %v\n", endpoint, proxyAddr, err)
 		return
 	}
 	defer up.Close()

@@ -27,7 +27,7 @@ func TestParseEndpoint(t *testing.T) {
 	if err != nil || ep.String() != "10.0.0.5:5555" {
 		t.Fatalf("parseEndpoint = %v, %v", ep, err)
 	}
-	for _, bad := range []string{"", "10.0.0.5", "emulator.local:5555", "10.0.0.5:0"} {
+	for _, bad := range []string{"", "10.0.0.5", "emulator.local:5555", "10.0.0.5:0", "10.0.0.5:http", "10.0.0.5:70000"} {
 		if _, err := parseEndpoint(bad); err == nil {
 			t.Errorf("parseEndpoint(%q) = nil error", bad)
 		}

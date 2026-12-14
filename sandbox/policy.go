@@ -527,6 +527,7 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	current := *fresh
 	current.Reload = nil
 	current.Never = append(append([]netip.Prefix{}, fresh.Never...), p.Never...)
+	current.ADBEndpoints = append(append([]netip.AddrPort{}, fresh.ADBEndpoints...), p.ADBEndpoints...)
 	if p.Resolver != nil {
 		current.Resolver = p.Resolver
 	}
@@ -788,8 +789,11 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, p
 	if strings.HasSuffix(protocol, "socks5") {
 		h := strings.TrimSpace(host)
 		h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
-		if addr, err := netip.ParseAddr(h); err == nil {
-			addr = addr.Unmap().WithZone("")
+		if rawAddr, err := netip.ParseAddr(h); err == nil && rawAddr.Zone() == "" {
+			addr := rawAddr.Unmap()
+			if managementnet.Contains(addr) {
+				return addr, errManagementNetwork
+			}
 			if r, hit := p.deniedAddr(addr); hit {
 				return addr, fmt.Errorf("egress denied: IP %s is %s", addr, denyReason(r))
 			}
