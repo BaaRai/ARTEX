@@ -29,9 +29,9 @@ func TestCellsEndpoint(t *testing.T) {
 		ghost   = "cc-cell-ghost"
 	)
 	taskID := idStr
-	// findings.node_id carries an FK to exploration_nodes.id, so the intent cell
-	// must bind to a real node in this task's exploration graph.
-	nodeID, err := pg.Exploration(task.ExplorationID).AddNode(db.KindGoal, map[string]any{"text": "cells endpoint intent"}, 0, "open", "worker-1", nil)
+	// The intent cell needs a real intent node: the finding below hangs off it
+	// through the yields edge, as RecordFindingTx writes it in production.
+	nodeID, err := pg.Exploration(task.ExplorationID).AddIntent(map[string]any{"summary": "cells endpoint intent"}, 0, nil, "worker-1")
 	if err != nil {
 		t.Fatalf("seed node: %v", err)
 	}
@@ -66,8 +66,10 @@ func TestCellsEndpoint(t *testing.T) {
 	seed(sess, "worker", profile, 1_000_000, 500_000)
 	seed(sess, "worker", profile, 1_000_000, 500_000)
 	seed("exp4-planner", "planner", ghost, 100_000, 10_000)
-	if _, err := pg.Exec(`INSERT INTO findings (task_id, node_id, vulnclass, name, severity, summary, evidence)
-	 VALUES ($1, $2, 'xss', 'cells finding', 'low', 's', 'e')`, taskID, nodeID); err != nil {
+	if _, err := pg.Exploration(task.ExplorationID).RecordFinding(context.Background(), db.RecordFindingInput{
+		TaskID: task.ID, IntentID: nodeID, VulnClass: "xss", Name: "cells finding",
+		Severity: "low", Summary: "s", Evidence: "e", Worker: "worker-1",
+	}); err != nil {
 		t.Fatalf("seed finding: %v", err)
 	}
 

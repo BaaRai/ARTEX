@@ -11,8 +11,8 @@ import (
 // logical unit of work a task spends tokens on: one explorer INTENT
 // ("intent N"), a fixed lane (planning/main/goals/compaction), or the raw
 // worker-column lane for sessions that match no known shape (judge, ...).
-// IntentID is >0 only for intent cells. Findings counts findings whose
-// node_id equals the intent id; est_cost_usd uses the Task 5 pricing rule
+// IntentID is >0 only for intent cells. Findings counts findings the intent
+// yielded (intent --yields--> finding node); est_cost_usd uses the Task 5 pricing rule
 // (per-profile price columns, unpriced contributions stay 0 — never NaN).
 type CellRow struct {
 	Cell         string  `json:"cell"`
@@ -75,8 +75,8 @@ type cellGroup struct {
 	findings int
 }
 
-// CellCosts groups a task's llm_records into cells and attaches findings by
-// node_id. Pricing follows costPriceJoin (the calling profile, or the served
+// CellCosts groups a task's llm_records into cells and attaches findings to
+// the intent that yielded them. Pricing follows costPriceJoin (the calling profile, or the served
 // model's profile when the served model differs); an unpriced group
 // contributes 0. Findings whose intent never produced records keep
 // their row as an orphan cell with zero calls (deleted intents stay visible).
@@ -134,10 +134,15 @@ func (d *DB) CellCosts(ctx context.Context, taskID string) ([]CellRow, error) {
 		return nil, err
 	}
 
-	// Findings merge: node_id N -> cell "intent N". A finding whose intent has
-	// no (or deleted) llm_records materializes as a zero-call orphan row.
+	// Findings merge: findings.node_id is the finding's own node; its intent N
+	// is the src of the intent --yields--> finding edge (RecordFindingTx), so
+	// it lands in cell "intent N". Findings with no producing intent have no
+	// cell. An intent with no (or deleted) llm_records materializes as a
+	// zero-call orphan row.
 	frows, err := d.QueryContext(ctx,
-		`SELECT node_id::text, count(*)::int FROM findings WHERE task_id=$1::bigint AND node_id IS NOT NULL GROUP BY 1`, taskID)
+		`SELECT e.src_id::text, count(*)::int FROM findings f
+		 JOIN exploration_edges e ON e.dst_id = f.node_id AND e.rel = $2
+		 WHERE f.task_id=$1::bigint GROUP BY 1`, taskID, RelYields)
 	if err != nil {
 		return nil, err
 	}

@@ -20,7 +20,7 @@ import (
 //
 // Cost reuses the Task 5 semantics (LEFT JOIN llm_profiles by profile_name,
 // every group needs all four price columns to bill, otherwise its contribution
-// is 0 — never NaN). Findings attach to intent cells by node_id; the
+// is 0 — never NaN). Findings attach to the intent that yielded them; the
 // consistency invariant sum(Calls) == count(*) of the task's llm_records must
 // hold because every new session format still lands in some bucket.
 func TestCellCostsAggregation(t *testing.T) {
@@ -56,7 +56,7 @@ func TestCellCostsAggregation(t *testing.T) {
 		t.Fatal(err)
 	}
 	taskID = fmt.Sprint(task.ID)
-	nodeID, err = d.Exploration(task.ExplorationID).AddNode(KindGoal, map[string]any{"text": "cell-costs intent"}, 0, "open", "worker-1", nil)
+	nodeID, err = d.Exploration(task.ExplorationID).AddIntent(map[string]any{"summary": "cell-costs intent"}, 0, nil, "worker-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,9 +93,12 @@ func TestCellCostsAggregation(t *testing.T) {
 	// Unknown session shape -> still attributed (by its worker lane).
 	seed("rogue-session-xyz", "explorer", "cc-unpriced", 800_000, 80_000, 0, 0)
 
-	// One finding bound to the real exploration node (= the intent cell).
-	if _, err := d.Exec(`INSERT INTO findings (task_id, node_id, vulnclass, name, severity, summary, evidence)
-	 VALUES ($1, $2, 'sqli', 'cell-costs finding', 'medium', 's', 'e')`, taskID, nodeID); err != nil {
+	// One finding the intent yielded, recorded the way production does it:
+	// findings.node_id is a new kind='finding' node linked by a yields edge.
+	if _, err := d.Exploration(task.ExplorationID).RecordFinding(context.Background(), RecordFindingInput{
+		TaskID: task.ID, IntentID: nodeID, VulnClass: "sqli", Name: "cell-costs finding",
+		Severity: "medium", Summary: "s", Evidence: "e", Worker: "worker-1",
+	}); err != nil {
 		t.Fatalf("seed finding: %v", err)
 	}
 
