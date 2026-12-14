@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -140,11 +141,13 @@ function PoolSheet({
   open,
   onOpenChange,
   pool,
+  error,
   onReload,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   pool: LLMPoolStatus | null;
+  error: Error | null;
   onReload: () => Promise<void>;
 }) {
   const [busy, setBusy] = React.useState(false);
@@ -202,6 +205,12 @@ function PoolSheet({
         </SheetHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-6">
+          {!pool &&
+            (error ? (
+              <ReadErrorNotice error={error} onRetry={() => void onReload()} />
+            ) : (
+              <p className="text-muted-foreground text-sm">{t("Loading…")}</p>
+            ))}
           <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
             <div className="grid gap-0.5">
               <Label className="text-sm">{t("Enable pool")}</Label>
@@ -211,7 +220,7 @@ function PoolSheet({
             </div>
             <Switch
               checked={enabled}
-              disabled={busy}
+              disabled={busy || !pool}
               onCheckedChange={(v) => void toggle({ llm_pool_enabled: v })}
               aria-label={t("LLM pool toggle")}
             />
@@ -230,7 +239,7 @@ function PoolSheet({
                 </div>
                 <Switch
                   checked={pool?.bind_fallback ?? false}
-                  disabled={busy}
+                  disabled={busy || !pool}
                   onCheckedChange={(v) => void toggle({ llm_pool_bind_fallback: v })}
                   aria-label={t("Bound-config failure fallback toggle")}
                 />
@@ -315,7 +324,7 @@ function PoolSheet({
                     </div>
                   );
                 })}
-                {chain.length === 0 && (
+                {pool && chain.length === 0 && (
                   <div className="rounded-lg border border-dashed p-4 text-center text-muted-foreground text-sm">
                     {t("No profiles yet")}
                   </div>
@@ -1199,13 +1208,13 @@ export default function LLMPage() {
   const profilesFresh = profilesRead.fresh;
   // The cooldown countdown is the remaining seconds computed by the backend — fetched on a timer only while the drawer is open and some profile is unhealthy, to keep it ticking.
   const pollPool = (p?: LLMPoolStatus) => poolOpen && !!p?.enabled && p.chain.some((m) => m.state !== "ok");
-  const pool =
-    useQuery({
-      queryKey: queryKeys.llmPool(),
-      queryFn: api.llmPool,
-      refetchInterval: (q) => (pollPool(q.state.data) ? 10_000 : false),
-      refetchOnWindowFocus: (q) => pollPool(q.state.data) && POLL.refetchOnWindowFocus,
-    }).data ?? null;
+  const poolQuery = useQuery({
+    queryKey: queryKeys.llmPool(),
+    queryFn: api.llmPool,
+    refetchInterval: (q) => (pollPool(q.state.data) ? 10_000 : false),
+    refetchOnWindowFocus: (q) => pollPool(q.state.data) && POLL.refetchOnWindowFocus,
+  });
+  const pool = poolQuery.data ?? null;
 
   const loadPool = () => refreshQueries(queryClient, { queryKey: queryKeys.llmPool() });
   const load = () => Promise.all([refreshQueries(queryClient, { queryKey: queryKeys.llmProfiles() }), loadPool()]);
@@ -1372,7 +1381,15 @@ export default function LLMPage() {
                 </Card>
               );
             })}
-            {profiles.length === 0 && (
+            {!profilesQuery.data &&
+              (profilesQuery.isError ? (
+                <div className="col-span-full">
+                  <ReadErrorNotice error={profilesQuery.error} onRetry={() => void load()} />
+                </div>
+              ) : (
+                <p className="col-span-full p-10 text-center text-muted-foreground text-sm">{t("Loading…")}</p>
+              ))}
+            {profilesQuery.data && profiles.length === 0 && (
               <div className="col-span-full rounded-lg border border-dashed p-10 text-center text-muted-foreground text-sm">
                 {t('No model profiles yet — click "Create" in the top right to add the first one.')}
               </div>
@@ -1392,7 +1409,7 @@ export default function LLMPage() {
         onOpenChange={setEditOpen}
         onSaved={() => void load()}
       />
-      <PoolSheet open={poolOpen} onOpenChange={setPoolOpen} pool={pool} onReload={loadPool} />
+      <PoolSheet open={poolOpen} onOpenChange={setPoolOpen} pool={pool} error={poolQuery.error} onReload={loadPool} />
     </div>
   );
 }
