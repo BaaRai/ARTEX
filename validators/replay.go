@@ -29,23 +29,30 @@ var volatileHeaderKeys = map[string]bool{
 // Returns the stability flag plus one-line evidence notes (what matched, or
 // where the two replies diverged — size delta and first differing byte).
 func CleanReplay(ctx context.Context, c Client, snap Snapshot) (stable bool, ev []string) {
+	_, stable, ev = cleanReplay(ctx, c, snap)
+	return stable, ev
+}
+
+// cleanReplay is CleanReplay that also returns the first reply, so a class can
+// compare its probes against it without another (possibly mutating) replay.
+func cleanReplay(ctx context.Context, c Client, snap Snapshot) (base *Capture, stable bool, ev []string) {
 	base, err := sendSnapshot(ctx, c, snap)
 	if err != nil {
-		return false, []string{"baseline request error: " + err.Error()}
+		return nil, false, []string{"baseline request error: " + err.Error()}
 	}
 	rep, err := sendSnapshot(ctx, c, snap)
 	if err != nil {
-		return false, []string{"replay request error: " + err.Error()}
+		return nil, false, []string{"replay request error: " + err.Error()}
 	}
 	if base.Status != rep.Status {
-		return false, []string{fmt.Sprintf("status drift %d->%d", base.Status, rep.Status)}
+		return nil, false, []string{fmt.Sprintf("status drift %d->%d", base.Status, rep.Status)}
 	}
 	hb := sha256.Sum256(base.Body)
 	hr := sha256.Sum256(rep.Body)
 	if !bytes.Equal(hb[:], hr[:]) {
-		return false, []string{bodyDeltaNote(base.Body, rep.Body)}
+		return nil, false, []string{bodyDeltaNote(base.Body, rep.Body)}
 	}
-	return true, []string{fmt.Sprintf("identical status=%d sha256=%s", base.Status, hex.EncodeToString(hb[:])[:12])}
+	return base, true, []string{fmt.Sprintf("identical status=%d sha256=%s", base.Status, hex.EncodeToString(hb[:])[:12])}
 }
 
 func sendSnapshot(ctx context.Context, c Client, snap Snapshot) (*Capture, error) {

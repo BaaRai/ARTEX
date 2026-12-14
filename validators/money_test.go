@@ -14,7 +14,7 @@ import (
 //   - CleanReplay first; unstable baseline -> inconclusive (probes skipped),
 //     same precondition as every other class.
 //   - Amount-like query params and the first two form fields are perturbed
-//     (doubled, then zeroed) using the SAME vocabulary as
+//     (doubled) using the SAME vocabulary as
 //     intercept.MoneyWritePattern (amount|value|price|quantity|qty|total|sum|
 //     fee|rate|deposit|withdraw|topup|credit|debit), cut to the probe cap.
 //   - confirmed when a probe response contains the perturbed value: the
@@ -116,8 +116,38 @@ func TestValidateMoneyRefutedOnNumericNoise(t *testing.T) {
 	}
 }
 
-// Reviewer R2: amount=0 doubles to the same bare "0" probe — the duplicate is
-// skipped, so an inert body costs ONE probe instead of two identical ones.
+// A number the page shows anyway ("limit":20) is not the app tracking
+// amount=10 -> 20: the match must be new against the stable baseline.
+func TestValidateMoneyIgnoresNumberAlreadyInBaseline(t *testing.T) {
+	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"limit":20,"ok":true}`)
+	})
+	res := ValidateMoney(context.Background(), testClient(), getSnapshot(cs.URL+"/wallet?amount=10"))
+	if res.Outcome != Refuted {
+		t.Fatalf("outcome=%q ev=%v; want refuted (20 was already on the page)", res.Outcome, res.Evidence)
+	}
+}
+
+// A rejection page carrying a 0 ("balance":0) must not confirm: there is no
+// zero probe any more, and the doubled amount never shows up.
+func TestValidateMoneyRejectionPageDoesNotConfirm(t *testing.T) {
+	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("amount") == "10" {
+			fmt.Fprint(w, `{"ok":true}`)
+			return
+		}
+		fmt.Fprint(w, `{"ok":false,"balance":0}`)
+	})
+	res := ValidateMoney(context.Background(), testClient(), getSnapshot(cs.URL+"/wallet?amount=10"))
+	if res.Outcome != Refuted {
+		t.Fatalf("outcome=%q ev=%v; want refuted (the rejection's 0 is not a tracked amount)", res.Outcome, res.Evidence)
+	}
+	if n := cs.hits.Load(); n != 3 {
+		t.Fatalf("target received %d requests; want 3 (replay x2 + doubled probe)", n)
+	}
+}
+
+// amount=0 doubles to "0": a single probe, so an inert body costs ONE probe.
 func TestValidateMoneySkipsIdenticalZeroProbe(t *testing.T) {
 	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"ok":true}`)
