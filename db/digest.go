@@ -5,6 +5,7 @@ package db
 // covers edges that are the source of truth for "which digest folds node X".
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -135,7 +136,7 @@ func (s *ExplorationStore) AddDigest(payload map[string]any, memberIDs []int64) 
 		return 0, err
 	}
 	defer tx.Rollback()
-	id, err := s.addDigestTx(tx, payload, memberIDs)
+	id, err := s.addDigestTx(context.Background(), tx, payload, memberIDs)
 	if err != nil {
 		return 0, err
 	}
@@ -143,10 +144,10 @@ func (s *ExplorationStore) AddDigest(payload map[string]any, memberIDs []int64) 
 }
 
 // addDigestTx is AddDigest's statement body, shared with ReplaceDigests.
-func (s *ExplorationStore) addDigestTx(tx *sql.Tx, payload map[string]any, memberIDs []int64) (int64, error) {
+func (s *ExplorationStore) addDigestTx(ctx context.Context, tx *sql.Tx, payload map[string]any, memberIDs []int64) (int64, error) {
 	raw, _ := json.Marshal(payload)
 	var id int64
-	if err := tx.QueryRow(`
+	if err := tx.QueryRowContext(ctx, `
 INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
 VALUES ($1, $2, $3, 0, $4, 'compactor') RETURNING id`,
 		s.expID, KindDigest, string(raw), StateDigestActive).Scan(&id); err != nil {
@@ -156,7 +157,7 @@ VALUES ($1, $2, $3, 0, $4, 'compactor') RETURNING id`,
 		if m == id {
 			continue
 		}
-		if _, err := tx.Exec(`
+		if _, err := tx.ExecContext(ctx, `
 INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
 ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, id, RelCovers, m); err != nil {
 			return 0, err
@@ -218,29 +219,18 @@ func (s *ExplorationStore) DigestMembers(digestID int64) ([]int64, error) {
 // double-counts a member during a major recompaction (§5.1). The digest node
 // itself is kept (node_detail can still resolve it).
 func (s *ExplorationStore) SupersedeDigests(ids []int64) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := s.supersedeDigestsTx(tx, ids); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.ReplaceDigests(ids, nil)
 }
 
 // supersedeDigestsTx is SupersedeDigests' statement body, shared with
 // ReplaceDigests.
-func (s *ExplorationStore) supersedeDigestsTx(tx *sql.Tx, ids []int64) error {
+func (s *ExplorationStore) supersedeDigestsTx(ctx context.Context, tx *sql.Tx, ids []int64) error {
 	for _, id := range ids {
-		if _, err := tx.Exec(`DELETE FROM exploration_edges
+		if _, err := tx.ExecContext(ctx, `DELETE FROM exploration_edges
 			WHERE exploration_id=$1 AND src_id=$2 AND rel=$3`, s.expID, id, RelCovers); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE exploration_nodes SET state=$1 WHERE id=$2 AND exploration_id=$3 AND kind=$4`,
+		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET state=$1 WHERE id=$2 AND exploration_id=$3 AND kind=$4`,
 			StateDigestSuperseded, id, s.expID, KindDigest); err != nil {
 			return err
 		}
@@ -255,19 +245,24 @@ func (s *ExplorationStore) supersedeDigestsTx(tx *sql.Tx, ids []int64) error {
 // one-member-one-digest). The caller must have prepared (compressed) every
 // replacement before calling; this is the commit phase only.
 func (s *ExplorationStore) ReplaceDigests(staleIDs []int64, prepared []PreparedDigest) error {
+	return s.ReplaceDigestsContext(context.Background(), staleIDs, prepared)
+}
+
+// ReplaceDigestsContext binds both the transaction and its writes to the run budget.
+func (s *ExplorationStore) ReplaceDigestsContext(ctx context.Context, staleIDs []int64, prepared []PreparedDigest) error {
 	if len(staleIDs) == 0 && len(prepared) == 0 {
 		return nil
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := s.supersedeDigestsTx(tx, staleIDs); err != nil {
+	if err := s.supersedeDigestsTx(ctx, tx, staleIDs); err != nil {
 		return err
 	}
 	for _, p := range prepared {
-		if _, err := s.addDigestTx(tx, p.Payload, p.MemberIDs); err != nil {
+		if _, err := s.addDigestTx(ctx, tx, p.Payload, p.MemberIDs); err != nil {
 			return err
 		}
 	}

@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -53,7 +55,7 @@ func TestHotCold_WholeChainFoldsWhenAllSettled(t *testing.T) {
 	if len(elig) != 4 {
 		t.Fatalf("all 4 nodes should be eligible cold, got %d", len(elig))
 	}
-	blocks := g.group(elig, defaultColdParams())
+	blocks := g.group(elig, stamps, defaultColdParams())
 	if len(blocks) != 1 || len(blocks[0].Members) != 4 {
 		t.Fatalf("expected one 4-member block, got %+v", blocks)
 	}
@@ -101,7 +103,7 @@ func TestGrouping_SharedParentRescuesFlatFanout(t *testing.T) {
 		stamps[id] = ptr(1)
 	}
 	elig := g.eligibleCold(structCold, stamps, 100, defaultColdParams())
-	blocks := g.group(elig, defaultColdParams())
+	blocks := g.group(elig, stamps, defaultColdParams())
 	// rule① alone would leave 51..54 as 4 singletons; rule② groups them into 1.
 	if len(blocks) != 1 {
 		t.Fatalf("expected 1 shared-parent block, got %d: %+v", len(blocks), blocks)
@@ -127,7 +129,7 @@ func TestGrouping_LoneColdChildStaysSingleton(t *testing.T) {
 	g := newColdGraph(nodes, edges)
 	structCold := g.structuralCold(g.hotSet())
 	elig := g.eligibleCold(structCold, map[int64]*int64{51: ptr(1)}, 100, defaultColdParams())
-	blocks := g.group(elig, defaultColdParams())
+	blocks := g.group(elig, nil, defaultColdParams())
 	if len(blocks) != 0 {
 		t.Fatalf("a single cold leaf must not fold, got %+v", blocks)
 	}
@@ -172,5 +174,104 @@ func TestStampOps(t *testing.T) {
 	}
 	if o, ok := got[3]; !ok || o.Set {
 		t.Fatalf("node 3 revived (not cold) → stamp must be cleared, got %+v", got[3])
+	}
+}
+
+func coldComponent(n int, shape string) (*coldGraph, map[int64]bool) {
+	var nodes []cgNode
+	var edges []cgEdge
+	set := map[int64]bool{}
+	if shape == "siblings" {
+		nodes = append(nodes, intent(10000, "done"))
+	}
+	for id := int64(1); id <= int64(n); id++ {
+		nodes = append(nodes, fact(id))
+		set[id] = true
+		switch {
+		case shape == "siblings":
+			edges = append(edges, yields(10000, id))
+		case id == 1:
+			continue
+		case shape == "star" || (shape == "branch" && id == int64(n)):
+			edges = append(edges, derived(1, id))
+		default:
+			edges = append(edges, derived(id-1, id))
+		}
+	}
+	return newColdGraph(nodes, edges), set
+}
+
+func TestGrouping_BoundedComponents(t *testing.T) {
+	for _, tc := range []struct {
+		shape     string
+		n, blocks int
+	}{
+		{"chain", 100, 4}, {"siblings", 70, 3}, {"star", 65, 3}, {"chain", 993, 32},
+	} {
+		t.Run(tc.shape, func(t *testing.T) {
+			g, set := coldComponent(tc.n, tc.shape)
+			p := defaultColdParams()
+			blocks := g.group(set, nil, p)
+			if len(blocks) != tc.blocks || !reflect.DeepEqual(blocks, g.group(set, nil, p)) {
+				t.Fatalf("want %d deterministic blocks, got %v", tc.blocks, blocks)
+			}
+			// With equal stamps, every ID must appear exactly once in order.
+			next := int64(1)
+			for _, b := range blocks {
+				if len(b.Members) < 2 || len(b.Members) > 32 {
+					t.Fatalf("block size %d", len(b.Members))
+				}
+				if tc.shape == "siblings" && !slices.Equal(b.Anchors, []int64{10000}) ||
+					tc.shape == "star" && next > 1 && !slices.Equal(b.Anchors, []int64{1}) {
+					t.Fatalf("lost common parent: %v", b)
+				}
+				for _, id := range b.Members {
+					if id != next {
+						t.Fatalf("got member %d, want %d", id, next)
+					}
+					next++
+				}
+			}
+			p.MaxBlock = 0
+			if whole := g.group(set, nil, p); int(next)-1 != tc.n || len(whole) != 1 || len(whole[0].Members) != tc.n {
+				t.Fatalf("lost members or split an unlimited component of size %d", tc.n)
+			}
+		})
+	}
+}
+
+func TestGrouping_SplitKeepsPrefixChunksWhenComponentGrows(t *testing.T) {
+	p := defaultColdParams()
+	g, set := coldComponent(256, "chain")
+	base := g.group(set, nil, p)
+	if len(base) != 8 {
+		t.Fatalf("want eight full blocks, got %d", len(base))
+	}
+	for _, tc := range []struct {
+		shape     string
+		n, stable int
+	}{
+		{"chain", 257, 7}, {"branch", 257, 7}, {"chain", 258, 8},
+	} {
+		g, set := coldComponent(tc.n, tc.shape)
+		blocks := g.group(set, nil, p)
+		if len(blocks) != 9 || !reflect.DeepEqual(blocks[:tc.stable], base[:tc.stable]) {
+			t.Fatalf("%s of size %d shifted a full prefix block", tc.shape, tc.n)
+		}
+		next := int64(32*tc.stable + 1)
+		for _, b := range blocks[tc.stable:] {
+			if len(b.Members) < 2 || len(b.Members) > 32 {
+				t.Fatalf("invalid tail %v", b)
+			}
+			for _, id := range b.Members {
+				if id != next {
+					t.Fatalf("tail member %d, want %d", id, next)
+				}
+				next++
+			}
+		}
+		if int(next)-1 != tc.n {
+			t.Fatalf("incomplete tail for %d nodes", tc.n)
+		}
 	}
 }
