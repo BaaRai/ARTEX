@@ -150,10 +150,27 @@ func Markdown(in Input) string {
 			fmt.Fprintf(&b, "- **Completeness**: %s. %s\n", c.Completeness.State, c.Completeness.Caveat)
 		}
 		fmt.Fprintf(&b, "- Ledger entries: %d, open gaps: %d\n", len(c.Entries), len(c.Gaps))
+		entryByKey := make(map[string]db.CoverageEntry, len(c.Entries))
+		for _, e := range c.Entries {
+			entryByKey[e.Surface+"\x00"+e.RiskArea] = e
+		}
 		for i, g := range c.Gaps {
 			if i == reportMaxGaps {
 				fmt.Fprintf(&b, "- and %d more (see the coverage API)\n", len(c.Gaps)-reportMaxGaps)
 				break
+			}
+			if g.Kind == db.GapNeedsFollowUp {
+				if e, ok := entryByKey[g.Surface+"\x00"+g.RiskArea]; ok {
+					why := strings.TrimSpace(e.Reason)
+					if why == "" {
+						why = strings.TrimSpace(e.Evidence)
+					}
+					if why == "" {
+						why = "no explanation was recorded for why this needs a follow-up."
+					}
+					fmt.Fprintf(&b, "- **Still open**: %s (%s) \u2014 %s\n", g.Surface, g.RiskArea, why)
+					continue
+				}
 			}
 			fmt.Fprintf(&b, "- %s\n", g)
 		}
