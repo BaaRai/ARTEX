@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -57,6 +58,16 @@ type DockerConfig struct {
 	// are on it; a proxy joins it while it is chained and its subnet is on
 	// every proxy's never-list.
 	CaptureNet string
+	// WorkerMemoryMiB limits each new Docker worker. Zero uses the 2 GiB default.
+	WorkerMemoryMiB int64
+	// WorkerKVM hands /dev/kvm to the task worker so an Android emulator runs
+	// with hardware acceleration instead of TCG. Off by default: the device
+	// lets the agent create virtual machines, which widens the sandbox.
+	WorkerKVM bool
+	// WorkerKVMGID is the group of /dev/kvm on the host (usually root:kvm 0660).
+	// The worker runs as uid 10001, so it needs this supplementary group to open
+	// the device. 0 adds no group.
+	WorkerKVMGID int
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -81,6 +92,7 @@ type taskContainers struct {
 	taskID    string
 	workerID  string
 	proxyID   string
+	proxyAddr string
 	netName   string
 	scopeHash string
 	// capture is the traffic capture state the last exec request asked for,
@@ -121,6 +133,9 @@ type DockerBackend struct {
 	// cfg.HostKeysRoot: tasks are set up concurrently and each setup may
 	// record a host root discovered from the runner's own mounts.
 	hostRootMu sync.Mutex
+	// engineKnown/podman record which engine answered /_ping.
+	engineKnown atomic.Bool
+	podman      atomic.Bool
 }
 
 // hostRoot reads one of the host roots hostRootMu guards.
@@ -135,6 +150,14 @@ func (b *DockerBackend) setHostRoot(field *string, v string) {
 	b.hostRootMu.Lock()
 	defer b.hostRootMu.Unlock()
 	*field = v
+}
+
+func (b *DockerBackend) workerMemoryBytes() int64 {
+	mib := b.cfg.WorkerMemoryMiB
+	if mib <= 0 {
+		mib = DefaultWorkerMemoryMiB
+	}
+	return mib << 20
 }
 
 // NewDockerBackend creates a DockerBackend talking to cfg.SocketPath.
@@ -223,7 +246,22 @@ func (b *DockerBackend) Ping(ctx context.Context) error {
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("%w: ping HTTP %d", ErrDockerUnavailable, resp.StatusCode)
 	}
+	b.podman.Store(resp.Header.Get("Libpod-Api-Version") != "")
+	b.engineKnown.Store(true)
 	return nil
+}
+
+// tmpfsOwner returns the tmpfs options that give the worker user ownership.
+// Podman rejects Docker's uid=/gid= tmpfs options ("unknown mount option");
+// its U option chowns the tmpfs to the container user (WorkerUID:WorkerGID).
+func (b *DockerBackend) tmpfsOwner(ctx context.Context) string {
+	if !b.engineKnown.Load() {
+		_ = b.Ping(ctx) // unreachable engine: the create right after reports the real error
+	}
+	if b.podman.Load() {
+		return "U"
+	}
+	return fmt.Sprintf("uid=%d,gid=%d", WorkerUID, WorkerGID)
 }
 
 // WorkerCount returns the number of tracked task workers.
@@ -231,6 +269,18 @@ func (b *DockerBackend) WorkerCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return len(b.tasks)
+}
+
+// TaskIDs returns a sorted snapshot of task IDs currently tracked by the backend.
+func (b *DockerBackend) TaskIDs() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	ids := make([]string, 0, len(b.tasks))
+	for id := range b.tasks {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // Recover discovers existing runner-created containers by label on startup.
@@ -454,8 +504,52 @@ func (b *DockerBackend) removeNetwork(ctx context.Context, name string) error {
 	return nil
 }
 
-// removeContainer force-deletes one container. As with removeNetwork, 404 means
-// the container is proven absent, and every other failure is reported.
+// Docker also returns 409 for conflicts unrelated to removal.
+func containerRemovalInProgress(idOrName string, body []byte) bool {
+	var conflict struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(body, &conflict) != nil {
+		return false
+	}
+	return conflict.Message == "removal of container "+idOrName+" is already in progress" ||
+		conflict.Message == "container is marked for removal"
+}
+
+// waitContainerGone bounds the inspect requests and the pauses between them.
+// Only an inspect 404 confirms that the container has disappeared.
+func (b *DockerBackend) waitContainerGone(ctx context.Context, idOrName string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	path := "/containers/" + url.PathEscape(idOrName) + "/json"
+	for ctx.Err() == nil {
+		resp, err := b.dockerDo(ctx, http.MethodGet, path, nil)
+		if err == nil {
+			resp.Body.Close()
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("inspect container %s during removal: %w", idOrName, err)
+		}
+		switch resp.StatusCode {
+		case http.StatusNotFound:
+			return nil
+		case http.StatusOK:
+			// The container is still present.
+		default:
+			return fmt.Errorf("inspect container %s during removal: HTTP %d", idOrName, resp.StatusCode)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("remove container %s: removal still in progress: %w", idOrName, ctx.Err())
+}
+
+// removeContainer force-deletes one container. A 404 also proves absence.
 func (b *DockerBackend) removeContainer(ctx context.Context, idOrName string) error {
 	if idOrName == "" {
 		return nil
@@ -464,28 +558,38 @@ func (b *DockerBackend) removeContainer(ctx context.Context, idOrName string) er
 	if err != nil {
 		return fmt.Errorf("remove container %s: %w", idOrName, err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode < 300 {
 		return nil
 	}
-	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("remove container %s: HTTP %d: %s", idOrName, resp.StatusCode, strings.TrimSpace(string(raw)))
+	if resp.StatusCode == http.StatusConflict && readErr == nil && containerRemovalInProgress(idOrName, raw) {
+		return b.waitContainerGone(ctx, idOrName)
 	}
-	return nil
+	return fmt.Errorf("remove container %s: HTTP %d: %s", idOrName, resp.StatusCode, strings.TrimSpace(string(raw)))
 }
 
 func (b *DockerBackend) startContainer(ctx context.Context, id string) error {
+	_, err := b.startContainerStatus(ctx, id)
+	return err
+}
+
+// startContainerStatus reports started=false when the container was already
+// running (HTTP 304).
+func (b *DockerBackend) startContainerStatus(ctx context.Context, id string) (started bool, err error) {
 	resp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(id)+"/start", nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotModified {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("start container %s: HTTP %d: %s", id, resp.StatusCode, string(raw))
+	if resp.StatusCode == http.StatusNotModified {
+		return false, nil
 	}
-	return nil
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return false, fmt.Errorf("start container %s: HTTP %d: %s", id, resp.StatusCode, string(raw))
+	}
+	return true, nil
 }
 
 // A create that fails with 409 is usually an artifact of daemon contention:
@@ -994,7 +1098,7 @@ func (b *DockerBackend) writeCaptureCA(taskID, pem string) error {
 // variables (paths on the panel, not in the worker) are replaced by the
 // worker's capture CA when the proxy is chained, and dropped when it is not.
 // Without capture the env is unchanged.
-func captureExecEnv(env map[string]string, capture, chained bool) map[string]string {
+func captureExecEnv(env map[string]string, capture, chained, mounted bool) map[string]string {
 	if !capture {
 		return env
 	}
@@ -1004,7 +1108,7 @@ func captureExecEnv(env map[string]string, capture, chained bool) map[string]str
 	}
 	for _, k := range captureEnvNames {
 		delete(out, k)
-		if chained {
+		if chained && mounted {
 			out[k] = WorkerCaptureDir + "/" + captureCAFile
 		}
 	}
@@ -1076,6 +1180,21 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil)
 }
 
+// workerKVMSpec returns the HostConfig entries that hand /dev/kvm to a worker.
+// The group matters: the device is root:kvm 0660 on the host and the worker
+// runs as uid 10001, so without the supplementary group open() fails.
+func workerKVMSpec(gid int) (devices []map[string]string, groups []string) {
+	devices = []map[string]string{{
+		"PathOnHost":        "/dev/kvm",
+		"PathInContainer":   "/dev/kvm",
+		"CgroupPermissions": "rw",
+	}}
+	if gid > 0 {
+		groups = []string{strconv.Itoa(gid)}
+	}
+	return devices, groups
+}
+
 func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
@@ -1090,7 +1209,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	taskID := tc.taskID
 	netName := b.cfg.TaskNetPrefix + taskID
 	tc.netName = netName
-	proxyName := "artex-egress-" + taskID
+	proxyName := ProxyName(taskID)
 	workerName := "artex-worker-" + taskID
 	if capture != nil {
 		tc.capture = capture.on && b.cfg.CaptureUpstream != ""
@@ -1113,10 +1232,18 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	}
 
 	if tc.scopeHash == sh {
-		proxyOK := tc.proxyID != "" && b.startContainer(ctx, tc.proxyID) == nil
+		proxyOK := false
+		if tc.proxyID != "" {
+			started, err := b.startContainerStatus(ctx, tc.proxyID)
+			proxyOK = err == nil
+			if started {
+				// A restarted container can come back on a different address.
+				tc.proxyAddr = b.containerAddr(ctx, tc.proxyID, netName)
+			}
+		}
 		if !proxyOK && tc.proxyID != "" {
 			b.removeContainer(ctx, tc.proxyID)
-			tc.proxyID = ""
+			tc.proxyID, tc.proxyAddr = "", ""
 		}
 		if proxyOK {
 			if err := b.ensureWorkerStarted(ctx, tc); err != nil {
@@ -1155,7 +1282,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if tc.proxyID == "" || tc.scopeHash != sh {
 		// The old proxy goes first: it must not outlive a failed replacement.
 		b.removeContainer(ctx, proxyName)
-		tc.proxyID = ""
+		tc.proxyID, tc.proxyAddr = "", ""
 		if tc.capture {
 			if err := b.ensureNetwork(ctx, b.cfg.CaptureNet, true, ""); err != nil {
 				return nil, err
@@ -1246,6 +1373,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			return nil, err
 		}
 		tc.proxyID = pid
+		tc.proxyAddr = b.containerAddr(ctx, pid, netName)
 		tc.scopeHash = sh
 	}
 
@@ -1263,6 +1391,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		}
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
+		owner := b.tmpfsOwner(ctx)
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
 			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
@@ -1295,17 +1424,17 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				"CapDrop":        []string{"ALL"},
 				"SecurityOpt":    []string{"no-new-privileges:true"},
 				"PidsLimit":      int64(512),
-				"Memory":         int64(2 << 30),
+				"Memory":         b.workerMemoryBytes(),
 				"NanoCpus":       int64(2_000_000_000),
 				// The pycache prefix mirrors absolute source paths. Only the subtrees for
 				// writable source directories are writable, so py_compile still works and
 				// the prebuilt stdlib entries stay on the read-only rootfs.
 				"Tmpfs": map[string]string{
 					"/tmp":                             "rw,noexec,nosuid,size=512m",
-					"/home/exec":                       fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/workspace": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
-					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					"/home/exec":                       "rw,nosuid,size=128m," + owner + ",mode=0700",
+					WorkerPycachePrefix + "/workspace": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
+					WorkerPycachePrefix + "/tmp":       "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
+					WorkerPycachePrefix + "/home/exec": "rw,noexec,nosuid,size=64m," + owner + ",mode=0700",
 				},
 				"Binds": append(
 					[]string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
@@ -1324,6 +1453,14 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			hc := workerSpec["HostConfig"].(map[string]any)
 			hc["Binds"] = append(hc["Binds"].([]string), b.hostCaptureDir(ctx, taskID)+":"+WorkerCaptureDir+":ro")
 			workerSpec["Labels"].(map[string]string)[labelCaptureCA] = "1"
+		}
+		if b.cfg.WorkerKVM {
+			hc := workerSpec["HostConfig"].(map[string]any)
+			devices, groups := workerKVMSpec(b.cfg.WorkerKVMGID)
+			hc["Devices"] = devices
+			if len(groups) > 0 {
+				hc["GroupAdd"] = groups
+			}
 		}
 		wid, err := b.createContainer(ctx, workerName, workerSpec)
 		if err != nil {
@@ -1377,13 +1514,40 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	}
 	tc.cleanupMu.Lock()
 	workerID := tc.workerID
+	proxyHosts := []string{ProxyName(taskID)}
+	if tc.proxyAddr != "" {
+		proxyHosts = append(proxyHosts, tc.proxyAddr)
+	}
 	tc.cleanupMu.Unlock()
-	req.Env = captureExecEnv(req.Env, capture, chained)
+	req.Env = captureExecEnv(req.Env, capture, chained, tc.workerCapture)
 	if workerID == "" {
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
 	}
 
-	return b.execContainer(ctx, workerID, req, func(ctx context.Context) error { return b.removeExecWorker(ctx, tc, workerID) })
+	resp, err := b.execContainer(ctx, workerID, req, func(ctx context.Context) error { return b.removeExecWorker(ctx, tc, workerID) })
+	resp.ProxyHosts = proxyHosts
+	return resp, err
+}
+
+// containerAddr returns "" when the inspect fails. Only the proxy's name is
+// then kept out of task scope.
+func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) string {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var info struct {
+		NetworkSettings struct {
+			Networks map[string]struct {
+				IPAddress string `json:"IPAddress"`
+			} `json:"Networks"`
+		} `json:"NetworkSettings"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&info) != nil {
+		return ""
+	}
+	return info.NetworkSettings.Networks[netName].IPAddress
 }
 
 func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error) (ExecResponse, error) {
@@ -1490,7 +1654,10 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	if timedOut || ctx.Err() != nil {
 		// Process-group timeout cannot kill setsid/double-fork descendants.
 		// Destroy the captured container, including its PID namespace and cgroup.
-		if err := cleanup(ctx); err != nil {
+		cleanupErr := cleanup(ctx)
+		// Inspection and cleanup outlive the caller. Preserve cancellation
+		// even if Docker reports exit 0 or cleanup fails independently.
+		if err := errors.Join(ctx.Err(), cleanupErr); err != nil {
 			return ExecResponse{}, err
 		}
 	}
