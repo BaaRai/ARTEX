@@ -599,7 +599,7 @@ export default function SkillsPage() {
           ? t('Revoked visibility to "{name}"', { name: agentName })
           : t('Granted visibility to "{name}"', { name: agentName }),
       );
-      void writeQueryData(queryClient, queryKeys.skillVisibility(skillName), await api.skillVisibility(skillName));
+      void refreshQueries(queryClient, { queryKey: queryKeys.skillVisibility(skillName), exact: true });
     } catch (e) {
       toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
     }
@@ -1009,7 +1009,8 @@ export default function SkillsPage() {
 
         {/* ── right panel ── */}
         <div className="flex flex-1 flex-col overflow-auto p-4">
-          {!selected && (
+          {!selected && !skillsQuery.data && readPending(skillsQuery)}
+          {!selected && skillsQuery.data && (
             <SkillsOverview
               skills={skills}
               missing={missing}
@@ -1107,12 +1108,10 @@ export default function SkillsPage() {
                         ))}
                       </div>
                     </div>
+                  ) : usageQuery.isError ? (
+                    <ReadErrorNotice error={usageQuery.error} onRetry={() => void usageQuery.refetch()} />
                   ) : (
-                    <p className="text-xs text-muted-foreground">
-                      {usageQuery.isError
-                        ? t("Load failed: {error}", { error: usageQuery.error.message })
-                        : t("No call records yet.")}
-                    </p>
+                    <p className="text-xs text-muted-foreground">{t("No call records yet.")}</p>
                   )}
                 </div>
 
