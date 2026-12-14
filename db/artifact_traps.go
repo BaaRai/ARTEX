@@ -26,33 +26,88 @@ func NormalizeArtifactSHA256(s string) (string, error) {
 	return s, nil
 }
 
-// RecordArtifactTrap stores a task-scoped trap digest. inserted is false when
-// this task already had that hash.
-func (d *DB) RecordArtifactTrap(taskID int64, sha256 string, factID int64) (inserted bool, err error) {
-	sha256, err = NormalizeArtifactSHA256(sha256)
+// RecordArtifactTrap commits a task-scoped digest and its initial pause together.
+// Replaying a known digest preserves an operator's subsequent resume.
+func (d *DB) RecordArtifactTrap(taskID int64, sha256 string, factID int64) (bool, error) {
+	sha256, err := NormalizeArtifactSHA256(sha256)
 	if err != nil {
 		return false, err
 	}
-	if taskID <= 0 {
-		return false, fmt.Errorf("task id is required")
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
 	}
+	defer tx.Rollback()
+	var expID int64
+	if err := tx.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskID).Scan(&expID); err != nil {
+		return false, err
+	}
+	if factID > 0 {
+		var valid bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='fact')`, factID, expID).Scan(&valid); err != nil {
+			return false, err
+		}
+		if !valid {
+			return false, fmt.Errorf("trap fact must belong to this task")
+		}
+	}
+	inserted, err := recordArtifactTrapTx(tx, taskID, sha256, factID)
+	if err != nil {
+		return false, err
+	}
+	return inserted, tx.Commit()
+}
+
+// The caller holds the task row lock, serializing initial pause with admission.
+func recordArtifactTrapTx(tx *sql.Tx, taskID int64, sha256 string, factID int64) (bool, error) {
 	var fact any
 	if factID > 0 {
 		fact = factID
 	}
 	var got string
-	err = d.QueryRow(`
+	err := tx.QueryRow(`
 INSERT INTO task_artifact_traps (task_id, sha256, fact_id)
 VALUES ($1, $2, $3)
 ON CONFLICT (task_id, sha256) DO NOTHING
 RETURNING sha256`, taskID, sha256, fact).Scan(&got)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
 		return false, err
 	}
-	return got != "", nil
+	_, err = tx.Exec(`UPDATE tasks SET paused=true, queued=false, queued_at=NULL,
+paused_at=CASE WHEN paused THEN COALESCE(paused_at, now()) ELSE now() END
+WHERE id=$1`, taskID)
+	return true, err
+}
+
+// AddArtifactTrapFact atomically records the fact, blocked hash and task pause.
+// A failed write leaves none of them behind; restart needs no callback replay.
+func (s *ExplorationStore) AddArtifactTrapFact(payload map[string]any, origin string, anchors []int64) (int64, bool, error) {
+	sha, _ := payload["trap_sha256"].(string)
+	sha, err := NormalizeArtifactSHA256(sha)
+	if err != nil {
+		return 0, false, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback()
+	var taskID int64
+	if err := tx.QueryRow(`SELECT id FROM tasks WHERE exploration_id=$1 AND deleted_at IS NULL FOR UPDATE`, s.expID).Scan(&taskID); err != nil {
+		return 0, false, err
+	}
+	id, err := s.addNodeTx(tx, KindFact, payload, 5, "confirmed", origin, anchors)
+	if err != nil {
+		return 0, false, err
+	}
+	inserted, err := recordArtifactTrapTx(tx, taskID, sha, id)
+	if err != nil {
+		return 0, false, err
+	}
+	return id, inserted, tx.Commit()
 }
 
 // MatchingArtifactTrap returns the first trapped digest in hashes for this task.
@@ -88,18 +143,4 @@ LIMIT 1`, taskID, norm).Scan(&hit)
 		return "", err
 	}
 	return hit, nil
-}
-
-func (s *ExplorationStore) RecordArtifactTrap(sha256 string, factID int64) (bool, error) {
-	if s == nil || s.db == nil {
-		return false, fmt.Errorf("exploration store is not initialized")
-	}
-	taskID, err := s.TaskID()
-	if err != nil {
-		return false, err
-	}
-	if taskID <= 0 {
-		return false, fmt.Errorf("this exploration has no task")
-	}
-	return s.db.RecordArtifactTrap(taskID, sha256, factID)
 }

@@ -1738,8 +1738,8 @@ func (m *Manager) ApplyTaskPause(id string) error {
 	}
 	var mode string
 	err = m.pg.QueryRow(`UPDATE tasks
-		SET paused=true, queued=false, queued_at=NULL, paused_at=now()
-		WHERE id=$1 AND deleted_at IS NULL AND paused=false
+		SET paused=true, queued=false, queued_at=NULL, paused_at=COALESCE(paused_at,now())
+		WHERE id=$1 AND deleted_at IS NULL
 		  AND status NOT IN ('done','failed','timeout')
 		RETURNING COALESCE(queue_mode,'')`, n).Scan(&mode)
 	if errors.Is(err, sql.ErrNoRows) {

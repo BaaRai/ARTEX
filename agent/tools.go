@@ -2344,19 +2344,18 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 		trapSHA = n
 		payload["trap_sha256"] = trapSHA
 	}
-	// a fact is its OWN node kind (distinct from a vuln finding).
-	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
+	var id int64
+	trapInserted := false
+	if trapSHA != "" {
+		id, trapInserted, err = t.ts.AddArtifactTrapFact(payload, t.worker, anchors)
+	} else {
+		id, err = t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
+	}
 	if err != nil {
 		return 0, err
 	}
-	if trapSHA != "" {
-		inserted, terr := t.ts.RecordArtifactTrap(trapSHA, id)
-		if terr != nil {
-			return 0, terr
-		}
-		if inserted && t.pauseOnTrap != nil {
-			t.pauseOnTrap()
-		}
+	if trapInserted && t.pauseOnTrap != nil {
+		t.pauseOnTrap()
 	}
 	if intent > 0 {
 		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact

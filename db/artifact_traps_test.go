@@ -28,9 +28,24 @@ func TestArtifactTrapIsTaskScoped(t *testing.T) {
 	if err != nil || !inserted {
 		t.Fatalf("insert trap: inserted=%v err=%v", inserted, err)
 	}
-	again, err := d.RecordArtifactTrap(a.ID, h, 0)
-	if err != nil || again {
-		t.Fatalf("duplicate trap: inserted=%v err=%v", again, err)
+	inserted, err = d.RecordArtifactTrap(a.ID, h, 0)
+	if err != nil || inserted {
+		t.Fatalf("duplicate trap: inserted=%v err=%v", inserted, err)
+	}
+	persisted, err := d.GetTask(a.ID)
+	if err != nil || persisted == nil || !persisted.Paused {
+		t.Fatalf("initial trap did not durably pause task: task=%+v err=%v", persisted, err)
+	}
+	if err := d.SetPaused(a.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	inserted, err = d.RecordArtifactTrap(a.ID, h, 0)
+	if err != nil || inserted {
+		t.Fatalf("replayed trap: inserted=%v err=%v", inserted, err)
+	}
+	persisted, err = d.GetTask(a.ID)
+	if err != nil || persisted == nil || persisted.Paused {
+		t.Fatalf("trap replay overwrote operator resume: task=%+v err=%v", persisted, err)
 	}
 	hit, err := d.MatchingArtifactTrap(a.ID, []string{h})
 	if err != nil || hit != h {

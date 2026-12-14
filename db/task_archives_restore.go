@@ -141,6 +141,7 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 		query string
 		args  []any
 	}{
+		{`DELETE FROM task_artifact_traps WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_relations WHERE task_id=$1 OR source_task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_asset_links WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_llm_profiles WHERE task_id=$1`, []any{taskID}},
@@ -336,6 +337,11 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 	for _, table := range []string{"exploration_nodes", "exploration_edges", "exploration_anchors", "task_constraints", "activity"} {
 		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", table, err)
+		}
+	}
+	if raw, present := remappedTables["task_artifact_traps"]; present {
+		if err := insertArchiveRows(tx, "task_artifact_traps", raw); err != nil {
+			return nil, fmt.Errorf("restore task artifact traps: %w", err)
 		}
 	}
 	// Archives can predate migration 0016. Repair the graph and its digests
