@@ -49,7 +49,7 @@ func TestSetFindingCVSS(t *testing.T) {
 	if err != nil || f == nil {
 		t.Fatalf("GetFinding: %v %+v", err, f)
 	}
-	const wantVector = "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N" // canonical: prefix stripped
+	const wantVector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N" // canonical: CVSS:3.1-labelled
 	if f.CvssVector != wantVector {
 		t.Errorf("CvssVector = %q, want %q", f.CvssVector, wantVector)
 	}
@@ -79,7 +79,7 @@ func TestSetFindingCVSS(t *testing.T) {
 		t.Fatal(err)
 	}
 	f3, _ := d.GetFinding(fid)
-	if f3.CvssVector != "AV:P/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:H" {
+	if f3.CvssVector != "CVSS:3.1/AV:P/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:H" {
 		t.Errorf("overwrite vector = %q", f3.CvssVector)
 	}
 	if f3.CvssScore == nil || *f3.CvssScore != score2 {

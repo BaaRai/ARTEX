@@ -82,7 +82,7 @@ func TestReportFindingScoresCVSS(t *testing.T) {
 	if vec == "" || score == 0 {
 		t.Errorf("vector=%q score=%v — the vector was accepted by the schema but never scored", vec, score)
 	}
-	if want := "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"; vec != want {
+	if want := "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"; vec != want {
 		t.Errorf("stored vector = %q, want canonical %q", vec, want)
 	}
 	if score < 7.4 || score > 7.6 {

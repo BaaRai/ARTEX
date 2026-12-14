@@ -66,6 +66,20 @@ func TestAnalyzeInvalid(t *testing.T) {
 	}
 }
 
+// The canonical vector is what gets stored and exported, so it carries the
+// CVSS:3.1 label the spec (§6) requires, whether or not the input had it.
+func TestAnalyzeCanonicalVectorIsLabelled(t *testing.T) {
+	for _, in := range []string{"av:n/ac:l/pr:n/ui:n/s:u/c:h/i:n/a:n", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"} {
+		got, err := Analyze(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Vector != "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N" {
+			t.Errorf("Analyze(%q).Vector = %q, want the CVSS:3.1-labelled canonical form", in, got.Vector)
+		}
+	}
+}
+
 func TestAnalyzeValidNoFalsePositive(t *testing.T) {
 	// A second valid vector that is easy to confuse with the missing-A malformed one.
 	got, err := Analyze("AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N")

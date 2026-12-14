@@ -380,7 +380,7 @@ type FindingDTO struct {
 	VerificationNote      string                     `json:"verification_note"`
 	Counterevidence       string                     `json:"counterevidence,omitempty"`      // what was tested and did not work; optional
 	ConfidenceRationale   string                     `json:"confidence_rationale,omitempty"` // why the conclusion holds; optional
-	CvssVector            string                     `json:"cvss_vector,omitempty"`          // canonical CVSS v3.1 base vector (prefix stripped); empty until scored
+	CvssVector            string                     `json:"cvss_vector,omitempty"`          // canonical CVSS v3.1 vector ("CVSS:3.1/" label); empty until scored
 	CvssScore             *float64                   `json:"cvss_score,omitempty"`           // CVSS v3.1 base score (0.0-10.0), nil until scored
 	CvssEnvScore          *float64                   `json:"cvss_env_score,omitempty"`       // environmental score of the same vector (spec §7.3); present only when it carries a defined temporal/environmental metric, so it never duplicates cvss_score
 	CvssConfirmed         bool                       `json:"cvss_confirmed"`                 // operator ratified this score (VDP workflow step)
