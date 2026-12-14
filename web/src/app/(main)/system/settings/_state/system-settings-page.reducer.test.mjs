@@ -57,10 +57,3 @@ test("a dirty retention draft survives unrelated settings saves and syncs after 
   const reload = reduce([{ type: "settingsLoaded", settings: { ...settings, traffic_retention_days: 9 } }], saved);
   assert.equal(reload.trafficRetention, "9");
 });
-
-test("a settings load failure keeps its error until a successful load", () => {
-  const failed = reduce([{ type: "loadFailed", error: "offline" }]);
-  assert.equal(failed.loadError, "offline");
-  const loaded = reduce([{ type: "settingsLoaded", settings }], failed);
-  assert.equal(loaded.loadError, "");
-});

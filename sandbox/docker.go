@@ -1025,7 +1025,7 @@ func (b *DockerBackend) writeCaptureCA(taskID, pem string) error {
 // variables (paths on the panel, not in the worker) are replaced by the
 // worker's capture CA when the proxy is chained, and dropped when it is not.
 // Without capture the env is unchanged.
-func captureExecEnv(env map[string]string, capture, chained bool) map[string]string {
+func captureExecEnv(env map[string]string, capture, chained, mounted bool) map[string]string {
 	if !capture {
 		return env
 	}
@@ -1035,7 +1035,7 @@ func captureExecEnv(env map[string]string, capture, chained bool) map[string]str
 	}
 	for _, k := range captureEnvNames {
 		delete(out, k)
-		if chained {
+		if chained && mounted {
 			out[k] = WorkerCaptureDir + "/" + captureCAFile
 		}
 	}
@@ -1445,7 +1445,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		proxyHosts = append(proxyHosts, tc.proxyAddr)
 	}
 	tc.cleanupMu.Unlock()
-	req.Env = captureExecEnv(req.Env, capture, chained)
+	req.Env = captureExecEnv(req.Env, capture, chained, tc.workerCapture)
 	if workerID == "" {
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
 	}
