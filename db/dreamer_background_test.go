@@ -40,7 +40,7 @@ func TestDreamerBackgroundMigrationUpgradeReplayAndReopen(t *testing.T) {
 	if _, err := d.Exec(`INSERT INTO task_dreamer_activity(task_id,activity_id) VALUES ($1,17)`, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	replayDreamerDDL(t, d, "0032_dreamer_background.sql")
+	replayDreamerDDL(t, d, "0034_dreamer_background.sql")
 	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 34`); err != nil {
 		t.Fatal(err)
 	}
