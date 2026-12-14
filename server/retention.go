@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -230,7 +231,9 @@ func (r *Retention) pruneTranscripts(cutoff time.Time) (int, error) {
 	}
 	removed := 0
 	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".jsonl" {
+		// Only conversation transcripts: the agents' exp<N>-*.jsonl live as long as
+		// their task (resumeSession reloads exp<N>-main), however old the file.
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "conv-") || filepath.Ext(e.Name()) != ".jsonl" {
 			continue
 		}
 		info, err := e.Info()

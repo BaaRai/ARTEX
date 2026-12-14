@@ -27,14 +27,23 @@ func TestRetentionPruneOnce(t *testing.T) {
 	}
 	stale := filepath.Join(trDir, "conv-900.jsonl")
 	fresh := filepath.Join(trDir, "conv-901.jsonl")
-	for _, f := range []string{stale, fresh} {
+	// Agent transcripts share the directory: resumeSession reloads exp<N>-main,
+	// so only conversation transcripts are pruned, however old the others are.
+	agentFiles := []string{
+		filepath.Join(trDir, "exp7-main.jsonl"),
+		filepath.Join(trDir, "exp7-main-s2.jsonl"),
+		filepath.Join(trDir, "exp7-planner.jsonl"),
+	}
+	for _, f := range append([]string{stale, fresh}, agentFiles...) {
 		if err := os.WriteFile(f, []byte("{}\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	old := time.Now().AddDate(0, 0, -120)
-	if err := os.Chtimes(stale, old, old); err != nil {
-		t.Fatal(err)
+	for _, f := range append([]string{stale}, agentFiles...) {
+		if err := os.Chtimes(f, old, old); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// llm_records: old metadata-only (prune), old WITH payload (keep), fresh (keep).
@@ -63,6 +72,11 @@ func TestRetentionPruneOnce(t *testing.T) {
 	}
 	if _, err := os.Stat(fresh); err != nil {
 		t.Fatalf("fresh transcript removed: %v", err)
+	}
+	for _, f := range agentFiles {
+		if _, err := os.Stat(f); err != nil {
+			t.Fatalf("agent transcript %s removed: %v", filepath.Base(f), err)
+		}
 	}
 	var keep int
 	if err := m.pg.QueryRowContext(ctx, `SELECT count(*) FROM llm_records WHERE ts < NOW() - INTERVAL '20 days' AND raw_request IS NOT NULL`).Scan(&keep); err != nil {
