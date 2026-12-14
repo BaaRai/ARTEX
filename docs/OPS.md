@@ -17,8 +17,10 @@ build-only services the runner instantiates per task, and a plain `docker compos
 skips them (the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
 Open `http://localhost:8787`. The first visit to `/setup` asks for the one-time setup
-token printed at startup (`[auth] no admin password is set. Setup token for the /setup
-page: ...` in `server/auth.go`).
+token printed to the server's startup console (stderr). Compose collects this
+stream for the command above. The persisted application log only records that
+a token was issued. Remove the line containing the token before sharing
+startup logs or screenshots.
 
 From source (no embedded UI):
 

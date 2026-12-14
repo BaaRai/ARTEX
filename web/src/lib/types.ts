@@ -424,6 +424,13 @@ export interface TaskScopeRow {
   expanded?: boolean; // omitted when false (json omitempty)
 }
 
+// One operator-approved egress entry of a task: an approved unexpanded task_scope
+// row or an entry frozen from an approved company grant (task_scope_egress).
+export interface TaskEgressGrant {
+  kind: "domain" | "cidr";
+  value: string;
+}
+
 export type CompanyScopeKind = "domain" | "ip" | "cidr" | "icp" | "keyword";
 
 // Structured asset scope rules submitted when creating a company.
