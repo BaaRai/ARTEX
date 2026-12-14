@@ -50,8 +50,10 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    `exact_ip`, `cidr`) is applied **before** the allowlists and to resolved
    addresses, so a rule denies even when the host is in scope. Exec and stdio
    MCP requests both carry the list to the runner, which hands it to the proxy;
-   the panel does not populate it yet, so no block rule is enforced here until
-   it does. Logs one JSON line per connection to
+   the panel loads enabled global asset blocks and task-level `action=block`
+   rules into every sandbox run; malformed rules or a failed rule read fail
+   closed. URL-only and fuzzy-IP rules remain enforced by the target gate
+   because they have no safe raw-socket equivalent. Logs one JSON line per connection to
    `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
 
 ## Running with the sandbox
@@ -104,6 +106,10 @@ worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
 [the worker Dockerfile](../Dockerfile.worker). The task egress policy also
 applies to any runtime dependency downloads initiated inside the worker.
 
+### Android emulator (optional KVM)
+
+The worker has no `/dev/kvm`, so an Android emulator inside it runs in TCG (software): it works, but slowly. With `ARTEX_WORKER_KVM=on` the runner passes `/dev/kvm` into the worker and adds `ARTEX_WORKER_KVM_GID` as a supplementary group (the device is `root:kvm 0660` on the host and the worker runs as uid 10001). The host must expose the device and the worker image must carry the emulator. Off by default: `/dev/kvm` lets the agent create virtual machines, which widens the sandbox.
+
 `nmap` on the worker PATH is a TCP connect scan through the task proxy
 ([cmd/artex-nmap](../cmd/artex-nmap), installed as `/usr/local/bin/nmap`). The
 worker has no default route and stock nmap ignores `ALL_PROXY`, so
@@ -140,7 +146,8 @@ target approval gate still applies.
 The worker, proxy and network are removed when the retest finishes, fails or is
 cancelled; workspace files and the conversation transcript are retained. A new
 retest uses a new workspace. Follow-up discussion of a completed retest and
-ordinary standalone chats do not gain sandbox execution context (see #805).
+ordinary standalone chats do not gain sandbox execution context, so they are not
+offered Bash, WebFetch or custom command, script and HTTP tools (see #805).
 Check the transcript before interpreting **Cannot confirm**: a denied target,
 missing worker dependency or unavailable runner still prevents verification.
 
@@ -216,7 +223,7 @@ traffic of a sandboxed worker's commands lands in the traffic store, as a local 
    each plain-HTTP request and each `CONNECT` against the task policy (scope, never-list), with the
    same denial and the same audit entry (`http`, `https-connect`) as without capture.
 2. An allowed request is handed to the recording proxy at `ARTEX_CAPTURE_UPSTREAM` with the
-   `Proxy-Authorization` marker `artex-capture:<direct port>:<capture token>`; the recording proxy
+   `Proxy-Authorization` marker `artex-capture:<direct port>:<capture token>[:<task id>]` (the task id attributes the recorded exchanges; it is not part of the authenticated secret); the recording proxy
    records it (and paces it under the noise profile, as it paces local Bash). The token is a secret
    the recording proxy makes at startup; the panel sends it with each exec request and the runner
    gives it to the task's egress proxy only. The recording proxy opens the chain for a marker with
