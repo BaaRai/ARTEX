@@ -2,8 +2,8 @@
 // Deterministic by construction: generatedAt pins CreationDate/
 // ModificationDate, layout floats are gofpdf %.2f, and core fonts embed no
 // stream randomness — two calls with identical input produce identical bytes.
-// Text stays within Latin-1 (core-font glyph table): separators use "·",
-// never the em dash.
+// Finding text is translated from UTF-8 to cp1252 (the core-font encoding)
+// before layout, so accents and dashes render instead of turning into mojibake.
 package report
 
 import (
@@ -67,13 +67,16 @@ func FindingsPDF(w io.Writer, fs []*db.DBFinding, generatedAt time.Time) error {
 	pdf.SetModificationDate(generatedAt)
 
 	contentW := a4WidthMM - 2*pdfMarginMM // usable width with 15mm margins
+	// Core fonts are cp1252: finding text is UTF-8, so translate it before
+	// measuring and drawing (untranslatable runes print as '.').
+	tr := pdf.UnicodeTranslatorFromDescriptor("")
 
 	// renderText lays `text` out from x=indent, wrapping at content width minus
 	// the indent (long tokens break mid-word; short ones stay whole).
 	renderText := func(indent float64, text string) {
 		w := contentW - indent
 		pdf.SetX(pdfMarginMM + indent)
-		for _, l := range pdf.SplitLines([]byte(text), w) {
+		for _, l := range pdf.SplitLines([]byte(tr(text)), w) {
 			pdf.CellFormat(w, 5, string(l), "", 1, "L", false, 0, "")
 		}
 	}
@@ -128,7 +131,7 @@ func FindingsPDF(w io.Writer, fs []*db.DBFinding, generatedAt time.Time) error {
 
 		pdf.SetX(pdfMarginMM + 7)
 		pdf.SetFont("Helvetica", "B", pdfTitleSize)
-		for _, l := range pdf.SplitLines([]byte(findingTitle(f)), contentW-7) {
+		for _, l := range pdf.SplitLines([]byte(tr(findingTitle(f))), contentW-7) {
 			pdf.CellFormat(contentW-7, 6, string(l), "", 1, "L", false, 0, "")
 		}
 		pdf.Ln(2)
