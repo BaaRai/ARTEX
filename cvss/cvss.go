@@ -51,7 +51,7 @@ var everyMetric = []struct {
 }{
 	{"AV", "NALP"},
 	{"AC", "LH"},
-	{"PR", "UNLH"},
+	{"PR", "NLH"},
 	{"UI", "NR"},
 	{"S", "UC"},
 	{"C", "NLH"},
@@ -65,7 +65,7 @@ var everyMetric = []struct {
 	{"AR", "XLMH"},
 	{"MAV", "XNALP"},
 	{"MAC", "XLH"},
-	{"MPR", "XUNLH"},
+	{"MPR", "XNLH"},
 	{"MUI", "XNR"},
 	{"MS", "XUC"},
 	{"MC", "XNLH"},
