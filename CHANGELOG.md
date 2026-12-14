@@ -4,7 +4,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-14
+
 ### Security
+
+- **Android application URIs no longer trigger false network target approvals, and configured ADB endpoints use a worker-only platform exemption (#1475).** `content://`, `package:`, custom dot-less deep-link schemes without a port (`myapp://callback`), and non-network `intent://` URIs are skipped by target extraction, while real network hosts (`http`/`https`, standard network schemes, explicit `host:port`, IP literals, and `intent://` carrying `http(s)` or `S.browser_fallback_url`) remain fail-closed. Configured `ARTEX_ADB_ENDPOINTS` (`host:port`, rejecting metadata/link-local/multicast/bare hosts) are exempted strictly in worker command checks alongside the task egress proxy (never for direct panel dials, never written to `task_scope`, and block rules still win first).
 
 - **Loading a target-supplied object, or installing from the target, asks the operator** (#767). Four built-in ask rules, priority 70, time out to deny. They match the `command` value of a tool call, so a note that merely contains the words does not match, and they do not read a script file. Unsafe deserialization covers `pickle` (including `import pickle`, `pickle.load` / `loads`, `Unpickler`, `python -m pickle`), `joblib` / `dill` / `cloudpickle` `.load` / `.loads`, `shelve.open`, `dbm.open`, `marshal.loads`, `torch.load`, `yaml.unsafe_load` / `full_load`, `yaml.load` with an `Unsafe` or `Full` loader, `allow_pickle=True` and `read_pickle`. `yaml.load` with no loader or with `SafeLoader` stays allowed. Python startup covers `sitecustomize`, `usercustomize`, `PYTHONPATH=` and `site.addsitedir(`. Install covers `pip install` of a local path, a `git+` URL, or `--index-url` / `--extra-index-url` / `--find-links` / `-i`, `npm ci`, and `npm install --registry`. `-I` (`--ignore-installed`) does not count as `-i`. A command helper covers `credential_process`, `ProxyCommand`, `KUBECONFIG=`, `kubectl --kubeconfig`, and `git config` of an `alias.`. Piping a script into a shell stays the existing ask rule and is not duplicated. A fresh database and one that already ran v1–v6 both gain the rules (`intercept_default_rules_v7`); a row the operator already created under the same name is left in place. Still open: a loader renamed after import (`p.loads`), `yaml.load` whose `Loader` is a name other than `Unsafe` or `Full`, `pip install` of a path that contains no `/`, `.` or `git+`, `npm install` with no `--registry`, and code that lives only in a file the command names.
 
@@ -162,6 +166,14 @@ All notable changes to this project are documented in this file. The format is b
 ### Removed
 
 - **The experimental `php2shell` research skill is removed.** It was export-ignored and never part of the release archives, and its vendored exploit PoCs were not shipped in the Docker image, so the skill was not usable there. The three PoC files are exploit code: they triggered Windows Defender and repeated reports that the repository is a trojan on every checkout, while the skill's analysis stays in the git history and the upstream PoC remains available at `ikow/php2shell-poc` for a lab.
+
+### Dependencies
+
+- **Runtime and dependency updates.** Bumped `BaaRai/Norma` to `v0.4.14` (#1457), `projectdiscovery/dnsx` to `v1.3.1` (#1176), `mvdan.cc/sh/v3` to `v3.15.0` (#1179), `modernc.org/sqlite` to `v1.64.0` (#1178), `go-mitmproxy` to `v1.9.5` (#1159), `golang.org/x/net` to `v0.64.0` (#1257), Go toolchain to `1.26.12` (#1430), AWS SDK v2 (`transfermanager`, #1267), `puppeteer-core` 26 (#1207), `bbot` 3.1.0 (#1208), and GitHub Actions.
+
+### Contributors
+
+Thanks to @00xcyd, @AdrianSantamariaR, @Aether-0, @AetherAi4, @Alavi1412, @aloneangel45, @Amirhosseing, @amshivang, @askmorse, @Beehtrix, @BrianCMaloney, @c4nc, @ccuuy, @ch4xer, @chaitanya0305, @chronoloq, @Coff0xc, @divya0795, @Dukotah, @ege-arhan, @eljouan, @extimsu, @Farhan-25, @fiestorra, @firebitsbr, @Firpo7, @GabrielMorais99, @garrettsutula, @GeneralTony007, @ghozzza, @Givemeboga, @goul4rt, @guofeng201507, @hakarrr, @HalxDocs, @Haniubub, @Henglie, @Hop89, @IamLugus, @IhateStomachProblems, @jamesKhor, @jedrzejsieracki, @johnnsonxx, @kalt2212, @Karamazov06, @kernelstub, @kezyandrew, @kobadaidesu, @leninworld, @LoniKarmon, @lukavtz, @lulzkiller666, @MajestyChibuikem, @MEsfits, @MirzaHasnat, @NeuraMax, @NeuronAddict, @nh4ttruong, @nirlep1204, @njagan04, @oliemansm, @P0LESTAR, @P4wnda, @patsevanton, @pld, @poliakarmai, @rajpreetcodes, @renaesop, @rsteach, @rtfernandes, @rudycelekli, @sajdakabir, @sarankumar1325, @simonhaskelly, @Sinfinal, @sisantaChhatoi, @skjoldar, @sresarehumantoo, @stella-h-choi, @superhelten, @thecorporatetractor, @tonamson, @UknownPerson, @Varshith-Kali, @Vasco0x4, @WinePaster, @wl102, @Xana3x, @Xeonacid, @Xyra77, @xz-dev, @ykzird, @YunzhouLi-hub for the code in this release.
 
 ## [0.7.1] - 2026-12-01
 
@@ -1497,7 +1509,8 @@ First release of this fork. The engine underneath is still upstream's, but this 
 - [@Autumn-27](https://github.com/Autumn-27)
 - [@neouks](https://github.com/neouks)
 
-[Unreleased]: https://github.com/BaaRai/ARTEX/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/BaaRai/ARTEX/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/BaaRai/ARTEX/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/BaaRai/ARTEX/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/BaaRai/ARTEX/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/BaaRai/ARTEX/compare/v0.5.1...v0.6.0
