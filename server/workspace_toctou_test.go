@@ -8,25 +8,6 @@ import (
 )
 
 func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
-	swapParentToSymlink := func(t *testing.T, workDir, subName, target string) func() {
-		t.Helper()
-		swapped := false
-		return func() {
-			if swapped {
-				return
-			}
-			swapped = true
-			subPath := filepath.Join(workDir, subName)
-			if err := os.RemoveAll(subPath); err != nil {
-				t.Errorf("remove %s: %v", subPath, err)
-				return
-			}
-			if err := os.Symlink(target, subPath); err != nil {
-				t.Errorf("symlink %s -> %s: %v", subPath, target, err)
-			}
-		}
-	}
-
 	t.Run("wsWrite_parent_swapped_outside_root", func(t *testing.T) {
 		base := t.TempDir()
 		workDir := filepath.Join(base, "work")
@@ -39,7 +20,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		}
 
 		s := newTestWorkspaceServer(workDir)
-		wsBeforeWriteHook = swapParentToSymlink(t, workDir, "sub", outsideDir)
+		wsBeforeWriteHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), outsideDir)
 		t.Cleanup(func() { wsBeforeWriteHook = nil })
 
 		rr := doJSONReq(t, http.MethodPost, "/api/workspace/write",
@@ -64,7 +45,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		}
 
 		s := newTestWorkspaceServer(workDir)
-		wsBeforeWriteHook = swapParentToSymlink(t, workDir, "sub", outsideDir)
+		wsBeforeWriteHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), outsideDir)
 		t.Cleanup(func() { wsBeforeWriteHook = nil })
 
 		rr := doJSONReq(t, http.MethodPost, "/api/workspace/mkdir",
@@ -89,7 +70,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		}
 
 		s := newTestWorkspaceServer(workDir)
-		wsBeforeWriteHook = swapParentToSymlink(t, workDir, "sub", outsideDir)
+		wsBeforeWriteHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), outsideDir)
 		t.Cleanup(func() { wsBeforeWriteHook = nil })
 
 		rr := doUploadReq(t, s, "sub", "escaped-upload.txt", "PWNED_UPLOAD")
@@ -113,7 +94,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		}
 
 		s := newTestWorkspaceServer(workDir)
-		wsBeforeWriteHook = swapParentToSymlink(t, workDir, "sub", caDir)
+		wsBeforeWriteHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), caDir)
 		t.Cleanup(func() { wsBeforeWriteHook = nil })
 
 		rr := doJSONReq(t, http.MethodPost, "/api/workspace/write",
@@ -138,7 +119,7 @@ func TestWorkspaceWritePathTOCTOUSymlinkSwap(t *testing.T) {
 		}
 
 		s := newTestWorkspaceServer(workDir)
-		wsBeforeWriteHook = swapParentToSymlink(t, workDir, "sub", caDir)
+		wsBeforeWriteHook = swapDirToSymlink(t, filepath.Join(workDir, "sub"), caDir)
 		t.Cleanup(func() { wsBeforeWriteHook = nil })
 
 		rr := doUploadReq(t, s, "sub", "ca-upload.pem", "EVIL_KEY")
