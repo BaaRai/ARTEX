@@ -75,6 +75,50 @@ func TestValidateSQLiBlindTimingAbsentWhenFast(t *testing.T) {
 	}
 }
 
+// A sleep probe that outlives sqliTimingTimeout (a per-row sleep) while the
+// quote probes answered fast proves the delay: confirmed, not refuted.
+func TestValidateSQLiBlindTimingTimeoutConfirms(t *testing.T) {
+	c := &callCounter{f: func(_ int, r *http.Request) (*Capture, error) {
+		u := strings.ToUpper(r.URL.String())
+		if strings.Contains(u, "SLEEP") || strings.Contains(u, "WAITFOR") {
+			return nil, context.DeadlineExceeded
+		}
+		return &Capture{Status: 200, Body: []byte("ok"), Latency: 10 * time.Millisecond}, nil
+	}}
+	res := ValidateSQLi(context.Background(), c, Snapshot{Method: "GET", URL: "http://x.test/p?id=1"})
+	if res.Outcome != Confirmed {
+		t.Fatalf("outcome = %q ev = %v; want confirmed (sleep probe hung past the timeout)", res.Outcome, res.Evidence)
+	}
+}
+
+// Running out of budget before the timing phase measured anything is not
+// evidence of absence: inconclusive.
+func TestValidateSQLiBlindTimingBudgetExhaustedIsInconclusive(t *testing.T) {
+	old := sqliTotalBudget
+	sqliTotalBudget = 200 * time.Millisecond
+	t.Cleanup(func() { sqliTotalBudget = old })
+	c := &callCounter{f: func(_ int, r *http.Request) (*Capture, error) {
+		if r.URL.Query().Get("id") == "1x' OR '1'='1" { // last reaction probe eats the budget
+			time.Sleep(300 * time.Millisecond)
+		}
+		return &Capture{Status: 200, Body: []byte("ok"), Latency: 10 * time.Millisecond}, nil
+	}}
+	res := ValidateSQLi(context.Background(), c, Snapshot{Method: "GET", URL: "http://x.test/p?id=1"})
+	if res.Outcome != Inconclusive {
+		t.Fatalf("outcome = %q ev = %v; want inconclusive (timing phase never ran)", res.Outcome, res.Evidence)
+	}
+}
+
+// The PostgreSQL probe must be valid SQL: "x' AND pg_sleep(3)" is a type
+// error (AND needs a boolean, pg_sleep returns void) and never sleeps.
+func TestSqliTimingPayloadPostgresConcatenates(t *testing.T) {
+	for _, p := range sqliTimingPayloads {
+		if strings.Contains(p.payload, "pg_sleep") && !strings.Contains(p.payload, "'||pg_sleep(") {
+			t.Fatalf("pg payload %q: want x'||pg_sleep(n)", p.payload)
+		}
+	}
+}
+
 // TestValidateSQLiBlindTimingRespectsFloor: a latency delta just under the
 // floor must not confirm (guards against noise on a slow target).
 func TestValidateSQLiBlindTimingRespectsFloor(t *testing.T) {
