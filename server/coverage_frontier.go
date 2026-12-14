@@ -31,7 +31,7 @@ func (e *Engine) coverageFrontierOpen(t *Task) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return rep.OpenCount > 0, nil
+	return rep.BlockingOpenCount() > 0, nil
 }
 
 // taskCoverageFrontier returns the Active-SLAM coverage frontier report for a task.
