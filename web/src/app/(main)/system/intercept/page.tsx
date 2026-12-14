@@ -455,15 +455,22 @@ function RiskThresholdCard() {
   const [threshold, setThreshold] = React.useState(0);
   const [loaded, setLoaded] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
+  const [readError, setReadError] = React.useState(false);
 
   React.useEffect(() => {
     let cancelled = false;
     api
       .settings()
       .then((s) => {
-        if (!cancelled) setThreshold(s.intercept_risk_threshold ?? 0);
+        if (!cancelled) {
+          setThreshold(s.intercept_risk_threshold ?? 0);
+          setReadError(false);
+        }
       })
-      .catch((e) => toast.error(t("Failed to load the approval threshold: {error}", { error: (e as Error).message })))
+      .catch((e) => {
+        if (!cancelled) setReadError(true);
+        toast.error(t("Failed to load the approval threshold: {error}", { error: (e as Error).message }));
+      })
       .finally(() => {
         if (!cancelled) setLoaded(true);
       });
@@ -517,7 +524,7 @@ function RiskThresholdCard() {
                 className="w-28 tabular-nums"
               />
             </Field>
-            <Button size="sm" onClick={save} disabled={!loaded || saving}>
+            <Button size="sm" onClick={save} disabled={!loaded || readError || saving}>
               {saving ? t("Saving…") : t("Save")}
             </Button>
           </div>
@@ -526,6 +533,11 @@ function RiskThresholdCard() {
           {t("Risk bands: low <30 · medium 30-69 · high ≥70. Current review floor: {band}", { band })}
           {off && ` ${t("Unmatched calls keep today's behavior.")}`}
         </p>
+        {readError && (
+          <p className="mt-2 text-xs text-destructive">
+            {t("Could not load the approval threshold. Save stays disabled until a fresh read succeeds.")}
+          </p>
+        )}
       </CardContent>
     </Card>
   );

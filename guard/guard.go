@@ -346,8 +346,9 @@ func riskThresholdDecision(risk intercept.RiskReport, threshold int, judge func(
 		}
 	}
 	return intercept.Decision{
-		Action:  "ask",
-		Message: fmt.Sprintf("risk %d at or above approval threshold %d (%s)", risk.Score, threshold, risk.Level),
+		Action:    "ask",
+		HumanOnly: true,
+		Message:   fmt.Sprintf("risk %d at or above approval threshold %d (%s)", risk.Score, threshold, risk.Level),
 	}
 }
 

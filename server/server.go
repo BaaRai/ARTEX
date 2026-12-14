@@ -418,6 +418,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// seeded browser MCP on first run). Async so it never blocks startup.
 	go s.discoverEmptyMCPsOnStartup()
 	m.SetTerminalHook(s.releaseFinishedTaskSandbox)
+	// The risk floor must be in place before resumed tasks run their first command.
+	s.applyInterceptRiskThreshold()
 	s.restoreTaskRuntimes()
 	s.startStaleSandboxReap()
 	go s.reconcileConcurrency()
@@ -426,7 +428,6 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.startDNSLogWatcher()
 	s.wireTargetDecisions()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
-	s.applyInterceptRiskThreshold()
 	return s
 }
 
