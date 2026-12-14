@@ -18,6 +18,8 @@ import (
 	"github.com/Autumn-27/artex/traffic"
 )
 
+// DeleteTaskOptions controls cleanup of data stored outside the task's own
+// exploration graph. All options default to false for backward compatibility.
 type DeleteTaskOptions struct {
 	DeleteAssets     bool `json:"delete_assets"`
 	DeleteTraffic    bool `json:"delete_traffic"`

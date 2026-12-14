@@ -427,9 +427,6 @@ func (m *Manager) Close() error {
 	return m.pg.Close()
 }
 
-// isTerminalStatus reports whether a task status is terminal (done/failed/timeout).
-// Package-local shim over db.IsTerminal so all server files share one definition.
-
 // UpdateTaskMetadata changes list-only task metadata without interrupting any
 // planner, main-agent, or worker call.
 func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task, error) {
@@ -1045,6 +1042,3 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	}
 	return nil
 }
-
-// ExtendTaskTimeout adds addSeconds to the task's timeout budget and updates its
-// live lifecycle deadline. Returns (newTimeoutSeconds, deadlineUnix, err).

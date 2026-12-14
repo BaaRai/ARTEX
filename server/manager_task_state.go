@@ -232,6 +232,3 @@ func (t *Task) setLLMState(profileID, activeID *int64, profileIDs []int64, revis
 	t.LLMFailoverReason = reason
 	return true
 }
-
-// DeleteTaskOptions controls cleanup of data stored outside the task's own
-// exploration graph. All options default to false for backward compatibility.

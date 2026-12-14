@@ -16,6 +16,8 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 )
 
+// isTerminalStatus reports whether a task status is terminal (done/failed/timeout).
+// Package-local shim over db.IsTerminal so all server files share one definition.
 func isTerminalStatus(status string) bool { return pgdb.IsTerminal(status) }
 
 // unixOrZero returns t's unix seconds, or 0 when the time is nil.
@@ -150,6 +152,9 @@ func (m *Manager) List() []*Task {
 	})
 	return out
 }
+
+// ExtendTaskTimeout adds addSeconds to the task's timeout budget and updates its
+// live lifecycle deadline. Returns (newTimeoutSeconds, deadlineUnix, err).
 func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()

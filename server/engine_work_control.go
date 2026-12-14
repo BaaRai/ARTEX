@@ -57,6 +57,8 @@ func (e *Engine) ActiveLLMCalls(taskID string) int64 {
 }
 
 func (e *Engine) touch(taskID string) { e.lastAct.Store(taskID, time.Now().Unix()) }
+
+// registerWork records the cancel for the work currently running intentID.
 func (e *Engine) registerWork(intentID int64, cancel context.CancelCauseFunc) {
 	e.workMu.Lock()
 	e.work[intentID] = &workExecution{cancel: cancel, done: make(chan error, 1)}
