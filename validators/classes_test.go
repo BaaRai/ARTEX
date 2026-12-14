@@ -56,6 +56,22 @@ func TestValidateXSSRefutesEscapedReflection(t *testing.T) {
 	}
 }
 
+// An escaped first field says nothing about the next one: b reflects raw ->
+// confirmed (2+1+2 = 5); the old code refuted on a's escaping.
+func TestValidateXSSKeepsProbingPastEscapedField(t *testing.T) {
+	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		fmt.Fprintf(w, "a: %s\nb: %s\n", html.EscapeString(q.Get("a")), q.Get("b"))
+	})
+	res := ValidateXSS(context.Background(), testClient(), getSnapshot(cs.URL+"/search?a=x&b=y"))
+	if res.Outcome != Confirmed {
+		t.Fatalf("outcome = %q ev = %v; want confirmed via b", res.Outcome, res.Evidence)
+	}
+	if n := cs.hits.Load(); n != 5 {
+		t.Fatalf("target received %d requests; want 5", n)
+	}
+}
+
 // Edge: constant page, payload never reflected -> inconclusive (reflection is
 // the only signal; DOM XSS stays a documented limitation).
 func TestValidateXSSInconclusiveWhenNotReflected(t *testing.T) {
@@ -73,12 +89,18 @@ func TestValidateXSSInconclusiveWhenNotReflected(t *testing.T) {
 
 // --- SSTI ------------------------------------------------------------------
 
-// sstiTemplate mimics a template engine that evaluates all four syntaxes:
-// {{7*7}}, ${7*7}, <%= 7*7 %>, #{7*7} -> 49.
-var sstiEngine = strings.NewReplacer("{{7*7}}", "49", "${7*7}", "49", "<%= 7*7 %>", "49", "#{7*7}", "49")
+// sstiEngine mimics a template engine that evaluates all four syntaxes of
+// sstiPayloads to sstiEvaluatedTo.
+var sstiEngine = func() *strings.Replacer {
+	var pairs []string
+	for _, p := range sstiPayloads {
+		pairs = append(pairs, p, sstiEvaluatedTo)
+	}
+	return strings.NewReplacer(pairs...)
+}()
 
-// TP: the engine evaluates the first payload -> 49 appears where the baseline
-// never had it -> confirmed on probe 1.
+// TP: the engine evaluates the first payload -> the product appears where the
+// baseline never had it -> confirmed on probe 1.
 func TestValidateSSTIConfirmsEvaluatedPayload(t *testing.T) {
 	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "v=%s\n", sstiEngine.Replace(r.URL.Query().Get("q")))
@@ -95,8 +117,36 @@ func TestValidateSSTIConfirmsEvaluatedPayload(t *testing.T) {
 	}
 }
 
-// FP: raw echo of the payload text (unrendered) carries 7*7 but never 49 on a
-// stable 49-free baseline -> all 4 probes attempted, refuted (2+1+4 = 7).
+// TP on a page that already shows "49" (a price, a count): the old 7*7 probe
+// could not attribute it and refuted a live engine.
+func TestValidateSSTIConfirmsOnPageShowing49(t *testing.T) {
+	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "49 items in cart\nv=%s\n", sstiEngine.Replace(r.URL.Query().Get("q")))
+	})
+	res := ValidateSSTI(context.Background(), testClient(), getSnapshot(cs.URL+"/page?q=a"))
+	if res.Outcome != Confirmed {
+		t.Fatalf("outcome = %q ev = %v; want confirmed", res.Outcome, res.Evidence)
+	}
+}
+
+// Edge: the baseline already carries the evaluated product -> nothing can be
+// attributed either way: inconclusive, probes skipped (2+1 = 3).
+func TestValidateSSTIBaselineWithProductIsInconclusive(t *testing.T) {
+	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "order=%s\nv=%s\n", sstiEvaluatedTo, r.URL.Query().Get("q"))
+	})
+	res := ValidateSSTI(context.Background(), testClient(), getSnapshot(cs.URL+"/page?q=a"))
+	if res.Outcome != Inconclusive {
+		t.Fatalf("outcome = %q ev = %v; want inconclusive (baseline carries %s)", res.Outcome, res.Evidence, sstiEvaluatedTo)
+	}
+	if n := cs.hits.Load(); n != 3 {
+		t.Fatalf("target received %d requests; want 3 (no probes)", n)
+	}
+}
+
+// FP: raw echo of the payload text (unrendered) carries the expression but
+// never its product on a stable baseline -> all 4 probes attempted, refuted
+// (2+1+4 = 7).
 func TestValidateSSTIRefutesRawEcho(t *testing.T) {
 	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "v=%s\n", r.URL.Query().Get("q"))
