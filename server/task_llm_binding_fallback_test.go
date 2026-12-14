@@ -152,7 +152,9 @@ func TestCurrentForSkipsExcludedAgentBinding(t *testing.T) {
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
 	}
-	defer m.Close()
+	// t.Cleanup, not defer: deferred calls run before cleanups, so a deferred
+	// Close would shut the DB before the cleanup below could undo the binding.
+	t.Cleanup(func() { _ = m.Close() })
 
 	prefix := fmt.Sprintf("b2-%d", time.Now().UnixNano())
 	bindID, err := m.pg.SaveProfile(&db.LLMProfile{
@@ -174,6 +176,10 @@ func TestCurrentForSkipsExcludedAgentBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		// A leftover "worker" binding outranks every later test's task chain.
+		if err := m.pg.SetAgentLLMProfile("worker", nil); err != nil {
+			t.Errorf("reset worker binding: %v", err)
+		}
 		_, _ = m.DeleteTask(task.ID, DeleteTaskOptions{})
 		_ = m.pg.DeleteProfile(bindID)
 		_ = m.pg.DeleteProfile(chainID)
