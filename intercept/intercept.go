@@ -1421,8 +1421,11 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 // resolveApprovedName resolves the name of a target request the gate raised by
 // name only, now that a human approved it, and returns the addresses to pin.
 // It returns nil for any other request: those pin the addresses they display.
-// A name that does not resolve is refused like a request without addresses,
-// and the request stays open.
+// A name the resolver says does not exist has nothing to pin, so no approval
+// can ever complete it: the request is closed as denied by the system, with
+// the lookup error as the reason, instead of holding the waiting call (#1196).
+// Any other lookup failure, such as a timeout, is refused like a request
+// without addresses and the request stays open, so it can be approved again.
 func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses, error) {
 	detail, err := i.db.GetInterceptDetail(pendingID)
 	if err != nil || detail == nil || detail.Audit == nil || len(detail.Audit.Targets) != 1 {
@@ -1432,9 +1435,25 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	if t.Kind != TargetDomain || len(t.ResolvedIPs) != 0 {
 		return nil, nil
 	}
+	if detail.Status != "pending" {
+		return nil, ErrAlreadyDecided
+	}
 	res, err := i.resolve.lookup(context.Background(), t.Host, true)
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoSuchHost) {
 		return nil, fmt.Errorf("%w: %s did not resolve after the approval (%v)", db.ErrTargetPinEmpty, t.Host, err)
+	}
+	if err != nil {
+		reason := fmt.Sprintf("%s did not resolve on approval (%v), so nothing was pinned",
+			Target{Kind: t.Kind, Host: t.Host, Port: t.Port}, err)
+		settled, err := i.settleTargetRequest(pendingID, "denied", reason)
+		if err != nil {
+			return nil, err
+		}
+		if !settled {
+			// Another decision closed the row first: its reason stands, not ours.
+			return nil, ErrAlreadyDecided
+		}
+		return nil, fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, db.ErrTargetPinEmpty, reason)
 	}
 	// The addresses meet the asset block rules before anything is pinned, as
 	// the gate matches every address it resolves. One blocked address refuses
@@ -1454,8 +1473,12 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	if rule, hit := blockRule(rules, ct); hit {
 		reason := fmt.Sprintf("%s resolved on approval to %s, and an asset rule blocks it, so nothing was pinned. %s",
 			ct.Target, strings.Join(res.ips, ", "), rule.Reason())
-		if _, err := i.settleTargetRequest(pendingID, "denied", reason); err != nil {
+		settled, err := i.settleTargetRequest(pendingID, "denied", reason)
+		if err != nil {
 			return nil, err
+		}
+		if !settled {
+			return nil, ErrAlreadyDecided
 		}
 		return nil, fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, ErrTargetAddressBlocked, reason)
 	}
