@@ -205,3 +205,69 @@ func TestIntentAssetsIncludesDirectSourceProvenance(t *testing.T) {
 		t.Fatalf("unexpected intent provenance: %+v", assets[0])
 	}
 }
+
+// The operator's "Add test assets" path must store its scope rows approved.
+// RegisterTaskAssetScopes used to leave ApprovedByOperator unset, so a
+// first-time row landed approved_by_operator=false and the egress-scope builder,
+// which filters on that flag, never saw the operator's target (#1392). A row an
+// agent/auto path had already written must be promoted as well.
+func TestRegisterTaskAssetScopesApprovesOperatorScope(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	task, err := d.CreateTask("operator scope approval", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(task.ID)) })
+
+	suffix := time.Now().UnixNano()
+	fresh := fmt.Sprintf("operator-fresh-%d.example.test", suffix)
+	existing := fmt.Sprintf("operator-existing-%d.example.test", suffix)
+
+	// A coverage row from an agent/auto path is unapproved by design.
+	if err := d.Assets().upsertTaskScope(TaskScope{
+		TaskID: task.ID, Kind: "root_domain", Domain: existing, Source: "auto",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := d.Assets().RegisterTaskAssetScopes(task.ID, []ScopeInput{
+		{Kind: "domain", Value: fresh},
+		{Kind: "domain", Value: existing},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	assets, err := d.Assets().QueryByTask(task.ID, "", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetIDs := make([]int64, 0, len(assets))
+	for _, asset := range assets {
+		assetIDs = append(assetIDs, asset.ID)
+	}
+	t.Cleanup(func() {
+		_, err := d.Assets().DeleteByIDs(assetIDs)
+		cleanupErr(t, "assets", err)
+	})
+
+	for _, domain := range []string{fresh, existing} {
+		var approved bool
+		var source string
+		if err := d.QueryRow(`SELECT approved_by_operator, source FROM task_scope
+			WHERE task_id=$1 AND kind='root_domain' AND domain=$2`, task.ID, domain).
+			Scan(&approved, &source); err != nil {
+			t.Fatalf("%s: %v", domain, err)
+		}
+		if !approved {
+			t.Errorf("%s: approved_by_operator=false, want true", domain)
+		}
+		if source != "manual" {
+			t.Errorf("%s: source=%q, want manual", domain, source)
+		}
+	}
+}

@@ -64,7 +64,7 @@ func TestAssembleChatToolsBlocksWebFetchForReporter(t *testing.T) {
 	t.Cleanup(func() { SetSandboxExecutor(prevSandbox) })
 	SetSandboxExecutor(nil) // ARTEX_SANDBOX=off: chat.go adds WebFetch for normal chat agents
 
-	repTools, _, cleanupRep := assembleChatTools(t.Context(), "reporter", t.TempDir(), "", "")
+	repTools, _, cleanupRep := assembleChatTools(t.Context(), "reporter", t.TempDir(), "", "", false)
 	defer cleanupRep()
 	for _, tl := range repTools {
 		if isReporterForbiddenTool("reporter", tl.Name()) {
@@ -72,7 +72,7 @@ func TestAssembleChatToolsBlocksWebFetchForReporter(t *testing.T) {
 		}
 	}
 
-	penTools, _, cleanupPen := assembleChatTools(t.Context(), "pentest", t.TempDir(), "", "")
+	penTools, _, cleanupPen := assembleChatTools(t.Context(), "pentest", t.TempDir(), "", "", false)
 	defer cleanupPen()
 	hasWebFetch := false
 	for _, tl := range penTools {
