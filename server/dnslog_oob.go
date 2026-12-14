@@ -1,0 +1,298 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+)
+
+// DNSLogPollIntervalEnv configures the background OOB callback poll interval
+// for active task DNSLog allocations (Go duration, e.g. "15s"). Set to "0" or
+// "off" to disable background polling. Unset uses dnslogDefaultPollInterval.
+const DNSLogPollIntervalEnv = "ARTEX_DNSLOG_POLL_INTERVAL"
+
+const (
+	dnslogDefaultPollInterval = 15 * time.Second
+	dnslogMinPollInterval     = 2 * time.Second
+	dnslogPollTimeout         = 10 * time.Second
+	dnslogMaxOOBSnippet       = 512
+)
+
+func dnslogPollInterval() (time.Duration, bool) {
+	raw := strings.TrimSpace(os.Getenv(DNSLogPollIntervalEnv))
+	if raw == "" {
+		return dnslogDefaultPollInterval, true
+	}
+	switch strings.ToLower(raw) {
+	case "0", "off", "false", "disabled":
+		return 0, false
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return dnslogDefaultPollInterval, true
+	}
+	if d < dnslogMinPollInterval {
+		return dnslogMinPollInterval, true
+	}
+	return d, true
+}
+
+// startDNSLogWatcher polls active task DNSLog allocations in the background so
+// delayed OOB callbacks (blind SSRF, blind XXE, second-order webhooks) that
+// arrive after a worker exits are attributed, recorded as observed facts, and
+// immediately wake the task's planner.
+func (s *Server) startDNSLogWatcher() {
+	interval, enabled := dnslogPollInterval()
+	if !enabled || s == nil || s.ctx == nil {
+		return
+	}
+	serviceCtx := s.ctx
+	s.dnslogWG.Add(1)
+	go func() {
+		defer s.dnslogWG.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-serviceCtx.Done():
+				return
+			case <-ticker.C:
+				s.pollDNSLogOnce(serviceCtx)
+			}
+		}
+	}()
+}
+
+func (s *Server) dnslogTaskActive(t *Task) bool {
+	if t == nil {
+		return false
+	}
+	state := t.lifecycleSnapshot()
+	if state.Paused || state.Queued || isTerminalStatus(state.Status) {
+		return false
+	}
+	if s.engine != nil && (s.engine.IsPaused(t.ID) || s.engine.IsDeleting(t.ID)) {
+		return false
+	}
+	return true
+}
+
+// pollDNSLogOnce checks all live task-owned DNSLog allocations for active tasks.
+// It makes zero network calls when no active task holds an allocation or when
+// DNSLog is disabled.
+func (s *Server) pollDNSLogOnce(ctx context.Context) int {
+	if s == nil || s.m == nil || ctx.Err() != nil {
+		return 0
+	}
+	sessions := s.dnslogService.ActiveTaskSessions()
+	if len(sessions) == 0 {
+		return 0
+	}
+	cfg, err := s.dnslogConfig()
+	if err != nil || !cfg.Enabled {
+		return 0
+	}
+	woke := 0
+	for _, sess := range sessions {
+		if ctx.Err() != nil {
+			break
+		}
+		taskIDStr := strconv.FormatInt(sess.Attr.TaskID, 10)
+		task, ok := s.m.Task(taskIDStr)
+		if !ok || !s.dnslogTaskActive(task) {
+			continue
+		}
+		pollCtx, cancel := context.WithTimeout(ctx, dnslogPollTimeout)
+		handle, novel, err := s.dnslogService.PollBackground(pollCtx, sess.Owner, sess.ID, cfg)
+		cancel()
+		if err != nil || len(novel) == 0 {
+			continue
+		}
+		s.recordDNSLogOOBHits(task, handle, novel)
+		woke++
+	}
+	return woke
+}
+
+type dnslogParsedEvent struct {
+	Protocol      string `json:"protocol"`
+	UniqueID      string `json:"unique_id,omitempty"`
+	QType         string `json:"q_type,omitempty"`
+	RemoteAddress string `json:"remote_address,omitempty"`
+	Timestamp     string `json:"timestamp,omitempty"`
+	RawRequest    string `json:"raw_request,omitempty"`
+}
+
+func parseDNSLogEvent(raw json.RawMessage) dnslogParsedEvent {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return dnslogParsedEvent{}
+	}
+	readStr := func(key string, limit int) string {
+		var v string
+		if json.Unmarshal(fields[key], &v) != nil {
+			return ""
+		}
+		v = strings.TrimSpace(v)
+		if limit > 0 && len(v) > limit {
+			v = v[:limit]
+		}
+		return v
+	}
+	return dnslogParsedEvent{
+		Protocol:      strings.ToLower(readStr("protocol", 32)),
+		UniqueID:      readStr("unique-id", 128),
+		QType:         strings.ToUpper(readStr("q-type", 32)),
+		RemoteAddress: readStr("remote-address", 128),
+		Timestamp:     readStr("timestamp", 64),
+		RawRequest:    readStr("raw-request", dnslogMaxOOBSnippet),
+	}
+}
+
+func dnslogInteractionDedupeKey(raw json.RawMessage) string {
+	ev := parseDNSLogEvent(raw)
+	proto := ev.Protocol
+	if proto == "" {
+		proto = "unknown"
+	}
+	return proto + "|" + ev.RemoteAddress + "|" + ev.UniqueID + "|" + ev.QType
+}
+
+func formatDNSLogAttribution(handle dnslogSessionHandle) string {
+	var parts []string
+	parts = append(parts, "domain="+handle.Domain)
+	if handle.Attr.IntentID > 0 {
+		parts = append(parts, fmt.Sprintf("intent=#%d", handle.Attr.IntentID))
+	}
+	if handle.Attr.PayloadClass != "" {
+		parts = append(parts, "class="+handle.Attr.PayloadClass)
+	}
+	if handle.Attr.Target != "" {
+		parts = append(parts, "target="+handle.Attr.Target)
+	}
+	if handle.Attr.Param != "" {
+		parts = append(parts, "param="+handle.Attr.Param)
+	}
+	if handle.Attr.Note != "" {
+		parts = append(parts, "note="+handle.Attr.Note)
+	}
+	return strings.Join(parts, " ")
+}
+
+func (s *Server) recordDNSLogOOBHits(task *Task, handle dnslogSessionHandle, events []json.RawMessage) {
+	if task == nil || len(events) == 0 {
+		return
+	}
+	parsed := make([]dnslogParsedEvent, 0, len(events))
+	protos := make([]string, 0, len(events))
+	seenProto := map[string]bool{}
+	var evidenceLines []string
+	for i, raw := range events {
+		ev := parseDNSLogEvent(raw)
+		parsed = append(parsed, ev)
+		p := ev.Protocol
+		if p == "" {
+			p = "oob"
+		}
+		if !seenProto[p] {
+			seenProto[p] = true
+			protos = append(protos, p)
+		}
+		if i < 4 {
+			line := fmt.Sprintf("dnslog_oob protocol=%s remote=%s unique_id=%s", p, ev.RemoteAddress, ev.UniqueID)
+			if ev.QType != "" {
+				line += " qtype=" + ev.QType
+			}
+			if ev.Timestamp != "" {
+				line += " ts=" + ev.Timestamp
+			}
+			evidenceLines = append(evidenceLines, line)
+		}
+	}
+
+	attrText := formatDNSLogAttribution(handle)
+	summary := fmt.Sprintf("OOB DNSLog callback (%s, %d hit(s)) on %s", strings.Join(protos, "/"), len(events), handle.Domain)
+	if handle.Attr.PayloadClass != "" || handle.Attr.Target != "" {
+		summary += " [" + attrText + "]"
+	}
+	evidence := strings.Join(evidenceLines, "\n")
+	detail := summary + "\n" + evidence
+	if firstReq := parsed[0].RawRequest; firstReq != "" {
+		detail += "\nraw_request_preview: " + preview(firstReq, 240)
+	}
+
+	var actID int64
+	act := db.Activity{
+		Worker:  "dnslog",
+		Kind:    "tool_result",
+		Tool:    "dnslog",
+		Summary: summary,
+		Detail:  detail,
+	}
+	if handle.Attr.IntentID > 0 {
+		iid := handle.Attr.IntentID
+		act.NodeID = &iid
+	}
+	if s.engine != nil {
+		recorded := s.engine.emitActivity(task, act)
+		actID = recorded.ID
+	} else if task.Store != nil {
+		if id, err := task.Store.AppendActivity(act); err == nil {
+			actID = id
+		}
+	}
+
+	var factID int64
+	if task.Store != nil {
+		payload := map[string]any{
+			"summary":       summary,
+			"evidence":      evidence,
+			"confidence":    "observed",
+			"source":        "target_response",
+			"allocation_id": handle.ID,
+			"domain":        handle.Domain,
+			"interactions":  parsed,
+		}
+		if actID > 0 {
+			payload["provenance"] = "recorded_activity"
+			payload["provenance_activity_id"] = actID
+		}
+		if handle.Attr.IntentID > 0 {
+			payload["intent_id"] = handle.Attr.IntentID
+		}
+		if handle.Attr.Target != "" {
+			payload["target"] = handle.Attr.Target
+		}
+		if handle.Attr.Param != "" {
+			payload["param"] = handle.Attr.Param
+		}
+		if handle.Attr.PayloadClass != "" {
+			payload["payload_class"] = handle.Attr.PayloadClass
+		}
+		if handle.Attr.Note != "" {
+			payload["note"] = handle.Attr.Note
+		}
+		id, err := task.Store.AddNode(db.KindFact, payload, 0, "confirmed", "dnslog", nil)
+		if err != nil {
+			log.Printf("[dnslog] task %s record OOB fact failed: %v", task.ID, err)
+		} else {
+			factID = id
+			if handle.Attr.IntentID > 0 {
+				_ = task.Store.Link(handle.Attr.IntentID, db.RelYields, factID)
+			}
+		}
+	}
+
+	triggerDetail := detail
+	if factID > 0 {
+		triggerDetail = fmt.Sprintf("fact #%d: %s", factID, detail)
+	}
+	task.NotifyOOB(handle.Attr.IntentID, triggerDetail)
+}

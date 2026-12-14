@@ -2402,6 +2402,19 @@ func (t *Task) NotifyFinding(intentID int64, summary string) {
 	t.Notify()
 }
 
+// NotifyOOB records that an asynchronous out-of-band DNSLog callback arrived
+// for this task (optionally attributed to intentID), then wakes the planner.
+func (t *Task) NotifyOOB(intentID int64, detail string) {
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		return
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "oob_callback", IntentID: intentID, Detail: detail})
+	t.trigMu.Unlock()
+	t.Notify()
+}
+
 // NotifyGoal records that one OR MORE goals were added in a single set_goals call —
 // by the human via the main agent — then wakes the planner, so the next round spells
 // out "the human added N goals: ..." instead of the planner having to spot new open goals in
