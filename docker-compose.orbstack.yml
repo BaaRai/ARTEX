@@ -1,3 +1,5 @@
+# OrbStack overlay for macOS. Layer it over the base and Docker Desktop files:
+#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml -f docker-compose.orbstack.yml up -d --build
 services:
   # Docker requires volume subpaths to exist before the runner can mount them.
   # Reuse the base file's pinned postgres image for this one-shot, networkless setup.

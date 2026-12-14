@@ -124,7 +124,7 @@ func envValue(env []string, name string) string {
 	return ""
 }
 
-func newCaptureBackend(t *testing.T, f *captureDocker, upstream string) (*DockerBackend, string) {
+func newCaptureBackend(t *testing.T, f http.Handler, upstream string) (*DockerBackend, string) {
 	t.Helper()
 	sock := filepath.Join(t.TempDir(), "docker.sock")
 	ln, err := net.Listen("unix", sock)

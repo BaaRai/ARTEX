@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -90,21 +91,26 @@ const captureCAFile = "ca.pem"
 var captureEnvNames = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"}
 
 type taskContainers struct {
-	mcps      map[string]*mcpContainer // protected by cleanupMu
-	mcpEpoch  uint64                   // protected by mu; invalidates calls arriving before pause/delete
-	taskID    string
-	workerID  string
-	proxyID   string
-	proxyAddr string
-	netName   string
-	scopeHash string
+	mcps            map[string]*mcpContainer // protected by cleanupMu
+	mcpEpoch        uint64                   // protected by mu; invalidates calls arriving before pause/delete
+	taskID          string
+	workerID        string
+	proxyID         string
+	proxyAddr       string
+	netName         string
+	scopeHash       string
+	proxyExtraHosts string
 	// capture is the traffic capture state the last exec request asked for,
 	// when the runner has a capture upstream, and captureToken the capture
 	// token it carried; workerCapture says the worker has the capture CA
-	// mount. All three are protected by cleanupMu.
-	capture       bool
-	captureToken  string
-	workerCapture bool
+	// mount. workerExtraHosts is the canonical ExtraHosts fingerprint, and
+	// workerRecovered says its actual HostConfig still needs verification.
+	// These fields are protected by cleanupMu.
+	capture          bool
+	captureToken     string
+	workerCapture    bool
+	workerExtraHosts string
+	workerRecovered  bool
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
@@ -328,6 +334,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		case ComponentWorker:
 			tc.workerID = c.ID
 			tc.workerCapture = c.Labels[labelCaptureCA] == "1"
+			tc.workerRecovered = true
 		case ComponentProxy:
 			// Its scope and never-list are not known here, and a runner update
 			// may have changed them: remove it. ensureTask starts a new one at
@@ -1183,6 +1190,34 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil)
 }
 
+func canonicalExtraHost(mapping string) string {
+	host, address, ok := strings.Cut(mapping, ":")
+	if !ok {
+		return mapping
+	}
+	if len(address) >= 2 && address[0] == '[' && address[len(address)-1] == ']' {
+		address = address[1 : len(address)-1]
+	}
+	if addr, err := netip.ParseAddr(address); err == nil {
+		address = addr.String()
+	}
+	return strings.ToLower(host) + ":" + address
+}
+
+func extraHostsFingerprint(hosts []string) string {
+	if len(hosts) == 0 {
+		return ""
+	}
+	canonical := make([]string, len(hosts))
+	for i, host := range hosts {
+		canonical[i] = canonicalExtraHost(host)
+	}
+	slices.Sort(canonical)
+	raw, _ := json.Marshal(canonical)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 func (b *DockerBackend) applyTaskExtraHosts(hostCfg map[string]any) {
 	if len(b.cfg.TaskExtraHosts) > 0 {
 		hostCfg["ExtraHosts"] = b.cfg.TaskExtraHosts
@@ -1228,6 +1263,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// that never turns capture on is not recreated. A new capture token (the
 	// panel restarted) recreates a chained proxy, which holds the old one.
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+	extraHostsHash := extraHostsFingerprint(b.cfg.TaskExtraHosts)
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
@@ -1238,9 +1274,11 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			return nil, err
 		}
 		tc.workerID = ""
+		tc.workerExtraHosts = ""
+		tc.workerRecovered = false
 	}
 
-	if tc.scopeHash == sh {
+	if tc.scopeHash == sh && tc.proxyExtraHosts == extraHostsHash {
 		proxyOK := false
 		if tc.proxyID != "" {
 			started, err := b.startContainerStatus(ctx, tc.proxyID)
@@ -1253,6 +1291,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		if !proxyOK && tc.proxyID != "" {
 			b.removeContainer(ctx, tc.proxyID)
 			tc.proxyID, tc.proxyAddr = "", ""
+			tc.proxyExtraHosts = ""
 		}
 		if proxyOK {
 			if err := b.ensureWorkerStarted(ctx, tc); err != nil {
@@ -1287,11 +1326,12 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		return nil, err
 	}
 
-	// Recreate proxy if missing or scope changed.
-	if tc.proxyID == "" || tc.scopeHash != sh {
+	// Recreate the proxy if it is missing or its scope/mappings changed.
+	if tc.proxyID == "" || tc.scopeHash != sh || tc.proxyExtraHosts != extraHostsHash {
 		// The old proxy goes first: it must not outlive a failed replacement.
 		b.removeContainer(ctx, proxyName)
 		tc.proxyID, tc.proxyAddr = "", ""
+		tc.proxyExtraHosts = ""
 		if tc.capture {
 			if err := b.ensureNetwork(ctx, b.cfg.CaptureNet, true, ""); err != nil {
 				return nil, err
@@ -1385,6 +1425,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		tc.proxyID = pid
 		tc.proxyAddr = b.containerAddr(ctx, pid, netName)
 		tc.scopeHash = sh
+		tc.proxyExtraHosts = extraHostsHash
 	}
 
 	// Recover does not know the proxy's scope. After reconciling the proxy,
@@ -1485,15 +1526,59 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		}
 		tc.workerID = wid
 		tc.workerCapture = withCapture
+		tc.workerExtraHosts = extraHostsHash
+		tc.workerRecovered = false
 	}
 
 	return tc, nil
 }
 
-// ensureWorkerStarted runs under the task lifecycle lock. Clear a stale ID only
-// after Docker confirms removal or absence so cleanup can be retried on failure.
+func (b *DockerBackend) inspectContainerExtraHosts(ctx context.Context, id string) ([]string, error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/containers/"+url.PathEscape(id)+"/json", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("inspect worker %s ExtraHosts: HTTP %d: %s", id, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var info struct {
+		HostConfig struct {
+			ExtraHosts []string `json:"ExtraHosts"`
+		} `json:"HostConfig"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return nil, fmt.Errorf("decode worker %s ExtraHosts: %w", id, err)
+	}
+	return info.HostConfig.ExtraHosts, nil
+}
+
+// ensureWorkerStarted runs under the task lifecycle lock. A recovered worker
+// is checked against its actual HostConfig and removed when its mappings differ
+// so the caller can recreate it. Clear a stale ID only after removal or absence.
 func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContainers) error {
 	if tc.workerID == "" {
+		return nil
+	}
+	if tc.workerRecovered {
+		hosts, err := b.inspectContainerExtraHosts(ctx, tc.workerID)
+		if err != nil {
+			return err
+		}
+		tc.workerExtraHosts = extraHostsFingerprint(hosts)
+		tc.workerRecovered = false
+	}
+	if tc.workerExtraHosts != extraHostsFingerprint(b.cfg.TaskExtraHosts) {
+		if err := b.removeContainer(ctx, tc.workerID); err != nil {
+			return err
+		}
+		tc.workerID = ""
+		tc.workerExtraHosts = ""
+		tc.workerRecovered = false
 		return nil
 	}
 	if startErr := b.startContainer(ctx, tc.workerID); startErr != nil {
@@ -1501,6 +1586,8 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 			return errors.Join(startErr, removeErr)
 		}
 		tc.workerID = ""
+		tc.workerExtraHosts = ""
+		tc.workerRecovered = false
 	}
 	return nil
 }
@@ -1759,6 +1846,8 @@ func (b *DockerBackend) clearWorkerID(tc *taskContainers, workerID string) {
 	b.mu.Lock()
 	if cur := b.tasks[tc.taskID]; cur == tc && cur.workerID == workerID {
 		cur.workerID = ""
+		cur.workerExtraHosts = ""
+		cur.workerRecovered = false
 	}
 	b.mu.Unlock()
 }

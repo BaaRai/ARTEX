@@ -98,14 +98,25 @@ func validExtraHostAddress(address string) bool {
 	return err == nil && addr.Zone() == "" && !sandbox.IsNeverAllowedIP(addr)
 }
 
-func parseExtraHosts(v string) []string {
+func parseExtraHosts(v, captureUpstream string) []string {
+	captureHost := ""
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(captureUpstream)); err == nil {
+		captureHost = strings.TrimSuffix(host, ".")
+	}
 	var out []string
+	seen := map[string]struct{}{}
 	for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
 		host, address, ok := strings.Cut(f, ":")
-		if !ok || !validExtraHostName(host) || !validExtraHostAddress(address) {
+		if !ok || !validExtraHostName(host) || strings.EqualFold(host, captureHost) || !validExtraHostAddress(address) {
 			log.Printf("[runner] ARTEX_TASK_EXTRA_HOSTS: ignoring invalid or reserved entry %q", f)
 			continue
 		}
+		key := strings.ToLower(host)
+		if _, exists := seen[key]; exists {
+			log.Printf("[runner] ARTEX_TASK_EXTRA_HOSTS: ignoring duplicate hostname entry %q", f)
+			continue
+		}
+		seen[key] = struct{}{}
 		out = append(out, f)
 	}
 	return out
@@ -148,6 +159,7 @@ func buildBackend() (sandbox.Backend, error) {
 		if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
 			sock = strings.TrimPrefix(dh, "unix://")
 		}
+		captureUpstream := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream))
 		log.Printf("[runner] backend=docker socket=%s", sock)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			SocketPath:        sock,
@@ -163,10 +175,10 @@ func buildBackend() (sandbox.Backend, error) {
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
-			TaskExtraHosts:    parseExtraHosts(os.Getenv("ARTEX_TASK_EXTRA_HOSTS")),
+			TaskExtraHosts:    parseExtraHosts(os.Getenv("ARTEX_TASK_EXTRA_HOSTS"), captureUpstream),
 			WorkerKVM:         envBool("ARTEX_WORKER_KVM"),
 			WorkerKVMGID:      envInt("ARTEX_WORKER_KVM_GID"),
-			CaptureUpstream:   strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)),
+			CaptureUpstream:   captureUpstream,
 			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
 			WorkerMemoryMiB:   parseWorkerMemoryMiB(os.Getenv(sandbox.EnvWorkerMemoryMiB)),
 		}), nil
