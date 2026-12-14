@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jung-kurt/gofpdf"
+
 	"github.com/Autumn-27/artex/db"
 )
 
@@ -17,6 +19,22 @@ func renderPDF(t *testing.T, fs []*db.DBFinding) []byte {
 		t.Fatalf("FindingsPDF: %v", err)
 	}
 	return b.Bytes()
+}
+
+// Core fonts are cp1252: UTF-8 finding text must be translated before it is
+// drawn, or every accent and dash renders as mojibake (e.g. "â€”" for "—").
+func TestFindingsPDFTranslatesUTF8(t *testing.T) {
+	gofpdf.SetDefaultCompression(false) // readable content streams
+	t.Cleanup(func() { gofpdf.SetDefaultCompression(true) })
+	out := renderPDF(t, []*db.DBFinding{{ID: 1, Severity: "high", VulnClass: "xss", Name: "Injeção no título", Summary: "café — résumé", CreatedAt: exportNow}})
+	for _, raw := range []string{"—", "é", "ç"} {
+		if bytes.Contains(out, []byte(raw)) {
+			t.Errorf("raw UTF-8 %q written into the PDF (renders as mojibake)", raw)
+		}
+	}
+	if !bytes.Contains(out, []byte("caf\xe9 \x97 r\xe9sum\xe9")) || !bytes.Contains(out, []byte("Inje\xe7\xe3o")) {
+		t.Error("finding text not translated to cp1252")
+	}
 }
 
 func TestFindingsPDF(t *testing.T) {
