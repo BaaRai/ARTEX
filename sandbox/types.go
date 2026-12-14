@@ -52,8 +52,8 @@ const (
 	// panel and the chained task proxies: the panel is not on the egress
 	// network, where every task proxy and any container an operator attaches
 	// could reach its ports.
-	EnvCaptureNet      = "ARTEX_CAPTURE_NET"
-	DefaultCaptureNet  = "capture-net"
+	EnvCaptureNet     = "ARTEX_CAPTURE_NET"
+	DefaultCaptureNet = "capture-net"
 	// EnvCaptureToken carries the recording proxy's capture token to a
 	// chained egress proxy (ExecCapture.Token).
 	EnvCaptureToken = "ARTEX_CAPTURE_TOKEN"

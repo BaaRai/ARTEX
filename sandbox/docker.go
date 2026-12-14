@@ -65,7 +65,7 @@ type DockerConfig struct {
 	// The worker runs as uid 10001, so it needs this supplementary group to open
 	// the device. 0 adds no group.
 	WorkerKVMGID int
-	MainNet         string
+	MainNet      string
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -1131,6 +1131,7 @@ func captureUpstreamEnv(upstream string) string {
 //     (<WorkspaceRoot>/../traffic/_ca): inside the runner container the resolved
 //     host path is e.g. "C:\Users\...\data\tasks" — a Windows path os.Stat cannot
 //     see — while ./data/traffic is mounted read-only at /app/data/traffic.
+//
 // Measured failure this fixes: relative ARTEX_HOST_WORKSPACE_ROOT + no traffic
 // mount => silent "" => worker-24 born without /artex-ca => every curl died on
 // "(77) error setting certificate file".
@@ -1159,7 +1160,7 @@ func (b *DockerBackend) captureCADirHost(ctx context.Context) string {
 		}
 	}
 	return ""
-	}
+}
 
 func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*taskContainers, error) {
 	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil)

@@ -34,8 +34,8 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
-	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
@@ -242,8 +242,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
-			Mode:          s.sandboxMode,
-			Runner:        s.sandboxClient,
+			Mode:   s.sandboxMode,
+			Runner: s.sandboxClient,
 			OnUnavailable: func(taskID string, err error) {
 				log.Printf("[sandbox] runner unavailable for task %s (%v): auto-pausing task (no local fallback; watchdog resumes on recovery)", taskID, err)
 				s.engine.PauseSandboxUnavailable(taskID, agent.AbortPausedByOrchestrator)
@@ -1206,7 +1206,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/target-gate/posture", perm.Authenticated, s.targetGatePosture)
 	s.handle(mux, "GET /api/intercept/judge", perm.Authenticated, s.interceptGetJudgeConfig)
 	s.handle(mux, "PUT /api/intercept/judge", perm.Authenticated, s.interceptSetJudgeConfig)
-	s.handle(mux, "GET /api/intercept/judge/usage", perm.Authenticated, s.interceptJudgeUsage) // cumulative token usage of fallback approval
+	s.handle(mux, "GET /api/intercept/judge/usage", perm.Authenticated, s.interceptJudgeUsage)  // cumulative token usage of fallback approval
 	s.handle(mux, "GET /api/intercept/decisions", perm.Authenticated, s.interceptListDecisions) // append-only decision ledger (every resolved intercept)
 
 	return mux
