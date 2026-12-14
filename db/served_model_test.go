@@ -89,7 +89,7 @@ func TestServedModelMigrationBackfill(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM llm_records WHERE task_id=$1`, taskID) })
 	if _, err := d.Exec(`INSERT INTO llm_records(ts, model, task_id, raw_response) VALUES
-		(now(), 'm-req', $1, E'data: {"type":"message_start"}\ndata: {"type":"content_block_delta","message":{"model":"m-wire"}}',
+		(now(), 'm-req', $1, E'data: {"type":"message_start"}\ndata: {"type":"content_block_delta","message":{"model":"m-wire"}}'),
 		(now(), 'm-req', $1, NULL),
 		(now(), 'm-req', $1, E'data: {"usage":{"input_tokens":5}}')`, taskID); err != nil {
 		t.Fatalf("seed legacy rows: %v", err)
