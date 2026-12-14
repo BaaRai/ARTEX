@@ -47,7 +47,7 @@ var (
 	untrustedFenceRe = regexp.MustCompile(`(?m)^<<<(?:END_)?UNTRUSTED_OUTPUT [^\r\n]+>>>>\r?\n?`)
 
 	// extraSleepNameRe matches a wait that only burns time, on the tool name
-	// (mcp__browser__sleep, browser_wait_for_timeout). A selector wait is a
+	// (sleep, browser_wait_for_timeout). A selector wait is a
 	// poll, not a sleep, so "wait" alone is not listed.
 	extraSleepNameRe = regexp.MustCompile(`(?i)(?:^|_)(?:sleep|wait_for_timeout)(?:$|_)`)
 	// extraMutateNameRe matches a tool name segment that changes the target
@@ -58,13 +58,6 @@ var (
 		`click|dblclick|double_click|doubleclick|type|fill|press|keydown|keyup|` +
 		`submit|upload|delete|remove|create|update|insert|drop|post|put|patch|` +
 		`drag|tap|swipe|check|uncheck|hover|select|select_option|set_input|send_keys|sendkeys` +
-		`)(?:$|_)`)
-	// extraObservationNameRe matches a browser-style read whose result text
-	// drifts (timestamps, tokens) while the call stays the same. Those polls
-	// count on the call signature alone unless ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH
-	// forces a body match. Other extra tools still require an identical body.
-	extraObservationNameRe = regexp.MustCompile(`(?i)(?:^|_)(?:` +
-		`navigate|goto|snapshot|screenshot|evaluate|eval|content|a11y|accessibility|dom|html|page|observe` +
 		`)(?:$|_)`)
 )
 
@@ -239,37 +232,38 @@ func classifyWebFetchPoll(inputJSON string) pollCall {
 
 // classifyExtraPoll builds the signature of one MCP or other extra tool:
 // lower-cased tool name plus a canonical JSON fingerprint of its parameters.
-// A write resets. A pure wait only sets the sleep bit. A browser-style read
-// does not require the response body to match unless the operator asks for it.
+// A write resets. A pure wait only sets the sleep bit.
 func classifyExtraPoll(name, paramsJSON string) pollCall {
-	name = strings.TrimSpace(name)
-	if extraSleepNameRe.MatchString(name) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	// The server identifies the call, but only the tool describes the action.
+	tool := name
+	if qualified, ok := strings.CutPrefix(name, "mcp__"); ok {
+		// The boundary must be unique, even for overlapping separators in "___".
+		i := strings.Index(qualified, "__")
+		if i <= 0 || i+2 == len(qualified) || i != strings.LastIndex(qualified, "__") {
+			return pollCall{reset: true}
+		}
+		tool = qualified[i+2:]
+	}
+	if extraSleepNameRe.MatchString(tool) {
 		return pollCall{sleep: true}
 	}
-	if extraCallMutates(name, paramsJSON) {
+	if extraCallMutates(tool, paramsJSON) {
 		return pollCall{reset: true}
 	}
 	return pollCall{
-		sig:         strings.ToLower(name) + ":" + canonicalToolInput(paramsJSON),
-		requireHash: pollExtraRequireResponseHash(name),
+		sig:         name + ":" + canonicalToolInput(paramsJSON),
+		requireHash: pollExtraRequireResponseHash(),
 	}
 }
 
-// pollExtraRequireResponseHash reports whether an extra-tool poll continues
-// its streak only when the response body is unchanged.
-//
-//	ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH=1/true/on/yes  — every extra tool, like Bash
-//	ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH=0/false/off/no — no extra tool (call signature only)
-//	unset — browser-style observations ignore a drifting body; every other extra
-//	        tool still requires a match
-func pollExtraRequireResponseHash(toolName string) bool {
+// A changed response can indicate progress, even for browser reads.
+func pollExtraRequireResponseHash() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH"))) {
-	case "1", "true", "on", "yes":
-		return true
 	case "0", "false", "off", "no":
 		return false
 	default:
-		return !extraObservationNameRe.MatchString(toolName)
+		return true
 	}
 }
 
