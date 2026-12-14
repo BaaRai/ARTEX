@@ -36,8 +36,12 @@ var ssrfParamRe = regexp.MustCompile(`(?i)(url|link|href|redirect|src)`)
 //   - Every URL-like query param (and the first two form fields) is pointed
 //     at the blackhole, cut to the 6-probe cap.
 //   - confirmed when a probe response arrives with a latency delta >= max(2x
-//     baseline, 50ms), OR when the probe itself times out — for SSRF a hung
-//     probe IS the signal (the target waited on the remote fetch).
+//     baseline, 50ms), OR when the probe itself times out and the timeout
+//     minus the baseline already meets that threshold — for SSRF a hung probe
+//     IS the signal (the target waited on the remote fetch), unless the
+//     target is that slow anyway (then inconclusive).
+//   - redirects are never followed (see DirectClient): an open redirect to
+//     the blackhole is not SSRF, and the validator must not dial it.
 //   - identical fast responses across all probes -> refuted.
 //
 // Documented heuristic: a target that validates or rate-limits the parameter
@@ -71,6 +75,7 @@ func ValidateSSRF(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 		return res
 	}
 
+	threshold := max(2*baseline.Latency, ssrfLatencyFloor)
 	for _, p := range probes {
 		if time.Since(start) >= ssrfTotalBudget {
 			res.Evidence = append(res.Evidence, "probe budget exhausted")
@@ -84,19 +89,17 @@ func ValidateSSRF(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 		}
 		cancel()
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
+			// A hang proves at least timeout-baseline of delta: it confirms only
+			// when that margin alone already satisfies the latency rule.
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && ssrfProbeTimeout-baseline.Latency >= threshold {
 				res.Outcome = Confirmed
-				res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s: blackhole fetch hung past the %s probe timeout", p.label, ssrfProbeTimeout))
+				res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s: blackhole fetch hung past the %s probe timeout (baseline %dms)", p.label, ssrfProbeTimeout, baseline.Latency.Milliseconds()))
 				return res
 			}
-			res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s: %v", p.label, err))
-			return res // other transport failure -> inconclusive
+			res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s: %v (baseline %dms)", p.label, err, baseline.Latency.Milliseconds()))
+			return res // other failure, or a timeout too close to the baseline -> inconclusive
 		}
 		delta := cap.Latency - baseline.Latency
-		threshold := 2 * baseline.Latency
-		if threshold < ssrfLatencyFloor {
-			threshold = ssrfLatencyFloor
-		}
 		if delta >= threshold {
 			res.Outcome = Confirmed
 			res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s: latency +%dms vs baseline %dms", p.label, delta.Milliseconds(), baseline.Latency.Milliseconds()))
