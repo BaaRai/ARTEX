@@ -33,8 +33,10 @@ RUN set -eux; \
 COPY go.mod go.sum ./
 COPY cmd/artex-exec-wrap/ ./cmd/artex-exec-wrap/
 COPY cmd/artex-nmap/ ./cmd/artex-nmap/
+COPY cmd/artex-snmp/ ./cmd/artex-snmp/
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap \
+ && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-snmp ./cmd/artex-snmp
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN set -eux; \
@@ -64,6 +66,14 @@ RUN chmod 0755 /usr/local/bin/artex-exec-wrap
 # /usr/local/bin comes before /usr/bin, and the stock /usr/bin/nmap has no route.
 COPY --from=wrap-build /out/artex-nmap /usr/local/bin/nmap
 RUN chmod 0755 /usr/local/bin/nmap
+
+# snmpget/snmpwalk/snmpset are one binary (cmd/artex-snmp) that dispatches on
+# its invoked name; the worker has no net-snmp, so these are the only ones on PATH.
+COPY --from=wrap-build /out/artex-snmp /usr/local/bin/artex-snmp
+RUN chmod 0755 /usr/local/bin/artex-snmp \
+    && ln -s artex-snmp /usr/local/bin/snmpget \
+    && ln -s artex-snmp /usr/local/bin/snmpwalk \
+    && ln -s artex-snmp /usr/local/bin/snmpset
 
 # Bundled ffuf binary + wordlists: the agent runs in this image, not in the panel.
 COPY --from=wrap-build /out/ffuf /usr/local/bin/ffuf

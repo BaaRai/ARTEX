@@ -55,6 +55,17 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    closed. URL-only and fuzzy-IP rules remain enforced by the target gate
    because they have no safe raw-socket equivalent. Logs one JSON line per connection to
    `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
+   The proxy refuses SOCKS5 UDP ASSOCIATE unless the runner has
+   `ARTEX_SANDBOX_UDP_EGRESS=1`, which makes it start each task's proxy with UDP
+   relay on. The relay is IPv4 only and does not reassemble fragments. It checks
+   the destination of every datagram against the same scope, deny rules and
+   management-network block as a TCP connection before forwarding it, drops one
+   that fails and logs the deny once per destination, and accepts replies only
+   from a destination it forwarded to. An association is closed after 10,000
+   datagrams, 32 MiB or 30 seconds without traffic, and a proxy serves at most 4
+   at once. Allowed datagrams are audited as `udp` and `udp-reply`. Changing the
+   flag recreates each task's proxy at its next command; update the
+   `artex-egress-proxy` image together with the runner.
 
 ## Running with the sandbox
 
@@ -101,7 +112,8 @@ ARTEX_SANDBOX=off
 ### Tool availability in required mode
 
 Task commands use the tools installed in the worker image. The stock worker
-includes Bash, curl, DNS utilities, Git, jq, Nmap, and Python. The panel and
+includes Bash, curl, DNS utilities, Git, jq, Nmap, `snmpget`, `snmpwalk`,
+`snmpset` (SNMP v1 and v2c, which need `ARTEX_SANDBOX_UDP_EGRESS=1`), and Python. The panel and
 worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
 [the worker Dockerfile](../Dockerfile.worker). The task egress policy also
 applies to any runtime dependency downloads initiated inside the worker.
