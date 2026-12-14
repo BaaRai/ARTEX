@@ -702,9 +702,9 @@ func TestProfileDeleteRestoresQuotaBlockedIntentWhenFallbackAvailable(t *testing
 		t.Fatal(err)
 	}
 	s := &Server{
-		m:             m,
-		llmOn:         true,
-		llmProv:       &scriptedLLMProvider{},
+		m:         m,
+		llmOn:     true,
+		llmProv:   &scriptedLLMProvider{},
 		provCache: newLLMProviderCache(),
 	}
 	s.restoreTasksAfterProfileDelete(m.pg)

@@ -205,10 +205,10 @@ func TestLadderCreditTokenRoute(t *testing.T) {
 		t.Errorf("credit retry model = %q, want claude-sonnet-5", got)
 	}
 	var rm struct {
-		Model           string            `json:"model"`
-		CreditToken     string            `json:"fallback_credit_token"`
-		MaxTokens       int               `json:"max_tokens"`
-		Messages        []json.RawMessage `json:"messages"`
+		Model       string            `json:"model"`
+		CreditToken string            `json:"fallback_credit_token"`
+		MaxTokens   int               `json:"max_tokens"`
+		Messages    []json.RawMessage `json:"messages"`
 	}
 	if err := json.Unmarshal(retry, &rm); err != nil {
 		t.Fatalf("retry body not JSON: %v", err)
@@ -230,8 +230,8 @@ func TestLadderCreditTokenRoute(t *testing.T) {
 		t.Fatalf("prefill echo malformed: %s", rm.Messages[1])
 	}
 	var tu struct {
-		ID   string          `json:"id"`
-		Name string          `json:"name"`
+		ID    string          `json:"id"`
+		Name  string          `json:"name"`
 		Input json.RawMessage `json:"input"`
 	}
 	if err := json.Unmarshal(echo.Content[1], &tu); err != nil || tu.ID != "toolu_9" || tu.Name != "exec" {

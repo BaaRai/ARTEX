@@ -162,6 +162,8 @@ type rtFunc func(*http.Request) (*http.Response, error)
 
 func roundTripStub(f func(*http.Request) (*http.Response, error)) *stubRT { return &stubRT{f: f} }
 
-type stubRT struct{ f func(*http.Request) (*http.Response, error) }
+type stubRT struct {
+	f func(*http.Request) (*http.Response, error)
+}
 
 func (s *stubRT) RoundTrip(req *http.Request) (*http.Response, error) { return s.f(req) }

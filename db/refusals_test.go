@@ -50,9 +50,9 @@ func TestRecentRefusals(t *testing.T) {
 		stop, cat, model string
 		burned           int64
 	}{
-		{"refusal", "reasoning_extraction", "claude-sonnet-4-6", 600},  // category only in raw SSE
-		{"content_filter", "cyber", "claude-sonnet-4-6", 2000},          // category in stop_details JSON
-		{"refusal", "", "claude-opus-4-8", 1250},                        // live shape: no category resolvable
+		{"refusal", "reasoning_extraction", "claude-sonnet-4-6", 600}, // category only in raw SSE
+		{"content_filter", "cyber", "claude-sonnet-4-6", 2000},        // category in stop_details JSON
+		{"refusal", "", "claude-opus-4-8", 1250},                      // live shape: no category resolvable
 	}
 	for i, w := range want {
 		r := got[i]
