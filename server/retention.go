@@ -32,9 +32,10 @@ import (
 //     conversation_activities (ARTEX_RETENTION_CONVERSATION_ACTIVITIES_DAYS,
 //     default 30), decision_ledger (ARTEX_RETENTION_DECISION_LEDGER_DAYS,
 //     default 180 — it is the money-trail, kept long) and
-//     side_question_sessions (ARTEX_RETENTION_SIDE_QUESTION_DAYS, default 45)
-//     whose created_at only exists since migration 0036 — old rows age from
-//     the deploy forward. Activity and side-question pruning are
+//     side_question_sessions (ARTEX_RETENTION_SIDE_QUESTION_DAYS, default 45,
+//     counted from the session's last question) whose created_at only exists
+//     since migration 0036 — old rows age from the deploy forward. Activity and
+//     side-question pruning are
 //     lifecycle-aware: rows whose task is still alive (any status but
 //     done/timeout) survive however old they are, because they are working
 //     memory (and prove_goal provenance) of a run that can resume;
@@ -191,10 +192,15 @@ WHERE created_at < NOW() - ($1 || ' days')::interval`, strconv.Itoa(r.decisionLe
 		// Lifecycle-aware: sessions of a task that can still run or resume
 		// (status other than done/timeout, including paused) are working
 		// memory and survive; task-less sessions and terminal-task sessions
-		// age out. side_question_requests cascade with the session FK.
+		// age out from their last question (the snapshot upsert keeps
+		// created_at). side_question_requests cascade with the session FK.
 		res, err := r.pg.ExecContext(ctx, `
 DELETE FROM side_question_sessions s
 WHERE s.created_at < NOW() - ($1 || ' days')::interval
+  AND NOT EXISTS (
+        SELECT 1 FROM side_question_requests q
+        WHERE q.session_key = s.session_key
+          AND q.created_at >= NOW() - ($1 || ' days')::interval)
   AND (s.task_id IS NULL OR EXISTS (
         SELECT 1 FROM tasks t
         WHERE t.id = s.task_id AND t.status IN ('done','timeout')))`, strconv.Itoa(r.sideQuestionDays))

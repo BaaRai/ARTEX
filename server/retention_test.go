@@ -218,7 +218,11 @@ func TestRetentionPruneOnceA2Tables(t *testing.T) {
 	// velha sem task (poda), fresca+task terminal (fica). A request cascata junto
 	// da sessão podada (FK ON DELETE CASCADE).
 	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, task_id, exploration_id, created_at) VALUES ('a2-sq-done-old', 1, 1, '{}'::jsonb, $1, $2, NOW() - INTERVAL '60 days')`, doneTask, expDone)
-	mustExec(t, ctx, m, `INSERT INTO side_question_requests(id, session_key, generation, client_id, question, status, model, snapshot_at) VALUES ('a2-req-cascade', 'a2-sq-done-old', 0, 'c1', 'q', 'running', '{}'::jsonb, NOW())`)
+	mustExec(t, ctx, m, `INSERT INTO side_question_requests(id, session_key, generation, client_id, question, status, model, snapshot_at, created_at) VALUES ('a2-req-cascade', 'a2-sq-done-old', 0, 'c1', 'q', 'running', '{}'::jsonb, NOW(), NOW() - INTERVAL '60 days')`)
+	// Pruning ages a session from its last use, not its first question: an old
+	// session that was asked something yesterday is still in use.
+	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, conversation_id, created_at) VALUES ('a2-sq-used-old', 1, 1, '{}'::jsonb, $1, NOW() - INTERVAL '60 days')`, convID)
+	mustExec(t, ctx, m, `INSERT INTO side_question_requests(id, session_key, generation, client_id, question, status, model, snapshot_at, created_at) VALUES ('a2-req-recent', 'a2-sq-used-old', 0, 'c1', 'q', 'running', '{}'::jsonb, NOW(), NOW() - INTERVAL '1 day')`)
 	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, task_id, exploration_id, created_at) VALUES ('a2-sq-alive-old', 1, 1, '{}'::jsonb, $1, $2, NOW() - INTERVAL '60 days')`, aliveTask, expAlive)
 	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, conversation_id, created_at) VALUES ('a2-sq-notask-old', 1, 1, '{}'::jsonb, $1, NOW() - INTERVAL '60 days')`, convID)
 	mustExec(t, ctx, m, `INSERT INTO side_question_sessions(session_key, run_id, version, snapshot, task_id, exploration_id, created_at) VALUES ('a2-sq-done-fresh', 1, 1, '{}'::jsonb, $1, $2, NOW())`, doneTask, expDone)
@@ -283,6 +287,9 @@ func TestRetentionPruneOnceA2Tables(t *testing.T) {
 	}
 	if countWhere(`side_question_sessions`, `session_key = 'a2-sq-notask-old'`) != 0 {
 		t.Fatal("old conversation-scoped side question survived")
+	}
+	if countWhere(`side_question_sessions`, `session_key = 'a2-sq-used-old'`) != 1 {
+		t.Fatal("side question asked yesterday was pruned by its first question's age")
 	}
 	if countWhere(`side_question_sessions`, `session_key = 'a2-sq-done-fresh'`) != 1 {
 		t.Fatal("fresh side question of a done task was pruned")
