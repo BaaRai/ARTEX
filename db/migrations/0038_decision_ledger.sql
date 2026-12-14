@@ -62,9 +62,11 @@ CREATE TRIGGER trg_decision_ledger
     EXECUTE FUNCTION decision_ledger_on_resolve();
 
 -- Rows born already final (rule allow/deny logged via CreateDecidedIntercept).
+-- A task-archive restore re-inserts rows decided (and logged) before the
+-- archive; it sets artex.ledger_skip='1' for those so they are not logged twice.
 DROP TRIGGER IF EXISTS trg_decision_ledger_ins ON intercept_pending;
 CREATE TRIGGER trg_decision_ledger_ins
     AFTER INSERT ON intercept_pending
     FOR EACH ROW
-    WHEN (NEW.status <> 'pending')
+    WHEN (NEW.status <> 'pending' AND current_setting('artex.ledger_skip', true) IS DISTINCT FROM '1')
     EXECUTE FUNCTION decision_ledger_on_resolve();

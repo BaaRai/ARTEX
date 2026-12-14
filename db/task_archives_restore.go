@@ -796,6 +796,9 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	// The ledger logged every archived decision when it was made; only the rows
+	// turned from pending into timeout below are new decisions to log.
+	var decided, timedOut []map[string]any
 	for _, row := range rows {
 		// Archives predating approval snapshots lack this NOT NULL column.
 		if source, _ := row["decision_source"].(string); source == "" {
@@ -821,17 +824,33 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
 				audit["decision_reason"] = "approval timed out while the task was archived"
 				audit["execution_status"] = "not_executed"
 			}
-		} else if audit, ok := row["audit"].(map[string]any); ok && audit["execution_status"] == "awaiting_result" {
+			timedOut = append(timedOut, row)
+			continue
+		}
+		if audit, ok := row["audit"].(map[string]any); ok && audit["execution_status"] == "awaiting_result" {
 			// An archived run cannot resume its former result callback.
 			audit["execution_status"] = "unknown"
 		}
+		decided = append(decided, row)
 	}
-	if len(rows) == 0 {
-		return nil
+	// artex.ledger_skip gates trg_decision_ledger_ins (migration 0038) for this
+	// transaction only; it ends cleared.
+	for _, batch := range []struct {
+		skip string
+		rows []map[string]any
+	}{{"1", decided}, {"", timedOut}} {
+		if _, err := tx.Exec(`SELECT set_config('artex.ledger_skip',$1,true)`, batch.skip); err != nil {
+			return err
+		}
+		if len(batch.rows) == 0 {
+			continue
+		}
+		encoded, _ := json.Marshal(batch.rows)
+		if _, err := tx.Exec(`INSERT INTO intercept_pending SELECT * FROM json_populate_recordset(NULL::intercept_pending,$1::json)`, string(encoded)); err != nil {
+			return err
+		}
 	}
-	encoded, _ := json.Marshal(rows)
-	_, err = tx.Exec(`INSERT INTO intercept_pending SELECT * FROM json_populate_recordset(NULL::intercept_pending,$1::json)`, string(encoded))
-	return err
+	return nil
 }
 
 func liveTaskExists(tx *sql.Tx, id int64) bool {

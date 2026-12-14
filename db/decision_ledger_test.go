@@ -117,3 +117,38 @@ func TestDecisionLedgerIgnoresUpdatesAfterResolution(t *testing.T) {
 		t.Errorf("ledger row drifted: status=%q reason=%q, want denied/first", rows[0].Status, rows[0].Reason)
 	}
 }
+
+// Restoring an archive re-inserts its decided intercept rows, whose decisions
+// the ledger already holds: the insert trigger must not log them twice. A row
+// the restore turns from pending into timeout is a new decision and gets one.
+func TestRestoreArchiveDoesNotRelogDecisions(t *testing.T) {
+	d := openTargetDB(t)
+	task := newPausedArchiveTask(t, d, "ledger archive restore")
+	tid := strconv.FormatInt(task.ID, 10)
+	decided, err := d.CreateDecidedIntercept(0, 0, tid, "ledger-test", "shell", []byte(`{"cmd":"id"}`), "allowed", "judge allow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM decision_ledger WHERE pending_id=$1`, decided)
+		_, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, decided)
+	})
+	pending := ledgerPending(t, d, task.ID)
+	jobID, snapshot := archiveForRestore(t, d, task.ID)
+	if _, err := d.RestoreTaskArchive(jobID, snapshot, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		id     int64
+		status string
+	}{{decided, "allowed"}, {pending, "timeout"}} {
+		var n int
+		if err := d.QueryRow(`SELECT count(*) FROM decision_ledger WHERE pending_id=$1`, c.id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		var status string
+		if err := d.QueryRow(`SELECT status FROM decision_ledger WHERE pending_id=$1 ORDER BY id DESC LIMIT 1`, c.id).Scan(&status); err != nil || n != 1 || status != c.status {
+			t.Errorf("intercept %d: %d ledger entries (last %q, %v), want exactly one %q", c.id, n, status, err, c.status)
+		}
+	}
+}
