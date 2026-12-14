@@ -71,7 +71,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, out a
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return lastErr
+				return fmt.Errorf("%w: %w", ErrRunnerCanceled, ctx.Err())
 			case <-time.After(time.Duration(attempt) * runnerRetryBase):
 			}
 		}
@@ -126,7 +126,7 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("runner request canceled: %w", ctx.Err())
+			return fmt.Errorf("%w: %w", ErrRunnerCanceled, ctx.Err())
 		}
 		return fmt.Errorf("%w: %w", ErrRunnerUnavailable, err)
 	}
@@ -136,7 +136,7 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 	respRaw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("runner response canceled: %w", ctx.Err())
+			return fmt.Errorf("%w: %w", ErrRunnerCanceled, ctx.Err())
 		}
 		return fmt.Errorf("%w: read response: %v", ErrRunnerUnavailable, err)
 	}
