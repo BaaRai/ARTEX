@@ -33,7 +33,7 @@ import { initSharedBrowserPageState, sharedBrowserPageReducer } from "./_state/s
 // The page shows its viewed tab live (CDP screencast frames over SSE). Take over to
 // solve a CAPTCHA, enter an OTP or sign in; the agent's browser tools wait while
 // you hold control, and continue in the same tab with the same cookies after
-// Hand back. See server/sharedbrowser.go.
+// Hand back. See sharedbrowser/browser.go.
 
 const EMPTY: SharedBrowserStatus = {
   enabled: true,

@@ -7,7 +7,6 @@ package server
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -417,16 +416,8 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		// Use the notifying variant: the status update and the "status-change push event" land in the same transaction,
 		// avoiding a window where the status changed but the push event was lost. Event-registration failure does not affect the status update,
 		// so it is only logged, not reported to the caller.
-		// A human clicking through is judgment: the confirmed-gate (onda 2.4)
-		// steps aside for operator contexts; the 409 mapping below stays as
-		// defense for any non-override caller that reaches this path.
-		ctx := db.WithOperatorOverride(r.Context())
-		from, found, notified, err := s.m.pg.SetFindingStatusWithNotify(ctx, id, *body.Status)
+		from, found, notified, err := s.m.pg.SetFindingStatusWithNotify(r.Context(), id, *body.Status)
 		if err != nil {
-			if errors.Is(err, db.ErrFindingNeedsValidation) {
-				writeErr(w, http.StatusConflict, err.Error())
-				return
-			}
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -529,14 +520,8 @@ func (s *Server) bulkPatchFindingStatus(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, "no finding ids")
 		return
 	}
-	// Same operator semantics as patchFinding: batch confirmation is judgment.
-	ctx := db.WithOperatorOverride(r.Context())
-	results, err := s.m.pg.SetFindingStatusesWithNotify(ctx, ids, body.Status)
+	results, err := s.m.pg.SetFindingStatusesWithNotify(r.Context(), ids, body.Status)
 	if err != nil {
-		if errors.Is(err, db.ErrFindingNeedsValidation) {
-			writeErr(w, http.StatusConflict, err.Error())
-			return
-		}
 		writeErr(w, 500, err.Error())
 		return
 	}

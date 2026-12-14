@@ -2002,7 +2002,7 @@ export interface ChatBridge {
   updated_at?: string;
 }
 
-// ---- shared browser (Function → Browser; server/sharedbrowser.go) ----
+// ---- shared browser (Function → Browser; sharedbrowser/browser.go) ----
 export interface SharedBrowserTab {
   id: string;
   url: string;
