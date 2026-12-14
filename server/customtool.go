@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +18,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/fingerprint"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
@@ -598,28 +597,19 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	return actool.Text(actool.Capture(tc, string(b))), nil
 }
 
-// httpToolTransport is the transport of one http tool call, or nil
-// (http.DefaultTransport). A call through a proxy keeps httpProxyTransport: it
-// dials the proxy, which makes the connection to the target. A direct call in
-// a gated scope connects through the pinned dialer, to addresses a pin covers.
+// httpToolTransport is the transport of one http tool call. A call through a
+// proxy dials the proxy in the dialler; a direct call in a gated scope uses the
+// pinned dialer; a plain direct call dials straight out. Each shapes the
+// ClientHello through uTLS instead of the standard library's fixed hello.
 func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExec) *http.Transport {
 	if tr := s.httpProxyTransport(spec); tr != nil {
 		return tr
 	}
-	if !intercept.GateOn(ctx) {
-		return nil
+	dial := fingerprint.Direct()
+	if intercept.GateOn(ctx) {
+		dial = intercept.PinnedDialer(key, true)
 	}
-	base, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		base = &http.Transport{}
-	}
-	tr := base.Clone()
-	// An environment proxy would be dialled instead of the target.
-	tr.Proxy = nil
-	tr.DialContext = intercept.PinnedDialer(key, true)
-	// One request per call: no idle connection outlives the call.
-	tr.DisableKeepAlives = true
-	return tr
+	return fingerprint.Transport(dial, nil, false)
 }
 
 // httpProxyTransport builds a Transport for the http tool's proxy config, or nil
@@ -636,20 +626,16 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 	if proxyStr == "" {
 		return nil
 	}
-	pu, err := url.Parse(proxyStr)
-	if err != nil {
-		return nil
-	}
-	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
+	var caPool *x509.CertPool
 	if caFile != "" {
 		if pem, err := os.ReadFile(caFile); err == nil {
 			pool := x509.NewCertPool()
 			if pool.AppendCertsFromPEM(pem) {
-				tr.TLSClientConfig = &tls.Config{RootCAs: pool}
+				caPool = pool
 			}
 		}
 	}
-	return tr
+	return fingerprint.Transport(fingerprint.Proxy(proxyStr), caPool, false)
 }
 
 // proxyURLString returns a proxy address as a URL: a bare host:port gets

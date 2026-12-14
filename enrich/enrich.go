@@ -8,10 +8,10 @@ package enrich
 
 import (
 	"context"
-	"crypto/tls"
 	"html"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -22,6 +22,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/fingerprint"
 	"github.com/Autumn-27/artex/intercept"
 
 	"github.com/miekg/dns"
@@ -98,28 +99,25 @@ func New(as *db.AssetStore, proxy func() string, workers int) *Engine {
 // intercept.PinnedDialer, under the target scope of the request's context: a
 // probe without a scope is refused. When the scope's gate is on, the probe
 // connects to the target itself, without the proxy, so that the dialer decides
-// on the target and connects only to the addresses a pin covers. Every request
-// goes through the egress governor current at that request (the noise profile;
-// off by default), so a changed profile applies without rebuilding the client.
+// on the target and connects only to the addresses a pin covers. The TLS
+// handshake is shaped through uTLS instead of the standard library's fixed
+// ClientHello. Every request goes through the egress governor current at that
+// request (the noise profile; off by default), so a changed profile applies
+// without rebuilding the client.
 func buildClient(proxy func() string) *http.Client {
-	tr := &http.Transport{
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
-		DisableKeepAlives:   true,
-		TLSHandshakeTimeout: httpTimeout,
-		DialContext:         intercept.PinnedDialer("enrich", true),
-	}
-	if proxy != nil {
-		tr.Proxy = func(req *http.Request) (*url.URL, error) {
-			if intercept.GateOn(req.Context()) {
-				return nil, nil // direct: the dialer decides on the target
+	pinned := intercept.PinnedDialer("enrich", true)
+	// The gate and the recording-proxy toggle are resolved per request, so the
+	// dial decides at connection time: gate on → the pinned dialer; gate off →
+	// the recording proxy when one is live, else the pinned dialer.
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if !intercept.GateOn(ctx) && proxy != nil {
+			if p := proxy(); p != "" {
+				return fingerprint.Proxy(p)(ctx, network, addr)
 			}
-			p := proxy()
-			if p == "" {
-				return nil, nil // direct
-			}
-			return url.Parse(p)
 		}
+		return pinned(ctx, network, addr)
 	}
+	tr := fingerprint.RoundTripper(dial, nil, true)
 	return &http.Client{
 		Transport: egress.Dynamic("enrich", tr),
 		Timeout:   httpTimeout,

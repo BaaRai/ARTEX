@@ -115,23 +115,24 @@ func TestCustomHTTPDirectDialPinned(t *testing.T) {
 	}
 }
 
-// With the gate off (and without a scope) the call keeps http.DefaultTransport:
-// no transport is built. A spec with a proxy keeps its proxy transport, without
-// a dialer. Gate on and direct: a transport with the pinned dialer, no
-// environment proxy, keep-alive off.
-func TestCustomHTTPGateOffTransportUnchanged(t *testing.T) {
+// Every http tool call builds a fingerprint transport, so the ClientHello is
+// shaped by uTLS whatever the gate state: gate off keeps the direct dialler, a
+// gated direct call swaps in the pinned one, and a spec with a proxy dials
+// through it — the proxy lives in the dialler now, not in http.Transport.Proxy,
+// so no call falls back to http.DefaultTransport.
+func TestCustomHTTPToolTransportSelection(t *testing.T) {
 	s := &Server{}
 	direct := httpExec{URL: "http://api.example.com/"}
 	scope := func(on bool) context.Context {
 		return intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7", Enabled: func() bool { return on }})
 	}
 	for name, ctx := range map[string]context.Context{"no scope": context.Background(), "flag off": scope(false)} {
-		if tr := s.httpToolTransport(ctx, "probe", direct); tr != nil {
-			t.Fatalf("%s: transport %+v, want nil (http.DefaultTransport)", name, tr)
+		if tr := s.httpToolTransport(ctx, "probe", direct); tr == nil || tr.Proxy != nil || tr.DialContext == nil || !tr.DisableKeepAlives {
+			t.Fatalf("%s: transport %+v, want the direct fingerprint transport", name, tr)
 		}
 	}
-	if tr := s.httpToolTransport(scope(true), "probe", httpExec{URL: direct.URL, Proxy: "http://127.0.0.1:1"}); tr == nil || tr.Proxy == nil || tr.DialContext != nil {
-		t.Fatalf("operator proxy: transport %+v, want the proxy transport without a dialer", tr)
+	if tr := s.httpToolTransport(scope(true), "probe", httpExec{URL: direct.URL, Proxy: "http://127.0.0.1:1"}); tr == nil || tr.Proxy != nil || tr.DialContext == nil {
+		t.Fatalf("operator proxy: transport %+v, want a transport dialling the proxy", tr)
 	}
 	if tr := s.httpToolTransport(scope(true), "probe", direct); tr == nil || tr.Proxy != nil || tr.DialContext == nil || !tr.DisableKeepAlives {
 		t.Fatalf("gated direct call: transport %+v", tr)
@@ -139,27 +140,24 @@ func TestCustomHTTPGateOffTransportUnchanged(t *testing.T) {
 }
 
 // The proxy URL of the http tool's transport: an address with a scheme is kept
-// as is, a bare host:port gets "http://"; never a doubled scheme.
+// as is, a bare host:port gets "http://"; never a doubled scheme. The proxy is
+// dialled by the transport's dialler, so the transport itself carries no Proxy
+// function.
 func TestHTTPProxyTransportProxyScheme(t *testing.T) {
-	req := httptest.NewRequest("GET", "http://api.example.com/", nil)
 	for _, c := range []struct {
-		name, globalProxy string
-		spec              httpExec
-		want              string
+		name, in, want string
 	}{
-		{"recording proxy, global proxy with a scheme", "http://127.0.0.1:3128", httpExec{UseRecordingProxy: true}, "http://127.0.0.1:3128"},
-		{"operator proxy with a scheme", "", httpExec{Proxy: "http://10.0.0.5:8080"}, "http://10.0.0.5:8080"},
-		{"operator proxy as bare host:port", "", httpExec{Proxy: " 10.0.0.5:8080 "}, "http://10.0.0.5:8080"},
+		{"scheme kept as is", "http://10.0.0.5:8080", "http://10.0.0.5:8080"},
+		{"bare host:port gets a scheme", " 10.0.0.5:8080 ", "http://10.0.0.5:8080"},
+		{"https scheme kept", "https://10.0.0.5:8443", "https://10.0.0.5:8443"},
 	} {
-		s := &Server{m: &Manager{globalProxy: c.globalProxy}}
-		tr := s.httpProxyTransport(c.spec)
-		if tr == nil || tr.Proxy == nil {
-			t.Fatalf("%s: transport %+v, want a proxy transport", c.name, tr)
+		if got := proxyURLString(c.in); got != c.want {
+			t.Fatalf("%s: proxyURLString(%q) = %q, want %q", c.name, c.in, got, c.want)
 		}
-		u, err := tr.Proxy(req)
-		if err != nil || u == nil || u.String() != c.want {
-			t.Fatalf("%s: Proxy(req) = %v, %v; want %s", c.name, u, err, c.want)
-		}
+	}
+	s := &Server{m: &Manager{globalProxy: "http://127.0.0.1:3128"}}
+	if tr := s.httpProxyTransport(httpExec{UseRecordingProxy: true}); tr == nil || tr.DialContext == nil {
+		t.Fatalf("recording proxy: transport %+v, want one dialling the proxy", tr)
 	}
 }
 
