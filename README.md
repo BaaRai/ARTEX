@@ -695,8 +695,8 @@ covers `ExecuteExtraTool` (every deferred custom tool and every MCP tool) and a 
 call. The signature is the tool name plus a canonical JSON fingerprint of its parameters, so key
 order and whitespace do not hide a repeat, and a wrapped Bash or WebFetch call keeps that tool's
 existing rule. By default, a changed response starts a new streak, even for browser reads.
-The server name in `mcp__<server>__<tool>` distinguishes calls but does not determine whether
-an action is a wait or a write. An extra `__` makes the boundary ambiguous and resets the streak.
+Automatic classification uses only the tool part of `mcp__<server>__<tool>` to recognize
+waits and writes. An extra `__` makes the boundary ambiguous and resets the streak.
 Writes (such as `click`, `type`, `fill`, `submit`, or an HTTP
 `POST` / `PUT` / `PATCH` / `DELETE`) break the streak. `SearchExtraTools`, `ask_operator`,
 `record_fact`, and the other platform tools keep resetting it. Three repeats is the default
@@ -705,6 +705,21 @@ Set `ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH=0` (or `false` / `off` / `no`) to count 
 by call signature alone. Otherwise, the responses must match.
 `ARTEX_ANTIPOLL_EXTRA_TOOLS` is a comma-separated list of additional exact tool names or prefixes
 ending in `*` (`browser_*`) for tools that run outside `ExecuteExtraTool` and `mcp__…`.
+To override automatic classification, list full tool names separated by commas. These lists are
+empty by default, ignore case and do not accept wildcards. Use the same name for a direct call
+and for the tool inside `ExecuteExtraTool`. No separate `ARTEX_ANTIPOLL_EXTRA_TOOLS` entry is needed.
+
+```dotenv
+ARTEX_ANTIPOLL_READ_TOOLS=mcp__foo__get_status
+ARTEX_ANTIPOLL_WAIT_TOOLS=mcp__foo__wait
+ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__foo__custom_action
+```
+
+A read uses the normal response check. A wait acts like `Sleep`: its result, even `OK` or an empty
+string, does not replace the previous read. A write resets the streak. If a name appears in several
+lists, a write takes priority over a wait, and a wait over a read. The fixed rules for `Bash`,
+`WebFetch`, `Sleep` and reserved names such as `record_fact` and `knowledge_lookup` still apply.
+
 A separate failure loop pauses the worker after the same
 call fails with the same error three times (`ARTEX_FAILLOOP_REPEAT`, same default and range), and
 an `ExecuteExtraTool` or MCP failure is counted under the inner tool name. Neither knob changes
