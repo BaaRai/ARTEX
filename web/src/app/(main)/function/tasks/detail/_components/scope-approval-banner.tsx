@@ -45,9 +45,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
       const fresh = await api.taskScope(task);
       const current = Array.isArray(fresh.scope) ? fresh.scope : [];
       const stillPending = new Set(
-        pendingScopeApprovals(current, task, Array.isArray(fresh.egress) ? fresh.egress : []).map(
-          (entry) => entry.key,
-        ),
+        pendingScopeApprovals(current, task, Array.isArray(fresh.egress) ? fresh.egress : []).map((entry) => entry.key),
       );
       let wrote = false;
       for (const target of targets) {

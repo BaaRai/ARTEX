@@ -19,6 +19,7 @@ import {
 import { toast } from "sonner";
 
 import { AssetDslSearch } from "@/components/asset-dsl-search";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { ScopeTextEditor } from "@/components/scope-text-editor";
 import {
   AlertDialog,
@@ -45,7 +46,7 @@ import { parseCompanyScopeText } from "@/lib/company-scope";
 import { formatBytes } from "@/lib/format";
 import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
-import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
+import { retryToast } from "@/lib/query/use-fresh-read";
 import { httpStatusTone } from "@/lib/status";
 import { taskAssetSourceLabel } from "@/lib/task-assets";
 import type { Asset, NewAssetType } from "@/lib/types";
@@ -156,6 +157,7 @@ function SourceCell({ asset }: { asset: Asset }) {
 function AssetCard({
   children,
   cols,
+  failure,
   loaded,
   onPage,
   onSize,
@@ -165,6 +167,7 @@ function AssetCard({
 }: {
   children: React.ReactNode;
   cols: string[];
+  failure: React.ReactNode;
   loaded: boolean;
   onPage: (page: number) => void;
   onSize: (size: number) => void;
@@ -177,7 +180,15 @@ function AssetCard({
   const start = total === 0 ? 0 : page * size + 1;
   const end = Math.min(total, page * size + rows.length);
   let tableRows: React.ReactNode;
-  if (!loaded) {
+  if (failure) {
+    tableRows = (
+      <TableRow>
+        <TableCell colSpan={cols.length} className="py-6">
+          {failure}
+        </TableCell>
+      </TableRow>
+    );
+  } else if (!loaded) {
     tableRows = (
       <TableRow>
         <TableCell colSpan={cols.length} className="py-14 text-center">
@@ -349,7 +360,7 @@ function AddTaskAssetsSheet({
   );
 }
 
-const NO_QUERY_ERROR = { error: null, errorUpdatedAt: 0 };
+const ASSETS_TOAST = "task-assets-load";
 
 export function AssetsTab({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(assetsTabReducer, initialAssetsTabState);
@@ -396,9 +407,22 @@ export function AssetsTab({ taskId }: { taskId: string }) {
     !(refreshing && (listQuery.isFetching || countsQuery.isFetching)) && !listQuery.isPending && !countsQuery.isPending;
   const loading = listQuery.isFetching || countsQuery.isFetching;
 
-  const assetsLoadFailed = (message: string) => t("Failed to load task assets: {error}", { error: message });
-  useQueryErrorToast(dsl ? NO_QUERY_ERROR : listQuery, assetsLoadFailed);
-  useQueryErrorToast(countsQuery, assetsLoadFailed);
+  const loadError = (dsl ? null : listQuery.error) ?? countsQuery.error;
+  const retryAssets = React.useCallback(async () => {
+    await Promise.all([listQuery.refetch(), countsQuery.refetch()]);
+  }, [listQuery.refetch, countsQuery.refetch]);
+  React.useEffect(() => {
+    if (!loadError) {
+      toast.dismiss(ASSETS_TOAST);
+      return;
+    }
+    retryToast(ASSETS_TOAST, loadError.message, retryAssets);
+  }, [loadError, retryAssets]);
+  React.useEffect(() => () => void toast.dismiss(ASSETS_TOAST), []);
+  const listFailure =
+    !dsl && listQuery.isError && !listQuery.data ? (
+      <ReadErrorNotice error={listQuery.error} onRetry={() => void retryAssets()} />
+    ) : null;
 
   const totalSettled = listQuery.isSuccess && !listQuery.isPlaceholderData && !listQuery.isFetching;
   React.useEffect(() => {
@@ -451,6 +475,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   );
 
   const commonCardProps = {
+    failure: listFailure,
     loaded,
     onPage: (next: number) => dispatch({ type: "pagination/pageChanged", page: next }),
     onSize: (next: number) => dispatch({ type: "pagination/sizeChanged", size: next }),

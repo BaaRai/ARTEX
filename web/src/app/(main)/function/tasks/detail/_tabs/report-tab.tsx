@@ -7,6 +7,7 @@ import { CheckIcon, CopyIcon, FileTextIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Markdown } from "@/components/markdown";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -41,6 +42,8 @@ export function ReportTab({ taskId }: { taskId: string }) {
         {t("Loading…")}
       </div>
     );
+  } else if (reportQuery.isError && !reportQuery.data) {
+    content = <ReadErrorNotice error={reportQuery.error} onRetry={() => void reportQuery.refetch()} />;
   } else if (report) {
     content = (
       <ScrollToEndArea contentKey={report} viewportClassName="max-h-[60vh] rounded-md border bg-muted/20 p-4">

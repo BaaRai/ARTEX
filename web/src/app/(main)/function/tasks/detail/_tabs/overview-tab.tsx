@@ -21,6 +21,7 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -182,26 +183,26 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       select: (resp) => resp.models,
       ...poll,
     }).data ?? [];
-  const scope =
-    useQuery({
-      queryKey: queryKeys.taskScope(taskId),
-      queryFn: () => api.taskScope(taskId),
-      select: (resp) => resp.scope,
-    }).data ?? [];
-  const goals =
-    useQuery({
-      queryKey: queryKeys.taskGoals(taskId),
-      queryFn: () => api.taskGoals(taskId),
-      select: (resp) => resp.goals,
-      ...poll,
-    }).data ?? [];
-  const constraints =
-    useQuery({
-      queryKey: queryKeys.taskConstraints(taskId),
-      queryFn: () => api.taskConstraints(taskId),
-      select: (resp) => resp.constraints,
-      ...poll,
-    }).data ?? [];
+  const scopeQuery = useQuery({
+    queryKey: queryKeys.taskScope(taskId),
+    queryFn: () => api.taskScope(taskId),
+    select: (resp) => resp.scope,
+  });
+  const scope = scopeQuery.data ?? [];
+  const goalsQuery = useQuery({
+    queryKey: queryKeys.taskGoals(taskId),
+    queryFn: () => api.taskGoals(taskId),
+    select: (resp) => resp.goals,
+    ...poll,
+  });
+  const goals = goalsQuery.data ?? [];
+  const constraintsQuery = useQuery({
+    queryKey: queryKeys.taskConstraints(taskId),
+    queryFn: () => api.taskConstraints(taskId),
+    select: (resp) => resp.constraints,
+    ...poll,
+  });
+  const constraints = constraintsQuery.data ?? [];
 
   const goalsRead = useReadState(queryKeys.taskGoals(taskId));
   const goalsFresh = goalsRead.fresh;
@@ -503,7 +504,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     <Button
                       size="sm"
                       className="h-7 px-2.5 text-xs"
-                      disabled={goalWaiveBusy || !canSubmitWaiver(goalWaiveReason)}
+                      disabled={goalWaiveBusy || !goalsFresh || !canSubmitWaiver(goalWaiveReason)}
                       onClick={() => void waiveGoal(g)}
                     >
                       {t("Confirm waive")}
@@ -547,7 +548,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       size="sm"
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
-                      disabled={goalBusy || !editText.trim()}
+                      disabled={goalBusy || !goalsFresh || !editText.trim()}
                       onClick={() => saveEditGoal(g)}
                     >
                       <CheckIcon className="size-3.5 text-emerald-500" />
@@ -621,6 +622,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 ),
               )}
             </div>
+          ) : goalsQuery.isError && !goalsQuery.data ? (
+            <ReadErrorNotice error={goalsQuery.error} onRetry={() => void goalsQuery.refetch()} />
           ) : (
             <p className="text-muted-foreground text-sm">
               {t(
@@ -707,7 +710,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       size="sm"
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
-                      disabled={conBusy || !editConText.trim()}
+                      disabled={conBusy || !constraintsFresh || !editConText.trim()}
                       onClick={() => saveEditConstraint(c)}
                     >
                       <CheckIcon className="size-3.5 text-emerald-500" />
@@ -756,6 +759,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 ),
               )}
             </div>
+          ) : constraintsQuery.isError && !constraintsQuery.data ? (
+            <ReadErrorNotice error={constraintsQuery.error} onRetry={() => void constraintsQuery.refetch()} />
           ) : (
             <p className="text-muted-foreground text-sm">
               {t(
@@ -1108,6 +1113,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 </div>
               ))}
             </div>
+          ) : scopeQuery.isError && !scopeQuery.data ? (
+            <ReadErrorNotice error={scopeQuery.error} onRetry={() => void scopeQuery.refetch()} />
           ) : (
             <p className="text-muted-foreground text-sm">
               {t("No test scope yet; once added it serves as the asset coverage denominator.")}
@@ -1334,61 +1341,66 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
       <CardContent className="flex flex-col gap-3">
         {err ? <p className="text-xs text-red-500">{err}</p> : null}
         {view?.scope_error ? <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p> : null}
-
-        <div className="flex flex-col gap-1.5">
-          <div className="text-muted-foreground text-xs">{t("Enforced allowlist")}</div>
-          {domains.length + cidrs.length > 0 ? (
-            <div className="flex flex-wrap gap-1">
-              {[...domains, ...cidrs].map((value) => (
-                <Badge key={value} variant="outline" className="font-mono">
-                  {value}
-                </Badge>
-              ))}
+        {view ? (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <div className="text-muted-foreground text-xs">{t("Enforced allowlist")}</div>
+              {domains.length + cidrs.length > 0 ? (
+                <div className="flex flex-wrap gap-1">
+                  {[...domains, ...cidrs].map((value) => (
+                    <Badge key={value} variant="outline" className="font-mono">
+                      {value}
+                    </Badge>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-amber-600 dark:text-amber-400">
+                  {t(
+                    "The allowlist is empty: the proxy denies every connection until an operator approves task scope.",
+                  )}
+                </p>
+              )}
+              {allowRuleCount > 0 ? (
+                <p className="text-muted-foreground text-xs">
+                  {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}
+                </p>
+              ) : null}
             </div>
-          ) : (
-            <p className="text-xs text-amber-600 dark:text-amber-400">
-              {t("The allowlist is empty: the proxy denies every connection until an operator approves task scope.")}
-            </p>
-          )}
-          {allowRuleCount > 0 ? (
-            <p className="text-muted-foreground text-xs">
-              {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}
-            </p>
-          ) : null}
-        </div>
 
-        <div className="text-muted-foreground text-xs">
-          {view?.audit_written ? (
-            <span>
-              {formatBytes(view.audit_size)} ·{" "}
-              {view.audit_mtime ? new Date(view.audit_mtime).toLocaleString(intlLocale) : "—"} ·{" "}
-              {t("decisions from egress.jsonl")}
-            </span>
-          ) : (
-            <span>{t("The per-task audit file is not being written yet.")}</span>
-          )}
-        </div>
-
-        {recent.length > 0 ? (
-          <div className="flex flex-col gap-1">
-            {recent.map((entry, i) => (
-              <div
-                key={egressEntryKey(i, entry)}
-                className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
-              >
-                <span className="min-w-0 flex-1 truncate font-mono">
-                  {entry.host}:{entry.port}
+            <div className="text-muted-foreground text-xs">
+              {view?.audit_written ? (
+                <span>
+                  {formatBytes(view.audit_size)} ·{" "}
+                  {view.audit_mtime ? new Date(view.audit_mtime).toLocaleString(intlLocale) : "—"} ·{" "}
+                  {t("decisions from egress.jsonl")}
                 </span>
-                <Badge variant={egressDecisionVariant(entry.decision)}>{entry.decision}</Badge>
-                <span className="text-muted-foreground truncate font-mono">{entry.resolved_ip}</span>
-                <span className="text-muted-foreground shrink-0">{formatShortDateTime(entry.ts)}</span>
+              ) : (
+                <span>{t("The per-task audit file is not being written yet.")}</span>
+              )}
+            </div>
+
+            {recent.length > 0 ? (
+              <div className="flex flex-col gap-1">
+                {recent.map((entry, i) => (
+                  <div
+                    key={egressEntryKey(i, entry)}
+                    className="flex items-center gap-2 rounded-md border px-2 py-1 text-xs"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-mono">
+                      {entry.host}:{entry.port}
+                    </span>
+                    <Badge variant={egressDecisionVariant(entry.decision)}>{entry.decision}</Badge>
+                    <span className="text-muted-foreground truncate font-mono">{entry.resolved_ip}</span>
+                    <span className="text-muted-foreground shrink-0">{formatShortDateTime(entry.ts)}</span>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        ) : (
-          <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
-        )}
-        {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
+            ) : (
+              <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
+            )}
+            {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
+          </>
+        ) : null}
       </CardContent>
     </Card>
   );
@@ -1436,9 +1448,11 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const turboRequestRef = React.useRef(0);
 
   const queryClient = useQueryClient();
-  const rules =
-    useQuery({ queryKey: queryKeys.taskInterceptRules(taskId), queryFn: () => api.taskInterceptRules(taskId) }).data ??
-    [];
+  const rulesQuery = useQuery({
+    queryKey: queryKeys.taskInterceptRules(taskId),
+    queryFn: () => api.taskInterceptRules(taskId),
+  });
+  const rules = rulesQuery.data ?? [];
   const rulesRead = useReadState(queryKeys.taskInterceptRules(taskId));
   const rulesFresh = rulesRead.fresh;
   const reloadRules = () => refreshQueries(queryClient, { queryKey: queryKeys.taskInterceptRules(taskId) });
@@ -1587,6 +1601,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   // Only an enabled block rule is affected by the gate; an allow rule or a switched-off rule is not, so the
   // amber warning below must not fire for them.
   const blockRuleCount = rules.filter((r) => r.enabled && r.action !== "allow").length;
+  const mayHaveBlockRules = blockRuleCount > 0 || !rulesQuery.data;
   const placeholder = TASK_RULE_KIND_OPTIONS.find((o) => o.value === newKind)?.placeholder ?? "";
 
   return (
@@ -1623,9 +1638,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
           <span
             id={`task-target-gate-note-${taskId}`}
             className={`text-xs ${
-              targetGate === false && blockRuleCount > 0
-                ? "text-amber-600 dark:text-amber-400"
-                : "text-muted-foreground"
+              targetGate === false && mayHaveBlockRules ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"
             }`}
           >
             {targetGate === undefined
@@ -1636,7 +1649,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                 ? t(
                     "On: a block rule stops the call before it runs. A target that no approval pin covers waits about five minutes for your decision, then the call is refused.",
                   )
-                : blockRuleCount > 0
+                : mayHaveBlockRules
                   ? t(
                       "Off: outbound connections are not checked, so the block rules below are NOT evaluated for network targets. Turn the gate on to enforce them.",
                     )
@@ -1838,6 +1851,8 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
               ),
             )}
           </div>
+        ) : rulesQuery.isError && !rulesQuery.data ? (
+          <ReadErrorNotice error={rulesQuery.error} onRetry={() => void rulesQuery.refetch()} />
         ) : (
           <p className="text-muted-foreground text-sm">
             {t(

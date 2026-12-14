@@ -19,6 +19,7 @@ import {
 import { toast } from "sonner";
 
 import { DreamerSettings } from "@/components/dreamer-settings";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -49,7 +50,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead } from "@/lib/query/use-fresh-read";
@@ -313,6 +314,7 @@ function TaskDetailInner() {
   const taskFresh = useFreshRead(queryKeys.task(id));
   const statsQuery = useQuery({ queryKey: queryKeys.stats(id), queryFn: () => api.stats(id), ...poll });
   const loaded = !taskQuery.isPending;
+  const taskMissing = taskQuery.error instanceof ApiError && taskQuery.error.status === 404;
   const stats = statsQuery.isError ? undefined : statsQuery.data;
   const task = taskQuery.data ? withActiveTask(taskQuery.data, stats) : null;
   const paused = taskQuery.data ? taskQuery.data.status === "paused" || !!taskQuery.data.paused : false;
@@ -387,9 +389,13 @@ function TaskDetailInner() {
   if (!task) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground">
-          {loaded ? t("Task {id} was deleted, archived, or does not exist", { id }) : t("Loading…")}
-        </p>
+        {taskMissing ? (
+          <p className="text-muted-foreground">{t("Task {id} was deleted, archived, or does not exist", { id })}</p>
+        ) : loaded ? (
+          <ReadErrorNotice error={taskQuery.error} onRetry={() => void taskQuery.refetch()} />
+        ) : (
+          <p className="text-muted-foreground">{t("Loading…")}</p>
+        )}
         {loaded && (
           <Button asChild variant="outline">
             <Link href="/function/tasks">
