@@ -6,6 +6,7 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
@@ -69,9 +70,7 @@ func (m *meteredSkill) record(input json.RawMessage) {
 			}
 		}
 	}
-	if len(name) > maxLedgerSkillName {
-		name = name[:maxLedgerSkillName]
-	}
+	name = cutLedgerSkillName(name)
 	err := m.pg.InsertSkillUsage(&db.SkillUsage{
 		Skill:         name,
 		AgentKey:      m.agentKey,
@@ -85,4 +84,15 @@ func (m *meteredSkill) record(input json.RawMessage) {
 	if err != nil {
 		log.Printf("[skillusage] insert: %v", err)
 	}
+}
+
+func cutLedgerSkillName(name string) string {
+	if len(name) <= maxLedgerSkillName {
+		return name
+	}
+	cut := maxLedgerSkillName
+	for cut > 0 && !utf8.RuneStart(name[cut]) {
+		cut--
+	}
+	return name[:cut]
 }
