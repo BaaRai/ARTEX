@@ -1,0 +1,1014 @@
+#!/usr/bin/env python3
+"""Controlador grafico GTK3 para ligar, abrir e desligar o container ARTEX no BOSGAME M5."""
+
+import argparse
+import base64
+import binascii
+import fcntl
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ARTEX_DIR = "/home/murilo/projetos/ARTEX"
+ARTEX_URL = "http://127.0.0.1:8787"
+ARTEX_ICON = "/home/murilo/projetos/ARTEX/web/public/logo.png"
+LLAMA_SWAP_URL = "http://127.0.0.1:8100"
+LLAMA_SWAP_KEY_FILE = os.path.expanduser("~/.config/bosgame-ai/llama-swap.key")
+
+STATE_DIR = os.path.expanduser("~/.local/state/artex-launcher")
+LOG_FILE = os.path.join(STATE_DIR, "launcher.log")
+LOCK_FILE = os.path.join(STATE_DIR, "launcher.lock")
+TOR_STATE_FILE = os.path.join(STATE_DIR, "tor.enabled")
+KEYS_DIR = "/home/murilo/projetos/ARTEX/keys"
+SECRET_KEY_FILE = os.path.join(KEYS_DIR, "secret.key")
+ENV_FILE = "/home/murilo/projetos/ARTEX/.env"
+TOR_SOCKS_URL = "socks5://tor:9050"
+
+START_TIMEOUT_S = 180      # espera pela porta 8787 depois do compose up
+COMPOSE_UP_TIMEOUT_S = 600  # docker compose up (com build no pior caso)
+COMPOSE_FAST_TIMEOUT_S = 120
+BUSY_WATCHDOG_S = 900      # destrava a janela se uma operacao travar de vez
+
+log = logging.getLogger("artex-launcher")
+
+
+def setup_logging():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    log.setLevel(logging.INFO)
+    if not log.handlers:
+        fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+        fh = logging.FileHandler(LOG_FILE, encoding="utf-8")
+        fh.setFormatter(fmt)
+        log.addHandler(fh)
+        sh = logging.StreamHandler(sys.stderr)
+        sh.setFormatter(fmt)
+        log.addHandler(sh)
+
+
+def acquire_single_instance():
+    """Impede duas janelas ao mesmo tempo.
+
+    Retorna o file handle (a manter aberto) ou None quando ja existe outra instancia.
+    O flock e liberado pelo kernel quando o processo morre, entao nao fica lock orfao.
+    """
+    os.makedirs(STATE_DIR, exist_ok=True)
+    fh = open(LOCK_FILE, "w")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    fh.write(str(os.getpid()))
+    fh.flush()
+    return fh
+
+
+def _read_llama_swap_key():
+    try:
+        with open(LLAMA_SWAP_KEY_FILE, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def _mem_available_gib():
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    kib = int(line.split()[1])
+                    return kib / (1024.0 * 1024.0)
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0.0
+
+
+def _llama_swap_request(path, method="GET", timeout=8):
+    headers = {}
+    key = _read_llama_swap_key()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(f"{LLAMA_SWAP_URL}{path}", headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.status, resp.read().decode("utf-8", errors="replace")
+
+
+def _get_running_gateway_models():
+    try:
+        _, raw = _llama_swap_request("/running", method="GET", timeout=4)
+        data = json.loads(raw)
+        return [item.get("model", "") for item in data.get("running", []) if item.get("model")]
+    except Exception:
+        return []
+
+
+def unload_llama_swap_models(timeout=15):
+    """Descarrega todas as LLMs ativas no llama-swap e aguarda liberacao real da RAM/GTT."""
+    before_models = _get_running_gateway_models()
+    if not before_models:
+        return []
+
+    unloaded_ok = False
+    try:
+        status, _ = _llama_swap_request("/api/models/unload", method="POST", timeout=10)
+        unloaded_ok = 200 <= status < 300
+    except Exception:
+        unloaded_ok = False
+
+    if not unloaded_ok:
+        for model_name in before_models:
+            quoted = urllib.parse.quote(model_name, safe="")
+            try:
+                _llama_swap_request(f"/api/models/unload/{quoted}", method="POST", timeout=10)
+                unloaded_ok = True
+            except Exception:
+                pass
+        if not unloaded_ok:
+            try:
+                _llama_swap_request("/unload", method="GET", timeout=10)
+            except Exception:
+                pass
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _get_running_gateway_models():
+            break
+        time.sleep(0.4)
+
+    still_running = set(_get_running_gateway_models())
+    return [m for m in before_models if m not in still_running]
+
+
+# ---------------------------------------------------------------------------
+# Saída anônima via Tor: o container tor (perfil "tor" do compose) expõe um
+# SOCKS5 interno que o ARTEX usa como proxy global. O setting global_proxy é
+# criptografado no banco (AES-256-GCM, AAD "settings.global_proxy", formato
+# "enc:v1:<base64(nonce||ciphertext)>") — o launcher reproduz a mesma selagem
+# em Python para ligar/desligar sem passar pela API autenticada.
+# ---------------------------------------------------------------------------
+
+
+def _parse_secret_key(text):
+    # Mesma regra do backend (parseSecretKey): 32 bytes em base64 ou hex.
+    s = (text or "").strip()
+    if not s:
+        return None
+    for decoder in (base64.b64decode, binascii.unhexlify):
+        try:
+            k = decoder(s)
+            if len(k) == 32:
+                return k
+        except Exception:  # noqa: BLE001
+            pass
+    return None
+
+
+def _read_secret_key_file():
+    """Le keys/secret.key. O arquivo pertence ao root (criado pelo container),
+    entao o acesso direto falha para o usuario: cai em docker exec/run."""
+    try:
+        with open(SECRET_KEY_FILE, "r", encoding="utf-8") as fh:
+            return _parse_secret_key(fh.read())
+    except OSError:
+        pass
+    # Container artex de pé: lê a chave de dentro dele.
+    cid = _compose_container_id("artex")
+    if cid:
+        try:
+            proc = subprocess.run(
+                ["docker", "exec", cid, "cat", "/app/keys/secret.key"],
+                capture_output=True, text=True, timeout=15,
+            )
+            if proc.returncode == 0:
+                k = _parse_secret_key(proc.stdout)
+                if k:
+                    return k
+        except Exception:  # noqa: BLE001
+            log.exception("leitura da secret.key via docker exec falhou")
+    # Stack parado: sobe um container descartavel da propria imagem para ler.
+    try:
+        proc = subprocess.run(
+            ["docker", "run", "--rm", "--entrypoint", "cat", "-v", KEYS_DIR + ":/k:ro", "artex:local", "/k/secret.key"],
+            capture_output=True, text=True, timeout=60,
+        )
+        if proc.returncode == 0:
+            return _parse_secret_key(proc.stdout)
+    except Exception:  # noqa: BLE001
+        log.exception("leitura da secret.key via docker run falhou")
+    return None
+
+
+def _read_secret_key():
+    """Chave de at-rest: ARTEX_SECRET_KEY do .env tem precedência sobre keys/secret.key."""
+    try:
+        with open(ENV_FILE, "r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("ARTEX_SECRET_KEY="):
+                    k = _parse_secret_key(line.split("=", 1)[1])
+                    if k:
+                        return k
+    except OSError:
+        pass
+    return _read_secret_key_file()
+
+
+def seal_setting_value(value, key=None):
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError:
+        log.error("modulo python 'cryptography' ausente; nao e possivel selar global_proxy")
+        return None
+    if not value:
+        return ""
+    key = key or _read_secret_key()
+    if key is None:
+        log.error("chave de secrets nao encontrada (ARTEX_SECRET_KEY ou keys/secret.key)")
+        return None
+    nonce = os.urandom(12)
+    ct = AESGCM(key).encrypt(nonce, value.encode("utf-8"), b"settings.global_proxy")
+    return "enc:v1:" + base64.b64encode(nonce + ct).decode("ascii")
+
+
+def open_setting_value(stored, key=None):
+    """Devolve o valor em claro, "" ou None quando a chave/chave ausente impede ler."""
+    if not stored:
+        return ""
+    if not stored.startswith("enc:v1:"):
+        return stored
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError:
+        return None
+    key = key or _read_secret_key()
+    if key is None:
+        return None
+    try:
+        raw = base64.b64decode(stored[7:])
+        return AESGCM(key).decrypt(raw[:12], raw[12:], b"settings.global_proxy").decode("utf-8")
+    except Exception:  # noqa: BLE001
+        log.exception("falha ao decriptar global_proxy")
+        return None
+
+
+def tor_wanted():
+    """Estado desejado do botao Tor (persistido em tor.enabled)."""
+    return os.path.exists(TOR_STATE_FILE)
+
+
+def _write_tor_state(on):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    try:
+        if on:
+            with open(TOR_STATE_FILE, "w", encoding="utf-8"):
+                pass
+        elif os.path.exists(TOR_STATE_FILE):
+            os.remove(TOR_STATE_FILE)
+    except OSError as exc:
+        log.error("falha ao gravar estado tor: %s", exc)
+
+
+def _compose_container_id(service):
+    """ID do container de um servico do compose (vazio quando nao existe/esta fora)."""
+    try:
+        proc = subprocess.run(
+            ["docker", "compose", "ps", "-q", service],
+            cwd=ARTEX_DIR, capture_output=True, text=True, timeout=15,
+        )
+        cid = proc.stdout.strip().splitlines()
+        return cid[-1].strip() if cid and cid[-1].strip() else ""
+    except Exception:  # noqa: BLE001
+        log.exception("docker compose ps -q %s falhou", service)
+        return ""
+
+
+def _pg_sql(sql, timeout=20):
+    """Executa SQL no postgres do ARTEX. Retorna (ok, stdout, stderr)."""
+    cid = _compose_container_id("postgres")
+    if not cid:
+        return False, "", "container postgres nao esta de pe"
+    try:
+        proc = subprocess.run(
+            ["docker", "exec", "-i", cid, "psql", "-U", "artex", "-d", "artex", "-tA", "-v", "ON_ERROR_STOP=1"],
+            input=sql, capture_output=True, text=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "", "psql passou do timeout"
+    except OSError as exc:
+        return False, "", str(exc)
+    return proc.returncode == 0, proc.stdout.strip(), proc.stderr.strip()
+
+
+def get_global_proxy_setting():
+    """Le o global_proxy do banco ja decriptado. Retorna (ok, valor)."""
+    ok, out, err = _pg_sql("SELECT value FROM settings WHERE key='global_proxy';")
+    if not ok:
+        log.warning("leitura de global_proxy falhou: %s", err[:200])
+        return False, None
+    return True, open_setting_value(out)
+
+
+def set_global_proxy_setting(value):
+    """Grava (ou limpa) o global_proxy no banco, com a mesma selagem do backend."""
+    sealed = seal_setting_value(value)
+    if sealed is None:
+        return False
+    sql = (
+        "INSERT INTO settings(key, value) VALUES ('global_proxy', '" + sealed.replace("'", "''") + "') "
+        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();"
+    )
+    ok, _out, err = _pg_sql(sql)
+    if not ok:
+        log.error("gravacao de global_proxy falhou: %s", err[:200])
+    return ok
+
+
+def _wait_postgres_healthy(timeout=90):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        cid = _compose_container_id("postgres")
+        if cid:
+            try:
+                proc = subprocess.run(
+                    ["docker", "exec", cid, "pg_isready", "-U", "artex"],
+                    capture_output=True, text=True, timeout=10,
+                )
+                if proc.returncode == 0:
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+        time.sleep(0.5)
+    return False
+
+
+def _wait_artex_online(timeout=START_TIMEOUT_S):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        running, http_ok, _ = get_status()
+        if running and http_ok:
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def _sync_tor_setting():
+    """Bate o setting global_proxy do banco com o estado do botao Tor.
+
+    Chamada apos subir o stack: se o launcher diz ligado/desligado e o banco
+    discorda, grava o valor e reinicia só o servico artex para o manager
+    recarregar a configuracao. Retorna (ok, mensagem_vazia_ou_aviso).
+    """
+    wanted = tor_wanted()
+    running, _http, _sum = get_status()
+    if not running:
+        return True, ""
+    ok, current = get_global_proxy_setting()
+    if not ok or current is None:
+        return True, ""
+    if (current != "") == wanted:
+        return True, ""
+    if not set_global_proxy_setting(TOR_SOCKS_URL if wanted else ""):
+        return False, "Nao foi possivel gravar o proxy global no banco."
+    log.info("sync tor: gravando global_proxy=%r", TOR_SOCKS_URL if wanted else "")
+    run_compose(["restart", "artex"], timeout=COMPOSE_FAST_TIMEOUT_S)
+    if not _wait_artex_online():
+        return False, "ARTEX nao voltou online apos o sync do proxy Tor."
+    return True, ""
+
+
+def set_tor_mode(on):
+    """Liga/desliga a saida anonima: estado do launcher + container tor + setting no banco."""
+    _write_tor_state(on)
+    value = TOR_SOCKS_URL if on else ""
+    running, _http, _sum = get_status()
+
+    if on:
+        proc = run_compose(["--profile", "tor", "up", "-d", "--no-build"], timeout=COMPOSE_UP_TIMEOUT_S)
+        if proc.returncode != 0:
+            log.warning("up --profile tor --no-build falhou, tentando build")
+            proc = run_compose(["--profile", "tor", "up", "-d", "--build"], timeout=COMPOSE_UP_TIMEOUT_S)
+        if proc.returncode != 0:
+            return False, (proc.stderr or proc.stdout or "Falha ao subir o container tor").strip()
+    else:
+        run_compose(["rm", "-sf", "tor"], timeout=COMPOSE_FAST_TIMEOUT_S)
+
+    if not on and not running:
+        # Stack parado: o banco fica como esta; o sync na proxima subida corrige.
+        return True, "Tor desligado (aplicado na proxima subida do ARTEX)."
+
+    if not _wait_postgres_healthy():
+        return False, "PostgreSQL nao ficou saudavel para gravar o proxy global."
+    if not set_global_proxy_setting(value):
+        return False, "Falha ao gravar o proxy global no banco."
+
+    if running or on:
+        # O manager le o setting na subida: reinicia só o artex para aplicar na hora.
+        run_compose(["restart", "artex"], timeout=COMPOSE_FAST_TIMEOUT_S)
+        if not _wait_artex_online():
+            return False, "Proxy global gravado, mas o ARTEX nao voltou online."
+
+    if on:
+        return True, "Saida anonima ligada: todo o trafego do ARTEX passa pelo Tor (socks5://tor:9050)."
+    return True, "Saida direta: o ARTEX nao usa mais o container tor."
+
+
+def run_compose(args, timeout=COMPOSE_FAST_TIMEOUT_S):
+    log.info("docker compose %s (cwd=%s, timeout=%ss)", " ".join(args), ARTEX_DIR, timeout)
+    try:
+        proc = subprocess.run(
+            ["docker", "compose", *args],
+            cwd=ARTEX_DIR,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        msg = f"`docker compose {' '.join(args)}` passou de {timeout}s sem terminar."
+        log.error(msg)
+        raise RuntimeError(msg) from None
+    except OSError as exc:
+        msg = f"Nao foi possivel executar docker compose: {exc}"
+        log.error(msg)
+        raise RuntimeError(msg) from None
+    if proc.returncode != 0:
+        log.warning(
+            "docker compose %s saiu com %s: %s",
+            " ".join(args),
+            proc.returncode,
+            (proc.stderr or proc.stdout or "").strip()[:500],
+        )
+    return proc
+
+
+def get_status():
+    """Retorna (running_bool, http_ok_bool, summary_str)."""
+    try:
+        proc = subprocess.run(
+            [
+                "docker",
+                "ps",
+                "--filter",
+                "name=^artex-",
+                "--format",
+                "{{.Names}}|{{.Status}}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    except Exception as exc:
+        log.error("get_status falhou: %s", exc)
+        return False, False, f"Erro ao consultar Docker: {exc}"
+
+    running = any(ln.startswith("artex-artex-1|Up") for ln in lines)
+    http_ok = False
+    if running:
+        try:
+            with urllib.request.urlopen(ARTEX_URL, timeout=2) as resp:
+                http_ok = resp.status in (200, 301, 302, 303, 307, 308)
+        except urllib.error.HTTPError as exc:
+            http_ok = exc.code in (200, 301, 302, 303, 307, 308, 401, 403)
+        except Exception:
+            http_ok = False
+
+    if running and http_ok:
+        return True, True, "Online em http://127.0.0.1:8787 (artex + postgres ativos)"
+    if running:
+        return True, False, "Container subindo, aguardando porta 8787..."
+    return False, False, "Desligado (containers parados, dados preservados)"
+
+
+def notify(title, body):
+    if shutil.which("notify-send"):
+        subprocess.run(
+            ["notify-send", "-i", ARTEX_ICON, title, body],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+
+def open_browser():
+    opener = shutil.which("xdg-open") or shutil.which("firefox")
+    if opener:
+        subprocess.Popen(
+            [opener, ARTEX_URL],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+
+def start_artex_and_wait():
+    """Liga os containers e espera a porta 8787. Nunca levanta excecao: retorna (ok, mensagem)."""
+    try:
+        try:
+            img_check = subprocess.run(
+                ["docker", "image", "inspect", "artex:local"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            has_image = img_check.returncode == 0
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            log.error("docker image inspect falhou: %s", exc)
+            has_image = True  # deixa o compose decidir se precisa buildar
+
+        if has_image:
+            proc = run_compose(["up", "-d", "--no-build"], timeout=COMPOSE_UP_TIMEOUT_S)
+            if proc.returncode != 0:
+                # imagem existente mas compose falhou: tenta rebuild antes de desistir
+                log.warning("up --no-build falhou, tentando build")
+                proc = run_compose(["up", "-d", "--build"], timeout=COMPOSE_UP_TIMEOUT_S)
+        else:
+            proc = run_compose(["up", "-d", "--build"], timeout=COMPOSE_UP_TIMEOUT_S)
+
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "Falha desconhecida").strip()
+            log.error("start falhou: %s", err[:800])
+            return False, err
+
+        deadline = time.monotonic() + START_TIMEOUT_S
+        while time.monotonic() < deadline:
+            running, http_ok, _ = get_status()
+            if running and http_ok:
+                log.info("ARTEX online em %s", ARTEX_URL)
+                sync_ok, sync_msg = _sync_tor_setting()
+                if not sync_ok:
+                    log.error("sync do proxy Tor falhou: %s", sync_msg)
+                return True, f"ARTEX online em {ARTEX_URL}"
+            time.sleep(0.5)
+        msg = f"Timeout de {START_TIMEOUT_S}s aguardando {ARTEX_URL} responder."
+        log.error(msg)
+        return False, msg
+    except Exception as exc:  # noqa: BLE001 - a GUI precisa sempre receber uma resposta
+        log.exception("erro inesperado ao ligar o ARTEX")
+        return False, f"Erro inesperado: {exc}"
+
+
+def remove_artex_containers():
+    """Remove os containers do ARTEX (docker compose down, sem -v).
+    Os volumes com dados (PostgreSQL) e as pastas data/ e keys/ do projeto são preservados."""
+    try:
+        proc = run_compose(["down"], timeout=COMPOSE_FAST_TIMEOUT_S)
+        if proc.returncode != 0:
+            return False, (proc.stderr or proc.stdout or "Falha ao remover containers").strip()
+        log.info("containers do ARTEX removidos")
+        return True, "Containers do ARTEX removidos."
+    except Exception as exc:  # noqa: BLE001
+        log.exception("erro ao remover containers")
+        return False, str(exc)
+
+
+def stop_artex():
+    try:
+        avail_before = _mem_available_gib()
+        ok, err = remove_artex_containers()
+        if not ok:
+            return False, err
+
+        unloaded = unload_llama_swap_models(timeout=15)
+        time.sleep(0.4)
+        freed_gib = max(0.0, _mem_available_gib() - avail_before)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("erro ao desligar o ARTEX")
+        return False, str(exc)
+
+    if unloaded:
+        models_str = ", ".join(unloaded)
+        msg = f"ARTEX desligado e LLM liberada ({models_str} · +{freed_gib:.1f} GiB livres)."
+    elif freed_gib >= 0.2:
+        msg = f"Containers do ARTEX desligados (+{freed_gib:.1f} GiB livres)."
+    else:
+        msg = "Containers do ARTEX desligados (nenhuma LLM ativa no gateway)."
+    log.info(msg)
+    return True, msg
+
+
+def restart_artex():
+    try:
+        proc = run_compose(["restart"], timeout=COMPOSE_FAST_TIMEOUT_S)
+        if proc.returncode != 0:
+            return False, (proc.stderr or proc.stdout or "Falha ao reiniciar").strip()
+        deadline = time.monotonic() + START_TIMEOUT_S
+        while time.monotonic() < deadline:
+            running, http_ok, _ = get_status()
+            if running and http_ok:
+                log.info("ARTEX reiniciado e online")
+                return True, "ARTEX reiniciado e online."
+            time.sleep(0.5)
+        return False, f"Timeout de {START_TIMEOUT_S}s aguardando o reinicio do ARTEX."
+    except Exception as exc:  # noqa: BLE001
+        log.exception("erro ao reiniciar o ARTEX")
+        return False, str(exc)
+
+
+def open_container_terminal():
+    for term, cmd in [
+        ("gnome-terminal", ["gnome-terminal", "--", "docker", "exec", "-it", "artex-artex-1", "bash"]),
+        ("xfce4-terminal", ["xfce4-terminal", "-e", "docker exec -it artex-artex-1 bash"]),
+        ("x-terminal-emulator", ["x-terminal-emulator", "-e", "docker", "exec", "-it", "artex-artex-1", "bash"]),
+    ]:
+        if shutil.which(term):
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            return True
+    return False
+
+
+def launch_gui(auto_start_if_stopped=True):
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+
+    css = b"""
+    window { background-color: #16181d; color: #eceff4; }
+    .title { font-size: 18px; font-weight: 700; color: #f8fafc; }
+    .subtitle { font-size: 12px; color: #9aa5b1; }
+    .status-on { font-size: 13px; font-weight: 600; color: #22c55e; }
+    .status-off { font-size: 13px; font-weight: 600; color: #f59e0b; }
+    .status-busy { font-size: 13px; font-weight: 600; color: #60a5fa; }
+    button { padding: 10px 14px; border-radius: 8px; font-weight: 600; }
+    button.primary { background: #2563eb; color: #ffffff; border: none; }
+    button.primary:hover { background: #1d4ed8; }
+    button.danger { background: #b91c1c; color: #ffffff; border: none; }
+    button.danger:hover { background: #991b1b; }
+    """
+    provider = Gtk.CssProvider()
+    provider.load_from_data(css)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+
+    class ArtexWindow(Gtk.Window):
+        def __init__(self):
+            super().__init__(title="ARTEX · BOSGAME M5")
+            self.set_default_size(420, 290)
+            self.set_border_width(18)
+            self.set_resizable(False)
+            self.set_position(Gtk.WindowPosition.CENTER)
+            if os.path.exists(ARTEX_ICON):
+                try:
+                    self.set_icon_from_file(ARTEX_ICON)
+                except Exception:
+                    pass
+
+            self.busy = False
+            self.busy_since = 0.0
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+            self.add(root)
+
+            # Header
+            header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            if os.path.exists(ARTEX_ICON):
+                try:
+                    pix = GdkPixbuf.Pixbuf.new_from_file_at_scale(ARTEX_ICON, 44, 44, True)
+                    header.pack_start(Gtk.Image.new_from_pixbuf(pix), False, False, 0)
+                except Exception:
+                    pass
+            title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            lbl_title = Gtk.Label(label="ARTEX · Pentest & AppSec", xalign=0)
+            lbl_title.get_style_context().add_class("title")
+            lbl_sub = Gtk.Label(label="Container local: http://127.0.0.1:8787 (proxy :8788)", xalign=0)
+            lbl_sub.get_style_context().add_class("subtitle")
+            title_box.pack_start(lbl_title, False, False, 0)
+            title_box.pack_start(lbl_sub, False, False, 0)
+            header.pack_start(title_box, True, True, 0)
+            root.pack_start(header, False, False, 0)
+
+            # Status
+            self.status_label = Gtk.Label(label="Verificando containers...", xalign=0)
+            self.status_label.set_line_wrap(True)
+            root.pack_start(self.status_label, False, False, 0)
+
+            self.spinner = Gtk.Spinner()
+            root.pack_start(self.spinner, False, False, 0)
+
+            # Tor egress toggle
+            tor_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            self.chk_tor = Gtk.Switch()
+            self.chk_tor.set_valign(Gtk.Align.CENTER)
+            self._tor_handler_id = self.chk_tor.connect("state-set", self.on_tor_toggle)
+            lbl_tor = Gtk.Label(label="Saída anônima via Tor (container dedicado)", xalign=0)
+            tor_row.pack_start(self.chk_tor, False, False, 0)
+            tor_row.pack_start(lbl_tor, True, True, 0)
+            root.pack_start(tor_row, False, False, 0)
+            self.chk_tor.set_active(tor_wanted())
+
+            # Primary actions
+            self.btn_open = Gtk.Button(label="Ligar e abrir ARTEX")
+            self.btn_open.get_style_context().add_class("primary")
+            self.btn_open.connect("clicked", self.on_start_or_open)
+            root.pack_start(self.btn_open, False, False, 0)
+
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            self.btn_term = Gtk.Button(label="Terminal no container")
+            self.btn_term.connect("clicked", self.on_terminal)
+            self.btn_restart = Gtk.Button(label="Reiniciar")
+            self.btn_restart.connect("clicked", self.on_restart)
+            self.btn_stop = Gtk.Button(label="Desligar container")
+            self.btn_stop.get_style_context().add_class("danger")
+            self.btn_stop.connect("clicked", self.on_stop)
+
+            row.pack_start(self.btn_term, True, True, 0)
+            row.pack_start(self.btn_restart, False, False, 0)
+            row.pack_start(self.btn_stop, True, True, 0)
+            root.pack_start(row, False, False, 0)
+
+            self.chk_stop_on_close = Gtk.CheckButton(
+                label="Desligar ARTEX ao fechar esta janela"
+            )
+            self.chk_stop_on_close.set_active(False)
+            root.pack_start(self.chk_stop_on_close, False, False, 0)
+
+            self.refresh_status(initial_auto=auto_start_if_stopped)
+            GLib.timeout_add_seconds(3, self._periodic_refresh)
+            self.connect("delete-event", self.on_close_window)
+
+        def _set_status_style(self, cls_name, text):
+            ctx = self.status_label.get_style_context()
+            for c in ("status-on", "status-off", "status-busy"):
+                ctx.remove_class(c)
+            ctx.add_class(cls_name)
+            self.status_label.set_text(text)
+
+        def _set_busy(self, is_busy, message=None):
+            self.busy = is_busy
+            self.busy_since = time.monotonic() if is_busy else 0.0
+            for b in (self.btn_open, self.btn_term, self.btn_restart, self.btn_stop, self.chk_tor):
+                b.set_sensitive(not is_busy)
+            if is_busy:
+                self.spinner.start()
+                if message:
+                    self._set_status_style("status-busy", message)
+            else:
+                self.spinner.stop()
+
+        def _show_error(self, title, message):
+            log.error("%s: %s", title, message)
+            notify(title, message[:140])
+            dialog = Gtk.MessageDialog(
+                transient_for=self,
+                modal=False,
+                message_type=Gtk.MessageType.ERROR,
+                buttons=Gtk.ButtonsType.CLOSE,
+                text=title,
+            )
+            dialog.format_secondary_text(
+                f"{message}\n\nLog completo: {LOG_FILE}"
+            )
+            dialog.connect("response", lambda d, _r: d.destroy())
+            dialog.show()
+
+        def _run_action(self, label, fn, on_ok=None):
+            """Executa fn() numa thread e devolve o resultado na thread da UI.
+
+            Qualquer excecao e capturada: a janela nunca fica travada em estado busy.
+            """
+            self._set_busy(True, label)
+
+            def worker():
+                try:
+                    ok, msg = fn()
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("acao falhou: %s", label)
+                    ok, msg = False, f"Erro inesperado: {exc}"
+
+                def done():
+                    self._set_busy(False)
+                    if ok:
+                        if on_ok:
+                            on_ok(msg)
+                    else:
+                        self._set_status_style("status-off", f"Erro: {msg}")
+                        self._show_error("ARTEX: falha na operacao", str(msg))
+                    self.refresh_status()
+                    return False
+
+                GLib.idle_add(done)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def _apply_status(self, running, http_ok, summary, initial_auto=False, tor_on=None):
+            if self.busy:
+                return False
+            if tor_on is not None:
+                self.chk_tor.handler_block(self._tor_handler_id)
+                try:
+                    self.chk_tor.set_active(tor_on)
+                finally:
+                    self.chk_tor.handler_unblock(self._tor_handler_id)
+            if running and http_ok:
+                self._set_status_style("status-on", f"Status: {summary}")
+                self.btn_open.set_label("Abrir ARTEX no navegador")
+                self.btn_stop.set_sensitive(True)
+                self.btn_term.set_sensitive(True)
+                self.btn_restart.set_sensitive(True)
+                if initial_auto:
+                    open_browser()
+            elif running:
+                self._set_status_style("status-busy", f"Status: {summary}")
+                self.btn_open.set_label("Aguardando ARTEX...")
+                self.btn_stop.set_sensitive(True)
+                self.btn_term.set_sensitive(True)
+                self.btn_restart.set_sensitive(True)
+            else:
+                self._set_status_style("status-off", f"Status: {summary}")
+                self.btn_open.set_label("Ligar e abrir ARTEX")
+                self.btn_stop.set_sensitive(False)
+                self.btn_term.set_sensitive(False)
+                self.btn_restart.set_sensitive(False)
+                if initial_auto:
+                    self.on_start_or_open(None)
+            return False
+
+        def refresh_status(self, initial_auto=False):
+            if self.busy:
+                return
+
+            def worker():
+                try:
+                    running, http_ok, summary = get_status()
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("refresh_status falhou")
+                    running, http_ok, summary = False, False, f"Erro ao consultar status: {exc}"
+                tor_on = None
+                if running:
+                    # O botao espelha o setting real do banco: se o proxy global foi
+                    # trocado na UI do ARTEX, o switch acompanha.
+                    ok, cur = get_global_proxy_setting()
+                    if ok and cur is not None:
+                        tor_on = cur != ""
+                GLib.idle_add(self._apply_status, running, http_ok, summary, initial_auto, tor_on)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def _periodic_refresh(self):
+            # Watchdog: se uma operacao travou alem do razoavel, destrava a janela.
+            if self.busy and self.busy_since and time.monotonic() - self.busy_since > BUSY_WATCHDOG_S:
+                log.error("operacao presa por mais de %ss, destravando a UI", BUSY_WATCHDOG_S)
+                self._set_busy(False)
+                self._set_status_style("status-off", "Operacao travou; veja o log em " + LOG_FILE)
+            self.refresh_status(initial_auto=False)
+            return True
+
+        def on_start_or_open(self, _btn):
+            if self.busy:
+                return
+            running, http_ok, _ = get_status()
+            if running and http_ok:
+                open_browser()
+                return
+
+            def on_ok(_msg):
+                open_browser()
+                notify("ARTEX online", "Aberto em http://127.0.0.1:8787")
+
+            self._run_action(
+                "Ligando containers ARTEX + PostgreSQL...",
+                start_artex_and_wait,
+                on_ok=on_ok,
+            )
+
+        def on_stop(self, _btn):
+            if self.busy:
+                return
+            self._run_action(
+                "Desligando ARTEX e liberando LLM da memoria...",
+                stop_artex,
+                on_ok=lambda msg: notify("ARTEX desligado", msg),
+            )
+
+        def on_restart(self, _btn):
+            if self.busy:
+                return
+            self._run_action(
+                "Reiniciando ARTEX...",
+                restart_artex,
+                on_ok=lambda msg: notify("ARTEX reiniciado", msg),
+            )
+
+        def on_tor_toggle(self, _switch, state):
+            if self.busy:
+                return False
+            self._run_action(
+                "Ligando a saída anônima via Tor..." if state else "Desligando a saída via Tor...",
+                lambda: set_tor_mode(state),
+                on_ok=lambda msg: notify("ARTEX · Tor", msg),
+            )
+            return True
+
+        def on_close_window(self, _widget, _event):
+            # Fechar a janela NAO derruba o ARTEX por padrao: o painel fecha, os
+            # containers continuam. Para desligar, use o botao ou marque a caixa.
+            # (O down e disparado destacado do processo, para nao segurar o fechamento.)
+            if self.chk_stop_on_close and self.chk_stop_on_close.get_active():
+                try:
+                    log.info("fechando janela: docker compose down destacado")
+                    subprocess.Popen(
+                        ["docker", "compose", "down"],
+                        cwd=ARTEX_DIR,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except Exception:  # noqa: BLE001
+                    log.exception("erro ao disparar docker compose down no fechamento")
+            else:
+                log.info("fechando janela; containers seguem ativos")
+            return False  # permite fechar a janela
+
+        def on_terminal(self, _btn):
+            if not open_container_terminal():
+                notify("ARTEX", "Nenhum emulador de terminal encontrado.")
+
+    win = ArtexWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Controlador do container ARTEX")
+    parser.add_argument("--start", action="store_true", help="Liga o container ARTEX e abre no navegador")
+    parser.add_argument("--stop", action="store_true", help="Desliga o container ARTEX")
+    parser.add_argument("--status", action="store_true", help="Mostra o status atual")
+    parser.add_argument("--panel-only", action="store_true", help="Abre apenas o painel sem auto-iniciar")
+    parser.add_argument("--tor-on", action="store_true", help="Liga a saida anonima via Tor")
+    parser.add_argument("--tor-off", action="store_true", help="Desliga a saida anonima via Tor")
+    parser.add_argument("--logs", action="store_true", help="Mostra o caminho do log e as ultimas linhas")
+    args = parser.parse_args()
+
+    setup_logging()
+    log.info("artex-launcher iniciado com %s", sys.argv[1:] or ["(gui)"])
+
+    if args.tor_on or args.tor_off:
+        ok, msg = set_tor_mode(args.tor_on)
+        print(msg)
+        notify("ARTEX · Tor", msg[:140])
+        sys.exit(0 if ok else 1)
+
+    if args.logs:
+        print(f"Log: {LOG_FILE}")
+        try:
+            with open(LOG_FILE, "r", encoding="utf-8") as fh:
+                print("".join(fh.readlines()[-40:]))
+        except OSError as exc:
+            print(f"(sem log ainda: {exc})")
+        sys.exit(0)
+
+    if args.status:
+        running, http_ok, summary = get_status()
+        print(f"running={running} http_ok={http_ok} summary={summary}")
+        sys.exit(0 if running and http_ok else 1)
+
+    if args.start:
+        ok, msg = start_artex_and_wait()
+        print(msg)
+        if ok:
+            notify("ARTEX online", msg)
+            open_browser()
+            sys.exit(0)
+        notify("ARTEX erro", msg[:140])
+        sys.exit(1)
+
+    if args.stop:
+        ok, msg = stop_artex()
+        print(msg)
+        if ok:
+            notify("ARTEX desligado", msg)
+            sys.exit(0)
+        sys.exit(1)
+
+    lock = acquire_single_instance()
+    if lock is None:
+        log.info("ja existe uma instancia aberta; saindo")
+        notify("ARTEX", "O painel do ARTEX ja esta aberto.")
+        sys.exit(0)
+
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        log.error("sem DISPLAY/WAYLAND_DISPLAY; rode com --start, --stop ou --status")
+        print("Sem sessao grafica. Use --start, --stop, --status ou --logs.", file=sys.stderr)
+        sys.exit(2)
+
+    try:
+        launch_gui(auto_start_if_stopped=not args.panel_only)
+    except Exception:  # noqa: BLE001
+        log.exception("falha na GUI")
+        raise
+    finally:
+        lock.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,26 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=ARTEX
+GenericName=Pentest & AppSec local
+Comment=Ligar, abrir e desligar o container ARTEX
+Exec=/home/murilo/.local/bin/artex-launcher
+Path=/home/murilo/projetos/ARTEX
+Icon=/home/murilo/projetos/ARTEX/web/public/logo.png
+Terminal=false
+Categories=Development;
+StartupNotify=true
+StartupWMClass=Artex-launcher
+Actions=OpenPanel;StopContainer;ViewLog;
+
+[Desktop Action OpenPanel]
+Name=Abrir painel sem iniciar automaticamente
+Exec=/home/murilo/.local/bin/artex-launcher --panel-only
+
+[Desktop Action StopContainer]
+Name=Desligar ARTEX e liberar LLM da RAM
+Exec=/home/murilo/.local/bin/artex-launcher --stop
+
+[Desktop Action ViewLog]
+Name=Ver log do launcher
+Exec=x-terminal-emulator -e /home/murilo/.local/bin/artex-launcher --logs
