@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,64 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 )
+
+func TestTaskPauseReportsLocalCleanupFailure(t *testing.T) {
+	_, s, task := newSandboxPauseTestTask(t)
+	id := mustTaskID(t, task.ID)
+	survived := errors.New("fixture: local cleanup incomplete")
+	s.engine.localCleanup = func(string, ExecPrivilege) error { return survived }
+	execCtx := s.engine.execContextFor(t.Context(), task.ID)
+	result, err := s.applyTaskControl(task, "pause")
+	if !errors.Is(err, survived) {
+		t.Errorf("pause error = %v, want the local cleanup failure", err)
+	}
+	var persisted bool
+	if err := s.m.pg.QueryRow("SELECT paused FROM tasks WHERE id=$1", id).Scan(&persisted); err != nil {
+		t.Fatal(err)
+	}
+	if !result.Paused || !persisted || !s.engine.IsPaused(task.ID) || execCtx.Err() == nil {
+		t.Fatal("failed cleanup must leave the persisted and live pause barriers in place")
+	}
+	s.engine.localCleanup = func(string, ExecPrivilege) error { return nil }
+	if result, err := s.applyTaskControl(task, "pause"); err != nil || !result.Paused {
+		t.Fatalf("retry after successful cleanup: result=%+v err=%v", result, err)
+	}
+}
+
+func TestQueuedPauseCleanupAndWriteFailure(t *testing.T) {
+	m, s, task := newSandboxPauseTestTask(t)
+	if err := m.EnqueueTask(task.ID, "resume"); err != nil {
+		t.Fatal(err)
+	}
+	// Force the conditional UPDATE to affect zero rows. Restore the row
+	// before reconciliation to simulate PostgreSQL accepting writes again.
+	setPaused := func(value bool) {
+		t.Helper()
+		if _, err := m.pg.Exec("UPDATE tasks SET paused=$1 WHERE id=$2", value, task.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPaused(true)
+	survived := errors.New("fixture: local cleanup incomplete")
+	s.engine.localCleanup = func(string, ExecPrivilege) error { return survived }
+	if _, err := s.applyTaskControl(task, "pause"); !errors.Is(err, survived) {
+		t.Fatalf("double failure: %v", err)
+	}
+	setPaused(false)
+	s.reconcileConcurrency()
+	if !task.lifecycleSnapshot().Queued || !s.engine.IsPaused(task.ID) {
+		t.Fatal("queue admitted the task after the pause write and process cleanup both failed")
+	}
+	for _, action := range []string{"resume", "resume_planning"} {
+		if _, err := s.applyTaskControl(task, action); !errors.Is(err, errLocalPauseIncomplete) {
+			t.Fatalf("%s while pause is incomplete: %v", action, err)
+		}
+	}
+	s.engine.localCleanup = func(string, ExecPrivilege) error { return nil }
+	if result, err := s.applyTaskControl(task, "pause"); err != nil || !result.Paused || task.lifecycleSnapshot().Queued {
+		t.Fatalf("retry did not persist the pause and remove the task from the queue: %+v %v", result, err)
+	}
+}
 
 // Pausing a task must freeze its wall-clock timeout budget: the admission that
 // ends the pause credits the paused interval back onto deadline_at, so a task

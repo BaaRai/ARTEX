@@ -119,6 +119,14 @@ test("SSE trims over the cap unless the active session is scrolled up", () => {
   assert.equal(reading.store.plan.hasMore, false);
 });
 
+test("the activity connection starts pending and distinguishes a first error from a successful retry", () => {
+  assert.equal(initial.taskStatus.sseLive, null);
+  const failed = reduce([{ type: "taskStatusChanged", patch: { sseLive: false } }]);
+  assert.equal(failed.taskStatus.sseLive, false);
+  const live = reduce([{ type: "taskStatusChanged", patch: { sseLive: true } }], failed);
+  assert.equal(live.taskStatus.sseLive, true);
+});
+
 test("taskChanged resets per-task state but keeps composer and list layout", () => {
   const dirty = reduce([
     { type: "sessionSelected", id: "42" },

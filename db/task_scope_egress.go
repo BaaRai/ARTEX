@@ -12,8 +12,8 @@ type egressExecer interface {
 
 // ScopeEgress is one materialized egress entry an operator approval granted.
 type ScopeEgress struct {
-	Kind  string // domain|cidr
-	Value string
+	Kind  string `json:"kind"` // domain|cidr
+	Value string `json:"value"`
 }
 
 // snapshotCompanyEgressSQL freezes the domains and CIDRs a company grant covers

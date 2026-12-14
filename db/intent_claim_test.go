@@ -137,6 +137,65 @@ func TestIntentClaimExpiredClaimIsReclaimed(t *testing.T) {
 	mustResetRunning(t, a, 0) // the new claim is live
 }
 
+// Simulate losing a server after its claims and cells are durable, before
+// deferred cell cleanup. Restart runs ResetRunningIntents on a fresh store.
+func TestIntentClaimRestartReleasesExpiredFrontier(t *testing.T) {
+	dsn := testDSN(t)
+	d, err := Open(dsn)
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("restart", "recover abandoned cells", TaskCreateOptions{TaskMode: TaskModeCoverage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+
+	prior, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prior.Close()
+	store := prior.Exploration(task.ExplorationID)
+	stale := addClaimIntent(t, store)
+	claimIntentToken(t, store, stale, "lost")
+	other := d.Exploration(task.ExplorationID)
+	live := addClaimIntent(t, other)
+	token := claimIntentToken(t, other, live, "live")
+	if _, err := prior.Exec(`INSERT INTO coverage_frontier (task_id,surface,risk_area,intent_id,state,evidence)
+VALUES ($1,'unfinished','case-a',$2,'running',''), ($1,'unfinished','case-b',$2,'running',''),
+       ($1,'complete','case-a',$2,'verified_clean','saved'), ($1,'active','case-a',$3,'running','')`,
+		task.ID, stale, live); err != nil {
+		t.Fatal(err)
+	}
+	if err := prior.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ageClaimHeartbeat(t, d, stale, IntentClaimTTL+time.Second)
+	restarted := d.Exploration(task.ExplorationID)
+	mustResetRunning(t, restarted, 1)
+	if row := readClaimRow(t, d, stale); row.state != "open" || row.token.Valid {
+		t.Fatalf("abandoned claim after restart: %+v", row)
+	}
+	if row := readClaimRow(t, d, live); row.state != "running" || row.token.String != token {
+		t.Fatalf("live claim changed on restart: %+v", row)
+	}
+	var released, active, complete int
+	if err := d.QueryRow(`SELECT
+    count(*) FILTER (WHERE intent_id=$2 AND state='untested'),
+    count(*) FILTER (WHERE intent_id=$3 AND state='running'),
+    count(*) FILTER (WHERE intent_id=$2 AND state='verified_clean' AND evidence='saved')
+FROM coverage_frontier WHERE task_id=$1`, task.ID, stale, live).Scan(&released, &active, &complete); err != nil {
+		t.Fatal(err)
+	}
+	if released != 2 || active != 1 || complete != 1 {
+		t.Fatalf("cells after restart: released=%d live=%d complete=%d, want 2/1/1", released, active, complete)
+	}
+	mustResetRunning(t, restarted, 0)
+}
+
 // A row claimed before the lease columns existed has neither a heartbeat nor a
 // token; SetIntentState produces exactly that shape. It counts as expired.
 func TestIntentClaimLegacyRunningRowIsReclaimed(t *testing.T) {
