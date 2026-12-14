@@ -1224,6 +1224,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		pctx := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false), t.ID)
+		// Onda 3.1: effort-zone fan-out cap for this planner round (nil ledger
+		// ⇒ uncapped, same posture as budgets being off).
+		if l := e.budgetFor(t.ID); l != nil {
+			pctx = agent.WithFanoutCap(pctx, fanoutCapFor(l.State()))
+		}
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
@@ -2002,7 +2007,7 @@ func (e *Engine) emitSweepLoopOperatorHandoff(t *Task, workerName string, intent
 // oracleConfirms gates one completion verdict through the Reason pass
 // (onda 3.1). Knob off ÔçÆ confirms without any provider call (byte parity
 // with pre-oracle ARTEx). Provider failure or malformed verdict ÔçÆ FAIL OPEN
-// toward done (the log carries the miss ÔÇö a broken oracle must never block
+// toward done (the log carries the miss — a broken oracle must never block
 // completion forever). An explicit deny reopens every met goal (precedent:
 // finding-status reopen in notification.go) and wakes the task, so the next
 // round proves better or dispatches more work instead of stamping done.
@@ -2019,7 +2024,7 @@ func (e *Engine) oracleConfirms(ctx context.Context, t *Task, planner *agent.Pla
 		log.Printf("[oracle] task %s confirmed met: %q", t.ID, v.Reason)
 		return true
 	}
-	log.Printf("[oracle] task %s DENIED completion (planner said %q) ÔÇö reopening met goals: %q", t.ID, trunc(reason, 160), v.Reason)
+	log.Printf("[oracle] task %s DENIED completion (planner said %q) — reopening met goals: %q", t.ID, trunc(reason, 160), v.Reason)
 	if nodes, err := t.Store.PlanningGoals(100); err == nil {
 		for _, n := range nodes {
 			if n.Kind == db.KindGoal && n.State == "met" {

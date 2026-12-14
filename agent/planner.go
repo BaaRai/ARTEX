@@ -654,6 +654,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Task budget (off by default, see budget.go): the remaining-budget line, and on
 	// the forced wrap-up round the budget wrap-up instruction. Empty without a budget.
 	situational += plannerBudgetBlock(ctx)
+	// Onda 3.1: the effort-zone fan-out cap for this round, set by the engine
+	// from the task budget state (WithFanoutCap). Uncapped ⇒ "" (byte parity).
+	situational += renderFanoutCapLine(FanoutCapFrom(ctx))
 	// Coverage ledger (coverage-only): compact line each round; capped gap list on a
 	// wrap-up round. Its agent-reported gap lines are framed with this message's env.
 	budgetRound := budgetRoundFrom(ctx)
@@ -789,6 +792,6 @@ func (p *Planner) SetAssessmentBlock(block string) { p.assessmentBlock = block }
 func (p *Planner) AssessmentBlock() string { return p.assessmentBlock }
 
 // RunDir returns the per-task run directory Plan() uses for this task
-// (<workDir>/tasks/<taskID>/ÔÇª) so server-side bundle wiring (e.g. TAREFA.md in
+// (<workDir>/tasks/<taskID>/…) so server-side bundle wiring (e.g. TAREFA.md in
 // wireTaskAssessment) lands on the exact same path the planner sees.
 func (p *Planner) RunDir(taskID int64) string { return ensureRunDir(p.workDir, taskID, 0) }
