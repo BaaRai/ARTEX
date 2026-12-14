@@ -65,7 +65,7 @@ func htmlBatchIntro(m Message) string {
 		counts[it.Severity]++
 	}
 	var parts []string
-	for _, sev := range []string{"critical", "high", "medium", "low"} {
+	for _, sev := range severityOrder {
 		if n := counts[sev]; n > 0 {
 			parts = append(parts, fmt.Sprintf(`<span style="color:%s;font-weight:600;">%s %d</span>`,
 				htmlSeverityColor(sev), htmlEscape(SeverityLabel(sev)), n))
@@ -87,8 +87,11 @@ func htmlItem(it Item, full bool, lim Limits) string {
 	} else {
 		fmt.Fprintf(&b, `<div style="border-left:3px solid %s;padding:4px 0 4px 10px;margin-bottom:8px;">`, color)
 	}
-	fmt.Fprintf(&b, `<div style="font-weight:600;">%s &middot; %s</div>`,
-		htmlEscape(SeverityLabel(it.Severity)), htmlEscape(it.Title()))
+	heading := htmlEscape(it.Title())
+	if label := SeverityLabel(it.Severity); label != "" {
+		heading = htmlEscape(label) + " &middot; " + heading
+	}
+	fmt.Fprintf(&b, `<div style="font-weight:600;">%s</div>`, heading)
 
 	if !full {
 		var extras []string

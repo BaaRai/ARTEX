@@ -414,6 +414,11 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 			return nil, errors.New("intent_id must be an intent of this task (intents of associated tasks are read-only)")
 		}
 	}
+	if len(in.AssetIDs) > 0 {
+		if err := checkAnchorAssets(tx, in.AssetIDs); err != nil {
+			return nil, err
+		}
+	}
 	// The severity comes from the model as free text. Store the canonical level
 	// ("High" -> "high"): the severity counters and the min_severity filter of
 	// the notification channels compare it exactly.

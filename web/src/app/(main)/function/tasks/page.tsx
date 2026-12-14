@@ -3279,7 +3279,7 @@ function CreateTaskSheet({
         taskMode: taskMode === "coverage" ? "coverage" : undefined,
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
-        turbo: turbo ? true : undefined, // omitted when off, so an untouched form sends the same payload as before
+        turbo, // always sent explicitly because the server defaults omitted turbo to true
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3378,7 +3378,7 @@ function CreateTaskSheet({
               <Textarea
                 id="description"
                 className="min-h-32"
-                placeholder={t("Test target and background, e.g. test the example.com site")}
+                placeholder={t("Background and engagement notes")}
                 value={description}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { description: e.target.value } })}
               />
@@ -3420,7 +3420,9 @@ function CreateTaskSheet({
               <Textarea
                 id="goal"
                 className="min-h-32"
-                placeholder={t("What to achieve, e.g. gain admin panel access or server privileges")}
+                placeholder={t(
+                  "Target and desired result, e.g. find and document unauthorized access to user records on app.example.com",
+                )}
                 value={goal}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { goal: e.target.value } })}
               />
