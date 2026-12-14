@@ -328,19 +328,20 @@ func ADBIsFeaturesRequest(req, serial string) bool {
 
 // ADBAllowedDeviceService reports whether a service request sent after a
 // selected transport is allowed. It permits the device operations an Android
-// assessment needs (shell, exec, sync, package install, reverse, root) and
-// refuses device-wide or reconfiguration services (reboot, tcpip) and anything
-// unknown. tcp:<port> and localabstract:<name> are allowed as ADB forward
-// targets so the broker can tunnel a local loopback listener to the device.
+// assessment needs (shell, exec, sync, package install, root) and refuses
+// device-wide or reconfiguration services (reboot, tcpip), host-dialing
+// services (reverse), and anything unknown. tcp:<port> and
+// localabstract:<name> are allowed as ADB forward targets so the broker can
+// tunnel a local loopback listener to the device.
 func ADBAllowedDeviceService(req string) bool {
-	for _, denied := range []string{"reboot:", "tcpip:", "usb:", "reconnect:"} {
+	for _, denied := range []string{"reboot:", "tcpip:", "usb:", "reconnect:", "reverse:"} {
 		if strings.HasPrefix(req, denied) {
 			return false
 		}
 	}
 	for _, allowed := range []string{
 		"shell:", "shell,", "exec:", "sync:", "abb:", "abb_exec:",
-		"reverse:", "root:", "unroot:", "remount:", "bugreport:",
+		"root:", "unroot:", "remount:", "bugreport:",
 	} {
 		if strings.HasPrefix(req, allowed) {
 			return true

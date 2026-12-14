@@ -36,6 +36,7 @@ func TestDockerProxyADBAllowEndpointsEnv(t *testing.T) {
 		t.Fatalf("parse env: valid=%v dropped=%v", eps, dropped)
 	}
 	p.ADBEndpoints = eps
+	p.ADBSerial = f.envValue(EnvADBSerial)
 	if _, err := p.Check(ctx, "172.22.0.1", 5037, "socks5"); err != nil {
 		t.Fatalf("socks5 exact ADB endpoint denied: %v", err)
 	}

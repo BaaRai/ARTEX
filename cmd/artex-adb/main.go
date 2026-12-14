@@ -31,7 +31,7 @@ func main() {
 	if endpoint == "" {
 		switch {
 		case len(args) == 0 || isInfoCommand(args):
-			os.Exit(runReal(args, false))
+			os.Exit(runReal(args, false, ""))
 		case args[0] == "devices":
 			fmt.Print("List of devices attached\n")
 			os.Exit(0)
@@ -41,7 +41,7 @@ func main() {
 		}
 	}
 	if len(args) > 0 && isInfoCommand(args) {
-		os.Exit(runReal(args, false))
+		os.Exit(runReal(args, false, ""))
 	}
 	serial := strings.TrimSpace(os.Getenv("ARTEX_ADB_SERIAL"))
 	if !validSerial(serial) {
@@ -57,7 +57,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "adb:", err)
 		os.Exit(1)
 	}
-	os.Exit(runReal(args, true))
+	os.Exit(runReal(args, true, serial))
 }
 
 func firstEnv(keys ...string) string {
@@ -129,14 +129,21 @@ func ensureBroker(endpoint, proxy, serial string) error {
 	_ = logFile.Close()
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
-	deadline := time.Now().Add(10 * time.Second)
+	return waitForBroker(brokerListen, exited, 10*time.Second, logPath)
+}
+
+func waitForBroker(listenAddr string, exited <-chan error, timeout time.Duration, logPath string) error {
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-exited:
+			if portListening(listenAddr) {
+				return nil
+			}
 			return fmt.Errorf("ADB broker exited before listening: %v%s", err, logTail(logPath))
 		default:
 		}
-		if portListening(brokerListen) {
+		if portListening(listenAddr) {
 			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -170,17 +177,13 @@ func logTail(path string) string {
 	return ": " + strings.TrimSpace(string(raw))
 }
 
-func runReal(args []string, withBroker bool) int {
+func runReal(args []string, withBroker bool, serial string) int {
 	if _, err := os.Stat(realADBBin); err != nil {
 		fmt.Fprintln(os.Stderr, "adb: the bundled adb client is unavailable for this image architecture")
 		return 1
 	}
-	env := os.Environ()
-	if withBroker {
-		env = setEnv(env, "ADB_SERVER_SOCKET", "tcp:"+brokerListen)
-	}
 	cmd := exec.Command(realADBBin, args...)
-	cmd.Env = env
+	cmd.Env = realADBEnv(os.Environ(), withBroker, serial)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	err := cmd.Run()
 	if err == nil {
@@ -195,6 +198,17 @@ func runReal(args []string, withBroker bool) int {
 	}
 	fmt.Fprintln(os.Stderr, "adb:", err)
 	return 1
+}
+
+func realADBEnv(base []string, withBroker bool, serial string) []string {
+	env := append([]string(nil), base...)
+	if withBroker {
+		env = setEnv(env, "ADB_SERVER_SOCKET", "tcp:"+brokerListen)
+		if serial != "" {
+			env = setEnv(env, "ANDROID_SERIAL", serial)
+		}
+	}
+	return env
 }
 
 func setEnv(env []string, key, value string) []string {

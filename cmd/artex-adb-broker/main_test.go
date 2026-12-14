@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"io"
 	"net"
@@ -17,8 +18,11 @@ import (
 type testADBServer struct {
 	ln net.Listener
 
-	mu   sync.Mutex
-	reqs []string
+	failTransport string
+
+	mu       sync.Mutex
+	reqs     []string
+	trailing []byte
 }
 
 func startTestADBServer(t *testing.T) *testADBServer {
@@ -53,6 +57,22 @@ func (s *testADBServer) snapshot() []string {
 	return append([]string(nil), s.reqs...)
 }
 
+func (s *testADBServer) trailingSnapshot() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.trailing...)
+}
+
+func (s *testADBServer) captureTrailing(c net.Conn) {
+	_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	extra, _ := io.ReadAll(c)
+	if len(extra) > 0 {
+		s.mu.Lock()
+		s.trailing = append(s.trailing, extra...)
+		s.mu.Unlock()
+	}
+}
+
 func (s *testADBServer) serveConn(c net.Conn) {
 	defer c.Close()
 	req, err := sandbox.ADBReadRequest(c)
@@ -63,13 +83,27 @@ func (s *testADBServer) serveConn(c net.Conn) {
 	switch {
 	case string(req) == "host:version":
 		_ = sandbox.ADBWriteOK(c, []byte("0029"))
+		s.captureTrailing(c)
+	case string(req) == "host:features" || strings.HasPrefix(string(req), "host-serial:"):
+		_ = sandbox.ADBWriteOK(c, []byte("shell_v2,cmd"))
+		s.captureTrailing(c)
 	case string(req) == "host:devices" || string(req) == "host:devices-l":
 		_ = sandbox.ADBWriteOK(c, []byte("dev-1\tdevice product:a model:a\nother\tdevice product:b model:b\n"))
 	case strings.HasPrefix(string(req), "host:tport:serial:"):
+		if s.failTransport != "" {
+			_ = sandbox.ADBWriteFail(c, s.failTransport)
+			s.captureTrailing(c)
+			return
+		}
 		_, _ = c.Write([]byte("OKAY"))
 		_, _ = c.Write([]byte{1, 0, 0, 0, 0, 0, 0, 0})
 		s.serveNext(c)
 	case strings.HasPrefix(string(req), "host:transport:"):
+		if s.failTransport != "" {
+			_ = sandbox.ADBWriteFail(c, s.failTransport)
+			s.captureTrailing(c)
+			return
+		}
 		_, _ = c.Write([]byte("OKAY"))
 		s.serveNext(c)
 	default:
@@ -84,6 +118,9 @@ func (s *testADBServer) serveNext(c net.Conn) {
 	}
 	s.record(string(req))
 	switch {
+	case string(req) == "host:features":
+		_ = sandbox.ADBWriteOK(c, []byte("shell_v2,cmd"))
+		s.captureTrailing(c)
 	case strings.HasPrefix(string(req), "shell"):
 		_, _ = c.Write([]byte("OKAYuid=0\n"))
 	case strings.HasPrefix(string(req), "exec:"):
@@ -427,5 +464,226 @@ func TestBrokerLocalForwardThroughSOCKS5(t *testing.T) {
 	if conn2, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 300*time.Millisecond); err == nil {
 		_ = conn2.Close()
 		t.Fatal("forward listener still accepts after killforward")
+	}
+}
+
+func TestBrokerTopLevelForwardNorebindAndWrongSerial(t *testing.T) {
+	adb, socks, addr, _ := startTestBroker(t)
+
+	// Top-level host-serial:<serial>:forward without transport switch (real AOSP adb).
+	c := dialBroker(t, addr)
+	brokerSend(t, c, "host-serial:dev-1:forward:tcp:0;tcp:27042")
+	if st := brokerReadStatus(t, c); st != "OKAY" {
+		t.Fatalf("forward ack = %q", st)
+	}
+	if st := brokerReadStatus(t, c); st != "OKAY" {
+		t.Fatalf("forward reply = %q", st)
+	}
+	payload, err := sandbox.ADBReadLengthPayload(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(string(payload))
+	if err != nil || port <= 0 {
+		t.Fatalf("forward port = %q", payload)
+	}
+
+	// Tunnel works through SOCKS5.
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial top-level forward: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	echo := make([]byte, 4)
+	if _, err := io.ReadFull(conn, echo); err != nil || string(echo) != "ping" {
+		t.Fatalf("forward echo = %q, %v", echo, err)
+	}
+
+	// host-serial:<serial>:list-forward lists it.
+	lc := dialBroker(t, addr)
+	brokerSend(t, lc, "host-serial:dev-1:list-forward")
+	if st := brokerReadStatus(t, lc); st != "OKAY" {
+		t.Fatalf("list-forward status = %q", st)
+	}
+	list, err := sandbox.ADBReadLengthPayload(lc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "dev-1 tcp:" + strconv.Itoa(port) + " tcp:27042\n"
+	if string(list) != want {
+		t.Fatalf("list-forward = %q, want %q", list, want)
+	}
+
+	// norebind: must FAIL when port is already bound.
+	nr := dialBroker(t, addr)
+	brokerSend(t, nr, "host-serial:dev-1:forward:norebind:tcp:"+strconv.Itoa(port)+";tcp:27043")
+	if st := brokerReadStatus(t, nr); st != "FAIL" {
+		t.Fatalf("norebind status = %q, want FAIL", st)
+	}
+	_ = brokerReadFail(t, nr)
+
+	// Without norebind:, rebinding cleanly replaces the forward target.
+	rb := dialBroker(t, addr)
+	brokerSend(t, rb, "host-serial:dev-1:forward:tcp:"+strconv.Itoa(port)+";tcp:27043")
+	if st := brokerReadStatus(t, rb); st != "OKAY" {
+		t.Fatalf("rebind ack = %q", st)
+	}
+	if st := brokerReadStatus(t, rb); st != "OKAY" {
+		t.Fatalf("rebind reply = %q", st)
+	}
+	if gotPort, err := sandbox.ADBReadLengthPayload(rb); err != nil || string(gotPort) != strconv.Itoa(port) {
+		t.Fatalf("rebind port = %q, %v", gotPort, err)
+	}
+	lc2 := dialBroker(t, addr)
+	brokerSend(t, lc2, "host-serial:dev-1:list-forward")
+	if st := brokerReadStatus(t, lc2); st != "OKAY" {
+		t.Fatalf("list-forward after rebind status = %q", st)
+	}
+	list2, err := sandbox.ADBReadLengthPayload(lc2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want2 := "dev-1 tcp:" + strconv.Itoa(port) + " tcp:27043\n"
+	if string(list2) != want2 {
+		t.Fatalf("list-forward after rebind = %q, want %q", list2, want2)
+	}
+
+	// Wrong serial host-serial:<other>:* must be strictly denied.
+	for _, badReq := range []string{
+		"host-serial:other:forward:tcp:0;tcp:27042",
+		"host-serial:other:list-forward",
+		"host-serial:other:killforward:tcp:" + strconv.Itoa(port),
+		"host-serial:other:killforward-all",
+	} {
+		bc := dialBroker(t, addr)
+		brokerSend(t, bc, badReq)
+		if st := brokerReadStatus(t, bc); st != "FAIL" {
+			t.Fatalf("%q status = %q, want FAIL", badReq, st)
+		}
+		_ = brokerReadFail(t, bc)
+	}
+
+	// Top-level host-serial:<serial>:killforward removes listener.
+	kc := dialBroker(t, addr)
+	brokerSend(t, kc, "host-serial:dev-1:killforward:tcp:"+strconv.Itoa(port))
+	killAck := make([]byte, 8)
+	if _, err := io.ReadFull(kc, killAck); err != nil || string(killAck) != "OKAYOKAY" {
+		t.Fatalf("killforward ack = %q, %v", killAck, err)
+	}
+	if conn2, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 300*time.Millisecond); err == nil {
+		_ = conn2.Close()
+		t.Fatal("forward listener still accepts after top-level killforward")
+	}
+
+	// Top-level host:forward and host:killforward-all also work without transport switch.
+	hf := dialBroker(t, addr)
+	brokerSend(t, hf, "host:forward:tcp:0;tcp:27044")
+	if st := brokerReadStatus(t, hf); st != "OKAY" {
+		t.Fatalf("host:forward ack = %q", st)
+	}
+	if st := brokerReadStatus(t, hf); st != "OKAY" {
+		t.Fatalf("host:forward reply = %q", st)
+	}
+	port2Raw, err := sandbox.ADBReadLengthPayload(hf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ka := dialBroker(t, addr)
+	brokerSend(t, ka, "host:killforward-all")
+	if _, err := io.ReadFull(ka, killAck); err != nil || string(killAck) != "OKAYOKAY" {
+		t.Fatalf("host:killforward-all ack = %q, %v", killAck, err)
+	}
+	if conn3, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", string(port2Raw)), 300*time.Millisecond); err == nil {
+		_ = conn3.Close()
+		t.Fatal("forward listener still accepts after host:killforward-all")
+	}
+
+	for _, req := range adb.snapshot() {
+		if strings.Contains(req, "forward") {
+			t.Fatalf("forward command reached upstream ADB server: %v", adb.snapshot())
+		}
+	}
+	_ = socks
+}
+
+func TestBrokerStopsOnUpstreamTransportFail(t *testing.T) {
+	adb, _, addr, _ := startTestBroker(t)
+	adb.failTransport = "device not found"
+
+	c := dialBroker(t, addr)
+	var buf bytes.Buffer
+	_ = sandbox.ADBWriteRequest(&buf, []byte("host:tport:serial:dev-1"))
+	_ = sandbox.ADBWriteRequest(&buf, []byte("host:forward:tcp:0;tcp:27042"))
+	if _, err := c.Write(buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if st := brokerReadStatus(t, c); st != "FAIL" {
+		t.Fatalf("transport fail status = %q", st)
+	}
+	if msg := brokerReadFail(t, c); msg != "device not found" {
+		t.Fatalf("transport fail msg = %q", msg)
+	}
+	var b [1]byte
+	if _, err := c.Read(b[:]); err == nil {
+		t.Fatal("expected broker to close connection after upstream transport FAIL")
+	}
+	// Verify the pipelined forward did NOT register.
+	lc := dialBroker(t, addr)
+	brokerSend(t, lc, "host:list-forward")
+	if st := brokerReadStatus(t, lc); st != "OKAY" {
+		t.Fatalf("list-forward status = %q", st)
+	}
+	if list, err := sandbox.ADBReadLengthPayload(lc); err != nil || len(list) != 0 {
+		t.Fatalf("unexpected forwards registered after transport FAIL: %q, %v", list, err)
+	}
+}
+
+func TestBrokerSingleShotDoesNotForwardTrailingBytes(t *testing.T) {
+	adb, _, addr, _ := startTestBroker(t)
+
+	c := dialBroker(t, addr)
+	var buf bytes.Buffer
+	_ = sandbox.ADBWriteRequest(&buf, []byte("host:version"))
+	_ = sandbox.ADBWriteRequest(&buf, []byte("host:kill"))
+	if _, err := c.Write(buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if st := brokerReadStatus(t, c); st != "OKAY" {
+		t.Fatalf("version status = %q", st)
+	}
+	if payload, err := sandbox.ADBReadLengthPayload(c); err != nil || string(payload) != "0029" {
+		t.Fatalf("version = %q, %v", payload, err)
+	}
+	var b [1]byte
+	if _, err := c.Read(b[:]); err == nil {
+		t.Fatal("expected broker to close after single-shot host:version")
+	}
+	time.Sleep(250 * time.Millisecond)
+	if extra := adb.trailingSnapshot(); len(extra) != 0 {
+		t.Fatalf("pipelined bytes after host:version reached upstream: %q", extra)
+	}
+}
+
+func TestBrokerDeniesReverseService(t *testing.T) {
+	adb, _, addr, _ := startTestBroker(t)
+
+	c := dialBroker(t, addr)
+	brokerSend(t, c, "host:tport:serial:dev-1")
+	if _, err := io.ReadFull(c, make([]byte, 12)); err != nil {
+		t.Fatal(err)
+	}
+	brokerSend(t, c, "reverse:forward:tcp:9000;tcp:5037")
+	if st := brokerReadStatus(t, c); st != "FAIL" {
+		t.Fatalf("reverse status = %q, want FAIL", st)
+	}
+	_ = brokerReadFail(t, c)
+	for _, req := range adb.snapshot() {
+		if strings.HasPrefix(req, "reverse:") {
+			t.Fatalf("reverse command reached upstream ADB server: %v", adb.snapshot())
+		}
 	}
 }

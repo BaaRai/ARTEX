@@ -30,6 +30,7 @@ import (
 
 const (
 	dialTimeout    = 10 * time.Second
+	controlTimeout = 15 * time.Second
 	maxADBForwards = 64
 )
 
@@ -138,6 +139,7 @@ func (b *broker) serve(ln net.Listener) {
 
 func (b *broker) handle(client net.Conn) {
 	defer client.Close()
+	_ = client.SetDeadline(time.Now().Add(controlTimeout))
 	req, err := sandbox.ADBReadRequest(client)
 	if err != nil {
 		return
@@ -155,39 +157,91 @@ func (b *broker) handle(client net.Conn) {
 			return
 		}
 		defer up.Close()
+		_ = up.SetDeadline(time.Now().Add(controlTimeout))
 		if err := sandbox.ADBWriteRequest(up, req); err != nil {
 			return
 		}
-		if err := sandbox.ADBRelayTransportAck(client, up, tport); err != nil {
+		ackOK, err := sandbox.ADBRelayTransportAck(client, up, tport)
+		if err != nil || !ackOK {
 			return
 		}
 		b.serveTransport(client, up)
 		return
 	}
 
+	if cmd, ok := b.extractHostForwardCmd(s); ok {
+		b.handleForwardCmd(client, cmd)
+		return
+	}
+
 	switch {
 	case s == "host:version" || s == "host:features" || sandbox.ADBIsFeaturesRequest(s, b.serial):
-		b.passthrough(client, req)
+		b.singleShotQuery(client, req)
 	case s == "host:devices" || s == "host:devices-l":
 		b.filteredDevices(client, req)
-	case s == "host:list-forward":
-		b.listForwards(client)
 	default:
 		_ = sandbox.ADBWriteFail(client, "artex-adb-broker: host request is not allowed for this task")
 	}
 }
 
-func (b *broker) passthrough(client net.Conn, req []byte) {
+func (b *broker) extractHostForwardCmd(s string) (string, bool) {
+	if rest, ok := strings.CutPrefix(s, "host:"); ok {
+		if isForwardSubcmd(rest) {
+			return rest, true
+		}
+		return "", false
+	}
+	if rest, ok := strings.CutPrefix(s, "host-serial:"+b.serial+":"); ok {
+		if isForwardSubcmd(rest) {
+			return rest, true
+		}
+		return "", false
+	}
+	return "", false
+}
+
+func isForwardSubcmd(cmd string) bool {
+	return strings.HasPrefix(cmd, "forward:") ||
+		strings.HasPrefix(cmd, "killforward:") ||
+		cmd == "killforward-all" ||
+		cmd == "list-forward"
+}
+
+func (b *broker) handleForwardCmd(client net.Conn, cmd string) {
+	switch {
+	case strings.HasPrefix(cmd, "forward:"):
+		port, err := b.addForward(strings.TrimPrefix(cmd, "forward:"))
+		if err != nil {
+			_ = sandbox.ADBWriteFail(client, "artex-adb-broker: "+err.Error())
+			return
+		}
+		writeForwardReply(client, port)
+	case strings.HasPrefix(cmd, "killforward:"):
+		if err := b.removeForwardSpec(strings.TrimPrefix(cmd, "killforward:")); err != nil {
+			_ = sandbox.ADBWriteFail(client, "artex-adb-broker: "+err.Error())
+			return
+		}
+		_, _ = io.WriteString(client, "OKAYOKAY")
+	case cmd == "killforward-all":
+		b.removeAllForwards()
+		_, _ = io.WriteString(client, "OKAYOKAY")
+	case cmd == "list-forward":
+		b.listForwards(client)
+	}
+}
+
+func (b *broker) singleShotQuery(client net.Conn, req []byte) {
 	up, err := b.dialUpstream()
 	if err != nil {
 		_ = sandbox.ADBWriteFail(client, "artex-adb-broker: ADB endpoint is unavailable")
 		return
 	}
 	defer up.Close()
+	_ = up.SetDeadline(time.Now().Add(controlTimeout))
 	if err := sandbox.ADBWriteRequest(up, req); err != nil {
 		return
 	}
-	pipeBoth(client, up)
+	_, _, _ = sandbox.ADBRelaySmartStatusPayload(client, up)
 }
 
 func (b *broker) filteredDevices(client net.Conn, req []byte) {
@@ -197,6 +251,7 @@ func (b *broker) filteredDevices(client net.Conn, req []byte) {
 		return
 	}
 	defer up.Close()
+	_ = up.SetDeadline(time.Now().Add(controlTimeout))
 	if err := sandbox.ADBWriteRequest(up, req); err != nil {
 		return
 	}
@@ -232,26 +287,22 @@ func (b *broker) serveTransport(client, up net.Conn) {
 		return
 	}
 	s := string(req)
+	if rest, ok := strings.CutPrefix(s, "host:"); ok && isForwardSubcmd(rest) {
+		b.handleForwardCmd(client, rest)
+		return
+	}
 	switch {
-	case strings.HasPrefix(s, "host:forward:"):
-		port, err := b.addForward(strings.TrimPrefix(s, "host:forward:"))
-		if err != nil {
-			_ = sandbox.ADBWriteFail(client, "artex-adb-broker: "+err.Error())
-			return
-		}
-		writeForwardReply(client, port)
-	case strings.HasPrefix(s, "host:killforward:"):
-		b.removeForwardSpec(strings.TrimPrefix(s, "host:killforward:"))
-		_, _ = io.WriteString(client, "OKAYOKAY")
-	case s == "host:killforward-all":
-		b.removeAllForwards()
-		_, _ = io.WriteString(client, "OKAYOKAY")
-	case s == "host:list-forward":
-		b.listForwards(client)
-	case s == "host:features" || sandbox.ADBAllowedDeviceService(s):
+	case s == "host:features":
 		if err := sandbox.ADBWriteRequest(up, req); err != nil {
 			return
 		}
+		_, _, _ = sandbox.ADBRelaySmartStatusPayload(client, up)
+	case sandbox.ADBAllowedDeviceService(s):
+		if err := sandbox.ADBWriteRequest(up, req); err != nil {
+			return
+		}
+		_ = client.SetDeadline(time.Time{})
+		_ = up.SetDeadline(time.Time{})
 		pipeBoth(client, up)
 	default:
 		_ = sandbox.ADBWriteFail(client, "artex-adb-broker: device service is not allowed for this task")
@@ -264,12 +315,26 @@ func writeForwardReply(w io.Writer, port int) {
 }
 
 func (b *broker) addForward(spec string) (int, error) {
+	norebind := false
+	if rest, ok := strings.CutPrefix(spec, "norebind:"); ok {
+		norebind = true
+		spec = rest
+	}
 	port, remote, err := sandbox.ADBParseForwardSpec(spec)
 	if err != nil {
 		return 0, err
 	}
 	b.fwdMu.Lock()
 	defer b.fwdMu.Unlock()
+	if port != 0 {
+		if existing, exists := b.forwards[port]; exists {
+			if norebind {
+				return 0, errors.New("cannot rebind existing forward port")
+			}
+			_ = existing.ln.Close()
+			delete(b.forwards, port)
+		}
+	}
 	if len(b.forwards) >= maxADBForwards {
 		return 0, errors.New("too many active forward listeners")
 	}
@@ -287,12 +352,13 @@ func (b *broker) addForward(spec string) (int, error) {
 	return actual, nil
 }
 
-func (b *broker) removeForwardSpec(spec string) {
+func (b *broker) removeForwardSpec(spec string) error {
 	port, err := sandbox.ADBParseForwardLocal(spec)
 	if err != nil {
-		return
+		return err
 	}
 	b.removeForwardPort(port)
+	return nil
 }
 
 func (b *broker) removeForwardPort(port int) {
@@ -335,6 +401,7 @@ func (b *broker) tunnelForward(client net.Conn, remote string) {
 		return
 	}
 	defer up.Close()
+	_ = up.SetDeadline(time.Now().Add(controlTimeout))
 	if err := sandbox.ADBWriteRequest(up, []byte("host:tport:serial:"+b.serial)); err != nil {
 		return
 	}
@@ -352,6 +419,7 @@ func (b *broker) tunnelForward(client net.Conn, remote string) {
 	if _, err := io.ReadFull(up, st[:]); err != nil || string(st[:]) != "OKAY" {
 		return
 	}
+	_ = up.SetDeadline(time.Time{})
 	pipeBoth(client, up)
 }
 

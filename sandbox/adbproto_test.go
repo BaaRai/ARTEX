@@ -66,7 +66,7 @@ func TestADBTransportSerial(t *testing.T) {
 func TestADBAllowedDeviceService(t *testing.T) {
 	allowed := []string{
 		"shell:getprop", "shell,v2,TERM=xterm-256color:ls", "exec:screencap -p",
-		"sync:", "abb:package", "abb_exec:package\x00install", "reverse:forward:tcp:1;tcp:2",
+		"sync:", "abb:package", "abb_exec:package\x00install",
 		"root:", "unroot:", "remount:", "bugreport:", "tcp:27042", "localabstract:frida",
 	}
 	for _, req := range allowed {
@@ -76,6 +76,7 @@ func TestADBAllowedDeviceService(t *testing.T) {
 	}
 	denied := []string{
 		"reboot:", "reboot:bootloader", "tcpip:5555", "tcpip:0", "usb:", "reconnect:",
+		"reverse:forward:tcp:9000;tcp:5037", "reverse:list-forward", "reverse:forward:tcp:1;tcp:2",
 		"host:forward:tcp:27042;tcp:27042", "jdwp:123", "tcp:0", "tcp:70000",
 		"localabstract:", "localabstract:../x", "shell;rm", "",
 	}

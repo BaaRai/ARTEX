@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"time"
 )
+
+const adbControlTimeout = 15 * time.Second
 
 // relayADBFiltered proxies one SOCKS5 stream already authorized to an exact
 // ADB endpoint. It enforces the ADB protocol allowlist for the task's pinned
@@ -13,6 +16,10 @@ import (
 // device transport, host:forward) and filters device listings to that serial.
 // It returns the bytes relayed and whether a request was refused.
 func relayADBFiltered(client net.Conn, clientBuf *bufio.Reader, upstream net.Conn, serial string) (int64, bool) {
+	deadline := time.Now().Add(adbControlTimeout)
+	_ = client.SetDeadline(deadline)
+	_ = upstream.SetDeadline(deadline)
+
 	if !ValidADBSerial(serial) {
 		_ = ADBWriteFail(client, "artex-adb: ARTEX_ADB_SERIAL is not configured for this task")
 		return 0, true
@@ -32,21 +39,38 @@ func relayADBFiltered(client net.Conn, clientBuf *bufio.Reader, upstream net.Con
 		if err := ADBWriteRequest(upstream, req); err != nil {
 			return n, false
 		}
-		if err := ADBRelayTransportAck(client, upstream, tport); err != nil {
+		ackOK, err := ADBRelayTransportAck(client, upstream, tport)
+		if err != nil {
 			return n, false
+		}
+		if !ackOK {
+			return n, true
 		}
 		next, err := ADBReadRequest(clientBuf)
 		if err != nil {
 			return n, false
 		}
 		n += int64(len(next) + 4)
-		if string(next) != "host:features" && !ADBAllowedDeviceService(string(next)) {
+		nextStr := string(next)
+		if nextStr == "host:features" {
+			if err := ADBWriteRequest(upstream, next); err != nil {
+				return n, false
+			}
+			m, ok, err := ADBRelaySmartStatusPayload(client, upstream)
+			if err != nil {
+				return n, false
+			}
+			return n + m, !ok
+		}
+		if !ADBAllowedDeviceService(nextStr) {
 			_ = ADBWriteFail(client, "artex-adb: device service is not allowed for this task")
 			return n, true
 		}
 		if err := ADBWriteRequest(upstream, next); err != nil {
 			return n, false
 		}
+		_ = client.SetDeadline(time.Time{})
+		_ = upstream.SetDeadline(time.Time{})
 		return n + relayBidirectional(client, clientBuf, upstream), false
 	}
 
@@ -55,7 +79,11 @@ func relayADBFiltered(client net.Conn, clientBuf *bufio.Reader, upstream net.Con
 		if err := ADBWriteRequest(upstream, req); err != nil {
 			return n, false
 		}
-		return n + relayBidirectional(client, clientBuf, upstream), false
+		m, ok, err := ADBRelaySmartStatusPayload(client, upstream)
+		if err != nil {
+			return n, false
+		}
+		return n + m, !ok
 	case s == "host:devices" || s == "host:devices-l":
 		if err := ADBWriteRequest(upstream, req); err != nil {
 			return n, false
@@ -85,32 +113,54 @@ func relayADBFiltered(client net.Conn, clientBuf *bufio.Reader, upstream net.Con
 	}
 }
 
+// ADBRelaySmartStatusPayload reads one OKAY/FAIL status and its length-prefixed
+// payload from upstream and forwards it to client. It returns the relayed bytes,
+// whether the status was OKAY, and any I/O or protocol error.
+func ADBRelaySmartStatusPayload(client, upstream net.Conn) (int64, bool, error) {
+	status, payload, err := ADBReadSmartStatusPayload(upstream)
+	if err != nil {
+		return 0, false, err
+	}
+	if status == "OKAY" {
+		if err := ADBWriteOK(client, payload); err != nil {
+			return 0, false, err
+		}
+		return int64(len(payload) + 8), true, nil
+	}
+	if err := ADBWriteFailPayload(client, payload); err != nil {
+		return 0, false, err
+	}
+	return int64(len(payload) + 8), false, nil
+}
+
 // ADBRelayTransportAck forwards the server's response to a transport select:
 // OKAY plus an 8-byte transport id for host:tport, plain OKAY for
-// host:transport, or FAIL plus its message.
-func ADBRelayTransportAck(client, upstream net.Conn, tport bool) error {
+// host:transport, or FAIL plus its message. It returns ok=true only when the
+// upstream server acknowledged the transport with OKAY; on upstream FAIL it
+// relays the FAIL frame to client and returns ok=false, err=nil.
+func ADBRelayTransportAck(client, upstream net.Conn, tport bool) (bool, error) {
 	var st [4]byte
 	if _, err := io.ReadFull(upstream, st[:]); err != nil {
-		return err
+		return false, err
 	}
 	if string(st[:]) == "FAIL" {
 		payload, err := ADBReadLengthPayload(upstream)
 		if err != nil {
-			return err
+			return false, err
 		}
-		return ADBWriteFailPayload(client, payload)
+		return false, ADBWriteFailPayload(client, payload)
 	}
 	if string(st[:]) != "OKAY" {
-		return fmt.Errorf("unexpected ADB status %q", st[:])
+		return false, fmt.Errorf("unexpected ADB status %q", st[:])
 	}
 	if tport {
 		var id [8]byte
 		if _, err := io.ReadFull(upstream, id[:]); err != nil {
-			return err
+			return false, err
 		}
 		_, err := client.Write(append(st[:], id[:]...))
-		return err
+		return err == nil, err
 	}
 	_, err := client.Write(st[:])
-	return err
+	return err == nil, err
 }
