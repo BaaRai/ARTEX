@@ -16,7 +16,7 @@ import (
 //	400 — bad id, malformed body, empty vector, or a vector the calculator
 //	      rejects (the error message carries the offending metric code);
 //	404 — no finding with that id;
-//	200 — {"id", "cvss_vector" (canonical, prefix stripped), "cvss_score",
+//	200 — {"id", "cvss_vector" (canonical, CVSS:3.1-labelled), "cvss_score",
 //	      "cvss_confirmed", and "cvss_env_score" when the vector carries a
 //	      defined temporal/environmental metric}. Re-sending overwrites
 //	      (last write wins).

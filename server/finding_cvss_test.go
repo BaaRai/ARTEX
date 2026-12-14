@@ -18,7 +18,7 @@ func TestPatchFindingCVSS(t *testing.T) {
 		CvssConfirmed bool    `json:"cvss_confirmed"`
 	}
 
-	// 200: valid vector is scored, recorded, returned canonical (prefix stripped).
+	// 200: valid vector is scored, recorded, returned canonical (CVSS:3.1-labelled).
 	w := req("PATCH", base, `{"vector":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N","confirmed":true}`)
 	if w.Code != 200 {
 		t.Fatalf("patch: %d %s", w.Code, w.Body)
@@ -27,7 +27,7 @@ func TestPatchFindingCVSS(t *testing.T) {
 		t.Fatal(err)
 	}
 	const wantID = "%d"
-	if out.ID != fmt.Sprintf(wantID, f.FindingID) || out.CvssVector != "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N" || out.CvssScore != 7.5 || !out.CvssConfirmed {
+	if out.ID != fmt.Sprintf(wantID, f.FindingID) || out.CvssVector != "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N" || out.CvssScore != 7.5 || !out.CvssConfirmed {
 		t.Fatalf("response = %+v", out)
 	}
 
@@ -44,7 +44,7 @@ func TestPatchFindingCVSS(t *testing.T) {
 	if err := json.Unmarshal(dw.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
 	}
-	if detail.CvssVector != "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N" || detail.CvssScore == nil || *detail.CvssScore != 7.5 || !detail.CvssConfirmed {
+	if detail.CvssVector != "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N" || detail.CvssScore == nil || *detail.CvssScore != 7.5 || !detail.CvssConfirmed {
 		t.Fatalf("detail = %+v", detail)
 	}
 
@@ -86,7 +86,7 @@ func TestPatchFindingCVSS(t *testing.T) {
 	if err := json.Unmarshal(dw.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
 	}
-	if detail.CvssVector != "AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N" || detail.CvssScore == nil || *detail.CvssScore != 7.5 || !detail.CvssConfirmed {
+	if detail.CvssVector != "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N" || detail.CvssScore == nil || *detail.CvssScore != 7.5 || !detail.CvssConfirmed {
 		t.Fatalf("row disturbed by rejected vectors: %+v", detail)
 	}
 }

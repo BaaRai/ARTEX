@@ -15,7 +15,7 @@ import (
 
 // Analysis is the result of scoring a CVSS v3.1 vector string.
 type Analysis struct {
-	Vector   string  // canonical vector (prefix stripped, codes/values uppercased, token order kept)
+	Vector   string  // canonical vector ("CVSS:3.1/" label, codes/values uppercased, token order kept)
 	Base     float64 // v3.1 base score with spec roundup (ceil(x*10)/10)
 	Severity string  // none | low | medium | high | critical
 }
@@ -150,7 +150,8 @@ func Analyze(vector string) (Analysis, error) {
 	for i, code := range order {
 		canonical[i] = code + ":" + metrics[code]
 	}
-	return Analysis{Vector: strings.Join(canonical, "/"), Base: base, Severity: severityFor(base)}, nil
+	// Spec §6: a v3.1 vector string starts with its CVSS:3.1 label.
+	return Analysis{Vector: "CVSS:3.1/" + strings.Join(canonical, "/"), Base: base, Severity: severityFor(base)}, nil
 }
 
 // metricValues returns the valid values for a metric code; unknown codes yield
