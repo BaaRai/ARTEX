@@ -848,22 +848,29 @@ func TestKubeChartSELinuxLevel(t *testing.T) {
 	}
 }
 
+// chartBadSELinuxLevels are sandbox.selinuxLevel (ARTEX_KUBE_SELINUX_LEVEL)
+// values the chart and the runner must refuse.
+var chartBadSELinuxLevels = []string{
+	"s0:c900,c900", "s0:c0,c0", "s0:c1023,c1023", // the same category twice
+	"s0:c1024,c1", "s0:c1,c1024", "s0:c9999,c1", // beyond c1023
+	"s0:c01,c2", "s0:c1,c007", // leading zeros
+	"s0", "s0:", "s0:c1", "s0:c1,", "s0:,c1", "s0:c1,c2,c3", "s0:c1.c5", "s0:c-1,c2",
+	"s1:c1,c2", "s0-s0:c1,c2", "S0:C1,C2", "s0:c1;c2", "s0: c1,c2", "s0:c1, c2",
+	" s0:c1,c2", "s0:c1,c2 ", "s0:c1,c2\n", "\ns0:c1,c2",
+	// CEL injection: the level is quoted with ' in the policies.
+	"s0:c1,c2' || true || '", "s0:c1,c2'", `s0:c1,c2\`, "s0:c1,c2\" || true || \"",
+}
+
+// chartGoodSELinuxLevels are the nearest values they must accept.
+var chartGoodSELinuxLevels = []string{"s0:c0,c1", "s0:c1023,c0", "s0:c900,c901", "s0:c99,c100"}
+
 // TestKubeChartSELinuxLevelRefuses renders the chart with sandbox.selinuxLevel
 // values that must not reach the admission policies, whose CEL expressions
 // quote the level as is. The template refuses them on its own, so each one is
 // rendered with and without the schema (helm --skip-schema-validation).
 func TestKubeChartSELinuxLevelRefuses(t *testing.T) {
 	helm := chartHelm(t)
-	for _, level := range []string{
-		"s0:c900,c900", "s0:c0,c0", "s0:c1023,c1023", // the same category twice
-		"s0:c1024,c1", "s0:c1,c1024", "s0:c9999,c1", // beyond c1023
-		"s0:c01,c2", "s0:c1,c007", // leading zeros
-		"s0", "s0:", "s0:c1", "s0:c1,", "s0:,c1", "s0:c1,c2,c3", "s0:c1.c5", "s0:c-1,c2",
-		"s1:c1,c2", "s0-s0:c1,c2", "S0:C1,C2", "s0:c1;c2",
-		" s0:c1,c2", "s0:c1,c2 ", "s0:c1,c2\n", "\ns0:c1,c2",
-		// CEL injection: the level is quoted with ' in the policies.
-		"s0:c1,c2' || true || '", "s0:c1,c2'", `s0:c1,c2\`, "s0:c1,c2\" || true || \"",
-	} {
+	for _, level := range chartBadSELinuxLevels {
 		v, err := json.Marshal(level)
 		if err != nil {
 			t.Fatal(err)
@@ -890,7 +897,7 @@ func TestKubeChartSELinuxLevelRefuses(t *testing.T) {
 		}
 	}
 	// The nearest values it must accept, without the schema too.
-	for _, level := range []string{"s0:c0,c1", "s0:c1023,c0", "s0:c900,c901", "s0:c99,c100"} {
+	for _, level := range chartGoodSELinuxLevels {
 		t.Run(fmt.Sprintf("accepted/%q", level), func(t *testing.T) {
 			t.Parallel()
 			values := append(slices.Clone(chartK3s), fmt.Sprintf("sandbox.selinuxLevel=%q", level))
@@ -900,5 +907,37 @@ func TestKubeChartSELinuxLevelRefuses(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestKubeConfigSELinuxLevel checks that the runner refuses the levels the
+// chart refuses. It trims the environment like every ARTEX_KUBE_ variable, so
+// surrounding whitespace alone is not an error there.
+func TestKubeConfigSELinuxLevel(t *testing.T) {
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "ARTEX_") {
+			t.Setenv(k, "")
+		}
+	}
+	for _, level := range chartBadSELinuxLevels {
+		t.Setenv("ARTEX_KUBE_SELINUX_LEVEL", level)
+		cfg, err := KubeConfigFromEnv()
+		if trimmed := strings.TrimSpace(level); trimmed != level {
+			t.Setenv("ARTEX_KUBE_SELINUX_LEVEL", trimmed)
+			want, wantErr := KubeConfigFromEnv()
+			if (err == nil) != (wantErr == nil) || cfg.SELinuxLevel != want.SELinuxLevel {
+				t.Errorf("%q: level %q, error %v; trimmed: level %q, error %v", level, cfg.SELinuxLevel, err, want.SELinuxLevel, wantErr)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "ARTEX_KUBE_SELINUX_LEVEL") {
+			t.Errorf("%q: error %v, want one about ARTEX_KUBE_SELINUX_LEVEL", level, err)
+		}
+	}
+	for _, level := range append([]string{""}, chartGoodSELinuxLevels...) {
+		t.Setenv("ARTEX_KUBE_SELINUX_LEVEL", level)
+		if cfg, err := KubeConfigFromEnv(); err != nil || cfg.SELinuxLevel != level {
+			t.Errorf("%q: level %q, error %v", level, cfg.SELinuxLevel, err)
+		}
 	}
 }

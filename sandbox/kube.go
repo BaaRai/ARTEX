@@ -387,6 +387,12 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 		}
 		cfg.PodReadyTimeout = d
 	}
+	if v := cfg.SELinuxLevel; v != "" {
+		m := kubeSELinuxLevelRE.FindStringSubmatch(v)
+		if m == nil || m[1] == m[2] {
+			return KubeConfig{}, fmt.Errorf("ARTEX_KUBE_SELINUX_LEVEL: %q (want s0:cN,cM with N != M in 0..1023)", v)
+		}
+	}
 	switch cfg.ImagePullPolicy {
 	case "", "Always", "IfNotPresent", "Never":
 	default:
@@ -394,6 +400,11 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 	}
 	return cfg, nil
 }
+
+// kubeSELinuxLevelRE matches the MCS levels the chart admits
+// (sandbox.selinuxLevel in deploy/helm/artex): s0 and two categories in
+// c0..c1023, without leading zeros, so equal strings are equal categories.
+var kubeSELinuxLevelRE = regexp.MustCompile(`^s0:(c(?:[0-9]|[1-9][0-9]{1,2}|10[01][0-9]|102[0-3])),(c(?:[0-9]|[1-9][0-9]{1,2}|10[01][0-9]|102[0-3]))$`)
 
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
