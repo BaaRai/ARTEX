@@ -3,6 +3,7 @@ package traffic
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/testnet"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
@@ -36,24 +38,40 @@ func startProxy(t *testing.T, extra ...mproxy.Addon) (*Traffic, *sink, string) {
 	for _, a := range extra {
 		tr.proxy.AddAddon(a)
 	}
-	go func() { _ = tr.Start() }()
+	stopped := make(chan error, 1)
+	go func() { stopped <- tr.Start() }()
 	t.Cleanup(func() {
-		_ = tr.proxy.Close()
-		_ = tr.Close()
+		if err := tr.Close(); err != nil {
+			t.Errorf("close recording proxy: %v", err)
+		}
+		select {
+		case err := <-stopped:
+			if !errors.Is(err, http.ErrServerClosed) {
+				t.Errorf("recording proxy exited unexpectedly: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("recording proxy on %s still running after Close", addr)
+		}
 	})
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		c, err := net.Dial("tcp", addr)
-		if err == nil {
-			c.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("proxy did not listen on %s: %v", addr, err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testnet.WaitListening(t, addr)
 	return tr, s, "http://" + addr
+}
+
+// Replay fixtures in other packages only have access to Traffic.Close.
+// Wait for Start to return before checking that the port can be reused.
+func TestTrafficCloseReleasesRecordingPort(t *testing.T) {
+	var addr string
+	if !t.Run("fixture", func(t *testing.T) {
+		tr, _, _ := startProxy(t)
+		addr = tr.addr
+	}) {
+		return
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("rebind recording port after Traffic.Close: %v", err)
+	}
+	_ = ln.Close()
 }
 
 // proxyClient is a curl-like client: it sends the proxy URL's userinfo as

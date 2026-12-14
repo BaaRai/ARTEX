@@ -165,7 +165,7 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 // can also be used to probe ports. The dial phase is the final enforcement
 // point and also covers DNS rebinding.
 func emailDial(ctx context.Context, addr, host string, implicitTLS bool) (*smtp.Client, error) {
-	d := &net.Dialer{Timeout: emailDialTimeout, Control: blockInternalDial}
+	d := deliveryDialer(addr, emailDialTimeout)
 	var conn net.Conn
 	var err error
 	if implicitTLS {
