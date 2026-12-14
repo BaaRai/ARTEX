@@ -146,3 +146,50 @@ func TestCostLedgerFreshInputPerCall(t *testing.T) {
 		t.Errorf("CellCosts = %+v, want one main cell costing %v", cells, want)
 	}
 }
+
+// Two profiles on one model with different prices are two price groups in
+// SQL; the ledger must still give one line per lane x model (/api/metrics
+// turns each line into a series labelled only by lane and model).
+func TestCostLedgerOneLinePerLaneModel(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	const taskID = "987653"
+	cleanup := func() {
+		_, _ = d.Exec(`DELETE FROM llm_records WHERE task_id=$1`, taskID)
+		_, _ = d.Exec(`DELETE FROM llm_profiles WHERE name IN ('ol-cheap','ol-dear','ol-free')`)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+
+	if _, err := d.Exec(`INSERT INTO llm_profiles(name, format, model, price_input_per_m, price_output_per_m, price_cache_read_per_m, price_cache_write_per_m)
+		VALUES ('ol-cheap', 'anthropic', 'claude-m', 1, 1, 1, 1), ('ol-dear', 'anthropic', 'claude-m', 3, 3, 3, 3)`); err != nil {
+		t.Fatalf("seed priced profiles: %v", err)
+	}
+	if _, err := d.Exec(`INSERT INTO llm_profiles(name, format, model) VALUES ('ol-free', 'anthropic', 'claude-m')`); err != nil {
+		t.Fatalf("seed unpriced profile: %v", err)
+	}
+	// Lane a: both priced profiles. Lane b: one priced, one unpriced.
+	for _, c := range []struct{ lane, profile string }{{"a", "ol-cheap"}, {"a", "ol-dear"}, {"b", "ol-cheap"}, {"b", "ol-free"}} {
+		if _, err := d.Exec(`INSERT INTO llm_records (worker, model, profile_name, task_id, session_id, input_tokens, output_tokens, cache_read, cache_write, status)
+			VALUES ($1, 'claude-m', $2, $3, 'exp1-main', 1000000, 0, 0, 0, 'ok')`, c.lane, c.profile, taskID); err != nil {
+			t.Fatalf("seed record: %v", err)
+		}
+	}
+
+	rows, err := d.CostLedger(context.Background(), taskID, time.Time{})
+	if err != nil {
+		t.Fatalf("CostLedger: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("CostLedger = %+v, want one line per lane x model (2)", rows)
+	}
+	if a := rows[0]; a.Lane != "a" || a.Calls != 2 || a.InputTokens != 2_000_000 || !a.Priced || math.Abs(a.EstCostEur-4) > 1e-9 {
+		t.Errorf("lane a = %+v, want 2 calls, 2M input, priced, 4 EUR", a)
+	}
+	if b := rows[1]; b.Lane != "b" || b.Calls != 2 || b.Priced || b.EstCostEur != 0 {
+		t.Errorf("lane b = %+v, want 2 calls, unpriced at 0 (one call has no price)", b)
+	}
+}
