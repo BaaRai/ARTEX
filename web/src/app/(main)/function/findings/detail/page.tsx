@@ -25,6 +25,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryState } from "@/hooks/use-query-state";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { findingReportMarkdown } from "@/lib/finding-report";
 import { findingReturnHref } from "@/lib/navigation";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingReportState, FindingStatus, Severity } from "@/lib/types";
@@ -155,6 +156,7 @@ function FindingDetailInner() {
   }
 
   const title = finding.name || finding.vulnclass || t("Uncategorized");
+  const report = findingReportMarkdown(finding);
 
   return (
     <Tabs value={tab} onValueChange={setTab} className="flex flex-1 flex-col gap-0">
@@ -251,7 +253,7 @@ function FindingDetailInner() {
               <Card>
                 <CardHeader className="flex-row items-center justify-between">
                   <CardTitle className="text-sm">{t("Detailed report")}</CardTitle>
-                  {finding.report && <CopyButton text={finding.report} successMessage={t("Detailed report copied")} />}
+                  {report && <CopyButton text={report} successMessage={t("Detailed report copied")} />}
                 </CardHeader>
                 <CardContent>
                   {finding.report_stale ? (
@@ -261,12 +263,12 @@ function FindingDetailInner() {
                       </AlertDescription>
                     </Alert>
                   ) : null}
-                  {finding.report ? (
+                  {report ? (
                     <ScrollToEndArea
-                      contentKey={finding.report}
+                      contentKey={report}
                       viewportClassName="max-h-[60vh] rounded-md border bg-muted/20 p-4"
                     >
-                      <Markdown text={finding.report} />
+                      <Markdown text={report} />
                     </ScrollToEndArea>
                   ) : (
                     <p className="text-sm text-muted-foreground">{t("No detailed report yet.")}</p>
