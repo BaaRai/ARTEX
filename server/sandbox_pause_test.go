@@ -133,6 +133,41 @@ func TestSandboxFailurePersistsPauseAndCanResume(t *testing.T) {
 	}
 }
 
+// The OnUnavailable hook New installs persists the pause (the deadline clock
+// stops only for a persisted pause), with the sandbox cause, and marks it for
+// the sandbox watch. A finding-retest sandbox id is not a task: it leaves no
+// engine pause or mark behind.
+func TestSandboxUnavailableHookPersistsPause(t *testing.T) {
+	m, _, task := newSandboxPauseTestTask(t)
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, defaultConcurrencyLimit); err != nil {
+		t.Fatal(err)
+	}
+	prev := agent.CurrentSandboxExecutor()
+	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stub := &stubSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true}}
+	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir(), WithSandbox(stub, sandbox.ModeRequired))
+	run := s.engine.execContextFor(context.Background(), task.ID)
+
+	hook := agent.CurrentSandboxExecutor().OnUnavailable
+	hook(task.ID, sandbox.ErrRunnerUnavailable)
+	if !task.lifecycleSnapshot().Paused || !s.engine.IsPaused(task.ID) {
+		t.Fatalf("runner outage did not persist the pause: lifecycle=%v engine=%v", task.lifecycleSnapshot().Paused, s.engine.IsPaused(task.ID))
+	}
+	if !errors.Is(context.Cause(run), agent.AbortSandboxUnavailable) {
+		t.Fatalf("wrong cause: %v", context.Cause(run))
+	}
+	if _, ok := s.engine.sandboxAutoPausedTasks()[task.ID]; !ok {
+		t.Fatal("sandbox pause not marked for the watch")
+	}
+	hook("retest-7", sandbox.ErrRunnerUnavailable)
+	if _, ok := s.engine.sandboxAutoPausedTasks()["retest-7"]; ok || s.engine.IsPaused("retest-7") {
+		t.Fatal("retest sandbox id left an engine pause or mark")
+	}
+}
+
 func TestSandboxFailureStaysPausedWhenPersistenceFails(t *testing.T) {
 	m, s, task := newSandboxPauseTestTask(t)
 	ctx := s.engine.execContextFor(context.Background(), task.ID)

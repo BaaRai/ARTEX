@@ -244,10 +244,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:   s.sandboxMode,
 			Runner: s.sandboxClient,
-			OnUnavailable: func(taskID string, err error) {
-				log.Printf("[sandbox] runner unavailable for task %s (%v): auto-pausing task (no local fallback; watchdog resumes on recovery)", taskID, err)
-				s.engine.PauseSandboxUnavailable(taskID, agent.AbortPausedByOrchestrator)
-			},
+			// Persisted pause (it stops the task's deadline clock), marked so
+			// the sandbox watch resumes it once the runner recovers.
+			OnUnavailable: s.pauseTaskForSandboxFailure,
 			CaptureCACert: m.ProxyCACert,
 			CaptureToken:  m.ProxyCaptureToken,
 		})

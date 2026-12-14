@@ -121,7 +121,7 @@ func TestSandboxWatchStaysPausedWhileRunnerStillDown(t *testing.T) {
 }
 
 func TestSandboxWatchNeverAutoResumesPersistedPause(t *testing.T) {
-	s, m, _ := newSandboxWatchFixture(t)
+	s, m, stub := newSandboxWatchFixture(t)
 	task, err := m.CreateTask("watch operator pause", "persisted pause wins", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -130,16 +130,47 @@ func TestSandboxWatchNeverAutoResumesPersistedPause(t *testing.T) {
 
 	startTaskRunnerDown(t, s, m, task)
 	// Operator then pauses through the persisted path (user/orchestrator intent).
-	if err := m.ApplyTaskPause(task.ID); err != nil {
+	if _, err := s.applyTaskControl(task, "pause"); err != nil {
 		t.Fatal(err)
 	}
+	// Startup restore (or opening the task) runs Run on the paused task while
+	// the runner is still down: that must not make the pause watch-resumable.
+	stub.mu.Lock()
+	stub.healthEr = sandbox.ErrRunnerUnavailable
+	stub.mu.Unlock()
+	s.engine.Run(s.ctx, task)
+	stub.mu.Lock()
+	stub.healthEr = nil
+	stub.mu.Unlock()
 
 	s.sandboxWatchTick(context.Background())
-	if !s.engine.IsPaused(task.ID) {
+	if !s.engine.IsPaused(task.ID) || !task.lifecycleSnapshot().Paused || s.engine.Started(task.ID) {
 		t.Fatalf("persisted pause was overridden by the watchdog on task %s", task.ID)
 	}
-	if _, ok := s.engine.sandboxAutoPausedTasks()[task.ID]; !ok {
-		t.Fatalf("auto-pause mark dropped for a persisted pause (must survive until manual resume)")
+}
+
+// A runner outage on a running task persists the pause (its deadline clock
+// stops) and the watch lifts it through admission once the runner recovers.
+func TestSandboxWatchResumesPersistedSandboxPause(t *testing.T) {
+	s, m, _ := newSandboxWatchFixture(t)
+	defer restoreConcurrencySetting(t, m)()
+	if err := m.SetConcurrency(false, defaultConcurrencyLimit); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.CreateTask("watch sandbox pause", "persisted outage pause", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+
+	s.engine.Run(s.ctx, task)
+	s.pauseTaskForSandboxFailure(task.ID, sandbox.ErrRunnerUnavailable)
+	if !task.lifecycleSnapshot().Paused {
+		t.Fatal("sandbox pause not persisted")
+	}
+	s.sandboxWatchTick(context.Background())
+	if task.lifecycleSnapshot().Paused || s.engine.IsPaused(task.ID) || !s.engine.Started(task.ID) {
+		t.Fatalf("watch did not resume the outage pause: lifecycle=%v engine=%v", task.lifecycleSnapshot().Paused, s.engine.IsPaused(task.ID))
 	}
 }
 

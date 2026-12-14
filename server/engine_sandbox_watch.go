@@ -27,11 +27,17 @@ const (
 // auto-resumed.
 func (e *Engine) PauseSandboxUnavailable(taskID string, cause error) {
 	e.Pause(taskID, cause)
-	e.markSandboxAutoPaused(taskID)
-	if e.m == nil {
+	var t *Task
+	if e.m != nil {
+		t, _ = e.m.Task(taskID)
+	}
+	// Run also starts persisted-paused tasks (startup restore, opening one in
+	// the UI): that operator pause must not become watch-resumable.
+	if t != nil && t.lifecycleSnapshot().Paused {
 		return
 	}
-	if t, ok := e.m.Task(taskID); ok && t.Store != nil {
+	e.markSandboxAutoPaused(taskID)
+	if t != nil && t.Store != nil {
 		_, _ = t.Store.AppendActivity(db.Activity{
 			Kind:    "system",
 			IsError: true,
@@ -115,10 +121,9 @@ func (s *Server) sandboxWatchTick(ctx context.Context) {
 		case lifecycle.Queued:
 			// The admission queue owns it: FIFO promotion starts it within the
 			// concurrency limit (a later stale mark clears once it runs).
-		case lifecycle.Paused:
-			// Persisted operator/orchestrator pause wins over runner state:
-			// never auto-resume it. Keep the mark so a later manual resume can
-			// still be observed by the watch (it clears when the task runs).
+		// A persisted pause that is still marked is the runner-outage pause
+		// (operator/orchestrator pauses clear the mark): admission lifts it
+		// and credits the paused time back onto the deadline.
 		// Not paused but never started is not stale: an admission ran Run
 		// during the outage and then lifted the pause; the loops need a start.
 		case !s.engine.IsPaused(taskID) && s.engine.Started(taskID):
@@ -154,9 +159,8 @@ func (s *Server) sandboxWatchTick(ctx context.Context) {
 func (s *Server) sandboxWatchAdmit(t *Task) (queued bool, err error) {
 	s.concMu.Lock()
 	defer s.concMu.Unlock()
-	lifecycle := t.lifecycleSnapshot()
-	if _, marked := s.engine.sandboxAutoPausedTasks()[t.ID]; !marked || lifecycle.Paused || lifecycle.Queued {
-		return false, errors.New("paused, queued or resumed meanwhile")
+	if _, marked := s.engine.sandboxAutoPausedTasks()[t.ID]; !marked || t.lifecycleSnapshot().Queued {
+		return false, errors.New("paused by an operator, queued or resumed meanwhile")
 	}
 	return s.admitTaskLocked(t, "resume", false, true)
 }

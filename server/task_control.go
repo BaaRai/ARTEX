@@ -124,6 +124,10 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 			pauseCause = agent.AbortPausedByUser
 		}
 		s.engine.Pause(t.ID, pauseCause)
+		sandboxPause := errors.Is(pauseCause, agent.AbortSandboxUnavailable)
+		if sandboxPause {
+			s.engine.markSandboxAutoPaused(t.ID) // the sandbox watch resumes it on recovery
+		}
 		if err := s.m.ApplyTaskPause(t.ID); err != nil {
 			// A safety pause must remain fail-closed if persistence fails. The
 			// operator can retry pause or explicitly resume after recovery.
@@ -134,6 +138,9 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 				s.cancelTaskChat(t.ID, pauseCause)
 			}
 			return out, err
+		}
+		if !sandboxPause {
+			s.engine.clearSandboxAutoPaused(t.ID) // an operator/orchestrator pause is never auto-resumed
 		}
 		// Main Agent is independently cancellable. Only cancel its current turn
 		// after the persistent pause commits, so a failed control request is fully
