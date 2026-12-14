@@ -39,16 +39,17 @@ type cgEdge struct {
 
 // coldParams are the tunable thresholds (cold-digest §7).
 type coldParams struct {
-	R int // debounce: a node must be continuously inactive ≥R planner rounds (§7 R=6)
-	K int // min block size to fold; K=2 skips only degenerate singletons (§7 K=2)
+	R        int // debounce: a node must be continuously inactive ≥R planner rounds (§7 R=6)
+	K        int // min block size to fold; K=2 skips only degenerate singletons (§7 K=2)
+	MaxBlock int // hard cap on members per block; oversized components are split (0 = unlimited)
 }
 
-func defaultColdParams() coldParams { return coldParams{R: 6, K: 2} }
+func defaultColdParams() coldParams { return coldParams{R: 6, K: 2, MaxBlock: 32} }
 
-// coldGraph is an in-memory adjacency view over real exploration edges. The
-// derived view layer (kind=digest nodes, rel=covers edges) is filtered out at
-// construction so it can never distort causal reachability or grouping (§2/§3).
+// coldGraph is an in-memory adjacency view over real exploration edges.
+// Keep digest coverage separate from the edges used for reachability and grouping.
 type coldGraph struct {
+	covers   map[int64][]int64 // active digest → member IDs
 	nodes    map[int64]cgNode
 	children map[int64][]int64 // From → [To]   (downstream)
 	parents  map[int64][]int64 // To   → [From] (upstream)
@@ -56,6 +57,7 @@ type coldGraph struct {
 
 func newColdGraph(nodes []cgNode, edges []cgEdge) *coldGraph {
 	g := &coldGraph{
+		covers:   map[int64][]int64{},
 		nodes:    make(map[int64]cgNode, len(nodes)),
 		children: map[int64][]int64{},
 		parents:  map[int64][]int64{},
@@ -64,7 +66,10 @@ func newColdGraph(nodes []cgNode, edges []cgEdge) *coldGraph {
 		g.nodes[n.ID] = n
 	}
 	for _, e := range edges {
-		if e.Rel == db.RelCovers { // derived view layer, not exploration causality (§2/§3)
+		if e.Rel == db.RelCovers {
+			if d := g.nodes[e.From]; d.Kind == db.KindDigest && d.State == db.StateDigestActive {
+				g.covers[e.From] = append(g.covers[e.From], e.To)
+			}
 			continue
 		}
 		if _, ok := g.nodes[e.From]; !ok {
@@ -208,7 +213,7 @@ type block struct {
 //	        disturbing any already-formed ≥2 block.
 //
 // Only components of size ≥K survive (§3① skips degenerate singletons).
-func (g *coldGraph) group(set map[int64]bool, p coldParams) []block {
+func (g *coldGraph) group(set map[int64]bool, stamps map[int64]*int64, p coldParams) []block {
 	uf := newUnionFind(set)
 	// rule ①: real cold↔cold edges.
 	for from := range set {
@@ -241,10 +246,22 @@ func (g *coldGraph) group(set map[int64]bool, p coldParams) []block {
 			uf.union(sibs[0], sibs[i])
 		}
 	}
-	// Emit surviving components as blocks, each with its external-parent anchors.
-	comps = uf.components()
+	// Keep existing boundaries local to the current component. As in
+	// CoveredMembers, prefer the oldest digest if coverage overlaps.
+	owner := make(map[int64]int64)
+	for digest, members := range g.covers {
+		for _, m := range members {
+			if old, ok := owner[m]; !ok || digest < old {
+				owner[m] = digest
+			}
+		}
+	}
+	var chunks [][]int64
+	for _, ids := range uf.components() {
+		chunks = append(chunks, splitComponent(ids, stamps, owner, p)...)
+	}
 	var blocks []block
-	for _, ids := range comps {
+	for _, ids := range chunks {
 		if len(ids) < p.K {
 			continue
 		}
@@ -276,6 +293,64 @@ func (g *coldGraph) group(set map[int64]bool, p coldParams) []block {
 	// Deterministic order: by smallest member id.
 	sort.Slice(blocks, func(i, j int) bool { return blocks[i].Members[0] < blocks[j].Members[0] })
 	return blocks
+}
+
+// Preserve large existing blocks when members leave. Within an oversized
+// component, only repack small fragments and newly eligible members.
+func splitComponent(ids []int64, stamps map[int64]*int64, owner map[int64]int64, p coldParams) [][]int64 {
+	if p.MaxBlock <= 0 || len(ids) <= p.MaxBlock {
+		return [][]int64{ids}
+	}
+	round := func(id int64) int64 {
+		if stamp := stamps[id]; stamp != nil {
+			return *stamp
+		}
+		return 0
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := ids[i], ids[j]
+		if x, y := round(a), round(b); x != y {
+			return x < y
+		}
+		return a < b
+	})
+	// Two blocks over half full cannot merge. Keep their boundaries so a
+	// revival at the front cannot shift all the following blocks by one.
+	previous := map[int64][]int64{}
+	for _, id := range ids {
+		if d, ok := owner[id]; ok {
+			previous[d] = append(previous[d], id)
+		}
+	}
+	var chunks [][]int64
+	rest := ids[:0]
+	for _, id := range ids {
+		part := previous[owner[id]]
+		if len(part) <= p.MaxBlock/2 || len(part) > p.MaxBlock {
+			rest = append(rest, id)
+		} else if id == part[0] {
+			chunks = append(chunks, part)
+		}
+	}
+	if len(rest) == 0 {
+		return chunks
+	}
+	if len(rest) < p.K && len(chunks) > 0 {
+		// Only reopen the last block to avoid stranding a lone arrival.
+		last := len(chunks) - 1
+		rest = append(chunks[last], rest...)
+		chunks = chunks[:last]
+	}
+	ids = rest
+	for len(ids) > p.MaxBlock {
+		n := p.MaxBlock
+		if len(ids)-n < p.K { // share a short tail with the last full block
+			n = (len(ids) + 1) / 2
+		}
+		chunks = append(chunks, ids[:n:n])
+		ids = ids[n:]
+	}
+	return append(chunks, ids)
 }
 
 // blockSignature is the change-detection key (§5.3): a hash over the sorted
