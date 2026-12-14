@@ -2382,10 +2382,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     ssrfVerificationURL = String(b.url ?? "");
     return { url: ssrfVerificationURL };
   }
-  if (path === "/settings" && m === "GET") return D.settings;
-  if (path === "/settings" && m === "PUT") return { ...D.settings, ...b };
+  if (path === "/settings" && m === "GET") return mockSettings();
+  if (path === "/settings" && m === "PUT") return mockSettings(b);
   if (path === "/settings/web-search/test") return { ok: true, count: 5, backend: D.settings.web_search_backend };
   if (path === "/settings/global-proxy/test") return { ok: true, latency_ms: 120, ip: "203.0.113.7" };
+  if (seg[0] === "proxy-pool") return mockProxyPool(m, seg, b);
   if (path === "/settings/python/detect") return { python_interpreter: "/usr/bin/python3" };
   if (path === "/chat")
     return {
@@ -2671,3 +2672,85 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 }
 
 let ssrfVerificationURL = "";
+
+// Proxy pool (#545), in memory. Like the server, it never returns an address.
+type MockPoolEntry = import("@/lib/types").ProxyPoolEntry;
+const mockPool: MockPoolEntry[] = [];
+let mockPoolNextID = 1;
+let mockGlobalProxySet = false;
+let mockCheckURLSet = false;
+
+// Settings with the pool's view, masked like the server's: a global proxy saved
+// here deactivates the pool, and a masked value sent back keeps the stored one.
+function mockSettings(patch?: Record<string, unknown>): unknown {
+  const masked = (v: unknown) =>
+    String(v ?? "")
+      .trim()
+      .startsWith("__masked__");
+  if (patch && "global_proxy" in patch && !masked(patch.global_proxy)) {
+    mockGlobalProxySet = String(patch.global_proxy ?? "").trim() !== "";
+    for (const x of mockPool) x.active = false;
+  }
+  if (patch && "proxy_check_url" in patch && !masked(patch.proxy_check_url)) {
+    mockCheckURLSet = String(patch.proxy_check_url ?? "").trim() !== "";
+  }
+  const active = mockPool.find((x) => x.active);
+  const { global_proxy: _gp, proxy_check_url: _cu, ...rest } = patch ?? {};
+  return {
+    ...D.settings,
+    ...rest,
+    global_proxy: mockGlobalProxySet || active ? "__masked__" : "",
+    global_proxy_pool_entry: active ? { id: active.id, label: active.label } : null,
+    proxy_check_url: mockCheckURLSet ? "__masked__" : "",
+    proxy_check_url_set: mockCheckURLSet,
+  };
+}
+
+function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): unknown {
+  const now = new Date().toISOString();
+  if (seg.length === 1 && m === "GET") return structuredClone({ entries: mockPool });
+  if (seg.length === 1 && m === "POST") {
+    const e: MockPoolEntry = {
+      id: mockPoolNextID++,
+      label: String(b.label ?? "").trim(),
+      address: "__masked__",
+      address_set: true,
+      enabled: b.enabled !== false,
+      active: false,
+      egress_ip: null,
+      last_check_at: null,
+      last_check_ok: null,
+      created_at: now,
+      updated_at: now,
+    };
+    mockPool.push(e);
+    return structuredClone(e);
+  }
+  const e = mockPool.find((x) => x.id === Number(seg[1]));
+  if (!e) throw new Error("proxy pool entry not found");
+  const applied = { saved: true, recorder: "ok", browser_sync: "skipped", agents: "ok" } as const;
+  if (seg.length === 2 && m === "PATCH") {
+    if (b.enabled === false && e.active) throw new Error("the active proxy pool entry cannot be disabled or deleted");
+    if (typeof b.label === "string") e.label = b.label.trim();
+    if (typeof b.enabled === "boolean") e.enabled = b.enabled;
+    e.updated_at = now;
+    return structuredClone(typeof b.address === "string" && e.active ? { ...e, applied } : e);
+  }
+  if (seg.length === 2 && m === "DELETE") {
+    if (e.active) throw new Error("the active proxy pool entry cannot be disabled or deleted");
+    mockPool.splice(mockPool.indexOf(e), 1);
+    return { deleted: e.id };
+  }
+  if (seg[2] === "activate" && m === "POST") {
+    if (!e.enabled) throw new Error("a disabled proxy pool entry cannot be activated");
+    for (const x of mockPool) x.active = x === e;
+    mockGlobalProxySet = true;
+    return structuredClone({ ...e, applied });
+  }
+  if (seg[2] === "check" && m === "POST") {
+    e.last_check_at = now;
+    e.last_check_ok = true;
+    return structuredClone({ ...e, check: { ok: true, mode: "reachability", handshake: "socks5", latency_ms: 85 } });
+  }
+  throw new Error("mock: unsupported proxy pool route");
+}
