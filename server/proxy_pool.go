@@ -35,6 +35,8 @@ type proxyPoolDTO struct {
 	// Applied reports how the global proxy was applied, when the call
 	// changed it (activation, or a new address on the active entry).
 	Applied *globalProxyApply `json:"applied,omitempty"`
+	// Check is the result of POST /api/proxy-pool/{id}/check.
+	Check *proxyCheckResult `json:"check,omitempty"`
 }
 
 func proxyPoolEntryDTO(e db.ProxyPoolEntry) proxyPoolDTO {
@@ -62,7 +64,8 @@ func proxyPoolWriteErr(w http.ResponseWriter, err error) {
 		writeErr(w, 404, "proxy pool entry not found")
 	case errors.Is(err, db.ErrProxyPoolInvalid), errors.Is(err, db.ErrProxyPoolLimit):
 		writeErr(w, 400, err.Error())
-	case errors.Is(err, db.ErrProxyPoolDuplicate), errors.Is(err, db.ErrProxyPoolActive), errors.Is(err, db.ErrProxyPoolDisabled):
+	case errors.Is(err, db.ErrProxyPoolDuplicate), errors.Is(err, db.ErrProxyPoolActive), errors.Is(err, db.ErrProxyPoolDisabled),
+		errors.Is(err, db.ErrProxyPoolMoved):
 		writeErr(w, 409, err.Error())
 	default:
 		proxyPoolStoreErr(w, err)
