@@ -380,11 +380,11 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	if _, ok := requestPrincipal(r); !ok {
+		writeErr(w, 401, "Unauthorized")
 		return
 	}
+	tok := extractToken(r) // checked again on every event and keep-alive
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
 		writeErr(w, 404, "task not found")

@@ -226,7 +226,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	var filter db.FindingFilter
 	switch scope {
 	case "selected":
-		for _, part := range strings.Split(q.Get("ids"), ",") {
+		for part := range strings.SplitSeq(q.Get("ids"), ",") {
 			part = strings.TrimSpace(part)
 			if part == "" {
 				continue

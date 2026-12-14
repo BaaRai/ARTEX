@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -35,6 +37,7 @@ func (s *Server) settingsPayload() map[string]any {
 	// entrada nomeada no /api/settings.
 	globalProxy, poolEntry := s.globalProxyView()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
+	proxyCheckURL, _, _ := s.m.pg.GetSetting(settingProxyCheckURL)
 	concOn, concLimit := s.m.ConcurrencyLimit()
 	if concLimit == 0 {
 		concLimit = defaultConcurrencyLimit // when off, still echo a sane default to the UI
@@ -42,6 +45,7 @@ func (s *Server) settingsPayload() map[string]any {
 	limits := notifyLimits(s.m.pg)
 	return map[string]any{
 		"traffic_capture":          s.m.TrafficEnabled(),
+		"traffic_retention_days":   trafficRetentionDays(s.m.pg),
 		"agent_traffic_binding":    s.m.pg.GetBool(settingAgentTrafficBinding, false),
 		"triage_profile_id":        s.triageProfileID(),
 		"triage_min_confidence":    s.triageMinConfidence(),
@@ -56,6 +60,8 @@ func (s *Server) settingsPayload() map[string]any {
 		"global_proxy":             maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
 		"global_proxy_set":         globalProxy != "",
 		"global_proxy_pool_entry":  poolEntry,                   // {id,label} da entrada ativa do pool; null quando setado na mão
+		"proxy_check_url":          maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
+		"proxy_check_url_set":      proxyCheckURL != "",
 		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
 		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
 		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
@@ -125,7 +131,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TrafficCapture      *bool `json:"traffic_capture"`
 		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
-		LLMRecord           *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
+		// Traffic retention window in days; 0 keeps recorded traffic forever.
+		TrafficRetentionDays *int  `json:"traffic_retention_days"`
+		LLMRecord            *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
 		// key is optional even when its backend is selected: empty uses the keyless public endpoint.
@@ -136,6 +144,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		KeenableKey      *string `json:"keenable_search_api_key"`
 		WebSearchProxy   *string `json:"web_search_proxy"`   // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
 		GlobalProxy      *string `json:"global_proxy"`       // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
+		ProxyCheckURL    *string `json:"proxy_check_url"`    // echo URL for the pool health check (http/https); null or masked = keep, "" = clear
 		PythonInterp     *string `json:"python_interpreter"` // python interpreter path for the custom script tool
 		Workers          *int    `json:"workers"`            // number of concurrent worker agents (>0); applies to tasks started afterwards
 		// task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the cap queue and start automatically as slots free up.
@@ -160,19 +169,31 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		NoaCompaction *bool `json:"noa_compaction"`
 		// Onda 3.1: goal-met Reason-pass oracle confirmation before done (default ON); read per verdict, no rebuild.
 		GoalOracle *bool `json:"goal_oracle"`
-		// Vulnerability IM push global settings. The delivery engine re-reads all three every round, so changes
-		// take effect immediately with no agent rebuild or restart.
-		NotifyEnabled    *bool   `json:"notify_enabled"`
-		NotifyBaseURL    *string `json:"notify_public_base_url"`
-		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
-		// Render limits of IM messages: summary characters (0-4000) and asset names listed (0-50); 0 = no truncation.
-		NotifySummaryMaxRunes *int `json:"notify_summary_max_runes"`
-		NotifyAssetsMaxShown  *int `json:"notify_assets_max_shown"`
+		notifySettingsPatch
 		// Target noise profile: off|quiet|balanced|aggressive; null = unchanged. Applies to the next request, no agent rebuild.
 		NoiseProfile *string `json:"noise_profile"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	// The echo URL is masked in GET: echoing the placeholder keeps it. It is
+	// validated before any field is written, so a bad value changes nothing.
+	req.ProxyCheckURL = keepIfMasked(req.ProxyCheckURL)
+	var proxyCheckURL string
+	if req.ProxyCheckURL != nil {
+		u, err := validateProxyCheckURL(*req.ProxyCheckURL)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if u != nil {
+			proxyCheckURL = u.String()
+		}
+	}
+	notifications, err := req.notifySettingsPatch.values()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	// Validated before any other field is written, so a bad value changes nothing.
@@ -212,6 +233,16 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// A masked placeholder echoed back keeps the stored secret, like null.
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)
 	req.WebSearchProxy, req.GlobalProxy = keepIfMasked(req.WebSearchProxy), keepIfMasked(req.GlobalProxy)
+	if req.TrafficRetentionDays != nil {
+		if *req.TrafficRetentionDays < 0 || *req.TrafficRetentionDays > maxTrafficRetentionDays {
+			writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))
+			return
+		}
+		if err := s.m.pg.SetSetting(settingTrafficRetentionDays, strconv.Itoa(*req.TrafficRetentionDays)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
 	if req.ConstraintsInjectPlanner != nil {
 		if err := s.m.pg.SetBool(settingConstraintsInjectPlanner, *req.ConstraintsInjectPlanner); err != nil {
 			writeErr(w, 500, err.Error())
@@ -247,28 +278,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if req.GoalOracle != nil {
 		// Read per completion verdict: toggling applies to the next done-candidate round, no rebuild.
 		if err := s.m.SetGoalOracle(*req.GoalOracle); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	// Push global settings: the delivery engine re-reads them every round, so they take effect immediately without a restart.
-	// Notify group: validated as a whole (notifySettingsPatch.values) before any
-	// of it is written, so a rejected patch changes nothing. The shared validator
-	// also enforces what the old inline prefix check missed (a host is required).
-	notifyPatch := notifySettingsPatch{
-		Enabled:           req.NotifyEnabled,
-		PublicBaseURL:     req.NotifyBaseURL,
-		DigestIntervalMin: req.NotifyDigestMins,
-		SummaryMaxRunes:   req.NotifySummaryMaxRunes,
-		AssetsMaxShown:    req.NotifyAssetsMaxShown,
-	}
-	if notifyValues, notifyErr := notifyPatch.values(); notifyErr != nil {
-		writeErr(w, 400, notifyErr.Error())
-		return
-	} else if len(notifyValues) > 0 {
-		// One statement for the whole group: a trigger abort (or any write error)
-		// rolls back every key in the patch, so a rejected PUT changes nothing.
-		if err := s.m.pg.SetSettingsAtomic(r.Context(), notifyValues); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -345,10 +354,28 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		changed = true
 	}
+	if req.ProxyCheckURL != nil {
+		// Read per check, so no rebuild: it only changes what the next check
+		// fetches. The store error is logged, not returned: it is about a
+		// secret setting.
+		if err := s.m.pg.SetSetting(settingProxyCheckURL, proxyCheckURL); err != nil {
+			log.Printf("[settings] proxy check URL not saved: %v", err)
+			writeErr(w, 500, "the proxy check URL could not be saved")
+			return
+		}
+	}
 	if req.GlobalProxy != nil {
-		// Validation failure (bad scheme/host) is a client error, not a 500.
+		// Validation failure (bad scheme/host) is a client error; a failure to
+		// save or apply a valid value is not.
+		if v := strings.TrimSpace(*req.GlobalProxy); v != "" {
+			if _, err := traffic.ValidateProxyURL(v); err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+		}
 		if err := s.m.SetGlobalProxy(*req.GlobalProxy); err != nil {
-			writeErr(w, 400, err.Error())
+			log.Printf("[settings] global proxy not saved or applied: %v", err)
+			writeErr(w, 500, "the global proxy could not be saved or applied")
 			return
 		}
 		changed = true // capture-off egress is baked into agents at build time → rebuild
@@ -379,6 +406,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	if err := s.m.pg.SetSettingsAtomic(r.Context(), notifications); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
 	}
 	writeJSON(w, 200, s.settingsPayload())
 }

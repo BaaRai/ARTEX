@@ -66,6 +66,11 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "api_key required")
 		return
 	}
+	// Same endpoint and proxy guard as a saved profile (checkModelRoute).
+	if err := s.checkModelRoute(r.Context(), cfg); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	// Valida o que VAI ser salvo, incluindo as override de afinidade que esta
 	// request legacy não sabe expressar: o perfil as carrega e o runtime tem que
 	// rodar exatamente com o que foi persistido (era o que o prepareLegacyLLMProfile
@@ -195,6 +200,10 @@ func (s *Server) invalidateProfileAgents() {
 	s.profChatAgents = map[int64]*agent.ChatAgent{}
 	s.profMu.Unlock()
 	s.provCache.invalidate()
+	s.provCacheMu.Lock()
+	s.provCacheGen++
+	s.provByProfile = map[int64]*provEntry{}
+	s.provCacheMu.Unlock()
 	s.invalidateTaskAgents()
 	// A profile rebuild (save/activate/delete, or an agent re-binding) may change the
 	// credentials behind an exhausted binding — fresh credentials mean fresh quota — so

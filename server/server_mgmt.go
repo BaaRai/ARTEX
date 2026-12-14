@@ -529,7 +529,7 @@ func (b *bodyLimitWriter) Unwrap() http.ResponseWriter { return b.ResponseWriter
 type sameOriginModelRedirects struct{ guard *modelURLGuard }
 
 func (p sameOriginModelRedirects) CheckRedirect(req *http.Request, via []*http.Request) error {
-	if origin := via[0].URL; !strings.EqualFold(req.URL.Host, origin.Host) {
+	if origin := via[0].URL; !strings.EqualFold(req.URL.Scheme, origin.Scheme) || !strings.EqualFold(req.URL.Host, origin.Host) {
 		return http.ErrUseLastResponse
 	}
 	return p.guard.CheckRedirect(req, via)
