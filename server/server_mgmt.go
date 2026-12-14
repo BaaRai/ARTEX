@@ -2165,6 +2165,18 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p := body.LLMProfile
 	p.APIKey = body.APIKey
+	if p.Format == string(agent.FormatChatGPT) {
+		if strings.TrimSpace(body.APIKey) != "" {
+			writeErr(w, http.StatusBadRequest, "ChatGPT OAuth profiles do not accept API keys")
+			return
+		}
+		// These fields are not part of the OAuth profile format. Clear them
+		// before route validation and persistence so a copied OpenAI profile
+		// cannot carry an endpoint, proxy, or header into ChatGPT.
+		p.APIKey, p.BaseURL, p.Proxy = "", "", ""
+		p.APIKeyHint = ""
+		p.CustomHeaders, p.ClearCustomHeaders = "", true
+	}
 	var stored *db.LLMProfile
 	if p.ID != 0 {
 		var err error
@@ -2177,6 +2189,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 404, "LLM profile not found")
 			return
 		}
+	}
+	if p.Format == string(agent.FormatChatGPT) && stored != nil && stored.Format != p.Format && stored.IsDefault {
+		writeErr(w, http.StatusConflict, "Create a separate ChatGPT profile and connect before activating it")
+		return
 	}
 	key, opts, affinityErr := resolveAffinityInput(affinityInput{body.SessionHeaderKey, body.SessionHeaderMode, body.SessionRecoveryMode, body.PromptCacheKeyMode}, stored)
 	if affinityErr != nil {
@@ -2411,6 +2427,36 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	if profile, err := pg.ProfileByID(body.ID); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	} else if profile == nil {
+		writeErr(w, http.StatusNotFound, "LLM profile not found")
+		return
+	} else if profile.Format == string(agent.FormatChatGPT) {
+		if s.chatgpt == nil {
+			writeErr(w, http.StatusServiceUnavailable, agent.ErrChatGPTUnavailable.Error())
+			return
+		}
+		cfg := s.chatgpt.Config()
+		if !cfg.Enabled {
+			writeErr(w, http.StatusConflict, "ChatGPT provider support is disabled")
+			return
+		}
+		if !cfg.AllowProfileSelect {
+			writeErr(w, http.StatusConflict, "ChatGPT profile selection is disabled by configuration")
+			return
+		}
+		status, statusErr := s.chatgpt.Status(r.Context())
+		if statusErr != nil || status.State != "connected" {
+			message := "connect ChatGPT before activating this profile"
+			if status.Error != "" {
+				message += ": " + status.Error
+			}
+			writeErr(w, http.StatusConflict, message)
+			return
+		}
 	}
 	if err := pg.SetActiveProfile(body.ID); err != nil {
 		writeErr(w, 500, err.Error())

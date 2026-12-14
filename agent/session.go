@@ -26,6 +26,9 @@ func newSession(opts agentcore.Options) *agentcore.Session {
 	if SandboxRequired() || !hasShellTool(opts.Tools) {
 		opts.DisableBackgroundTasks = true
 	}
+	if opts.Provider != nil {
+		opts.Provider = &chatGPTHandlerProvider{inner: opts.Provider, handler: chatGPTToolDispatcher(opts)}
+	}
 	return agentcore.NewSession(opts)
 }
 

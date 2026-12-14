@@ -77,6 +77,16 @@ services:
       ARTEX_LLM_PROXY: ${ARTEX_LLM_PROXY:-}
       # Exact host:port list the model-list fetch may reach on private addresses (e.g. host.docker.internal:11434 for Ollama).
       ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-}
+      # Experimental/test-only ChatGPT OAuth; credentials stay in the mounted
+      # Codex directory and are never exposed as an ARTEX API key.
+      ARTEX_CHATGPT_ENABLED: ${ARTEX_CHATGPT_ENABLED:-false}
+      ARTEX_CHATGPT_APP_SERVER: ${ARTEX_CHATGPT_APP_SERVER:-/opt/chatgpt-bin/codex}
+      ARTEX_CHATGPT_APP_SERVER_VERSION: ${ARTEX_CHATGPT_APP_SERVER_VERSION:-0.177.4}
+      ARTEX_CHATGPT_CREDENTIAL_DIR: ${ARTEX_CHATGPT_CREDENTIAL_DIR:-/app/codex}
+      ARTEX_CHATGPT_WORKING_DIR: ${ARTEX_CHATGPT_WORKING_DIR:-/app/chatgpt-work}
+      ARTEX_CHATGPT_MODEL: ${ARTEX_CHATGPT_MODEL:-gpt-6.1-sol}
+      ARTEX_CHATGPT_MAX_CONCURRENT_TURNS: ${ARTEX_CHATGPT_MAX_CONCURRENT_TURNS:-1}
+      ARTEX_CHATGPT_ALLOW_SELECTION: ${ARTEX_CHATGPT_ALLOW_SELECTION:-false}
       ARTEX_NOTIFY_PRIVATE_ENDPOINTS: ${ARTEX_NOTIFY_PRIVATE_ENDPOINTS:-}
       ARTEX_ADB_ENDPOINTS: ${ARTEX_ADB_ENDPOINTS:-}
       ARTEX_JWT_KEY_DIR: /app/keys
@@ -119,6 +129,13 @@ services:
       # JWT signing key and secret key (jwt.key, secret.key), kept out of data/, which the file manager browses.
       # Persisting it keeps users signed in across container rebuilds.
       - ./keys:/app/keys
+      # Keep OAuth credentials outside the file manager and task workspace.
+      - chatgpt-credentials:/app/codex
+      - type: tmpfs
+        target: /app/chatgpt-work
+        read_only: true
+      # Use an empty volume unless the operator supplies a Codex binary directory.
+      - "${ARTEX_CHATGPT_BIN_DIR:-chatgpt-bin}:/opt/chatgpt-bin:ro"
       # Mount skills/ from the project root into the container (overriding the image's built-in /app/skills);
       # skill changes require no image rebuild — the container reads the host copy.
       - ./skills:/app/skills
@@ -226,3 +243,5 @@ networks:
 
 volumes:
   pgdata:
+  chatgpt-credentials:
+  chatgpt-bin:

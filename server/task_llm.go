@@ -391,6 +391,12 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 			resetLLMFailStreak(taskID, selection.profileID)
 			return msg, sr, total, nil
 		}
+		// ChatGPT OAuth is deliberately fail-closed. An expired login, an
+		// unavailable App Server, or a usage limit must never rotate to an API-key
+		// profile behind the operator's back.
+		if agent.IsChatGPTError(callErr) {
+			return llm.Message{}, "", total, callErr
+		}
 		// Non-quota failures on a chain profile escalate after a consecutive
 		// streak (#99): same advance path as quota exhaust, truthful reason.
 		if selection.profileID != 0 && !isQuotaExhaustedError(callErr) && ctx.Err() == nil {
@@ -531,6 +537,10 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 						return
 					}
 				}
+				return
+			}
+			if agent.IsChatGPTError(streamErr) {
+				yield(llm.StreamEvent{}, streamErr)
 				return
 			}
 			// Non-quota failures on a chain profile escalate after a consecutive
