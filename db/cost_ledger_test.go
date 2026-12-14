@@ -10,7 +10,7 @@ import (
 // TestCostLedgerGroupsAndPrices pins the ledger SQL shape: grouping by lane x
 // model, the since filter, the LEFT JOIN pricing semantics (profile missing or
 // without all four prices -> unpriced row at zero cost, never NaN) and the
-// exact USD math (tokens/1e6 * price per bucket, input minus its cached share).
+// exact EUR math (tokens/1e6 * price per bucket, input minus its cached share).
 func TestCostLedgerGroupsAndPrices(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
@@ -58,7 +58,7 @@ func TestCostLedgerGroupsAndPrices(t *testing.T) {
 				found = true
 				if r.Calls != want.Calls || r.InputTokens != want.InputTokens ||
 					r.OutputTokens != want.OutputTokens || r.CacheRead != want.CacheRead || r.CacheWrite != want.CacheWrite ||
-					r.Priced != want.Priced || math.Abs(r.EstCostUSD-want.EstCostUSD) > 1e-9 {
+					r.Priced != want.Priced || math.Abs(r.EstCostEur-want.EstCostEur) > 1e-9 {
 					t.Errorf("row(%s,%s) = %+v, want %+v", lane, model, r, want)
 				}
 				return
@@ -77,7 +77,7 @@ func TestCostLedgerGroupsAndPrices(t *testing.T) {
 	if len(rows) != 3 {
 		t.Fatalf("rows = %d, want 3 (%+v)", len(rows), rows)
 	}
-	checkRow(rows, "worker", "claude-x", CostRow{Calls: 1, InputTokens: 1_000_000, OutputTokens: 500_000, Priced: true, EstCostUSD: 0.30 + 0.60})
+	checkRow(rows, "worker", "claude-x", CostRow{Calls: 1, InputTokens: 1_000_000, OutputTokens: 500_000, Priced: true, EstCostEur: 0.30 + 0.60})
 	checkRow(rows, "planner", "gpt-y", CostRow{Calls: 1, InputTokens: 1_000_000, OutputTokens: 1_000_000, Priced: false})
 	checkRow(rows, "planner", "gpt-z", CostRow{Calls: 1, InputTokens: 999_999, Priced: false})
 
@@ -89,7 +89,7 @@ func TestCostLedgerGroupsAndPrices(t *testing.T) {
 	// input_tokens already includes the 150k cached tokens: only the fresh
 	// 2.85M bill at the input price, the cached ones at their own prices.
 	wantFull := 2_850_000/1e6*0.30 + 1_500_000/1e6*1.20 + 100_000/1e6*0.006 + 50_000/1e6*0.375
-	checkRow(full, "worker", "claude-x", CostRow{Calls: 2, InputTokens: 3_000_000, OutputTokens: 1_500_000, CacheRead: 100_000, CacheWrite: 50_000, Priced: true, EstCostUSD: wantFull})
+	checkRow(full, "worker", "claude-x", CostRow{Calls: 2, InputTokens: 3_000_000, OutputTokens: 1_500_000, CacheRead: 100_000, CacheWrite: 50_000, Priced: true, EstCostEur: wantFull})
 
 	// Another task is invisible.
 	other, err := d.CostLedger(context.Background(), "cost-ledger-other", time.Time{})

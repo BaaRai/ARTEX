@@ -11,7 +11,7 @@ import (
 
 // cells serves GET /api/tasks/{id}/cells?format=json|md: the per-cell token
 // and cost report for one task (onda 2.3). json returns {"cells":[...]} in
-// db order (cell name asc); md renders one table sorted by est_cost_usd DESC
+// db order (cell name asc); md renders one table sorted by est_cost_eur DESC
 // (ties by cell name) so the most expensive unit of work is what an operator
 // sees first. format defaults to json; anything else is a client error.
 func (s *Server) cells(w http.ResponseWriter, r *http.Request) {
@@ -56,18 +56,18 @@ func (s *Server) cells(w http.ResponseWriter, r *http.Request) {
 func renderCellsMD(rows []db.CellRow) []string {
 	sorted := append([]db.CellRow(nil), rows...)
 	sort.Slice(sorted, func(i, j int) bool {
-		if sorted[i].EstCostUSD != sorted[j].EstCostUSD {
-			return sorted[i].EstCostUSD > sorted[j].EstCostUSD
+		if sorted[i].EstCostEur != sorted[j].EstCostEur {
+			return sorted[i].EstCostEur > sorted[j].EstCostEur
 		}
 		return sorted[i].Cell < sorted[j].Cell
 	})
 	lines := []string{
-		"| cell | calls | input_tokens | output_tokens | cache_read | cache_write | est_cost_usd | findings |",
+		"| cell | calls | input_tokens | output_tokens | cache_read | cache_write | est_cost_eur | findings |",
 		"|---|---|---|---|---|---|---|---|",
 	}
 	for _, r := range sorted {
 		lines = append(lines, fmt.Sprintf("| %s | %d | %d | %d | %d | %d | %.6f | %d |",
-			r.Cell, r.Calls, r.InputTokens, r.OutputTokens, r.CacheRead, r.CacheWrite, r.EstCostUSD, r.Findings))
+			r.Cell, r.Calls, r.InputTokens, r.OutputTokens, r.CacheRead, r.CacheWrite, r.EstCostEur, r.Findings))
 	}
 	return lines
 }

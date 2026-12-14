@@ -48,7 +48,7 @@ func TestCostLedgerPricesByServedModel(t *testing.T) {
 			t.Fatalf("seed record: %v", err)
 		}
 	}
-	// Phantom case: opus requested/profile, SONNET served → must bill $3/M+$15/M.
+	// Phantom case: opus requested/profile, SONNET served → must bill 3/M + 15/M (EUR).
 	seed("claude-hi", "cs-hi", "claude-lo", 2_000_000, 1_000_000) // want 6+15 = 21.00
 	// Stamped-equal and unstamped rows keep pricing at the requested profile.
 	seed("claude-hi", "cs-hi", nil, 1_000_000, 0) // want 15.00 at claude-hi rates
@@ -66,10 +66,10 @@ func TestCostLedgerPricesByServedModel(t *testing.T) {
 			hiRow = &rows[i]
 		}
 	}
-	if loRow == nil || !loRow.Priced || math.Abs(loRow.EstCostUSD-21.00) > 1e-9 || loRow.Calls != 1 {
+	if loRow == nil || !loRow.Priced || math.Abs(loRow.EstCostEur-21.00) > 1e-9 || loRow.Calls != 1 {
 		t.Errorf("served=lo row = %+v, want priced 21.00 (sonnet rates on 2M/1M)", loRow)
 	}
-	if hiRow == nil || !hiRow.Priced || math.Abs(hiRow.EstCostUSD-15.00) > 1e-9 || hiRow.Calls != 1 {
+	if hiRow == nil || !hiRow.Priced || math.Abs(hiRow.EstCostEur-15.00) > 1e-9 || hiRow.Calls != 1 {
 		t.Errorf("unstamped row = %+v, want priced 15.00 at requested profile", hiRow)
 	}
 }
@@ -118,11 +118,11 @@ func TestCostLedgerPricesByCallingProfile(t *testing.T) {
 	for _, r := range rows {
 		switch r.Lane {
 		case "worker":
-			if !r.Priced || math.Abs(r.EstCostUSD-18) > 1e-9 {
+			if !r.Priced || math.Abs(r.EstCostEur-18) > 1e-9 {
 				t.Errorf("worker row = %+v, want priced 18 at the calling profile's rates", r)
 			}
 		case "planner":
-			if r.Priced || r.EstCostUSD != 0 {
+			if r.Priced || r.EstCostEur != 0 {
 				t.Errorf("planner row = %+v, want unpriced (all-zero prices)", r)
 			}
 		}
@@ -135,7 +135,7 @@ func TestCostLedgerPricesByCallingProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range cells {
-		if c.Cell == "worker" && math.Abs(c.EstCostUSD-18) > 1e-9 {
+		if c.Cell == "worker" && math.Abs(c.EstCostEur-18) > 1e-9 {
 			t.Errorf("worker cell = %+v, want 18 at the calling profile's rates", c)
 		}
 	}
