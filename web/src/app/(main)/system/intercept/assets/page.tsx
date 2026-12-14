@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BanIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -197,7 +198,11 @@ export default function AssetInterceptPage() {
 
       <Card>
         <CardContent className="p-0">
-          {loading ? (
+          {!rulesRead.seen && rulesQuery.isError ? (
+            <div className="p-6">
+              <ReadErrorNotice error={rulesQuery.error} onRetry={reload} />
+            </div>
+          ) : loading ? (
             <p className="p-6 text-sm text-muted-foreground">{t("Loading…")}</p>
           ) : rules.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
