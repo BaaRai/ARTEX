@@ -19,9 +19,12 @@ import (
 // panel itself, on its own ticker next to the scheduler, and the SQL mirrors
 // what the automation did by hand on 2026-12-06:
 //
-//   - llm_records: metadata-only rows (every payload column NULL) older than
-//     ARTEX_RETENTION_LLM_DAYS (default 14) — the TOAST bodies are gone with
-//     the rows, which is where the 6GB actually lived;
+//   - llm_records: rows older than ARTEX_RETENTION_LLM_DAYS (default 14),
+//     bodies included — the TOAST bodies are gone with the rows, which is
+//     where the 6GB actually lived. The recorder writes a row only with its
+//     bodies, so a metadata-only filter never matched anything. Rows of a
+//     live task (any status but done/timeout) survive, like its activity;
+//     token metering stays in llm_usage, which this job does not touch;
 //   - intercept_pending: decided rows (anything but 'pending') older than
 //     ARTEX_RETENTION_INTERCEPT_DAYS (default 30);
 //   - transcripts: conv-*.jsonl untouched for ARTEX_RETENTION_TRANSCRIPT_DAYS
@@ -129,11 +132,13 @@ func (r *Retention) PruneOnce(ctx context.Context) (map[string]int, error) {
 	// quiet about how many rows went.
 	deletedSource := false
 	if r.llmDays > 0 {
+		// Lifecycle-aware like activity: a task that can still run keeps its calls.
 		res, err := r.pg.ExecContext(ctx, `
-DELETE FROM llm_records
-WHERE ts < NOW() - ($1 || ' days')::interval
-  AND raw_request IS NULL AND raw_response IS NULL
-  AND request_body IS NULL AND response_body IS NULL`, strconv.Itoa(r.llmDays))
+DELETE FROM llm_records lr
+WHERE lr.ts < NOW() - ($1 || ' days')::interval
+  AND NOT EXISTS (
+        SELECT 1 FROM tasks t
+        WHERE t.id::text = lr.task_id AND t.status NOT IN ('done','timeout'))`, strconv.Itoa(r.llmDays))
 		if err != nil {
 			return out, fmt.Errorf("llm_records: %w", err)
 		}

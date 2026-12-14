@@ -4,14 +4,16 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
 
 // Audit I3/I4: retention is owned by the panel now, not by a session
-// automation. PruneOnce must delete exactly the past-due metadata rows,
-// decided intercept rows and stale transcripts — and leave fresh/payload/
-// pending twins untouched (idempotent policy, second run deletes nothing).
+// automation. PruneOnce must delete exactly the past-due llm_records of
+// finished or taskless calls, decided intercept rows and stale transcripts —
+// and leave fresh/live-task/pending twins untouched (idempotent policy, second
+// run deletes nothing).
 func TestRetentionPruneOnce(t *testing.T) {
 	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), "")
@@ -46,10 +48,25 @@ func TestRetentionPruneOnce(t *testing.T) {
 		}
 	}
 
-	// llm_records: old metadata-only (prune), old WITH payload (keep), fresh (keep).
+	// llm_records: the recorder always writes bodies, so old rows WITH payload
+	// are what the window must free — taskless (prune), metadata-only (prune),
+	// done task (prune), live task (keep, like its activity), fresh (keep).
+	taskOf := func(status string) string {
+		t.Helper()
+		var id int64
+		if err := m.pg.QueryRowContext(ctx, `WITH e AS (INSERT INTO explorations(goal) VALUES ('llm retention') RETURNING id)
+INSERT INTO tasks(name, description, goal, exploration_id, status, paused) SELECT 'llm-ret', 'r', 'r', e.id, $1, true FROM e RETURNING id`, status).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.pg.DeleteTask(id) })
+		return strconv.FormatInt(id, 10)
+	}
+	liveTask, doneTask := taskOf("created"), taskOf("done")
+	mustExec(t, ctx, m, `INSERT INTO llm_records(ts, request_body, response_body) VALUES (NOW() - INTERVAL '30 days', '{}', '{"text":"old"}')`)
 	mustExec(t, ctx, m, `INSERT INTO llm_records(ts) VALUES (NOW() - INTERVAL '30 days')`)
-	mustExec(t, ctx, m, `INSERT INTO llm_records(ts, raw_request) VALUES (NOW() - INTERVAL '30 days', 'payload')`)
-	mustExec(t, ctx, m, `INSERT INTO llm_records(ts) VALUES (NOW())`)
+	mustExec(t, ctx, m, `INSERT INTO llm_records(ts, task_id, response_body) VALUES (NOW() - INTERVAL '30 days', $1, 'done-task')`, doneTask)
+	mustExec(t, ctx, m, `INSERT INTO llm_records(ts, task_id, raw_request) VALUES (NOW() - INTERVAL '30 days', $1, 'live-task')`, liveTask)
+	mustExec(t, ctx, m, `INSERT INTO llm_records(ts, response_body) VALUES (NOW(), 'fresh')`)
 	// intercept_pending: old decided (prune), old pending (keep), fresh decided (keep).
 	mustExec(t, ctx, m, `INSERT INTO intercept_pending(tool_name, status, created_at) VALUES ('t','allowed', NOW() - INTERVAL '60 days')`)
 	mustExec(t, ctx, m, `INSERT INTO intercept_pending(tool_name, status, created_at) VALUES ('t','pending', NOW() - INTERVAL '60 days')`)
@@ -64,7 +81,7 @@ func TestRetentionPruneOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out["llm_records"] != 1 || out["intercept_pending"] != 1 || out["transcripts"] != 1 {
+	if out["llm_records"] != 3 || out["intercept_pending"] != 1 || out["transcripts"] != 1 {
 		t.Fatalf("unexpected prune counts: %#v", out)
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
@@ -78,12 +95,13 @@ func TestRetentionPruneOnce(t *testing.T) {
 			t.Fatalf("agent transcript %s removed: %v", filepath.Base(f), err)
 		}
 	}
-	var keep int
-	if err := m.pg.QueryRowContext(ctx, `SELECT count(*) FROM llm_records WHERE ts < NOW() - INTERVAL '20 days' AND raw_request IS NOT NULL`).Scan(&keep); err != nil {
+	var oldRows, live, freshRow int
+	if err := m.pg.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE ts < NOW() - INTERVAL '20 days'),
+       count(*) FILTER (WHERE raw_request = 'live-task'), count(*) FILTER (WHERE response_body = 'fresh') FROM llm_records`).Scan(&oldRows, &live, &freshRow); err != nil {
 		t.Fatal(err)
 	}
-	if keep != 1 {
-		t.Fatalf("old row with payload was pruned (want kept): %d", keep)
+	if oldRows != 1 || live != 1 || freshRow != 1 {
+		t.Fatalf("llm_records after prune: old=%d (want only the live task's) live=%d fresh=%d", oldRows, live, freshRow)
 	}
 
 	// Second run: idempotent — nothing left to delete.
@@ -128,9 +146,9 @@ func TestRetentionBootPruneRunsOnceAndStopsOnZeroInterval(t *testing.T) {
 		t.Fatal("Run with interval 0 must return after the boot prune")
 	}
 	var old int
-	// Metadata-only scope: the sibling prune test deliberately leaves an
-	// old-row-WITH-payload behind (it must survive pruning), and shared-DB
-	// residue must not leak into this assertion.
+	// Scoped to rows without raw_request: a live task's old row (the sibling
+	// prune test's kind) must survive pruning, and shared-DB residue must not
+	// leak into this assertion.
 	if err := m.pg.QueryRowContext(ctx, `SELECT count(*) FROM llm_records WHERE ts < NOW() - INTERVAL '20 days' AND raw_request IS NULL`).Scan(&old); err != nil {
 		t.Fatal(err)
 	}

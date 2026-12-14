@@ -58,7 +58,7 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Egress audit log path | `ARTEX_EGRESS_LOG_PATH` (JSONL audit log for `artex-egress-proxy`; task sidecars set `/audit/egress.jsonl` inside the sandbox) | `cmd/artex-egress-proxy/main.go` |
 | Shared-browser binary | `ARTEX_BROWSER_EXECUTABLE` (explicit Chromium executable for the shared browser lane; unset = newest found on the system) | `sharedbrowser/browser.go` |
 | Sandbox capture chain (parent proxy) | `ARTEX_CAPTURE_UPSTREAM` (e.g. `artex:8788`: sidecars tunnel every dial through the panel MITM proxy so worker traffic keeps landing in the traffic store; fallback to direct dials when the parent is down) | `sandbox/types.go` |
-| Retention: llm_records | `ARTEX_RETENTION_LLM_DAYS` (default 14): age after which metadata-only rows (every payload column NULL) are pruned by the panel's own ticker; 0 disables | `server/retention.go` |
+| Retention: llm_records | `ARTEX_RETENTION_LLM_DAYS` (default 14): age after which rows, bodies included, are pruned by the panel's own ticker; rows of a live task (any status but done/timeout) are kept; 0 disables | `server/retention.go` |
 | Retention: intercept_pending | `ARTEX_RETENTION_INTERCEPT_DAYS` (default 30): age after which decided rows are pruned; pending rows never are; 0 disables | `server/retention.go` |
 | Retention: transcripts | `ARTEX_RETENTION_TRANSCRIPT_DAYS` (default 90): age of the last write after which `conv-*.jsonl` files are removed; an appended transcript refreshes mtime; 0 disables | `server/retention.go` |
 | Retention: cadence | `ARTEX_RETENTION_INTERVAL_HOURS` (default 24): ticker period of the prune job; 0 keeps the one-shot boot prune and disables ticking | `server/retention.go` |
