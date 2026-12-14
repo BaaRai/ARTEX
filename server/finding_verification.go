@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -35,6 +36,7 @@ const (
 // boundBody is one bound response body, read through the evidence store and
 // normalized for the substring check.
 type boundBody struct {
+	claimOnly string // callback/telemetry acknowledgement cannot corroborate execution
 	text      string // whitespace-normalized text (only when !nonText)
 	truncated bool   // body was longer than verificationReadCap
 	nonText   bool   // binary or non-UTF-8 content: never claimed as a match
@@ -192,12 +194,25 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 			// Fail closed: an unreadable body is never an "unverified" verdict.
 			return db.VerificationNotAssessed, "evidence body unreadable: " + err.Error()
 		}
+		bb.claimOnly = callbackClaim(b.Snapshot, bb)
 		bodies = append(bodies, bb)
 	}
-	for _, q := range checked {
+	return assessBoundQuotes(checked, bodies)
+}
+
+func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string) {
+	for _, q := range quotes {
 		nq := normalizeEvidenceText(q)
-		if nq != "" && quoteInBodies(nq, bodies) {
+		if nq == "" {
+			return db.VerificationUnverified, "evidence quote is empty"
+		}
+		if quoteInBodies(nq, bodies) {
 			continue
+		}
+		for _, bb := range bodies {
+			if bb.claimOnly != "" && strings.Contains(bb.text, nq) {
+				return db.VerificationUnverified, bb.claimOnly
+			}
 		}
 		for _, bb := range bodies {
 			if bb.nonText {
@@ -211,38 +226,51 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q)
 	}
-	if status, ok := proofsAreReceipt(proofs); ok {
-		return db.VerificationUnverified, "HTTP " + status + " is a receipt, not execution"
-	}
-	if bodiesAreBeacon(bodies) {
-		return db.VerificationUnverified, "a loader beacon identifies the operator, not RCE"
-	}
 	return db.VerificationVerified, ""
 }
 
-// proofsAreReceipt reports whether every proof response is only an HTTP
-// receipt (201, 202, or 204). A 200 next to a 201 is not a receipt: the 200
-// can still carry the execution evidence.
-func proofsAreReceipt(proofs []db.FindingTrafficBinding) (string, bool) {
-	if len(proofs) == 0 {
-		return "", false
+// callbackClaim recognizes acknowledgements on an explicit callback endpoint.
+// Status codes and generic fields such as user or hostname alone are not a
+// signal: normal resource creation and data disclosure can have both.
+func callbackClaim(snap db.TrafficEvidenceSnapshot, body boundBody) string {
+	u, err := url.Parse(snap.URL)
+	if err != nil || body.nonText || body.truncated {
+		return ""
 	}
-	status := 0
-	for _, p := range proofs {
-		n := responseStatus(p)
-		switch n {
-		case 201, 202, 204:
-			if status == 0 {
-				status = n
-			}
-		default:
-			return "", false
+	callback := false
+	for _, part := range strings.Split(strings.ToLower(u.Path), "/") {
+		switch part {
+		case "callback", "callbacks", "beacon", "telemetry":
+			callback = true
 		}
 	}
-	if status == 0 {
-		return "", false
+	if !callback {
+		return ""
 	}
-	return strconv.Itoa(status), true
+	codeStatus := responseStatus(db.FindingTrafficBinding{Snapshot: snap})
+	if codeStatus == 201 || codeStatus == 202 || codeStatus == 204 {
+		return "a callback acknowledgement is receipt, not execution"
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(body.text), &obj) != nil || len(obj) == 0 {
+		return ""
+	}
+	if beaconObject(obj) {
+		return "a callback telemetry beacon identifies the operator, not target execution"
+	}
+	for _, key := range []string{"received", "accepted", "acknowledged"} {
+		if string(obj[key]) == "true" {
+			return "a callback acknowledgement is receipt, not execution"
+		}
+	}
+	var status string
+	if json.Unmarshal(obj["status"], &status) == nil {
+		switch strings.ToLower(status) {
+		case "received", "accepted", "acknowledged":
+			return "a callback acknowledgement is receipt, not execution"
+		}
+	}
+	return ""
 }
 
 func responseStatus(b db.FindingTrafficBinding) int {
@@ -261,42 +289,29 @@ func responseStatus(b db.FindingTrafficBinding) int {
 	return n
 }
 
-// beaconKeys are the fields a loader beacon reports about the operator.
-var beaconKeys = map[string]bool{
-	"hostname": true, "host": true, "user": true, "username": true,
-	"cwd": true, "pwd": true, "workdir": true,
-	"env": true, "env_names": true, "environment": true,
-	"parents": true, "parent": true, "ppid": true, "cmd": true,
-}
-
-// bodiesAreBeacon is true when every text body is a JSON object whose keys are
-// only beacon fields. A body with any other key, or a non-JSON body, is not.
-func bodiesAreBeacon(bodies []boundBody) bool {
-	if len(bodies) == 0 {
-		return false
-	}
-	saw := false
-	for _, bb := range bodies {
-		if bb.nonText || bb.text == "" {
+// A beacon requires host, identity and workspace telemetry together. A lone
+// user/env/hostname property is ordinary application data, not a beacon.
+func beaconObject(obj map[string]json.RawMessage) bool {
+	host, identity, location := false, false, false
+	for key := range obj {
+		switch strings.ToLower(key) {
+		case "host", "hostname":
+			host = true
+		case "user", "username":
+			identity = true
+		case "cwd", "pwd", "workdir":
+			location = true
+		case "env", "env_names", "environment", "parents", "parent", "ppid", "cmd":
+		default:
 			return false
 		}
-		var obj map[string]any
-		if err := json.Unmarshal([]byte(bb.text), &obj); err != nil || len(obj) == 0 {
-			return false
-		}
-		for k := range obj {
-			if !beaconKeys[strings.ToLower(k)] {
-				return false
-			}
-		}
-		saw = true
 	}
-	return saw
+	return host && identity && location
 }
 
 func quoteInBodies(nq string, bodies []boundBody) bool {
 	for _, bb := range bodies {
-		if !bb.nonText && strings.Contains(bb.text, nq) {
+		if !bb.nonText && bb.claimOnly == "" && strings.Contains(bb.text, nq) {
 			return true
 		}
 	}
