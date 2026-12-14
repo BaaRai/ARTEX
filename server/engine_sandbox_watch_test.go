@@ -177,6 +177,33 @@ func TestSandboxWatchClearsStaleMarkOnRunningTask(t *testing.T) {
 	}
 }
 
+// Engine.Run on a task whose loops already run (opening it in the UI, a
+// follow-up admission) only nudges a planning round: a failed runner probe
+// must not pause the task or kill its sandbox.
+func TestRunOnStartedTaskIgnoresFailedHealthProbe(t *testing.T) {
+	s, m, stub := newSandboxWatchFixture(t)
+	task, err := m.CreateTask("run started task", "no kill on re-entry", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+
+	s.engine.Run(s.ctx, task)
+	if !s.engine.Started(task.ID) {
+		t.Fatal("loops not started with a healthy runner")
+	}
+	stub.mu.Lock()
+	stub.healthEr = sandbox.ErrRunnerUnavailable
+	stub.mu.Unlock()
+	s.engine.Run(s.ctx, task)
+	stub.mu.Lock()
+	kills := len(stub.kills)
+	stub.mu.Unlock()
+	if s.engine.IsPaused(task.ID) || kills != 0 {
+		t.Fatalf("re-entering Run paused=%v kills=%d, want an untouched running task", s.engine.IsPaused(task.ID), kills)
+	}
+}
+
 func TestPauseSandboxUnavailableMarksAndKills(t *testing.T) {
 	stub := &stubSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true}}
 	e := NewEngine(nil)
