@@ -36,7 +36,13 @@ const (
 type sqliProbe struct {
 	label string // one-line identification of the injected variant
 	snap  Snapshot
+	ctl   Snapshot // sqli reaction probes only: the same field + sqliControlChar
 }
+
+// sqliControlChar is the harmless control appended to the probed field: a
+// status/body change that this plain letter also causes (reflection, strict
+// input validation) is not attributable to SQL.
+const sqliControlChar = "a"
 
 // ValidateSQLi confirms or refutes a reported SQL injection on one captured
 // request. Pinned semantics (onda 2.4):
@@ -48,7 +54,10 @@ type sqliProbe struct {
 //     variant x' OR '1'='1 on the first field.
 //   - confirmed on any: SQL error signature, status change, or body delta vs
 //     the stable baseline (the stability gate already excludes volatile
-//     variation). One attributed reaction stops the run early.
+//     variation). A status/body change is attributed only when a harmless
+//     control (the same field + sqliControlChar, one extra request per field)
+//     leaves the baseline untouched — otherwise it is reflection or input
+//     validation, not SQL. One attributed reaction stops the run early.
 //   - stable baseline + zero reaction across all probes -> refuted.
 //   - timeout / network error -> inconclusive.
 //
@@ -84,6 +93,7 @@ func ValidateSQLi(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 		return res
 	}
 
+	controls := map[string]*Capture{} // control replies, one per probed field
 	for _, p := range probes {
 		if time.Since(start) >= sqliTotalBudget {
 			res.Evidence = append(res.Evidence, "probe budget exhausted")
@@ -101,6 +111,26 @@ func ValidateSQLi(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 			return res // transport failure -> inconclusive
 		}
 		if reason, ok := sqliReaction(baseline, baseHash, cap); ok {
+			if !sqliErrSig.Match(cap.Body) {
+				// A status/body change counts only when the harmless control on
+				// the same field leaves the response untouched.
+				key := p.ctl.URL + "\x00" + string(p.ctl.Body)
+				ctl, seen := controls[key]
+				if !seen {
+					cctx, ccancel := context.WithTimeout(ctx, sqliProbeTimeout)
+					ctl, err = sendSnapshot(cctx, c, p.ctl)
+					ccancel()
+					if err != nil {
+						res.Evidence = append(res.Evidence, fmt.Sprintf("control for %s: %v", p.label, err))
+						return res // transport failure -> inconclusive
+					}
+					controls[key] = ctl
+				}
+				if _, ctlReacts := sqliReaction(baseline, baseHash, ctl); ctlReacts {
+					res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s: %s also caused by a harmless %q (not attributed)", p.label, reason, sqliControlChar))
+					continue
+				}
+			}
 			res.Outcome = Confirmed
 			res.Evidence = append(res.Evidence, fmt.Sprintf("probe %s reacted: %s", p.label, reason))
 			return res // one attributed reaction is enough; stop early
@@ -173,7 +203,7 @@ func buildSqliProbes(snap Snapshot) []sqliProbe {
 	formNames, form, hasForm := formFields(snap, 2)
 
 	var out []sqliProbe
-	addProbe := func(label string, onForm bool, name, payload string) {
+	mutate := func(onForm bool, name, payload string) Snapshot {
 		q := cloneValues(query)
 		var f url.Values
 		if hasForm {
@@ -192,7 +222,10 @@ func buildSqliProbes(snap Snapshot) []sqliProbe {
 		} else {
 			ns.Body = snap.Body
 		}
-		out = append(out, sqliProbe{label: label, snap: ns})
+		return ns
+	}
+	addProbe := func(label string, onForm bool, name, payload string) {
+		out = append(out, sqliProbe{label: label, snap: mutate(onForm, name, payload), ctl: mutate(onForm, name, sqliControlChar)})
 	}
 
 	for _, n := range sortedKeys(query) {

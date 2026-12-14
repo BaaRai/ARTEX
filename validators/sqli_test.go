@@ -64,6 +64,40 @@ func TestValidateSQLiRefutesStableNonReactive(t *testing.T) {
 	}
 }
 
+// FP: a search page that merely echoes the parameter changes its body for any
+// input. The harmless control (q + "a") changes it too, so the quote probes'
+// body delta is reflection, not SQL → refuted, never confirmed.
+func TestValidateSQLiRefutesPlainReflection(t *testing.T) {
+	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "you searched for: %s\n", r.URL.Query().Get("q"))
+	})
+	res := ValidateSQLi(context.Background(), testClient(), getSnapshot(cs.URL+"/search?q=shoes"))
+	if res.Outcome != Refuted {
+		t.Fatalf("outcome = %q ev = %v; want refuted (reflection is not SQL)", res.Outcome, res.Evidence)
+	}
+}
+
+// TP: the quote breaks the query (the page loses its rows, no error text, same
+// status) while the harmless control leaves the page as the baseline → the
+// body delta is attributed → confirmed.
+func TestValidateSQLiConfirmsBodyDeltaAgainstControl(t *testing.T) {
+	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.ContainsAny(r.URL.Query().Get("id"), `'"`) {
+			fmt.Fprint(w, "rows=0\n")
+			return
+		}
+		fmt.Fprint(w, "rows=1\nwidget\n")
+	})
+	res := ValidateSQLi(context.Background(), testClient(), getSnapshot(cs.URL+"/item?id=7"))
+	if res.Outcome != Confirmed || !strings.Contains(strings.Join(res.Evidence, " "), "body delta") {
+		t.Fatalf("outcome = %q ev = %v; want confirmed via body delta", res.Outcome, res.Evidence)
+	}
+	// replay 2 + baseline 1 + first probe + its control = 5.
+	if n := cs.hits.Load(); n != 5 {
+		t.Fatalf("target received %d requests; want 5", n)
+	}
+}
+
 // Edge: a 5s-slow endpoint beats the 3s probe timeout → inconclusive (no
 // verdict, no confirmed either way).
 func TestValidateSQLiInconclusiveOnSlowEndpoint(t *testing.T) {
