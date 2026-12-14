@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -21,7 +22,6 @@ var sqliErrSig = regexp.MustCompile(`(?i)(SQLSTATE\[|ORA-\d{5}|Unclosed quotatio
 const (
 	sqliProbeCap     = 6
 	sqliProbeTimeout = 3 * time.Second
-	sqliTotalBudget  = 20 * time.Second
 	// sqliTimingFloor: a DB-sleep probe must add at least this much latency over
 	// the stable baseline to confirm (the sleep actually executed). Filters noise
 	// on a slow target. Blind-timing closes the documented "blind SQLi survives as
@@ -32,6 +32,9 @@ const (
 	// WAITFOR '0:0:3') to finish and be measured — longer than sqliProbeTimeout.
 	sqliTimingTimeout = 6 * time.Second
 )
+
+// sqliTotalBudget is a var only so tests can shrink it.
+var sqliTotalBudget = 20 * time.Second
 
 type sqliProbe struct {
 	label string // one-line identification of the injected variant
@@ -143,10 +146,11 @@ func ValidateSQLi(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 	// MSSQL WAITFOR) into the first injectable field and confirm when the response
 	// latency jumps by >= sqliTimingFloor over the stable baseline.
 	timingProbes := buildSqliTimingProbes(snap)
+	timingFailed := false
 	for _, p := range timingProbes {
 		if time.Since(start) >= sqliTotalBudget {
-			res.Evidence = append(res.Evidence, "timing budget exhausted")
-			break
+			res.Evidence = append(res.Evidence, "timing budget exhausted: blind injection not measured")
+			return res // inconclusive, not refuted
 		}
 		pctx, cancel := context.WithTimeout(ctx, sqliTimingTimeout)
 		req, err := requestFromSnapshot(pctx, p.snap)
@@ -156,7 +160,16 @@ func ValidateSQLi(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 		}
 		cancel()
 		if err != nil {
+			// The quote probes answered in time, so a sleep probe that outlives
+			// the timeout (a per-row sleep) already proves timeout-baseline of
+			// delay: the same floor rule as a measured delta.
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && sqliTimingTimeout-baseline.Latency >= sqliTimingFloor {
+				res.Outcome = Confirmed
+				res.Evidence = append(res.Evidence, fmt.Sprintf("blind timing: probe %s hung past the %s timeout (baseline %dms)", p.label, sqliTimingTimeout, baseline.Latency.Milliseconds()))
+				return res
+			}
 			res.Evidence = append(res.Evidence, fmt.Sprintf("timing probe %s: %v", p.label, err))
+			timingFailed = true
 			continue // one timing probe failing does not abort the phase
 		}
 		if delta := cap.Latency - baseline.Latency; delta >= sqliTimingFloor {
@@ -166,6 +179,10 @@ func ValidateSQLi(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 		}
 	}
 
+	if timingFailed {
+		res.Evidence = append(res.Evidence, "a timing probe failed: blind injection not ruled out")
+		return res // inconclusive
+	}
 	res.Outcome = Refuted
 	res.Evidence = append(res.Evidence, fmt.Sprintf("no reaction across %d probes + %d timing probes", len(probes), len(timingProbes)))
 	return res
@@ -260,7 +277,7 @@ var sqliTimingPayloads = []struct {
 	payload string
 }{
 	{"mysql-sleep", `x' AND SLEEP(3)-- `},
-	{"pg-sleep", `x' AND pg_sleep(3)-- `},
+	{"pg-sleep", `x'||pg_sleep(3)-- `}, // not AND: pg_sleep returns void, AND needs boolean
 	{"mssql-waitfor", `x'; WAITFOR DELAY '0:0:3'-- `},
 }
 
