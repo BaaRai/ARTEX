@@ -3,6 +3,8 @@ package db
 import (
 	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -142,59 +144,23 @@ func TestSkillVisibilityOffIsNotResurrectedBySeed(t *testing.T) {
 	}
 }
 
-// TestSsoIdpSeededVisibleForOffensiveRoles pins the onda 2.5 default visibility:
-// after a fresh-boot seed, sso-idp is enabled for exactly the offensive roles
-// (pentest, worker) and for no other agent.
-func TestSsoIdpSeededVisibleForOffensiveRoles(t *testing.T) {
-	const skill = "sso-idp"
-	d, err := Open(testDSN(t))
-	if err != nil {
-		SkipPGUnavailable(t, err)
-	}
-	defer d.Close()
-	if err := d.seedBuiltinSkillVisibility(); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	for _, key := range []string{"pentest", "worker"} {
-		ag, err := d.GetAgentByKey(key)
-		if err != nil || ag == nil {
-			t.Fatalf("agent %q missing: %v", key, err)
+// TestBuiltinSkillVisibilityShipsSkills: the seed may only name skills that
+// ship under skills/. A row for a skill that does not exist is visibility for
+// nothing, and it is what a later skill with that name would silently inherit.
+func TestBuiltinSkillVisibilityShipsSkills(t *testing.T) {
+	for skill := range builtinSkillVisibility {
+		if _, err := os.Stat(filepath.Join("..", "skills", skill, "SKILL.md")); err != nil {
+			t.Errorf("builtinSkillVisibility seeds %q, which does not ship: %v", skill, err)
 		}
-		exists, enabled := skillRowState(t, d, ag.ID, skill)
-		if !exists || !enabled {
-			t.Errorf("%s row for %s = (exists=%v, enabled=%v), want (true, true)", skill, key, exists, enabled)
-		}
-	}
-	rows, err := d.Query(`SELECT a.key FROM agent_skill_visibility v JOIN agents a ON a.id = v.agent_id WHERE v.skill_name=$1 AND v.enabled ORDER BY a.key`, skill)
-	if err != nil {
-		t.Fatalf("query enabled %s rows: %v", skill, err)
-	}
-	defer rows.Close()
-	var keys []string
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			t.Fatal(err)
-		}
-		keys = append(keys, k)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"pentest", "worker"}
-	if !slices.Equal(keys, want) {
-		t.Errorf("agents with %s enabled = %v, want exactly %v", skill, keys, want)
 	}
 }
 
 // TestMoneyBundleSeededVisibleForOffensiveRoles pins the onda 7 T1 default
-// visibility: the money/business bundle (payment-logic, role-baseline,
-// waf-bypass, api-security, web-auth) ships visible for exactly the offensive
-// roles (pentest, worker) and for no other agent. Same shape as the sso-idp
-// and crypto-ws pins, plus the insert-if-absent guarantee for the new entries:
-// an explicit toggle-off inside the bundle survives the next seed.
+// visibility: api-security ships visible for exactly the offensive roles
+// (pentest, worker) and for no other agent, plus the insert-if-absent
+// guarantee: an explicit toggle-off survives the next seed.
 func TestMoneyBundleSeededVisibleForOffensiveRoles(t *testing.T) {
-	bundle := []string{"payment-logic", "role-baseline", "waf-bypass", "api-security", "web-auth"}
+	bundle := []string{"api-security"}
 	d, err := Open(testDSN(t))
 	if err != nil {
 		SkipPGUnavailable(t, err)
@@ -205,8 +171,8 @@ func TestMoneyBundleSeededVisibleForOffensiveRoles(t *testing.T) {
 	}
 	// One cleanup, restores-then-Close (LIFO rule from the first test above).
 	t.Cleanup(func() {
-		if err := d.ToggleSkillVisibility(worker.ID, "payment-logic", true); err != nil {
-			t.Errorf("restore payment-logic visibility: %v", err)
+		if err := d.ToggleSkillVisibility(worker.ID, "api-security", true); err != nil {
+			t.Errorf("restore api-security visibility: %v", err)
 		}
 		d.Close()
 	})
@@ -247,61 +213,15 @@ func TestMoneyBundleSeededVisibleForOffensiveRoles(t *testing.T) {
 		}
 	}
 
-	// Insert-if-absent inside the NEW bundle: toggle-off survives re-seed.
-	if err := d.ToggleSkillVisibility(worker.ID, "payment-logic", false); err != nil {
+	// Insert-if-absent: toggle-off survives re-seed.
+	if err := d.ToggleSkillVisibility(worker.ID, "api-security", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.seedBuiltinSkillVisibility(); err != nil {
 		t.Fatalf("re-seed after toggle-off: %v", err)
 	}
-	if names, _ := d.AgentSkillNames(worker.ID); slices.Contains(names, "payment-logic") {
-		t.Errorf("seed resurrected payment-logic after an explicit toggle-off")
-	}
-}
-
-// TestCryptoWsSeededVisibleForOffensiveRoles pins the onda 5 T6 default
-// visibility: after a fresh-boot seed, crypto-ws is enabled for exactly the
-// offensive roles (pentest, worker) and for no other agent (same shape as the
-// sso-idp pin above).
-func TestCryptoWsSeededVisibleForOffensiveRoles(t *testing.T) {
-	const skill = "crypto-ws"
-	d, err := Open(testDSN(t))
-	if err != nil {
-		SkipPGUnavailable(t, err)
-	}
-	defer d.Close()
-	if err := d.seedBuiltinSkillVisibility(); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	for _, key := range []string{"pentest", "worker"} {
-		ag, err := d.GetAgentByKey(key)
-		if err != nil || ag == nil {
-			t.Fatalf("agent %q missing: %v", key, err)
-		}
-		exists, enabled := skillRowState(t, d, ag.ID, skill)
-		if !exists || !enabled {
-			t.Errorf("%s row for %s = (exists=%v, enabled=%v), want (true, true)", skill, key, exists, enabled)
-		}
-	}
-	rows, err := d.Query(`SELECT a.key FROM agent_skill_visibility v JOIN agents a ON a.id = v.agent_id WHERE v.skill_name=$1 AND v.enabled ORDER BY a.key`, skill)
-	if err != nil {
-		t.Fatalf("query enabled %s rows: %v", skill, err)
-	}
-	defer rows.Close()
-	var keys []string
-	for rows.Next() {
-		var k string
-		if err := rows.Scan(&k); err != nil {
-			t.Fatal(err)
-		}
-		keys = append(keys, k)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"pentest", "worker"}
-	if !slices.Equal(keys, want) {
-		t.Errorf("agents with %s enabled = %v, want exactly %v", skill, keys, want)
+	if names, _ := d.AgentSkillNames(worker.ID); slices.Contains(names, "api-security") {
+		t.Errorf("seed resurrected api-security after an explicit toggle-off")
 	}
 }
 
