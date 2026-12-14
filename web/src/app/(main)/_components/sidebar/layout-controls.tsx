@@ -214,7 +214,7 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <div id={`${id}-mode`} className="font-medium text-xs">
+              <div id={`${id}-mode`} className="select-none font-medium text-xs leading-none">
                 {t("Theme Mode")}
               </div>
               <ToggleGroup
@@ -239,7 +239,7 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <div id={`${id}-layout`} className="font-medium text-xs">
+              <div id={`${id}-layout`} className="select-none font-medium text-xs leading-none">
                 {t("Page Layout")}
               </div>
               <ToggleGroup
@@ -261,7 +261,7 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <div id={`${id}-navbar`} className="font-medium text-xs">
+              <div id={`${id}-navbar`} className="select-none font-medium text-xs leading-none">
                 {t("Navbar Behavior")}
               </div>
               <ToggleGroup
@@ -283,7 +283,7 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <div id={`${id}-sidebar`} className="font-medium text-xs">
+              <div id={`${id}-sidebar`} className="select-none font-medium text-xs leading-none">
                 {t("Sidebar Style")}
               </div>
               <ToggleGroup
@@ -308,7 +308,7 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <div id={`${id}-collapse`} className="font-medium text-xs">
+              <div id={`${id}-collapse`} className="select-none font-medium text-xs leading-none">
                 {t("Sidebar Collapse Mode")}
               </div>
               <ToggleGroup
