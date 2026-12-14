@@ -19,10 +19,26 @@ import (
 )
 
 const (
-	androidIngestMaxFileBytes = 16 << 20
-	androidIngestMaxHosts     = 500
-	androidExternalActor      = "app:external"
+	androidIngestMaxFileBytes   = 16 << 20
+	androidIngestMaxHosts       = 500
+	androidIngestMaxHostSources = 20
+	androidIngestMaxSourceLen   = 200
+	androidExternalActor        = "app:external"
 )
+
+func androidValidSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') {
+			continue
+		}
+		return false
+	}
+	return true
+}
 
 // androidComponentSurface renders the stable surface label of one component:
 // android:<package>/<relative component name>.
@@ -70,14 +86,24 @@ func androidSurfaceCells(s *android.Surface, pkg string, appAssetID int64, calle
 		caller = androidExternalActor
 	}
 	var cells []db.AndroidFrontierCell
+	full := func() bool { return len(cells) >= db.MaxFrontierCellsPerTask }
+	add := func(c db.AndroidFrontierCell) {
+		c.Surface = db.ClampCoverageField(db.NormalizeCoverageField(c.Surface), db.MaxCoverageSurface)
+		c.Vector = db.ClampCoverageField(db.NormalizeCoverageField(strings.ToLower(strings.TrimSpace(c.Vector))), db.MaxCoverageVector)
+		c.Actor = db.ClampCoverageField(db.NormalizeCoverageField(c.Actor), db.MaxCoverageActor)
+		cells = append(cells, c)
+	}
 	for _, c := range s.Components {
+		if full() {
+			break
+		}
 		if !c.ExportedEffective {
 			continue
 		}
 		surface := androidComponentSurface(pkg, c.Name)
-		cells = append(cells, db.AndroidFrontierCell{
+		add(db.AndroidFrontierCell{
 			Surface:        surface,
-			Vector:         strings.ToLower(strings.TrimSpace(c.Type)),
+			Vector:         c.Type,
 			RiskArea:       db.AndroidRiskExportedComponent,
 			Actor:          caller,
 			RequiresDevice: false,
@@ -90,8 +116,8 @@ func androidSurfaceCells(s *android.Surface, pkg string, appAssetID int64, calle
 				break
 			}
 		}
-		if hasData {
-			cells = append(cells, db.AndroidFrontierCell{
+		if hasData && !full() {
+			add(db.AndroidFrontierCell{
 				Surface:        surface,
 				Vector:         "deeplink",
 				RiskArea:       db.AndroidRiskDeeplink,
@@ -100,13 +126,16 @@ func androidSurfaceCells(s *android.Surface, pkg string, appAssetID int64, calle
 				AssetID:        appAssetID,
 			})
 		}
-		if strings.EqualFold(c.Type, "provider") {
+		if strings.EqualFold(c.Type, "provider") && !full() {
 			for _, authority := range c.Authorities {
+				if full() {
+					break
+				}
 				authority = strings.TrimSpace(authority)
 				if authority == "" {
 					continue
 				}
-				cells = append(cells, db.AndroidFrontierCell{
+				add(db.AndroidFrontierCell{
 					Surface:        "content://" + authority,
 					Vector:         "provider",
 					RiskArea:       db.AndroidRiskProviderAccess,
@@ -122,8 +151,8 @@ func androidSurfaceCells(s *android.Surface, pkg string, appAssetID int64, calle
 		(s.App.AllowBackup != nil && *s.App.AllowBackup) ||
 		(s.App.UsesCleartext != nil && *s.App.UsesCleartext) ||
 		androidNetworkConfigRisky(s.NetworkSecurity)
-	if riskyConfig {
-		cells = append(cells, db.AndroidFrontierCell{
+	if riskyConfig && !full() {
+		add(db.AndroidFrontierCell{
 			Surface:        "android:" + pkg,
 			Vector:         "manifest",
 			RiskArea:       db.AndroidRiskInsecureConfig,
@@ -133,6 +162,9 @@ func androidSurfaceCells(s *android.Surface, pkg string, appAssetID int64, calle
 	}
 	seenSecretKinds := map[string]bool{}
 	for _, sec := range s.Secrets {
+		if full() {
+			break
+		}
 		kind := strings.ToLower(strings.TrimSpace(sec.Kind))
 		if kind == "" {
 			kind = "secret"
@@ -141,7 +173,7 @@ func androidSurfaceCells(s *android.Surface, pkg string, appAssetID int64, calle
 			continue
 		}
 		seenSecretKinds[kind] = true
-		cells = append(cells, db.AndroidFrontierCell{
+		add(db.AndroidFrontierCell{
 			Surface:        "android:" + pkg,
 			Vector:         "secret:" + kind,
 			RiskArea:       db.AndroidRiskHardcodedSecret,
@@ -187,8 +219,12 @@ func (t *ToolSet) ingestAndroidSurface() actool.CoreTool {
 			"Never paste secret values into notes: the surface document only carries redacted previews/hashes.\n" +
 			"Returns: {package, app_asset_id, exported_components, frontier_candidates, frontier_cells_added, ledger_entries_added, frontier_capped, frontier_skipped, app_in_declared_scope, coverage_mode, assets_written, asset_errors, hosts_in_scope, hosts_third_party_intel, hosts_out_of_scope_intel, intel_facts_written, intel_facts_existing, fact_errors}",
 		Schema: obj(map[string]any{
-			"path":  str("path of the artex-android-surface JSON file, relative to your working directory"),
-			"actor": str("optional caller identity for exported component/deep link/provider cells (default app:external)"),
+			"path": str("path of the artex-android-surface JSON file, relative to your working directory"),
+			"actor": map[string]any{
+				"type":        "string",
+				"maxLength":   db.MaxCoverageActor,
+				"description": "optional caller identity for exported component/deep link/provider cells (default app:external)",
+			},
 		}, "path"),
 		Permissions: func(context.Context, json.RawMessage, acperm.Context) acperm.Decision { return acperm.Allowed() },
 		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
@@ -240,9 +276,16 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
-	actor := strings.TrimSpace(a.Actor)
+	actor := db.NormalizeCoverageField(strings.TrimSpace(a.Actor))
 	if actor == "" {
 		actor = androidExternalActor
+	}
+	if utf8.RuneCountInString(actor) > db.MaxCoverageActor {
+		return actool.Errorf(fmt.Sprintf("actor is too long (max %d)", db.MaxCoverageActor)), nil
+	}
+	apkSHA := strings.ToLower(strings.TrimSpace(surf.APK.SHA256))
+	if !androidValidSHA256(apkSHA) {
+		apkSHA = "unknown"
 	}
 
 	appName := strings.TrimSpace(surf.App.Label)
@@ -255,7 +298,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	appAssetID, err := t.as.UpsertApp(db.UpsertAppReq{
 		Name:        appName,
 		BundleID:    pkg,
-		Description: "Android package " + pkg + " (APK sha256 " + surf.APK.SHA256 + ")",
+		Description: "Android package " + pkg + " (APK sha256 " + apkSHA + ")",
 		TaskID:      t.taskID,
 	})
 	if err != nil {
@@ -267,13 +310,19 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		sourceNodeID = &id
 	}
 	_ = t.as.SetTaskAssetSource(t.taskID, appAssetID, "agent",
-		"registered via ingest_android_surface (APK sha256 "+surf.APK.SHA256+")", sourceNodeID)
+		"registered via ingest_android_surface (APK sha256 "+apkSHA+")", sourceNodeID)
+	t.writes.Assets++
+	t.anchorOwner(appAssetID)
+	if t.notify != nil {
+		t.notify()
+	}
 
 	// Hosts: deduplicate by normalized host, classify by third_party and declared scope.
 	type hostInfo struct {
 		host       string
 		thirdParty bool
 		sources    []string
+		sourceSet  map[string]bool
 	}
 	hostMap := map[string]*hostInfo{}
 	for _, h := range surf.Hosts {
@@ -283,11 +332,21 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		}
 		info := hostMap[norm]
 		if info == nil {
-			info = &hostInfo{host: norm}
+			info = &hostInfo{host: norm, sourceSet: map[string]bool{}}
 			hostMap[norm] = info
 		}
 		info.thirdParty = info.thirdParty || h.ThirdParty
-		info.sources = append(info.sources, h.Sources...)
+		for _, raw := range h.Sources {
+			if len(info.sources) >= androidIngestMaxHostSources {
+				break
+			}
+			src := db.ClampCoverageField(db.NormalizeCoverageField(raw), androidIngestMaxSourceLen)
+			if src == "" || info.sourceSet[src] {
+				continue
+			}
+			info.sourceSet[src] = true
+			info.sources = append(info.sources, src)
+		}
 	}
 	hosts := make([]*hostInfo, 0, len(hostMap))
 	for _, h := range hostMap {
@@ -372,7 +431,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	case !declared:
 		out["frontier_skipped"] = "app package is not in the task's declared scope; add an app scope entry for " + pkg
 	default:
-		evidence := "android_surface.json sha256=" + surf.APK.SHA256
+		evidence := "android_surface.json sha256=" + apkSHA
 		frontierAdded, ledgerAdded, frontierCapped, err = t.as.IngestAndroidSurfaceCells(t.taskID, pkg, cells, evidence)
 		if errors.Is(err, db.ErrAndroidAppNotInDeclaredScope) {
 			declared = false
@@ -412,7 +471,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		Summary: fmt.Sprintf("android surface ingested: %d exported components, %d frontier candidates, %d hosts classified",
 			exportedComponents, len(cells), len(hosts)),
 		Detail: androidQuotedJSON(map[string]any{
-			"package": pkg, "apk_sha256": surf.APK.SHA256, "exported_components": exportedComponents,
+			"package": pkg, "apk_sha256": apkSHA, "exported_components": exportedComponents,
 			"frontier_candidates": len(cells),
 			"hosts_in_scope":      inScopeHosts, "hosts_third_party_intel": thirdPartyHosts,
 			"hosts_out_of_scope_intel": outOfScopeHosts,

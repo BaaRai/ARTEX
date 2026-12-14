@@ -1001,19 +1001,22 @@ WHERE task_id=$1 AND source <> 'auto' AND kind IN ('ip','cidr')`, taskID)
 	if strings.ContainsAny(h, " \t\r\n/:@") {
 		return false, nil
 	}
-	rows, err := s.db.Query(`SELECT COALESCE(domain,'') FROM task_scope
+	rows, err := s.db.Query(`SELECT kind, COALESCE(domain,'') FROM task_scope
 WHERE task_id=$1 AND source <> 'auto' AND kind IN ('root_domain','subdomain')`, taskID)
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
+		var kind, raw string
+		if err := rows.Scan(&kind, &raw); err != nil {
 			return false, err
 		}
 		d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
-		if d != "" && (h == d || strings.HasSuffix(h, "."+d)) {
+		if d == "" {
+			continue
+		}
+		if h == d || (kind == "root_domain" && strings.HasSuffix(h, "."+d)) {
 			return true, nil
 		}
 	}

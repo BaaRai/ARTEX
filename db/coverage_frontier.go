@@ -562,6 +562,21 @@ func (s *AssetStore) seedFrontierMatrix(taskID int64, surfaces []frontierSurface
 	return totalAdded, capped, nil
 }
 
+// withoutAndroidOnlyRiskAreas drops risk classes seeded only from APK surface
+// analysis. An HTTP host or IP asset is not an Android component surface, so
+// the generic asset matrix must never materialize these classes for it.
+func withoutAndroidOnlyRiskAreas(riskAreas []string) []string {
+	out := make([]string, 0, len(riskAreas))
+	for _, ra := range riskAreas {
+		switch normRiskArea(ra) {
+		case AndroidRiskExportedComponent, AndroidRiskDeeplink, AndroidRiskProviderAccess, AndroidRiskInsecureConfig, AndroidRiskHardcodedSecret:
+			continue
+		}
+		out = append(out, ra)
+	}
+	return out
+}
+
 // RefreshFrontierFromTaskAssets materializes frontier cells for a coverage-mode
 // task from its declared in-scope assets x effective risk classes (configured
 // classes union goal vulnclass). No-op in goal mode.
@@ -572,6 +587,10 @@ func (s *AssetStore) RefreshFrontierFromTaskAssets(taskID int64) (int, bool, err
 	riskAreas, active, err := s.effectiveCoverageRiskAreas(taskID)
 	if err != nil || !active {
 		return 0, false, err
+	}
+	riskAreas = withoutAndroidOnlyRiskAreas(riskAreas)
+	if len(riskAreas) == 0 {
+		return 0, false, nil
 	}
 	var expID int64
 	if err := s.db.QueryRow(`SELECT COALESCE(exploration_id,0) FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil {
@@ -607,6 +626,10 @@ func (s *AssetStore) SeedFrontierAssetsInDeclaredScope(taskID int64, assetIDs []
 	riskAreas, active, err := s.effectiveCoverageRiskAreas(taskID)
 	if err != nil || !active {
 		return 0, false, err
+	}
+	riskAreas = withoutAndroidOnlyRiskAreas(riskAreas)
+	if len(riskAreas) == 0 {
+		return 0, false, nil
 	}
 	cleanIDs := make([]int64, 0, len(assetIDs))
 	seen := make(map[int64]struct{}, len(assetIDs))

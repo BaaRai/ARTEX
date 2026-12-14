@@ -117,12 +117,6 @@ func ParseScopeInput(input ScopeInput) (ParsedScope, error) {
 			return ParsedScope{Kind: kind, Raw: raw}, fmt.Errorf("company keyword must not be empty")
 		}
 		return ParsedScope{Kind: kind, Value: value, Raw: raw}, nil
-	case "app":
-		pkg, err := NormalizeAndroidPackage(raw)
-		if err != nil {
-			return ParsedScope{Kind: kind, Raw: raw}, err
-		}
-		return ParsedScope{Kind: kind, Value: pkg, Raw: raw}, nil
 	default:
 		return ParsedScope{Kind: kind, Raw: raw}, fmt.Errorf("unsupported scope kind: %s", kind)
 	}

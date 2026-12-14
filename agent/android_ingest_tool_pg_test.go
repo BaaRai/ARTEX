@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,11 +15,19 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
+func manyAndroidSources() []string {
+	out := make([]string, 0, 30)
+	for i := 0; i < 30; i++ {
+		out = append(out, fmt.Sprintf("res/source_%02d.xml", i))
+	}
+	return out
+}
+
 func androidTestSurface() android.Surface {
 	yes, no := true, false
 	return android.Surface{
 		Schema: android.SchemaVersion,
-		APK:    android.APKInfo{SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", Size: 1234},
+		APK:    android.APKInfo{SHA256: "not-a-sha", Size: 1234},
 		App: android.AppInfo{
 			Package: "com.example.lab", Label: "Artex Lab", Debuggable: &yes, AllowBackup: &no,
 		},
@@ -31,7 +41,7 @@ func androidTestSurface() android.Surface {
 		},
 		Hosts: []android.HostRef{
 			{Host: "API.example.test", Sources: []string{"classes.dex"}},
-			{Host: "firebaseio.com", ThirdParty: true, Sources: []string{"classes.dex"}},
+			{Host: "firebaseio.com", ThirdParty: true, Sources: append([]string{"classes.dex", "classes.dex"}, manyAndroidSources()...)},
 			{Host: "outside.example.org", Sources: []string{"classes.dex"}},
 		},
 		Secrets: []android.SecretRef{
@@ -121,6 +131,30 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 	if n := count(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND payload->>'summary' LIKE '%firebaseio.com%' AND payload->>'source'='third_party_intel'`, task.ExplorationID); n != 1 {
 		t.Fatalf("third-party host intel fact count = %d", n)
 	}
+	var rawDetail string
+	if err := d.QueryRow(`SELECT payload->>'detail' FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND payload->>'summary' LIKE '%firebaseio.com%'`, task.ExplorationID).Scan(&rawDetail); err != nil {
+		t.Fatal(err)
+	}
+	detailJSON, err := strconv.Unquote(rawDetail)
+	if err != nil {
+		t.Fatalf("fact detail is not a quoted string: %v", err)
+	}
+	var detail struct {
+		Sources []string `json:"sources"`
+	}
+	if err := json.Unmarshal([]byte(detailJSON), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Sources) != androidIngestMaxHostSources {
+		t.Fatalf("bound host sources = %d, want %d", len(detail.Sources), androidIngestMaxHostSources)
+	}
+	seenSources := map[string]bool{}
+	for _, src := range detail.Sources {
+		if seenSources[src] {
+			t.Fatalf("duplicate host source %q in %v", src, detail.Sources)
+		}
+		seenSources[src] = true
+	}
 	if n := count(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND payload->>'summary' LIKE '%outside.example.org%'`, task.ExplorationID); n != 1 {
 		t.Fatalf("out-of-scope host intel fact count = %d", n)
 	}
@@ -129,19 +163,16 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 6 Android cells plus the 5 normal android_apk cells seeded for the in-scope
-	// host asset through insert_assets.
-	if rep.TotalCount != 11 || rep.StaticOpenCount != 9 || rep.DeviceOpenCount != 2 || rep.BlockingOpenCount() != 9 {
+	// Only Android surface cells: android-only risk classes must not be seeded
+	// onto the in-scope host asset by the generic asset matrix.
+	if rep.TotalCount != 6 || rep.StaticOpenCount != 4 || rep.DeviceOpenCount != 2 || rep.BlockingOpenCount() != 4 {
 		t.Fatalf("android frontier summary = %+v", rep)
 	}
 	vectors := map[string]int{}
-	androidCells, hostCells := 0, 0
 	for _, c := range rep.TopUncovered {
 		if c.Surface == "api.example.test" {
-			hostCells++
-			continue
+			t.Fatalf("APK-only cells seeded on network host: %+v", c)
 		}
-		androidCells++
 		vectors[c.Vector]++
 		if strings.Contains(c.Surface, "firebaseio") || strings.Contains(c.Surface, "outside.example.org") {
 			t.Fatalf("out-of-scope host cell leaked into frontier: %+v", c)
@@ -149,9 +180,6 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 		if c.Surface == "content://com.example.lab.data" && !c.RequiresDevice {
 			t.Fatalf("provider authority cell must require a device: %+v", c)
 		}
-	}
-	if androidCells != 6 || hostCells != 5 {
-		t.Fatalf("cell split android=%d host=%d (%+v)", androidCells, hostCells, rep.TopUncovered)
 	}
 	for _, v := range []string{"activity", "deeplink", "provider", "manifest", "secret:google_api_key"} {
 		if vectors[v] == 0 {
@@ -169,7 +197,7 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 		t.Fatalf("ledger entries = %d, want 6", len(ledger.Entries))
 	}
 	for _, e := range ledger.Entries {
-		if e.Outcome != db.OutcomeNeedsFollowUp || e.Vector == "" || !strings.Contains(e.Evidence, "android_surface.json sha256=") {
+		if e.Outcome != db.OutcomeNeedsFollowUp || e.Vector == "" || e.Evidence != "android_surface.json sha256=unknown" {
 			t.Fatalf("ledger observation = %+v", e)
 		}
 	}
@@ -179,7 +207,7 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 	if res.IsError || again["frontier_cells_added"] != 0.0 || again["ledger_entries_added"] != 0.0 || again["intel_facts_written"] != 0.0 || again["intel_facts_existing"] != 3.0 {
 		t.Fatalf("re-ingestion = %s", res.Flatten())
 	}
-	if n := count(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1`, task.ID); n != 11 {
+	if n := count(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1`, task.ID); n != 6 {
 		t.Fatalf("frontier rows after re-ingestion = %d", n)
 	}
 	if n := count(`SELECT count(*) FROM coverage_ledger WHERE task_id=$1`, task.ID); n != 6 {

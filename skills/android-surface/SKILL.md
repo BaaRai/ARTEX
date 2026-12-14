@@ -11,9 +11,10 @@ executes package code and makes no network connections, so it runs inside the
 sandbox like any other local tool.
 
 ```sh
-artex-android-surface -o /workspace/android_surface.json /workspace/app.apk
+# Run from your current working directory (the worker workspace, e.g. /workspace/i123).
+artex-android-surface -o android_surface.json ./app.apk
 jq '{app, permissions, components, network_security_config, hosts}' \
-  /workspace/android_surface.json
+  android_surface.json
 ```
 
 The JSON contains:
@@ -37,9 +38,12 @@ The JSON contains:
 
 ## Workflow
 
-1. Get the APK into `/workspace` from an in-scope source, then hash it
-   (`sha256sum`) and run `artex-android-surface` as above.
-2. Call `ingest_android_surface` with the JSON path. It is the preferred path:
+1. Get the APK into your current working directory from an in-scope source,
+   then hash it (`sha256sum`) and run `artex-android-surface -o android_surface.json ./app.apk`
+   as above. Keep paths relative to the current directory: the sandbox rotates
+   the working directory per intent and the ingest tool refuses absolute paths
+   or `..` outside it.
+2. Call `ingest_android_surface` with `path: "android_surface.json"`. It is the preferred path:
    it registers the app asset, registers non-third-party hosts only when they
    fall inside a declared domain/IP root, records every third-party SDK and
    out-of-scope host as a `third_party_intel` fact, and seeds frontier
@@ -74,6 +78,6 @@ The JSON contains:
 - Do not paste secret values into notes, findings or chat; reference the
   `secrets[].sources` file and exchange evidence instead, and report a secret
   as a finding only when it is in scope and reportable.
-- The JSON file stays in `/workspace`; read the fields you need with `jq`
-  instead of printing the whole document into context.
+- The JSON file stays in your current working directory; read the fields you
+  need with `jq` instead of printing the whole document into context.
 - Run the tool only on APKs from the authorized engagement scope.

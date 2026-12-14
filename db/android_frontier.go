@@ -1,6 +1,8 @@
 package db
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"unicode/utf8"
@@ -9,6 +11,27 @@ import (
 // ErrAndroidAppNotInDeclaredScope refuses Android frontier seeding for a
 // package the task has not declared as an app scope root.
 var ErrAndroidAppNotInDeclaredScope = errors.New("Android app package is not in the task's declared scope")
+
+// ClampCoverageField deterministically bounds one normalized coverage field to
+// max runes. Overlong values keep a readable prefix and a "~<8 hex>" suffix of
+// the SHA-256 of the full value, so hostile APK names never abort ingestion and
+// two long values that share a prefix do not collapse silently.
+func ClampCoverageField(s string, max int) string {
+	if max <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	sum := sha256.Sum256([]byte(s))
+	hexSum := hex.EncodeToString(sum[:])
+	const suffixLen = 9 // "~" + 8 hex
+	if max <= suffixLen {
+		return hexSum[:min(max, len(hexSum))]
+	}
+	return string(runes[:max-suffixLen]) + "~" + hexSum[:8]
+}
 
 // Android static risk areas seeded by ingest_android_surface. They match the
 // built-in android_apk coverage profile.
@@ -65,18 +88,22 @@ func (s *AssetStore) IngestAndroidSurfaceCells(taskID int64, pkg string, cells [
 	}
 
 	type cellKey struct{ surface, vector, risk, actor string }
-	seen := make(map[cellKey]int, len(cells))
-	clean := make([]AndroidFrontierCell, 0, len(cells))
+	seen := make(map[cellKey]int, min(len(cells), MaxFrontierCellsPerTask))
+	clean := make([]AndroidFrontierCell, 0, min(len(cells), MaxFrontierCellsPerTask))
+	capped = len(cells) > MaxFrontierCellsPerTask
 	for _, c := range cells {
-		surface := NormalizeCoverageField(c.Surface)
-		vector := normCoverageVector(c.Vector)
+		if len(clean) >= MaxFrontierCellsPerTask {
+			capped = true
+			break
+		}
+		surface := ClampCoverageField(NormalizeCoverageField(c.Surface), MaxCoverageSurface)
+		vector := ClampCoverageField(normCoverageVector(c.Vector), MaxCoverageVector)
 		risk := normRiskArea(c.RiskArea)
 		actor, err := normCoverageActor(c.Actor)
 		if err != nil {
 			return 0, 0, false, fmt.Errorf("%w: %v", ErrFrontierInvalidInput, err)
 		}
-		if surface == "" || risk == "" || utf8.RuneCountInString(surface) > MaxCoverageSurface ||
-			utf8.RuneCountInString(vector) > MaxCoverageVector || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
+		if surface == "" || risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
 			return 0, 0, false, fmt.Errorf("%w: invalid Android frontier cell", ErrFrontierInvalidInput)
 		}
 		if c.AssetID < 0 {
@@ -119,24 +146,25 @@ func (s *AssetStore) IngestAndroidSurfaceCells(taskID int64, pkg string, cells [
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM coverage_ledger WHERE task_id=$1`, taskID).Scan(&ledgerCurrent); err != nil {
 		return 0, 0, false, err
 	}
-	capped = current >= MaxFrontierCellsPerTask
+	capped = capped || current >= MaxFrontierCellsPerTask
 	for _, c := range clean {
-		if current+added < MaxFrontierCellsPerTask {
-			res, err := tx.Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, vector, requires_device, state, asset_id)
+		if current+added >= MaxFrontierCellsPerTask {
+			capped = true
+			break
+		}
+		res, err := tx.Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, vector, requires_device, state, asset_id)
 VALUES ($1, $2, $3, $4, $5, $6, 'untested', NULLIF($7, 0))
 ON CONFLICT (task_id, surface, risk_area, actor, vector) DO NOTHING`,
-				taskID, c.Surface, c.RiskArea, c.Actor, c.Vector, c.RequiresDevice, c.AssetID)
-			if err != nil {
-				return 0, 0, false, err
-			}
-			if n, _ := res.RowsAffected(); n > 0 {
-				added++
-			}
-		} else {
-			capped = true
+			taskID, c.Surface, c.RiskArea, c.Actor, c.Vector, c.RequiresDevice, c.AssetID)
+		if err != nil {
+			return 0, 0, false, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			added++
 		}
 		// Record the static observation once per (task, surface, risk, vector);
-		// never overwrite a worker's later outcome.
+		// never overwrite a worker's later outcome. Breaking on the cap above
+		// guarantees no ledger row exists without its frontier cell.
 		var exists bool
 		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM coverage_ledger
 WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND vector=$4)`,
