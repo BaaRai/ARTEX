@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
@@ -415,6 +416,60 @@ func TestPageFiltersAndSort(t *testing.T) {
 	}
 }
 
+func TestPageAndHARTimeRange(t *testing.T) {
+	tr, _ := openTraffic(t)
+	for _, ts := range []int64{0, 100, 101, 102, 103} {
+		id := fmt.Sprint(ts)
+		if err := tr.insertExchange(id, ts, "api.example.com", "GET", "/capture", "https://api.example.com/capture", 200, "text/plain", 0, 2,
+			"GET /capture HTTP/1.1\n", storedBody{}, "HTTP/1.1 200 OK\n", storedBody{inline: []byte("ok")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name         string
+		since, until *int64
+		status       string
+		want         []int64
+	}{
+		{name: "unbounded", want: []int64{0, 100, 101, 102, 103}},
+		{name: "since inclusive", since: new(int64(102)), want: []int64{102, 103}},
+		{name: "until inclusive", until: new(int64(100)), want: []int64{0, 100}},
+		{name: "bounded", since: new(int64(101)), until: new(int64(102)), want: []int64{101, 102}},
+		{name: "epoch", until: new(int64(0)), want: []int64{0}},
+		{name: "same second", since: new(int64(101)), until: new(int64(101)), want: []int64{101}},
+		{name: "empty window", since: new(int64(104))},
+		{name: "inverted", since: new(int64(102)), until: new(int64(101))},
+		{name: "combined filter", since: new(int64(100)), status: "404"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := PageQuery{Since: tc.since, Until: tc.until, Status: tc.status, RespMin: -1, RespMax: -1, Order: "asc"}
+			// One row per page checks that totals and pagination share the bounds.
+			for page := 0; page <= len(tc.want); page++ {
+				rows, total, err := tr.Page(q, page, 1)
+				if err != nil || total != len(tc.want) {
+					t.Fatalf("page %d: total=%d err=%v, want %d", page, total, err, len(tc.want))
+				}
+				if page == len(tc.want) {
+					if len(rows) != 0 {
+						t.Fatalf("page past end: %+v", rows)
+					}
+				} else if len(rows) != 1 || rows[0].TS != tc.want[page] {
+					t.Fatalf("page %d: %+v, want ts %d", page, rows, tc.want[page])
+				}
+			}
+			doc, meta, err := tr.ExportHAR(q, HARExportOptions{})
+			if err != nil || meta.TotalMatched != len(tc.want) || len(doc.Log.Entries) != len(tc.want) {
+				t.Fatalf("export: meta=%+v err=%v, want %d entries", meta, err, len(tc.want))
+			}
+			for i, entry := range doc.Log.Entries {
+				if entry.StartedDateTime != time.Unix(tc.want[i], 0).UTC().Format(time.RFC3339) {
+					t.Fatalf("export entry %d: %s, want ts %d", i, entry.StartedDateTime, tc.want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestQueryHostPortAndURLForms(t *testing.T) {
 	tr, _ := openTraffic(t)
 	tr.record(newFlow("api.example.com:8082", "GET", "/admin", nil, []byte("8082")))
@@ -458,7 +513,7 @@ func TestQueryHostDefaultPort(t *testing.T) {
 	tr.record(v6)
 	ws := newFlow("x", "GET", "/", nil, nil)
 	ws.Request.URL, _ = url.Parse("https://chat.example.com/socket")
-	if _, err := tr.recordStreamStart(flowRequestView(ws.Request), responseView{}, "websocket", nil); err != nil {
+	if _, err := tr.recordStreamStart(flowRequestView(ws.Request), responseView{}, "websocket", nil, ""); err != nil {
 		t.Fatal(err)
 	}
 

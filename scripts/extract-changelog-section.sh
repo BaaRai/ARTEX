@@ -14,20 +14,22 @@ fi
 version=$1
 changelog=${2:-CHANGELOG.md}
 
-body=$(awk -v head="## [$version]" '
+awk -v head="## [$version]" '
   { sub(/\r$/, "") } # tolerate a CRLF checkout
   index($0, "## [") == 1 {
     if (found) exit
     rest = substr($0, length(head) + 1)
     if (substr($0, 1, length(head)) == head && (rest == "" || rest ~ /^[ \t]/)) { found = 1; next }
   }
-  found { print }
-' "$changelog")
-
-# Trim leading blank lines ($(...) already drops the trailing ones).
-body=$(printf '%s\n' "$body" | sed '/./,$!d')
-
-if [ -z "$body" ]; then
-  exit 1
-fi
-printf '%s\n' "$body"
+  # Blank lines are interior only if another content line follows.
+  found && /^[ \t]*$/ {
+    if (printed) pending = pending $0 ORS
+    next
+  }
+  found {
+    print pending $0
+    pending = ""
+    printed = 1
+  }
+  END { if (!printed) exit 1 }
+' "$changelog"

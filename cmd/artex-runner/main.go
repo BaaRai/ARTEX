@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,6 +24,25 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// parseWorkerMemoryMiB returns zero to use the Docker default when the
+// setting is empty or invalid. Only invalid values produce a warning.
+func parseWorkerMemoryMiB(v string) int64 {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		log.Printf("[runner] %s: ignoring %q (want an integer MiB value)", sandbox.EnvWorkerMemoryMiB, v)
+		return 0
+	}
+	if n < sandbox.MinWorkerMemoryMiB || n > sandbox.MaxWorkerMemoryMiB {
+		log.Printf("[runner] %s: %d MiB is out of range %d..%d MiB", sandbox.EnvWorkerMemoryMiB, n, sandbox.MinWorkerMemoryMiB, sandbox.MaxWorkerMemoryMiB)
+		return 0
+	}
+	return n
 }
 
 // parseDNSList splits ARTEX_TASK_DNS (comma, space, tab or newline separated
@@ -45,11 +65,30 @@ func parseDNSList(v string) []string {
 	return out
 }
 
+// envBool reads a boolean env var: 1, true, on or yes (any case) is true.
+func envBool(k string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
+}
+
+// envInt reads an integer env var, 0 when unset or invalid.
+func envInt(k string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(k)))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
 // buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
 // ("docker", the default, or "kubernetes").
 func buildBackend() (sandbox.Backend, error) {
 	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
 	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
+	keysRoot := envOr(sandbox.EnvKeysRoot, sandbox.DefaultKeysRoot)
 	workerImage := envOr(sandbox.EnvWorkerImage, sandbox.DefaultWorkerImage)
 	proxyImage := envOr(sandbox.EnvProxyImage, sandbox.DefaultProxyImage)
 
@@ -73,9 +112,16 @@ func buildBackend() (sandbox.Backend, error) {
 			HostWorkspaceRoot: envOr("ARTEX_HOST_WORKSPACE_ROOT", wsRoot),
 			AuditRoot:         auditRoot,
 			HostAuditRoot:     envOr("ARTEX_HOST_AUDIT_ROOT", auditRoot),
+			KeysRoot:          keysRoot,
+			HostKeysRoot:      envOr("ARTEX_HOST_KEYS_ROOT", keysRoot),
 			TaskNetPrefix:     envOr(sandbox.EnvTaskNetPrefix, sandbox.DefaultTaskNetPrefix),
 			EgressNet:         envOr(sandbox.EnvEgressNet, sandbox.DefaultEgressNet),
 			TaskDNS:           parseDNSList(os.Getenv("ARTEX_TASK_DNS")),
+			WorkerKVM:         envBool("ARTEX_WORKER_KVM"),
+			WorkerKVMGID:      envInt("ARTEX_WORKER_KVM_GID"),
+			CaptureUpstream:   strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)),
+			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
+			WorkerMemoryMiB:   parseWorkerMemoryMiB(os.Getenv(sandbox.EnvWorkerMemoryMiB)),
 		}), nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()

@@ -18,6 +18,7 @@ const executeExtraTool = "ExecuteExtraTool"
 // domain tools, which read and write the platform's own records. Every name
 // that is not listed here is scanned, so a tool added later is gated by default.
 var noTargetTools = strSet(
+	"dnslog",
 	"web_search",
 	"network_access", // explicit intent/approval request; never performs a connection
 	"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
@@ -45,8 +46,11 @@ var noTargetTools = strSet(
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
 	// the operator runs the command, not the platform
 	"ask_operator",
+	// noa context compaction: the input is a summary of the block, and the hosts
+	// it mentions are the ones the task already worked with, not a request.
+	"Compress",
 	// recorded traffic
-	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages",
+	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface",
 )
 
 // ExtractTargets returns the network targets a tool call declares in its
@@ -105,7 +109,12 @@ func extractDeclared(toolName string, input []byte) targetList {
 	case "Bash", "shell_open", "Monitor":
 		out.scan(declaredFields(input).Command)
 	case "shell_send":
-		out.scan(declaredFields(input).Text)
+		f := declaredFields(input)
+		out.scan(f.Text)
+		out.scan(f.Paste)
+		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
+			out.scan(decoded)
+		}
 	default:
 		out.scanStrings(input)
 	}
@@ -114,9 +123,35 @@ func extractDeclared(toolName string, input []byte) targetList {
 
 // declaredInput holds the fields of the built-in tools that carry a target.
 type declaredInput struct {
-	URL     string `json:"url"`
-	Command string `json:"command"`
-	Text    string `json:"text"`
+	URL     string   `json:"url"`
+	Command string   `json:"command"`
+	Text    string   `json:"text"`
+	Paste   string   `json:"paste"`
+	Hex     []string `json:"hex"`
+}
+
+func decodeDeclaredHex(hexArgs []string) string {
+	if len(hexArgs) == 0 {
+		return ""
+	}
+	limit := len(hexArgs)
+	if limit > 4096 {
+		limit = 4096
+	}
+	buf := make([]byte, 0, limit)
+	for _, raw := range hexArgs[:limit] {
+		s := strings.TrimSpace(raw)
+		s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+		if len(s) == 0 || len(s) > 2 {
+			continue
+		}
+		v, err := strconv.ParseUint(s, 16, 8)
+		if err != nil {
+			continue
+		}
+		buf = append(buf, byte(v))
+	}
+	return string(buf)
 }
 
 // declaredFields decodes the input into a struct, as the tools themselves do:
@@ -279,7 +314,7 @@ func (l *targetList) scan(s string) {
 			for _, host := range urlHosts(string(b[m[4]:m[5]])) {
 				// A host that is not a name ($HOST, a glob) is what the shell or the
 				// client will make of it, which the gate cannot read.
-				if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) {
+				if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) {
 					l.add(t)
 					found = true
 				}
@@ -464,6 +499,37 @@ func (l *targetList) scan(s string) {
 			return true
 		})
 	}
+}
+
+// appSchemeLabel reports whether a URL's authority is a reverse-DNS application
+// scheme's callback label rather than a host a client connects to. It holds
+// only for the narrow intersection of: the authority is a single dotless label,
+// no port is given, the host is not localhost, and the SCHEME CONTAINS A DOT.
+//
+// A scheme containing a dot is a reverse-DNS application scheme — the native
+// OAuth redirect convention of RFC 8252, e.g. "com.example.app://oauth" or the
+// "org.vendor.product://auth-code" that an authorization server hands back to a
+// mobile client. No network URI scheme contains a dot (http, https, ssh, redis,
+// ...), so the authority after such a scheme is an app callback label, never a
+// host. Read as a target it is requested, approved and then never resolves, so
+// a tool call whose input merely contains the text (a findings report, a note,
+// a heredoc body) stalls on a name that was never a host.
+//
+// The dot test is deliberately FAIL-CLOSED. A scheme WITHOUT a dot is never
+// dropped — not http/ssh/redis, and not an unknown or custom dotless scheme —
+// so no network target can slip past the gate through an "unrecognized scheme"
+// path. The cost is one-directional: an ambiguous dotless custom scheme
+// (e.g. "myapp://callback", indistinguishable from "redis://cache" by shape) is
+// over-declared and gated, never under-gated. Everything a client could dial is
+// kept: a single label under any dotless scheme ("http://intranet/",
+// "ssh://buildbox/x"), an explicit port ("redis://cache:6379"), a dotted host
+// under any scheme ("ssh://git.example.com/x"), and localhost; an address or
+// range is never a label.
+func appSchemeLabel(scheme string, t Target) bool {
+	if t.Kind != TargetDomain || t.Host == "localhost" || t.Port != 0 || strings.IndexByte(t.Host, '.') >= 0 {
+		return false
+	}
+	return strings.IndexByte(strings.TrimSuffix(scheme, "://"), '.') >= 0
 }
 
 // containsASCIIFold reports whether s contains needle (which must be lowercase ASCII)

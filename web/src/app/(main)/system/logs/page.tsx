@@ -9,12 +9,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
 import { openSSE } from "@/lib/api";
-import { apiFetch } from "@/lib/api-fetch";
+import { apiFetch, errorMessage } from "@/lib/api-fetch";
 import { MOCK } from "@/lib/mock/enabled";
 import type { LogLine } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-import { initialLogsPageState, logsPageReducer } from "./_state/logs-page.reducer";
+import { HISTORY_LINES_MAX, initialLogsPageState, logsPageReducer } from "./_state/logs-page.reducer";
+
+const HISTORY_PAGE_SIZE = 200;
+const LIVE_BATCH_SIZE = 200;
+const LIVE_BATCH_MS = 40;
 
 // Mock demo: no backend SSE, so stuff in a few sample log lines.
 const MOCK_LOGS: LogLine[] = [
@@ -82,20 +86,13 @@ function fmtTime(ts: string) {
 
 export default function LogsPage() {
   const [state, dispatch] = React.useReducer(logsPageReducer, initialLogsPageState);
-  const { lines, paused, hasMore } = state;
+  const { lines, paused, beforeId, hasMore } = state;
   const { q, level } = state.filters;
   const loadingHistory = state.requests.history.pending;
   const pausedRef = React.useRef(false);
   pausedRef.current = paused;
-
-  // Minimum db_id seen — used as the cursor for loading older history.
-  const minDbId = React.useMemo(() => {
-    let min = 0;
-    for (const l of lines) {
-      if (l.db_id && (min === 0 || l.db_id < min)) min = l.db_id;
-    }
-    return min;
-  }, [lines]);
+  const pending = React.useRef<LogLine[]>([]);
+  const historyRequest = React.useRef<AbortController | null>(null);
 
   // Live tail via SSE. on connect, replays whatever is in the ring (includes
   // DB-restored history from the last 100 rows written before restart).
@@ -105,37 +102,62 @@ export default function LogsPage() {
       return;
     }
     const es = openSSE("/api/logs/stream?since=0");
+    // Bound the queue even when a background tab throttles timers.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function flush() {
+      clearTimeout(timer);
+      timer = undefined;
+      const batch = pending.current;
+      pending.current = [];
+      if (batch.length) dispatch({ type: "linesReceived", lines: batch });
+    }
     es.onmessage = (e) => {
       if (pausedRef.current) return;
       try {
         const l = JSON.parse(e.data) as LogLine;
-        dispatch({ type: "lineReceived", line: l });
+        pending.current.push(l);
+        if (pending.current.length >= LIVE_BATCH_SIZE) flush();
+        else timer ??= setTimeout(flush, LIVE_BATCH_MS);
       } catch {
         /* ignore malformed frame */
       }
     };
-    return () => es.close();
+    return () => {
+      es.close();
+      clearTimeout(timer);
+      pending.current = [];
+      historyRequest.current?.abort();
+    };
   }, []);
 
-  // Mark "has more" once we have any db_id in view.
-  React.useEffect(() => {
-    if (minDbId > 1) dispatch({ type: "hasMoreChanged", hasMore: true });
-  }, [minDbId]);
+  function clearLogs() {
+    pending.current = [];
+    historyRequest.current?.abort();
+    historyRequest.current = null;
+    dispatch({ type: "cleared" });
+  }
 
   async function loadOlderHistory() {
-    if (loadingHistory) return;
+    if (!hasMore || historyRequest.current) return;
+    const request = new AbortController();
+    historyRequest.current = request;
     dispatch({ type: "request/started", key: "history" });
     try {
-      const params = minDbId > 0 ? `?before=${minDbId}&limit=200` : `?limit=200`;
-      const res = await apiFetch(`/logs/history${params}`);
-      if (!res.ok) return;
+      const limit = Math.min(HISTORY_PAGE_SIZE, HISTORY_LINES_MAX - lines.length);
+      const res = await apiFetch(`/logs/history?before=${beforeId}&limit=${limit}`, { signal: request.signal });
+      if (!res.ok) throw new Error(await errorMessage(res, `${t("Failed to load")} (HTTP ${res.status})`));
       const data = (await res.json()) as { items: LogLine[]; has_more: boolean };
+      if (request.signal.aborted) return;
       dispatch({ type: "olderLoaded", items: data.items ?? [], hasMore: data.has_more ?? false });
     } catch (reason) {
+      if (request.signal.aborted) return;
       // A 403 ForbiddenError carries the server message; a network failure carries its own.
       toast.error((reason as Error)?.message ?? String(reason));
     } finally {
-      dispatch({ type: "request/finished", key: "history" });
+      if (historyRequest.current === request) {
+        historyRequest.current = null;
+        dispatch({ type: "request/finished", key: "history" });
+      }
     }
   }
 
@@ -195,7 +217,7 @@ export default function LogsPage() {
           >
             {paused ? t("Paused") : t("Pause")}
           </Button>
-          <Button size="sm" variant="outline" className="h-8" onClick={() => dispatch({ type: "cleared" })}>
+          <Button size="sm" variant="outline" className="h-8" onClick={clearLogs}>
             {t("Clear")}
           </Button>
           <span className="ml-auto text-xs text-muted-foreground">

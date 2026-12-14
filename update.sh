@@ -90,13 +90,16 @@ RECOVER
 # resolve_docker_sock picks and validates the host Docker API socket before the
 # images are rebuilt. Docker Engine uses /var/run/docker.sock; rootless Podman
 # exposes the same API under XDG_RUNTIME_DIR, so a hardcoded path cannot work
-# there (issue #742). persist_docker_sock records it in .env, and only the host
-# side is configurable: compose mounts it at the fixed in-container path the
-# runner dials.
+# there (issue #742). DOCKER_SOCK_RESOLVED is the bind-mount source, which is
+# not always the host socket (see below). persist_docker_sock records it in .env,
+# and only the source side is configurable: compose mounts it at the fixed
+# in-container path the runner dials.
+DOCKER_DEFAULT_SOCK="/var/run/docker.sock"
+DOCKER_HOST_OS="$(uname -s)"
 DOCKER_SOCK_RESOLVED=""
 DOCKER_ENGINE_PODMAN=0
 resolve_docker_sock(){
-  local sock="" engine=""
+  local sock="" engine="" ctx_host="" mount=""
   DOCKER_SOCK_RESOLVED=""
   DOCKER_ENGINE_PODMAN=0
   case "${DOCKER_HOST:-}" in
@@ -122,7 +125,34 @@ resolve_docker_sock(){
     fi
     [ -n "$sock" ] || sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock"
   fi
-  [ -n "$sock" ] || sock="/var/run/docker.sock"
+
+  # Without DOCKER_HOST, the CLI talks to the endpoint of the active context:
+  # rootless Docker, OrbStack, Colima, Rancher Desktop and Docker Desktop all
+  # register one there. A tcp:// or ssh:// context is a remote engine whose
+  # socket cannot be mounted, so refuse it rather than mounting an unrelated
+  # local socket.
+  if [ -z "$sock" ] && [ "$DOCKER_ENGINE_PODMAN" = 0 ] && command -v docker >/dev/null 2>&1; then
+    ctx_host="$(docker context inspect --format '{{ .Endpoints.docker.Host }}' 2>/dev/null || true)"
+    case "$ctx_host" in
+      "") ;;
+      unix://*) sock="${ctx_host#unix://}" ;;
+      *) die "the active Docker context points at ${ctx_host}, which cannot be mounted into a container. Switch to a local context ('docker context use default') or set DOCKER_HOST=unix:///path/to.sock and rerun" ;;
+    esac
+  fi
+  [ -n "$sock" ] || sock="$DOCKER_DEFAULT_SOCK"
+
+  # $sock is the socket on this host, which the checks below validate. The
+  # bind-mount source is resolved by the engine, though, and an engine that
+  # runs in a VM (every Docker engine on macOS, and Docker Desktop on Linux)
+  # cannot mount a host Unix socket: it mounts its own socket, which lives at
+  # /var/run/docker.sock inside the VM. A native Linux engine, rootless Docker
+  # or Podman included, mounts the host path itself.
+  mount="$sock"
+  if [ "$DOCKER_ENGINE_PODMAN" = 0 ]; then
+    case "$DOCKER_HOST_OS:$sock" in
+      Darwin:*|*/.docker/desktop/docker.sock) mount="$DOCKER_DEFAULT_SOCK" ;;
+    esac
+  fi
 
   # Docker Desktop on macOS publishes /var/run/docker.sock as a symlink into
   # ~/.docker/run, so follow it (test -S and find -L) instead of refusing it.
@@ -135,7 +165,7 @@ resolve_docker_sock(){
   if find -L "$sock" -maxdepth 0 -perm -0002 2>/dev/null | grep -q .; then
     die "the Docker API socket $sock is world-writable; run 'chmod o-w $sock' and rerun"
   fi
-  DOCKER_SOCK_RESOLVED="$sock"
+  DOCKER_SOCK_RESOLVED="$mount"
   if [ "$DOCKER_ENGINE_PODMAN" = 1 ]; then
     warn "Podman detected: the API socket is supported, but task networking, cgroup limits and port publishing are not verified yet (#742); run one task and report what breaks"
   fi
@@ -147,7 +177,7 @@ persist_docker_sock(){
   if [ -z "$DOCKER_SOCK_RESOLVED" ] || [ ! -f .env ]; then
     return 0
   fi
-  if [ "$DOCKER_SOCK_RESOLVED" = "/var/run/docker.sock" ]; then
+  if [ "$DOCKER_SOCK_RESOLVED" = "$DOCKER_DEFAULT_SOCK" ]; then
     return 0
   fi
   set_env ARTEX_DOCKER_SOCK "$DOCKER_SOCK_RESOLVED"

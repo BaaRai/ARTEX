@@ -1,9 +1,174 @@
 package traffic
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
+
+func TestRecordExternalContentTypeHeaderIsCaseInsensitive(t *testing.T) {
+	cases := []struct {
+		name string
+		key  string
+	}{
+		{name: "canonical", key: "Content-Type"},
+		{name: "upper", key: "CONTENT-TYPE"},
+		{name: "mixed", key: "cOnTeNt-TyPe"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, _ := openTraffic(t)
+			body := strings.Repeat("%PDF-body", maxInlineBody/9+1)
+			if err := tr.RecordExternal(ExternalExchange{
+				Method:          "POST",
+				URL:             "https://case.example/" + tc.name,
+				RequestHeaders:  map[string]string{tc.key: "application/pdf"},
+				RequestBody:     body,
+				ResponseHeaders: map[string]string{tc.key: "application/pdf"},
+				ResponseBody:    body,
+			}); err != nil {
+				t.Fatalf("RecordExternal: %v", err)
+			}
+
+			rows, err := tr.Search("case.example", 0, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 {
+				t.Fatalf("Search returned %d rows, want 1", len(rows))
+			}
+			if rows[0].ContentType != "application/pdf" {
+				t.Fatalf("ContentType = %q, want application/pdf", rows[0].ContentType)
+			}
+			req, resp, err := tr.Get(rows[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			binaryPreview := fmt.Sprintf("[binary application/pdf, %d bytes", len(body))
+			headerLine := tc.key + ": application/pdf"
+			if !strings.Contains(req, headerLine) || !strings.Contains(req, binaryPreview) {
+				t.Fatalf("request did not preserve header and use binary path: %q", req)
+			}
+			if !strings.Contains(resp, headerLine) || !strings.Contains(resp, binaryPreview) {
+				t.Fatalf("response did not preserve header and use binary path: %q", resp)
+			}
+		})
+	}
+
+	t.Run("conflicting casing prefers exact lowercase", func(t *testing.T) {
+		tr, _ := openTraffic(t)
+		body := strings.Repeat("plain", maxInlineBody/5+1)
+		headers := map[string]string{
+			"content-type": "application/pdf",
+			"Content-Type": "text/plain",
+		}
+		if err := tr.RecordExternal(ExternalExchange{
+			Method:          "POST",
+			URL:             "https://duplicate.example/upload",
+			RequestHeaders:  headers,
+			RequestBody:     body,
+			ResponseHeaders: headers,
+			ResponseBody:    body,
+		}); err != nil {
+			t.Fatalf("RecordExternal: %v", err)
+		}
+
+		rows, err := tr.Search("duplicate.example", 0, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("Search returned %d rows, want 1", len(rows))
+		}
+		if rows[0].ContentType != "application/pdf" {
+			t.Fatalf("ContentType = %q, want exact lowercase value application/pdf", rows[0].ContentType)
+		}
+		req, resp, err := tr.Get(rows[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for side, got := range map[string]string{"request": req, "response": resp} {
+			if !strings.Contains(got, "Content-Type: text/plain\n") || !strings.Contains(got, "content-type: application/pdf\n") {
+				t.Fatalf("%s did not preserve conflicting header spellings: %q", side, got)
+			}
+			if !strings.Contains(got, "[binary application/pdf,") {
+				t.Fatalf("%s did not use exact lowercase application/pdf value: %q", side, got)
+			}
+		}
+	})
+
+	t.Run("conflicting casing otherwise uses first sorted key", func(t *testing.T) {
+		tr, _ := openTraffic(t)
+		body := strings.Repeat("plain", maxInlineBody/5+1)
+		headers := map[string]string{
+			"cOnTeNt-TyPe": "application/pdf",
+			"Content-Type": "text/plain",
+		}
+		if err := tr.RecordExternal(ExternalExchange{
+			Method:          "POST",
+			URL:             "https://sorted-duplicate.example/upload",
+			RequestHeaders:  headers,
+			RequestBody:     body,
+			ResponseHeaders: headers,
+			ResponseBody:    body,
+		}); err != nil {
+			t.Fatalf("RecordExternal: %v", err)
+		}
+
+		rows, err := tr.Search("sorted-duplicate.example", 0, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("Search returned %d rows, want 1", len(rows))
+		}
+		if rows[0].ContentType != "text/plain" {
+			t.Fatalf("ContentType = %q, want first sorted key's value text/plain", rows[0].ContentType)
+		}
+		req, resp, err := tr.Get(rows[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for side, got := range map[string]string{"request": req, "response": resp} {
+			if !strings.Contains(got, "Content-Type: text/plain\n") || !strings.Contains(got, "cOnTeNt-TyPe: application/pdf\n") {
+				t.Fatalf("%s did not preserve conflicting header spellings: %q", side, got)
+			}
+			if strings.Contains(got, "[binary ") {
+				t.Fatalf("%s did not use first sorted Content-Type value: %q", side, got)
+			}
+		}
+	})
+}
+
+func TestRecordExternalPreservesCapturedHeaderName(t *testing.T) {
+	tr, _ := openTraffic(t)
+	if err := tr.RecordExternal(ExternalExchange{
+		Method:          "GET",
+		URL:             "https://spelling.example/",
+		RequestHeaders:  map[string]string{"x-api-key": "request-secret"},
+		ResponseHeaders: map[string]string{"X-reSPonse-ID": "response-id"},
+	}); err != nil {
+		t.Fatalf("RecordExternal: %v", err)
+	}
+
+	rows, err := tr.Search("spelling.example", 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("Search returned %d rows, want 1", len(rows))
+	}
+	req, resp, err := tr.Get(rows[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(req, "x-api-key: request-secret\n") {
+		t.Fatalf("request header spelling was not preserved: %q", req)
+	}
+	if !strings.Contains(resp, "X-reSPonse-ID: response-id\n") {
+		t.Fatalf("response header spelling was not preserved: %q", resp)
+	}
+}
 
 func TestRecordExternalStoresLikeProxyTraffic(t *testing.T) {
 	tr, _ := openTraffic(t)

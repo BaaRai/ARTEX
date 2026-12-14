@@ -383,6 +383,15 @@ func TestClassifyHTTPActionCommandFlags(t *testing.T) {
 		{`curl --data-ascii a=1 https://target.lab.local/api`, true},
 		{`wget --post-data 'a=1' https://target.lab.local/api`, true},
 		{`wget --method=DELETE https://target.lab.local/api/1`, true},
+		// -X at the end of a short-option cluster: curl parses -sSX POST as
+		// -s -S -X POST, so these are mutating requests.
+		{`curl -sSX POST https://target.lab.local/api/promote`, true},
+		{`curl -4X PUT https://target.lab.local/api/config`, true},
+		{`curl -sSXPATCH https://target.lab.local/api/state`, true},
+		{`curl -fsSLX DELETE https://target.lab.local/api/1`, true},
+		// -o takes a value, so in -oX the X is the output file name, not a
+		// method flag; the no-argument short-option class keeps this read-only.
+		{`curl -oX POST https://target.lab.local/`, false},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"command": c.command})
@@ -463,4 +472,110 @@ func TestStatefulGuardRefusesAttachedValueUploadWithoutBaseline(t *testing.T) {
 	if g.HasBaseline("task-1", "target.lab.local") {
 		t.Fatal("a mutating upload was recorded as the read-only baseline")
 	}
+}
+
+// A mutating -X verb inside a short-option cluster (curl -sSX POST) is refused
+// for a missing baseline instead of being recorded as the read-only baseline
+// for the host, the same double fail-open the attached-body-flag case guards.
+func TestStatefulGuardRefusesClusteredMethodFlagWithoutBaseline(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+	input := json.RawMessage(`{"command":"curl -sSX POST https://target.lab.local/api/promote"}`)
+	if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil {
+		t.Fatal("a clustered -sSX POST was allowed with no baseline")
+	}
+	RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+	if g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("a clustered mutation was recorded as the read-only baseline")
+	}
+}
+
+// A multi-host mutating command blocked on a later host must not leak leases
+// for earlier free hosts, while preserving any lease the caller already held.
+func TestCheckStatefulToolMultiHostLeaseAcquisitionIsAtomic(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	g.RecordBaseline("task-1", "a.lab.local")
+	g.RecordBaseline("task-1", "b.lab.local")
+	g.RecordBaseline("task-1", "c.lab.local")
+	if ok, _ := g.AcquireMutationLease("task-1", "b.lab.local", 10); !ok {
+		t.Fatal("setup lease on b.lab.local failed")
+	}
+	if ok, _ := g.AcquireMutationLease("task-1", "c.lab.local", 20); !ok {
+		t.Fatal("setup lease on c.lab.local failed")
+	}
+
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 20)
+	input := json.RawMessage(`{"command":"curl -X POST https://a.lab.local/api && curl -X POST https://c.lab.local/api && curl -X POST https://b.lab.local/api"}`)
+	err := CheckStatefulTool(ctx, "Bash", input, "", "")
+	if err == nil || !strings.Contains(err.Error(), "b.lab.local") || !strings.Contains(err.Error(), "intent #10") {
+		t.Fatalf("expected conflict on b.lab.local held by #10, got %v", err)
+	}
+	if sts := g.LeaseStatuses("task-1", "a.lab.local"); len(sts) != 0 {
+		t.Fatalf("blocked multi-host call leaked lease on a.lab.local: %+v", sts)
+	}
+	if sts := g.LeaseStatuses("task-1", "c.lab.local"); len(sts) != 1 || sts[0].HolderIntentID != 20 {
+		t.Fatalf("existing lease on c.lab.local must stay held by #20, got %+v", sts)
+	}
+}
+
+// Canceling WaitForMutationLease must not acquire the lease even if the host is
+// already free or becomes free as the context cancels.
+func TestWaitForMutationLeaseCancelledDoesNotAcquire(t *testing.T) {
+	t.Run("already_cancelled_free_host", func(t *testing.T) {
+		g := NewStatefulTargetGuard()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		res := g.WaitForMutationLease(ctx, "task-1", "api.lab.local", 2, time.Second, 5*time.Millisecond)
+		if res.Acquired {
+			t.Fatalf("cancelled wait acquired lease: %+v", res)
+		}
+		if sts := g.LeaseStatuses("task-1", "api.lab.local"); len(sts) != 0 {
+			t.Fatalf("cancelled wait left lease behind: %+v", sts)
+		}
+	})
+
+	t.Run("cancelled_after_holder_releases", func(t *testing.T) {
+		g := NewStatefulTargetGuard()
+		if ok, _ := g.AcquireMutationLease("task-1", "api.lab.local", 1); !ok {
+			t.Fatal("setup lease failed")
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(15 * time.Millisecond)
+			g.ReleaseIntent("task-1", 1)
+			cancel()
+		}()
+		// Long poll interval guarantees the select wakes on ctx.Done() after the
+		// holder has released the lease.
+		res := g.WaitForMutationLease(ctx, "task-1", "api.lab.local", 2, 2*time.Second, time.Second)
+		if res.Acquired {
+			t.Fatalf("cancelled wait acquired lease on ctx.Done(): %+v", res)
+		}
+		if sts := g.LeaseStatuses("task-1", "api.lab.local"); len(sts) != 0 {
+			t.Fatalf("cancelled wait left lease behind after release: %+v", sts)
+		}
+	})
+
+	t.Run("cancelled_while_waiting_on_mutex", func(t *testing.T) {
+		g := NewStatefulTargetGuard()
+		ctx, cancel := context.WithCancel(context.Background())
+
+		g.mu.Lock()
+		done := make(chan WaitLeaseResult, 1)
+		go func() {
+			done <- g.WaitForMutationLease(ctx, "task-1", "api.lab.local", 12, time.Second, 5*time.Millisecond)
+		}()
+		// Allow WaitForMutationLease to pass the initial ctx.Err() check and block on g.mu.Lock().
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+		g.mu.Unlock()
+
+		res := <-done
+		if res.Acquired {
+			t.Fatalf("cancelled wait acquired lease under mutex contention: %+v", res)
+		}
+		if sts := g.LeaseStatuses("task-1", "api.lab.local"); len(sts) != 0 {
+			t.Fatalf("cancelled wait left lease behind under mutex contention: %+v", sts)
+		}
+	})
 }
