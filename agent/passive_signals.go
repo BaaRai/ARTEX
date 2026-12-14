@@ -8,6 +8,7 @@ import (
 // PassiveSignalSummary is one compact, zero-LLM vulnerability lead derived
 // deterministically from recorded traffic for a declared scope host.
 type PassiveSignalSummary struct {
+	Key      string
 	Host     string
 	Severity string // high | medium | low | info
 	Kind     string
@@ -32,11 +33,66 @@ const passiveSignalsField = "passive_traffic_signals"
 
 const plannerMaxPassiveSignals = 10
 
+func passiveSeverityRank(sev string) int {
+	switch strings.ToLower(strings.TrimSpace(sev)) {
+	case "high":
+		return 0
+	case "medium":
+		return 1
+	case "low":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func passiveSignalKey(s PassiveSignalSummary) string {
+	if k := strings.TrimSpace(s.Key); k != "" {
+		return k
+	}
+	return s.Kind + "|" + s.Host + "|" + s.Method + "|" + s.Template + "|" + s.Param + "|" + s.Context
+}
+
+// passiveSignalsBlock returns only NEW or severity-escalated high/medium leads
+// for taskID since previous planning rounds, so the planner never sees the same
+// leads repeated every round.
 func (p *Planner) passiveSignalsBlock(taskID int64, env dataEnvelope) string {
 	if p == nil || p.passiveSignals == nil || taskID <= 0 {
 		return ""
 	}
-	return renderPassiveSignals(p.passiveSignals(taskID), env)
+	all := p.passiveSignals(taskID)
+	if len(all) == 0 {
+		return ""
+	}
+	p.signalMu.Lock()
+	if p.seenSignals == nil {
+		p.seenSignals = map[int64]map[string]int{}
+	}
+	seen := p.seenSignals[taskID]
+	if seen == nil {
+		seen = map[string]int{}
+		p.seenSignals[taskID] = seen
+	}
+	novel := make([]PassiveSignalSummary, 0, len(all))
+	for _, s := range all {
+		r := passiveSeverityRank(s.Severity)
+		if r > 1 {
+			continue
+		}
+		k := passiveSignalKey(s)
+		if prevRank, ok := seen[k]; ok && prevRank <= r {
+			continue
+		}
+		novel = append(novel, s)
+	}
+	// Mark only the leads actually rendered (up to plannerMaxPassiveSignals) so
+	// omitted leads remain eligible on a subsequent round.
+	shown := min(len(novel), plannerMaxPassiveSignals)
+	for i := 0; i < shown; i++ {
+		seen[passiveSignalKey(novel[i])] = passiveSeverityRank(novel[i].Severity)
+	}
+	p.signalMu.Unlock()
+	return renderPassiveSignals(novel, env)
 }
 
 func cleanPassiveLine(s string, maxLen int) string {
@@ -100,7 +156,7 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) stri
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("\n\n[Passive traffic signals on declared scope hosts (zero-token leads from recorded traffic; verify before reporting, inspect via traffic_get or traffic_signals)]:\n")
+	b.WriteString("\n\n[Passive traffic signals on declared scope hosts (new zero-token leads from recorded traffic; verify before reporting, inspect via traffic_get or traffic_signals)]:\n")
 	b.WriteString(env.wrap(passiveSignalsField, strings.Join(lines, "\n")))
 	if omitted > 0 {
 		fmt.Fprintf(&b, "\n(%d more high/medium passive signal(s) omitted; call traffic_signals on a host for the full list.)", omitted)

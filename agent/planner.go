@@ -56,8 +56,11 @@ type Planner struct {
 	egressDenials func(taskID int64) []EgressDeniedHost
 
 	// passiveSignals reports deterministic passive leads from recorded traffic
-	// on declared scope hosts (nil = off).
+	// on declared scope hosts (nil = off). seenSignals tracks keys already shown
+	// per task so each planning round receives only new or escalated leads.
 	passiveSignals func(taskID int64) []PassiveSignalSummary
+	signalMu       sync.Mutex
+	seenSignals    map[int64]map[string]int
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh

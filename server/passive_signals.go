@@ -9,35 +9,58 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 const (
-	passiveSignalMaxHosts      = 16
-	passiveSignalPerHostLimit  = 15
-	passiveSignalPlannerCap    = 10
-	passiveSignalQueryDeadline = 2 * time.Second
+	passiveSignalMaxHosts        = 16
+	passiveSignalPerHostLimit    = 15
+	passiveSignalPlannerCap      = 10
+	passiveSignalTotalBudget     = 2 * time.Second
+	passiveSignalMinPerHostSlice = 350 * time.Millisecond
 )
+
+type declaredSignalTarget struct {
+	Host              string
+	IncludeSubdomains bool
+}
 
 // taskPassiveTrafficSignals extracts top high- and medium-severity passive
 // signals from recorded traffic across the task's declared scope hosts only
-// (never target-derived auto-scope rows or third-party hosts).
+// (never target-derived auto-scope rows or third-party hosts). Declared root
+// domains and domain grants match their subdomains too, and each host gets its
+// own time slice so one busy host cannot starve the others.
 func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSummary {
 	if s == nil || s.m == nil || s.m.traffic == nil || s.m.pg == nil || taskID <= 0 {
 		return nil
 	}
-	hosts := s.declaredScopeHostsForSignals(taskID)
-	if len(hosts) == 0 {
+	targets := s.declaredScopeTargetsForSignals(taskID)
+	if len(targets) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), passiveSignalQueryDeadline)
-	defer cancel()
+	perHost := passiveSignalTotalBudget / time.Duration(len(targets))
+	if perHost < passiveSignalMinPerHostSlice {
+		perHost = passiveSignalMinPerHostSlice
+	}
+	totalDeadline := time.Now().Add(passiveSignalTotalBudget)
 
-	var collected []agent.PassiveSignalSummary
-	for _, host := range hosts {
-		if ctx.Err() != nil {
+	byKey := make(map[string]agent.PassiveSignalSummary)
+	for _, tgt := range targets {
+		remaining := time.Until(totalDeadline)
+		if remaining <= 0 {
 			break
 		}
-		rep, err := s.m.traffic.Signals(ctx, host, passiveSignalPerHostLimit)
+		slice := perHost
+		if slice > remaining {
+			slice = remaining
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), slice)
+		rep, err := s.m.traffic.SignalsWithOptions(ctx, traffic.SignalOptions{
+			Host:              tgt.Host,
+			IncludeSubdomains: tgt.IncludeSubdomains,
+			Limit:             passiveSignalPerHostLimit,
+		})
+		cancel()
 		if err != nil || len(rep.Signals) == 0 {
 			continue
 		}
@@ -45,7 +68,8 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 			if sig.Severity != "high" && sig.Severity != "medium" {
 				continue
 			}
-			collected = append(collected, agent.PassiveSignalSummary{
+			item := agent.PassiveSignalSummary{
+				Key:      sig.Key,
 				Host:     sig.Host,
 				Severity: sig.Severity,
 				Kind:     sig.Kind,
@@ -56,11 +80,24 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 				Detail:   sig.Detail,
 				Count:    sig.Count,
 				SampleID: sig.SampleID,
-			})
+			}
+			if prev, exists := byKey[item.Key]; exists {
+				if prev.Severity == "high" && item.Severity != "high" {
+					continue
+				}
+				if item.Count < prev.Count {
+					item.Count = prev.Count
+				}
+			}
+			byKey[item.Key] = item
 		}
 	}
-	if len(collected) == 0 {
+	if len(byKey) == 0 {
 		return nil
+	}
+	collected := make([]agent.PassiveSignalSummary, 0, len(byKey))
+	for _, item := range byKey {
+		collected = append(collected, item)
 	}
 	rank := func(sev string) int {
 		if sev == "high" {
@@ -81,7 +118,13 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 		if collected[i].Kind != collected[j].Kind {
 			return collected[i].Kind < collected[j].Kind
 		}
-		return collected[i].Template < collected[j].Template
+		if collected[i].Template != collected[j].Template {
+			return collected[i].Template < collected[j].Template
+		}
+		if collected[i].Param != collected[j].Param {
+			return collected[i].Param < collected[j].Param
+		}
+		return collected[i].Context < collected[j].Context
 	})
 	if len(collected) > passiveSignalPlannerCap {
 		collected = collected[:passiveSignalPlannerCap]
@@ -89,7 +132,7 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 	return collected
 }
 
-func (s *Server) declaredScopeHostsForSignals(taskID int64) []string {
+func (s *Server) declaredScopeTargetsForSignals(taskID int64) []declaredSignalTarget {
 	var grants []db.ScopeEgress
 	var scopeRows []db.TaskScope
 	if s.m.pg != nil {
@@ -98,36 +141,42 @@ func (s *Server) declaredScopeHostsForSignals(taskID int64) []string {
 	if s.m.assets != nil {
 		scopeRows, _ = s.m.assets.ListTaskScope(taskID)
 	}
-	return extractDeclaredSignalHosts(grants, scopeRows)
+	return extractDeclaredSignalTargets(grants, scopeRows)
 }
 
-func extractDeclaredSignalHosts(grants []db.ScopeEgress, scopeRows []db.TaskScope) []string {
-	seen := map[string]bool{}
-	var out []string
-	add := func(raw string) {
+func extractDeclaredSignalTargets(grants []db.ScopeEgress, scopeRows []db.TaskScope) []declaredSignalTarget {
+	idxByHost := map[string]int{}
+	var out []declaredSignalTarget
+	add := func(raw string, includeSub bool) {
+		h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+		if h == "" || strings.ContainsAny(h, "/*? ") {
+			return
+		}
+		if idx, ok := idxByHost[h]; ok {
+			if includeSub {
+				out[idx].IncludeSubdomains = true
+			}
+			return
+		}
 		if len(out) >= passiveSignalMaxHosts {
 			return
 		}
-		h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
-		if h == "" || strings.ContainsAny(h, "/*? ") || seen[h] {
-			return
-		}
-		seen[h] = true
-		out = append(out, h)
+		idxByHost[h] = len(out)
+		out = append(out, declaredSignalTarget{Host: h, IncludeSubdomains: includeSub})
 	}
 	addSingleHostCIDR := func(raw string) {
 		if p, err := netip.ParsePrefix(strings.TrimSpace(raw)); err == nil && p.IsSingleIP() {
-			add(p.Addr().Unmap().String())
+			add(p.Addr().Unmap().String(), false)
 			return
 		}
 		if a, err := netip.ParseAddr(strings.TrimSpace(raw)); err == nil {
-			add(a.Unmap().String())
+			add(a.Unmap().String(), false)
 		}
 	}
 	for _, g := range grants {
 		switch g.Kind {
 		case "domain":
-			add(g.Value)
+			add(g.Value, true)
 		case "cidr":
 			addSingleHostCIDR(g.Value)
 		}
@@ -138,8 +187,10 @@ func extractDeclaredSignalHosts(grants []db.ScopeEgress, scopeRows []db.TaskScop
 			continue
 		}
 		switch row.Kind {
-		case "root_domain", "subdomain":
-			add(row.Domain)
+		case "root_domain":
+			add(row.Domain, true)
+		case "subdomain":
+			add(row.Domain, false)
 		case "ip":
 			addSingleHostCIDR(row.Net)
 		}

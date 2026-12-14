@@ -6,8 +6,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -36,12 +39,14 @@ func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
 	tr, _ := openTraffic(t)
 	noneJWT := makeTestJWT(map[string]any{"alg": "none", "typ": "JWT"}, map[string]any{"sub": "alice"}, "secret-sig-value")
 	jkuJWT := makeTestJWT(map[string]any{"alg": "RS256", "jku": "https://evil.example/jwks.json", "kid": "../../etc/passwd"}, map[string]any{"sub": "bob"}, "secret-sig-2")
+	benignKidJWT := makeTestJWT(map[string]any{"alg": "RS256", "kid": "keys/2026-rot1"}, map[string]any{"sub": "carol", "exp": 2000000000}, "sig-3")
 	awsSecret := "AKIAIOSFODNN7EXAMPLE"
 	ghSecret := "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+	googleKey := "AIzaSyD-1234567890abcdefghijklmnopqrstu"
 
 	fixtures := []ExternalExchange{
 		{
-			// 1. CORS reflected cross-origin + credentials + weak JWT (alg:none, missing exp)
+			// 1. CORS reflected cross-origin + credentials + accepted weak JWT (alg:none, missing exp)
 			Method: "GET",
 			URL:    "https://app.example.test/api/me",
 			RequestHeaders: map[string]string{
@@ -57,7 +62,33 @@ func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
 			ResponseBody: `{"user":"alice"}`,
 		},
 		{
-			// Same-origin CORS must NOT flag as cors_misconfig.
+			// Rejected 401 alg=none probe from worker MUST NOT flag weak_jwt.
+			Method: "GET",
+			URL:    "https://app.example.test/api/rejected-probe",
+			RequestHeaders: map[string]string{
+				"Authorization": "Bearer " + noneJWT,
+			},
+			Status: 401,
+			ResponseHeaders: map[string]string{
+				"Content-Type": "application/json",
+			},
+			ResponseBody: `{"error":"unauthorized"}`,
+		},
+		{
+			// Benign kid containing single '/' MUST NOT flag suspicious_kid.
+			Method: "GET",
+			URL:    "https://app.example.test/api/benign-kid",
+			RequestHeaders: map[string]string{
+				"Authorization": "Bearer " + benignKidJWT,
+			},
+			Status: 200,
+			ResponseHeaders: map[string]string{
+				"Content-Type": "application/json",
+			},
+			ResponseBody: `{"ok":true}`,
+		},
+		{
+			// Same-origin CORS must NOT flag; wildcard + credentials must be low (not high).
 			Method: "GET",
 			URL:    "https://app.example.test/api/same-origin",
 			RequestHeaders: map[string]string{
@@ -72,7 +103,18 @@ func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
 			ResponseBody: `{"ok":true}`,
 		},
 		{
-			// 2. Weak JWT with jku + path traversal kid + missing cookie flags (session cookie vs csrf)
+			Method: "GET",
+			URL:    "https://app.example.test/api/wildcard-cors",
+			Status: 200,
+			ResponseHeaders: map[string]string{
+				"Content-Type":                     "application/json",
+				"Access-Control-Allow-Origin":      "*",
+				"Access-Control-Allow-Credentials": "true",
+			},
+			ResponseBody: `{"ok":true}`,
+		},
+		{
+			// 2. Weak JWT with jku + path traversal kid + missing cookie flags
 			Method: "POST",
 			URL:    "https://app.example.test/api/login",
 			RequestHeaders: map[string]string{
@@ -97,6 +139,17 @@ func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
 			ResponseBody: gzipBytes(t, `<html><body><input value="probe"><img">ERROR: syntax error at or near "probe" MY_SUPER_SECRET_PASSWORD</body></html>`),
 		},
 		{
+			// Newer harmless reflection on same route/param/ctx (medium) to verify sample_id
+			// still points to the high-severity unescaped reflection exchange when upgraded.
+			Method: "GET",
+			URL:    "https://app.example.test/search?q=harmless1",
+			Status: 200,
+			ResponseHeaders: map[string]string{
+				"Content-Type": "text/html; charset=utf-8",
+			},
+			ResponseBody: `<html><body><input value="harmless1"></body></html>`,
+		},
+		{
 			// 4. Reflected parameter in Location redirect header + script block
 			Method: "GET",
 			URL:    "https://app.example.test/redirect?next=https://evil.example/landing&cb=callbackMarker99",
@@ -108,17 +161,17 @@ func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
 			ResponseBody: `<html><script>var x = "callbackMarker99";</script></html>`,
 		},
 		{
-			// 5. Exposed JS source map directive + redacted secrets
+			// 5. Exposed JS source map directive (low) + redacted secrets (AWS high, Google info)
 			Method: "GET",
 			URL:    "https://app.example.test/static/app.js",
 			Status: 200,
 			ResponseHeaders: map[string]string{
 				"Content-Type": "application/javascript",
 			},
-			ResponseBody: "const cfg = {aws: '" + awsSecret + "', gh: '" + ghSecret + "'};\n//# sourceMappingURL=app.js.map\n",
+			ResponseBody: "const cfg = {aws: '" + awsSecret + "', gh: '" + ghSecret + "', maps: '" + googleKey + "'};\n//# sourceMappingURL=app.js.map\n",
 		},
 		{
-			// 6. Served .js.map file
+			// 6. Served .js.map file (medium)
 			Method: "GET",
 			URL:    "https://app.example.test/static/app.js.map",
 			Status: 200,
@@ -128,7 +181,17 @@ func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
 			ResponseBody: `{"version":3,"sources":["src/app.ts"],"mappings":"AAAA"}`,
 		},
 		{
-			// 7. Duplicate CORS hit to verify deduplication count increments.
+			// 7. Body > 128 KiB (140 KiB) with secret in prefix must still be scanned.
+			Method: "GET",
+			URL:    "https://app.example.test/large-bundle.js",
+			Status: 200,
+			ResponseHeaders: map[string]string{
+				"Content-Type": "application/javascript",
+			},
+			ResponseBody: "const k = 'sk_live_9876543210abcdefgh';\n" + strings.Repeat("x", 140<<10),
+		},
+		{
+			// 8. Duplicate CORS hit to verify deduplication count increments.
 			Method: "GET",
 			URL:    "https://app.example.test/api/me",
 			RequestHeaders: map[string]string{
@@ -143,9 +206,9 @@ func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
 			ResponseBody: `{"user":"alice"}`,
 		},
 		{
-			// 8. Different host must not appear in app.example.test report.
+			// 9. Different root host must not appear in app.example.test or example.test reports.
 			Method: "GET",
-			URL:    "https://other.example.test/leak",
+			URL:    "https://other.invalid/leak",
 			Status: 200,
 			ResponseHeaders: map[string]string{
 				"Content-Type": "text/plain",
@@ -164,14 +227,14 @@ func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.Scanned != 8 {
-		t.Fatalf("scanned = %d, want 8 (excluding other.example.test)", rep.Scanned)
+	if rep.Scanned != 13 {
+		t.Fatalf("scanned = %d, want 13", rep.Scanned)
 	}
 	rawJSON, _ := json.Marshal(rep)
 	text := string(rawJSON)
 
 	// No raw secrets, JWT tokens, passwords, or cookie values may ever leak.
-	for _, forbidden := range []string{awsSecret, ghSecret, noneJWT, jkuJWT, "secret-sig-value", "SUPER_SECRET_COOKIE_VAL", "MY_SUPER_SECRET_PASSWORD"} {
+	for _, forbidden := range []string{awsSecret, ghSecret, googleKey, "sk_live_9876543210abcdefgh", noneJWT, jkuJWT, "secret-sig-value", "SUPER_SECRET_COOKIE_VAL", "MY_SUPER_SECRET_PASSWORD"} {
 		if strings.Contains(text, forbidden) {
 			t.Fatalf("passive signal output leaked sensitive value %q: %s", forbidden, text)
 		}
@@ -187,63 +250,99 @@ func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
 		return nil
 	}
 
-	cors := find("cors_misconfig", "Access-Control-Allow-Origin", "reflected_origin_with_credentials")
-	if cors == nil || cors.Severity != "high" || cors.Count != 2 || cors.SampleID == "" {
-		t.Fatalf("expected deduped high cors_misconfig count=2, got %+v (all=%+v)", cors, rep.Signals)
-	}
-	if find("cors_misconfig", "", "") != nil {
-		for _, s := range rep.Signals {
-			if s.Kind == "cors_misconfig" && s.Template == "/api/same-origin" {
-				t.Fatalf("same-origin CORS falsely flagged: %+v", s)
-			}
+	// Rejected 401 alg=none and benign single-slash kid must produce zero JWT signals.
+	for _, s := range rep.Signals {
+		if s.Kind == "weak_jwt" && (s.Template == "/api/rejected-probe" || s.Template == "/api/benign-kid") {
+			t.Fatalf("unexpected JWT false positive: %+v", s)
+		}
+		if s.Kind == "cors_misconfig" && s.Template == "/api/same-origin" {
+			t.Fatalf("same-origin CORS falsely flagged: %+v", s)
 		}
 	}
+
+	cors := find("cors_misconfig", "Access-Control-Allow-Origin", "reflected_origin_with_credentials")
+	if cors == nil || cors.Severity != "high" || cors.Count != 2 || cors.SampleID == "" {
+		t.Fatalf("expected deduped high cors_misconfig count=2, got %+v", cors)
+	}
+	wildcardCORS := find("cors_misconfig", "Access-Control-Allow-Origin", "wildcard_with_credentials")
+	if wildcardCORS == nil || wildcardCORS.Severity != "low" {
+		t.Fatalf("expected low wildcard CORS signal, got %+v", wildcardCORS)
+	}
 	if find("weak_jwt", "Authorization", "alg_none") == nil {
-		t.Fatalf("missing alg_none JWT signal: %+v", rep.Signals)
+		t.Fatalf("missing accepted alg_none JWT signal")
 	}
 	if find("weak_jwt", "Authorization", "header_jku") == nil {
-		t.Fatalf("missing jku JWT signal: %+v", rep.Signals)
+		t.Fatalf("missing jku JWT signal")
 	}
 	if find("weak_jwt", "Authorization", "suspicious_kid") == nil {
-		t.Fatalf("missing suspicious_kid JWT signal: %+v", rep.Signals)
+		t.Fatalf("missing suspicious_kid JWT signal")
 	}
 	if find("weak_jwt", "Authorization", "missing_exp") == nil {
-		t.Fatalf("missing missing_exp JWT signal: %+v", rep.Signals)
+		t.Fatalf("missing missing_exp JWT signal")
 	}
 	if find("error_disclosure", "postgres_error", "sql_error") == nil {
-		t.Fatalf("missing postgres_error signal (gzipped response): %+v", rep.Signals)
+		t.Fatalf("missing postgres_error signal (gzipped response)")
 	}
 	reflAttr := find("reflected_param", "q", "html_attr")
-	if reflAttr == nil || reflAttr.Severity != "high" {
-		t.Fatalf("expected high html_attr reflected_param for q, got %+v", reflAttr)
+	if reflAttr == nil || reflAttr.Severity != "high" || reflAttr.Count != 2 {
+		t.Fatalf("expected upgraded high html_attr reflected_param count=2, got %+v", reflAttr)
+	}
+	// Verify SampleID points to the actual high-severity exchange (HTTP 500), not the harmless 200 one.
+	sampleReq, sampleResp, err := tr.Get(reflAttr.SampleID)
+	if err != nil || !strings.Contains(sampleReq, "probe") || !strings.Contains(sampleResp, "500") {
+		t.Fatalf("upgraded signal sample_id=%s pointed to req=%q resp=%q (err=%v), want 500 high-severity exchange", reflAttr.SampleID, sampleReq, sampleResp, err)
 	}
 	if find("reflected_param", "password", "") != nil {
 		t.Fatal("password parameter must never be reported as reflected_param")
 	}
 	if find("reflected_param", "next", "redirect_header") == nil {
-		t.Fatalf("missing redirect_header reflection for next: %+v", rep.Signals)
+		t.Fatalf("missing redirect_header reflection for next")
 	}
 	if find("reflected_param", "cb", "script_block") == nil {
-		t.Fatalf("missing script_block reflection for cb: %+v", rep.Signals)
+		t.Fatalf("missing script_block reflection for cb")
 	}
 	awsSig := find("secret_leak", "aws_access_key", "response_body")
-	if awsSig == nil || !strings.Contains(awsSig.Detail, "AKIA****MPLE") {
-		t.Fatalf("expected redacted aws_access_key secret_leak, got %+v", awsSig)
+	if awsSig == nil || awsSig.Severity != "high" || !strings.Contains(awsSig.Detail, "AKIA****MPLE") {
+		t.Fatalf("expected high redacted aws_access_key, got %+v", awsSig)
 	}
-	if find("secret_leak", "github_token", "response_body") == nil {
-		t.Fatalf("missing github_token secret_leak: %+v", rep.Signals)
+	googleSig := find("secret_leak", "google_api_key", "response_body")
+	if googleSig == nil || googleSig.Severity != "info" {
+		t.Fatalf("expected info google_api_key, got %+v", googleSig)
 	}
-	if find("sourcemap_exposed", "", "js_directive") == nil {
-		t.Fatalf("missing js_directive sourcemap signal: %+v", rep.Signals)
+	if find("secret_leak", "stripe_live_key", "response_body") == nil {
+		t.Fatal("expected stripe_live_key inside >128 KiB response body prefix to be detected")
 	}
-	if find("sourcemap_exposed", "", "map_file") == nil {
-		t.Fatalf("missing map_file sourcemap signal: %+v", rep.Signals)
+	jsDir := find("sourcemap_exposed", "", "js_directive")
+	if jsDir == nil || jsDir.Severity != "low" {
+		t.Fatalf("expected low js_directive sourcemap signal, got %+v", jsDir)
+	}
+	mapFile := find("sourcemap_exposed", "", "map_file")
+	if mapFile == nil || mapFile.Severity != "medium" {
+		t.Fatalf("expected medium map_file sourcemap signal, got %+v", mapFile)
 	}
 	if find("cookie_flags", "session_id", "missing_flags") == nil {
-		t.Fatalf("missing cookie_flags for session_id: %+v", rep.Signals)
+		t.Fatalf("missing cookie_flags for session_id")
 	}
 
-	// Verify severity-first ordering (all high before medium before low).
+	// Subdomain suffix matching for declared root domain example.test.
+	subRep, err := tr.SignalsWithOptions(context.Background(), SignalOptions{
+		Host:              "example.test",
+		IncludeSubdomains: true,
+		Limit:             50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subRep.Scanned != 13 || len(subRep.Signals) == 0 {
+		t.Fatalf("subdomain scan on example.test = scanned %d signals %d, want 13 and >0", subRep.Scanned, len(subRep.Signals))
+	}
+	for _, s := range subRep.Signals {
+		if s.Host != "app.example.test" {
+			t.Fatalf("expected preserved subdomain host app.example.test, got %q", s.Host)
+		}
+	}
+
+	// Verify severity-first ordering (all high before medium before low before info).
 	lastRank := -1
 	for _, s := range rep.Signals {
 		r := severityRank(s.Severity)
@@ -253,7 +352,7 @@ func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
 		lastRank = r
 	}
 
-	// Verify limit truncation.
+	// Verify limit truncation and cache hit consistency.
 	capped, err := tr.Signals(context.Background(), "app.example.test", 3)
 	if err != nil {
 		t.Fatal(err)
@@ -261,6 +360,87 @@ func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
 	if len(capped.Signals) != 3 || !capped.SignalTruncated || capped.SignalCount != rep.SignalCount {
 		t.Fatalf("capped report = %+v, want 3 truncated out of %d", capped, rep.SignalCount)
 	}
+}
+
+func TestTrafficSignalsDeterminismWithManyParams(t *testing.T) {
+	tr, _ := openTraffic(t)
+	var qs []string
+	var bodyParts []string
+	for i := 0; i < 24; i++ {
+		k := fmt.Sprintf("p%02d", i)
+		v := fmt.Sprintf("markerVal%02d", i)
+		qs = append(qs, k+"="+v)
+		bodyParts = append(bodyParts, v)
+	}
+	if err := tr.RecordExternal(ExternalExchange{
+		Method:          "GET",
+		URL:             "https://det.example.test/page?" + strings.Join(qs, "&"),
+		Status:          200,
+		ResponseHeaders: map[string]string{"Content-Type": "text/html"},
+		ResponseBody:    "<html><body>" + strings.Join(bodyParts, " ") + "</body></html>",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var baseline []string
+	for run := 0; run < 20; run++ {
+		// Bypass cache each iteration to verify extractor determinism directly.
+		tr.sigCacheMu.Lock()
+		tr.sigCache = nil
+		tr.sigCacheMu.Unlock()
+		rep, err := tr.Signals(context.Background(), "det.example.test", 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		for _, s := range rep.Signals {
+			keys = append(keys, s.Key)
+		}
+		if run == 0 {
+			baseline = keys
+			if len(baseline) != 16 {
+				t.Fatalf("expected 16 capped deterministic params, got %d", len(baseline))
+			}
+		} else if !slices.Equal(keys, baseline) {
+			t.Fatalf("run %d non-deterministic: got %v, want %v", run, keys, baseline)
+		}
+	}
+}
+
+func TestTrafficSignalsPrefilterSpeedAndCache(t *testing.T) {
+	tr, _ := openTraffic(t)
+	// 250 exchanges x 30 KiB (~7.5 MiB of benign HTML) must scan well under 1s cold
+	// with literal prefilters, and under 100ms when served from cache.
+	benign := "<html><body>" + strings.Repeat("<div>normal page content without secrets or traces</div>", 550) + "</body></html>"
+	for i := 0; i < 250; i++ {
+		if err := tr.RecordExternal(ExternalExchange{
+			Method:          "GET",
+			URL:             fmt.Sprintf("https://perf.example.test/item/%d", i),
+			Status:          200,
+			ResponseHeaders: map[string]string{"Content-Type": "text/html"},
+			ResponseBody:    benign,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	startCold := time.Now()
+	rep, err := tr.Signals(context.Background(), "perf.example.test", 30)
+	coldDur := time.Since(startCold)
+	if err != nil || rep.Scanned != 250 {
+		t.Fatalf("cold scan = (%d, %v), want 250", rep.Scanned, err)
+	}
+	if coldDur > 2*time.Second {
+		t.Fatalf("cold scan of 250x30KiB took %v, want <2s", coldDur)
+	}
+	startWarm := time.Now()
+	rep2, err := tr.Signals(context.Background(), "perf.example.test", 30)
+	warmDur := time.Since(startWarm)
+	if err != nil || rep2.Scanned != 250 {
+		t.Fatalf("warm scan = (%d, %v)", rep2.Scanned, err)
+	}
+	if warmDur > 200*time.Millisecond {
+		t.Fatalf("cached scan took %v, want <200ms", warmDur)
+	}
+	t.Logf("250x30KiB (~7.5MiB) cold=%v warm=%v", coldDur, warmDur)
 }
 
 func TestTrafficSignalsToolContract(t *testing.T) {

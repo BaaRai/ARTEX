@@ -2,19 +2,23 @@ package traffic
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/andybalholm/brotli"
 )
 
 const (
@@ -25,6 +29,7 @@ const (
 	signalMaxParamValue   = 256
 	signalMinReflectedLen = 6
 	signalMaxDetailLen    = 200
+	signalCacheMaxEntries = 64
 )
 
 // PassiveSignal is one deduplicated, zero-request vulnerability lead extracted
@@ -54,24 +59,49 @@ type SignalReport struct {
 	Signals         []PassiveSignal `json:"signals"`
 }
 
+// SignalOptions configures a passive traffic signal scan.
+type SignalOptions struct {
+	Host              string
+	IncludeSubdomains bool
+	Limit             int
+}
+
+type signalCacheEntry struct {
+	maxRowID      int64
+	rowCount      int64
+	scanned       int
+	scanTruncated bool
+	signals       []PassiveSignal
+}
+
 type signalAcc struct {
 	sig PassiveSignal
 }
 
 // Signals runs deterministic, read-only passive detectors over up to
-// signalScanLimit most recent recorded exchanges for host. It sends no network
-// requests and never exposes credential, cookie, or secret values.
+// signalScanLimit most recent recorded exchanges for an exact host.
 func (t *Traffic) Signals(ctx context.Context, host string, limit int) (SignalReport, error) {
-	if strings.TrimSpace(host) == "" {
+	return t.SignalsWithOptions(ctx, SignalOptions{Host: host, Limit: limit})
+}
+
+// SignalsWithOptions runs deterministic, read-only passive detectors over up to
+// signalScanLimit most recent recorded exchanges matching opts.Host (optionally
+// including subdomains when opts.IncludeSubdomains is true). It sends no network
+// requests, never exposes credential/cookie/secret values, caches completed scans
+// per (host, scope, latest rowid+count), and returns partial results if ctx
+// expires mid-scan.
+func (t *Traffic) SignalsWithOptions(ctx context.Context, opts SignalOptions) (SignalReport, error) {
+	if strings.TrimSpace(opts.Host) == "" {
 		return SignalReport{}, errors.New("host is required: pass a bare host, host:port, or URL")
 	}
 	if t == nil || t.db == nil {
 		return SignalReport{}, errors.New("traffic store is not initialized")
 	}
-	hostName, port, err := normalizeSearchHost(host)
+	hostName, port, err := normalizeSearchHost(opts.Host)
 	if err != nil {
 		return SignalReport{}, err
 	}
+	limit := opts.Limit
 	if limit <= 0 {
 		limit = signalDefaultLimit
 	}
@@ -79,33 +109,34 @@ func (t *Traffic) Signals(ctx context.Context, host string, limit int) (SignalRe
 		limit = signalMaxLimit
 	}
 
-	q := `SELECT e.id, e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
+	// Subdomain matching only makes sense for DNS hostnames (not IP literals).
+	includeSub := opts.IncludeSubdomains && net.ParseIP(hostName) == nil && port == ""
+
+	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
+	displayHost := hostName
+	if port != "" {
+		displayHost = net.JoinHostPort(hostName, port)
+	}
+	cacheKey := displayHost + "|" + fmt.Sprintf("%v", includeSub)
+
+	var maxRowID, rowCount int64
+	if err := t.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(e.rowid), 0), COUNT(*) FROM exchanges e WHERE `+whereSQL, whereArgs...).Scan(&maxRowID, &rowCount); err == nil {
+		t.sigCacheMu.Lock()
+		cached, hit := t.sigCache[cacheKey]
+		t.sigCacheMu.Unlock()
+		if hit && cached.maxRowID == maxRowID && cached.rowCount == rowCount {
+			return sliceSignalReport(displayHost, cached.scanned, cached.scanTruncated, cached.signals, limit), nil
+		}
+	}
+
+	q := `SELECT e.id, lower(e.host), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
 COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?)
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
-WHERE lower(e.host) = ?`
-	args := []any{signalMaxBodyParse + 1, signalMaxBodyParse + 1, hostName}
-	if port != "" {
-		authority := net.JoinHostPort(hostName, port)
-		var prefixes []string
-		for _, scheme := range []string{"http", "https", "ws", "wss"} {
-			prefixes = append(prefixes, scheme+"://"+authority)
-		}
-		bare := strings.TrimSuffix(authority, ":"+port)
-		switch port {
-		case "80":
-			prefixes = append(prefixes, "http://"+bare, "ws://"+bare)
-		case "443":
-			prefixes = append(prefixes, "https://"+bare, "wss://"+bare)
-		}
-		var conds []string
-		for _, p := range prefixes {
-			conds = append(conds, `e.url LIKE ? OR e.url LIKE ? OR e.url LIKE ?`)
-			args = append(args, p+"/%", p+"?%", p)
-		}
-		q += ` AND (` + strings.Join(conds, ` OR `) + `)`
-	}
-	q += ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
+WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
+	args := make([]any, 0, 2+len(whereArgs)+1)
+	args = append(args, signalMaxBodyParse, signalMaxBodyParse)
+	args = append(args, whereArgs...)
 	args = append(args, signalScanLimit+1)
 
 	rows, err := t.db.QueryContext(ctx, q, args...)
@@ -114,21 +145,16 @@ WHERE lower(e.host) = ?`
 	}
 	defer rows.Close()
 
-	displayHost := hostName
-	if port != "" {
-		displayHost = net.JoinHostPort(hostName, port)
-	}
-
 	byKey := make(map[string]*signalAcc)
 	record := func(sig PassiveSignal) {
-		sig.Host = displayHost
 		sig.Detail = cleanSignalDetail(sig.Detail)
-		sig.Key = sig.Kind + "|" + sig.Method + "|" + sig.Template + "|" + sig.Param + "|" + sig.Context
+		sig.Key = sig.Kind + "|" + sig.Host + "|" + sig.Method + "|" + sig.Template + "|" + sig.Param + "|" + sig.Context
 		if acc := byKey[sig.Key]; acc != nil {
 			acc.sig.Count++
 			if severityRank(sig.Severity) < severityRank(acc.sig.Severity) {
 				acc.sig.Severity = sig.Severity
 				acc.sig.Detail = sig.Detail
+				acc.sig.SampleID = sig.SampleID
 			}
 			return
 		}
@@ -138,20 +164,38 @@ WHERE lower(e.host) = ?`
 
 	scanned := 0
 	scanTruncated := false
+	timedOut := false
 	for rows.Next() {
+		if ctx.Err() != nil {
+			scanTruncated = true
+			timedOut = true
+			break
+		}
 		if scanned == signalScanLimit {
 			scanTruncated = true
 			break
 		}
 		var (
-			id, method, tmpl, rawURL, ctype, reqHead, respHead string
-			status                                             int
-			reqBody, respBody                                  []byte
+			id, rowHost, method, tmpl, rawURL, ctype, reqHead, respHead string
+			status                                                      int
+			reqBody, respBody                                           []byte
 		)
-		if err := rows.Scan(&id, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody); err != nil {
+		if err := rows.Scan(&id, &rowHost, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody); err != nil {
+			if ctx.Err() != nil {
+				scanTruncated = true
+				timedOut = true
+				break
+			}
 			return SignalReport{}, err
 		}
 		scanned++
+		sigHost := rowHost
+		if sigHost == "" {
+			sigHost = displayHost
+		}
+		if port != "" && !strings.Contains(sigHost, ":") {
+			sigHost = net.JoinHostPort(sigHost, port)
+		}
 		method = strings.ToUpper(strings.TrimSpace(method))
 		if method == "" {
 			method = "GET"
@@ -196,24 +240,21 @@ WHERE lower(e.host) = ?`
 		mime := shortContentType(respCT)
 		isHTTPS := strings.HasPrefix(strings.ToLower(rawURL), "https://")
 
-		// Header-level detectors run regardless of response body MIME type.
-		detectCORSMisconfig(id, method, tmpl, rawURL, reqOrigin, respHeaders, record)
-		detectWeakJWTs(id, method, tmpl, reqHeaders, respHeaders, record)
-		detectCookieFlags(id, method, tmpl, isHTTPS, respHeaders, record)
+		emit := func(sig PassiveSignal) {
+			sig.Host = sigHost
+			record(sig)
+		}
 
-		// Decode inline response body for text detectors (bounded and skipping binaries).
+		// Header-level detectors run regardless of response body MIME type.
+		detectCORSMisconfig(id, method, tmpl, rawURL, reqOrigin, respHeaders, emit)
+		detectWeakJWTs(id, method, tmpl, status, reqHeaders, respHeaders, emit)
+		detectCookieFlags(id, method, tmpl, isHTTPS, respHeaders, emit)
+
+		// Inspect the first signalMaxBodyParse bytes of response bodies (never
+		// dropping bodies > 128 KiB outright; skip binary MIME types).
 		var decodedResp []byte
-		if len(respBody) > 0 && len(respBody) <= signalMaxBodyParse && !isBinarySignalMIME(mime) {
-			if respEncoding != "" && !strings.EqualFold(respEncoding, "identity") {
-				if dec, derr := identityResponseBody(bytes.NewReader(respBody), respEncoding); derr == nil {
-					if len(dec) > signalMaxBodyParse {
-						dec = dec[:signalMaxBodyParse]
-					}
-					decodedResp = dec
-				}
-			} else {
-				decodedResp = respBody
-			}
+		if len(respBody) > 0 && !isBinarySignalMIME(mime) {
+			decodedResp = decodeSignalBodyPrefix(respBody, respEncoding, signalMaxBodyParse)
 		}
 
 		respText := ""
@@ -221,20 +262,25 @@ WHERE lower(e.host) = ?`
 			respText = string(decodedResp)
 		}
 
-		detectSourceMaps(id, method, tmpl, rawURL, status, mime, respText, record)
+		detectSourceMaps(id, method, tmpl, rawURL, status, mime, respText, emit)
 		if respText != "" {
-			detectSecretLeaks(id, method, tmpl, respText, record)
-			detectErrorDisclosure(id, method, tmpl, status, respText, record)
+			detectSecretLeaks(id, method, tmpl, respText, emit)
+			detectErrorDisclosure(id, method, tmpl, status, respText, emit)
 		}
 		if len(reqBody) <= signalMaxBodyParse {
 			params := extractReflectableParams(rawURL, reqCT, reqBody)
 			if len(params) > 0 {
-				detectReflectedParams(id, method, tmpl, mime, params, respHeaders, respText, record)
+				detectReflectedParams(id, method, tmpl, mime, params, respHeaders, respText, emit)
 			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return SignalReport{}, err
+	if err := rows.Err(); err != nil && !timedOut {
+		if ctx.Err() != nil {
+			scanTruncated = true
+			timedOut = true
+		} else {
+			return SignalReport{}, err
+		}
 	}
 
 	signals := make([]PassiveSignal, 0, len(byKey))
@@ -252,29 +298,127 @@ WHERE lower(e.host) = ?`
 		if signals[i].Kind != signals[j].Kind {
 			return signals[i].Kind < signals[j].Kind
 		}
+		if signals[i].Host != signals[j].Host {
+			return signals[i].Host < signals[j].Host
+		}
 		if signals[i].Template != signals[j].Template {
 			return signals[i].Template < signals[j].Template
 		}
 		if signals[i].Param != signals[j].Param {
 			return signals[i].Param < signals[j].Param
 		}
+		if signals[i].Context != signals[j].Context {
+			return signals[i].Context < signals[j].Context
+		}
 		return signals[i].Method < signals[j].Method
 	})
 
-	total := len(signals)
+	if !timedOut {
+		t.sigCacheMu.Lock()
+		if t.sigCache == nil {
+			t.sigCache = make(map[string]signalCacheEntry)
+		}
+		if len(t.sigCache) >= signalCacheMaxEntries {
+			clear(t.sigCache)
+		}
+		t.sigCache[cacheKey] = signalCacheEntry{
+			maxRowID:      maxRowID,
+			rowCount:      rowCount,
+			scanned:       scanned,
+			scanTruncated: scanTruncated,
+			signals:       signals,
+		}
+		t.sigCacheMu.Unlock()
+	}
+
+	return sliceSignalReport(displayHost, scanned, scanTruncated, signals, limit), nil
+}
+
+func buildSignalWhere(hostName, port string, includeSub bool) (string, []any) {
+	if includeSub {
+		return `(lower(e.host) = ? OR lower(e.host) LIKE ?)`, []any{hostName, "%." + hostName}
+	}
+	where := `lower(e.host) = ?`
+	args := []any{hostName}
+	if port != "" {
+		authority := net.JoinHostPort(hostName, port)
+		var prefixes []string
+		for _, scheme := range []string{"http", "https", "ws", "wss"} {
+			prefixes = append(prefixes, scheme+"://"+authority)
+		}
+		bare := strings.TrimSuffix(authority, ":"+port)
+		switch port {
+		case "80":
+			prefixes = append(prefixes, "http://"+bare, "ws://"+bare)
+		case "443":
+			prefixes = append(prefixes, "https://"+bare, "wss://"+bare)
+		}
+		var conds []string
+		for _, p := range prefixes {
+			conds = append(conds, `e.url LIKE ? OR e.url LIKE ? OR e.url LIKE ?`)
+			args = append(args, p+"/%", p+"?%", p)
+		}
+		where += ` AND (` + strings.Join(conds, ` OR `) + `)`
+	}
+	return where, args
+}
+
+func sliceSignalReport(displayHost string, scanned int, scanTruncated bool, all []PassiveSignal, limit int) SignalReport {
+	total := len(all)
 	truncated := false
-	if len(signals) > limit {
-		signals = signals[:limit]
+	out := all
+	if len(out) > limit {
+		out = out[:limit]
 		truncated = true
 	}
+	copied := make([]PassiveSignal, len(out))
+	copy(copied, out)
 	return SignalReport{
 		Host:            displayHost,
 		Scanned:         scanned,
 		ScanTruncated:   scanTruncated,
 		SignalCount:     total,
 		SignalTruncated: truncated,
-		Signals:         signals,
-	}, nil
+		Signals:         copied,
+	}
+}
+
+// decodeSignalBodyPrefix decodes at most maxBytes of a possibly compressed
+// inline response body prefix, tolerating truncated compressed tails when a
+// large response was cut at signalMaxBodyParse in SQL.
+func decodeSignalBodyPrefix(body []byte, encoding string, maxBytes int) []byte {
+	enc := strings.ToLower(strings.TrimSpace(encoding))
+	if enc == "" || enc == "identity" {
+		if len(body) > maxBytes {
+			return body[:maxBytes]
+		}
+		return body
+	}
+	var r io.Reader
+	switch enc {
+	case "gzip", "x-gzip":
+		gr, err := gzip.NewReader(bytes.NewReader(body))
+		if err != nil {
+			return nil
+		}
+		defer gr.Close()
+		r = gr
+	case "deflate":
+		dr, err := newDeflateReader(bytes.NewReader(body))
+		if err != nil {
+			return nil
+		}
+		if c, ok := dr.(io.Closer); ok {
+			defer c.Close()
+		}
+		r = dr
+	case "br":
+		r = brotli.NewReader(bytes.NewReader(body))
+	default:
+		return nil
+	}
+	out, _ := io.ReadAll(io.LimitReader(r, int64(maxBytes)))
+	return out
 }
 
 func severityRank(sev string) int {
@@ -325,6 +469,40 @@ func looksBinaryBytes(b []byte) bool {
 	return false
 }
 
+// containsASCIIFold reports whether s contains lowercase ASCII needle ignoring
+// ASCII case, without allocating.
+func containsASCIIFold(s, needle string) bool {
+	if len(needle) == 0 || len(s) < len(needle) {
+		return false
+	}
+	first := needle[0]
+	limit := len(s) - len(needle)
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < len(needle); j++ {
+			cj := s[i+j]
+			if cj >= 'A' && cj <= 'Z' {
+				cj += 'a' - 'A'
+			}
+			if cj != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
 func detectCORSMisconfig(id, method, tmpl, rawURL, reqOrigin string, respHeaders []HARHeader, emit func(PassiveSignal)) {
 	var acao, acac string
 	for _, h := range respHeaders {
@@ -339,10 +517,12 @@ func detectCORSMisconfig(id, method, tmpl, rawURL, reqOrigin string, respHeaders
 		return
 	}
 	if acao == "*" {
+		// Browsers reject ACAO=* with ACAC=true by spec; keep as low signal so it
+		// indicates misconfigured CORS middleware without polluting high leads.
 		emit(PassiveSignal{
-			Kind: "cors_misconfig", Severity: "high", Method: method, Template: tmpl,
+			Kind: "cors_misconfig", Severity: "low", Method: method, Template: tmpl,
 			Param: "Access-Control-Allow-Origin", Context: "wildcard_with_credentials",
-			Detail: "ACAO=* paired with ACAC=true", SampleID: id,
+			Detail: "ACAO=* paired with ACAC=true (blocked by browsers; check if Origin reflection is enabled)", SampleID: id,
 		})
 		return
 	}
@@ -372,7 +552,7 @@ func sameOriginURL(rawURL, origin string) bool {
 	return strings.EqualFold(u1.Scheme, u2.Scheme) && strings.EqualFold(u1.Host, u2.Host)
 }
 
-func detectWeakJWTs(id, method, tmpl string, reqHeaders, respHeaders []HARHeader, emit func(PassiveSignal)) {
+func detectWeakJWTs(id, method, tmpl string, status int, reqHeaders, respHeaders []HARHeader, emit func(PassiveSignal)) {
 	inspectJWT := func(source, param, token string) {
 		parts := strings.Split(strings.TrimSpace(token), ".")
 		if len(parts) != 3 || len(parts[0]) < 4 || len(parts[1]) < 4 {
@@ -394,7 +574,7 @@ func detectWeakJWTs(id, method, tmpl string, reqHeaders, respHeaders []HARHeader
 			emit(PassiveSignal{
 				Kind: "weak_jwt", Severity: "high", Method: method, Template: tmpl,
 				Param: param, Context: "alg_none",
-				Detail: source + " JWT uses alg=none", SampleID: id,
+				Detail: source + " JWT accepted/issued with alg=none", SampleID: id,
 			})
 		}
 		for _, urlHeader := range []string{"jku", "x5u"} {
@@ -406,11 +586,11 @@ func detectWeakJWTs(id, method, tmpl string, reqHeaders, respHeaders []HARHeader
 				})
 			}
 		}
-		if kid, ok := hdr["kid"].(string); ok && strings.ContainsAny(kid, "/\\'\"`$;|") {
+		if kid, ok := hdr["kid"].(string); ok && (strings.Contains(kid, "..") || strings.ContainsAny(kid, `\'`+"\"`$;|")) {
 			emit(PassiveSignal{
 				Kind: "weak_jwt", Severity: "high", Method: method, Template: tmpl,
 				Param: param, Context: "suspicious_kid",
-				Detail: source + " JWT header kid contains path or injection metacharacters", SampleID: id,
+				Detail: source + " JWT header kid contains traversal or injection metacharacters", SampleID: id,
 			})
 		}
 		if source == "Authorization" {
@@ -424,27 +604,34 @@ func detectWeakJWTs(id, method, tmpl string, reqHeaders, respHeaders []HARHeader
 					emit(PassiveSignal{
 						Kind: "weak_jwt", Severity: "medium", Method: method, Template: tmpl,
 						Param: param, Context: "missing_exp",
-						Detail: "Bearer JWT payload has no exp claim (alg=" + alg + ")", SampleID: id,
+						Detail: "accepted Bearer JWT payload has no exp claim (alg=" + alg + ")", SampleID: id,
 					})
 				}
 			}
 		}
 	}
 
-	for _, h := range reqHeaders {
-		if strings.EqualFold(strings.TrimSpace(h.Name), "authorization") {
-			val := strings.TrimSpace(h.Value)
-			if len(val) > 7 && strings.EqualFold(val[:7], "bearer ") {
-				inspectJWT("Authorization", "Authorization", strings.TrimSpace(val[7:]))
+	// Only inspect client-sent Authorization JWTs when the server accepted the
+	// request (2xx/3xx), so a worker's own rejected alg=none probe (401/403)
+	// never triggers a false positive.
+	if status >= 200 && status < 400 {
+		for _, h := range reqHeaders {
+			if strings.EqualFold(strings.TrimSpace(h.Name), "authorization") {
+				val := strings.TrimSpace(h.Value)
+				if len(val) > 7 && strings.EqualFold(val[:7], "bearer ") {
+					inspectJWT("Authorization", "Authorization", strings.TrimSpace(val[7:]))
+				}
 			}
 		}
 	}
-	for _, h := range respHeaders {
-		if strings.EqualFold(strings.TrimSpace(h.Name), "set-cookie") {
-			first, _, _ := strings.Cut(h.Value, ";")
-			name, val, ok := strings.Cut(strings.TrimSpace(first), "=")
-			if ok && strings.Count(val, ".") == 2 {
-				inspectJWT("Set-Cookie", strings.TrimSpace(name), val)
+	if status > 0 && status < 500 {
+		for _, h := range respHeaders {
+			if strings.EqualFold(strings.TrimSpace(h.Name), "set-cookie") {
+				first, _, _ := strings.Cut(h.Value, ";")
+				name, val, ok := strings.Cut(strings.TrimSpace(first), "=")
+				if ok && strings.Count(val, ".") == 2 {
+					inspectJWT("Set-Cookie", strings.TrimSpace(name), val)
+				}
 			}
 		}
 	}
@@ -518,13 +705,18 @@ func detectSourceMaps(id, method, tmpl, rawURL string, status int, mime, respTex
 		return
 	}
 	if strings.Contains(mime, "javascript") || strings.HasSuffix(strings.ToLower(tmpl), ".js") {
+		if !strings.Contains(respText, "sourceMappingURL=") {
+			return
+		}
 		if m := sourceMapDirectiveRe.FindStringSubmatch(respText); len(m) == 2 {
 			target := strings.TrimSpace(m[1])
 			if len(target) > 120 {
 				target = target[:120]
 			}
+			// A directive alone is common in modern bundles even when the .map file
+			// is 404/unpublished; keep as low and reserve medium for served .map files.
 			emit(PassiveSignal{
-				Kind: "sourcemap_exposed", Severity: "medium", Method: method, Template: tmpl,
+				Kind: "sourcemap_exposed", Severity: "low", Method: method, Template: tmpl,
 				Context: "js_directive", Detail: "sourceMappingURL reference: " + target, SampleID: id,
 			})
 		}
@@ -541,17 +733,32 @@ func detectSourceMaps(id, method, tmpl, rawURL string, status int, mime, respTex
 }
 
 type secretPattern struct {
-	name string
-	re   *regexp.Regexp
+	name     string
+	severity string
+	needles  []string // case-sensitive fast prefilter: at least one must appear before regex runs
+	re       *regexp.Regexp
 }
 
 var passiveSecretPatterns = []secretPattern{
-	{"aws_access_key", regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)},
-	{"github_token", regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b`)},
-	{"stripe_live_key", regexp.MustCompile(`\bsk_live_[0-9A-Za-z]{16,}\b`)},
-	{"slack_token", regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`)},
-	{"google_api_key", regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`)},
-	{"private_key_pem", regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----`)},
+	{"aws_access_key", "high", []string{"AKIA"}, regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)},
+	{"github_token", "high", []string{"ghp_", "gho_", "ghu_", "ghs_", "github_pat_"}, regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b`)},
+	{"stripe_live_key", "high", []string{"sk_live_"}, regexp.MustCompile(`\bsk_live_[0-9A-Za-z]{16,}\b`)},
+	{"slack_token", "high", []string{"xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-"}, regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`)},
+	{"google_api_key", "info", []string{"AIza"}, regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`)},
+	{"private_key_pem", "high", []string{"PRIVATE KEY-----"}, regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----`)},
+}
+
+func hasAnyNeedle(s string, needles []string, fold bool) bool {
+	for _, n := range needles {
+		if fold {
+			if containsASCIIFold(s, n) {
+				return true
+			}
+		} else if strings.Contains(s, n) {
+			return true
+		}
+	}
+	return false
 }
 
 func redactSecretMatch(raw string) string {
@@ -566,9 +773,12 @@ func redactSecretMatch(raw string) string {
 
 func detectSecretLeaks(id, method, tmpl, respText string, emit func(PassiveSignal)) {
 	for _, pat := range passiveSecretPatterns {
+		if !hasAnyNeedle(respText, pat.needles, false) {
+			continue
+		}
 		if m := pat.re.FindString(respText); m != "" {
 			emit(PassiveSignal{
-				Kind: "secret_leak", Severity: "high", Method: method, Template: tmpl,
+				Kind: "secret_leak", Severity: pat.severity, Method: method, Template: tmpl,
 				Param: pat.name, Context: "response_body",
 				Detail: "response contains " + pat.name + " (" + redactSecretMatch(m) + ")", SampleID: id,
 			})
@@ -577,26 +787,31 @@ func detectSecretLeaks(id, method, tmpl, respText string, emit func(PassiveSigna
 }
 
 type errorPattern struct {
-	ctx  string
-	name string
-	re   *regexp.Regexp
+	ctx     string
+	name    string
+	fold    bool
+	needles []string // fast prefilter: at least one must match before regex runs
+	re      *regexp.Regexp
 }
 
 var passiveErrorPatterns = []errorPattern{
-	{"sql_error", "mysql_syntax", regexp.MustCompile(`(?i)you have an error in your sql syntax|warning:\s*mysqli?_`)},
-	{"sql_error", "postgres_error", regexp.MustCompile(`(?i)pg_query\(\):|ERROR:\s+syntax error at or near|unterminated quoted string at or near|org\.postgresql\.util\.PSQLException`)},
-	{"sql_error", "sqlite_error", regexp.MustCompile(`(?i)SQLite3::|SQLITE_ERROR:|unrecognized token:|near "[^"]{1,40}": syntax error`)},
-	{"sql_error", "mssql_oracle_error", regexp.MustCompile(`(?i)Unclosed quotation mark after the character string|Microsoft OLE DB Provider for SQL Server|ORA-\d{5}:`)},
-	{"template_error", "template_engine", regexp.MustCompile(`(?i)jinja2\.exceptions\.|TemplateSyntaxError:|Twig\\Error\\|freemarker\.core\.|org\.apache\.velocity\.exception\.`)},
-	{"stack_trace", "python_traceback", regexp.MustCompile(`Traceback \(most recent call last\):`)},
-	{"stack_trace", "java_exception", regexp.MustCompile(`(?m)^\s*at [a-zA-Z0-9_$.]+\([A-Za-z0-9_]+\.java:\d+\)`)},
-	{"stack_trace", "php_fatal", regexp.MustCompile(`(?i)(?:Fatal error|Parse error|Uncaught [A-Za-z0-9_\\]+):\s+.{1,120}\sin\s+/\S+\s+on line\s+\d+`)},
-	{"stack_trace", "go_panic", regexp.MustCompile(`(?m)^panic: .+\ngoroutine \d+ \[`)},
-	{"stack_trace", "node_stack", regexp.MustCompile(`(?m)(?:TypeError|ReferenceError|SyntaxError|Error): .{1,100}\n\s+at .+:\d+:\d+`)},
+	{"sql_error", "mysql_syntax", true, []string{"sql syntax", "mysql"}, regexp.MustCompile(`(?i)you have an error in your sql syntax|warning:\s*mysqli?_`)},
+	{"sql_error", "postgres_error", true, []string{"pg_query(", "syntax error at or near", "unterminated quoted string", "psqlexception"}, regexp.MustCompile(`(?i)pg_query\(\):|ERROR:\s+syntax error at or near|unterminated quoted string at or near|org\.postgresql\.util\.PSQLException`)},
+	{"sql_error", "sqlite_error", true, []string{"sqlite", "unrecognized token:", ": syntax error"}, regexp.MustCompile(`(?i)SQLite3::|SQLITE_ERROR:|unrecognized token:|near "[^"]{1,40}": syntax error`)},
+	{"sql_error", "mssql_oracle_error", true, []string{"unclosed quotation mark", "ole db provider", "ora-"}, regexp.MustCompile(`(?i)Unclosed quotation mark after the character string|Microsoft OLE DB Provider for SQL Server|ORA-\d{5}:`)},
+	{"template_error", "template_engine", true, []string{"jinja2.", "templatesyntaxerror:", "twig\\error\\", "freemarker.core.", "velocity.exception."}, regexp.MustCompile(`(?i)jinja2\.exceptions\.|TemplateSyntaxError:|Twig\\Error\\|freemarker\.core\.|org\.apache\.velocity\.exception\.`)},
+	{"stack_trace", "python_traceback", false, []string{"Traceback (most recent call last):"}, regexp.MustCompile(`Traceback \(most recent call last\):`)},
+	{"stack_trace", "java_exception", false, []string{".java:"}, regexp.MustCompile(`(?m)^\s*at [a-zA-Z0-9_$.]+\([A-Za-z0-9_]+\.java:\d+\)`)},
+	{"stack_trace", "php_fatal", true, []string{"on line "}, regexp.MustCompile(`(?i)(?:Fatal error|Parse error|Uncaught [A-Za-z0-9_\\]+):\s+.{1,120}\sin\s+/\S+\s+on line\s+\d+`)},
+	{"stack_trace", "go_panic", false, []string{"goroutine "}, regexp.MustCompile(`(?m)^panic: .+\ngoroutine \d+ \[`)},
+	{"stack_trace", "node_stack", false, []string{"Error: "}, regexp.MustCompile(`(?m)(?:TypeError|ReferenceError|SyntaxError|Error): .{1,100}\n\s+at .+:\d+:\d+`)},
 }
 
 func detectErrorDisclosure(id, method, tmpl string, status int, respText string, emit func(PassiveSignal)) {
 	for _, pat := range passiveErrorPatterns {
+		if !hasAnyNeedle(respText, pat.needles, pat.fold) {
+			continue
+		}
 		if m := pat.re.FindString(respText); m != "" {
 			sev := "medium"
 			if pat.ctx == "sql_error" || pat.ctx == "template_error" {
@@ -642,8 +857,6 @@ func reflectableValue(name, val string) bool {
 	if boringReflectValues[strings.ToLower(v)] {
 		return false
 	}
-	// Ignore pure digits / plain UUID-like hex-only IDs? Keep alphanumeric probes,
-	// skip pure numbers to avoid matching status codes/timestamps/counts.
 	allDigit := true
 	for i := 0; i < len(v); i++ {
 		if v[i] < '0' || v[i] > '9' {
@@ -668,30 +881,39 @@ func extractReflectableParams(rawURL, reqCT string, reqBody []byte) []paramPair 
 		seen[key] = true
 		out = append(out, paramPair{name: k, value: strings.TrimSpace(v)})
 	}
+	addQueryValues := func(vals url.Values) {
+		keys := make([]string, 0, len(vals))
+		for k := range vals {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			for _, v := range vals[k] {
+				add(k, v)
+			}
+		}
+	}
 	if u, err := url.Parse(rawURL); err == nil && u.RawQuery != "" {
 		if vals, err := url.ParseQuery(u.RawQuery); err == nil {
-			for k, list := range vals {
-				for _, v := range list {
-					add(k, v)
-				}
-			}
+			addQueryValues(vals)
 		}
 	}
 	if len(reqBody) > 0 {
 		switch {
 		case strings.Contains(reqCT, "application/x-www-form-urlencoded"):
 			if vals, err := url.ParseQuery(string(reqBody)); err == nil {
-				for k, list := range vals {
-					for _, v := range list {
-						add(k, v)
-					}
-				}
+				addQueryValues(vals)
 			}
 		case strings.Contains(reqCT, "json"):
 			var obj map[string]any
 			if json.Unmarshal(reqBody, &obj) == nil {
-				for k, raw := range obj {
-					if s, ok := raw.(string); ok {
+				keys := make([]string, 0, len(obj))
+				for k := range obj {
+					keys = append(keys, k)
+				}
+				slices.Sort(keys)
+				for _, k := range keys {
+					if s, ok := obj[k].(string); ok {
 						add(k, s)
 					}
 				}
@@ -713,14 +935,12 @@ func classifyBodyReflection(mime, body, val string) (ctx string, unescapedMeta b
 	if !strings.Contains(mime, "html") && !strings.Contains(mime, "xml") {
 		return "", false
 	}
-	// Check whether reflection sits inside a <script> block.
 	before := strings.ToLower(body[:idx])
 	lastScriptOpen := strings.LastIndex(before, "<script")
 	lastScriptClose := strings.LastIndex(before, "</script")
 	if lastScriptOpen > lastScriptClose {
 		return "script_block", unescapedMeta
 	}
-	// Check whether reflection sits inside an HTML tag attribute (<tag ... attr="VAL">).
 	lastLT := strings.LastIndexByte(before, '<')
 	lastGT := strings.LastIndexByte(before, '>')
 	if lastLT > lastGT {
@@ -731,7 +951,6 @@ func classifyBodyReflection(mime, body, val string) (ctx string, unescapedMeta b
 
 func detectReflectedParams(id, method, tmpl, mime string, params []paramPair, respHeaders []HARHeader, respText string, emit func(PassiveSignal)) {
 	for _, p := range params {
-		// Check response headers (Location -> open redirect lead; other headers -> CRLF/header injection lead).
 		for _, h := range respHeaders {
 			hn := strings.ToLower(strings.TrimSpace(h.Name))
 			if hn == "set-cookie" || hn == "date" || hn == "etag" || hn == "content-length" {
@@ -779,14 +998,15 @@ func (t *Traffic) signalsTool() actool.CoreTool {
 		Name: "traffic_signals",
 		Description: "Run deterministic passive vulnerability detectors over already-recorded HTTP traffic for a host. " +
 			"Surfaces deduplicated high-signal leads (reflected parameters and context, SQL/template/stack-trace error disclosures, " +
-			"exposed JS source maps, CORS with credentials misconfigurations, weak JWT headers/claims, missing session cookie flags, " +
+			"served JS source maps, CORS with credentials misconfigurations, accepted/issued weak JWTs, missing session cookie flags, " +
 			"and redacted secret leaks) with sample exchange IDs for direct inspection via traffic_get. " +
 			"Read-only: sends no network requests and never exposes cookie, JWT, or secret values.",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"host":  map[string]any{"type": "string", "description": "Filter by host (required; bare host, host:port, or full URL)"},
-				"limit": map[string]any{"type": "integer", "description": "Maximum number of signals to return (default 30, max 100)"},
+				"host":               map[string]any{"type": "string", "description": "Filter by host (required; bare host, host:port, or full URL)"},
+				"include_subdomains": map[string]any{"type": "boolean", "description": "Also match recorded traffic for subdomains of host (default false)"},
+				"limit":              map[string]any{"type": "integer", "description": "Maximum number of signals to return (default 30, max 100)"},
 			},
 			"required": []any{"host"},
 		},
@@ -796,13 +1016,18 @@ func (t *Traffic) signalsTool() actool.CoreTool {
 		},
 		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var args struct {
-				Host  string `json:"host"`
-				Limit int    `json:"limit"`
+				Host              string `json:"host"`
+				IncludeSubdomains bool   `json:"include_subdomains"`
+				Limit             int    `json:"limit"`
 			}
 			if err := json.Unmarshal(in, &args); err != nil {
 				return actool.Errorf("decode arguments: " + err.Error()), nil
 			}
-			rep, err := t.Signals(ctx, args.Host, args.Limit)
+			rep, err := t.SignalsWithOptions(ctx, SignalOptions{
+				Host:              args.Host,
+				IncludeSubdomains: args.IncludeSubdomains,
+				Limit:             args.Limit,
+			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
