@@ -64,9 +64,17 @@ func renderCoverageFrontier(rep *db.CoverageFrontierReport, wrapup bool, env dat
 	}
 	var b strings.Builder
 	if wrapup {
-		fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode, wrap-up): %d uncovered blind spot(s) remaining out of %d total (%s).]\n", rep.OpenCount, rep.TotalCount, stateSummary)
+		if rep.DeviceOpenCount > 0 {
+			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode, wrap-up): static open %d (device %d) / total %d (%s).]\n", rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount, stateSummary)
+		} else {
+			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode, wrap-up): %d uncovered blind spot(s) remaining out of %d total (%s).]\n", rep.OpenCount, rep.TotalCount, stateSummary)
+		}
 	} else {
-		fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode): open %d / total %d (%s); task completion requires 0 uncovered cells or operator waiver]", rep.OpenCount, rep.TotalCount, stateSummary)
+		if rep.DeviceOpenCount > 0 {
+			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode): static open %d (device %d) / total %d (%s); static-phase completion requires 0 static open cells or operator waiver]", rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount, stateSummary)
+		} else {
+			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode): open %d / total %d (%s); task completion requires 0 uncovered cells or operator waiver]", rep.OpenCount, rep.TotalCount, stateSummary)
+		}
 		if len(rep.RiskClasses) > 0 {
 			fmt.Fprintf(&b, " risk_classes=[%s]", strings.Join(rep.RiskClasses, ", "))
 		}
@@ -113,6 +121,9 @@ func (t *ToolSet) coverageFrontierBlocker() (string, error) {
 			continue
 		}
 		preview = append(preview, c.String())
+	}
+	if len(preview) == 0 {
+		return fmt.Sprintf("coverage mode requires 0 uncovered frontier cells (%d remaining); cover them via record_coverage or have an operator waive them", blocking), nil
 	}
 	detail := strings.Join(preview, "; ")
 	if rem := blocking - len(preview); rem > 0 {

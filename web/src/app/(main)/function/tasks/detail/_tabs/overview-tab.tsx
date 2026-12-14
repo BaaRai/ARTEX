@@ -30,7 +30,14 @@ import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { intlLocale, t } from "@/i18n";
 import { api, type TaskEgressView } from "@/lib/api";
-import { canSubmitWaiver, frontierProgressPct, MAX_WAIVER_REASON_LEN } from "@/lib/coverage-frontier";
+import {
+  canSubmitWaiver,
+  frontierCellKey,
+  frontierProgressPct,
+  frontierWaiveKey,
+  isSameFrontierKey,
+  MAX_WAIVER_REASON_LEN,
+} from "@/lib/coverage-frontier";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { scopeAddTarget } from "@/lib/scope-approval";
@@ -423,11 +430,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     if (!waiveCell || !canSubmitWaiver(waiveReason)) return;
     dispatch({ type: "request/started", key: "frontierWaive" });
     try {
-      const resp = await api.waiveTaskCoverageFrontier(
-        taskId,
-        [{ surface: waiveCell.surface, risk_area: waiveCell.risk_area, actor: waiveCell.actor }],
-        waiveReason.trim(),
-      );
+      const resp = await api.waiveTaskCoverageFrontier(taskId, [frontierWaiveKey(waiveCell)], waiveReason.trim());
       dispatch({ type: "frontierWaived", frontier: resp.frontier });
     } catch (e) {
       dispatch({ type: "request/failed", key: "frontierWaive", error: (e as Error).message });
@@ -845,12 +848,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 <span className="text-xs font-medium">{t("Top uncovered blind spots")}</span>
                 <div className="flex flex-col gap-1.5">
                   {frontier.top_uncovered.map((cell) => {
-                    const key = `${cell.surface}|${cell.risk_area}|${cell.actor ?? ""}`;
-                    const selected =
-                      waiveCell != null &&
-                      waiveCell.surface === cell.surface &&
-                      waiveCell.risk_area === cell.risk_area &&
-                      (waiveCell.actor ?? "") === (cell.actor ?? "");
+                    const key = frontierCellKey(cell);
+                    const selected = isSameFrontierKey(waiveCell, cell);
                     return (
                       <div key={key} className="flex flex-col gap-2 rounded-md border px-2.5 py-1.5 text-xs">
                         <div className="flex flex-wrap items-center gap-2">
@@ -858,10 +857,20 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                             {cell.risk_area}
                           </Badge>
                           <code className="min-w-0 flex-1 truncate font-mono">{cell.surface}</code>
+                          {cell.vector && (
+                            <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono">
+                              vector={cell.vector}
+                            </span>
+                          )}
                           {cell.actor && (
                             <span className="bg-muted text-muted-foreground rounded px-1.5 py-0.5 font-mono">
                               actor={cell.actor}
                             </span>
+                          )}
+                          {cell.requires_device && (
+                            <Badge variant="secondary" className="font-mono text-[11px]">
+                              device
+                            </Badge>
                           )}
                           <span className="text-muted-foreground">{cell.state}</span>
                           <Button
@@ -973,6 +982,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                     <li key={i}>
                       {t(g.kind)} {g.surface ? g.surface + " " : ""}
                       {g.risk_area}
+                      {g.vector ? ` [vector=${g.vector}]` : ""}
                     </li>
                   ))}
                 </ul>

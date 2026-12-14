@@ -411,6 +411,29 @@ func TestBuildFrontierSummaryStaticVsDeviceOpen(t *testing.T) {
 	}
 }
 
+func TestBuildFrontierSummaryRunningStaticBeatsUntestedDevice(t *testing.T) {
+	cells := []FrontierCell{
+		{Surface: "com.example/.Act1", RiskArea: "authn_bypass", Vector: "dev_v1", State: FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act2", RiskArea: "authn_bypass", Vector: "dev_v2", State: FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act3", RiskArea: "authn_bypass", Vector: "dev_v3", State: FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act4", RiskArea: "authn_bypass", Vector: "dev_v4", State: FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act5", RiskArea: "authn_bypass", Vector: "dev_v5", State: FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act6", RiskArea: "authn_bypass", Vector: "dev_v6", State: FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.StaticEntry", RiskArea: "exported_component", Vector: "deeplink", State: FrontierStateRunning},
+	}
+	rep := BuildFrontierSummary(TaskModeCoverage, "", []string{"authn_bypass", "exported_component"}, cells, 5)
+	if rep.OpenCount != 7 || rep.StaticOpenCount != 1 || rep.DeviceOpenCount != 6 || rep.BlockingOpenCount() != 1 {
+		t.Fatalf("counts = open %d static %d device %d blocking %d", rep.OpenCount, rep.StaticOpenCount, rep.DeviceOpenCount, rep.BlockingOpenCount())
+	}
+	if len(rep.TopUncovered) != 5 {
+		t.Fatalf("len(TopUncovered) = %d, want 5", len(rep.TopUncovered))
+	}
+	first := rep.TopUncovered[0]
+	if first.RequiresDevice || first.State != FrontierStateRunning || first.Surface != "com.example/.StaticEntry" || first.Vector != "deeplink" {
+		t.Fatalf("running static cell must rank first ahead of untested device cells, got %+v", rep.TopUncovered)
+	}
+}
+
 func TestFrontierVectorActorDeviceAndLedgerPG(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

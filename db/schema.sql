@@ -1690,6 +1690,42 @@ CREATE TABLE IF NOT EXISTS coverage_frontier (
 );
 ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS vector TEXT NOT NULL DEFAULT '';
 ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS requires_device BOOLEAN NOT NULL DEFAULT FALSE;
+DO $$
+DECLARE c record;
+BEGIN
+    FOR c IN
+        SELECT con.conname
+        FROM pg_constraint con
+        WHERE con.conrelid = 'coverage_frontier'::regclass
+          AND con.contype = 'u'
+          AND (
+              SELECT array_agg(a.attname::text ORDER BY u.ord)
+              FROM unnest(con.conkey) WITH ORDINALITY AS u(attnum, ord)
+              JOIN pg_attribute a
+                ON a.attrelid = con.conrelid
+               AND a.attnum = u.attnum
+               AND NOT a.attisdropped
+          ) = ARRAY['task_id', 'surface', 'risk_area', 'actor']
+    LOOP
+        EXECUTE format('ALTER TABLE coverage_frontier DROP CONSTRAINT %I', c.conname);
+    END LOOP;
+    FOR c IN
+        SELECT con.conname
+        FROM pg_constraint con
+        WHERE con.conrelid = 'coverage_ledger'::regclass
+          AND con.contype = 'u'
+          AND (
+              SELECT array_agg(a.attname::text ORDER BY u.ord)
+              FROM unnest(con.conkey) WITH ORDINALITY AS u(attnum, ord)
+              JOIN pg_attribute a
+                ON a.attrelid = con.conrelid
+               AND a.attnum = u.attnum
+               AND NOT a.attisdropped
+          ) = ARRAY['task_id', 'surface', 'risk_area']
+    LOOP
+        EXECUTE format('ALTER TABLE coverage_ledger DROP CONSTRAINT %I', c.conname);
+    END LOOP;
+END $$;
 CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_state ON coverage_frontier(task_id, state, risk_area, surface);
 CREATE INDEX IF NOT EXISTS idx_coverage_frontier_task_asset ON coverage_frontier(task_id, state, asset_id);
 CREATE UNIQUE INDEX IF NOT EXISTS coverage_ledger_task_cell_uidx ON coverage_ledger(task_id, surface, risk_area, vector);

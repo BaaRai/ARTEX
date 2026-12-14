@@ -83,13 +83,20 @@ type CoverageGap struct {
 	Kind     string `json:"kind"`
 	Surface  string `json:"surface,omitempty"`
 	RiskArea string `json:"risk_area"`
+	Vector   string `json:"vector,omitempty"`
 }
 
 func (g CoverageGap) String() string {
+	var base string
 	if g.Surface == "" {
-		return g.Kind + " " + g.RiskArea
+		base = g.Kind + " " + g.RiskArea
+	} else {
+		base = g.Kind + " " + g.Surface + " " + g.RiskArea
 	}
-	return g.Kind + " " + g.Surface + " " + g.RiskArea
+	if g.Vector != "" {
+		base += " [vector=" + g.Vector + "]"
+	}
+	return base
 }
 
 // CoverageCompleteness says whether the run ended as a complete scan. Caveat is
@@ -307,11 +314,11 @@ func BuildCoverageLedger(entries []CoverageEntry, mandatory []string, c Coverage
 		seen[normRiskArea(e.RiskArea)] = true
 		switch {
 		case e.Outcome == OutcomeNeedsFollowUp:
-			l.Gaps = append(l.Gaps, CoverageGap{GapNeedsFollowUp, e.Surface, e.RiskArea})
+			l.Gaps = append(l.Gaps, CoverageGap{Kind: GapNeedsFollowUp, Surface: e.Surface, RiskArea: e.RiskArea, Vector: e.Vector})
 		case e.Outcome == OutcomeNoIssueFound && strings.TrimSpace(e.Evidence) == "":
-			l.Gaps = append(l.Gaps, CoverageGap{GapMissingEvidence, e.Surface, e.RiskArea})
+			l.Gaps = append(l.Gaps, CoverageGap{Kind: GapMissingEvidence, Surface: e.Surface, RiskArea: e.RiskArea, Vector: e.Vector})
 		case (e.Outcome == OutcomeRuledOut || e.Outcome == OutcomeNotApplicable) && strings.TrimSpace(e.Reason) == "":
-			l.Gaps = append(l.Gaps, CoverageGap{GapMissingReason, e.Surface, e.RiskArea})
+			l.Gaps = append(l.Gaps, CoverageGap{Kind: GapMissingReason, Surface: e.Surface, RiskArea: e.RiskArea, Vector: e.Vector})
 		}
 	}
 	classes := map[string]bool{}

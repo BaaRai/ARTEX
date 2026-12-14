@@ -17,20 +17,34 @@ DO $$
 DECLARE c record;
 BEGIN
     FOR c IN
-        SELECT conname
-        FROM pg_constraint
-        WHERE conrelid = 'coverage_frontier'::regclass
-          AND contype = 'u'
-          AND array_length(conkey, 1) = 4
+        SELECT con.conname
+        FROM pg_constraint con
+        WHERE con.conrelid = 'coverage_frontier'::regclass
+          AND con.contype = 'u'
+          AND (
+              SELECT array_agg(a.attname::text ORDER BY u.ord)
+              FROM unnest(con.conkey) WITH ORDINALITY AS u(attnum, ord)
+              JOIN pg_attribute a
+                ON a.attrelid = con.conrelid
+               AND a.attnum = u.attnum
+               AND NOT a.attisdropped
+          ) = ARRAY['task_id', 'surface', 'risk_area', 'actor']
     LOOP
         EXECUTE format('ALTER TABLE coverage_frontier DROP CONSTRAINT %I', c.conname);
     END LOOP;
     FOR c IN
-        SELECT conname
-        FROM pg_constraint
-        WHERE conrelid = 'coverage_ledger'::regclass
-          AND contype = 'u'
-          AND array_length(conkey, 1) = 3
+        SELECT con.conname
+        FROM pg_constraint con
+        WHERE con.conrelid = 'coverage_ledger'::regclass
+          AND con.contype = 'u'
+          AND (
+              SELECT array_agg(a.attname::text ORDER BY u.ord)
+              FROM unnest(con.conkey) WITH ORDINALITY AS u(attnum, ord)
+              JOIN pg_attribute a
+                ON a.attrelid = con.conrelid
+               AND a.attnum = u.attnum
+               AND NOT a.attisdropped
+          ) = ARRAY['task_id', 'surface', 'risk_area']
     LOOP
         EXECUTE format('ALTER TABLE coverage_ledger DROP CONSTRAINT %I', c.conname);
     END LOOP;

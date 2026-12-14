@@ -255,6 +255,68 @@ func TestDeviceRequiredCellDoesNotBlockStaticStop(t *testing.T) {
 	if !strings.Contains(got, "[vector=device_only]") || !strings.Contains(got, "[device]") {
 		t.Fatalf("render missed device markers: %q", got)
 	}
+	if !strings.Contains(got, "static open 0 (device 1)") {
+		t.Fatalf("render header should report static/device split when device cells exist: %q", got)
+	}
+	gotWrap := renderCoverageFrontier(db.BuildFrontierSummary(db.TaskModeCoverage, "", []string{"authn_bypass"}, []db.FrontierCell{staticCell, deviceCell}, 5), true, newDataEnvelope())
+	if !strings.Contains(gotWrap, "static open 1 (device 1)") {
+		t.Fatalf("wrap-up render header should report static/device split when device cells exist: %q", gotWrap)
+	}
+}
+
+func TestCoverageFrontierBlockerNamesRunningStaticAheadOfDeviceCells(t *testing.T) {
+	tools := NewToolSet(nil, "planner")
+	cells := []db.FrontierCell{
+		{Surface: "com.example/.Act1", RiskArea: "authn_bypass", Vector: "dev_v1", State: db.FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act2", RiskArea: "authn_bypass", Vector: "dev_v2", State: db.FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act3", RiskArea: "authn_bypass", Vector: "dev_v3", State: db.FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act4", RiskArea: "authn_bypass", Vector: "dev_v4", State: db.FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act5", RiskArea: "authn_bypass", Vector: "dev_v5", State: db.FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.Act6", RiskArea: "authn_bypass", Vector: "dev_v6", State: db.FrontierStateUntested, RequiresDevice: true},
+		{Surface: "com.example/.StaticEntry", RiskArea: "exported_component", Vector: "deeplink", State: db.FrontierStateRunning},
+	}
+	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return db.BuildFrontierSummary(db.TaskModeCoverage, "", []string{"authn_bypass", "exported_component"}, cells, plannerFrontierGatePreview), nil
+	}
+	msg, err := tools.coverageFrontierBlocker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(msg, "exported_component @ com.example/.StaticEntry [vector=deeplink]") {
+		t.Fatalf("blocker must name running static cell, got %q", msg)
+	}
+	if strings.Contains(msg, "dev_v") {
+		t.Fatalf("blocker must not list device-required cells, got %q", msg)
+	}
+
+	// Synthetic report with blocking static cells but no static preview entries
+	// must format cleanly without a stray colon or leading space before (+N more).
+	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return &db.CoverageFrontierReport{
+			TaskMode:        db.TaskModeCoverage,
+			OpenCount:       2,
+			StaticOpenCount: 2,
+			TotalCount:      2,
+		}, nil
+	}
+	emptyPreviewMsg, err := tools.coverageFrontierBlocker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(emptyPreviewMsg, "(2 remaining)") || strings.Contains(emptyPreviewMsg, " (+") || strings.Contains(emptyPreviewMsg, ":  ") {
+		t.Fatalf("unexpected empty-preview blocker formatting: %q", emptyPreviewMsg)
+	}
+
+	// Verify renderCoverageFrontier shows static/device split in both normal and wrap-up headers.
+	rep := db.BuildFrontierSummary(db.TaskModeCoverage, "", []string{"authn_bypass", "exported_component"}, cells, 5)
+	got := renderCoverageFrontier(rep, false, newDataEnvelope())
+	if !strings.Contains(got, "static open 1 (device 6)") {
+		t.Fatalf("render header should report static/device split: %q", got)
+	}
+	gotWrap := renderCoverageFrontier(rep, true, newDataEnvelope())
+	if !strings.Contains(gotWrap, "static open 1 (device 6)") {
+		t.Fatalf("wrap-up header should report static/device split: %q", gotWrap)
+	}
 }
 
 func TestWorkerIntentAutoScopeSeedsOnlyDeclaredScope(t *testing.T) {

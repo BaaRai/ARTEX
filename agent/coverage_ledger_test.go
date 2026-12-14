@@ -42,7 +42,7 @@ func TestRenderCoverageLedger(t *testing.T) {
 	mixed := db.BuildCoverageLedger([]db.CoverageEntry{
 		{Surface: "/a", RiskArea: "xss", Outcome: db.OutcomeNeedsFollowUp},
 		{Surface: "/b", RiskArea: "idor", Outcome: db.OutcomeRuledOut},
-		{Surface: "/c", RiskArea: "rce", Outcome: db.OutcomeNoIssueFound},
+		{Surface: "/c", RiskArea: "rce", Vector: "deeplink", Outcome: db.OutcomeNoIssueFound},
 		{Surface: "/d", RiskArea: "ssrf", Outcome: db.OutcomeNoIssueFound, Evidence: "fact 3"},
 	}, []string{"sqli"}, db.CoverageCompleteness{})
 	cases := []struct {
@@ -57,7 +57,7 @@ func TestRenderCoverageLedger(t *testing.T) {
 		{"counters and top gaps", mixed, false,
 			[]string{"entries 4", "no_issue_found 2", "gaps 4", "unrecorded_risk_class sqli", "…"}, []string{"rce"}},
 		{"wrap-up lists every gap", mixed, true,
-			[]string{"remaining gaps at wrap-up (4)", "- unrecorded_risk_class sqli", "- missing_evidence /c rce"}, nil},
+			[]string{"remaining gaps at wrap-up (4)", "- unrecorded_risk_class sqli", "- missing_evidence /c rce [vector=deeplink]"}, nil},
 		{"wrap-up lists unrecorded classes without entries", gapsOnly, true, []string{"- unrecorded_risk_class sqli"}, nil},
 	}
 	for _, c := range cases {

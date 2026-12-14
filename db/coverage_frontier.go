@@ -31,7 +31,7 @@ const (
 const (
 	MaxFrontierCellsPerTask = 2000
 	MaxCoverageRiskClasses  = 32
-	maxCoverageActor        = 128
+	MaxCoverageActor        = 128
 	maxFrontierActors       = 8
 	maxWaiverReason         = 500
 )
@@ -264,13 +264,14 @@ func BuildFrontierSummary(mode, profile string, riskClasses []string, cells []Fr
 		}
 	}
 	sort.Slice(open, func(i, j int) bool {
-		// Prioritize untested before running, static-closable before device-required,
-		// then stage priority, then deterministic risk_area -> surface -> actor -> vector.
-		if open[i].State != open[j].State {
-			return open[i].State == FrontierStateUntested
-		}
+		// Prioritize static-closable before device-required so untested device cells
+		// never evict blocking running static cells from TopUncovered; then untested
+		// before running, stage priority, and deterministic risk_area -> surface -> actor -> vector.
 		if open[i].RequiresDevice != open[j].RequiresDevice {
 			return !open[i].RequiresDevice
+		}
+		if open[i].State != open[j].State {
+			return open[i].State == FrontierStateUntested
 		}
 		pi, pj := frontierRiskPriority(open[i].RiskArea), frontierRiskPriority(open[j].RiskArea)
 		if pi != pj {
@@ -310,8 +311,8 @@ func BuildFrontierSummary(mode, profile string, riskClasses []string, cells []Fr
 
 func normCoverageActor(actor string) (string, error) {
 	a := NormalizeCoverageField(actor)
-	if utf8.RuneCountInString(a) > maxCoverageActor {
-		return "", fmt.Errorf("actor too long (max %d)", maxCoverageActor)
+	if utf8.RuneCountInString(a) > MaxCoverageActor {
+		return "", fmt.Errorf("actor too long (max %d)", MaxCoverageActor)
 	}
 	return a, nil
 }

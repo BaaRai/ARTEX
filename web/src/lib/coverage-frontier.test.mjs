@@ -2,7 +2,10 @@ import {
   COVERAGE_PROFILES,
   canSubmitWaiver,
   formatFactScopeChips,
+  frontierCellKey,
   frontierProgressPct,
+  frontierWaiveKey,
+  isSameFrontierKey,
   MAX_WAIVER_REASON_LEN,
   parseFactScope,
 } from "./coverage-frontier.ts";
@@ -111,4 +114,40 @@ test("COVERAGE_PROFILES matches backend built-in profiles", () => {
   assert.ok(COVERAGE_PROFILES.web_api.riskClasses.includes("idor_bola"));
   assert.ok(COVERAGE_PROFILES.auth_access.riskClasses.includes("authn_bypass"));
   assert.ok(COVERAGE_PROFILES.recon_surface.riskClasses.includes("subdomain_asset"));
+});
+
+test("frontierCellKey, isSameFrontierKey, and frontierWaiveKey distinguish vectors on the same surface", () => {
+  const deeplink = {
+    surface: "com.example/.MainActivity",
+    risk_area: "authn_bypass",
+    actor: "app:com.attacker",
+    vector: "deeplink",
+  };
+  const exported = {
+    surface: "com.example/.MainActivity",
+    risk_area: "authn_bypass",
+    actor: "app:com.attacker",
+    vector: "exported_activity",
+  };
+  const legacyEmpty = {
+    surface: "com.example/.MainActivity",
+    risk_area: "authn_bypass",
+    actor: "app:com.attacker",
+  };
+  assert.notEqual(frontierCellKey(deeplink), frontierCellKey(exported));
+  assert.notEqual(frontierCellKey(deeplink), frontierCellKey(legacyEmpty));
+  assert.equal(frontierCellKey(deeplink), "com.example/.MainActivity|authn_bypass|app:com.attacker|deeplink");
+  assert.equal(frontierCellKey(legacyEmpty), "com.example/.MainActivity|authn_bypass|app:com.attacker|");
+
+  assert.equal(isSameFrontierKey(deeplink, { ...deeplink }), true);
+  assert.equal(isSameFrontierKey(deeplink, exported), false);
+  assert.equal(isSameFrontierKey(legacyEmpty, { ...legacyEmpty, vector: "" }), true);
+  assert.equal(isSameFrontierKey(null, deeplink), false);
+
+  assert.deepEqual(frontierWaiveKey(deeplink), {
+    surface: "com.example/.MainActivity",
+    risk_area: "authn_bypass",
+    vector: "deeplink",
+    actor: "app:com.attacker",
+  });
 });
