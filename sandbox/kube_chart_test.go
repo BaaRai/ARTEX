@@ -377,6 +377,8 @@ func TestKubeChartRefuses(t *testing.T) {
 		{cpu("0.05"), "cpuLimit"}, {cpu("0.099"), "cpuLimit"}, {cpu("1.0001"), "cpuLimit"},
 		{cpu(fmt.Sprintf("%dm", req)), ""}, {cpu("0.1"), ""}, {cpu("1.5"), ""},
 		{`sandbox.worker.memoryLimit="0Gi"`, "memoryLimit"},
+		{`sandbox.selinuxLevel="s0,c1023"`, "specifications of the schema"},
+		{`sandbox.selinuxLevel="s0,c1023,c1025"`, "specifications of the schema"},
 	} {
 		t.Run(c.value, func(t *testing.T) {
 			t.Parallel()
