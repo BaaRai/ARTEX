@@ -60,7 +60,9 @@ func DirectClient(proxyURL string) Client {
 			tr.Proxy = http.ProxyURL(u)
 		}
 	}
-	return &httpClient{c: &http.Client{Transport: tr}}
+	// Redirects are returned, not followed: a probe must observe the target's
+	// own reaction, and the validator must never dial where a redirect points.
+	return &httpClient{c: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 type httpClient struct{ c *http.Client }
