@@ -129,6 +129,10 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		if cleanupErr != nil {
 			t.localPauseIncomplete = true
 		}
+		sandboxPause := errors.Is(pauseCause, agent.AbortSandboxUnavailable)
+		if sandboxPause {
+			s.engine.markSandboxAutoPaused(t.ID) // the sandbox watch resumes it on recovery
+		}
 		var persistErr error
 		if !lifecycle.Paused {
 			persistErr = s.m.ApplyTaskPause(t.ID)
@@ -136,13 +140,16 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		if persistErr != nil {
 			// A failed local cleanup keeps the pause in place until a retry
 			// succeeds. A sandbox safety pause also keeps its engine barrier.
-			if !t.localPauseIncomplete && !wasEnginePaused && !wasQueued && !errors.Is(pauseCause, agent.AbortSandboxUnavailable) {
+			if !t.localPauseIncomplete && !wasEnginePaused && !wasQueued && !sandboxPause {
 				s.engine.Resume(t)
 			}
-			if t.localPauseIncomplete || errors.Is(pauseCause, agent.AbortSandboxUnavailable) {
+			if t.localPauseIncomplete || sandboxPause {
 				s.cancelTaskChat(t.ID, pauseCause)
 			}
 			return out, errors.Join(persistErr, cleanupErr)
+		}
+		if !sandboxPause {
+			s.engine.clearSandboxAutoPaused(t.ID) // an operator/orchestrator pause is never auto-resumed
 		}
 		// The pause is persisted. Cancel the independent chat turn as well.
 		s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)

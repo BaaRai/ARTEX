@@ -957,7 +957,10 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
-	if e.sandboxMode == sandbox.ModeRequired {
+	// A started task only takes the nudge below: re-entries (opening the task,
+	// follow-up admission) must not pause or kill its sandbox on a failed
+	// probe; a runner failure on a live task is handled per call.
+	if e.sandboxMode == sandbox.ModeRequired && !e.Started(t.ID) {
 		if e.sandboxClient == nil {
 			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (ARTEX_SANDBOX=required)", t.ID)
 			e.paused.Store(t.ID, true)
@@ -968,14 +971,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		cancel()
 		if err != nil || !h.OK || !h.Docker {
 			log.Printf("[sandbox] refusing to start task %s: runner unavailable (err=%v ok=%v docker=%v)", t.ID, err, h.OK, h.Docker)
-			e.paused.Store(t.ID, true)
-			if t.Store != nil {
-				_, _ = t.Store.AppendActivity(db.Activity{
-					Kind:    "system",
-					IsError: true,
-					Summary: "sandbox runner unavailable (ARTEX_SANDBOX=required): task paused, no local fallback",
-				})
-			}
+			e.PauseSandboxUnavailable(t.ID, agent.AbortSandboxUnavailable)
 			return
 		}
 	} else if e.sandboxMode == sandbox.ModeOff && t.Store != nil {

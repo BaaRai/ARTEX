@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -26,11 +27,17 @@ const (
 // auto-resumed.
 func (e *Engine) PauseSandboxUnavailable(taskID string, cause error) {
 	e.Pause(taskID, cause)
-	e.markSandboxAutoPaused(taskID)
-	if e.m == nil {
+	var t *Task
+	if e.m != nil {
+		t, _ = e.m.Task(taskID)
+	}
+	// Run also starts persisted-paused tasks (startup restore, opening one in
+	// the UI): that operator pause must not become watch-resumable.
+	if t != nil && t.lifecycleSnapshot().Paused {
 		return
 	}
-	if t, ok := e.m.Task(taskID); ok && t.Store != nil {
+	e.markSandboxAutoPaused(taskID)
+	if t != nil && t.Store != nil {
 		_, _ = t.Store.AppendActivity(db.Activity{
 			Kind:    "system",
 			IsError: true,
@@ -111,22 +118,27 @@ func (s *Server) sandboxWatchTick(ctx context.Context) {
 		switch {
 		case isTerminalStatus(lifecycle.Status):
 			s.engine.clearSandboxAutoPaused(taskID)
-		case lifecycle.Paused:
-			// Persisted operator/orchestrator pause wins over runner state:
-			// never auto-resume it. Keep the mark so a later manual resume can
-			// still be observed by the watch (it clears when the task runs).
-		case !s.engine.IsPaused(taskID):
+		case lifecycle.Queued:
+			// The admission queue owns it: FIFO promotion starts it within the
+			// concurrency limit (a later stale mark clears once it runs).
+		// A persisted pause that is still marked is the runner-outage pause
+		// (operator/orchestrator pauses clear the mark): admission lifts it
+		// and credits the paused time back onto the deadline.
+		// Not paused but never started is not stale: an admission ran Run
+		// during the outage and then lifted the pause; the loops need a start.
+		case !s.engine.IsPaused(taskID) && s.engine.Started(taskID):
 			s.engine.clearSandboxAutoPaused(taskID) // stale mark: task already running
 		case s.sandboxWatchChurnBlocked(taskID, now):
 			// Runner flapping: hold off until the churn window drains.
 		default:
-			if !s.engine.Started(taskID) {
-				s.engine.Run(ctx, t)
-				if !s.engine.Started(taskID) {
-					continue // health regressed mid-resume: Run re-paused + re-marked
-				}
+			queued, err := s.sandboxWatchAdmit(t)
+			if err != nil {
+				log.Printf("[sandbox] runner recovered: task %s not resumed: %v", taskID, err)
+				continue
 			}
-			s.engine.Resume(t)
+			if !queued && !s.engine.Started(taskID) {
+				continue // health regressed mid-resume: Run re-marked the task
+			}
 			s.recordSandboxAutoResume(taskID, now)
 			s.engine.clearSandboxAutoPaused(taskID)
 			log.Printf("[sandbox] runner recovered: auto-resumed task %s", taskID)
@@ -138,6 +150,19 @@ func (s *Server) sandboxWatchTick(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// sandboxWatchAdmit resumes a task the runner outage paused through the normal
+// admission path (FIFO queue, concurrency limit, paused-time credit, s.ctx).
+// The task state is re-read under concMu, which every pause and admission
+// holds: a pause or queueing that lands after the tick read the task wins.
+func (s *Server) sandboxWatchAdmit(t *Task) (queued bool, err error) {
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	if _, marked := s.engine.sandboxAutoPausedTasks()[t.ID]; !marked || t.lifecycleSnapshot().Queued {
+		return false, errors.New("paused by an operator, queued or resumed meanwhile")
+	}
+	return s.admitTaskLocked(t, "resume", false, true)
 }
 
 // recordSandboxAutoResume appends a watchdog-resume stamp for the task,
