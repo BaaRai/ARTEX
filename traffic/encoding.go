@@ -27,6 +27,19 @@ func decodeBody(header http.Header, body []byte, limit int) (out []byte, ok bool
 	return decodeBodyReader(header, bytes.NewReader(body), limit)
 }
 
+// HTTP deflate is zlib (RFC 9110); some servers send a raw deflate stream.
+// RFC 1950 defines the zlib header. Peek because zlib.NewReader consumes bytes
+// on failure, preventing a stream retry as raw flate.
+func newDeflateReader(r io.Reader) (io.Reader, error) {
+	br := bufio.NewReader(r)
+	prefix, _ := br.Peek(2)
+	if len(prefix) == 2 && prefix[0]&0x0f == 8 && prefix[0]>>4 <= 7 &&
+		prefix[1]&0x20 == 0 && (uint16(prefix[0])<<8|uint16(prefix[1]))%31 == 0 {
+		return zlib.NewReader(br)
+	}
+	return flate.NewReader(br), nil
+}
+
 // decodeBodyReader is decodeBody's streaming form. Callers that do not already
 // own a bounded byte slice must bound body separately.
 func decodeBodyReader(header http.Header, body io.Reader, limit int) (out []byte, ok bool) {
@@ -43,21 +56,11 @@ func decodeBodyReader(header http.Header, body io.Reader, limit int) (out []byte
 		}
 		zr = gz
 	case "deflate":
-		// HTTP deflate is zlib (RFC 9110); some servers send a raw deflate stream.
-		// RFC 1950 defines the zlib header. Peek because zlib.NewReader consumes
-		// bytes on failure, preventing a stream retry as raw flate.
-		br := bufio.NewReader(body)
-		prefix, _ := br.Peek(2)
-		if len(prefix) == 2 && prefix[0]&0x0f == 8 && prefix[0]>>4 <= 7 &&
-			prefix[1]&0x20 == 0 && (uint16(prefix[0])<<8|uint16(prefix[1]))%31 == 0 {
-			z, err := zlib.NewReader(br)
-			if err != nil {
-				return nil, false
-			}
-			zr = z
-		} else {
-			zr = flate.NewReader(br)
+		z, err := newDeflateReader(body)
+		if err != nil {
+			return nil, false
 		}
+		zr = z
 	case "br":
 		zr = brotli.NewReader(body)
 	default:
