@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"net/http"
+	"path"
 	"strings"
 	"testing"
 	"time"
@@ -128,11 +129,12 @@ func TestValidateSSTIRefutesStableConstant(t *testing.T) {
 
 const passwdBody = "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemons:/:/\n"
 
-// TP: any probe carrying a traversal marker serves /etc/passwd content
-// (root: line) -> confirmed on the first path-segment probe.
+// TP: a file server rooted at /srv/www/files that joins the decoded path
+// without containment serves /etc/passwd (root: line) -> confirmed on the
+// first path-segment probe. Only a probe that really resolves there counts.
 func TestValidateTraversalConfirmsOnRootMarker(t *testing.T) {
 	cs := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.RequestURI, "%2f") || strings.Contains(r.RequestURI, "....//") {
+		if path.Join("/srv/www/files", strings.TrimPrefix(r.URL.Path, "/files/")) == "/etc/passwd" {
 			fmt.Fprint(w, passwdBody)
 			return
 		}
