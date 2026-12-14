@@ -1,3 +1,4 @@
+import { literalTranslationKeys } from "./i18n-keys.mjs";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,11 +24,8 @@ function walk(dir) {
 walk(join(root, "src"));
 
 const calls = new Map();
-const literalCall = /(?:^|[^\w$.])t\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')/gm;
 for (const file of files) {
-  const src = readFileSync(file, "utf8");
-  for (const m of src.matchAll(literalCall)) {
-    const key = m[1] !== undefined ? JSON.parse(`"${m[1]}"`) : m[2].replace(/\\(['\\])/g, "$1");
+  for (const key of literalTranslationKeys(file, readFileSync(file, "utf8"))) {
     if (!calls.has(key)) calls.set(key, file.slice(root.length + 1));
   }
 }
