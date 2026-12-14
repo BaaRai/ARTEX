@@ -42,8 +42,8 @@ func TestExecCreatesPerIntentWorkdirBeforeCommand(t *testing.T) {
 		t.Fatalf("expected a mkdir exec plus the real exec, got %d exec creates", len(f.execCreates))
 	}
 	mkdir := f.execCreates[0]
-	if got := strings.Join(execCmd(mkdir), " "); got != "mkdir -p /workspace/i8" {
-		t.Fatalf("first exec Cmd = %q, want mkdir -p /workspace/i8", got)
+	if got := strings.Join(execCmd(mkdir), " "); got != "mkdir -p -- /workspace/i8" {
+		t.Fatalf("first exec Cmd = %q, want mkdir -p -- /workspace/i8", got)
 	}
 	if mkdir["WorkingDir"] != "/workspace" {
 		t.Fatalf("mkdir WorkingDir = %v, want /workspace", mkdir["WorkingDir"])
@@ -106,5 +106,82 @@ func TestExecFailsClosedWhenMkdirFails(t *testing.T) {
 	}
 	if tc.workerID != "worker-1" || f.seen("DELETE /containers/worker-1") {
 		t.Fatal("failed mkdir removed or lost the worker")
+	}
+}
+
+// A workdir that only looks like it is under /workspace must never get a
+// directory created outside it, and the real command must not run either:
+// the exec fails closed before any exec create reaches Docker.
+func TestExecRejectsWorkdirOutsideWorkspace(t *testing.T) {
+	for _, workdir := range []string{"/workspace/../tmp/foo", "/workspace/i8/../../tmp/foo", "/tmp/foo"} {
+		f := &fakeDocker{}
+		b := newFakeDockerBackend(t, f)
+		tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+		tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+		_, err := b.Exec(context.Background(), "t1", ExecRequest{
+			Argv:      []string{"true"},
+			Workdir:   workdir,
+			TimeoutMS: 1000,
+		})
+		if err == nil {
+			t.Fatalf("workdir %q: Exec reported success for a path outside /workspace", workdir)
+		}
+		if !strings.Contains(err.Error(), "outside /workspace") {
+			t.Fatalf("workdir %q: error does not say the path is outside /workspace: %v", workdir, err)
+		}
+		if len(f.execCreates) != 0 {
+			t.Fatalf("workdir %q: %d exec creates reached Docker, want none", workdir, len(f.execCreates))
+		}
+	}
+}
+
+// The mkdir argv carries the cleaned path, so redundant separators and dot
+// segments in the requested workdir do not reach the worker as-is.
+func TestExecMkdirUsesCleanedWorkdir(t *testing.T) {
+	f := &fakeDocker{}
+	b := newFakeDockerBackend(t, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+	if _, err := b.Exec(context.Background(), "t1", ExecRequest{
+		Argv:      []string{"true"},
+		Workdir:   "/workspace//i8/./sub/../sub2",
+		TimeoutMS: 1000,
+	}); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if len(f.execCreates) != 2 {
+		t.Fatalf("expected a mkdir exec plus the real exec, got %d exec creates", len(f.execCreates))
+	}
+	if got := strings.Join(execCmd(f.execCreates[0]), " "); got != "mkdir -p -- /workspace/i8/sub2" {
+		t.Fatalf("first exec Cmd = %q, want mkdir -p -- /workspace/i8/sub2", got)
+	}
+}
+
+// An error response from the mkdir exec inspect must surface as the HTTP
+// status, not as a made-up exit code, and the real command must not run.
+func TestExecMkdirInspectErrorReportsHTTPStatus(t *testing.T) {
+	f := &fakeDocker{inspectCode: 500, inspectBody: `{"message":"inspect boom"}`}
+	b := newFakeDockerBackend(t, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+	_, err := b.Exec(context.Background(), "t1", ExecRequest{
+		Argv:      []string{"true"},
+		Workdir:   "/workspace/i8",
+		TimeoutMS: 1000,
+	})
+	if err == nil {
+		t.Fatal("Exec reported success although the mkdir inspect failed")
+	}
+	if !strings.Contains(err.Error(), "HTTP 500") || !strings.Contains(err.Error(), "inspect boom") {
+		t.Fatalf("error does not report the inspect HTTP status and body: %v", err)
+	}
+	if strings.Contains(err.Error(), "exited -1") {
+		t.Fatalf("error masks the HTTP failure as an exit code: %v", err)
+	}
+	if len(f.execCreates) != 1 {
+		t.Fatalf("real command ran after a failed mkdir inspect: %d exec creates", len(f.execCreates))
 	}
 }
