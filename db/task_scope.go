@@ -63,12 +63,29 @@ func ipToHostCIDR(ip string) string {
 	return p.String() + "/128"
 }
 
+// hostPrefixKind classifies a full-length prefix (/32 or /128) as kind "ip"
+// and any wider prefix as kind "cidr", so a single host always hits the same
+// task_scope unique key across agent, auto, operator, and asset write-back paths.
+func hostPrefixKind(kind, cidr string) string {
+	if kind != "cidr" && kind != "ip" {
+		return kind
+	}
+	if _, ipnet, err := net.ParseCIDR(cidr); err == nil {
+		if ones, bits := ipnet.Mask.Size(); ones == bits {
+			return "ip"
+		}
+		return "cidr"
+	}
+	return kind
+}
+
 // upsertTaskScope inserts one scope row idempotently (uq_task_scope). A duplicate is
 // silently ignored. taskID<=0 or empty kind → no-op.
 func (s *AssetStore) upsertTaskScopeResult(ts TaskScope) (bool, error) {
 	if ts.TaskID <= 0 || ts.Kind == "" {
 		return false, nil
 	}
+	ts.Kind = hostPrefixKind(ts.Kind, ts.Net)
 	var domainVal, netVal, companyVal, valueVal any
 	if ts.Domain != "" {
 		domainVal = ts.Domain
@@ -248,9 +265,6 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		v := value
 		if !strings.Contains(v, "/") {
 			v = ipToHostCIDR(stripHostPort(v))
-			ts.Kind = "ip"
-		} else {
-			ts.Kind = "cidr"
 		}
 		if v == "" {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
@@ -263,6 +277,15 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		// host bits right of the mask (192.168.1.10/24), as company scope
 		// already handles it.
 		ts.Net = ipnet.String()
+		// Classify by prefix length, not by the presence of "/": a single-host
+		// prefix (/32 or /128) is kind "ip", anything wider is "cidr". The agent
+		// path stores a single host as kind "ip" (ipToHostCIDR always adds /32),
+		// so an operator approving that same host (which arrives here as
+		// "147.0.0.1/32" and would otherwise be misclassified as "cidr") must
+		// land on the same kind, or the upsert's ON CONFLICT (which keys on kind)
+		// inserts a duplicate instead of promoting the pending row, and the
+		// scope-approval banner never clears.
+		ts.Kind = hostPrefixKind(ts.Kind, ts.Net)
 	case "icp", "keyword":
 		parsed, err := ParseScopeInput(ScopeInput{Kind: kind, Value: value})
 		if err != nil {
