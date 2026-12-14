@@ -318,7 +318,7 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 	}
 	if canIntentNoSlash {
 		each(reIntentNoSlash, func(m []int) bool {
-			rest := string(b[m[0]+len("intent:"):m[1]])
+			rest := string(b[m[0]+len("intent:") : m[1]])
 			l.scanIntent(s[m[0]:m[1]], "", rest, depth)
 			return true
 		})
