@@ -427,11 +427,9 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			note := "\n\nThe following tools are installed in this bash environment and can be called directly via Bash:\n" + strings.Join(shellHints, "\n")
 			for i, t := range out {
 				if t.Name() == "Bash" {
-					// Re-apply the missing-executable diagnostic wrapper AFTER
-					// decoration: DecorateTool rebuilds the tool and would drop
-					// it, silently losing the runtime diagnostics for every bin
-					// the agent is about to call through this very note.
-					out[i] = diagnoseBashTool(agent.DecorateTool(t, t.Description()+note, t.InputSchema()))
+					// t is already diagnosed (above) and DecorateTool passes Call
+					// through to it: wrapping again would print the diagnostic twice.
+					out[i] = agent.DecorateTool(t, t.Description()+note, t.InputSchema())
 					break
 				}
 			}
