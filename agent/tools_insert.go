@@ -554,6 +554,10 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 					errs[strconv.Itoa(i)] = e.Value + " is this task's own sandbox egress proxy, not a target"
 					continue
 				}
+				if isADBEndpoint(e.Value) {
+					errs[strconv.Itoa(i)] = e.Value + " is a configured ADB platform endpoint, not a target"
+					continue
+				}
 				ts, err := t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
