@@ -8,8 +8,9 @@ import (
 // CostRow is one lane x model line of the per-task cost ledger (onda 2.2).
 // Lane is the llm_records.worker label that produced the calls; Priced is
 // true only when every token bucket matched a priced profile, otherwise
-// EstCostUSD stays 0 instead of guessing (a deleted or unpriced profile must
-// read "unpriced", never a wrong number).
+// EstCostEur stays 0 instead of guessing (a deleted or unpriced profile must
+// read "unpriced", never a wrong number). Profile prices are EUR per 1M
+// tokens, so the estimate is in EUR.
 type CostRow struct {
 	Lane         string  `json:"lane"`
 	Model        string  `json:"model"`
@@ -19,7 +20,7 @@ type CostRow struct {
 	CacheRead    int64   `json:"cache_read"`
 	CacheWrite   int64   `json:"cache_write"`
 	Priced       bool    `json:"priced"`
-	EstCostUSD   float64 `json:"est_cost_usd"`
+	EstCostEur   float64 `json:"est_cost_eur"`
 }
 
 // costPriceJoin prices one llm_records row (lr) as pr.pin/pout/pread/pwr
@@ -44,7 +45,7 @@ const costPriceJoin = `
 		) pr ON true`
 
 // CostLedger groups a task's LLM records by lane x model and estimates cost
-// in USD from the profile price columns (price per 1M tokens): each bucket is
+// in EUR from the profile price columns (EUR per 1M tokens): each bucket is
 // tokens/1e6 * price. since.IsZero() means full history. The group label is
 // the model that ANSWERED (served_model, else the requested model); the price
 // follows costPriceJoin. A group without a priced profile reads "unpriced" at
@@ -90,7 +91,7 @@ func (d *DB) CostLedger(ctx context.Context, taskID string, since time.Time) ([]
 			// cache read + cache write), so only the fresh share bills at the
 			// input price — same rule as applyCostEur.
 			fresh := max(r.InputTokens-r.CacheRead-r.CacheWrite, 0)
-			r.EstCostUSD = float64(fresh)/1e6*(*pin) +
+			r.EstCostEur = float64(fresh)/1e6*(*pin) +
 				float64(r.OutputTokens)/1e6*(*pout) +
 				float64(r.CacheRead)/1e6*(*pread) +
 				float64(r.CacheWrite)/1e6*(*pwr)

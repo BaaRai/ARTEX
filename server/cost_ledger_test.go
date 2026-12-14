@@ -57,7 +57,7 @@ func TestCostLedgerEndpoint(t *testing.T) {
 			InputTokens  int64   `json:"input_tokens"`
 			OutputTokens int64   `json:"output_tokens"`
 			Priced       bool    `json:"priced"`
-			EstCostUSD   float64 `json:"est_cost_usd"`
+			EstCostEur   float64 `json:"est_cost_eur"`
 		} `json:"rows"`
 		Advice []struct {
 			Category string `json:"category"`
@@ -91,7 +91,7 @@ func TestCostLedgerEndpoint(t *testing.T) {
 		InputTokens  int64   `json:"input_tokens"`
 		OutputTokens int64   `json:"output_tokens"`
 		Priced       bool    `json:"priced"`
-		EstCostUSD   float64 `json:"est_cost_usd"`
+		EstCostEur   float64 `json:"est_cost_eur"`
 	}
 	for i := range out.Rows {
 		switch out.Rows[i].Lane {
@@ -102,10 +102,10 @@ func TestCostLedgerEndpoint(t *testing.T) {
 		}
 	}
 	if pricedRow == nil || unpricedRow == nil || pricedRow.Priced != true ||
-		pricedRow.InputTokens != 1_000_000 || pricedRow.OutputTokens != 500_000 || math.Abs(pricedRow.EstCostUSD-0.90) > 1e-9 {
-		t.Errorf("rows = %+v, want priced worker row with est_cost_usd=0.90", out.Rows)
+		pricedRow.InputTokens != 1_000_000 || pricedRow.OutputTokens != 500_000 || math.Abs(pricedRow.EstCostEur-0.90) > 1e-9 {
+		t.Errorf("rows = %+v, want priced worker row with est_cost_eur=0.90", out.Rows)
 	}
-	if unpricedRow.Priced || unpricedRow.EstCostUSD != 0 {
+	if unpricedRow.Priced || unpricedRow.EstCostEur != 0 {
 		t.Errorf("ghost row = %+v, want unpriced at zero cost", unpricedRow)
 	}
 	wantAdvice := [][2]string{{"offensive", "frontier"}, {"defensive", "workhorse"}, {"routine", "volume"}}
@@ -127,7 +127,7 @@ func TestCostLedgerEndpoint(t *testing.T) {
 			InputTokens  int64   `json:"input_tokens"`
 			OutputTokens int64   `json:"output_tokens"`
 			Priced       bool    `json:"priced"`
-			EstCostUSD   float64 `json:"est_cost_usd"`
+			EstCostEur   float64 `json:"est_cost_eur"`
 		} `json:"rows"`
 		Advice []struct {
 			Category string `json:"category"`

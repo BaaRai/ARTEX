@@ -156,13 +156,13 @@ FROM pg_class WHERE relname = ANY($1::text[])`, metricsRetentionTables)
 				calls = append(calls, fmt.Sprintf("%s%d", labels, row.Calls))
 				input = append(input, fmt.Sprintf("%s%d", labels, row.InputTokens))
 				output = append(output, fmt.Sprintf("%s%d", labels, row.OutputTokens))
-				cost = append(cost, fmt.Sprintf("%s%g", labels, row.EstCostUSD))
+				cost = append(cost, fmt.Sprintf("%s%g", labels, row.EstCostEur))
 			}
 			const scope = " of the active task per lane×model (full history)."
 			family("artex_llm_calls", "LLM calls"+scope, calls)
 			family("artex_llm_input_tokens", "LLM input tokens"+scope, input)
 			family("artex_llm_output_tokens", "LLM output tokens"+scope, output)
-			family("artex_llm_est_cost_usd", "Estimated LLM cost in USD"+scope, cost)
+			family("artex_llm_est_cost_eur", "Estimated LLM cost in EUR"+scope, cost)
 		}
 
 		if task.Store != nil {

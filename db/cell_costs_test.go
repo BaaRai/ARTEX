@@ -125,7 +125,7 @@ func TestCellCostsAggregation(t *testing.T) {
 	wantCost := 5_880_000/1e6*0.30 + 700_000/1e6*1.20 + 50_000/1e6*0.006 + 70_000/1e6*0.375
 	if got.IntentID != nodeID || got.Calls != 3 || got.InputTokens != 6_000_000 ||
 		got.OutputTokens != 700_000 || got.CacheRead != 50_000 || got.CacheWrite != 70_000 ||
-		math.Abs(got.EstCostUSD-wantCost) > 1e-9 || got.Findings != 1 {
+		math.Abs(got.EstCostEur-wantCost) > 1e-9 || got.Findings != 1 {
 		t.Errorf("%s = %+v, want intent_id=%d calls=3 in=6000000 out=700000 cr=50000 cw=70000 cost=%v findings=1", wantCell, got, nodeID, wantCost)
 	}
 	for cell, wantIn := range map[string]int64{
@@ -141,7 +141,7 @@ func TestCellCostsAggregation(t *testing.T) {
 			t.Errorf("cell %q missing from %+v", cell, rows)
 			continue
 		}
-		if r.IntentID != 0 || r.Calls != 1 || r.InputTokens != wantIn || r.EstCostUSD != 0 || r.Findings != 0 {
+		if r.IntentID != 0 || r.Calls != 1 || r.InputTokens != wantIn || r.EstCostEur != 0 || r.Findings != 0 {
 			t.Errorf("cell %q = %+v, want calls=1 in=%d cost=0 (unpriced profile)", cell, r, wantIn)
 		}
 	}

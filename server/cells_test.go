@@ -17,7 +17,7 @@ import (
 
 // TestCellsEndpoint pins the onda 2.3 report endpoint:
 // GET /api/tasks/{id}/cells?format=json|md. json returns the db.CellCosts rows
-// under {"cells":[...]}; md renders one table sorted by est_cost_usd DESC so
+// under {"cells":[...]}; md renders one table sorted by est_cost_eur DESC so
 // the most expensive cell is what an operator sees first. A malformed format
 // is a client error.
 func TestCellsEndpoint(t *testing.T) {
@@ -61,7 +61,7 @@ func TestCellsEndpoint(t *testing.T) {
 	if _, err := pg.Exec(`UPDATE llm_profiles SET price_input_per_m=0.30, price_output_per_m=1.20, price_cache_read_per_m=0.03, price_cache_write_per_m=0.375 WHERE name=$1`, profile); err != nil {
 		t.Fatalf("price profile: %v", err)
 	}
-	// intent cell: two priced calls (2M in / 1M out -> 0.60 + 1.20 = 1.80 USD);
+	// intent cell: two priced calls (2M in / 1M out -> 0.60 + 1.20 = 1.80 EUR);
 	// planner: one ghost-profile call (unpriced, zero cost).
 	seed(sess, "worker", profile, 1_000_000, 500_000)
 	seed(sess, "worker", profile, 1_000_000, 500_000)
@@ -86,7 +86,7 @@ func TestCellsEndpoint(t *testing.T) {
 		Calls        int     `json:"calls"`
 		InputTokens  int64   `json:"input_tokens"`
 		OutputTokens int64   `json:"output_tokens"`
-		EstCostUSD   float64 `json:"est_cost_usd"`
+		EstCostEur   float64 `json:"est_cost_eur"`
 		Findings     int     `json:"findings"`
 	}
 
@@ -109,7 +109,7 @@ func TestCellsEndpoint(t *testing.T) {
 	}
 	if intent == nil || intent.IntentID != nodeID || intent.Calls != 2 ||
 		intent.InputTokens != 2_000_000 || intent.OutputTokens != 1_000_000 ||
-		math.Abs(intent.EstCostUSD-1.80) > 1e-9 || intent.Findings != 1 {
+		math.Abs(intent.EstCostEur-1.80) > 1e-9 || intent.Findings != 1 {
 		t.Errorf("json cells = %+v, want %s row (calls=2, in=2000000, out=1000000, cost=1.80, findings=1)", out.Cells, wantCell)
 	}
 

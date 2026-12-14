@@ -12,7 +12,7 @@ import (
 // ("intent N"), a fixed lane (planning/main/goals/compaction), or the raw
 // worker-column lane for sessions that match no known shape (judge, ...).
 // IntentID is >0 only for intent cells. Findings counts findings the intent
-// yielded (intent --yields--> finding node); est_cost_usd uses the Task 5 pricing rule
+// yielded (intent --yields--> finding node); est_cost_eur uses the Task 5 pricing rule
 // (per-profile price columns, unpriced contributions stay 0 — never NaN).
 type CellRow struct {
 	Cell         string  `json:"cell"`
@@ -22,7 +22,7 @@ type CellRow struct {
 	OutputTokens int64   `json:"output_tokens"`
 	CacheRead    int64   `json:"cache_read"`
 	CacheWrite   int64   `json:"cache_write"`
-	EstCostUSD   float64 `json:"est_cost_usd"`
+	EstCostEur   float64 `json:"est_cost_eur"`
 	Findings     int     `json:"findings"`
 }
 
@@ -178,7 +178,7 @@ func (d *DB) CellCosts(ctx context.Context, taskID string) ([]CellRow, error) {
 		out = append(out, CellRow{
 			Cell: g.cell, IntentID: g.intentID, Calls: g.calls,
 			InputTokens: g.in, OutputTokens: g.out, CacheRead: g.cr, CacheWrite: g.cw,
-			EstCostUSD: g.cost, Findings: g.findings,
+			EstCostEur: g.cost, Findings: g.findings,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Cell < out[j].Cell })
