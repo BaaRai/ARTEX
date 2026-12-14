@@ -694,18 +694,18 @@ a sleep between the calls, and gets the same response pauses for operator input.
 covers `ExecuteExtraTool` (every deferred custom tool and every MCP tool) and a direct `mcp__…`
 call. The signature is the tool name plus a canonical JSON fingerprint of its parameters, so key
 order and whitespace do not hide a repeat, and a wrapped Bash or WebFetch call keeps that tool's
-existing rule. Browser-style reads (a name segment such as `navigate`, `snapshot`, `screenshot`,
-`evaluate`, `content`, or `page`) count even when the response text changes, because a snapshot
-drifts; every other extra tool still requires an identical response, as Bash and WebFetch do. A
-write (a name segment such as `click`, `type`, `fill`, or `submit`, or an HTTP `POST` / `PUT` /
-`PATCH` / `DELETE`) breaks the streak. `SearchExtraTools`, `ask_operator`, `record_fact`, and the
-other platform tools keep resetting it. Three repeats is the default
+existing rule. By default, a changed response starts a new streak, even for browser reads.
+The server name in `mcp__<server>__<tool>` distinguishes calls but does not determine whether
+an action is a wait or a write. An extra `__` makes the boundary ambiguous and resets the streak.
+Writes (such as `click`, `type`, `fill`, `submit`, or an HTTP
+`POST` / `PUT` / `PATCH` / `DELETE`) break the streak. `SearchExtraTools`, `ask_operator`,
+`record_fact`, and the other platform tools keep resetting it. Three repeats is the default
 (`ARTEX_ANTIPOLL_REPEAT`, integer 2–100; unset or invalid stays 3).
-`ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH=1` (or `true` / `on` / `yes`) requires an identical response
-for every extra tool; `=0` (or `false` / `off` / `no`) ignores the response for all of them; unset
-keeps the split above. `ARTEX_ANTIPOLL_EXTRA_TOOLS` is a comma-separated list of additional exact
-tool names, or prefixes when the entry ends with `*` (`browser_*`), for a browser tool that is
-neither `ExecuteExtraTool` nor `mcp__…`. A separate failure loop pauses the worker after the same
+Set `ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH=0` (or `false` / `off` / `no`) to count extra-tool reads
+by call signature alone. Otherwise, the responses must match.
+`ARTEX_ANTIPOLL_EXTRA_TOOLS` is a comma-separated list of additional exact tool names or prefixes
+ending in `*` (`browser_*`) for tools that run outside `ExecuteExtraTool` and `mcp__…`.
+A separate failure loop pauses the worker after the same
 call fails with the same error three times (`ARTEX_FAILLOOP_REPEAT`, same default and range), and
 an `ExecuteExtraTool` or MCP failure is counted under the inner tool name. Neither knob changes
 Bash or WebFetch matching.
