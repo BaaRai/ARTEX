@@ -2151,6 +2151,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		CustomHeaders       string  `json:"custom_headers"`
 		ClearCustomHeaders  bool    `json:"clear_custom_headers"`
 		Streaming           *bool   `json:"streaming"`
+		ExtraBody           *string `json:"extra_body"`
 		// Prices shadow the embedded fields so an omitted one keeps the stored
 		// value instead of resetting it to 0 (every save rewrites all four).
 		PriceInputPerM      *float64 `json:"price_input_per_m"`
@@ -2189,40 +2190,42 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p.CustomHeaders = body.CustomHeaders
 	p.ClearCustomHeaders = body.ClearCustomHeaders
-	// The list returns the proxy masked: resolve it before comparing the
-	// credential route so an unchanged masked proxy keeps stored secrets while
-	// a newly supplied proxy triggers re-entry.
+	// Resolve a masked proxy before comparing routes, so omitted extra arguments
+	// are kept only when the request still targets the saved endpoint and proxy.
 	if isMaskedSecret(p.Proxy) {
-		stored, err := pg.ProfileByID(p.ID)
-		if p.ID == 0 || err != nil || stored == nil {
+		if stored == nil {
 			writeErr(w, 400, "proxy is a masked placeholder but no stored proxy to keep; enter the proxy or clear it")
 			return
 		}
 		p.Proxy = stored.Proxy
 	}
+	sameRoute := stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
+	p.ExtraBody = resolveExtraBody(body.ExtraBody, stored, sameRoute)
+	extra, err := agent.ParseExtraBody(p.ExtraBody)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if len(extra) > 0 && p.Format != "openai-responses" {
+		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
+		return
+	}
 	// A blank api_key keeps the stored key (db.SaveProfile). That key may only
 	// stay with the provider, endpoint and proxy it was saved for, whatever the
 	// format: a changed route needs the key entered again.
-	if p.ID != 0 {
-		stored, err := pg.ProfileByID(p.ID)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
+	if stored != nil && !sameRoute {
+		if strings.TrimSpace(p.APIKey) == "" {
+			if p.Format == "bedrock-gateway" {
+				writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
+				return
+			}
+			if stored.APIKey != "" {
+				writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
+				return
+			}
 		}
-		if stored != nil && !sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy) {
-			if strings.TrimSpace(p.APIKey) == "" {
-				if p.Format == "bedrock-gateway" {
-					writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
-					return
-				}
-				if stored.APIKey != "" {
-					writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
-					return
-				}
-			}
-			if p.Format == "bedrock-gateway" && p.CustomHeaders == "" {
-				p.ClearCustomHeaders = true
-			}
+		if p.Format == "bedrock-gateway" && p.CustomHeaders == "" {
+			p.ClearCustomHeaders = true
 		}
 	}
 	if p.Format == "bedrock-gateway" {
