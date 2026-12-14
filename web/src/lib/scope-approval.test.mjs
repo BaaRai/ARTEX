@@ -200,6 +200,22 @@ test("the issue repro hides hosts covered by an approved IPv4 CIDR", () => {
   );
 });
 
+test("a company's approved egress CIDR hides covered agent IPs", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "company", company_id: 9, approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "198.51.100.7/32" }),
+      row({ id: 3, kind: "ip", net: "198.51.101.7/32" }),
+    ],
+    "7",
+    [{ kind: "cidr", value: "198.51.100.0/24" }],
+  );
+  assert.deepEqual(
+    pending.map((entry) => entry.key),
+    ["ip:198.51.101.7"],
+  );
+});
+
 test("an approved IPv6 CIDR hides only covered IPv6 hosts", () => {
   const pending = pendingScopeApprovals(
     [

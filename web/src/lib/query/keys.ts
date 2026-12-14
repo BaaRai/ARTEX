@@ -2,10 +2,28 @@ import type { FindingQuery, InterceptApprovalFilter } from "@/lib/types";
 
 export const queryKeys = {
   agents: () => ["agents"] as const,
+  settings: () => ["settings"] as const,
+  noiseStatus: () => ["noiseStatus"] as const,
   mcpServers: () => ["mcpServers"] as const,
   mcpTools: (id: number) => ["mcpTools", id] as const,
   resourceVisibilityOf: (kind: string) => ["resourceVisibility", kind] as const,
   resourceVisibility: (kind: string, id: number) => ["resourceVisibility", kind, id] as const,
+  tools: () => ["tools"] as const,
+  llmProfiles: () => ["llmProfiles"] as const,
+  interceptRules: () => ["interceptRules"] as const,
+  interceptGetToolConfig: () => ["interceptGetToolConfig"] as const,
+  interceptGetJudgeConfig: () => ["interceptGetJudgeConfig"] as const,
+  interceptJudgeUsage: (days: number) => ["interceptJudgeUsage", days] as const,
+  assetInterceptRules: () => ["assetInterceptRules"] as const,
+  notifyMeta: () => ["notifyMeta"] as const,
+  notifyChannels: () => ["notifyChannels"] as const,
+  notifyDeliveriesAll: () => ["notifyDeliveries"] as const,
+  notifyDeliveries: (q: { channelId?: number; state?: string; page: number; pageSize: number }) =>
+    ["notifyDeliveries", q] as const,
+  chatBridges: () => ["chatBridges"] as const,
+  llmPool: () => ["llmPool"] as const,
+  llmRetryPolicy: () => ["llmRetryPolicy"] as const,
+  previewLLMPolicy: (input: string) => ["previewLLMPolicy", input] as const,
   assetCounts: (taskId = "") => ["assetCounts", taskId] as const,
   chatStatus: (taskId: string) => ["chatStatus", taskId] as const,
   explorationGraph: (task?: string) => ["explorationGraph", task] as const,
@@ -19,7 +37,6 @@ export const queryKeys = {
   interceptTaskPage: (taskId: string, page: number, size: number, filter: InterceptApprovalFilter) =>
     ["interceptTaskPage", taskId, page, size, filter] as const,
   interceptTaskPendingSummary: (taskId: string) => ["interceptTaskPendingSummary", taskId] as const,
-  llmProfiles: () => ["llmProfiles"] as const,
   report: (task?: string) => ["report", task] as const,
   searchTaskAssets: (taskId: string, dsl: string, type: string, limit: number, offset: number) =>
     ["searchTaskAssets", taskId, dsl, type, limit, offset] as const,

@@ -118,6 +118,11 @@ func (f *fakeDocker) seen(prefix string) bool {
 
 func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 	t.Helper()
+	return newFakeDockerBackendWithConfig(t, DockerConfig{}, f)
+}
+
+func newFakeDockerBackendWithConfig(t *testing.T, cfg DockerConfig, f http.Handler) *DockerBackend {
+	t.Helper()
 	// t.TempDir includes the subtest name, which can exceed the Unix socket
 	// path limit before the cancellation and cleanup checks even start.
 	dir, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "artex-")
@@ -142,7 +147,8 @@ func newFakeDockerBackend(t *testing.T, f http.Handler) *DockerBackend {
 		_ = srv.Close()
 		_ = ln.Close()
 	})
-	return NewDockerBackend(DockerConfig{SocketPath: sock})
+	cfg.SocketPath = sock
+	return NewDockerBackend(cfg)
 }
 
 func seedTask(b *DockerBackend, taskID, workerID, proxyID, netName string) *taskContainers {

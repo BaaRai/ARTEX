@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -813,5 +814,53 @@ func TestHARImportStripsAndRedactsURLUserinfo(t *testing.T) {
 	raw, _ := json.Marshal(doc)
 	if strings.Contains(string(raw), "supersecret") || strings.Contains(string(raw), "alice") {
 		t.Fatalf("exported HAR leaked userinfo: %s", string(raw))
+	}
+}
+
+// Company host filters above SQLite's 32766 bound-variable limit must succeed
+// in both Page and ExportHAR without hitting "too many SQL variables".
+func TestHARExportLargeCompanyHostFilter(t *testing.T) {
+	tr, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+
+	insert := func(id, host string) {
+		t.Helper()
+		if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, 1700000000, host, "GET", "/"+id, "https://"+host+"/"+id, 200, "text/plain", 0, 2, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.DB().Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,resp_head,resp_body) VALUES(?,?,?,?,?)`,
+			id, "GET /"+id+" HTTP/1.1\nHost: "+host+"\n", nil, "HTTP 200\nContent-Type: text/plain\n", []byte("ok")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const hostCount = 33000
+	hosts := make([]string, hostCount)
+	for i := range hosts {
+		hosts[i] = "h" + strconv.Itoa(i) + ".acme.example"
+	}
+	lastHost := hosts[hostCount-1]
+	insert("match-last", lastHost)
+	insert("foreign", "other.vendor.example")
+
+	pq := PageQuery{Hosts: hosts, RespMin: -1, RespMax: -1}
+	rows, total, err := tr.Page(pq, 0, 10)
+	if err != nil {
+		t.Fatalf("Page with %d hosts: %v", hostCount, err)
+	}
+	if total != 1 || len(rows) != 1 || rows[0].Host != lastHost {
+		t.Fatalf("Page = (%d, %+v), want 1 row for %s", total, rows, lastHost)
+	}
+
+	doc, meta, err := tr.ExportHAR(pq, HARExportOptions{})
+	if err != nil {
+		t.Fatalf("ExportHAR with %d hosts: %v", hostCount, err)
+	}
+	if meta.Exported != 1 || len(doc.Log.Entries) != 1 || !strings.Contains(doc.Log.Entries[0].Request.URL, lastHost) {
+		t.Fatalf("ExportHAR = (%+v, %+v), want 1 entry for %s", meta, doc.Log.Entries, lastHost)
 	}
 }

@@ -1,7 +1,9 @@
 "use client";
 
+import { useState } from "react";
+
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ShieldAlertIcon } from "lucide-react";
+import { ChevronDownIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -10,6 +12,9 @@ import { api } from "@/lib/api";
 import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { pendingScopeApprovals, type ScopeApproval } from "@/lib/scope-approval";
+import { cn } from "@/lib/utils";
+
+const SCOPE_BANNER_INLINE_LIMIT = 6;
 
 // Agent-added scope rows only cover the task until an operator promotes them;
 // without this banner the worker just 403s.
@@ -18,12 +23,17 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
   const scope = useQuery({
     queryKey: queryKeys.taskScope(taskId),
     queryFn: () => api.taskScope(taskId),
-    select: (result) => (Array.isArray(result.scope) ? result.scope : []),
+    select: (result) => ({
+      rows: Array.isArray(result.scope) ? result.scope : [],
+      egress: Array.isArray(result.egress) ? result.egress : [],
+    }),
     refetchInterval: 15_000,
     ...POLL,
   });
   // A 503 without an asset store is expected; an unknown list renders nothing.
-  const rows = scope.isError ? [] : (scope.data ?? null);
+  const rows = scope.isError ? [] : (scope.data?.rows ?? null);
+  const egress = scope.data?.egress ?? [];
+  const [expanded, setExpanded] = useState(false);
 
   const approve = useMutation({
     mutationFn: async ({ task, targets }: { task: string; targets: ScopeApproval[] }) => {
@@ -34,7 +44,11 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
       // instead of writing from a stale snapshot.
       const fresh = await api.taskScope(task);
       const current = Array.isArray(fresh.scope) ? fresh.scope : [];
-      const stillPending = new Set(pendingScopeApprovals(current, task).map((entry) => entry.key));
+      const stillPending = new Set(
+        pendingScopeApprovals(current, task, Array.isArray(fresh.egress) ? fresh.egress : []).map(
+          (entry) => entry.key,
+        ),
+      );
       let wrote = false;
       for (const target of targets) {
         if (!stillPending.has(target.key)) continue;
@@ -56,8 +70,11 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
   });
   const busy = approve.isPending;
 
-  const pending = rows ? pendingScopeApprovals(rows, taskId) : [];
+  const pending = rows ? pendingScopeApprovals(rows, taskId, egress) : [];
   if (!rows || pending.length === 0) return null;
+  // A long list (an agent can add hundreds of hosts) stays folded: the banner sits in
+  // the sticky page header, and every row it takes comes out of the tab below it.
+  const collapsible = pending.length > SCOPE_BANNER_INLINE_LIMIT;
 
   return (
     <div
@@ -72,7 +89,23 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
           { count: pending.length },
         )}
       </span>
-      <div className="flex max-h-24 min-w-0 flex-wrap items-center gap-1 overflow-y-auto">
+      {collapsible && (
+        <Button size="xs" variant="outline" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+          <ChevronDownIcon className={cn("transition-transform", expanded && "rotate-180")} />
+          {expanded ? t("Collapse") : t("Expand")}
+        </Button>
+      )}
+      {pending.length > 1 && (
+        <Button size="xs" disabled={busy} onClick={() => approve.mutate({ task: taskId, targets: pending })}>
+          {t("Approve all")}
+        </Button>
+      )}
+      <div
+        className={cn(
+          "flex max-h-24 min-w-0 basis-full flex-wrap items-center gap-1 overflow-y-auto",
+          collapsible && !expanded && "hidden",
+        )}
+      >
         {pending.map((target) => (
           <span
             key={target.key}
@@ -91,11 +124,6 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
           </span>
         ))}
       </div>
-      {pending.length > 1 && (
-        <Button size="xs" disabled={busy} onClick={() => approve.mutate({ task: taskId, targets: pending })}>
-          {t("Approve all")}
-        </Button>
-      )}
     </div>
   );
 }
