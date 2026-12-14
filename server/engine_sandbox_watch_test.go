@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -316,6 +317,23 @@ func TestRunOnStartedTaskIgnoresFailedHealthProbe(t *testing.T) {
 	stub.mu.Unlock()
 	if s.engine.IsPaused(task.ID) || kills != 0 {
 		t.Fatalf("re-entering Run paused=%v kills=%d, want an untouched running task", s.engine.IsPaused(task.ID), kills)
+	}
+}
+
+// A start refused for a down runner cancels the task's runs with the sandbox
+// cause, not the orchestrating agent's.
+func TestRunRunnerDownUsesSandboxCause(t *testing.T) {
+	s, m, _ := newSandboxWatchFixture(t)
+	task, err := m.CreateTask("run runner down cause", "sandbox cause", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+
+	run := s.engine.execContextFor(context.Background(), task.ID)
+	startTaskRunnerDown(t, s, m, task)
+	if !errors.Is(context.Cause(run), agent.AbortSandboxUnavailable) {
+		t.Fatalf("cause = %v, want %v", context.Cause(run), agent.AbortSandboxUnavailable)
 	}
 }
 

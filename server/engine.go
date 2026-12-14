@@ -960,7 +960,7 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		cancel()
 		if err != nil || !h.OK || !h.Docker {
 			log.Printf("[sandbox] refusing to start task %s: runner unavailable (err=%v ok=%v docker=%v)", t.ID, err, h.OK, h.Docker)
-			e.PauseSandboxUnavailable(t.ID, agent.AbortPausedByOrchestrator)
+			e.PauseSandboxUnavailable(t.ID, agent.AbortSandboxUnavailable)
 			return
 		}
 	} else if e.sandboxMode == sandbox.ModeOff && t.Store != nil {
