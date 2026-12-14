@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -147,6 +148,30 @@ func TestValidateAccessControlPairedRefutesWhenSiblingDenied(t *testing.T) {
 	res := ValidateAccessControl(context.Background(), testClient(), proof)
 	if res.Outcome != Refuted {
 		t.Fatalf("outcome=%q ev=%v; want refuted (paired sibling 403)", res.Outcome, res.Evidence)
+	}
+}
+
+// A paired sibling on another origin must never receive the proof's
+// credentials: inconclusive, and that host sees zero requests.
+func TestValidateAccessControlPairedOtherOriginNotReplayed(t *testing.T) {
+	proofHost := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"owner":"acct-A"}`)
+	})
+	var leakedCookie atomic.Value
+	other := countingTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		leakedCookie.Store(r.Header.Get("Cookie"))
+		fmt.Fprint(w, `{"owner":"acct-B"}`)
+	})
+	proof := getSnapshot(proofHost.URL + "/invoice/abc-123")
+	proof.Headers = map[string][]string{"Cookie": {"session=proof-secret"}}
+	sibling := getSnapshot(other.URL + "/invoice/xyz-456")
+	proof.Paired = &sibling
+	res := ValidateAccessControl(context.Background(), testClient(), proof)
+	if res.Outcome != Inconclusive {
+		t.Fatalf("outcome=%q ev=%v; want inconclusive (cross-origin sibling)", res.Outcome, res.Evidence)
+	}
+	if n := other.hits.Load(); n != 0 {
+		t.Fatalf("other origin received %d requests (cookie %v)", n, leakedCookie.Load())
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -47,6 +48,13 @@ var lastNumSegRe = regexp.MustCompile(`/(\d+)/?$`)
 func ValidateAccessControl(ctx context.Context, c Client, snap Snapshot) ProbeResult {
 	res := ProbeResult{Class: "access_control", Outcome: Inconclusive}
 	start := time.Now()
+
+	// The sibling is replayed with the proof's headers (Cookie, Authorization):
+	// never hand those to another origin.
+	if snap.Paired != nil && !sameOrigin(snap.URL, snap.Paired.URL) {
+		res.Evidence = append(res.Evidence, "paired sibling is on another origin than the proof: not replayed with the proof's credentials")
+		return res
+	}
 
 	stable, ev := CleanReplay(ctx, c, snap)
 	res.Stable = stable
@@ -164,4 +172,12 @@ func ValidateAccessControl(ctx context.Context, c Client, snap Snapshot) ProbeRe
 		res.Evidence = append(res.Evidence, fmt.Sprintf("every sibling variant denied (%d/%d)", denied, len(variants)))
 	}
 	return res
+}
+
+// sameOrigin reports whether two absolute URLs share scheme and host:port.
+func sameOrigin(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	return errA == nil && errB == nil && ua.Host != "" &&
+		strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
 }
