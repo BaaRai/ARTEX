@@ -28,7 +28,8 @@ type InterceptRule struct {
 
 // InterceptPending is one row of intercept_pending.
 // DecidedBy is the actor that settled the request: "" while pending, otherwise
-// human | rule | model | system (timeouts and cancellations).
+// human | rule | model | system (timeouts and cancellations) | turbo (accepted
+// automatically for a task in Turbo mode).
 type InterceptPending struct {
 	ID             int64           `json:"id"`
 	RuleID         *int64          `json:"rule_id"`
@@ -58,20 +59,13 @@ func scanInterceptRule(row interface{ Scan(...any) error }) (InterceptRule, erro
 
 // ListInterceptRules returns all rules ordered by priority DESC then id.
 func (d *DB) ListInterceptRules() ([]InterceptRule, error) {
-	rows, err := d.Query(`SELECT ` + interceptRuleCols + ` FROM intercept_rules ORDER BY priority DESC, id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []InterceptRule
-	for rows.Next() {
+	return queryList(d, func(rows *sql.Rows) (InterceptRule, error) {
 		r, err := scanInterceptRule(rows)
 		if err != nil {
-			return nil, err
+			return r, err
 		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+		return r, nil
+	}, `SELECT `+interceptRuleCols+` FROM intercept_rules ORDER BY priority DESC, id`)
 }
 
 // CreateInterceptRule inserts a new rule.
@@ -189,20 +183,13 @@ func scanInterceptPending(s interface{ Scan(...any) error }, p *InterceptPending
 
 // ListPendingIntercepts returns all unresolved approval requests, newest first.
 func (d *DB) ListPendingIntercepts() ([]InterceptPending, error) {
-	rows, err := d.Query(`SELECT ` + interceptPendingCols + ` FROM intercept_pending WHERE status='pending' ORDER BY created_at DESC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []InterceptPending
-	for rows.Next() {
+	return queryList(d, func(rows *sql.Rows) (InterceptPending, error) {
 		var p InterceptPending
 		if err := scanInterceptPending(rows, &p); err != nil {
-			return nil, err
+			return p, err
 		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
+		return p, nil
+	}, `SELECT `+interceptPendingCols+` FROM intercept_pending WHERE status='pending' ORDER BY created_at DESC`)
 }
 
 // GetInterceptPending returns one pending record (nil if absent).
@@ -297,20 +284,13 @@ func firstAudit(audits []*InterceptAudit) any {
 // ListAllIntercepts returns up to limit intercept_pending rows (newest first)
 // joined with conversation and rule info.
 func (d *DB) ListAllIntercepts(limit int) ([]InterceptApprovalRow, error) {
-	rows, err := d.Query(approvalRowSelect+` ORDER BY ip.created_at DESC LIMIT $1`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []InterceptApprovalRow
-	for rows.Next() {
+	return queryList(d, func(rows *sql.Rows) (InterceptApprovalRow, error) {
 		var r InterceptApprovalRow
 		if err := scanInterceptApprovalRow(rows, &r); err != nil {
-			return nil, err
+			return r, err
 		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+		return r, nil
+	}, approvalRowSelect+` ORDER BY ip.created_at DESC LIMIT $1`, limit)
 }
 
 // InterceptApprovalFilter combines exact status, decision-source and
@@ -328,20 +308,13 @@ func (d *DB) ListAllInterceptsPage(page, size int, filter InterceptApprovalFilte
 
 // ListTaskIntercepts returns all intercept_pending rows for a specific task (newest first).
 func (d *DB) ListTaskIntercepts(taskID string) ([]InterceptApprovalRow, error) {
-	rows, err := d.Query(approvalRowSelect+` WHERE ip.task_id=$1 ORDER BY ip.created_at DESC`, taskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []InterceptApprovalRow
-	for rows.Next() {
+	return queryList(d, func(rows *sql.Rows) (InterceptApprovalRow, error) {
 		var r InterceptApprovalRow
 		if err := scanInterceptApprovalRow(rows, &r); err != nil {
-			return nil, err
+			return r, err
 		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+		return r, nil
+	}, approvalRowSelect+` WHERE ip.task_id=$1 ORDER BY ip.created_at DESC`, taskID)
 }
 
 // ListTaskInterceptsPage is the paginated variant of ListTaskIntercepts.

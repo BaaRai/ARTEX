@@ -68,6 +68,7 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
 	})
+	defer clearArtexPassword(t, m)()
 
 	s.setupToken = "setup-ok"
 	initBody := `{"password":"correct-horse-1","setup_token":"setup-ok"}`
@@ -204,6 +205,7 @@ func TestLoginRereadsPasswordVersionWhenUnreadable(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
 	})
+	defer clearArtexPassword(t, m)()
 	s.setupToken = "setup-ok"
 	w := httptest.NewRecorder()
 	s.authInit(w, httptest.NewRequest("POST", "/api/auth/init", strings.NewReader(`{"password":"correct-horse-1","setup_token":"setup-ok"}`)))
@@ -291,7 +293,7 @@ func TestStreamLogsStopsWhenPasswordVersionChanges(t *testing.T) {
 	req := requestWithToken("GET", fmt.Sprintf("/api/logs/stream?since=%d", cursor), tok)
 	done := make(chan struct{})
 	go func() {
-		s.streamLogs(w, req)
+		s.requireAuth(http.HandlerFunc(s.streamLogs)).ServeHTTP(w, req)
 		close(done)
 	}()
 	select {
