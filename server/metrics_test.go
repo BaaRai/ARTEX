@@ -29,7 +29,7 @@ func TestMetricsEndpoint(t *testing.T) {
 		body := `{"stop_reason":"refusal","stop_details":{"category":"` + cat + `"}}`
 		if _, err := pg.ExecContext(context.Background(),
 			`INSERT INTO llm_records (ts, worker, model, profile_name, task_id, session_id, input_tokens, output_tokens, cache_write, status, response_body, raw_response)
-			 VALUES ($1,'planner','claude-x','p-metrics',$2,'exp3-planner',1000,0,500,$3,$4,'')`,
+			 VALUES ($1,'planner','claude"x','p-metrics',$2,'exp3-planner',1000,0,500,$3,$4,'')`,
 			time.Now().UTC().Truncate(time.Microsecond), idStr, status, body); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
@@ -58,18 +58,39 @@ func TestMetricsEndpoint(t *testing.T) {
 		`artex_refusals_24h_terminal{category="bio"} 1`,
 		`artex_db_table_bytes{table="llm_records"}`,
 		`artex_db_table_bytes{table="side_question_sessions"}`,
-		`artex_llm_calls{task="` + idStr + `",lane="planner",model="claude-x"} 2`,
-		`artex_llm_input_tokens{task="` + idStr + `",lane="planner",model="claude-x"} 2000`,
+		// Label values are escaped once, the prometheus way (\" not \\\").
+		`artex_llm_calls{task="` + idStr + `",lane="planner",model="claude\"x"} 2`,
+		`artex_llm_input_tokens{task="` + idStr + `",lane="planner",model="claude\"x"} 2000`,
 		`artex_engine_active_llm_calls{task="` + idStr + `"}`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing series %q\nbody:\n%s", want, body)
 		}
 	}
-	// Cada família com amostras precisa do par HELP/TYPE antes das amostras.
-	for _, fam := range []string{"artex_build_info", "artex_db_table_bytes", "artex_refusals_24h", "artex_llm", "artex_engine"} {
-		if !strings.Contains(body, "# TYPE "+fam+" ") && !strings.Contains(body, "# TYPE "+fam+"\n") {
-			t.Errorf("family %q emitted without its TYPE line", fam)
+	// Every sample's metric name has exactly one TYPE line, and its samples
+	// form one contiguous group (the prometheus text format rules).
+	typed, closed, cur := map[string]bool{}, map[string]bool{}, ""
+	for _, line := range strings.Split(strings.TrimSpace(body), "\n") {
+		if rest, ok := strings.CutPrefix(line, "# TYPE "); ok {
+			name := strings.Fields(rest)[0]
+			if typed[name] {
+				t.Errorf("duplicate TYPE line for %s", name)
+			}
+			typed[name] = true
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		name := line[:strings.IndexAny(line, "{ ")]
+		if !typed[name] {
+			t.Errorf("sample %q has no TYPE line for %s", line, name)
+		}
+		if name != cur {
+			if closed[name] {
+				t.Errorf("samples of %s are not one contiguous group", name)
+			}
+			closed[name], cur = true, name
 		}
 	}
 

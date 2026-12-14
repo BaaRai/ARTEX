@@ -36,9 +36,10 @@ var metricsRetentionTables = []string{
 	"conversation_activities", "decision_ledger", "side_question_sessions",
 }
 
-// promEsc escapes a label value for prometheus-text (backslash, quote, newline).
-func promEsc(v string) string {
-	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(v)
+// promLabel quotes a label value for prometheus-text. Only backslash, quote and
+// newline are escaped: Go's %q escapes more, and prometheus rejects those.
+func promLabel(v string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(v) + `"`
 }
 
 func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
@@ -50,22 +51,26 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var b strings.Builder
 
-	emit := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
+	// family writes one metric's HELP/TYPE pair and its samples as one group,
+	// as the text format requires. A sample is "{labels} value" or " value".
+	family := func(name, help string, samples []string) {
+		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s gauge\n", name, help, name)
+		for _, sample := range samples {
+			b.WriteString(name + sample + "\n")
+		}
+	}
 
 	// Identity.
-	emit("# HELP artex_build_info Identity of this panel build.\n")
-	emit("# TYPE artex_build_info gauge\n")
-	emit("artex_build_info{version=%q} 1\n", BuildVersion)
+	family("artex_build_info", "Identity of this panel build.", []string{"{version=" + promLabel(BuildVersion) + "} 1"})
 
 	// Database footprint of the retention-owned tables (audit A2 loop).
-	emit("# HELP artex_db_table_bytes Total relation size of a retention-owned table.\n")
-	emit("# TYPE artex_db_table_bytes gauge\n")
 	rows, err := pg.QueryContext(ctx, `
 SELECT relname, pg_total_relation_size(oid)::bigint
 FROM pg_class WHERE relname = ANY($1::text[])`, metricsRetentionTables)
 	if err != nil {
 		log.Printf("[metrics] db_table_bytes skipped: %v", err)
 	} else {
+		var sizes []string
 		for rows.Next() {
 			var name string
 			var size int64
@@ -73,49 +78,51 @@ FROM pg_class WHERE relname = ANY($1::text[])`, metricsRetentionTables)
 				log.Printf("[metrics] db_table_bytes scan: %v", err)
 				break
 			}
-			emit("artex_db_table_bytes{table=%q} %d\n", name, size)
+			sizes = append(sizes, fmt.Sprintf("{table=%s} %d", promLabel(name), size))
 		}
 		if err := rows.Err(); err != nil {
 			log.Printf("[metrics] db_table_bytes rows: %v", err)
 		}
 		rows.Close()
+		family("artex_db_table_bytes", "Total relation size of a retention-owned table.", sizes)
 	}
 
 	// Refusal corpus of the last 24h — the prompt-bug signal of onda 3.2,
 	// same query as /api/refusals/stats with a fixed window.
-	emit("# HELP artex_refusals_24h Total refusals per category in the last 24h.\n")
-	emit("# TYPE artex_refusals_24h gauge\n")
 	cats, err := pg.RefusalCategoryCounts(ctx, time.Now().Add(-24*time.Hour))
 	if err != nil {
 		log.Printf("[metrics] refusals skipped: %v", err)
 	} else {
+		var total, terminal, burned []string
 		for _, c := range cats {
-			emit("artex_refusals_24h{category=%q} %d\n", c.Category, c.Total)
-			emit("artex_refusals_24h_terminal{category=%q} %d\n", c.Category, c.Terminal)
-			emit("artex_refusals_24h_burned_tokens{category=%q} %d\n", c.Category, c.BurnedTokens)
+			labels := "{category=" + promLabel(c.Category) + "} "
+			total = append(total, fmt.Sprintf("%s%d", labels, c.Total))
+			terminal = append(terminal, fmt.Sprintf("%s%d", labels, c.Terminal))
+			burned = append(burned, fmt.Sprintf("%s%d", labels, c.BurnedTokens))
 		}
+		family("artex_refusals_24h", "Total refusals per category in the last 24h.", total)
+		family("artex_refusals_24h_terminal", "Terminal refusals per category in the last 24h.", terminal)
+		family("artex_refusals_24h_burned_tokens", "Input and cache-write tokens burned by refusals per category in the last 24h.", burned)
 	}
 
 	// Asset inventory by type (shared across tasks, same source as /api/stats).
 	if assets := s.m.Assets(); assets != nil {
-		emit("# HELP artex_assets Assets known per type.\n")
-		emit("# TYPE artex_assets gauge\n")
 		counts, err := assets.CountsByType()
 		if err != nil {
 			log.Printf("[metrics] assets skipped: %v", err)
 		} else {
+			var samples []string
 			for t, n := range counts {
-				emit("artex_assets{type=%q} %d\n", t, n)
+				samples = append(samples, fmt.Sprintf("{type=%s} %d", promLabel(t), n))
 			}
+			family("artex_assets", "Assets known per type.", samples)
 		}
 	}
 
 	// In-memory traffic flows, when the traffic store is wired.
 	if tr := s.m.Traffic(); tr != nil {
-		emit("# HELP artex_traffic_flows Flows held by the in-memory traffic store.\n")
-		emit("# TYPE artex_traffic_flows gauge\n")
 		if c, err := tr.Count(); err == nil {
-			emit("artex_traffic_flows %d\n", c)
+			family("artex_traffic_flows", "Flows held by the in-memory traffic store.", []string{fmt.Sprintf(" %d", c)})
 		}
 	}
 
@@ -124,38 +131,41 @@ FROM pg_class WHERE relname = ANY($1::text[])`, metricsRetentionTables)
 	// noise, not zero.
 	task := s.m.ResolveTask("")
 	if task != nil {
-		tid := promEsc(task.ID)
+		tid := "task=" + promLabel(task.ID)
+		one := func(v any) []string { return []string{fmt.Sprintf("{%s} %v", tid, v)} }
 
-		emit("# HELP artex_intercept_pending Pending intercept approvals of the active task, per agent.\n")
-		emit("# TYPE artex_intercept_pending gauge\n")
 		sum, err := pg.TaskInterceptPendingSummary(ctx, task.ID)
 		if err != nil {
 			log.Printf("[metrics] intercept_pending skipped: %v", err)
 		} else {
+			var agents []string
 			for _, a := range sum.Agents {
-				emit("artex_intercept_pending{task=%q,agent=%q} %d\n", tid, promEsc(a.AgentName), a.Count)
+				agents = append(agents, fmt.Sprintf("{%s,agent=%s} %d", tid, promLabel(a.AgentName), a.Count))
 			}
-			emit("artex_intercept_pending_total{task=%q} %d\n", tid, sum.Total)
+			family("artex_intercept_pending", "Pending intercept approvals of the active task, per agent.", agents)
+			family("artex_intercept_pending_total", "Pending intercept approvals of the active task.", one(sum.Total))
 		}
 
-		emit("# HELP artex_llm Per lane×model LLM usage of the active task (full history).\n")
-		emit("# TYPE artex_llm gauge\n")
 		ledger, err := pg.CostLedger(ctx, task.ID, time.Time{})
 		if err != nil {
 			log.Printf("[metrics] llm cost skipped: %v", err)
 		} else {
+			var calls, input, output, cost []string
 			for _, row := range ledger {
-				labels := fmt.Sprintf("task=%q,lane=%q,model=%q", tid, promEsc(row.Lane), promEsc(row.Model))
-				emit("artex_llm_calls{%s} %d\n", labels, row.Calls)
-				emit("artex_llm_input_tokens{%s} %d\n", labels, row.InputTokens)
-				emit("artex_llm_output_tokens{%s} %d\n", labels, row.OutputTokens)
-				emit("artex_llm_est_cost_usd{%s} %g\n", labels, row.EstCostUSD)
+				labels := fmt.Sprintf("{%s,lane=%s,model=%s} ", tid, promLabel(row.Lane), promLabel(row.Model))
+				calls = append(calls, fmt.Sprintf("%s%d", labels, row.Calls))
+				input = append(input, fmt.Sprintf("%s%d", labels, row.InputTokens))
+				output = append(output, fmt.Sprintf("%s%d", labels, row.OutputTokens))
+				cost = append(cost, fmt.Sprintf("%s%g", labels, row.EstCostUSD))
 			}
+			const scope = " of the active task per lane×model (full history)."
+			family("artex_llm_calls", "LLM calls"+scope, calls)
+			family("artex_llm_input_tokens", "LLM input tokens"+scope, input)
+			family("artex_llm_output_tokens", "LLM output tokens"+scope, output)
+			family("artex_llm_est_cost_usd", "Estimated LLM cost in USD"+scope, cost)
 		}
 
 		if task.Store != nil {
-			emit("# HELP artex_task_goals Goals of the active task (met vs total).\n")
-			emit("# TYPE artex_task_goals gauge\n")
 			intents, _ := task.Store.ListByKind(db.KindIntent, 100000)
 			running := 0
 			for _, in := range intents {
@@ -163,7 +173,6 @@ FROM pg_class WHERE relname = ANY($1::text[])`, metricsRetentionTables)
 					running++
 				}
 			}
-			emit("artex_task_intents_running{task=%q} %d\n", tid, running)
 			goals, _ := task.Store.ListByKind(db.KindGoal, 10000)
 			met := 0
 			for _, g := range goals {
@@ -171,18 +180,17 @@ FROM pg_class WHERE relname = ANY($1::text[])`, metricsRetentionTables)
 					met++
 				}
 			}
-			emit("artex_task_goals_met{task=%q} %d\n", tid, met)
-			emit("artex_task_goals_total{task=%q} %d\n", tid, len(goals))
+			family("artex_task_intents_running", "Running intents of the active task.", one(running))
+			family("artex_task_goals_met", "Met goals of the active task.", one(met))
+			family("artex_task_goals_total", "Goals of the active task.", one(len(goals)))
 		}
 
-		emit("# HELP artex_engine Live engine state of the active task.\n")
-		emit("# TYPE artex_engine gauge\n")
-		emit("artex_engine_active_llm_calls{task=%q} %d\n", tid, s.engine.ActiveLLMCalls(task.ID))
 		paused := 0
 		if s.engine.IsPaused(task.ID) {
 			paused = 1
 		}
-		emit("artex_engine_paused{task=%q} %d\n", tid, paused)
+		family("artex_engine_active_llm_calls", "LLM calls in flight for the active task.", one(s.engine.ActiveLLMCalls(task.ID)))
+		family("artex_engine_paused", "1 when the active task is paused.", one(paused))
 	}
 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
