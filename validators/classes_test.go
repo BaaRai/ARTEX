@@ -273,6 +273,8 @@ func TestMatchClassMatrix(t *testing.T) {
 		{"Money transfer missing authorization", "money", true},
 		{"Payment page refresh bug", "money", true},
 		{"Withdrawal without re-reading balance", "money", true},
+		{"IDOR on wallet withdrawal", "access_control", true}, // money never wins over another class
+		{"Privilege escalation via payment API", "access_control", true},
 		{"CSRF", "", false},
 	}
 	for _, c := range cases {

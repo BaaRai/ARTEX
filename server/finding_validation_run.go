@@ -128,7 +128,8 @@ func (s *Server) buildPrecheckSnap(b *db.FindingTrafficBinding) validators.Snaps
 //     side-effect free) — EXCEPT the money class, whose double-spend/rounding
 //     confirmations inherently need a mutating binding to reach the probe
 //     (builder-check decision #1); the money probe itself still requires a
-//     stable CleanReplay baseline;
+//     stable CleanReplay baseline. A declared canary never gets that exemption,
+//     and a label that also names another class never routes to money;
 //   - GET/HEAD go through c via CleanReplay plus the class probe;
 //   - a record error still returns the rendered block together with the
 //     error, so the conversation can start with the verdict even if the
@@ -137,26 +138,18 @@ func RunDeterministicPrecheck(ctx context.Context, c validators.Client, f *db.DB
 	if f == nil {
 		return "", nil
 	}
+	canonical, _ := validators.MatchClass(f.VulnClass)
+	probe := validators.ForClass(canonical)
 	// R2 canary (XBOW-style): a declared canary token is the authoritative
 	// boundary-leak check for IDOR / business-logic — recovered => Confirmed,
-	// stable absence => Refuted. It supersedes the class heuristic when present.
+	// stable absence => Refuted. It supersedes the class heuristic when present,
+	// but stays behind the same bound-traffic / idempotency guard.
 	if strings.TrimSpace(f.Canary) != "" {
-		res := validators.ValidateCanary(ctx, c, snap, validators.CanarySpec{Token: f.Canary})
-		if res.Outcome == "" {
-			res.Outcome = validators.Inconclusive
+		canonical = "canary"
+		probe = func(ctx context.Context, c validators.Client, snap validators.Snapshot) validators.ProbeResult {
+			return validators.ValidateCanary(ctx, c, snap, validators.CanarySpec{Token: f.Canary})
 		}
-		block := renderPrecheck(res)
-		var recErr error
-		if record != nil {
-			recErr = record(res)
-		}
-		return block, recErr
 	}
-	canonical, ok := validators.MatchClass(f.VulnClass)
-	if !ok {
-		return "", nil
-	}
-	probe := validators.ForClass(canonical)
 	if probe == nil {
 		return "", nil
 	}
