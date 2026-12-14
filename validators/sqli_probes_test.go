@@ -87,8 +87,9 @@ func TestValidateSQLiConfirmsEarlyOnErrorResponse(t *testing.T) {
 }
 
 func TestValidateSQLiConfirmsOnStatusChange(t *testing.T) {
-	c := &callCounter{f: func(i int, _ *http.Request) (*Capture, error) {
-		if i < 3 {
+	c := &callCounter{f: func(i int, r *http.Request) (*Capture, error) {
+		// replays + clean baseline, and the harmless control a=1a, stay 200.
+		if i < 3 || r.URL.Query().Get("a") == "1a" {
 			return okCapture(), nil
 		}
 		return &Capture{Status: 500, Body: []byte(sqliOkBody)}, nil
