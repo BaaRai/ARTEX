@@ -463,3 +463,46 @@ func TestTrafficSignalsToolContract(t *testing.T) {
 		t.Fatalf("empty traffic_signals call = (%v, %s)", err, res.Flatten())
 	}
 }
+
+// A forged alg=none token proves nothing on a route that never checks
+// credentials. It is a high lead only where the same route refuses other requests.
+func TestTrafficSignalsAlgNoneNeedsARefusingRoute(t *testing.T) {
+	tr, _ := openTraffic(t)
+	forged := makeTestJWT(map[string]any{"alg": "none", "typ": "JWT"}, map[string]any{"sub": "admin", "exp": 2000000000}, "")
+	jsonCT := map[string]string{"Content-Type": "application/json"}
+	bearer := map[string]string{"Authorization": "Bearer " + forged}
+	for _, e := range []ExternalExchange{
+		// Public route: answers the same with or without a token.
+		{Method: "GET", URL: "https://app.example.test/api/health", Status: 200, RequestHeaders: bearer, ResponseHeaders: jsonCT, ResponseBody: `{"status":"ok"}`},
+		// Protected route: refuses a request without a token, answers the forged one.
+		{Method: "GET", URL: "https://app.example.test/api/admin", Status: 401, ResponseHeaders: jsonCT, ResponseBody: `{"error":"unauthorized"}`},
+		{Method: "GET", URL: "https://app.example.test/api/admin", Status: 200, RequestHeaders: bearer, ResponseHeaders: jsonCT, ResponseBody: `{"users":[]}`},
+		// A token the server itself issues with alg=none stays high.
+		{Method: "POST", URL: "https://app.example.test/login", Status: 200, ResponseHeaders: map[string]string{
+			"Content-Type": "application/json", "Set-Cookie": "auth=" + forged + "; Path=/; Secure; HttpOnly",
+		}, ResponseBody: `{"ok":true}`},
+	} {
+		if err := tr.RecordExternal(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := tr.Signals(context.Background(), "app.example.test", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]PassiveSignal{}
+	for _, s := range rep.Signals {
+		if s.Kind == "weak_jwt" && s.Context == "alg_none" {
+			got[s.Template] = s
+		}
+	}
+	if s := got["/api/health"]; s.Severity != "low" || !strings.Contains(s.Detail, "acceptance unverified") {
+		t.Fatalf("forged token on a public route = %+v, want a low unverified signal", s)
+	}
+	if s := got["/api/admin"]; s.Severity != "high" || !strings.Contains(s.Detail, "answers 401/403 to other requests") {
+		t.Fatalf("forged token answered by a refusing route = %+v, want high", s)
+	}
+	if s := got["/login"]; s.Severity != "high" || s.Param != "auth" {
+		t.Fatalf("server-issued alg=none cookie = %+v, want high", s)
+	}
+}

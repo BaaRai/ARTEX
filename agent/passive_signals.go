@@ -55,24 +55,19 @@ func passiveSignalKey(s PassiveSignalSummary) string {
 
 // passiveSignalsBlock returns only NEW or severity-escalated high/medium leads
 // for taskID since previous planning rounds, so the planner never sees the same
-// leads repeated every round.
-func (p *Planner) passiveSignalsBlock(taskID int64, env dataEnvelope) string {
+// leads repeated every round. It also returns the leads the block shows: the
+// caller passes them to markPassiveSignalsSeen once the round has completed, so
+// a failed or retried round shows them again.
+func (p *Planner) passiveSignalsBlock(taskID int64, env dataEnvelope) (string, []PassiveSignalSummary) {
 	if p == nil || p.passiveSignals == nil || taskID <= 0 {
-		return ""
+		return "", nil
 	}
 	all := p.passiveSignals(taskID)
 	if len(all) == 0 {
-		return ""
+		return "", nil
 	}
 	p.signalMu.Lock()
-	if p.seenSignals == nil {
-		p.seenSignals = map[int64]map[string]int{}
-	}
 	seen := p.seenSignals[taskID]
-	if seen == nil {
-		seen = map[string]int{}
-		p.seenSignals[taskID] = seen
-	}
 	novel := make([]PassiveSignalSummary, 0, len(all))
 	for _, s := range all {
 		r := passiveSeverityRank(s.Severity)
@@ -85,14 +80,30 @@ func (p *Planner) passiveSignalsBlock(taskID int64, env dataEnvelope) string {
 		}
 		novel = append(novel, s)
 	}
-	// Mark only the leads actually rendered (up to plannerMaxPassiveSignals) so
-	// omitted leads remain eligible on a subsequent round.
-	shown := min(len(novel), plannerMaxPassiveSignals)
-	for i := 0; i < shown; i++ {
-		seen[passiveSignalKey(novel[i])] = passiveSeverityRank(novel[i].Severity)
-	}
 	p.signalMu.Unlock()
-	return renderPassiveSignals(novel, env)
+	// Only the leads actually rendered (up to plannerMaxPassiveSignals) count as
+	// shown, so omitted leads remain eligible on a subsequent round.
+	return renderPassiveSignals(novel, env), novel[:min(len(novel), plannerMaxPassiveSignals)]
+}
+
+// markPassiveSignalsSeen records the leads a completed planning round showed.
+func (p *Planner) markPassiveSignalsSeen(taskID int64, shown []PassiveSignalSummary) {
+	if p == nil || len(shown) == 0 {
+		return
+	}
+	p.signalMu.Lock()
+	defer p.signalMu.Unlock()
+	if p.seenSignals == nil {
+		p.seenSignals = map[int64]map[string]int{}
+	}
+	seen := p.seenSignals[taskID]
+	if seen == nil {
+		seen = map[string]int{}
+		p.seenSignals[taskID] = seen
+	}
+	for _, s := range shown {
+		seen[passiveSignalKey(s)] = passiveSeverityRank(s.Severity)
+	}
 }
 
 func cleanPassiveLine(s string, maxLen int) string {

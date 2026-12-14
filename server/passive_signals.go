@@ -13,9 +13,11 @@ import (
 )
 
 const (
-	passiveSignalMaxHosts        = 16
-	passiveSignalPerHostLimit    = 15
-	passiveSignalPlannerCap      = 10
+	passiveSignalMaxHosts = 16
+	// The analyzer's own maximum per report. The planner shows a bounded number
+	// of new leads per round and remembers them, so it must be handed every
+	// lead: one cut here would be the same top slice every round.
+	passiveSignalPerHostLimit    = 100
 	passiveSignalTotalBudget     = 2 * time.Second
 	passiveSignalMinPerHostSlice = 350 * time.Millisecond
 )
@@ -25,7 +27,7 @@ type declaredSignalTarget struct {
 	IncludeSubdomains bool
 }
 
-// taskPassiveTrafficSignals extracts top high- and medium-severity passive
+// taskPassiveTrafficSignals extracts the high- and medium-severity passive
 // signals from recorded traffic across the task's declared scope hosts only
 // (never target-derived auto-scope rows or third-party hosts). Declared root
 // domains and domain grants match their subdomains too, and each host gets its
@@ -126,9 +128,6 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 		}
 		return collected[i].Context < collected[j].Context
 	})
-	if len(collected) > passiveSignalPlannerCap {
-		collected = collected[:passiveSignalPlannerCap]
-	}
 	return collected
 }
 

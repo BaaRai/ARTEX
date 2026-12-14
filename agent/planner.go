@@ -706,7 +706,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Hosts the sandbox egress proxy refused, and which the operator approved since.
 	situational += p.egressDenialsBlock(taskID, env)
 	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
-	situational += p.passiveSignalsBlock(taskID, env)
+	passiveBlock, passiveShown := p.passiveSignalsBlock(taskID, env)
+	situational += passiveBlock
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
@@ -826,6 +827,10 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		})
 	if err == nil && !tsx.GoalMet && !tc.Final && !budgetRound.WrapUp && (budgetRound.Meter == nil || !budgetRound.Meter.Exhausted()) {
 		err = p.checkPlanningProgress(ctx, ts, tsx, before, terminal, observedProvider.refused.Load(), toolErrors)
+	}
+	if err == nil {
+		// A failed round is retried or reopened: it shows its passive leads again.
+		p.markPassiveSignalsSeen(taskID, passiveShown)
 	}
 	return tsx.GoalMet, tsx.Reason, err
 }

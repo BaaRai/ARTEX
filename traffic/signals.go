@@ -161,6 +161,8 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		sig.Count = 1
 		byKey[sig.Key] = &signalAcc{sig: sig}
 	}
+	// Routes seen answering 401/403: the evidence that a route checks credentials.
+	refusing := make(map[string]bool)
 
 	scanned := 0
 	scanTruncated := false
@@ -244,6 +246,9 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			sig.Host = sigHost
 			record(sig)
 		}
+		if status == 401 || status == 403 {
+			refusing[sigHost+"|"+method+"|"+tmpl] = true
+		}
 
 		// Header-level detectors run regardless of response body MIME type.
 		detectCORSMisconfig(id, method, tmpl, rawURL, reqOrigin, respHeaders, emit)
@@ -285,6 +290,12 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 
 	signals := make([]PassiveSignal, 0, len(byKey))
 	for _, acc := range byKey {
+		// A request-side alg=none token (reported low by detectWeakJWTs) is a
+		// real lead only on a route that refuses other requests.
+		if s := &acc.sig; s.Kind == "weak_jwt" && s.Context == "alg_none" && s.Severity == "low" && refusing[s.Host+"|"+s.Method+"|"+s.Template] {
+			s.Severity = "high"
+			s.Detail = "Authorization JWT with alg=none answered 2xx/3xx on a route that answers 401/403 to other requests"
+		}
 		signals = append(signals, acc.sig)
 	}
 	sort.Slice(signals, func(i, j int) bool {
@@ -571,10 +582,17 @@ func detectWeakJWTs(id, method, tmpl string, status int, reqHeaders, respHeaders
 			return
 		}
 		if strings.EqualFold(strings.TrimSpace(alg), "none") {
+			sev, detail := "high", source+" JWT issued with alg=none"
+			if source == "Authorization" {
+				// A 2xx/3xx answer alone does not show the token was checked: a
+				// public route answers a forged token the same way. The scan
+				// raises this to high when the route also refuses requests.
+				sev, detail = "low", "Authorization JWT with alg=none answered 2xx/3xx; route never seen answering 401/403, acceptance unverified"
+			}
 			emit(PassiveSignal{
-				Kind: "weak_jwt", Severity: "high", Method: method, Template: tmpl,
+				Kind: "weak_jwt", Severity: sev, Method: method, Template: tmpl,
 				Param: param, Context: "alg_none",
-				Detail: source + " JWT accepted/issued with alg=none", SampleID: id,
+				Detail: detail, SampleID: id,
 			})
 		}
 		for _, urlHeader := range []string{"jku", "x5u"} {

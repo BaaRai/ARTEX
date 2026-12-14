@@ -48,7 +48,13 @@ func TestRenderPassiveSignalsFramingCapAndDelta(t *testing.T) {
 	// Verify per-task delta memory: shown leads are not repeated on the next round
 	// unless their severity escalates or a new lead arrives.
 	p := &Planner{}
-	if p.passiveSignalsBlock(7, env) != "" {
+	// One completed planning round: render the block, then mark what it showed.
+	round := func() string {
+		blk, shown := p.passiveSignalsBlock(7, env)
+		p.markPassiveSignalsSeen(7, shown)
+		return blk
+	}
+	if round() != "" {
 		t.Fatal("nil callback should render empty block")
 	}
 	roundSignals := []PassiveSignalSummary{
@@ -65,16 +71,64 @@ func TestRenderPassiveSignalsFramingCapAndDelta(t *testing.T) {
 		}
 		return roundSignals
 	})
-	if blk := p.passiveSignalsBlock(7, env); !strings.Contains(blk, "exchange=ex-med") {
+	if blk := round(); !strings.Contains(blk, "exchange=ex-med") {
 		t.Fatalf("round 1 passiveSignalsBlock = %s", blk)
 	}
-	if blk2 := p.passiveSignalsBlock(7, env); blk2 != "" {
+	if blk2 := round(); blk2 != "" {
 		t.Fatalf("round 2 repeated already-shown signal: %s", blk2)
 	}
 	// Escalation from medium -> high re-surfaces the lead.
 	roundSignals[0].Severity = "high"
 	roundSignals[0].SampleID = "ex-high"
-	if blk3 := p.passiveSignalsBlock(7, env); !strings.Contains(blk3, "[high]") || !strings.Contains(blk3, "exchange=ex-high") {
+	if blk3 := round(); !strings.Contains(blk3, "[high]") || !strings.Contains(blk3, "exchange=ex-high") {
 		t.Fatalf("round 3 did not re-surface escalated signal: %s", blk3)
+	}
+}
+
+// More leads than one round shows: the rest follow in later rounds, and a round
+// that did not complete (never marked) shows the same leads again.
+func TestPassiveSignalsBlockPagesThroughLeadsAfterCompletedRounds(t *testing.T) {
+	env := newDataEnvelope()
+	all := make([]PassiveSignalSummary, 14)
+	for i := range all {
+		tmpl := fmt.Sprintf("/file%02d", i)
+		all[i] = PassiveSignalSummary{
+			Key:  "secret_leak|app.example.test|GET|" + tmpl + "|aws_access_key|response_body",
+			Host: "app.example.test", Severity: "high", Kind: "secret_leak", Method: "GET", Template: tmpl,
+			Param: "aws_access_key", Context: "response_body", Detail: "response contains aws_access_key", Count: 1,
+			SampleID: fmt.Sprintf("ex-%02d", i),
+		}
+	}
+	p := &Planner{}
+	p.SetPassiveSignals(func(int64) []PassiveSignalSummary { return all })
+	shownIn := func(blk string) []int {
+		var idx []int
+		for i := range all {
+			if strings.Contains(blk, fmt.Sprintf("exchange=ex-%02d", i)) {
+				idx = append(idx, i)
+			}
+		}
+		return idx
+	}
+
+	failed, _ := p.passiveSignalsBlock(7, env)
+	if got := shownIn(failed); len(got) != plannerMaxPassiveSignals || got[0] != 0 {
+		t.Fatalf("first round showed leads %v, want the first %d", got, plannerMaxPassiveSignals)
+	}
+	// The round above was never marked: the retry must carry the same leads.
+	retry, shown := p.passiveSignalsBlock(7, env)
+	if retry != failed {
+		t.Fatalf("retry after an unmarked round changed the block:\n%s\nvs\n%s", retry, failed)
+	}
+	p.markPassiveSignalsSeen(7, shown)
+
+	second, shown := p.passiveSignalsBlock(7, env)
+	if got := shownIn(second); len(got) != 4 || got[0] != 10 || got[3] != 13 {
+		t.Fatalf("second round showed leads %v, want 10..13", got)
+	}
+	p.markPassiveSignalsSeen(7, shown)
+
+	if third, _ := p.passiveSignalsBlock(7, env); third != "" {
+		t.Fatalf("third round repeated leads: %s", third)
 	}
 }
