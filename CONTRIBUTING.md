@@ -1,5 +1,7 @@
 # Contributing
 
+[Deutsch](CONTRIBUTING.de.md)
+
 ## First contribution
 
 - **Share feedback.** Check [open issues](https://github.com/BaaRai/ARTEX/issues) for the same problem or proposal and add any new details there. For a new idea, explain what you were trying to do and what would make it easier.
