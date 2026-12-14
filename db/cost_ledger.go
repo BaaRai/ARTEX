@@ -22,15 +22,33 @@ type CostRow struct {
 	EstCostUSD   float64 `json:"est_cost_usd"`
 }
 
+// costPriceJoin prices one llm_records row (lr) as pr.pin/pout/pread/pwr
+// (per 1M tokens), all NULL when unpriced. The profile that made the call
+// (lr.profile_name) prices it. Only when the served model differs from the
+// requested one (onda 21 D2) does a profile whose `model` is the served model
+// win (ties: priority ASC, name ASC), falling back to the calling profile. A
+// profile is priced only when all four prices are set and not all zero: the
+// settings UI stores 0 for "not priced".
+const costPriceJoin = `
+		LEFT JOIN LATERAL (
+			SELECT p.price_input_per_m::double precision AS pin, p.price_output_per_m::double precision AS pout,
+			       p.price_cache_read_per_m::double precision AS pread, p.price_cache_write_per_m::double precision AS pwr
+			FROM llm_profiles p
+			WHERE (p.name = lr.profile_name
+			       OR (NULLIF(lr.served_model,'') <> COALESCE(lr.model,'') AND p.model = lr.served_model))
+			  AND p.price_input_per_m IS NOT NULL AND p.price_output_per_m IS NOT NULL
+			  AND p.price_cache_read_per_m IS NOT NULL AND p.price_cache_write_per_m IS NOT NULL
+			  AND (p.price_input_per_m, p.price_output_per_m, p.price_cache_read_per_m, p.price_cache_write_per_m) <> (0, 0, 0, 0)
+			ORDER BY p.model IS NOT DISTINCT FROM NULLIF(lr.served_model,'') DESC, p.name = lr.profile_name DESC, p.priority ASC, p.name ASC
+			LIMIT 1
+		) pr ON true`
+
 // CostLedger groups a task's LLM records by lane x model and estimates cost
 // in USD from the profile price columns (price per 1M tokens): each bucket is
-// tokens/1e6 * price. since.IsZero() means full history. Onda 21 D2
-// (price-by-served): the group label AND the price come from the model that
-// ANSWERED — a profile whose `model` matches llm_records.served_model wins
-// (ties broken deterministically by priority ASC, name ASC); when no priced
-// profile matches the served model, pricing falls back to the requested
-// profile by name. A group with neither source fully priced reads "unpriced"
-// at zero cost instead of guessing.
+// tokens/1e6 * price. since.IsZero() means full history. The group label is
+// the model that ANSWERED (served_model, else the requested model); the price
+// follows costPriceJoin. A group without a priced profile reads "unpriced" at
+// zero cost instead of guessing.
 func (d *DB) CostLedger(ctx context.Context, taskID string, since time.Time) ([]CostRow, error) {
 	var sinceArg any
 	if !since.IsZero() {
@@ -44,28 +62,11 @@ func (d *DB) CostLedger(ctx context.Context, taskID string, since time.Time) ([]
 		       coalesce(sum(lr.output_tokens),0)::bigint,
 		       coalesce(sum(lr.cache_read),0)::bigint,
 		       coalesce(sum(lr.cache_write),0)::bigint,
-		       (sp.pin IS NOT NULL AND sp.pout IS NOT NULL AND sp.pread IS NOT NULL AND sp.pwr IS NOT NULL)
-		         OR (pn.price_input_per_m IS NOT NULL AND pn.price_output_per_m IS NOT NULL
-		             AND pn.price_cache_read_per_m IS NOT NULL AND pn.price_cache_write_per_m IS NOT NULL),
-		       coalesce(sp.pin,  pn.price_input_per_m)::double precision,
-		       coalesce(sp.pout, pn.price_output_per_m)::double precision,
-		       coalesce(sp.pread, pn.price_cache_read_per_m)::double precision,
-		       coalesce(sp.pwr,  pn.price_cache_write_per_m)::double precision
-		FROM llm_records lr
-		LEFT JOIN LATERAL (
-			SELECT p.price_input_per_m AS pin, p.price_output_per_m AS pout,
-			       p.price_cache_read_per_m AS pread, p.price_cache_write_per_m AS pwr
-			FROM llm_profiles p
-			WHERE p.model = COALESCE(NULLIF(lr.served_model,''), lr.model)
-			  AND p.price_input_per_m IS NOT NULL AND p.price_output_per_m IS NOT NULL
-			  AND p.price_cache_read_per_m IS NOT NULL AND p.price_cache_write_per_m IS NOT NULL
-			ORDER BY p.priority ASC, p.name ASC
-			LIMIT 1
-		) sp ON true
-		LEFT JOIN llm_profiles pn ON pn.name = lr.profile_name
+		       pr.pin, pr.pout, pr.pread, pr.pwr
+		FROM llm_records lr`+costPriceJoin+`
 		WHERE lr.task_id = $1
 		  AND lr.ts >= COALESCE($2::timestamptz, '-infinity'::timestamptz)
-		GROUP BY 1, 2, 8, 9, 10, 11, 12
+		GROUP BY 1, 2, 8, 9, 10, 11
 		ORDER BY 1, 2`, taskID, sinceArg)
 	if err != nil {
 		return nil, err
@@ -76,15 +77,14 @@ func (d *DB) CostLedger(ctx context.Context, taskID string, since time.Time) ([]
 	for rows.Next() {
 		var (
 			r          CostRow
-			priced     bool
 			pin, pout  *float64
 			pread, pwr *float64
 		)
 		if err := rows.Scan(&r.Lane, &r.Model, &r.Calls, &r.InputTokens, &r.OutputTokens,
-			&r.CacheRead, &r.CacheWrite, &priced, &pin, &pout, &pread, &pwr); err != nil {
+			&r.CacheRead, &r.CacheWrite, &pin, &pout, &pread, &pwr); err != nil {
 			return nil, err
 		}
-		if priced && pin != nil && pout != nil && pread != nil && pwr != nil {
+		if pin != nil && pout != nil && pread != nil && pwr != nil {
 			r.Priced = true
 			// InputTokens already includes both cached subsets (Norma's input +
 			// cache read + cache write), so only the fresh share bills at the
