@@ -371,11 +371,17 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 // egress policy is active (ARTEX_SANDBOX=required), the policy resolves,
 // validates and pins the address first, even when the target gate is off, and
 // the gate then decides on that address under the name it stands for, the
-// order the direct route uses. The hop to the recording proxy itself is opened
-// through the pinned dialer, which exempts it as a configured endpoint; it is
-// not checked against the egress policy, since it is not a target. The
-// fingerprint always runs with the task's scope on its context; a scope lost
-// on the way fails the dial closed.
+// order the direct route uses. The hop to the recording proxy itself is a
+// configured platform endpoint, not a target: it is opened directly, the way
+// the sandbox dialer opens it (agent.dialRecordingProxyHop) and the way the
+// custom http tool's recording proxy transport leaves it to net/http. It is
+// not checked against the egress policy, and it must not go through the
+// gate's pinned dialer either: that dialer would open the exempt hop with
+// the gate's base dialer, the dialer reserved for target addresses, so the
+// fingerprint would stand or fall on a route to the recorder that the gate
+// never decided. The gate decides the upstream connection, through the pin.
+// The fingerprint always runs with the task's scope on its context; a scope
+// lost on the way fails the upstream dial closed.
 func (s *Server) fingerprintTransport(policy *sandbox.EgressPolicy) *fingerprintRoundTripper {
 	if s != nil && s.m != nil && s.m.TrafficEnabled() {
 		if rec := s.m.Traffic(); rec != nil {
@@ -387,9 +393,11 @@ func (s *Server) fingerprintTransport(policy *sandbox.EgressPolicy) *fingerprint
 				}}
 			}
 			rt := &fingerprintRoundTripper{tr: tr}
-			pinned := intercept.PinnedDialer("target_fingerprint", true)
+			// The hop dialer settings are those of http.DefaultTransport,
+			// as the gate's base dialer uses for the addresses it opens.
+			hop := (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				conn, err := pinned(ctx, network, addr)
+				conn, err := hop(ctx, network, addr)
 				if err != nil {
 					return nil, err
 				}

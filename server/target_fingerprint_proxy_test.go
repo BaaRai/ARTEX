@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -314,4 +315,77 @@ func TestFingerprintTransportProxySelection(t *testing.T) {
 			t.Fatalf("unusable recording proxy: proxy = %v, err = %v, want a refusal", pu, err)
 		}
 	}
+}
+
+// The hop to the recording proxy is a configured platform endpoint, not a
+// target: it is opened directly, the way the sandbox dialer opens it, and the
+// gate decides only the upstream connection the pin hands it. Routing the hop
+// through the gate's pinned dialer opened it with the gate's base dialer
+// instead (a derived exemption dials the address as received through that
+// dialer), so a base dialer with no route to the recorder refused the whole
+// fingerprint before the gate ever decided the target. The environment proxy
+// is not consulted on either leg.
+func TestFingerprintTransportRecordingProxyHopIsDirect(t *testing.T) {
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+		t.Setenv(key, "http://127.0.0.1:1")
+	}
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<html><head><title>Fingerprint Target</title></head><body>ok</body></html>`)
+	}))
+	t.Cleanup(target.Close)
+
+	recAddr := recordingProxyTestAddr(t)
+	rec, err := traffic.Open(t.TempDir(), recAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rec.Close() })
+	go func() { _ = rec.Start() }()
+	waitUntil(t, "recording proxy", func() bool {
+		c, err := net.DialTimeout("tcp", recAddr, 100*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = c.Close()
+		return true
+	})
+
+	// The gate's base dialer has no route anywhere: nothing in this request
+	// may be opened through it, the hop least of all.
+	var baseDials atomic.Int64
+	ic := intercept.New(nil)
+	ic.SetBaseDialer(func(_ context.Context, network, addr string) (net.Conn, error) {
+		baseDials.Add(1)
+		return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("no route in the test dialer")}
+	})
+
+	s := &Server{m: &Manager{traffic: rec, trafficOn: true}}
+	client := &http.Client{Transport: s.fingerprintTransport(nil), Timeout: 5 * time.Second}
+	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{
+		TaskID: "1", Enabled: func() bool { return false }, Interceptor: ic,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.URL+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET through the recording proxy: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Fingerprint Target") {
+		t.Fatalf("GET: status %d, body %q", resp.StatusCode, body)
+	}
+	if got := baseDials.Load(); got != 0 {
+		t.Fatalf("the gate base dialer opened %d connection(s), want none", got)
+	}
+	waitUntil(t, "the exchange recorded", func() bool {
+		n, err := rec.Count()
+		return err == nil && n >= 1
+	})
 }

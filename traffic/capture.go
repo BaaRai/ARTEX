@@ -427,7 +427,9 @@ func pinForward(w http.ResponseWriter, r *http.Request, dial DialFunc) {
 	out.RequestURI = ""
 	out.Header.Del("Proxy-Authorization")
 	out.Header.Del("Proxy-Connection")
-	tr := &http.Transport{DialContext: dial, DisableKeepAlives: true, DisableCompression: true}
+	// Proxy is nil on purpose: the pinned dial decides and opens the target,
+	// so no proxy from the environment may be dialled instead of it.
+	tr := &http.Transport{Proxy: nil, DialContext: dial, DisableKeepAlives: true, DisableCompression: true}
 	resp, err := tr.RoundTrip(out)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
