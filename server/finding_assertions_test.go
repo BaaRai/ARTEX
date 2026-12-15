@@ -176,6 +176,29 @@ func TestUnknownAssertionKindIsNotAssessed(t *testing.T) {
 	}
 }
 
+func TestSupportingAssertionsDoNotDowngradeVerified(t *testing.T) {
+	ev, _ := assertionFixture()
+	assertions := []db.FindingAssertion{
+		{ID: 1, Role: "baseline", Kind: "http_status", TrafficID: "ctrl", Spec: json.RawMessage(`{"expected":403}`)},
+		{ID: 2, Role: "proof", Kind: "body_quote", TrafficID: "proof", Spec: json.RawMessage(`{"quote":"s3cr3t-value"}`)},
+		{ID: 3, Role: "verification", Kind: "body_quote", TrafficID: "repro", Spec: json.RawMessage(`{"quote":"s3cr3t-value"}`)},
+		// Optional evidence: both a plain miss and an evaluator error must be
+		// recorded without blocking the required roles.
+		{ID: 4, Role: "supporting", Kind: "body_quote", TrafficID: "proof", Spec: json.RawMessage(`{"quote":"not in the body"}`)},
+		{ID: 5, Role: "supporting", Kind: "made_up", TrafficID: "proof", Spec: json.RawMessage(`{}`)},
+	}
+	status, note, poe, outcomes := evaluateFindingAssertions(assertions, ev)
+	if status != db.VerificationVerified || note != "" || poe != 3 {
+		t.Fatalf("status=%s note=%q poe=%d, want verified/empty/3", status, note, poe)
+	}
+	if outcomes[4].Pass || outcomes[5].Pass {
+		t.Fatalf("supporting outcomes should record failures: %+v", outcomes)
+	}
+	if !strings.Contains(outcomes[5].Detail, "unknown assertion kind") {
+		t.Fatalf("supporting evaluator error not recorded: %q", outcomes[5].Detail)
+	}
+}
+
 // TestAssertionAPIRecompute exercises the stored path end to end: bind three
 // exchanges, post assertions, and confirm the verdict follows the spec rather
 // than the agent's old POE claim. Replacing the spec must immediately downgrade.
@@ -227,6 +250,21 @@ func TestAssertionAPIRecompute(t *testing.T) {
 	status, _, note, _ = storedVerification(t, s, f.FindingID)
 	if status != db.VerificationUnverified || !strings.Contains(note, "no passing verification assertion") {
 		t.Fatalf("after dropping verification: status=%s note=%q", status, note)
+	}
+
+	// Removing the last assertion must not leave the earlier verified verdict
+	// behind: there is no longer any machine proof attached to this finding.
+	w = req("POST", assertURL, `{"assertions":[]}`)
+	if w.Code != 200 {
+		t.Fatalf("delete assertions: %d %s", w.Code, w.Body)
+	}
+	status, _, note, _ = storedVerification(t, s, f.FindingID)
+	if status != db.VerificationUnverified || !strings.Contains(note, "assertion spec removed") {
+		t.Fatalf("after deleting all assertions: status=%s note=%q", status, note)
+	}
+	assertions, err = s.m.pg.ListFindingAssertions(t.Context(), f.FindingID)
+	if err != nil || len(assertions) != 0 {
+		t.Fatalf("assertions after delete: %d %v", len(assertions), err)
 	}
 }
 

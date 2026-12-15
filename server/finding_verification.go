@@ -252,6 +252,32 @@ func (s *Server) recomputeAssertionVerification(ctx context.Context, findingID i
 	return s.m.pg.SetFindingVerification(findingID, status, poe, note)
 }
 
+// recomputeAssertionVerificationAfterReplace handles the write path where the
+// assertion spec itself changed. Removing the last assertion must clear a
+// verified verdict: without qualifying assertions there is no machine proof to
+// support it, and the legacy quote gate cannot be resurrected from the original
+// agent report. Passive recomputes (traffic binds, retests) keep the old
+// behaviour so a legacy finding is not downgraded just because its quotes are
+// no longer available in the database.
+func (s *Server) recomputeAssertionVerificationAfterReplace(ctx context.Context, findingID int64) error {
+	assertions, err := s.m.pg.ListFindingAssertions(ctx, findingID)
+	if err != nil {
+		return err
+	}
+	if len(assertions) > 0 {
+		return s.recomputeAssertionVerification(ctx, findingID)
+	}
+	f, err := s.m.pg.GetFinding(findingID)
+	if err != nil {
+		return err
+	}
+	if f == nil {
+		return db.ErrFindingNotFound
+	}
+	return s.m.pg.SetFindingVerification(findingID, db.VerificationUnverified, f.PoELevel,
+		"assertion spec removed; verification must be re-established")
+}
+
 func quoteInBodies(nq string, bodies []boundBody) bool {
 	for _, bb := range bodies {
 		if !bb.nonText && strings.Contains(bb.text, nq) {

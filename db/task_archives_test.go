@@ -653,3 +653,83 @@ func TestFailTaskArchiveJobKeepsCommittedState(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskArchiveFindingAssertionsRoundTrip(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTaskWithOptions("archive assertions roundtrip", "restore proof specs", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, task.ID)
+		_ = d.DeleteTask(task.ID)
+	}()
+	nodeID, err := d.Exploration(task.ExplorationID).AddNode(KindFact, map[string]any{"summary": "archived assertion fact"}, 1, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findingID, err := d.AddFinding(task.ID, nodeID, "archive-assertion-vuln", "archived finding", SeverityHigh, "summary", "evidence", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const spec = `{"quote":"s3cr3t-value"}`
+	if _, err := d.Exec(`INSERT INTO finding_assertions(finding_id,role,kind,spec,result,detail)
+VALUES ($1,'proof','body_quote',$2::jsonb,'pass','')`, findingID, spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetPaused(task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := d.QueueTaskArchive(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ClaimTaskArchiveJob(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := d.SnapshotTaskArchive(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.DataCounts["finding_assertions"] != 1 || rawRowCount(snapshot.Tables["finding_assertions"]) != 1 {
+		t.Fatalf("assertions not archived: counts=%v", snapshot.DataCounts)
+	}
+	if err := d.CompleteTaskArchive(archive.ID, snapshot, "/tmp/test-assertion-archive.tar.zst", "abc", 100, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.QueueTaskArchiveRestore(archive.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ClaimTaskArchiveJob(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RestoreTaskArchive(archive.ID, snapshot, 0); err != nil {
+		t.Fatal(err)
+	}
+	var role, kind, result, gotSpec string
+	if err := d.QueryRow(`SELECT role,kind,result,spec::text FROM finding_assertions WHERE finding_id=$1`, findingID).
+		Scan(&role, &kind, &result, &gotSpec); err != nil {
+		t.Fatal(err)
+	}
+	if role != "proof" || kind != "body_quote" || result != "pass" {
+		t.Fatalf("restored assertion = role=%q kind=%q result=%q spec=%q", role, kind, result, gotSpec)
+	}
+	var wantSpec, gotSpecObj map[string]any
+	if err := json.Unmarshal([]byte(spec), &wantSpec); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(gotSpec), &gotSpecObj); err != nil {
+		t.Fatal(err)
+	}
+	if wantSpec["quote"] != gotSpecObj["quote"] {
+		t.Fatalf("restored spec = %q, want %q", gotSpec, spec)
+	}
+	if err := d.CompleteTaskArchiveRestore(archive.ID); err != nil {
+		t.Fatal(err)
+	}
+}
