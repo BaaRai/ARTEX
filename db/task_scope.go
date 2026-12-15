@@ -235,6 +235,44 @@ func IsPlaceholderDomain(domain string) bool {
 	return false
 }
 
+// ContainsPlaceholderDomain reports whether text contains a bare RFC 2606
+// placeholder domain (example.com/org/net) as a whole word or URL host.
+// Used to reject spawn_task goals/descriptions that treat example.com as a
+// real target (#1528 Case 3). Subdomains like api.example.com are allowed
+// (test fixtures); only the bare reserved domains trigger.
+func ContainsPlaceholderDomain(text string) bool {
+	lower := strings.ToLower(text)
+	// Check for bare placeholder domains as standalone tokens or URL hosts.
+	// Word boundaries: preceded by start/space/quote/paren/slash/colon and
+	// followed by end/space/quote/paren/slash/colon/dot/question/hash.
+	placeholderHosts := []string{"example.com", "example.org", "example.net"}
+	for _, host := range placeholderHosts {
+		idx := 0
+		for {
+			pos := strings.Index(lower[idx:], host)
+			if pos < 0 {
+				break
+			}
+			pos += idx
+			beforeOK := pos == 0 || strings.ContainsRune(" \t\n\r\"'([{:/?#", rune(lower[pos-1]))
+			afterPos := pos + len(host)
+			afterOK := afterPos >= len(lower) || strings.ContainsRune(" \t\n\r\"')]}:/?#.", rune(lower[afterPos]))
+			// A trailing dot is OK only if it's sentence punctuation (followed by space/end)
+			if afterOK && afterPos < len(lower) && lower[afterPos] == '.' {
+				if afterPos+1 < len(lower) {
+					next := lower[afterPos+1]
+					afterOK = strings.ContainsRune(" \t\n\r\"')]}", rune(next))
+				}
+			}
+			if beforeOK && afterOK {
+				return true
+			}
+			idx = pos + len(host)
+		}
+	}
+	return false
+}
+
 // AddAgentScope parses a (kind,value) pair and records it as coverage-only task
 // scope (approved_by_operator is ALWAYS false). Call AddOperatorScope from
 // operator API/UI handlers when granting operator-approved scope.

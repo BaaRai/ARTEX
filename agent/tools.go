@@ -1414,6 +1414,12 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
 	}
+	if hasUnsubstitutedPlaceholder(it.Summary) {
+		return 0, fmt.Errorf("summary contains an unsubstituted template placeholder (e.g. $url, ${var}, {{var}}); substitute the real target/value before adding the intent")
+	}
+	if db.ContainsPlaceholderDomain(it.Summary) {
+		return 0, fmt.Errorf("summary contains a placeholder domain (example.com/org/net); substitute the real target domain from the authorized scope before adding the intent")
+	}
 	if err := t.checkClosedHypothesis(it); err != nil {
 		return 0, err
 	}
@@ -1876,10 +1882,13 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			a.Name = a.Title
 		}
 		a.Name = db.ResolveFindingName(a.Name, a.Summary, a.VulnClass)
-		// Reject unsubstituted template placeholders in name/summary (e.g. "Confirmed flaw at $url").
+		// Reject unsubstituted template placeholders in name/summary/evidence (e.g. "Confirmed flaw at $url").
 		// These indicate the model copied from a template without substituting real values.
-		if hasUnsubstitutedPlaceholder(a.Name) || hasUnsubstitutedPlaceholder(a.Summary) {
-			return actool.Errorf("finding name/summary contains an unsubstituted template placeholder (e.g. $url, ${var}, {{var}}); substitute the real target/value before reporting the finding"), nil
+		if hasUnsubstitutedPlaceholder(a.Name) || hasUnsubstitutedPlaceholder(a.Summary) || hasUnsubstitutedPlaceholder(a.Evidence) {
+			return actool.Errorf("finding name/summary/evidence contains an unsubstituted template placeholder (e.g. $url, ${var}, {{var}}); substitute the real target/value before reporting the finding"), nil
+		}
+		if db.ContainsPlaceholderDomain(a.Name) || db.ContainsPlaceholderDomain(a.Summary) {
+			return actool.Errorf("finding name/summary contains a placeholder domain (example.com/org/net); substitute the real target domain from the authorized scope before reporting the finding"), nil
 		}
 		if t.ts == nil {
 			return actool.Errorf("report_finding requires a task context; from a platform conversation, hand the finding to the corresponding task via add_task_hint with the existing traffic_refs in the hint, and let the task agent register it. Already-registered findings can be bound later via bind_finding_traffic."), nil
@@ -2211,8 +2220,11 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty: every fact, including each batch item, requires its own one-sentence summary")
 	}
-	if hasUnsubstitutedPlaceholder(it.Summary) {
-		return 0, fmt.Errorf("summary contains an unsubstituted template placeholder (e.g. $url, ${var}, {{var}}); substitute the real target/value before recording the fact")
+	if hasUnsubstitutedPlaceholder(it.Summary) || hasUnsubstitutedPlaceholder(it.Evidence) || hasUnsubstitutedPlaceholder(it.Detail) {
+		return 0, fmt.Errorf("summary/evidence/detail contains an unsubstituted template placeholder (e.g. $url, ${var}, {{var}}); substitute the real target/value before recording the fact")
+	}
+	if db.ContainsPlaceholderDomain(it.Summary) {
+		return 0, fmt.Errorf("summary contains a placeholder domain (example.com/org/net); substitute the real target domain from the authorized scope before recording the fact")
 	}
 	source, err := normalizeFactSource(it.Source)
 	if err != nil {

@@ -250,6 +250,43 @@ func TestIsPlaceholderDomain(t *testing.T) {
 	}
 }
 
+// TestContainsPlaceholderDomain verifies detection of bare placeholder domains
+// in free text (spawn_task goals, intent summaries, etc.).
+func TestContainsPlaceholderDomain(t *testing.T) {
+	cases := []struct {
+		text string
+		want bool
+	}{
+		// Bare placeholders in text — blocked
+		{"test example.com", true},
+		{"https://example.com/path", true},
+		{"probe https://example.com/", true},
+		{"target is example.org.", true},
+		{"(example.net)", true},
+		{"'example.com'", true},
+		{"EXAMPLE.COM", true},
+		{"check example.com:8080", true},
+		{"visit example.com?", true},
+		// Subdomains — allowed (test fixtures)
+		{"test api.example.com", false},
+		{"https://foo.example.com/bar", false},
+		{"sub.example.org is a fixture", false},
+		// Real domains — allowed
+		{"test swapcard.com", false},
+		{"https://api.swapcard.com/v1", false},
+		{"notexample.com is real", false},
+		{"example.com.evil.com", false},
+		// No placeholder
+		{"no domain here", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := ContainsPlaceholderDomain(c.text); got != c.want {
+			t.Errorf("ContainsPlaceholderDomain(%q) = %v, want %v", c.text, got, c.want)
+		}
+	}
+}
+
 // TestAddAgentScopeRejectsPlaceholderDomains verifies that placeholder domains
 // cannot be added as task scope (prevents fabricated example.com targets).
 func TestAddAgentScopeRejectsPlaceholderDomains(t *testing.T) {

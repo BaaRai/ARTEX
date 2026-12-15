@@ -301,6 +301,12 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			if strings.TrimSpace(a.Goal) == "" {
 				return actool.Errorf("goal is required"), nil
 			}
+			// Reject RFC 2606 placeholder domains (example.com etc.) treated as
+			// real targets (#1528 Case 3). These are documentation placeholders
+			// that must never escalate into real tasks.
+			if db.ContainsPlaceholderDomain(a.Description) || db.ContainsPlaceholderDomain(a.Goal) {
+				return actool.Errorf("description/goal contains a placeholder domain (example.com/org/net); substitute the real target domain from the authorized scope before spawning the task"), nil
+			}
 			if a.TimeoutSeconds < 0 {
 				a.TimeoutSeconds = 0
 			}
