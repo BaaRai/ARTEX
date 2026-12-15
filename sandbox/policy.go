@@ -909,19 +909,29 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 // logDecisionDetail is logDecision with a bounded free-form detail (never
 // credentials: callers must scrub any configured upstream password).
 func (p *EgressPolicy) logDecisionDetail(host string, port int, ip, protocol, decision string, n int64, detail string) {
-	if p.Logger != nil {
-		p.Logger.Log(EgressLogEntry{
-			TaskID:     p.TaskID,
-			Host:       host,
-			Port:       port,
-			ResolvedIP: ip,
-			Protocol:   protocol,
-			Decision:   decision,
-			Bytes:      n,
-			Upstream:   UpstreamLabel(p.Upstream),
-			Detail:     detail,
-		})
+	if p.Logger == nil {
+		return
 	}
+	upstream := UpstreamLabel(p.Upstream)
+	if upstream != "direct" && ip != "" {
+		// The ADB carve-out dials direct: the entry records where the
+		// bytes actually went, not where the task's policy would have
+		// sent them.
+		if addr, err := netip.ParseAddr(ip); err == nil && p.IsADBEndpoint(addr, port) {
+			upstream = "direct"
+		}
+	}
+	p.Logger.Log(EgressLogEntry{
+		TaskID:     p.TaskID,
+		Host:       host,
+		Port:       port,
+		ResolvedIP: ip,
+		Protocol:   protocol,
+		Decision:   decision,
+		Bytes:      n,
+		Upstream:   upstream,
+		Detail:     detail,
+	})
 }
 
 // CheckURL validates a navigation/fetch URL against the task scope allowlist.

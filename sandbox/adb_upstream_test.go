@@ -25,7 +25,7 @@ func TestADBEndpointSkipsUpstream(t *testing.T) {
 		upstreamDialed.Store(true)
 		_ = c.Close()
 	}()
-	lg, _ := newTempLogger(t)
+	lg, path := newTempLogger(t)
 	p, err := NewEgressPolicy("adb-up", nil, nil, lg)
 	if err != nil {
 		t.Fatal(err)
@@ -44,5 +44,21 @@ func TestADBEndpointSkipsUpstream(t *testing.T) {
 	}
 	if upstreamDialed.Load() {
 		t.Fatal("ADB flow was handed to the corporate upstream")
+	}
+	// The audit line for this flow must record the transport that actually
+	// carried it (direct), not the task's configured corporate proxy.
+	var rows []map[string]any
+	for _, m := range readAuditLines(t, *path) {
+		if m["resolved_ip"] == "172.22.0.3" {
+			rows = append(rows, m)
+		}
+	}
+	if len(rows) == 0 {
+		t.Fatal("no audit line for the ADB flow")
+	}
+	for _, m := range rows {
+		if m["upstream"] != "direct" {
+			t.Fatalf("ADB flow audit upstream field = %v, want \"direct\" (the carve-out dials direct)", m["upstream"])
+		}
 	}
 }
