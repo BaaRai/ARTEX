@@ -10,6 +10,7 @@
 //
 // To translate the UI into another language, add locales/<code>.json and register it below.
 
+import arEG from "./locales/ar-EG.json";
 import fr from "./locales/fr.json";
 import ptBR from "./locales/pt-BR.json";
 import tr from "./locales/tr.json";
@@ -17,7 +18,7 @@ import vi from "./locales/vi.json";
 import zhCN from "./locales/zh-CN.json";
 import zhTW from "./locales/zh-TW.json";
 
-export type Locale = "tr" | "en" | "fr" | "pt-BR" | "zh-CN" | "zh-TW" | "vi";
+export type Locale = "tr" | "en" | "fr" | "pt-BR" | "zh-CN" | "zh-TW" | "vi" | "ar-EG";
 
 // Used when nothing is saved and the browser language is not one of LOCALES,
 // and for the static prerender, which has no browser.
@@ -31,7 +32,11 @@ export const LOCALES: { code: Locale; label: string }[] = [
   { code: "zh-CN", label: "简体中文" },
   { code: "zh-TW", label: "繁體中文（台灣）" },
   { code: "vi", label: "Tiếng Việt" },
+  { code: "ar-EG", label: "العربية" },
 ];
+
+// Locales written right to left: <html dir> follows the selected locale.
+const RTL_LOCALES: ReadonlySet<Locale> = new Set<Locale>(["ar-EG"]);
 
 const STORAGE_KEY = "artex.locale";
 
@@ -43,6 +48,7 @@ const DICTIONARIES: Record<Locale, Record<string, string>> = {
   "zh-CN": zhCN as Record<string, string>,
   "zh-TW": zhTW as Record<string, string>,
   vi: vi as Record<string, string>,
+  "ar-EG": arEG as Record<string, string>,
 };
 
 const INTL_LOCALES: Record<Locale, string> = {
@@ -53,6 +59,7 @@ const INTL_LOCALES: Record<Locale, string> = {
   "zh-CN": "zh-CN",
   "zh-TW": "zh-TW",
   vi: "vi-VN",
+  "ar-EG": "ar-EG",
 };
 
 function detectLocale(): Locale {
@@ -83,7 +90,10 @@ function detectLocale(): Locale {
 
 export const locale: Locale = detectLocale();
 
-if (typeof document !== "undefined") document.documentElement.lang = locale;
+if (typeof document !== "undefined") {
+  document.documentElement.lang = locale;
+  document.documentElement.dir = RTL_LOCALES.has(locale) ? "rtl" : "ltr";
+}
 
 /** BCP 47 tag for Intl / toLocaleString calls, e.g. date.toLocaleString(intlLocale). */
 export const intlLocale = INTL_LOCALES[locale];
