@@ -39,6 +39,48 @@ func TestTargetObservationCannotOverwriteOperatorCredential(t *testing.T) {
 	}
 }
 
+func TestAgentFillsEmptyOperatorCredential(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("empty operator credential", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := d.DeleteTask(task.ID); err != nil {
+			t.Errorf("delete credential test task: %v", err)
+		}
+	}()
+	if _, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "target.example", Username: "placeholder", Source: TaskCredentialSourceUser, Note: "register this",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "target.example", Username: "placeholder", Password: "declared-test-password",
+		Source: TaskCredentialSourceTarget, Note: "found on target",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blocked.Source != TaskCredentialSourceUser || blocked.Password != "" || blocked.Note != "register this" {
+		t.Fatalf("target observation filled the operator placeholder: %+v", blocked)
+	}
+	filled, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "target.example", Username: "placeholder", Password: "observed-test-password",
+		Source: TaskCredentialSourceAgent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filled.Source != TaskCredentialSourceAgent || filled.Password != "observed-test-password" || filled.Note != "register this" {
+		t.Fatalf("agent did not fill the empty operator credential: %+v", filled)
+	}
+}
+
 func TestTaskCredentialSource(t *testing.T) {
 	got, err := (TaskCredentialInput{Domain: "app.example", Username: "u", Password: "p", Source: TaskCredentialSourceTarget}).normalize()
 	if err != nil || got.Source != TaskCredentialSourceTarget {
