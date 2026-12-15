@@ -71,6 +71,20 @@ var (
 		"The backend process received SIGINT or SIGTERM and is restarting, updating, or shutting down. All running agents are cancelled; after restart, leftover running intents are reset to open and executed again")
 	AbortRunHardTimeout = cause("run_hard_timeout", "The per-run hard timeout backstop fired",
 		"A single run exceeded the soft wall-clock budget plus the extra grace, meaning a model request or a tool did not return for a long time, so normal turn-boundary wrap-up could not run. Focus on the last unreturned tool call before the interruption")
+
+	// Operator emergency stop (spec P0.2): the operator engaged the global or
+	// per-assessment emergency stop. Every running planner, worker and sandbox
+	// container is cancelled and torn down immediately; affected tasks are left
+	// paused and do not resume until the operator clears the stop and resumes them.
+	AbortEmergencyStop = cause("emergency_stop", "Emergency stop engaged by the operator",
+		"The operator engaged the emergency stop. All in-flight work was cancelled and sandbox workers were terminated. Tasks remain paused until the operator clears the emergency stop and explicitly resumes them")
+
+	// Target-health backpressure (spec P0.2): the task was auto-suspended after a
+	// sustained streak of rate-limit, protective-challenge or error responses from
+	// the target, so testing backs off rather than hammering a degraded or
+	// defended endpoint. The operator reviews and resumes.
+	AbortTargetUnhealthy = cause("target_unhealthy", "Auto-suspended: target health degraded",
+		"The target returned a sustained streak of rate-limit (429), protective-challenge (403/503) or server-error (5xx) responses, or the connection kept failing. The task was auto-suspended to avoid hammering a degraded or defended endpoint. Review the target and resume when it is healthy")
 )
 
 // AbortReason resolves the named cause attached to a cancelled run context.

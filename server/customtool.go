@@ -856,9 +856,11 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	client.Transport = egress.Current().Transport(key, base)
 	resp, err := client.Do(req)
 	if err != nil {
+		s.engine.ReportTargetOutcome(ctx, 0, true) // target-health backpressure (P0.2)
 		return actool.Errorf("request failed: " + err.Error()), nil
 	}
 	defer resp.Body.Close()
+	s.engine.ReportTargetOutcome(ctx, resp.StatusCode, false) // target-health backpressure (P0.2)
 	intercept.RecordStatefulReadOnly(ctx, key, nil, rawURL, method)
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	out := map[string]any{"status": resp.StatusCode, "body": string(respBody)}

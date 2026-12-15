@@ -116,6 +116,16 @@ type Engine struct {
 	goalFP       sync.Map // taskID -> string (sorted open-goal ids joined)
 	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
 	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
+	// emergencyStop is the global operator kill switch (spec P0.2). While set,
+	// every planning round and admission is refused and no task resumes, on top
+	// of the per-task pause each affected task receives. Cleared only by the
+	// operator via ClearEmergencyStop.
+	emergencyStop atomic.Bool
+	// healthStreak tracks consecutive bad target outcomes per task (taskID ->
+	// *int64) for target-health backpressure; healthThresh overrides the default
+	// suspend threshold (0 = default).
+	healthStreak sync.Map
+	healthThresh int
 	killDataDir  string
 	killExecPriv ExecPrivilege
 	localCleanup func(string, ExecPrivilege) error
@@ -1096,7 +1106,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 	armRecovery := func() {
 		recovery.Stop()
 		recoveryC = nil
-		if e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(t.lifecycleSnapshot().Status) {
+		if e.emergencyStop.Load() || e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(t.lifecycleSnapshot().Status) {
 			return
 		}
 		state, err := t.Store.PlanningProgress(ctx)
@@ -1130,6 +1140,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		planner, _ := e.snapshotFor(t)
 		if planner == nil {
 			return // idle until LLM configured
+		}
+		if e.emergencyStop.Load() {
+			return // emergency stop engaged: no planning
 		}
 		if e.IsPaused(t.ID) {
 			return // user-paused: don't plan

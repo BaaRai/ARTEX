@@ -81,6 +81,14 @@ func TaskActivityEmitter(ctx context.Context) func(db.Activity) {
 	return taskEmitFromCtx(ctx)
 }
 
+// TaskIDFromContext returns the task id carried in ctx by WithTaskContext, or ""
+// when none is set. Exposed for server-layer components (e.g. target-health
+// backpressure) that key per-task state off the active tool call's context.
+func TaskIDFromContext(ctx context.Context) string {
+	id, _ := taskInfoFromCtx(ctx)
+	return id
+}
+
 func taskInfoFromCtx(ctx context.Context) (taskID, agentName string) {
 	if v, ok := ctx.Value(taskInfoCtxKey).(taskCtxInfo); ok {
 		return v.taskID, v.agentName
