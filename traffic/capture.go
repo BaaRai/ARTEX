@@ -355,6 +355,39 @@ func (t *Traffic) pinLeg() (string, error) {
 	return t.pinLegAddr, t.pinLegErr
 }
 
+// globalProxyLeg sends ordinary recording traffic through the same local leg
+// as pinned traffic. The leg uses openUpstream, which verifies HTTPS proxies.
+// go-mitmproxy must only see an HTTP proxy here: its SslInsecure option also
+// controls target certificates, which may be self-signed during a test.
+func (t *Traffic) globalProxyLeg() (*url.URL, error) {
+	t.globalLegOnce.Do(func() {
+		addr, err := t.pinLeg()
+		if err != nil {
+			t.globalLegErr = err
+			return
+		}
+		if t.closed == nil {
+			t.globalLegErr = errors.New("global egress proxy: traffic store is not open")
+			return
+		}
+		ticket := rand.Text()
+		ctx, cancel := context.WithCancel(context.Background())
+		t.pinTickets.Store(ticket, &upstreamPin{
+			dial: func(ctx context.Context, network, target string, open DialFunc) (net.Conn, error) {
+				return open(ctx, network, target)
+			},
+			ctx: ctx,
+		})
+		t.globalLegURL = &url.URL{Scheme: "http", User: url.UserPassword(pinLegUser, ticket), Host: addr}
+		go func() {
+			<-t.closed
+			cancel()
+			t.pinTickets.Delete(ticket)
+		}()
+	})
+	return t.globalLegURL, t.globalLegErr
+}
+
 // servePinLeg is the pinned leg: a proxy only the recording proxy uses, with
 // the ticket of a pinned connection. It opens the target with that pin's dial
 // and nothing else: a CONNECT becomes a tunnel, a plain-HTTP request (the
@@ -476,9 +509,7 @@ func (t *Traffic) openUpstream(ctx context.Context, network, addr string) (net.C
 	}
 	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	if u.Scheme == "https" {
-		// Unverified, as every other connection the recording proxy opens to
-		// this proxy (SslInsecure in Open).
-		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: true})
+		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), RootCAs: t.upstreamTLSRoots})
 		if err := tc.HandshakeContext(ctx); err != nil {
 			conn.Close()
 			return nil, errors.New("global egress proxy: TLS handshake failed")

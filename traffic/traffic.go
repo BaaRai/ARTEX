@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -280,6 +281,14 @@ type Traffic struct {
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
+	// go-mitmproxy uses SslInsecure for both target TLS and HTTPS proxy TLS.
+	// Route HTTPS global proxies through a local leg so only target TLS keeps
+	// that setting. The leg verifies the global proxy in openUpstream.
+	globalLegOnce sync.Once
+	globalLegURL  *url.URL
+	globalLegErr  error
+	// Nil uses the host trust store. Tests set a pool for a local TLS proxy.
+	upstreamTLSRoots *x509.CertPool
 	// Upstream routes of the client connections (capture.go). conns maps the
 	// peer address of each live client connection to its ClientConn.Id, and
 	// routes maps that id to the connection's *upstreamRoute once its first
@@ -426,7 +435,11 @@ func Open(dir, addr string) (*Traffic, error) {
 		if route.leg != nil {
 			return route.leg, nil
 		}
-		return t.upstream.Load(), nil
+		u := t.upstream.Load()
+		if u == nil || u.Scheme != "https" {
+			return u, nil
+		}
+		return t.globalProxyLeg()
 	})
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
