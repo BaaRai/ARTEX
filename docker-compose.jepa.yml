@@ -4,6 +4,8 @@
 # Set ARTEX_JEPA_TOKEN in .env first: paste there what `openssl rand -hex 32`
 # prints (Compose runs no command it finds in .env). Without this overlay the
 # main compose file is unchanged and the panel never calls the service.
+# Needs Docker Engine 28 or later, for the isolated bridge at the end of this
+# file.
 #
 # The image is built from Dockerfile.jepa as artex-jepa:local. To pull a
 # released one instead, set ARTEX_JEPA_IMAGE in .env to
@@ -131,8 +133,17 @@ services:
     cpus: 1.0
 
 networks:
+  # `internal` gives the scoring service no route out. The options below also
+  # leave its bridge without a gateway address, as the runner does for the
+  # bridge of a task (sandbox/docker.go): the service reaches the panel on it
+  # and nothing else, the Docker host included.
   jepa-internal:
     internal: true
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+      com.docker.network.bridge.inhibit_ipv4: "true"
   # Outbound access for jepa-fetch alone. Never attach another service to it.
   jepa-fetch:
 
