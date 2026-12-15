@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ChevronRightIcon,
   Loader2Icon,
   PlugZapIcon,
   PlusIcon,
@@ -20,6 +21,7 @@ import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -646,137 +648,17 @@ function ProfileSheet({
     basePlaceholder = OPENAI_COMPATIBLE_BASE_PLACEHOLDER;
   }
 
-  return (
-    <Sheet
-      open={open}
-      onOpenChange={(next) => {
-        if (!next && isNew) draft.current = form;
-        onOpenChange(next);
-      }}
-    >
-      <SheetContent
-        side="right"
-        className="flex flex-col gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-xl"
-      >
-        <SheetHeader className="px-4">
-          <SheetTitle className="flex items-center gap-2">
-            {isNew ? t("New model profile") : t("Edit: {name}", { name: profile?.name ?? "" })}
-            {profile?.is_default && (
-              <Badge variant="outline" className="border-amber-400/50 text-amber-500">
-                {t("Active")}
-              </Badge>
-            )}
-          </SheetTitle>
-          <SheetDescription>
-            {isNew
-              ? t("New profiles are not activated automatically; use 'Set as active' on its card to enable it.")
-              : t("Click save after editing; saving the active profile takes effect immediately for all agents.")}
-          </SheetDescription>
-        </SheetHeader>
-
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="grid gap-2">
-              <Label htmlFor="p-name">{t("Name")}</Label>
-              <Input
-                id="p-name"
-                placeholder={t("e.g. OpenAI production")}
-                value={name}
-                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { name: e.target.value } })}
-              />
-            </div>
-            <div className="grid gap-2">
-              <Label>{t("Format")}</Label>
-              <Select
-                value={compatPreset ? OPENAI_COMPATIBLE_PRESET : format}
-                onValueChange={(v) => {
-                  // The preset is not a wire format: it selects openai and is
-                  // remembered only for the placeholder and the hint below.
-                  const preset = v === OPENAI_COMPATIBLE_PRESET;
-                  dispatch({
-                    type: "formFieldChanged",
-                    patch: { compatPreset: preset, format: preset ? "openai" : (v as ProfileFormat) },
-                  });
-                }}
-              >
-                <SelectTrigger>
-                  <SelectValue placeholder={t("Select a format")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="anthropic">Anthropic</SelectItem>
-                  <SelectItem value="openai">OpenAI (Chat Completions)</SelectItem>
-                  <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
-                  <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
-                  <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
-                  <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <div className="grid gap-2">
-            <Label htmlFor="p-model">{t("Model")}</Label>
-            <div className="flex gap-2">
-              <Input
-                id="p-model"
-                className="font-mono"
-                placeholder={format === "ollama" ? "llama3.2" : "claude-opus-4-8"}
-                value={model}
-                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { model: e.target.value } })}
-              />
-              {/* modal: this Popover's content is portaled to <body>, outside the Sheet's scroll lock,
-                  so without modal the list renders but cannot scroll. modal lets it hold the topmost scroll lock itself. */}
-              <Popover open={modelsOpen} onOpenChange={(o) => dispatch({ type: "modelsOpenChanged", open: o })} modal>
-                <PopoverTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    className="shrink-0"
-                    disabled={loadingModels || format === "bedrock-gateway"}
-                    onClick={loadModels}
-                    title={t("Load available models from the API")}
-                  >
-                    {loadingModels ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
-                  </Button>
-                </PopoverTrigger>
-                {models.length > 0 && (
-                  <PopoverContent className="w-80 gap-0 p-0" align="end">
-                    <div className="border-b p-1">
-                      <Input
-                        autoFocus
-                        className="h-8 border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
-                        placeholder={t("Search {count} models…", { count: models.length })}
-                        value={modelQuery}
-                        onChange={(e) => dispatch({ type: "modelQueryChanged", query: e.target.value })}
-                        spellCheck={false}
-                        aria-label={t("Search models")}
-                      />
-                    </div>
-                    <div className="max-h-64 overflow-y-auto overscroll-contain p-1">
-                      {filteredModels.length === 0 ? (
-                        <p className="px-2 py-6 text-center text-muted-foreground text-xs">
-                          {t("No model matches “{query}”", { query: modelQuery.trim() })}
-                        </p>
-                      ) : (
-                        filteredModels.map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            className="w-full shrink-0 rounded-md px-2 py-1.5 text-left font-mono text-xs hover:bg-accent hover:text-accent-foreground"
-                            onClick={() => dispatch({ type: "modelPicked", model: m })}
-                          >
-                            {m}
-                          </button>
-                        ))
-                      )}
-                    </div>
-                  </PopoverContent>
-                )}
-              </Popover>
-            </div>
-          </div>
-
+  const advancedSettings = (
+    <Collapsible className="border-t pt-2">
+      <CollapsibleTrigger asChild>
+        <Button variant="ghost" className="group w-full justify-start gap-2">
+          <ChevronRightIcon className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
+          {t("Advanced settings")}
+        </Button>
+      </CollapsibleTrigger>
+      {/* Keep the retry inputs' local text and the cache preview mounted when collapsed. */}
+      <CollapsibleContent forceMount className="data-[state=closed]:hidden">
+        <div className="flex flex-col gap-4 pt-4">
           {format === "openai-responses" && (
             <div className="grid gap-2">
               <Label htmlFor="p-extra-body">{t("Extra arguments (JSON)")}</Label>
@@ -790,26 +672,6 @@ function ProfileSheet({
               <p className="text-muted-foreground text-xs">{t("Merged into each Responses API request.")}</p>
             </div>
           )}
-
-          <div className="grid gap-2">
-            <Label htmlFor="p-base-url">
-              {format === "bedrock-gateway" ? "Gateway base URL (required)" : t("Base URL (optional)")}
-            </Label>
-            <Input
-              id="p-base-url"
-              className="font-mono"
-              placeholder={basePlaceholder}
-              value={baseUrl}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { baseUrl: e.target.value } })}
-            />
-            {compatPreset && (
-              <p className="text-muted-foreground text-xs">
-                End the base URL at <code className="font-mono">/v1</code> — the provider appends{" "}
-                <code className="font-mono">/chat/completions</code> itself. A full endpoint URL is accepted and
-                trimmed. Left empty, this profile uses OpenAI&apos;s public endpoint rather than your own.
-              </p>
-            )}
-          </div>
 
           {format === "bedrock-gateway" && (
             <div className="grid gap-2">
@@ -964,24 +826,6 @@ function ProfileSheet({
               prompt_cache_key_mode: promptCacheKeyMode,
             }}
           />
-
-          <div className="grid gap-2">
-            <Label htmlFor="p-api-key">{keyLabel}</Label>
-            <Input
-              id="p-api-key"
-              type="password"
-              placeholder={keyPlaceholder}
-              value={apiKey}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
-              // A masked field with no autocomplete hint looks like this site's
-              // login password: password managers fill it and Save persists the
-              // wrong secret over the stored key. new-password keeps them out.
-              autoComplete="new-password"
-              spellCheck={false}
-              data-1p-ignore="true"
-              data-lpignore="true"
-            />
-          </div>
 
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="grid gap-2">
@@ -1206,6 +1050,181 @@ function ProfileSheet({
             value={retry}
             onChange={(r) => dispatch({ type: "formFieldChanged", patch: { retry: r } })}
           />
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+
+  return (
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && isNew) draft.current = form;
+        onOpenChange(next);
+      }}
+    >
+      <SheetContent
+        side="right"
+        className="flex flex-col gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-xl"
+      >
+        <SheetHeader className="px-4">
+          <SheetTitle className="flex items-center gap-2">
+            {isNew ? t("New model profile") : t("Edit: {name}", { name: profile?.name ?? "" })}
+            {profile?.is_default && (
+              <Badge variant="outline" className="border-amber-400/50 text-amber-500">
+                {t("Active")}
+              </Badge>
+            )}
+          </SheetTitle>
+          <SheetDescription>
+            {isNew
+              ? t("New profiles are not activated automatically; use 'Set as active' on its card to enable it.")
+              : t("Click save after editing; saving the active profile takes effect immediately for all agents.")}
+          </SheetDescription>
+        </SheetHeader>
+
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-2">
+              <Label htmlFor="p-name">{t("Name")}</Label>
+              <Input
+                id="p-name"
+                placeholder={t("e.g. OpenAI production")}
+                value={name}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { name: e.target.value } })}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="p-format">{t("Format")}</Label>
+              <Select
+                value={compatPreset ? OPENAI_COMPATIBLE_PRESET : format}
+                onValueChange={(v) => {
+                  // The preset is not a wire format: it selects openai and is
+                  // remembered only for the placeholder and the hint below.
+                  const preset = v === OPENAI_COMPATIBLE_PRESET;
+                  dispatch({
+                    type: "formFieldChanged",
+                    patch: { compatPreset: preset, format: preset ? "openai" : (v as ProfileFormat) },
+                  });
+                }}
+              >
+                <SelectTrigger id="p-format">
+                  <SelectValue placeholder={t("Select a format")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="anthropic">Anthropic</SelectItem>
+                  <SelectItem value="openai">OpenAI (Chat Completions)</SelectItem>
+                  <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
+                  <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
+                  <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
+                  <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="p-model">{t("Model")}</Label>
+            <div className="flex gap-2">
+              <Input
+                id="p-model"
+                className="font-mono"
+                placeholder={format === "ollama" ? "llama3.2" : "claude-opus-4-8"}
+                value={model}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { model: e.target.value } })}
+              />
+              {/* modal: this Popover's content is portaled to <body>, outside the Sheet's scroll lock,
+                  so without modal the list renders but cannot scroll. modal lets it hold the topmost scroll lock itself. */}
+              <Popover open={modelsOpen} onOpenChange={(o) => dispatch({ type: "modelsOpenChanged", open: o })} modal>
+                <PopoverTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className="shrink-0"
+                    disabled={loadingModels || format === "bedrock-gateway"}
+                    onClick={loadModels}
+                    title={t("Load available models from the API")}
+                  >
+                    {loadingModels ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+                  </Button>
+                </PopoverTrigger>
+                {models.length > 0 && (
+                  <PopoverContent className="w-80 gap-0 p-0" align="end">
+                    <div className="border-b p-1">
+                      <Input
+                        autoFocus
+                        className="h-8 border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
+                        placeholder={t("Search {count} models…", { count: models.length })}
+                        value={modelQuery}
+                        onChange={(e) => dispatch({ type: "modelQueryChanged", query: e.target.value })}
+                        spellCheck={false}
+                        aria-label={t("Search models")}
+                      />
+                    </div>
+                    <div className="max-h-64 overflow-y-auto overscroll-contain p-1">
+                      {filteredModels.length === 0 ? (
+                        <p className="px-2 py-6 text-center text-muted-foreground text-xs">
+                          {t("No model matches “{query}”", { query: modelQuery.trim() })}
+                        </p>
+                      ) : (
+                        filteredModels.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            className="w-full shrink-0 rounded-md px-2 py-1.5 text-left font-mono text-xs hover:bg-accent hover:text-accent-foreground"
+                            onClick={() => dispatch({ type: "modelPicked", model: m })}
+                          >
+                            {m}
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </PopoverContent>
+                )}
+              </Popover>
+            </div>
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="p-base-url">
+              {format === "bedrock-gateway" ? "Gateway base URL (required)" : t("Base URL (optional)")}
+            </Label>
+            <Input
+              id="p-base-url"
+              className="font-mono"
+              placeholder={basePlaceholder}
+              value={baseUrl}
+              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { baseUrl: e.target.value } })}
+            />
+            {compatPreset && (
+              <p className="text-muted-foreground text-xs">
+                End the base URL at <code className="font-mono">/v1</code> — the provider appends{" "}
+                <code className="font-mono">/chat/completions</code> itself. A full endpoint URL is accepted and
+                trimmed. Left empty, this profile uses OpenAI&apos;s public endpoint rather than your own.
+              </p>
+            )}
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="p-api-key">{keyLabel}</Label>
+            <Input
+              id="p-api-key"
+              type="password"
+              placeholder={keyPlaceholder}
+              value={apiKey}
+              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
+              // A masked field with no autocomplete hint looks like this site's
+              // login password: password managers fill it and Save persists the
+              // wrong secret over the stored key. new-password keeps them out.
+              autoComplete="new-password"
+              spellCheck={false}
+              data-1p-ignore="true"
+              data-lpignore="true"
+            />
+          </div>
+
+          {advancedSettings}
         </div>
 
         <div className="flex gap-2 border-t px-4 py-3">
