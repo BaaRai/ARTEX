@@ -50,6 +50,12 @@ The JSON contains:
    candidates with their entry vector (`activity`, `provider`, `deeplink`,
    `manifest`, `secret:<kind>`) and `requires_device` flag. It never adds
    `task_scope` rows.
+   - `ingest_android_surface` only needs to be run once per APK on a task. If
+     the task's facts or seeded frontier cells already show this APK was
+     ingested (or `ingest_android_surface` returns `already_ingested: true`),
+     do not re-run `artex-android-surface` or re-ingest the same APK unless a
+     new APK build (different SHA-256) appears or an app scope root was just
+     added after a `frontier_skipped` result.
    - Frontier candidates are seeded only when the app package is a declared app
      scope root (`task_scope kind=app`, for example `com.example.app`; the app
      scope is coverage-only and grants no network egress) and the task is in
@@ -60,8 +66,10 @@ The JSON contains:
      scope, third-party SDK hosts are intel only, and never call
      `add_task_scope` for every host in the JSON.
 3. Dispatch intents for the seeded cells and record outcomes with
-   `record_coverage`, keeping the cell's `vector`, `risk_area` and `actor`
-   (exported component/deep link/provider cells use `app:external` by default).
+   `record_coverage`, reusing the exact seeded `surface`, `risk_area`, `vector`,
+   and `actor` from the seeded coverage frontier block verbatim rather than
+   inventing custom surface or actor variants (exported component/deep
+   link/provider cells use `app:external` by default).
    Intent filters whose `exported_effective` is true without an explicit
    `exported` flag are especially worth checking on Android 12+ builds.
 4. Use the `rea` skill (or other available static tools) to decompile the

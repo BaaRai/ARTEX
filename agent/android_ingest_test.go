@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -117,5 +118,76 @@ func TestAndroidSurfaceCellsClampAndCap(t *testing.T) {
 	capped := androidSurfaceCells(many, "com.example.many", 1, "")
 	if len(capped) != db.MaxFrontierCellsPerTask {
 		t.Fatalf("cell cap = %d, want %d", len(capped), db.MaxFrontierCellsPerTask)
+	}
+}
+
+func makeAndroidIngestFactNode(t *testing.T, id int64, detail map[string]any) *db.Node {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"summary": androidSurfaceIngestSummaryPrefix + " 2 exported components, 6 frontier candidates, 3 hosts classified",
+		"detail":  androidQuotedJSON(detail),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &db.Node{ID: id, Kind: db.KindFact, Payload: payload}
+}
+
+func TestAndroidSurfaceIngestShortCircuitRules(t *testing.T) {
+	shaA := strings.Repeat("a", 64)
+	shaB := strings.Repeat("b", 64)
+
+	seededNode := makeAndroidIngestFactNode(t, 10, map[string]any{
+		"package": "com.example.lab", "apk_sha256": shaA, "actor": androidExternalActor,
+		"app_asset_id": 42, "frontier_seeded": true,
+		"hosts_in_scope": 1, "hosts_third_party_intel": 2, "hosts_out_of_scope_intel": 1,
+	})
+	unseededNode := makeAndroidIngestFactNode(t, 11, map[string]any{
+		"package": "com.example.lab", "apk_sha256": shaA, "actor": androidExternalActor,
+		"app_asset_id": 42, "frontier_seeded": false,
+		"hosts_in_scope": 1, "hosts_third_party_intel": 2, "hosts_out_of_scope_intel": 1,
+	})
+
+	// 1. Identical (package, apk_sha256, actor) already seeded -> short-circuit.
+	prior, ok := matchPriorAndroidSurfaceIngest([]*db.Node{seededNode}, "com.example.lab", shaA, androidExternalActor)
+	if !ok || prior.AppAssetID != 42 || prior.HostsThirdPartyIntel != 2 {
+		t.Fatalf("expected prior match, got ok=%v meta=%+v", ok, prior)
+	}
+	if !shouldShortCircuitAndroidIngest(prior, ok, true, true, 6) {
+		t.Fatal("expected short-circuit for identical seeded APK")
+	}
+
+	// 2. Different APK SHA-256 -> must NOT short-circuit.
+	if _, ok := matchPriorAndroidSurfaceIngest([]*db.Node{seededNode}, "com.example.lab", shaB, androidExternalActor); ok {
+		t.Fatal("different APK SHA-256 must not match prior ingestion")
+	}
+
+	// 3. Different actor -> must NOT short-circuit.
+	if _, ok := matchPriorAndroidSurfaceIngest([]*db.Node{seededNode}, "com.example.lab", shaA, "app:com.other"); ok {
+		t.Fatal("different actor must not match prior ingestion")
+	}
+
+	// 4. Prior run had frontier_skipped (frontier_seeded=false):
+	//    - Still short-circuits while app scope is not declared or in goal mode.
+	//    - Does NOT short-circuit once app scope is declared in coverage mode,
+	//      allowing first-time frontier seeding!
+	priorUnseeded, ok := matchPriorAndroidSurfaceIngest([]*db.Node{unseededNode}, "com.example.lab", shaA, androidExternalActor)
+	if !ok {
+		t.Fatal("expected match on unseeded prior node")
+	}
+	if !shouldShortCircuitAndroidIngest(priorUnseeded, ok, true, false, 6) {
+		t.Fatal("expected short-circuit when app scope is still undeclared")
+	}
+	if !shouldShortCircuitAndroidIngest(priorUnseeded, ok, false, true, 6) {
+		t.Fatal("expected short-circuit in goal mode")
+	}
+	if shouldShortCircuitAndroidIngest(priorUnseeded, ok, true, true, 6) {
+		t.Fatal("must not short-circuit when app scope was just added after frontier_skipped")
+	}
+
+	// 5. When both unseeded and seeded facts exist, matchPrior prefers the seeded one.
+	priorBoth, ok := matchPriorAndroidSurfaceIngest([]*db.Node{unseededNode, seededNode}, "com.example.lab", shaA, androidExternalActor)
+	if !ok || !shouldShortCircuitAndroidIngest(priorBoth, ok, true, true, 6) {
+		t.Fatalf("expected seeded fact to win over earlier unseeded fact: ok=%v meta=%+v", ok, priorBoth)
 	}
 }
