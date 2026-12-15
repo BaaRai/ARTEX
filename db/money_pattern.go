@@ -1,21 +1,13 @@
 package db
 
-import (
-	"crypto/sha256"
-	"encoding/hex"
-)
-
-// MoneyWritePattern is the canonical pattern for the operator's "money paths"
-// ask-rule: escalate to human approval only when a single tool call BOTH
-// touches a money path AND shows a write indicator in the same request
-// invocation. Read-only sweeps of money endpoints — the continuous monitor's
-// IDOR/BOLA probes, plain GETs with Bearer auth, header dumps (-D), proxy
-// flags (-x) — must pass silently.
+// MoneyWritePattern matches a single tool call that BOTH touches a money path
+// AND shows a write indicator in the same request invocation. Read-only sweeps
+// of money endpoints — the continuous monitor's IDOR/BOLA probes, plain GETs
+// with Bearer auth, header dumps (-D), proxy flags (-x) — must not match.
 //
-// The const lives in package db (onda 7 T4): seedDefaultInterceptRulesV5
-// seeds it as the "[built-in] money write" rule and intercept imports db, so
-// the home that avoids the cycle is here. intercept.MoneyWritePattern stays
-// as the alias every consumer (egress pacing included) already uses.
+// The const lives in package db because intercept imports db, so this is the
+// home every layer can share without an import cycle.
+// intercept.MoneyWritePattern is the alias consumers use (egress pacing).
 //
 // Matching model (pinned by intercept/money_write_pattern_test.go):
 //   - Rules match the raw tool-input JSON (ruleMatches: subject = string(input)),
@@ -63,41 +55,14 @@ const (
 	// hosts never read as money.
 	moneySegment = `/(?:` + moneyWords + `)[^\p{L}\p{N}_]`
 
-	// moneyAmountParams is the amount-like query-param family. validators.
-	// moneyParamRe mirrors this list on purpose: one definition of "money" for
-	// egress pacing, the ask-gate and the deterministic probe.
+	// moneyAmountParams is the amount-like query-param family.
 	moneyAmountParams = `amount|values?|prices?|quantit(?:y|ies)|qtys?|totals?|sums?|fees?|rates?|` +
 		`deposits?|withdrawals?|topups?|credits?|debits?|slippage|spreads?|payouts?|shar(?:e|es)|units?|lots?|costs?|balances?`
 )
 
 // MoneyWritePattern composes the three alternatives around the shared money
-// segment. Keep the pieces named above: the vocabulary is edited in one place
-// and all three lanes (ask-gate, egress pacing, validator probes) move together.
+// segment. Keep the pieces named above: the vocabulary is edited in one place.
 const MoneyWritePattern = `(?:(?i:\b(?:POST|PUT|PATCH|DELETE)\b)|-(?:d|F|J|T)(?:[= ]|$)|--(?:data(?:-binary|-raw|-urlencode)?|form|json|upload-file|request|post-data)(?:[= ]|$))(?:[^\\]|\\[^n]|\\\\\\n){0,400}?` +
 	moneySegment +
 	`|` + moneySegment + `[^\s"',;()&\\?]*\?(?:[^\\&\s"',;)]*(?:&|\\u0026))*?(?i:` + moneyAmountParams + `)(?:=|&|\\u0026)` +
 	`|` + moneySegment + `(?:[^\\]|\\[^n]|\\\\\\n){0,60}?method[\\\",;\s:=']{0,5}(?i:POST|PUT|PATCH|DELETE)\b`
-
-// MoneyWriteRuleName is the intercept rule row this pattern seeds into; the
-// v5 seed inserts it BY NAME only (gated by a setting), which is why the sync
-// helper below exists.
-const MoneyWriteRuleName = "[built-in] money write"
-
-// MoneyWriteRuleMessage is the operator-facing text of that rule. Seed and sync
-// share it so a row can never describe a vocabulary it does not match.
-const MoneyWriteRuleMessage = "Money-path write - casino/betting (wallet, balance, ledger, transaction, bet, cashier, topup, payment, bonus, credit, refund, kyc, deposit, withdrawal), broker/exchange (order, trade, fill, settlement, position, swap, invoice, transfer), miner/wallet (payout, pool, mining, hash rate) and SaaS money (fee, billing, subscription), singular or plural - with a write indicator in the same call: operator approval required; destructive verbs still deny first"
-
-// MoneyWriteFingerprint identifies the shipped vocabulary (sha256 hex of the
-// canonical pattern). Stamping it in settings lets the boot sync tell "this row
-// still carries what we shipped" (safe to refresh when the vocabulary grows)
-// from "the operator re-pointed the rule" (theirs wins, exactly like the v5
-// insert-if-absent contract).
-func MoneyWriteFingerprint() string { return patternFingerprint(MoneyWritePattern) }
-
-// patternFingerprint hashes any pattern, so the sync can ask whether the stored
-// row is the one a previous ship stamped ("nobody touched it") or something else
-// ("the operator owns it now").
-func patternFingerprint(p string) string {
-	sum := sha256.Sum256([]byte(p))
-	return hex.EncodeToString(sum[:])
-}
