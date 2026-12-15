@@ -7,12 +7,15 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 const (
@@ -577,7 +580,13 @@ func (g *StatefulTargetGuard) ReleaseIntent(taskID string, intentID int64) {
 var (
 	// Flags are case-sensitive: curl -x is the proxy, -f fails on HTTP errors
 	// and -D dumps headers; none of them sends a body. --method is wget's.
-	mutatingMethodFlagRe = regexp.MustCompile(`(?:^|\s)(?:-X|--request|--method)\s*=*\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b`)
+	// -X is also matched at the end of a short-option cluster, since curl parses
+	// -sSX POST as -s -S -X POST (and -fsSLX DELETE, -sSXPATCH likewise). The
+	// letters before the X are the no-argument short-option class the DELETE
+	// deny rule uses (db.go curlDeletePattern), so a value-taking option cannot
+	// sit mid-cluster: -oX POST is the output file, not a method, and lowercase
+	// -x stays the proxy.
+	mutatingMethodFlagRe = regexp.MustCompile(`(?:^|\s)(?:(?-i:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X)|--request|--method)\s*=*\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b`)
 	// A short flag takes its value attached or separate (-d@body.json, -d'{}').
 	// --json, curl -T/--upload-file and wget's --post-data/--post-file send a
 	// body too.
@@ -590,8 +599,36 @@ var (
 	// -T is a timeout, so this stays scoped to a curl invocation.
 	curlAttachedBodyRe   = regexp.MustCompile(`\bcurl\b[^;&|]*\s-[dFT]`)
 	mutatingScriptCallRe = regexp.MustCompile(`(?i)(?:\.(?:post|put|patch|delete)\s*\(|http\.Post|method\s*[=:]\s*["'](?:POST|PUT|PATCH|DELETE)["']|urlopen\s*\([^)]*data\s*=)`)
+	httpieMutatingRe     = regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:https?|xh)\s+(?:--?[\w-]+(?:=\S+)?\s+)*(?:POST|PUT|PATCH|DELETE)\b`)
 	scriptURLRe          = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\]]+`)
+
+	androidAMSubcmds = strSet(
+		"start", "start-activity", "startservice", "start-service",
+		"start-foreground-service", "stopservice", "stop-service",
+		"broadcast", "instrument", "force-stop", "kill", "kill-all",
+		"make-uid-idle", "monitor", "hang", "restart", "idle-maintenance",
+		"screen-compat", "package-importance", "to-uri", "to-intent-uri",
+		"to-app-uri", "switch-user", "start-user", "stop-user",
+		"get-current-user", "profile", "dumpheap", "set-debug-app",
+		"clear-debug-app", "send-trim-memory", "capabilities",
+	)
+	androidContentSubcmds = strSet(
+		"query", "insert", "update", "delete", "call", "read", "write", "gettype",
+	)
+	adbRemoteHTTPClients = strSet(
+		"curl", "wget", "http", "https", "xh", "httpie",
+		"python", "python2", "python3", "node", "perl", "ruby", "php",
+		"nc", "ncat", "socat", "openssl", "fetch", "lwp-request",
+	)
 )
+
+func textMatchesMutatingHTTP(text string) bool {
+	return mutatingMethodFlagRe.MatchString(text) ||
+		mutatingBodyFlagRe.MatchString(text) ||
+		curlAttachedBodyRe.MatchString(text) ||
+		mutatingScriptCallRe.MatchString(text) ||
+		httpieMutatingRe.MatchString(text)
+}
 
 func isMutatingHTTPMethod(method string) bool {
 	switch strings.ToUpper(strings.TrimSpace(method)) {
@@ -600,6 +637,564 @@ func isMutatingHTTPMethod(method string) bool {
 	default:
 		return false
 	}
+}
+
+func extractShellCommandText(toolName string, input json.RawMessage, renderedText string) (string, bool) {
+	if inner, innerInput, ok := UnwrapExtraTool(toolName, input); ok {
+		toolName, input = inner, innerInput
+	}
+	if renderedText != "" {
+		return renderedText, true
+	}
+	if len(input) == 0 {
+		return "", false
+	}
+	switch toolName {
+	case "Bash", "shell_open", "Monitor":
+		if cmd := declaredFields(input).Command; cmd != "" {
+			return cmd, true
+		}
+	case "shell_send":
+		f := declaredFields(input)
+		var parts []string
+		if f.Text != "" {
+			parts = append(parts, f.Text)
+		}
+		if f.Paste != "" {
+			parts = append(parts, f.Paste)
+		}
+		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
+			parts = append(parts, decoded)
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "\n"), true
+		}
+	}
+	return "", false
+}
+
+func unwrapSimpleCommand(words []callWord) (string, []callWord) {
+	for len(words) > 0 {
+		if !words[0].Literal {
+			base, ok := programBase(words[0].word)
+			if !ok {
+				return "", words
+			}
+			return base, words[1:]
+		}
+		prog := path.Base(words[0].Value)
+		rest := words[1:]
+		switch prog {
+		case "env":
+			i := 0
+			for i < len(rest) {
+				if rest[i].AssignLike {
+					i++
+					continue
+				}
+				if !rest[i].Literal {
+					break
+				}
+				tok := rest[i].Value
+				if tok == "--" {
+					i++
+					break
+				}
+				if tok == "-u" || tok == "-C" || tok == "--unset" || tok == "--chdir" {
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") {
+					i++
+					continue
+				}
+				break
+			}
+			words = rest[i:]
+		case "timeout":
+			i := 0
+			for i < len(rest) && rest[i].Literal {
+				tok := rest[i].Value
+				if tok == "--" {
+					i++
+					break
+				}
+				if tok == "-k" || tok == "-s" || tok == "--kill-after" || tok == "--signal" {
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") {
+					i++
+					continue
+				}
+				break
+			}
+			// Skip timeout duration argument.
+			if i < len(rest) {
+				i++
+			}
+			words = rest[i:]
+		case "command", "nohup", "time":
+			i := 0
+			for i < len(rest) && rest[i].Literal && strings.HasPrefix(rest[i].Value, "-") {
+				if rest[i].Value == "--" {
+					i++
+					break
+				}
+				i++
+			}
+			words = rest[i:]
+		case "nice":
+			i := 0
+			for i < len(rest) && rest[i].Literal {
+				tok := rest[i].Value
+				if tok == "-n" || tok == "--adjustment" {
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") {
+					i++
+					continue
+				}
+				break
+			}
+			words = rest[i:]
+		case "sudo":
+			i := 0
+			for i < len(rest) && rest[i].Literal {
+				tok := rest[i].Value
+				if tok == "--" {
+					i++
+					break
+				}
+				if tok == "-u" || tok == "-g" || tok == "-C" || tok == "-p" || tok == "-h" {
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") {
+					i++
+					continue
+				}
+				break
+			}
+			words = rest[i:]
+		case "stdbuf":
+			i := 0
+			for i < len(rest) && rest[i].Literal {
+				tok := rest[i].Value
+				if tok == "-i" || tok == "-o" || tok == "-e" {
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") {
+					i++
+					continue
+				}
+				break
+			}
+			words = rest[i:]
+		default:
+			return prog, rest
+		}
+	}
+	return "", nil
+}
+
+// adbShellRemoteWords parses adb global flags and reports whether the command
+// is an adb shell/exec-out invocation along with its remote command arguments.
+func adbShellRemoteWords(args []callWord) (isShell bool, remote []callWord) {
+	i := 0
+	for i < len(args) {
+		if !args[i].Literal {
+			break
+		}
+		tok := args[i].Value
+		if tok == "--" {
+			i++
+			break
+		}
+		switch tok {
+		case "-s", "-t", "-H", "-P", "-L", "--one-device":
+			i += 2
+			continue
+		case "-a", "-d", "-e", "-v", "--version":
+			i++
+			continue
+		}
+		if strings.HasPrefix(tok, "-") {
+			// Attached value forms like -semulator-5554 or --one-device=foo.
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(args) || !args[i].Literal {
+		return false, nil
+	}
+	sub := args[i].Value
+	if sub != "shell" && sub != "exec-out" {
+		return false, nil
+	}
+	j := i + 1
+	for j < len(args) && args[j].Literal {
+		tok := args[j].Value
+		if tok == "--" {
+			j++
+			break
+		}
+		if tok == "-e" {
+			j += 2
+			continue
+		}
+		if tok == "-n" || tok == "-T" || tok == "-t" || tok == "-x" {
+			j++
+			continue
+		}
+		break
+	}
+	return true, args[j:]
+}
+
+func isDirectAndroidCommand(prog string, args []callWord) bool {
+	if len(args) == 0 || !args[0].Literal {
+		return false
+	}
+	switch prog {
+	case "am":
+		return androidAMSubcmds[args[0].Value]
+	case "content":
+		return androidContentSubcmds[args[0].Value]
+	default:
+		return false
+	}
+}
+
+func extractShellDashCPayload(prog string, args []callWord) (string, bool) {
+	if !isShellWrapper(prog) {
+		return "", false
+	}
+	for i := 0; i < len(args); i++ {
+		if !args[i].Literal {
+			return "", false
+		}
+		tok := args[i].Value
+		if tok == "--" {
+			return "", false
+		}
+		if !strings.HasPrefix(tok, "-") {
+			return "", false
+		}
+		if tok == "-c" || tok == "--command" {
+			if i+1 < len(args) && args[i+1].Literal {
+				return args[i+1].Value, true
+			}
+			return "", false
+		}
+		if val, ok := strings.CutPrefix(tok, "--command="); ok {
+			return val, true
+		}
+		if tok == "-o" || tok == "-O" {
+			i++
+			continue
+		}
+		// Combined short flags like -ec or -lc.
+		if !strings.HasPrefix(tok, "--") && strings.ContainsRune(tok[1:], 'c') {
+			if i+1 < len(args) && args[i+1].Literal {
+				return args[i+1].Value, true
+			}
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func renderWordShallow(w *syntax.Word) string {
+	if w == nil {
+		return ""
+	}
+	printer := syntax.NewPrinter()
+	var sb strings.Builder
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			continue
+		case *syntax.DblQuoted:
+			sb.WriteByte('"')
+			for _, qp := range p.Parts {
+				switch qp.(type) {
+				case *syntax.CmdSubst, *syntax.ProcSubst:
+					continue
+				default:
+					_ = printer.Print(&sb, qp)
+				}
+			}
+			sb.WriteByte('"')
+		default:
+			_ = printer.Print(&sb, part)
+		}
+	}
+	return sb.String()
+}
+
+func renderStmtShallow(stmt *syntax.Stmt) string {
+	if stmt == nil {
+		return ""
+	}
+	var parts []string
+	if call, ok := stmt.Cmd.(*syntax.CallExpr); ok {
+		for _, a := range call.Assigns {
+			if a.Name != nil && a.Value != nil {
+				parts = append(parts, a.Name.Value+"="+renderWordShallow(a.Value))
+			}
+		}
+		for _, w := range call.Args {
+			parts = append(parts, renderWordShallow(w))
+		}
+	}
+	for _, r := range stmt.Redirs {
+		if r.Hdoc != nil {
+			parts = append(parts, renderWordShallow(r.Hdoc))
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func extractHostsFromText(text string, addHost func(string)) {
+	if text == "" {
+		return
+	}
+	var l targetList
+	l.scan(text)
+	for _, t := range l.targets {
+		addHost(t.Host)
+	}
+	for _, raw := range scriptURLRe.FindAllString(text, 16) {
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			addHost(u.Hostname())
+		}
+	}
+}
+
+func joinRemoteWords(words []callWord) string {
+	parts := make([]string, 0, len(words))
+	for _, w := range words {
+		if w.Literal {
+			parts = append(parts, w.Value)
+		} else if w.word != nil {
+			parts = append(parts, renderWordShallow(w.word))
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// adbShellHTTPAction inspects the remote command passed to `adb shell` /
+// `adb exec-out`. Android device commands (am, content, pm, dumpsys, logcat,
+// etc.) are not HTTP actions; only explicit HTTP/script clients invoked inside
+// the device shell (e.g. `adb shell "curl -X POST ..."`) are classified.
+func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, mutating bool) {
+	if len(remoteWords) == 0 || depth > 3 {
+		return nil, false
+	}
+	remoteCmd := joinRemoteWords(remoteWords)
+	if strings.TrimSpace(remoteCmd) == "" {
+		return nil, false
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(remoteCmd), "")
+	if err != nil {
+		// Unparseable inner shell (e.g. unmatched quotes in a deeplink URI):
+		// only treat as HTTP if the first token is an HTTP/script client.
+		prog, _ := unwrapSimpleCommand(remoteWords)
+		if adbRemoteHTTPClients[prog] {
+			var out []string
+			extractHostsFromText(remoteCmd, func(h string) { out = append(out, h) })
+			return out, textMatchesMutatingHTTP(remoteCmd)
+		}
+		return nil, false
+	}
+	var outHosts []string
+	syntax.Walk(f, func(n syntax.Node) bool {
+		stmt, ok := n.(*syntax.Stmt)
+		if !ok {
+			return true
+		}
+		call, ok := stmt.Cmd.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		words := make([]callWord, len(call.Args))
+		for i, a := range call.Args {
+			words[i] = callWordOf(a)
+			words[i].word = a
+		}
+		prog, rest := unwrapAndroidRemoteCommand(words)
+		if payload, ok := extractShellDashCPayload(prog, rest); ok {
+			subHosts, subMut := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1)
+			outHosts = append(outHosts, subHosts...)
+			if subMut {
+				mutating = true
+			}
+			return true
+		}
+		if adbRemoteHTTPClients[prog] {
+			rendered := renderStmtShallow(stmt)
+			extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
+			if textMatchesMutatingHTTP(rendered) {
+				mutating = true
+			}
+		}
+		return true
+	})
+	return outHosts, mutating
+}
+
+// unwrapAndroidRemoteCommand strips common wrappers inside `adb shell`
+// (`su`, `run-as`, `env`, `timeout`, etc.) to find the executed binary.
+func unwrapAndroidRemoteCommand(words []callWord) (string, []callWord) {
+	for len(words) > 0 {
+		prog, rest := unwrapSimpleCommand(words)
+		switch prog {
+		case "su":
+			i := 0
+			for i < len(rest) && rest[i].Literal {
+				tok := rest[i].Value
+				if tok == "-c" && i+1 < len(rest) && rest[i+1].Literal {
+					return "sh", []callWord{{Value: "-c", Literal: true}, rest[i+1]}
+				}
+				if tok == "0" || tok == "root" || strings.HasPrefix(tok, "-") {
+					i++
+					continue
+				}
+				break
+			}
+			words = rest[i:]
+		case "run-as":
+			// run-as <package> [--user <id>] <cmd...>
+			i := 0
+			if i < len(rest) {
+				i++ // skip package name
+			}
+			for i < len(rest) && rest[i].Literal && strings.HasPrefix(rest[i].Value, "-") {
+				if rest[i].Value == "--user" {
+					i += 2
+					continue
+				}
+				i++
+			}
+			words = rest[i:]
+		default:
+			return prog, rest
+		}
+	}
+	return "", nil
+}
+
+// classifyShellCommand analyzes a shell command AST so Android adb/am/content
+// invocations are not misclassified as HTTP mutations, while compound commands
+// and nested HTTP invocations remain strictly classified.
+func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool, skippedNonHTTP bool, ok bool) {
+	if depth > 3 || strings.TrimSpace(cmd) == "" {
+		return nil, false, false, false
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
+	if err != nil {
+		return nil, false, false, false
+	}
+
+	var extraHosts []string
+	var nonSkippedTexts []string
+
+	syntax.Walk(f, func(n syntax.Node) bool {
+		stmt, ok := n.(*syntax.Stmt)
+		if !ok {
+			return true
+		}
+		call, ok := stmt.Cmd.(*syntax.CallExpr)
+		if !ok {
+			return true
+		}
+		if len(call.Args) == 0 {
+			// Assignment-only statement (e.g. OUT=$(adb ...) or URL=https://...).
+			if shallow := renderStmtShallow(stmt); shallow != "" {
+				nonSkippedTexts = append(nonSkippedTexts, shallow)
+			}
+			return true
+		}
+		words := make([]callWord, len(call.Args))
+		for i, a := range call.Args {
+			words[i] = callWordOf(a)
+			words[i].word = a
+		}
+		prog, rest := unwrapSimpleCommand(words)
+
+		if prog == "adb" {
+			skippedNonHTTP = true
+			if isShell, remote := adbShellRemoteWords(rest); isShell {
+				subHosts, subMut := adbShellHTTPAction(remote, depth+1)
+				extraHosts = append(extraHosts, subHosts...)
+				if subMut {
+					mutating = true
+				}
+			}
+			return true
+		}
+
+		if isDirectAndroidCommand(prog, rest) {
+			skippedNonHTTP = true
+			return true
+		}
+
+		if payload, hasPayload := extractShellDashCPayload(prog, rest); hasPayload {
+			subHosts, subMut, subSkipped, subOK := classifyShellCommand(payload, depth+1)
+			if subOK {
+				if subMut {
+					mutating = true
+				}
+				if subSkipped {
+					skippedNonHTTP = true
+				}
+				extraHosts = append(extraHosts, subHosts...)
+				return true
+			}
+		}
+
+		shallow := renderStmtShallow(stmt)
+		nonSkippedTexts = append(nonSkippedTexts, shallow)
+		if textMatchesMutatingHTTP(shallow) {
+			mutating = true
+		}
+		return true
+	})
+
+	if !skippedNonHTTP {
+		return nil, mutating, false, true
+	}
+
+	// Collect hosts only from non-skipped parts of the AST and any inner HTTP
+	// invocations inside adb shell / sh -c, plus loop word lists.
+	seen := map[string]bool{}
+	addHost := func(h string) {
+		h = canonicalHost(h)
+		if h == "" || seen[h] {
+			return
+		}
+		seen[h] = true
+		hosts = append(hosts, h)
+	}
+	for _, h := range extraHosts {
+		addHost(h)
+	}
+	for _, text := range nonSkippedTexts {
+		extractHostsFromText(text, addHost)
+	}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if wi, ok := n.(*syntax.WordIter); ok {
+			for _, w := range wi.Items {
+				extractHostsFromText(renderWordShallow(w), addHost)
+			}
+		}
+		return true
+	})
+	return hosts, mutating, true, true
 }
 
 // ClassifyHTTPAction extracts target hosts and whether the action performs a
@@ -616,46 +1211,68 @@ func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText str
 		hosts = append(hosts, h)
 	}
 
+	if explicitMethod != "" {
+		if len(input) > 0 {
+			for _, t := range ExtractTargets(toolName, input) {
+				addHost(t.Host)
+			}
+		}
+		if renderedText != "" {
+			extractHostsFromText(renderedText, addHost)
+		}
+		return hosts, isMutatingHTTPMethod(explicitMethod)
+	}
+
+	if toolName == "WebFetch" {
+		if len(input) > 0 {
+			for _, t := range ExtractTargets(toolName, input) {
+				addHost(t.Host)
+			}
+		}
+		if renderedText != "" {
+			extractHostsFromText(renderedText, addHost)
+		}
+		var in struct {
+			Method string `json:"method"`
+		}
+		_ = json.Unmarshal(input, &in)
+		return hosts, isMutatingHTTPMethod(in.Method)
+	}
+
+	if cmd, isShell := extractShellCommandText(toolName, input, renderedText); isShell {
+		astHosts, astMut, skippedNonHTTP, parsed := classifyShellCommand(cmd, 0)
+		if parsed {
+			if skippedNonHTTP {
+				for _, h := range astHosts {
+					addHost(h)
+				}
+				return hosts, astMut
+			}
+			if len(input) > 0 {
+				for _, t := range ExtractTargets(toolName, input) {
+					addHost(t.Host)
+				}
+			}
+			if renderedText != "" {
+				extractHostsFromText(renderedText, addHost)
+			}
+			return hosts, astMut
+		}
+	}
+
 	if len(input) > 0 {
 		for _, t := range ExtractTargets(toolName, input) {
 			addHost(t.Host)
 		}
 	}
 	if renderedText != "" {
-		var l targetList
-		l.scan(renderedText)
-		for _, t := range l.targets {
-			addHost(t.Host)
-		}
-		for _, raw := range scriptURLRe.FindAllString(renderedText, 16) {
-			if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
-				addHost(u.Hostname())
-			}
-		}
+		extractHostsFromText(renderedText, addHost)
 	}
-
-	if explicitMethod != "" {
-		mutating = isMutatingHTTPMethod(explicitMethod)
-		return hosts, mutating
+	text := renderedText
+	if text == "" && len(input) > 0 {
+		text = string(input)
 	}
-
-	switch toolName {
-	case "WebFetch":
-		var in struct {
-			Method string `json:"method"`
-		}
-		_ = json.Unmarshal(input, &in)
-		mutating = isMutatingHTTPMethod(in.Method)
-	default:
-		text := renderedText
-		if text == "" && len(input) > 0 {
-			text = string(input)
-		}
-		mutating = mutatingMethodFlagRe.MatchString(text) ||
-			mutatingBodyFlagRe.MatchString(text) ||
-			curlAttachedBodyRe.MatchString(text) ||
-			mutatingScriptCallRe.MatchString(text)
-	}
+	mutating = textMatchesMutatingHTTP(text)
 	return hosts, mutating
 }
 

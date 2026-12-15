@@ -78,6 +78,7 @@ services:
       # Exact host:port list the model-list fetch may reach on private addresses (e.g. host.docker.internal:11434 for Ollama).
       ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-}
       ARTEX_NOTIFY_PRIVATE_ENDPOINTS: ${ARTEX_NOTIFY_PRIVATE_ENDPOINTS:-}
+      ARTEX_ADB_ENDPOINTS: ${ARTEX_ADB_ENDPOINTS:-}
       ARTEX_JWT_KEY_DIR: /app/keys
       # Optional: key for secrets at rest; empty = keys/secret.key (generated at first start).
       ARTEX_SECRET_KEY: ${ARTEX_SECRET_KEY:-}
@@ -180,6 +181,9 @@ services:
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
       ARTEX_WORKER_KVM: ${ARTEX_WORKER_KVM:-}
       ARTEX_WORKER_KVM_GID: ${ARTEX_WORKER_KVM_GID:-}
+      ARTEX_WORKER_MEMORY_MIB: ${ARTEX_WORKER_MEMORY_MIB:-}
+      ARTEX_ADB_ENDPOINTS: ${ARTEX_ADB_ENDPOINTS:-}
+      ARTEX_ADB_SERIAL: ${ARTEX_ADB_SERIAL:-}
       # Recording proxy on capture-net. While traffic capture is on, each task's
       # egress proxy joins that network, checks a request against the task scope
       # first, then sends it through here to be recorded. Set to an empty value

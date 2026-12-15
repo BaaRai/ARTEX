@@ -108,6 +108,7 @@ import type {
   TaskConstraint,
   TaskCredential,
   TaskCredentialInput,
+  TaskEgressGrant,
   TaskGoal,
   TaskLLMResolutions,
   TaskNode,
@@ -530,7 +531,7 @@ export const api = {
       pct: number | null;
       by_type: { type: string; total: number; tested: number }[];
       // coverage ledger (absent when the feature is off): gaps = open items; an unexamined class is never clean
-      gaps?: { kind: string; surface?: string; risk_area: string }[];
+      gaps?: { kind: string; surface?: string; risk_area: string; vector?: string }[];
       completeness?: { complete: boolean; state: string; caveat: string };
       frontier?: CoverageFrontierReport;
     }>(`/tasks/${id}/coverage`),
@@ -592,7 +593,7 @@ export const api = {
     post<{ ok: boolean; enabled: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}/toggle`, { enabled }),
 
   // Test scope list of this task (including scopes inherited from source tasks).
-  taskScope: (id: string) => get<{ scope: TaskScopeRow[] }>(`/tasks/${id}/scope`),
+  taskScope: (id: string) => get<{ scope: TaskScopeRow[]; egress: TaskEgressGrant[] }>(`/tasks/${id}/scope`),
   // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
   taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).
@@ -1308,6 +1309,7 @@ export const api = {
     custom_headers = "",
     max_tokens_field?: string, // ""=max_tokens | "max_completion_tokens"; omitted = the stored profile's choice
     affinity?: Pick<LLMProfile, "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode">,
+    extra_body?: string, // JSON object merged into OpenAI Responses requests; omitted = use the stored profile's value
   ) =>
     // reply = the model's actual reply (truncated); the backend marks a profile that replies with nothing as failed
     post<{
@@ -1332,6 +1334,7 @@ export const api = {
       custom_headers,
       max_tokens_field,
       ...affinity,
+      extra_body,
     }),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
   saveLLMProfile: (p: {
@@ -1357,6 +1360,7 @@ export const api = {
     streaming?: boolean; // true (default) = streaming | false = non-streaming
     max_tokens?: number; // output cap per reply; 0 = not sent, the server default decides
     max_tokens_field?: string; // ""=max_tokens (default) | "max_completion_tokens" (openai format only)
+    extra_body?: string; // JSON object merged into top-level OpenAI Responses requests
     session_header_mode?: LLMProfile["session_header_mode"];
     session_recovery_mode?: LLMProfile["session_recovery_mode"];
     prompt_cache_key_mode?: LLMProfile["prompt_cache_key_mode"];

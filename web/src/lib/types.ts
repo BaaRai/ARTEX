@@ -354,10 +354,12 @@ export type FrontierCellState = "untested" | "running" | "verified_clean" | "vul
 export interface FrontierKey {
   surface: string;
   risk_area: string;
+  vector?: string;
   actor?: string;
 }
 
 export interface FrontierCell extends FrontierKey {
+  requires_device?: boolean;
   state: FrontierCellState | string;
   asset_id?: number;
   intent_id?: number;
@@ -373,6 +375,8 @@ export interface CoverageFrontierReport {
   coverage_risk_classes: string[];
   counts_by_state: Record<string, number>;
   open_count: number;
+  static_open_count?: number;
+  device_open_count?: number;
   total_count: number;
   capped?: boolean;
   top_uncovered: FrontierCell[];
@@ -422,6 +426,13 @@ export interface TaskScopeRow {
   reason?: string;
   approved_by_operator: boolean;
   expanded?: boolean; // omitted when false (json omitempty)
+}
+
+// One operator-approved egress entry of a task: an approved unexpanded task_scope
+// row or an entry frozen from an approved company grant (task_scope_egress).
+export interface TaskEgressGrant {
+  kind: "domain" | "cidr";
+  value: string;
 }
 
 export type CompanyScopeKind = "domain" | "ip" | "cidr" | "icp" | "keyword";
@@ -1276,6 +1287,8 @@ export interface LLMProfile {
   // Which request field name carries the cap; only meaningful for format="openai":
   // ""=max_tokens (default) | "max_completion_tokens" (OpenAI reasoning models only accept it)
   max_tokens_field?: string;
+  // JSON object merged into top-level OpenAI Responses requests.
+  extra_body?: string;
   // Custom routing header name; session_header_mode controls whether it is used.
   session_header_key?: string;
   // Custom User-Agent: when non-empty, every outbound LLM request overrides its User-Agent header with this value. "" = do not override (keep the default UA).

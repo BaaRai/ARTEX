@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -31,7 +32,7 @@ var noTargetTools = strSet(
 	"set_goals", "set_constraints", "list_goals", "prove_goal", "goal_met",
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
-	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "record_coverage",
+	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "record_coverage",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
 	// cross-task orchestration, findings and retests (server)
@@ -225,6 +226,8 @@ var (
 	// The rest is consumed so that what a path or a query contains is not read
 	// as a target.
 	reURL = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.\-]*://)([^\s/?#"'<>` + "`" + `]*)[^\s"'<>` + "`" + `]*`)
+	// An Android intent URI written without "//" (intent:#Intent;...;end).
+	reIntentNoSlash = regexp.MustCompile(`(?i)\bintent:#intent;[^\s"'<>` + "`" + `]*`)
 	// [IPv6] and [IPv6]:port.
 	reBracketed = regexp.MustCompile(`\[([0-9A-Fa-f:.]+(?:%[\w.\-]+)?)\](?::(\d{1,5}))?`)
 	// The bash /dev/tcp and /dev/udp paths connect to the host and port they
@@ -246,6 +249,10 @@ var (
 // scan reads the targets of one string with the command-string rules. Each
 // form is blanked once it is read, so a later rule never reads part of it again.
 func (l *targetList) scan(s string) {
+	l.scanWithDepth(s, 0)
+}
+
+func (l *targetList) scanWithDepth(s string, depth int) {
 	if s == "" {
 		return
 	}
@@ -271,6 +278,7 @@ func (l *targetList) scan(s string) {
 			hasSlash = true
 		}
 	}
+	canIntentNoSlash := colonCount > 0 && containsASCIIFold(s, "intent:#intent;")
 	canURL := colonCount > 0 && hasSlash && strings.Contains(s, "://")
 	canBracket := hasLBracket && hasRBracket
 	canIPv6 := colonCount >= 2
@@ -283,7 +291,7 @@ func (l *targetList) scan(s string) {
 	// passes; either can be the only thing a string holds.
 	canDevTCP := hasSlash && containsASCIIFold(s, "/dev/")
 	canIPv4Forms := hasDigit && (dotCount > 0 || colonCount > 0)
-	if !canURL && !canBracket && !canIPv6 && !canIPv4 && !canHostPort && !canDevTCP && !canIPv4Forms {
+	if !canIntentNoSlash && !canURL && !canBracket && !canIPv6 && !canIPv4 && !canHostPort && !canDevTCP && !canIPv4Forms {
 		return
 	}
 	b := []byte(s)
@@ -308,20 +316,31 @@ func (l *targetList) scan(s string) {
 			}
 		}
 	}
+	if canIntentNoSlash {
+		each(reIntentNoSlash, func(m []int) bool {
+			rest := string(b[m[0]+len("intent:") : m[1]])
+			l.scanIntent(s[m[0]:m[1]], "", rest, depth)
+			return true
+		})
+	}
 	if canURL {
 		each(reURL, func(m []int) bool {
 			scheme, found := string(b[m[2]:m[3]]), false
-			for _, host := range urlHosts(string(b[m[4]:m[5]])) {
-				// A host that is not a name ($HOST, a glob) is what the shell or the
-				// client will make of it, which the gate cannot read.
-				if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) {
-					l.add(t)
-					found = true
+			if strings.EqualFold(scheme, "intent://") {
+				found = l.scanIntent(s[m[0]:m[1]], string(b[m[4]:m[5]]), string(b[m[5]:m[1]]), depth)
+			} else {
+				for _, host := range urlHosts(string(b[m[4]:m[5]])) {
+					// A host that is not a name ($HOST, a glob) is what the shell or the
+					// client will make of it, which the gate cannot read.
+					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) {
+						l.add(t)
+						found = true
+					}
 				}
-			}
-			if found {
-				// The whole token, path and query included, from the original string.
-				l.urls = append(l.urls, s[m[0]:m[1]])
+				if found {
+					// The whole token, path and query included, from the original string.
+					l.urls = append(l.urls, s[m[0]:m[1]])
+				}
 			}
 			// The scheme and what follows the authority are never read again. An
 			// authority that named no host is: an address written in it still counts.
@@ -501,11 +520,170 @@ func (l *targetList) scan(s string) {
 	}
 }
 
+// knownNetworkSchemes are URI schemes whose authority names a network host
+// even when written as a single dotless label with no explicit port (such as
+// "ssh://buildbox/repo" or "redis://cache"). Compound transport schemes
+// containing '+' (git+ssh, svn+ssh, mongodb+srv, etc.) are also kept.
+var knownNetworkSchemes = strSet(
+	// Web, HTTP, WebSocket, Gopher, WebDAV
+	"http", "https", "ws", "wss", "h2", "h2c", "h3", "gopher", "gophers",
+	"webdav", "webdavs", "dav", "davs",
+	// File transfer, remote access, shells, network shares
+	"ftp", "ftps", "ftpes", "sftp", "tftp", "scp", "ssh", "telnet", "telnets",
+	"rlogin", "rsh", "rexec", "rdp", "vnc", "spice", "smb", "smbs", "cifs",
+	"nfs", "afp", "rsync", "file",
+	// Raw transports and proxies
+	"tcp", "tcp4", "tcp6", "udp", "udp4", "udp6", "tls", "ssl", "dtls",
+	"quic", "sctp", "socks", "socks4", "socks4a", "socks5", "socks5h", "proxy",
+	// Databases, caches, search, coordination
+	"redis", "rediss", "valkey", "valkeys", "memcached",
+	"postgres", "postgresql", "pg", "mysql", "mysqlx", "mariadb",
+	"mongodb", "mssql", "sqlserver", "oracle", "clickhouse",
+	"cockroach", "cockroachdb", "cassandra", "couchdb", "couchbase",
+	"elasticsearch", "opensearch", "neo4j", "neo4js", "bolt", "bolts",
+	"influxdb", "etcd", "consul", "zk", "zookeeper",
+	// Messaging, streaming, RPC, media, chat
+	"amqp", "amqps", "mqtt", "mqtts", "nats", "stomp", "stomps",
+	"kafka", "pulsar", "grpc", "grpcs", "thrift",
+	"rtsp", "rtsps", "rtmp", "rtmps", "mms", "sip", "sips", "xmpp", "irc", "ircs",
+	// Directory, auth, DNS, mail, network management
+	"ldap", "ldaps", "ldapi", "kerberos", "krb5",
+	"dns", "doh", "dot", "doq", "ntp", "snmp", "syslog", "whois", "finger", "dict",
+	"imap", "imaps", "smtp", "smtps", "pop", "pop3", "pop3s", "nntp", "nntps", "sieve",
+	// VCS, containers, IoT, printing, gateway, distributed storage
+	"git", "svn", "hg", "bzr", "docker", "oci", "kube", "k8s",
+	"coap", "coaps", "ipp", "ipps", "lpd", "ajp", "fastcgi", "fcgi", "scgi", "uwsgi",
+	"s3", "gs", "az", "hdfs", "webhdfs", "swebhdfs",
+)
+
+// scanIntent extracts network targets carried by an Android intent URI
+// (intent://host/path#Intent;scheme=...;S.browser_fallback_url=...;end or
+// intent:#Intent;...;end). An intent URI without a network scheme or fallback
+// URL (for example a package-only or custom app-scheme intent) yields no target
+// unless its authority is an IP literal, CIDR, localhost, or carries an explicit
+// port. Returns whether the intent authority itself matched a target.
+func (l *targetList) scanIntent(full, authority, rest string, depth int) bool {
+	var innerScheme string
+	var fallbacks []string
+	pathPart := rest
+	if intentIdx := indexASCIIFold(rest, "#intent;"); intentIdx >= 0 {
+		pathPart = rest[:intentIdx]
+		spec := rest[intentIdx+len("#intent;"):]
+		for part := range strings.SplitSeq(spec, ";") {
+			if strings.EqualFold(part, "end") {
+				break
+			}
+			k, v, ok := strings.Cut(part, "=")
+			if !ok {
+				continue
+			}
+			if decoded, err := url.PathUnescape(v); err == nil {
+				v = decoded
+			}
+			v = strings.TrimSpace(v)
+			switch {
+			case strings.EqualFold(k, "scheme"):
+				if validURIScheme(v) {
+					innerScheme = toLowerFast(v)
+				}
+			case strings.EqualFold(k, "S.browser_fallback_url"):
+				if v != "" {
+					fallbacks = append(fallbacks, v)
+				}
+			}
+		}
+	}
+	authorityFound := false
+	if authority != "" {
+		effScheme := "intent://"
+		if innerScheme != "" && innerScheme != "intent" {
+			effScheme = innerScheme + "://"
+		}
+		for _, host := range urlHosts(authority) {
+			if t, ok := NormalizeTarget(effScheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(effScheme, t) {
+				l.add(t)
+				authorityFound = true
+			}
+		}
+		if authorityFound {
+			if innerScheme != "" && innerScheme != "intent" {
+				l.urls = append(l.urls, effScheme+authority+pathPart)
+			} else {
+				l.urls = append(l.urls, full)
+			}
+		}
+	}
+	if depth < 2 {
+		for _, fb := range fallbacks {
+			l.scanWithDepth(fb, depth+1)
+		}
+	}
+	return authorityFound
+}
+
+// validURIScheme reports whether s conforms to RFC 3986 scheme syntax:
+// ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).
+func validURIScheme(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlpha := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		if i == 0 {
+			if !isAlpha {
+				return false
+			}
+			continue
+		}
+		if !(isAlpha || c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// appSchemeLabel reports whether a URL's authority is an application URI label
+// (Android content provider, package-only intent, reverse-DNS OAuth scheme, or
+// custom deep-link scheme without a port) rather than a network host a client
+// connects to.
+//
+// Fail-closed invariants:
+//   - Never drops an IP literal, CIDR, localhost, or any URI with an explicit port.
+//   - Never drops any known network scheme (http, https, ssh, redis, postgres,
+//     ftp, ws, tcp, socks5, ldap, ...) or compound transport scheme containing '+'.
+//   - For custom schemes other than Android content:// and intent://, never drops
+//     a dotted host (e.g. "custom://api.example.com/x"); only a single dotless
+//     callback/route label without a port (e.g. "com.example.app://oauth",
+//     "myapp://callback") is dropped.
+func appSchemeLabel(scheme string, t Target) bool {
+	if t.Kind != TargetDomain || t.Host == "localhost" || t.Port != 0 {
+		return false
+	}
+	s := toLowerFast(strings.TrimSuffix(scheme, "://"))
+	if s == "content" || s == "intent" {
+		return true
+	}
+	if strings.IndexByte(t.Host, '.') >= 0 {
+		return false
+	}
+	if knownNetworkSchemes[s] || strings.IndexByte(s, '+') >= 0 {
+		return false
+	}
+	return true
+}
+
 // containsASCIIFold reports whether s contains needle (which must be lowercase ASCII)
 // ignoring ASCII letter case, with zero allocations.
 func containsASCIIFold(s, needle string) bool {
+	return indexASCIIFold(s, needle) >= 0
+}
+
+// indexASCIIFold returns the index of the first instance of needle (which must be
+// lowercase ASCII) in s, ignoring ASCII letter case, or -1 if absent.
+func indexASCIIFold(s, needle string) int {
 	if len(needle) == 0 || len(s) < len(needle) {
-		return false
+		return -1
 	}
 	first := needle[0]
 	limit := len(s) - len(needle)
@@ -529,10 +707,10 @@ func containsASCIIFold(s, needle string) bool {
 			}
 		}
 		if match {
-			return true
+			return i
 		}
 	}
-	return false
+	return -1
 }
 
 // endsToken reports whether the token that ends before b[i] really ends there:

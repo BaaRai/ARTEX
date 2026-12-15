@@ -8,7 +8,7 @@ add it later in the UI.
 | --- | --- | --- |
 | One-click script | Docker with Compose v2, or Go 1.26 and Node 22 | You want the script to choose Docker or a local build |
 | Docker Compose | Docker Engine 24+ or Docker Desktop, Compose v2, buildx | You want to see and control every step |
-| Prebuilt binary or source build | Go 1.26, Node 22, an existing PostgreSQL | You cannot run Docker or want a single binary |
+| Prebuilt binary or source build | Go 1.26, Node 22, an existing PostgreSQL, Linux started as root | You cannot run Docker or want a single binary |
 
 ## Requirements
 
@@ -161,6 +161,21 @@ Install the buildx plugin:
 - Debian/Ubuntu: `sudo apt-get install docker-buildx-plugin`
 - Fedora: `sudo dnf install docker-buildx-plugin`
 - macOS with Colima: `brew install docker-buildx`
+
+### A local build stops with `agent isolation self-test failed`
+
+A binary started outside Docker (`./install.sh` option 2, `./start.sh`, `./artex`) runs agent
+processes as an unprivileged executor (uid 10001), and startup is fail-closed when that isolation
+cannot be checked:
+
+- `the server is not root` or `the privilege drop is off`: start ARTEX as root, for example
+  `sudo ./start.sh`.
+- `the probe did not run through the Bash shim: exit status 126 ... Permission denied`: the key
+  directory is the directory of the `artex` binary, which the server makes 0700, so the executor
+  cannot run the binary. Builds from this checkout default to `keys/` next to the binary. With an
+  older build, start it with `ARTEX_JWT_KEY_DIR="$PWD/keys"`, after moving any existing `jwt.key` and
+  `secret.key` into `keys/` (without `secret.key` the stored secrets cannot be decrypted), and
+  `chmod 755` the binary's directory once.
 
 ### `fork/exec /usr/bin/bash: no such file or directory`
 
