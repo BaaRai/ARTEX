@@ -1,15 +1,6 @@
-# Log rotation for the long-running services: Docker's default json-file driver
-# keeps container logs without a size limit, so a chatty task can fill the disk
-# (on Docker Desktop, a full VM disk turns the whole VM read-only).
-x-logging: &default-logging
-  driver: json-file
-  options:
-    max-size: "10m"
-    max-file: "3"
-
 services:
   postgres:
-    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    image: postgres:16-bookworm
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
@@ -22,12 +13,12 @@ services:
       POSTGRES_HOST_AUTH_METHOD: scram-sha-256
     volumes:
       - pgdata:/var/lib/postgresql/data
+
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-artex} -d ${POSTGRES_DB:-artex}"]
       interval: 5s
       timeout: 3s
       retries: 10
-    logging: *default-logging
     restart: unless-stopped
 
   artex:
@@ -83,6 +74,13 @@ services:
       # Optional: key for secrets at rest; empty = keys/secret.key (generated at first start).
       ARTEX_SECRET_KEY: ${ARTEX_SECRET_KEY:-}
       ARTEX_TRUSTED_PROXIES: ${ARTEX_TRUSTED_PROXIES:-}
+      # Advisory baseline: read-only reference hosts (NVD, GHSA, vendor advisory
+      # pages) every task's egress proxy may reach, so investigating a component
+      # does not need an operator to re-approve an advisory feed per task. Comma-
+      # separated domain suffixes, same syntax as task scope. Empty = no baseline;
+      # it never opens loopback, link-local or cloud metadata. NOT merged into
+      # task scope: approved target scope stays exactly what the operator approved.
+      ARTEX_BASELINE_DOMAINS: ${ARTEX_BASELINE_DOMAINS:-}
       # Untrusted-output boundary: on by default (empty = on); ARTEX_UNTRUSTED_BOUNDARY=0 in .env
       # disables it. Cost: about 154 bytes per tool result plus one system note.
       ARTEX_UNTRUSTED_BOUNDARY: ${ARTEX_UNTRUSTED_BOUNDARY:-}
@@ -113,16 +111,53 @@ services:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
     volumes:
-      # Bind the runtime data directory (traffic index, task files, transcripts, etc.) to data/ in the project root,
-      # so it is easy to inspect/back up on the host and survives container rebuilds.
-      - ./data:/app/data
-      # JWT signing key and secret key (jwt.key, secret.key), kept out of data/, which the file manager browses.
-      # Persisting it keeps users signed in across container rebuilds.
-      - ./keys:/app/keys
-      # Mount skills/ from the project root into the container (overriding the image's built-in /app/skills);
-      # skill changes require no image rebuild — the container reads the host copy.
-      - ./skills:/app/skills
-    logging: *default-logging
+      - artex_data_linux:/app/data
+      - artex_keys_linux:/app/keys
+      - artex_skills_linux:/app/skills
+    restart: unless-stopped
+
+  artex-docker-gate:
+    build:
+      context: .
+      dockerfile: Dockerfile.docker-gate
+    image: artex-docker-gate:local
+    # Deliberately the only service that touches the engine socket, and it runs
+    # unprivileged on a read-only rootfs with no capabilities. The runner talks
+    # to the socket this service exposes, not to the daemon directly, so a
+    # runner compromise cannot create privileged containers, mount the host, or
+    # touch containers it does not own (see cmd/artex-docker-gate).
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # uid 0 only so the gate can create its socket in the freshly-created
+    # volume directory, which the daemon owns. cap_drop ALL means it has no
+    # privileged capability, no network, and a read-only rootfs; the daemon
+    # socket it holds is already root-equivalent by nature, so the allowlist
+    # in cmd/artex-docker-gate is the actual boundary.
+    user: "0"
+    pids_limit: 128
+    mem_limit: 128m
+    volumes:
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - docker-gate-sock:/run/docker-gate
+    environment:
+      DOCKER_GATE_LISTEN: /run/docker-gate/docker.sock
+      DOCKER_GATE_UPSTREAM_SOCK: /var/run/docker.sock
+      # Host paths the runner is allowed to bind into task containers. Must
+      # match ARTEX_HOST_WORKSPACE_ROOT / ARTEX_HOST_AUDIT_ROOT below.
+      ARTEX_HOST_WORKSPACE_ROOT: /var/lib/docker/volumes/artex_data_linux/_data/tasks
+      ARTEX_HOST_AUDIT_ROOT: /var/lib/docker/volumes/artex_data_linux/_data/egress-audit
+    # Probes the gate's own socket, so "healthy" means it is actually serving
+    # rather than merely started. The runner waits on this, which removes the
+    # startup race where the runner dials a socket the gate has not created yet.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/artex-docker-gate", "-healthcheck"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
     restart: unless-stopped
 
   artex-runner:
@@ -142,24 +177,29 @@ services:
       - CHOWN
     networks:
       - runner-net
+    depends_on:
+      artex-docker-gate:
+        condition: service_healthy
     volumes:
-      # Only the host side of the engine socket is configurable (rootless Podman
-      # exposes it under XDG_RUNTIME_DIR, issue #742). The in-container path stays
-      # fixed so every deployment dials the same socket from inside the runner.
-      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
-      - ./data/tasks:/app/data/tasks
-      - ./data/egress-audit:/app/data/egress-audit
+      # The runner no longer mounts the engine socket. It dials the gate's
+      # socket, which enforces the allowlist in cmd/artex-docker-gate.
+      - docker-gate-sock:/var/run/docker-gate:ro
+      # The server keeps its data in the artex_data_linux named volume, so the
+      # runner must expose the same volume at the
+      # same container path: it hands worker containers the bind source, and a
+      # host path under /Users/5er would not exist inside the Docker VM.
+      - artex_data_linux:/app/data
       # The key dir is deliberately NOT mounted here. The runner only needs the key
       # dir's HOST PATH (to refuse an extra bind that resolves into it); it derives
-      # that from the data mount above, or from ARTEX_HOST_KEYS_ROOT, so jwt.key and
-      # secret.key are never exposed to the runner.
+      # that from ARTEX_HOST_KEYS_ROOT, so jwt.key and secret.key are never exposed
+      # to the runner.
       # Each ARTEX_WORKER_EXTRA_BIND_ROOTS entry MUST also be identity-mounted here,
       # read-only, at the SAME host path, so the runner can resolve the real
       # (symlink-followed) source and prove it stays inside the root. Example:
       # - /srv/kb:/srv/kb:ro
     environment:
-      DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
+      DOCKER_SOCK: /var/run/docker-gate/docker.sock
       ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-artex-worker:local}
       ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-artex-egress-proxy:local}
       # Extra operator bind mounts added to every worker (HOST:/mnt/extra/<subpath>[:ro], read-only, strictly under /mnt/extra outside /workspace); see .env.example.
@@ -169,12 +209,16 @@ services:
       # volumes). Empty => extra binds are refused. See .env.example.
       ARTEX_WORKER_EXTRA_BIND_ROOTS: ${ARTEX_WORKER_EXTRA_BIND_ROOTS:-}
       ARTEX_WORKSPACE_ROOT: /app/data/tasks
-      ARTEX_HOST_WORKSPACE_ROOT: ${ARTEX_HOST_WORKSPACE_ROOT:-./data/tasks}
+      # The Docker daemon resolves bind sources on the host, not inside this
+      # container. Docker reports the artex_data_linux mount above as
+      # /var/lib/docker/volumes/artex_data_linux/_data, so that is the path the
+      # runner must hand to the daemon for worker bind mounts.
+      ARTEX_HOST_WORKSPACE_ROOT: /var/lib/docker/volumes/artex_data_linux/_data/tasks
       ARTEX_AUDIT_ROOT: /app/data/egress-audit
-      ARTEX_HOST_AUDIT_ROOT: ${ARTEX_HOST_AUDIT_ROOT:-./data/egress-audit}
+      ARTEX_HOST_AUDIT_ROOT: /var/lib/docker/volumes/artex_data_linux/_data/egress-audit
       # Optional: host path of the key dir, used only to refuse extra binds that
-      # resolve into it. Unset => derived from the host data dir (keys/ is a sibling
-      # of data/). Set this only if your keys live outside the compose install dir.
+      # resolve into it. Unset => derived from the host data dir. Set this only if
+      # your keys live outside the compose install dir.
       ARTEX_HOST_KEYS_ROOT: ${ARTEX_HOST_KEYS_ROOT:-}
       ARTEX_TASK_NET_PREFIX: ${ARTEX_TASK_NET_PREFIX:-artex-task-}
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
@@ -196,7 +240,6 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-    logging: *default-logging
     restart: unless-stopped
 
   artex-worker:
@@ -225,4 +268,11 @@ networks:
     internal: true
 
 volumes:
-  pgdata:
+    pgdata:
+    artex_data_linux:
+      external: true
+    artex_keys_linux:
+      external: true
+    docker-gate-sock:
+    artex_skills_linux:
+      external: true

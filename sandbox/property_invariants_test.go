@@ -164,7 +164,10 @@ func TestPropertyValidateInvariants(t *testing.T) {
 		}
 		s := string(b)
 		_, got := canonScopeDomain(s)
-		want := len(s) <= 253 && scopeDomainRE.MatchString(s)
+		// The operator's allow-all sentinel is the one input that bypasses the
+		// domain grammar on purpose: it never reaches a dial, it only widens the
+		// policy to "any public target", which ValidateScope still gates.
+		want := s == ScopeSentinel || (len(s) <= 253 && scopeDomainRE.MatchString(s))
 		if got != want {
 			t.Fatalf("canonScopeDomain(%q) = %v, want regex=%v", s, got, want)
 		}

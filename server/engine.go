@@ -226,7 +226,7 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 			return fresh.ScopeDomains, fresh.ScopeCIDRs
 		}
 	}
-	return agent.WithSandboxRunInfo(ctx, info)
+	return agent.WithSandboxRunInfo(ctx, withGlobalEgressProxy(e.m, info))
 }
 
 // Pause stops a task: marks it paused AND cancels any in-flight planner/worker run

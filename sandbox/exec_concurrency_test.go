@@ -174,7 +174,7 @@ func TestEnsureTaskDoesNotRecreateDuringDelete(t *testing.T) {
 	go func() { deleteDone <- b.Delete(ctx, "t1") }()
 	waitSignal(t, ctx, deleting)
 	ensureDone := make(chan error, 1)
-	go func() { _, err := b.ensureTask(ctx, "t1", nil, nil, nil); ensureDone <- err }()
+	go func() { _, err := b.ensureTask(ctx, "t1", nil, nil, nil, ""); ensureDone <- err }()
 	select {
 	case <-creationAttempt:
 		t.Fatal("ensureTask contacted Docker while Delete held the worker")

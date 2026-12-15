@@ -2943,5 +2943,11 @@
   "Last completed pass: {time}": "Son tamamlanan işlem: {time}",
   "Configure an available LLM profile to run Dreamer.": "Dreamer’ı çalıştırmak için kullanılabilir bir LLM profili yapılandırın.",
   "The last attempt did not complete. It will retry within the normal limits.": "Son deneme tamamlanmadı. Normal sınırlar içinde yeniden denenecek.",
-  "View Dreamer candidates": "Dreamer adaylarını görüntüle"
+  "View Dreamer candidates": "Dreamer adaylarını görüntüle",
+  "<b>Autonomous mode</b>: when the agent discovers a target, its scope is approved without waiting for you, and the sandbox may reach any public host. This removes you from the approval loop and is intended for unattended runs on engagements you have already authorised. The private, loopback and cloud-metadata denylist still applies, so the sandbox cannot reach internal networks or instance credentials. Scanned hosts are still recorded with their decision source, and the switch takes effect when a task is started or its scope changes.": "<b>Otonom mod</b>: aracı bir hedef keşfettiğinde kapsamı sizi beklemeden onaylanır ve sandbox herkese açık herhangi bir konağa erişebilir. Bu, sizi onay döngüsünden çıkarır ve daha önce yetkilendirdiğiniz işlerde gözetimsiz çalıştırmalar için tasarlanmıştır. Özel, loopback ve bulut üstverisi engel listesi yine de geçerlidir; bu nedenle sandbox iç ağlara veya örnek kimlik bilgilerine erişemez. Taranan konaklar karar kaynaklarıyla birlikte kaydedilmeye devam eder ve anahtar, bir görev başlatıldığında ya da kapsamı değiştiğinde etkinleşir.",
+  "Autonomous mode on: agent scope approves itself and sandbox egress is no longer limited to approved targets": "Otonom mod açık: aracı kapsamı kendini onaylar ve sandbox egress artık onaylı hedeflerle sınırlı değildir",
+  "Autonomous mode off: agent scope needs operator approval again": "Otonom mod kapalı: aracı kapsamı yeniden operatör onayı gerektirir",
+  "Autonomous mode": "Otonom mod",
+  "Autonomous mode · On": "Otonom mod · Açık",
+  "Autonomous mode · Off": "Otonom mod · Kapalı"
 }

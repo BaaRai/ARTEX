@@ -10,6 +10,8 @@ export type SettingsSwitches = {
   injectWorker: boolean;
   /** Experimental: noa context compaction (off by default). */
   noaCompaction: boolean;
+  /** Autonomous mode (off by default): auto-approve agent scope and widen egress. */
+  autonomousMode: boolean;
 };
 
 export type SettingsSwitch = keyof SettingsSwitches;
@@ -60,6 +62,7 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     injectPlanner: true,
     injectWorker: true,
     noaCompaction: false,
+    autonomousMode: false,
   },
   webSearch: { enabled: false, backend: "ddgs", proxy: "" },
   apiKeys: {
@@ -89,6 +92,7 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
       injectPlanner: s.constraints_inject_planner !== false,
       injectWorker: s.constraints_inject_worker !== false,
       noaCompaction: !!s.noa_compaction,
+      autonomousMode: !!s.autonomous_mode,
     }),
   );
   next = setSlice(

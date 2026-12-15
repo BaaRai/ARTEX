@@ -349,6 +349,8 @@ type composeProject struct {
 		Networks    map[string]any    `json:"networks"`
 		Volumes     []map[string]any  `json:"volumes"`
 		Environment map[string]string `json:"environment"`
+		CapDrop     []string          `json:"cap_drop"`
+		Privileged  bool              `json:"privileged"`
 	} `json:"services"`
 }
 
@@ -381,38 +383,87 @@ func composeRendered(t *testing.T, extra ...string) composeProject {
 	return cfg
 }
 
-// assertRunnerSocket pins the engine-socket boundary: only artex-runner mounts
-// it, the host side is wantSource, and the in-container path stays fixed so the
-// runner always dials one known socket regardless of the host engine (#742).
-func assertRunnerSocket(t *testing.T, cfg composeProject, wantSource string) {
+// assertEngineSocketBoundary pins the engine-socket boundary as of the gate
+// change:
+//
+//   - exactly one service (artex-docker-gate) mounts the host engine socket;
+//   - artex-runner mounts NO engine socket at all, only the gate's shared
+//     socket volume, so a runner compromise cannot reach the daemon directly;
+//   - the runner dials the gate's socket path;
+//   - no other service mounts an engine socket.
+//
+// wantSource is the host side of the engine socket (ARTEX_DOCKER_SOCK).
+func assertEngineSocketBoundary(t *testing.T, cfg composeProject, wantSource string) {
 	t.Helper()
+
+	// 1. The gate is the only holder of the real socket.
+	gate, ok := cfg.Services["artex-docker-gate"]
+	if !ok {
+		t.Fatal("compose has no artex-docker-gate service: the runner would need the raw socket")
+	}
+	var gateMounts []string
+	for _, v := range gate.Volumes {
+		src, _ := v["source"].(string)
+		tgt, _ := v["target"].(string)
+		if strings.Contains(tgt, "docker.sock") {
+			gateMounts = append(gateMounts, src+" -> "+tgt)
+		}
+	}
+	wantGate := wantSource + " -> /var/run/docker.sock"
+	if len(gateMounts) != 1 || gateMounts[0] != wantGate {
+		t.Fatalf("artex-docker-gate engine socket mount = %v, want exactly %q", gateMounts, wantGate)
+	}
+
+	// 2. The runner must not mount the engine socket anywhere.
 	runner, ok := cfg.Services["artex-runner"]
 	if !ok {
 		t.Fatal("compose has no artex-runner service")
 	}
+	for _, v := range runner.Volumes {
+		tgt, _ := v["target"].(string)
+		if strings.Contains(tgt, "docker.sock") {
+			t.Fatalf("artex-runner must NOT mount the engine socket, found %q", tgt)
+		}
+	}
+
+	// 3. The runner dials the gate socket.
+	const gateSock = "/var/run/docker-gate/docker.sock"
+	if got := runner.Environment["DOCKER_SOCK"]; got != gateSock {
+		t.Fatalf("artex-runner DOCKER_SOCK = %q, want %q", got, gateSock)
+	}
+
+	// 4. No service other than the gate may mount an engine socket.
 	for name, svc := range cfg.Services {
-		var mounts []string
+		if name == "artex-docker-gate" {
+			continue
+		}
 		for _, v := range svc.Volumes {
 			src, _ := v["source"].(string)
 			tgt, _ := v["target"].(string)
 			if strings.Contains(src, "docker.sock") || strings.Contains(tgt, "docker.sock") {
-				mounts = append(mounts, src+" -> "+tgt)
+				t.Fatalf("service %s must not mount an engine socket, got %s -> %s", name, src, tgt)
 			}
 		}
-		if name != "artex-runner" {
-			if len(mounts) != 0 {
-				t.Fatalf("service %s must never mount an engine socket, got %v", name, mounts)
-			}
-			continue
-		}
-		want := wantSource + " -> /var/run/docker.sock"
-		if len(mounts) != 1 || mounts[0] != want {
-			t.Fatalf("artex-runner engine socket mount = %v, want exactly %q", mounts, want)
+	}
+
+	// 5. The gate must stay unprivileged and without capabilities.
+	if !hasListValue(gate.CapDrop, "ALL") {
+		t.Fatalf("artex-docker-gate must cap_drop ALL, got %v", gate.CapDrop)
+	}
+	if gate.Privileged {
+		t.Fatal("artex-docker-gate must not be privileged")
+	}
+}
+
+// hasListValue reports whether list contains want (compose renders lists of
+// strings; a nil list is treated as empty).
+func hasListValue(list []string, want string) bool {
+	for _, v := range list {
+		if strings.EqualFold(v, want) {
+			return true
 		}
 	}
-	if got := runner.Environment["DOCKER_SOCK"]; got != "/var/run/docker.sock" {
-		t.Fatalf("artex-runner DOCKER_SOCK = %q, want /var/run/docker.sock", got)
-	}
+	return false
 }
 
 func TestComposeSandboxConfigBoundary(t *testing.T) {
@@ -429,15 +480,17 @@ func TestComposeSandboxConfigBoundary(t *testing.T) {
 	if _, hasRunnerNet := runnerSvc.Networks["runner-net"]; len(runnerSvc.Networks) != 1 || !hasRunnerNet {
 		t.Fatalf("artex-runner must attach ONLY to runner-net, got %+v", runnerSvc.Networks)
 	}
-	assertRunnerSocket(t, cfg, "/var/run/docker.sock")
+	assertEngineSocketBoundary(t, cfg, "/var/run/docker.sock")
 }
 
 // TestComposeRunnerSocketIsConfigurable covers the rootless Podman case (#742):
-// the host side follows ARTEX_DOCKER_SOCK while the in-container path does not.
+// the host side of the engine socket follows ARTEX_DOCKER_SOCK while the
+// in-container path stays fixed, so the gate and the runner always agree on a
+// path regardless of the host engine.
 func TestComposeRunnerSocketIsConfigurable(t *testing.T) {
 	const sock = "/run/user/1000/podman/podman.sock"
 	cfg := composeRendered(t, "ARTEX_DOCKER_SOCK="+sock)
-	assertRunnerSocket(t, cfg, sock)
+	assertEngineSocketBoundary(t, cfg, sock)
 }
 
 // TestDockerBackendRejectsUnsafeExistingNetwork verifies ensureNetwork fails
@@ -574,7 +627,7 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 		scopeHash: scopeFingerprint(nil, nil, nil),
 	}
 
-	tc, err := b.ensureTask(context.Background(), "tdead", nil, nil, nil)
+	tc, err := b.ensureTask(context.Background(), "tdead", nil, nil, nil, "")
 	if err != nil {
 		t.Fatalf("ensureTask failed: %v", err)
 	}
@@ -650,7 +703,7 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 		AuditRoot:         au,
 		HostAuditRoot:     au,
 	})
-	if _, err := b.ensureTask(context.Background(), "tpy", nil, nil, nil); err != nil {
+	if _, err := b.ensureTask(context.Background(), "tpy", nil, nil, nil, ""); err != nil {
 		t.Fatalf("ensureTask failed: %v", err)
 	}
 

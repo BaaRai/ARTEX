@@ -90,6 +90,32 @@ type SandboxRunInfo struct {
 	ResolveDeny func(context.Context) ([]sandbox.DenyRule, error)
 	// DenyRules are the block rules layered over the allowlists.
 	DenyRules []sandbox.DenyRule
+	// BaselineDomains is the deployment-wide advisory allowlist (read-only
+	// reference hosts such as NVD or GHSA). It is deliberately separate from
+	// ScopeDomains, which stays a faithful record of operator-approved target
+	// scope: scope drives the #830 empty-egress warning, the scope-drift tests
+	// and the audit trail, and widening it here would make all three lie.
+	// EgressDomains combines the two and is what an egress policy is built from.
+	BaselineDomains []string
+	// EgressProxy is the global proxy resolved for the sandbox (see
+	// sandbox.EgressProxyForSandbox): empty when targets should be dialed
+	// directly. It is the upstream of the task's egress proxy.
+	EgressProxy string
+}
+
+// EgressDomains returns the domains an egress policy should allow: the task's
+// operator-approved scope plus the deployment-wide advisory baseline, deduped.
+//
+// The two lists are kept apart on the struct so that ScopeDomains keeps meaning
+// "what the operator approved as a target", which the #830 empty-scope warning,
+// the scope-drift tests and the audit trail all read. An egress policy, by
+// contrast, should also admit read-only reference hosts, so the combination
+// happens here, at the point of use, rather than by mutating ScopeDomains.
+func (i SandboxRunInfo) EgressDomains() []string {
+	if len(i.BaselineDomains) == 0 {
+		return i.ScopeDomains
+	}
+	return sandbox.AddBaselineDomains(i.ScopeDomains, i.BaselineDomains)
 }
 
 type sandboxCtxKey struct{}
@@ -187,14 +213,18 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		return sandbox.ExecResponse{}, err
 	}
 	req := sandbox.ExecRequest{
-		Argv:         argv,
-		Workdir:      containerWorkdir(info.TaskDir, workingDir),
-		TimeoutMS:    timeoutMS,
-		Env:          sandbox.FilterPanelEnv(env),
-		ScopeDomains: info.ScopeDomains,
+		Argv:      argv,
+		Workdir:   containerWorkdir(info.TaskDir, workingDir),
+		TimeoutMS: timeoutMS,
+		Env:       sandbox.FilterPanelEnv(env),
+		// EgressDomains, not ScopeDomains: the per-task egress proxy must admit the
+		// advisory baseline too. ScopeCIDRs is unchanged: the baseline is about
+		// reference hosts, never address ranges.
+		ScopeDomains: info.EgressDomains(),
 		ScopeCIDRs:   info.ScopeCIDRs,
 		DenyRules:    info.DenyRules,
 		Capture:      sandboxCapture(ex),
+		EgressProxy:  info.EgressProxy,
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
@@ -305,7 +335,7 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 // allows nothing.
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	info, _ := SandboxRunInfoFromContext(ctx)
-	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
+	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.EgressDomains(), info.ScopeCIDRs, nil)
 	if err != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
 	} else if err := pol.SetDeny(info.DenyRules); err != nil {

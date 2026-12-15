@@ -83,6 +83,18 @@ func envInt(k string) int {
 	return n
 }
 
+// defaultEgressHostAlias returns the host-gateway alias used for an egress
+// upstream set on a host loopback address. Unset means "use the default", so
+// the panel's mapping works out of the box; an explicitly empty value disables
+// the mapping (a deployment where the upstream is already reachable).
+func defaultEgressHostAlias(v string) string {
+	const def = "artex-host-gateway:host-gateway"
+	if _, set := os.LookupEnv("ARTEX_EGRESS_HOST_ALIAS"); !set {
+		return def
+	}
+	return strings.TrimSpace(v)
+}
+
 // buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
 // ("docker", the default, or "kubernetes").
 func buildBackend() (sandbox.Backend, error) {
@@ -133,9 +145,11 @@ func buildBackend() (sandbox.Backend, error) {
 			WorkerKVMGID:      envInt("ARTEX_WORKER_KVM_GID"),
 			CaptureUpstream:   strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream)),
 			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
-			WorkerMemoryMiB:   parseWorkerMemoryMiB(os.Getenv(sandbox.EnvWorkerMemoryMiB)),
-			ADBAllowEndpoints: adbEndpoints,
-			ADBSerial:         adbSerial,
+			// The panel rewrites a proxy set on a host loopback address (a Tor SOCKS5
+			// listener on 127.0.0.1:9050) to this name and maps it to the Docker
+			// host gateway, so such a proxy works without extra configuration.
+			// Set ARTEX_EGRESS_HOST_ALIAS to "" to disable the mapping.
+			EgressHostAlias: defaultEgressHostAlias(os.Getenv("ARTEX_EGRESS_HOST_ALIAS")),
 		}), nil
 	case sandbox.BackendKubernetes:
 		cfg, err := sandbox.KubeConfigFromEnv()

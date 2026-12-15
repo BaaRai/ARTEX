@@ -801,6 +801,13 @@ CREATE TABLE IF NOT EXISTS task_scope (
 );
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS expanded BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE;
+-- Who decided this row is in scope: '' (not decided, coverage-only), 'human',
+-- 'rule' (deterministic policy, e.g. the task's own named target), 'model' or
+-- 'system'. Mirrors intercept_pending.decision_source so every approval in the
+-- platform records an attributable decider rather than a bare boolean.
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS decision_source TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS decided_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ;
 -- Old database upgrade: expand task scope to match the company scope's single-textbox recognition capability.
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;

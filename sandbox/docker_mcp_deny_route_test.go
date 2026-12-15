@@ -17,7 +17,7 @@ func TestMCPRouteKeepsTheTaskDenyRules(t *testing.T) {
 	b := newDenyBackend(t, f)
 	rules := []DenyRule{{Kind: "exact_domain", Pattern: "admin.example.com"}, {Kind: "cidr", Pattern: "198.51.100.0/24"}}
 	wantEnv, _ := json.Marshal(rules)
-	if _, err := b.ensureTask(t.Context(), "t1", []string{"example.com"}, nil, rules); err != nil {
+	if _, err := b.ensureTask(t.Context(), "t1", []string{"example.com"}, nil, rules, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.denyEnvs(); !slices.Equal(got, []string{string(wantEnv)}) {

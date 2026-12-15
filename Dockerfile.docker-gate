@@ -1,0 +1,20 @@
+# artex-docker-gate: filtering proxy in front of the Docker Engine socket.
+# The runner talks to this socket instead of /var/run/docker.sock, so a runner
+# compromise cannot create privileged containers, mount the host socket, or
+# touch containers it does not own.
+FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd/artex-docker-gate/ ./cmd/artex-docker-gate/
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
+    -ldflags="-s -w" -o /out/artex-docker-gate ./cmd/artex-docker-gate
+
+FROM alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+RUN adduser -D -H -u 10001 gate && mkdir -p /run/docker-gate && chown gate:gate /run/docker-gate
+COPY --from=build /out/artex-docker-gate /usr/local/bin/artex-docker-gate
+USER 10001:10001
+ENV DOCKER_GATE_LISTEN=/run/docker-gate/docker.sock \
+    DOCKER_GATE_UPSTREAM_SOCK=/var/run/docker.sock.raw
+ENTRYPOINT ["/usr/local/bin/artex-docker-gate"]

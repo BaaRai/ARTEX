@@ -149,7 +149,7 @@ func TestDockerCaptureChainsProxyAndMountsCA(t *testing.T) {
 	on, off := &captureRequest{on: true, token: "token-1"}, &captureRequest{}
 	ctx := context.Background()
 
-	if _, err := b.ensureTaskCapture(ctx, "t1", []string{"allowed.example"}, nil, nil, on); err != nil {
+	if _, err := b.ensureTaskCapture(ctx, "t1", []string{"allowed.example"}, nil, nil, on, ""); err != nil {
 		t.Fatal(err)
 	}
 	proxies, workers, _ := f.snapshot()
@@ -179,14 +179,14 @@ func TestDockerCaptureChainsProxyAndMountsCA(t *testing.T) {
 	}
 
 	// MCP-style call: the state is kept, nothing is recreated.
-	if _, err := b.ensureTaskCapture(ctx, "t1", []string{"allowed.example"}, nil, nil, nil); err != nil {
+	if _, err := b.ensureTaskCapture(ctx, "t1", []string{"allowed.example"}, nil, nil, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if proxies, _, _ = f.snapshot(); len(proxies) != 1 {
 		t.Fatalf("a call without capture state recreated the proxy: %d creates", len(proxies))
 	}
 
-	if _, err := b.ensureTaskCapture(ctx, "t1", []string{"allowed.example"}, nil, nil, off); err != nil {
+	if _, err := b.ensureTaskCapture(ctx, "t1", []string{"allowed.example"}, nil, nil, off, ""); err != nil {
 		t.Fatal(err)
 	}
 	proxies, workers, _ = f.snapshot()
@@ -214,7 +214,7 @@ func TestDockerCaptureChainsProxyAndMountsCA(t *testing.T) {
 func TestDockerCaptureWithoutUpstreamUnchanged(t *testing.T) {
 	f := &captureDocker{}
 	b, _ := newCaptureBackend(t, f, "")
-	if _, err := b.ensureTaskCapture(context.Background(), "t2", nil, nil, nil, &captureRequest{on: true, token: "token-1"}); err != nil {
+	if _, err := b.ensureTaskCapture(context.Background(), "t2", nil, nil, nil, &captureRequest{on: true, token: "token-1"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	proxies, workers, _ := f.snapshot()
@@ -238,7 +238,7 @@ func TestDockerCaptureReplacesWorkerWithoutMount(t *testing.T) {
 	b, _ := newCaptureBackend(t, f, "artex:8788")
 	tc := seedTask(b, "t3", "old-worker", "proxy-1", "artex-task-t3")
 	tc.scopeHash = scopeFingerprint(nil, nil, nil)
-	if _, err := b.ensureTaskCapture(context.Background(), "t3", nil, nil, nil, &captureRequest{on: true, token: "token-1"}); err != nil {
+	if _, err := b.ensureTaskCapture(context.Background(), "t3", nil, nil, nil, &captureRequest{on: true, token: "token-1"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	_, workers, removed := f.snapshot()
@@ -357,7 +357,7 @@ func TestDockerCaptureTokenChangeRecreatesProxy(t *testing.T) {
 	b, _ := newCaptureBackend(t, f, "artex:8788")
 	ctx := context.Background()
 	for i, token := range []string{"token-1", "token-1", "token-2"} {
-		if _, err := b.ensureTaskCapture(ctx, "t5", nil, nil, nil, &captureRequest{on: true, token: token}); err != nil {
+		if _, err := b.ensureTaskCapture(ctx, "t5", nil, nil, nil, &captureRequest{on: true, token: token}, ""); err != nil {
 			t.Fatal(err)
 		}
 		proxies, _, _ := f.snapshot()
@@ -380,7 +380,7 @@ func TestDockerCaptureRefusesOpenOrUnlistedCaptureNet(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, _ := newCaptureBackend(t, f, "artex:8788")
-			_, err := b.ensureTaskCapture(context.Background(), "t6", nil, nil, nil, &captureRequest{on: true, token: "token-1"})
+			_, err := b.ensureTaskCapture(context.Background(), "t6", nil, nil, nil, &captureRequest{on: true, token: "token-1"}, "")
 			if err == nil || !strings.Contains(err.Error(), DefaultCaptureNet) {
 				t.Fatalf("err = %v, want a refusal naming %s", err, DefaultCaptureNet)
 			}

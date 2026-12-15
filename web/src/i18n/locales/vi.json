@@ -2943,5 +2943,11 @@
   "Last completed pass: {time}": "Lần xử lý hoàn tất gần nhất: {time}",
   "Configure an available LLM profile to run Dreamer.": "Hãy cấu hình một hồ sơ LLM khả dụng để chạy Dreamer.",
   "The last attempt did not complete. It will retry within the normal limits.": "Lần thử gần nhất chưa hoàn tất. Hệ thống sẽ thử lại trong giới hạn thông thường.",
-  "View Dreamer candidates": "Xem nội dung đề xuất của Dreamer"
+  "View Dreamer candidates": "Xem nội dung đề xuất của Dreamer",
+  "<b>Autonomous mode</b>: when the agent discovers a target, its scope is approved without waiting for you, and the sandbox may reach any public host. This removes you from the approval loop and is intended for unattended runs on engagements you have already authorised. The private, loopback and cloud-metadata denylist still applies, so the sandbox cannot reach internal networks or instance credentials. Scanned hosts are still recorded with their decision source, and the switch takes effect when a task is started or its scope changes.": "<b>Chế độ tự động</b>: khi agent phát hiện một mục tiêu, phạm vi của mục tiêu đó được phê duyệt mà không cần chờ bạn, và sandbox có thể truy cập bất kỳ máy chủ công khai nào. Điều này loại bỏ bạn khỏi vòng phê duyệt và chỉ nên dùng cho các lần chạy không giám sát trên những hợp đồng bạn đã cho phép. Danh sách chặn private, loopback và cloud-metadata vẫn được áp dụng, nên sandbox không thể truy cập mạng nội bộ hay thông tin đăng nhập của instance. Các máy chủ được quét vẫn được ghi lại kèm nguồn quyết định, và công tắc có hiệu lực khi một tác vụ được bắt đầu hoặc phạm vi của nó thay đổi.",
+  "Autonomous mode on: agent scope approves itself and sandbox egress is no longer limited to approved targets": "Đã bật chế độ tự động: phạm vi của agent tự phê duyệt và egress của sandbox không còn giới hạn ở các mục tiêu đã được phê duyệt",
+  "Autonomous mode off: agent scope needs operator approval again": "Đã tắt chế độ tự động: phạm vi của agent lại cần người vận hành phê duyệt",
+  "Autonomous mode": "Chế độ tự động",
+  "Autonomous mode · On": "Chế độ tự động · Bật",
+  "Autonomous mode · Off": "Chế độ tự động · Tắt"
 }

@@ -1,0 +1,24 @@
+# Reproducible patch layer: the panel binary from this checkout on top of a base
+# image. The full Dockerfile builds Playwright + Next.js stages that get
+# SIGKILLed on a 3.8 GB Docker VM; this layer needs neither, so it builds in
+# seconds.
+#
+# The release binary MUST be built with -tags embedui, otherwise
+# server/webui_stub.go is selected and the image serves "Frontend is not
+# embedded in this binary" instead of the console. Build the frontend on the
+# host first (8 GB RAM), because Next.js also dies in the small VM:
+#
+#   cd web && npm ci --ignore-scripts && npm run build:static
+#   rm -rf ../server/webui/dist && mkdir -p ../server/webui/dist && cp -R out/. ../server/webui/dist/
+#   cd .. && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+#     go build -trimpath -tags embedui -o .deploy/artex-panel ./cmd/artex
+#   docker build -f Dockerfile.patch -t artex:local .
+FROM artex:local
+COPY .deploy/artex-panel /app/artex
+# Fail the build if the UI was not embedded: the stub is the only
+# implementation that contains this message.
+RUN chmod 755 /app/artex \
+    && if strings /app/artex | grep -q "Frontend is not embedded in this binary"; then \
+         echo "ERROR: binary built without -tags embedui (UI missing); see Dockerfile.patch header" >&2; \
+         exit 1; \
+       fi

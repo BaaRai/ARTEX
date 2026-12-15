@@ -79,6 +79,12 @@ type DockerConfig struct {
 	// The worker runs as uid 10001, so it needs this supplementary group to open
 	// the device. 0 adds no group.
 	WorkerKVMGID int
+	// EgressHostAlias, when set, is added to the per-task egress proxy container
+	// as an extra host mapping the host gateway (e.g. "tor-host:host-gateway").
+	// It lets an upstream proxy configured with a loopback address on the host
+	// (a Tor SOCKS5 listener on 127.0.0.1:9050) be reached from inside the
+	// container without exposing the loopback address in the shared config.
+	EgressHostAlias string
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -113,6 +119,12 @@ type taskContainers struct {
 	capture       bool
 	captureToken  string
 	workerCapture bool
+	// proxyURL is the upstream proxy URL the current egress proxy container was
+	// created with, so a change in the configured egress proxy recreates it.
+	proxyURL string
+	// egressHostAlias records the host-gateway alias the proxy container was
+	// created with (see DockerConfig.EgressHostAlias), "" when none was added.
+	egressHostAlias string
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
@@ -1193,13 +1205,13 @@ func scopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
 	return b.String()
 }
 
-func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*taskContainers, error) {
-	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil)
+func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, upstreamProxy string) (*taskContainers, error) {
+	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil, upstreamProxy)
 }
 
 // ensureTaskCapture is ensureTask that also sets the task's capture state;
 // nil keeps the state of the last request that set it.
-func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest) (*taskContainers, error) {
+func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest, upstreamProxy string) (*taskContainers, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	if tc == nil {
@@ -1207,12 +1219,12 @@ func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, sc
 		b.tasks[taskID] = tc
 	}
 	b.mu.Unlock()
-	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture)
+	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture, upstreamProxy)
 }
 
 // MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
-func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64) (*taskContainers, error) {
-	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil)
+func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, upstreamProxy string) (*taskContainers, error) {
+	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil, upstreamProxy)
 }
 
 // workerKVMSpec returns the HostConfig entries that hand /dev/kvm to a worker.
@@ -1230,7 +1242,7 @@ func workerKVMSpec(gid int) (devices []map[string]string, groups []string) {
 	return devices, groups
 }
 
-func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
+func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest, upstreamProxy string) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	// Delete may have completed while this request waited for the lifecycle lock.
@@ -1257,6 +1269,12 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
+	// The host-gateway alias only affects the spec when there is an upstream to
+	// reach, so a deployment without one keeps a byte-identical container spec.
+	wantAlias := ""
+	if upstreamProxy != "" {
+		wantAlias = b.cfg.EgressHostAlias
+	}
 	// A worker without the capture CA mount (created before the runner had a
 	// capture upstream) cannot trust the recording CA: replace it.
 	if tc.capture && tc.workerID != "" && !tc.workerCapture {
@@ -1266,7 +1284,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		tc.workerID = ""
 	}
 
-	if tc.scopeHash == sh {
+	// A reusable proxy must match on all four spec inputs: scope+deny
+	// fingerprint, capture chain, upstream proxy and host-gateway alias.
+	if tc.scopeHash == sh && tc.proxyURL == upstreamProxy && tc.egressHostAlias == wantAlias {
 		proxyOK := false
 		if tc.proxyID != "" {
 			started, err := b.startContainerStatus(ctx, tc.proxyID)
@@ -1313,8 +1333,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		return nil, err
 	}
 
-	// Recreate proxy if missing or scope changed.
-	if tc.proxyID == "" || tc.scopeHash != sh {
+	// Recreate proxy if missing, or when the scope fingerprint, the capture
+	// chain, the upstream proxy or the host-gateway alias changed (all of them
+	// are baked into the container spec).
+	if tc.proxyID == "" || tc.proxyURL != upstreamProxy || tc.scopeHash != sh || tc.egressHostAlias != wantAlias {
 		// The old proxy goes first: it must not outlive a failed replacement.
 		b.removeContainer(ctx, proxyName)
 		tc.proxyID, tc.proxyAddr = "", ""
@@ -1392,6 +1414,16 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				hostCfg["Binds"] = append(hostCfg["Binds"].([]string), filepath.Join(b.resolveHostAuditRoot(ctx), resolverDirName, resolverFileName)+":/etc/resolv.conf:ro")
 			}
 		}
+		// The upstream proxy is passed as its own variable, not as HTTP_PROXY:
+		// the proxy's own listeners must stay local, only its outbound dials go
+		// through the upstream.
+		if upstreamProxy != "" {
+			proxySpec["Env"] = append(proxySpec["Env"].([]string), "ARTEX_UPSTREAM_PROXY="+upstreamProxy)
+		}
+		if wantAlias != "" {
+			hc := proxySpec["HostConfig"].(map[string]any)
+			hc["ExtraHosts"] = []string{wantAlias}
+		}
 		pid, err := b.createContainer(ctx, proxyName, proxySpec)
 		if err != nil {
 			return nil, err
@@ -1414,6 +1446,8 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		tc.proxyID = pid
 		tc.proxyAddr = b.containerAddr(ctx, pid, netName)
 		tc.scopeHash = sh
+		tc.proxyURL = upstreamProxy
+		tc.egressHostAlias = wantAlias
 	}
 
 	// Recover does not know the proxy's scope. After reconciling the proxy,
@@ -1551,7 +1585,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	if capture {
 		state.token = req.Capture.Token
 	}
-	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state)
+	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state, req.EgressProxy)
 	if err != nil {
 		return ExecResponse{}, err
 	}
