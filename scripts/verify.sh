@@ -100,11 +100,21 @@ if want_go; then
     printf 'note: ARTEX_PG_DSN is unset; PostgreSQL-dependent tests will skip themselves\n'
   fi
 
+  existing_go_files() {
+    local path
+    while IFS= read -r -d '' path; do
+      if [ -f "$path" ]; then
+        printf '%s\0' "$path"
+      fi
+    done
+  }
+
   check_gofmt() {
     local out
-    # Batch tracked paths for Git Bash's command-line limit. run_step calls
-    # this function in an if, so propagate git and gofmt errors explicitly.
-    out=$(git ls-files -z -- '*.go' | xargs -0 -n 100 gofmt -l) || return "$?"
+    # Check the files contributors can still edit, including new untracked
+    # files. Batch paths for Git Bash's command-line limit.
+    out=$(git ls-files -z --cached --others --exclude-standard -- '*.go' \
+      | existing_go_files | xargs -0 -n 100 gofmt -l --) || return "$?"
     if [ -n "$out" ]; then
       printf 'gofmt required:\n%s\n' "$out"
       return 1
