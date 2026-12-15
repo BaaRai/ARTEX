@@ -294,7 +294,7 @@ func identityJSON(body []byte) (any, bool) {
 	return value, true
 }
 
-func (t *Traffic) identityDiffTool() actool.CoreTool {
+func (t *Traffic) identityDiffTool(taskID string) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: "diff_identity",
 		Description: "Compare two already-recorded HTTP exchanges from authorization tests using different sessions. " +
@@ -322,6 +322,12 @@ func (t *Traffic) identityDiffTool() actool.CoreTool {
 			}
 			if err := json.Unmarshal(in, &args); err != nil {
 				return actool.Errorf("decode arguments: " + err.Error()), nil
+			}
+			if err := t.requireTaskExchange(args.BaselineID, taskID); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if err := t.requireTaskExchange(args.ComparisonID, taskID); err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			result, err := t.DiffIdentity(ctx, args.BaselineID, args.ComparisonID)
 			if err != nil {

@@ -2733,6 +2733,10 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 // substring. Default page size is intentionally small (3) to keep tool results
 // lightweight and capped at 10; page is 0-based (page*limit offset).
 func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([]ExchangeMeta, error) {
+	return t.queryForTask(host, contains, bodyContains, "", page, limit)
+}
+
+func (t *Traffic) queryForTask(host, contains, bodyContains, taskID string, page, limit int) ([]ExchangeMeta, error) {
 	if limit <= 0 {
 		limit = 3
 	}
@@ -2744,6 +2748,10 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 	}
 	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges WHERE 1=1`
 	args := []any{}
+	if taskID != "" {
+		q += ` AND task_id=?`
+		args = append(args, taskID)
+	}
 	if host != "" {
 		hostName, port, err := normalizeSearchHost(host)
 		if err != nil {
@@ -2850,9 +2858,19 @@ func normalizeSearchHost(raw string) (host, port string, err error) {
 	return strings.ToLower(host), port, nil
 }
 
-// Tools exposes traffic lookup to work agents so they query already-captured
-// traffic instead of re-curling the same resource (token + dedup win).
-func (t *Traffic) Tools() []actool.CoreTool {
+// Tools exposes unscoped traffic lookup to server-side callers and metadata tests.
+// Agent runs must use ToolsForTask to keep captured data in its task.
+func (t *Traffic) Tools() []actool.CoreTool { return t.tools("") }
+
+// ToolsForTask binds every agent traffic read to one capture task.
+func (t *Traffic) ToolsForTask(taskID string) []actool.CoreTool {
+	if strings.TrimSpace(taskID) == "" {
+		return nil
+	}
+	return t.tools(taskID)
+}
+
+func (t *Traffic) tools(taskID string) []actool.CoreTool {
 	allow := func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 		return permission.Allowed()
 	}
@@ -2885,7 +2903,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			if strings.TrimSpace(a.Host) == "" {
 				return actool.Errorf("host is a required parameter: specify a bare host, host:port, or full URL to avoid a full-database scan."), nil
 			}
-			rows, err := t.query(a.Host, a.Contains, a.BodyContains, a.Page, a.Limit)
+			rows, err := t.queryForTask(a.Host, a.Contains, a.BodyContains, taskID, a.Page, a.Limit)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -2922,6 +2940,9 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct{ ID string }
 			_ = json.Unmarshal(in, &a)
+			if err := t.requireTaskExchange(a.ID, taskID); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			req, resp, err := t.Get(a.ID)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -2966,6 +2987,9 @@ func (t *Traffic) Tools() []actool.CoreTool {
 				Length int64
 			}
 			_ = json.Unmarshal(in, &a)
+			if err := t.requireTaskBlob(a.Hash, taskID); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			if a.Length <= 0 || a.Length > maxBlobRead {
 				a.Length = maxBlobRead
 			}
@@ -3010,6 +3034,9 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			if strings.TrimSpace(a.ID) == "" {
 				return actool.Errorf("id is a required parameter"), nil
 			}
+			if err := t.requireTaskExchange(a.ID, taskID); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			if a.Limit <= 0 {
 				a.Limit = 20
 			}
@@ -3053,7 +3080,29 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(), t.surfaceTool()}
+	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(taskID), t.surfaceTool(taskID)}
+}
+
+func (t *Traffic) requireTaskExchange(id, taskID string) error {
+	if taskID == "" {
+		return nil
+	}
+	var found int
+	if err := t.db.QueryRow(`SELECT 1 FROM exchanges WHERE id=? AND task_id=?`, id, taskID).Scan(&found); err != nil {
+		return errors.New("traffic record is not available to this task")
+	}
+	return nil
+}
+
+func (t *Traffic) requireTaskBlob(hash, taskID string) error {
+	if taskID == "" {
+		return nil
+	}
+	var found int
+	if err := t.db.QueryRow(`SELECT 1 FROM blob_refs b JOIN exchanges e ON e.id=b.exchange_id WHERE b.hash=? AND e.task_id=? LIMIT 1`, hash, taskID).Scan(&found); err != nil {
+		return errors.New("traffic blob is not available to this task")
+	}
+	return nil
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the

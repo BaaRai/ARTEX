@@ -976,11 +976,17 @@ func encodeJSON(v any) json.RawMessage {
 // ToolAugment); the tools table then filters them per-agent binding. Currently the
 // traffic tools, gated by the global capture switch: empty when capture is off, so
 // no agent gets traffic_search/traffic_get regardless of binding.
-func (m *Manager) HostTools() []actool.CoreTool {
+func (m *Manager) HostTools(ctx context.Context) []actool.CoreTool {
 	if m.traffic == nil || !m.TrafficEnabled() {
 		return nil
 	}
-	return m.traffic.Tools()
+	// Traffic belongs to a task, not a host. A chat without task attribution
+	// cannot read the shared capture store through agent tools.
+	taskID := agent.RunInfoFrom(ctx).TaskID
+	if taskID <= 0 {
+		return nil
+	}
+	return m.traffic.ToolsForTask(strconv.FormatInt(taskID, 10))
 }
 
 func (m *Manager) Assets() *pgdb.AssetStore  { return m.assets }

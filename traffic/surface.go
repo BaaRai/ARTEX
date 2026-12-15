@@ -66,6 +66,10 @@ type surfaceAcc struct {
 // host into deduplicated (method, url_template) route summaries. Read-only:
 // sends no network requests and emits no header/parameter values.
 func (t *Traffic) Surface(ctx context.Context, host string, limit int) (SurfaceSummary, error) {
+	return t.surfaceForTask(ctx, host, limit, "")
+}
+
+func (t *Traffic) surfaceForTask(ctx context.Context, host string, limit int, taskID string) (SurfaceSummary, error) {
 	if strings.TrimSpace(host) == "" {
 		return SurfaceSummary{}, errors.New("host is required: pass a bare host, host:port, or URL")
 	}
@@ -91,6 +95,10 @@ WHERE lower(e.host) = ?`
 	// Read at most surfaceMaxBodyParse+1 bytes in SQL so oversized inline bodies
 	// are not transferred across the driver and still trip the <= limit check.
 	args := []any{surfaceMaxBodyParse + 1, hostName}
+	if taskID != "" {
+		q += ` AND e.task_id=?`
+		args = append(args, taskID)
+	}
 	if port != "" {
 		authority := net.JoinHostPort(hostName, port)
 		var prefixes []string
@@ -318,7 +326,7 @@ func sortedCappedStrings(m map[string]bool, capN int) []string {
 	return out
 }
 
-func (t *Traffic) surfaceTool() actool.CoreTool {
+func (t *Traffic) surfaceTool(taskID string) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: "traffic_surface",
 		Description: "Summarize already-recorded HTTP traffic for a host grouped by (method, url_template). " +
@@ -345,7 +353,7 @@ func (t *Traffic) surfaceTool() actool.CoreTool {
 			if err := json.Unmarshal(in, &args); err != nil {
 				return actool.Errorf("decode arguments: " + err.Error()), nil
 			}
-			summary, err := t.Surface(ctx, args.Host, args.Limit)
+			summary, err := t.surfaceForTask(ctx, args.Host, args.Limit, taskID)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
