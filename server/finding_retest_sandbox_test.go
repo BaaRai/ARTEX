@@ -330,9 +330,20 @@ func TestRetestSandboxContextRefreshesUpstream(t *testing.T) {
 	if _, err := s.m.pg.Exec("UPDATE findings SET task_id=$1 WHERE id=$2", task.ID, fid); err != nil {
 		t.Fatal(err)
 	}
+	// The hand-built retest harness lacks the at-rest sealing key that
+	// NewManager wires before anything reads a stored secret; the
+	// global_proxy settings write is sealed, so initialize it here.
+	if err := s.m.pg.InitSecrets(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.m.SetGlobalProxy("http://corp-a.example:8080"); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := s.m.SetGlobalProxy(""); err != nil {
+			t.Errorf("clear the global proxy: %v", err)
+		}
+	})
 	r, _, _, err := s.m.pg.CreateFindingRetest(t.Context(), fid, "https://retest-upstream.example")
 	if err != nil {
 		t.Fatal(err)
