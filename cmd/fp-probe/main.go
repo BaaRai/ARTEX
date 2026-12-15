@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -63,9 +64,11 @@ func main() {
 		time.Sleep(250 * time.Millisecond)
 	}
 
-	fmt.Println("\n== Request headers (observed by postman-echo.com) ==")
+	fmt.Println("\n== Request headers (observed by httpbin.org) ==")
+	// postman-echo.com normalizes Accept-Encoding down to "gzip, br" on its
+	// side, so it cannot verify the AE value; httpbin echoes it verbatim.
 	lastProfile = ""
-	resp, err := client.Get("https://postman-echo.com/headers")
+	resp, err := client.Get("https://httpbin.org/headers")
 	if err != nil {
 		fmt.Println("  error:", err)
 		return
@@ -76,16 +79,17 @@ func main() {
 	var m map[string]any
 	_ = json.Unmarshal(body, &m)
 	if headers, ok := m["headers"].(map[string]any); ok {
-		// postman-echo lowercases header names.
-		for _, k := range []string{
-			"user-agent", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
-			"priority", "accept-encoding", "accept-language", "sec-fetch-mode",
-		} {
-			if v, ok := headers[k]; ok {
-				fmt.Printf("  %-20s %v\n", k+":", v)
-			}
+		// Echo services canonicalize header-name case, so print everything
+		// the server saw instead of matching a fixed key list.
+		names := make([]string, 0, len(headers))
+		for k := range headers {
+			names = append(names, k)
 		}
-		fmt.Printf("  %-20s %s\n", "(profile):", orDash(lastProfile))
+		sort.Strings(names)
+		for _, k := range names {
+			fmt.Printf("  %-24s %v\n", k+":", headers[k])
+		}
+		fmt.Printf("  %-24s %s\n", "(profile):", orDash(lastProfile))
 	} else {
 		fmt.Printf("  unexpected response: %s\n", truncate(string(body), 200))
 	}

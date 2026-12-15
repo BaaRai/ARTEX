@@ -46,7 +46,7 @@ func TestRoundTripSendsBrowserHeaders(t *testing.T) {
 
 	want := map[string]string{
 		"User-Agent":                browsers[0].ua,
-		"Accept-Encoding":           "gzip, deflate, br",
+		"Accept-Encoding":           "gzip, deflate, br, zstd",
 		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
 		"Accept-Language":           "en-US,en;q=0.9",
 		"Upgrade-Insecure-Requests": "1",
@@ -95,6 +95,13 @@ func TestRoundTripWritesLowercaseHeaderNames(t *testing.T) {
 		conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"))
 	}()
 
+	// Pin the rotation to the chrome profile so the wire assertion below is
+	// deterministic: chrome is the profile whose Accept-Encoding differs from
+	// the rest (it carries zstd).
+	rotateMu.Lock()
+	rotateIdx = 0
+	rotateMu.Unlock()
+
 	rt := RoundTripper(nil, nil, false)
 	req, err := http.NewRequest(http.MethodGet, "http://"+ln.Addr().String()+"/", nil)
 	if err != nil {
@@ -111,7 +118,7 @@ func TestRoundTripWritesLowercaseHeaderNames(t *testing.T) {
 	// matters, so compare case-insensitively.
 	wire := strings.ToLower(raw)
 	for _, want := range []string{
-		"accept-encoding: gzip, deflate, br\r\n",
+		"accept-encoding: gzip, deflate, br, zstd\r\n",
 		"accept-language: en-US,en;q=0.9\r\n",
 		"upgrade-insecure-requests: 1\r\n",
 		"sec-fetch-site: none\r\n",

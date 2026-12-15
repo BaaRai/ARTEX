@@ -52,7 +52,7 @@ func stdlibRequestFields() []hpack.HeaderField {
 		{Name: ":authority", Value: "www.example.com"},
 		{Name: ":path", Value: "/index.html"},
 		{Name: "accept", Value: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"},
-		{Name: "accept-encoding", Value: "gzip, deflate, br"},
+		{Name: "accept-encoding", Value: "gzip, deflate, br, zstd"},
 		{Name: "accept-language", Value: "en-US,en;q=0.9"},
 		{Name: "priority", Value: "u=0, i"},
 		{Name: "sec-ch-ua", Value: `"Not?A_Brand";v="8", "Chromium";v="159", "Google Chrome";v="159"`},

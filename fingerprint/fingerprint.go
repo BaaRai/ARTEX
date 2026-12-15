@@ -69,6 +69,12 @@ type browser struct {
 	name string
 	id   utls.ClientHelloID
 	ua   string
+	// ae is the Accept-Encoding token list the family sends. Chrome added zstd
+	// in M123 (feature kZstdContentEncoding flipped to enabled by default in
+	// February 2024, net/base/features.cc), so the Chrome 131 profile sends
+	// "gzip, deflate, br, zstd"; Edge 85 (Chromium 85, pre-zstd) and the
+	// Firefox 120 / Safari 16 / iOS 14 profiles do not.
+	ae string
 	// chUa holds the Sec-CH-UA brand list. Empty means the family sends no
 	// Client Hints: Safari answers Accept-CH with per-hint values instead of
 	// the brand list, and Firefox's support is partial.
@@ -83,26 +89,26 @@ type browser struct {
 var browsers = []browser{
 	// chrome: HelloChrome_131 is pinned (not _Auto) so the ClientHello major
 	// matches the UA Chrome/131 and the sec-ch-ua v="131" brands exactly.
-	{"chrome", utls.HelloChrome_131, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+	{"chrome", utls.HelloChrome_131, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", "gzip, deflate, br, zstd",
 		`"Google Chrome";v="131", "Chromium";v="131", "Not?A_Brand";v="24"`, `"Windows"`, "?0"},
 	// firefox: uTLS's newest Firefox ClientHello is 120 (HelloFirefox_Auto), so
 	// the UA is pinned to Firefox 120 — a 133 UA over a 120 ClientHello is an
 	// obvious inconsistency a checker can spot.
-	{"firefox", utls.HelloFirefox_120, "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:120.0) Gecko/20100101 Firefox/120.0", "", "", ""},
+	{"firefox", utls.HelloFirefox_120, "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:120.0) Gecko/20100101 Firefox/120.0", "gzip, deflate, br", "", "", ""},
 	// safari: uTLS only ships one Safari ClientHello (16.0, which is also
 	// HelloSafari_Auto), so the UA is pinned to Version/16.0. The macOS UA
 	// platform token and the 605.1.15 WebKit build are the stable values Safari
 	// has carried for years.
-	{"safari", utls.HelloSafari_16_0, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15", "", "", ""},
+	{"safari", utls.HelloSafari_16_0, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15", "gzip, deflate, br", "", "", ""},
 	// edge: uTLS ships only two Edge ClientHellos — 85 (HelloEdge_Auto) and 106,
 	// the latter flagged in uTLS as "seems to be incompatible". 85 is the safe
 	// pick, so the UA and the sec-ch-ua brands are pinned to 85 to match.
-	{"edge", utls.HelloEdge_85, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/85.0.0.0 Safari/537.36 Edg/85.0.0.0",
+	{"edge", utls.HelloEdge_85, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/85.0.0.0 Safari/537.36 Edg/85.0.0.0", "gzip, deflate, br",
 		`"Microsoft Edge";v="85", "Chromium";v="85", "Not?A_Brand";v="24"`, `"Windows"`, "?0"},
 	// ios-safari: uTLS's iOS ClientHello is pinned to 14 (HelloIOS_Auto), so the
 	// UA is pinned to iOS 14.0 — an 18_2 UA over an iOS 14 ClientHello is an
 	// obvious inconsistency a checker can spot.
-	{"ios-safari", utls.HelloIOS_14, "Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.0 Mobile/15E148 Safari/604.1", "", "", ""},
+	{"ios-safari", utls.HelloIOS_14, "Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.0 Mobile/15E148 Safari/604.1", "gzip, deflate, br", "", "", ""},
 }
 
 var (
@@ -339,7 +345,7 @@ func (w *profileRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	// that one header itself and looks it up by its canonical key, so a
 	// lowercase map entry would make it fall back to the Go default.
 	r2.Header.Set("User-Agent", b.ua)
-	setLower(r2.Header, "accept-encoding", "gzip, deflate, br")
+	setLower(r2.Header, "accept-encoding", b.ae)
 	setLower(r2.Header, "accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
 	setLower(r2.Header, "accept-language", "en-US,en;q=0.9")
 	setLower(r2.Header, "upgrade-insecure-requests", "1")
