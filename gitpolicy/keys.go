@@ -81,6 +81,8 @@ var hostileKeys = []hostileKey{
 	{Section: "url", Key: "pushinsteadof", Match: matchKey},
 	{Section: "submodule", Key: "update", Match: matchKey},
 	{Section: "submodule", Key: "url", Match: matchKey, ValuePrefix: "ext::"},
+	// Any value, including empty. An empty remote proxy turns the worker proxy off.
+	{Section: "remote", Key: "proxy", Match: matchKey},
 	{Section: "remote", Key: "uploadpack", Match: matchKey},
 	{Section: "remote", Key: "receivepack", Match: matchKey},
 	{Section: "remote", Key: "vcs", Match: matchKey},

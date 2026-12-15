@@ -33,6 +33,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Security
 
+- **A per-remote proxy in repository config is removed.** `http.proxy` was already stripped, but `remote.<name>.proxy` overrides it. Any value is removed, including an empty one, which would turn the worker HTTP proxy off for that remote.
+
 - **The worker git override sets `protocol.ext.allow` to `never`, and more command keys are removed from repository config.** An empty value is not a legal allow setting: Git reports it as an unknown value when a command consults the key, which does not mean the external helper is forbidden. `gc.recentObjectsHook`, `imap.tunnel`, `guitool.<name>.cmd`, `hook.<name>.command`, `sendemail.ccCmd`, `sendemail.headerCmd`, `sendemail.toCmd` and `trailer.<alias>.command` are stripped. A submodule URL is stripped only when it uses the `ext::` helper, the same rule as a remote URL.
 
 - **Git helpers and continued config values can no longer skip the worker git wrapper.** `git-upload-pack`, `git-receive-pack` and `git-upload-archive` in the worker image point at `artex-git`, so a hard link of the real git binary is not left on `PATH`. A config value continued with a trailing backslash is joined before hostile keys are removed, so `url = ex\` / `t::/bin/sh` is treated as `ext::`. `config.worktree` is stripped even when `extensions.worktreeConfig` lives only in the common config, including a linked worktree that has no `config` file. On the host, a Python tool's `os.chdir` and `git -C` are neutralized with the script, and interactive `shell_send` text is neutralized from the session's last directory instead of only the directory where the shell was opened.

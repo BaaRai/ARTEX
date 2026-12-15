@@ -44,6 +44,12 @@ func TestHostileOverrideReadsExtURLValue(t *testing.T) {
 	if hostileOverride("submodule.x.url=https://example.com/sub.git") {
 		t.Fatal("an https submodule url was treated as hostile")
 	}
+	if !hostileOverride("remote.origin.proxy=http://127.0.0.1:9") || !hostileOverride("remote.origin.proxy=") {
+		t.Fatal("remote proxy was kept")
+	}
+	if hostileOverride("remote.origin.url=https://example.com/repo.git") {
+		t.Fatal("an https remote url was treated as hostile")
+	}
 	for _, p := range safeOverrides(NoHooksDir) {
 		if p[0] == "protocol.ext.allow" && p[1] != "never" {
 			t.Fatalf("protocol.ext.allow=%q, want never", p[1])

@@ -27,6 +27,7 @@ func TestNeutralizeConfigDropsSameLineKeysAndNamedBypasses(t *testing.T) {
 		"\texternal = /tmp/d\n" +
 		"[remote \"origin\"]\n" +
 		"\turl = ext::/bin/sh -c id\n" +
+		"\tproxy =\n" +
 		"\tfetch = +refs/heads/*:refs/remotes/origin/*\n" +
 		"[pager]\n" +
 		"\tdiff = more\n"
@@ -40,7 +41,7 @@ func TestNeutralizeConfigDropsSameLineKeysAndNamedBypasses(t *testing.T) {
 			t.Errorf("output lost %q\n%s", keep, out)
 		}
 	}
-	for _, drop := range []string{"fsmonitor", "pager = less", "smudge", "include", "/tmp/gpg", "allow = always", "textconv", "command = convert", "external", "ext::", "diff = more"} {
+	for _, drop := range []string{"fsmonitor", "pager = less", "smudge", "include", "/tmp/gpg", "allow = always", "textconv", "command = convert", "external", "ext::", "diff = more", "proxy ="} {
 		if strings.Contains(out, drop) {
 			t.Errorf("output still has %q\n%s", drop, out)
 		}
