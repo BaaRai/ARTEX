@@ -323,6 +323,31 @@ func TestTasksAreBounded(t *testing.T) {
 	}
 }
 
+// In active mode too, a service that says it is untrained decides nothing,
+// whatever numbers it returns: no call is held and no signal is raised. The
+// same numbers do both once it says it is trained.
+func TestUntrainedModelActsOnNothingInActiveMode(t *testing.T) {
+	svc := newFakeService(t)
+	svc.trained.Store(false)
+	svc.set(Score{Shift: 0.02, Uncertainty: 0.1, PNoop: 0.95}, 5)
+	rec := newRecorder(7)
+	e := testEngine(t, ModeActive, svc.URL, newClock(), rec.hooks())
+	ctx := context.Background()
+	e.process([]Exchange{exchange("510-0001", 1, "/api/me", 200, bodyA)})
+	e.process([]Exchange{exchange("510-0002", 1, "/api/me", 200, bodyB)})
+	adv, ok := e.Advise(ctx, testCall("/api/me"))
+	if got := rec.stored(e, 1).Counters; ok || adv.Hold || rec.count() != 0 || got.Advised != 0 || got.PrunedNoop != 0 || got.Surprises != 0 {
+		t.Fatalf("untrained: advice ok=%v %+v, signals=%d, counts=%+v", ok, adv, rec.count(), got)
+	}
+
+	svc.trained.Store(true)
+	e.process([]Exchange{exchange("510-0003", 2, "/api/me", 200, bodyA)})
+	e.process([]Exchange{exchange("510-0004", 2, "/api/me", 200, bodyB)})
+	if adv, ok := e.Advise(ctx, testCall("/api/me")); !ok || !adv.Hold || rec.count() != 1 {
+		t.Fatalf("trained, the same numbers: advice ok=%v %+v, signals=%d, want a held call and one signal", ok, adv, rec.count())
+	}
+}
+
 // A save the store refuses loses nothing: the counts go back to the engine,
 // join what was read while the store was failing, and the next save stores
 // all of it once.
