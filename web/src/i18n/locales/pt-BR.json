@@ -2952,5 +2952,6 @@
   "Output limit: {tokens}": "Limite de saída: {tokens}",
   "Use {size} ({source})": "Usar {size} ({source})",
   "Base URL (required)": "URL base (obrigatória)",
-  "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "Informe a URL base compatível com a OpenAI do provedor ou gateway, geralmente terminada em /v1."
+  "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "Informe a URL base compatível com a OpenAI do provedor ou gateway, geralmente terminada em /v1.",
+  "Use {url}": "Usar {url}"
 }

@@ -2952,5 +2952,6 @@
   "Output limit: {tokens}": "輸出上限：{tokens}",
   "Use {size} ({source})": "使用 {size}（{source}）",
   "Base URL (required)": "基礎 URL（必填）",
-  "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "請輸入供應商或閘道提供的相容於 OpenAI 的基礎 URL，通常以 /v1 結尾。"
+  "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "請輸入供應商或閘道提供的相容於 OpenAI 的基礎 URL，通常以 /v1 結尾。",
+  "Use {url}": "使用 {url}"
 }

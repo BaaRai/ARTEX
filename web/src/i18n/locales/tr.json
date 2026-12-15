@@ -2952,5 +2952,6 @@
   "Output limit: {tokens}": "Çıktı sınırı: {tokens}",
   "Use {size} ({source})": "{size} kullan ({source})",
   "Base URL (required)": "Temel URL (zorunlu)",
-  "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "Sağlayıcınızın veya ağ geçidinizin genellikle /v1 ile biten OpenAI uyumlu temel URL’sini girin."
+  "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "Sağlayıcınızın veya ağ geçidinizin genellikle /v1 ile biten OpenAI uyumlu temel URL’sini girin.",
+  "Use {url}": "{url} kullan"
 }

@@ -1,4 +1,4 @@
-import { catalogNeedsBaseUrl, MODEL_CATALOG, profileWindow } from "./model-catalog.ts";
+import { catalogNeedsBaseUrl, MODEL_CATALOG, profileWindow, suggestedBaseUrlFor } from "./model-catalog.ts";
 import { createProfileSheetState, profileAffinityModes, profileSheetReducer } from "./profile-sheet.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -83,6 +83,28 @@ test("catalog selection leaves an existing key, format and route alone", () => {
     const next = reduce([pick], current);
     assert.equal(catalogNeedsBaseUrl(next.form), patch.format !== "ollama");
     for (const field of ["format", "apiKey", "baseUrl"]) assert.equal(next.form[field], current.form[field]);
+  }
+});
+
+test("compatible catalog presets offer an optional official base URL only when baseUrl is empty", () => {
+  for (const model of MODEL_CATALOG) {
+    const state = reduce([{ ...pick, preset: model }]);
+    assert.equal(state.form.baseUrl, "");
+    const suggested = suggestedBaseUrlFor(state.form);
+    if (model.format === "compatible") {
+      assert.ok(suggested?.startsWith("https://"), `missing suggestedBaseUrl for ${model.id}`);
+      const applied = reduce([{ type: "formFieldChanged", patch: { baseUrl: suggested } }], state);
+      assert.equal(applied.form.baseUrl, suggested);
+      assert.equal(suggestedBaseUrlFor(applied.form), undefined);
+    } else {
+      assert.equal(suggested, undefined);
+    }
+  }
+  const deepseek = reduce([pick]);
+  assert.equal(suggestedBaseUrlFor(deepseek.form), "https://api.deepseek.com/v1");
+  for (const format of ["ollama", "bedrock-gateway", "anthropic", "openai-responses"]) {
+    const switched = reduce([{ type: "formFieldChanged", patch: { format } }], deepseek);
+    assert.equal(suggestedBaseUrlFor(switched.form), undefined);
   }
 });
 
