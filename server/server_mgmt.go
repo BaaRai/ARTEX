@@ -553,12 +553,7 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 	// web search). Rebuild them even when no global profile is configured.
 	s.invalidateTaskAgents()
 	// rebuild the live agents so the new max_turns/run_seconds/binding apply without a restart.
-	s.cfgMu.Lock()
-	cfg, on := s.llmCfg, s.llmOn
-	s.cfgMu.Unlock()
-	if on {
-		_ = s.applyLLM(cfg)
-	}
+	_, _, _ = s.reloadLLM(s.currentLLMConfig)
 	resp := map[string]any{"ok": true}
 	if req.MaxTurns != nil {
 		resp["max_turns"] = *req.MaxTurns
@@ -2159,15 +2154,16 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	// would get wrong — legacy/partial clients that never send it stay streaming.
 	var body struct {
 		db.LLMProfile
-		SessionHeaderKey    *string `json:"session_header_key"`
-		SessionHeaderMode   *string `json:"session_header_mode"`
-		SessionRecoveryMode *string `json:"session_recovery_mode"`
-		PromptCacheKeyMode  *string `json:"prompt_cache_key_mode"`
-		APIKey              string  `json:"api_key"`
-		CustomHeaders       string  `json:"custom_headers"`
-		ClearCustomHeaders  bool    `json:"clear_custom_headers"`
-		Streaming           *bool   `json:"streaming"`
-		ExtraBody           *string `json:"extra_body"`
+		SessionHeaderKey      *string `json:"session_header_key"`
+		SessionHeaderMode     *string `json:"session_header_mode"`
+		SessionRecoveryMode   *string `json:"session_recovery_mode"`
+		PromptCacheKeyMode    *string `json:"prompt_cache_key_mode"`
+		APIKey                string  `json:"api_key"`
+		CustomHeaders         string  `json:"custom_headers"`
+		ClearCustomHeaders    bool    `json:"clear_custom_headers"`
+		Streaming             *bool   `json:"streaming"`
+		ExtraBody             *string `json:"extra_body"`
+		RequestTimeoutSeconds *int    `json:"request_timeout_seconds"`
 		// Prices shadow the embedded fields so an omitted one keeps the stored
 		// value instead of resetting it to 0 (every save rewrites all four).
 		PriceInputPerM      *float64 `json:"price_input_per_m"`
@@ -2256,6 +2252,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		p.ClearCustomHeaders = true
 	}
 	p.Streaming = body.Streaming == nil || *body.Streaming
+	p.KeepRequestTimeout = body.RequestTimeoutSeconds == nil
+	if body.RequestTimeoutSeconds != nil {
+		p.RequestTimeoutSeconds = *body.RequestTimeoutSeconds
+	}
 	// Output cap: negative values are meaningless, clamp to zero (= do not send the
 	// field). The field-name switch only matters for Chat Completions — anthropic and
 	// openai-responses hard-code their field names; storing it would only mislead later readers, so it is cleared for any non-openai format. Unknown values are cleared too, to avoid throwing DB CHECK errors at the user.
@@ -2322,15 +2322,20 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	// Editing a profile rebuilds any task pinned to it on its next round. Reapply
-	// the active profile too: the global fallback and explicit task chains must
-	// repopulate the same provider-cache entry and therefore share one limiter.
-	s.invalidateProfileAgents()
-	// Hot-apply. Not just when the ACTIVE profile changed: with failover on, any
-	// profile's key/model/priority/pool_exclude edit reshapes the chain, so the
-	// engine's provider has to be rebuilt either way.
-	s.reapplyActiveProfile()
-	writeJSON(w, 200, map[string]any{"id": id})
+	// Even a standby edit can change the active failover chain.
+	writeJSON(w, 200, map[string]any{
+		"id":                      id,
+		"request_timeout_seconds": p.RequestTimeoutSeconds,
+		"active_profile_reload":   s.reapplyActiveProfile(),
+	})
+}
+
+// A retry must not resubmit an old draft or change which profile is active.
+func (s *Server) pgReloadActiveProfile(w http.ResponseWriter, r *http.Request) {
+	if s.pg(w) == nil {
+		return
+	}
+	writeJSON(w, 200, map[string]any{"active_profile_reload": s.reapplyActiveProfile()})
 }
 
 // pgGetLLMRetryPolicy returns the global retry policy (per-layer counts +
@@ -2432,9 +2437,7 @@ func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.invalidateProfileAgents() // active change may affect pinned-task fallbacks
-	s.reapplyActiveProfile()    // switch the running engine to the newly activated profile
-	writeJSON(w, 200, map[string]any{"ok": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "active_profile_reload": s.reapplyActiveProfile()})
 }
 
 // pgLLMPoolStatus reports the failover ("round-robin") switches, the resolved chain order
@@ -2857,7 +2860,9 @@ func (s *Server) guardModelConfig(cfg agent.Config) agent.Config {
 	if u, err := url.Parse(proxy); proxy != "" && err == nil && (u.Scheme == "http" || u.Scheme == "https") {
 		proxyURL = u
 	}
-	cfg.HTTPTransport = &guardedModelTransport{guard: guard, base: s.modelTransport(guard, proxyURL), proxy: proxy, checkURL: checkURL}
+	transport := s.modelTransport(guard, proxyURL)
+	transport.ResponseHeaderTimeout, _ = cfg.ResponseTimeouts()
+	cfg.HTTPTransport = &guardedModelTransport{guard: guard, base: transport, proxy: proxy, checkURL: checkURL}
 	cfg.RedirectPolicy = sameOriginModelRedirects{guard: guard}
 	return cfg
 }

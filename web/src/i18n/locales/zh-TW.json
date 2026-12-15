@@ -505,7 +505,6 @@
   "Cleared egress proxy (direct connection)": "已清除出口代理（改為直連）",
   "Cleared global proxy (direct connection)": "已清除全域性代理（改為直連）",
   "Cleared; the built-in default will be used": "已清空，將使用內建預設",
-  "Click save after editing; saving the active profile takes effect immediately for all agents.": "修改後點選儲存；啟用配置儲存後對全部 Agent 立即生效。",
   "client -> server": "客戶端 → 服務端",
   "Close": "關閉",
   "Close an interactive session": "關閉互動會話",
@@ -2047,7 +2046,6 @@
   "Saved web search config": "已儲存網路搜尋配置",
   "Saved; {count} invalid lines": "已儲存；{count} 行無效",
   "Saved; takes effect immediately (calls already in flight still use the old parameters)": "已儲存，即時生效（正在跑的這一輪呼叫仍用舊引數）",
-  "Saved; the active profile takes effect immediately, no restart needed": "已儲存，啟用配置即時生效，無需重啟",
   "Saving": "儲存中",
   "Saving replaces all existing scopes. ICP matches assets exactly; company keywords only serve as agent hints.": "編輯後將替換全部現有範圍。ICP 精確匹配資產，企業關鍵詞僅作為 Agent 提示。",
   "Saving...": "儲存中...",
@@ -3002,5 +3000,16 @@
   "Traffic IDs": "流量 ID",
   "Fact IDs": "事實 ID",
   "View the full value in Raw.": "切換至原始檢視以查看完整內容。",
-  "PoE L{level}": "PoE 等級 {level}"
+  "PoE L{level}": "PoE 等級 {level}",
+  "Request timeout (seconds)": "請求逾時（秒）",
+  "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.": "填 0 沿用伺服器的回應標頭和閒置讀取逾時設定。填正數可分別限制這兩段等候時間，例如填 600 表示各 10 分鐘。填 -1 停用兩項逾時限制。測試連線另有 30 秒上限。",
+  "Draft connection succeeded \u00b7 {latency}ms \u00b7 {model}": "草稿設定連線成功 · {latency} 毫秒 · {model}",
+  "Profile saved. The timeout was updated in another session.": "設定已儲存，逾時時間沿用其他工作階段更新後的值。",
+  "Test saved profile": "測試已儲存的設定",
+  "Connected, but the server did not confirm the timeout used for this test.": "已連線，但伺服器未確認本次測試使用的逾時設定。",
+  "Profile saved, but the server did not confirm the timeout. Check the server version and save the timeout again.": "模型設定已儲存，但伺服器未確認逾時設定。請檢查伺服器版本後重新儲存逾時設定。",
+  "Saving reloads the active profile for new requests.": "儲存時會為後續請求重新載入目前啟用的設定。",
+  "Profile saved, but the active profile could not be reloaded.": "設定已儲存，但無法重新載入目前啟用的設定。",
+  "Active profile reloaded.": "已重新載入目前啟用的設定。",
+  "No active profile.": "目前沒有啟用的設定。"
 }
