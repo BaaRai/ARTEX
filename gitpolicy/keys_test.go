@@ -47,6 +47,9 @@ func TestHostileOverrideReadsExtURLValue(t *testing.T) {
 	if !hostileOverride("remote.origin.proxy=http://127.0.0.1:9") || !hostileOverride("remote.origin.proxy=") {
 		t.Fatal("remote proxy was kept")
 	}
+	if !hostileOverride("http.sslVerify=false") || !hostileOverride("http.https://weak.example.sslVerify=false") {
+		t.Fatal("http.sslVerify was kept")
+	}
 	if hostileOverride("remote.origin.url=https://example.com/repo.git") {
 		t.Fatal("an https remote url was treated as hostile")
 	}

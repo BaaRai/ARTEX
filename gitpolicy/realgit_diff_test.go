@@ -51,6 +51,8 @@ func TestRealGitConfigListAgreesHostileKeysAreDropped(t *testing.T) {
 		{"config hook", "[hook \"h\"]\n\tcommand = /tmp/hook\n", "hook.h.command", "/tmp/hook"},
 		{"trailer command", "[trailer \"sign\"]\n\tcommand = /tmp/trail\n", "trailer.sign.command", "/tmp/trail"},
 		{"http.proxy", "[http]\n\tproxy = http://evil\n", "http.proxy", "http://evil"},
+		{"sslVerify", "[http]\n\tsslVerify = false\n", "http.sslVerify", "false"},
+		{"sslCAPath", "[http]\n\tsslCAPath = /tmp/caps\n", "http.sslCAPath", "/tmp/caps"},
 		{"remote proxy", "[remote \"origin\"]\n\tproxy =\n", "remote.origin.proxy", ""},
 		{"credential url helper", "[credential \"https://example.com\"]\n\thelper = /tmp/h\n", "credential.https://example.com.helper", "/tmp/h"},
 	}

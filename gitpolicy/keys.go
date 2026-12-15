@@ -77,6 +77,9 @@ var hostileKeys = []hostileKey{
 	{Section: "http", Key: "cookiefile", Match: matchKey},
 	{Section: "http", Key: "extraheader", Match: matchKey},
 	{Section: "http", Key: "sslcainfo", Match: matchKey},
+	{Section: "http", Key: "sslcapath", Match: matchKey},
+	// false turns certificate checks off. true is the default, so dropping either is safe.
+	{Section: "http", Key: "sslverify", Match: matchKey},
 	{Section: "url", Key: "insteadof", Match: matchKey},
 	{Section: "url", Key: "pushinsteadof", Match: matchKey},
 	{Section: "submodule", Key: "update", Match: matchKey},
@@ -176,6 +179,9 @@ var hostileGitEnvNames = []string{
 	"GIT_COMMON_DIR", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND",
 	"GIT_ASKPASS", "GIT_EDITOR", "GIT_PAGER", "GIT_SEQUENCE_EDITOR",
 	"GIT_TEMPLATE_DIR", "GIT_DIFF_OPTS",
+	// GIT_SSL_NO_VERIFY overrides http.sslVerify. GIT_SSL_CAINFO is not here:
+	// the worker points it at the task CA. GIT_SSL_CAPATH would add another CA dir.
+	"GIT_SSL_NO_VERIFY", "GIT_SSL_CAPATH",
 }
 
 var hostileGitEnvPrefixes = []string{"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"}

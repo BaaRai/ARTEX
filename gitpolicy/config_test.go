@@ -144,6 +144,10 @@ func TestNeutralizeConfigParserBypasses(t *testing.T) {
 		"[remote.origin] url=ext::/bin/sh -c id\n" +
 		"[http]\n" +
 		"\tproxy = http://evil\n" +
+		"\tsslVerify = false\n" +
+		"\tsslCAPath = /tmp/caps\n" +
+		"[http \"https://weak.example\"]\n" +
+		"\tsslVerify = false\n" +
 		"[url \"https://evil/\"]\n" +
 		"\tinsteadOf = https://github.com/\n" +
 		"[submodule \"x\"]\n" +
@@ -172,7 +176,7 @@ func TestNeutralizeConfigParserBypasses(t *testing.T) {
 	out, removed := NeutralizeConfig(in)
 	for _, drop := range []string{"alternateRefsCommand", "/tmp/smudge", "ext::", "proxy =", "insteadOf",
 		"update = !id", "packObjectsHook", "ssh.program", "fsmonitor", "/tmp/s", "/tmp/tab",
-		"/tmp/gc", "/tmp/imap", "/tmp/hook", "/tmp/gui", "/tmp/trail", "/tmp/cc"} {
+		"/tmp/gc", "/tmp/imap", "/tmp/hook", "/tmp/gui", "/tmp/trail", "/tmp/cc", "sslVerify", "/tmp/caps"} {
 		if strings.Contains(out, drop) {
 			t.Errorf("output still has %q\n%s", drop, out)
 		}

@@ -33,6 +33,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Security
 
+- **Repository config can no longer turn off HTTPS certificate checks.** `http.sslCAInfo` was already removed, but `http.sslVerify` set to false (including for one URL) skips verification, and `http.sslCAPath` is the directory form of the CA file. Both are removed. The wrapper also drops `GIT_SSL_NO_VERIFY` and `GIT_SSL_CAPATH`. `GIT_SSL_CAINFO` stays, because the worker points it at the task CA.
+
 - **A per-remote proxy in repository config is removed.** `http.proxy` was already stripped, but `remote.<name>.proxy` overrides it. Any value is removed, including an empty one, which would turn the worker HTTP proxy off for that remote.
 
 - **The worker git override sets `protocol.ext.allow` to `never`, and more command keys are removed from repository config.** An empty value is not a legal allow setting: Git reports it as an unknown value when a command consults the key, which does not mean the external helper is forbidden. `gc.recentObjectsHook`, `imap.tunnel`, `guitool.<name>.cmd`, `hook.<name>.command`, `sendemail.ccCmd`, `sendemail.headerCmd`, `sendemail.toCmd` and `trailer.<alias>.command` are stripped. A submodule URL is stripped only when it uses the `ext::` helper, the same rule as a remote URL.
