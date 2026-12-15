@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -392,5 +393,48 @@ func TestKubeWorkerPythonBytecodeEnvAndPycacheMounts(t *testing.T) {
 	}
 	if _, ok := mounts["/usr/local/lib/artex-pycache"]; ok {
 		t.Error("the whole pycache prefix is writable")
+	}
+}
+
+// TestKubeUpstreamUnreachableRejected: a global_proxy whose literal IP lies
+// in a range the per-task egress NetworkPolicy never opens (default-denied,
+// operator-added ProxyDeniedCIDRs) is unreachable from the proxy pod by
+// construction; the task would only learn later as unexplained upstream
+// failures. Fail at task creation with a message that explains the policy
+// shape, and never echo the upstream credentials in it. Hostnamed upstreams
+// pass: their reachability is decided at dial time and audited there.
+func TestKubeUpstreamUnreachableRejected(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) {
+		c.ProxyDeniedCIDRs = append(c.ProxyDeniedCIDRs, "214.0.0.0/8")
+	})
+	ctx := context.Background()
+	reach := []string{"", "http://203.0.113.10:3128", "socks5://proxy.corp.example:1080", "http://[2001:db8::5]:3128"}
+	for i, up := range reach {
+		req := execReq("true")
+		req.EgressUpstream = up
+		if _, err := b.Exec(ctx, fmt.Sprintf("t-up-ok-%d", i), req); err != nil {
+			t.Fatalf("reachable upstream %q rejected: %v", up, err)
+		}
+	}
+	cases := []string{
+		"http://admin:***@10.40.0.5:3128",
+		"http://192.168.1.7:8080",
+		"socks5://100.79.1.1:1080",
+		"http://214.1.2.3:3128",
+	}
+	for i, up := range cases {
+		req := execReq("true")
+		req.EgressUpstream = up
+		_, err := b.Exec(ctx, fmt.Sprintf("t-up-bad-%d", i), req)
+		if err == nil {
+			t.Fatalf("unreachable upstream %q accepted", up)
+		}
+		if !strings.Contains(err.Error(), "NetworkPolicy") {
+			t.Fatalf("error must explain the NetworkPolicy shape: %v", err)
+		}
+		if strings.Contains(err.Error(), "sup3rs3cret") {
+			t.Fatalf("error leaks upstream credentials: %v", err)
+		}
 	}
 }

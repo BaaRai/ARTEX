@@ -146,6 +146,43 @@ var DefaultProxyDeniedCIDRs = []string{
 	"224.0.0.0/4", "240.0.0.0/4",
 }
 
+// validateKubeUpstream rejects an upstream proxy whose literal IP the
+// task's egress NetworkPolicy can never reach: the policy opens cluster
+// DNS, public space minus the default-denied and operator-added prefixes,
+// and the task scope blocks, so an upstream inside those denied ranges is
+// unreachable by construction and would only surface later as upstream
+// failures inside an otherwise healthy task. Failing at task creation with
+// the reason is the fail-closed choice; opening a narrow /32 exception for
+// it would require widening the Helm chart's admission policy, a product
+// decision beyond this check. A hostname is accepted: its reachability is
+// decided when the proxy dials it, and the audit names the failure there.
+// The error never carries upstream credentials.
+func validateKubeUpstream(raw string, denied []string, never []netip.Prefix) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := ParseUpstreamProxy(raw)
+	if err != nil {
+		return fmt.Errorf("egress upstream: %w", err)
+	}
+	addr, err := netip.ParseAddr(u.Hostname())
+	if err != nil {
+		return nil // name: decided at dial time
+	}
+	addr = addr.Unmap()
+	for _, d := range append(append([]string{}, DefaultProxyDeniedCIDRs...), denied...) {
+		if p, err := netip.ParsePrefix(d); err == nil && p.Contains(addr) {
+			return fmt.Errorf("egress upstream %s: the per-task egress NetworkPolicy never opens a path to %s (denied range %s); host global_proxy outside the denied ranges, or open a cluster-level exception for it", UpstreamLabel(u), addr, p)
+		}
+	}
+	for _, p := range never {
+		if p.Contains(addr) {
+			return fmt.Errorf("egress upstream %s: the per-task egress NetworkPolicy never opens a path to %s (cluster range %s); host global_proxy outside the cluster ranges, or open a cluster-level exception for it", UpstreamLabel(u), addr, p)
+		}
+	}
+	return nil
+}
+
 // kubeProbePublicAddr is dialled from the worker to prove it has no direct egress.
 // A deny probe passes only when it prints kubeProbeBlocked.
 const (
@@ -1053,6 +1090,9 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		kt = &cp
 	}
 	kt.upstream = strings.TrimSpace(upstream)
+	if err := validateKubeUpstream(kt.upstream, b.cfg.ProxyDeniedCIDRs, b.never); err != nil {
+		return nil, err
+	}
 	sh := sha256Hex(scopeFingerprint(scopeDomains, scopeCIDRs, denyRules, kt.upstream))
 	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
 	workerOK := false
