@@ -43,6 +43,7 @@ const EndReasonBudget = "budget"
 const (
 	MaxCoverageSurface  = 200
 	MaxCoverageRiskArea = 64
+	MaxCoverageVector   = 64
 	MaxCoverageEvidence = 500
 	MaxCoverageReason   = 500
 	// MaxCoverageRowsPerTask caps the current rows of one task: a new key beyond
@@ -60,10 +61,13 @@ func ValidCoverageOutcome(o string) bool {
 	return false
 }
 
-// CoverageEntry is one agent_reported row: surface + risk_area + outcome + evidence + reason.
+// CoverageEntry is one agent_reported row: surface + risk_area + vector + outcome + evidence + reason.
+// Vector is the entry vector for a surface (for example http, deeplink or
+// exported_activity); it is empty for the historical single-vector web cells.
 type CoverageEntry struct {
 	Surface   string    `json:"surface"`
 	RiskArea  string    `json:"risk_area"`
+	Vector    string    `json:"vector,omitempty"`
 	Actor     string    `json:"actor,omitempty"`
 	Outcome   string    `json:"outcome"`
 	Evidence  string    `json:"evidence"`
@@ -79,13 +83,20 @@ type CoverageGap struct {
 	Kind     string `json:"kind"`
 	Surface  string `json:"surface,omitempty"`
 	RiskArea string `json:"risk_area"`
+	Vector   string `json:"vector,omitempty"`
 }
 
 func (g CoverageGap) String() string {
+	var base string
 	if g.Surface == "" {
-		return g.Kind + " " + g.RiskArea
+		base = g.Kind + " " + g.RiskArea
+	} else {
+		base = g.Kind + " " + g.Surface + " " + g.RiskArea
 	}
-	return g.Kind + " " + g.Surface + " " + g.RiskArea
+	if g.Vector != "" {
+		base += " [vector=" + g.Vector + "]"
+	}
+	return base
 }
 
 // CoverageCompleteness says whether the run ended as a complete scan. Caveat is
@@ -107,6 +118,10 @@ type CoverageLedger struct {
 
 func normRiskArea(s string) string { return strings.ToLower(NormalizeCoverageField(s)) }
 
+// normCoverageVector folds an entry vector to one lower-case line so the same
+// vector written by two paths matches the seeded frontier cell.
+func normCoverageVector(s string) string { return strings.ToLower(NormalizeCoverageField(s)) }
+
 // NormalizeCoverageField folds an agent-reported ledger field to one line: every
 // control character (C0, DEL, C1) and the Unicode line/paragraph separators become
 // a space, runs of whitespace collapse to one space, and the ends are trimmed. The
@@ -125,6 +140,7 @@ func NormalizeCoverageField(s string) string {
 // them: required fields, the outcome and the length limits.
 func normalizeCoverageEntry(e CoverageEntry) (CoverageEntry, error) {
 	e.Surface, e.RiskArea = NormalizeCoverageField(e.Surface), normRiskArea(e.RiskArea)
+	e.Vector = normCoverageVector(e.Vector)
 	e.Evidence, e.Reason = NormalizeCoverageField(e.Evidence), NormalizeCoverageField(e.Reason)
 	actor, err := normCoverageActor(e.Actor)
 	if err != nil {
@@ -141,6 +157,7 @@ func normalizeCoverageEntry(e CoverageEntry) (CoverageEntry, error) {
 		name, v string
 		max     int
 	}{{"surface", e.Surface, MaxCoverageSurface}, {"risk_area", e.RiskArea, MaxCoverageRiskArea},
+		{"vector", e.Vector, MaxCoverageVector},
 		{"evidence", e.Evidence, MaxCoverageEvidence}, {"reason", e.Reason, MaxCoverageReason}} {
 		if utf8.RuneCountInString(f.v) > f.max {
 			return e, fmt.Errorf("%s too long (max %d)", f.name, f.max)
@@ -171,21 +188,21 @@ func (s *AssetStore) RecordCoverage(taskID int64, e CoverageEntry) error {
 	}
 	var exists bool
 	var current int
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM coverage_ledger WHERE task_id=$1 AND surface=$2 AND risk_area=$3),
-  (SELECT COUNT(*) FROM coverage_ledger WHERE task_id=$1)`, taskID, e.Surface, e.RiskArea).Scan(&exists, &current); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM coverage_ledger WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND vector=$4),
+  (SELECT COUNT(*) FROM coverage_ledger WHERE task_id=$1)`, taskID, e.Surface, e.RiskArea, e.Vector).Scan(&exists, &current); err != nil {
 		return err
 	}
 	if !exists && current >= MaxCoverageRowsPerTask {
 		return fmt.Errorf("coverage ledger full for this task (max %d entries): update an existing surface and risk_area instead", MaxCoverageRowsPerTask)
 	}
-	args := []any{taskID, e.Surface, e.RiskArea, e.Actor, e.Outcome, e.Evidence, e.Reason, e.Worker, nullID(e.IntentID)}
-	if _, err := tx.Exec(`INSERT INTO coverage_ledger_history(task_id, surface, risk_area, actor, outcome, evidence, reason, worker, intent_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, args...); err != nil {
+	args := []any{taskID, e.Surface, e.RiskArea, e.Actor, e.Vector, e.Outcome, e.Evidence, e.Reason, e.Worker, nullID(e.IntentID)}
+	if _, err := tx.Exec(`INSERT INTO coverage_ledger_history(task_id, surface, risk_area, actor, vector, outcome, evidence, reason, worker, intent_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, args...); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO coverage_ledger(task_id, surface, risk_area, actor, outcome, evidence, reason, worker, intent_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-ON CONFLICT (task_id, surface, risk_area) DO UPDATE SET actor=EXCLUDED.actor, outcome=EXCLUDED.outcome, evidence=EXCLUDED.evidence,
+	if _, err := tx.Exec(`INSERT INTO coverage_ledger(task_id, surface, risk_area, actor, vector, outcome, evidence, reason, worker, intent_id)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+ON CONFLICT (task_id, surface, risk_area, vector) DO UPDATE SET actor=EXCLUDED.actor, outcome=EXCLUDED.outcome, evidence=EXCLUDED.evidence,
   reason=EXCLUDED.reason, worker=EXCLUDED.worker, intent_id=EXCLUDED.intent_id, updated_at=now()`, args...); err != nil {
 		return err
 	}
@@ -213,15 +230,15 @@ func (s *AssetStore) CoverageEntryCount(taskID int64) (int, error) {
 // classes (goal vulnclass), the findings per class and the task's end state.
 func (s *AssetStore) CoverageLedger(taskID int64) (*CoverageLedger, error) {
 	var entries []CoverageEntry
-	rows, err := s.db.Query(`SELECT surface, risk_area, COALESCE(actor,''), outcome, evidence, reason, worker, COALESCE(intent_id,0), updated_at
-FROM coverage_ledger WHERE task_id=$1 ORDER BY risk_area, surface`, taskID)
+	rows, err := s.db.Query(`SELECT surface, risk_area, COALESCE(vector,''), COALESCE(actor,''), outcome, evidence, reason, worker, COALESCE(intent_id,0), updated_at
+FROM coverage_ledger WHERE task_id=$1 ORDER BY risk_area, surface, vector`, taskID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var e CoverageEntry
-		if err := rows.Scan(&e.Surface, &e.RiskArea, &e.Actor, &e.Outcome, &e.Evidence, &e.Reason, &e.Worker, &e.IntentID, &e.UpdatedAt); err != nil {
+		if err := rows.Scan(&e.Surface, &e.RiskArea, &e.Vector, &e.Actor, &e.Outcome, &e.Evidence, &e.Reason, &e.Worker, &e.IntentID, &e.UpdatedAt); err != nil {
 			return nil, err
 		}
 		entries = append(entries, e)
@@ -297,11 +314,11 @@ func BuildCoverageLedger(entries []CoverageEntry, mandatory []string, c Coverage
 		seen[normRiskArea(e.RiskArea)] = true
 		switch {
 		case e.Outcome == OutcomeNeedsFollowUp:
-			l.Gaps = append(l.Gaps, CoverageGap{GapNeedsFollowUp, e.Surface, e.RiskArea})
+			l.Gaps = append(l.Gaps, CoverageGap{Kind: GapNeedsFollowUp, Surface: e.Surface, RiskArea: e.RiskArea, Vector: e.Vector})
 		case e.Outcome == OutcomeNoIssueFound && strings.TrimSpace(e.Evidence) == "":
-			l.Gaps = append(l.Gaps, CoverageGap{GapMissingEvidence, e.Surface, e.RiskArea})
+			l.Gaps = append(l.Gaps, CoverageGap{Kind: GapMissingEvidence, Surface: e.Surface, RiskArea: e.RiskArea, Vector: e.Vector})
 		case (e.Outcome == OutcomeRuledOut || e.Outcome == OutcomeNotApplicable) && strings.TrimSpace(e.Reason) == "":
-			l.Gaps = append(l.Gaps, CoverageGap{GapMissingReason, e.Surface, e.RiskArea})
+			l.Gaps = append(l.Gaps, CoverageGap{Kind: GapMissingReason, Surface: e.Surface, RiskArea: e.RiskArea, Vector: e.Vector})
 		}
 	}
 	classes := map[string]bool{}

@@ -63,7 +63,7 @@ func (f *captureDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/artex-task-"):
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"Internal": true,
-			"Labels":   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: strings.TrimPrefix(p, "/networks/artex-task-")},
+			"Driver":   "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: strings.TrimPrefix(p, "/networks/artex-task-")},
 		})
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})

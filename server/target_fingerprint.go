@@ -13,8 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 var (
@@ -120,18 +122,39 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	reqCtx = intercept.WithTargetScope(reqCtx, t.targetScope(intercept.DefaultTargetWaitBound))
-	if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", rawURL); res.Code != "" {
-		return nil, 0, fmt.Errorf("target_fingerprint gated (%s): %s", res.Code, res.Reason)
-	}
 
 	rootHost := strings.ToLower(u.Hostname())
 	cleanRoot := *u
 	cleanRoot.User = nil
 	sanitizedURL := cleanRoot.String()
 
+	var sandboxPolicy *sandbox.EgressPolicy
+	if agent.SandboxRequired() {
+		if _, ok := agent.SandboxRunInfoFromContext(reqCtx); !ok {
+			if s.m != nil && s.m.pg != nil {
+				info, infoErr := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, t.ID)
+				if infoErr != nil {
+					return nil, 0, fmt.Errorf("sandbox target_fingerprint blocked: %w", infoErr)
+				}
+				reqCtx = agent.WithSandboxRunInfo(reqCtx, info)
+			}
+		}
+		sandboxPolicy = agent.SandboxEgressPolicy(reqCtx)
+		if sandboxPolicy == nil {
+			return nil, 0, fmt.Errorf("sandbox target_fingerprint blocked: missing task egress policy")
+		}
+		if err := sandboxPolicy.CheckURL(reqCtx, sanitizedURL); err != nil {
+			return nil, 0, fmt.Errorf("sandbox target_fingerprint blocked: %w", err)
+		}
+	}
+
+	if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", rawURL); res.Code != "" {
+		return nil, 0, fmt.Errorf("target_fingerprint gated (%s): %s", res.Code, res.Reason)
+	}
+
 	var redirects []string
 	var crossHostRedirect string
-	transport := fingerprintTransport()
+	transport := fingerprintTransport(sandboxPolicy)
 	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Transport: transport,
@@ -151,6 +174,11 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 				return http.ErrUseLastResponse
 			}
 			redirects = append(redirects, req.URL.String())
+			if sandboxPolicy != nil {
+				if err := sandboxPolicy.CheckURL(reqCtx, req.URL.String()); err != nil {
+					return fmt.Errorf("sandbox target_fingerprint blocked redirect: %w", err)
+				}
+			}
 			if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", req.URL.String()); res.Code != "" {
 				return fmt.Errorf("redirect gated: %s", res.Reason)
 			}
@@ -321,17 +349,23 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 // pinned dialer: in a gated scope every connection (the goal URL, a redirect
 // hop, a probe path) resolves the name again at the dial and goes only to the
 // addresses a pin covers, so a name that answers another address after the
-// gate check (loopback, private, instance metadata) is not reached. The
-// fingerprint always runs with the task's scope on its context; a scope lost
-// on the way fails the dial closed.
-func fingerprintTransport() *http.Transport {
+// gate check (loopback, private, instance metadata) is not reached. When a
+// sandbox egress policy is active (ARTEX_SANDBOX=required), every dial is also
+// resolved, validated and pinned against that policy first, even when the
+// target gate is off. The fingerprint always runs with the task's scope on its
+// context; a scope lost on the way fails the dial closed.
+func fingerprintTransport(policy *sandbox.EgressPolicy) *http.Transport {
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		base = &http.Transport{}
 	}
 	tr := base.Clone()
 	tr.Proxy = nil
-	tr.DialContext = intercept.PinnedDialer("target_fingerprint", true)
+	dial := intercept.PinnedDialer("target_fingerprint", true)
+	if policy != nil {
+		dial = agent.SandboxScopeDialContext("target_fingerprint", policy, dial)
+	}
+	tr.DialContext = dial
 	return tr
 }
 
