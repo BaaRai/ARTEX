@@ -107,6 +107,9 @@ func TestRoundTripWritesLowercaseHeaderNames(t *testing.T) {
 	resp.Body.Close()
 
 	raw := <-rawCh
+	// HTTP/1.1 writes header names in canonical (title) case; only the value
+	// matters, so compare case-insensitively.
+	wire := strings.ToLower(raw)
 	for _, want := range []string{
 		"accept-encoding: gzip, deflate, br\r\n",
 		"accept-language: en-US,en;q=0.9\r\n",
@@ -115,7 +118,7 @@ func TestRoundTripWritesLowercaseHeaderNames(t *testing.T) {
 		"sec-fetch-mode: navigate\r\n",
 		"sec-fetch-dest: document\r\n",
 	} {
-		if !strings.Contains(raw, want) {
+		if !strings.Contains(wire, strings.ToLower(want)) {
 			t.Errorf("wire request missing %q\ngot:\n%s", want, raw)
 		}
 	}

@@ -374,14 +374,18 @@ func (w *profileRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	return resp, nil
 }
 
-// setLower writes a header through the map so HTTP/1.1 keeps the lowercase
-// spelling a real browser uses; Header.Set would canonicalise the name to
-// Title-Case. A header the caller already set — under any casing — wins.
+// setLower stores a header under its canonical key. The map key casing is
+// invisible on HTTP/2 (names are lowercase on the wire anyway) and on
+// HTTP/1.1 the standard library still looks several headers up by their
+// canonical key — Accept-Encoding above all: a lowercase-only entry makes the
+// transport think the caller set nothing and replace the value with its own
+// default ("gzip, br" since Go 1.27 bundles brotli). A header the caller
+// already set — under any casing — wins.
 func setLower(h http.Header, lower, value string) {
 	if _, ok := h[textproto.CanonicalMIMEHeaderKey(lower)]; ok {
 		return
 	}
-	h[lower] = []string{value}
+	h[textproto.CanonicalMIMEHeaderKey(lower)] = []string{value}
 }
 
 // secFetchSite mirrors the Sec-Fetch-Site a real browser computes from the
