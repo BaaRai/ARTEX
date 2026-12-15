@@ -231,11 +231,7 @@ func (t *Traffic) chainedConn(c *mproxy.ClientConn) bool {
 // is still registered: a client can disconnect after the response is buffered
 // and connClosed then deletes the route, before the exchange is recorded.
 func (t *Traffic) rememberFlowTask(f *mproxy.Flow) {
-	if f == nil {
-		return
-	}
-	t.flowStarts.Store(keyOf(f), time.Now())
-	if f.ConnContext == nil {
+	if f == nil || f.ConnContext == nil {
 		return
 	}
 	if id := t.taskIDForConn(f.ConnContext.ClientConn); id != "" {
@@ -243,8 +239,24 @@ func (t *Traffic) rememberFlowTask(f *mproxy.Flow) {
 	}
 }
 
-// takeFlowDurationMs returns elapsed milliseconds since the flow's request
-// entered the proxy and removes its start timestamp. Returns 0 when unknown.
+// rememberFlowStart starts the clock of a flow. It is called once the request
+// is about to leave for the target, after the pacing wait: time the request
+// spent queued by ARTEX itself must not read as a slow target.
+func (t *Traffic) rememberFlowStart(f *mproxy.Flow) {
+	if f != nil {
+		t.flowStarts.Store(keyOf(f), time.Now())
+	}
+}
+
+// forgetFlowStart drops the clock of a flow that is not timed, a stream.
+func (t *Traffic) forgetFlowStart(f *mproxy.Flow) {
+	if f != nil {
+		t.flowStarts.Delete(keyOf(f))
+	}
+}
+
+// takeFlowDurationMs returns the milliseconds since rememberFlowStart and
+// removes the start timestamp. Returns 0 when unknown.
 func (t *Traffic) takeFlowDurationMs(f *mproxy.Flow) int64 {
 	if f == nil {
 		return 0

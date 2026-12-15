@@ -107,6 +107,78 @@ func TestObjectFlowDetectsCrossActorOverlapAndUntestedBOLA(t *testing.T) {
 	}
 }
 
+func TestObjectFlowIDKeyRules(t *testing.T) {
+	for key, want := range map[string]bool{
+		"id": true, "order_id": true, "orderId": true, "orderID": true, "ORDER_ID": true, "userid": true, "jobid": true,
+		"itemid": true, "invoice-uuid": true, "parent_ref": true, "author_id": true, "authorId": true,
+		// words that only end in "id"
+		"valid": false, "is_valid": false, "isValid": false, "paid": false, "amountPaid": false, "android": false,
+		"grid": false, "bid": false, "min_bid": false,
+		// credentials, whatever they end in
+		"session_id": false, "authorization": false, "auth_id": false, "token_id": false, "api_key_id": false,
+		"name": false, "": false,
+	} {
+		if got := pcIsIDKey(key); got != want {
+			t.Errorf("pcIsIDKey(%q) = %v, want %v", key, got, want)
+		}
+	}
+	// "author" names an object, so its subtree is walked; "authorization" is skipped.
+	if pcIsSecretKey("author") || !pcIsSecretKey("authorization") || !pcIsSecretKey("Authorization") {
+		t.Errorf("author / authorization: %v %v", pcIsSecretKey("author"), pcIsSecretKey("authorization"))
+	}
+}
+
+// A numeric value under a key that merely ends in "id" is no object ID: with
+// "paid": 100 read as one, any route that later carries 100 became a
+// consumer of it.
+func TestObjectFlowIgnoresValuesOfNonIDKeys(t *testing.T) {
+	tr, _ := openTraffic(t)
+	alice := http.Header{"Authorization": {"Bearer alice-secret-jwt-token"}}
+	bob := http.Header{"Authorization": {"Bearer bob-secret-jwt-token"}}
+	seedFlowExchange(t, tr, "POST", "https://api.shop.test/v1/checkout", alice, []byte(`{"cart":"c"}`),
+		201, nil, []byte(`{"paid":100777,"is_valid":100778,"status":"ok"}`), 25)
+	seedFlowExchange(t, tr, "GET", "https://api.shop.test/v1/products/100777", bob, nil, 200, nil, []byte(`{"name":"desk"}`), 20)
+	seedFlowExchange(t, tr, "GET", "https://api.shop.test/v1/products/100778", bob, nil, 200, nil, []byte(`{"name":"lamp"}`), 20)
+
+	rep, err := tr.ObjectFlow(context.Background(), "shop.test", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Candidates) != 0 {
+		t.Fatalf("an amount and a flag were read as object IDs: %+v", rep.Candidates)
+	}
+}
+
+// A state-changing consumer route gets a warning in its next step: the replay
+// a candidate leads to must not hit somebody else's object with a DELETE.
+func TestObjectFlowWarnsOnStateChangingConsumer(t *testing.T) {
+	tr, _ := openTraffic(t)
+	alice := http.Header{"Authorization": {"Bearer alice-secret-jwt-token"}}
+	bob := http.Header{"Authorization": {"Bearer bob-secret-jwt-token"}}
+	seedFlowExchange(t, tr, "POST", "https://api.shop.test/v1/notes", alice, []byte(`{"text":"n"}`),
+		201, nil, []byte(`{"note_id":"note_55120"}`), 25)
+	seedFlowExchange(t, tr, "DELETE", "https://api.shop.test/v1/notes/note_55120", alice, nil, 204, nil, nil, 20)
+	seedFlowExchange(t, tr, "GET", "https://api.shop.test/v1/me", bob, nil, 200, nil, []byte(`{"name":"bob"}`), 20)
+
+	rep, err := tr.ObjectFlow(context.Background(), "shop.test", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen bool
+	for _, c := range rep.Candidates {
+		if c.Kind != "cross_actor_untested" || !strings.HasPrefix(c.ConsumerRoute, "DELETE ") {
+			continue
+		}
+		seen = true
+		if !strings.Contains(c.NextStep, "changes state") {
+			t.Errorf("no warning on a DELETE consumer: %q", c.NextStep)
+		}
+	}
+	if !seen {
+		t.Fatalf("no cross_actor_untested candidate on the DELETE route: %+v", rep.Candidates)
+	}
+}
+
 func TestObjectFlowToolContract(t *testing.T) {
 	tr, _ := openTraffic(t)
 	var found bool

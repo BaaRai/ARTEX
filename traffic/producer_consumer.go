@@ -30,10 +30,15 @@ const (
 )
 
 // ObjectFlowCandidate describes a Producer -> Consumer (P-API -> C-API) object
-// identifier flow observed in recorded traffic. Inspired by BolaZ (arXiv:2507.02309)
-// and producer-consumer API dependency analysis: an identifier produced by one
+// identifier flow observed in recorded traffic: an identifier produced by one
 // actor on a P-API and consumed on a C-API yields concrete BOLA/IDOR test targets
 // without emitting any raw session tokens, cookies, or secrets.
+//
+// The producer/consumer split is BOLAZ's (arXiv:2507.02309), which derives it
+// from source code by static taint tracking; here it is read from recorded
+// traffic. The cross-identity replay a candidate leads to is what black-box
+// scanners such as AuthProbe (arXiv:2607.20574) run from an API specification.
+// A candidate is a lead, not a finding: nothing here knows who owns an object.
 type ObjectFlowCandidate struct {
 	Kind             string   `json:"kind"` // cross_actor_2xx_overlap | cross_actor_untested | producer_consumer_same_actor
 	ProducerRoute    string   `json:"producer_route"`
@@ -85,6 +90,11 @@ var pcIDKeyExact = map[string]bool{
 
 func pcIsSecretKey(k string) bool {
 	lk := strings.ToLower(strings.TrimSpace(k))
+	// author_id names an object: the "auth" of "author" is not a credential,
+	// the one of "authorization" is.
+	if !strings.Contains(lk, "authoriz") {
+		lk = strings.ReplaceAll(lk, "author", "")
+	}
 	for _, frag := range pcSecretKeyFragments {
 		if strings.Contains(lk, frag) {
 			return true
@@ -94,16 +104,43 @@ func pcIsSecretKey(k string) bool {
 }
 
 func pcIsIDKey(k string) bool {
-	lk := strings.ToLower(strings.TrimSpace(k))
+	k = strings.TrimSpace(k)
+	lk := strings.ToLower(k)
 	if lk == "" || pcIsSecretKey(lk) {
 		return false
 	}
 	if pcIDKeyExact[lk] {
 		return true
 	}
-	return strings.HasSuffix(lk, "_id") || strings.HasSuffix(lk, "id") ||
-		strings.HasSuffix(lk, "_uuid") || strings.HasSuffix(lk, "_uid") ||
-		strings.HasSuffix(lk, "_key") == false && strings.HasSuffix(lk, "_ref")
+	word := pcLastWord(k)
+	return !pcNotIDWords[word] && (strings.HasSuffix(word, "id") || word == "ref")
+}
+
+// pcLastWord returns the last word of a key, lower case: "order_id" and
+// "orderId" give "id", "is_valid" gives "valid", "amountPaid" gives "paid",
+// "userid" stays "userid".
+func pcLastWord(k string) string {
+	upper := func(c byte) bool { return c >= 'A' && c <= 'Z' }
+	i := len(k)
+	for i > 0 {
+		c := k[i-1]
+		if c == '_' || c == '-' || c == '.' {
+			break
+		}
+		i--
+		if upper(c) && (i == 0 || !upper(k[i-1])) {
+			break
+		}
+	}
+	return strings.ToLower(k[i:])
+}
+
+// pcNotIDWords are common words that end in "id" and name no object:
+// {"paid": 100} or {"is_valid": 42} must not make 100 or 42 an object ID.
+var pcNotIDWords = map[string]bool{
+	"valid": true, "invalid": true, "paid": true, "unpaid": true, "prepaid": true, "void": true, "avoid": true,
+	"android": true, "grid": true, "liquid": true, "solid": true, "rapid": true, "hybrid": true, "fluid": true,
+	"acid": true, "aid": true, "bid": true, "mid": true, "said": true, "kid": true, "raid": true, "laid": true,
 }
 
 func pcClassifyIDValue(raw string, fromIDKey bool) (string, string, bool) {
@@ -144,6 +181,11 @@ func pcClassifyIDValue(raw string, fromIDKey bool) (string, string, bool) {
 // pcActorFingerprint returns an opaque actor identifier derived from request
 // auth headers ("anon" when no auth headers exist, or "actor:<8-hex>").
 // Raw cookie/JWT/API-key values are never stored or returned.
+//
+// An actor is one distinct set of Authorization, X-Api-Key and Cookie values,
+// not an account: a session whose token was refreshed, or whose Cookie header
+// gained or lost any cookie, shows up as a new actor. Two actors can be the
+// same user.
 func pcActorFingerprint(reqHead string) string {
 	_, headers := parseStoredRequestHead(reqHead)
 	var parts []string
@@ -486,6 +528,9 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 			kind = "producer_consumer_same_actor"
 			nextStep = "register or authenticate a second actor and test consumer route with producer_sample_id's object identifier"
 		}
+		if kind != "cross_actor_2xx_overlap" && pcMutates(a.key.consRoute) {
+			nextStep += "; this route changes state: replay it only on an object created for this test"
+		}
 		candidates = append(candidates, ObjectFlowCandidate{
 			Kind:             kind,
 			ProducerRoute:    a.key.prodRoute,
@@ -549,6 +594,16 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 	}, nil
 }
 
+// pcMutates reports whether a "METHOD /template" route changes state.
+func pcMutates(route string) bool {
+	method, _, _ := strings.Cut(route, " ")
+	switch method {
+	case "GET", "HEAD", "OPTIONS":
+		return false
+	}
+	return true
+}
+
 func pcWalkJSONIDs(v any, prefix string, depth int, emit func(val, kind, field string)) {
 	if depth > pcMaxJSONDepth || v == nil {
 		return
@@ -610,6 +665,8 @@ func (t *Traffic) objectFlowTool() actool.CoreTool {
 			"and correlates them with routes consuming those IDs in path segments, query parameters, or request bodies across actors. " +
 			"Flags cross_actor_2xx_overlap (another actor received 2xx for an ID produced by a different actor) and cross_actor_untested " +
 			"(an actor consumed its own object ID, but other observed actors have not been tested yet). " +
+			"An actor is one distinct set of Authorization, X-Api-Key and Cookie values, not an account: a refreshed token or a changed cookie " +
+			"shows up as a new actor, and an object may be public. Confirm which account each actor is and who owns the object before reporting. " +
 			"Read-only: sends no network requests and emits no passwords, cookies, JWTs, or secret values.",
 		Schema: map[string]any{
 			"type": "object",
