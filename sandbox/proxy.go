@@ -231,28 +231,6 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	outReq.RequestURI = ""
 	outReq.Header.Del("Proxy-Connection")
 	outReq.Header.Del("Proxy-Authorization")
-	if p.Policy.Upstream != nil {
-		// Past the CONNECT/SOCKS5 tunnel the far end is the TARGET ORIGIN:
-		// the origin must receive the request line it would see from a
-		// direct client — origin-form path and query (absolute-form belongs
-		// to a client speaking TO a proxy, which the upstream was only
-		// during the handshake). A plain Transport with a custom
-		// DialContext writes origin-form, so URL.Opaque only needs to
-		// override the request-line target with the path-absolute form;
-		// RawQuery stays in place and RequestURI() appends it exactly once
-		// (with Opaque carrying a pre-joined "?query" it would double).
-		// A target path beginning with "//" must NOT go through Opaque:
-		// URL.RequestURI() re-prefixes a "//"-prefixed Opaque with
-		// "scheme:" so it parses as an authority, turning "//admin" into
-		// "http://admin" on the wire. Left unset there, the request line
-		// is written from EscapedPath, which keeps the path verbatim.
-		// The Host header
-		// keeps the ORIGINAL name for virtual hosting: the pin governs the
-		// tunnel, not HTTP semantics.
-		if target := originFormPath(r.URL); !strings.HasPrefix(target, "//") {
-			outReq.URL.Opaque = target
-		}
-	}
 
 	var tr *http.Transport
 	var addr netip.Addr
@@ -269,6 +247,28 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 			DisableKeepAlives: true,
 		}
 	} else {
+		// Past the CONNECT/SOCKS5 tunnel the far end is the TARGET ORIGIN:
+		// the origin must receive the request line it would see from a
+		// direct client — origin-form path and query (absolute-form belongs
+		// to a client speaking TO a proxy, which the upstream was only
+		// during the handshake). The capture branch is NOT rewritten: the
+		// recording proxy is a proxy and expects the absolute form.
+		// A plain Transport with a custom DialContext writes origin-form,
+		// so URL.Opaque only needs to override the request-line target with
+		// the path-absolute form; RawQuery stays in place and RequestURI()
+		// appends it exactly once (with Opaque carrying a pre-joined
+		// "?query" it would double). A target path beginning with "//" must
+		// NOT go through Opaque: URL.RequestURI() re-prefixes a
+		// "//"-prefixed Opaque with "scheme:" so it parses as an authority,
+		// turning "//admin" into "http://admin" on the wire; left unset
+		// there, the request line is written from EscapedPath, which keeps
+		// the path verbatim. The Host header keeps the ORIGINAL name for
+		// virtual hosting: the pin governs the tunnel, not HTTP semantics.
+		if p.Policy.Upstream != nil {
+			if target := originFormPath(r.URL); !strings.HasPrefix(target, "//") {
+				outReq.URL.Opaque = target
+			}
+		}
 		var up net.Conn
 		if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("http")); err != nil {
 			http.Error(w, err.Error(), egressErrorStatus(err))
