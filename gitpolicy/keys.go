@@ -73,6 +73,8 @@ var hostileKeys = []hostileKey{
 	{Section: "sendemail", Key: "cccmd", Match: matchKey},
 	{Section: "sendemail", Key: "headercmd", Match: matchKey},
 	{Section: "sendemail", Key: "tocmd", Match: matchKey},
+	// An absolute smtpServer is a command, not a host. Drop every value.
+	{Section: "sendemail", Key: "smtpserver", Match: matchKey},
 	{Section: "http", Key: "proxy", Match: matchKey},
 	{Section: "http", Key: "cookiefile", Match: matchKey},
 	{Section: "http", Key: "extraheader", Match: matchKey},

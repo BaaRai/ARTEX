@@ -54,6 +54,7 @@ func TestRealGitConfigListAgreesHostileKeysAreDropped(t *testing.T) {
 		{"sslVerify", "[http]\n\tsslVerify = false\n", "http.sslVerify", "false"},
 		{"sslCAPath", "[http]\n\tsslCAPath = /tmp/caps\n", "http.sslCAPath", "/tmp/caps"},
 		{"remote proxy", "[remote \"origin\"]\n\tproxy =\n", "remote.origin.proxy", ""},
+		{"smtpServer command", "[sendemail]\n\tsmtpServer = /tmp/smtp\n", "sendemail.smtpServer", "/tmp/smtp"},
 		{"credential url helper", "[credential \"https://example.com\"]\n\thelper = /tmp/h\n", "credential.https://example.com.helper", "/tmp/h"},
 	}
 	for _, tc := range cases {

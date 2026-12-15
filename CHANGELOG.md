@@ -33,6 +33,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Security
 
+- **`sendemail.smtpServer` is removed from repository config.** A value that is an absolute path is a command Git runs, not an SMTP host. The other send-email command keys were already stripped.
+
 - **Repository config can no longer turn off HTTPS certificate checks.** `http.sslCAInfo` was already removed, but `http.sslVerify` set to false (including for one URL) skips verification, and `http.sslCAPath` is the directory form of the CA file. Both are removed. The wrapper also drops `GIT_SSL_NO_VERIFY` and `GIT_SSL_CAPATH`. `GIT_SSL_CAINFO` stays, because the worker points it at the task CA.
 
 - **A per-remote proxy in repository config is removed.** `http.proxy` was already stripped, but `remote.<name>.proxy` overrides it. Any value is removed, including an empty one, which would turn the worker HTTP proxy off for that remote.

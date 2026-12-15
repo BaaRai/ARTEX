@@ -165,6 +165,7 @@ func TestNeutralizeConfigParserBypasses(t *testing.T) {
 		"\tcommand = /tmp/trail\n" +
 		"[sendemail]\n" +
 		"\tccCmd = /tmp/cc\n" +
+		"\tsmtpServer = /tmp/smtp\n" +
 		"[uploadpack]\n" +
 		"\tpackObjectsHook = /tmp/p\n" +
 		"[gpg]\n" +
@@ -176,7 +177,7 @@ func TestNeutralizeConfigParserBypasses(t *testing.T) {
 	out, removed := NeutralizeConfig(in)
 	for _, drop := range []string{"alternateRefsCommand", "/tmp/smudge", "ext::", "proxy =", "insteadOf",
 		"update = !id", "packObjectsHook", "ssh.program", "fsmonitor", "/tmp/s", "/tmp/tab",
-		"/tmp/gc", "/tmp/imap", "/tmp/hook", "/tmp/gui", "/tmp/trail", "/tmp/cc", "sslVerify", "/tmp/caps"} {
+		"/tmp/gc", "/tmp/imap", "/tmp/hook", "/tmp/gui", "/tmp/trail", "/tmp/cc", "/tmp/smtp", "sslVerify", "/tmp/caps"} {
 		if strings.Contains(out, drop) {
 			t.Errorf("output still has %q\n%s", drop, out)
 		}
