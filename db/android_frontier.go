@@ -45,6 +45,7 @@ const (
 	AndroidRiskInsecureStorage   = "insecure_storage"
 	AndroidRiskWeakCrypto        = "weak_crypto"
 	AndroidRiskWebview           = "webview"
+	AndroidRiskNativeCode        = "native_code"
 )
 
 // AndroidFrontierCell is one frontier candidate derived from static Android

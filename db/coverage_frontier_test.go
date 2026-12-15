@@ -65,6 +65,7 @@ func TestAndroidCoverageProfileClasses(t *testing.T) {
 		AndroidRiskInsecureStorage,
 		AndroidRiskWeakCrypto,
 		AndroidRiskWebview,
+		AndroidRiskNativeCode,
 	} {
 		if !got[want] {
 			t.Errorf("android_apk profile missing %q: %v", want, classes)
@@ -83,6 +84,7 @@ func TestWithoutAndroidOnlyRiskAreasDropsAllAndroidClasses(t *testing.T) {
 		AndroidRiskInsecureStorage,
 		AndroidRiskWeakCrypto,
 		AndroidRiskWebview,
+		AndroidRiskNativeCode,
 		"route_discovery",
 		"sqli",
 	}
@@ -445,6 +447,9 @@ func TestBuildFrontierSummaryStaticVsDeviceOpen(t *testing.T) {
 	rep := BuildFrontierSummary(TaskModeCoverage, "", []string{"authn_bypass"}, cells, 10)
 	if rep.OpenCount != 3 || rep.StaticOpenCount != 2 || rep.DeviceOpenCount != 1 || rep.BlockingOpenCount() != 2 {
 		t.Fatalf("counts = open %d static %d device %d blocking %d", rep.OpenCount, rep.StaticOpenCount, rep.DeviceOpenCount, rep.BlockingOpenCount())
+	}
+	if rep.BlockingOpenCountForDevice(false) != 2 || rep.BlockingOpenCountForDevice(true) != 3 {
+		t.Fatalf("BlockingOpenCountForDevice(false)=%d (true)=%d, want 2 and 3", rep.BlockingOpenCountForDevice(false), rep.BlockingOpenCountForDevice(true))
 	}
 	if rep.TopUncovered[0].RequiresDevice || rep.TopUncovered[1].RequiresDevice {
 		t.Fatalf("static cells must rank before a device-required cell: %+v", rep.TopUncovered)

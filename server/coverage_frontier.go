@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // coverageFrontierOpen reports whether a coverage-mode task still has uncovered
@@ -31,7 +32,7 @@ func (e *Engine) coverageFrontierOpen(t *Task) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return rep.BlockingOpenCount() > 0, nil
+	return rep.BlockingOpenCountForDevice(sandbox.ADBDeviceConfigured()) > 0, nil
 }
 
 // taskCoverageFrontier returns the Active-SLAM coverage frontier report for a task.

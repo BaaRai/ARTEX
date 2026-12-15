@@ -47,7 +47,7 @@ var coverageProfiles = map[string][]string{
 	"web_api":       {"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig"},
 	"auth_access":   {"authn_bypass", "session_mgmt", "idor_bola", "privilege_escalation", "csrf_cors"},
 	"recon_surface": {"subdomain_asset", "port_service", "route_discovery", "js_static_secrets", "misconfig"},
-	"android_apk":   {"exported_component", "deeplink", "provider_access", "insecure_config", "hardcoded_secret", "insecure_logging", "insecure_storage", "weak_crypto", "webview"},
+	"android_apk":   {"exported_component", "deeplink", "provider_access", "insecure_config", "hardcoded_secret", "insecure_logging", "insecure_storage", "weak_crypto", "webview", "native_code"},
 }
 
 // CoverageProfileNames returns the sorted list of built-in coverage profile names.
@@ -185,8 +185,19 @@ type CoverageFrontierReport struct {
 // still tracked and reported in DeviceOpenCount, but they do not block a static
 // run from closing.
 func (r *CoverageFrontierReport) BlockingOpenCount() int {
+	return r.BlockingOpenCountForDevice(false)
+}
+
+// BlockingOpenCountForDevice returns the number of open cells that gate
+// completion given whether a live device is available. When hasDevice is true,
+// both static and device-required open cells block completion; when false, only
+// static open cells block completion.
+func (r *CoverageFrontierReport) BlockingOpenCountForDevice(hasDevice bool) int {
 	if r == nil {
 		return 0
+	}
+	if hasDevice {
+		return r.OpenCount
 	}
 	return r.StaticOpenCount
 }
@@ -224,7 +235,7 @@ func frontierRiskPriority(riskArea string) int {
 		"exported_component", "deeplink", "provider_access":
 		return 1
 	case "injection", "sqli", "xss", "ssrf", "business_logic", "misconfig", "insecure_config", "hardcoded_secret",
-		"insecure_logging", "insecure_storage", "weak_crypto", "webview":
+		"insecure_logging", "insecure_storage", "weak_crypto", "webview", "native_code":
 		return 2
 	default:
 		return 3
@@ -571,7 +582,7 @@ func withoutAndroidOnlyRiskAreas(riskAreas []string) []string {
 	for _, ra := range riskAreas {
 		switch normRiskArea(ra) {
 		case AndroidRiskExportedComponent, AndroidRiskDeeplink, AndroidRiskProviderAccess, AndroidRiskInsecureConfig, AndroidRiskHardcodedSecret,
-			AndroidRiskInsecureLogging, AndroidRiskInsecureStorage, AndroidRiskWeakCrypto, AndroidRiskWebview:
+			AndroidRiskInsecureLogging, AndroidRiskInsecureStorage, AndroidRiskWeakCrypto, AndroidRiskWebview, AndroidRiskNativeCode:
 			continue
 		}
 		out = append(out, ra)

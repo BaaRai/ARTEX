@@ -4,7 +4,7 @@
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export type TaskMode = "goal" | "coverage";
-export type CoverageProfile = "web_api" | "auth_access" | "recon_surface";
+export type CoverageProfile = "web_api" | "auth_access" | "recon_surface" | "android_apk";
 
 export interface Task {
   id: string;

@@ -28,7 +28,8 @@ The JSON contains:
   provider `authorities`/`read_permission`/`write_permission`, and
   `intent_filters` (`actions`, `categories`, `data` schemes/hosts/ports/paths).
 - `network_security_config`: parsed `res/xml/*` configs with base and
-  per-domain cleartext flags and certificate pins.
+  per-domain cleartext flags, `trust_user_certs` (user-installed CA trust), and
+  certificate pins.
 - `urls`, `hosts` (with `third_party: true` tagged for known SDK/analytics/XML
   hosts and the files that mention each host), `secrets` (high-confidence
   patterns emitted as redacted `preview` + `sha256` fingerprint, never raw
@@ -48,10 +49,11 @@ The JSON contains:
    fall inside a declared domain/IP root, records every third-party SDK and
    out-of-scope host as a `third_party_intel` fact, and seeds frontier
    candidates with their entry vector (`activity`, `provider`, `deeplink`,
-   `manifest`, `secret:<kind>`, `runtime:logging`, `runtime:storage`,
-   `static:crypto`, `runtime:webview`, `static:secrets`) and `requires_device`
-   flag. The generic app-level cells ensure `insecure_logging`,
-   `insecure_storage`, `weak_crypto`, `webview` and DEX/native hardcoded-secret
+   `manifest`, `secret:<kind>`, `static:native` when `native_libs` is non-empty,
+   `runtime:logging`, `runtime:storage`, `static:crypto`, `runtime:webview`,
+   `static:secrets`) and `requires_device` flag. The generic app-level cells
+   ensure `insecure_logging`, `insecure_storage`, `weak_crypto`, `webview`,
+   `native_code` (when `.so` libraries exist) and DEX/native hardcoded-secret
    review are covered even when the static surface found no manifest artifact
    for them; a clean `secrets` list never closes `static:secrets` by itself.
    It never adds `task_scope` rows.

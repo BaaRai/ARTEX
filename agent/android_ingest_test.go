@@ -83,6 +83,25 @@ func TestAndroidSurfaceCellsVectorsAndDeviceFlag(t *testing.T) {
 			t.Fatalf("unexpected generic review cell: %+v", c)
 		}
 	}
+
+	// Native libraries add static:native (native_code), and TrustUserCerts triggers manifest (insecure_config).
+	withNativeAndUserCA := androidSurfaceCells(&android.Surface{
+		App:             android.AppInfo{Package: "com.example.native"},
+		NetworkSecurity: []android.NetworkSecurityConfig{{File: "res/xml/nsc.xml", TrustUserCerts: true}},
+		NativeLibs:      []android.FileRef{{Path: "lib/arm64-v8a/libcrypto.so", Size: 1024}},
+	}, "com.example.native", 7, "")
+	foundNative, foundManifest := false, false
+	for _, c := range withNativeAndUserCA {
+		if c.RiskArea == db.AndroidRiskNativeCode && c.Vector == "static:native" && !c.RequiresDevice && c.Actor == "" {
+			foundNative = true
+		}
+		if c.RiskArea == db.AndroidRiskInsecureConfig && c.Vector == "manifest" && !c.RequiresDevice {
+			foundManifest = true
+		}
+	}
+	if !foundNative || !foundManifest {
+		t.Fatalf("expected static:native and manifest cells for native+userCA app, got %+v", withNativeAndUserCA)
+	}
 }
 
 func TestAndroidValidSHA256(t *testing.T) {
@@ -126,7 +145,11 @@ func TestAndroidSurfaceCellsClampAndCap(t *testing.T) {
 		}
 	}
 
-	many := &android.Surface{App: android.AppInfo{Package: "com.example.many"}}
+	yes := true
+	many := &android.Surface{
+		App:        android.AppInfo{Package: "com.example.many", Debuggable: &yes},
+		NativeLibs: []android.FileRef{{Path: "lib/arm64-v8a/libcore.so", Size: 2048}},
+	}
 	for i := 0; i < db.MaxFrontierCellsPerTask+500; i++ {
 		many.Components = append(many.Components, android.Component{
 			Type: "activity", Name: fmt.Sprintf("com.example.many.C%d", i), ExportedEffective: true,
@@ -135,6 +158,26 @@ func TestAndroidSurfaceCellsClampAndCap(t *testing.T) {
 	capped := androidSurfaceCells(many, "com.example.many", 1, "")
 	if len(capped) != db.MaxFrontierCellsPerTask {
 		t.Fatalf("cell cap = %d, want %d", len(capped), db.MaxFrontierCellsPerTask)
+	}
+	// App-level config, native and generic review cells must survive component capping.
+	seenAppVectors := map[string]bool{}
+	for _, c := range capped {
+		if c.Surface == "android:com.example.many" {
+			seenAppVectors[c.RiskArea+"|"+c.Vector] = true
+		}
+	}
+	for _, want := range []string{
+		db.AndroidRiskInsecureConfig + "|manifest",
+		db.AndroidRiskNativeCode + "|static:native",
+		db.AndroidRiskInsecureLogging + "|runtime:logging",
+		db.AndroidRiskInsecureStorage + "|runtime:storage",
+		db.AndroidRiskWeakCrypto + "|static:crypto",
+		db.AndroidRiskWebview + "|runtime:webview",
+		db.AndroidRiskHardcodedSecret + "|static:secrets",
+	} {
+		if !seenAppVectors[want] {
+			t.Fatalf("capped APK dropped app-level cell %q", want)
+		}
 	}
 }
 
