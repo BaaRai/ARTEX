@@ -362,32 +362,50 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal bool, taskID string) error {
+const (
+	bridgeIPv4Mode    = "com.docker.network.bridge.gateway_mode_ipv4"
+	bridgeIPv6Mode    = "com.docker.network.bridge.gateway_mode_ipv6"
+	bridgeInhibitIPv4 = "com.docker.network.bridge.inhibit_ipv4"
+)
+
+func (b *DockerBackend) checkNetwork(ctx context.Context, name string, internal bool, taskID string) error {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks/"+url.PathEscape(name), nil)
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode == http.StatusOK {
-		var existing struct {
-			Internal bool              `json:"Internal"`
-			Labels   map[string]string `json:"Labels"`
-		}
-		derr := json.NewDecoder(resp.Body).Decode(&existing)
-		resp.Body.Close()
-		if derr != nil {
-			return fmt.Errorf("inspect existing network %s: %w", name, derr)
-		}
-		if internal && !existing.Internal {
-			return fmt.Errorf("existing network %s is not internal=true (refusing to attach worker)", name)
-		}
-		if taskID != "" {
-			if existing.Labels[LabelManagedBy] != ManagedByRunner || existing.Labels[LabelTask] != taskID {
-				return fmt.Errorf("existing task network %s has untrusted labels %v (refusing to attach worker)", name, existing.Labels)
-			}
-		}
-		return nil
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("network %s: %w", name, ErrNotFound)
 	}
-	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("inspect network %s: HTTP %d", name, resp.StatusCode)
+	}
+	var existing struct {
+		Driver               string
+		Internal, EnableIPv6 bool
+		Labels, Options      map[string]string
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&existing); err != nil {
+		return fmt.Errorf("inspect existing network %s: %w", name, err)
+	}
+	if internal && !existing.Internal {
+		return fmt.Errorf("existing network %s is not internal=true (refusing to attach worker)", name)
+	}
+	if taskID != "" {
+		if existing.Labels[LabelManagedBy] != ManagedByRunner || existing.Labels[LabelTask] != taskID {
+			return fmt.Errorf("existing task network %s has untrusted labels %v (refusing to attach worker)", name, existing.Labels)
+		}
+		if internal && (existing.Driver != "bridge" || existing.Options[bridgeIPv4Mode] != "isolated" || existing.Options[bridgeInhibitIPv4] != "true" || (existing.EnableIPv6 && existing.Options[bridgeIPv6Mode] != "isolated")) {
+			return fmt.Errorf("existing task network %s lacks isolated bridge gateways", name)
+		}
+	}
+	return nil
+}
+
+func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal bool, taskID string) error {
+	if err := b.checkNetwork(ctx, name, internal, taskID); !errors.Is(err, ErrNotFound) {
+		return err
+	}
 	labels := map[string]string{LabelManagedBy: ManagedByRunner}
 	if taskID != "" {
 		labels[LabelTask] = taskID
@@ -399,12 +417,18 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 		"Internal":       internal,
 		"Labels":         labels,
 	}
+	if internal && taskID != "" {
+		payload["Options"] = map[string]string{bridgeIPv4Mode: "isolated", bridgeIPv6Mode: "isolated", bridgeInhibitIPv4: "true"}
+	}
 	cresp, err := b.dockerDo(ctx, http.MethodPost, "/networks/create", payload)
 	if err != nil {
 		return err
 	}
 	defer cresp.Body.Close()
-	if cresp.StatusCode >= 300 && cresp.StatusCode != http.StatusConflict {
+	if cresp.StatusCode == http.StatusConflict {
+		return b.checkNetwork(ctx, name, internal, taskID)
+	}
+	if cresp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(cresp.Body, 4096))
 		return fmt.Errorf("create network %s: HTTP %d: %s", name, cresp.StatusCode, string(raw))
 	}
@@ -1796,6 +1820,9 @@ func (b *DockerBackend) killWorkerByProcScan(ctx context.Context, workerID strin
 	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
 		return err
 	}
+	if created.ID == "" {
+		return fmt.Errorf("kill exec create returned an empty ID")
+	}
 	kctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	sresp, err := b.dockerDo(kctx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
@@ -1805,22 +1832,34 @@ func (b *DockerBackend) killWorkerByProcScan(ctx context.Context, workerID strin
 	if err != nil {
 		return err
 	}
-	_, _ = io.Copy(io.Discard, sresp.Body)
-	sresp.Body.Close()
+	defer sresp.Body.Close()
+	if sresp.StatusCode != http.StatusOK {
+		return fmt.Errorf("start kill exec: HTTP %d", sresp.StatusCode)
+	}
+	if _, err := io.Copy(io.Discard, sresp.Body); err != nil {
+		return fmt.Errorf("read kill exec output: %w", err)
+	}
 
-	insResp, err := b.dockerDo(context.Background(), http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
+	insResp, err := b.dockerDo(kctx, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
 	if err != nil {
 		return err
 	}
 	defer insResp.Body.Close()
+	if insResp.StatusCode != http.StatusOK {
+		return fmt.Errorf("inspect kill exec: HTTP %d", insResp.StatusCode)
+	}
 	var ins struct {
-		ExitCode int `json:"ExitCode"`
+		Running  *bool
+		ExitCode *int `json:"ExitCode"`
 	}
 	if err := json.NewDecoder(insResp.Body).Decode(&ins); err != nil {
 		return err
 	}
-	if ins.ExitCode != 0 {
-		return fmt.Errorf("kill-uid exited %d", ins.ExitCode)
+	if ins.Running == nil || *ins.Running || ins.ExitCode == nil {
+		return fmt.Errorf("cannot prove kill-uid completed")
+	}
+	if *ins.ExitCode != 0 {
+		return fmt.Errorf("kill-uid exited %d", *ins.ExitCode)
 	}
 	return nil
 }
