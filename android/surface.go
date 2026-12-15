@@ -98,10 +98,12 @@ type DomainConfig struct {
 
 // NetworkSecurityConfig summarizes one res/xml network security config.
 type NetworkSecurityConfig struct {
-	File          string         `json:"file"`
-	BaseCleartext *bool          `json:"base_cleartext,omitempty"`
-	Domains       []DomainConfig `json:"domains,omitempty"`
-	Pins          []string       `json:"pins,omitempty"`
+	File                string         `json:"file"`
+	BaseCleartext       *bool          `json:"base_cleartext,omitempty"`
+	TrustUserCerts      bool           `json:"trust_user_certs,omitempty"`
+	DebugTrustUserCerts bool           `json:"debug_trust_user_certs,omitempty"`
+	Domains             []DomainConfig `json:"domains,omitempty"`
+	Pins                []string       `json:"pins,omitempty"`
 }
 
 // HostRef is a host discovered in the package with the files that mention it.
@@ -478,19 +480,41 @@ func parseNetworkSecurityConfig(name string, data []byte) (NetworkSecurityConfig
 		return NetworkSecurityConfig{}, false
 	}
 	nsc := NetworkSecurityConfig{File: name}
+	var checkDomainConfig func(node *xmlNode)
+	checkDomainConfig = func(node *xmlNode) {
+		cleartext := attrBool(node, "cleartextTrafficPermitted")
+		for _, dk := range node.Kids {
+			switch strings.ToLower(dk.Tag) {
+			case "domain":
+				if dom := strings.TrimSpace(dk.Text); dom != "" {
+					nsc.Domains = append(nsc.Domains, DomainConfig{Domain: dom, Cleartext: cleartext})
+				}
+			case "trust-anchors":
+				if trustAnchorsHasUserCerts(dk) {
+					nsc.TrustUserCerts = true
+				}
+			case "domain-config":
+				checkDomainConfig(dk)
+			}
+		}
+	}
 	for _, kid := range root.Kids {
 		switch strings.ToLower(kid.Tag) {
 		case "base-config":
 			if nsc.BaseCleartext == nil {
 				nsc.BaseCleartext = attrBool(kid, "cleartextTrafficPermitted")
 			}
+			for _, bk := range kid.Kids {
+				if strings.EqualFold(bk.Tag, "trust-anchors") && trustAnchorsHasUserCerts(bk) {
+					nsc.TrustUserCerts = true
+				}
+			}
 		case "domain-config":
-			cleartext := attrBool(kid, "cleartextTrafficPermitted")
+			checkDomainConfig(kid)
+		case "debug-overrides":
 			for _, dk := range kid.Kids {
-				if strings.EqualFold(dk.Tag, "domain") {
-					if dom := strings.TrimSpace(dk.Text); dom != "" {
-						nsc.Domains = append(nsc.Domains, DomainConfig{Domain: dom, Cleartext: cleartext})
-					}
+				if strings.EqualFold(dk.Tag, "trust-anchors") && trustAnchorsHasUserCerts(dk) {
+					nsc.DebugTrustUserCerts = true
 				}
 			}
 		}
@@ -504,6 +528,15 @@ func parseNetworkSecurityConfig(name string, data []byte) (NetworkSecurityConfig
 	})
 	nsc.Pins = uniqueSorted(nsc.Pins)
 	return nsc, true
+}
+
+func trustAnchorsHasUserCerts(n *xmlNode) bool {
+	for _, cert := range n.Kids {
+		if strings.EqualFold(cert.Tag, "certificates") && strings.EqualFold(strings.TrimSpace(attrString(cert, "src")), "user") {
+			return true
+		}
+	}
+	return false
 }
 
 func scanText(data []byte, source string, noteURL func(string, string), secretSets []map[string]map[string]struct{}, secretPreviews []map[string]string) {
