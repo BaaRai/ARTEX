@@ -61,6 +61,7 @@ import { cn } from "@/lib/utils";
 import { useActiveCompany } from "@/stores/company/company-store";
 
 import { AssetTree, assetPathOf } from "./_components/asset-tree";
+import { FindingExportServices } from "./_components/export-services";
 import {
   FINDING_REPORT_STATES,
   FINDING_STATUSES,
@@ -119,6 +120,7 @@ export default function FindingsPage() {
   const { key: expanded, edit } = expandedRow;
   const saving = requests.save.pending;
   const exporting = requests.export.pending;
+  const exportLabel = exportDialog.destination === "service" ? t("Send reports") : t("Export");
   const deepenFinding = deepen.finding;
   const deepening = requests.deepen.pending;
   const retestFinding = retest.finding;
@@ -252,8 +254,9 @@ export default function FindingsPage() {
   async function doExport() {
     dispatch({ type: "request/started", key: "export" });
     try {
-      await api.exportFindings({
+      const result = await api.exportFindings({
         format: exportDialog.format,
+        groupBy: exportDialog.groupBy,
         scope: exportDialog.scope,
         filters: {
           severity,
@@ -268,9 +271,14 @@ export default function FindingsPage() {
           company,
         },
         ids: [...selectedIds],
+        serviceId: exportDialog.destination === "service" ? (exportDialog.serviceId ?? undefined) : undefined,
       });
       dispatch({ type: "exportDialogChanged", patch: { open: false } });
-      toast.success(t("Export download started"));
+      toast.success(
+        result
+          ? t("Sent {count} findings to the export service (HTTP {status}).", result)
+          : t("Export download started"),
+      );
     } catch (e) {
       toast.error(t("Export failed: {error}", { error: (e as Error).message }));
     } finally {
@@ -1377,15 +1385,36 @@ export default function FindingsPage() {
         open={exportDialog.open}
         onOpenChange={(open) => dispatch({ type: "exportDialogChanged", patch: { open } })}
       >
-        <DialogContent>
+        <DialogContent className="sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>{t("Export findings")}</DialogTitle>
             <DialogDescription>
-              {t("Choose the export scope and format; the browser downloads the file automatically once generated.")}
+              {t("Download a file or send complete reports to a saved service API.")}
             </DialogDescription>
           </DialogHeader>
 
-          <div className="flex flex-col gap-5 py-1">
+          <div className="flex max-h-[65dvh] flex-col gap-5 overflow-y-auto py-1">
+            <Field>
+              <FieldLabel htmlFor="export-destination">{t("Export destination")}</FieldLabel>
+              <Select
+                value={exportDialog.destination}
+                onValueChange={(destination) =>
+                  dispatch({
+                    type: "exportDialogChanged",
+                    patch: { destination: destination as "download" | "service" },
+                  })
+                }
+                disabled={exporting}
+              >
+                <SelectTrigger id="export-destination">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="download">{t("Download file")}</SelectItem>
+                  <SelectItem value="service">{t("Service API")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
             <div className="flex flex-col gap-2">
               <span className="text-xs text-muted-foreground">{t("Export scope")}</span>
               <RadioGroup
@@ -1409,28 +1438,67 @@ export default function FindingsPage() {
               </RadioGroup>
             </div>
 
-            <div className="flex flex-col gap-2">
-              <span className="text-xs text-muted-foreground">{t("Export format")}</span>
-              <RadioGroup
-                value={exportDialog.format}
-                onValueChange={(v) => dispatch({ type: "exportDialogChanged", patch: { format: v as ExportFormat } })}
+            <Field>
+              <FieldLabel htmlFor="export-grouping">{t("Export grouping")}</FieldLabel>
+              <Select
+                value={exportDialog.groupBy}
+                onValueChange={(groupBy) =>
+                  dispatch({ type: "exportDialogChanged", patch: { groupBy: groupBy as "none" | "asset" } })
+                }
+                disabled={exporting}
               >
-                <label htmlFor="export-format-md-single" className="flex items-center gap-2 text-sm">
-                  <RadioGroupItem id="export-format-md-single" value="md-single" />{" "}
-                  {t("Markdown summary report (a single .md file)")}
-                </label>
-                <label htmlFor="export-format-md-zip" className="flex items-center gap-2 text-sm">
-                  <RadioGroupItem id="export-format-md-zip" value="md-zip" />{" "}
-                  {t("Markdown per finding (one .md per vulnerability, packaged as .zip)")}
-                </label>
-                <label htmlFor="export-format-csv" className="flex items-center gap-2 text-sm">
-                  <RadioGroupItem id="export-format-csv" value="csv" /> {t("CSV table (.csv)")}
-                </label>
-                <label htmlFor="export-format-json" className="flex items-center gap-2 text-sm">
-                  <RadioGroupItem id="export-format-json" value="json" /> JSON (.json)
-                </label>
-              </RadioGroup>
-            </div>
+                <SelectTrigger id="export-grouping">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">{t("No grouping")}</SelectItem>
+                  <SelectItem value="asset">{t("By asset")}</SelectItem>
+                </SelectContent>
+              </Select>
+              {exportDialog.groupBy === "asset" && (
+                <FieldDescription>
+                  {t(
+                    "Findings linked to multiple assets appear in each group. Findings without a linked asset go to Unassigned.",
+                  )}
+                </FieldDescription>
+              )}
+              {exportDialog.groupBy === "asset" && exportDialog.destination === "service" && (
+                <FieldDescription>
+                  {t("The default JSON body sends groups. Custom templates must use .Groups to output asset groups.")}
+                </FieldDescription>
+              )}
+            </Field>
+
+            {exportDialog.destination === "service" ? (
+              <FindingExportServices
+                value={exportDialog.serviceId}
+                onChange={(serviceId) => dispatch({ type: "exportDialogChanged", patch: { serviceId } })}
+                disabled={exporting}
+              />
+            ) : (
+              <div className="flex flex-col gap-2">
+                <span className="text-xs text-muted-foreground">{t("Export format")}</span>
+                <RadioGroup
+                  value={exportDialog.format}
+                  onValueChange={(v) => dispatch({ type: "exportDialogChanged", patch: { format: v as ExportFormat } })}
+                >
+                  <label htmlFor="export-format-md-single" className="flex items-center gap-2 text-sm">
+                    <RadioGroupItem id="export-format-md-single" value="md-single" />{" "}
+                    {t("Markdown summary report (a single .md file)")}
+                  </label>
+                  <label htmlFor="export-format-md-zip" className="flex items-center gap-2 text-sm">
+                    <RadioGroupItem id="export-format-md-zip" value="md-zip" />{" "}
+                    {t("Markdown per finding (one .md per vulnerability, packaged as .zip)")}
+                  </label>
+                  <label htmlFor="export-format-csv" className="flex items-center gap-2 text-sm">
+                    <RadioGroupItem id="export-format-csv" value="csv" /> {t("CSV table (.csv)")}
+                  </label>
+                  <label htmlFor="export-format-json" className="flex items-center gap-2 text-sm">
+                    <RadioGroupItem id="export-format-json" value="json" /> JSON (.json)
+                  </label>
+                </RadioGroup>
+              </div>
+            )}
           </div>
 
           <DialogFooter>
@@ -1443,9 +1511,13 @@ export default function FindingsPage() {
             </Button>
             <Button
               onClick={doExport}
-              disabled={exporting || (exportDialog.scope === "selected" && selectedIds.size === 0)}
+              disabled={
+                exporting ||
+                (exportDialog.scope === "selected" && selectedIds.size === 0) ||
+                (exportDialog.destination === "service" && !exportDialog.serviceId)
+              }
             >
-              <DownloadIcon /> {exporting ? t("Exporting…") : t("Export")}
+              {exporting ? <Spinner /> : <DownloadIcon />} {exporting ? t("Exporting…") : exportLabel}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -133,6 +133,9 @@ export type ExportDialogState = {
   open: boolean;
   scope: ExportScope;
   format: ExportFormat;
+  groupBy: "none" | "asset";
+  destination: "download" | "service";
+  serviceId: number | null;
 };
 
 export type DeepenDialogState = {
@@ -260,7 +263,14 @@ export function createInitialFindingsPageState(): FindingsPageState {
     stats: { data: EMPTY_STATS, loaded: false },
     selection: new Set(),
     requests: createRequests(["bulkUpdate", "export", "deepen", "save"]),
-    exportDialog: { open: false, scope: "filtered", format: "md-single" },
+    exportDialog: {
+      open: false,
+      scope: "filtered",
+      format: "md-single",
+      groupBy: "none",
+      destination: "download",
+      serviceId: null,
+    },
     deepen: { finding: null, description: "" },
     retest: { finding: null, active: {} },
     expandedRow: { key: null, edit: null },

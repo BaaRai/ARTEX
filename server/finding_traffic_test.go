@@ -209,46 +209,51 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 		t.Fatal(w.Code, w.Body)
 	}
 	exportURL := fmt.Sprintf("/api/exploration/findings/export?format=md-zip&scope=selected&ids=%d", f.FindingID)
-	w = req("GET", exportURL, "")
-	if w.Code != 200 {
-		t.Fatal(w.Code, w.Body)
-	}
-	archive, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	binaries := 0
-	linked := false
-	for _, entry := range archive.File {
-		r, err := entry.Open()
+	for _, groupBy := range []string{"", "&group_by=asset"} {
+		w = req("GET", exportURL+groupBy, "")
+		if w.Code != 200 {
+			t.Fatal(w.Code, w.Body)
+		}
+		archive, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := io.ReadAll(r)
-		r.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.HasSuffix(entry.Name, "/response.bin") {
-			binaries++
-			if !bytes.Equal(raw, body) {
-				t.Fatal("export changed binary")
+		binaries := 0
+		linked := false
+		for _, entry := range archive.File {
+			r, err := entry.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := io.ReadAll(r)
+			r.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasSuffix(entry.Name, "/request.http") && !bytes.HasPrefix(raw, []byte("POST / HTTP/1.1")) {
+				t.Fatal("ZIP lost request headers")
+			}
+			if strings.HasSuffix(entry.Name, "/response.bin") {
+				binaries++
+				if !bytes.Equal(raw, body) {
+					t.Fatal("export changed binary")
+				}
+			}
+			if strings.HasSuffix(entry.Name, ".md") && bytes.Contains(raw, []byte(fmt.Sprintf("evidence/%d/%d/", f.FindingID, third))) {
+				linked = true
 			}
 		}
-		if strings.HasSuffix(entry.Name, ".md") && bytes.Contains(raw, []byte(fmt.Sprintf("evidence/%d/%d/", f.FindingID, third))) {
-			linked = true
+		if binaries != 3 || !linked {
+			t.Fatalf("missing attachments/links: %d %v", binaries, linked)
 		}
-	}
-	if binaries != 3 || !linked {
-		t.Fatalf("missing attachments/links: %d %v", binaries, linked)
-	}
-	// The offline verifier accepts what the database-backed export produced.
-	exported := filepath.Join(t.TempDir(), "findings.zip")
-	if err = os.WriteFile(exported, w.Body.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if res := exportverify.VerifyFile(exported, "", exportverify.DefaultLimits()); res.Outcome != exportverify.OutcomePass || res.BindingsChecked != 3 {
-		t.Fatalf("offline verification of the export: %+v", res)
+		// The offline verifier accepts what the database-backed export produced.
+		exported := filepath.Join(t.TempDir(), "findings.zip")
+		if err = os.WriteFile(exported, w.Body.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if res := exportverify.VerifyFile(exported, "", exportverify.DefaultLimits()); res.Outcome != exportverify.OutcomePass || res.BindingsChecked != 3 {
+			t.Fatalf("offline verification of the export: %+v", res)
+		}
 	}
 	// Reports can use snapshots with capture stopped and original rows gone.
 	result, err := s.toolGetFindingTraffic().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"finding_id":"%d"}`, f.FindingID)), nil)
@@ -261,8 +266,10 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 	if err = os.WriteFile(path, []byte("corrupt"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if w = req("GET", exportURL, ""); w.Code < 400 || strings.Contains(w.Header().Get("Content-Type"), "zip") {
-		t.Fatal("corrupt export returned an attachment", w.Code)
+	for _, groupBy := range []string{"", "&group_by=asset"} {
+		if w = req("GET", exportURL+groupBy, ""); w.Code < 400 || strings.Contains(w.Header().Get("Content-Type"), "zip") {
+			t.Fatal("corrupt export returned an attachment", w.Code)
+		}
 	}
 }
 
@@ -499,7 +506,7 @@ func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {
 func TestFindingsZipLongNonASCIINameStaysUTF8(t *testing.T) {
 	f := &db.DBFinding{ID: 7, Severity: "high", Name: strings.Repeat("跨站脚本", 12)}
 	var buf bytes.Buffer
-	if err := writeFindingsEvidenceZip(&buf, []*db.DBFinding{f}, t.TempDir(), time.Now()); err != nil {
+	if err := writeFindingsEvidenceZip(&buf, []*db.DBFinding{f}, t.TempDir(), time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	archive, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
