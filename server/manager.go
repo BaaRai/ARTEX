@@ -1167,6 +1167,13 @@ func (m *Manager) ActivateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalP
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
 	e, err := m.pg.ActivateProxyPoolEntry(id, func(addr string) error {
+		// The stored address becomes global_proxy, which every exec must
+		// be able to carry: an over-cap address would fail ValidateExec-
+		// Request downstream and poison every sandboxed exec while the
+		// UI shows a configured proxy. Refuse it like an invalid one.
+		if len(addr) > sandbox.MaxUpstreamURLBytes {
+			return fmt.Errorf("%w: the stored address exceeds %d bytes", pgdb.ErrProxyPoolInvalid, sandbox.MaxUpstreamURLBytes)
+		}
 		if _, err := traffic.ValidateProxyURL(addr); err != nil {
 			return fmt.Errorf("%w: the stored address is not a valid proxy", pgdb.ErrProxyPoolInvalid)
 		}
@@ -1182,6 +1189,12 @@ func (m *Manager) ActivateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalP
 // entry to a new address, the store saved it as the global proxy too, and it
 // is applied here; apply is nil otherwise.
 func (m *Manager) UpdateProxyPoolEntry(id int64, edit pgdb.ProxyPoolEdit) (pgdb.ProxyPoolEntry, *globalProxyApply, error) {
+	// Same byte cap as activation and SetGlobalProxy: an edit that moves
+	// the active entry is applied as the global proxy, and an over-cap
+	// address would poison every later exec instead of being refused.
+	if edit.Address != nil && len(*edit.Address) > sandbox.MaxUpstreamURLBytes {
+		return pgdb.ProxyPoolEntry{}, nil, fmt.Errorf("%w: the address exceeds %d bytes", pgdb.ErrProxyPoolInvalid, sandbox.MaxUpstreamURLBytes)
+	}
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
 	e, err := m.pg.UpdateProxyPoolEntry(id, edit)
