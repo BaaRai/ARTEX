@@ -2880,6 +2880,7 @@
   "Web / API": "Web / API",
   "Auth & Access": "Authentification et acces",
   "Recon Surface": "Surface de reconnaissance",
+  "Android APK": "APK Android",
   "Risk classes: {classes}": "Classes de risque : {classes}",
   "Coverage frontier": "Frontiere de couverture",
   "Coverage mode": "Mode couverture",
