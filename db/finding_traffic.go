@@ -480,7 +480,7 @@ VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`, in.TaskI
 	// proves the text was reflected from live traffic, not model memory. Only
 	// the task's own token counts — another task's token must not mark it.
 	// Best-effort by design: the mark is enrichment, never a reason to lose the
-	// finding write. On a pre-0028 schema the SELECT fails; rolling back to
+	// finding write. On a pre-0039 schema the SELECT fails; rolling back to
 	// the savepoint restores the aborted transaction (a plain swallowed error
 	// would leave every later statement in the txn failing with SQLSTATE 25P02).
 	if in.TaskID > 0 {
