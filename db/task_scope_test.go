@@ -202,3 +202,127 @@ func TestOperatorApprovalPromotesLegacyHostCIDRRow(t *testing.T) {
 		cleanupErr(t, "task", d.DeleteTask(task.ID))
 	}
 }
+
+// TestIsPlaceholderDomain verifies RFC 2606 reserved domain detection.
+// Bare example.com/org/net and reserved TLDs are blocked; subdomains of
+// example.com are allowed (used as test fixtures).
+func TestIsPlaceholderDomain(t *testing.T) {
+	cases := []struct {
+		domain string
+		want   bool
+	}{
+		// Bare reserved domains — blocked
+		{"example.com", true},
+		{"example.org", true},
+		{"example.net", true},
+		{"EXAMPLE.COM", true},
+		{"example.com.", true},
+		{" example.com ", true},
+		{"example", true},
+		{"test", true},
+		{"invalid", true},
+		{"localhost", true},
+		// Reserved TLDs and subdomains — blocked
+		{"foo.test", true},
+		{"api.invalid", true},
+		{"sub.localhost", true},
+		{"a.b.test", true},
+		// Subdomains of example.com — allowed (test fixtures)
+		{"foo.example.com", false},
+		{"api.example.com", false},
+		{"sub.example.org", false},
+		// Real domains — allowed
+		{"example.com.evil.com", false},
+		{"notexample.com", false},
+		{"mytest.com", false},
+		{"invalid.com", false},
+		{"localhost.com", false},
+		{"swapcard.com", false},
+		{"api.swapcard.com", false},
+		// Empty/whitespace — not placeholder (validation elsewhere)
+		{"", false},
+		{"   ", false},
+	}
+	for _, c := range cases {
+		if got := IsPlaceholderDomain(c.domain); got != c.want {
+			t.Errorf("IsPlaceholderDomain(%q) = %v, want %v", c.domain, got, c.want)
+		}
+	}
+}
+
+// TestContainsPlaceholderDomain verifies detection of bare placeholder domains
+// in free text (spawn_task goals, intent summaries, etc.).
+func TestContainsPlaceholderDomain(t *testing.T) {
+	cases := []struct {
+		text string
+		want bool
+	}{
+		// Bare placeholders in text — blocked
+		{"test example.com", true},
+		{"https://example.com/path", true},
+		{"probe https://example.com/", true},
+		{"target is example.org.", true},
+		{"(example.net)", true},
+		{"'example.com'", true},
+		{"EXAMPLE.COM", true},
+		{"check example.com:8080", true},
+		{"visit example.com?", true},
+		// Subdomains — allowed (test fixtures)
+		{"test api.example.com", false},
+		{"https://foo.example.com/bar", false},
+		{"sub.example.org is a fixture", false},
+		// Real domains — allowed
+		{"test swapcard.com", false},
+		{"https://api.swapcard.com/v1", false},
+		{"notexample.com is real", false},
+		{"example.com.evil.com", false},
+		// No placeholder
+		{"no domain here", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := ContainsPlaceholderDomain(c.text); got != c.want {
+			t.Errorf("ContainsPlaceholderDomain(%q) = %v, want %v", c.text, got, c.want)
+		}
+	}
+}
+
+// TestAddAgentScopeRejectsPlaceholderDomains verifies that placeholder domains
+// cannot be added as task scope (prevents fabricated example.com targets).
+func TestAddAgentScopeRejectsPlaceholderDomains(t *testing.T) {
+	d, assets, _ := testSetup(t)
+	t.Cleanup(func() { d.Close() })
+	task, err := d.CreateTask("placeholder scope test", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(task.ID)) })
+
+	placeholders := []string{
+		"example.com",
+		"example.org",
+		"example.net",
+		"EXAMPLE.COM",
+		"foo.test",
+		"api.invalid",
+	}
+	for _, domain := range placeholders {
+		_, err := assets.AddAgentScope(task.ID, "root_domain", domain, "test", "agent")
+		if err == nil {
+			t.Errorf("AddAgentScope(root_domain, %q) succeeded, want placeholder rejection", domain)
+		}
+		_, err = assets.AddAgentScope(task.ID, "subdomain", domain, "test", "agent")
+		if err == nil {
+			t.Errorf("AddAgentScope(subdomain, %q) succeeded, want placeholder rejection", domain)
+		}
+	}
+
+	// Real domains should succeed
+	if _, err := assets.AddAgentScope(task.ID, "root_domain", "real-target.com", "test", "agent"); err != nil {
+		t.Errorf("AddAgentScope(root_domain, real-target.com) failed: %v", err)
+	}
+	// Subdomains of example.com are allowed (test fixtures)
+	if _, err := assets.AddAgentScope(task.ID, "subdomain", "foo.example.com", "test", "agent"); err != nil {
+		t.Errorf("AddAgentScope(subdomain, foo.example.com) failed: %v", err)
+	}
+}

@@ -263,3 +263,62 @@ FROM assets a JOIN context_assets ctx ON ctx.id=a.id`, taskID)
 	sort.Strings(out)
 	return out, nil
 }
+
+// TaskLinkedAssetsForOverview returns a bounded list of assets linked to this
+// task (directly via task_ids or anchored to fact nodes in this exploration),
+// with id/type/label for the planner's graph_overview. This prevents the
+// planner from fabricating sequential asset IDs (1,2,3...) when generating
+// add_intent calls — it sees real IDs upfront. Bounded to limit (default 50)
+// to avoid context bloat on large-scope tasks; planner can call list_assets
+// for the full set.
+func (s *AssetStore) TaskLinkedAssetsForOverview(taskID int64, limit int) ([]CoverageAsset, int, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	// Count total task-linked assets
+	var total int
+	err := s.db.QueryRow(`
+SELECT count(*) FROM assets a
+WHERE $1 = ANY(a.task_ids)
+   OR EXISTS (
+     SELECT 1 FROM exploration_anchors ea
+     JOIN exploration_nodes en ON en.id=ea.node_id AND en.kind='fact'
+     JOIN tasks t ON t.exploration_id=en.exploration_id
+     WHERE ea.asset_id=a.id AND t.id=$1
+   )`, taskID).Scan(&total)
+	if err != nil {
+		return nil, 0, err
+	}
+	if total == 0 {
+		return nil, 0, nil
+	}
+	rows, err := s.db.Query(`
+SELECT DISTINCT a.id, a.type,
+       COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
+FROM assets a
+WHERE $1 = ANY(a.task_ids)
+   OR EXISTS (
+     SELECT 1 FROM exploration_anchors ea
+     JOIN exploration_nodes en ON en.id=ea.node_id AND en.kind='fact'
+     JOIN tasks t ON t.exploration_id=en.exploration_id
+     WHERE ea.asset_id=a.id AND t.id=$1
+   )
+ORDER BY a.id
+LIMIT $2`, taskID, limit)
+	if err != nil {
+		return nil, total, err
+	}
+	defer rows.Close()
+	out := []CoverageAsset{}
+	for rows.Next() {
+		var asset CoverageAsset
+		if err := rows.Scan(&asset.ID, &asset.Type, &asset.Label); err != nil {
+			return nil, total, err
+		}
+		out = append(out, asset)
+	}
+	return out, total, rows.Err()
+}

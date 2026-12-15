@@ -271,3 +271,72 @@ func TestRegisterTaskAssetScopesApprovesOperatorScope(t *testing.T) {
 		}
 	}
 }
+
+// TestTaskLinkedAssetsForOverview verifies that task-linked assets are returned
+// with real IDs for the planner's graph_overview, preventing fabricated IDs.
+func TestTaskLinkedAssetsForOverview(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	task, err := d.CreateTask("task assets overview test", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(task.ID)) })
+
+	assets := d.Assets()
+	// Create assets linked to this task
+	id1, err := assets.UpsertRootDomain(UpsertRootDomainReq{Domain: "overview-test1.example.com", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := assets.UpsertSubdomain(UpsertSubdomainReq{Domain: "sub.overview-test2.example.com", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = assets.DeleteByIDs([]int64{id1, id2})
+	})
+
+	// Get overview assets
+	overview, total, err := assets.TaskLinkedAssetsForOverview(task.ID, 50)
+	if err != nil {
+		t.Fatalf("TaskLinkedAssetsForOverview failed: %v", err)
+	}
+	if total < 2 {
+		t.Fatalf("total=%d, want >=2", total)
+	}
+	if len(overview) < 2 {
+		t.Fatalf("len(overview)=%d, want >=2: %+v", len(overview), overview)
+	}
+
+	// Verify our assets are present with correct IDs
+	found := map[int64]bool{}
+	for _, a := range overview {
+		found[a.ID] = true
+		if a.Type == "" {
+			t.Errorf("asset %d has empty type", a.ID)
+		}
+		if a.Label == "" {
+			t.Errorf("asset %d has empty label", a.ID)
+		}
+	}
+	if !found[id1] {
+		t.Errorf("asset %d (root_domain) not in overview", id1)
+	}
+	if !found[id2] {
+		t.Errorf("asset %d (subdomain) not in overview", id2)
+	}
+
+	// Test limit enforcement
+	limited, _, err := assets.TaskLinkedAssetsForOverview(task.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(limited) != 1 {
+		t.Errorf("limit=1 returned %d assets, want 1", len(limited))
+	}
+}

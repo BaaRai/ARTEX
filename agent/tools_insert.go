@@ -305,6 +305,26 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					continue
 				}
 
+				// Placeholder domain check: RFC 2606 reserved names (example.com, etc.)
+				// are documentation placeholders, never real targets. Reject them to
+				// prevent fabricated targets from entering the asset graph.
+				if item.Domain != "" && db.IsPlaceholderDomain(item.Domain) {
+					errs = append(errs, errEntry{
+						Index: i,
+						Error: fmt.Sprintf("placeholder domain %q is not a real target (RFC 2606 reserved names cannot be registered as assets); use the actual target domain", item.Domain),
+					})
+					continue
+				}
+				if item.URL != "" {
+					if u, err := url.Parse(item.URL); err == nil && u.Host != "" && db.IsPlaceholderDomain(u.Hostname()) {
+						errs = append(errs, errEntry{
+							Index: i,
+							Error: fmt.Sprintf("placeholder domain %q in URL is not a real target (RFC 2606 reserved names cannot be registered as assets); use the actual target URL", u.Hostname()),
+						})
+						continue
+					}
+				}
+
 				typ := strings.TrimSpace(item.Type)
 				var id int64
 				var err error
