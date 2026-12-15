@@ -1335,29 +1335,46 @@ func (e *Engine) claimSweepLoop(ctx context.Context, t *Task) {
 // busy. A heartbeat rejected with db.ErrIntentClaimLost means the claim expired
 // and another worker took the intent over: the run is cancelled with
 // AbortWorkClaimLost so the stale worker stops. Any other store error is logged
-// and retried on the next tick; the claim survives until db.IntentClaimTTL
-// passes without a heartbeat. stop blocks until the heartbeat has ended.
+// and retried on the next tick, but the claim only survives until
+// db.IntentClaimTTL passes without an acknowledged heartbeat, so once no
+// heartbeat has been acknowledged for all but the last interval of that TTL the
+// run is cancelled the same way. Each heartbeat statement is bounded by half an
+// interval. stop blocks until the heartbeat has ended.
 func startClaimHeartbeat(store *db.ExplorationStore, interval time.Duration, label string, intentID int64, token string, cancel context.CancelCauseFunc) (stop func()) {
 	quit, done := make(chan struct{}), make(chan struct{})
+	// Without an acknowledged heartbeat the claim expires db.IntentClaimTTL
+	// after the last one and another worker may take the intent over, so give
+	// up one interval before that.
+	giveUpAfter := db.IntentClaimTTL - interval
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		lastAck := time.Now()
 		for {
 			select {
 			case <-quit:
 				return
 			case <-ticker.C:
 			}
-			err := store.HeartbeatIntentClaim(intentID, token)
+			hbCtx, hbCancel := context.WithTimeout(context.Background(), interval/2)
+			err := store.HeartbeatIntentClaimContext(hbCtx, intentID, token)
+			hbCancel()
 			if errors.Is(err, db.ErrIntentClaimLost) {
 				log.Printf("[worker %s] intent #%d heartbeat rejected, cancelling this run: %v", label, intentID, err)
 				cancel(agent.AbortWorkClaimLost)
 				return
 			}
-			if err != nil {
-				log.Printf("[worker %s] intent #%d heartbeat failed, retrying: %v", label, intentID, err)
+			if err == nil {
+				lastAck = time.Now()
+				continue
 			}
+			if since := time.Since(lastAck); since >= giveUpAfter {
+				log.Printf("[worker %s] intent #%d no heartbeat acknowledged for %v, cancelling this run: %v", label, intentID, since.Round(time.Second), err)
+				cancel(agent.AbortWorkClaimLost)
+				return
+			}
+			log.Printf("[worker %s] intent #%d heartbeat failed, retrying: %v", label, intentID, err)
 		}
 	}()
 	return func() { close(quit); <-done }
