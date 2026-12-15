@@ -154,7 +154,9 @@ jobs:
 
   # ④ Sandbox images: the runner, the per-task worker and the egress proxy.
   # The panel image above is useless for agent execution without them when
-  # ARTEX_SANDBOX=required, so they are published from the same tag.
+  # ARTEX_SANDBOX=required, so they are published from the same tag. The
+  # optional world model sidecar (artex-jepa, docs/jepa.md) is published with
+  # them: the Helm chart pulls it by the release tag.
   sandbox-images:
     runs-on: ubuntu-latest
     permissions:
@@ -166,6 +168,7 @@ jobs:
           - { name: runner, dockerfile: Dockerfile.runner }
           - { name: worker, dockerfile: Dockerfile.worker }
           - { name: egress-proxy, dockerfile: Dockerfile.egress-proxy }
+          - { name: jepa, dockerfile: Dockerfile.jepa }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
