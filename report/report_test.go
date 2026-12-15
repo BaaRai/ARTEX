@@ -15,14 +15,16 @@ import (
 // The exported report carries the coverage gaps and the completeness caveat;
 // nothing is added when the task's coverage feature is off (nil ledger).
 func TestMarkdownCoverageGaps(t *testing.T) {
-	l := db.BuildCoverageLedger([]db.CoverageEntry{{Surface: "/a", RiskArea: "xss", Outcome: db.OutcomeNeedsFollowUp}},
-		[]string{"sqli"}, db.CoverageCompletenessFor("timeout", false, false, true))
+	l := db.BuildCoverageLedger([]db.CoverageEntry{
+		{Surface: "/a", RiskArea: "xss", Outcome: db.OutcomeNeedsFollowUp},
+		{Surface: "com.example/.MainActivity", RiskArea: "authn_bypass", Vector: "deeplink", Outcome: db.OutcomeNeedsFollowUp},
+	}, []string{"sqli"}, db.CoverageCompletenessFor("timeout", false, false, true))
 	cases := []struct {
 		name string
 		l    *db.CoverageLedger
 		want []string
 	}{
-		{"ledger", l, []string{"## Coverage gaps", "timeout", "Incomplete scan", "open gaps: 2", "- unrecorded_risk_class sqli", "- needs_follow_up /a xss"}},
+		{"ledger", l, []string{"## Coverage gaps", "timeout", "Incomplete scan", "open gaps: 3", "- unrecorded_risk_class sqli", "- needs_follow_up /a xss", "- needs_follow_up com.example/.MainActivity authn_bypass [vector=deeplink]"}},
 		{"coverage off", nil, nil},
 	}
 	for _, c := range cases {
