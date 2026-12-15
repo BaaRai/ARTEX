@@ -759,6 +759,10 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// report "not configured" instead of failing when the service is absent.
 		t.ghidraStatus(), t.ghidraAnalyze(), t.ghidraJob(), t.ghidraFunctions(),
 		t.ghidraDecompile(), t.ghidraStrings(), t.ghidraAttackSurface(),
+		// bbot passive recon (optional sidecar; ARTEX_BBOT_URL). The sidecar runs
+		// outside the sandbox because it needs DNS and third-party sources; seeds
+		// are checked against the task's operator-approved scope before a scan.
+		t.bbotStatus(), t.bbotRecon(), t.bbotReconStatus(), t.bbotReconFetch(),
 		// Cross-work review: a worker can also reuse other works' observations to avoid
 		// duplicate work.
 		// search_all_worker_traces: no need to know an intent_id first — fish out matching

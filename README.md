@@ -365,6 +365,9 @@ worker remains confined to the intent it claimed.
 - **Optional Ghidra static analysis**: a self-hosted sidecar gives the agent `ghidra_*` tools to
   decompile functions, extract strings and rank attack surface in native binaries; see
   [`docs/ghidra.md`](docs/ghidra.md).
+- **Optional bbot passive recon**: a sidecar runs seeds-only bbot scans outside the sandbox (DNS
+  and third-party sources), with Task Scope checks on every seed, `bbot_*` agent tools and a
+  Function → Recon page; see [`docs/bbot.md`](docs/bbot.md).
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
   configured in **System → Settings** with the key encrypted at rest; search can also egress
   through its own proxy.
