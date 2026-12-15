@@ -104,6 +104,23 @@ func TestAndroidSurfaceCellsVectorsAndDeviceFlag(t *testing.T) {
 	}
 }
 
+func TestAndroidFrontierHashForFact(t *testing.T) {
+	if got := androidFrontierHashForFact(true, false, "abc"); got != "abc" {
+		t.Fatalf("seeded uncapped hash = %q, want abc", got)
+	}
+	for _, tc := range []struct {
+		seeded, capped bool
+	}{
+		{false, false},
+		{false, true},
+		{true, true},
+	} {
+		if got := androidFrontierHashForFact(tc.seeded, tc.capped, "abc"); got != "" {
+			t.Fatalf("seeded=%v capped=%v hash = %q, want empty", tc.seeded, tc.capped, got)
+		}
+	}
+}
+
 func TestAndroidValidSHA256(t *testing.T) {
 	valid := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	if !androidValidSHA256(valid) || !androidValidSHA256(strings.ToUpper(valid)) {

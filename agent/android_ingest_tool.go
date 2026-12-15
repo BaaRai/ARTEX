@@ -262,6 +262,17 @@ func androidFrontierCellsHash(cells []db.AndroidFrontierCell) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// androidFrontierHashForFact reports the frontier hash to persist in an ingest
+// fact. A capped frontier may be missing some candidate cells, so recording the
+// full candidate hash there would make a later ingest short-circuit against an
+// incomplete frontier. Only an uncapped, seeded ingest records the hash.
+func androidFrontierHashForFact(frontierSeeded, frontierCapped bool, hash string) string {
+	if frontierSeeded && !frontierCapped {
+		return hash
+	}
+	return ""
+}
+
 func priorAndroidIngestBetter(candidate, current androidSurfaceIngestMeta, wantedHash string) bool {
 	candSeeded := candidate.FrontierSeeded != nil && *candidate.FrontierSeeded
 	curSeeded := current.FrontierSeeded != nil && *current.FrontierSeeded
@@ -511,6 +522,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		out := map[string]any{
 			"package":                  pkg,
 			"app_asset_id":             prior.AppAssetID,
+			"already_ingested":         false,
 			"exported_components":      exportedComponents,
 			"frontier_candidates":      len(cells),
 			"app_in_declared_scope":    declared,
@@ -532,7 +544,8 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		out["frontier_cells_added"] = frontierAdded
 		out["ledger_entries_added"] = ledgerAdded
 		out["frontier_capped"] = frontierCapped
-		if frontierSeeded {
+		factHash := androidFrontierHashForFact(frontierSeeded, frontierCapped, candidateHash)
+		if factHash != "" {
 			reconcileFact := []factItem{{
 				Summary: fmt.Sprintf("%s %d exported components, %d frontier candidates, %d hosts classified",
 					androidSurfaceIngestSummaryPrefix, exportedComponents, len(cells),
@@ -540,7 +553,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 				Detail: androidQuotedJSON(map[string]any{
 					"package": pkg, "apk_sha256": apkSHA, "actor": actor,
 					"app_asset_id": prior.AppAssetID, "frontier_seeded": true,
-					"frontier_hash":       candidateHash,
+					"frontier_hash":       factHash,
 					"exported_components": exportedComponents,
 					"frontier_candidates": len(cells),
 					"hosts_in_scope":      prior.HostsInScope, "hosts_third_party_intel": prior.HostsThirdPartyIntel,
@@ -677,6 +690,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	out := map[string]any{
 		"package":                  pkg,
 		"app_asset_id":             appAssetID,
+		"already_ingested":         false,
 		"exported_components":      exportedComponents,
 		"frontier_candidates":      len(cells),
 		"app_in_declared_scope":    declared,
@@ -732,18 +746,21 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 			out["asset_errors"] = map[string]any{"count": len(res.Errors), "first": errs}
 		}
 	}
+	factDetail := map[string]any{
+		"package": pkg, "apk_sha256": apkSHA, "actor": actor,
+		"app_asset_id": appAssetID, "frontier_seeded": frontierSeeded,
+		"exported_components": exportedComponents,
+		"frontier_candidates": len(cells),
+		"hosts_in_scope":      inScopeHosts, "hosts_third_party_intel": thirdPartyHosts,
+		"hosts_out_of_scope_intel": outOfScopeHosts,
+	}
+	if factHash := androidFrontierHashForFact(frontierSeeded, frontierCapped, candidateHash); factHash != "" {
+		factDetail["frontier_hash"] = factHash
+	}
 	facts = append(facts, factItem{
 		Summary: fmt.Sprintf("%s %d exported components, %d frontier candidates, %d hosts classified",
 			androidSurfaceIngestSummaryPrefix, exportedComponents, len(cells), len(hosts)),
-		Detail: androidQuotedJSON(map[string]any{
-			"package": pkg, "apk_sha256": apkSHA, "actor": actor,
-			"app_asset_id": appAssetID, "frontier_seeded": frontierSeeded,
-			"frontier_hash":       candidateHash,
-			"exported_components": exportedComponents,
-			"frontier_candidates": len(cells),
-			"hosts_in_scope":      inScopeHosts, "hosts_third_party_intel": thirdPartyHosts,
-			"hosts_out_of_scope_intel": outOfScopeHosts,
-		}),
+		Detail: androidQuotedJSON(factDetail),
 		Source: factSourceToolOutput,
 	})
 	written, existing, factErrs, err := t.recordScanFacts(facts)

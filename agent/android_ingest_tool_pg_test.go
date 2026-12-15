@@ -104,7 +104,7 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("first ingestion failed: %s", res.Flatten())
 	}
-	if first["package"] != "com.example.lab" || first["app_in_declared_scope"] != true || first["coverage_mode"] != true {
+	if first["package"] != "com.example.lab" || first["app_in_declared_scope"] != true || first["coverage_mode"] != true || first["already_ingested"] != false {
 		t.Fatalf("first result = %s", res.Flatten())
 	}
 	if first["app_asset_id"] == nil || first["app_asset_id"].(float64) <= 0 {
@@ -351,7 +351,7 @@ func TestIngestAndroidSurfaceReconcilesLegacyPriorPG(t *testing.T) {
 
 	// Re-import after upgrade: reconciles only the 5 missing cells and preserves verified_clean.
 	reconciled, res := call()
-	if res.IsError || reconciled["already_ingested"] == true || reconciled["frontier_candidates"] != 11.0 ||
+	if res.IsError || reconciled["already_ingested"] != false || reconciled["frontier_candidates"] != 11.0 ||
 		reconciled["frontier_cells_added"] != 5.0 || reconciled["ledger_entries_added"] != 5.0 || reconciled["assets_written"] != 0.0 {
 		t.Fatalf("legacy reconciliation = %s", res.Flatten())
 	}
@@ -376,5 +376,69 @@ func TestIngestAndroidSurfaceReconcilesLegacyPriorPG(t *testing.T) {
 	}
 	if n := count(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1`, task.ID); n != 11 {
 		t.Fatalf("frontier rows after third import = %d, want 11", n)
+	}
+}
+
+func TestIngestAndroidSurfaceCappedDoesNotRecordFrontierHashPG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("android capped ingest", "capped frontier must not claim completeness", db.TaskCreateOptions{
+		TaskMode:        db.TaskModeCoverage,
+		CoverageProfile: "android_apk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.lab", "authorized APK package"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, vector, requires_device, state)
+SELECT $1, 'prefill:' || g, 'prefill', '', 'v', false, 'untested' FROM generate_series(1, $2) g`, task.ID, db.MaxFrontierCellsPerTask); err != nil {
+		t.Fatal(err)
+	}
+	store := d.Exploration(task.ExplorationID)
+	tsx := NewToolSet(store, "worker-1")
+	tsx.SetTaskID(task.ID)
+	tsx.SetAssetStore(as, d.Companies())
+	dir := t.TempDir()
+	raw, _ := json.Marshal(androidTestSurface())
+	if err := os.WriteFile(filepath.Join(dir, "android_surface.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	call := func() (map[string]any, actool.Result) {
+		t.Helper()
+		in, _ := json.Marshal(map[string]string{"path": "android_surface.json"})
+		res, err := tsx.ingestAndroidSurface().Call(context.Background(), in, &actool.ToolContext{WorkingDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.Unmarshal([]byte(res.Flatten()), &out)
+		return out, res
+	}
+	first, res := call()
+	if res.IsError || first["frontier_capped"] != true || first["frontier_cells_added"] != 0.0 || first["already_ingested"] != false {
+		t.Fatalf("capped ingest = %s", res.Flatten())
+	}
+	var rawDetail string
+	if err := d.QueryRow(`SELECT payload->>'detail' FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND payload->>'summary' LIKE $2 ORDER BY id DESC LIMIT 1`, task.ExplorationID, androidSurfaceIngestSummaryPrefix+"%").Scan(&rawDetail); err != nil {
+		t.Fatal(err)
+	}
+	detailJSON, err := strconv.Unquote(rawDetail)
+	if err != nil {
+		t.Fatalf("fact detail is not a quoted string: %v", err)
+	}
+	var detail map[string]any
+	if err := json.Unmarshal([]byte(detailJSON), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := detail["frontier_hash"]; ok {
+		t.Fatalf("capped ingest recorded frontier_hash on an incomplete frontier: %v", detail)
+	}
+	second, res := call()
+	if res.IsError || second["already_ingested"] == true || second["frontier_capped"] != true {
+		t.Fatalf("second capped ingest must not short-circuit: %s", res.Flatten())
 	}
 }
