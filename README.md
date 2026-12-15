@@ -1204,6 +1204,10 @@ Please report vulnerabilities privately through GitHub Security Advisories; see
 
 Operational security properties:
 
+- **Access boundary**: every signed-in account is an operator for the whole instance.
+  The company switcher filters views; it does not restrict access to tasks, traffic,
+  credentials, archives, or other companies. Use separate deployments for customers
+  or teams that must not access each other's data.
 - **Secrets at rest**: LLM keys/proxies/gateway headers, MCP environment, task credentials, notification config,
   the chat bot token,
   search keys, proxies, custom-tool execution specs, capture-proxy rewrite rules and traffic

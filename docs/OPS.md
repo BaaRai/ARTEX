@@ -22,6 +22,14 @@ stream for the command above. The persisted application log only records that
 a token was issued. Remove the line containing the token before sharing
 startup logs or screenshots.
 
+### Account and company access
+
+ARTEX treats every signed-in account as a full operator of one deployment. A signed-in
+user can read and manage tasks, captured traffic, findings, credentials, and archives
+across companies. The company switcher only filters the view; it is not an
+authorization boundary. Give accounts only to people who may access the whole
+deployment. Use separate deployments when customers or teams require private data.
+
 From source (no embedded UI):
 
 ```bash
