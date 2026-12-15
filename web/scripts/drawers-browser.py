@@ -4,6 +4,7 @@ Requires Playwright + Chromium. Drafts intentionally last only while the page is
 """
 import json
 import os
+import re
 from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
@@ -25,7 +26,8 @@ with sync_playwright() as p:
     def run(name, fn, mobile=False):
         if os.environ.get('ARTEX_TEST_FILTER') and os.environ['ARTEX_TEST_FILTER'] not in name:
             return
-        context = browser.new_context(viewport={'width': 375 if mobile else 1440, 'height': 900}, has_touch=mobile)
+        context = browser.new_context(viewport={'width': 375 if mobile else 1440, 'height': 900},
+                                      has_touch=mobile, locale='en-US')
         page = context.new_page()
         page.set_default_timeout(30000)
         errors = []
@@ -87,6 +89,44 @@ with sync_playwright() as p:
         expect(sheet).to_have_count(0)
     run('LLM dropdown, blank click, selection and deliberate backdrop close', popup)
 
+    def profile_advanced(page):
+        sheet = open_sheet(page, '/system/llm', 'Create')
+        advanced = sheet.get_by_role('button', name='Advanced settings', exact=True)
+        expect(advanced).to_have_attribute('aria-expanded', 'false')
+        expect(sheet.locator('input:visible, textarea:visible')).to_have_count(4)
+        expect(sheet.get_by_role('combobox')).to_have_count(1)
+        expect(sheet.get_by_role('switch')).to_have_count(0)
+        for field in ['p-name', 'p-model', 'p-base-url', 'p-api-key']:
+            expect(sheet.locator('#' + field)).to_be_visible()
+        expect(sheet.get_by_role('button', name='Test connection')).to_be_visible()
+        expect(sheet.get_by_role('button', name='Create')).to_be_visible()
+        expect(sheet.locator('#p-proxy')).to_be_hidden()
+        advanced.press('Enter')
+        expect(advanced).to_have_attribute('aria-expanded', 'true')
+        sheet.locator('#p-proxy').fill('http://proxy.example.test')
+        sheet.locator('#pf-connect-n').fill('0')
+        advanced.press('Space')
+        expect(sheet.locator('#pf-connect-n')).to_be_hidden()
+        sheet.get_by_role('combobox', name='Format').click()
+        page.get_by_role('option', name='OpenAI (Responses API)', exact=True).click()
+        expect(sheet.locator('#p-extra-body')).to_be_hidden()
+        advanced.click()
+        expect(sheet.locator('#p-proxy')).to_have_value('http://proxy.example.test')
+        expect(sheet.locator('#pf-connect-n')).to_have_value('0')
+        expect(sheet.locator('#p-extra-body')).to_be_visible()
+        expect(sheet.locator('#p-custom-headers')).to_have_count(0)
+        sheet.locator('#p-extra-body').fill('[]')
+        advanced.click()
+        sheet.get_by_role('button', name='Test connection').click()
+        expect(page.get_by_text('Extra arguments must be a JSON object', exact=True)).to_be_visible()
+        advanced.click()
+        expect(sheet.locator('#p-extra-body')).to_have_value('[]')
+        sheet.get_by_role('combobox', name='Format').click()
+        page.get_by_role('option', name='Bedrock gateway', exact=True).click()
+        expect(sheet.locator('#p-extra-body')).to_have_count(0)
+        expect(sheet.locator('#p-custom-headers')).to_be_visible()
+    run('LLM advanced settings preserve inputs and follow the format', profile_advanced, mobile=True)
+
     def create_clear(page):
         sheet = open_sheet(page, '/system/llm', 'Create')
         page.locator('#p-name').fill('draft-clear')
@@ -103,9 +143,17 @@ with sync_playwright() as p:
         sheet = open_sheet(page, '/system/llm', 'Create')
         page.locator('#p-name').fill('new draft')
         page.locator('#p-api-key').fill('draft-secret-not-for-storage')
+        advanced = sheet.get_by_role('button', name='Advanced settings', exact=True)
+        advanced.click()
+        sheet.locator('#p-rpm').fill('42')
         sheet.get_by_role('button', name='Close', exact=True).last.click()
         expect(sheet).to_have_count(0)
         page.locator('[data-slot=card][role=button]').first.click()
+        expect(advanced).to_have_attribute('aria-expanded', 'false')
+        expect(sheet.locator('#p-api-key')).to_have_value('')
+        expect(sheet.locator('#p-api-key')).to_have_attribute('placeholder', re.compile(r'^Set \(.+\); leave empty to keep it$'))
+        advanced.click()
+        expect(sheet.locator('#p-rpm')).not_to_have_value('42')
         expect(page.locator('#p-name')).not_to_have_value('new draft')
         page.locator('#p-name').fill('unsaved edit')
         sheet.get_by_role('button', name='Close', exact=True).last.click()
@@ -113,6 +161,9 @@ with sync_playwright() as p:
         page.get_by_role('button', name='Create', exact=True).click()
         expect(page.locator('#p-name')).to_have_value('new draft')
         expect(page.locator('#p-api-key')).to_have_value('draft-secret-not-for-storage')
+        expect(advanced).to_have_attribute('aria-expanded', 'false')
+        advanced.click()
+        expect(sheet.locator('#p-rpm')).to_have_value('42')
         assert not page.evaluate("JSON.stringify([localStorage, sessionStorage]).includes('draft-secret-not-for-storage')")
     run('LLM new draft survives editing another record; secrets stay in memory', edit_isolation)
 
