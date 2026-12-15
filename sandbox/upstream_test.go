@@ -3,11 +3,19 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +23,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -1290,4 +1299,170 @@ func TestValidateExecRequestEgressUpstream(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUpstreamHTTPSVerifiesCertificate pins the documented trust contract:
+// the sandbox verifies an https:// upstream's certificate (unlike the
+// panel's recording proxy today — the asymmetry docs/SANDBOX.md warns
+// about). Self-signed must fail; with the CA in the trust store it must
+// succeed. Anyone "aligning" the sandbox with InsecureSkipVerify breaks
+// the first half.
+func TestUpstreamHTTPSVerifiesCertificate(t *testing.T) {
+	// Throwaway CA and a leaf valid for 127.0.0.1 (IP SAN: the dialer
+	// sends no SNI for literal upstreams and crypto/tls verifies IP SANs).
+	now := time.Now()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "artex-test-ca"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTmpl := &x509.Certificate{SerialNumber: big.NewInt(2),
+		NotBefore:   now.Add(-time.Hour),
+		NotAfter:    now.Add(time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, ca, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsConf := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}}}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", tlsConf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil || line == "\r\n" {
+						break
+					}
+				}
+				_, _ = c.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+			}()
+		}
+	}()
+	addr := ln.Addr().String()
+	p := newPolicyWithUpstream(t, "https://"+addr, nil)
+	_, _, err = p.DialPinned(context.Background(), "api.example", 443, "https")
+	if err == nil {
+		t.Fatal("a self-signed https upstream was accepted: certificate verification must stay enabled")
+	}
+	if !strings.Contains(err.Error(), "x509") {
+		t.Fatalf("want an x509 verification failure, got %v", err)
+	}
+	// Same upstream, CA in the trust store: the handshake and the CONNECT
+	// 200 must pass. crypto/x509 caches the system pool at first use, so
+	// the trusted half runs in a fresh test process whose SSL_CERT_FILE
+	// points at the CA this test just wrote. In the product the CA goes
+	// into the egress image, as the docs state.
+	caPath := filepath.Join(t.TempDir(), "upstream-ca.pem")
+	pemBlock := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	if err := os.WriteFile(caPath, pemBlock, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	helper := exec.Command(os.Args[0], "-test.run=TestHelperUpstreamHTTPSWithTrustedCA", "-test.v")
+	helper.Env = append(os.Environ(), "ARTEX_TEST_HELPER=1", "SSL_CERT_FILE="+caPath)
+	out, err := helper.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "TRUSTED-OK") {
+		t.Fatalf("trusted-CA helper run failed: %v\n%s", err, out)
+	}
+}
+
+// TestHelperUpstreamHTTPSWithTrustedCA runs in a subprocess (see the
+// parent): the pool there includes the CA in SSL_CERT_FILE from process
+// start, so the same self-signed-CA upstream must dial successfully.
+func TestHelperUpstreamHTTPSWithTrustedCA(t *testing.T) {
+	if os.Getenv("ARTEX_TEST_HELPER") == "" {
+		t.Skip("helper run under TestUpstreamHTTPSVerifiesCertificate only")
+	}
+	// Regenerate a CA/leaf pair for the serve side; the trust store points
+	// at SSL_CERT_FILE, so this run's CA is the trusted one.
+	now := time.Now()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(11),
+		Subject:               pkix.Name{CommonName: "artex-test-ca-2"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SSL_CERT_FILE"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ca, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTmpl := &x509.Certificate{SerialNumber: big.NewInt(12), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, ca, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsConf := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}}}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", tlsConf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil || line == "\r\n" {
+				break
+			}
+		}
+		_, _ = c.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+	}()
+	p := newPolicyWithUpstream(t, "https://"+ln.Addr().String(), nil)
+	conn, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
+	if err != nil {
+		fmt.Printf("TRUSTED-FAIL %v\n", err)
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	fmt.Println("TRUSTED-OK")
 }
