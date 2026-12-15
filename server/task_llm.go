@@ -281,6 +281,14 @@ func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
 	return agent.Config{}, false
 }
 
+func (r *taskLLMRuntime) UsesChatGPTOAuth() bool {
+	if r.s == nil || r.s.chatgpt == nil || !r.s.chatgpt.Config().AllowProfileSelect || !r.s.chatgpt.Config().Enabled {
+		return false
+	}
+	cfg, ok := r.activeCfg()
+	return ok && cfg.Format == agent.FormatChatGPT
+}
+
 // nonStreaming reports whether the task's currently-active LLM source is set to
 // non-streaming. Unresolvable → streaming (false), the safe default.
 func (r *taskLLMRuntime) nonStreaming() bool {
@@ -390,6 +398,12 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		if callErr == nil {
 			resetLLMFailStreak(taskID, selection.profileID)
 			return msg, sr, total, nil
+		}
+		// ChatGPT OAuth is deliberately fail-closed. An expired login, an
+		// unavailable App Server, or a usage limit must never rotate to an API-key
+		// profile behind the operator's back.
+		if agent.IsChatGPTError(callErr) {
+			return llm.Message{}, "", total, callErr
 		}
 		// Non-quota failures on a chain profile escalate after a consecutive
 		// streak (#99): same advance path as quota exhaust, truthful reason.
@@ -531,6 +545,10 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 						return
 					}
 				}
+				return
+			}
+			if agent.IsChatGPTError(streamErr) {
+				yield(llm.StreamEvent{}, streamErr)
 				return
 			}
 			// Non-quota failures on a chain profile escalate after a consecutive

@@ -176,6 +176,9 @@ type Server struct {
 	// llmHealthSync flushes that state when ctx is cancelled, before the database closes.
 	llmHealth     *llmpool.Registry
 	llmHealthSync *healthSync
+	// chatgpt is the single installation-wide Codex App Server client. It is
+	// created eagerly but starts the child lazily on status/login/provider use.
+	chatgpt *agent.ChatGPTAppServerClient
 
 	// Explicit task chains use one task-scoped dynamic provider shared by goals,
 	// planner, workers, and the main agent. Bundles are stable; their runtime reads
@@ -231,6 +234,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
+	s.chatgpt = agent.NewChatGPTAppServerClient(agent.ChatGPTAppServerConfigFromEnv())
+	go func() { <-ctx.Done(); _ = s.chatgpt.Close() }()
 	for _, o := range opts {
 		o(s)
 	}
@@ -356,6 +361,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		} else {
 			log.Printf("[engine] LLM configured from DB: %s / %s", cfg.Provider(), cfg.Model)
 		}
+	} else if cfg.Format == agent.FormatChatGPT {
+		log.Print("[engine] saved ChatGPT profile unavailable — engine idle")
 	} else if cfg, ok := agent.FromEnv(); ok {
 		if err := s.applyLLM(cfg); err != nil {
 			log.Printf("[engine] env provider init failed — engine idle: %v", err)
@@ -488,8 +495,7 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	if err != nil || p == nil {
 		return agent.Config{}, false
 	}
-	cfg, ok := configFromProfile(p)
-	s.applyProfileRetry(&cfg, p)
+	cfg, ok := s.configFromProfile(p)
 	if ok {
 		s.cfgMu.Lock()
 		s.llmProf = p.Name
@@ -498,8 +504,11 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	return cfg, ok
 }
 
-func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
+func (s *Server) configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	if cfg.Format == agent.FormatChatGPT {
+		cfg.ChatGPTClient = s.chatgpt
+	}
 	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
 	cfg.ContextWindowK = p.ContextWindowK
 	cfg.ThinkingType = p.ThinkingType
@@ -511,8 +520,12 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
 	cfg.Options = p.Options
+	s.applyProfileRetry(&cfg, p)
 	// Ollama profiles run keyless (local server); the other formats need a key.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
+		return cfg, false
+	}
+	if cfg.Format == agent.FormatChatGPT && (s.chatgpt == nil || !s.chatgpt.Config().Enabled || !s.chatgpt.Config().AllowProfileSelect) {
 		return cfg, false
 	}
 	return cfg, true
@@ -613,6 +626,9 @@ func maxTokensResolver(cfg agent.Config) func() int {
 // applyLLM (re)builds the planner/worker/main-agent from cfg and installs them on
 // the running engine as the GLOBAL active pair. Safe to call at runtime (UI configures LLM).
 func (s *Server) applyLLM(cfg agent.Config) error {
+	if cfg.Format == agent.FormatChatGPT {
+		cfg.ChatGPTClient = s.chatgpt
+	}
 	var prov llm.Provider
 	var healthID int64
 	// A persisted active profile must use the same cached provider as task chains
@@ -688,6 +704,9 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 		return agent.Config{}, false
 	}
 	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	if cfg.Format == agent.FormatChatGPT {
+		cfg.ChatGPTClient = s.chatgpt
+	}
 	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
 	cfg.ContextWindowK = p.ContextWindowK
 	cfg.ThinkingType = p.ThinkingType
@@ -970,6 +989,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/llm", perm.Authenticated, s.getLLM)
 	s.handle(mux, "POST /api/llm", perm.Authenticated, s.setLLM)
 	s.handle(mux, "POST /api/llm/test", perm.Authenticated, s.testLLM)
+	s.handle(mux, "GET /api/llm/chatgpt", perm.Authenticated, s.chatGPTStatus)
+	s.handle(mux, "GET /api/llm/chatgpt/models", perm.Authenticated, s.chatGPTModels)
+	s.handle(mux, "POST /api/llm/chatgpt/login", perm.Authenticated, s.chatGPTLogin)
+	s.handle(mux, "POST /api/llm/chatgpt/cancel", perm.Authenticated, s.chatGPTCancel)
+	s.handle(mux, "POST /api/llm/chatgpt/logout", perm.Authenticated, s.chatGPTLogout)
+	s.handle(mux, "POST /api/llm/chatgpt/test", perm.Authenticated, s.chatGPTTest)
 	s.handle(mux, "POST /api/llm/policy", perm.Authenticated, s.previewLLMPolicy)
 
 	// asset system
@@ -1676,6 +1701,10 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		s.cfgMu.Unlock()
 	}
 	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
+	if cfg.Format == agent.FormatChatGPT {
+		writeErr(w, 400, "Use the ChatGPT profile activation endpoint")
+		return
+	}
 	cfg.RatePerSecond, cfg.RatePerMinute = req.RatePerSecond, req.RatePerMinute
 	cfg.ThinkingType = req.ThinkingType
 	cfg.ReasoningEffort = req.ReasoningEffort
@@ -1815,6 +1844,10 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
+	if cfg.Format == agent.FormatChatGPT {
+		writeErr(w, 400, "Use the ChatGPT connection test endpoint")
+		return
+	}
 	// mirror production: send the SAME thinking params so a provider that rejects the
 	// reasoning_effort/thinking field fails the test too (no false "test ok, run 400").
 	cfg.ThinkingType = req.ThinkingType

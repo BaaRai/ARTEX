@@ -221,6 +221,41 @@ func TestOpenMigratesFreshDatabase(t *testing.T) {
 	assertReopenIsNoop(t, dsn, applied)
 }
 
+func TestOpenUpgradesFrom0038ToChatGPTProfile(t *testing.T) {
+	dsn := scratchDSN(t, "chatgpt_profile")
+	prior := fstest.MapFS{}
+	migrations, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations {
+		if m.version <= 38 {
+			prior[m.name] = &fstest.MapFile{Data: []byte(m.sql)}
+		}
+	}
+	d, err := openWithMigrations(dsn, prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := readApplied(t, d)
+	d.Close()
+	if len(before) != 38 || before[37].version != 38 {
+		t.Fatalf("expected migration 0038 before upgrade, got %d applied migrations", len(before))
+	}
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	applied := assertEmbeddedApplied(t, d)
+	if len(applied) < 39 || applied[38].name != "0039_chatgpt_profile.sql" {
+		t.Fatal("expected ChatGPT profile migration at 0039")
+	}
+	if _, err := d.SaveProfile(&LLMProfile{Name: "OAuth test", Format: "chatgpt", Model: "test-model"}); err != nil {
+		t.Fatalf("save ChatGPT profile after upgrade: %v", err)
+	}
+}
+
 // An install that predates schema_migrations already has both tables (created
 // by the Ensure functions, possibly without the later llm_records columns).
 // Open must adopt them: run 0001/0002 over them and record both.

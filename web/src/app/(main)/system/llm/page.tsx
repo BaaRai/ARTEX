@@ -107,7 +107,25 @@ function cooldownText(secs: number) {
 // the exception is Ollama, a keyless local server that IS callable without a key. The other states come from the pool's breaker
 // records (with polling off no new records appear, so "healthy" = no known failure).
 type Health = { label: string; cls: string; hint?: string };
-function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
+type ChatGPTConnectionState = "connected" | "pending" | "expired" | "disconnected" | "usage-limit";
+
+function healthOf(p: LLMProfile, m?: LLMPoolMember, chatGPTState?: ChatGPTConnectionState | null): Health {
+  if (p.format === "chatgpt") {
+    if (chatGPTState === "connected") {
+      return { label: t("Connected"), cls: "border-emerald-500/50 text-emerald-600 dark:text-emerald-400" };
+    }
+    if (chatGPTState === "pending") {
+      return { label: t("Login pending"), cls: "border-amber-500/50 text-amber-600 dark:text-amber-400" };
+    }
+    if (chatGPTState === "usage-limit") {
+      return { label: t("Usage limit"), cls: "border-destructive/50 text-destructive" };
+    }
+    return {
+      label: chatGPTState === "expired" ? t("Login expired") : t("OAuth account required"),
+      cls: "border-amber-500/50 text-amber-600 dark:text-amber-400",
+      hint: t("Connect the shared ChatGPT account before activating this experimental profile"),
+    };
+  }
   if (!p.api_key_hint && p.format !== "ollama") {
     return {
       label: t("No Key configured"),
@@ -355,7 +373,8 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
       profile?.format === "openai" ||
       profile?.format === "openai-responses" ||
       profile?.format === "ollama" ||
-      profile?.format === "bedrock-gateway"
+      profile?.format === "bedrock-gateway" ||
+      profile?.format === "chatgpt"
         ? profile.format
         : "anthropic",
     // UI-only preset, never stored: re-derived from the saved base URL when a profile reopens.
@@ -440,6 +459,66 @@ function ProfileSheet({
     retry,
   } = form;
   const { items: models, open: modelsOpen, query: modelQuery } = state.models;
+  const queryClient = useQueryClient();
+  const statusQuery = useChatGPTStatus(open && format === "chatgpt");
+  const chatStatus = statusQuery.isError
+    ? { state: "disconnected" as const, error: statusQuery.error.message }
+    : statusQuery.data;
+  const refreshChatStatus = statusQuery.refetch;
+  const [catalog, setCatalog] = React.useState<Awaited<ReturnType<typeof api.chatgptModels>> | null>(null);
+  const [catalogError, setCatalogError] = React.useState("");
+  const catalogRequest = React.useRef(0);
+  const canLoadModels = open && format === "chatgpt" && chatStatus?.state === "connected";
+  const refreshModels = React.useCallback(() => {
+    const request = ++catalogRequest.current;
+    setCatalog(null);
+    setCatalogError("");
+    if (!canLoadModels) return;
+    api.chatgptModels().then(
+      (data) => {
+        if (catalogRequest.current === request) setCatalog(data);
+      },
+      (err: Error) => {
+        if (catalogRequest.current === request) setCatalogError(err.message);
+      },
+    );
+  }, [canLoadModels]);
+  React.useEffect(() => {
+    refreshModels();
+    return () => {
+      catalogRequest.current++;
+    };
+  }, [refreshModels]);
+  const modelPlaceholder = catalog || catalogError ? t("Select a model") : t("Loading models…");
+  const selectedModel = format === "chatgpt" ? model || catalog?.default_model || "" : model.trim();
+  const unavailable = format === "chatgpt" && (!canLoadModels || !catalog?.models.includes(selectedModel));
+
+  async function connectChatGPT() {
+    try {
+      const challenge = await api.chatgptLogin();
+      window.open(challenge.verification_url, "_blank", "noopener,noreferrer");
+      queryClient.setQueryData(["llm", "chatgpt", "status"], {
+        state: "pending",
+        pending: { verificationUrl: challenge.verification_url, userCode: challenge.user_code },
+      });
+      toast.success(t("ChatGPT login started"), {
+        description: t("Enter code {code} at {url}", { code: challenge.user_code, url: challenge.verification_url }),
+      });
+    } catch (e) {
+      toast.error(t("ChatGPT connection failed: {error}", { error: (e as Error).message }));
+    }
+  }
+
+  async function disconnectChatGPT() {
+    if (!window.confirm(t("Disconnect the shared ChatGPT account for this installation?"))) return;
+    try {
+      await api.chatgptLogout();
+      await refreshChatStatus();
+      toast.success(t("ChatGPT disconnected"));
+    } catch (e) {
+      toast.error(t("Disconnect failed: {error}", { error: (e as Error).message }));
+    }
+  }
 
   const setField = (patch: Partial<Omit<ProfileForm, "customHeaders" | "clearCustomHeaders">>) =>
     dispatch({ type: "formFieldChanged", patch });
@@ -497,6 +576,11 @@ function ProfileSheet({
     modelsRequest.mutate();
   }
 
+  const chatTest = useMutation({
+    mutationFn: () => api.testChatGPT(profile?.format === "chatgpt" ? profileId : undefined, selectedModel),
+    onSuccess: (r) => toast.success(t("ChatGPT connection works"), { description: `${r.model} · ${r.reply}` }),
+    onError: (e) => toast.error(t("Test error: {error}", { error: e.message })),
+  });
   const testRequest = useMutation({
     mutationFn: (requestExtraBody: string) =>
       // Test with the thinking parameters the profile would actually run, so a model that does not support the field fails here,
@@ -548,10 +632,11 @@ function ProfileSheet({
     },
     onError: (e) => toast.error(t("Test error: {error}", { error: e.message })),
   });
-  const testing = testRequest.isPending;
+  const testing = testRequest.isPending || chatTest.isPending;
 
   function testConnection() {
     if (testing) return;
+    if (format === "chatgpt") return chatTest.mutate();
     const requestExtraBody = extraBodyForRequest();
     if (requestExtraBody === null) return;
     testRequest.mutate(requestExtraBody);
@@ -579,7 +664,7 @@ function ProfileSheet({
   const saving = saveRequest.isPending;
 
   function save() {
-    if (!name.trim() || !model.trim()) {
+    if (!name.trim() || !selectedModel) {
       toast.error(t("Please fill in a name and a model"));
       return;
     }
@@ -587,17 +672,17 @@ function ProfileSheet({
       toast.error(t("A custom endpoint needs a base URL"));
       return;
     }
-    if (saving || (profile && !ready)) return;
+    if (saving || unavailable || (profile && !ready)) return;
     const requestExtraBody = extraBodyForRequest();
     if (requestExtraBody === null) return;
     saveRequest.mutate({
       ...(profile ? { id: Number(profile.id) } : {}),
       name: name.trim(),
       format,
-      model: model.trim(),
-      base_url: baseUrl.trim(),
-      proxy: proxy.trim(),
-      api_key: apiKey,
+      model: selectedModel,
+      base_url: format === "chatgpt" ? "" : baseUrl.trim(),
+      proxy: format === "chatgpt" ? "" : proxy.trim(),
+      api_key: format === "chatgpt" ? "" : apiKey,
       rate_per_second: Number(rps) || 0,
       rate_per_minute: Number(rpm) || 0,
       context_window_k: Number(cw) || 0,
@@ -615,8 +700,8 @@ function ProfileSheet({
       // and the backend re-applies the same normalization; this just keeps the UI from sending contradictory values.
       max_tokens_field: format === "openai" ? toStore(maxTokensField) : "",
       extra_body: requestExtraBody,
-      session_header_key: sessionHeaderKey.trim(),
-      user_agent: userAgent.trim(),
+      session_header_key: format === "chatgpt" ? "" : sessionHeaderKey.trim(),
+      user_agent: format === "chatgpt" ? "" : userAgent.trim(),
       custom_headers: format === "bedrock-gateway" ? customHeaders : "",
       clear_custom_headers: clearCustomHeaders,
       session_header_mode: sessionHeaderMode,
@@ -637,6 +722,9 @@ function ProfileSheet({
     keyLabel = "Bearer token";
     basePlaceholder = "https://gateway.example.com/bedrock";
     if (keyHint) keyPlaceholder = t("Set ({hint}); leave empty to keep it", { hint: keyHint });
+  } else if (format === "chatgpt") {
+    keyLabel = t("API Key (not used by ChatGPT OAuth)");
+    keyPlaceholder = t("OAuth-managed; no API key");
   } else if (keyHint) {
     keyPlaceholder = t("Set ({hint}); leave empty to keep it", { hint: keyHint });
   }
@@ -672,6 +760,55 @@ function ProfileSheet({
               ? t("New profiles are not activated automatically; use 'Set as active' on its card to enable it.")
               : t("Click save after editing; saving the active profile takes effect immediately for all agents.")}
           </SheetDescription>
+          {format === "chatgpt" && (
+            <div className="grid gap-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium">{t("Experimental ChatGPT OAuth")}</span>
+                <Badge variant="outline">{chatStatus?.state ?? t("checking")}</Badge>
+              </div>
+              {chatStatus?.plan_type && (
+                <p className="text-muted-foreground text-xs">{t("Plan: {plan}", { plan: chatStatus.plan_type })}</p>
+              )}
+              {chatStatus?.pending && (
+                <p className="text-muted-foreground text-xs">
+                  {t("Enter code {code} at {url}", {
+                    code: chatStatus.pending.userCode,
+                    url: chatStatus.pending.verificationUrl,
+                  })}
+                </p>
+              )}
+              {chatStatus?.error && <p className="text-destructive text-xs">{chatStatus.error}</p>}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={connectChatGPT}
+                  disabled={chatStatus?.state === "pending"}
+                >
+                  <PlugZapIcon /> {chatStatus?.state === "pending" ? t("Waiting for login…") : t("Connect ChatGPT")}
+                </Button>
+                {chatStatus?.state === "pending" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      void api.chatgptCancel();
+                      void refreshChatStatus();
+                    }}
+                  >
+                    {t("Cancel")}
+                  </Button>
+                )}
+                {chatStatus?.state === "connected" && (
+                  <Button type="button" size="sm" variant="ghost" onClick={disconnectChatGPT}>
+                    {t("Disconnect ChatGPT")}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
         </SheetHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
@@ -695,7 +832,11 @@ function ProfileSheet({
                   const preset = v === OPENAI_COMPATIBLE_PRESET;
                   dispatch({
                     type: "formFieldChanged",
-                    patch: { compatPreset: preset, format: preset ? "openai" : (v as ProfileFormat) },
+                    patch: {
+                      compatPreset: preset,
+                      format: preset ? "openai" : (v as ProfileFormat),
+                      ...(v === "chatgpt" || format === "chatgpt" ? { model: "" } : {}),
+                    },
                   });
                 }}
               >
@@ -709,6 +850,7 @@ function ProfileSheet({
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
                   <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
+                  <SelectItem value="chatgpt">ChatGPT OAuth (experimental)</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -716,65 +858,106 @@ function ProfileSheet({
 
           <div className="grid gap-2">
             <Label htmlFor="p-model">{t("Model")}</Label>
-            <div className="flex gap-2">
-              <Input
-                id="p-model"
-                className="font-mono"
-                placeholder={format === "ollama" ? "llama3.2" : "claude-opus-4-8"}
-                value={model}
-                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { model: e.target.value } })}
-              />
-              {/* modal: this Popover's content is portaled to <body>, outside the Sheet's scroll lock,
-                  so without modal the list renders but cannot scroll. modal lets it hold the topmost scroll lock itself. */}
-              <Popover open={modelsOpen} onOpenChange={(o) => dispatch({ type: "modelsOpenChanged", open: o })} modal>
-                <PopoverTrigger asChild>
+            {format === "chatgpt" ? (
+              <>
+                <div className="flex gap-2">
+                  <Select
+                    value={unavailable ? "" : selectedModel}
+                    disabled={!catalog || !canLoadModels}
+                    onValueChange={(value) => dispatch({ type: "formFieldChanged", patch: { model: value } })}
+                  >
+                    <SelectTrigger id="p-model" className="flex-1 font-mono">
+                      <SelectValue
+                        placeholder={canLoadModels ? modelPlaceholder : t("Connect ChatGPT to load models")}
+                      />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {catalog?.models.map((id) => (
+                        <SelectItem key={id} value={id}>
+                          {id}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   <Button
                     type="button"
                     variant="outline"
                     size="icon"
-                    className="shrink-0"
-                    disabled={loadingModels || format === "bedrock-gateway"}
-                    onClick={loadModels}
-                    title={t("Load available models from the API")}
+                    aria-label={t("Refresh models")}
+                    disabled={!canLoadModels || (!catalog && !catalogError)}
+                    onClick={() => refreshModels()}
                   >
-                    {loadingModels ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+                    <RefreshCwIcon />
                   </Button>
-                </PopoverTrigger>
-                {models.length > 0 && (
-                  <PopoverContent className="w-80 gap-0 p-0" align="end">
-                    <div className="border-b p-1">
-                      <Input
-                        autoFocus
-                        className="h-8 border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
-                        placeholder={t("Search {count} models…", { count: models.length })}
-                        value={modelQuery}
-                        onChange={(e) => dispatch({ type: "modelQueryChanged", query: e.target.value })}
-                        spellCheck={false}
-                        aria-label={t("Search models")}
-                      />
-                    </div>
-                    <div className="max-h-64 overflow-y-auto overscroll-contain p-1">
-                      {filteredModels.length === 0 ? (
-                        <p className="px-2 py-6 text-center text-muted-foreground text-xs">
-                          {t("No model matches “{query}”", { query: modelQuery.trim() })}
-                        </p>
-                      ) : (
-                        filteredModels.map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            className="w-full shrink-0 rounded-md px-2 py-1.5 text-left font-mono text-xs hover:bg-accent hover:text-accent-foreground"
-                            onClick={() => dispatch({ type: "modelPicked", model: m })}
-                          >
-                            {m}
-                          </button>
-                        ))
-                      )}
-                    </div>
-                  </PopoverContent>
+                </div>
+                {catalogError && <p className="text-destructive text-xs">{catalogError}</p>}
+                {catalog && model && unavailable && (
+                  <p className="text-destructive text-xs">
+                    {t("{model} is unavailable for this account. Select another model.", { model })}
+                  </p>
                 )}
-              </Popover>
-            </div>
+              </>
+            ) : (
+              <div className="flex gap-2">
+                <Input
+                  id="p-model"
+                  className="font-mono"
+                  placeholder={format === "ollama" ? "llama3.2" : "claude-opus-4-8"}
+                  value={model}
+                  onChange={(e) => dispatch({ type: "formFieldChanged", patch: { model: e.target.value } })}
+                />
+                {/* modal: this Popover's content is portaled to <body>, outside the Sheet's scroll lock,
+                  so without modal the list renders but cannot scroll. modal lets it hold the topmost scroll lock itself. */}
+                <Popover open={modelsOpen} onOpenChange={(o) => dispatch({ type: "modelsOpenChanged", open: o })} modal>
+                  <PopoverTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      className="shrink-0"
+                      disabled={loadingModels || format === "bedrock-gateway"}
+                      onClick={loadModels}
+                      title={t("Load available models from the API")}
+                    >
+                      {loadingModels ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+                    </Button>
+                  </PopoverTrigger>
+                  {models.length > 0 && (
+                    <PopoverContent className="w-80 gap-0 p-0" align="end">
+                      <div className="border-b p-1">
+                        <Input
+                          autoFocus
+                          className="h-8 border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
+                          placeholder={t("Search {count} models…", { count: models.length })}
+                          value={modelQuery}
+                          onChange={(e) => dispatch({ type: "modelQueryChanged", query: e.target.value })}
+                          spellCheck={false}
+                          aria-label={t("Search models")}
+                        />
+                      </div>
+                      <div className="max-h-64 overflow-y-auto overscroll-contain p-1">
+                        {filteredModels.length === 0 ? (
+                          <p className="px-2 py-6 text-center text-muted-foreground text-xs">
+                            {t("No model matches “{query}”", { query: modelQuery.trim() })}
+                          </p>
+                        ) : (
+                          filteredModels.map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              className="w-full shrink-0 rounded-md px-2 py-1.5 text-left font-mono text-xs hover:bg-accent hover:text-accent-foreground"
+                              onClick={() => dispatch({ type: "modelPicked", model: m })}
+                            >
+                              {m}
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </PopoverContent>
+                  )}
+                </Popover>
+              </div>
+            )}
           </div>
 
           {format === "openai-responses" && (
@@ -791,25 +974,27 @@ function ProfileSheet({
             </div>
           )}
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-base-url">
-              {format === "bedrock-gateway" ? "Gateway base URL (required)" : t("Base URL (optional)")}
-            </Label>
-            <Input
-              id="p-base-url"
-              className="font-mono"
-              placeholder={basePlaceholder}
-              value={baseUrl}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { baseUrl: e.target.value } })}
-            />
-            {compatPreset && (
-              <p className="text-muted-foreground text-xs">
-                End the base URL at <code className="font-mono">/v1</code> — the provider appends{" "}
-                <code className="font-mono">/chat/completions</code> itself. A full endpoint URL is accepted and
-                trimmed. Left empty, this profile uses OpenAI&apos;s public endpoint rather than your own.
-              </p>
-            )}
-          </div>
+          {format !== "chatgpt" && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-base-url">
+                {format === "bedrock-gateway" ? "Gateway base URL (required)" : t("Base URL (optional)")}
+              </Label>
+              <Input
+                id="p-base-url"
+                className="font-mono"
+                placeholder={basePlaceholder}
+                value={baseUrl}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { baseUrl: e.target.value } })}
+              />
+              {compatPreset && (
+                <p className="text-muted-foreground text-xs">
+                  End the base URL at <code className="font-mono">/v1</code> — the provider appends{" "}
+                  <code className="font-mono">/chat/completions</code> itself. A full endpoint URL is accepted and
+                  trimmed. Left empty, this profile uses OpenAI&apos;s public endpoint rather than your own.
+                </p>
+              )}
+            </div>
+          )}
 
           {format === "bedrock-gateway" && (
             <div className="grid gap-2">
@@ -839,149 +1024,166 @@ function ProfileSheet({
             </div>
           )}
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-proxy">{t("Proxy (optional)")}</Label>
-            <Input
-              id="p-proxy"
-              className="font-mono"
-              placeholder="socks5://user:pass@127.0.0.1:1080 · http://127.0.0.1:8080"
-              value={proxy}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { proxy: e.target.value } })}
-            />
-            <p className="text-muted-foreground text-xs">
-              {t(
-                "Only outbound LLM requests go through this proxy; http/https/socks5 are supported, optionally with credentials (e.g. socks5://user:pass@host:port — URL-encode the password if it contains special characters). Leave empty for no proxy (direct connection).",
-              )}
-            </p>
-          </div>
-
-          <div className="grid gap-2">
-            <Label htmlFor="p-session-header-mode">{t("Session routing header")}</Label>
-            <Select
-              value={sessionHeaderMode}
-              onValueChange={(v) =>
-                dispatch({ type: "formFieldChanged", patch: { sessionHeaderMode: v as typeof sessionHeaderMode } })
-              }
-            >
-              <SelectTrigger id="p-session-header-mode">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="auto">{t("Automatic")}</SelectItem>
-                <SelectItem value="custom">{t("Custom")}</SelectItem>
-                <SelectItem value="off">{t("Off")}</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-muted-foreground text-xs">
-              {t(
-                "Automatic uses verified defaults for the endpoint and API format. Unknown endpoints send no routing header.",
-              )}
-            </p>
-            {sessionHeaderMode === "custom" && (
+          {format !== "chatgpt" && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-proxy">{t("Proxy (optional)")}</Label>
               <Input
-                id="p-session-header"
+                id="p-proxy"
                 className="font-mono"
-                placeholder={t("e.g. x-session-id")}
-                value={sessionHeaderKey}
-                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { sessionHeaderKey: e.target.value } })}
+                placeholder="socks5://user:pass@127.0.0.1:1080 · http://127.0.0.1:8080"
+                value={proxy}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { proxy: e.target.value } })}
               />
-            )}
-          </div>
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Only outbound LLM requests go through this proxy; http/https/socks5 are supported, optionally with credentials (e.g. socks5://user:pass@host:port — URL-encode the password if it contains special characters). Leave empty for no proxy (direct connection).",
+                )}
+              </p>
+            </div>
+          )}
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-session-recovery-mode">{t("Expired session recovery")}</Label>
-            <Select
-              value={sessionRecoveryMode}
-              onValueChange={(v) =>
-                dispatch({ type: "formFieldChanged", patch: { sessionRecoveryMode: v as typeof sessionRecoveryMode } })
-              }
-            >
-              <SelectTrigger id="p-session-recovery-mode">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="auto">{t("Automatic")}</SelectItem>
-                <SelectItem value="off">{t("Off")}</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-muted-foreground text-xs">
-              {t("Known expired bindings can recover once per call. Your conversation stays the same.")}
-            </p>
-          </div>
-
-          <div className="grid gap-2">
-            <Label htmlFor="p-prompt-cache-key-mode">{t("Prompt cache key")}</Label>
-            <Select
-              value={promptCacheKeyMode}
-              onValueChange={(v) =>
-                dispatch({ type: "formFieldChanged", patch: { promptCacheKeyMode: v as typeof promptCacheKeyMode } })
-              }
-            >
-              <SelectTrigger id="p-prompt-cache-key-mode">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="auto">{t("Automatic")}</SelectItem>
-                <SelectItem value="session" disabled={format === "anthropic" || format === "bedrock-gateway"}>
-                  {t("Use session key")}
-                </SelectItem>
-                <SelectItem value="off">{t("Off")}</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-muted-foreground text-xs">
-              {t(
-                "Automatic sends a stable key only for verified endpoints. Use session key for a compatible Chat or Responses gateway. Off disables this field, not the provider cache.",
+          {format !== "chatgpt" && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-session-header-mode">{t("Session routing header")}</Label>
+              <Select
+                value={sessionHeaderMode}
+                onValueChange={(v) =>
+                  dispatch({ type: "formFieldChanged", patch: { sessionHeaderMode: v as typeof sessionHeaderMode } })
+                }
+              >
+                <SelectTrigger id="p-session-header-mode">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">{t("Automatic")}</SelectItem>
+                  <SelectItem value="custom">{t("Custom")}</SelectItem>
+                  <SelectItem value="off">{t("Off")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Automatic uses verified defaults for the endpoint and API format. Unknown endpoints send no routing header.",
+                )}
+              </p>
+              {sessionHeaderMode === "custom" && (
+                <Input
+                  id="p-session-header"
+                  className="font-mono"
+                  placeholder={t("e.g. x-session-id")}
+                  value={sessionHeaderKey}
+                  onChange={(e) => dispatch({ type: "formFieldChanged", patch: { sessionHeaderKey: e.target.value } })}
+                />
               )}
-            </p>
-          </div>
+            </div>
+          )}
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-user-agent">{t("Custom User-Agent (optional)")}</Label>
-            <Input
-              id="p-user-agent"
-              className="font-mono"
-              placeholder={t("e.g. my-app/1.0 (empty = default UA)")}
-              value={userAgent}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { userAgent: e.target.value } })}
+          {format !== "chatgpt" && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-session-recovery-mode">{t("Expired session recovery")}</Label>
+              <Select
+                value={sessionRecoveryMode}
+                onValueChange={(v) =>
+                  dispatch({
+                    type: "formFieldChanged",
+                    patch: { sessionRecoveryMode: v as typeof sessionRecoveryMode },
+                  })
+                }
+              >
+                <SelectTrigger id="p-session-recovery-mode">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">{t("Automatic")}</SelectItem>
+                  <SelectItem value="off">{t("Off")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-xs">
+                {t("Known expired bindings can recover once per call. Your conversation stays the same.")}
+              </p>
+            </div>
+          )}
+
+          {format !== "chatgpt" && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-prompt-cache-key-mode">{t("Prompt cache key")}</Label>
+              <Select
+                value={promptCacheKeyMode}
+                onValueChange={(v) =>
+                  dispatch({ type: "formFieldChanged", patch: { promptCacheKeyMode: v as typeof promptCacheKeyMode } })
+                }
+              >
+                <SelectTrigger id="p-prompt-cache-key-mode">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">{t("Automatic")}</SelectItem>
+                  <SelectItem value="session" disabled={format === "anthropic" || format === "bedrock-gateway"}>
+                    {t("Use session key")}
+                  </SelectItem>
+                  <SelectItem value="off">{t("Off")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-xs">
+                {t(
+                  "Automatic sends a stable key only for verified endpoints. Use session key for a compatible Chat or Responses gateway. Off disables this field, not the provider cache.",
+                )}
+              </p>
+            </div>
+          )}
+
+          {format !== "chatgpt" && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-user-agent">{t("Custom User-Agent (optional)")}</Label>
+              <Input
+                id="p-user-agent"
+                className="font-mono"
+                placeholder={t("e.g. my-app/1.0 (empty = default UA)")}
+                value={userAgent}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { userAgent: e.target.value } })}
+              />
+              <p className="text-muted-foreground text-xs">
+                {rich(
+                  t(
+                    "Overrides the <b>User-Agent</b> header on every outbound LLM request. Useful for gateways that route or allow-list by User-Agent. Leave empty to keep the default User-Agent unchanged.",
+                  ),
+                )}
+              </p>
+            </div>
+          )}
+
+          {format !== "chatgpt" && (
+            <CachePolicyPreview
+              enabled={open}
+              input={{
+                provider: format,
+                base_url: baseUrl,
+                session_header_key: sessionHeaderKey,
+                session_header_mode: sessionHeaderMode,
+                session_recovery_mode: sessionRecoveryMode,
+                prompt_cache_key_mode: promptCacheKeyMode,
+              }}
             />
-            <p className="text-muted-foreground text-xs">
-              {rich(
-                t(
-                  "Overrides the <b>User-Agent</b> header on every outbound LLM request. Useful for gateways that route or allow-list by User-Agent. Leave empty to keep the default User-Agent unchanged.",
-                ),
-              )}
-            </p>
-          </div>
+          )}
 
-          <CachePolicyPreview
-            enabled={open}
-            input={{
-              provider: format,
-              base_url: baseUrl,
-              session_header_key: sessionHeaderKey,
-              session_header_mode: sessionHeaderMode,
-              session_recovery_mode: sessionRecoveryMode,
-              prompt_cache_key_mode: promptCacheKeyMode,
-            }}
-          />
-
-          <div className="grid gap-2">
-            <Label htmlFor="p-api-key">{keyLabel}</Label>
-            <Input
-              id="p-api-key"
-              type="password"
-              placeholder={keyPlaceholder}
-              value={apiKey}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
-              // A masked field with no autocomplete hint looks like this site's
-              // login password: password managers fill it and Save persists the
-              // wrong secret over the stored key. new-password keeps them out.
-              autoComplete="new-password"
-              spellCheck={false}
-              data-1p-ignore="true"
-              data-lpignore="true"
-            />
-          </div>
+          {format !== "chatgpt" && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-api-key">{keyLabel}</Label>
+              <Input
+                id="p-api-key"
+                type="password"
+                placeholder={keyPlaceholder}
+                value={apiKey}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
+                // A masked field with no autocomplete hint looks like this site's
+                // login password: password managers fill it and Save persists the
+                // wrong secret over the stored key. new-password keeps them out.
+                autoComplete="new-password"
+                spellCheck={false}
+                data-1p-ignore="true"
+                data-lpignore="true"
+              />
+            </div>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="grid gap-2">
@@ -1209,11 +1411,11 @@ function ProfileSheet({
         </div>
 
         <div className="flex gap-2 border-t px-4 py-3">
-          <Button variant="outline" onClick={testConnection} disabled={testing}>
+          <Button variant="outline" onClick={testConnection} disabled={testing || unavailable}>
             {testing ? <Loader2Icon className="animate-spin" /> : <PlugZapIcon />}
             {testing ? t("Testing…") : t("Test connection")}
           </Button>
-          <Button onClick={save} disabled={saving || (!!profile && !ready)} className="flex-1">
+          <Button onClick={save} disabled={saving || unavailable || (!!profile && !ready)} className="flex-1">
             {saving && <Loader2Icon className="animate-spin" />}
             {!saving && (isNew ? <PlusIcon /> : <SaveIcon />)}
             {isNew ? t("Create") : t("Save")}
@@ -1225,6 +1427,16 @@ function ProfileSheet({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+function useChatGPTStatus(enabled: boolean) {
+  return useQuery({
+    queryKey: ["llm", "chatgpt", "status"],
+    queryFn: api.chatgptStatus,
+    enabled,
+    gcTime: 0,
+    refetchInterval: enabled ? 3000 : false,
+    refetchOnWindowFocus: enabled && POLL.refetchOnWindowFocus,
+  });
+}
 
 export default function LLMPage() {
   const [tab, setTab] = useQueryState("tab", "profiles", ["profiles", "retry"]);
@@ -1256,6 +1468,9 @@ export default function LLMPage() {
 
   const loadPool = () => refreshQueries(queryClient, { queryKey: queryKeys.llmPool() });
   const load = () => Promise.all([refreshQueries(queryClient, { queryKey: queryKeys.llmProfiles() }), loadPool()]);
+
+  const statusQuery = useChatGPTStatus(profiles.some((p) => p.format === "chatgpt"));
+  const chatGPTState = statusQuery.isError ? "disconnected" : statusQuery.data?.state;
 
   // The health badge on each card reads pool state by profile id.
   const health = React.useMemo(() => {
@@ -1327,7 +1542,7 @@ export default function LLMPage() {
         <TabsContent value="profiles" className="mt-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {profiles.map((p) => {
-              const h = healthOf(p, health.get(p.id));
+              const h = healthOf(p, health.get(p.id), chatGPTState);
               return (
                 // biome-ignore lint/a11y/useSemanticElements: the card contains its own action buttons; a native <button> would nest buttons (invalid HTML)
                 <Card
@@ -1357,8 +1572,12 @@ export default function LLMPage() {
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate font-medium text-sm">{p.name}</span>
-                          <Badge variant="outline" className="uppercase" lang="en">
-                            {p.format}
+                          <Badge
+                            variant="outline"
+                            className={p.format === "chatgpt" ? undefined : "uppercase"}
+                            lang="en"
+                          >
+                            {p.format === "chatgpt" ? "ChatGPT OAuth" : p.format}
                           </Badge>
                           <Badge variant="outline" className={cn("ml-auto", h.cls)} title={h.hint}>
                             {h.label}
@@ -1394,7 +1613,9 @@ export default function LLMPage() {
                         size="sm"
                         variant="outline"
                         className="flex-1"
-                        disabled={p.is_default || !profilesRead.seen}
+                        disabled={
+                          p.is_default || !profilesRead.seen || (p.format === "chatgpt" && chatGPTState !== "connected")
+                        }
                         onClick={(e) => {
                           e.stopPropagation();
                           void activate(p.id, p.name);

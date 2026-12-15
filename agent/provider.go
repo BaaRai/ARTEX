@@ -43,6 +43,9 @@ type Config struct {
 	BaseURL string
 	APIKey  string
 	Model   string
+	// ChatGPTClient is the process-wide Codex App Server connection used by
+	// the chatgpt format. It never contains an OAuth token.
+	ChatGPTClient *ChatGPTAppServerClient
 	// Proxy routes all LLM requests through the given proxy URL (http/https/socks5,
 	// optionally with user:pass@ credentials). Empty means direct — it does NOT
 	// fall back to the standard *_PROXY environment variables.
@@ -191,7 +194,7 @@ func normalizeOllamaBaseURL(raw string) string {
 
 // NeedsAPIKey reports whether this provider format requires an API key to be
 // usable. Ollama (local server) is keyless; every cloud format needs one.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama && c.Format != FormatChatGPT }
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
@@ -243,7 +246,7 @@ const defaultOpenAIResponsesModel = "gpt-6.2-sol"
 
 // FromEnv resolves the LLM provider config:
 //
-//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama (default: inferred from keys)
+//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama|chatgpt (default: inferred from keys)
 //	ARTEX_LLM_MODEL    = model id        (default: per provider)
 //	ARTEX_LLM_BASE_URL = endpoint        (optional; ollama defaults to localhost:11434/v1)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
@@ -275,6 +278,16 @@ func FromEnv() (Config, bool) {
 		Stream: !isFalsy(os.Getenv("ARTEX_LLM_STREAM")),
 	}
 	switch prov {
+	case "chatgpt":
+		c.Format = FormatChatGPT
+		settings := ChatGPTAppServerConfigFromEnv()
+		if !settings.Enabled || !settings.AllowProfileSelect {
+			return Config{}, false
+		}
+		c.BaseURL = ""
+		if c.Model == "" {
+			c.Model = settings.Model
+		}
 	case "openai":
 		c.Format = llm.FormatOpenAI
 		c.APIKey = oaiKey
@@ -331,6 +344,14 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		Stream:  true, // streaming by default; the caller overrides per profile
 	}
 	switch strings.TrimSpace(provider) {
+	case "chatgpt":
+		c.Format = FormatChatGPT
+		// OAuth is owned by App Server. Ignore endpoint/key input so an
+		// accidental OPENAI_API_KEY can never become a fallback credential.
+		c.BaseURL, c.APIKey, c.Proxy = "", "", ""
+		if c.Model == "" {
+			c.Model = ChatGPTAppServerConfigFromEnv().Model
+		}
 	case "openai":
 		c.Format = llm.FormatOpenAI
 		// provider appends "/chat/completions"; tolerate a full endpoint URL.
@@ -392,6 +413,8 @@ func (c Config) Provider() string {
 		return "ollama"
 	case FormatBedrockGateway:
 		return "bedrock-gateway"
+	case FormatChatGPT:
+		return "chatgpt"
 	}
 	return "anthropic"
 }
@@ -418,6 +441,20 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	if c.Format == FormatChatGPT {
+		if c.APIKey != "" {
+			return nil, errors.New("chatgpt profiles do not accept API keys")
+		}
+		client := c.ChatGPTClient
+		if client == nil || !client.Config().Enabled || !client.Config().AllowProfileSelect {
+			// Keep the binding resolvable so the router cannot select another account.
+			client = NewChatGPTAppServerClient(ChatGPTAppServerConfig{})
+		}
+		if strings.TrimSpace(c.Model) == "" {
+			return nil, errors.New("chatgpt model is required")
+		}
+		return &chatgptProvider{client: client, model: c.Model}, nil
+	}
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.

@@ -12,6 +12,42 @@ import (
 	"time"
 )
 
+func TestCodexRotationRecovery(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ARTEX_CHATGPT_CREDENTIAL_DIR", dir)
+	oldBox, err := newSecretBox(testSecretKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newBox, err := newSecretBox(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "auth.enc")
+	const value = `{"test":"rotation recovery"}`
+	sealed, err := oldBox.encrypt(codexAAD, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCodexCiphertext(path, sealed); err != nil {
+		t.Fatal(err)
+	}
+	files, err := stageCodexRotation(oldBox, newBox)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("stage rotation: %v", err)
+	}
+	// Before commit the old key still works. After commit the new key must
+	// recover and publish the staged copy without help from the old key.
+	for _, box := range []*secretBox{oldBox, newBox, newBox} {
+		if _, got, err := readCodexSnapshot(path, box); err != nil || got != value {
+			t.Fatalf("read during rotation: %v", err)
+		}
+	}
+	if _, err := os.Stat(files[0].stage); !os.IsNotExist(err) {
+		t.Fatal("staged replacement still present")
+	}
+}
+
 func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T) {
 	// Use a dedicated scratch database and restore the package-level secret box
 	// so rotating to a random key never affects other tests sharing testSecretKey.
@@ -43,6 +79,14 @@ func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T)
 	t.Setenv("ARTEX_SECRET_KEY", "")
 	if err := d.InitSecrets(keyDir); err != nil {
 		t.Fatalf("InitSecrets(keyA): %v", err)
+	}
+	authDir := t.TempDir()
+	t.Setenv("ARTEX_CHATGPT_CREDENTIAL_DIR", authDir)
+	snapshots := map[string]string{"auth.enc": `{"test":"current"}`, "auth.conflict-test.enc": `{"test":"legacy"}`}
+	for name, plain := range snapshots {
+		if err := WriteCodexAuth(filepath.Join(authDir, name), []byte(plain)); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// Insert encrypted secrets across tables and settings.
@@ -76,6 +120,19 @@ func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T)
 		t.Fatal(err)
 	}
 
+	bad := filepath.Join(authDir, "auth.conflict-z.enc")
+	if err := os.WriteFile(bad, []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.RotateSecretKey(t.Context(), keyA, keyB, true); err == nil {
+		t.Fatal("rotation accepted corrupt snapshot")
+	}
+	if err := os.Remove(bad); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.InitSecrets(keyDir); err != nil {
+		t.Fatalf("failed rotation changed the database: %v", err)
+	}
 	rotated, newVer, err := d.RotateSecretKey(context.Background(), keyA, keyB, true)
 	if err != nil {
 		t.Fatalf("RotateSecretKey: %v", err)
@@ -101,6 +158,20 @@ func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T)
 	}
 	if err := d.InitSecrets(keyDir); err != nil {
 		t.Fatalf("InitSecrets(keyB): %v", err)
+	}
+	oldBox, _ := newSecretBox(keyA)
+	for name, want := range snapshots {
+		path := filepath.Join(authDir, name)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := oldBox.decrypt(codexAAD, string(raw)); err == nil {
+			t.Fatalf("%s still accepts old key", name)
+		}
+		if got, err := ReadCodexAuth(path); err != nil || string(got) != want {
+			t.Fatalf("%s failed rotation round trip: %v", name, err)
+		}
 	}
 	creds, err := d.TaskCredentials(task.ID)
 	if err != nil || len(creds) != 1 || creds[0].Password != "super-secret-rotate-pw" {

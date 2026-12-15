@@ -1336,6 +1336,19 @@ export const api = {
       ...affinity,
       extra_body,
     }),
+  chatgptModels: () => get<{ models: string[]; default_model: string }>("/llm/chatgpt/models"),
+  chatgptStatus: () =>
+    get<{
+      state: "connected" | "pending" | "expired" | "disconnected" | "usage-limit";
+      plan_type?: string;
+      pending?: { verificationUrl: string; userCode: string };
+      error?: string;
+    }>("/llm/chatgpt"),
+  chatgptLogin: () => post<{ verification_url: string; user_code: string }>("/llm/chatgpt/login", {}),
+  chatgptCancel: () => post<{ ok: boolean }>("/llm/chatgpt/cancel", {}),
+  chatgptLogout: () => post<{ ok: boolean }>("/llm/chatgpt/logout", { confirm: true }),
+  testChatGPT: (profile_id?: number, model?: string) =>
+    post<{ ok: boolean; model?: string; reply?: string }>("/llm/chatgpt/test", { profile_id, model }),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
   saveLLMProfile: (p: {
     id?: number; // omit/0 = create; set = update that profile
