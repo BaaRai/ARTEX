@@ -3095,7 +3095,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(), t.surfaceTool(), t.objectFlowTool(), t.blindDiffTool()}
+	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(), t.surfaceTool(), t.objectFlowTool(), t.blindDiffTool(), t.aiSurfaceTool()}
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the
