@@ -92,6 +92,12 @@ type SandboxRunInfo struct {
 	// could not be read: the run info is then unavailable, never the last
 	// rules read and never an empty list.
 	ResolveDeny func(context.Context) ([]sandbox.DenyRule, error)
+	// ResolveUpstream, when non-nil, refreshes EgressUpstream on each sandbox
+	// execution or policy check, like scope and block rules: a global_proxy
+	// change in Settings applies on the running task's next exec. An error
+	// means the setting could not be read: the run info is then unavailable,
+	// never the last value read and never direct dial.
+	ResolveUpstream func(context.Context) (string, error)
 	// DenyRules are the block rules layered over the allowlists.
 	DenyRules []sandbox.DenyRule
 }
@@ -130,6 +136,19 @@ func CurrentSandboxRunInfo(ctx context.Context) (SandboxRunInfo, error) {
 			return SandboxRunInfo{}, fmt.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot read block rules: %w", err)
 		}
 		info.DenyRules = deny
+	}
+	// The operator's egress upstream refreshes on the same path: the exec
+	// request must carry the CURRENT global_proxy, so a Settings change
+	// applies at the task's next exec (the runner's fingerprint then
+	// recreates the task's egress proxy, as for a scope change). A read
+	// failure fails closed: dialing direct on an unknown transport would
+	// silently bypass the corporate proxy.
+	if info.ResolveUpstream != nil {
+		up, err := info.ResolveUpstream(ctx)
+		if err != nil {
+			return SandboxRunInfo{}, fmt.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot read egress upstream: %w", err)
+		}
+		info.EgressUpstream = up
 	}
 	return info, nil
 }

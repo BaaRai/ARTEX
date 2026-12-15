@@ -123,6 +123,19 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		}
 		return fresh.DenyRules, nil
 	}
+	// The egress upstream follows the same per-exec refresh as scope and
+	// block rules, so the documented "applies on the task's next exec" is
+	// true even inside a long-running run, and concurrent runs of one task
+	// cannot alternate the proxy fingerprint between old and new.
+	info.ResolveUpstream = func(ctx context.Context) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if pg == nil {
+			return "", errors.New("no database")
+		}
+		return readGlobalProxy(pg)
+	}
 	info.NetworkAccessRules = func(ctx context.Context) ([]db.AssetInterceptRule, error) {
 		if pg == nil {
 			return nil, errors.New("no database")

@@ -233,6 +233,16 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
 			return fresh.ScopeDomains, fresh.ScopeCIDRs
 		}
+		// The upstream refreshes per exec on the same hook as scope, so a
+		// global_proxy change applies at the next exec of a running task.
+		// Deliberately stricter than ResolveScope swallowing a read error:
+		// "unknown transport" must not become "direct".
+		info.ResolveUpstream = func(ctx context.Context) (string, error) {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			return readGlobalProxy(pg)
+		}
 	}
 	return agent.WithSandboxRunInfo(ctx, info)
 }
