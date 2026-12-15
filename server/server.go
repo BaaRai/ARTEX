@@ -959,6 +959,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/control", perm.Authenticated, s.control)
 	s.handle(mux, "POST /api/tasks/{id}/retarget", perm.Authenticated, s.retargetTaskHandler)
 	s.handle(mux, "POST /api/tasks/{id}/extend", perm.Authenticated, s.extendTaskHandler)
+	s.handle(mux, "DELETE /api/tasks/{id}/timeout", perm.Authenticated, s.clearTaskTimeoutHandler)
 	s.handle(mux, "PUT /api/tasks/{id}/llm", perm.Authenticated, s.updateTaskLLMProfiles)
 	s.handle(mux, "GET /api/tasks/{id}/llm/resolution", perm.Authenticated, s.taskLLMResolutionHandler)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/control", perm.Authenticated, s.controlIntent)
@@ -5341,7 +5342,7 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "cannot extend a terminal task")
 		return
 	}
-	if t.TimeoutSeconds <= 0 {
+	if t.lifecycleSnapshot().TimeoutSeconds <= 0 {
 		writeErr(w, 409, "task has no timeout configured (timeout_seconds=0); cannot extend an unbounded task")
 		return
 	}
@@ -5352,13 +5353,32 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.engine.decInflight(id)
 	}
-	newTimeout, dlUnix, err := s.m.ExtendTaskTimeout(id, req.Seconds)
+	var (
+		newTimeout int
+		dlUnix     int64
+		err        error
+	)
+	if s.engine != nil {
+		newTimeout, dlUnix, err = s.engine.extendTaskTimeout(s.ctx, t, req.Seconds)
+	} else {
+		newTimeout, dlUnix, err = s.m.ExtendTaskTimeout(id, req.Seconds)
+	}
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		switch {
+		case errors.Is(err, db.ErrTaskNotFound):
+			writeErr(w, 404, "task not found")
+		case errors.Is(err, db.ErrTaskTerminal):
+			writeErr(w, 409, "cannot extend a terminal task")
+		case errors.Is(err, db.ErrTaskTimeoutUnbounded):
+			writeErr(w, 409, "task has no timeout configured (timeout_seconds=0); cannot extend an unbounded task")
+		case errors.Is(err, errTaskSettling):
+			writeErr(w, 409, "task is settling; cannot extend the time limit")
+		default:
+			writeErr(w, 500, err.Error())
+		}
 		return
 	}
 	if s.engine != nil {
-		s.engine.ExtendTaskDeadline(s.ctx, t, dlUnix)
 		s.engine.emitActivity(t, db.Activity{
 			Worker:  "system",
 			Kind:    "text",
@@ -5379,5 +5399,63 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		"timeout_seconds":   newTimeout,
 		"deadline_at":       dlUnix,
 		"remaining_seconds": remS,
+	})
+}
+
+// clearTaskTimeoutHandler removes a task's time limit and absolute deadline so
+// a running task continues without a task-level timeout. The call is idempotent
+// while the task is non-terminal.
+func (s *Server) clearTaskTimeoutHandler(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	t, ok := s.m.Task(id)
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	if isTerminalStatus(s.resolvedTaskStatus(t)) {
+		writeErr(w, 409, "cannot remove the time limit of a terminal task")
+		return
+	}
+	if s.engine != nil {
+		if !s.engine.beginTaskOperation(id) {
+			writeErr(w, 409, "task is being deleted")
+			return
+		}
+		defer s.engine.decInflight(id)
+	}
+	var (
+		changed bool
+		err     error
+	)
+	if s.engine != nil {
+		changed, err = s.engine.clearTaskTimeout(t)
+	} else {
+		changed, err = s.m.ClearTaskTimeout(id)
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrTaskNotFound):
+			writeErr(w, 404, "task not found")
+		case errors.Is(err, db.ErrTaskTerminal):
+			writeErr(w, 409, "cannot remove the time limit of a terminal task")
+		case errors.Is(err, errTaskSettling):
+			writeErr(w, 409, "task is settling; cannot remove the time limit")
+		default:
+			writeErr(w, 500, err.Error())
+		}
+		return
+	}
+	if s.engine != nil && changed {
+		s.engine.emitActivity(t, db.Activity{
+			Worker:  "system",
+			Kind:    "text",
+			Summary: "Task time limit removed (task is now unlimited)",
+		})
+	}
+	writeJSON(w, 200, map[string]any{
+		"id":                id,
+		"timeout_seconds":   0,
+		"deadline_at":       0,
+		"remaining_seconds": 0,
 	})
 }
