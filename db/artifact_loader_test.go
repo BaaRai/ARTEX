@@ -55,6 +55,10 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 		{"install", "pip install .[extra]"},
 		{"install", "pip install ../sdk"},
 		{"install", "pip install /tmp/sdk"},
+		{"install", "pip install /sdk"},
+		{"install", "pip install /sdk#egg=pkg"},
+		{"install", "pip install .#egg=pkg"},
+		{"install", "pip install ..#egg=pkg"},
 		{"install", "pip install file:///tmp/sdk"},
 		{"install", `pip install .\sdk`},
 		{"install", `pip install C:\sdk`},
@@ -130,5 +134,18 @@ func TestPackageInstallTildeIsNotCompatibleRelease(t *testing.T) {
 	}
 	if oldArtifactPackageInstallPattern == artifactPackageInstallPattern {
 		t.Fatal("v8 has nothing to rewrite")
+	}
+	v9 := regexp.MustCompile(v9ArtifactPackageInstallPattern)
+	for _, command := range []string{"pip install .#egg=pkg", "pip install /sdk", "pip install /sdk#egg=pkg"} {
+		got := bash(command)
+		if v9.MatchString(got) {
+			t.Fatalf("v9 pattern already matched %q", command)
+		}
+		if !cur.MatchString(got) {
+			t.Fatalf("current pattern missed %q", command)
+		}
+	}
+	if v9.MatchString(bash("pip install --prefix=/opt requests")) || cur.MatchString(bash("pip install --prefix=/opt requests")) {
+		t.Fatal("install prefix is not a local package path")
 	}
 }
