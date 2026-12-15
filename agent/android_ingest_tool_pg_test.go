@@ -257,3 +257,124 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 		t.Fatalf("subsequent post-scope ingestion should short-circuit: %s", res.Flatten())
 	}
 }
+
+func TestIngestAndroidSurfaceReconcilesLegacyPriorPG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("android legacy reimport", "reconcile missing cells after upgrade", db.TaskCreateOptions{
+		TaskMode:        db.TaskModeCoverage,
+		CoverageProfile: "android_apk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.lab", "authorized APK package"); err != nil {
+		t.Fatal(err)
+	}
+	appAssetID, err := as.UpsertApp(db.UpsertAppReq{
+		Name:     "Artex Lab",
+		BundleID: "com.example.lab",
+		TaskID:   task.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed the 6 legacy cells that pre-upgrade main produced for androidTestSurface().
+	legacyCells := []db.AndroidFrontierCell{
+		{Surface: "android:com.example.lab/.MainActivity", Vector: "activity", RiskArea: db.AndroidRiskExportedComponent, Actor: androidExternalActor, AssetID: appAssetID},
+		{Surface: "android:com.example.lab/.MainActivity", Vector: "deeplink", RiskArea: db.AndroidRiskDeeplink, Actor: androidExternalActor, RequiresDevice: true, AssetID: appAssetID},
+		{Surface: "android:com.example.lab/.DataProvider", Vector: "provider", RiskArea: db.AndroidRiskExportedComponent, Actor: androidExternalActor, AssetID: appAssetID},
+		{Surface: "content://com.example.lab.data", Vector: "provider", RiskArea: db.AndroidRiskProviderAccess, Actor: androidExternalActor, RequiresDevice: true, AssetID: appAssetID},
+		{Surface: "android:com.example.lab", Vector: "manifest", RiskArea: db.AndroidRiskInsecureConfig, AssetID: appAssetID},
+		{Surface: "android:com.example.lab", Vector: "secret:google_api_key", RiskArea: db.AndroidRiskHardcodedSecret, AssetID: appAssetID},
+	}
+	if added, ledgerAdded, _, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", legacyCells, "android_surface.json sha256=unknown"); err != nil || added != 6 || ledgerAdded != 6 {
+		t.Fatalf("seed legacy cells: added=%d ledger=%d err=%v", added, ledgerAdded, err)
+	}
+	// Mark one legacy cell verified_clean to ensure reconciliation never overwrites existing outcomes.
+	if err := as.RecordCoverage(task.ID, db.CoverageEntry{
+		Surface:  "android:com.example.lab",
+		Vector:   "manifest",
+		RiskArea: db.AndroidRiskInsecureConfig,
+		Outcome:  db.OutcomeNoIssueFound,
+		Evidence: "fact#77",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	store := d.Exploration(task.ExplorationID)
+	if _, err := store.AddNode(db.KindFact, map[string]any{
+		"summary": androidSurfaceIngestSummaryPrefix + " 2 exported components, 6 frontier candidates, 3 hosts classified",
+		"detail": androidQuotedJSON(map[string]any{
+			"package": "com.example.lab", "apk_sha256": "unknown", "actor": androidExternalActor,
+			"app_asset_id": appAssetID, "frontier_seeded": true,
+			"exported_components": 2, "frontier_candidates": 6,
+			"hosts_in_scope": 1, "hosts_third_party_intel": 1, "hosts_out_of_scope_intel": 1,
+		}),
+		"source": factSourceToolOutput,
+	}, 0, "confirmed", "worker-1", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	surf := androidTestSurface()
+	raw, _ := json.Marshal(surf)
+	if err := os.WriteFile(filepath.Join(dir, "android_surface.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tsx := NewToolSet(store, "worker-2")
+	tsx.SetTaskID(task.ID)
+	tsx.SetAssetStore(as, d.Companies())
+
+	call := func() (map[string]any, actool.Result) {
+		t.Helper()
+		in, _ := json.Marshal(map[string]string{"path": "android_surface.json"})
+		res, err := tsx.ingestAndroidSurface().Call(context.Background(), in, &actool.ToolContext{WorkingDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.Unmarshal([]byte(res.Flatten()), &out)
+		return out, res
+	}
+	count := func(q string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := d.QueryRow(q, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// Re-import after upgrade: reconciles only the 5 missing cells and preserves verified_clean.
+	reconciled, res := call()
+	if res.IsError || reconciled["already_ingested"] == true || reconciled["frontier_candidates"] != 11.0 ||
+		reconciled["frontier_cells_added"] != 5.0 || reconciled["ledger_entries_added"] != 5.0 || reconciled["assets_written"] != 0.0 {
+		t.Fatalf("legacy reconciliation = %s", res.Flatten())
+	}
+	if n := count(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1`, task.ID); n != 11 {
+		t.Fatalf("frontier rows after reconciliation = %d, want 11", n)
+	}
+	if n := count(`SELECT count(*) FROM coverage_ledger WHERE task_id=$1`, task.ID); n != 11 {
+		t.Fatalf("ledger rows after reconciliation = %d, want 11", n)
+	}
+	var manifestState string
+	if err := d.QueryRow(`SELECT state FROM coverage_frontier WHERE task_id=$1 AND surface='android:com.example.lab' AND vector='manifest'`, task.ID).Scan(&manifestState); err != nil {
+		t.Fatal(err)
+	}
+	if manifestState != db.FrontierStateVerifiedClean {
+		t.Fatalf("existing verified_clean state was overwritten: got %q", manifestState)
+	}
+
+	// Third import: short-circuits cleanly with zero duplicates.
+	third, res := call()
+	if res.IsError || third["already_ingested"] != true || third["frontier_cells_added"] != 0.0 || third["ledger_entries_added"] != 0.0 || third["intel_facts_written"] != 0.0 {
+		t.Fatalf("third import should short-circuit: %s", res.Flatten())
+	}
+	if n := count(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1`, task.ID); n != 11 {
+		t.Fatalf("frontier rows after third import = %d, want 11", n)
+	}
+}

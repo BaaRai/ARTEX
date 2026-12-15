@@ -488,23 +488,24 @@ ON CONFLICT (task_id, surface, risk_area, actor, vector) DO NOTHING`,
 }
 
 // effectiveCoverageRiskAreas returns the task's normalized risk classes
-// (configured classes union goal vulnclass) when the task is in coverage mode.
-func (s *AssetStore) effectiveCoverageRiskAreas(taskID int64) ([]string, bool, error) {
-	mode, _, configured, err := s.TaskCoverageConfig(taskID)
+// (configured classes union goal vulnclass) and its configured coverage profile
+// when the task is in coverage mode.
+func (s *AssetStore) effectiveCoverageRiskAreas(taskID int64) ([]string, string, bool, error) {
+	mode, profile, configured, err := s.TaskCoverageConfig(taskID)
 	if err != nil || mode != TaskModeCoverage {
-		return nil, false, err
+		return nil, "", false, err
 	}
 	var goalClasses []string
 	if err := s.scanStrings(&goalClasses, `SELECT DISTINCT lower(btrim(n.payload->>'vulnclass')) FROM exploration_nodes n
 JOIN tasks t ON t.exploration_id=n.exploration_id
 WHERE t.id=$1 AND n.kind='goal' AND COALESCE(btrim(n.payload->>'vulnclass'),'')<>'' ORDER BY 1`, taskID); err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
 	_, _, riskAreas, err := NormalizeTaskModeAndCoverage(TaskModeCoverage, "", append(append([]string(nil), configured...), goalClasses...))
 	if err != nil || len(riskAreas) == 0 {
-		return nil, false, err
+		return nil, "", false, err
 	}
-	return riskAreas, true, nil
+	return riskAreas, profile, true, nil
 }
 
 // taskFrontierActors returns the actor identities to materialize for
@@ -574,9 +575,11 @@ func (s *AssetStore) seedFrontierMatrix(taskID int64, surfaces []frontierSurface
 	return totalAdded, capped, nil
 }
 
-// withoutAndroidOnlyRiskAreas drops risk classes seeded only from APK surface
-// analysis. An HTTP host or IP asset is not an Android component surface, so
-// the generic asset matrix must never materialize these classes for it.
+// withoutAndroidOnlyRiskAreas drops risk classes belonging to the built-in
+// android_apk profile so generic HTTP/IP asset seeding does not materialize APK
+// component or app-level mobile checks onto web endpoints. Non-Android tasks
+// that explicitly configure custom classes (such as weak_crypto or
+// insecure_logging) keep their requested classes intact.
 func withoutAndroidOnlyRiskAreas(riskAreas []string) []string {
 	out := make([]string, 0, len(riskAreas))
 	for _, ra := range riskAreas {
@@ -597,11 +600,13 @@ func (s *AssetStore) RefreshFrontierFromTaskAssets(taskID int64) (int, bool, err
 	if s == nil || s.db == nil || taskID <= 0 {
 		return 0, false, nil
 	}
-	riskAreas, active, err := s.effectiveCoverageRiskAreas(taskID)
+	riskAreas, profile, active, err := s.effectiveCoverageRiskAreas(taskID)
 	if err != nil || !active {
 		return 0, false, err
 	}
-	riskAreas = withoutAndroidOnlyRiskAreas(riskAreas)
+	if profile == "android_apk" {
+		riskAreas = withoutAndroidOnlyRiskAreas(riskAreas)
+	}
 	if len(riskAreas) == 0 {
 		return 0, false, nil
 	}
@@ -636,11 +641,13 @@ func (s *AssetStore) SeedFrontierAssetsInDeclaredScope(taskID int64, assetIDs []
 	if s == nil || s.db == nil || taskID <= 0 || len(assetIDs) == 0 {
 		return 0, false, nil
 	}
-	riskAreas, active, err := s.effectiveCoverageRiskAreas(taskID)
+	riskAreas, profile, active, err := s.effectiveCoverageRiskAreas(taskID)
 	if err != nil || !active {
 		return 0, false, err
 	}
-	riskAreas = withoutAndroidOnlyRiskAreas(riskAreas)
+	if profile == "android_apk" {
+		riskAreas = withoutAndroidOnlyRiskAreas(riskAreas)
+	}
 	if len(riskAreas) == 0 {
 		return 0, false, nil
 	}

@@ -360,8 +360,8 @@ func TestDeviceRequiredCellBlocksWhenADBDeviceConfigured(t *testing.T) {
 		t.Fatalf("attached device cell must block idle planning round, got %v", err)
 	}
 	got := renderCoverageFrontier(db.BuildFrontierSummary(db.TaskModeCoverage, "android_apk", []string{db.AndroidRiskInsecureLogging}, []db.FrontierCell{deviceCell}, 5), false, newDataEnvelope())
-	if !strings.Contains(got, "open 1 (static 0, device 1)") || !strings.Contains(got, "device attached") {
-		t.Fatalf("attached device render header mismatch:\n%s", got)
+	if !strings.Contains(got, "open 1 (static 0, device 1)") || !strings.Contains(got, "ADB device configured") || !strings.Contains(got, "unavailable") {
+		t.Fatalf("configured ADB device render header mismatch:\n%s", got)
 	}
 }
 

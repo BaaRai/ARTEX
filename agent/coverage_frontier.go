@@ -142,7 +142,7 @@ func renderCoverageFrontierForDevice(rep *db.CoverageFrontierReport, wrapup bool
 		}
 	} else {
 		if rep.DeviceOpenCount > 0 && hasDevice {
-			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode): open %d (static %d, device %d) / total %d (%s); task completion requires 0 uncovered cells (device attached) or operator waiver]", rep.OpenCount, rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount, stateSummary)
+			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode): open %d (static %d, device %d) / total %d (%s); task completion requires 0 uncovered cells (ADB device configured) or operator waiver]", rep.OpenCount, rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount, stateSummary)
 		} else if rep.DeviceOpenCount > 0 {
 			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode): static open %d (device %d) / total %d (%s); static-phase completion requires 0 static open cells or operator waiver]", rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount, stateSummary)
 		} else {
@@ -154,7 +154,7 @@ func renderCoverageFrontierForDevice(rep *db.CoverageFrontierReport, wrapup bool
 	}
 	if rep.DeviceOpenCount > 0 {
 		if hasDevice {
-			fmt.Fprintf(&b, "\n%d open cell(s) require the attached device and count toward task completion.", rep.DeviceOpenCount)
+			fmt.Fprintf(&b, "\n%d open cell(s) require a device and count toward task completion because an ADB device is configured; if the device is unavailable, have an operator waive them.", rep.DeviceOpenCount)
 		} else {
 			fmt.Fprintf(&b, "\n%d open cell(s) require a device and do not count toward the static-phase completion stop.", rep.DeviceOpenCount)
 		}

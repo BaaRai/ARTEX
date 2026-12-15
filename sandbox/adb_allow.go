@@ -96,8 +96,11 @@ func FormatADBAllowEndpoints(eps []netip.AddrPort) string {
 
 // ADBDeviceConfigured reports whether the current process has both at least one
 // valid ADB endpoint (ARTEX_ADB_ENDPOINTS) and a valid pinned device serial
-// (ARTEX_ADB_SERIAL) configured. When true, device-required Android frontier
-// cells participate in coverage-mode completion checks.
+// (ARTEX_ADB_SERIAL) configured in its environment. This checks static
+// configuration only (not live ADB reachability): when true, device-required
+// Android frontier cells participate in coverage-mode completion checks rather
+// than being auto-skipped, and an operator can waive them if the device is
+// unavailable.
 func ADBDeviceConfigured() bool {
 	eps, _ := ParseADBAllowEndpoints(os.Getenv("ARTEX_ADB_ENDPOINTS"))
 	if len(eps) == 0 {
