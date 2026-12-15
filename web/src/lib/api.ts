@@ -268,6 +268,7 @@ function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSea
   if (q.sort) p.set("sort", q.sort);
   if (q.assetScope) p.set("asset_scope", q.assetScope);
   if (q.company) p.set("company", q.company);
+  if (q.archived) p.set("archived", "1");
   return p;
 }
 
@@ -950,6 +951,9 @@ export const api = {
       report_state?: FindingReportState;
     },
   ) => patch<Finding>(`/exploration/findings/${id}`, fields),
+  // Archive hides a vulnerability from the default findings list while keeping its evidence; restore brings it back.
+  archiveFinding: (id: string) => post<{ archived: boolean; id: number }>(`/exploration/findings/${id}/archive`),
+  restoreFinding: (id: string) => post<{ archived: boolean; id: number }>(`/exploration/findings/${id}/restore`),
   // Delete a vulnerability: removes the findings record + the source exploration node (gone from the findings list, the task findings tab, and the exploration graph together).
   deleteFinding: (id: string) => del<{ deleted: boolean; id: number }>(`/exploration/findings/${id}`),
   findingRetests: (id: string) =>

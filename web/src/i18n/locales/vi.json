@@ -3001,5 +3001,11 @@
   "Traffic IDs": "ID lưu lượng",
   "Fact IDs": "ID dữ kiện",
   "View the full value in Raw.": "Xem giá trị đầy đủ ở chế độ thô.",
-  "PoE L{level}": "PoE cấp {level}"
+  "PoE L{level}": "PoE cấp {level}",
+  "Archive vulnerability": "Lưu trữ lỗ hổng",
+  "Archive this vulnerability?": "Lưu trữ lỗ hổng này?",
+  "\"{name}\" will be hidden from the default findings list. Its evidence is kept; restore it anytime from the Archived view.": "\"{name}\" sẽ bị ẩn khỏi danh sách phát hiện mặc định. Bằng chứng được giữ lại; bạn có thể khôi phục bất cứ lúc nào từ mục Đã lưu trữ.",
+  "Vulnerability archived": "Đã lưu trữ lỗ hổng",
+  "Restore this vulnerability": "Khôi phục lỗ hổng này",
+  "Vulnerability restored": "Đã khôi phục lỗ hổng"
 }

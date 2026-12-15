@@ -3001,5 +3001,11 @@
   "Traffic IDs": "流量 ID",
   "Fact IDs": "事实 ID",
   "View the full value in Raw.": "切换到原始视图以查看完整内容。",
-  "PoE L{level}": "PoE 等级 {level}"
+  "PoE L{level}": "PoE 等级 {level}",
+  "Archive vulnerability": "归档漏洞",
+  "Archive this vulnerability?": "确认归档此漏洞？",
+  "\"{name}\" will be hidden from the default findings list. Its evidence is kept; restore it anytime from the Archived view.": "“{name}”将从默认漏洞列表中隐藏。其证据会保留；您可以随时在“已归档”视图中恢复。",
+  "Vulnerability archived": "漏洞已归档",
+  "Restore this vulnerability": "恢复此漏洞",
+  "Vulnerability restored": "漏洞已恢复"
 }

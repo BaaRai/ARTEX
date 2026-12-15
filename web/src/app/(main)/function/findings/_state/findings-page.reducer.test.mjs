@@ -164,3 +164,12 @@ test("picking another asset node returns to page 1", () => {
   assert.equal(s.asset.scope, "host:b");
   assert.equal(s.pagination.page, 1);
 });
+
+test("switching to archived findings resets the views; repeated value keeps them", () => {
+  const s = reduce([...browsed({}), { type: "filterChanged", patch: { archived: true } }]);
+  assert.equal(s.filters.archived, true);
+  assert.equal(s.pagination.page, 1);
+  assert.equal(s.asset.scope, null);
+  assert.equal(s.expandedRow.key, null);
+  assert.equal(reduce([{ type: "filterChanged", patch: { archived: true } }], s), s);
+});

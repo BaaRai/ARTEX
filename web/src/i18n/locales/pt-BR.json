@@ -3001,5 +3001,11 @@
   "Traffic IDs": "IDs de tráfego",
   "Fact IDs": "IDs de fatos",
   "View the full value in Raw.": "Confira o valor completo na visualização bruta.",
-  "PoE L{level}": "PoE N{level}"
+  "PoE L{level}": "PoE N{level}",
+  "Archive vulnerability": "Arquivar vulnerabilidade",
+  "Archive this vulnerability?": "Arquivar esta vulnerabilidade?",
+  "\"{name}\" will be hidden from the default findings list. Its evidence is kept; restore it anytime from the Archived view.": "\"{name}\" ficará oculto na lista padrão de constatações. As evidências são mantidas; restaure-o a qualquer momento na visualização Arquivadas.",
+  "Vulnerability archived": "Vulnerabilidade arquivada",
+  "Restore this vulnerability": "Restaurar esta vulnerabilidade",
+  "Vulnerability restored": "Vulnerabilidade restaurada"
 }

@@ -499,7 +499,10 @@ function mockAssetMatchesDSL(asset: Asset, dsl: string): boolean {
 // mockFilterFindings applies the findings page's common filters (severity/status/type/task/keyword); asset
 // subtree filtering goes through mockApplyAssetScope — the same division of labor as the backend FindingFilter.where().
 function mockFilterFindings(q: URLSearchParams): (typeof mockFindings)[number][] {
-  let list = mockFindings.filter((finding) => mockFindingMatchesQuery(finding, q.get("q")));
+  const archived = q.get("archived") === "1";
+  let list = mockFindings.filter(
+    (finding) => Boolean(finding.archived) === archived && mockFindingMatchesQuery(finding, q.get("q")),
+  );
   const severity = q.get("severity");
   const status = q.get("status");
   const vulnclass = q.get("vulnclass");
@@ -1961,10 +1964,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   // ── exploration ──
   if (path === "/exploration/frontier") return D.frontier;
   if (path === "/exploration/findings/stats") {
-    const vulnclasses = Array.from(new Set(mockFindings.map((f) => f.vulnclass))).sort();
+    const activeFindings = mockFindings.filter((f) => !f.archived);
+    const vulnclasses = Array.from(new Set(activeFindings.map((f) => f.vulnclass))).sort();
     // "By task" dropdown: tasks with findings + description + count (mock task ids are strings, used directly as ids).
     const taskMap = new Map<string, { name: string; description: string; count: number }>();
-    for (const f of mockFindings) {
+    for (const f of activeFindings) {
       if (!f.task_id) continue;
       const owner = mockTasks.find((candidate) => candidate.id === f.task_id);
       const cur = taskMap.get(f.task_id) ?? {
@@ -1977,14 +1981,14 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     }
     const tasks = Array.from(taskMap, ([id, v]) => ({ id, name: v.name, description: v.description, count: v.count }));
     return {
-      total: mockFindings.length,
-      pending: mockFindings.filter((f) => f.status === "pending").length,
-      submitted: mockFindings.filter((f) => (f.report_state ?? "none") === "submitted").length,
-      accepted: mockFindings.filter((f) => f.report_state === "accepted").length,
-      critical: mockFindings.filter((f) => f.severity === "critical").length,
-      high: mockFindings.filter((f) => f.severity === "high").length,
-      medium: mockFindings.filter((f) => f.severity === "medium").length,
-      low: mockFindings.filter((f) => f.severity === "low").length,
+      total: activeFindings.length,
+      pending: activeFindings.filter((f) => f.status === "pending").length,
+      submitted: activeFindings.filter((f) => (f.report_state ?? "none") === "submitted").length,
+      accepted: activeFindings.filter((f) => f.report_state === "accepted").length,
+      critical: activeFindings.filter((f) => f.severity === "critical").length,
+      high: activeFindings.filter((f) => f.severity === "high").length,
+      medium: activeFindings.filter((f) => f.severity === "medium").length,
+      low: activeFindings.filter((f) => f.severity === "low").length,
       vulnclasses,
       tasks,
     };
@@ -2212,6 +2216,20 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     // List: GET /traffic
     return mockTrafficSummary(findingID);
   }
+  // Archive hides a finding from the active list while keeping its evidence; restore brings it back.
+  if (
+    seg[0] === "exploration" &&
+    seg[1] === "findings" &&
+    seg.length === 4 &&
+    (seg[3] === "archive" || seg[3] === "restore") &&
+    m === "POST"
+  ) {
+    const index = mockFindings.findIndex((x) => x.id === seg[2]);
+    if (index < 0) throw new ApiError("finding not found", 404);
+    const archived = seg[3] === "archive";
+    mockFindings[index].archived = archived;
+    return { archived, id: index + 1 };
+  }
   // Single finding: GET detail / PATCH status/severity/name/class (the demo mutates the in-memory object directly).
   if (seg[0] === "exploration" && seg[1] === "findings" && seg.length === 3 && seg[2] !== "stats") {
     const f = mockFindings.find((x) => x.id === seg[2]);
@@ -2251,14 +2269,14 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       const owner = mockTasks.find((item) => item.id === task);
       const sources = new Set(owner?.source_task_ids ?? []);
       return mockFindings
-        .filter((f) => f.task_id === task || (!!f.task_id && sources.has(f.task_id)))
+        .filter((f) => !f.archived && (f.task_id === task || (!!f.task_id && sources.has(f.task_id))))
         .map((f) => ({
           ...withFid(f),
           ...(f.task_id !== task ? { inherited: true, source_task_id: f.task_id } : {}),
         }));
     }
     // Global: with page/limit → a pagination object; otherwise a bare array (dashboard).
-    if (!q.has("page") && !q.has("limit")) return mockFindings.map(withFid);
+    if (!q.has("page") && !q.has("limit")) return mockFindings.filter((f) => !f.archived).map(withFid);
     const sev = { critical: 4, high: 3, medium: 2, low: 1 } as const;
     const list = mockApplyAssetScope(mockFilterFindings(q), q.get("asset_scope"));
     list.sort((a, b) =>

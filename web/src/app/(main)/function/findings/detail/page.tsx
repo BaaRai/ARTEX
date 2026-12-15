@@ -244,6 +244,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
             <code className="rounded bg-muted px-1.5 py-0.5">
               <span className="sr-only">{t("Vulnerability ID")} </span>#{finding.id}
             </code>
+            {finding.archived && <Badge variant="outline">{t("Archived")}</Badge>}
             {finding.inherited && finding.source_task_id && (
               <Badge variant="outline" className="h-auto max-w-full whitespace-normal">
                 {t("Source task #{id} · read-only", { id: finding.source_task_id })}
