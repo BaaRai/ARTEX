@@ -51,6 +51,8 @@ func TestFromEnvRefusesWhatItCannotRead(t *testing.T) {
 		"shadow without address": {"ARTEX_JEPA_MODE": "shadow", "ARTEX_JEPA_TOKEN": testToken},
 		"active without token":   {"ARTEX_JEPA_MODE": "active", "ARTEX_JEPA_URL": "http://jepa:8790"},
 		"address with a path":    {"ARTEX_JEPA_MODE": "shadow", "ARTEX_JEPA_URL": "http://jepa:8790/v1", "ARTEX_JEPA_TOKEN": testToken},
+		"command as the token":   {"ARTEX_JEPA_MODE": "shadow", "ARTEX_JEPA_URL": "http://jepa:8790", "ARTEX_JEPA_TOKEN": "$(openssl rand -hex 32)"},
+		"variable as the token":  {"ARTEX_JEPA_TOKEN": "${ARTEX_JEPA_TOKEN_FROM_A_VAULT}"},
 		"record":                 {"ARTEX_JEPA_RECORD": "sometimes"},
 		"timeout":                {"ARTEX_JEPA_TIMEOUT": "fast"},
 		"timeout too long":       {"ARTEX_JEPA_TIMEOUT": "5s"},

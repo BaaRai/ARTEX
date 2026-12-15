@@ -1,9 +1,9 @@
 # Optional world model sidecar (artex-jepa, see docs/jepa.md).
 # Enable by adding this overlay to every compose command:
 #   docker compose -f docker-compose.yml -f docker-compose.jepa.yml up -d --build
-# Set ARTEX_JEPA_TOKEN in .env first (openssl rand -hex 32). Without this
-# overlay the main compose file is unchanged and the panel never calls the
-# service.
+# Set ARTEX_JEPA_TOKEN in .env first: paste there what `openssl rand -hex 32`
+# prints (Compose runs no command it finds in .env). Without this overlay the
+# main compose file is unchanged and the panel never calls the service.
 #
 # The image is built from Dockerfile.jepa as artex-jepa:local. To pull a
 # released one instead, set ARTEX_JEPA_IMAGE in .env to

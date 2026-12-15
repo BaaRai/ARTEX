@@ -30,11 +30,19 @@ An invalid value is a startup error. Run `shadow` first and read the calibration
 
 ## Enabling it (Docker Compose)
 
-1. Set a token in `.env` (at least 16 characters):
+1. Generate a token in a shell:
 
    ```bash
-   ARTEX_JEPA_TOKEN=$(openssl rand -hex 32)
+   openssl rand -hex 32
    ```
+
+   and paste what it prints into `.env`, as plain text (at least 16 characters):
+
+   ```bash
+   ARTEX_JEPA_TOKEN=<the 64 hexadecimal characters it printed>
+   ```
+
+   Compose runs no command it finds in `.env`: a line such as `ARTEX_JEPA_TOKEN=$(openssl rand -hex 32)` would make those very characters the token, the same on every installation. The panel and the service refuse to start with a token that holds `$(` or `${`.
 
 2. Start the overlay:
 
@@ -65,7 +73,7 @@ The overlay sets the panel's `ARTEX_JEPA_URL=http://jepa:8790`, passes `ARTEX_JE
 |---|---|
 | `ARTEX_JEPA_MODE` | `off` (default), `shadow` or `active` (see [Modes](#modes)). Any other value is a startup error. |
 | `ARTEX_JEPA_URL` | `http://host:port`, `https://host:port` or `unix:///absolute/path/to/socket`. No credentials, path or query. Required when the mode is not `off`. |
-| `ARTEX_JEPA_TOKEN` | The shared secret. Required when the mode is not `off`. Removed from the environment of every child process, never logged or returned by the API. |
+| `ARTEX_JEPA_TOKEN` | The shared secret. Required when the mode is not `off`. A value that holds `$(` or `${` is a startup error: it is a command or a variable that nothing expanded. Removed from the environment of every child process, never logged or returned by the API. |
 | `ARTEX_JEPA_RECORD` | `true` or `false` (default `false`). Keep the archive of transitions the trainer reads. Works in every mode, `off` included. |
 | `ARTEX_JEPA_TIMEOUT` | Deadline of one call, a Go duration from `1ms` to `1s` (default `25ms`). |
 | `ARTEX_JEPA_TAU_SURPRISE` | Surprise from which a signal counts (default `1`). |
@@ -77,7 +85,7 @@ A surprise counts from `ARTEX_JEPA_TAU_SURPRISE` up, and only when the model's u
 
 | Variable | Meaning |
 |---|---|
-| `ARTEX_JEPA_TOKEN` | Required, at least 16 characters. The same value as the panel's. |
+| `ARTEX_JEPA_TOKEN` | Required, at least 16 characters, without `$(` or `${`. The same value as the panel's. |
 | `ARTEX_JEPA_ADDR` | TCP address to listen on (default `127.0.0.1:8790`). The image sets `0.0.0.0:8790`. |
 | `ARTEX_JEPA_UDS` | Optional Unix socket path, used instead of TCP. |
 | `ARTEX_JEPA_CHECKPOINT` | Checkpoint to load (default `/data/jepa/model.safetensors`). |
@@ -151,7 +159,7 @@ The command says what it did on one line and never prints the URL.
 
 Set `jepa.enabled: true`. The chart then needs:
 
-- `ARTEX_JEPA_TOKEN` in the Secret named by `existingSecret` (at least 16 characters). The chart never takes the token as a value.
+- `ARTEX_JEPA_TOKEN` in the Secret named by `existingSecret` (at least 16 characters, without `$(` or `${`). The chart never takes the token as a value.
 - `images.jepa`: releases publish the image as `ghcr.io/baarai/artex-jepa`, starting with the first release that has the sidecar, and `images.tag` applies to it. For an older tag, or your own build of `Dockerfile.jepa`, set its repository with a tag or digest.
 - `persistence.jepa`: the checkpoint claim (`existingClaim`, or `size` and `storageClass` for a new one, 1Gi by default), mounted read-only at `/data/jepa`.
 

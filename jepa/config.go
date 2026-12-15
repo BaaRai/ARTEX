@@ -47,6 +47,12 @@ func FromEnv() (Config, error) {
 	}
 	c.URL = strings.TrimSpace(os.Getenv("ARTEX_JEPA_URL"))
 	c.Token = strings.TrimSpace(os.Getenv("ARTEX_JEPA_TOKEN"))
+	// A file that runs no command, such as a Compose .env, hands over
+	// $(openssl rand -hex 32) as written: those characters would be the token
+	// of every installation that copied the line.
+	if strings.Contains(c.Token, "$(") || strings.Contains(c.Token, "${") {
+		return c, errors.New("ARTEX_JEPA_TOKEN holds an unexpanded $( or ${: set it to what the command prints, not to the command")
+	}
 	if v := strings.TrimSpace(os.Getenv("ARTEX_JEPA_RECORD")); v != "" {
 		on, err := strconv.ParseBool(v)
 		if err != nil {

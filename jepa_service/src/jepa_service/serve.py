@@ -323,10 +323,20 @@ def _unix_server(path):
     return srv
 
 
+def _unexpanded(token):
+    """True for a token that still holds a command or a variable. A file that
+    runs no command, such as a Compose .env, hands over $(openssl rand -hex 32)
+    as written: those characters would be the token of every installation
+    that copied the line."""
+    return "$(" in token or "${" in token
+
+
 def make_server(token, checkpoint_path, addr=("127.0.0.1", 0), device="cpu", uds=None):
     """A server ready for serve_forever, on addr or, when uds is set, on that Unix socket."""
     if type(token) is not str or len(token) < MIN_TOKEN:
         raise ValueError(f"the token must have at least {MIN_TOKEN} characters")
+    if _unexpanded(token):
+        raise ValueError("the token holds an unexpanded $( or ${")
     app = App(token, checkpoint_path, device)
     srv = _unix_server(uds) if uds else _TCPServer(addr, Handler)
     srv.app = app
@@ -349,6 +359,9 @@ def main():
     token = os.environ.get("ARTEX_JEPA_TOKEN", "").strip()
     if len(token) < MIN_TOKEN:
         LOG.error("ARTEX_JEPA_TOKEN must be set, with at least %d characters", MIN_TOKEN)
+        return 2
+    if _unexpanded(token):
+        LOG.error("ARTEX_JEPA_TOKEN holds an unexpanded $( or ${: set it to what the command prints, not to the command")
         return 2
     uds = os.environ.get("ARTEX_JEPA_UDS", "").strip() or None
     addr = os.environ.get("ARTEX_JEPA_ADDR", "").strip() or DEFAULT_ADDR

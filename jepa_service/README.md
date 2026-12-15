@@ -36,7 +36,7 @@ The wire contract (version 1) is pinned by the fixtures in
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `ARTEX_JEPA_TOKEN` | (required) | Bearer token, at least 16 characters. The service refuses to start (exit code 2) without it. |
+| `ARTEX_JEPA_TOKEN` | (required) | Bearer token, at least 16 characters. The service refuses to start (exit code 2) without it, or with one that holds `$(` or `${`: a command or a variable that nothing expanded. |
 | `ARTEX_JEPA_ADDR` | `127.0.0.1:8790` | TCP `host:port` to listen on. |
 | `ARTEX_JEPA_UDS` | unset | Unix socket path; when set it is used instead of TCP. A stale socket at that path is replaced, any other file is refused. The socket is created with mode 0600. |
 | `ARTEX_JEPA_CHECKPOINT` | `/data/jepa/model.safetensors` | Checkpoint to load at start and on reload. |

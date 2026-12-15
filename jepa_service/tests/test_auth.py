@@ -72,3 +72,30 @@ def test_main_refuses_to_start_without_token(monkeypatch):
     assert serve.main() == 2
     monkeypatch.setenv("ARTEX_JEPA_TOKEN", "too-short")
     assert serve.main() == 2
+
+
+# Tokens that nothing expanded. A Compose .env runs no command, and a Secret
+# or an env file read as it is expands no variable either.
+UNEXPANDED = ("$(openssl rand -hex 32)", "${ARTEX_JEPA_TOKEN_FROM_A_VAULT}", "0123456789abcdef$(id)")
+
+
+def test_unexpanded_token_is_refused(tmp_path):
+    for bad in UNEXPANDED:
+        assert len(bad) >= serve.MIN_TOKEN  # long enough: only its content refuses it
+        with pytest.raises(ValueError, match="unexpanded"):
+            serve.make_server(bad, str(tmp_path / "absent.pt"))
+
+
+def test_main_refuses_to_start_with_an_unexpanded_token(monkeypatch, caplog):
+    def listen(*args, **kwargs):
+        raise AssertionError("main went on to start a server")
+
+    # Without the refusal main would listen and never return: fail instead.
+    monkeypatch.setattr(serve, "make_server", listen)
+    for bad in UNEXPANDED:
+        monkeypatch.setenv("ARTEX_JEPA_TOKEN", bad)
+        with caplog.at_level(logging.ERROR, logger="artex-jepa"):
+            assert serve.main() == 2
+        assert "unexpanded" in caplog.text
+        assert bad not in caplog.text
+        caplog.clear()
