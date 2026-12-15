@@ -173,6 +173,9 @@ The highest-value additions for a typical external engagement are **REA MCP**
 (long-running tasks). `egress-guard` is the strongest containment upgrade, but it
 needs a Linux host firewall; it is not usable from Docker Desktop on Windows.
 
+Sequencing, acceptance criteria and the bbot-sidecar follow-ups are tracked in
+[ROADMAP.md](ROADMAP.md).
+
 ## Networks and volumes
 
 | Network | Members | Internet | Purpose |
