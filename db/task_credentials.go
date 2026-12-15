@@ -82,13 +82,23 @@ func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 // credentialUpdateAllowed reports whether an incoming write may replace the
 // stored row. Operator passwords stay put. An operator row with no password yet
 // is the "register this account" placeholder, so the agent may fill it. A
-// target observation may not. The stored password is ciphertext, so emptiness
-// has to be decided after it is decrypted.
+// target observation may not. Filling the password does not change the row's
+// source, so a later target observation still cannot replace it. The stored
+// password is ciphertext, so emptiness has to be decided after it is decrypted.
 func credentialUpdateAllowed(storedSource, storedPassword, incomingSource string) bool {
 	if storedSource != TaskCredentialSourceUser || incomingSource == TaskCredentialSourceUser {
 		return true
 	}
 	return incomingSource == TaskCredentialSourceAgent && storedPassword == ""
+}
+
+// credentialStoredSource is the source written when an update is allowed.
+// An operator row stays operator-sourced after the agent fills its password.
+func credentialStoredSource(stored, incoming string) string {
+	if stored == TaskCredentialSourceUser {
+		return TaskCredentialSourceUser
+	}
+	return incoming
 }
 
 // UpsertTaskCredential inserts or updates the (task, domain, username) entry: an
@@ -143,11 +153,12 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	if note == "" {
 		note = c.Note
 	}
+	source := credentialStoredSource(c.Source, in.Source)
 	err = tx.QueryRow(`UPDATE task_credentials
 		SET password=$2, source=$3, note=$4, updated_at=now()
 		WHERE id=$1
 		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
-		c.ID, pass, in.Source, note).
+		c.ID, pass, source, note).
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return TaskCredential{}, err

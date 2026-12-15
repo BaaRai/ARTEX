@@ -76,8 +76,30 @@ func TestAgentFillsEmptyOperatorCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filled.Source != TaskCredentialSourceAgent || filled.Password != "observed-test-password" || filled.Note != "register this" {
+	if filled.Source != TaskCredentialSourceUser || filled.Password == "" || filled.Note != "register this" {
 		t.Fatalf("agent did not fill the empty operator credential: %+v", filled)
+	}
+	replaced, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "target.example", Username: "placeholder", Password: "target-must-not-replace",
+		Source: TaskCredentialSourceTarget, Note: "found on target",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replaced.Source != TaskCredentialSourceUser || replaced.Password != filled.Password || replaced.Note != "register this" {
+		t.Fatalf("target observation replaced the filled operator credential: %+v", replaced)
+	}
+}
+
+func TestCredentialStoredSourceStaysOperator(t *testing.T) {
+	if got := credentialStoredSource(TaskCredentialSourceUser, TaskCredentialSourceAgent); got != TaskCredentialSourceUser {
+		t.Fatalf("agent fill relabeled the operator row as %q", got)
+	}
+	if got := credentialStoredSource(TaskCredentialSourceUser, TaskCredentialSourceTarget); got != TaskCredentialSourceUser {
+		t.Fatalf("target write relabeled the operator row as %q", got)
+	}
+	if got := credentialStoredSource(TaskCredentialSourceAgent, TaskCredentialSourceTarget); got != TaskCredentialSourceTarget {
+		t.Fatalf("agent row source = %q", got)
 	}
 }
 
