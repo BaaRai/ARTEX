@@ -7,19 +7,16 @@
 #
 # Environment:
 #   ARTEX_JWT_KEY_DIR  Key directory containing jwt.key and secret.key (default: ./keys)
-#   ARTEX_PG_DSN       PostgreSQL DSN for atomic DB secret re-encryption & session invalidation
+#   ARTEX_PG_DSN       PostgreSQL DSN (or ARTEX_PG_HOST/USER/DBNAME/PASSWORD, ARTEX_CONFIG)
 #   ARTEX_BIN          Path to the artex binary (default: auto-detected or `go run ./cmd/artex`)
 #
 # Guarantees:
 #   1. Tightens KEY_DIR to 0700 and creates staged keys with umask 077 (0600).
-#   2. When a database DSN is configured (and --files-only is not set), decrypts
-#      all encrypted DB columns with the old secret.key, re-encrypts them with
-#      the new secret.key, and increments auth.password_version in ONE atomic
-#      PostgreSQL transaction BEFORE moving the new secret.key into place.
-#      If the DB transaction fails, neither key file is replaced.
+#   2. When a database config is set (and --files-only is not set), re-encrypts
+#      all sealed DB values and bumps auth.password_version BEFORE moving
+#      secret.key into place; fails closed if secret.key exists without DB config.
 #   3. Replaces jwt.key and secret.key via POSIX atomic rename (mv within KEY_DIR).
-#   4. Invalidates every existing JWT session (new signing key + bumped auth.password_version).
-#      Restart the artex server process/container after rotation so it reloads jwt.key & secret.key.
+#   4. Invalidates existing JWT sessions; restart artex to load the new keys.
 set -euo pipefail
 umask 077
 
@@ -29,7 +26,7 @@ ARTEX_BIN="${ARTEX_BIN:-}"
 FILES_ONLY=0
 
 usage() {
-  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
