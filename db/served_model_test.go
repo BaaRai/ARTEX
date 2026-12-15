@@ -141,7 +141,7 @@ func TestCostLedgerPricesByCallingProfile(t *testing.T) {
 	}
 }
 
-// TestServedModelMigrationBackfill pins migration 0039: the backfill pulls the
+// TestServedModelMigrationBackfill pins migration 0041: the backfill pulls the
 // wire model out of raw_response SSE frames, defaulting to the requested model
 // when no frame carries one.
 func TestServedModelMigrationBackfill(t *testing.T) {
@@ -161,7 +161,7 @@ func TestServedModelMigrationBackfill(t *testing.T) {
 		(now(), 'm-req', $1, E'data: {"usage":{"input_tokens":5}}')`, taskID); err != nil {
 		t.Fatalf("seed legacy rows: %v", err)
 	}
-	mig, err := os.ReadFile(filepath.Join("migrations", "0039_llm_records_served_model.sql"))
+	mig, err := os.ReadFile(filepath.Join("migrations", "0041_llm_records_served_model.sql"))
 	if err != nil {
 		t.Fatalf("read migration: %v", err)
 	}
