@@ -83,4 +83,4 @@ require (
 
 replace github.com/Autumn-27/norma => github.com/mfelisberto90/Norma v0.4.12-0.20261214224758-bed343d3c17c
 
-replace github.com/lqqyt2423/go-mitmproxy => github.com/mfelisberto90/go-mitmproxy v1.9.3-0.20261214233258-1e68357bf3e9
+replace github.com/lqqyt2423/go-mitmproxy => github.com/mfelisberto90/go-mitmproxy v1.9.3-0.20261215153138-3e469b87797f

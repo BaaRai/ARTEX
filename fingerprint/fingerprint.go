@@ -40,6 +40,7 @@ import (
 
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
+	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	utls "github.com/refraction-networking/utls"
 	"golang.org/x/net/proxy"
 	"golang.org/x/net/publicsuffix"
@@ -275,6 +276,42 @@ func Transport(dial DialFunc, caPool *x509.CertPool, insecure bool) *http.Transp
 			_ = uc.SetDeadline(time.Time{})
 			return tlsStateConn{uc}, nil
 		},
+	}
+}
+
+// UpstreamTLS returns the hook go-mitmproxy's SetUpstreamTLSDialer expects: a
+// function that completes the upstream TLS handshake through uTLS instead of
+// crypto/tls. The recording proxy re-originates every captured request, so
+// without this hook the target would see the Go standard library's ClientHello
+// — a fixed extension order, curve and cipher list — instead of a browser's.
+//
+// The profile comes from the same rotating pool Transport uses. Certificate
+// verification is skipped to mirror the recording proxy's SslInsecure option
+// (traffic.go); targets with odd chains would otherwise fail here.
+func UpstreamTLS() func(ctx context.Context, raw net.Conn, chi *tls.ClientHelloInfo) (mproxy.UpstreamTLSConn, error) {
+	return func(ctx context.Context, raw net.Conn, chi *tls.ClientHelloInfo) (mproxy.UpstreamTLSConn, error) {
+		b := nextBrowser()
+		serverName := ""
+		if chi != nil {
+			serverName = chi.ServerName
+		}
+		uc := utls.UClient(raw, &utls.Config{
+			ServerName: serverName,
+			// Chrome advertises h2 first, then HTTP/1.1. Matching that ALPN
+			// set is part of not standing out from a real browser.
+			NextProtos:         []string{"h2", "http/1.1"},
+			InsecureSkipVerify: true,
+		}, b.id)
+		_ = uc.SetDeadline(time.Now().Add(handshakeTimeout))
+		if err := uc.HandshakeContext(ctx); err != nil {
+			raw.Close()
+			return nil, err
+		}
+		_ = uc.SetDeadline(time.Time{})
+		Logf("[fingerprint] upstream TLS via %s profile", b.name)
+		// tlsStateConn converts the uTLS connection state into the standard
+		// library one, which is what the proxy reads back for the flow record.
+		return tlsStateConn{uc}, nil
 	}
 }
 

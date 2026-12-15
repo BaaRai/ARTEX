@@ -91,6 +91,8 @@ github.com/mfelisberto90/Norma v0.4.12-0.20261214224758-bed343d3c17c h1:worCbTQ2
 github.com/mfelisberto90/Norma v0.4.12-0.20261214224758-bed343d3c17c/go.mod h1:BudWrf7iHl96FgHqFr/HwN3mKYmGjJDt+xL2ZHXfFZw=
 github.com/mfelisberto90/go-mitmproxy v1.9.3-0.20261214233258-1e68357bf3e9 h1:fY9oXLeffxlCnIsMdwjPtFH1mCrWYkBtaYmUkFXCuEU=
 github.com/mfelisberto90/go-mitmproxy v1.9.3-0.20261214233258-1e68357bf3e9/go.mod h1:6H5PR+nbVsiGQJC/Y98GHJItyFcmP/Z0txAgjhG2a80=
+github.com/mfelisberto90/go-mitmproxy v1.9.3-0.20261215153138-3e469b87797f h1:dhqvhvixsxA1PbRE4MaRGEsokOnV6Kg2aFpTPVp9yWI=
+github.com/mfelisberto90/go-mitmproxy v1.9.3-0.20261215153138-3e469b87797f/go.mod h1:6H5PR+nbVsiGQJC/Y98GHJItyFcmP/Z0txAgjhG2a80=
 github.com/microcosm-cc/bluemonday v1.0.27 h1:MpEUotklkwCSLeH+Qdx1VJgNqLlpY2KXwXFM08ygZfk=
 github.com/microcosm-cc/bluemonday v1.0.27/go.mod h1:jFi9vgW+H7c3V0lb6nR74Ib/DIB5OBs92Dimizgw2cA=
 github.com/miekg/dns v1.1.72 h1:vhmr+TF2A3tuoGNkLDFK9zi36F2LS+hKTRW0Uf8kbzI=
