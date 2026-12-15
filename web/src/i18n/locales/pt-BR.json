@@ -1731,6 +1731,7 @@
   "Pending approvals ({count})": "Aprovações pendentes ({count})",
   "Penetration test report (Markdown)": "Relatório de teste de penetração (Markdown)",
   "per page": "por página",
+  "Rows per page": "Linhas por página",
   "Permanent delete failed: {error}": "Falha na exclusão permanente: {error}",
   "Permanently delete": "Excluir permanentemente",
   "Permanently delete {count}": "Excluir permanentemente {count}",
