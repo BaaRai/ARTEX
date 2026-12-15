@@ -412,3 +412,22 @@ func TestValidateCaptureToken(t *testing.T) {
 		}
 	}
 }
+
+// The operator global proxy must reach the egress proxy container for EVERY
+// task, capture on or off: injecting ARTEX_EGRESS_UPSTREAM only on the
+// capture path silently disables the corporate transport for normal tasks.
+func TestDockerUpstreamEnvAppliesWithoutCapture(t *testing.T) {
+	f := &captureDocker{}
+	b, _ := newCaptureBackend(t, f, "artex:8788")
+	if _, err := b.ensureTask(context.Background(), "tu", nil, nil, nil, "http://user:pass@proxy.corp.example:3128"); err != nil {
+		t.Fatal(err)
+	}
+	proxies, _, _ := f.snapshot()
+	if len(proxies) != 1 {
+		t.Fatalf("%d proxy creates, want 1", len(proxies))
+	}
+	const want = "http://user:pass@proxy.corp.example:3128"
+	if got := envValue(proxies[0], "ARTEX_EGRESS_UPSTREAM"); got != want {
+		t.Fatalf("capture-off proxy env ARTEX_EGRESS_UPSTREAM = %q, want %q", got, want)
+	}
+}

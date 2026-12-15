@@ -1365,12 +1365,12 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				EnvCaptureUpstream+"="+b.cfg.CaptureUpstream,
 				EnvCaptureToken+"="+tc.captureToken,
 				fmt.Sprintf("ARTEX_CAPTURE_DIRECT_PORT=%d", DefaultCaptureDirectPort))
-			if strings.TrimSpace(egressUpstream) != "" {
-				// Raw URL (credentials included) travels ONLY in the egress
-				// container env; the worker gets the credential-free proxy URL
-				// and every log line uses the credential-stripped label.
-				proxyEnv = append(proxyEnv, "ARTEX_EGRESS_UPSTREAM="+strings.TrimSpace(egressUpstream))
-			}
+		}
+		if strings.TrimSpace(egressUpstream) != "" {
+			// Raw URL (credentials included) travels ONLY in the egress
+			// container env; the worker gets the credential-free proxy URL
+			// and every log line uses the credential-stripped label.
+			proxyEnv = append(proxyEnv, "ARTEX_EGRESS_UPSTREAM="+strings.TrimSpace(egressUpstream))
 		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
