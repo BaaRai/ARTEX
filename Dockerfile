@@ -205,6 +205,10 @@ COPY --from=build /out/artex /app/artex
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.
 COPY start.sh /app/start.sh
+# playwright-mcp config: passes --force-webrtc-ip-handling-policy=disable_non_proxied_udp
+# to the browser (see db/browser_mcp.go browserMCPConfigFile). The MCP server merges
+# this file's launchOptions.args with the CLI flags (deep merge, CLI wins per key).
+COPY browser-mcp.json /app/browser-mcp.json
 RUN chmod +x /app/artex /app/start.sh && mkdir -p -m 0700 /app/keys \
     && chmod 0711 /root
 # No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...): an

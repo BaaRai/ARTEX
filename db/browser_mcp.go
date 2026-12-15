@@ -11,14 +11,25 @@ import (
 const (
 	browserMCPName             = "browser"
 	browserMCPCommand          = "playwright-mcp"
-	browserMCPDirectBinSetting = "browser_mcp_direct_bin_v1"
+	browserMCPDirectBinSetting = "browser_mcp_direct_bin_v2"
 )
+
+// browserMCPConfigFile is the playwright-mcp config file baked into the image
+// (Dockerfile COPY browser-mcp.json). It passes
+// --force-webrtc-ip-handling-policy=disable_non_proxied_udp to the browser,
+// which blocks WebRTC egress (STUN/mDNS/host candidates): without a proxy,
+// WebRTC has no other way out, so the answer is "no candidates at all".
+// The MCP server deep-merges the file's browser.launchOptions with the CLI
+// flags, so --headless/--browser/--proxy-server keep working as before.
+const browserMCPConfigFile = "/app/browser-mcp.json"
 
 // browserMCPSeedArgs is the JSON args array for a fresh browser MCP row.
 // --headless: the image has no display.
 // --browser chromium: Playwright MCP defaults to the "chrome" channel at
 // /opt/google/chrome, which the image does not ship.
-const browserMCPSeedArgs = `["--headless","--browser","chromium"]`
+// --config: browser-mcp.json, which forwards the WebRTC policy switch to the
+// browser (see browserMCPConfigFile).
+const browserMCPSeedArgs = `["--headless","--browser","chromium","--config","/app/browser-mcp.json"]`
 
 // npxMetaFlags are npx switches that do not take a value and that still leave
 // the following argument as the package spec. `-y` is the form the UI mock
@@ -70,15 +81,23 @@ func rewriteStockNpxBrowserMCP(command string, args []string) (string, []string,
 // rewriteBrowserMCPRow is the one-time row rewrite: stock npx @playwright/mcp
 // becomes playwright-mcp, and a playwright-mcp row that still has no --browser
 // (the MCP defaults to a Chrome channel the image does not ship) gets
-// --browser chromium. Any other command or package is left alone.
+// --browser chromium, plus --config pointing at the baked-in browser-mcp.json
+// for any playwright-mcp row that lacks it. Any other command or package is
+// left alone.
 func rewriteBrowserMCPRow(command string, args []string) (string, []string, bool) {
 	cmd, out, ok := rewriteStockNpxBrowserMCP(command, args)
 	if !ok {
 		cmd, out = command, append([]string{}, args...)
 	}
-	if cmd == browserMCPCommand && !hasCLIFlag(out, "--browser") {
-		out = append(out, "--browser", "chromium")
-		ok = true
+	if cmd == browserMCPCommand {
+		if !hasCLIFlag(out, "--browser") {
+			out = append(out, "--browser", "chromium")
+			ok = true
+		}
+		if !hasCLIFlag(out, "--config") {
+			out = append(out, "--config", browserMCPConfigFile)
+			ok = true
+		}
 	}
 	return cmd, out, ok
 }
@@ -94,10 +113,11 @@ func hasCLIFlag(args []string, flag string) bool {
 }
 
 // migrateStockBrowserMCP rewrites a leftover stock `npx @playwright/mcp` browser
-// MCP row once, and adds `--browser chromium` to a playwright-mcp row that
-// still has none. Gated by a settings flag so an operator who later puts npx
-// back is not rewritten on the next start. Any other command or package is
-// left as-is.
+// MCP row once, adds `--browser chromium` to a playwright-mcp row that still has
+// none, and adds `--config` pointing at the baked-in browser-mcp.json to any
+// playwright-mcp row that lacks it. Gated by a settings flag so an operator who
+// later puts npx back is not rewritten on the next start. Any other command or
+// package is left as-is.
 func (d *DB) migrateStockBrowserMCP() error {
 	if v, _, _ := d.GetSetting(browserMCPDirectBinSetting); v == "done" {
 		return nil

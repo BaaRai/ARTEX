@@ -126,17 +126,22 @@ func TestRewriteStockNpxBrowserMCP(t *testing.T) {
 
 func TestRewriteBrowserMCPRow(t *testing.T) {
 	cmd, args, ok := rewriteBrowserMCPRow("playwright-mcp", []string{"--headless"})
-	if !ok || cmd != browserMCPCommand || !slices.Equal(args, []string{"--headless", "--browser", "chromium"}) {
-		t.Fatalf("missing --browser: ok=%v %q %q", ok, cmd, args)
+	if !ok || cmd != browserMCPCommand || !slices.Equal(args, []string{"--headless", "--browser", "chromium", "--config", browserMCPConfigFile}) {
+		t.Fatalf("missing --browser/--config: ok=%v %q %q", ok, cmd, args)
 	}
 
 	cmd, args, ok = rewriteBrowserMCPRow("playwright-mcp", []string{"--headless", "--browser", "firefox"})
-	if ok {
-		t.Fatalf("existing --browser rewritten: %q %q", cmd, args)
+	if !ok || !slices.Equal(args, []string{"--headless", "--browser", "firefox", "--config", browserMCPConfigFile}) {
+		t.Fatalf("custom --browser kept but --config missing: ok=%v %q %q", ok, cmd, args)
+	}
+
+	cmd, args, ok = rewriteBrowserMCPRow("playwright-mcp", []string{"--headless", "--config", "/custom/mcp.json"})
+	if !ok || !slices.Equal(args, []string{"--headless", "--config", "/custom/mcp.json", "--browser", "chromium"}) {
+		t.Fatalf("custom --config kept but --browser missing: ok=%v %q %q", ok, cmd, args)
 	}
 
 	cmd, args, ok = rewriteBrowserMCPRow("npx", []string{"-y", "@playwright/mcp", "--headless"})
-	if !ok || cmd != browserMCPCommand || !slices.Equal(args, []string{"--headless", "--browser", "chromium"}) {
+	if !ok || cmd != browserMCPCommand || !slices.Equal(args, []string{"--headless", "--browser", "chromium", "--config", browserMCPConfigFile}) {
 		t.Fatalf("npx -y: ok=%v %q %q", ok, cmd, args)
 	}
 
@@ -194,7 +199,7 @@ func TestSeedAndMigrateBrowserMCP(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd, args, _ := readBrowserMCP(t, d)
-		if cmd != browserMCPCommand || !slices.Equal(args, []string{"--headless", "--browser", "chromium"}) {
+		if cmd != browserMCPCommand || !slices.Equal(args, []string{"--headless", "--browser", "chromium", "--config", browserMCPConfigFile}) {
 			t.Fatalf("got %q %q", cmd, args)
 		}
 		putBrowserMCP(t, d, "npx", []string{"@playwright/mcp", "--headless"})
@@ -214,7 +219,7 @@ func TestSeedAndMigrateBrowserMCP(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd, args, _ := readBrowserMCP(t, d)
-		if cmd != browserMCPCommand || !slices.Equal(args, []string{"--headless", "--browser", "chromium"}) {
+		if cmd != browserMCPCommand || !slices.Equal(args, []string{"--headless", "--browser", "chromium", "--config", browserMCPConfigFile}) {
 			t.Fatalf("got %q %q", cmd, args)
 		}
 	})
@@ -226,7 +231,7 @@ func TestSeedAndMigrateBrowserMCP(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd, args, _ := readBrowserMCP(t, d)
-		if cmd != browserMCPCommand || !slices.Equal(args, []string{"--headless", "--browser", "chromium"}) {
+		if cmd != browserMCPCommand || !slices.Equal(args, []string{"--headless", "--browser", "chromium", "--config", browserMCPConfigFile}) {
 			t.Fatalf("got %q %q", cmd, args)
 		}
 	})
