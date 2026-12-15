@@ -231,12 +231,37 @@ func (t *Traffic) chainedConn(c *mproxy.ClientConn) bool {
 // is still registered: a client can disconnect after the response is buffered
 // and connClosed then deletes the route, before the exchange is recorded.
 func (t *Traffic) rememberFlowTask(f *mproxy.Flow) {
-	if f == nil || f.ConnContext == nil {
+	if f == nil {
+		return
+	}
+	t.flowStarts.Store(keyOf(f), time.Now())
+	if f.ConnContext == nil {
 		return
 	}
 	if id := t.taskIDForConn(f.ConnContext.ClientConn); id != "" {
 		t.flowTasks.Store(keyOf(f), id)
 	}
+}
+
+// takeFlowDurationMs returns elapsed milliseconds since the flow's request
+// entered the proxy and removes its start timestamp. Returns 0 when unknown.
+func (t *Traffic) takeFlowDurationMs(f *mproxy.Flow) int64 {
+	if f == nil {
+		return 0
+	}
+	v, ok := t.flowStarts.LoadAndDelete(keyOf(f))
+	if !ok {
+		return 0
+	}
+	start, ok := v.(time.Time)
+	if !ok {
+		return 0
+	}
+	ms := time.Since(start).Milliseconds()
+	if ms < 0 {
+		return 0
+	}
+	return ms
 }
 
 // takeFlowTaskID returns and forgets the task id captured at request time,
@@ -255,6 +280,7 @@ func (t *Traffic) takeFlowTaskID(f *mproxy.Flow) string {
 func (t *Traffic) forgetFlowTask(f *mproxy.Flow) {
 	if f != nil {
 		t.flowTasks.Delete(keyOf(f))
+		t.flowStarts.Delete(keyOf(f))
 	}
 }
 

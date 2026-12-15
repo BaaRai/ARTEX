@@ -246,7 +246,7 @@ func TestRecordViewsStampsTaskID(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr.recordViews(requestView{method: "GET", url: u, proto: "HTTP/1.1", header: http.Header{}},
-		responseView{status: 200, header: http.Header{}}, nil, "42")
+		responseView{status: 200, header: http.Header{}}, nil, "42", 15)
 	var got string
 	if err := tr.DB().QueryRow(`SELECT task_id FROM exchanges`).Scan(&got); err != nil {
 		t.Fatal(err)
