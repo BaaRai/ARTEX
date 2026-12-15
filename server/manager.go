@@ -82,6 +82,8 @@ type Task struct {
 	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
 	notify               chan struct{}
 	lifecycleMu          sync.RWMutex
+	// Protected by Server.concMu until a local pause finishes cleanup and persistence.
+	localPauseIncomplete bool
 	llmMu                sync.RWMutex
 	// targetGate is the task's opt-in to the approval gate for asset targets.
 	// Atomic: it is switched through the API while tool calls read it.
@@ -541,21 +543,32 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.interceptor.SetToolProxyCheck(m.toolUsesProxy)
 	// The platform's own endpoints need no target approval.
 	m.interceptor.SetDerivedExemptions(m.targetGateEndpoints)
+	// Platform endpoints exempt only for worker commands (e.g. configured ADB
+	// device endpoints), never for direct panel connections or task_scope.
+	m.interceptor.SetWorkerCommandExemptions(m.workerCommandGateEndpoints)
 	if proxyAddr != "" {
 		tr, err := traffic.Open(filepath.Join(dir, "traffic"), proxyAddr)
 		if err != nil {
 			log.Printf("[traffic] disabled: %v", err)
 		} else {
-			err = tr.RecoverHostDeleteStages(func(_ int64, taskID int64) (bool, error) {
-				if taskID <= 0 {
-					return false, errors.New("archived traffic staging log is missing the task ID")
+			err = tr.RecoverHostDeleteStages(func(archiveID int64, taskID int64) (bool, error) {
+				if archiveID <= 0 || taskID <= 0 {
+					return false, errors.New("archived traffic staging log is missing archive or task ID")
+				}
+				archive, archErr := pg.GetTaskArchive(archiveID)
+				if archErr != nil {
+					return false, archErr
+				}
+				if archive == nil || archive.TaskID != taskID || archive.ArchivePath == "" || archive.SHA256 == "" {
+					return false, nil
 				}
 				task, taskErr := pg.GetTask(taskID)
 				if taskErr != nil {
 					return false, taskErr
 				}
-				// Archived/permanently deleted tasks are hidden from GetTask. A
-				// restored task is visible and needs the staged traffic put back.
+				// Committed archives hide the task from GetTask while recording
+				// the stored archive path and checksum. A restored task is visible
+				// again and needs any leftover staged traffic put back.
 				return task == nil, nil
 			})
 			if err != nil {
@@ -1275,6 +1288,15 @@ func (m *Manager) targetGateEndpoints() []string {
 		out = append(out, searchBackendEndpoints[backend])
 	}
 	return append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy())
+}
+
+// workerCommandGateEndpoints lists platform endpoints (such as configured ADB
+// device endpoints from ARTEX_ADB_ENDPOINTS) that only worker commands may name
+// without target approval. They are read on every gated worker command check,
+// never stored in task_scope, and never applied to direct panel connections or
+// non-worker tools.
+func (m *Manager) workerCommandGateEndpoints() []string {
+	return intercept.ADBEndpointsFromEnv()
 }
 
 // UpdateTaskMetadata changes list-only task metadata without interrupting any

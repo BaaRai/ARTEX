@@ -35,6 +35,8 @@ func TestBuildCoverageLedgerGaps(t *testing.T) {
 			[]string{"unrecorded_risk_class idor", "needs_follow_up /b xss", "missing_evidence /c rce"}, []string{"idor"}},
 		{"no goals and no entries: no obligation, no gap", nil, nil, nil, nil},
 		{"reported closes the class", []CoverageEntry{e("/r", "sqli", OutcomeReported, "", "")}, []string{"sqli"}, nil, nil},
+		{"vector is preserved on gaps when non-empty", []CoverageEntry{{Surface: "com.example/.MainActivity", RiskArea: "authn_bypass", Vector: "deeplink", Outcome: OutcomeNeedsFollowUp}}, nil,
+			[]string{"needs_follow_up com.example/.MainActivity authn_bypass [vector=deeplink]"}, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
