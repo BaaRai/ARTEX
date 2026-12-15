@@ -616,13 +616,19 @@ func writeIntentAutoScope(as *db.AssetStore, taskID int64, assets []*db.Asset, c
 	if as == nil || !coverageEnabled {
 		return
 	}
+	frontierAssetIDs := make([]int64, 0, len(assets))
 	for _, a := range assets {
 		if a == nil {
 			continue
 		}
 		_ = as.AddAutoScope(taskID, a.Type, notSandboxProxy(taskID, a.Domain), notSandboxProxy(taskID, a.URL), notSandboxProxy(taskID, a.IP))
+		if a.ID > 0 {
+			frontierAssetIDs = append(frontierAssetIDs, a.ID)
+		}
 	}
-	_, _, _ = as.SeedFrontierSurfaces(taskID, assets)
+	if len(frontierAssetIDs) > 0 {
+		_, _, _ = as.SeedFrontierAssetsInDeclaredScope(taskID, frontierAssetIDs)
+	}
 }
 
 // Execute runs one intent. hooks (the per-task Guard) gates every tool call; may
