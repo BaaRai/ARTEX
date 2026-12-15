@@ -2945,5 +2945,14 @@
   "Last completed pass: {time}": "上次完成整理：{time}",
   "Configure an available LLM profile to run Dreamer.": "請配置可用的 LLM 以執行 Dreamer。",
   "The last attempt did not complete. It will retry within the normal limits.": "上次嘗試未完成，將按常規頻率和額度重試。",
-  "View Dreamer candidates": "檢視 Dreamer 候選"
+  "View Dreamer candidates": "檢視 Dreamer 候選",
+  "Catalog": "模型目錄",
+  "Deprecated": "即將停用",
+  "From API": "API 回傳",
+  "Context: {size}": "上下文：{size}",
+  "Output limit: {tokens}": "輸出上限：{tokens}",
+  "Use {size} ({source})": "使用 {size}（{source}）",
+  "Base URL (required)": "基礎 URL（必填）",
+  "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "請輸入供應商或閘道提供的相容於 OpenAI 的基礎 URL，通常以 /v1 結尾。",
+  "Use {url}": "使用 {url}"
 }

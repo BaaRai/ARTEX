@@ -2945,5 +2945,14 @@
   "Last completed pass: {time}": "Lần xử lý hoàn tất gần nhất: {time}",
   "Configure an available LLM profile to run Dreamer.": "Hãy cấu hình một hồ sơ LLM khả dụng để chạy Dreamer.",
   "The last attempt did not complete. It will retry within the normal limits.": "Lần thử gần nhất chưa hoàn tất. Hệ thống sẽ thử lại trong giới hạn thông thường.",
-  "View Dreamer candidates": "Xem nội dung đề xuất của Dreamer"
+  "View Dreamer candidates": "Xem nội dung đề xuất của Dreamer",
+  "Catalog": "Danh mục",
+  "Deprecated": "Sắp ngừng hỗ trợ",
+  "From API": "Từ API",
+  "Context: {size}": "Ngữ cảnh: {size}",
+  "Output limit: {tokens}": "Giới hạn đầu ra: {tokens}",
+  "Use {size} ({source})": "Dùng {size} ({source})",
+  "Base URL (required)": "URL cơ sở (bắt buộc)",
+  "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "Nhập URL cơ sở tương thích OpenAI của nhà cung cấp hoặc cổng kết nối, thường kết thúc bằng /v1.",
+  "Use {url}": "Dùng {url}"
 }

@@ -2945,5 +2945,14 @@
   "Last completed pass: {time}": "Son tamamlanan işlem: {time}",
   "Configure an available LLM profile to run Dreamer.": "Dreamer’ı çalıştırmak için kullanılabilir bir LLM profili yapılandırın.",
   "The last attempt did not complete. It will retry within the normal limits.": "Son deneme tamamlanmadı. Normal sınırlar içinde yeniden denenecek.",
-  "View Dreamer candidates": "Dreamer adaylarını görüntüle"
+  "View Dreamer candidates": "Dreamer adaylarını görüntüle",
+  "Catalog": "Katalog",
+  "Deprecated": "Kullanımdan kaldırılıyor",
+  "From API": "API’den",
+  "Context: {size}": "Bağlam: {size}",
+  "Output limit: {tokens}": "Çıktı sınırı: {tokens}",
+  "Use {size} ({source})": "{size} kullan ({source})",
+  "Base URL (required)": "Temel URL (zorunlu)",
+  "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "Sağlayıcınızın veya ağ geçidinizin genellikle /v1 ile biten OpenAI uyumlu temel URL’sini girin.",
+  "Use {url}": "{url} kullan"
 }

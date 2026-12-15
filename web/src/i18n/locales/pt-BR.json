@@ -2945,5 +2945,14 @@
   "Last completed pass: {time}": "Última execução concluída: {time}",
   "Configure an available LLM profile to run Dreamer.": "Configure um perfil LLM disponível para executar o Dreamer.",
   "The last attempt did not complete. It will retry within the normal limits.": "A última tentativa não foi concluída. Uma nova tentativa respeitará os limites normais.",
-  "View Dreamer candidates": "Ver candidatos do Dreamer"
+  "View Dreamer candidates": "Ver candidatos do Dreamer",
+  "Catalog": "Catálogo",
+  "Deprecated": "Obsoleto",
+  "From API": "Da API",
+  "Context: {size}": "Contexto: {size}",
+  "Output limit: {tokens}": "Limite de saída: {tokens}",
+  "Use {size} ({source})": "Usar {size} ({source})",
+  "Base URL (required)": "URL base (obrigatória)",
+  "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "Informe a URL base compatível com a OpenAI do provedor ou gateway, geralmente terminada em /v1.",
+  "Use {url}": "Usar {url}"
 }
