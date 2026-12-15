@@ -47,6 +47,15 @@ func (s *Server) retestSandboxContext(ctx context.Context, r *db.FindingRetest) 
 			fresh := taskSandboxRunInfo(pg, dir, srcTaskID)
 			return fresh.ScopeDomains, fresh.ScopeCIDRs
 		}
+		// Same per-exec transport refresh as every other attach site: a
+		// global_proxy change applies at the retest's next exec, and a
+		// settings read failure fails the exec closed.
+		info.ResolveUpstream = func(ctx context.Context) (string, error) {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			return readGlobalProxy(pg)
+		}
 	}
 	info.TaskID = "retest-" + strconv.FormatInt(*r.ConversationID, 10)
 	info.TaskDir = filepath.Join(s.m.dir, "tasks", info.TaskID)
