@@ -157,7 +157,7 @@ WHERE status <> 'pending'
 		deletedSource = true
 	}
 	// Audit A2: the four tables that grew without a ceiling. Time-windowed on
-	// created_at (side_question_sessions only got one in migration 0036).
+	// created_at (side_question_sessions only got one in migration 0039).
 	if r.activityDays > 0 {
 		// Lifecycle-aware like side questions: prove_goal re-checks a fact's
 		// provenance_activity_id, so a task that can still run keeps its rows.

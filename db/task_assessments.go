@@ -1,7 +1,7 @@
 // Task assessment guidance (onda 5.3 / F9): operator-provided, binding context
 // for one task — risk areas, do-not-touch lists, known credentials, prior
 // findings and API specs. Stored one-row-per-task in task_assessments
-// (migration 0031) and rendered into the planner prompt by Assessment.Brief().
+// (migration 0040) and rendered into the planner prompt by Assessment.Brief().
 // Absence is data, not an error: Get returns (nil, false, nil) and the prompt
 // stays byte-identical to the no-F9 build.
 package db
