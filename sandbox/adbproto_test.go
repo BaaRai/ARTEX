@@ -63,6 +63,63 @@ func TestADBTransportSerial(t *testing.T) {
 	}
 }
 
+func TestADBWaitForDeviceRequests(t *testing.T) {
+	allowedPinned := []string{
+		"host-serial:emulator-5554:wait-for-any-device",
+		"host-serial:emulator-5554:wait-for-device",
+		"host-serial:emulator-5554:wait-for-usb-device",
+		"host-serial:emulator-5554:wait-for-local-device",
+	}
+	for _, req := range allowedPinned {
+		if !ADBIsWaitForDeviceRequest(req, "emulator-5554") {
+			t.Errorf("ADBIsWaitForDeviceRequest(%q) = false, want true", req)
+		}
+		if got, ok := ADBPinnedWaitForDeviceRequest(req, "emulator-5554"); !ok || got != req {
+			t.Errorf("ADBPinnedWaitForDeviceRequest(%q) = (%q, %v), want (%q, true)", req, got, ok, req)
+		}
+	}
+
+	unpinned := map[string]string{
+		"host:wait-for-any-device":   "host-serial:emulator-5554:wait-for-any-device",
+		"host:wait-for-device":       "host-serial:emulator-5554:wait-for-device",
+		"host:wait-for-usb-device":   "host-serial:emulator-5554:wait-for-usb-device",
+		"host:wait-for-local-device": "host-serial:emulator-5554:wait-for-local-device",
+	}
+	for req, wantPinned := range unpinned {
+		if ADBIsWaitForDeviceRequest(req, "emulator-5554") {
+			t.Errorf("ADBIsWaitForDeviceRequest(%q) = true, want false (must require serial)", req)
+		}
+		if got, ok := ADBPinnedWaitForDeviceRequest(req, "emulator-5554"); !ok || got != wantPinned {
+			t.Errorf("ADBPinnedWaitForDeviceRequest(%q) = (%q, %v), want (%q, true)", req, got, ok, wantPinned)
+		}
+	}
+
+	denied := []string{
+		"host-serial:other:wait-for-any-device",
+		"host-serial:other:wait-for-device",
+		"host-serial:emulator-5554:wait-for-any-bootloader",
+		"host-serial:emulator-5554:wait-for-any-recovery",
+		"host-serial:emulator-5554:wait-for-any-sideload",
+		"host:wait-for-any-recovery",
+		"host:kill",
+		"",
+	}
+	for _, req := range denied {
+		if ADBIsWaitForDeviceRequest(req, "emulator-5554") {
+			t.Errorf("ADBIsWaitForDeviceRequest(%q) = true, want false", req)
+		}
+		if got, ok := ADBPinnedWaitForDeviceRequest(req, "emulator-5554"); ok {
+			t.Errorf("ADBPinnedWaitForDeviceRequest(%q) = (%q, true), want false", req, got)
+		}
+	}
+	if ADBIsWaitForDeviceRequest("host-serial::wait-for-any-device", "") {
+		t.Error("empty serial must never match wait-for-device")
+	}
+	if _, ok := ADBPinnedWaitForDeviceRequest("host:wait-for-any-device", ""); ok {
+		t.Error("empty serial must never pin wait-for-device")
+	}
+}
+
 func TestADBAllowedDeviceService(t *testing.T) {
 	allowed := []string{
 		"shell:getprop", "shell,v2,TERM=xterm-256color:ls", "exec:screencap -p",
