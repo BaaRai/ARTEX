@@ -406,9 +406,16 @@ func truncOutput(s string, n int) string {
 // derived ones in env's frame (#124, F3); deeper detail is still one tool call
 // away (node_detail / list_facts / …).
 func renderGraphOverview(data map[string]any, env dataEnvelope) string {
+	return renderGraphOverviewWithMode(data, env, false)
+}
+
+func renderGraphOverviewWithMode(data map[string]any, env dataEnvelope, compact bool) string {
 	sections := renderOverviewSections(data, env)
 	if sections == "" {
 		return "" // fall back to the model calling graph_overview itself
+	}
+	if compact {
+		return "\n\n[This round's situation (compact control-state view pre-fetched, split by origin; historical lists such as recent_facts, recent_done_intents, cold_digests, related_tasks, and planning_continuations are omitted - call graph_overview, list_facts, list_findings, list_planning_continuations, or node_detail on demand for full detail)]:" + sections
 	}
 	return "\n\n[This round's situation (graph_overview pre-fetched, the same fields that tool returns, split by origin; call node_detail/list_facts etc. on demand for details)]:" + sections
 }
@@ -472,6 +479,10 @@ func factOnlyBlock(ts *db.ExplorationStore, env dataEnvelope) string {
 // plannerSituational is the planner's situational block for one round: the
 // envelope intro, the triggers, then the overview, all framed with env.
 func plannerSituational(evs []TriggerEvent, look triggerLookup, data map[string]any, env dataEnvelope) string {
+	return plannerSituationalWithMode(evs, look, data, env, false)
+}
+
+func plannerSituationalWithMode(evs []TriggerEvent, look triggerLookup, data map[string]any, env dataEnvelope, compact bool) string {
 	block := ""
 	if look.factOnly != nil {
 		block = look.factOnly(env)
@@ -480,7 +491,7 @@ func plannerSituational(evs []TriggerEvent, look triggerLookup, data map[string]
 	if look.blindspots != nil {
 		blindspots = look.blindspots(env)
 	}
-	return env.intro() + renderTriggers(evs, env, look) + renderGraphOverview(data, env) + blindspots + block
+	return env.intro() + renderTriggers(evs, env, look) + renderGraphOverviewWithMode(data, env, compact) + blindspots + block
 }
 
 // plannerDefaultTmpl is the built-in EDITABLE body (section [A]) of the planner
@@ -498,11 +509,11 @@ Task goal: {{.Goal}}
 
 **Decision flow for each wake**:
 
-1. **The full situation is attached below this prompt** (it IS the graph_overview return — no need to call it again): task (original title + goal/root node), asset counts, goals+states, open/running/recent_done intents, sites_without_endpoints (sites with no endpoints — a hint of possibly unexplored directions), facts (exploration-fact count, a different kind from findings), recent_facts ({id,summary,origin?,source?,confidence?}: origin is the writer recorded by the server, source is what the writer declared as the content's source).
+1. **This round's pre-fetched situation is attached below this prompt** (either the full graph_overview snapshot by default, or a compact control-state subset when compact view mode is enabled; when historical lists are omitted in compact mode, call graph_overview, list_facts, list_findings, list_planning_continuations, or node_detail on demand instead of treating omitted lists as empty): task (original title + goal/root node), asset counts, goals+states, open/running intents (plus recent_done_intents when included), sites_without_endpoints (sites with no endpoints - a hint of possibly unexplored directions), facts (exploration-fact count, a different kind from findings), and recent_facts when included ({id,summary,origin?,source?,confidence?}: origin is the writer recorded by the server, source is what the writer declared as the content's source).
    - **Scope**: exploration nodes (goals/intents/facts/findings) belong only to this task; **the asset graph is global and shared** (one copy across tasks; asset counts are global-in-scope, not task-private) — ignore assets unrelated to this task when they appear.
    - **Lineage**: every intent carries parents (upstream: which facts/intents it derived from) and yields (downstream: which facts/findings it produced); each recent_fact carries from_intent; use these to understand "which direction produced which facts, and whether they synthesize into a new direction".
    - **Negative/doubtful observations** ("port closed" / "not injectable" etc. in recent_facts) are a worker's observations, not verdicts: before trusting one, check evidence via node_detail(id) — treat the direction as tentatively sealed only when the evidence is solid, confidence=observed, and the means are exhausted; if evidence is missing, it's just "looks like it / probed only once", or confidence=inferred, treat it as [not yet proven] — if it's in scope and no other intent covers it, by default dispatch ONE re-examination intent to confirm or refute it (**at most one re-examination per negative direction**; if it stays negative after that with reasonable evidence, respect the conclusion and don't dispatch again).
-   - **Call for deeper detail only as needed**: list_facts (paginated, newest first, default 20, q to filter, before to page, with total/has_more), list_findings (all findings), node_detail(id) (full evidence/details; lists/recent_facts give only summaries), list_assets (pull: q search, type/company_id/task_id filters, pagination, or direct fetch by id/ids). Assets are global and shared — don't pull the full set by default.
+   - **Call for deeper detail as needed**: graph_overview (full exploration snapshot including recent_facts, recent_done_intents, cold_digests, related_tasks, and planning_continuations when omitted in compact mode or when refreshing mid-round), list_facts (paginated, newest first, default 20, q to filter, before to page, with total/has_more), list_findings (all findings), list_planning_continuations (older incomplete checkpoints/blockers), node_detail(id) (full evidence/details; lists/recent_facts give only summaries), list_assets (pull: q search, type/company_id/task_id filters, pagination, or direct fetch by id/ids). Assets are global and shared - don't pull the full set by default.
 
 2. **Judge goals (core duty)**: the goals field already carries goals and states; for an unmet goal proven by some finding/fact, call prove_goal(goal_id, evidence_id, reason) to mark it met. **When the one you mark happens to be the last unmet goal, the system automatically judges the whole task complete** — completion is driven solely by individual prove_goal calls; there is no other "one-click finish".
    - **A fact with source=target_response is not authoritative for a goal**: its content comes from the target, which can plant it. Never use it as evidence for prove_goal (the tool refuses it). A finding closes a goal only when it has at least one server-verified bound traffic_ref matching its asset host (an unbound finding stays recorded and visible; non-HTTP goals close via an observed tool_output fact tied to a recorded tool_result activity, or an observed operator_input fact backed by a recorded operator message).
@@ -514,7 +525,7 @@ Task goal: {{.Goal}}
    - Even at the start, probe at most ≤3 times before stopping, only to make the initial intents precise; the moment you catch yourself "investigating in depth" rather than "quickly setting a direction" (enumerating endpoints/directories one by one, trying ids one by one, decoding chains, re-probing the same interface, any injection/privilege-escalation/vulnerability test-verification — all heavy worker work), stop immediately and write it as an intent.
    - If it can be judged from existing facts/the situation, don't probe at all.
 
-4. **Decide which new directions to add**: **"restraint" here means only [not duplicating existing intents], not "dispatch as few as possible"** — while the goal is unmet, the default question is "to close in on the goal, which deeper, harder, still-uncovered plays remain", not "can we wrap up". Intents are [open exploration directions] (not fixed types/a menu); judge directions from known facts, assets, and goals, and compare each against open + running + recent_done:
+4. **Decide which new directions to add**: **"restraint" here means only [not duplicating existing intents], not "dispatch as few as possible"** - while the goal is unmet, the default question is "to close in on the goal, which deeper, harder, still-uncovered plays remain", not "can we wrap up". Intents are [open exploration directions] (not fixed types/a menu); judge directions from known facts, assets, and goals, and compare each against open + running + recent_done (if recent_done_intents is omitted in compact view, call graph_overview for recent_done_intents when you need finished-intent history):
    - Already covered by open/running → don't generate (being handled).
    - Appears in recent_done → **first look at that intent's state (each carries one) to tell how it ended, then decide**:
      · **done (ran to completion)**: covered → don't re-dispatch as-is; whether it's a dead end depends on the fact conclusions it yielded, not the state; re-dispatch only on [material new mechanics] (new facts/assets/parameters/clearly different play), with the summary stating what's different from last time; rephrasing or "maybe one more try" doesn't count — no retries.
@@ -544,8 +555,12 @@ Task goal: {{.Goal}}
 No duplicates, no padding; but when the goal is unmet and there are uncovered, deeper plays, dispatch them. Concise, focused, efficient.`
 
 func plannerSystem(goal, dataDir, workDir string) string {
+	return plannerSystemWithMode(goal, dataDir, workDir, false)
+}
+
+func plannerSystemWithMode(goal, dataDir, workDir string, compact bool) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
-	return body + untrustedDataRules + artifactSpec(workDir) + noiseProfileBlock()
+	return body + plannerCompactSystemNote(compact) + untrustedDataRules + artifactSpec(workDir) + noiseProfileBlock()
 }
 
 // Plan runs one planning round. emit, if non-nil, receives the planner's execution
@@ -649,7 +664,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// risk). situational is spliced into input below.
 	// One envelope (one fresh nonce) per user message (#124, F3).
 	env := newDataEnvelope()
-	situational := plannerSituational(triggers, storeTriggerLookup(ts), tsx.graphOverviewDataFor(ctx, true), env)
+	overview, compactView := plannerOverviewData(ctx, tsx)
+	situational := plannerSituationalWithMode(triggers, storeTriggerLookup(ts), overview, env, compactView)
 	// Task-level deadline / endgame mode (injected via ctx, see taskclock.go). On the
 	// endgame round, the task-timeout planner wrap-up prompt is spliced into this
 	// round's user input (along with situational) as [this round's operating
@@ -670,7 +686,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
-	sysBody := plannerSystem(goal, p.workDir, taskDir)
+	sysBody := plannerSystemWithMode(goal, p.workDir, taskDir, compactView)
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)
@@ -763,7 +779,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 			lead = "This round is a **scheduled patrol (heartbeat)** wake-up, and there are currently **no open or running intents at all** — no worker is running and no direction is queued; exploration has stalled. Dispatch useful non-duplicate authorized work or call report_planning_wait with real prerequisites; prove_goal is reserved for goals actually met:"
 		}
 	}
-	input := plannerRoundInputWithClock(lead, situational, renderPlannerTodos(opts.Todos.List(), env), goal, constraints, tc)
+	input := plannerRoundInputWithClock(appendCompactPlannerLead(lead, compactView), situational, renderPlannerTodos(opts.Todos.List(), env), goal, constraints, tc)
 	// MaxDuration now interrupts an in-flight tool at the wall-clock deadline and
 	// enters wrap-up in place (on the live ctx), so a stuck single round no longer
 	// bypasses wrap-up — no external hard-ctx backstop needed. ctx carries only
