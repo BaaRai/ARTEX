@@ -43,13 +43,23 @@ var artifactPythonStartupPattern = artifactLoaderPattern(
 )
 
 // Installing from the target: a local path, a git URL, or an index that is not
-// the default. -I (--ignore-installed) is not an index flag.
-var artifactPackageInstallPattern = artifactLoaderPattern(
-	`(?:` +
-		`(?:\\[nrt]|\b)pip3?\s+install\b.{0,240}?(?:\./|\.\.\\|git\+|~/?|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` +
-		`(?:\\[nrt]|\b)npm\s+ci\b|(?:\\[nrt]|\b)npm\s+install\b.{0,120}?(?-i:--registry\b)` +
-		`)`,
-)
+// the default. -I (--ignore-installed) is not an index flag. ~/ and a bare ~
+// are home paths. ~= is a version operator (package~=2.31), not a path; the v7
+// seed used ~/? and asked on that operator.
+func packageInstallPattern(tilde string) string {
+	return artifactLoaderPattern(
+		`(?:` +
+			`(?:\\[nrt]|\b)pip3?\s+install\b.{0,240}?(?:\./|\.\.\\|git\+|` + tilde + `|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` +
+			`(?:\\[nrt]|\b)npm\s+ci\b|(?:\\[nrt]|\b)npm\s+install\b.{0,120}?(?-i:--registry\b)` +
+			`)`,
+	)
+}
+
+var oldArtifactPackageInstallPattern = packageInstallPattern(`~/?`)
+
+// Go's regexp has no lookahead, so ~= is excluded by requiring ~ to start a
+// path: ~/ or ~user/ , or a bare ~ at the end of a command token.
+var artifactPackageInstallPattern = packageInstallPattern(`~(?:[A-Za-z0-9_.-]*/|[\s"\\]|$)`)
 
 // Helpers that run a program named by a file from the workspace.
 var artifactCommandHelperPattern = artifactLoaderPattern(
@@ -93,4 +103,21 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v7", "done")
+}
+
+// seedDefaultInterceptRulesV8 stops the install rule from treating pip's
+// compatible-release operator as a home path. Fresh installs already get the
+// corrected pattern from v7. A database that stored the v7 seed is rewritten
+// in place. A row the operator edited no longer equals that seed and is left
+// alone; a deleted row is not recreated.
+func (d *DB) seedDefaultInterceptRulesV8() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v8"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Install from a target path or index"
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		artifactPackageInstallPattern, name, oldArtifactPackageInstallPattern); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v8", "done")
 }
