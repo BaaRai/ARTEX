@@ -39,6 +39,7 @@ import (
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"golang.org/x/net/publicsuffix"
 )
 
 // BuildVersion is the backend application version, injected from cmd/artex at
@@ -2190,10 +2191,98 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	reURL    = regexp.MustCompile(`https?://[^\s'"]+`)
-	reIPPort = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
-	reDomain = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
+	reURL               = regexp.MustCompile(`https?://[^\s'"]+`)
+	reIPPort            = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
+	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
+	androidPkgContextRe = regexp.MustCompile("(?i)(?:^|[\\s(\"'`/,;])(?:android|package(?:\\s+(?:id|name))?|application(?:\\s*id)?|apk|app|bundle)\\s*[:=]?\\s*[\"'`]?$")
+	privateLabTLDs      = map[string]bool{
+		"local":     true,
+		"localhost": true,
+		"internal":  true,
+		"lan":       true,
+		"home":      true,
+		"corp":      true,
+		"intranet":  true,
+		"private":   true,
+		"test":      true,
+		"example":   true,
+		"invalid":   true,
+		"arpa":      true,
+		"lab":       true,
+		"ctf":       true,
+		"htb":       true,
+		"thm":       true,
+	}
+	reverseDNSPrefixLabels = map[string]bool{
+		"com": true,
+		"org": true,
+		"net": true,
+		"io":  true,
+		"edu": true,
+		"gov": true,
+		"mil": true,
+	}
 )
+
+func hasWebDomainTLD(host string) bool {
+	lastDot := strings.LastIndexByte(host, '.')
+	if lastDot < 0 || lastDot == len(host)-1 {
+		return false
+	}
+	tld := host[lastDot+1:]
+	if privateLabTLDs[tld] {
+		return true
+	}
+	if _, icann := publicsuffix.PublicSuffix(host); icann {
+		return true
+	}
+	// Private PSL entries (e.g. github.io, herokuapp.com) report icann=false
+	// for the full host even though their top-level label is an ICANN TLD.
+	_, tldICANN := publicsuffix.PublicSuffix("a." + tld)
+	return tldICANN
+}
+
+func looksLikeReverseDNSPackage(host string) bool {
+	parts := strings.Split(host, ".")
+	if len(parts) < 3 {
+		return false
+	}
+	if !reverseDNSPrefixLabels[parts[0]] {
+		return false
+	}
+	// A real subdomain like com.example.com ends in a generic web TLD.
+	if reverseDNSPrefixLabels[parts[len(parts)-1]] {
+		return false
+	}
+	return true
+}
+
+func isExcludedDomainCandidate(text string, hostStart, hostEnd int, host, portStr string, appScopes map[string]bool, androidTask bool) bool {
+	if appScopes[host] {
+		return true
+	}
+	before := text[:hostStart]
+	after := text[hostEnd:]
+	if strings.HasSuffix(before, "://") || strings.HasSuffix(before, "/") || strings.HasSuffix(before, `\`) {
+		return true
+	}
+	if strings.HasPrefix(after, "/.") {
+		return true
+	}
+	beforeLower := strings.ToLower(before)
+	if strings.HasSuffix(beforeLower, "android:") || strings.HasSuffix(beforeLower, "package:") {
+		return true
+	}
+	if portStr == "" {
+		if !hasWebDomainTLD(host) {
+			return true
+		}
+		if looksLikeReverseDNSPackage(host) && (androidTask || androidPkgContextRe.MatchString(before)) {
+			return true
+		}
+	}
+	return false
+}
 
 // trimURLTail drops sentence punctuation that free text puts after a URL
 // ("Assess http://host:3000."). A closing bracket is dropped only when it has no
@@ -2219,6 +2308,13 @@ func trimURLTail(s string) string {
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
 // full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
+	return parseTargetForTask(text, nil, false)
+}
+
+// parseTargetForTask extracts a web/network target from free text while
+// skipping declared Android app scopes and Android package identifiers so they
+// are never seeded as bogus web service/domain assets.
+func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool) (scheme, host string, port int, ok bool) {
 	text = strings.TrimSpace(text)
 	if m := reURL.FindString(text); m != "" {
 		m = trimURLTail(m)
@@ -2234,12 +2330,20 @@ func parseTarget(text string) (scheme, host string, port int, ok bool) {
 		port = portOr(m[2], 80)
 		return schemeForPort(port), host, port, true
 	}
-	if m := reDomain.FindStringSubmatch(text); m != nil {
-		host = strings.ToLower(m[1])
-		if m[2] == "" {
+	for _, idx := range reDomain.FindAllStringSubmatchIndex(text, -1) {
+		hostStart, hostEnd := idx[2], idx[3]
+		host = strings.ToLower(text[hostStart:hostEnd])
+		portStr := ""
+		if idx[4] >= 0 && idx[5] >= 0 {
+			portStr = text[idx[4]:idx[5]]
+		}
+		if isExcludedDomainCandidate(text, hostStart, hostEnd, host, portStr, appScopes, androidTask) {
+			continue
+		}
+		if portStr == "" {
 			return "https", host, 443, true
 		}
-		port = portOr(m[2], 443)
+		port = portOr(portStr, 443)
 		return schemeForPort(port), host, port, true
 	}
 	return "", "", 0, false
@@ -2279,7 +2383,26 @@ func (s *Server) llmHost() string {
 }
 
 func (s *Server) seed(t *Task, text string) {
-	scheme, host, port, ok := parseTarget(text)
+	var appScopes map[string]bool
+	androidTask := t != nil && strings.EqualFold(t.CoverageProfile, "android_apk")
+	if t != nil && s != nil && s.m != nil {
+		if as := s.m.Assets(); as != nil {
+			if taskID, err := strconv.ParseInt(t.ID, 10, 64); err == nil && taskID > 0 {
+				if rows, err := as.ListTaskScope(taskID); err == nil {
+					for _, row := range rows {
+						if row.Kind == "app" && strings.TrimSpace(row.Value) != "" {
+							if appScopes == nil {
+								appScopes = map[string]bool{}
+							}
+							appScopes[strings.ToLower(strings.TrimSpace(row.Value))] = true
+							androidTask = true
+						}
+					}
+				}
+			}
+		}
+	}
+	scheme, host, port, ok := parseTargetForTask(text, appScopes, androidTask)
 	if !ok {
 		log.Printf("[seed] task %s: could not parse a target host/IP from %q; no site created (configure scope manually)", t.ID, text)
 		return

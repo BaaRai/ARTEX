@@ -174,6 +174,11 @@ func (b *broker) handle(client net.Conn) {
 		return
 	}
 
+	if pinnedWait, ok := sandbox.ADBPinnedWaitForDeviceRequest(s, b.serial); ok {
+		b.waitForDevice(client, []byte(pinnedWait))
+		return
+	}
+
 	switch {
 	case s == "host:version" || s == "host:features" || sandbox.ADBIsFeaturesRequest(s, b.serial):
 		b.singleShotQuery(client, req)
@@ -242,6 +247,20 @@ func (b *broker) singleShotQuery(client net.Conn, req []byte) {
 		return
 	}
 	_, _, _ = sandbox.ADBRelaySmartStatusPayload(client, up)
+}
+
+func (b *broker) waitForDevice(client net.Conn, req []byte) {
+	up, err := b.dialUpstream()
+	if err != nil {
+		_ = sandbox.ADBWriteFail(client, "artex-adb-broker: ADB endpoint is unavailable")
+		return
+	}
+	defer up.Close()
+	_ = up.SetDeadline(time.Now().Add(controlTimeout))
+	if err := sandbox.ADBWriteRequest(up, req); err != nil {
+		return
+	}
+	_, _, _ = sandbox.ADBRelayWaitForDevice(client, up, sandbox.ADBWaitForDeviceTimeout)
 }
 
 func (b *broker) filteredDevices(client net.Conn, req []byte) {
