@@ -1,9 +1,10 @@
 module github.com/Autumn-27/artex
 
-go 1.26.10
+go 1.27.0
 
 require (
 	github.com/Autumn-27/norma v0.4.11
+	github.com/andybalholm/brotli v1.3.0
 	github.com/aws/aws-sdk-go-v2 v1.47.5
 	github.com/aws/aws-sdk-go-v2/config v1.33.13
 	github.com/aws/aws-sdk-go-v2/credentials v1.20.13
@@ -26,7 +27,6 @@ require (
 )
 
 require (
-	github.com/andybalholm/brotli v1.3.0 // indirect
 	github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.25 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.5 // indirect
@@ -81,4 +81,6 @@ require (
 	modernc.org/memory v1.11.0 // indirect
 )
 
-replace github.com/Autumn-27/norma => ../Norma
+replace github.com/Autumn-27/norma => github.com/mfelisberto90/Norma v0.4.12-0.20261214224758-bed343d3c17c
+
+replace github.com/lqqyt2423/go-mitmproxy => github.com/mfelisberto90/go-mitmproxy v1.9.3-0.20261214233258-1e68357bf3e9
