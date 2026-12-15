@@ -22,9 +22,9 @@ type egressScopeEntry struct {
 }
 
 // egressScopeFromTarget is the task scope a pinned target approval may grant.
-// A hostname is stored as that host. root_domain would record the parent
-// domain, which the operator did not approve. An address is a single host,
-// the same form an operator scope row uses.
+// A hostname is an exact host. A subdomain or root_domain row would be read
+// back as a suffix, so approving a.example.test would also allow names under
+// it. An address is a single host, the same form an operator scope row uses.
 func egressScopeFromTarget(t db.InterceptTarget) []egressScopeEntry {
 	if t.Outcome != "pinned" {
 		return nil
@@ -47,7 +47,7 @@ func egressScopeFromTarget(t db.InterceptTarget) []egressScopeEntry {
 	if ip := net.ParseIP(host); ip != nil {
 		add("ip", ip.String())
 	} else if host != "" {
-		add("subdomain", host)
+		add("exact_host", host)
 	}
 	for _, raw := range t.PinnedIPs {
 		if ip := net.ParseIP(strings.TrimSpace(raw)); ip != nil {

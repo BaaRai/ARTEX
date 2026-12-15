@@ -184,6 +184,21 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 			info.ScopeCIDRs = append(info.ScopeCIDRs, c)
 		}
 	}
+	// addExact records one hostname. The leading "=" tells the egress policy
+	// to match that name only. A value that is not a single host is dropped,
+	// so a target approval cannot widen into a suffix.
+	addExact := func(d string) {
+		d = strings.ToLower(strings.TrimSpace(d))
+		d = strings.TrimSuffix(d, ".")
+		if d == "" || strings.ContainsAny(d, "*= \t") || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
+			return
+		}
+		marked := "=" + d
+		if !seenDom[marked] {
+			seenDom[marked] = true
+			info.ScopeDomains = append(info.ScopeDomains, marked)
+		}
+	}
 	seenDeny := map[string]bool{}
 	ignoredDenyKinds := 0
 	addDeny := func(r db.AssetInterceptRule) {
@@ -231,6 +246,12 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 						addDom(dom)
 					} else {
 						addDom(val)
+					}
+				case "exact_host":
+					if dom != "" {
+						addExact(dom)
+					} else {
+						addExact(val)
 					}
 				case "cidr", "ip", "ip_range":
 					if netStr != "" {

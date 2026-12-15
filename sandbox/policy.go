@@ -160,6 +160,9 @@ type EgressPolicy struct {
 
 	domainSet    map[string]struct{}
 	domainSetLen int
+	// exactSet is hosts approved as that name only. A suffix entry in Domains
+	// still allows its children; an exact entry does not.
+	exactSet map[string]struct{}
 	// Reload is panel-owned. The container proxy receives an immutable policy.
 	Reload func(context.Context) (*EgressPolicy, error)
 
@@ -210,7 +213,7 @@ type DenyRule struct {
 	Pattern string `json:"pattern"`
 }
 
-// NewEgressPolicy parses comma-separated domain suffixes and IP/CIDR entries.
+// NewEgressPolicy parses domain suffixes, exact hosts (a leading "=") and IP/CIDR entries.
 func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogger) (*EgressPolicy, error) {
 	p := &EgressPolicy{
 		TaskID: taskID,
@@ -222,13 +225,31 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 	}
 	for _, d := range domains {
 		d = strings.ToLower(strings.TrimSpace(d))
+		// A leading "=" is one exact host. It must not join the suffix set:
+		// approving a.example.test would otherwise allow every name under it.
+		exact := false
+		if strings.HasPrefix(d, "=") {
+			exact = true
+			d = strings.TrimPrefix(d, "=")
+			if d == "" || strings.Contains(d, "=") || strings.HasPrefix(d, "*.") || strings.HasPrefix(d, ".") {
+				continue
+			}
+		}
 		d = strings.TrimPrefix(d, "*.")
 		d = strings.TrimPrefix(d, ".")
 		d = strings.TrimSuffix(d, ".")
-		if d != "" {
-			p.Domains = append(p.Domains, d)
-			p.domainSet[d] = struct{}{}
+		if d == "" {
+			continue
 		}
+		if exact {
+			if p.exactSet == nil {
+				p.exactSet = map[string]struct{}{}
+			}
+			p.exactSet[d] = struct{}{}
+			continue
+		}
+		p.Domains = append(p.Domains, d)
+		p.domainSet[d] = struct{}{}
 	}
 	p.domainSetLen = len(p.Domains)
 	if len(cidrs) > 0 {
@@ -479,6 +500,9 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 	h := toLowerFast(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if h == "" {
 		return false
+	}
+	if _, ok := p.exactSet[h]; ok {
+		return true
 	}
 	if p.domainSet != nil && len(p.Domains) == p.domainSetLen {
 		for rem := h; ; {
