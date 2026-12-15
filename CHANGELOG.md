@@ -84,6 +84,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- **selinux support on helm chart (#1414).** Optional selinux support on helm chart for workspace PVC.
+
 - **Configurable Docker worker memory (#1331).** New worker containers use the limit set by `ARTEX_WORKER_MEMORY_MIB` on the runner. The default remains 2 GiB. See [worker memory limits](docs/SANDBOX.md#worker-memory-limits).
 
 - **Capture-chain exchanges carry their task.** A chained sandbox egress proxy includes the task id in its capture marker, and the recording proxy stores it on the exchange (`task_id`). `GET /api/traffic?task_id=` and the HAR export filter can then narrow worker-recorded traffic to one task. The task id is attribution only; the capture token still authenticates the chain.
