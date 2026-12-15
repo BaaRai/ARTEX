@@ -33,9 +33,9 @@ const (
 )
 
 // WorkerIntentProjection is the host- and lineage-scoped subgraph delivered to
-// a worker at launch in place of the full task graph_overview, bounding
-// long-horizon context growth while keeping graph_overview and list_facts
-// available as pull tools.
+// a worker at launch in place of the full task graph overview, bounding
+// long-horizon context growth without pointing workers at unbound planner
+// graph tools.
 type WorkerIntentProjection struct {
 	IntentID             int64             `json:"intent_id"`
 	TargetHosts          []string          `json:"target_hosts,omitempty"`
@@ -326,7 +326,11 @@ func renderWorkerIntentProjection(proj WorkerIntentProjection, env dataEnvelope)
 	}
 	omissionNote := ""
 	if proj.OmittedFacts > 0 || proj.OmittedFindings > 0 {
-		omissionNote = fmt.Sprintf(" (%d unrelated-host fact(s) and %d finding(s) omitted; call graph_overview or list_facts if cross-host context is needed)", proj.OmittedFacts, proj.OmittedFindings)
+		// Workers intentionally do not have graph_overview or list_facts: keep
+		// this note from naming tools outside WorkerTools(). OmittedFacts counts
+		// both unrelated-host filtering and per-view cap truncation, so keep the
+		// wording neutral.
+		omissionNote = fmt.Sprintf(" (%d fact(s) and %d finding(s) omitted from this intent-scoped view)", proj.OmittedFacts, proj.OmittedFindings)
 	}
 	return env.intro() +
 		renderOverviewSections(proj.TaskFields, env) +
