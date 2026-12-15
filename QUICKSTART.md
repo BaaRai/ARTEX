@@ -28,7 +28,7 @@ docker logs artex-artex-1 2>&1 | Select-String "Setup token"
 
 ## 2. Check the model before creating a task
 
-Go to **System → LLM**.
+Go to **AI & Tools → LLM**.
 
 - The active profile must pass **Test**.
 - If it fails (for example `401 invalid API key`), fix the key/base URL or
@@ -55,7 +55,7 @@ You need both where each applies.
 
 ## 4. Create the task
 
-**Function → Tasks → New task.** The drawer is, top to bottom:
+**Engagements → Tasks → New task.** The drawer is, top to bottom:
 
 | Field | What to do for this example |
 |---|---|
@@ -100,7 +100,7 @@ Fill both and it succeeds.
 
 ## 5. What you see next
 
-You are returned to **Function → Tasks**. The row shows **Created**, the name,
+You are returned to **Engagements → Tasks**. The row shows **Created**, the name,
 and the Goal. The banner may say:
 
 > Target approvals are off for 1 unfinished tasks … Turbo mode accepts approvals
@@ -112,38 +112,57 @@ That is expected:
   asset rules, so the target gate defaults to off. Egress is still controlled by
   Test Scope.
 - **Created** is the list status; the planner can already be working. Use
-  **Activity** and **Sessions** to see real progress.
+  **Sessions** and **Overview** to see real progress.
 - **Turbo** may be on in this UI build. Turn it off in the task Overview if you
   want to review approvals manually.
 
-Click the **eye icon** on the task row to open it.
+Click the **eye icon** on the task row to open it. The task view opens with the
+**Sessions** tab. The tabs are: **Sessions, Overview, Exploration graph,
+Broadcast, Dreamer, Findings, Retests, Test assets, Credentials, Asset coverage,
+Interception approval, Report**.
+
+- **Sessions** — the Main Agent, Planner and each Worker; click a worker to see
+  its live execution, the `resume` control and the “Message Worker #…” box.
+- **Overview** — Test scope, Task egress, running/blocked intents and findings.
 
 ## 6. Add the target — the most important step
 
-In the task, open **Overview** and find the **Test scope** card.
-
-Add:
+Open **Overview → Test scope** and add:
 
 - **kind:** `root_domain`
 - **value:** `testfire.net`
 
 Click **Add**.
 
-This does two things:
+This authorizes `testfire.net` and its subdomains at the egress proxy and
+promotes any auto-added coverage row for `testfire.net` to
+**operator-approved**. Confirm on the **Task egress** card that `testfire.net`
+appears in the allowlist.
 
-1. It authorizes `testfire.net` **and** `www.testfire.net` (root domain).
-2. It promotes any auto-added coverage-only row for `testfire.net` to
-   **operator-approved**, which is what grants worker egress.
+### The yellow “Scope approval needed” banner
 
-ARTEX may already have added a coverage-only `testfire.net` row when the task
-started; adding the operator row promotes it. You can confirm on the
-**Task egress** card: `testfire.net` should appear in the allowlist.
+After the task starts, the agent may discover `www.testfire.net` and add it as a
+coverage-only row. The task view then shows a yellow banner:
+
+> **Scope approval needed** — Unapproved scope entries: 1. Worker egress is
+> deny-by-default, and an unapproved entry grants nothing until an operator
+> approves it.  `www.testfire.net`  **[Approve]**
+
+Click **Approve** next to the host. That promotes the row to operator-approved
+and clears the banner. You can also add `subdomain` / `www.testfire.net` manually
+in **Test scope**.
+
+`root_domain testfire.net` already authorizes subdomains at the proxy, but the
+auto-added `www` coverage row still appears as unapproved until you approve it —
+that is exactly the “1 unapproved entry” in the screenshot. Approving it is the
+safe, explicit choice.
 
 ### If the workers already paused
 
 Workers that hit the missing scope call `ask_operator` and pause. Approving scope
-does **not** automatically resume them. Open the **Sessions** tab, find the
-paused workers, and either click **Resume** or send:
+does **not** automatically resume them. In **Sessions**, select the paused
+worker and either click **resume** in the session header, or type in the
+**Message Worker #…** box at the bottom:
 
 > Scope is approved: testfire.net is now in Test Scope. Egress works. Continue
 > the assigned intent, HTTP only, non-destructive.
@@ -176,7 +195,7 @@ tool. It is passive only — seeds, no target contact.
 
 ### Operator scan (quick intel)
 
-**Function → Recon:**
+**Engagements → Recon:**
 
 1. Seeds: `testfire.net` (one per line or comma-separated).
 2. Optional scan name; otherwise a timestamped name is used.
@@ -212,14 +231,14 @@ Notes:
 - If the sidecar is busy with the operator scan, the tool returns
   "a scan is already running"; wait for it to finish.
 - The bbot tools work without the skill, but enabling **`bbot-recon`** for the
-  Worker/Auto/Penetration agents (**System → Agents → Skills**) helps the model
+  Worker/Auto/Penetration agents (**AI & Tools → Agent → Worker → Skills**) helps the model
   choose them.
 - Use the tools, not the `bbot` CLI in the worker: the sandbox has no DNS; the
   sidecar is the component with DNS.
 
 ## 9. Verify findings
 
-Open **Function → Findings**. A finding is only `verified` when the bound
+Open **Engagements → Findings**. A finding is only `verified` when the bound
 traffic/evidence supports it. For each candidate:
 
 - open its traffic and confirm the request/response,
@@ -238,15 +257,15 @@ Scanner output is a lead; the recorded exchange is the proof.
 | `egress denied: domain "…" is not in task scope` | Add the host to **Test scope** as an operator. Target-gate approval alone does not fix this. |
 | Target gate prompt appears | Approve the call, then also ensure the host is in Test Scope. The two are independent. |
 | bbot: `seed(s) not in the task's operator-approved scope` | Add/promote the seed in **Test scope** first. |
-| bbot: `a scan is already running` | Finish the operator scan on **Function → Recon**; the sidecar runs one at a time. |
+| bbot: `a scan is already running` | Finish the operator scan on **Engagements → Recon**; the sidecar runs one at a time. |
 | `https://testfire.net` certificate error | Expected: the demo certificate is expired. Use `http://`. |
 | First task fails with `No such image` | Build the worker/egress images: `docker compose --profile build-only build artex-worker artex-egress-proxy`. |
 | Panel won’t start after a reboot | Use `.\start-artex.cmd` (desktop + Ghidra + bbot overlays), not a bare `docker compose up`. |
 
 ## 11. Optional add-ons
 
-- Local LLM: System → LLM + `ARTEX_LLM_PRIVATE_ENDPOINTS=host.docker.internal:11434`.
-- Telegram/notifications: System → Chat bot and System → Notifications.
+- Local LLM: AI & Tools → LLM + `ARTEX_LLM_PRIVATE_ENDPOINTS=host.docker.internal:11434`.
+- Telegram/notifications: Administration → Chat bot and Administration → Notifications.
 - Ghidra: already enabled; use the `ghidra_*` tools on downloaded binaries.
 - Mobile/APK: REA MCP + ADB (see `docs/MCP-CONTAINERS.md`).
 - Backups: `scripts/backup.sh` (see `docs/OPS.md`).

@@ -16,7 +16,7 @@ optional-services table.
 
 | Item | Notes |
 |---|---|
-| **bbot passive recon sidecar** | `docker-compose.bbot.yml`, `Dockerfile.bbot`, typed `bbot_*` tools with Task Scope checks, Function → Recon page, output written into the task workspace for `ingest_bbot`. |
+| **bbot passive recon sidecar** | `docker-compose.bbot.yml`, `Dockerfile.bbot`, typed `bbot_*` tools with Task Scope checks, Engagements → Recon page, output written into the task workspace for `ingest_bbot`. |
 | **Ghidra sidecar** | `docker-compose.ghidra.yml`, 7 `ghidra_*` tools, hardened internal sidecar. |
 | **Shared browser** | `ARTEX_SHARED_BROWSER=true`; live view/take-over plus browser MCP tools in sandbox mode. |
 | **Extended worker toolset** | Nuclei, httpx, subfinder, katana, dalfox, sqlmap, bbot and Playwright CLI/Chromium in `artex-worker-tools:local`; 4 GB worker memory. |

@@ -35,7 +35,7 @@ the pinned bbot venv) and sets `ARTEX_BBOT_URL=http://bbot:8090` on the panel.
 
 Without the overlay, ARTEX runs exactly as before.
 
-## Operator page (Function → Recon)
+## Operator page (Engagements → Recon)
 
 - Shows the sidecar health, sidecar version and bbot version.
 - Starts one passive scan at a time (seeds, optional scan name).

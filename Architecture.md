@@ -151,7 +151,7 @@ sidecars this checkout already runs.
 
 | Add-on | Enable it | What it adds | In this stack |
 |---|---|---|---|
-| **bbot passive recon** | `docker-compose.bbot.yml` + `ARTEX_BBOT_URL` | DNS and third-party source discovery outside the sandbox, `bbot_*` tools, Function → Recon page | **Enabled** |
+| **bbot passive recon** | `docker-compose.bbot.yml` + `ARTEX_BBOT_URL` | DNS and third-party source discovery outside the sandbox, `bbot_*` tools, Engagements → Recon page | **Enabled** |
 | **Ghidra static analysis** | `docker-compose.ghidra.yml` + `ARTEX_GHIDRA_URL` | `ghidra_*` tools for decompiling binaries, strings, imports and attack-surface ranking | **Enabled** |
 | **Shared browser** | `ARTEX_SHARED_BROWSER=true` | Live view and operator take-over for CAPTCHAs/2FA, plus browser MCP tools in sandbox mode | **Enabled** |
 | **Traffic capture** | UI setting (recording proxy `:8788`) | Full request/response evidence bound to findings; bot/browser traffic included | Available |
@@ -159,11 +159,11 @@ sidecars this checkout already runs.
 | **Android ADB device** | `ARTEX_ADB_ENDPOINTS=<ip:5037>`, `ARTEX_ADB_SERIAL=<serial>` | Worker/REA `adb` shim and broker: one device serial, Frida via `adb forward`, ADB protocol filtered by the egress proxy | Not configured |
 | **KVM acceleration** | `ARTEX_WORKER_KVM=on`, `ARTEX_WORKER_KVM_GID=<gid>` | Passes `/dev/kvm` to workers (Android emulator at native speed) | Linux hosts only |
 | **Egress allowlist** | `docker-compose.egress.yml`, `EGRESS_MODE=enforce` | Host-firewall allowlist for panel/sidecar egress via egress-guard/dnsmasq | Linux only (uses `NET_ADMIN` and host networking) |
-| **Local LLM** | System → LLM or `.env`; add `host.docker.internal:11434` to `ARTEX_LLM_PRIVATE_ENDPOINTS` | Keyless/local models (Ollama, vLLM, LM Studio); see [local-models.md](docs/local-models.md) | Optional |
-| **Chat bridge** | System → Chat bot (Telegram bot token) | Drive a task conversationally and receive updates | Optional |
-| **Notifications** | System → Notifications | DingTalk, Feishu, WeCom, Slack, Teams, Telegram, email or generic webhook delivery of task/finding events | Optional |
-| **Remote MCP tools** | System → MCP (Streamable HTTP or SSE) | Add external tool servers (custom Burp/ZAP bridges, internal APIs) | Optional |
-| **ScopeSentry** | Function → Asset Sync / System → MCP | External asset inventory source; the seeded MCP row is disabled | Disabled |
+| **Local LLM** | AI & Tools → LLM or `.env`; add `host.docker.internal:11434` to `ARTEX_LLM_PRIVATE_ENDPOINTS` | Keyless/local models (Ollama, vLLM, LM Studio); see [local-models.md](docs/local-models.md) | Optional |
+| **Chat bridge** | Administration → Chat bot (Telegram bot token) | Drive a task conversationally and receive updates | Optional |
+| **Notifications** | Administration → Notifications | DingTalk, Feishu, WeCom, Slack, Teams, Telegram, email or generic webhook delivery of task/finding events | Optional |
+| **Remote MCP tools** | AI & Tools → MCP (Streamable HTTP or SSE) | Add external tool servers (custom Burp/ZAP bridges, internal APIs) | Optional |
+| **ScopeSentry** | Engagements → Asset Sync / AI & Tools → MCP | External asset inventory source; the seeded MCP row is disabled | Disabled |
 | **Benchmark harness** | `docker-compose.bench.yml` | Separate Tencent TSec evaluation image; not the production stack | Optional |
 | **SELinux overlay** | `docker-compose.selinux.yml` | `:Z` labels for enforcing Fedora/RHEL hosts | Linux only |
 | **Backups** | `scripts/backup.sh` | Database dump (and optionally `data/`) with rotation; see [OPS.md](docs/OPS.md) | Recommended |
