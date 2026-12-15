@@ -72,10 +72,10 @@ profiles; an operator registers the server through the management page.
 
 ARTEX seeds an MCP server named `browser` (command `playwright-mcp`). It is disabled by default.
 With `ARTEX_SANDBOX=required`, ARTEX ships no runner profile for `browser`.
-An enabled `browser` row therefore shows `DOWN`. Its error contains this text:
+An enabled `browser` row therefore cannot connect. The MCP page and `mcp_status` show this error:
 
 ```text
-stdio MCP "browser" has no administrator runtime profile: set ARTEX_MCP_PROFILES_FILE on the runner (see docs/MCP-CONTAINERS.md)
+unconfigured: no administrator runtime profile configured on runner: set ARTEX_MCP_PROFILES_FILE, see docs/MCP-CONTAINERS.md
 ```
 
 Enabling the row is not enough. The worker image has no Playwright MCP and no Chromium. This is intended.
