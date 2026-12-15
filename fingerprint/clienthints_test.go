@@ -39,8 +39,17 @@ func TestRoundTripSetsClientHints(t *testing.T) {
 			t.Errorf("profile %d: client hints sent = %v, want %v", i, has, b.chUa != "")
 			continue
 		}
+		// The Priority header rides on the same Chromium-only signal as the
+		// Client Hints, so it must be present exactly when chUa is.
+		if has := got.Get("Priority") != ""; has != (b.chUa != "") {
+			t.Errorf("profile %d: Priority sent = %v, want %v", i, has, b.chUa != "")
+			continue
+		}
 		if b.chUa == "" {
 			continue
+		}
+		if v := got.Get("Priority"); v != "u=0, i" {
+			t.Errorf("profile %d: Priority = %q, want %q", i, v, "u=0, i")
 		}
 		if v := got.Get("Sec-Ch-UA"); v != b.chUa {
 			t.Errorf("profile %d: Sec-Ch-UA = %q, want %q", i, v, b.chUa)

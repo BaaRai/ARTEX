@@ -80,13 +80,28 @@ type browser struct {
 
 // browsers is the pool rotated across connections.
 var browsers = []browser{
-	{"chrome", utls.HelloChrome_Auto, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+	// chrome: HelloChrome_131 is pinned (not _Auto) so the ClientHello major
+	// matches the UA Chrome/131 and the sec-ch-ua v="131" brands exactly.
+	{"chrome", utls.HelloChrome_131, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 		`"Google Chrome";v="131", "Chromium";v="131", "Not?A_Brand";v="24"`, `"Windows"`, "?0"},
-	{"firefox", utls.HelloFirefox_Auto, "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0", "", "", ""},
-	{"safari", utls.HelloSafari_Auto, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15", "", "", ""},
-	{"edge", utls.HelloEdge_Auto, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
-		`"Microsoft Edge";v="131", "Chromium";v="131", "Not?A_Brand";v="24"`, `"Windows"`, "?0"},
-	{"ios-safari", utls.HelloIOS_Auto, "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1", "", "", ""},
+	// firefox: uTLS's newest Firefox ClientHello is 120 (HelloFirefox_Auto), so
+	// the UA is pinned to Firefox 120 — a 133 UA over a 120 ClientHello is an
+	// obvious inconsistency a checker can spot.
+	{"firefox", utls.HelloFirefox_120, "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:120.0) Gecko/20100101 Firefox/120.0", "", "", ""},
+	// safari: uTLS only ships one Safari ClientHello (16.0, which is also
+	// HelloSafari_Auto), so the UA is pinned to Version/16.0. The macOS UA
+	// platform token and the 605.1.15 WebKit build are the stable values Safari
+	// has carried for years.
+	{"safari", utls.HelloSafari_16_0, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Safari/605.1.15", "", "", ""},
+	// edge: uTLS ships only two Edge ClientHellos — 85 (HelloEdge_Auto) and 106,
+	// the latter flagged in uTLS as "seems to be incompatible". 85 is the safe
+	// pick, so the UA and the sec-ch-ua brands are pinned to 85 to match.
+	{"edge", utls.HelloEdge_85, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/85.0.0.0 Safari/537.36 Edg/85.0.0.0",
+		`"Microsoft Edge";v="85", "Chromium";v="85", "Not?A_Brand";v="24"`, `"Windows"`, "?0"},
+	// ios-safari: uTLS's iOS ClientHello is pinned to 14 (HelloIOS_Auto), so the
+	// UA is pinned to iOS 14.0 — an 18_2 UA over an iOS 14 ClientHello is an
+	// obvious inconsistency a checker can spot.
+	{"ios-safari", utls.HelloIOS_14, "Mozilla/5.0 (iPhone; CPU iPhone OS 14_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.0 Mobile/15E148 Safari/604.1", "", "", ""},
 }
 
 var (
@@ -297,6 +312,10 @@ func (w *profileRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		setLower(r2.Header, "sec-ch-ua", b.chUa)
 		setLower(r2.Header, "sec-ch-ua-mobile", b.mobile)
 		setLower(r2.Header, "sec-ch-ua-platform", b.platform)
+		// Chromium sends the HTTP Priority header on navigations (draft-fielding-
+		// http-priority / RFC 9218); Firefox and Safari do not. chUa is set only
+		// for the Chromium profiles, so it doubles as the "is Chromium" signal.
+		setLower(r2.Header, "priority", "u=0, i")
 	}
 
 	resp, err := w.base.RoundTrip(r2)
