@@ -264,6 +264,11 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		// there, the request line is written from EscapedPath, which keeps
 		// the path verbatim. The Host header keeps the ORIGINAL name for
 		// virtual hosting: the pin governs the tunnel, not HTTP semantics.
+		// (With this transport wiring — a pinned DialContext and no
+		// Proxy func — net/http already writes the origin form from
+		// RequestURI; the Opaque override is belt-and-braces against a
+		// future wiring that reintroduces a proxy hop. The "//" guard is
+		// load-bearing either way.)
 		if p.Policy.Upstream != nil {
 			if target := originFormPath(r.URL); !strings.HasPrefix(target, "//") {
 				outReq.URL.Opaque = target

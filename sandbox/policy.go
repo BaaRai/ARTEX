@@ -556,6 +556,13 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	if p.Logger != nil {
 		current.Logger = p.Logger
 	}
+	// Same invariant as Resolver/Dialer/Logger: transport constraints the
+	// caller owns survive a policy reload. A consumer that set both Reload
+	// and Upstream would otherwise silently lose the corporate transport
+	// after the first reload and dial allowed flows direct.
+	if current.Upstream == nil {
+		current.Upstream = p.Upstream
+	}
 	return &current, nil
 }
 
