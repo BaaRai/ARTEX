@@ -1,8 +1,8 @@
-# Inspecting Element Attributes
+# Memeriksa atribut elemen
 
-When the snapshot doesn't show an element's `id`, `class`, `data-*` attributes, or other DOM properties, use `eval` to inspect them.
+Jika snapshot tidak menampilkan atribut `id`, `class`, `data-*`, atau properti DOM lainnya pada sebuah elemen, gunakan `eval` untuk memeriksanya.
 
-## Examples
+## Contoh
 
 ```bash
 playwright-cli snapshot

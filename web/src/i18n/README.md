@@ -1,38 +1,44 @@
-# UI localization
+# Lokalisasi UI
 
 [Deutsch](README.de.md)
 
-English source text is the translation key. `t(key, vars)` is shared by React
-components, module constants, toasts and non-React helpers; missing keys fall back
-to English. Keep keys, `{name}` placeholders, HTML formatting tags, Go template
-actions and literal command/API examples intact when adding translations.
+Teks sumber Bahasa Inggris adalah kunci terjemahan. `t(key, vars)` dipakai
+bersama oleh komponen React, konstanta modul, toast, dan helper non-React;
+kunci yang hilang akan memakai cadangan Bahasa Inggris. Saat menambahkan
+terjemahan, jaga kunci, placeholder `{name}`, tag format HTML, aksi template
+Go, dan contoh perintah/API literal apa adanya.
 
-The registered locales are English (`en`), Turkish (`tr`), French (`fr`), Brazilian
-Portuguese (`pt-BR`), Simplified Chinese (`zh-CN`), Traditional Chinese (Taiwan,
-`zh-TW`) and Vietnamese (`vi`). The Preferences language control renders
-`LOCALES` directly. A saved
-`artex.locale` browser preference takes priority over browser language detection;
-otherwise an exact language tag, then its base language, is matched. Chinese tags
-with the Traditional script or the Taiwan, Hong Kong or Macao locale use
-`zh-TW`; the other Chinese tags use `zh-CN`. Static export
-and unsupported languages retain the English default. Switching language saves
-the preference and reloads the page, following the existing module-level design.
+Locale yang terdaftar adalah Inggris (`en`), Turki (`tr`), Prancis (`fr`),
+Portugis Brasil (`pt-BR`), Tionghoa Sederhana (`zh-CN`), Tionghoa Tradisional
+(Taiwan, `zh-TW`), dan Vietnam (`vi`). Kontrol bahasa di Preferensi menampilkan
+`LOCALES` secara langsung. Preferensi browser `artex.locale` yang tersimpan
+diutamakan daripada deteksi bahasa browser; jika tidak ada, tag bahasa yang
+persis sama akan dicocokkan terlebih dahulu, lalu bahasa dasarnya. Tag Tionghoa
+dengan aksara Tradisional atau locale Taiwan, Hong Kong, atau Makau memakai
+`zh-TW`; tag Tionghoa lainnya memakai `zh-CN`. Ekspor statis dan bahasa yang
+tidak didukung tetap memakai default Inggris. Penggantian bahasa menyimpan
+preferensi dan memuat ulang halaman, mengikuti desain tingkat modul yang
+sudah ada.
 
-To add a locale, add `locales/<code>.json` and register it in `Locale`, `LOCALES`,
-`DICTIONARIES` and `INTL_LOCALES` in `index.ts`. Date/number formatting uses
-`intlLocale`, and the HTML `lang` attribute follows the selected locale.
+Untuk menambahkan locale, tambahkan `locales/<code>.json` dan daftarkan di
+`Locale`, `LOCALES`, `DICTIONARIES`, dan `INTL_LOCALES` di `index.ts`.
+Pemformatan tanggal/angka memakai `intlLocale`, dan atribut HTML `lang`
+mengikuti locale yang dipilih.
 
-Run `npm run test:i18n` and `npm run build:static` from `web/`. The dictionary
-checker covers every locale, checks literal call sites, requires matching keys
-including dynamic entries, and validates placeholders. Runtime tests exercise
-language detection, persistence, English fallback and prototype-safe lookups.
+Jalankan `npm run test:i18n` dan `npm run build:static` dari `web/`. Pemeriksa
+kamus mencakup semua locale, memeriksa lokasi pemanggilan literal, mewajibkan
+kunci yang cocok termasuk entri dinamis, dan memvalidasi placeholder. Tes
+runtime menguji deteksi bahasa, persistensi, cadangan Bahasa Inggris, dan
+lookup yang aman terhadap prototype.
 
-The initial Simplified Chinese dictionary reuses Chinese wording from this
-repository's parent of commit `e233c02` (the English translation migration), with
-additional translations for current functionality and normalized UI terminology.
-This only localizes interface text; backend data, user content, model responses,
-protocol identifiers and tool output are not rewritten.
+Kamus Tionghoa Sederhana awal menggunakan kembali redaksi Tionghoa dari induk
+commit `e233c02` pada repositori ini (migrasi terjemahan Bahasa Inggris), dengan
+terjemahan tambahan untuk fungsionalitas saat ini dan terminologi UI yang
+dinormalisasi. Ini hanya melokalisasi teks antarmuka; data backend, konten
+pengguna, respons model, identifier protokol, dan output tool tidak ditulis
+ulang.
 
-The Vietnamese dictionary was translated from the English source keys by a
-native Vietnamese speaker, with terminology normalized to the terms Vietnamese
-security practitioners use. It has the same interface-only scope.
+Kamus Vietnam diterjemahkan dari kunci sumber Bahasa Inggris oleh penutur asli
+Bahasa Vietnam, dengan terminologi yang dinormalisasi ke istilah yang
+digunakan praktisi keamanan Vietnam. Ruang lingkupnya sama, hanya untuk
+antarmuka.

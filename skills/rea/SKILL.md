@@ -1,39 +1,39 @@
 ---
 name: rea
-description: "Reverse-engineer binaries and application packages (ELF, PE, Mach-O, APK, IPA, HAP, WASM, ZIP/JAR containers, JavaScript bundles) through the rea MCP server running on the host. Invoke when a task needs static analysis of a compiled or packaged target: embedded secrets, hardcoded endpoints, native library review, string and constant extraction, managed code structure, or deobfuscation."
+description: "Merekayasa balik biner dan paket aplikasi (ELF, PE, Mach-O, APK, IPA, HAP, WASM, kontainer ZIP/JAR, bundel JavaScript) melalui server MCP rea yang berjalan di host. Gunakan saat tugas memerlukan analisis statis terhadap target yang terkompilasi atau terpaket, seperti rahasia tertanam, endpoint hardcoded, peninjauan pustaka native, ekstraksi string dan konstanta, struktur kode managed, atau deobfuskasi."
 mcps: rea
 ---
 
-# rea: binary and application reverse engineering
+# rea: rekayasa balik biner dan paket aplikasi
 
-The rea MCP server runs on the host machine, not inside this container. Its tools are named `mcp__rea__<tool>`. After this skill loads, their names appear as deferred tools: fetch each tool's schema with SearchExtraTools (for example `select:mcp__rea__open_binary`, or keywords like `rea strings`), then invoke it with ExecuteExtraTool. Use the tool that directly answers the question; do not enumerate the whole catalog.
+Server MCP rea berjalan di mesin host, bukan di dalam kontainer ini. Alatnya bernama `mcp__rea__<tool>`. Setelah skill ini dimuat, namanya muncul sebagai alat yang ditunda: ambil skema setiap alat dengan SearchExtraTools (misalnya `select:mcp__rea__open_binary`, atau kata kunci seperti `rea strings`), lalu panggil dengan ExecuteExtraTool. Gunakan alat yang langsung menjawab pertanyaan; jangan enumerasi seluruh katalog.
 
-## 1. File paths: container view vs host view
+## 1. Jalur file: tampilan kontainer vs tampilan host
 
-rea opens files on the HOST filesystem, not inside the container. Only files under the bind-mounted data directory are visible to both sides; the exact host prefix is deployment-specific (check the compose file, or ask the operator via task chat when unknown).
+rea membuka file di sistem file HOST, bukan di dalam kontainer. Hanya file di bawah direktori data yang dipasang sebagai bind mount yang terlihat di kedua sisi; awalan host yang tepat bergantung pada deployment (periksa file compose, atau tanyakan kepada operator melalui obrolan tugas bila tidak diketahui).
 
-Rules:
-- Save or download every target file inside your run directory, with a relative path such as `rea/` (your working directory is the run directory, and it sits under the bind-mounted data directory, so both sides can see it). Do not save to an absolute path outside the run directory: the Write tool refuses it. Files elsewhere in the container are invisible to rea.
-- Always pass the host-side path in rea tool parameters: take the absolute container path of that directory (`pwd` in the run directory, plus `rea/`) and replace the container data directory prefix with the host prefix of the same mount. If open_binary reports the path as missing, you passed a container path: retry with the host-side equivalent of the same mount.
-- Verify the file exists on your side (ls) before opening it with rea.
+Aturan:
+- Simpan atau unduh setiap file target di dalam direktori run Anda, dengan jalur relatif seperti `rea/` (direktori kerja Anda adalah direktori run, dan letaknya berada di bawah direktori data bind mount, sehingga kedua sisi dapat melihatnya). Jangan simpan ke jalur absolut di luar direktori run: alat Write akan menolaknya. File di tempat lain dalam kontainer tidak terlihat oleh rea.
+- Selalu sertakan jalur sisi host dalam parameter alat rea: ambil jalur absolut kontainer dari direktori tersebut (`pwd` di dalam direktori run, ditambah `rea/`) dan ganti awalan direktori data kontainer dengan awalan host dari mount yang sama. Jika open_binary melaporkan jalur tidak ditemukan, Anda telah mengirimkan jalur kontainer: coba lagi dengan padanan sisi host dari mount yang sama.
+- Pastikan file ada di sisi Anda (ls) sebelum membukanya dengan rea.
 
-## 2. Session lifecycle
+## 2. Siklus hidup sesi
 
-1. `open_binary` with `path` (host path). For native binaries (ELF, PE, Mach-O) set `provider_id: "ghidra"`; if the error lists candidate provider ids, retry with one of them. Packages and bundles (APK, IPA, HAP, zip, JAR, wasm, JavaScript) need no provider.
-2. Run analysis tools (`search_strings`, `list_strings`, `search_procedures`, `inspect_native_*`, `project_managed_application_graph`, family-specific graph tools, ...). Results are Evidence objects: they carry an evidence id, a normalized result, and a limitations section. Record anything task-relevant as facts in the knowledge graph and cite the evidence id in findings.
-3. `close_binary` when done. One open target per session; close before opening another. Never leave a binary open at the end of a run.
+1. `open_binary` dengan `path` (jalur host). Untuk biner native (ELF, PE, Mach-O) atur `provider_id: "ghidra"`; jika error mencantumkan id provider kandidat, coba lagi dengan salah satunya. Paket dan bundel (APK, IPA, HAP, zip, JAR, wasm, JavaScript) tidak memerlukan provider.
+2. Jalankan alat analisis (`search_strings`, `list_strings`, `search_procedures`, `inspect_native_*`, `project_managed_application_graph`, alat graf khusus family, ...). Hasilnya berupa objek Evidence: objek tersebut memuat id evidence, hasil yang dinormalisasi, dan bagian limitations. Catat hal yang relevan dengan tugas sebagai fakta di knowledge graph dan kutip id evidence dalam temuan.
+3. `close_binary` setelah selesai. Satu target terbuka per sesi; tutup sebelum membuka target lain. Jangan pernah biarkan biner tetap terbuka pada akhir run.
 
-## 3. What to use it for (authorized targets only)
+## 3. Kegunaannya (hanya target yang diizinkan)
 
-- Client-side artifacts fetched from an in-scope target: mobile apps (APK, IPA, HAP), desktop binaries, Electron app archives, obfuscated JavaScript bundles, wasm modules.
-- Embedded secrets and configuration: API keys, tokens, endpoints, debug flags, test accounts (`search_strings` with patterns like `key`, `token`, `secret`, `password`, `http`, base64 blobs).
-- Fingerprinting: sha256 and component inventories identify the exact build and its third-party libraries.
-- Deep dives: strings and constants, imports and exports, procedures, managed type graphs, native API usage.
+- Artefak sisi klien yang diambil dari target dalam cakupan: aplikasi mobile (APK, IPA, HAP), biner desktop, arsip aplikasi Electron, bundel JavaScript yang diobfuskasi, modul wasm.
+- Rahasia tertanam dan konfigurasi: kunci API, token, endpoint, flag debug, akun pengujian (`search_strings` dengan pola seperti `key`, `token`, `secret`, `password`, `http`, blob base64).
+- Fingerprinting: sha256 dan inventaris komponen mengidentifikasi build yang tepat dan pustaka pihak ketiga di dalamnya.
+- Penelaahan mendalam: string dan konstanta, import dan export, prosedur, graf tipe managed, penggunaan API native.
 
-## 4. Practical notes
+## 4. Catatan praktis
 
-- Prefer scoped queries (one string pattern, one procedure) over whole-binary deep passes; some analyses take minutes. If the server is configured with a short request timeout, budget accordingly.
-- Large results are truncated to the session output limit with spill to disk; narrow the query instead of paging through huge output.
-- If a call fails with `capability_unavailable`, read the message: it usually lists the exact candidate provider ids or the remediation to apply.
-- rea reads files only; it never executes the target.
-- rea cannot see container-only paths; do not try to open files outside the shared data mount.
+- Utamakan kueri terbatas (satu pola string, satu prosedur) daripada penelaahan mendalam seluruh biner; beberapa analisis memerlukan waktu menit. Jika server dikonfigurasi dengan timeout permintaan yang pendek, sesuaikan anggaran waktu Anda.
+- Hasil yang besar dipotong sampai batas output sesi dengan spill ke disk; persempit kueri daripada melakukan paging melalui output yang sangat besar.
+- Jika panggilan gagal dengan `capability_unavailable`, baca pesannya: pesan tersebut biasanya mencantumkan id provider kandidat yang tepat atau perbaikan yang perlu diterapkan.
+- rea hanya membaca file; rea tidak pernah mengeksekusi target.
+- rea tidak dapat melihat jalur yang hanya ada di kontainer; jangan coba membuka file di luar mount data bersama.

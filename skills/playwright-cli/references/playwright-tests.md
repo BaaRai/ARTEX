@@ -1,6 +1,6 @@
-# Running Playwright Tests
+# Menjalankan pengujian Playwright
 
-To run Playwright tests, use the `npx playwright test` command, or a package manager script. To avoid opening the interactive html report, use `PLAYWRIGHT_HTML_OPEN=never` environment variable.
+Untuk menjalankan pengujian Playwright, gunakan perintah `npx playwright test`, atau skrip package manager. Untuk menghindari membuka laporan HTML interaktif, gunakan variabel lingkungan `PLAYWRIGHT_HTML_OPEN=never`.
 
 ```bash
 # Run all tests
@@ -10,13 +10,13 @@ PLAYWRIGHT_HTML_OPEN=never npx playwright test
 PLAYWRIGHT_HTML_OPEN=never npm run special-test-command
 ```
 
-# Debugging Playwright Tests
+# Debug pengujian Playwright
 
-To debug a failing Playwright test, run it with `--debug=cli` option. This command will pause the test at the start and print the debugging instructions.
+Untuk melakukan debug pada pengujian Playwright yang gagal, jalankan pengujian dengan opsi `--debug=cli`. Perintah ini akan menjeda pengujian di awal dan mencetak instruksi debug.
 
-**IMPORTANT**: run the command in the background and check the output until "Debugging Instructions" is printed. Make sure to stop the command after you have finished.
+**PENTING**: jalankan perintah di latar belakang dan periksa output hingga "Debugging Instructions" tercetak. Pastikan untuk menghentikan perintah setelah selesai.
 
-Once instructions containing a session name are printed, use `playwright-cli` to attach the session and explore the page.
+Setelah instruksi yang berisi nama sesi tercetak, gunakan `playwright-cli` untuk melampirkan sesi dan menjelajahi halaman.
 
 ```bash
 # Run the test
@@ -29,11 +29,11 @@ PLAYWRIGHT_HTML_OPEN=never npx playwright test --debug=cli
 playwright-cli attach tw-abcdef
 ```
 
-Keep the test running in the background while you explore and look for a fix.
-The test is paused at the start, so you should step over or pause at a particular location
-where the problem is most likely to be.
+Biarkan pengujian tetap berjalan di latar belakang saat Anda menjelajahi dan mencari perbaikan.
+Pengujian dijeda di awal, jadi lakukan step over atau jeda pada lokasi tertentu
+di mana masalah paling mungkin terjadi.
 
-Every action you perform with `playwright-cli` generates corresponding Playwright TypeScript code.
-This code appears in the output and can be copied directly into the test. Most of the time, a specific locator or an expectation should be updated, but it could also be a bug in the app. Use your judgement.
+Setiap tindakan yang Anda lakukan dengan `playwright-cli` menghasilkan kode Playwright TypeScript yang sesuai.
+Kode ini muncul di output dan dapat disalin langsung ke pengujian. Sebagian besar waktu, locator atau expectation tertentu yang perlu diperbarui, tetapi bisa juga merupakan bug pada aplikasi. Gunakan penilaian Anda sendiri.
 
-After fixing the test, stop the background test run. Rerun to check that test passes.
+Setelah memperbaiki pengujian, hentikan proses pengujian di latar belakang. Jalankan ulang untuk memeriksa bahwa pengujian lolos.

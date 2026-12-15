@@ -1,27 +1,27 @@
-# Opt-in Linux Transparent TCP Inbound & Raw TCP Recording (P4.1b)
+# TCP masuk transparan Linux yang opt-in dan perekaman TCP mentah (P4.1b)
 
-ARTEX ships an opt-in **Linux-only IPv4 transparent TCP inbound listener** in `traffic/` that accepts connections redirected by `iptables` or `nftables` `REDIRECT` rules, recovers each socket's original IPv4 destination via `getsockopt(SOL_IP, SO_ORIGINAL_DST)`, enforces the existing target gate and egress governor before dialing, and records the connection in SQLite `raw_tcp_streams`.
+ARTEX menyertakan **listener TCP masuk transparan IPv4 khusus Linux yang opt-in** di `traffic/` yang menerima koneksi yang dialihkan oleh rule `REDIRECT` pada `iptables` atau `nftables`, membaca kembali tujuan IPv4 asli setiap socket melalui `getsockopt(SOL_IP, SO_ORIGINAL_DST)`, menerapkan target gate dan egress governor yang sudah ada sebelum melakukan dial, serta mencatat koneksi tersebut di `raw_tcp_streams` pada SQLite.
 
-## Opt-in Configuration (Off by Default)
+## Konfigurasi opt-in (nonaktif secara default)
 
-| Environment Variable | Default | Behavior |
+| Variabel lingkungan | Nilai bawaan | Perilaku |
 |---|---|---|
-| `ARTEX_TRANSPARENT_TCP_ENABLED` | unset (off) | Set to `1` / `true` / `on` / `yes` to start the transparent TCP listener on `127.0.0.1:1081` (IPv4 loopback). Explicit `0` / `false` / `off` / `no` forces it off even if `ARTEX_TRANSPARENT_TCP_ADDR` is set. |
-| `ARTEX_TRANSPARENT_TCP_ADDR` | `127.0.0.1:1081` | Explicit IPv4 TCP bind address; setting a non-empty value also enables the listener unless `ARTEX_TRANSPARENT_TCP_ENABLED` is explicitly false. Use `0.0.0.0:1081` only when redirecting traffic from other interfaces (`PREROUTING`) and protect the port with a host firewall. |
+| `ARTEX_TRANSPARENT_TCP_ENABLED` | tidak diatur (nonaktif) | Atur ke `1` / `true` / `on` / `yes` untuk memulai listener TCP transparan pada `127.0.0.1:1081` (loopback IPv4). Nilai eksplisit `0` / `false` / `off` / `no` memaksanya nonaktif meskipun `ARTEX_TRANSPARENT_TCP_ADDR` diatur. |
+| `ARTEX_TRANSPARENT_TCP_ADDR` | `127.0.0.1:1081` | Alamat bind TCP IPv4 eksplisit; mengatur nilai yang tidak kosong juga mengaktifkan listener kecuali `ARTEX_TRANSPARENT_TCP_ENABLED` bernilai false secara eksplisit. Gunakan `0.0.0.0:1081` hanya saat mengalihkan traffic dari interface lain (`PREROUTING`) dan lindungi port tersebut dengan firewall host. |
 
-- **Flag off**: no transparent TCP listener is started, no firewall rules are touched, and the HTTP MITM proxy is unchanged.
-- **Requires traffic recorder**: the server only starts the transparent TCP listener when the traffic recorder is enabled (inside the traffic proxy block in `server/manager.go`). If traffic capture is disabled, setting these environment variables does not open a listener.
-- **Linux only**: on non-Linux operating systems (`windows`, `darwin`), leaving the flag off is a no-op; explicitly enabling it logs `ErrTransparentTCPNotLinux` and leaves the listener disabled.
-- **IPv4 only (IPv6 not covered)**: P4.1b recovers `SO_ORIGINAL_DST` (`SOL_IP`, `AF_INET`) for IPv4 TCP sockets only. IPv6 (`IP6T_SO_ORIGINAL_DST`) is **not covered**; IPv6 bind addresses and IPv6 sockets are refused.
-- **Firewall never touched by ARTEX**: ARTEX never installs, modifies, or deletes `iptables`/`nftables` rules. Root or `CAP_NET_ADMIN` is required **only** by the operator when installing and cleaning up the host redirect rules—never to run ARTEX itself.
+- **Flag nonaktif**: tidak ada listener TCP transparan yang dimulai, tidak ada rule firewall yang diubah, dan proxy MITM HTTP tetap sama.
+- **Memerlukan traffic recorder**: server hanya memulai listener TCP transparan ketika traffic recorder diaktifkan (di dalam blok proxy traffic pada `server/manager.go`). Jika pencatatan traffic dinonaktifkan, mengatur variabel lingkungan ini tidak membuka listener.
+- **Khusus Linux**: pada sistem operasi non-Linux (`windows`, `darwin`), membiarkan flag nonaktif tidak melakukan apa pun; mengaktifkannya secara eksplisit mencatat `ErrTransparentTCPNotLinux` di log dan membiarkan listener dinonaktifkan.
+- **Khusus IPv4 (IPv6 tidak tercakup)**: P4.1b hanya membaca kembali `SO_ORIGINAL_DST` (`SOL_IP`, `AF_INET`) untuk socket TCP IPv4. IPv6 (`IP6T_SO_ORIGINAL_DST`) **tidak tercakup**; alamat bind IPv6 dan socket IPv6 ditolak.
+- **Firewall tidak pernah diubah oleh ARTEX**: ARTEX tidak pernah memasang, mengubah, atau menghapus rule `iptables`/`nftables`. Root atau `CAP_NET_ADMIN` hanya diperlukan oleh operator saat memasang dan membersihkan rule redirect pada host, tidak pernah untuk menjalankan ARTEX itu sendiri.
 
-## Firewall Rules & Cleanup (Operator-Managed)
+## Rule firewall dan pembersihan (dikelola operator)
 
-Choose **either** `iptables` **or** `nftables`. Always exclude the UID running ARTEX (example: `artex`) from local `OUTPUT` redirect rules so ARTEX's own outbound dials do not loop back into the transparent listener.
+Pilih **salah satu** antara `iptables` **atau** `nftables`. Selalu kecualikan UID yang menjalankan ARTEX (contoh: `artex`) dari rule redirect `OUTPUT` lokal agar dial keluar ARTEX sendiri tidak kembali ke listener transparan.
 
-### Option 1: `iptables` (IPv4 local `OUTPUT` REDIRECT)
+### Opsi 1: `iptables` (REDIRECT `OUTPUT` lokal IPv4)
 
-Install into a dedicated chain so cleanup is atomic:
+Pasang pada chain khusus agar pembersihannya bersifat atomik:
 
 ```bash
 # Requires root or CAP_NET_ADMIN
@@ -34,7 +34,7 @@ sudo iptables -t nat -A ARTEX_TRANSPARENT -p tcp -d 198.51.100.0/24 -j REDIRECT 
 sudo iptables -t nat -A OUTPUT -p tcp -j ARTEX_TRANSPARENT
 ```
 
-Cleanup (exact removal):
+Pembersihan (penghapusan persis):
 
 ```bash
 sudo iptables -t nat -D OUTPUT -p tcp -j ARTEX_TRANSPARENT
@@ -42,11 +42,11 @@ sudo iptables -t nat -F ARTEX_TRANSPARENT
 sudo iptables -t nat -X ARTEX_TRANSPARENT
 ```
 
-*(For traffic arriving on another interface—for example a container or routed VM—bind `ARTEX_TRANSPARENT_TCP_ADDR=0.0.0.0:1081`, attach `ARTEX_TRANSPARENT` to `PREROUTING` instead of `OUTPUT`, and drop direct non-redirected packets to port 1081 at the host firewall.)*
+*(Untuk traffic yang masuk melalui interface lain, misalnya container atau VM yang di-route, gunakan bind `ARTEX_TRANSPARENT_TCP_ADDR=0.0.0.0:1081`, pasang `ARTEX_TRANSPARENT` pada `PREROUTING` bukan `OUTPUT`, dan drop paket langsung yang tidak di-redirect ke port 1081 pada firewall host.)*
 
-### Option 2: `nftables` (IPv4 local `OUTPUT` REDIRECT)
+### Opsi 2: `nftables` (REDIRECT `OUTPUT` lokal IPv4)
 
-Install into a dedicated table so cleanup is a single command:
+Pasang pada tabel khusus agar pembersihannya cukup satu perintah:
 
 ```bash
 # Requires root or CAP_NET_ADMIN
@@ -62,20 +62,20 @@ table ip artex_transparent {
 NFT
 ```
 
-Cleanup (exact removal):
+Pembersihan (penghapusan persis):
 
 ```bash
 sudo nft delete table ip artex_transparent
 ```
 
-## Policy Enforcement, Loop Guard & Storage (Shared with P4.1a)
+## Penegakan policy, loop guard, dan penyimpanan (bersama dengan P4.1a)
 
-For every accepted TCP connection:
+Untuk setiap koneksi TCP yang diterima:
 
-1. **Original destination recovery**: reads `getsockopt(SOL_IP, SO_ORIGINAL_DST)` under `HandshakeTimeout` (default `10s`), parses `struct sockaddr_in` (rejecting short buffers, non-`AF_INET` families including IPv6, port `0`, and `0.0.0.0`), and rejects **self-redirects** (direct non-redirected connections where `SO_ORIGINAL_DST` equals the listener's own address/port) before dialing.
-2. **Egress governor (`egress.Do(egress.Current(), ...)`)**: enforces the active noise profile (`PaceTimeout`, default `30s`) before dialing.
-3. **Target gate (`intercept.Interceptor.DialSOCKS5` / `intercept.PinnedDialer`)**: enforces global asset block rules and any enabled `intercept.TargetScope` pins/exemptions before opening any outbound socket. Because the transparent listener only knows the recovered destination IP (never a DNS hostname), hostname-based block or allow rules cannot match—IP and CIDR rules are the ones that apply. Refused connections are closed immediately without dialing and without writing a store row.
-4. **Relay & bounds**: reuses the P4.1a full-duplex half-close-aware relay (`CloseWrite`) and defaults (`MaxConcurrent=64`, `MaxBytesPerDir=4 MiB`, `PreviewBytes=8 KiB`, `IdleTimeout=2m`, `HandshakeTimeout=10s`, `DialTimeout=30s`, `PaceTimeout=30s`).
-5. **SQLite storage**: records one row per completed connection in `raw_tcp_streams` (`protocol='tcp'`, atomic temp+rename `_blobs/sha256/` spill + `blob_refs`), with **zero HTTP `exchanges` rows** and **no PostgreSQL migration**.
+1. **Pemulihan tujuan asli**: membaca `getsockopt(SOL_IP, SO_ORIGINAL_DST)` menggunakan `HandshakeTimeout` (default `10s`), mengurai `struct sockaddr_in` (menolak buffer pendek, family non-`AF_INET` termasuk IPv6, port `0`, dan `0.0.0.0`), serta menolak **self-redirect** (koneksi langsung yang tidak di-redirect dan `SO_ORIGINAL_DST` sama dengan alamat/port listener itu sendiri) sebelum melakukan dial.
+2. **Egress governor (`egress.Do(egress.Current(), ...)`)**: menerapkan profil noise aktif (`PaceTimeout`, default `30s`) sebelum melakukan dial.
+3. **Target gate (`intercept.Interceptor.DialSOCKS5` / `intercept.PinnedDialer`)**: menerapkan rule blokir aset global dan pin/pengecualian `intercept.TargetScope` yang diaktifkan sebelum membuka socket keluar mana pun. Karena listener transparan hanya mengetahui IP tujuan hasil pemulihan (tidak pernah hostname DNS), rule blokir atau allow berbasis hostname tidak dapat cocok; yang berlaku adalah rule IP dan CIDR. Koneksi yang ditolak ditutup segera tanpa melakukan dial dan tanpa menulis baris store.
+4. **Relay dan batasnya**: menggunakan kembali relay P4.1a yang menangani half-close (`CloseWrite`) dan default berikut (`MaxConcurrent=64`, `MaxBytesPerDir=4 MiB`, `PreviewBytes=8 KiB`, `IdleTimeout=2m`, `HandshakeTimeout=10s`, `DialTimeout=30s`, `PaceTimeout=30s`).
+5. **Penyimpanan SQLite**: mencatat satu baris per koneksi yang selesai di `raw_tcp_streams` (`protocol='tcp'`, spill atomik temp+rename `_blobs/sha256/` + `blob_refs`), dengan **nol baris `exchanges` HTTP** dan **tanpa migrasi PostgreSQL**.
 
-Closing `Traffic` stops accepting new transparent connections, closes active sockets, and waits for all handler goroutines to exit before closing SQLite.
+Penutupan `Traffic` menghentikan penerimaan koneksi transparan baru, menutup socket aktif, dan menunggu semua goroutine handler keluar sebelum menutup SQLite.

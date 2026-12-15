@@ -1,19 +1,19 @@
-# Test generation (plan → generate → heal)
+# Pembuatan test (perencanaan → pembuatan → perbaikan)
 
-End-to-end workflow for authoring and maintaining Playwright tests with `playwright-cli`. Every `playwright-cli` action emits the equivalent Playwright TypeScript, and that generated code is the raw material for every test. The sections below can be used independently:
+Workflow end-to-end untuk menulis dan merawat test Playwright dengan `playwright-cli`. Setiap tindakan `playwright-cli` menghasilkan kode TypeScript Playwright yang setara, dan kode yang dihasilkan itu menjadi bahan utama untuk setiap test. Bagian berikut dapat digunakan secara mandiri:
 
-- **How generation works** — the core mechanic everything else relies on: actions become TypeScript, plus how to add assertions.
-- **Plan** — explore the app, produce a spec file describing what to test.
-- **Generate** — turn a spec into Playwright test files. Update the spec if it's vague or stale.
-- **Heal** — diagnose failing tests, fix the code, reconcile the spec with reality.
+- **Cara pembuatan bekerja**: mekanisme utama yang menjadi dasar semua bagian lain. Tindakan menjadi TypeScript, ditambah cara menambahkan assertion.
+- **Perencanaan**: jelajahi aplikasi, buat file spec yang menjelaskan hal yang akan dites.
+- **Pembuatan**: ubah spec menjadi file test Playwright. Perbarui spec jika masih samar atau sudah kedaluwarsa.
+- **Perbaikan**: diagnosis test yang gagal, perbaiki kode, sesuaikan spec dengan kondisi aktual.
 
-Plan / generate / heal lean on the same mechanic: run `npx playwright test --debug=cli` in the background, then `playwright-cli attach tw-XXXX` to drive the paused page interactively. See [playwright-tests.md](playwright-tests.md) for the debug/attach mechanics.
+Perencanaan / pembuatan / perbaikan menggunakan mekanisme yang sama: jalankan `npx playwright test --debug=cli` di latar belakang, lalu `playwright-cli attach tw-XXXX` untuk menjalankan halaman yang terjeda secara interaktif. Lihat [playwright-tests.md](playwright-tests.md) untuk mekanisme debug/attach.
 
 ---
 
-## 0. How generation works
+## 0. Cara pembuatan bekerja
 
-Every action you perform with `playwright-cli` generates corresponding Playwright TypeScript code. This code appears in the output and can be copied directly into your test files.
+Setiap tindakan yang Anda lakukan dengan `playwright-cli` menghasilkan kode TypeScript Playwright yang sesuai. Kode ini muncul di output dan dapat disalin langsung ke file test Anda.
 
 ```bash
 # Start a session
@@ -37,9 +37,9 @@ playwright-cli click e3
 # await page.getByRole('button', { name: 'Sign In' }).click();
 ```
 
-### Building a test file
+### Membuat file test
 
-Collect the generated code into a Playwright test:
+Kumpulkan kode yang dihasilkan menjadi satu test Playwright:
 
 ```typescript
 import { test, expect } from '@playwright/test';
@@ -56,9 +56,9 @@ test('login flow', async ({ page }) => {
 });
 ```
 
-### Use semantic locators
+### Gunakan locator semantik
 
-The generated code uses role-based locators when possible, which are more resilient:
+Kode yang dihasilkan menggunakan locator berbasis role jika memungkinkan, dan locator jenis ini lebih tahan terhadap perubahan:
 
 ```typescript
 // Generated (good - semantic)
@@ -68,9 +68,9 @@ await page.getByRole('button', { name: 'Submit' }).click();
 await page.locator('#submit-btn').click();
 ```
 
-### Explore before recording
+### Jelajahi dulu sebelum merekam
 
-Take snapshots to understand the page structure before recording actions:
+Ambil snapshot untuk memahami struktur halaman sebelum merekam tindakan:
 
 ```bash
 playwright-cli open https://example.com
@@ -79,21 +79,21 @@ playwright-cli snapshot
 playwright-cli click e5
 ```
 
-### Add assertions manually
+### Tambahkan assertion secara manual
 
-Generated code captures actions but not assertions. Add expectations in your test using one of the recommended matchers:
+Kode yang dihasilkan menangkap tindakan, tetapi tidak menangkap assertion. Tambahkan ekspektasi di test Anda menggunakan salah satu matcher yang disarankan:
 
-- `toBeVisible()` — element is rendered and visible
-- `toHaveText(text)` — element text content matches
-- `toHaveValue(value) / toBeEmpty()` — input/select value matches
-- `toBeChecked() / toBeUnchecked()` — checkbox state matches
-- `toMatchAriaSnapshot(snapshot)` — page (or locator) matches a partial accessibility snapshot
+- `toBeVisible()`: elemen dirender dan terlihat
+- `toHaveText(text)`: konten teks elemen cocok
+- `toHaveValue(value) / toBeEmpty()`: nilai input/select cocok
+- `toBeChecked() / toBeUnchecked()`: status checkbox cocok
+- `toMatchAriaSnapshot(snapshot)`: halaman (atau locator) cocok dengan snapshot aksesibilitas sebagian
 
-Use `playwright-cli generate-locator <target>` to produce the locator expression for the assertion, and the snapshot/eval commands to capture the expected value.
+Gunakan `playwright-cli generate-locator <target>` untuk menghasilkan ekspresi locator untuk assertion, dan gunakan perintah snapshot/eval untuk menangkap nilai yang diharapkan.
 
-When asserting text content, make sure that generated locator does not contain text from the element itself. `getByTestId()` or `getByLabel()` usually work well with asserting text. When locator is text-based, prefer `toBeVisible()` instead.
+Saat membuat assertion terhadap konten teks, pastikan locator yang dihasilkan tidak mengandung teks dari elemen itu sendiri. `getByTestId()` atau `getByLabel()` biasanya cocok untuk assertion teks. Jika locator berbasis teks, lebih baik gunakan `toBeVisible()`.
 
-Snapshot to be matched does not have to contain all the information - only capture what's necessary for the assertion. You can use regular expressions for unstable values.
+Snapshot yang akan dicocokkan tidak harus memuat semua informasi. Cukup tangkap bagian yang diperlukan untuk assertion. Anda dapat menggunakan ekspresi reguler untuk nilai yang tidak stabil.
 
 ```bash
 # Get a stable locator for an element ref to use in the assertion
@@ -139,13 +139,13 @@ await expect(page.getByRole('navigation')).toMatchAriaSnapshot(`
 
 ---
 
-## 1. Planning
+## 1. Perencanaan
 
-Goal: produce a spec file (e.g. `specs/<feature>.plan.md`) that enumerates the scenarios to test. **Always** write the spec to a file.
+Tujuan: buat file spec (misalnya `specs/<feature>.plan.md`) yang mencantumkan skenario yang akan dites. **Selalu** tulis spec ke file.
 
-### 1.1 Prerequisite: workspace
+### 1.1 Prasyarat: workspace
 
-Check the workspace has Playwright installed before anything else:
+Periksa apakah workspace sudah memasang Playwright sebelum melakukan langkah lain:
 
 ```bash
 # Either of these confirms a workspace:
@@ -153,18 +153,18 @@ test -f playwright.config.ts || test -f playwright.config.js
 npx --no-install playwright --version
 ```
 
-If there is no Playwright install, add the test runner at the version ARTEX ships (its Chromium is already installed in the image), then write a minimal `playwright.config.ts` with `testDir: './tests'`:
+Jika belum ada instalasi Playwright, tambahkan test runner pada versi yang dikirim ARTEX (Chromium miliknya sudah terpasang di image), lalu tulis `playwright.config.ts` minimal dengan `testDir: './tests'`:
 
 ```bash
 npm init -y
 npm install --save-dev --save-exact @playwright/test@1.65.1
 ```
 
-### 1.2 Prerequisite: seed test
+### 1.2 Prasyarat: seed test
 
-A **seed test** is a minimal test that lands the page in the state every scenario starts from: navigation to the app, any required login, feature flags, etc. Scenarios assume a fresh start *after* the seed. `--debug=cli` pauses *inside* this test, so the seed is where every planning and generation session begins.
+**Seed test** adalah test minimal yang menempatkan halaman pada status awal setiap skenario: navigasi ke aplikasi, login yang diperlukan, feature flag, dan seterusnya. Skenario mengasumsikan start baru *setelah* seed. `--debug=cli` menjeda *di dalam* test ini, jadi seed adalah titik awal setiap sesi perencanaan dan pembuatan.
 
-Minimum viable seed:
+Seed minimal yang dapat digunakan:
 
 ```ts
 // tests/seed.spec.ts
@@ -175,7 +175,7 @@ test('seed', async ({ page }) => {
 });
 ```
 
-Preferred — push navigation into a fixture so scenario tests reuse it:
+Cara yang disarankan: pindahkan navigasi ke fixture agar test skenario dapat menggunakannya kembali:
 
 ```ts
 // tests/fixtures.ts
@@ -199,11 +199,11 @@ test('seed', async ({ page }) => {
 });
 ```
 
-If no seed exists, create one that at least navigates to the app.
+Jika belum ada seed, buat seed yang setidaknya menavigasi ke aplikasi.
 
-### 1.3 Explore the app
+### 1.3 Jelajahi aplikasi
 
-Launch the app via the seed in the background and attach:
+Jalankan aplikasi melalui seed di latar belakang, lalu attach:
 
 ```bash
 PLAYWRIGHT_HTML_OPEN=never npx playwright test tests/seed.spec.ts --debug=cli
@@ -211,7 +211,7 @@ PLAYWRIGHT_HTML_OPEN=never npx playwright test tests/seed.spec.ts --debug=cli
 playwright-cli attach tw-XXXX
 ```
 
-Resume so the seed runs, then probe the app:
+Resume agar seed berjalan, lalu jelajahi aplikasi:
 
 ```bash
 playwright-cli resume                   # resume so that seed test runs fully
@@ -221,20 +221,20 @@ playwright-cli eval "location.href"     # read URL / state
 playwright-cli show --annotate          # ask the user to point at something
 ```
 
-Map out:
+Petakan hal berikut:
 
-- Interactive surfaces (forms, buttons, lists, filters, modals).
-- Primary user journeys end-to-end.
-- Edge cases: empty states, validation errors, very long input, boundary values.
-- Persistence: reload, local/session storage, URL fragments.
-- Navigation: which controls change the URL, back/forward behaviour.
+- Permukaan interaktif (formulir, tombol, daftar, filter, modal).
+- Alur utama pengguna secara end-to-end.
+- Kasus tepi: status kosong, error validasi, input sangat panjang, nilai batas.
+- Persistensi: reload, penyimpanan local/session, fragmen URL.
+- Navigasi: kontrol mana yang mengubah URL, perilaku back/forward.
 
-**Important**: Do not just open the app url with playwright-cli, always go through the test to capture any custom setup done there.
-**Important**: Stop the background test when done exploring.
+**Penting**: Jangan hanya membuka URL aplikasi dengan playwright-cli. Selalu jalankan melalui test agar penyiapan khusus yang dilakukan di sana ikut tertangkap.
+**Penting**: Hentikan test latar belakang setelah selesai menjelajahi.
 
-### 1.4 Write the spec file
+### 1.4 Tulis file spec
 
-Save under `specs/<feature>.plan.md`. Use this structure:
+Simpan di `specs/<feature>.plan.md`. Gunakan struktur berikut:
 
 ```markdown
 # <Feature> Test Plan
@@ -269,29 +269,29 @@ Save under `specs/<feature>.plan.md`. Use this structure:
 ...
 ```
 
-Guidelines:
+Panduan:
 
-- Each scenario is independent and starts from the seed's fresh state — never chain scenarios.
-- Scenario names are kebab-case and match the test file name (`should-add-single-todo` → `should-add-single-todo.spec.ts`).
-- Cover happy path, edge cases, validation, negative flows, persistence.
-- Write steps at the user level ("Type 'Buy milk' into the input"), not the API level ("call `fill`").
-- Put observable outcomes in `- expect:` bullets; each becomes an assertion during generation.
+- Setiap skenario bersifat independen dan dimulai dari status baru seed. Jangan pernah merangkai skenario.
+- Nama skenario menggunakan kebab-case dan cocok dengan nama file test (`should-add-single-todo` → `should-add-single-todo.spec.ts`).
+- Cakupan meliputi happy path, kasus tepi, validasi, alur negatif, dan persistensi.
+- Tulis langkah pada level pengguna ("Ketik 'Beli susu' ke dalam input"), bukan level API ("panggil `fill`").
+- Tempatkan hasil yang dapat diamati dalam bullet `- expect:`; setiap bullet menjadi assertion pada saat pembuatan.
 
 ---
 
-## 2. Generate
+## 2. Pembuatan
 
-Goal: take a spec file and produce Playwright test files. Optionally update the spec if it has drifted.
+Tujuan: ambil file spec dan hasilkan file test Playwright. Jika spec sudah tidak sesuai lagi dengan aplikasi, perbarui spec.
 
-### 2.1 Inputs
+### 2.1 Input
 
-- **Spec file**, e.g. `specs/basic-operations.plan.md`.
-- **Target**: either a single scenario (e.g. `1.2`), a whole group (`1`), or all.
-- **Seed file**, read from the `**Seed:**` line of the scenario's group.
+- **File spec**, misalnya `specs/basic-operations.plan.md`.
+- **Target**: satu skenario tertentu (misalnya `1.2`), satu grup utuh (`1`), atau semua.
+- **File seed**, dibaca dari baris `**Seed:**` pada grup skenario.
 
-### 2.2 Generate one scenario
+### 2.2 Buat satu skenario
 
-For each target scenario, in sequence (never in parallel — scenarios share the seed session):
+Untuk setiap skenario target, kerjakan secara berurutan (jangan pernah paralel karena skenario berbagi sesi seed):
 
 ```bash
 PLAYWRIGHT_HTML_OPEN=never npx playwright test <seed-file> --debug=cli   # background
@@ -299,11 +299,11 @@ playwright-cli attach tw-XXXX
 # resume
 ```
 
-**Do not** just open the app url with playwright-cli, always go through the test to capture any custom setup done there.
+**Jangan** hanya membuka URL aplikasi dengan playwright-cli. Selalu jalankan melalui test agar penyiapan khusus yang dilakukan di sana ikut tertangkap.
 
-Walk the scenario's `Steps:` one by one with `playwright-cli`, treating the spec as the plan and the live app as the source of truth. If a step is vague ("click the button" — which button?), references an element that no longer exists, or contradicts the app's actual behaviour, use your judgement: update the spec to match what the app really does, then keep going. Editing the spec mid-generation is expected.
+Jalankan `Steps:` skenario satu per satu dengan `playwright-cli`, dengan spec sebagai rencana dan aplikasi yang berjalan sebagai sumber kebenaran. Jika langkah masih samar ("klik tombolnya", tombol yang mana?), merujuk elemen yang sudah tidak ada, atau bertentangan dengan perilaku aktual aplikasi, gunakan penilaian Anda: perbarui spec agar sesuai dengan perilaku aplikasi yang sebenarnya, lalu lanjutkan. Mengedit spec di tengah pembuatan memang diharapkan.
 
-Every action prints the equivalent Playwright TypeScript (see [How generation works](#0-how-generation-works)):
+Setiap tindakan mencetak TypeScript Playwright yang setara (lihat [Cara pembuatan bekerja](#0-how-generation-works)):
 
 ```bash
 playwright-cli snapshot                         # find refs
@@ -312,9 +312,9 @@ playwright-cli press Enter
 playwright-cli click e7
 ```
 
-For each `- expect:` bullet, add an explicit assertion. See [How generation works](#0-how-generation-works) for details.
+Untuk setiap bullet `- expect:`, tambahkan assertion yang eksplisit. Lihat [Cara pembuatan bekerja](#0-how-generation-works) untuk detailnya.
 
-Collect the generated code and write the test file at the path given in the spec:
+Kumpulkan kode yang dihasilkan dan tulis file test di path yang diberikan dalam spec:
 
 ```ts
 // spec: specs/basic-operations.plan.md
@@ -340,45 +340,45 @@ test.describe('Signing in and out', () => {
 });
 ```
 
-Rules:
+Aturan:
 
-- **One test per file.** File path, describe name, and test name come verbatim from the spec (minus the ordinal).
-- Prefix each numbered step with a `// N. <step text>` comment before its actions.
-- Use the describe group name verbatim from the spec (no `1.` ordinal).
-- Import from `./fixtures` if the project has one; otherwise `@playwright/test`.
-- **Important**: close the CLI session and stop the background test before moving to the next scenario.
+- **Satu test per file.** Path file, nama describe, dan nama test diambil persis dari spec (tanpa ordinal).
+- Awali setiap langkah bernomor dengan komentar `// N. <step text>` sebelum tindakannya.
+- Gunakan nama grup describe persis seperti di spec (tanpa ordinal `1.`).
+- Impor dari `./fixtures` jika proyek memiliki file tersebut, jika tidak dari `@playwright/test`.
+- **Penting**: tutup sesi CLI dan hentikan test latar belakang sebelum pindah ke skenario berikutnya.
 
-### 2.3 Generate multiple scenarios
+### 2.3 Buat beberapa skenario
 
-Loop 2.2 over the targeted scenarios one at a time, restarting the seed between each so every test starts from a clean page. This is safe to parallelise due to unique generated session names - just make sure each test run is stopped.
+Jalankan langkah 2.2 untuk setiap skenario target satu per satu, mulai ulang seed di antara keduanya agar setiap test dimulai dari halaman yang bersih. Cara ini aman untuk diparalelkan karena nama sesi yang dihasilkan unik. Pastikan setiap proses test dihentikan.
 
-### 2.4 Run generated tests
+### 2.4 Jalankan test yang dihasilkan
 
-After generation, run the new tests once:
+Setelah pembuatan, jalankan test baru satu kali:
 
 ```bash
 PLAYWRIGHT_HTML_OPEN=never npx playwright test tests/<group>/<scenario>.spec.ts
 ```
 
-Any failure goes to Section 3.
+Kegagalan apa pun masuk ke Bagian 3.
 
 ---
 
-## 3. Heal
+## 3. Perbaikan
 
-Goal: fix failing tests, and update the spec if the app's intended behaviour changed.
+Tujuan: perbaiki test yang gagal, dan perbarui spec jika perilaku aplikasi yang diinginkan telah berubah.
 
-### 3.1 Find failing tests
+### 3.1 Temukan test yang gagal
 
 ```bash
 PLAYWRIGHT_HTML_OPEN=never npx playwright test
 ```
 
-Record the list of failing `<file>:<line>` entries and process them one at a time. Do not attempt parallel fixes — shared state and the single CLI session make that fragile.
+Catat daftar entri `<file>:<line>` yang gagal dan proses satu per satu. Jangan mencoba perbaikan paralel. State bersama dan sesi CLI tunggal membuat cara itu rapuh.
 
-### 3.2 Debug one failure
+### 3.2 Debug satu kegagalan
 
-Run the single failing test in debug mode in the background, then attach:
+Jalankan test tunggal yang gagal dalam mode debug di latar belakang, lalu attach:
 
 ```bash
 PLAYWRIGHT_HTML_OPEN=never npx playwright test tests/<group>/<scenario>.spec.ts:<line> --debug=cli
@@ -386,7 +386,7 @@ PLAYWRIGHT_HTML_OPEN=never npx playwright test tests/<group>/<scenario>.spec.ts:
 playwright-cli attach tw-XXXX
 ```
 
-The test is paused at the start. Step forward or run to until just before the failing action or assertion, then diagnose:
+Test dijeda di awal. Majukan eksekusi selangkah demi selangkah, atau jalankan sampai tepat sebelum tindakan atau assertion yang gagal, lalu lakukan diagnosis:
 
 ```bash
 playwright-cli snapshot                # did the element change / move / rename?
@@ -395,40 +395,40 @@ playwright-cli requests                # failed request? wrong payload?
 playwright-cli show --annotate         # ask the user to point somewhere
 ```
 
-Common causes: selector drift, new wrapper element, label/ARIA rename, timing (transition, async load), assertion text updated in the app, test data leaking between runs.
+Penyebab umum: selector berubah, elemen wrapper baru, label/ARIA diganti namanya, timing (transisi, pemuatan async), teks assertion diperbarui di aplikasi, data test bocor antar eksekusi.
 
-Rehearse the corrected interaction with `playwright-cli` — the generated code in the output is what you paste back into the test.
+Latih ulang interaksi yang sudah diperbaiki dengan `playwright-cli`. Kode yang dihasilkan di output adalah kode yang Anda tempel kembali ke test.
 
-### 3.3 Apply the fix
+### 3.3 Terapkan perbaikan
 
-Edit the test file: update the locator, assertion, step order, or inputs to match the corrected behaviour. Stop the background debug run. Rerun the single test to confirm green.
+Edit file test: perbarui locator, assertion, urutan langkah, atau input agar sesuai dengan perilaku yang sudah diperbaiki. Hentikan proses debug latar belakang. Jalankan ulang test tunggal untuk memastikan tidak ada kegagalan.
 
-Never skip hooks or add sleeps as a fix. Never use `networkidle`.
+Jangan pernah melewati hook atau menambahkan sleep sebagai perbaikan. Jangan pernah menggunakan `networkidle`.
 
-### 3.4 Reconcile with the spec
+### 3.4 Sesuaikan dengan spec
 
-Open the spec referenced by the `// spec:` header in the test file and locate the scenario that matches the test.
+Buka spec yang dirujuk header `// spec:` di file test dan temukan skenario yang cocok dengan test.
 
-- **Fix was purely technical** (locator drift, better assertion shape) and the spec's user-level behaviour still matches the app → leave the spec alone.
-- **Fix changed user-visible steps, inputs, order, or expected outcomes** that the spec describes → update the spec to match reality. Keep the scenario id and file path stable; only the step / expect lines change.
-- **Unclear whether the app change is intentional** (spec is stale) **or a regression** (test was right, app is wrong) → **stop and ask the user**. Provide:
-  - the scenario id (e.g. `2.3`),
-  - the spec lines that no longer match,
-  - the observed app behaviour (quote a snapshot excerpt or a concrete outcome).
+- **Perbaikan hanya bersifat teknis** (locator bergeser, bentuk assertion yang lebih baik) dan perilaku pada level pengguna di spec masih cocok dengan aplikasi → biarkan spec apa adanya.
+- **Perbaikan mengubah langkah, input, urutan, atau hasil yang diharapkan pada level pengguna** yang dijelaskan spec → perbarui spec agar sesuai dengan kenyataan. Pertahankan id skenario dan path file tetap stabil; hanya baris langkah / expect yang berubah.
+- **Tidak jelas apakah perubahan aplikasi memang disengaja** (spec kedaluwarsa) **atau regresi** (test benar, aplikasi salah) → **berhenti dan tanyakan ke pengguna**. Berikan:
+  - id skenario (misalnya `2.3`),
+  - baris spec yang sudah tidak cocok,
+  - perilaku aplikasi yang teramati (kutip cuplikan snapshot atau hasil konkret).
 
-Only after the user answers, either update the spec (intentional change) or file/flag the test as covering a bug (regression).
+Hanya setelah pengguna menjawab, perbarui spec (perubahan disengaja) atau tandai test tersebut sebagai test yang menutupi bug (regresi).
 
-### 3.5 Iteration and giving up
+### 3.5 Iterasi dan menyerah
 
-- Fix failures one at a time; rerun after each.
-- If after thorough investigation you are confident the test is correct but the app is wrong *and* the user has confirmed it's a bug: mark the test `test.fixme(...)` with a comment pointing at the user's decision or issue link. Never silently skip.
+- Perbaiki kegagalan satu per satu; jalankan ulang setelah setiap perbaikan.
+- Jika setelah investigasi menyeluruh Anda yakin test benar tetapi aplikasi salah *dan* pengguna telah mengonfirmasi bahwa itu bug: tandai test `test.fixme(...)` dengan komentar yang menunjuk keputusan pengguna atau link issue. Jangan pernah melewati secara diam-diam.
 
 ---
 
-## Cross-references
+## Referensi silang
 
-| For... | See |
+| Untuk... | Lihat |
 |---|---|
-| `--debug=cli` / attach mechanics | [playwright-tests.md](playwright-tests.md) |
-| Mocking requests during exploration/generation | [request-mocking.md](request-mocking.md) |
-| Managing the CLI browser session | [session-management.md](session-management.md) |
+| Mekanisme `--debug=cli` / attach | [playwright-tests.md](playwright-tests.md) |
+| Mocking request selama eksplorasi/pembuatan | [request-mocking.md](request-mocking.md) |
+| Mengelola sesi browser CLI | [session-management.md](session-management.md) |

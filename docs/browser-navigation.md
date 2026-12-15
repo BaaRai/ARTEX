@@ -1,51 +1,57 @@
-# Browser navigation
+# Navigasi browser
 
-Page navigation is represented in query parameters. User actions push a history
-entry; restoring an initial saved preference replaces the current entry. Rendering,
-polling and back/forward handling never mirror stale component state into the URL.
-The native history API integrates with Next's router and preserves other query
-parameters and the hash. A stable server snapshot supports the static export.
+Navigasi halaman direpresentasikan dalam parameter query. Tindakan pengguna
+menambahkan entri riwayat; pemulihan preferensi tersimpan awal menggantikan
+entri saat ini. Render, polling, dan penanganan back/forward tidak pernah
+menyalin state komponen yang sudah usang ke URL. API history bawaan
+terintegrasi dengan router Next dan mempertahankan parameter query lain
+serta hash. Snapshot server yang stabil mendukung ekspor statis.
 
-| View | Query parameter |
+| Tampilan | Parameter query |
 | --- | --- |
-| Task detail, finding detail, task archive, assets, models, rules, tools, notifications | `tab` |
-| Findings grouping | `view` |
-| Conversation, including an explicit empty draft | `c` |
-| Workspace directory | `path` |
-| Traffic / tool execution / LLM record inspector | `exchange` / `command` / `record` |
-| Return from a finding opened inside a task | `from_task` |
+| Detail tugas, detail temuan, arsip tugas, aset, model, aturan, alat, notifikasi | `tab` |
+| Pengelompokan temuan | `view` |
+| Percakapan, termasuk draf kosong eksplisit | `c` |
+| Direktori workspace | `path` |
+| Inspektor traffic / eksekusi alat / record LLM | `exchange` / `command` / `record` |
+| Kembali dari temuan yang dibuka di dalam tugas | `from_task` |
 
-`context_task` retains its existing meaning for inherited finding access. The new
-return parameter does not change which finding data the API supplies.
+`context_task` mempertahankan makna semula untuk akses temuan yang
+diwariskan. Parameter pengembalian baru ini tidak mengubah data temuan mana
+yang disediakan API.
 
-Inspector payloads remain in memory (at most 100 visited rows). Back/forward can
-restore visited rows across client navigations; after a full reload, the selected
-record must be in the loaded list. They are not arbitrary-record permalink APIs.
-Payloads, credentials, and form contents are not written into the URL or browser
-storage. Creation/edit dialogs and filters remain ordinary form state.
+Payload inspector tetap berada di memori (maksimal 100 baris yang sudah
+dikunjungi). Back/forward dapat memulihkan baris yang sudah dikunjungi
+lintas navigasi klien; setelah muat ulang penuh, record yang dipilih harus
+berada dalam daftar yang dimuat. Payload tersebut bukan API permalink
+untuk record sembarang. Payload, kredensial, dan isi formulir tidak
+ditulis ke URL atau penyimpanan browser. Dialog pembuatan/edit dan filter
+tetap menjadi state formulir biasa.
 
-## Regression checks
+## Pemeriksaan regresi
 
-Run `npm run test:navigation` in `web/` for the history logic. The test is included
-in CI and the repository verification script.
+Jalankan `npm run test:navigation` di `web/` untuk logika history. Tes ini
+termasuk dalam CI dan skrip verifikasi repositori.
 
-For the browser checks, use a Python environment with Playwright and its Chromium
-browser installed, then start the mock frontend:
+Untuk pemeriksaan browser, gunakan lingkungan Python dengan Playwright dan
+browser Chromium terpasang, lalu mulai frontend mock:
 
 ```sh
 cd web
 NEXT_PUBLIC_MOCK=1 npm run dev -- --hostname 127.0.0.1 --port 18791
 ```
 
-In another terminal:
+Di terminal lain:
 
 ```sh
 ARTEX_TEST_URL=http://127.0.0.1:18791 python3 web/scripts/navigation-browser.py
 ```
 
-The browser script uses the existing demo fixtures, emits a JSON result and a
-screenshot alongside the script, and exits unsuccessfully if a case fails. It
-covers back, forward, refresh, repeated tab selection, invalid tabs, task → finding
-→ contextual return, chat selection/draft, record inspectors, and workspace
-directories. `ARTEX_TEST_FILTER` selects cases whose names contain the given text.
-Use this script against the mock frontend, not a production dataset.
+Skrip browser menggunakan fixture demo yang sudah ada, mengeluarkan hasil
+JSON dan tangkapan layar di samping skrip, dan berakhir dengan status gagal
+jika sebuah kasus gagal. Skrip ini mencakup back, forward, refresh,
+pemilihan tab berulang, tab tidak valid, tugas → temuan → pengembalian
+kontekstual, pemilihan/draf chat, inspektor record, dan direktori
+workspace. `ARTEX_TEST_FILTER` memilih kasus yang namanya mengandung teks
+yang diberikan. Gunakan skrip ini terhadap frontend mock, bukan dataset
+produksi.

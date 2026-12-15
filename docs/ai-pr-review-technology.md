@@ -1,92 +1,92 @@
-# AI PR Review: REA Analysis and ARTEX Integration Plan
+# Tinjauan PR berbasis AI: analisis REA dan rencana integrasi ARTEX
 
-Status: research + design. No source code, prompts, or proprietary assets from the reference product are reproduced here. The analysis is based on a public client bundle observed with REA, the authenticated UI of a trial organization, and the vendor's public documentation and marketing pages. Field and enum names below come from generated client schemas and are evidence of the wire/data model, not a copy of server code.
+Status: riset + desain. Tidak ada kode sumber, prompt, atau aset proprietari dari produk referensi yang direproduksi di sini. Analisis ini didasarkan pada bundle klien publik yang diamati dengan REA, UI terautentikasi dari organisasi uji coba, serta dokumentasi publik dan halaman pemasaran vendor. Nama field dan enum di bawah ini berasal dari skema klien yang dihasilkan dan merupakan bukti model wire/data, bukan salinan kode server.
 
-Date: 2026-10-22
-Target: the reference web application
-Tooling: REA 6.7.0 (`analyze-web-bundle`, `analyze-javascript-application`, `capture-web-screenshot`, `list-browser-targets`), Chrome 155 over CDP, the vendor's public documentation.
+Tanggal: 2026-10-22
+Target: aplikasi web referensi
+Tooling: REA 6.7.0 (`analyze-web-bundle`, `analyze-javascript-application`, `capture-web-screenshot`, `list-browser-targets`), Chrome 155 over CDP, dokumentasi publik vendor.
 
-## 1. TL;DR
+## 1. Ringkasan
 
-The reference PR check is not a single "LLM reviews the diff" prompt. The client data model exposes a pipeline with these distinct stages:
+Pemeriksaan PR referensi terdiri dari pipeline dengan tahap-tahap berikut, bukan satu prompt tunggal "LLM meninjau diff":
 
-1. **Webhook-triggered, policy-gated PR scan** — runs on PR/MR open or update, skips drafts/forks/outside contributors, caps changed files at 500, and honors repo config and exclusions.
-2. **Repository context assembly** — repo indexing (symbols, call graph, token counts), an auto-generated threat model, uploaded context documents, and repository rules.
-3. **Candidate discovery** — static data-flow/taint analysis plus LLM review agents; findings carry `taint_path`, `affected_code`, `affected_file`, `cwe_id`, and `owasp_category`.
-4. **Validation** — a validation agent produces `verified_claims` / `unverified_claims` and may perform optional dynamic verification in a sandbox, yielding a `dynamic_verdict` and `dynamic_evidence`.
-5. **Dedup + triage** — fingerprint/embedding-based duplicate handling, `detection_count`, and states such as `true_positive`, `false_positive`, `accepted_risk`, `resolved`.
-6. **GitHub output** — inline PR comments plus a check run with either annotations or status-only output; the check fails only when `fail_on.severity` is configured and an open/valid finding meets it.
-7. **Remediation** — an agent validates exploitability, writes a minimal fix, runs tests, adds a regression test, and opens a PR. A retest later marks fixes `verified_fixed` or `not_fixed`.
+1. **Pemindaian PR yang dipicu webhook dan dijaga kebijakan:** berjalan saat PR/MR dibuka atau diperbarui, melewati draft/fork/kontributor luar, membatasi file yang berubah pada 500, dan mematuhi konfigurasi repo dan pengecualian.
+2. **Perakitan konteks repo:** pengindeksan repo (simbol, call graph, hitungan token), threat model yang dihasilkan otomatis, dokumen konteks yang diunggah, dan aturan repo.
+3. **Penemuan kandidat:** analisis data-flow/taint statis ditambah agen tinjauan LLM; temuan membawa `taint_path`, `affected_code`, `affected_file`, `cwe_id`, dan `owasp_category`.
+4. **Validasi:** agen validasi menghasilkan `verified_claims` / `unverified_claims` dan dapat melakukan verifikasi dinamis opsional di sandbox, menghasilkan `dynamic_verdict` dan `dynamic_evidence`.
+5. **Dedup + triage:** penanganan duplikat berbasis fingerprint/embedding, `detection_count`, dan status seperti `true_positive`, `false_positive`, `accepted_risk`, `resolved`.
+6. **Output GitHub:** komentar PR inline ditambah check run dengan annotations atau output status saja; pemeriksaan gagal hanya bila `fail_on.severity` dikonfigurasi dan temuan terbuka/valid memenuhinya.
+7. **Remediasi:** agen memvalidasi exploitabilitas, menulis fix minimal, menjalankan pengujian, menambahkan regression test, dan membuka PR. Retest kemudian menandai fix `verified_fixed` atau `not_fixed`.
 
-For ARTEX, the highest-value additions are the **PR eligibility/diff layer**, **code-context index + taint candidates**, **validator pass**, **dedup/triage lifecycle**, and **check-run publisher**. The autonomous pentest graph and existing finding/retest machinery can be reused rather than duplicated.
+Untuk ARTEX, tambahan yang paling bernilai adalah **lapisan eligibilitas/diff PR**, **indeks konteks kode + kandidat taint**, **pass validasi**, **siklus hidup dedup/triage**, dan **publisher check-run**. Grafik pentest otonom dan machinery finding/retest yang ada dapat dipakai ulang alih-alih diduplikasi.
 
-### 1.1 Platform context
+### 1.1 Konteks platform
 
-The vendor's public homepage markets three offerings. The PR check is only the first; the other two matter because they share the finding, triage, and verification model.
+Homepage publik vendor memasarkan tiga penawaran. Pemeriksaan PR hanya yang pertama; dua lainnya penting karena berbagi model finding, triage, dan verifikasi.
 
-| Area | Offering | What is public |
+| Area | Penawaran | Informasi publiknya |
 | --- | --- | --- |
-| Code security | PR review | Reviews every PR/MR, validates vulnerabilities before merge, inline comments and checks. This document reconstructs it. |
-| Product security | Whitebox pentest | Combines repository context with active testing against target URLs and auth instructions; one free retest; heavier use of dynamic verification. |
-| Organization security | Continuous red teaming | "Simulate a persistent adversary." Advertised as a product area, but no public technical documentation describes scheduling, scope, agents, or output. |
+| Keamanan kode | PR review | Meninjau setiap PR/MR, memvalidasi kerentanan sebelum merge, komentar inline dan pemeriksaan. Dokumen ini merekonstruksinya. |
+| Keamanan produk | Whitebox pentest | Menggabungkan konteks repo dengan pengujian aktif terhadap URL target dan instruksi auth; satu retest gratis; penggunaan verifikasi dinamis yang lebih berat. |
+| Keamanan organisasi | Continuous red teaming | "Simulate a persistent adversary." Diiklankan sebagai area produk, tetapi tidak ada dokumentasi teknis publik yang menjelaskan penjadwalan, cakupan, agen, atau output. |
 
-The homepage also markets two cross-product loops: auto-triage/autofix to verify findings and prepare tested fixes, and self-improving threat models based on triage feedback. Both are consistent with the client schemas and the remediation workflow below, but the red-teaming internals are not observable from public evidence.
+Homepage juga memasarkan dua loop lintas produk: auto-triage/autofix untuk memverifikasi temuan dan menyiapkan fix yang telah diuji, dan threat model yang dapat memperbaiki dirinya sendiri berdasarkan umpan balik triage. Keduanya konsisten dengan skema klien dan workflow remediasi di bawah, tetapi internal red teaming tidak dapat diamati dari bukti publik.
 
-## 2. Evidence and confidence
+## 2. Bukti dan tingkat kepercayaan
 
-| Evidence | What it establishes |
+| Bukti | Apa yang dibuktikannya |
 | --- | --- |
-| REA `analyze_web_bundle` on the authenticated app (135 scripts, 64 routes), Evidence `ev_455acd3a8b10796167f2499ac63b1e131a63e48e9696065a8b6633c6f9a47b3b` | Route map, script inventory, authenticated app shell, settings and copy |
-| REA `analyze_javascript_application` (127 files, 6,877 findings), Evidence `ev_f0d14c017237436a907624c1d8f4db8b7a81ee9309cfa2eb9cead52f6e9dcf9b` | Static module graph and endpoint/storage observations |
-| Generated protobuf-es parsers/serializers in `_nuxt/ba334sRx.js` | Full client-side wire model for findings, scans, PR checks, fixes, validation, and repo indexing |
-| Public docs: `code-review/overview`, `code-review/config`, `code-review/rules`, `code-review/findings-feedback`, `platform/automations/remediation`, `white-box-pentest/overview`, `api-reference/scans/create-scan` | Trigger behavior, gating semantics, review limits, remediation phases, scan request fields |
-| Authenticated UI copy | Empty-state wording, settings, triage/fix/retest actions, auth-instruction handling |
-| Vendor marketing homepage (EN/FR) | Three product areas, including continuous red teaming; cross-product auto-triage/autofix and self-improving threat-model claims; no red-team internals |
+| REA `analyze_web_bundle` pada aplikasi terautentikasi (135 skrip, 64 rute), Evidence `ev_455acd3a8b10796167f2499ac63b1e131a63e48e9696065a8b6633c6f9a47b3b` | Peta rute, inventaris skrip, shell aplikasi terautentikasi, pengaturan dan copy |
+| REA `analyze_javascript_application` (127 berkas, 6,877 temuan), Evidence `ev_f0d14c017237436a907624c1d8f4db8b7a81ee9309cfa2eb9cead52f6e9dcf9b` | Grafik modul statis dan observasi endpoint/storage |
+| Parser/serializer protobuf-es yang dihasilkan di `_nuxt/ba334sRx.js` | Model wire sisi klien lengkap untuk findings, scans, PR checks, fixes, validation, dan repo indexing |
+| Dokumentasi publik: `code-review/overview`, `code-review/config`, `code-review/rules`, `code-review/findings-feedback`, `platform/automations/remediation`, `white-box-pentest/overview`, `api-reference/scans/create-scan` | Perilaku pemicu, semantik gating, batas tinjauan, fase remediasi, field permintaan scan |
+| Copy UI terautentikasi | Redaksi empty-state, pengaturan, tindakan triage/fix/retest, penanganan instruksi auth |
+| Homepage pemasaran vendor (EN/FR) | Tiga area produk, termasuk continuous red teaming; klaim auto-triage/autofix lintas produk dan threat-model yang memperbaiki diri sendiri; tidak ada internal red-team |
 
-**Proven:** route and field existence; enums and state names; PR check/comment/gating behavior as documented; remediation phases; 500-file limit; config/rules behavior; validation/dynamic-verification fields.
+**Terbukti:** keberadaan rute dan field; nama enum dan status; perilaku PR check/comment/gating sebagaimana didokumentasikan; fase remediasi; batas 500 file; perilaku config/rules; field validation/dynamic-verification.
 
-**Inferred:** the exact ordering and implementation of static taint analysis, LLM prompting, and validation; whether every PR scan performs dynamic testing; which parsing/static-analysis engines are used server-side.
+**Disimpulkan:** urutan dan implementasi persis dari analisis taint statis, prompting LLM, dan validasi; apakah setiap pemindaian PR melakukan pengujian dinamis; engine parsing/analisis statis mana yang dipakai di sisi server.
 
-**Unknown:** server implementation, model providers, prompt text, rule engine internals, the internal scoring/ranking formula, and the continuous red-teaming pipeline (scheduling, scope, agent topology, output). The client exposes only `Default` / `Legacy` model sets and cost/token accounting, not provider names.
+**Tidak diketahui:** implementasi server, provider model, teks prompt, internal rule engine, formula scoring/peringkat internal, dan pipeline continuous red teaming (penjadwalan, cakupan, topologi agen, output). Klien hanya mengekspos set model `Default` / `Legacy` dan akuntansi biaya/token, bukan nama provider.
 
-## 3. What the PR check does
+## 3. Cara kerja pemeriksaan PR
 
-### 3.1 Trigger and eligibility
+### 3.1 Pemicu dan eligibilitas
 
-- On GitHub, the integration is a GitHub App; GitLab/Bitbucket/Azure DevOps have equivalent flows. Webhooks deliver on PR/MR open or update. A delivery-status model (`Webhooks delivering` / `failing` / `Webhook status unavailable`) is surfaced in the UI.
-- PR Review is enabled per repository. Drafts and PRs from forks or outside contributors can be skipped without a comment; other skips post the reason on the PR while comments are enabled.
-- Each PR/MR scan supports **up to 500 changed files**; larger PRs are skipped (public docs).
-- A force-review mention command (for example, a bot mention in a PR comment) forces a review when config would otherwise exclude the PR.
-- The check record carries `checkRunId`, `headSha`, `installationId`, `prNumber`, repository owner/name, PR author identity, a `prReviewReactionId`, and a status enum of `pending / in_progress / completed / failed / cancelled / skipped`.
+- Di GitHub, integrasi adalah GitHub App; GitLab/Bitbucket/Azure DevOps memiliki alur yang setara. Webhook dikirim saat PR/MR dibuka atau diperbarui. Model status pengiriman (`Webhooks delivering` / `failing` / `Webhook status unavailable`) ditampilkan di UI.
+- PR Review diaktifkan per repo. Draft dan PR dari fork atau kontributor luar dapat dilewati tanpa komentar; skip lain memposting alasan di PR selama komentar diaktifkan.
+- Setiap pemindaian PR/MR mendukung **hingga 500 file yang berubah**; PR yang lebih besar dilewati (dokumentasi publik).
+- Perintah mention force-review (misalnya mention bot di komentar PR) memaksa tinjauan ketika config sebaliknya akan mengecualikan PR.
+- Record pemeriksaan membawa `checkRunId`, `headSha`, `installationId`, `prNumber`, owner/nama repo, identitas author PR, sebuah `prReviewReactionId`, dan enum status `pending / in_progress / completed / failed / cancelled / skipped`.
 
-### 3.2 Configuration and gating
+### 3.2 Konfigurasi dan gating
 
-The repository config file is read from the **default branch** so a PR cannot change its own rules. It supports:
+File konfigurasi repo dibaca dari **branch default** agar PR tidak dapat mengubah aturannya sendiri. File mendukung:
 
-- `exclude.{branches,labels,keywords,paths,authors}` and `include.{branches,labels,...}`. Path exclusion applies only when **every** changed file matches.
-- `fail_on.severity`: `critical | high | medium | low | info`. Without it, the check stays green when the scan completes; findings are comments only. With it, the check fails when an **open or confirmed-valid** finding is at or above the threshold.
-- Repo config wins per category; unset categories inherit organization defaults; `[]` clears an org default.
-- Invalid config fails open (missing/malformed ignored; unknown keys skipped; a type mismatch discards the file).
+- `exclude.{branches,labels,keywords,paths,authors}` dan `include.{branches,labels,...}`. Pengecualian path hanya berlaku bila **setiap** file yang berubah cocok.
+- `fail_on.severity`: `critical | high | medium | low | info`. Tanpa itu, pemeriksaan tetap hijau ketika pemindaian selesai; temuan hanya berupa komentar. Dengannya, pemeriksaan gagal bila temuan **terbuka atau terkonfirmasi valid** berada pada atau di atas ambang.
+- Config repo menang per kategori; kategori yang tidak ditetapkan mewarisi default organisasi; `[]` menghapus default org.
+- Konfigurasi tidak valid bersifat fail-open (entri yang hilang/rusak diabaikan; kunci tidak dikenal dilewati; ketidakcocokan tipe membuang file).
 
-The repository rules file is separate from scope: it supplies app-specific context (trusted services, authz patterns, risk areas, scoped exclusions) to reduce false positives.
+File aturan repo terpisah dari cakupan: file ini menyediakan konteks khusus aplikasi (layanan tepercaya, pola authz, area risiko, pengecualian terbatas) untuk mengurangi false positive.
 
-Triage updates the check immediately: marking a gated finding `false_positive` or `accepted_risk` can make the check pass; reopening it makes it fail again. Feedback commands on GitHub/GitLab include `!fp`, `!accepted_risk`, `!valid`, `!fixed`.
+Triage memperbarui pemeriksaan segera: menandai temuan yang digate sebagai `false_positive` atau `accepted_risk` dapat membuat pemeriksaan lulus; membukanya kembali membuatnya gagal lagi. Perintah umpan balik di GitHub/GitLab mencakup `!fp`, `!accepted_risk`, `!valid`, `!fixed`.
 
-### 3.3 Review output
+### 3.3 Output tinjauan
 
-- Inline comments are posted on affected code by default.
-- GitHub check output mode is `annotations` or `status-only`.
-- Findings posted as PR comments; when source-control comments are off, findings stay in the platform while scans and check statuses still update.
-- For public repositories, outside-diff findings hide sensitive details (title, description, PoC, file locations); inline findings on changed code remain visible.
-- The scan record tracks `pr_number`, `pr_url`, `pr_lines_added`, `pr_lines_removed`, `scan_type` (`pr` or `full`).
+- Komentar inline diposting pada kode yang terdampak secara default.
+- Mode output pemeriksaan GitHub adalah `annotations` atau `status-only`.
+- Temuan diposting sebagai komentar PR; bila komentar source control mati, temuan tetap di platform sementara pemindaian dan status pemeriksaan tetap diperbarui.
+- Untuk repo publik, temuan di luar diff menyembunyikan detail sensitif (judul, deskripsi, PoC, lokasi file); temuan inline pada kode yang berubah tetap terlihat.
+- Record pemindaian melacak `pr_number`, `pr_url`, `pr_lines_added`, `pr_lines_removed`, `scan_type` (`pr` atau `full`).
 
-### 3.4 Relation to the other product areas
+### 3.4 Hubungan dengan area produk lain
 
-- **Whitebox pentest** uses the same finding and verification vocabulary (`scan_type: full`, target URLs, auth instructions, `dynamic_verdict`, `dynamic_evidence`, retest). The PR check can be treated as the continuous, diff-scoped path through the same platform.
-- **Continuous red teaming** is marketed as "simulate a persistent adversary" but has no public technical documentation. It may share the finding, triage, and threat-model model, but that is unverified; do not assume its scanner or scheduling model in an implementation.
-- The shared loop is finding -> triage feedback -> threat-model update -> better review/pentest signal. The client exposes threat-model timestamps and triage activity, not the update algorithm.
+- **Whitebox pentest** menggunakan kosakata finding dan verification yang sama (`scan_type: full`, URL target, instruksi auth, `dynamic_verdict`, `dynamic_evidence`, retest). Pemeriksaan PR dapat diperlakukan sebagai jalur berkelanjutan yang terbatas pada diff melalui platform yang sama.
+- **Continuous red teaming** dipasarkan sebagai "simulate a persistent adversary" tetapi tidak memiliki dokumentasi teknis publik. Area ini mungkin berbagi model finding, triage, dan threat model, tetapi hal itu belum terverifikasi; jangan asumsikan model scanner atau penjadwalannya dalam implementasi.
+- Loop bersama adalah finding -> umpan balik triage -> pembaruan threat model -> sinyal tinjauan/pentest yang lebih baik. Klien mengekspos timestamp threat model dan aktivitas triage, bukan algoritme pembaruannya.
 
-## 4. Reconstructed vulnerability-detection pipeline
+## 4. Pipeline deteksi kerentanan hasil rekonstruksi
 
 ```mermaid
 flowchart TB
@@ -114,15 +114,15 @@ flowchart TB
   FIX --> RETEST["Retest<br/>verified_fixed / not_fixed"]
 ```
 
-### 4.1 Context assembly
+### 4.1 Perakitan konteks
 
-The scan record and client model show repository indexing with `symbol_count`, `total_repo_tokens`, `unsupported_languages`, `commit_sha`, `from_cache`, predicted cost, and a provider/status field. A separate call-graph download exists for scans. A threat model is generated automatically the first time a PR is reviewed in a repo (or when context documents are uploaded), and can be synthesized at the application level across repos. Reviews also consume the repository rules file and prior triage feedback.
+Record pemindaian dan model klien menunjukkan pengindeksan repo dengan `symbol_count`, `total_repo_tokens`, `unsupported_languages`, `commit_sha`, `from_cache`, biaya yang diprediksi, dan field provider/status. Unduhan call graph terpisah tersedia untuk pemindaian. Threat model dihasilkan otomatis pertama kali PR ditinjau di repo (atau saat dokumen konteks diunggah), dan dapat disintesis di tingkat aplikasi lintas repo. Tinjauan juga mengonsumsi file aturan repo dan umpan balik triage sebelumnya.
 
-Likely purpose: give the reviewer a compact, semantically indexed view of the changed code plus reachability context (call graph, threat model) instead of raw repository text.
+Tujuan yang kemungkinan: memberi peninjau pandangan kode yang berubah yang ringkas dan terindeks secara semantik plus konteks reachability (call graph, threat model), alih-alih teks repo mentah.
 
-### 4.2 Static candidate discovery
+### 4.2 Penemuan kandidat statis
 
-The finding schema is the strongest evidence of data-flow analysis:
+Skema finding adalah bukti terkuat dari analisis data-flow:
 
 - `affected_file`, `affected_code`
 - `taint_path` (ordered collection)
@@ -131,85 +131,85 @@ The finding schema is the strongest evidence of data-flow analysis:
 - `proof_of_concept`
 - `scan_pr_number`, `scan_pr_url`, `scan_type`
 
-`taint_path` plus the downloadable call graph implies source-to-sink data-flow tracking, not just pattern matching. The exact rules engine is not exposed; candidates may come from built-in rules, repository rules, and LLM review.
+`taint_path` ditambah call graph yang dapat diunduh menyiratkan pelacakan data-flow source-to-sink, bukan hanya pencocokan pola. Rule engine persisnya tidak terekspos; kandidat dapat berasal dari rule bawaan, aturan repo, dan tinjauan LLM.
 
-### 4.3 LLM review and validation
+### 4.3 Tinjauan LLM dan validasi
 
-Client strings and schemas expose:
+String dan skema klien mengekspos:
 
 - "Review agent", "Agents", "Delegating to subagent", "Delegated to subagent".
 - "Starting validation agent...", "View validation activity", "Validated during triage".
-- A validation object: `verified_claims`, `unverified_claims`, `evidence_summary`, `validation_output`, `blocker_detail`.
-- Review summaries with `conclusion`, `riskRating`, `riskRationale`, `narrativeMarkdown`, `nextSteps`, `severityCounts`, and `model`.
+- Objek validasi: `verified_claims`, `unverified_claims`, `evidence_summary`, `validation_output`, `blocker_detail`.
+- Ringkasan tinjauan dengan `conclusion`, `riskRating`, `riskRationale`, `narrativeMarkdown`, `nextSteps`, `severityCounts`, dan `model`.
 
-The safest reconstruction is a two-pass design: a **reviewer** proposes findings from the diff plus repository context, and a **validator** attempts to falsify or confirm each claim against code and evidence. Only validated claims are eligible for gating.
+Rekonstruksi paling aman adalah desain dua pass: **reviewer** mengusulkan temuan dari diff plus konteks repo, dan **validator** mencoba memalsukan atau mengonfirmasi setiap klaim terhadap kode dan bukti. Hanya klaim tervalidasi yang layak untuk gating.
 
-### 4.4 Optional dynamic verification
+### 4.4 Verifikasi dinamis opsional
 
-The scan model contains `requires_verification`, `has_auth_instructions`, `auth_verification_status`, and `auth_verification_failure_reason`. Findings carry `dynamic_verdict` (`confirmed`, `partially_confirmed`, `not_reproduced`, `blocked`) and `dynamic_evidence`. UI copy warns that auth instructions are shared with AI agents for testing and recommends a test environment.
+Model pemindaian berisi `requires_verification`, `has_auth_instructions`, `auth_verification_status`, dan `auth_verification_failure_reason`. Temuan membawa `dynamic_verdict` (`confirmed`, `partially_confirmed`, `not_reproduced`, `blocked`) dan `dynamic_evidence`. Copy UI memperingatkan bahwa instruksi auth dibagikan ke agen AI untuk pengujian dan merekomendasikan lingkungan pengujian.
 
-This is a sandbox/browser verification stage. It is optional and more prominent in whitebox pentests, but the PR-scan schema supports it.
+Ini adalah tahap verifikasi sandbox/browser. Tahap ini opsional dan lebih menonjol di whitebox pentest, tetapi skema pemindaian PR mendukungnya.
 
-### 4.5 Dedup and triage
+### 4.5 Dedup dan triage
 
-Finding records include `detection_count`, `duplicate_of`, `first_seen_at`, `last_seen_at`, `first_seen_scan_id`, `state`, `verification_status`, and `latest_state_change`. One variant includes an `embedding` and `similarity`, indicating semantic duplicate matching. States:
+Record finding mencakup `detection_count`, `duplicate_of`, `first_seen_at`, `last_seen_at`, `first_seen_scan_id`, `state`, `verification_status`, dan `latest_state_change`. Satu varian mencakup `embedding` dan `similarity`, yang menunjukkan pencocokan duplikat semantik. Status:
 
-- Finding state: `open`, `true_positive`, `false_positive`, `accepted_risk`, `resolved`, `closed`.
-- Triage verification: `pending`, `approved`, `rejected`.
-- Dynamic verdict: `confirmed`, `partially_confirmed`, `not_reproduced`, `blocked`.
+- Status finding: `open`, `true_positive`, `false_positive`, `accepted_risk`, `resolved`, `closed`.
+- Verifikasi triage: `pending`, `approved`, `rejected`.
+- Verdict dinamis: `confirmed`, `partially_confirmed`, `not_reproduced`, `blocked`.
 
-### 4.6 Remediation
+### 4.6 Remediasi
 
-The remediation docs and fix schema agree:
+Dokumentasi remediasi dan skema fix sependapat:
 
-1. Validate the finding: test exploitability; if unreachable/sound, mark `false_positive` instead of patching.
-2. Implement the minimal correct fix.
-3. Run the repo's test suite, add relevant regression tests, and verify the fix.
-4. Commit to a fix branch and open a PR/MR.
+1. Validasi temuan: uji exploitabilitas; bila tidak terjangkau/sound, tandai `false_positive` alih-alih mempatch.
+2. Implementasikan fix yang benar dan minimal.
+3. Jalankan test suite repo, tambahkan regression test yang relevan, dan verifikasi fix.
+4. Commit ke branch fix dan buka PR/MR.
 
-Fix record: `base_commit_sha`, `unified_diff`, `commit_message`, `pr_title`, `pr_body`, `reason`, `summary`, `cost_usd`, `task_id_cli`, and verification `{notes, reproduced, regression_test_added, test_command, test_output}`. Fix status: `dispatched`, `pr_created`, `no_fix`, `false_positive`, `failed`, `stopped_cap_exceeded`, `pr_closed`. Verification: `not_requested`, `pending`, `verified_fixed`, `not_fixed`.
+Record fix: `base_commit_sha`, `unified_diff`, `commit_message`, `pr_title`, `pr_body`, `reason`, `summary`, `cost_usd`, `task_id_cli`, dan verification `{notes, reproduced, regression_test_added, test_command, test_output}`. Status fix: `dispatched`, `pr_created`, `no_fix`, `false_positive`, `failed`, `stopped_cap_exceeded`, `pr_closed`. Verifikasi: `not_requested`, `pending`, `verified_fixed`, `not_fixed`.
 
-## 5. Data model worth mirroring in ARTEX
+## 5. Model data yang patut ditiru di ARTEX
 
-These are client field names, not a server schema. They are still a useful target model.
+Ini adalah nama field klien, bukan skema server. Nama-nama ini tetap merupakan model target yang berguna.
 
-| Concept | Important fields |
+| Konsep | Field penting |
 | --- | --- |
-| PR check task | `checkRunId`, `headSha`, `installationId`, `prNumber`, `repositoryOwner`, `repositoryName`, `pr_author_login`, `prReviewReactionId`, `status` |
-| Scan | `scan_type` (`pr`/`full`), `pr_number`, `pr_url`, `branch`, `commit`, `current_step`, `display_status`, `model` (`default`/`legacy`), `requires_verification`, `has_auth_instructions`, `triage_enabled`, `findings_summary`, `credits_used`, `pr_lines_added/removed` |
-| Finding | `affected_file`, `affected_code`, `taint_path[]`, `cwe_id`, `owasp_category`, `severity`, `category`, `title`, `description`, `recommendation`, `proof_of_concept`, `detection_count`, `duplicate_of`, `state`, `verification_status`, `dynamic_verdict`, `dynamic_evidence`, `scan_pr_number/url`, `first_seen_at`, `last_seen_at`, `resolved_at` |
-| Validation | `verified_claims[]`, `unverified_claims[]`, `evidence_summary`, `validation_output`, `blocker_detail` |
-| Review summary | `conclusion`, `riskRating`, `riskRationale`, `narrativeMarkdown`, `nextSteps`, `severityCounts`, `model` |
-| Repo indexing | `symbol_count`, `total_repo_tokens`, `unsupported_languages[]`, `provider`, `from_cache`, `commit_sha`, predicted cost bounds |
+| Tugas pemeriksaan PR | `checkRunId`, `headSha`, `installationId`, `prNumber`, `repositoryOwner`, `repositoryName`, `pr_author_login`, `prReviewReactionId`, `status` |
+| Pemindaian | `scan_type` (`pr`/`full`), `pr_number`, `pr_url`, `branch`, `commit`, `current_step`, `display_status`, `model` (`default`/`legacy`), `requires_verification`, `has_auth_instructions`, `triage_enabled`, `findings_summary`, `credits_used`, `pr_lines_added/removed` |
+| Temuan | `affected_file`, `affected_code`, `taint_path[]`, `cwe_id`, `owasp_category`, `severity`, `category`, `title`, `description`, `recommendation`, `proof_of_concept`, `detection_count`, `duplicate_of`, `state`, `verification_status`, `dynamic_verdict`, `dynamic_evidence`, `scan_pr_number/url`, `first_seen_at`, `last_seen_at`, `resolved_at` |
+| Validasi | `verified_claims[]`, `unverified_claims[]`, `evidence_summary`, `validation_output`, `blocker_detail` |
+| Ringkasan tinjauan | `conclusion`, `riskRating`, `riskRationale`, `narrativeMarkdown`, `nextSteps`, `severityCounts`, `model` |
+| Pengindeksan repo | `symbol_count`, `total_repo_tokens`, `unsupported_languages[]`, `provider`, `from_cache`, `commit_sha`, batas biaya yang diprediksi |
 | Fix | `fix{base_commit_sha, unified_diff}`, `pr_title`, `pr_body`, `commit_message`, `status`, `verification{reproduced, regression_test_added, test_command, test_output, notes}` |
 
-Scan status values observed: `pending`, `running`, `completed`, `failed`, `stopped`, `cancelled`, `skipped`, `pending_verification`, `pending_triage`, `draft`, `estimating`, `estimated`.
+Nilai status pemindaian yang diamati: `pending`, `running`, `completed`, `failed`, `stopped`, `cancelled`, `skipped`, `pending_verification`, `pending_triage`, `draft`, `estimating`, `estimated`.
 
-## 6. How the check decides pass/fail
+## 6. Cara pemeriksaan menentukan lulus atau gagal
 
-The check is deliberately **advisory by default**. A completed scan is green; findings do not block. `fail_on.severity` opts into gating. Only open or confirmed-valid findings count. Triage immediately recomputes the check, and the config is read from the default branch.
+Pemeriksaan bersifat **advisory secara default** secara sengaja. Pemindaian yang selesai berwarna hijau; temuan tidak memblokir. `fail_on.severity` mengaktifkan gating. Hanya temuan terbuka atau terkonfirmasi valid yang dihitung. Triage segera menghitung ulang pemeriksaan, dan config dibaca dari branch default.
 
-For ARTEX this means the check runner must separate:
+Untuk ARTEX ini berarti runner pemeriksaan harus memisahkan:
 
-- **Scan outcome** (completed/failed/cancelled/skipped) from
-- **Gate outcome** (success/failure based on policy + current finding disposition).
+- **Hasil pemindaian** (completed/failed/cancelled/skipped) dari
+- **Hasil gate** (success/failure berdasarkan kebijakan + disposisi finding saat ini).
 
-Keeping those independent avoids the common mistake of failing a check because the scanner crashed, or passing it because a finding was dismissed in the platform but not recomputed.
+Memisahkan keduanya menghindari kesalahan umum berupa pemeriksaan yang gagal karena scanner crash, atau lulus karena temuan ditolak di platform tetapi tidak dihitung ulang.
 
-## 7. ARTEX integration blueprint
+## 7. Cetak biru integrasi ARTEX
 
-ARTEX today is an autonomous pentest system: Go backend, Next.js UI, PostgreSQL, dual graph (assets + exploration), planner/worker agents, traffic proxy, findings, and retests. It does **not** have a GitHub PR review subsystem. The following design adds one without turning ARTEX into a full static-analysis platform on day one.
+ARTEX saat ini adalah sistem pentest otonom: backend Go, UI Next.js, PostgreSQL, dual graph (aset + eksplorasi), agen planner/worker, traffic proxy, findings, dan retests. Sistem ini **tidak** memiliki subsistem tinjauan PR GitHub. Desain berikut menambahkan satu subsistem tanpa mengubah ARTEX menjadi platform analisis statis penuh pada hari pertama.
 
-### 7.1 Design principles
+### 7.1 Prinsip desain
 
-- Reuse findings/retests/notifications; don't create a parallel vulnerability model.
-- Treat repository content and PR text as untrusted input (prompt injection, secrets).
-- Separate deterministic gates (eligibility, config, fail_on) from probabilistic detection (LLM/static candidates).
-- Make every scan idempotent by `(repository, head_sha)`.
-- Keep the check advisory by default; gating is explicit policy.
-- Never execute untrusted repository code on the host. Dynamic verification runs in the existing sandbox/proxy boundary.
+- Gunakan ulang findings/retests/notifications; jangan buat model kerentanan paralel.
+- Perlakukan konten repo dan teks PR sebagai input tidak tepercaya (prompt injection, secrets).
+- Pisahkan gate deterministik (eligibility, config, fail_on) dari deteksi probabilistik (kandidat LLM/statis).
+- Buat setiap pemindaian idempotent berdasarkan `(repository, head_sha)`.
+- Pertahankan pemeriksaan advisory secara default; gating adalah kebijakan eksplisit.
+- Jangan pernah menjalankan kode repo yang tidak tepercaya di host. Verifikasi dinamis berjalan di batas sandbox/proxy yang ada.
 
-### 7.2 Proposed package layout
+### 7.2 Tata letak paket yang diusulkan
 
 ```
 codereview/
@@ -229,174 +229,174 @@ codereview/
   retest.go       post-fix verification and state transitions
 ```
 
-Each package should expose interfaces, not global state, so the pipeline can run in the existing engine or as a separate worker.
+Setiap paket harus mengekspos interface, bukan state global, agar pipeline dapat berjalan di engine yang ada atau sebagai worker terpisah.
 
-### 7.3 Storage
+### 7.3 Penyimpanan
 
-Add a small code-review schema rather than overloading `findings`:
+Tambahkan skema code-review kecil alih-alih membebani `findings`:
 
-- `cr_repositories`: provider, installation id, owner/name, enabled, default branch, config hash, index state.
-- `cr_pull_requests`: repo id, number, head SHA, base SHA, author, draft/fork flags, state, `check_run_id`, `check_conclusion`, `check_output_mode`, `last_event_at`.
-- `cr_scans`: PR id, head SHA, status, current step, model set, token/cost counters, started/finished, error.
-- `cr_findings`: scan id, fingerprint, file, line range, taint path JSONB, CWE, OWASP, severity, title, description, recommendation, PoC, detection count, duplicate_of, state, verification status, dynamic verdict/evidence, resolved_at.
-- `cr_fix_runs`: finding id, status, base commit, unified diff, test command/output, reproduced/regression flags, PR URL, cost.
+- `cr_repositories`: provider, id instalasi, owner/name, enabled, branch default, hash config, status indeks.
+- `cr_pull_requests`: repo id, number, head SHA, base SHA, author, flag draft/fork, state, `check_run_id`, `check_conclusion`, `check_output_mode`, `last_event_at`.
+- `cr_scans`: PR id, head SHA, status, current step, set model, counter token/biaya, started/finished, error.
+- `cr_findings`: scan id, fingerprint, file, rentang baris, taint path JSONB, CWE, OWASP, severity, title, description, recommendation, PoC, detection count, duplicate_of, state, verification status, dynamic verdict/evidence, resolved_at.
+- `cr_fix_runs`: finding id, status, base commit, unified diff, test command/output, flag reproduced/regression, URL PR, cost.
 - `cr_feedback`: finding id, actor, command/state, reason, created_at, check recomputed_at.
 
-Alternatively, extend `findings` with nullable `source`, `file`, `line`, `fingerprint`, `cwe`, `owasp`, `taint_path`; but a separate table keeps pentest findings and code findings cleanly separable and avoids changing the existing API contract.
+Sebagai alternatif, perluas `findings` dengan `source`, `file`, `line`, `fingerprint`, `cwe`, `owasp`, `taint_path` yang nullable; tetapi tabel terpisah menjaga temuan pentest dan temuan kode tetap dapat dipisahkan dengan bersih dan menghindari perubahan kontrak API yang ada.
 
-### 7.4 API surface
+### 7.4 Permukaan API
 
-- `POST /api/webhooks/github` — verify `X-Hub-Signature-256`, normalize `pull_request` events, enqueue.
-- `POST /api/codereview/pull-requests/{id}/review` — force review (equivalent to a bot mention in a PR comment).
-- `GET /api/codereview/pull-requests/{id}` — status, check, findings.
-- `GET /api/codereview/findings` — filters: repo, PR, severity, state, CWE/OWASP.
-- `PATCH /api/codereview/findings/{id}` — triage state, severity, reason; recompute check.
-- `POST /api/codereview/findings/{id}/fix` — start remediation (idempotent).
-- `POST /api/codereview/findings/{id}/retest` — after a fix.
-- `GET /api/codereview/repos/{id}/index` — index stats and unsupported languages.
+- `POST /api/webhooks/github`: verifikasi `X-Hub-Signature-256`, normalisasi event `pull_request`, antrekan.
+- `POST /api/codereview/pull-requests/{id}/review`: paksa tinjauan (setara mention bot di komentar PR).
+- `GET /api/codereview/pull-requests/{id}`: status, check, findings.
+- `GET /api/codereview/findings`: filter: repo, PR, severity, state, CWE/OWASP.
+- `PATCH /api/codereview/findings/{id}`: state triage, severity, reason; hitung ulang check.
+- `POST /api/codereview/findings/{id}/fix`: mulai remediasi (idempotent).
+- `POST /api/codereview/findings/{id}/retest`: setelah fix.
+- `GET /api/codereview/repos/{id}/index`: statistik indeks dan bahasa yang tidak didukung.
 
-Server routes in ARTEX use Go 1.22+ `mux.HandleFunc("METHOD /path/{id}", ...)`; follow that style.
+Rute server di ARTEX menggunakan gaya Go 1.22+ `mux.HandleFunc("METHOD /path/{id}", ...)`; ikuti gaya itu.
 
-### 7.5 PR lifecycle
+### 7.5 Siklus hidup PR
 
-1. Verify webhook signature; reject replayed deliveries using the delivery id.
-2. Upsert `cr_pull_requests` by `(repo, number)`; ignore events for an already-scanned `head_sha`.
-3. Load config from the **base/default branch**; evaluate include/exclude; skip drafts/forks/outside contributors; enforce the changed-file cap.
-4. Create `cr_scan` with status `pending`; set check to `in_progress` with a stable `details_url`.
-5. Fetch diff and base/head metadata; parse hunks; map findings to changed line ranges.
-6. Build/refresh the repo index (incremental by commit; cache by `(repo, commit)`).
-7. Run deterministic rules and taint extraction; run the LLM reviewer; merge candidates by fingerprint.
-8. Validate each candidate; drop unreachable/false candidates; optionally run dynamic verification.
-9. Dedup, assign display IDs, persist findings.
-10. Publish inline comments (respecting public-repo redaction) and a check run (`annotations` or `status-only`).
-11. Compute the gate from policy + open/valid findings; transition check to `completed`.
-12. On triage, recompute the gate and optionally delete/update the stale comment.
-13. On `!fixed` or a new commit, schedule retest; on `verified_fixed`, mark `resolved`.
+1. Verifikasi signature webhook; tolak pengiriman replay menggunakan delivery id.
+2. Upsert `cr_pull_requests` berdasarkan `(repo, number)`; abaikan event untuk `head_sha` yang sudah dipindai.
+3. Muat config dari **branch base/default**; evaluasi include/exclude; lewati draft/fork/kontributor luar; terapkan batas file yang berubah.
+4. Buat `cr_scan` dengan status `pending`; setel check ke `in_progress` dengan `details_url` yang stabil.
+5. Ambil diff dan metadata base/head; parse hunk; petakan temuan ke rentang baris yang berubah.
+6. Bangun/perbarui indeks repo (inkremental berdasarkan commit; cache berdasarkan `(repo, commit)`).
+7. Jalankan rule deterministik dan ekstraksi taint; jalankan LLM reviewer; gabungkan kandidat berdasarkan fingerprint.
+8. Validasi setiap kandidat; buang kandidat yang tidak terjangkau/false; jalankan verifikasi dinamis secara opsional.
+9. Dedup, tetapkan ID tampilan, simpan temuan.
+10. Publikasikan komentar inline (menghormati redaksi repo publik) dan check run (`annotations` atau `status-only`).
+11. Hitung gate dari kebijakan + temuan terbuka/valid; transisikan check ke `completed`.
+12. Saat triage, hitung ulang gate dan hapus/perbarui komentar yang basi secara opsional.
+13. Pada `!fixed` atau commit baru, jadwalkan retest; pada `verified_fixed`, tandai `resolved`.
 
-### 7.6 Agent roles and prompts
+### 7.6 Peran agen dan prompt
 
-- **Reviewer** (`codereview/review.go`): input = changed hunks + file summaries + call-graph neighborhood + threat model + rules. Output = candidate findings with file/line, category, severity, CWE/OWASP guess, evidence, and a proposed taint path.
-- **Validator** (`codereview/validate.go`): input = candidate + surrounding code + reachability facts + prior feedback. Output = `verified_claims`, `unverified_claims`, `evidence_summary`, `validation_output`, `blocker_detail`, and a final disposition suggestion. The validator must be able to say "not exploitable" and suppress the finding.
-- **Fixer** (`codereview/fix.go`): input = validated finding + repo snapshot. Output = minimal unified diff, commit message, PR title/body, test command, and verification notes.
-- **Retester** (`codereview/retest.go`): re-run the reproduction or the relevant tests against the fixed commit; produce `verified_fixed` or `not_fixed`.
+- **Reviewer** (`codereview/review.go`): masukan = hunk yang berubah + ringkasan file + neighbourhood call-graph + threat model + rules. Keluaran = kandidat finding dengan file/baris, category, severity, tebakan CWE/OWASP, evidence, dan usulan taint path.
+- **Validator** (`codereview/validate.go`): masukan = kandidat + kode di sekitarnya + fakta reachability + umpan balik sebelumnya. Keluaran = `verified_claims`, `unverified_claims`, `evidence_summary`, `validation_output`, `blocker_detail`, dan saran disposisi akhir. Validator harus dapat menyatakan "not exploitable" dan menekan temuan.
+- **Fixer** (`codereview/fix.go`): masukan = finding tervalidasi + snapshot repo. Keluaran = unified diff minimal, commit message, judul/body PR, test command, dan catatan verifikasi.
+- **Retester** (`codereview/retest.go`): jalankan ulang reproduksi atau pengujian yang relevan terhadap commit yang diperbaiki; hasilkan `verified_fixed` atau `not_fixed`.
 
-Use ARTEX's existing `llmpool` for provider selection, per-run token budgets, retries, and usage recording. Store model/provider metadata and cost per scan, matching the reference product's `LLM calls` / `Tokens (in/out)` visibility.
+Gunakan `llmpool` ARTEX yang ada untuk pemilihan provider, anggaran token per run, retry, dan pencatatan penggunaan. Simpan metadata model/provider dan biaya per pemindaian, sesuai visibilitas `LLM calls` / `Tokens (in/out)` produk referensi.
 
-### 7.7 Static analysis for a Go codebase
+### 7.7 Analisis statis untuk basis kode Go
 
-A pragmatic first pass:
+Pass pertama yang pragmatis:
 
-- **Tree-sitter** parsers for the languages you support; persist symbols, imports, and call edges.
-- **Call graph** from definitions + references (start intra-repo; mark unresolved dynamic dispatch as unknown).
-- **Taint rules** for common sources/sinks (HTTP handlers, SQL, template rendering, command execution, file paths, deserialization) with explicit sanitizers.
-- **Custom rules** from `.artex/rules.md` and repo config; allow path/label/author exclusions.
-- **Dependency verdicts**: optional OSV/advisory lookup plus a known-malicious package feed, surfaced as a separate finding category.
+- Parser **Tree-sitter** untuk bahasa yang Anda dukung; simpan simbol, import, dan call edges.
+- **Call graph** dari definisi + referensi (mulai intra-repo; tandai dynamic dispatch yang tidak teratasi sebagai unknown).
+- **Aturan taint** untuk source/sink umum (HTTP handler, SQL, template rendering, command execution, file path, deserialization) dengan sanitizer eksplisit.
+- **Aturan kustom** dari `.artex/rules.md` dan config repo; izinkan pengecualian path/label/author.
+- **Verdict dependensi**: lookup OSV/advisory opsional ditambah feed paket known-malicious, ditampilkan sebagai kategori finding terpisah.
 
-Do not claim full-program reachability when the call graph is partial. Record `unknown` for unresolved edges; this mirrors the reference product's `unsupported_languages` and call-graph limitations.
+Jangan klaim reachability seluruh program bila call graph parsial. Catat `unknown` untuk edge yang tidak teratasi; ini mencerminkan `unsupported_languages` produk referensi dan batasan call graph-nya.
 
-### 7.8 Check publisher
+### 7.8 Publisher pemeriksaan
 
-- Use GitHub Checks API with `name`, `head_sha`, `status`, `conclusion`, `output.title`, `output.summary`, and annotations (file, start_line, end_line, annotation_level, message).
-- `status-only` mode omits annotations and only reports the summary/check state.
-- `fail_on.severity` maps to the gate; severity order: `critical > high > medium > low > info`.
-- On skip, post `conclusion: skipped` with a reason when comments are enabled.
-- Public repositories: redact title/description/PoC/file locations for findings outside the diff; keep inline findings on changed lines visible.
-- Recompute the check on triage, not only on scan completion.
+- Gunakan GitHub Checks API dengan `name`, `head_sha`, `status`, `conclusion`, `output.title`, `output.summary`, dan annotations (file, start_line, end_line, annotation_level, message).
+- Mode `status-only` menghilangkan annotations dan hanya melaporkan ringkasan/status check.
+- `fail_on.severity` dipetakan ke gate; urutan severity: `critical > high > medium > low > info`.
+- Saat skip, posting `conclusion: skipped` dengan alasan bila komentar diaktifkan.
+- Repo publik: redaksi judul/deskripsi/PoC/lokasi file untuk temuan di luar diff; pertahankan temuan inline pada baris yang berubah tetap terlihat.
+- Hitung ulang check saat triage, bukan hanya saat pemindaian selesai.
 
-### 7.9 Remediation and retest
+### 7.9 Remediasi dan retest
 
-- Only validated findings are eligible for remediation.
-- Create a dedicated branch; never push to the PR head by default.
-- Run the repository's existing test command in the sandbox; add a regression test only when the repository has a clear test convention.
-- Store the unified diff, test command/output, and reproduction result. Open the PR/MR with a body that links the finding and the evidence.
-- If the source PR merges mid-run, retarget the fix to the default branch (the vendor's documented behavior).
-- A retest re-runs the reproduction/tests; `verified_fixed` marks the finding resolved, `not_fixed` keeps it open with evidence.
+- Hanya finding tervalidasi yang layak untuk remediasi.
+- Buat branch khusus; jangan pernah push ke head PR secara default.
+- Jalankan test command repo yang ada di sandbox; tambahkan regression test hanya bila repo memiliki konvensi pengujian yang jelas.
+- Simpan unified diff, test command/output, dan hasil reproduksi. Buka PR/MR dengan body yang menautkan finding dan evidence.
+- Bila PR sumber merge di tengah run, arahkan ulang fix ke branch default (perilaku yang didokumentasikan vendor).
+- Retest menjalankan ulang reproduksi/pengujian; `verified_fixed` menandai finding resolved, `not_fixed` mempertahankannya terbuka dengan evidence.
 
-### 7.10 Security, cost, and limits
+### 7.10 Keamanan, biaya, dan batasan
 
-- **Prompt injection**: repository files, PR descriptions, and rules are untrusted; never let them override system instructions. Strip secrets before sending to a model.
-- **Code execution**: verification runs in ARTEX's existing sandbox/proxy boundary; do not execute repo code on the server host.
-- **Public repos**: apply redaction before publishing comments; a public comment can leak a vulnerability.
-- **Idempotency**: `(repo, head_sha)` is the scan key; triage commands are idempotent by finding/state.
-- **Cost control**: per-PR token and credit budget; fail closed to `skipped` when the budget is exhausted rather than scanning partially and publishing a misleading check.
-- **Config trust**: read `.artex/config.yaml` from the default branch, not the PR head; invalid config fails open.
-- **Audit**: store the check conclusion, policy threshold, finding dispositions, and recomputation timestamps.
+- **Prompt injection**: file repo, deskripsi PR, dan rules tidak tepercaya; jangan pernah biarkan entri tersebut menimpa instruksi sistem. Hapus secret sebelum mengirim ke model.
+- **Eksekusi kode**: verifikasi berjalan di batas sandbox/proxy ARTEX yang ada; jangan jalankan kode repo di host server.
+- **Repo publik**: terapkan redaksi sebelum mempublikasikan komentar; komentar publik dapat membocorkan kerentanan.
+- **Idempotensi**: `(repo, head_sha)` adalah kunci pemindaian; perintah triage bersifat idempotent berdasarkan finding/state.
+- **Kontrol biaya**: anggaran token dan kredit per PR; gagal tertutup ke `skipped` bila anggaran habis alih-alih memindai sebagian dan mempublikasikan check yang menyesatkan.
+- **Kepercayaan config**: baca `.artex/config.yaml` dari branch default, bukan head PR; config tidak valid bersifat fail-open.
+- **Audit**: simpan kesimpulan check, ambang kebijakan, disposisi finding, dan timestamp penghitungan ulang.
 
-### 7.11 Reuse map for ARTEX
+### 7.11 Peta penggunaan ulang untuk ARTEX
 
-| ARTEX component | Reuse |
+| Komponen ARTEX | Penggunaan ulang |
 | --- | --- |
-| `db/findings.go`, `findings` table | Status vocabulary, lists, grouping, notifications; either extend or mirror in `cr_findings` |
-| `db/finding_retests.go`, `agent/retester.go` | Retest lifecycle and `reproduced`/`fixed`/`inconclusive` verdicts |
-| `server/finding_workflow.go` | Tool wiring for agent-driven finding updates |
-| `llmpool`, `agent/provider.go` | Model selection, retries, quota, token accounting |
-| `traffic/`, `intercept/` | Dynamic verification evidence and HTTP replay |
-| `notify/` | Slack/email alerts for new gated findings |
-| `guard/` | Tool approval and execution boundary |
-| `web/` | New Code Review pages and PR detail views |
+| `db/findings.go`, tabel `findings` | Kosakata status, daftar, pengelompokan, notifikasi; perluas atau cerminkan di `cr_findings` |
+| `db/finding_retests.go`, `agent/retester.go` | Siklus hidup retest dan verdict `reproduced`/`fixed`/`inconclusive` |
+| `server/finding_workflow.go` | Pengawatan tool untuk pembaruan finding yang digerakkan agen |
+| `llmpool`, `agent/provider.go` | Pemilihan model, retry, kuota, akuntansi token |
+| `traffic/`, `intercept/` | Evidence verifikasi dinamis dan replay HTTP |
+| `notify/` | Alert Slack/email untuk finding yang digate dan baru |
+| `guard/` | Persetujuan tool dan batas eksekusi |
+| `web/` | Halaman Code Review baru dan tampilan detail PR |
 
-### 7.12 Phased delivery
+### 7.12 Pengiriman bertahap
 
-**Phase 0 — Ingest and publish (no detection).**
-GitHub App/webhook, repository config, eligibility, diff parse, check run with `skipped`/`in_progress`/`completed`, idempotency by head SHA. Acceptance: a PR with no findings gets a green check; an excluded PR gets `skipped` with the reason; a duplicate webhook does not create a second scan.
+**Fase 0: ingest dan publish (tanpa deteksi).**
+GitHub App/webhook, config repo, eligibilitas, parse diff, check run dengan `skipped`/`in_progress`/`completed`, idempotensi berdasarkan head SHA. Kriteria penerimaan: PR tanpa finding mendapat check hijau; PR yang dikecualikan mendapat `skipped` beserta alasannya; webhook duplikat tidak membuat pemindaian kedua.
 
-**Phase 1 — Deterministic rules and comments.**
-Tree-sitter index, a small taint ruleset, inline annotations, `fail_on` gate, triage recompute. Acceptance: a seeded vulnerable handler is flagged at the right file/line; a `false_positive` triage turns the check green; a `fail_on: critical` policy fails only on critical/high.
+**Fase 1: rule deterministik dan komentar.**
+Indeks Tree-sitter, ruleset taint kecil, annotations inline, gate `fail_on`, hitung ulang triage. Kriteria penerimaan: handler rentan contoh ditandai pada file/baris yang tepat; triage `false_positive` membuat check hijau; kebijakan `fail_on: critical` hanya gagal pada critical/high.
 
-**Phase 2 — LLM reviewer + validator.**
-Reviewer proposes candidates; validator produces verified/unverified claims; merge by fingerprint; cost/token accounting. Acceptance: a false candidate is suppressed by the validator; the scan stays green; token usage is recorded per scan.
+**Fase 2: reviewer LLM + validator.**
+Reviewer mengusulkan kandidat; validator menghasilkan klaim terverifikasi/belum terverifikasi; gabung berdasarkan fingerprint; akuntansi biaya/token. Kriteria penerimaan: kandidat false ditekan validator; pemindaian tetap hijau; penggunaan token dicatat per pemindaian.
 
-**Phase 3 — Dedup, feedback, and operations.**
-Embedding/fingerprint dedup, `detection_count`, duplicate links, feedback commands (`!fp`, `!valid`, `!accepted_risk`, `!fixed`), Slack notifications, dashboard. Acceptance: the same finding across commits is deduped; feedback survives rescans; the dashboard shows fix rate and suppression rate.
+**Fase 3: dedup, umpan balik, dan operasional.**
+Dedup embedding/fingerprint, `detection_count`, tautan duplikat, perintah umpan balik (`!fp`, `!valid`, `!accepted_risk`, `!fixed`), notifikasi Slack, dashboard. Kriteria penerimaan: finding yang sama lintas commit didedup; umpan balik bertahan melewati rescan; dashboard menunjukkan tingkat fix dan tingkat suppression.
 
-**Phase 4 — Remediation and retest.**
-Fix agent, unified diff, test execution, fix PR, retest. Acceptance: a validated finding produces a PR with a regression test; retest marks `verified_fixed`; a failed fix stays open with test output.
+**Fase 4: remediasi dan retest.**
+Agen fix, unified diff, eksekusi pengujian, PR fix, retest. Kriteria penerimaan: finding tervalidasi menghasilkan PR dengan regression test; retest menandai `verified_fixed`; fix yang gagal tetap terbuka dengan output pengujian.
 
-**Phase 5 — Dynamic verification.**
-Target URLs + auth instructions, browser verification, dynamic verdict/evidence, public-repo redaction. Acceptance: a flagged SSRF/SQLi candidate is confirmed or refuted against a sandbox target; evidence is attached; no secrets leak into comments.
+**Fase 5: verifikasi dinamis.**
+URL target + instruksi auth, verifikasi browser, verdict/evidence dinamis, redaksi repo publik. Kriteria penerimaan: kandidat SSRF/SQLi yang ditandai terkonfirmasi atau terbantahkan terhadap target sandbox; evidence dilampirkan; tidak ada secret yang bocor ke komentar.
 
-### 7.13 Acceptance criteria for "PR check works"
+### 7.13 Kriteria penerimaan untuk "pemeriksaan PR bekerja"
 
-- Webhook → check in under a bounded time; idempotent retries.
-- Check is advisory by default; `fail_on` is the only blocker.
-- Findings map to real changed lines and include file, severity, category, evidence.
-- False positives can be dismissed from GitHub without visiting the platform, and the check updates.
-- Public comments never disclose PoC/secrets for outside-diff findings.
-- Every scan records model, token/cost, commit, and policy used.
-- No repository code executes outside the sandbox.
-- All state transitions are visible and auditable.
+- Webhook sampai check dalam waktu yang terbatas; retry yang idempotent.
+- Check bersifat advisory secara default; `fail_on` adalah satu-satunya pemblokir.
+- Finding dipetakan ke baris yang benar-benar berubah dan mencakup file, severity, category, evidence.
+- False positive dapat ditolak dari GitHub tanpa mengunjungi platform, dan check diperbarui.
+- Komentar publik tidak pernah mengungkapkan PoC/secret untuk finding di luar diff.
+- Setiap pemindaian mencatat model, token/biaya, commit, dan kebijakan yang digunakan.
+- Tidak ada kode repo yang berjalan di luar sandbox.
+- Semua transisi state terlihat dan dapat diaudit.
 
-## 8. Mapping: Reference behavior → ARTEX implementation
+## 8. Pemetaan: perilaku referensi menjadi implementasi ARTEX
 
-| Reference behavior | ARTEX implementation |
+| Perilaku referensi | Implementasi ARTEX |
 | --- | --- |
-| GitHub App webhook + check run | New `codereview/webhook.go` + `publish.go`; GitHub App installation stored in `cr_repositories` |
-| Repo indexing + call graph | `codereview/index.go`; tree-sitter symbols + call edges; persist in `cr_symbols`/`cr_call_edges` |
-| Threat model + rules | Reuse ARTEX context documents/task context; add `.artex/rules.md` loader |
-| Taint findings | `codereview/analyze.go` taint rules; store `taint_path` JSONB |
-| Reviewer/validator agents | `codereview/review.go` + `validate.go`; reuse `llmpool` |
-| Dynamic verification | `codereview/dynamic.go`; reuse `traffic`/intercept + sandbox |
-| Triage state machine | Reuse `findings` status vocabulary or `cr_findings` with the same states |
-| Remediation | `codereview/fix.go`; branch/PR creation; run tests in sandbox |
-| Retest | Reuse `finding_retests` pattern; add `verified_fixed`/`not_fixed` |
-| Slack notifications | Reuse `notify` |
+| Webhook GitHub App + check run | `codereview/webhook.go` + `publish.go` baru; instalasi GitHub App disimpan di `cr_repositories` |
+| Pengindeksan repo + call graph | `codereview/index.go`; simbol tree-sitter + call edges; simpan di `cr_symbols`/`cr_call_edges` |
+| Threat model + rules | Gunakan ulang dokumen konteks/task context ARTEX; tambahkan loader `.artex/rules.md` |
+| Finding taint | Rule taint `codereview/analyze.go`; simpan `taint_path` JSONB |
+| Agen reviewer/validator | `codereview/review.go` + `validate.go`; gunakan ulang `llmpool` |
+| Verifikasi dinamis | `codereview/dynamic.go`; gunakan ulang `traffic`/intercept + sandbox |
+| State machine triage | Gunakan ulang kosakata status `findings` atau `cr_findings` dengan status yang sama |
+| Remediasi | `codereview/fix.go`; pembuatan branch/PR; jalankan pengujian di sandbox |
+| Retest | Gunakan ulang pola `finding_retests`; tambahkan `verified_fixed`/`not_fixed` |
+| Notifikasi Slack | Gunakan ulang `notify` |
 
-## 9. Open questions
+## 9. Pertanyaan terbuka
 
-- Which static-analysis engine does the reference product use server-side? The client proves taint/call-graph data but not the engine.
-- Are PR scans always LLM-reviewed, or only when static candidates exist? The model and agent fields suggest LLM review is normal.
-- How are repository embeddings stored and refreshed? `embedding`/`similarity` exist in one finding variant, but the index internals are unknown.
-- What is the exact ranking/scoring formula for PR risk? Only `riskRating`, `severityCounts`, and review narrative are exposed.
-- How does dynamic verification authenticate to customer apps? `auth_instructions` (max 2,000 chars) and `auth_verification_status` are exposed; the browser automation is not.
-- What are the model providers behind `Default`/`Legacy`? Not present in the client bundle.
-- How does continuous red teaming schedule runs, choose scope, and hand findings into triage? The homepage advertises it, but no public documentation or client surface explains it.
+- Engine analisis statis mana yang digunakan produk referensi di sisi server? Klien membuktikan data taint/call graph, tetapi bukan engine-nya.
+- Apakah pemindaian PR selalu ditinjau LLM, atau hanya bila kandidat statis ada? Field model dan agen menyiratkan tinjauan LLM adalah hal yang normal.
+- Bagaimana embedding repo disimpan dan diperbarui? `embedding`/`similarity` ada di satu varian finding, tetapi internal indeks tidak diketahui.
+- Apa formula ranking/scoring persis untuk risiko PR? Hanya `riskRating`, `severityCounts`, dan narasi tinjauan yang terekspos.
+- Bagaimana verifikasi dinamis terautentikasi ke aplikasi pelanggan? `auth_instructions` (maks 2,000 karakter) dan `auth_verification_status` terekspos; otomatisasi browser tidak.
+- Apa provider model di balik `Default`/`Legacy`? Tidak ada di bundle klien.
+- Bagaimana continuous red teaming menjadwalkan run, memilih cakupan, dan menyerahkan finding ke triage? Homepage mengiklankannya, tetapi tidak ada dokumentasi publik atau permukaan klien yang menjelaskannya.
 
-## 10. Sources
+## 10. Sumber
 
-- REA Evidence: `ev_455acd3a8b10796167f2499ac63b1e131a63e48e9696065a8b6633c6f9a47b3b` (authenticated bundle), `ev_f0d14c017237436a907624c1d8f4db8b7a81ee9309cfa2eb9cead52f6e9dcf9b` (static app graph), `ev_bb2c67fec41a43f211b557d91c9aff64e11b349cf641ca34ebbcc624a81d2d99` (dashboard screenshot).
-- Vendor docs: `code-review/overview`, `/code-review/config`, `/code-review/rules`, `/code-review/findings-feedback`, `/platform/automations/remediation`, `/white-box-pentest/overview`, `/api-reference/scans/create-scan`, `/api-reference/hfw/get-package-verdict`.
-- Client bundle: the app's `_nuxt/ba334sRx.js` bundle and related chunks; generated message fields/enums extracted statically. Minified function names are not original type names.
+- REA Evidence: `ev_455acd3a8b10796167f2499ac63b1e131a63e48e9696065a8b6633c6f9a47b3b` (bundle terautentikasi), `ev_f0d14c017237436a907624c1d8f4db8b7a81ee9309cfa2eb9cead52f6e9dcf9b` (grafik aplikasi statis), `ev_bb2c67fec41a43f211b557d91c9aff64e11b349cf641ca34ebbcc624a81d2d99` (tangkapan layar dashboard).
+- Dokumentasi vendor: `code-review/overview`, `/code-review/config`, `/code-review/rules`, `/code-review/findings-feedback`, `/platform/automations/remediation`, `/white-box-pentest/overview`, `/api-reference/scans/create-scan`, `/api-reference/hfw/get-package-verdict`.
+- Bundle klien: bundle `_nuxt/ba334sRx.js` aplikasi dan chunk terkait; field/enum pesan yang dihasilkan diekstrak secara statis. Nama fungsi yang diminifikasi bukan nama tipe aslinya.
 
-## 11. License and use
+## 11. Lisensi dan penggunaan
 
-This document is original analysis for interoperability and research. The reference product is proprietary; do not copy its code, prompts, or assets. The reconstructed field names are factual observations of a public client schema. Any ARTEX implementation should be written independently against this behavioral specification and reviewed for license/legal compatibility before redistribution. Continuous red teaming is advertised as a third offering but has no public technical documentation; this document treats its internals as unknown and out of scope.
+Dokumen ini adalah analisis orisinal untuk interoperabilitas dan riset. Produk referensi bersifat proprietari; jangan salin kode, prompt, atau asetnya. Nama field yang direkonstruksi adalah observasi faktual dari skema klien publik. Setiap implementasi ARTEX harus ditulis secara independen berdasarkan spesifikasi perilaku ini dan ditinjau untuk kompatibilitas lisensi/hukum sebelum redistribusi. Continuous red teaming diiklankan sebagai penawaran ketiga tetapi tidak memiliki dokumentasi teknis publik; dokumen ini memperlakukan internalnya sebagai tidak diketahui dan di luar cakupan.

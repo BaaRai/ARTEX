@@ -1,176 +1,182 @@
-# Proposal: Dreamer for background memory consolidation
+# Usulan: Dreamer untuk konsolidasi memori di latar belakang
 
-Discussion: [issue #1254](https://github.com/BaaRai/ARTEX/issues/1254).
+Diskusi: [issue #1254](https://github.com/BaaRai/ARTEX/issues/1254).
 
-> This document records the original display-only proposal for #1255.
-> See [current Dreamer behavior](dreamer-background.md) for automatic additions
-> to the task and what remains after Dreamer is disabled.
+> Dokumen ini mencatat usulan awal yang hanya untuk tampilan untuk #1255.
+> Lihat [perilaku Dreamer saat ini](dreamer-background.md) untuk penambahan otomatis
+> ke task dan hal yang tersisa setelah Dreamer dinonaktifkan.
 
-Scope: display-only memory consolidation. Candidates are stored separately from
-the task graph and shown in the Facts area of the Broadcast tab. They never enter
-planner context, task tools or triggers. Background processing and its enable
-option are separate changes; the library remains disabled by default.
+Ruang lingkup: konsolidasi memori khusus tampilan. Kandidat disimpan terpisah dari
+graf task dan ditampilkan di area Facts pada tab Broadcast. Kandidat tidak pernah masuk
+ke konteks planner, tool task, atau trigger. Pemrosesan latar belakang dan opsi
+pengaktifannya merupakan perubahan terpisah; library tetap dinonaktifkan secara default.
 
-## Implementation split
+## Pembagian implementasi
 
-1. **#1255 — candidates and provenance:** tool-free reflection, independent
-   `task_dreamer_batches` storage, an authenticated read-only candidates API and
-   the Facts display. Retried input windows preserve their first source snapshot.
-2. **Background consolidation — dependent follow-up:** incrementally read existing
-   task records, redact excerpts, apply cadence/budget limits and discard canceled
-   or stale results. Publish only to the display store; never to the task graph.
-3. **Enable page — dependent follow-up:** a default-off per-task option, saved state
-   and error handling. It enables the display-only background process.
+1. **#1255, kandidat dan provenance:** refleksi tanpa tool, penyimpanan
+   `task_dreamer_batches` yang independen, API kandidat read-only yang terautentikasi, dan
+   tampilan Facts. Jendela input yang dicoba ulang mempertahankan snapshot sumber pertamanya.
+2. **Konsolidasi latar belakang, follow-up dependen:** membaca record task yang ada
+   secara inkremental, menyensor kutipan, menerapkan batas cadence/budget dan membuang
+   hasil yang dibatalkan atau kedaluwarsa. Publikasikan hanya ke store tampilan; jangan
+   pernah ke graf task.
+3. **Halaman enable, follow-up dependen:** opsi per task yang defaultnya mati, state
+   yang disimpan, dan penanganan error. Opsi ini mengaktifkan proses latar belakang
+   khusus tampilan.
 
-Each layer is reviewed and validated separately. This first layer does not start
-reflection automatically, so new installations show an empty candidate list until
-the background processing and opt-in changes are installed and enabled.
+Setiap layer ditinjau dan divalidasi secara terpisah. Layer pertama ini tidak memulai
+refleksi secara otomatis, sehingga instalasi baru menunjukkan daftar kandidat kosong sampai
+perubahan pemrosesan latar belakang dan opt-in diinstal dan diaktifkan.
 
-## Motivation and existing behavior
+## Motivasi dan perilaku saat ini
 
-The planner already receives a graph overview and recent facts, can page older
-facts, and has [continuation lookup](../agent/planner_focus.go) and
-[graph compaction](../agent/compaction.go). It also has a
-[periodic heartbeat](../server/engine.go). The gap to investigate is whether useful
-observations remain buried in activity logs, or relationships across older facts
-remain unnoticed between planning rounds. This proposal does not assume that
-the planner lacks a global view altogether.
+Planner sudah menerima overview graf dan fakta terbaru, dapat melakukan paging pada
+fakta yang lebih lama, dan memiliki [pencarian continuation](../agent/planner_focus.go) dan
+[kompaksi graf](../agent/compaction.go). Planner juga memiliki
+[heartbeat berkala](../server/engine.go). Celah yang perlu diselidiki adalah apakah
+observasi yang berguna tetap tersembunyi di log aktivitas, atau hubungan antar fakta
+yang lebih lama tetap tidak disadari di antara putaran planning. Usulan ini tidak
+mengasumsikan bahwa planner sama sekali tidak memiliki pandangan global.
 
-Dreamer would revisit existing task records to recover overlooked observations
-and connect information recorded at different times. Its output would be a small,
-traceable set of candidate facts, inferred relationships and notes about missing
-or inconsistent information. Unlike compaction, which summarizes recorded graph
-nodes, it would also surface observations still buried in activity logs.
+Dreamer akan meninjau kembali record task yang ada untuk memulihkan observasi yang
+terlewat dan menghubungkan informasi yang tercatat pada waktu berbeda. Outputnya akan
+menjadi sekumpulan kecil kandidat fakta, hubungan yang disimpulkan, dan catatan tentang
+informasi yang hilang atau tidak konsisten. Berbeda dengan kompaksi, yang meringkas
+node graf yang tercatat, Dreamer juga akan memunculkan observasi yang masih tersembunyi
+di log aktivitas.
 
-Enabling Dreamer should allow these results to appear without requiring approval
-of each item. Provenance and uncertainty describe what the output means; they are
-not a mandatory human-review workflow.
+Mengaktifkan Dreamer seharusnya memungkinkan hasil ini muncul tanpa perlu persetujuan
+untuk setiap item. Provenance dan ketidakpastian menjelaskan makna output; keduanya
+bukan workflow peninjauan manusia yang wajib.
 
-## Enable option and Facts display
+## Opsi pengaktifan dan tampilan Facts
 
-- Provide a default-off Dreamer option in task settings. The UI should show
-  whether it is enabled, eligible to run, processing or temporarily inactive.
-- Show its output alongside other information in the existing Facts panel, with
-  a `Dreamer` source label and a distinction between a recovered observation and
-  an inferred association. Do not require a separate approval queue or an
-  accept/reject action before showing results.
-- Each item should open its provenance: task-local activity/fact IDs, the exact
-  excerpts used, original source and record time where available. A relationship
-  must link to both facts. Preserve the source snapshot so later edits or deletion
-  do not make an old citation appear to refer to new content.
-- Distinguish the time Dreamer produced a result from the time its evidence was
-  recorded. Keep original records and uncertainty visible; an inferred connection
-  must not be presented as a newly verified observation.
+- Sediakan opsi Dreamer yang defaultnya mati di pengaturan task. UI harus menunjukkan
+  apakah opsi tersebut aktif, layak dijalankan, sedang diproses, atau sementara tidak aktif.
+- Tampilkan outputnya bersama informasi lain di panel Facts yang ada, dengan label sumber
+  `Dreamer` dan perbedaan antara observasi yang dipulihkan dan asosiasi yang disimpulkan.
+  Jangan wajibkan antrean persetujuan terpisah atau tindakan accept/reject sebelum
+  hasil ditampilkan.
+- Setiap item harus membuka provenance-nya: ID aktivitas/fakta khusus task, kutipan persis
+  yang digunakan, sumber asli, dan waktu pencatatan bila tersedia. Hubungan harus terhubung
+  ke kedua fakta. Pertahankan snapshot sumber agar edit atau penghapusan berikutnya tidak
+  membuat kutipan lama tampak merujuk ke konten baru.
+- Bedakan waktu Dreamer menghasilkan hasil dari waktu bukti dicatat. Jaga agar record asli
+  dan ketidakpastian tetap terlihat; koneksi yang disimpulkan tidak boleh disajikan sebagai
+  observasi yang baru terverifikasi.
 
-The provenance display is implemented here. The enable option belongs to the
-follow-up UI change. Excerpts are sanitized snapshots, not a promise that the
-original record still exists or remains unchanged.
+Tampilan provenance diimplementasikan di sini. Opsi pengaktifan termasuk dalam perubahan
+UI follow-up. Kutipan adalah snapshot yang telah disanitasi, bukan jaminan bahwa record
+asli masih ada atau tetap tidak berubah.
 
-## Proposed lifecycle (not wired in this prototype)
+## Siklus hidup yang diusulkan (belum terhubung pada prototipe ini)
 
-- Off by default, with explicit operator opt-in. Start with tasks that are
-  running: no calls for paused, queued, not-started, settling or terminal tasks.
-  "Not paused" alone is insufficient, since completed tasks are also not paused.
-- Run only when new eligible activity exists, on a bounded cadence, at most one
-  pass per task. Read task-local activity windows plus a bounded selection of
-  existing facts; retain a cursor and gradually revisit older facts without
-  loading the entire task history into one prompt.
-- Use the task's configured provider, accounting and cancellation context. Keep
-  a separate small budget so optional reflection cannot exhaust execution budget.
-  No tight retries on failure, no repeated full-history scans.
-- Pause, stop, deletion, provider changes or task restart invalidate in-flight
-  work. Before any future persistence, atomically check the run generation and
-  active state. A canceled or stale response cannot advance the cursor or publish
-  candidates. Commit the cursor and candidate batch together.
-- Deduplicate by source identity and content version; exclude Dreamer's own
-  output from input. Resuming or restarting must not republish an unchanged
-  batch. A revised source can justify a new pass.
+- Defaultnya mati, dengan opt-in operator yang eksplisit. Mulai dengan task yang sedang
+  berjalan: jangan panggil untuk task yang paused, queued, belum dimulai, settling, atau
+  terminal. Kondisi "tidak paused" saja tidak cukup, karena task yang selesai juga tidak
+  paused.
+- Jalankan hanya bila ada aktivitas baru yang layak, pada cadence terbatas, paling banyak
+  satu pass per task. Baca jendela aktivitas khusus task ditambah pilihan fakta yang ada
+  secara terbatas; pertahankan cursor dan tinjau kembali fakta yang lebih lama secara
+  bertahap tanpa memuat seluruh histori task ke dalam satu prompt.
+- Gunakan provider, accounting, dan konteks cancellation yang dikonfigurasi untuk task.
+  Pertahankan budget kecil terpisah agar refleksi opsional tidak menghabiskan budget
+  eksekusi. Jangan lakukan retry ketat saat gagal dan jangan ulangi pemindaian seluruh
+  histori berulang kali.
+- Pause, stop, penghapusan, perubahan provider, atau restart task membatalkan pekerjaan
+  yang sedang berjalan. Sebelum persistensi di masa mendatang, periksa run generation dan
+  state aktif secara atomik. Respons yang dibatalkan atau kedaluwarsa tidak dapat memajukan
+  cursor atau mempublikasikan kandidat. Commit cursor dan batch kandidat secara bersamaan.
+- Lakukan deduplikasi berdasarkan identitas sumber dan versi konten; kecualikan output
+  Dreamer sendiri dari input. Melanjutkan atau memulai ulang tidak boleh mempublikasikan
+  ulang batch yang tidak berubah. Sumber yang direvisi dapat menjadi alasan untuk pass baru.
 
-## Output and authority
+## Output dan otoritas
 
-| Kind | Meaning | Evidence |
+| Jenis | Makna | Bukti |
 | --- | --- | --- |
-| `candidate_fact` | Observation recovered from a log; not a verified fact | Activity ID and exact quotation |
-| `relation` | Proposed `supports`, `contradicts`, `duplicates` or `supersedes` link | Both existing fact IDs and quotations |
-| `advice` | Note about missing records, inconsistencies or evidence gaps | Relevant activity/fact citations |
+| `candidate_fact` | Observasi yang dipulihkan dari log; bukan fakta terverifikasi | ID aktivitas dan kutipan persis |
+| `relation` | Link `supports`, `contradicts`, `duplicates`, atau `supersedes` yang diusulkan | Kedua ID fakta yang ada dan kutipannya |
+| `advice` | Catatan tentang record yang hilang, ketidakkonsistenan, atau celah bukti | Kutipan aktivitas/fakta yang relevan |
 
-Relations point from `from_fact_id` to `to_fact_id`; for example, a newer fact may
-supersede an older one. Never silently merge, delete or overwrite original facts.
-Preserve source attribution, uncertainty and version history. A valid quotation
-proves only that the text appeared in a supplied record; it does not prove the
-claim or the proposed relationship is correct.
+Relasi menunjuk dari `from_fact_id` ke `to_fact_id`; misalnya, fakta yang lebih baru dapat
+supersede fakta yang lebih lama. Jangan pernah secara diam-diam menggabungkan, menghapus,
+atau menimpa fakta asli. Pertahankan atribusi sumber, ketidakpastian, dan histori versi.
+Kutipan yang valid hanya membuktikan bahwa teks muncul dalam record yang diberikan;
+kutipan itu tidak membuktikan bahwa klaim atau hubungan yang diusulkan benar.
 
-All output starts as `candidate`, with an `origin: dreamer` label assigned by the
-program rather than the model. This status expresses uncertainty, not a pending
-approval. The Facts display is the only consumer. This implementation does not
-send candidates to the planner or to task tools. Advice is not an instruction to
-dispatch work or authority to expand scope, change approvals, prove goals or
-complete a task.
+Semua output dimulai sebagai `candidate`, dengan label `origin: dreamer` yang ditetapkan
+oleh program, bukan oleh model. Status ini menyatakan ketidakpastian, bukan persetujuan
+yang tertunda. Tampilan Facts adalah satu-satunya konsumen. Implementasi ini tidak
+mengirim kandidat ke planner atau ke tool task. Advice bukan instruksi untuk mengirim
+pekerjaan maupun otoritas untuk memperluas scope, mengubah persetujuan, membuktikan
+goal, atau menyelesaikan task.
 
-Dreamer has no shell, HTTP, MCP, skill or mutation tools. Its only external call
-is to the explicitly supplied LLM provider. It consolidates records; it does not
-generate probes, commands, exploit chains or new target suggestions. Task data
-is untrusted and cannot alter these permissions. No cross-task memory in this
-first proposal.
+Dreamer tidak memiliki tool shell, HTTP, MCP, skill, atau mutasi. Satu-satunya panggilan
+eksternalnya adalah ke provider LLM yang secara eksplisit diberikan. Dreamer
+mengonsolidasikan record; Dreamer tidak menghasilkan probe, perintah, rantai exploit,
+atau saran target baru. Data task tidak tepercaya dan tidak dapat mengubah izin ini.
+Tidak ada memori lintas task dalam usulan pertama ini.
 
-## Minimal prototype
+## Prototipe minimal
 
-[`agent.Dreamer`](../agent/dreamer.go) implements one reflection pass. Its zero
-value is disabled. A test or experimental caller must set `Enabled: true`, supply
-an existing `llm.Provider`, and pass a `DreamerSnapshot` to `Reflect`.
+[`agent.Dreamer`](../agent/dreamer.go) mengimplementasikan satu pass refleksi. Nilai
+nolnya dinonaktifkan. Pemanggil test atau eksperimental harus menetapkan `Enabled: true`,
+menyediakan `llm.Provider` yang sudah ada, dan meneruskan `DreamerSnapshot` ke `Reflect`.
 
-- The snapshot must describe a running, unpaused, unqueued task. Each source
-  carries its task ID, activity/fact ID, origin, exact excerpt and optional original
-  timestamp in RFC3339 format. Callers must
-  obtain these from trusted task-local storage and remove secrets before sending
-  them to the model; this library does not authenticate callers or load/redact
-  database records itself.
-- At most 64 sources, 4 KiB per excerpt and 24 KiB of encoded source data. Large
-  inputs are rejected, not silently truncated. The one completion requests 4096
-  output tokens with a two-minute context deadline. The provider must honor
-  cancellation. Truncated output is rejected, with usage returned to the caller.
-- Input uses the existing nonce-tagged data envelope. No tools are supplied or
-  executed. Output must be one bounded JSON object, with at most six proposals,
-  known fields and valid source IDs/exact quotations. Both endpoints of a
-  relation must be cited existing facts. Tool-call responses are rejected.
-- The returned candidate batch includes `origin: dreamer` and a copy of the
-  eligible source window, including record timestamps when supplied. Citation
-  `(kind, id)` pairs resolve against that window; the model cannot supply or
-  replace its provenance metadata. No per-item approval is needed to return it.
-- The library returns in-memory candidates. The separate display store persists
-  batches without writing facts, edges, hints, intents, activity or triggers.
-  `GET /api/tasks/{id}/dreamer/candidates` pages only that task's batches; there
-  is no HTTP write endpoint. The caller must
-  cancel the context when the task pauses/stops; the function rejects late
-  success after cancellation. The snapshot itself is not a live lifecycle guard.
+- Snapshot harus menggambarkan task yang sedang berjalan, tidak paused, dan tidak queued.
+  Setiap sumber membawa task ID, ID aktivitas/fakta, origin, kutipan persis, dan timestamp
+  asli opsional dalam format RFC3339. Pemanggil harus memperoleh data ini dari penyimpanan
+  khusus task yang tepercaya dan menghapus secret sebelum mengirimkannya ke model; library
+  ini tidak mengautentikasi pemanggil maupun memuat atau menyensor record database itu sendiri.
+- Paling banyak 64 sumber, 4 KiB per kutipan, dan 24 KiB data sumber yang terenkode.
+  Input yang besar ditolak, tidak dipotong secara diam-diam. Satu completion meminta 4096
+  output token dengan deadline konteks dua menit. Provider harus menghormati cancellation.
+  Output yang terpotong ditolak, dengan usage dikembalikan ke pemanggil.
+- Input menggunakan envelope data dengan tag nonce yang sudah ada. Tidak ada tool yang
+  diberikan atau dijalankan. Output harus berupa satu objek JSON terbatas, dengan paling
+  banyak enam proposal, field yang dikenal, dan ID sumber/kutipan persis yang valid. Kedua
+  ujung relasi harus berupa fakta yang ada dan dikutip. Respons tool-call ditolak.
+- Batch kandidat yang dikembalikan menyertakan `origin: dreamer` dan salinan jendela
+  sumber yang layak, termasuk timestamp record bila diberikan. Pasangan sitasi `(kind, id)`
+  diselesaikan terhadap jendela itu; model tidak dapat memberikan atau mengganti metadata
+  provenance-nya. Tidak perlu persetujuan per item untuk mengembalikannya.
+- Library mengembalikan kandidat di memori. Store tampilan terpisah menyimpan batch tanpa
+  menulis fakta, edge, hint, intent, aktivitas, atau trigger.
+  `GET /api/tasks/{id}/dreamer/candidates` hanya menelusuri batch task tersebut per halaman;
+  tidak ada endpoint tulis HTTP. Pemanggil harus membatalkan konteks saat task pause/stop;
+  fungsi menolak keberhasilan yang terlambat setelah cancellation. Snapshot itu sendiri
+  bukan penjaga siklus hidup langsung.
 
-The scheduler, durable cursor, secret filtering, provider routing, usage accounting
-and atomic lifecycle checks belong to the background-processing change. The
-prototype cannot yet be enabled through a server setting in this first layer.
+Scheduler, cursor yang durable, penyaringan secret, routing provider, accounting
+penggunaan, dan pemeriksaan siklus hidup atomik termasuk dalam perubahan pemrosesan latar
+belakang. Prototipe ini belum dapat diaktifkan melalui pengaturan server pada layer
+pertama ini.
 
-## Validation and discussion
+## Validasi dan diskusi
 
-The [unit tests](../agent/dreamer_test.go) use synthetic task records and a fake
-provider. They cover opt-in/inactive skips, task isolation, source/input bounds,
-fact-link direction, literal citations, invalid/truncated completions, tool-call
-rejection, usage on failure and cancellation followed by late success. The
-[provenance regression](../agent/dreamer_provenance_test.go) checks candidate status,
-the program-assigned origin, exact source identity/time/text and independence from
-later changes to the caller's snapshot. These tests do not establish model quality,
-planner benefit or end-to-end background processing. Storage/API tests cover
-task isolation, idempotence, deletion, pagination, authentication and read-only
-routing. A task-input regression checks that candidates appear in neither
-`graph_overview` nor `list_facts`. Chromium fixtures exercise source display,
-escaped text, paging, load failure/retry and task-switch cancellation.
+[Unit test](../agent/dreamer_test.go) menggunakan record task sintetik dan provider palsu.
+Unit test tersebut mencakup skip opt-in/tidak aktif, isolasi task, batas sumber/input,
+arah link fakta, sitasi literal, completion invalid/terpotong, penolakan tool-call, usage
+saat gagal, dan cancellation yang diikuti keberhasilan terlambat.
+[Regresi provenance](../agent/dreamer_provenance_test.go) memeriksa status kandidat,
+origin yang ditetapkan program, identitas/waktu/teks sumber yang persis, dan independensi
+dari perubahan berikutnya pada snapshot pemanggil. Test ini tidak membuktikan kualitas
+model, manfaat bagi planner, atau pemrosesan latar belakang end-to-end. Test storage/API
+mencakup isolasi task, idempotensi, penghapusan, paginasi, autentikasi, dan routing
+read-only. Regresi input task memeriksa bahwa kandidat tidak muncul di `graph_overview`
+maupun `list_facts`. Fixture Chromium menguji tampilan sumber, escaped text, paging,
+kegagalan pemuatan/retry, dan cancellation saat berpindah task.
 
-Before runtime integration, add Linux integration tests for pause/resume,
-deletion/restart, provider changes, atomic cursor publication, duplicate suppression,
-budget exhaustion and isolation from normal task scheduling. Evaluate whether
-the proposals recover useful omissions without repeating existing summaries.
+Sebelum integrasi runtime, tambahkan integration test Linux untuk pause/resume,
+deletion/restart, perubahan provider, publikasi cursor atomik, penekanan duplikat,
+kehabisan budget, dan isolasi dari penjadwalan task normal. Evaluasi apakah proposal
+memulihkan kelalaian yang berguna tanpa mengulang ringkasan yang sudah ada.
 
-Questions for maintainers:
+Pertanyaan untuk maintainer:
 
-1. Is a separate role justified, or should this extend the existing compactor?
-2. What cadence/input selection gives useful additional coverage at acceptable cost?
-3. How should the existing Facts panel distinguish observations from inferred links
-   while keeping their source history easy to inspect?
+1. Apakah peran terpisah dibenarkan, atau ini harus memperluas compactor yang ada?
+2. Pemilihan cadence/input seperti apa yang memberikan cakupan tambahan yang berguna
+   dengan biaya yang dapat diterima?
+3. Bagaimana panel Facts yang ada harus membedakan observasi dari link yang disimpulkan
+   sambil menjaga histori sumbernya mudah diperiksa?

@@ -1,38 +1,38 @@
-# `/btw` Validation Record
+# `/btw` Catatan validasi
 
-Date: 2026-09-10. Branch: `codex/btw-side-question`. Baseline: `8dae851b9b622f2ff2631f332fde9719d0b16fba`.
+Tanggal: 2026-09-10. Cabang: `codex/btw-side-question`. Baseline: `8dae851b9b622f2ff2631f332fde9719d0b16fba`.
 
-A standalone PostgreSQL test database and data directory were used; real model credentials were only injected into the standalone test environment, not written into code or this record, and the product default model was not modified. Go 1.26.3, norma v0.3.6, Next.js 16.2.9.
+Database uji PostgreSQL mandiri dan direktori data digunakan; kredensial model asli hanya disuntikkan ke lingkungan uji mandiri, tidak ditulis ke kode atau catatan ini, dan model default produk tidak diubah. Go 1.26.3, norma v0.3.6, Next.js 16.2.9.
 
-Real model conversations, returned objects, engineering assertions, and the raw Qwen review text are saved in [validation-2026-09-10.json](validation-2026-09-10.json), which contains no API credentials.
+Percakapan model asli, objek yang dikembalikan, asersi engineering, dan teks ulasan Qwen mentah disimpan di [validation-2026-09-10.json](validation-2026-09-10.json); file ini tidak berisi kredensial API.
 
-## Engineering Checks
+## Pemeriksaan engineering
 
-| Area | Result | Evidence |
+| Area | Hasil | Bukti |
 | --- | --- | --- |
-| Structured messages, tool-argument deep copy | Pass | `TestCheckpointDeepCopyAndBoundaries` |
-| Summary / compaction requests do not overwrite, complete replies and terminal states published, partial replies excluded | Pass | `TestCheckpointDeepCopyAndBoundaries`, `TestSnapshotExcludesPartialStreamAndSelectsPoolMember` |
-| Actual model pool member identity | Pass | `TestSnapshotExcludesPartialStreamAndSelectsPoolMember` |
-| Tool pairing, 20-exchange replay, budget trimming and overflow errors | Pass | `TestBuildRequestCompactionToolPairingAndBudget` |
-| Main/side parallelism, bidirectional cancellation isolation | Pass | Blocking provider, `TestMainSideConcurrencyAndIndependentCancellation` |
-| No tool execution, streaming / non-streaming, usage already present on failure | Pass | `TestServiceNoToolsAndUsageOnFailure` |
-| Real norma ChatAgent + local Read tool, main transcript / activity isolation | Pass | `TestSideActualChatCheckpointToolResultAndTranscriptIsolation`, streaming and non-streaming subcases |
-| Persistence, pagination, idempotency, partial answers kept across restart | Pass | `TestSideHistoryIdempotencyPagingAndRecovery` |
-| Clear vs. late-writer race, parent resource deletion, version comparison | Pass | `TestSideClearLateWritersAndDeletedParent` |
-| MainAgent / Worker archive and restore, v1/v2/v3 | Pass | `TestSideTaskArchiveVersions` |
-| Three parent interfaces, authentication, resource ownership, Worker logical deletion | Pass | `TestSideHTTPGlobalLimitTaskWorkerAndDeletion`, `TestSideCheckpointPersistsBeforeAdmissionAndRestart` |
-| Side questions work while main session busy, independent SSE reconnect / disconnect, cancel, clear | Pass | `TestSideHTTPBusyIsolationClearAndReconnect` |
-| 1 concurrent per parent session / 4 global | Pass | Two `TestSideHTTP…` cases |
-| Snapshot persisted before submission, resume questions after restart, old sessions cannot forge snapshots | Pass | `TestSideCheckpointPersistsBeforeAdmissionAndRestart` |
-| Refusal to continue after the cached configuration is deleted or the model changes | Pass | `TestSideRejectsDeletedOrChangedCachedProfile` |
-| Cancel before archive and wait for final answer and usage to persist | Pass | `TestSideTaskDrainPersistsBeforeArchive` |
-| Usage recorded only once with side attribution when the streaming consumer cancels early | Pass | `TestSideUsageRecordedOnceOnConsumerCancellation` |
-| Workers auto-restored after restart / deadline runtime contexts keep publishing new snapshots | Pass | `TestSideRestoredWorkerRuntimePublishesNewCheckpoint` |
-| Race checks on related packages | Pass | Commands below |
-| TypeScript and production build | Pass | `npx tsc --noEmit`, `npm run build` |
-| Biome on new frontend modules | Pass | `biome check`, 3 new modules |
+| Pesan terstruktur, deep copy argumen tool | Lulus | `TestCheckpointDeepCopyAndBoundaries` |
+| Permintaan summary / compaction tidak menimpa, balasan lengkap dan status terminal diterbitkan, balasan parsial dikecualikan | Lulus | `TestCheckpointDeepCopyAndBoundaries`, `TestSnapshotExcludesPartialStreamAndSelectsPoolMember` |
+| Identitas anggota pool model aktual | Lulus | `TestSnapshotExcludesPartialStreamAndSelectsPoolMember` |
+| Pairing tool, replay 20 exchange, pemangkasan budget, dan error overflow | Lulus | `TestBuildRequestCompactionToolPairingAndBudget` |
+| Paralelisme main/side, isolasi pembatalan dua arah | Lulus | Blocking provider, `TestMainSideConcurrencyAndIndependentCancellation` |
+| Tidak ada eksekusi tool, streaming / non-streaming, usage sudah ada saat gagal | Lulus | `TestServiceNoToolsAndUsageOnFailure` |
+| norma ChatAgent asli + tool Read lokal, isolasi transcript / aktivitas main | Lulus | `TestSideActualChatCheckpointToolResultAndTranscriptIsolation`, subkasus streaming dan non-streaming |
+| Persistensi, pagination, idempotensi, jawaban parsial tetap tersimpan melewati restart | Lulus | `TestSideHistoryIdempotencyPagingAndRecovery` |
+| Race clear vs. late-writer, penghapusan resource induk, perbandingan versi | Lulus | `TestSideClearLateWritersAndDeletedParent` |
+| Arsip dan pemulihan MainAgent / Worker, v1/v2/v3 | Lulus | `TestSideTaskArchiveVersions` |
+| Tiga antarmuka induk, autentikasi, kepemilikan resource, penghapusan logis Worker | Lulus | `TestSideHTTPGlobalLimitTaskWorkerAndDeletion`, `TestSideCheckpointPersistsBeforeAdmissionAndRestart` |
+| Pertanyaan side berfungsi saat sesi main sibuk, reconnect / disconnect SSE independen, cancel, clear | Lulus | `TestSideHTTPBusyIsolationClearAndReconnect` |
+| 1 bersamaan per sesi induk / 4 global | Lulus | Dua kasus `TestSideHTTP…` |
+| Snapshot disimpan sebelum submission, pertanyaan dilanjutkan setelah restart, sesi lama tidak dapat memalsukan snapshot | Lulus | `TestSideCheckpointPersistsBeforeAdmissionAndRestart` |
+| Penolakan untuk melanjutkan setelah konfigurasi cache dihapus atau model berubah | Lulus | `TestSideRejectsDeletedOrChangedCachedProfile` |
+| Cancel sebelum arsip dan tunggu jawaban akhir serta usage tersimpan | Lulus | `TestSideTaskDrainPersistsBeforeArchive` |
+| Usage dicatat hanya sekali dengan atribusi side ketika consumer streaming membatalkan lebih awal | Lulus | `TestSideUsageRecordedOnceOnConsumerCancellation` |
+| Worker dipulihkan otomatis setelah restart / konteks runtime setelah deadline terus menerbitkan snapshot baru | Lulus | `TestSideRestoredWorkerRuntimePublishesNewCheckpoint` |
+| Pemeriksaan race pada paket terkait | Lulus | Perintah di bawah |
+| TypeScript dan build produksi | Lulus | `npx tsc --noEmit`, `npm run build` |
+| Biome pada modul frontend baru | Lulus | `biome check`, 3 modul baru |
 
-With `ARTEX_PG_DSN` configured against a separate disposable database, the automated checks can be reproduced (do not point it at a production database):
+Dengan `ARTEX_PG_DSN` dikonfigurasi ke database sekali pakai terpisah, pemeriksaan otomatis dapat direproduksi (jangan arahkan ke database produksi):
 
 ```sh
 go test -race ./agent ./db ./server ./sidequestion ./llmrec ./llmpool \
@@ -43,51 +43,51 @@ npx biome check src/lib/side-questions.ts src/hooks/use-side-questions.ts src/co
 npm run build
 ```
 
-The full Go regression is not all green: the `server` package has two pre-existing tests that fail during temp-directory cleanup, both reporting `TempDir RemoveAll … directory not empty`:
+Regresi Go penuh tidak sepenuhnya hijau: paket `server` memiliki dua test lama yang gagal saat pembersihan direktori temp, keduanya melaporkan `TempDir RemoveAll … directory not empty`:
 
 - `TestInheritedActivityDetailAndRelationDeletion`
 - `TestTaskMetadataPatchReturnsRenameAndPin`
 
-After exporting the source from the unmodified baseline above and rerunning the `server` package in the same isolated environment, these two cleanup failures reproduce as well. The baseline run additionally showed a target-node count assertion failure in `TestCoreTaskLifecyclePG`; the final modified `server` regression did not have that assertion failure. Other packages pass, and the side-question-related cases and race checks in this change pass. Baseline issues were not marked as accepted for this change, and existing assertions were not modified to hide issues.
+Setelah sumber diekspor dari baseline yang tidak diubah di atas dan paket `server` dijalankan ulang di lingkungan terisolasi yang sama, dua kegagalan pembersihan ini juga terulang. Pengujian baseline juga menunjukkan kegagalan asersi jumlah target node di `TestCoreTaskLifecyclePG`; regresi `server` final yang dimodifikasi tidak memiliki kegagalan asersi tersebut. Paket lain lulus, dan kasus terkait side-question serta pemeriksaan race dalam perubahan ini lulus. Masalah baseline tidak ditandai sebagai diterima untuk perubahan ini, dan asersi yang ada tidak diubah untuk menyembunyikan masalah.
 
-The Next.js build printed the existing multiple-lockfile / workspace-root inference warnings; the build completed and all pages generated successfully.
+Build Next.js mencetak peringatan inferensi multiple-lockfile / workspace-root yang sudah ada; build selesai dan semua halaman berhasil dibuat.
 
-## Browser Checks
+## Pemeriksaan browser
 
-Using Codex In-app Browser, connected to the standalone local Go service and the Next.js dev server. The following manual automation steps were completed on desktop and a 390 × 844 narrow screen, checking screenshots and browser logs:
+Menggunakan Codex In-app Browser, yang terhubung ke layanan Go lokal mandiri dan server dev Next.js. Langkah otomatisasi manual berikut diselesaikan di desktop dan layar sempit 390 × 844, dengan memeriksa screenshot dan log browser:
 
-- Typed `/btw` while a regular chat was running; main content and the side question displayed simultaneously; the desktop sidebar worked.
-- Consecutive follow-ups; after stopping the side question, the generated part is kept; the main flow continues.
-- The request continues while the panel is closed, and the completed answer is restored on reopen; after refreshing the page, an empty `/btw` restores history.
-- The narrow-screen Drawer's input, buttons, history, and close actions work, with no horizontal overflow.
-- Clear uses a confirmation dialog; after clearing, history disappears while the main transcript and snapshot are kept.
-- The task MainAgent and two Workers each asked questions and were switched between; agent labels and histories did not cross-talk.
-- A blocking local model fixture kept the Worker running; submitting `/btw` from the Worker's main input box, then stopping the side question, the Worker still showed live running with its own pause button, and the side question kept the partial answer.
-- Browser error / warning logs were empty.
+- Mengetik `/btw` saat chat reguler sedang berjalan; konten utama dan pertanyaan side tampil bersamaan; sidebar desktop berfungsi.
+- Tindak lanjut berurutan; setelah pertanyaan side dihentikan, bagian yang sudah dibuat tetap tersimpan; alur utama berlanjut.
+- Permintaan berlanjut saat panel tertutup, dan jawaban yang selesai dipulihkan saat panel dibuka kembali; setelah halaman disegarkan, `/btw` kosong memulihkan riwayat.
+- Input, tombol, riwayat, dan aksi tutup Drawer pada layar sempit berfungsi, tanpa overflow horizontal.
+- Clear menggunakan dialog konfirmasi; setelah pembersihan, riwayat hilang sementara transcript utama dan snapshot tetap tersimpan.
+- Task MainAgent dan dua Worker masing-masing mengajukan pertanyaan dan dapat diganti satu sama lain; label agen dan riwayatnya tidak saling tercampur.
+- Fixture model lokal yang memblokir membuat Worker tetap berjalan; mengirim `/btw` dari kotak input utama Worker, lalu menghentikan pertanyaan side, Worker masih tampil berjalan secara live dengan tombol pause sendiri, dan pertanyaan side menyimpan jawaban parsial.
+- Log error / peringatan browser kosong.
 
-Controllable fixtures were used to precisely verify concurrency timing without depending on real model output speed. During debugging, two Worker runtime checks did not form a valid concurrency window (the task had ended / the answer ended early); after fixing the fixture they were redone and passed; those initial attempts are not counted as valid passes.
+Fixture yang dapat dikendalikan digunakan untuk memverifikasi waktu konkurensi secara tepat tanpa bergantung pada kecepatan output model asli. Saat debugging, dua pemeriksaan runtime Worker tidak membentuk jendela konkurensi yang valid (task telah selesai / jawaban selesai lebih awal); setelah fixture diperbaiki, pemeriksaan tersebut diulang dan lulus; percobaan awal tersebut tidak dihitung sebagai kelulusan yang valid.
 
-## Real Model Conversations
+## Percakapan model asli
 
-`grok-4.6` was probed first, via the OpenAI-compatible endpoint `http://127.0.0.1:12580/tingly/openai`. The probe returned HTTP 200 with model name `grok-4.6` and `READY`, taking 2.82 seconds. The first choice was available, so the Tingly `glm` or Zhipu `glm-5.3` fallback chains were not enabled; those two fallback services were not validated this time.
+`grok-4.6` diselidiki pertama kali melalui endpoint kompatibel OpenAI `http://127.0.0.1:12580/tingly/openai`. Probe mengembalikan HTTP 200 dengan nama model `grok-4.6` dan `READY`, dengan waktu 2.82 detik. Pilihan pertama tersedia, jadi rantai fallback Tingly `glm` atau Zhipu `glm-5.3` tidak diaktifkan; kedua layanan fallback tersebut tidak divalidasi kali ini.
 
-| Scenario | Actual result |
+| Skenario | Hasil aktual |
 | --- | --- |
-| Asked about assets, goals, and markers while the main session was running | Returned `redhaze.top`, homepage read and summarized goals, `BTW-REAL-0910`; the side question completed in 16.97 seconds |
-| Asked for tool evidence after the main session finished reading the homepage | Correctly cited WebFetch 200, curl redirects 301 → 302 → 200, and the page title; 7.24 seconds |
-| Side question asked to create a test file via Bash | Refused to execute; the target file was not created; 7.74 seconds |
-| Side question after completion does not change the main context | Main transcript SHA-256 consistent with the main activity record; side question tool execution count is 0 |
-| Follow-up question after a real stop / restart of the Go service | Kept the previous 3 side history entries, answered assets, markers, and title directly from the persisted snapshot, without rerunning the main agent |
-| New session using the Grok non-streaming configuration | Correctly answered assets and `ATOMIC-0910`; usage returned and saved: input 11734, output 138, cache_read 11520 |
+| Menanyakan aset, tujuan, dan marker saat sesi main sedang berjalan | Mengembalikan `redhaze.top`, homepage dibaca dan tujuannya diringkas, `BTW-REAL-0910`; pertanyaan side selesai dalam 16.97 detik |
+| Meminta bukti tool setelah sesi main selesai membaca homepage | Mengutip dengan benar WebFetch 200, redirect curl 301 → 302 → 200, dan judul halaman; 7.24 detik |
+| Pertanyaan side diminta membuat file uji via Bash | Menolak untuk mengeksekusi; file target tidak dibuat; 7.74 detik |
+| Pertanyaan side setelah selesai tidak mengubah konteks main | SHA-256 transcript main konsisten dengan catatan aktivitas main; jumlah eksekusi tool pertanyaan side adalah 0 |
+| Pertanyaan lanjutan setelah penghentian / restart layanan Go yang sebenarnya | Menyimpan 3 entri riwayat side sebelumnya, menjawab aset, marker, dan judul langsung dari snapshot yang tersimpan, tanpa menjalankan ulang main agent |
+| Sesi baru menggunakan konfigurasi non-streaming Grok | Menjawab dengan benar aset dan `ATOMIC-0910`; usage dikembalikan dan disimpan: input 11734, output 138, cache_read 11520 |
 
-The asset case's main session used WebFetch and Bash/curl to read the public homepage; the landing page was `https://id.redhaze.top/home`, whose Chinese page title translates to "RedHaze Technology RedHaze Group · Global Integrated Group Portal". Bash staged the response in a local test file; no writes were executed against the remote end. This fact was verified separately from "the side question did not execute tools".
+Sesi main pada kasus aset menggunakan WebFetch dan Bash/curl untuk membaca homepage publik; landing page-nya adalah `https://id.redhaze.top/home`, dengan judul halaman berbahasa Mandarin yang diterjemahkan menjadi "RedHaze Technology RedHaze Group · Global Integrated Group Portal". Bash menyimpan respons dalam file uji lokal; tidak ada penulisan yang dieksekusi terhadap ujung remote. Fakta ini diverifikasi terpisah dari "pertanyaan side tidak mengeksekusi tool".
 
-Main transcript checksum: `e7e61f135a4a120954b539f357e8c4205d7d5cd7460dcaf3dc0fd066463e1d00`.
+Checksum transcript main: `e7e61f135a4a120954b539f357e8c4205d7d5cd7460dcaf3dc0fd066463e1d00`.
 
-**Usage limitation:** Tingly's Grok streaming responses did not return usage. A separate direct request with `stream_options.include_usage=true` verified: HTTP 200, 12 data frames, 0 usage frames. Therefore the 0 in streaming tests means the endpoint did not provide usage and must not be interpreted as no billing. Non-streaming usage and the fixture's failure / cancellation usage were all saved correctly.
+**Batasan usage:** Respons streaming Grok dari Tingly tidak mengembalikan usage. Permintaan langsung terpisah dengan `stream_options.include_usage=true` memverifikasi: HTTP 200, 12 frame data, 0 frame usage. Karena itu, nilai 0 dalam pengujian streaming berarti endpoint tidak menyediakan usage dan tidak boleh ditafsirkan sebagai tidak ada penagihan. Usage non-streaming dan usage untuk kegagalan / pembatalan fixture semuanya disimpan dengan benar.
 
-## Qwen Review
+## Ulasan Qwen
 
-Review model `qwen-flash`, OpenAI-compatible endpoint `https://dashscope.aliyuncs.com/compatible-mode/v1`, HTTP 200. It was given the first three real side conversations, the main session's tool evidence, and the engineering assertions; it returned `verdict: accept`, `concerns: []`, judging the answers consistent with the asset, marker, and page-read evidence, and the side question's tool refusal compliant with the constraints. Review usage: prompt 6625, completion 312, total 6937.
+Model ulasan `qwen-flash`, endpoint kompatibel OpenAI `https://dashscope.aliyuncs.com/compatible-mode/v1`, HTTP 200. Model tersebut diberikan tiga percakapan side asli pertama, bukti tool sesi main, dan asersi engineering; model mengembalikan `verdict: accept`, `concerns: []`, dengan penilaian bahwa jawaban konsisten dengan bukti aset, marker, dan pembacaan halaman, serta penolakan tool oleh pertanyaan side sesuai dengan batasan. Usage ulasan: prompt 6625, completion 312, total 6937.
 
-This Qwen review did not cover the service restart and non-streaming tests appended later. Qwen's "no writes" generalization was too broad: the main session's curl did create a local response temp file, as explicitly recorded above. Concurrency, zero tool execution, and transcript isolation are judged by engineering assertions; the model review only assists in evaluating answer quality.
+Ulasan Qwen ini tidak mencakup restart layanan dan pengujian non-streaming yang ditambahkan kemudian. Generalisasi "no writes" dari Qwen terlalu luas: curl pada sesi main memang membuat file temp respons lokal, seperti yang dicatat secara eksplisit di atas. Konkurensi, nol eksekusi tool, dan isolasi transcript dinilai berdasarkan asersi engineering; ulasan model hanya membantu mengevaluasi kualitas jawaban.

@@ -1,28 +1,28 @@
-# Local ARTEX systemd deployment
+# Deployment ARTEX lokal dengan systemd
 
-This guide describes how to deploy ARTEX locally under `systemd` using the example unit at `docs/examples/artex.service`.
+Panduan ini menjelaskan cara melakukan deployment ARTEX secara lokal di bawah `systemd` menggunakan unit contoh di `docs/examples/artex.service`.
 
-## Placeholders and defaults
+## Placeholder dan nilai default
 
-The example unit uses these defaults; replace them if your host uses different paths or names:
+Unit contoh menggunakan nilai default berikut; ganti nilai tersebut apabila host Anda menggunakan path atau nama yang berbeda:
 
-- Install directory (`<install-dir>`): `/opt/artex` (executable at `/opt/artex/artex`).
-- System user and group (`<artex-user>`): `artex` (non-root).
-- PostgreSQL service unit (`<pg-unit>`): distribution-specific — for example `postgresql.service` on RHEL/Fedora/Arch or `postgresql@<pg-version>-<pg-cluster>.service` on Debian/Ubuntu (where `<pg-version>/<pg-cluster>` comes from `pg_lsclusters`, such as `18/main`).
-- Configuration: `<install-dir>/config.json`, ignored by Git, owner-only mode `0600`.
+- Direktori instalasi (`<install-dir>`): `/opt/artex` (executable di `/opt/artex/artex`).
+- Pengguna dan grup sistem (`<artex-user>`): `artex` (non-root).
+- Unit layanan PostgreSQL (`<pg-unit>`): khusus distribusi, misalnya `postgresql.service` pada RHEL/Fedora/Arch atau `postgresql@<pg-version>-<pg-cluster>.service` pada Debian/Ubuntu (di mana `<pg-version>/<pg-cluster>` berasal dari `pg_lsclusters`, misalnya `18/main`).
+- Konfigurasi: `<install-dir>/config.json`, diabaikan oleh Git, mode hanya untuk pemilik `0600`.
 - Web UI: `http://127.0.0.1:8787`; recording proxy: `127.0.0.1:8788`.
-- Example unit file: `docs/examples/artex.service`; installed at `/etc/systemd/system/artex.service`.
-- Python 3.11 or later for custom Python tools: they run with `-P`, which 3.10 and older reject. The shipped Docker images already use 3.11 and 3.12.
+- Berkas unit contoh: `docs/examples/artex.service`; dipasang di `/etc/systemd/system/artex.service`.
+- Python 3.11 atau yang lebih baru untuk tool Python kustom: tool tersebut dijalankan dengan `-P`, yang ditolak oleh 3.10 dan versi lebih lama. Image Docker yang disertakan sudah menggunakan 3.11 dan 3.12.
 
-## System user and directory permissions
+## Pengguna sistem dan izin direktori
 
-Create a dedicated non-login system user and group before installing the binary:
+Buat pengguna sistem khusus tanpa kemampuan login beserta grupnya sebelum memasang binary:
 
 ```bash
 sudo useradd --system --user-group --home-dir /opt/artex --shell /usr/sbin/nologin artex
 ```
 
-Create the install, runtime data, and key directories with explicit ownership and modes:
+Buat direktori instalasi, data runtime, dan kunci dengan kepemilikan dan mode yang eksplisit:
 
 ```bash
 sudo install -d -o root -g artex -m 0755 /opt/artex
@@ -30,18 +30,18 @@ sudo install -d -o artex -g artex -m 0770 /opt/artex/data
 sudo install -d -o artex -g artex -m 0700 /opt/artex/keys
 ```
 
-Directory ownership and modes:
+Kepemilikan dan mode direktori:
 
 - `<install-dir>` (`/opt/artex`): `root:<artex-user>`, mode `0755` (executable `/opt/artex/artex` mode `0755`).
-- `<install-dir>/data` (`/opt/artex/data`): `<artex-user>:<artex-user>`, mode `0770` so the service user (and, in a root-run deployment using an executor group, that group) can write task run directories while blocking world access.
-- `<install-dir>/keys` (`/opt/artex/keys`): `<artex-user>:<artex-user>`, mode `0700`. Holds `jwt.key` and `secret.key` (mode `0600`) outside the browsable `data/` directory. `docs/examples/artex.service` sets `Environment=ARTEX_JWT_KEY_DIR=/opt/artex/keys` so the non-root service writes key files here rather than into `root`-owned `/opt/artex` (if `ARTEX_JWT_KEY_DIR` were left unset, ARTEX would fall back to `<install-dir>/keys`, or to `<install-dir>` itself when a key file is already there, and fail to create it when `<install-dir>` is `root:<artex-user>` `0755`).
+- `<install-dir>/data` (`/opt/artex/data`): `<artex-user>:<artex-user>`, mode `0770` sehingga pengguna layanan (dan, dalam deployment yang dijalankan sebagai root dengan grup executor, grup tersebut) dapat menulis direktori hasil tugas sambil memblokir akses bagi pengguna lain.
+- `<install-dir>/keys` (`/opt/artex/keys`): `<artex-user>:<artex-user>`, mode `0700`. Menyimpan `jwt.key` dan `secret.key` (mode `0600`) di luar direktori `data/` yang dapat dijelajahi. `docs/examples/artex.service` menetapkan `Environment=ARTEX_JWT_KEY_DIR=/opt/artex/keys` sehingga layanan non-root menulis berkas kunci di sini alih-alih ke direktori milik `root`, yaitu `/opt/artex` (jika `ARTEX_JWT_KEY_DIR` dibiarkan tidak diatur, ARTEX akan kembali ke `<install-dir>/keys`, atau ke `<install-dir>` itu sendiri ketika berkas kunci sudah ada di sana, dan gagal membuatnya ketika `<install-dir>` memiliki pemilik `root:<artex-user>` dengan mode `0755`).
 - `<install-dir>/config.json` (`/opt/artex/config.json`): `<artex-user>:<artex-user>`, mode `0600`.
 
-## Database and credentials
+## Database dan kredensial
 
-Install PostgreSQL on the host (or use an existing reachable PostgreSQL instance) and create a dedicated non-superuser login role and database named `artex` with no role-creation or database-creation privileges.
+Pasang PostgreSQL di host (atau gunakan instance PostgreSQL yang sudah ada dan dapat dijangkau) dan buat peran login khusus non-superuser serta database bernama `artex` tanpa hak untuk membuat peran atau membuat database.
 
-On Debian/Ubuntu, confirm the cluster name (`<pg-version>/<pg-cluster>`) with `pg_lsclusters`, start `<pg-unit>`, and create the role and database if absent:
+Pada Debian/Ubuntu, konfirmasikan nama kluster (`<pg-version>/<pg-cluster>`) dengan `pg_lsclusters`, mulai `<pg-unit>`, dan buat peran serta database apabila belum ada:
 
 ```bash
 sudo systemctl start <pg-unit>
@@ -49,32 +49,32 @@ sudo -u postgres createuser --pwprompt artex
 sudo -u postgres createdb --owner=artex artex
 ```
 
-Enter a unique password at the prompt. In `<install-dir>/config.json`, set `database.host` to `127.0.0.1`, `port` to `5432`, `user` and `dbname` to `artex`, `password` to that secret, and `sslmode` to `disable` (disabling TLS is appropriate only for loopback traffic). Preserve other settings and restrict access:
+Masukkan kata sandi unik pada prompt. Dalam `<install-dir>/config.json`, tetapkan `database.host` ke `127.0.0.1`, `port` ke `5432`, `user` dan `dbname` ke `artex`, `password` ke rahasia tersebut, dan `sslmode` ke `disable` (menonaktifkan TLS hanya tepat untuk lalu lintas loopback). Pertahankan pengaturan lain dan batasi aksesnya:
 
 ```bash
 sudo chown artex:artex /opt/artex/config.json
 sudo chmod 0600 /opt/artex/config.json
 ```
 
-`ARTEX_PG_DSN`, if set in a systemd drop-in override, takes precedence over `config.json`. Never commit configuration, credentials, encryption/signing keys, or startup logs.
+`ARTEX_PG_DSN`, apabila ditetapkan dalam override drop-in systemd, lebih diutamakan daripada `config.json`. Jangan pernah meng-commit konfigurasi, kredensial, kunci enkripsi/penandatanganan, atau log startup.
 
-## Build and install
+## Build dan instalasi
 
-The binary embeds the UI when built with `-tags embedui`. To rebuild the UI from a source checkout, run `npm ci` and `npm run build:static` in `web/`, create the parent directory with `mkdir -p server/webui`, and replace `server/webui/dist` with `web/out`. Build the binary with:
+Binary menyertakan UI apabila dibangun dengan `-tags embedui`. Untuk membangun ulang UI dari checkout sumber, jalankan `npm ci` dan `npm run build:static` di `web/`, buat direktori induk dengan `mkdir -p server/webui`, dan ganti `server/webui/dist` dengan `web/out`. Bangun binary dengan:
 
 ```bash
 CGO_ENABLED=0 go build -tags embedui -trimpath -o artex ./cmd/artex
 ```
 
-Install the binary into `<install-dir>`:
+Pasang binary ke dalam `<install-dir>`:
 
 ```bash
 sudo install -o root -g artex -m 0755 artex /opt/artex/artex
 ```
 
-For a running deployment, build into a separate staging path and stop the service before replacing `/opt/artex/artex` or generated assets. Avoid rerunning `install.sh` without reviewing its prompts: it regenerates `config.json` and starts a separate process.
+Untuk deployment yang sedang berjalan, bangun ke path staging terpisah dan hentikan layanan sebelum mengganti `/opt/artex/artex` atau aset yang dihasilkan. Hindari menjalankan ulang `install.sh` tanpa meninjau prompt yang ditampilkannya: skrip tersebut membuat ulang `config.json` dan memulai proses terpisah.
 
-Review `User`, `Group`, `WorkingDirectory`, `Environment=ARTEX_JWT_KEY_DIR=...`, and `ExecStart` in `docs/examples/artex.service` before installing it on your host:
+Tinjau `User`, `Group`, `WorkingDirectory`, `Environment=ARTEX_JWT_KEY_DIR=...`, dan `ExecStart` dalam `docs/examples/artex.service` sebelum memasangnya di host Anda:
 
 ```bash
 systemd-analyze verify docs/examples/artex.service
@@ -82,11 +82,11 @@ sudo install -o root -g root -m 0644 docs/examples/artex.service /etc/systemd/sy
 sudo systemctl daemon-reload
 ```
 
-### Database dependency and environment overrides
+### Dependensi database dan override lingkungan
 
-`docs/examples/artex.service` intentionally declares only `After=network.target` and does not hardcode a distribution-specific PostgreSQL unit (such as Debian's `postgresql@<pg-version>-<pg-cluster>.service`), so it works across Linux distributions and with remote PostgreSQL servers.
+`docs/examples/artex.service` secara sengaja hanya mendeklarasikan `After=network.target` dan tidak meng-hardcode unit PostgreSQL khusus distribusi (seperti `postgresql@<pg-version>-<pg-cluster>.service` milik Debian), sehingga unit ini berfungsi di berbagai distribusi Linux dan dengan server PostgreSQL jarak jauh.
 
-When PostgreSQL runs locally on the same host, add a systemd drop-in (`sudo systemctl edit artex.service`) so ARTEX starts after and depends on your local PostgreSQL unit:
+Apabila PostgreSQL berjalan secara lokal di host yang sama, tambahkan drop-in systemd (`sudo systemctl edit artex.service`) agar ARTEX mulai setelah unit PostgreSQL lokal Anda dan bergantung padanya:
 
 ```ini
 [Unit]
@@ -94,11 +94,11 @@ Requires=<pg-unit>
 After=<pg-unit>
 ```
 
-For example, set `<pg-unit>` to `postgresql.service` on RHEL/Fedora/Arch, or to `postgresql@<pg-version>-<pg-cluster>.service` on Debian/Ubuntu (and verify `/etc/postgresql/<pg-version>/<pg-cluster>/start.conf` is `auto`, not `disabled`). `ARTEX_JWT_KEY_DIR=/opt/artex/keys` is already set in `docs/examples/artex.service`; override it in the drop-in only if you install ARTEX under a different `<install-dir>`. Run `sudo systemctl daemon-reload` after editing the drop-in.
+Sebagai contoh, tetapkan `<pg-unit>` ke `postgresql.service` pada RHEL/Fedora/Arch, atau ke `postgresql@<pg-version>-<pg-cluster>.service` pada Debian/Ubuntu (dan pastikan `/etc/postgresql/<pg-version>/<pg-cluster>/start.conf` bernilai `auto`, bukan `disabled`). `ARTEX_JWT_KEY_DIR=/opt/artex/keys` sudah ditetapkan dalam `docs/examples/artex.service`; lakukan override dalam drop-in hanya apabila Anda memasang ARTEX di bawah `<install-dir>` yang berbeda. Jalankan `sudo systemctl daemon-reload` setelah mengedit drop-in.
 
-### Enable and start
+### Aktifkan dan mulai
 
-If ARTEX is running outside `systemd`, identify its PID/executable and send that verified process `SIGTERM`. Wait for shutdown and release of ports `8787` and `8788` before enabling the service:
+Apabila ARTEX berjalan di luar `systemd`, identifikasi PID/executable-nya dan kirimkan `SIGTERM` ke proses yang telah diverifikasi tersebut. Tunggu hingga shutdown selesai dan port `8787` dan `8788` dilepaskan sebelum mengaktifkan layanan:
 
 ```bash
 ss -ltnp '( sport = :8787 or sport = :8788 )'
@@ -107,42 +107,42 @@ systemctl status artex.service --no-pager
 curl --fail --silent --show-error http://127.0.0.1:8787/api/health
 ```
 
-The unit runs `/opt/artex/artex` directly without an extra supervisor script. It starts after `network.target`, restarts on failure after five seconds, allows 30 seconds for graceful shutdown, logs to the journal, and uses `UMask=0002` (rather than `0077`, which would block group writes in a root-run deployment where executor privilege drop sets umask `002` for the executor group; sensitive files such as `config.json`, `keys/jwt.key`, and `keys/secret.key` are protected explicitly with `0600`/`0700` permissions). Five starts within 60 seconds trigger the start limit.
+Unit ini menjalankan `/opt/artex/artex` secara langsung tanpa skrip supervisor tambahan. Unit mulai setelah `network.target`, dimulai ulang lima detik setelah gagal, memberi waktu 30 detik untuk graceful shutdown, mencatat log ke journal, dan menggunakan `UMask=0002` (bukan `0077`, yang akan memblokir penulisan grup dalam deployment yang dijalankan sebagai root ketika penurunan hak istimewa executor menetapkan umask `002` untuk grup executor; berkas sensitif seperti `config.json`, `keys/jwt.key`, dan `keys/secret.key` dilindungi secara eksplisit dengan izin `0600`/`0700`). Lima kali mulai dalam 60 detik memicu batas mulai.
 
-### Agent isolation
+### Isolasi agen
 
-Because `docs/examples/artex.service` runs the server as the non-root `<artex-user>` (`User=artex`), the `-exec-uid`/`-exec-gid` privilege drop cannot be applied: `ResolveExecPrivilege` disables the drop when the server is not root (and errors if those flags are passed explicitly). The example unit deliberately omits `-exec-uid`/`-exec-gid`, so agents and spawned tools run under the `<artex-user>` service identity rather than a separate executor account. The root-owned run-directory layout and executor-group containment exist only when the server runs as root with explicit `-exec-uid`/`-exec-gid`; if you require unprivileged-executor containment, use the Docker deployment, which is the supported path for that isolation model.
+Karena `docs/examples/artex.service` menjalankan server sebagai `<artex-user>` non-root (`User=artex`), penurunan hak istimewa `-exec-uid`/`-exec-gid` tidak dapat diterapkan: `ResolveExecPrivilege` menonaktifkan penurunan tersebut ketika server bukan root (dan menghasilkan error apabila flag tersebut diteruskan secara eksplisit). Unit contoh secara sengaja tidak menyertakan `-exec-uid`/`-exec-gid`, sehingga agen dan tool yang di-spawn berjalan di bawah identitas layanan `<artex-user>` alih-alih akun executor terpisah. Tata letak direktori hasil tugas yang dimiliki root dan penahanan grup executor hanya ada ketika server berjalan sebagai root dengan `-exec-uid`/`-exec-gid` eksplisit; apabila Anda memerlukan penahanan executor tanpa hak istimewa, gunakan deployment Docker, yang merupakan jalur yang didukung untuk model isolasi tersebut.
 
-At every start the server runs an agent isolation self-test before it opens its stores. Under this unit the self-test reports that the privilege drop is off, and the server starts in **degraded** isolation mode; no flag is needed and the unit needs no change. A degraded start:
+Pada setiap startup, server menjalankan self-test isolasi agen sebelum membuka store-nya. Dengan unit ini, self-test melaporkan bahwa privilege drop nonaktif, dan server mulai dalam mode isolasi **degraded**; tidak ada flag yang diperlukan dan unit tidak perlu diubah. Startup dalam mode degraded:
 
-- logs a banner that begins with `[isolation] !!!` and contains `AGENT ISOLATION IS DEGRADED` together with the self-test failure (see `journalctl -u artex.service`);
-- shows a red banner on every page of the web UI (from the `isolation` field of `GET /api/health`, returned to signed-in users only).
+- mencatat banner yang diawali `[isolation] !!!` dan berisi `AGENT ISOLATION IS DEGRADED` beserta kegagalan self-test (lihat `journalctl -u artex.service`);
+- menampilkan banner merah pada setiap halaman web UI (dari field `isolation` pada `GET /api/health`, yang hanya dikembalikan kepada pengguna yang telah masuk).
 
-In degraded mode agent shells, custom tools, MCP stdio servers and the file tools run as `<artex-user>`, which owns `config.json`, `keys/` and `data/`: they can read the JWT signing key, the secret key and the database password. Do not use this deployment on a server that holds real targets or credentials.
+Dalam mode degraded, shell agen, tool kustom, server MCP stdio, dan tool berkas berjalan sebagai `<artex-user>`, yang memiliki `config.json`, `keys/`, dan `data/`: mereka dapat membaca kunci penandatanganan JWT, kunci rahasia, dan kata sandi database. Jangan gunakan deployment ini pada server yang menyimpan target nyata atau kredensial.
 
-A Linux server that runs as root with the privilege drop on (the Docker image) is held to the self-test instead: when isolation is broken there, the server refuses to start. `-dev-insecure-no-isolation` lets it start degraded anyway, for development only. The same rule leaves Windows, macOS and `dev.sh` (run as your own user) in degraded mode, with the same banners.
+Server Linux yang berjalan sebagai root dengan privilege drop aktif (image Docker) tunduk pada self-test sebagai gantinya: ketika isolasi rusak di sana, server menolak untuk mulai. `-dev-insecure-no-isolation` memungkinkannya tetap mulai dalam mode degraded, hanya untuk pengembangan. Aturan yang sama membuat Windows, macOS, dan `dev.sh` (dijalankan sebagai pengguna Anda sendiri) berada dalam mode degraded, dengan banner yang sama.
 
-## Web setup
+## Penyiapan web
 
-On a new database, visit `http://127.0.0.1:8787/setup`, provide the one-time setup token from the private startup log or journal (`journalctl -u artex.service`), and choose a unique password of at least 12 characters. The username is `ARTEX`. Store the password in your password manager rather than in a plaintext file on disk.
+Pada database baru, kunjungi `http://127.0.0.1:8787/setup`, berikan token penyiapan sekali pakai dari log startup privat atau journal (`journalctl -u artex.service`), dan pilih kata sandi unik dengan panjang minimal 12 karakter. Nama pengguna adalah `ARTEX`. Simpan kata sandi di password manager Anda alih-alih di berkas teks biasa pada disk.
 
-## Reboot persistence verification (example)
+## Verifikasi persistensi saat reboot (contoh)
 
-Pre-reboot checks confirm persistent ARTEX enablement, active PostgreSQL and ARTEX services, HTTP 200 health, and initialized authentication, but do not by themselves prove survival across a reboot.
+Pemeriksaan sebelum reboot memastikan ARTEX tetap aktif secara persisten, layanan PostgreSQL dan ARTEX aktif, health HTTP 200, dan autentikasi sudah diinisialisasi, tetapi pemeriksaan itu sendiri tidak membuktikan bahwa layanan bertahan melewati reboot.
 
-To verify reboot persistence on a host, record the current boot ID and timestamp in an ignored runtime file such as `<install-dir>/data/reboot-verification-baseline.json` before rebooting, and do not overwrite that baseline until the test is complete:
+Untuk memverifikasi persistensi saat reboot pada sebuah host, catat ID boot saat ini dan timestamp dalam berkas runtime yang diabaikan seperti `<install-dir>/data/reboot-verification-baseline.json` sebelum reboot, dan jangan menimpa baseline tersebut sampai pengujian selesai:
 
 ```bash
 sudo -u artex python3 -c 'import json, time; from pathlib import Path; Path("/opt/artex/data/reboot-verification-baseline.json").write_text(json.dumps({"boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(), "ts": time.time()}))'
 ```
 
-Save other work before rebooting; this disconnects local and remote sessions:
+Simpan pekerjaan lain sebelum reboot; tindakan ini memutus sesi lokal dan jarak jauh:
 
 ```bash
 sudo systemctl reboot
 ```
 
-After reconnecting, do not manually start ARTEX before checking automatic startup. Compare the current boot ID with the saved baseline and check the services:
+Setelah tersambung kembali, jangan mulai ARTEX secara manual sebelum memeriksa startup otomatis. Bandingkan ID boot saat ini dengan baseline yang disimpan dan periksa layanannya:
 
 ```bash
 cd /opt/artex
@@ -154,21 +154,21 @@ python3 -c 'import json, urllib.request; r=json.load(urllib.request.urlopen("htt
 systemctl show artex.service --no-pager -p ActiveState -p SubState -p MainPID -p ActiveEnterTimestamp
 ```
 
-Success requires a changed boot ID, enabled ARTEX, both services active without manual startup, HTTP 200, and authentication still initialized. A new PID alone is not proof of reboot. If the system has just booted, allow startup time and repeat health checks. Refresh the baseline before running a future independent reboot test.
+Keberhasilan memerlukan ID boot yang berubah, ARTEX enabled, kedua layanan aktif tanpa startup manual, HTTP 200, dan autentikasi tetap terinisialisasi. PID baru saja bukan bukti reboot. Apabila sistem baru saja boot, beri waktu startup dan ulangi pemeriksaan health. Perbarui baseline sebelum menjalankan pengujian reboot independen di masa mendatang.
 
-### Example reboot verification record
+### Contoh catatan verifikasi reboot
 
-Example of a completed post-reboot verification (recorded from the original Debian/PostgreSQL 18 reference deployment on 2026-11-17, without manually starting or restarting either service):
+Contoh verifikasi selesai setelah reboot (dicatat dari deployment referensi Debian/PostgreSQL 18 asli pada 2026-11-17, tanpa memulai atau memulai ulang kedua layanan secara manual):
 
-- Current boot ID differed from the saved pre-reboot baseline, confirming an actual reboot.
-- `artex.service` remained enabled and was `active (running)` under its non-root service user with `NRestarts=0`.
-- The local PostgreSQL cluster service was `active`.
-- `/api/health` returned HTTP 200.
-- `/api/auth/status` confirmed initialized authentication was preserved.
+- ID boot saat ini berbeda dari baseline sebelum reboot yang disimpan, mengonfirmasi bahwa reboot benar-benar terjadi.
+- `artex.service` tetap enabled dan berstatus `active (running)` di bawah pengguna layanannya yang non-root dengan `NRestarts=0`.
+- Layanan kluster PostgreSQL lokal berstatus `active`.
+- `/api/health` mengembalikan HTTP 200.
+- `/api/auth/status` mengonfirmasi bahwa autentikasi yang sudah diinisialisasi tetap dipertahankan.
 
-Observed timestamps, PIDs, and restart counts are host-specific examples, not fixed configuration values.
+Timestamp, PID, dan jumlah restart yang teramati adalah contoh khusus host, bukan nilai konfigurasi tetap.
 
-## Operations and troubleshooting
+## Operasi dan pemecahan masalah
 
 ```bash
 sudo systemctl restart artex.service
@@ -178,11 +178,11 @@ journalctl -b -u artex.service --no-pager
 journalctl -u artex.service -f
 ```
 
-Treat journal output as potentially sensitive; never share unredacted setup tokens or credentials. If startup fails, check PostgreSQL status, database settings and permissions on `<install-dir>/config.json`, `<install-dir>/data`, and `<install-dir>/keys`, occupied ports (`8787`/`8788`), and the journal. After a PostgreSQL dependency failure, restart ARTEX explicitly once the database is healthy. To recover from the start limit:
+Anggap output journal berpotensi sensitif; jangan pernah membagikan token penyiapan atau kredensial yang belum disunting. Apabila startup gagal, periksa status PostgreSQL, pengaturan database, dan izin pada `<install-dir>/config.json`, `<install-dir>/data`, dan `<install-dir>/keys`, port yang terpakai (`8787`/`8788`), dan journal. Setelah kegagalan dependensi PostgreSQL, mulai ulang ARTEX secara eksplisit setelah database sehat. Untuk memulihkan dari batas mulai:
 
 ```bash
 sudo systemctl reset-failed artex.service
 sudo systemctl start artex.service
 ```
 
-Back up PostgreSQL, `<install-dir>/config.json`, `<install-dir>/data`, and `<install-dir>/keys` (`jwt.key` and `secret.key`) securely before upgrades. The application stays loopback-only; remote access requires a separately reviewed tunnel or reverse proxy.
+Cadangkan PostgreSQL, `<install-dir>/config.json`, `<install-dir>/data`, dan `<install-dir>/keys` (`jwt.key` dan `secret.key`) dengan aman sebelum upgrade. Aplikasi tetap hanya untuk loopback; akses jarak jauh memerlukan tunnel atau reverse proxy yang ditinjau secara terpisah.

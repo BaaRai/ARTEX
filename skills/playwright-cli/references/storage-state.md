@@ -1,12 +1,12 @@
-# Storage Management
+# Manajemen penyimpanan
 
-Manage cookies, localStorage, sessionStorage, and browser storage state.
+Kelola cookie, localStorage, sessionStorage, dan status penyimpanan browser.
 
-## Storage State
+## Status penyimpanan
 
-Save and restore complete browser state including cookies and storage.
+Simpan dan pulihkan status browser lengkap termasuk cookie dan penyimpanan.
 
-### Save Storage State
+### Simpan status penyimpanan
 
 ```bash
 # Save to auto-generated filename (storage-state-{timestamp}.json)
@@ -16,7 +16,7 @@ playwright-cli state-save
 playwright-cli state-save my-auth-state.json
 ```
 
-### Restore Storage State
+### Pulihkan status penyimpanan
 
 ```bash
 # Load storage state from file
@@ -26,9 +26,9 @@ playwright-cli state-load my-auth-state.json
 playwright-cli open https://example.com
 ```
 
-### Storage State File Format
+### Format file status penyimpanan
 
-The saved file contains:
+File yang disimpan berisi:
 
 ```json
 {
@@ -56,33 +56,33 @@ The saved file contains:
 }
 ```
 
-## Cookies
+## Cookie
 
-### List All Cookies
+### Daftar semua cookie
 
 ```bash
 playwright-cli cookie-list
 ```
 
-### Filter Cookies by Domain
+### Filter cookie berdasarkan domain
 
 ```bash
 playwright-cli cookie-list --domain=example.com
 ```
 
-### Filter Cookies by Path
+### Filter cookie berdasarkan path
 
 ```bash
 playwright-cli cookie-list --path=/api
 ```
 
-### Get Specific Cookie
+### Ambil cookie tertentu
 
 ```bash
 playwright-cli cookie-get session_id
 ```
 
-### Set a Cookie
+### Tetapkan cookie
 
 ```bash
 # Basic cookie
@@ -95,21 +95,21 @@ playwright-cli cookie-set session abc123 --domain=example.com --path=/ --httpOnl
 playwright-cli cookie-set remember_me token123 --expires=1893456000
 ```
 
-### Delete a Cookie
+### Hapus cookie
 
 ```bash
 playwright-cli cookie-delete session_id
 ```
 
-### Clear All Cookies
+### Bersihkan semua cookie
 
 ```bash
 playwright-cli cookie-clear
 ```
 
-### Advanced: Multiple Cookies or Custom Options
+### Lanjutan: beberapa cookie atau opsi khusus
 
-For complex scenarios like adding multiple cookies at once, use `run-code`:
+Untuk skenario kompleks seperti menambahkan beberapa cookie sekaligus, gunakan `run-code`:
 
 ```bash
 playwright-cli run-code "async page => {
@@ -120,47 +120,47 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-## Local Storage
+## Penyimpanan lokal
 
-### List All localStorage Items
+### Daftar semua item localStorage
 
 ```bash
 playwright-cli localstorage-list
 ```
 
-### Get Single Value
+### Ambil nilai tunggal
 
 ```bash
 playwright-cli localstorage-get token
 ```
 
-### Set Value
+### Tetapkan nilai
 
 ```bash
 playwright-cli localstorage-set theme dark
 ```
 
-### Set JSON Value
+### Tetapkan nilai JSON
 
 ```bash
 playwright-cli localstorage-set user_settings '{"theme":"dark","language":"en"}'
 ```
 
-### Delete Single Item
+### Hapus item tunggal
 
 ```bash
 playwright-cli localstorage-delete token
 ```
 
-### Clear All localStorage
+### Bersihkan semua localStorage
 
 ```bash
 playwright-cli localstorage-clear
 ```
 
-### Advanced: Multiple Operations
+### Lanjutan: beberapa operasi
 
-For complex scenarios like setting multiple values at once, use `run-code`:
+Untuk skenario kompleks seperti menetapkan beberapa nilai sekaligus, gunakan `run-code`:
 
 ```bash
 playwright-cli run-code "async page => {
@@ -172,33 +172,33 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-## Session Storage
+## Penyimpanan sesi
 
-### List All sessionStorage Items
+### Daftar semua item sessionStorage
 
 ```bash
 playwright-cli sessionstorage-list
 ```
 
-### Get Single Value
+### Ambil nilai tunggal
 
 ```bash
 playwright-cli sessionstorage-get form_data
 ```
 
-### Set Value
+### Tetapkan nilai
 
 ```bash
 playwright-cli sessionstorage-set step 3
 ```
 
-### Delete Single Item
+### Hapus item tunggal
 
 ```bash
 playwright-cli sessionstorage-delete step
 ```
 
-### Clear sessionStorage
+### Bersihkan sessionStorage
 
 ```bash
 playwright-cli sessionstorage-clear
@@ -206,7 +206,7 @@ playwright-cli sessionstorage-clear
 
 ## IndexedDB
 
-### List Databases
+### Daftar database
 
 ```bash
 playwright-cli run-code "async page => {
@@ -217,7 +217,7 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-### Delete Database
+### Hapus database
 
 ```bash
 playwright-cli run-code "async page => {
@@ -227,9 +227,9 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-## Common Patterns
+## Pola umum
 
-### Authentication State Reuse
+### Penggunaan kembali status autentikasi
 
 ```bash
 # Step 1: Login and save state
@@ -248,7 +248,7 @@ playwright-cli open https://app.example.com/dashboard
 # Already logged in!
 ```
 
-### Save and Restore Roundtrip
+### Simpan dan pulihkan roundtrip
 
 ```bash
 # Set up authentication state
@@ -266,10 +266,10 @@ playwright-cli open https://example.com
 # Cookies and localStorage are restored!
 ```
 
-## Security Notes
+## Catatan keamanan
 
-- Never commit storage state files containing auth tokens
-- Add `*.auth-state.json` to `.gitignore`
-- Delete state files after automation completes
-- Use environment variables for sensitive data
-- By default, sessions run in-memory mode which is safer for sensitive operations
+- Jangan pernah commit file status penyimpanan yang berisi token autentikasi
+- Tambahkan `*.auth-state.json` ke `.gitignore`
+- Hapus file status setelah otomatisasi selesai
+- Gunakan variabel lingkungan untuk data sensitif
+- Secara default, sesi berjalan dalam mode in-memory yang lebih aman untuk operasi sensitif

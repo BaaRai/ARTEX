@@ -1,53 +1,53 @@
 <div align="center">
 
-<img src="web/public/logo.svg" width="84" alt="ARTEX logo" />
+<img src="web/public/logo.svg" width="84" alt="Logo ARTEX" />
 
 # ARTEX
 
-**Autonomous penetration testing that keeps its receipts.**
+**Pengujian penetrasi otonom yang menyimpan buktinya.**
 
 
-Self-hosted multi-agent offensive security. A planner explores, workers run real tools,
-and every finding stays bound to the assets and HTTP traffic that prove it.
+Keamanan ofensif multi-agen self-hosted. Planner melakukan eksplorasi, worker menjalankan tool nyata,
+dan setiap temuan tetap terikat pada aset dan traffic HTTP yang membuktikannya.
 
-[![Release](https://badgen.net/github/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
-[![License](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
+[![Rilis](https://badgen.net/github/release/BaaRai/ARTEX?label=release&color=6b34db)](https://github.com/BaaRai/ARTEX/releases)
+[![Lisensi](https://img.shields.io/github/license/BaaRai/ARTEX?color=6b34db)](LICENSE)
 [![X](web/public/x-badge.svg)](https://x.com/racem_m3lm)
 [![CI](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BaaRai/ARTEX/actions/workflows/ci.yml)
 [![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
-[Quick start](#quick-start) · [Install guide](INSTALL.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Installation](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
+[Mulai cepat](#quick-start) · [Panduan instalasi](INSTALL.md) · [Tangkap layar](#screenshots) · [Cara kerja](#how-it-works) · [Instalasi](#installation) · [Konfigurasi](#configuration) · [Keamanan](SECURITY.md)
 
-[![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![Follow me on X](web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
+[![Bergabunglah dengan kami di Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![Ikuti saya di X](web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
 
 </div>
 
 ---
 
-ARTEX is a self-hosted, LLM-driven penetration testing platform. It is not a chat wrapper around
-a scanner: a planner splits a goal into intents, workers execute them with real tools, and the
-results are written back into **two linked graphs**: one for what you know about the target, one
-for how the test is progressing. Every finding can carry the captured request and response that
-justify it, and every autonomous action passes through scope rules, approval gates and budgets.
+ARTEX adalah platform pengujian penetrasi self-hosted berbasis LLM. Ini bukan sekadar wrapper chat untuk
+scanner: planner membagi tujuan menjadi intent, worker mengeksekusinya dengan tool nyata, dan
+hasilnya ditulis kembali ke **dua graf yang terhubung**: satu untuk hal yang Anda ketahui tentang target, satu
+untuk progres pengujian. Setiap temuan dapat menyertakan request dan response yang ditangkap yang
+membenarkannya, dan setiap tindakan otonom melewati aturan scope, gerbang persetujuan, dan anggaran.
 
-- **It explores, it doesn't chat.** Goal decomposition, intent dispatch, worker execution and
-  write-back form a closed loop that keeps advancing until the goal is proven.
-- **Two graphs, one audit trail.** The shared asset graph says *what exists*; the per-task
-  exploration graph says *what was tried, what it produced, and why*. Anchors link the two.
-- **Findings with evidence.** A recording MITM proxy and a browser extension capture real traffic;
-  findings, evidence quotes and retests are tied to the exact request/response.
-- **Autonomy with brakes.** Human-in-the-loop approvals, argv-prefix rules, scope/deny gates,
-  token and turn budgets, a target noise governor, and prompt-injection framing on tool output.
-- **Self-hosted and model-agnostic.** One Go binary with the Next.js UI embedded, PostgreSQL,
-  your own Anthropic/OpenAI-compatible endpoint, or a local Ollama.
+- **Ia mengeksplorasi, bukan mengobrol.** Dekomposisi tujuan, pengiriman intent, eksekusi worker, dan
+  write-back membentuk loop tertutup yang terus maju sampai tujuan terbukti.
+- **Dua graf, satu jejak audit.** Graf aset bersama menunjukkan *apa yang ada*; graf eksplorasi
+  per tugas menunjukkan *apa yang dicoba, apa hasilnya, dan mengapa*. Anchor menghubungkan keduanya.
+- **Temuan dengan bukti.** Proxy MITM perekam dan ekstensi browser menangkap traffic nyata;
+  temuan, kutipan bukti, dan pengujian ulang terikat pada request/response yang tepat.
+- **Otonomi dengan rem.** Persetujuan human-in-the-loop, aturan awalan argv, gerbang scope/deny,
+  anggaran token dan turn, target noise governor, dan pembingkaian prompt injection pada output tool.
+- **Self-hosted dan agnostik model.** Satu binary Go dengan UI Next.js yang tertanam, PostgreSQL,
+  endpoint milik Anda sendiri yang kompatibel dengan Anthropic/OpenAI, atau Ollama lokal.
 
 ---
 
-> **Installing ARTEX for the first time?** [INSTALL.md](INSTALL.md) has the three-command Docker
-> setup, the first login with the setup token, and fixes for the most common installation errors.
+> **Baru pertama kali memasang ARTEX?** [INSTALL.md](INSTALL.md) berisi penyiapan Docker dengan tiga perintah,
+> login pertama dengan token setup, dan perbaikan untuk error instalasi yang paling umum.
 
-## Quick start
+## Mulai cepat
 
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
@@ -58,105 +58,105 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d            # starts PostgreSQL, the panel and the runner
 ```
 
-The `artex-worker` and `artex-egress-proxy` images are build-only services: the runner
-instantiates them per task from the Docker socket, and a plain `docker compose up -d --build`
-does not build them, so the first task of a fresh install would fail with
+Image `artex-worker` dan `artex-egress-proxy` adalah layanan build-only: runner
+menjalankannya per tugas dari socket Docker, dan `docker compose up -d --build` biasa
+tidak membangunnya, jadi tugas pertama pada instalasi baru akan gagal dengan
 `No such image: artex-egress-proxy:local` (#900).
 
-Open **http://localhost:8787**. On the first visit `/setup` asks for the one-time setup token
-printed at startup:
+Buka **http://localhost:8787**. Pada kunjungan pertama, `/setup` akan meminta token setup satu kali
+yang dicetak saat startup:
 
 ```bash
 docker compose logs artex | grep "Setup token"
 ```
 
-> **On Docker Desktop for Windows or macOS**, add the Desktop overlay so agent isolation holds:
-> run the two build commands above, then start with
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d`. Without it the
-> `artex` container crash-loops on the isolation self-test. See
-> [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
+> **Di Docker Desktop untuk Windows atau macOS**, tambahkan overlay Desktop agar isolasi agen tetap berlaku:
+> jalankan dua perintah build di atas, lalu mulai dengan
+> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d`. Tanpanya,
+> container `artex` akan crash-loop pada self-test isolasi. Lihat
+> [Docker Desktop di Windows dan macOS](#docker-desktop-on-windows-and-macos).
 
-> Multi-arch release images (`linux/amd64`, `linux/arm64`) are published to GitHub Container
-> Registry at `ghcr.io/baarai/artex`; `0.7.1` and later pull anonymously. For pulling the
-> prebuilt image and all other installation paths (script, binaries, source, release archives),
-> see [Installation](#installation).
+> Image rilis multi-arch (`linux/amd64`, `linux/arm64`) diterbitkan ke GitHub Container
+> Registry di `ghcr.io/baarai/artex`; versi `0.7.1` dan setelahnya dapat ditarik secara anonim. Untuk menarik
+> image yang sudah dibangun sebelumnya dan semua jalur instalasi lain (script, binary, source, arsip rilis),
+> lihat [Instalasi](#installation).
 
 ---
 
-## Multi-provider workers
+## Worker multi-provider
 
-In **System → LLM**, configure the profiles you want to use. In **System → Settings**,
-set the concurrent worker count to at least **2** before starting a task (the count
-applies to subsequently started tasks). In **System → Agents → Worker**, leave the
-model set to follow the task; a fixed Worker model takes precedence over rotation.
+Di **System → LLM**, konfigurasikan profil yang ingin Anda gunakan. Di **System → Settings**,
+tetapkan jumlah worker konkuren ke minimal **2** sebelum memulai tugas (jumlah ini
+berlaku untuk tugas yang dimulai setelahnya). Di **System → Agents → Worker**, biarkan
+model tetap mengikuti tugas; model Worker yang ditetapkan lebih diutamakan daripada rotasi.
 
-When creating a task, select both profiles in **LLM config chain**, arrange their
-order, and enable **Enable multi-LLM worker rotation**. For an existing task, open
-its LLM config control, change the switch or profile order, and save.
+Saat membuat tugas, pilih kedua profil di **LLM config chain**, atur urutannya,
+dan aktifkan **Enable multi-LLM worker rotation**. Untuk tugas yang sudah ada, buka
+kontrol konfigurasi LLM-nya, ubah switch atau urutan profil, lalu simpan.
 
-Rotation assigns successive worker intents A, B, A, B, regardless of completion
-order. Separate intents can run concurrently on different providers; each intent
-keeps its selected provider unless it fails over. Planner and other unbound roles
-continue using the task's current profile. Turning rotation off restores ordered
-task-level failover. An excluded provider is skipped, so an intent pinned to an
-exhausted profile falls back to the task's current profile instead of retrying it;
-rotation keeps cycling the whole list and does not rebalance around a dead provider.
-Saving the chain resets their failure state. Changes do not interrupt in-flight
-calls. The rotation cursor starts again after a server restart and saving the chain
-does not reset it; the profile order and switch remain persisted.
+Rotasi menetapkan intent worker yang berurutan A, B, A, B, tanpa memandang urutan
+penyelesaian. Intent yang berbeda dapat berjalan bersamaan pada provider yang berbeda; setiap intent
+tetap menggunakan provider yang dipilihnya kecuali terjadi failover. Planner dan peran lain yang tidak terikat
+terus menggunakan profil tugas saat ini. Menonaktifkan rotasi memulihkan failover berurutan di tingkat tugas.
+Provider yang dikecualikan akan dilewati, jadi intent yang terikat pada
+profil yang sudah habis akan kembali ke profil tugas saat ini daripada mencobanya lagi;
+rotasi terus memutar seluruh daftar dan tidak menyeimbangkan ulang di sekitar provider yang mati.
+Menyimpan chain mereset status kegagalan mereka. Perubahan tidak mengganggu panggilan
+yang sedang berjalan. Cursor rotasi mulai kembali setelah server restart, dan menyimpan chain
+tidak meresetnya; urutan profil dan switch tetap tersimpan.
 
-The task creation and `PUT /api/tasks/{id}/llm` APIs accept `llm_rotate: true` alongside
-the ordered `llm_profile_ids`. Omitting `llm_rotate` on an update preserves its value.
+API pembuatan tugas dan `PUT /api/tasks/{id}/llm` menerima `llm_rotate: true` bersama
+`llm_profile_ids` yang berurutan. Jika `llm_rotate` tidak disertakan pada update, nilainya tetap dipertahankan.
 
-## Screenshots
+## Tangkap layar
 
-| Tasks | Findings |
+| Tugas | Temuan |
 | :---: | :---: |
-| ![Tasks](screenshots/tasks.png) | ![Findings](screenshots/findings.png) |
+| ![Tugas](screenshots/tasks.png) | ![Temuan](screenshots/findings.png) |
 
-| Task execution: sessions and tool calls | Exploration graph |
+| Eksekusi tugas: sesi dan panggilan tool | Graf eksplorasi |
 | :---: | :---: |
-| ![Execution](screenshots/sessions.png) | ![Exploration graph](screenshots/graph.png) |
+| ![Eksekusi](screenshots/sessions.png) | ![Graf eksplorasi](screenshots/graph.png) |
 
-| Asset coverage graph | Traffic recording |
+| Graf cakupan aset | Perekaman traffic |
 | :---: | :---: |
-| ![Asset coverage graph](screenshots/assets_test.png) | ![Traffic](screenshots/traffic.png) |
+| ![Graf cakupan aset](screenshots/assets_test.png) | ![Traffic](screenshots/traffic.png) |
 
-| Human-in-the-loop chat | Interception approvals |
+| Chat human-in-the-loop | Persetujuan intersepsi |
 | :---: | :---: |
-| ![Chat](screenshots/chat.png) | ![Interception](screenshots/intercept.png) |
+| ![Chat](screenshots/chat.png) | ![Intersepsi](screenshots/intercept.png) |
 
 <details>
-<summary>More screenshots (assets, agents, LLM, logs)</summary>
+<summary>Lebih banyak tangkap layar (aset, agen, LLM, log)</summary>
 
-| Assets | Agent management |
+| Aset | Manajemen agen |
 | :---: | :---: |
-| ![Assets](screenshots/assets.png) | ![Agent](screenshots/agents.png) |
+| ![Aset](screenshots/assets.png) | ![Agen](screenshots/agents.png) |
 
-| LLM configuration | Backend logs |
+| Konfigurasi LLM | Log backend |
 | :---: | :---: |
-| ![LLM](screenshots/llm.png) | ![Logs](screenshots/logs.png) |
+| ![LLM](screenshots/llm.png) | ![Log](screenshots/logs.png) |
 
 </details>
 
 ---
 
-## How it works
+## Cara kerjanya
 
-### Dual-graph architecture: exploration graph + asset graph
+### Arsitektur graf ganda: graf eksplorasi + graf aset
 
-ARTEX separates *what the goals are* from *how far testing has progressed* into two independent
-graphs linked by anchors:
+ARTEX memisahkan *apa saja tujuannya* dari *sejauh mana pengujian telah berjalan* ke dalam dua graf
+independen yang dihubungkan oleh anchor:
 
-- **Asset graph (shared across tasks).** One source of truth for `root_domain / subdomain / ip /
-  service / app / endpoint`, owned by companies. Parent-child relationships and deduplication keys
-  are computed by the program; agents only submit raw observations.
-- **Exploration graph (per task).** The task's reasoning and progress: `goal / intent / fact /
-  finding / hint` nodes connected by `spawns / derived_from / yields / proves` edges into a lineage
-  chain.
-- **Anchors link them.** `exploration_anchors(node_id, asset_id)` ties intents, facts and findings
-  to concrete assets: which assets a direction touched, and which intents tested a given asset.
-  This also powers **asset test coverage** and the coverage graph.
+- **Graf aset (dipakai bersama antar task).** Satu sumber kebenaran untuk `root_domain / subdomain / ip /
+  service / app / endpoint`, yang dimiliki oleh perusahaan. Hubungan parent-child dan kunci deduplikasi
+  dihitung oleh program; agen hanya mengirimkan observasi mentah.
+- **Graf eksplorasi (per task).** Penalaran dan progres task: node `goal / intent / fact /
+  finding / hint` yang dihubungkan oleh edge `spawns / derived_from / yields / proves` menjadi rantai
+  lineage.
+- **Anchor menghubungkan keduanya.** `exploration_anchors(node_id, asset_id)` mengikat intent, fact, dan finding
+  ke aset konkret: aset mana yang disentuh oleh suatu arah, dan intent mana yang menguji suatu aset
+  tertentu. Ini juga mendukung **cakupan pengujian aset** dan graf cakupan.
 
 ```mermaid
 flowchart LR
@@ -186,14 +186,14 @@ flowchart LR
   FD -. anchor .-> EP
 ```
 
-The **planner** reads the exploration graph, judges goals, and dispatches intents only when there
-is an uncovered direction; a **worker** claims one intent, executes it, writes assets/facts/findings
-back into both graphs, then stops.
+**Planner** membaca graf eksplorasi, menilai tujuan, dan hanya mengirimkan intent bila ada
+arah yang belum tercakup; seorang **worker** mengklaim satu intent, menjalankannya, menuliskan
+aset/fact/finding kembali ke kedua graf, lalu berhenti.
 
-### The engine loop
+### Loop engine
 
-The engine is event-driven: any graph change wakes the planner, workers claim and execute intents,
-write-back triggers the next round, until `prove_goal` closes the task.
+Engine bersifat event-driven: setiap perubahan graf membangunkan planner, worker mengklaim dan menjalankan intent,
+write-back memicu ronde berikutnya, sampai `prove_goal` menutup task.
 
 ```mermaid
 sequenceDiagram
@@ -218,167 +218,165 @@ sequenceDiagram
   EV-->>P: wake again (closed loop)
 ```
 
-### Durable attack chains, shared worker memory
+### Rantai serangan yang persisten, memori worker bersama
 
-Real attack chains are multi-step and ordered (find an injection → get credentials → move
-laterally). The planner keeps a **todolist retained per task across wake-ups**: it records the
-chain once, then dispatches the next step only when its prerequisites are satisfied by facts.
+Rantai serangan nyata terdiri dari banyak langkah dan berurutan (menemukan injeksi → mendapatkan kredensial → bergerak
+lateral). Planner menyimpan **todolist yang dipertahankan per task lintas wake-up**: ia mencatat
+rantai tersebut sekali, lalu hanya mengirimkan langkah berikutnya bila prasyaratnya dipenuhi oleh fact.
 
-Workers can also **search each other's execution traces** (`search_all_worker_traces`,
-`list_worker_traces`, `get_worker_trace`). Observations that never became formal facts (an error
-message, a response snippet, a hidden parameter) are still reusable by the next worker, while each
-worker remains confined to the intent it claimed.
+Worker juga dapat **mencari trace eksekusi satu sama lain** (`search_all_worker_traces`,
+`list_worker_traces`, `get_worker_trace`). Observasi yang tidak pernah menjadi fact formal (pesan error,
+cuplikan respons, parameter tersembunyi) tetap dapat dipakai kembali oleh worker berikutnya, sementara setiap
+worker tetap terbatas pada intent yang diklaimnya.
 
 ---
 
-## Features
+## Fitur
 
-### Evidence, not chat logs
+### Bukti, bukan log chat
 
-- **Recording MITM proxy** (`:8788`) with a generated CA: every Bash/HTTP tool call is traced, and
-  request/response evidence can be bound to a finding. In sandbox mode a worker's proxied HTTP(S)
-  traffic is recorded too: the task's egress proxy checks each request against the task scope, then
-  hands it to the recording proxy ([docs/SANDBOX.md](docs/SANDBOX.md#traffic-capture-of-worker-commands)).
-- **Browser extension** (`extension/`) for authenticated targets: log in once (captcha, email OTP,
-  2FA included), capture the session, and the requests/responses land in the same traffic store.
+- **Recording MITM proxy** (`:8788`) dengan CA yang dibuat sendiri: setiap panggilan tool Bash/HTTP ditelusuri, dan
+  bukti request/response dapat diikat ke suatu finding. Dalam mode sandbox, traffic HTTP(S)
+  yang diproksi oleh worker juga direkam: egress proxy task memeriksa setiap request terhadap scope task, lalu
+  meneruskannya ke recording proxy ([docs/SANDBOX.md](docs/SANDBOX.md#traffic-capture-of-worker-commands)).
+- **Ekstensi browser** (`extension/`) untuk target yang memerlukan autentikasi: masuk sekali (termasuk captcha, OTP email,
+  2FA), tangkap sesi tersebut, dan request/response masuk ke traffic store yang sama.
 
   <details>
-  <summary>Using the traffic capture extension</summary>
+  <summary>Menggunakan ekstensi penangkapan traffic</summary>
 
-  - Load the unpacked extension from `extension/` (Chrome/Edge: Developer Mode → Load unpacked);
-  - In the popup, set your ARTEX URL and token, then press **Start capture** on the tab you are
-    browsing;
-  - Use the site normally; text requests/responses are batched to `POST /api/traffic/ingest`
-    (authenticated). Binary bodies (images, fonts) are skipped, bodies are truncated at 256 KiB,
-    batches are capped at 50 entries;
-  - Press **Stop** when done. Everything stays in your local traffic store.
+  - Muat ekstensi unpacked dari `extension/` (Chrome/Edge: Developer Mode → Load unpacked);
+  - Di popup, atur URL dan token ARTEX Anda, lalu tekan **Start capture** pada tab yang sedang
+    Anda jelajahi;
+  - Gunakan situs seperti biasa; request/response teks dikirim dalam batch ke `POST /api/traffic/ingest`
+    (terautentikasi). Body biner (gambar, font) dilewati, body dipotong pada 256 KiB,
+    batch dibatasi maksimal 50 entri;
+  - Tekan **Stop** bila selesai. Semua data tetap berada di traffic store lokal Anda.
 
   </details>
-- **Opt-in shared browser with live view and take-over** (Function → Browser): disabled by default
-  (each agent run launches its own private headless browser). Opt in with `-shared-browser` or
-  `ARTEX_SHARED_BROWSER=true` to view the browser live and intervene on CAPTCHAs, email/SMS codes, 2FA,
-  or logins. No anti-bot stealth flags (`AutomationControlled` or `HeadlessChrome` user-agent rewriting)
-  are applied: when a human verification challenge appears, acting tools are refused and the agent hands
-  off via `ask_operator`; press **Take over**, complete it in the view, and **Hand back** so the agent
-  continues in the same tab (an idle operator lock or `ask_operator` hold expires automatically after
-  `-shared-browser-lock-timeout` / `ARTEX_SHARED_BROWSER_LOCK_TIMEOUT`, default `15m`). Profiles are
-  isolated per task or chat session under `<data>/browser-profiles/<scope>`, CDP is isolated over
-  `--remote-debugging-pipe` (Unix) behind a per-run token-authenticated server proxy so agent `Bash`
-  cannot drive Chromium directly, and traffic capture trusts only ARTEX's recording CA SPKI pin rather
-  than disabling certificate verification. Residual risk: because Playwright MCP runs under the same
-  executor UID as agent `Bash`, the per-run token in Playwright MCP's `--cdp-endpoint` argv is readable
-  by same-UID agent processes while the run is active; the token is revoked immediately when the run
-  ends, Chromium binds no TCP port on Unix, and the server CDP proxy enforces the operator hold and
-  active lease on every HTTP request and WebSocket message so operator take-over cannot be bypassed.
-  Known limitation: on Linux the shared browser, like Playwright MCP and `playwright-cli`, runs
-  Chromium with `--no-sandbox`. The image has no setuid sandbox helper (setuid bits are stripped and
-  the panel runs with `no-new-privileges`), and Docker's default seccomp profile gives the executor no
-  user namespaces. A renderer exploit is therefore contained only by the container and the executor
-  uid, which can read every task's transcripts and workspaces: open only pages you are prepared to
-  expose to that, and keep the image current with Chromium security releases.
-- **Verified findings**: findings carry a POE level, a verification status and a note; a finding is
-  `verified` only when a bound proof/response and verbatim evidence quotes support it. Gzip/deflate
-  bodies are decoded before the quote check. The findings table supports bulk status updates, and
-  the report and export show each finding's proof strength next to its status.
-- **Traffic replay**: open a captured exchange and replay the recorded request (method, URL,
-  headers and stored body) from the traffic detail; replay stays disabled while only the body
-  preview is loaded.
-- **Vulnerability retest loop**: a dedicated `retester` agent re-runs a finding with optional fixed
-  version/conditions, records `Still reproducible / Fixed / Cannot confirm`, and can move the
-  finding to `Fixed` automatically. Original evidence and reports are preserved.
-- **Reports and exports**: findings, evidence and task archives, with traffic snapshots kept
-  encrypted at rest.
+- **Browser bersama opsional dengan tampilan langsung dan pengambilalihan** (Function → Browser): nonaktif secara default
+  (setiap run agen meluncurkan browser headless privatnya sendiri). Aktifkan dengan `-shared-browser` atau
+  `ARTEX_SHARED_BROWSER=true` untuk melihat browser secara langsung dan melakukan intervensi pada CAPTCHA, kode email/SMS, 2FA,
+  atau login. Tidak ada flag stealth anti-bot yang diterapkan (`AutomationControlled` atau penulisan ulang
+  user-agent `HeadlessChrome`): bila tantangan verifikasi manusia muncul, tool tindakan ditolak dan agen menyerahkan
+  kendali melalui `ask_operator`; tekan **Take over**, selesaikan di tampilan tersebut, dan **Hand back** agar agen
+  melanjutkan di tab yang sama (lock operator yang idle atau penahanan `ask_operator` kedaluwarsa otomatis setelah
+  `-shared-browser-lock-timeout` / `ARTEX_SHARED_BROWSER_LOCK_TIMEOUT`, default `15m`). Profil
+  diisolasi per task atau sesi chat di bawah `<data>/browser-profiles/<scope>`, CDP diisolasi melalui
+  `--remote-debugging-pipe` (Unix) di balik server proxy yang terautentikasi token per run sehingga agen `Bash`
+  tidak dapat menggerakkan Chromium secara langsung, dan penangkapan traffic hanya memercayai pin SPKI CA perekaman ARTEX
+  alih-alih menonaktifkan verifikasi sertifikat. Risiko residu: karena Playwright MCP berjalan di bawah
+  UID executor yang sama dengan `Bash` agen, token per run di argv `--cdp-endpoint` milik Playwright MCP dapat dibaca
+  oleh proses agen dengan UID yang sama selama run aktif; token dicabut segera setelah run
+  berakhir, Chromium tidak mengikat port TCP apa pun di Unix, dan server CDP proxy menegakkan penahanan operator dan
+  lease aktif pada setiap request HTTP dan pesan WebSocket sehingga pengambilalihan operator tidak dapat dilewati.
+  Keterbatasan yang diketahui: di Linux, browser bersama, seperti Playwright MCP dan `playwright-cli`, menjalankan
+  Chromium dengan `--no-sandbox`. Image tidak memiliki helper sandbox setuid (bit setuid dihilangkan dan
+  panel berjalan dengan `no-new-privileges`), dan profil seccomp default Docker tidak memberikan user namespace
+  kepada executor. Eksploit renderer karena itu hanya dibatasi oleh container dan uid executor,
+  yang dapat membaca transkrip dan workspace setiap task: buka hanya halaman yang siap Anda paparkan
+  kepadanya, dan jaga image tetap mutakhir terhadap rilis keamanan Chromium.
+- **Finding terverifikasi**: finding membawa level POE, status verifikasi, dan catatan; suatu finding hanya
+  berstatus `verified` bila proof/response yang terikat dan kutipan bukti verbatim mendukungnya. Body Gzip/deflate
+  didekode sebelum pemeriksaan kutipan. Tabel finding mendukung pembaruan status secara massal, dan
+  laporan serta ekspor menampilkan kekuatan proof setiap finding di samping statusnya.
+- **Replay traffic**: buka pertukaran yang ditangkap dan putar ulang request yang direkam (method, URL,
+  header, dan body yang disimpan) dari detail traffic; replay tetap nonaktif selama hanya pratinjau body
+  yang dimuat.
+- **Loop retest kerentanan**: agen `retester` khusus menjalankan ulang suatu finding dengan versi/kondisi tetap opsional,
+  mencatat `Still reproducible / Fixed / Cannot confirm`, dan dapat memindahkan
+  finding ke `Fixed` secara otomatis. Bukti asli dan laporan dipertahankan.
+- **Laporan dan ekspor**: finding, bukti, dan arsip task, dengan snapshot traffic yang tetap terenkripsi
+  saat disimpan.
 
-### Control without slowing down
+### Kontrol tanpa memperlambat
 
-- **Interception gate**: every tool call can require human approval, with rules by `string`,
-  `regex` or **argv prefix**. An argv rule is a JSON array of 1 to 8 tokens (Bash only, for
-  example `["git","push"]`); it matches only a single simple command whose parsed prefix equals
-  the pattern exactly. Pipes, lists, redirections, prefix assignments, subshells, background jobs,
-  wrapper programs and command/parameter substitutions do not match; flags are ignored by
-  construction (`["git","push"]` covers `git push --force`, but `git -C /repo push` matches
-  nothing). Each approval records who decided: `human`, `rule`, `model`, `system` or `turbo`.
-- **Scope and target gate**: scope rows define the coverage denominator; assets outside the
-  declared scope are not explored. The target gate (on by default for a task with a linked company
-  or asset rules, off otherwise; set at creation or from the task overview) can refuse declared
-  targets that were not approved. It governs the targets a tool call declares, not a sandboxed
-  worker's sockets, which the sandbox egress list decides. Each flip is recorded in the task's
-  activity history with the operator, the client address, and the previous and new setting.
-- **Turbo mode**: a per-task switch, off by default, set at creation or from the task overview.
-  While it is on, the approval requests of that task (target approvals and interception approvals)
-  are accepted automatically instead of waiting for an operator. Each one goes through the decision
-  an operator's click takes and is recorded with `decided_by: turbo`; a target approval pins the
-  addresses for the task, as a click does, and creates no rule and no exemption. Turbo is not the
-  target gate switch: the gate stays on, a target or a call that a block or deny rule refuses stays
-  refused, and sandbox egress, platform exemptions and every other network control are unchanged.
-  Two kinds of request still wait for an operator: the approval of a command that a deny rule
-  matches or may match (the ask stands for the deny rule, or outranks it), and the built-in
-  approvals of persistent changes (custom tools, MCP servers, skills).
-  Switching Turbo off stops further automatic decisions; the recorded ones and their pins stay
-  until revoked. Each switch is recorded in the task's activity history like a gate flip.
-- **Budgets**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a whole task (planner and
-  workers); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Near the
-  limit the task enters a forced wrap-up; a worker is not started when the remaining budget cannot
-  cover it. A normal planner round is only started when the remaining budget covers the planner
-  estimate and the next worker; past the task budget plus the reserve the final goal judgment is
-  skipped, so an over-budget task cannot spend more. Spend already in `llm_usage` is restored
-  after a restart. A task that is already inside
-  the wrap-up reserve only has that reserve left, so the revived run wraps up instead of starting
-  another worker. The per-worker cost estimate starts again from the defaults (50,000 tokens and
-  10 turns) until a worker finishes in this process.
-- **Noise governor**: `ARTEX_NOISE_PROFILE=quiet|balanced|aggressive` paces requests ARTEX sends to
-  targets (per-host rate, burst, in-flight limit, jitter, backoff on 429/503, short GET caching).
-  With a profile set, agents also receive low-and-slow flags for the installed scanners.
-- **Untrusted-output boundary (on by default)**: tool results are framed between nonce-tagged
-  markers so the model treats them as data, not instructions. Disable with
+- **Gerbang intersep**: setiap panggilan tool dapat memerlukan persetujuan manusia, dengan aturan berdasarkan `string`,
+  `regex`, atau **prefiks argv**. Aturan argv adalah array JSON berisi 1 sampai 8 token (Bash saja, misalnya
+  `["git","push"]`); aturan ini hanya cocok dengan satu perintah sederhana yang prefiks hasil parsingnya sama
+  persis dengan pola. Pipe, daftar, redireksi, penetapan prefiks, subshell, job background,
+  program pembungkus, dan substitusi perintah/parameter tidak cocok; flag diabaikan secara
+  konstruksi (`["git","push"]` mencakup `git push --force`, tetapi `git -C /repo push` tidak cocok
+  dengan apa pun). Setiap persetujuan mencatat siapa yang memutuskan: `human`, `rule`, `model`, `system`, atau `turbo`.
+- **Gerbang scope dan target**: baris scope menentukan penyebut cakupan; aset di luar
+  scope yang dinyatakan tidak dieksplorasi. Gerbang target (aktif secara default untuk task dengan perusahaan terkait
+  atau aturan aset, nonaktif bila tidak; diatur saat pembuatan atau dari ringkasan task) dapat menolak
+  target yang dinyatakan yang belum disetujui. Gerbang ini mengatur target yang dinyatakan oleh panggilan tool, bukan
+  soket milik worker sandbox, yang diputuskan oleh daftar egress sandbox. Setiap perubahan dicatat dalam
+  riwayat aktivitas task beserta operator, alamat klien, dan pengaturan sebelumnya dan baru.
+- **Mode Turbo**: sakelar per task, nonaktif secara default, diatur saat pembuatan atau dari ringkasan task.
+  Selama aktif, request persetujuan dari task tersebut (persetujuan target dan persetujuan intersep)
+  diterima otomatis alih-alih menunggu operator. Setiap request melewati keputusan
+  yang diambil oleh klik operator dan dicatat dengan `decided_by: turbo`; persetujuan target menetapkan
+  alamat untuk task, seperti klik, dan tidak membuat aturan maupun pengecualian. Turbo bukanlah
+  sakelar gerbang target: gerbang tetap aktif, target atau panggilan yang ditolak aturan block atau deny tetap
+  ditolak, dan egress sandbox, pengecualian platform, serta setiap kontrol jaringan lain tidak berubah.
+  Dua jenis request tetap menunggu operator: persetujuan atas perintah yang cocok dengan aturan deny atau mungkin cocok
+  (permintaan tetap berlaku untuk aturan deny, atau mengungguli aturan tersebut), dan persetujuan bawaan
+  atas perubahan persisten (tool custom, server MCP, skill).
+  Mematikan Turbo menghentikan keputusan otomatis berikutnya; keputusan yang telah dicatat dan penetapannya tetap
+  berlaku sampai dicabut. Setiap perubahan sakelar dicatat dalam riwayat aktivitas task seperti perubahan gerbang.
+- **Anggaran**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` membatasi satu task keseluruhan (planner dan
+  worker); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` membatasi satu run worker. Di dekat
+  batas, task memasuki wrap-up paksa; worker tidak dimulai bila anggaran yang tersisa tidak dapat
+  menutupinya. Ronde planner normal hanya dimulai bila anggaran yang tersisa mencakup estimasi planner
+  dan worker berikutnya; setelah anggaran task plus cadangan, penilaian tujuan akhir
+  dilewati, sehingga task yang melebihi anggaran tidak dapat membelanjakan lebih banyak. Pengeluaran yang sudah ada di `llm_usage` dipulihkan
+  setelah restart. Task yang sudah berada di dalam cadangan wrap-up hanya memiliki cadangan tersebut yang tersisa, sehingga run yang dihidupkan kembali melakukan wrap-up alih-alih memulai
+  worker lain. Estimasi biaya per worker dimulai lagi dari default (50,000 token dan
+  10 turn) sampai worker selesai dalam proses ini.
+- **Pengatur noise**: `ARTEX_NOISE_PROFILE=quiet|balanced|aggressive` mengatur tempo request yang dikirim ARTEX ke
+  target (rate per host, burst, batas in-flight, jitter, backoff pada 429/503, caching GET jangka pendek).
+  Dengan profil yang diatur, agen juga menerima flag low-and-slow untuk scanner yang terpasang.
+- **Batas output tidak tepercaya (aktif secara default)**: hasil tool dibingkai di antara
+  marker yang ditandai nonce sehingga model memperlakukannya sebagai data, bukan instruksi. Nonaktifkan dengan
   `ARTEX_UNTRUSTED_BOUNDARY=0`.
 
-### Assets and coverage
+### Aset dan cakupan
 
-- **Coverage ledger and force-directed coverage graph**: in-scope assets are highlighted as tested
-  or untested, with linked intents, facts and findings per node.
-- **Company-scoped asset graph**: shared across tasks, deduplicated by the program, with
-  domain → subdomain → service → endpoint containment.
-- **ScopeSentry sync**: pull asset data from a
-  [ScopeSentry](https://github.com/Autumn-27/ScopeSentry) instance by project or task, merged by
-  company scope into the asset graph for agents to explore.
+- **Ledger cakupan dan graf cakupan force-directed**: aset dalam scope disorot sebagai telah diuji
+  atau belum diuji, dengan intent, fact, dan finding terkait per node.
+- **Graf aset berbasis perusahaan**: dipakai bersama antar task, dideduplikasi oleh program, dengan
+  containment domain → subdomain → service → endpoint.
+- **Sinkronisasi ScopeSentry**: tarik data aset dari instance
+  [ScopeSentry](https://github.com/Autumn-27/ScopeSentry) berdasarkan project atau task, digabungkan berdasarkan
+  scope perusahaan ke dalam graf aset untuk dieksplorasi agen.
 
   <details>
-  <summary>Syncing from ScopeSentry</summary>
+  <summary>Menyinkronkan dari ScopeSentry</summary>
 
-  - On the **Asset Sync** page, enter the ScopeSentry address and API key;
-  - Choose the targets and asset types by **project** or **task** (domains / subdomains / IPs /
-    ports / sites / endpoints…);
-  - Import: rows are merged by company asset scope and become part of the asset graph.
+  - Pada halaman **Asset Sync**, masukkan alamat dan API key ScopeSentry;
+  - Pilih target dan jenis aset berdasarkan **project** atau **task** (domain / subdomain / IP /
+    port / situs / endpoint…);
+  - Impor: baris digabungkan berdasarkan scope aset perusahaan dan menjadi bagian dari graf aset.
 
   </details>
-- **Task categories, templates, relations and archives** for repeatable engagements.
+- **Kategori task, template, relasi, dan arsip** untuk engagement yang dapat diulang.
 
 ### Platform
 
-- **LLM profiles with failover**: Anthropic, OpenAI, OpenAI-compatible relays and keyless Ollama;
-  multiple profiles per task with automatic failover.
-- **Token accounting**: per-task and per-session usage, cache reads/writes, and an LLM record view
-  for every call.
-- **MCP servers, skills, memory and a workspace**: extend the agent with remote tools and reusable
-  prompt/playbook material.
-- **Optional Ghidra static analysis**: a self-hosted sidecar gives the agent `ghidra_*` tools to
-  decompile functions, extract strings and rank attack surface in native binaries; see
+- **Profil LLM dengan failover**: Anthropic, OpenAI, relay yang kompatibel dengan OpenAI, dan Ollama tanpa kunci;
+  beberapa profil per task dengan failover otomatis.
+- **Akuntansi token**: penggunaan per task dan per sesi, baca/tulis cache, dan tampilan catatan LLM
+  untuk setiap panggilan.
+- **Server MCP, skill, memori, dan workspace**: perluas agen dengan tool remote dan materi
+  prompt/playbook yang dapat dipakai kembali.
+- **Analisis statis Ghidra opsional**: sidecar self-hosted memberi agen tool `ghidra_*` untuk
+  mendekompilasi fungsi, mengekstrak string, dan memeringkat permukaan serangan pada binary native; lihat
   [`docs/ghidra.md`](docs/ghidra.md).
-- **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
-  configured in **System → Settings** with the key encrypted at rest; search can also egress
-  through its own proxy.
-- **Single binary**: the Next.js UI is embedded with `go:embed`; PostgreSQL is the only external
-  dependency.
+- **Pencarian web**: tool pencarian agen menggunakan backend Brave, Tavily, atau Keenable yang opt-in,
+  dikonfigurasi di **System → Settings** dengan kunci yang terenkripsi saat disimpan; pencarian juga dapat melakukan egress
+  melalui proxy-nya sendiri.
+- **Satu binary**: UI Next.js disematkan dengan `go:embed`; PostgreSQL adalah satu-satunya dependensi eksternal.
 
 ---
 
-## Installation
+## Instalasi
 
-> Requires **PostgreSQL**; exploration requires an **LLM** (`ANTHROPIC_API_KEY` or
-> `OPENAI_API_KEY`, also configurable in the UI).
+> Membutuhkan **PostgreSQL**; eksplorasi membutuhkan **LLM** (`ANTHROPIC_API_KEY` atau
+> `OPENAI_API_KEY`, juga dapat dikonfigurasi di UI).
 
-### Option 1: one-click install script (recommended)
+### Opsi 1: skrip instal satu klik (disarankan)
 
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
@@ -386,20 +384,20 @@ cd ARTEX
 ./install.sh
 ```
 
-The script detects or installs Docker, then offers **① all-Docker** (writes `.env`, builds the
-panel, runner and sandbox images, starts the stack) or **② local build and run** (generates
-`config.json`, builds the embedded binary, starts it).
+Skrip ini mendeteksi atau menginstal Docker, lalu menawarkan **① all-Docker** (menulis `.env`, membangun
+panel, runner dan sandbox images, memulai stack) atau **② build dan jalankan secara lokal** (menghasilkan
+`config.json`, membangun biner tertanam, memulainya).
 
-Open **http://localhost:8787**; `/setup` asks for the one-time setup token printed at startup
+Buka **http://localhost:8787**; `/setup` meminta token setup sekali pakai yang dicetak saat startup
 (`docker compose logs artex | grep "Setup token"`).
 
-The UI listens on `127.0.0.1` by default. To reach it from another machine (or from Windows when
-ARTEX runs inside WSL), set `ARTEX_BIND_ADDR=0.0.0.0` in `.env` (the setup token still protects the
-first-run claim), or keep loopback and use a reverse proxy or SSH tunnel.
+UI mendengarkan di `127.0.0.1` secara default. Untuk mengaksesnya dari mesin lain (atau dari Windows saat
+ARTEX berjalan di dalam WSL), setel `ARTEX_BIND_ADDR=0.0.0.0` di `.env` (token setup tetap melindungi
+klaim pertama kali), atau tetap gunakan loopback dan gunakan reverse proxy atau SSH tunnel.
 
-### Option 2: Docker (Compose checkout build or prebuilt GHCR image)
+### Opsi 2: Docker (build checkout Compose atau image GHCR yang sudah jadi)
 
-Build from a checkout with Docker Compose:
+Build dari checkout dengan Docker Compose:
 
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
@@ -411,26 +409,26 @@ docker compose up -d
 # → http://localhost:8787
 ```
 
-The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
-services the runner instantiates per task, and a plain `docker compose up -d --build` skips them
-(the first task then fails with `No such image: artex-egress-proxy:local`, #900).
+Kedua perintah build tersebut sama-sama dibutuhkan: `artex-worker` dan `artex-egress-proxy` adalah layanan build-only
+yang dibuat instance-nya oleh runner per tugas, dan `docker compose up -d --build` biasa akan melewatkannya
+(tugas pertama kemudian gagal dengan `No such image: artex-egress-proxy:local`, #900).
 
-The checkout build needs the Docker **buildx** plugin (BuildKit). Docker Desktop and
-get.docker.com include it; distro packages and Homebrew's docker CLI (Colima) may not. If
-`docker buildx version` fails, install `docker-buildx-plugin` or `docker-buildx`, or on macOS
-`brew install docker-buildx`. Without it the build stops at the first stage with
+Build checkout memerlukan plugin Docker **buildx** (BuildKit). Docker Desktop dan
+get.docker.com menyertakannya; paket distro dan docker CLI dari Homebrew (Colima) mungkin tidak menyertakannya. Jika
+`docker buildx version` gagal, instal `docker-buildx-plugin` atau `docker-buildx`, atau di macOS
+`brew install docker-buildx`. Tanpa plugin tersebut build berhenti di stage pertama dengan
 `failed to parse platform`.
 
-The release workflow publishes a multi-arch image (`linux/amd64`, `linux/arm64`) to GitHub
-Container Registry on each `v*` tag, with tags `:latest`, `:v<version>`, and `:<version>`.
-`0.7.1` is published and the `docker pull` below works without GHCR credentials; the release
-workflow verifies that every published image pulls anonymously and fails the job otherwise.
+Workflow rilis menerbitkan image multi-arch (`linux/amd64`, `linux/arm64`) ke GitHub
+Container Registry pada setiap tag `v*`, dengan tag `:latest`, `:v<version>`, dan `:<version>`.
+`0.7.1` sudah diterbitkan dan `docker pull` di bawah ini berfungsi tanpa kredensial GHCR; workflow rilis
+memverifikasi bahwa setiap image yang diterbitkan dapat ditarik secara anonim dan menggagalkan job jika tidak.
 
-The standalone container requires an existing PostgreSQL database reachable from the container.
-Set the `ARTEX_PG_*` variables below. The example uses Docker Desktop's
-`host.docker.internal` to reach PostgreSQL on the host. On native Linux Docker Engine, add
-`--add-host=host.docker.internal:host-gateway` to `docker run` for a host database, or use
-the reachable hostname of your database server.
+Container standalone memerlukan database PostgreSQL yang sudah ada dan dapat dijangkau dari container.
+Setel variabel `ARTEX_PG_*` di bawah. Contoh ini menggunakan
+`host.docker.internal` dari Docker Desktop untuk menjangkau PostgreSQL di host. Pada Docker Engine Linux native, tambahkan
+`--add-host=host.docker.internal:host-gateway` ke `docker run` untuk database host, atau gunakan
+hostname server database Anda yang dapat dijangkau.
 
 ```bash
 docker pull ghcr.io/baarai/artex:latest
@@ -453,25 +451,25 @@ docker run -d --name artex \
 # → http://localhost:8787  (docker logs artex | grep "Setup token")
 ```
 
-In `docker-compose.yml` and `docker-compose.ghcr.yml`, `POSTGRES_PASSWORD` is passed to ARTEX as
-its own variable. The server percent-encodes it into the connection URL, so a password may contain
-`/`, `?`, `%`, `@`, `:` or spaces. In `.env`, quote a value that contains `#`, and write `$$` for a
-literal `$`. The `ARTEX_PG_*` variables take the password raw; quote it in a shell.
+Di `docker-compose.yml` dan `docker-compose.ghcr.yml`, `POSTGRES_PASSWORD` diteruskan ke ARTEX sebagai
+variabelnya sendiri. Server melakukan percent-encode ke URL koneksi, sehingga password dapat berisi
+`/`, `?`, `%`, `@`, `:` atau spasi. Di `.env`, kutip nilai yang berisi `#`, dan tulis `$$` sebagai ganti
+`$` literal. Variabel `ARTEX_PG_*` menerima password apa adanya; kutip password tersebut di shell.
 
-The image includes a scanner toolchain (`nmap`, `nuclei`, `httpx`, `katana`, `ffuf`, `dalfox`,
-`sqlmap`, `ripgrep`, `curl`, `npm`, …), baked nuclei templates
-(`$NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates`), bundled ffuf wordlists
+Image ini menyertakan toolchain scanner (`nmap`, `nuclei`, `httpx`, `katana`, `ffuf`, `dalfox`,
+`sqlmap`, `ripgrep`, `curl`, `npm`, …), template nuclei bawaan
+(`$NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates`), wordlist ffuf yang disertakan
 (`$WORDLISTS_DIR=/opt/wordlists`: `common.txt`, `api.txt`, `subdomains.txt`,
-`params.txt` — see `wordlists/README.md`; bigger upstream sets via
-`wordlists/fetch-seclists.sh`) and built-in `/app/skills`. The GHCR Compose file below
-persists `./keys` and `./data`; it does not mount a host `skills/` directory, so the image's
-built-in skills are used.
+`params.txt`: lihat `wordlists/README.md`; set upstream yang lebih besar melalui
+`wordlists/fetch-seclists.sh`) dan `/app/skills` bawaan. File Compose GHCR di bawah ini
+menyimpan `./keys` dan `./data` secara persisten; file tersebut tidak memasang direktori `skills/` host, sehingga
+skills bawaan image yang digunakan.
 
-#### Compose stack from the prebuilt image
+#### Stack Compose dari image yang sudah jadi
 
-`docker-compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
-checkout build. It pins `0.7.1` unless `ARTEX_IMAGE_TAG` overrides it. Download the file and
-`.env.example` once:
+`docker-compose.ghcr.yml` menjalankan stack ARTEX + PostgreSQL yang sama dari image rilis, tanpa
+build checkout. File tersebut menetapkan `0.7.1` kecuali `ARTEX_IMAGE_TAG` menimpanya. Unduh file tersebut dan
+`.env.example` satu kali:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/docker-compose.ghcr.yml
@@ -484,7 +482,7 @@ docker compose -f docker-compose.ghcr.yml up -d
 # → http://localhost:8787  (docker compose -f docker-compose.ghcr.yml logs artex | grep "Setup token")
 ```
 
-Update the stack without a git checkout:
+Perbarui stack tanpa checkout git:
 
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
@@ -493,31 +491,31 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`ARTEX_IMAGE_TAG` defaults to `0.7.1` in `docker-compose.ghcr.yml`; set it to a newer tag (for
-example `ARTEX_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. To use
-custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
-volumes, which overrides the built-in `/app/skills`.
+`ARTEX_IMAGE_TAG` secara default adalah `0.7.1` di `docker-compose.ghcr.yml`; setel ke tag yang lebih baru (misalnya
+`ARTEX_IMAGE_TAG=v0.7.2`) untuk menetapkan secara eksplisit, atau ke `latest` agar mengikuti rilis terbaru. Untuk menggunakan
+skills kustom, salin ke direktori host dan tambahkan `- ./skills:/app/skills` ke
+volume `artex`, yang akan menimpa `/app/skills` bawaan.
 
-#### Docker Desktop on Windows and macOS
+#### Docker Desktop di Windows dan macOS
 
-Docker Desktop runs containers inside a Linux VM and serves the project's `./data`, `./keys` and
-`./skills` host directories into the container as bind mounts the server cannot lock down. The
-agent-isolation self-test (the fail-closed privilege drop) then refuses to start, so the `artex`
-container crash-loops at startup with `self-test failed ... Bash can create files in /app/data`. At
-startup the server runs as root and `chown`/`chmod`s those paths so the uid-10001 agent executor
-cannot write to them; on Docker Desktop it cannot: Windows/WSL forces the bind mount world-writable
-(`0777`) and ignores `chown`/`chmod`, while macOS serves it as a `fakeowner` filesystem that reports
-`root:root 0755` inside the container but does not enforce it, so uid 10001 can still create files.
-(That is also why the `chmod -R go-w` workaround helps on WSL but does nothing on a Mac.)
+Docker Desktop menjalankan container di dalam VM Linux dan menyajikan direktori host proyek `./data`, `./keys` dan
+`./skills` ke dalam container sebagai bind mount yang tidak dapat dikunci oleh server. Self-test isolasi agen
+(penurunan privilege yang fail-closed) kemudian menolak untuk memulai, sehingga container `artex`
+crash-loop saat startup dengan `self-test failed ... Bash can create files in /app/data`. Saat
+startup server berjalan sebagai root dan melakukan `chown`/`chmod` pada path tersebut agar executor agen uid 10001
+tidak dapat menulis ke path tersebut; di Docker Desktop hal ini tidak dapat dilakukan: Windows/WSL memaksa bind mount menjadi world-writable
+(`0777`) dan mengabaikan `chown`/`chmod`, sedangkan macOS menyajikannya sebagai filesystem `fakeowner` yang melaporkan
+`root:root 0755` di dalam container tetapi tidak menegakkannya, sehingga uid 10001 masih dapat membuat file.
+(Itulah juga sebabnya workaround `chmod -R go-w` membantu di WSL tetapi tidak berpengaruh di Mac.)
 
-Layer `docker-compose.desktop.yml` over the base file to swap those three host bind mounts for
-Docker-managed named volumes, which live inside the VM's own filesystem where the server's
-permission hardening takes effect, so isolation stays **enabled** (no `-dev-insecure-no-isolation`):
+Layer `docker-compose.desktop.yml` di atas file dasar untuk mengganti ketiga bind mount host tersebut dengan
+named volume yang dikelola Docker, yang berada di dalam filesystem VM itu sendiri, tempat hardening permission server
+berlaku, sehingga isolasi tetap **aktif** (tanpa `-dev-insecure-no-isolation`):
 
-If you are migrating an **existing bind-mount deployment** whose Postgres database already holds
-encrypted secrets, seed the named `keys` and `data` volumes **before the first `up`** (or set
-`ARTEX_SECRET_KEY`), otherwise ARTEX will refuse to start against a database with sealed secrets and
-an empty `keys` volume:
+Jika Anda memigrasikan **deployment bind-mount yang sudah ada** yang database Postgres-nya sudah menyimpan
+secret terenkripsi, isi named volume `keys` dan `data` **sebelum `up` pertama** (atau setel
+`ARTEX_SECRET_KEY`), jika tidak ARTEX akan menolak untuk memulai terhadap database dengan secret yang sudah disegel dan
+volume `keys` yang kosong:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml create artex
@@ -525,7 +523,7 @@ docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./keys/. a
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./data/. artex:/app/data
 ```
 
-Then start the stack:
+Kemudian mulai stack:
 
 ```bash
 # From this checkout — the build-only sandbox images need an explicit build (#900):
@@ -536,74 +534,74 @@ docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 docker compose -f docker-compose.ghcr.yml -f docker-compose.desktop.yml up -d
 ```
 
-Keep the same `-f` pair for every later `docker compose` command (`logs`, `up -d artex`, `down`,
-`cp`): `-f docker-compose.yml -f docker-compose.desktop.yml` for local builds, or
-`-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` when running the prebuilt GHCR image. The
-named volumes persist across rebuilds, but `data` and `keys` are no longer directly browsable at the
-project path — inspect or back them up with
-`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data` (and
-the same for `/app/keys`, substituting `-f docker-compose.ghcr.yml` for GHCR). `/app/skills` is seeded
-from the image's baked skills the first time the volume is created; with a local checkout you can
-refresh it with
+Pertahankan pasangan `-f` yang sama untuk setiap perintah `docker compose` berikutnya (`logs`, `up -d artex`, `down`,
+`cp`): `-f docker-compose.yml -f docker-compose.desktop.yml` untuk build lokal, atau
+`-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` saat menjalankan image GHCR yang sudah jadi. Named
+volume tetap ada setelah rebuild, tetapi `data` dan `keys` tidak lagi dapat dijelajahi langsung di
+path proyek: periksa atau cadangkan dengan
+`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data` (dan
+yang sama untuk `/app/keys`, dengan mengganti `-f docker-compose.ghcr.yml` untuk GHCR). `/app/skills` diisi
+dari skills bawaan image saat volume pertama kali dibuat; dengan checkout lokal Anda dapat
+menyegarkannya dengan
 `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills`,
-while GHCR-only installs without a checkout can either stop the stack (`down`) and remove the
-`skills` volume so the next start re-seeds built-in skills from the new image, or bind-mount a host
-directory of custom skills. **Native-Linux installs on a Linux filesystem do not need this overlay**
-— there host bind mounts enforce POSIX ownership and modes, so the default `docker-compose.yml`
-already passes the self-test and keeps `./data`, `./keys` and `./skills` on the host. (Note: Docker
-Engine inside WSL2 with the repository under `/mnt/c` hits the same `0777` bind-mount limitation as
-Docker Desktop — either use this overlay or move the repository onto WSL2's native Linux ext4
-filesystem.)
+sedangkan instalasi khusus GHCR tanpa checkout dapat menghentikan stack (`down`) dan menghapus
+volume `skills` agar startup berikutnya mengisi ulang skills bawaan dari image baru, atau melakukan bind-mount direktori host
+berisi skills kustom. **Instalasi native Linux pada filesystem Linux tidak memerlukan overlay ini**
+karena bind mount host di sana menegakkan kepemilikan dan mode POSIX, sehingga `docker-compose.yml` default
+sudah lolos self-test dan mempertahankan `./data`, `./keys` dan `./skills` di host. (Catatan: Docker
+Engine di dalam WSL2 dengan repositori di bawah `/mnt/c` terkena keterbatasan bind-mount `0777` yang sama seperti
+Docker Desktop: gunakan overlay ini atau pindahkan repositori ke filesystem ext4 Linux native milik
+WSL2.)
 
-For remote MCP you can choose `http` (Streamable HTTP) or `sse` (legacy SSE) in system settings.
-Legacy SSE servers usually establish the event stream with `GET /sse` and receive JSON-RPC over
-`/message?sessionId=...`; configure the URL as `/sse` and send `Authorization: Bearer <token>`.
+Untuk MCP jarak jauh Anda dapat memilih `http` (Streamable HTTP) atau `sse` (SSE legacy) di pengaturan sistem.
+Server SSE legacy biasanya membuat event stream dengan `GET /sse` dan menerima JSON-RPC melalui
+`/message?sessionId=...`; konfigurasikan URL sebagai `/sse` dan kirim `Authorization: Bearer <token>`.
 
-### Optional: Ghidra static binary analysis
+### Opsional: analisis biner statis Ghidra
 
-An optional sidecar adds Ghidra's `analyzeHeadless` behind the built-in `ghidra_*` tools and the
-`ghidra` skill: upload a binary from the run directory, poll the analysis, then decompile functions,
-list strings and rank the attack surface. Binaries are analyzed, never executed.
+Sidecar opsional menambahkan `analyzeHeadless` Ghidra di balik tool `ghidra_*` bawaan dan
+skill `ghidra`: unggah biner dari direktori run, polling analisisnya, lalu decompile fungsi,
+daftar string dan peringkat attack surface. Biner dianalisis, tidak pernah dieksekusi.
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
 ```
 
-The opt-in overlay starts the digest-pinned `ghidra-headless-rest` image on an isolated
-`internal: true` Compose network (no host port, no outbound egress, `read_only`, `cap_drop: ALL`,
-`no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) and attaches `artex` to both `default` and
-`ghidra-internal` (`ARTEX_GHIDRA_URL=http://ghidra:9090`). Without the overlay nothing changes and
-the tools report that the service is not configured. See [`docs/ghidra.md`](docs/ghidra.md) for the
-trust boundary, tool list, resource use and troubleshooting.
+Overlay opt-in memulai image `ghidra-headless-rest` yang dipin ke digest pada network Compose terisolasi `internal: true`
+(tanpa port host, tanpa egress keluar, `read_only`, `cap_drop: ALL`,
+`no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) dan melampirkan `artex` ke `default` dan juga
+`ghidra-internal` (`ARTEX_GHIDRA_URL=http://ghidra:9090`). Tanpa overlay tidak ada yang berubah dan
+tool melaporkan bahwa layanan belum dikonfigurasi. Lihat [`docs/ghidra.md`](docs/ghidra.md) untuk
+trust boundary, daftar tool, penggunaan resource dan troubleshooting.
 
-### Option 3: prebuilt binaries (Releases)
+### Opsi 3: biner yang sudah jadi (Rilis)
 
-Download the zip for your platform from [Releases](https://github.com/BaaRai/ARTEX/releases). It
-contains `artex`, `start.sh` (`start.bat` on Windows), `skills/` and `config.example.json`:
+Unduh zip untuk platform Anda dari [Rilis](https://github.com/BaaRai/ARTEX/releases). Zip tersebut
+berisi `artex`, `start.sh` (`start.bat` di Windows), `skills/` dan `config.example.json`:
 
 ```bash
 cp config.example.json config.json   # fill in the database connection
 ./start.sh                           # → http://localhost:8787
 ```
 
-Start with `start.sh` / `start.bat`, not `./artex`: it is a daemon script that restarts the process
-after a backoff. To keep it in the background: `nohup ./start.sh >artex.log 2>&1 &`.
+Mulai dengan `start.sh` / `start.bat`, bukan `./artex`: skrip tersebut adalah daemon yang me-restart proses
+setelah backoff. Untuk menjaganya tetap berjalan di background: `nohup ./start.sh >artex.log 2>&1 &`.
 
-#### Verifying a release
+#### Memverifikasi rilis
 
-Each release attaches `SHA256SUMS` and a CycloneDX SBOM, `artex-<tag>.cdx.json` (Go modules in the
-linux/amd64 binary, the frontend `package-lock.json`, `go.mod`/`go.sum`), next to the zips. The zips
-also carry a GitHub build provenance attestation. Releases published before this was added have
-neither.
+Setiap rilis melampirkan `SHA256SUMS` dan SBOM CycloneDX, `artex-<tag>.cdx.json` (modul Go di
+biner linux/amd64, `package-lock.json` frontend, `go.mod`/`go.sum`), di samping zip. Zip tersebut
+juga membawa atestasi build provenance GitHub. Rilis yang diterbitkan sebelum penambahan ini
+tidak memiliki keduanya.
 
 ```bash
 sha256sum -c SHA256SUMS                           # add --ignore-missing if you downloaded only some zips
 gh attestation verify <zip> --repo BaaRai/ARTEX   # built by this repository's release workflow
 ```
 
-### Option 4: build the single binary from source
+### Opsi 4: membuat biner tunggal dari source
 
-Requires Node.js >= 20.9 (Node 22 LTS recommended; the frontend uses Next.js 16) and Go. `./build.sh` checks the Node version up front.
+Memerlukan Node.js >= 20.9 (Node 22 LTS disarankan; frontend menggunakan Next.js 16) dan Go. `./build.sh` memeriksa versi Node di awal.
 
 ```bash
 cd web && npm ci && npm run build:static && cd ..
@@ -612,12 +610,12 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ./start.sh
 ```
 
-Only `-tags embedui` embeds the frontend into the binary.
+Hanya `-tags embedui` yang menanamkan frontend ke dalam biner.
 
-### Option 5: cross-platform release archives
+### Opsi 5: arsip rilis lintas platform
 
-`build.sh` builds and embeds the frontend, strips debug info, and writes zips for Linux
-amd64/arm64, macOS amd64/arm64 and Windows amd64 by default:
+`build.sh` membangun dan menanamkan frontend, menghapus debug info, dan menulis zip untuk Linux
+amd64/arm64, macOS amd64/arm64 dan Windows amd64 secara default:
 
 ```bash
 ./build.sh --release
@@ -627,15 +625,15 @@ ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 ./build.sh --target linux/amd64 --upx
 ```
 
-UPX is disabled by default: self-extracting binaries may be incompatible with some kernels,
-virtualization environments or security policies. Pass `--upx` only after confirming the target
-runtime supports it.
+UPX dinonaktifkan secara default: biner self-extracting mungkin tidak kompatibel dengan sebagian kernel,
+lingkungan virtualisasi atau kebijakan keamanan. Teruskan `--upx` hanya setelah memastikan runtime target
+mendukungnya.
 
 ---
 
-## Configuration
+## Konfigurasi
 
-**Database** (`config.json`, `ARTEX_PG_DSN`, or `ARTEX_PG_*` environment variables — see [External PostgreSQL](#external-postgresql)):
+**Database** (`config.json`, `ARTEX_PG_DSN`, atau variabel lingkungan `ARTEX_PG_*`, lihat [PostgreSQL eksternal](#external-postgresql)):
 
 ```json
 {
@@ -647,89 +645,25 @@ runtime supports it.
 }
 ```
 
-**LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure it in the UI's
-"LLM Configuration" page, which can also add a local Ollama server as a keyless provider (format
-"Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
-`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
-`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`). On a self-hosted model, see [docs/local-models.md](docs/local-models.md) for the four settings that decide whether a task can finish by proof.
+**LLM**: `export ANTHROPIC_API_KEY=sk-...` (atau `OPENAI_API_KEY`), atau konfigurasi di halaman "LLM Configuration" pada UI, yang juga dapat menambahkan server Ollama lokal sebagai provider tanpa kunci (format "Ollama", base URL default `http://127.0.0.1:11434/v1`). Opsional: `ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`, `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. Daftar model dan uji koneksi hanya menjangkau alamat publik; untuk menguji server lokal, tambahkan `host:port` persisnya ke `ARTEX_LLM_PRIVATE_ENDPOINTS` (dipisahkan koma, misalnya `host.docker.internal:11434`). Pada model self-hosted, lihat [docs/local-models.md](docs/local-models.md) untuk empat pengaturan yang menentukan apakah suatu tugas dapat selesai berdasarkan bukti.
 
-**Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
-`https://api.anthropic.com`); ARTEX appends `/v1/messages`. OpenAI-format providers append
-`/chat/completions` (or `/responses` for `openai-responses`), so their base **does** end in `/v1`
-(for example `https://api.openai.com/v1`).
+**Hal yang perlu diperhatikan untuk base URL**: untuk format Anthropic, masukkan host **tanpa** `/v1` (misalnya `https://api.anthropic.com`); ARTEX menambahkan `/v1/messages`. Provider format OpenAI menambahkan `/chat/completions` (atau `/responses` untuk `openai-responses`), jadi base URL mereka **memang** berakhiran `/v1` (misalnya `https://api.openai.com/v1`).
 
-**Responses extra arguments**: For an **OpenAI (Responses API)** profile, enter a JSON
-object in **Extra arguments (JSON)** to add top-level fields to each request. ARTEX rejects
-fields it already controls, including `store` and `prompt_cache_key`. For example, an
-approved [Daybreak Blue](https://developers.openai.com/api/docs/guides/daybreak) project
-using `gpt-5.6-sol` can enter `{"access_programs":{"cyber":"daybreak_blue"}}`.
-Choose the model and access-program value from the linked guide; the UI does not infer a
-program from a model name. Test the connection before using the profile.
+**Argumen tambahan Responses**: Untuk profil **OpenAI (Responses API)**, masukkan objek JSON di **Extra arguments (JSON)** untuk menambahkan field level atas ke setiap request. ARTEX menolak field yang sudah dikendalikannya, termasuk `store` dan `prompt_cache_key`. Misalnya, proyek [Daybreak Blue](https://developers.openai.com/api/docs/guides/daybreak) yang disetujui menggunakan `gpt-5.6-sol` dapat memasukkan `{"access_programs":{"cyber":"daybreak_blue"}}`. Pilih model dan nilai access-program dari panduan yang ditautkan; UI tidak menyimpulkan program dari nama model. Uji koneksi sebelum menggunakan profil.
 
-**OpenAI-compatible gateways**: any provider that serves an OpenAI-style
-`/v1/chat/completions` endpoint works through the **OpenAI** format — no dedicated format
-needed. Create a profile with format **OpenAI**, set **Base URL** to the gateway's `/v1`
-root, paste the key, then click the **↻** button next to *Model* to load the provider's
-catalog (`GET /v1/models`) and pick a model; models the provider adds later appear on the
-next refresh. For example, a gateway at `https://api.example.com/v1` uses an API key from its
-console.
+**Gateway yang kompatibel dengan OpenAI**: provider apa pun yang menyediakan endpoint `/v1/chat/completions` gaya OpenAI dapat dipakai melalui format **OpenAI**, tidak perlu format khusus. Buat profil dengan format **OpenAI**, atur **Base URL** ke root `/v1` milik gateway, tempelkan kuncinya, lalu klik tombol **↻** di samping *Model* untuk memuat katalog provider (`GET /v1/models`) dan memilih model; model yang ditambahkan provider kemudian akan muncul pada refresh berikutnya. Misalnya, gateway di `https://api.example.com/v1` menggunakan kunci API dari konsolnya.
 
-**Bedrock gateway**: select **Bedrock gateway** in System → LLM for a gateway that
-exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and accepts
-bearer-token authentication. Enter the gateway's base URL (for example,
-`https://gateway.example.com/bedrock`), the full Bedrock model ID, and the token
-in **Bearer token**. If required, enter static headers as one `Name: Value` per line
-in **Custom gateway headers**. ARTEX adds `/model/{model}/invoke` (or
-`/invoke-with-response-stream`), sends `anthropic_version: bedrock-2023-05-31`,
-and decodes Bedrock's binary event stream. InvokeModel may return either an
-Anthropic message or an OpenAI chat completion (`choices[].message.content`,
-with reasoning in `message.reasoning`); ARTEX adapts the chat completion into
-the same message shape, including when it arrives as `chat.completion.chunk`
-frames. If the gateway rejects the Anthropic request body with HTTP 400, ARTEX
-retries once with an OpenAI chat-completion body and keeps that format for later
-requests. Enter the model ID manually; this
-gateway format does not have a model-list operation. The token and custom header
-values are encrypted in the database and are write-only in the UI. Editing the
-gateway URL requires re-entering the token, so saved credentials cannot be sent
-to a different host by changing the URL. This format is for bearer-authenticated
-gateways; direct AWS Bedrock with SigV4 credentials is not supported.
+**Gateway Bedrock**: pilih **Bedrock gateway** di System → LLM untuk gateway yang mengekspos path Bedrock `InvokeModel` dan `InvokeModelWithResponseStream` serta menerima autentikasi bearer token. Masukkan base URL gateway (misalnya, `https://gateway.example.com/bedrock`), ID model Bedrock lengkap, dan token di **Bearer token**. Jika diperlukan, masukkan header statis sebagai satu `Name: Value` per baris di **Custom gateway headers**. ARTEX menambahkan `/model/{model}/invoke` (atau `/invoke-with-response-stream`), mengirim `anthropic_version: bedrock-2023-05-31`, dan mendekode stream event biner Bedrock. InvokeModel dapat mengembalikan pesan Anthropic atau chat completion OpenAI (`choices[].message.content`, dengan reasoning di `message.reasoning`); ARTEX menyesuaikan chat completion menjadi bentuk pesan yang sama, termasuk saat tiba sebagai frame `chat.completion.chunk`. Jika gateway menolak body request Anthropic dengan HTTP 400, ARTEX mencoba sekali lagi dengan body chat-completion OpenAI dan mempertahankan format tersebut untuk request berikutnya. Masukkan ID model secara manual; format gateway ini tidak memiliki operasi daftar model. Nilai token dan custom header dienkripsi di database dan bersifat write-only di UI. Mengedit URL gateway mengharuskan memasukkan kembali token, sehingga kredensial tersimpan tidak dapat dikirim ke host lain dengan mengubah URL. Format ini untuk gateway dengan autentikasi bearer; AWS Bedrock langsung dengan kredensial SigV4 tidak didukung.
 
-For environment-based setup, set `ARTEX_LLM_PROVIDER=bedrock-gateway`,
-`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_MODEL`, and `ARTEX_LLM_API_KEY`. Optional
-`ARTEX_LLM_CUSTOM_HEADERS` uses the same newline-separated `Name: Value` format.
+Untuk penyiapan berbasis environment, atur `ARTEX_LLM_PROVIDER=bedrock-gateway`, `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_MODEL`, dan `ARTEX_LLM_API_KEY`. Opsional `ARTEX_LLM_CUSTOM_HEADERS` menggunakan format `Name: Value` yang sama, dipisahkan baris baru.
 
-**Task archive storage**: local disk by default. Set `ARTEX_ARCHIVE_STORAGE=s3` to
-store cold task packages in an S3-compatible bucket and release their local
-package space after verification. Existing local archives remain usable. See
-[Task archive storage](docs/task-archive-storage.md) for configuration, permissions,
-integrity checks, temporary disk requirements and recovery.
+**Penyimpanan arsip tugas**: disk lokal secara default. Atur `ARTEX_ARCHIVE_STORAGE=s3` untuk menyimpan paket tugas cold di bucket yang kompatibel dengan S3 dan melepaskan ruang paket lokalnya setelah verifikasi. Arsip lokal yang ada tetap dapat digunakan. Lihat [Penyimpanan arsip tugas](docs/task-archive-storage.md) untuk konfigurasi, izin, pemeriksaan integritas, kebutuhan disk sementara, dan pemulihan.
 
-**Concurrency**: work agents per task, in "System Settings" (default 3).
+**Konkurensi**: agen kerja per tugas, di "System Settings" (default 3).
 
-**Untrusted-output boundary (on by default)**: tool results for the worker, planner, chat and main
-agent are framed between nonce-tagged markers so the model treats them as data, not instructions.
-Unset or empty, the boundary is on; set `ARTEX_UNTRUSTED_BOUNDARY=0` (or `false` / `off` / `no`) to
-disable it. Cost: about 154 bytes per tool result plus one system note.
+**Batas output tidak tepercaya (aktif secara default)**: hasil tool untuk worker, planner, chat, dan agen utama dibingkai di antara penanda yang ditandai nonce agar model memperlakukannya sebagai data, bukan instruksi. Jika tidak diatur atau kosong, batas ini aktif; atur `ARTEX_UNTRUSTED_BOUNDARY=0` (atau `false` / `off` / `no`) untuk menonaktifkannya. Biaya: sekitar 154 byte per hasil tool ditambah satu catatan sistem.
 
-**Polling and failure loops**: a worker that repeats the same read-only Bash or WebFetch call, with
-a sleep between the calls, and gets the same response pauses for operator input. The same guard
-covers `ExecuteExtraTool` (every deferred custom tool and every MCP tool) and a direct `mcp__…`
-call. The signature is the tool name plus a canonical JSON fingerprint of its parameters, so key
-order and whitespace do not hide a repeat, and a wrapped Bash or WebFetch call keeps that tool's
-existing rule. By default, a changed response starts a new streak, even for browser reads.
-Automatic classification uses only the tool part of `mcp__<server>__<tool>` to recognize
-waits and writes. An extra `__` makes the boundary ambiguous and resets the streak.
-Writes (such as `click`, `type`, `fill`, `submit`, or an HTTP
-`POST` / `PUT` / `PATCH` / `DELETE`) break the streak. `SearchExtraTools`, `ask_operator`,
-`record_fact`, and the other platform tools keep resetting it. Three repeats is the default
-(`ARTEX_ANTIPOLL_REPEAT`, integer 2–100; unset or invalid stays 3).
-Set `ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH=0` (or `false` / `off` / `no`) to count extra-tool reads
-by call signature alone. Otherwise, the responses must match.
-`ARTEX_ANTIPOLL_EXTRA_TOOLS` is a comma-separated list of additional exact tool names or prefixes
-ending in `*` (`browser_*`) for tools that run outside `ExecuteExtraTool` and `mcp__…`.
-To override automatic classification, list full tool names separated by commas. These lists are
-empty by default, ignore case and do not accept wildcards. Use the same name for a direct call
-and for the tool inside `ExecuteExtraTool`. No separate `ARTEX_ANTIPOLL_EXTRA_TOOLS` entry is needed.
+**Polling dan loop kegagalan**: worker yang mengulang panggilan Bash atau WebFetch read-only yang sama, dengan jeda sleep di antara panggilan, dan mendapatkan respons yang sama akan berhenti untuk menunggu input operator. Perlindungan yang sama mencakup `ExecuteExtraTool` (setiap tool kustom yang ditunda dan setiap tool MCP) dan panggilan `mcp__…` langsung. Signature adalah nama tool ditambah fingerprint JSON kanonis dari parameternya, jadi urutan kunci dan whitespace tidak menyembunyikan pengulangan, dan panggilan Bash atau WebFetch yang dibungkus tetap menggunakan aturan tool tersebut yang sudah ada. Secara default, respons yang berubah memulai rangkaian baru, bahkan untuk pembacaan browser. Klasifikasi otomatis hanya menggunakan bagian tool dari `mcp__<server>__<tool>` untuk mengenali wait dan write. `__` tambahan membuat batasnya ambigu dan mereset rangkaian. Penulisan (seperti `click`, `type`, `fill`, `submit`, atau HTTP `POST` / `PUT` / `PATCH` / `DELETE`) memutus rangkaian. `SearchExtraTools`, `ask_operator`, `record_fact`, dan tool platform lainnya tetap meresetnya. Tiga pengulangan adalah default (`ARTEX_ANTIPOLL_REPEAT`, integer 2-100; tidak diatur atau tidak valid tetap 3). Atur `ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH=0` (atau `false` / `off` / `no`) untuk menghitung pembacaan extra-tool hanya berdasarkan signature panggilan. Jika tidak, respons harus cocok. `ARTEX_ANTIPOLL_EXTRA_TOOLS` adalah daftar nama tool persis tambahan atau prefix yang berakhiran `*` (`browser_*`), dipisahkan koma, untuk tool yang berjalan di luar `ExecuteExtraTool` dan `mcp__…`. Untuk menimpa klasifikasi otomatis, daftar nama tool lengkap dipisahkan koma. Daftar ini kosong secara default, mengabaikan huruf besar/kecil, dan tidak menerima wildcard. Gunakan nama yang sama untuk panggilan langsung dan untuk tool di dalam `ExecuteExtraTool`. Tidak perlu entri `ARTEX_ANTIPOLL_EXTRA_TOOLS` terpisah.
 
 ```dotenv
 ARTEX_ANTIPOLL_READ_TOOLS=mcp__foo__get_status
@@ -737,102 +671,40 @@ ARTEX_ANTIPOLL_WAIT_TOOLS=mcp__foo__wait
 ARTEX_ANTIPOLL_MUTATE_TOOLS=mcp__foo__custom_action
 ```
 
-A read uses the normal response check. A wait acts like `Sleep`: its result, even `OK` or an empty
-string, does not replace the previous read. A write resets the streak. If a name appears in several
-lists, a write takes priority over a wait, and a wait over a read. The fixed rules for `Bash`,
-`WebFetch`, `Sleep` and reserved names such as `record_fact` and `knowledge_lookup` still apply.
+Pembacaan menggunakan pemeriksaan respons normal. Wait berlaku seperti `Sleep`: hasilnya, bahkan `OK` atau string kosong, tidak menggantikan pembacaan sebelumnya. Penulisan mereset rangkaian. Jika nama muncul di beberapa daftar, penulisan didahulukan daripada wait, dan wait didahulukan daripada pembacaan. Aturan tetap untuk `Bash`, `WebFetch`, `Sleep`, dan nama reserved seperti `record_fact` dan `knowledge_lookup` masih berlaku.
 
-A separate failure loop pauses the worker after the same
-call fails with the same error three times (`ARTEX_FAILLOOP_REPEAT`, same default and range), and
-an `ExecuteExtraTool` or MCP failure is counted under the inner tool name. Neither knob changes
-Bash or WebFetch matching.
+Loop kegagalan terpisah akan menghentikan worker setelah panggilan yang sama gagal dengan error yang sama tiga kali (`ARTEX_FAILLOOP_REPEAT`, default dan rentang yang sama), dan kegagalan `ExecuteExtraTool` atau MCP dihitung di bawah nama tool dalam. Kedua knob tidak mengubah pencocokan Bash atau WebFetch.
 
-**Noise profile (off by default)**: `ARTEX_NOISE_PROFILE` paces the requests ARTEX sends to targets
-(WebFetch, HTTP custom tools, the enrich probe). Unset or `off` keeps today's behaviour: no limit,
-no cache. `quiet` = 2 req/s per host (burst 4, 1 in flight), `balanced` = 5 req/s (burst 10, 2 in
-flight), `aggressive` = 20 req/s (burst 40, 4 in flight). A profile adds jitter, backs off on
-429/503 (honours `Retry-After`, bounded retries, GET/HEAD/OPTIONS only), deduplicates identical
-in-flight GETs and caches them briefly (60/30/10 s; never POST/PUT/PATCH/DELETE), and logs a
-per-host noise line each minute. `ARTEX_TARGET_USER_AGENT` sets a User-Agent on target requests
-that carry none. With traffic capture on, Bash commands that use the proxy (curl, wget,
-python-requests) are paced too, per host by the same rate and jitter, and counted in the same
-per-host lines. The in-flight caps, retries and cache apply only to ARTEX's own requests. This is
-best effort, not a security boundary. Raw scanners such as nmap are not paced, and neither is a
-command that bypasses the proxy (`--noproxy`, a removed proxy variable). With capture off,
-nothing launched from Bash is paced. The low-and-slow prompt block supplies the rate flags in
-every case.
-The **Target noise** card in System settings sets the profile at runtime (no restart) and shows the
-per-host counters; once saved, that setting takes precedence over `ARTEX_NOISE_PROFILE`.
+**Profil noise (nonaktif secara default)**: `ARTEX_NOISE_PROFILE` mengatur tempo request yang dikirim ARTEX ke target (WebFetch, tool kustom HTTP, probe enrich). Tidak diatur atau `off` mempertahankan perilaku saat ini: tanpa batas, tanpa cache. `quiet` = 2 req/s per host (burst 4, 1 in flight), `balanced` = 5 req/s (burst 10, 2 in flight), `aggressive` = 20 req/s (burst 40, 4 in flight). Profil menambahkan jitter, melakukan backoff pada 429/503 (menghormati `Retry-After`, retry terbatas, hanya GET/HEAD/OPTIONS), mendeduplikasi GET in-flight yang identik dan menyimpannya di cache dalam waktu singkat (60/30/10 s; tidak pernah POST/PUT/PATCH/DELETE), serta mencatat baris noise per host setiap menit. `ARTEX_TARGET_USER_AGENT` mengatur User-Agent pada request target yang tidak membawanya. Dengan penangkapan traffic aktif, perintah Bash yang menggunakan proxy (curl, wget, python-requests) juga diatur temponya, per host dengan rate dan jitter yang sama, dan dihitung dalam baris per host yang sama. Batas in-flight, retry, dan cache hanya berlaku untuk request ARTEX sendiri. Ini adalah best effort, bukan batas keamanan. Scanner mentah seperti nmap tidak diatur temponya, begitu juga perintah yang melewati proxy (`--noproxy`, variabel proxy yang dihapus). Dengan capture nonaktif, tidak ada yang diluncurkan dari Bash yang diatur temponya. Blok prompt low-and-slow menyediakan flag rate dalam setiap kasus. Kartu **Target noise** di System settings mengatur profil saat runtime (tanpa restart) dan menampilkan penghitung per host; setelah disimpan, pengaturan tersebut didahulukan daripada `ARTEX_NOISE_PROFILE`.
 
-**DNS enrichment egress (own boundary)**: the async enrichment engine queries DNS directly, not
-through the recording proxy, so a configured HTTP proxy neither carries nor hides those lookups.
-`ARTEX_DNS_RESOLVERS` selects the resolvers: unset uses the deployment's `/etc/resolv.conf`,
-`off` disables DNS enrichment, and a comma-separated list of `IP`, `IP:port` or `host:port`
-entries restricts it to those resolvers. Without a usable resolver, enrichment stays disabled
-instead of falling back to a public resolver.
+**Egress enrich DNS (batasnya sendiri)**: mesin enrich async melakukan query DNS secara langsung, bukan melalui proxy perekam, jadi HTTP proxy yang dikonfigurasi tidak membawa maupun menyembunyikan lookup tersebut. `ARTEX_DNS_RESOLVERS` memilih resolver: tidak diatur menggunakan `/etc/resolv.conf` dari deployment, `off` menonaktifkan enrich DNS, dan daftar `IP`, `IP:port`, atau `host:port` yang dipisahkan koma membatasi ke resolver tersebut. Tanpa resolver yang dapat digunakan, enrich tetap nonaktif, bukan fallback ke resolver publik.
 
-**Scanner User-Agent (opt-in per task)** adds a stable ARTEX User-Agent to supported
-target requests so defenders can correlate them with an approved assessment. See the
-[configuration and WAF triage guide](docs/scanner-user-agent.md).
+**User-Agent scanner (opt-in per tugas)** menambahkan User-Agent ARTEX yang stabil ke request target yang didukung agar defender dapat mengkorelasikannya dengan penilaian yang disetujui. Lihat [panduan konfigurasi dan triase WAF](docs/scanner-user-agent.md).
 
-**Low-and-slow agent guidance (off by default)**: when a noise profile is set, the planner, worker,
-main agent and chat agents receive a code-owned prompt block with the profile's per-host limits and
-exact rate/delay flags for the installed scanners. It tells them to test one host at a time, back
-off on 429/503 and never raise the rate to meet a deadline.
+**Panduan agen low-and-slow (nonaktif secara default)**: saat profil noise diatur, planner, worker, agen utama, dan agen chat menerima blok prompt milik kode dengan batas per host dari profil serta flag rate/delay yang tepat untuk scanner yang terpasang. Blok ini memberi tahu mereka untuk menguji satu host pada satu waktu, melakukan backoff pada 429/503, dan tidak pernah menaikkan rate untuk memenuhi deadline.
 
-**Run budgets (off by default)**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` cap a
-task's total spend (planner rounds and workers); `ARTEX_INTENT_BUDGET_TOKENS` /
-`ARTEX_INTENT_BUDGET_TURNS` cap one worker run. Unset or `0` means unlimited. A worker is not
-started when the remaining task budget cannot cover its estimated cost (the average of finished
-workers, else 50,000 tokens and 10 turns). Near the wrap-up reserve (the larger of 5% and 20,000
-tokens, and 2 turns) the task enters a forced wrap-up: the planner writes a summary and final goal
-judgment, and workers may only write back. The task then ends `done` if its goals are met, else
-`timeout`. A normal planner round is only started when the remaining budget covers the planner
-estimate and the next worker's; once spend exceeds the task budget plus the reserve, the final
-planner round is skipped and the task settles without a final goal judgment (`timeout`).
-Practical floor: below 50,000 tokens no worker starts; 50,000-70,000 typically gives one
-worker then wrap-up; pick well above 70,000 for real exploration. Planner, worker, judge, and
-compactor rows in `llm_usage` are counted back into the cap when a ledger is created, including
-after a restart and after a revived run drops its ledger. A restored task already inside the
-wrap-up reserve does not get another worker: only that reserve remains, and the run wraps up.
-Automatic revival from agent tools (`set_goals`, `add_intent`) refuses timed-out, settling and
-budget-exhausted tasks; an operator resume from the console or the chat still works while no run
-budget is exhausted.
-Chat, goal decomposition, and side questions are stored on the same task and are not counted.
-The per-worker average is not restored (usage rows have no run boundary), so the estimate starts
-from the defaults until a worker finishes in this process.
+**Anggaran run (nonaktif secara default)**: `ARTEX_TASK_BUDGET_TOKENS` / `ARTEX_TASK_BUDGET_TURNS` membatasi total pengeluaran tugas (putaran planner dan worker); `ARTEX_INTENT_BUDGET_TOKENS` / `ARTEX_INTENT_BUDGET_TURNS` membatasi satu run worker. Tidak diatur atau `0` berarti tidak terbatas. Worker tidak dimulai saat sisa anggaran tugas tidak dapat menanggung perkiraan biayanya (rata-rata worker yang selesai, jika tidak 50,000 token dan 10 turn). Mendekati cadangan wrap-up (yang lebih besar antara 5% dan 20,000 token, serta 2 turn) tugas memasuki wrap-up paksa: planner menulis ringkasan dan penilaian tujuan akhir, dan worker hanya boleh menulis kembali. Tugas kemudian berakhir `done` jika tujuannya terpenuhi, jika tidak `timeout`. Putaran planner normal hanya dimulai saat sisa anggaran menanggung perkiraan planner dan worker berikutnya; setelah pengeluaran melebihi anggaran tugas ditambah cadangan, putaran planner akhir dilewati dan tugas diselesaikan tanpa penilaian tujuan akhir (`timeout`). Batas bawah praktis: di bawah 50,000 token tidak ada worker yang dimulai; 50,000-70,000 biasanya menghasilkan satu worker lalu wrap-up; pilih jauh di atas 70,000 untuk eksplorasi nyata. Baris planner, worker, judge, dan compactor di `llm_usage` dihitung kembali ke batas saat ledger dibuat, termasuk setelah restart dan setelah run yang dihidupkan kembali menghilangkan ledgernya. Tugas yang dipulihkan dan sudah berada di dalam cadangan wrap-up tidak mendapat worker lain: hanya cadangan tersebut yang tersisa, dan run melakukan wrap-up. Penghidupan kembali otomatis dari tool agen (`set_goals`, `add_intent`) menolak tugas yang timeout, settling, dan kehabisan anggaran; operator dapat melanjutkan dari konsol atau chat selama tidak ada anggaran run yang habis. Chat, dekomposisi tujuan, dan pertanyaan samping disimpan pada tugas yang sama dan tidak dihitung. Rata-rata per worker tidak dipulihkan (baris usage tidak memiliki batas run), jadi perkiraan dimulai dari default hingga worker selesai di proses ini.
 
-**Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` frontend/API, `-proxy` traffic
-recording proxy).
+**Flag umum**: `./start.sh -addr :8787 -proxy :8788` (`-addr` frontend/API, `-proxy` proxy perekam traffic).
 
-### External PostgreSQL
+### PostgreSQL eksternal
 
-ARTEX already supports an external PostgreSQL 16+ instance — the `postgres` service in
-`docker-compose.yml` is only the bundled default. Because the database is startup configuration and
-the system's single source of truth, there is no runtime database switcher in the UI: change the
-environment variables and restart the server to point at another instance.
+ARTEX sudah mendukung instance PostgreSQL 16+ eksternal, layanan `postgres` di `docker-compose.yml` hanya default bawaan. Karena database adalah konfigurasi startup dan satu-satunya sumber kebenaran sistem, tidak ada pengalih database runtime di UI: ubah variabel lingkungan dan restart server untuk mengarah ke instance lain.
 
-Configure the connection with either a full connection string or individual parts:
+Konfigurasikan koneksi dengan string koneksi lengkap atau bagian individual:
 
-- **`ARTEX_PG_DSN`**: full PostgreSQL connection URL (for example
-  `postgres://artex:pass@db.example.internal:5432/artex?sslmode=require`). When set, it takes
-  precedence over the `ARTEX_PG_*` variables and you are responsible for percent-encoding any
-  URL-special characters in the username or password.
-- **`ARTEX_PG_*` parts** (recommended when passwords contain `/`, `?`, `%`, `@`, `:`, or spaces —
-  ARTEX percent-encodes the user and password and removes `ARTEX_PG_PASSWORD` from the environment
-  at startup):
-  - `ARTEX_PG_HOST` — PostgreSQL host
-  - `ARTEX_PG_PORT` — PostgreSQL port (default `5432`)
-  - `ARTEX_PG_USER` — database user
-  - `ARTEX_PG_PASSWORD` — database password (raw, not URL-encoded)
-  - `ARTEX_PG_DBNAME` — database name
-  - `ARTEX_PG_SSLMODE` — TLS mode (`disable`, `require`, `verify-ca`, `verify-full`)
+- **`ARTEX_PG_DSN`**: URL koneksi PostgreSQL lengkap (misalnya `postgres://artex:pass@db.example.internal:5432/artex?sslmode=require`). Saat diatur, nilainya didahulukan daripada variabel `ARTEX_PG_*` dan Anda bertanggung jawab untuk percent-encoding setiap karakter khusus URL pada username atau password.
+- **Bagian `ARTEX_PG_*`** (disarankan saat password mengandung `/`, `?`, `%`, `@`, `:`, atau spasi, ARTEX melakukan percent-encoding pada user dan password dan menghapus `ARTEX_PG_PASSWORD` dari environment saat startup):
+  - `ARTEX_PG_HOST`: host PostgreSQL
+  - `ARTEX_PG_PORT`: port PostgreSQL (default `5432`)
+  - `ARTEX_PG_USER`: pengguna database
+  - `ARTEX_PG_PASSWORD`: password database (mentah, bukan URL-encoded)
+  - `ARTEX_PG_DBNAME`: nama database
+  - `ARTEX_PG_SSLMODE`: mode TLS (`disable`, `require`, `verify-ca`, `verify-full`)
 
-#### Compose without the bundled `postgres` service
+#### Compose tanpa layanan `postgres` bawaan
 
-To run ARTEX against an external PostgreSQL server with Docker Compose, remove the `postgres`
-service, the `depends_on` block, and the `pgdata` volume from `docker-compose.yml`, and point
-`artex` at your database:
+Untuk menjalankan ARTEX terhadap server PostgreSQL eksternal dengan Docker Compose, hapus layanan `postgres`, blok `depends_on`, dan volume `pgdata` dari `docker-compose.yml`, dan arahkan `artex` ke database Anda:
 
 ```yaml
 services:
@@ -860,25 +732,17 @@ services:
     restart: unless-stopped
 ```
 
-#### Local disk usage (`data/`)
+#### Penggunaan disk lokal (`data/`)
 
-Moving PostgreSQL to an external host does **not** move the runtime `data/` directory off local
-disk. `data/` still stores spilled HTTP/TCP traffic blobs (`data/traffic/_blobs`), LLM
-transcripts, task working files, and local task archives, so heavy workloads can still fill the
-host disk if `data/` is on a small volume. Mount `data/` on a suitably sized volume, and consider
-setting `ARTEX_ARCHIVE_STORAGE=s3` (see [Task archive storage](docs/task-archive-storage.md)) to
-offload cold task archives to object storage.
+Memindahkan PostgreSQL ke host eksternal **tidak** memindahkan direktori runtime `data/` dari disk lokal. `data/` tetap menyimpan blob traffic HTTP/TCP yang tumpah (`data/traffic/_blobs`), transkrip LLM, file kerja tugas, dan arsip tugas lokal, jadi workload berat masih dapat memenuhi disk host jika `data/` berada di volume kecil. Pasang `data/` pada volume berukuran sesuai, dan pertimbangkan mengatur `ARTEX_ARCHIVE_STORAGE=s3` (lihat [Penyimpanan arsip tugas](docs/task-archive-storage.md)) untuk memindahkan arsip tugas cold ke object storage.
 
-### Reverse proxy deployment (HTTPS / exposing only 443)
+### Deployment reverse proxy (HTTPS / hanya mengekspos 443)
 
-The frontend, API and SSE stream share port 8787 (the binary listens on `127.0.0.1:8787` by
-default; the Docker container publishes on `127.0.0.1`), and the activity stream is same-origin by
-default, so **no `NEXT_PUBLIC_SSE_BASE` is needed**: expose 443 and keep 8787 internal.
+Frontend, API, dan stream SSE berbagi port 8787 (binary mendengarkan di `127.0.0.1:8787` secara default; container Docker menerbitkan pada `127.0.0.1`), dan activity stream bersifat same-origin secara default, jadi **tidak perlu `NEXT_PUBLIC_SSE_BASE`**: ekspos 443 dan jaga 8787 tetap internal.
 
-SSE keeps a long-lived connection with continuous pushes, so the proxy **must disable buffering**;
-otherwise the browser connects but never receives events.
+SSE mempertahankan koneksi berumur panjang dengan push berkelanjutan, jadi proxy **harus menonaktifkan buffering**; jika tidak, browser terhubung tetapi tidak pernah menerima event.
 
-Redirect plain HTTP first, so a bookmarked `http://` URL never reaches the app unencrypted:
+Redirect HTTP biasa terlebih dahulu, agar URL `http://` yang di-bookmark tidak pernah mencapai aplikasi tanpa enkripsi:
 
 ```nginx
 server {
@@ -888,7 +752,7 @@ server {
 }
 ```
 
-Then the TLS server:
+Lalu server TLS:
 
 ```nginx
 server {
@@ -916,136 +780,121 @@ server {
 }
 ```
 
-**Login rate limit behind a proxy**: login allows 10 attempts per minute per client IP. Behind a
-proxy every request comes from the proxy's address, so without further setup all users share one
-budget and an attacker who fails 10 logins blocks everyone, admin included, for up to 15 minutes.
-Keep the `X-Forwarded-For` line and set `ARTEX_TRUSTED_PROXIES` (comma-separated CIDRs, empty by
-default) to the address ARTEX sees the proxy connect from:
+**Batas rate login di belakang proxy**: login mengizinkan 10 percobaan per menit per IP klien. Di belakang proxy setiap request berasal dari alamat proxy, jadi tanpa penyiapan lebih lanjut semua pengguna berbagi satu anggaran dan penyerang yang gagal login 10 kali memblokir semua orang, termasuk admin, hingga 15 menit. Pertahankan baris `X-Forwarded-For` dan atur `ARTEX_TRUSTED_PROXIES` (CIDR dipisahkan koma, kosong secara default) ke alamat asal koneksi proxy yang dilihat ARTEX:
 
-- **nginx and ARTEX both on the host** (binary, `./start.sh`): the peer is `127.0.0.1`; start ARTEX
-  with `ARTEX_TRUSTED_PROXIES=127.0.0.1/32`.
-- **nginx on the host, ARTEX in Docker** (`docker-compose.yml`): the connection reaches the
-  container from the Docker bridge gateway (a `172.x` address), not from `127.0.0.1`. Find it with
-  `docker network inspect artex_default --format '{{(index .IPAM.Config 0).Gateway}}'` (the network
-  is `<project directory>_default`), put `ARTEX_TRUSTED_PROXIES=<gateway>/32` in `.env`, then
-  `docker compose up -d`.
+- **nginx dan ARTEX sama-sama di host** (binary, `./start.sh`): peer adalah `127.0.0.1`; mulai ARTEX dengan `ARTEX_TRUSTED_PROXIES=127.0.0.1/32`.
+- **nginx di host, ARTEX di Docker** (`docker-compose.yml`): koneksi mencapai container dari gateway bridge Docker (alamat `172.x`), bukan dari `127.0.0.1`. Temukan dengan `docker network inspect artex_default --format '{{(index .IPAM.Config 0).Gateway}}'` (network adalah `<project directory>_default`), masukkan `ARTEX_TRUSTED_PROXIES=<gateway>/32` di `.env`, lalu `docker compose up -d`.
 
-For a peer in that list, ARTEX reads `X-Forwarded-For` from the right and takes the first address
-that is not a trusted proxy; from any other peer the header is ignored. Trust only proxies you run:
-a trusted peer can claim any client address.
+Untuk peer dalam daftar tersebut, ARTEX membaca `X-Forwarded-For` dari kanan dan mengambil alamat pertama yang bukan proxy tepercaya; dari peer lain header diabaikan. Percayai hanya proxy yang Anda jalankan: peer tepercaya dapat mengklaim alamat klien apa pun.
 
-**Security headers**: every response carries `X-Content-Type-Options: nosniff`, a same-origin
-referrer policy and a `frame-ancestors 'self'` CSP; console documents additionally get a
-`Permissions-Policy` and COOP/CORP. `Strict-Transport-Security` is sent only when the request is
-known to be HTTPS: directly over TLS, or via `X-Forwarded-Proto: https` from a trusted proxy. The
-same list above enables it, so with nginx in front, the 443 server answers with HSTS after you set
-`ARTEX_TRUSTED_PROXIES`.
+**Header keamanan**: setiap respons membawa `X-Content-Type-Options: nosniff`, kebijakan referrer same-origin, dan CSP `frame-ancestors 'self'`; dokumen konsol tambahan mendapat `Permissions-Policy` dan COOP/CORP. `Strict-Transport-Security` hanya dikirim saat request diketahui HTTPS: langsung melalui TLS, atau melalui `X-Forwarded-Proto: https` dari proxy tepercaya. Daftar yang sama di atas mengaktifkannya, jadi dengan nginx di depan, server 443 membalas dengan HSTS setelah Anda mengatur `ARTEX_TRUSTED_PROXIES`.
 
-> Only when SSE needs a different origin from the page (e.g. a dedicated subdomain) should you set
-> `NEXT_PUBLIC_SSE_BASE` **at build time** (it is baked into the static bundle during `next build`;
-> setting it at container runtime has no effect).
+> Hanya saat SSE membutuhkan origin berbeda dari halaman (misalnya subdomain khusus) Anda perlu mengatur `NEXT_PUBLIC_SSE_BASE` **pada waktu build** (nilainya tertanam ke dalam bundle statis selama `next build`; mengaturnya saat runtime container tidak berpengaruh).
 
 ---
 
-## Operations
+## Operasi
 
-### Troubleshooting an empty tool call
+### Pemecahan masalah panggilan tool kosong
 
-In the task's session transcript, expand the affected tool call and compare **Command** and
-**Output**. The `UNTRUSTED_OUTPUT` markers identify the boundary around tool output. They are
-expected and should stay enabled while troubleshooting.
+Di transkrip sesi tugas, perluas panggilan tool yang terdampak dan bandingkan **Command** dan
+**Output**. Penanda `UNTRUSTED_OUTPUT` menunjukkan batas di sekitar output tool. Penanda tersebut
+memang diharapkan dan sebaiknya tetap aktif selama pemecahan masalah.
 
-- **Command shows `{}`.** The recorded tool input is an empty JSON object. For a tool that
-  requires a command, this means its command argument was missing. Check which model and version
-  produced the call.
-- **Command shows `(empty)` or `(failed to load)`.** The transcript has no input detail to display
-  or could not fetch it. If the session record contains a command, include that discrepancy in a
-  report.
-- **Output shows `[]`.** This is the recorded result body. Check the row's success or failure
-  indicator and its input separately before drawing conclusions about what ran.
+- **Command menampilkan `{}`.** Input tool yang tercatat merupakan objek JSON kosong. Untuk tool yang
+  memerlukan perintah, ini berarti argumen perintahnya hilang. Periksa model dan versi mana yang
+  menghasilkan panggilan tersebut.
+- **Command menampilkan `(empty)` atau `(failed to load)`.** Transkrip tidak memiliki detail input
+  untuk ditampilkan atau tidak dapat mengambilnya. Jika catatan sesi berisi perintah, sertakan
+  perbedaan tersebut dalam laporan.
+- **Output menampilkan `[]`.** Ini adalah isi hasil yang tercatat. Periksa indikator keberhasilan
+  atau kegagalan baris tersebut dan inputnya secara terpisah sebelum menyimpulkan apa yang dijalankan.
 
-For a recurring problem, share the ARTEX version or commit, the model and version, and a sanitized
-excerpt of the affected input and result. Remove credentials, target data, and other sensitive
-content before sharing.
+Untuk masalah yang berulang, bagikan versi atau commit ARTEX, model dan versinya, serta kutipan
+input dan hasil yang terdampak yang sudah disanitasi. Hapus kredensial, data target, dan konten
+sensitif lainnya sebelum membagikan.
 
-### Reviewing a published vulnerability advisory
+### Meninjau advis kerentanan yang diterbitkan
 
-See [Reviewing a published vulnerability advisory](docs/operator-advisory-review.md) for the
-CVE and GHSA review workflow.
+Lihat [Meninjau advis kerentanan yang diterbitkan](docs/operator-advisory-review.md) untuk
+alur peninjauan CVE dan GHSA.
 
-### Backups
+### Cadangan
 
-`scripts/backup.sh` dumps the Postgres database (and optionally the data directory) with
-timestamped output and rotation:
+`scripts/backup.sh` membuat dump database Postgres (dan secara opsional direktori data) dengan
+output berstempel waktu dan rotasi:
 
 ```bash
 scripts/backup.sh --with-data          # db dump + host data/ archive, keep 14
 scripts/backup.sh --keep 7             # db only, keep 7
 ```
 
-> **With `docker-compose.desktop.yml` (named volumes):** `--with-data` archives the host `./data`
-> directory, not the Docker-managed `data` volume. Back up the named volume directly via
+> **Dengan `docker-compose.desktop.yml` (named volume):** `--with-data` mengarsipkan direktori host `./data`,
+> bukan volume `data` yang dikelola Docker. Cadangkan named volume tersebut secara langsung melalui
 > `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data`
-> (use `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` for GHCR), or archive it with
+> (gunakan `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` untuk GHCR), atau arsipkan dengan
 > `docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/artex-data.tar.gz -C /from .`
-> (where `<project>_data` is the Compose project's `data` volume — inspect volume names with
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` and
-> `docker volume ls`; back up the project's `keys` volume the same way).
+> (dengan `<project>_data` sebagai volume `data` proyek Compose, periksa nama volume dengan
+> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` dan
+> `docker volume ls`; cadangkan volume `keys` proyek dengan cara yang sama).
 
-With the `postgres` service running and the target database empty, restore the dump:
+Dengan layanan `postgres` berjalan dan database target kosong, pulihkan dump tersebut:
 
 ```bash
 gunzip -c backups/artex-db-<timestamp>.sql.gz | docker compose exec -T postgres \
   sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Stored secrets (LLM API keys, proxies and gateway custom headers, MCP env, task credentials, notification channel config,
-the chat bot token,
-Brave/Tavily search keys, web search and global proxies, the execution spec of custom tools, the
-capture-proxy rewrite rules) are
-encrypted in the database with the key in `keys/secret.key` (generated at first start, mode 0600,
-next to `jwt.key`). **A database backup without that key cannot restore those secrets**: back up
-`keys/` with the dump, separately. Deployments without a persistent disk set
-`ARTEX_SECRET_KEY` (32 bytes, base64 or hex, e.g. `openssl rand -base64 32`). ARTEX refuses to start
-when the database holds encrypted secrets and no key is available.
+Secret yang disimpan (kunci API LLM, proxy dan header khusus gateway, env MCP, kredensial tugas,
+konfigurasi kanal notifikasi, token bot obrolan, kunci pencarian Brave/Tavily, pencarian web dan
+proxy global, spesifikasi eksekusi tool khusus, aturan penulisan ulang capture-proxy) dienkripsi
+di database dengan kunci di `keys/secret.key` (dibuat pada saat pertama kali dijalankan, mode 0600,
+di samping `jwt.key`). **Cadangan database tanpa kunci tersebut tidak dapat memulihkan secret
+tersebut**: cadangkan `keys/` bersama dump, secara terpisah. Deployment tanpa disk persisten
+menetapkan `ARTEX_SECRET_KEY` (32 byte, base64 atau hex, mis. `openssl rand -base64 32`). ARTEX
+menolak untuk memulai ketika database menyimpan secret terenkripsi dan tidak ada kunci yang tersedia.
 
-Daily cron example (03:20, operator crontab):
+Contoh cron harian (03:20, crontab operator):
 
 ```
 20 3 * * * cd /path/to/ARTEX && scripts/backup.sh --with-data >> backups/backup.log 2>&1
 ```
 
-### Updating and upgrading
+### Memperbarui dan meningkatkan versi
 
-> Upgrading swaps the program and never touches data: the Postgres volume `pgdata`, `./data`
-> (traffic index, task files, transcripts), `./keys` (`jwt.key`, `secret.key`) and `./skills` are
-> preserved. **No manual database step is needed**: on every start ARTEX applies its embedded
-> `schema.sql` baseline, then any pending numbered migration from `db/migrations/`, in order, each
-> in its own transaction. Restarting the new binary is the upgrade. Back up `./data`, `keys/` and
-> the database before upgrading.
+> Peningkatan versi mengganti program dan tidak pernah menyentuh data: volume Postgres `pgdata`, `./data`
+> (indeks lalu lintas, berkas tugas, transkrip), `./keys` (`jwt.key`, `secret.key`) dan `./skills`
+> dipertahankan. **Tidak diperlukan langkah database manual**: pada setiap kali dijalankan ARTEX
+> menerapkan baseline `schema.sql` yang tertanam, kemudian migrasi bernomor yang tertunda dari
+> `db/migrations/`, secara berurutan, masing-masing dalam transaksinya sendiri. Memulai ulang binary
+> baru merupakan proses peningkatan versi. Cadangkan `./data`, `keys/` dan database sebelum
+> meningkatkan versi.
 
-> **On the [Docker Desktop overlay](#docker-desktop-on-windows-and-macos) (Windows/macOS)**, `data`,
-> `keys` and `skills` are named volumes rather than host directories. `data` and `keys` carry across
-> upgrades the same way, but the `skills` volume is seeded from the image only when it is first
-> created, so a newer image's updated built-in skills do not reach an existing volume. After
-> upgrading, either refresh it from a local checkout with `docker compose -f docker-compose.yml -f
-> docker-compose.desktop.yml cp ./skills/. artex:/app/skills`, or — for GHCR installs without a
-> checkout — stop the stack first (`docker compose -f docker-compose.ghcr.yml -f
-> docker-compose.desktop.yml down`, or `-f docker-compose.yml` for local builds) before removing the
-> volume (`docker volume rm <project>_skills`, checking the project's volume name via `docker compose ... config --volumes` / `docker volume ls`) so the next start re-seeds built-in skills from the new
-> image (alternatively, bind-mount a host directory of custom skills).
+> **Pada [overlay Docker Desktop](#docker-desktop-on-windows-and-macos) (Windows/macOS)**, `data`,
+> `keys` dan `skills` merupakan named volume, bukan direktori host. `data` dan `keys` terbawa ke
+> peningkatan versi dengan cara yang sama, tetapi volume `skills` hanya diisi dari image saat pertama
+> kali dibuat, sehingga skills bawaan yang diperbarui pada image yang lebih baru tidak mencapai
+> volume yang sudah ada. Setelah meningkatkan versi, perbarui volume tersebut dari checkout lokal
+> dengan `docker compose -f docker-compose.yml -f
+> docker-compose.desktop.yml cp ./skills/. artex:/app/skills`, atau, untuk instalasi GHCR tanpa
+> checkout, hentikan stack terlebih dahulu (`docker compose -f docker-compose.ghcr.yml -f
+> docker-compose.desktop.yml down`, atau `-f docker-compose.yml` untuk build lokal) sebelum menghapus
+> volume (`docker volume rm <project>_skills`, periksa nama volume proyek melalui `docker compose ... config --volumes` / `docker volume ls`) agar proses berikutnya mengisi ulang skills bawaan dari image baru
+> (sebagai alternatif, bind-mount direktori host berisi skills khusus).
 
-**Update banner (opt-in, off by default)**: start ARTEX with `ARTEX_UPDATE_CHECK=1` to ask the
-public GitHub releases API for the latest tag, at most once per 24 hours (cached in memory; a
-failed check is not retried within that window). When the release is newer, the web UI shows a
-dismissible strip linking to Releases. The request sends only `User-Agent: artex-update-check`.
-Unset, ARTEX makes no update request and shows no banner.
+**Banner pembaruan (opt-in, nonaktif secara default)**: mulai ARTEX dengan `ARTEX_UPDATE_CHECK=1`
+untuk meminta tag terbaru dari API rilis publik GitHub, paling banyak sekali per 24 jam (disimpan
+dalam cache di memori; pemeriksaan yang gagal tidak dicoba ulang dalam rentang waktu tersebut).
+Ketika rilis lebih baru, UI web menampilkan strip yang dapat ditutup yang menaut ke Releases.
+Permintaan hanya mengirim `User-Agent: artex-update-check`. Jika tidak ditetapkan, ARTEX tidak
+membuat permintaan pembaruan dan tidak menampilkan banner.
 
-#### Upgrading from a clone made before 2026-10-23
+#### Meningkatkan versi dari clone yang dibuat sebelum 2026-10-23
 
-The repository history was rewritten that day to drop a personal email address from the commit
-metadata. A clone made before then cannot fast-forward, and `./update.sh` now stops instead of
-silently rebuilding stale code. Recover once, then upgrade normally:
+Riwayat repositori ditulis ulang pada hari itu untuk menghapus alamat email pribadi dari metadata
+commit. Clone yang dibuat sebelum itu tidak dapat melakukan fast-forward, dan `./update.sh` kini
+berhenti alih-alih membangun ulang kode lama secara diam-diam. Lakukan pemulihan satu kali, kemudian
+tingkatkan versi seperti biasa:
 
 ```bash
 git stash                 # only if you have local changes
@@ -1054,20 +903,21 @@ git reset --hard origin/main
 git stash pop             # only if you stashed
 ```
 
-Your data is unaffected: `./data`, the `pgdata` volume and `./skills` are not part of git history.
+Data Anda tidak terpengaruh: `./data`, volume `pgdata` dan `./skills` bukan bagian dari riwayat git.
 
-#### Option 1: one-click update script
+#### Opsi 1: skrip pembaruan sekali klik
 
 ```bash
 cd ARTEX
 ./update.sh
 ```
 
-The script optionally `git pull`s, then offers **① Docker update** (rebuilds the panel, runner and
-sandbox images, then recreates `artex` and `artex-runner`) or **② local build update** (rebuild the
-frontend static assets, then recompile `./artex`; restart the process for it to take effect).
+Skrip ini secara opsional menjalankan `git pull`, kemudian menawarkan **① pembaruan Docker**
+(membangun ulang image panel, runner dan sandbox, kemudian membuat ulang `artex` dan
+`artex-runner`) atau **② pembaruan build lokal** (membangun ulang aset statis frontend, kemudian
+mengompilasi ulang `./artex`; mulai ulang proses agar pembaruan tersebut berlaku).
 
-#### Option 2: Docker (Compose or GHCR image)
+#### Opsi 2: Docker (image Compose atau GHCR)
 
 ```bash
 cd ARTEX
@@ -1078,30 +928,32 @@ docker compose up -d artex artex-runner
 docker image prune -f            # optional
 ```
 
-The `--profile build-only` build keeps the per-task sandbox images current with the checkout, the
-same as `./update.sh` does; without it a pull that changed `Dockerfile.worker` or
-`Dockerfile.egress-proxy` would leave the running stack on the old images (#900).
+Build `--profile build-only` menjaga image sandbox per tugas tetap terkini dengan checkout, sama
+seperti yang dilakukan `./update.sh`; tanpa build tersebut, pull yang mengubah `Dockerfile.worker`
+atau `Dockerfile.egress-proxy` akan membuat stack yang berjalan tetap menggunakan image lama (#900).
 
-If running the prebuilt `ghcr.io/baarai/artex` container directly, pull the new tag (`docker pull
-ghcr.io/baarai/artex:latest` or a pinned `:v<version>`) and recreate the container with the same
-`/app/data` and `/app/keys` mounts. If you run the prebuilt Compose stack, the update is:
+Jika menjalankan container `ghcr.io/baarai/artex` yang telah dibuat sebelumnya secara langsung,
+pull tag baru (`docker pull
+ghcr.io/baarai/artex:latest` atau tag yang dipin `:v<version>`) dan buat ulang container dengan
+mount `/app/data` dan `/app/keys` yang sama. Jika menjalankan stack Compose yang telah dibuat
+sebelumnya, pembaruannya adalah:
 
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-#### Option 3: prebuilt binaries
+#### Opsi 3: binary yang telah dibuat sebelumnya
 
-Download the new zip, stop the old process, overwrite `artex` and `skills/` (keep `config.json` and
-`data/`), then restart:
+Unduh zip baru, hentikan proses lama, timpa `artex` dan `skills/` (pertahankan `config.json` dan
+`data/`), kemudian mulai ulang:
 
 ```bash
 cp -r <extracted dir>/skills ./ && cp <extracted dir>/artex ./
 ./start.sh
 ```
 
-#### Option 4: build from source
+#### Opsi 4: build dari sumber
 
 ```bash
 git pull
@@ -1113,29 +965,25 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 
 ---
 
-## Development
+## Pengembangan
 
 ```bash
 ./dev.sh    # backend(:8787) + traffic proxy(:8788) + frontend next dev(:5173) → http://localhost:5173
 ```
 
-- Backend: `go run ./cmd/artex` (without `-tags embedui`, the frontend is not embedded)
-- Frontend: `cd web && npm run dev` (`/api` is reverse-proxied to the backend, with hot reload)
-- Tests: `go test ./...`
-- Reproduce the fast CI checks locally: `./scripts/verify.sh` (add `--full` for `-race` and the static web build; add `--security` for `govulncheck`)
-- Security scan: install `govulncheck` and run `./scripts/verify.sh --security` (CI runs this on every push and pull request)
-- Mock preview (no backend): `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
+- Backend: `go run ./cmd/artex` (tanpa `-tags embedui`, frontend tidak disematkan)
+- Frontend: `cd web && npm run dev` (`/api` diteruskan melalui reverse proxy ke backend, dengan hot reload)
+- Pengujian: `go test ./...`
+- Jalankan pemeriksaan CI cepat secara lokal: `./scripts/verify.sh` (tambahkan `--full` untuk `-race` dan build web statis; tambahkan `--security` untuk `govulncheck`)
+- Pemindaian keamanan: instal `govulncheck` dan jalankan `./scripts/verify.sh --security` (CI menjalankan ini pada setiap push dan pull request)
+- Pratinjau mock (tanpa backend): `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
 
 ---
 
-## Architecture
+## Arsitektur
 
-ARTEX is an **LLM multi-agent-driven autonomous penetration testing system**: a Go monolithic
-backend (with the Next.js UI embedded) + PostgreSQL. Agent capabilities come from the
-[`norma`](https://github.com/Autumn-27/norma) SDK (`agentcore` / `tool` / `permission` / `harness` /
-`memory` / `transcript`). At its core is the **dual-graph architecture**, plus two autonomy
-mechanisms: **process-level information exchange between workers** and the **planner's multi-round
-shared todolist**.
+ARTEX adalah **sistem pengujian penetrasi otonom berbasis LLM multi-agent**: backend monolit Go (dengan UI Next.js yang disematkan) + PostgreSQL. Kemampuan agent berasal dari SDK [`norma`](https://github.com/Autumn-27/norma) (`agentcore` / `tool` / `permission` / `harness` /
+`memory` / `transcript`). Intinya adalah **arsitektur dual-graph**, ditambah dua mekanisme otonomi: **pertukaran informasi antar-worker di level proses** dan **todolist bersama multi-round milik planner**.
 
 ```mermaid
 flowchart TB
@@ -1182,127 +1030,128 @@ flowchart TB
   MA -.-> EXT
 ```
 
-| Layer | Responsibility |
+| Lapisan | Tanggung jawab |
 | --- | --- |
-| **Frontend** | Next.js static export embedded via `go:embed`; tasks, assets, exploration and coverage graphs, traffic, human-in-the-loop chat |
-| **server** | `net/http` routing, JWT auth, SSE; `Manager` owns tasks, engines and DB stores |
-| **engine** | One `plannerLoop` + N worker goroutines per task; intent claiming, timeout/pause/drain |
-| **agent** | goals / planner / worker / mainagent; `ToolSet` exposes the dual graphs as LLM tools |
-| **db** | PostgreSQL persistence (pgx); embedded schema and numbered migrations applied at startup |
-| **Supporting** | Recording MITM proxy, approval gate, async enrichment, MCP/skills/memory/report |
+| **Frontend** | Export statis Next.js yang disematkan via `go:embed`; tugas, aset, graf eksplorasi dan cakupan, traffic, chat human-in-the-loop |
+| **server** | Routing `net/http`, autentikasi JWT, SSE; `Manager` mengelola task, engine, dan store DB |
+| **engine** | Satu `plannerLoop` + N goroutine worker per task; klaim intent, timeout/pause/drain |
+| **agent** | goals / planner / worker / mainagent; `ToolSet` mengekspos dual graph sebagai tool LLM |
+| **db** | Persistensi PostgreSQL (pgx); schema tertanam dan migration bernomor yang diterapkan saat startup |
+| **Pendukung** | Proxy MITM perekam, gerbang persetujuan, pengayaan async, MCP/skills/memory/report |
 
-For the code-level map (execution flow, trust boundaries, decisions) see
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); for startup, configuration precedence,
-backup and key rotation see [docs/OPS.md](docs/OPS.md).
+Untuk peta level kode (alur eksekusi, batas kepercayaan, keputusan) lihat
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); untuk startup, prioritas konfigurasi,
+backup, dan rotasi kunci lihat [docs/OPS.md](docs/OPS.md).
 
 ---
 
-## Security
+## Keamanan
 
-Please report vulnerabilities privately through GitHub Security Advisories; see
+Laporkan kerentanan secara privat melalui GitHub Security Advisories; lihat
 [SECURITY.md](SECURITY.md).
 
-Operational security properties:
+Sifat keamanan operasional:
 
-- **Secrets at rest**: LLM keys/proxies/gateway headers, MCP environment, task credentials, notification config,
-  the chat bot token,
-  search keys, proxies, custom-tool execution specs, capture-proxy rewrite rules and traffic
-  evidence snapshots are encrypted
-  with AES-256-GCM using `keys/secret.key` (or `ARTEX_SECRET_KEY`). ARTEX refuses to start when
-  encrypted data exists and no usable key is available.
-- **First-run claim**: `/setup` requires a one-time token printed at startup; the UI binds to
-  `127.0.0.1` by default.
-- **Login protection**: 10 attempts per minute per client IP, with `ARTEX_TRUSTED_PROXIES` for
-  correct client attribution behind a reverse proxy.
-- **Untrusted tool output**: framed as data for every agent by default (prompt-injection boundary).
-- **Release integrity**: SHA-256 sums, CycloneDX SBOM and GitHub build provenance attestations for
-  release archives.
-
----
-
-## About this project
-
-This repository is the actively maintained community continuation of ARTEX, originally by [Autumn-27](https://github.com/Autumn-27). It diverges from the original with its own features and fixes, tracked in [CHANGELOG.md](CHANGELOG.md), under the same AGPL-3.0 license. The original repository is no longer public, so the link points to the author profile.
+- **Secrets at rest**: Kunci LLM/proxy/header gateway, lingkungan MCP, kredensial task, konfigurasi notifikasi,
+  token bot chat,
+  kunci pencarian, proxy, spesifikasi eksekusi custom tool, aturan rewrite capture-proxy, dan snapshot bukti traffic
+  dienkripsi
+  dengan AES-256-GCM menggunakan `keys/secret.key` (atau `ARTEX_SECRET_KEY`). ARTEX menolak untuk dimulai ketika
+  data terenkripsi ada dan tidak ada kunci yang dapat digunakan.
+- **Klaim pertama kali dijalankan**: `/setup` memerlukan token satu kali yang dicetak saat startup; UI
+  terikat ke
+  `127.0.0.1` secara default.
+- **Perlindungan login**: 10 percobaan per menit per IP klien, dengan `ARTEX_TRUSTED_PROXIES` untuk
+  atribusi klien yang benar di balik reverse proxy.
+- **Output tool yang tidak tepercaya**: dibingkai sebagai data untuk setiap agent secara default (batas prompt-injection).
+- **Integritas rilis**: Checksum SHA-256, SBOM CycloneDX, dan atestasi provenance build GitHub untuk
+  arsip rilis.
 
 ---
 
-## References and prior art
+## Tentang proyek ini
+
+Repositori ini adalah lanjutan komunitas ARTEX yang dipelihara secara aktif, yang awalnya oleh [Autumn-27](https://github.com/Autumn-27). Proyek ini berbeda dari aslinya dengan fitur dan perbaikan sendiri, yang dicatat dalam [CHANGELOG.md](CHANGELOG.md), di bawah lisensi AGPL-3.0 yang sama. Repositori asli tidak lagi publik, jadi tautannya mengarah ke profil penulis.
+
+---
+
+## Referensi dan karya sebelumnya
 
 - [Cairn](https://github.com/oritera/Cairn)
-- Approval-details UI inspired by [AegisHook](https://github.com/RuoJi6/AegisHook)
+- UI detail persetujuan terinspirasi oleh [AegisHook](https://github.com/RuoJi6/AegisHook)
 
 ---
 
-## License and disclaimer
+## Lisensi dan penafian
 
-### Open source license
+### Lisensi open source
 
-This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**; see the
-[LICENSE](LICENSE) file for the full terms.
+Proyek ini dilisensikan di bawah **GNU Affero General Public License v3.0 (AGPL-3.0)**; lihat file
+[LICENSE](LICENSE) untuk syarat lengkap.
 
-Anyone may use, modify and distribute this project, but **derivative works must also be open-sourced
-under AGPL-3.0**; in particular, **if you modify this project and provide it to users over a
-network (for example as an online service), you must make the corresponding complete source code
-available to those users**.
+Siapa pun dapat menggunakan, memodifikasi, dan mendistribusikan proyek ini, tetapi **karya turunan juga harus di-open-source-kan
+di bawah AGPL-3.0**; khususnya, **jika Anda memodifikasi proyek ini dan menyediakannya kepada pengguna melalui
+jaringan (misalnya sebagai layanan online), Anda harus menyediakan kode sumber lengkap yang sesuai
+kepada pengguna tersebut**.
 
-> **Important**: the open source license does not restrict how the software is used. The usage
-> restrictions and disclaimer below are additional terms from the maintainers.
+> **Penting**: lisensi open source tidak membatasi cara perangkat lunak digunakan. Pembatasan penggunaan
+> dan penafian di bawah ini adalah syarat tambahan dari maintainer.
 
-**ARTEX is an offensive-security tool. Use it only against systems you own, or that you are
-explicitly authorized to test (your own lab, your organization's assets, or a bug bounty /
-vulnerability disclosure program's targets within its published scope and rules of engagement).
-Any use without authorization violates these terms.**
+**ARTEX adalah tool keamanan ofensif. Gunakan hanya terhadap sistem yang Anda miliki, atau yang Anda
+secara eksplisit diizinkan untuk uji (lab Anda sendiri, aset organisasi Anda, atau target program bug bounty /
+pengungkapan kerentanan dalam scope dan rules of engagement yang diterbitkan program tersebut).
+Setiap penggunaan tanpa izin melanggar syarat ini.**
 
-### Permitted use
+### Penggunaan yang diizinkan
 
-- Read, learn and study this project's source code;
-- Run it against systems you own or in isolated lab environments;
-- Run it against authorized bug bounty / vulnerability disclosure targets, within their published
-  scope and rules of engagement;
-- Academic research and code review.
+- Baca, pelajari, dan teliti kode sumber proyek ini;
+- Jalankan terhadap sistem yang Anda miliki atau di lingkungan lab terisolasi;
+- Jalankan terhadap target bug bounty / pengungkapan kerentanan yang diizinkan, dalam scope dan rules of engagement
+  yang diterbitkan;
+- Riset akademik dan peninjauan kode.
 
-### Prohibited actions
+### Tindakan yang dilarang
 
-- Scanning, probing, exploiting or attacking any website, online service or networked system
-  without the explicit authorization of its owner;
-- Testing outside a program's published scope, or in violation of its rules of engagement;
-- Illegal intrusion, data theft, extortion, denial of service, or any destructive or criminal
-  activity;
-- Any use that violates the laws and regulations of your country or region.
+- Memindai, menguji, mengeksploitasi, atau menyerang situs web, layanan online, atau sistem berjaringan
+  apa pun tanpa izin eksplisit pemiliknya;
+- Menguji di luar scope yang diterbitkan program, atau melanggar rules of engagement-nya;
+- Intrusi ilegal, pencurian data, pemerasan, denial of service, atau aktivitas destruktif atau kriminal
+  apa pun;
+- Penggunaan apa pun yang melanggar hukum dan peraturan di negara atau wilayah Anda.
 
-### Compliance responsibility
+### Tanggung jawab kepatuhan
 
-Users must comply with all laws and regulations of their country or region regarding cybersecurity,
-data protection and computer crime. **All legal liability and consequences arising from the use of
-this tool are borne by the user.**
+Pengguna harus mematuhi semua hukum dan peraturan di negara atau wilayahnya mengenai keamanan siber,
+perlindungan data, dan kejahatan komputer. **Semua liabilitas hukum dan konsekuensi yang timbul dari penggunaan
+tool ini ditanggung oleh pengguna.**
 
-### Disclaimer
+### Penafian
 
-This project is provided "as is", without any express or implied warranty. The authors and
-contributors are not liable for any direct or indirect loss, data loss, system damage or legal
-dispute caused by the use of this tool (whether used properly or not). **Downloading, installing or
-using this project means you have read, understood and agreed to all of the above terms.**
+Proyek ini disediakan "sebagaimana adanya", tanpa garansi tersurat maupun tersirat apa pun. Penulis dan
+kontributor tidak bertanggung jawab atas kerugian langsung maupun tidak langsung, kehilangan data, kerusakan sistem, atau
+sengketa hukum yang disebabkan oleh penggunaan tool ini (baik digunakan dengan benar maupun tidak). **Mengunduh, menginstal, atau
+menggunakan proyek ini berarti Anda telah membaca, memahami, dan menyetujui semua syarat di atas.**
 
-## Container Sandbox (`ARTEX_SANDBOX=required` default)
+## Sandbox kontainer (`ARTEX_SANDBOX=required` secara default)
 
-> **Breaking change:** `ARTEX_SANDBOX` defaults to `required`. Agent commands
-> (`Bash`, shell, custom command/script tools) execute inside disposable per-task
-> `artex-worker` containers via `artex-runner` rather than on the panel container.
-> If `artex-runner` is unavailable, ARTEX refuses to start tasks and pauses
-> running tasks with no local fallback. To explicitly opt out for local
-> development, set `ARTEX_SANDBOX=off` (logs a loud startup banner and writes
-> `sandbox=off` into each task's event log).
+> **Perubahan yang memecah kompatibilitas:** `ARTEX_SANDBOX` secara default adalah `required`. Perintah agent
+> (`Bash`, shell, tool command/script kustom) dijalankan di dalam container `artex-worker` sekali pakai per task
+> melalui `artex-runner`, bukan pada container panel.
+> Jika `artex-runner` tidak tersedia, ARTEX menolak memulai task dan menjeda
+> task yang berjalan tanpa fallback lokal. Untuk secara eksplisit memilih keluar untuk
+> pengembangan lokal, atur `ARTEX_SANDBOX=off` (mencetak banner startup yang mencolok dan menulis
+> `sandbox=off` ke log event setiap task).
 
-The runner, worker and proxy services are part of `docker-compose.yml` and the
-GHCR compose file. `install.sh` and `update.sh` generate `ARTEX_RUNNER_TOKEN` and
-build the three images:
+Layanan runner, worker, dan proxy adalah bagian dari `docker-compose.yml` dan
+file compose GHCR. `install.sh` dan `update.sh` menghasilkan `ARTEX_RUNNER_TOKEN` dan
+membangun ketiga image:
 
 ```bash
 ./install.sh          # first install
 ./update.sh           # existing checkout
 ```
 
-Manual, from a source checkout:
+Manual, dari checkout sumber:
 
 ```bash
 # Put ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32) in .env once.
@@ -1311,7 +1160,7 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
 ```
 
-From the published images:
+Dari image yang diterbitkan:
 
 ```bash
 # ARTEX_RUNNER_TOKEN must be set in .env.
@@ -1319,8 +1168,8 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`docker-compose.sandbox.yml` remains as a compatibility overlay for existing
-commands; it is no longer required.
+`docker-compose.sandbox.yml` tetap ada sebagai overlay kompatibilitas untuk perintah
+yang sudah ada; file ini tidak lagi diperlukan.
 
-See [`docs/SANDBOX.md`](docs/SANDBOX.md) for the runner API, per-task internal
-network, HTTP/SOCKS5 egress allowlist proxy, and security boundary.
+Lihat [`docs/SANDBOX.md`](docs/SANDBOX.md) untuk API runner, jaringan internal
+per task, proxy allowlist egress HTTP/SOCKS5, dan batas keamanan.

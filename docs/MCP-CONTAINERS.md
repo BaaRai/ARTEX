@@ -1,30 +1,32 @@
-# Task-scoped stdio MCP (Docker)
+# Stdio MCP terbatas per tugas (Docker)
 
-With `ARTEX_SANDBOX=required`, stdio MCP runs in a dedicated container per task
-and MCP name. The runner's administrator configuration selects the image,
-command, arguments, environment and memory limit. The task/LLM cannot submit
-images, commands, mounts or Docker options through the MCP API. HTTP/SSE MCP
-continues to use the existing remote transport. Kubernetes is not supported by
-this optional runtime; it returns an explicit error without a panel fallback.
+Dengan `ARTEX_SANDBOX=required`, stdio MCP berjalan dalam container khusus
+untuk setiap tugas dan nama MCP. Konfigurasi administrator runner menentukan
+image, command, argumen, environment, dan batas memori. Tugas/LLM tidak dapat
+mengirimkan image, command, mount, atau opsi Docker melalui MCP API. MCP
+HTTP/SSE tetap menggunakan transport remote yang ada. Kubernetes tidak
+didukung oleh runtime opsional ini; runtime ini mengembalikan error eksplisit
+tanpa fallback panel.
 
-## Optional REA example
+## Contoh REA opsional
 
-Build on the Docker engine used by the runner:
+Build pada Docker engine yang digunakan runner:
 
 ```sh
 docker build -f Dockerfile.mcp-rea --target rea -t artex-mcp-rea:local .
 ```
 
-This installs the lockfile-pinned REA 6.8.0 dependency tree with lifecycle scripts
-disabled, Node, a full JDK 21 and the checksum-verified JADX MCP
-JAR at build time. It includes static APK/JADX analysis and the pinned adb
-client shim used with a runner-configured ADB server endpoint (see Android ADB
-access in [SANDBOX.md](SANDBOX.md#android-adb-endpoint-worker-and-rea-mcp));
-Android emulators and devices themselves, Ghidra and other optional REA
-providers are not provisioned by this example. No package installation or
-registry access is needed to start it.
+Contoh ini memasang pohon dependensi REA 6.8.0 yang dipin di lockfile dengan
+lifecycle script yang dinonaktifkan, Node, JDK 21 lengkap, dan JAR JADX MCP
+yang terverifikasi checksum pada saat build. Contoh ini mencakup analisis
+APK/JADX statis dan shim klien adb yang dipin dan digunakan dengan endpoint
+server ADB yang dikonfigurasi runner (lihat akses Android ADB di
+[SANDBOX.md](SANDBOX.md#android-adb-endpoint-worker-and-rea-mcp)); emulator dan
+perangkat Android sendiri, Ghidra, dan provider REA opsional lain tidak
+disediakan oleh contoh ini. Instalasi paket atau akses registry tidak
+diperlukan untuk menjalankannya.
 
-Create a runner-administrator file, e.g. `mcp-profiles.json`:
+Buat file administrator runner, misalnya `mcp-profiles.json`:
 
 ```json
 {
@@ -40,9 +42,9 @@ Create a runner-administrator file, e.g. `mcp-profiles.json`:
 }
 ```
 
-Use immutable image digests for production. Install the file outside all task
-workspaces, readable only by the administrator/runner. For Compose, add an
-override (the absolute host path below is an example):
+Gunakan digest image immutable untuk production. Pasang file di luar semua
+workspace tugas, hanya dapat dibaca oleh administrator/runner. Untuk Compose,
+tambahkan override (path host absolut di bawah ini adalah contoh):
 
 ```yaml
 services:
@@ -53,69 +55,79 @@ services:
       - /srv/artex/mcp-profiles.json:/etc/artex/mcp-profiles.json:ro
 ```
 
-Recreate the runner to reload profiles. Missing/invalid files fail runner startup;
-unset means this capability is disabled. Images must already exist on its Docker
-engine; the runner does not pull arbitrary images on demand.
+Buat ulang runner untuk memuat ulang profil. File yang hilang/tidak valid
+akan menggagalkan startup runner; jika tidak diatur, kemampuan ini
+dinonaktifkan. Image harus sudah ada di Docker engine runner; runner tidak
+menarik image arbitrer berdasarkan permintaan.
 
-In the MCP management page register a stdio server named **rea**, enter
-`/usr/local/bin/rea-task` as its command and `mcp` as its arguments (the
-existing form requires a command), then bind it to the desired agent using
-existing MCP visibility settings. The database's
-command/args/env are **not used** for sandbox execution: the same-name runner
-profile is authoritative. Those fields retain their meaning when the sandbox
-is off. Global Refresh cannot discover task-local tools without a task; tools
-are discovered on the first task run. Standalone chat without task context
-does not start a container. Agent tools cannot create/update these runtime
-profiles; an operator registers the server through the management page.
+Di halaman manajemen MCP, daftarkan server stdio bernama **rea**, masukkan
+`/usr/local/bin/rea-task` sebagai command dan `mcp` sebagai argumennya (form
+yang ada mengharuskan command), lalu kaitkan ke agent yang diinginkan
+menggunakan pengaturan visibilitas MCP yang ada. Nilai command/args/env di
+database **tidak digunakan** untuk eksekusi sandbox: profil runner dengan
+nama yang sama menjadi acuan utama. Field tersebut tetap berlaku saat sandbox
+nonaktif. Global Refresh tidak dapat menemukan tool lokal tugas tanpa tugas;
+tool ditemukan pada run tugas pertama. Chat mandiri tanpa konteks tugas tidak
+memulai container. Tool agent tidak dapat membuat/memutakhirkan profil runtime
+ini; operator yang mendaftarkan server melalui halaman manajemen.
 
-## Other MCP images and files
+## Image dan file MCP lain
 
-The `runtime` target of `Dockerfile.mcp-rea` supplies the bridge, exec wrapper,
-Node and Python. Derive an administrator-built image from it and install the
-chosen stdio server. Images must include `/usr/local/bin/artex-mcp-bridge` and
-`/usr/local/bin/artex-exec-wrap`, support uid/gid 10001 and a read-only rootfs,
-and must not declare additional `VOLUME`s. Executables should live in the image,
-not a writable task directory. Profile environment is explicit (no panel env
-inheritance) and follows the runner's existing forbidden-name validation.
+Target `runtime` dari `Dockerfile.mcp-rea` menyediakan bridge, exec wrapper,
+Node, dan Python. Turunkan image yang dibangun administrator darinya dan
+pasang server stdio yang dipilih. Image harus mencakup
+`/usr/local/bin/artex-mcp-bridge` dan `/usr/local/bin/artex-exec-wrap`,
+mendukung uid/gid 10001 dan rootfs read-only, serta tidak boleh
+mendeklarasikan `VOLUME` tambahan. Executable harus berada di dalam image,
+bukan di direktori tugas yang dapat ditulis. Environment profil bersifat
+eksplisit (tanpa pewarisan env panel) dan mengikuti validasi nama terlarang
+yang sudah ada di runner.
 
-Both Bash and MCP see the same task directory at `/workspace`. Use relative
-paths or `/workspace/input.apk`, as advertised by the task prompt. MCP arguments
-are passed through unchanged. Other tasks, the panel's keys and the
-Docker socket are not mounted. Scratch `/tmp` and `/home/exec` are bounded
-tmpfs with `noexec`; the REA example keeps larger caches in its task workspace.
+Bash dan MCP sama-sama melihat direktori tugas yang sama di `/workspace`.
+Gunakan path relatif atau `/workspace/input.apk`, sesuai yang dinyatakan
+dalam prompt tugas. Argumen MCP diteruskan tanpa perubahan. Tugas lain,
+kunci panel, dan socket Docker tidak di-mount. `/tmp` dan `/home/exec` untuk
+scratch adalah tmpfs terbatas dengan `noexec`; contoh REA menyimpan cache
+yang lebih besar di workspace tugasnya.
 
-Bridge arguments contain base64-encoded profile configuration and call inputs.
-Base64 is transport encoding, not encryption: processes in the same MCP container
-and trusted host/Docker administrators can read them. This is within the trust
-boundary: the configured MCP server already receives those values, and other
-tasks and Bash use separate PID namespaces. The current profile environment rejects credential-style names (`*_KEY`,
-`*_TOKEN`, `*_PASSWORD`, `*_SECRET`) as well as panel/runner credentials.
-Do not use this profile mechanism to supply server secrets.
+Argumen bridge berisi konfigurasi profil dan input panggilan yang di-encode
+base64. Base64 adalah encoding transport, bukan enkripsi: proses dalam
+container MCP yang sama dan administrator host/Docker tepercaya dapat
+membacanya. Hal ini berada dalam batas kepercayaan: server MCP yang
+dikonfigurasi sudah menerima nilai tersebut, dan tugas lain serta Bash
+menggunakan namespace PID terpisah. Environment profil saat ini menolak nama
+bergaya kredensial (`*_KEY`, `*_TOKEN`, `*_PASSWORD`, `*_SECRET`) serta
+kredensial panel/runner. Jangan gunakan mekanisme profil ini untuk memasok
+secret server.
 
-MCP containers join only the task's internal network and inherit its scoped
-egress proxy. Network clients must honor the HTTP(S)/SOCKS proxy environment;
-direct egress remains blocked. Containers use Docker's init to reap child processes,
-without capabilities or privilege escalation.
-Each profile has an independent memory limit and a fixed 2-CPU/256-PID cap;
-swap is disabled for it. This is not host-wide resource reservation: operators
-must budget the sum of active tasks/profiles and leave JVM native-memory headroom.
-MCP containers use their per-profile `memory_mib` independently of the
-[Docker worker memory limit](SANDBOX.md#worker-memory-limits).
+Container MCP hanya bergabung ke jaringan internal tugas dan mewarisi egress
+proxy terbatas tugas tersebut. Klien jaringan harus mengikuti environment
+proxy HTTP(S)/SOCKS; egress langsung tetap diblokir. Container menggunakan
+init Docker untuk reap child process, tanpa capabilities atau privilege
+escalation. Setiap profil memiliki batas memori independen dan batas tetap
+2-CPU/256-PID; swap dinonaktifkan untuk profil tersebut. Ini bukan reservasi
+sumber daya untuk seluruh host: operator harus memperhitungkan total
+tugas/profil aktif dan menyisakan headroom untuk memori native JVM. Container
+MCP menggunakan `memory_mib` per profil secara independen dari
+[batas memori worker Docker](SANDBOX.md#worker-memory-limits).
 
-## Sessions, failures and verification
+## Sesi, kegagalan, dan verifikasi
 
-Calls to one task/name are serialized and reuse one stdio session. The runner
-recovers container ownership after restart; changed profiles replace that
-session on its next use. Pause/delete removes all MCP containers for the task,
-including detached children. Failed transport/deadline/oversized responses
-reset only that MCP container, preserving Bash and task files; open analysis
-state must then be established again. Calls are never automatically replayed.
+Panggilan ke satu tugas/nama diserialisasi dan menggunakan kembali satu sesi
+stdio. Runner memulihkan kepemilikan container setelah restart; profil yang
+berubah menggantikan sesi tersebut pada penggunaan berikutnya. Pause/delete
+menghapus semua container MCP untuk tugas tersebut, termasuk child yang
+detached. Respons yang gagal karena transport/deadline/ukuran berlebih hanya
+mereset container MCP tersebut, dengan tetap mempertahankan Bash dan file
+tugas; state analisis yang terbuka harus dibuat lagi setelah itu. Panggilan
+tidak pernah diputar ulang secara otomatis.
 
-Resource isolation does not repair unbounded file searches or recursive data
-expansion, nor prove that a generic exit 137 was OOM. Global scheduling and
-cgroup OOM telemetry remain separate work (see issue #945).
+Isolasi sumber daya tidak memperbaiki pencarian file tanpa batas atau
+ekspansi data rekursif, dan juga tidak membuktikan bahwa exit 137 generik
+tersebut adalah OOM. Penjadwalan global dan telemetri OOM cgroup tetap
+menjadi pekerjaan terpisah (lihat issue #945).
 
-The live fixture test uses temporary workspaces and unique container names:
+Tes fixture live menggunakan workspace sementara dan nama container unik:
 
 ```sh
 docker build -f Dockerfile.mcp-rea --target runtime -t artex-mcp-runtime:test .
@@ -123,8 +135,11 @@ docker build -f Dockerfile.egress-proxy -t artex-egress-proxy:local .
 ARTEX_MCP_TEST_IMAGE=artex-mcp-runtime:test go test -race ./sandbox -run TestDockerMCPIsolation -count=1 -v
 ```
 
-It checks state reuse/recovery, task separation, workspace visibility, concurrent
-calls, large inputs, proxy denial, resource limits and timeout/crash/OOM/pause/delete
-cleanup. It makes no requests to a business target. To verify the optional REA
-image, run `ARTEX_REA_TEST_IMAGE=artex-mcp-rea:local go test ./sandbox -run TestDockerREAImage -count=1 -v`;
-this inspects a synthetic resource-only APK twice using the bundled JDK/JADX.
+Tes ini memeriksa penggunaan ulang/pemulihan state, pemisahan tugas,
+visibilitas workspace, panggilan konkuren, input besar, penolakan proxy,
+batas sumber daya, dan pembersihan timeout/crash/OOM/pause/delete. Tes ini
+tidak membuat permintaan ke target bisnis. Untuk memverifikasi image REA
+opsional, jalankan
+`ARTEX_REA_TEST_IMAGE=artex-mcp-rea:local go test ./sandbox -run TestDockerREAImage -count=1 -v`;
+pengujian ini memeriksa APK sintetis yang hanya berisi resource sebanyak dua
+kali menggunakan JDK/JADX bawaan.

@@ -1,11 +1,11 @@
 ---
 name: playwright-cli
-description: Automate browser interactions, test web pages and work with Playwright tests.
+description: Otomatisasi interaksi browser, menguji halaman web, dan bekerja dengan pengujian Playwright.
 ---
 
-# Browser Automation with playwright-cli
+# Otomatisasi browser dengan playwright-cli
 
-## Quick start
+## Mulai cepat
 
 ```bash
 # open new browser
@@ -22,9 +22,9 @@ playwright-cli screenshot
 playwright-cli close
 ```
 
-## Commands
+## Perintah
 
-### Core
+### Inti
 
 ```bash
 playwright-cli open
@@ -63,7 +63,7 @@ playwright-cli resize 1920 1080
 playwright-cli close
 ```
 
-### Navigation
+### Navigasi
 
 ```bash
 playwright-cli go-back
@@ -71,7 +71,7 @@ playwright-cli go-forward
 playwright-cli reload
 ```
 
-### Keyboard
+### Papan ketik
 
 ```bash
 playwright-cli press Enter
@@ -80,7 +80,7 @@ playwright-cli keydown Shift
 playwright-cli keyup Shift
 ```
 
-### Mouse
+### Tetikus
 
 ```bash
 playwright-cli mousemove 150 300
@@ -91,7 +91,7 @@ playwright-cli mouseup right
 playwright-cli mousewheel 0 100
 ```
 
-### Save as
+### Simpan sebagai
 
 ```bash
 playwright-cli screenshot
@@ -101,7 +101,7 @@ playwright-cli screenshot --hires
 playwright-cli pdf --filename=page.pdf
 ```
 
-### Tabs
+### Tab
 
 ```bash
 playwright-cli tab-list
@@ -112,7 +112,7 @@ playwright-cli tab-close 2
 playwright-cli tab-select 0
 ```
 
-### Storage
+### Penyimpanan
 
 ```bash
 playwright-cli state-save
@@ -143,7 +143,7 @@ playwright-cli sessionstorage-delete step
 playwright-cli sessionstorage-clear
 ```
 
-### Network
+### Jaringan
 
 ```bash
 playwright-cli route "**/*.jpg" --status=404
@@ -186,9 +186,9 @@ playwright-cli highlight e5 --hide
 playwright-cli highlight --hide
 ```
 
-## Raw output
+## Output mentah
 
-The global `--raw` option strips page status, generated code, and snapshot sections from the output, returning only the result value. Use it to pipe command output into other tools. Commands that don't produce output return nothing.
+Opsi global `--raw` menghapus bagian status halaman, kode yang dihasilkan, dan snapshot dari output, lalu mengembalikan hanya nilai hasilnya. Gunakan opsi ini untuk menyalurkan output perintah ke alat lain. Perintah yang tidak menghasilkan output tidak mengembalikan apa pun.
 
 ```bash
 playwright-cli --raw eval "JSON.stringify(performance.timing)" | jq '.loadEventEnd - .navigationStart'
@@ -201,12 +201,12 @@ TOKEN=$(playwright-cli --raw cookie-get session_id)
 playwright-cli --raw localstorage-get theme
 ```
 
-For structured output wrapping every reply as JSON, pass --json
+Untuk output terstruktur yang membungkus setiap balasan sebagai JSON, gunakan --json
 ```bash
 playwright-cli list --json
 ```
 
-## Open parameters
+## Parameter open
 ```bash
 # Use specific browser when creating session
 playwright-cli open --browser=chrome
@@ -246,9 +246,9 @@ playwright-cli -s=msedge detach
 playwright-cli delete-data
 ```
 
-## URLs with `&` on Windows
+## URL dengan `&` di Windows
 
-On Windows, `cmd.exe` and PowerShell treat `&` as a command separator, so URLs with multiple query parameters get truncated before `playwright-cli` runs. Escape `&` with `^&` in `cmd.exe`, or use `--%` in PowerShell:
+Di Windows, `cmd.exe` dan PowerShell memperlakukan `&` sebagai pemisah perintah, sehingga URL dengan beberapa parameter kueri terpotong sebelum `playwright-cli` dijalankan. Lakukan escape pada `&` dengan `^&` di `cmd.exe`, atau gunakan `--%` di PowerShell:
 
 ```batch
 playwright-cli goto "https://example.com/?a=1^&b=2"
@@ -258,9 +258,9 @@ playwright-cli goto "https://example.com/?a=1^&b=2"
 playwright-cli --% goto "https://example.com/?a=1&b=2"
 ```
 
-## Snapshots
+## Snapshot
 
-After each command, playwright-cli provides a snapshot of the current browser state.
+Setelah setiap perintah, playwright-cli menyediakan snapshot dari keadaan browser saat ini.
 
 ```bash
 > playwright-cli goto https://example.com
@@ -271,7 +271,7 @@ After each command, playwright-cli provides a snapshot of the current browser st
 [Snapshot](.playwright-cli/page-2026-02-14T19-22-42-679Z.yml)
 ```
 
-You can also take a snapshot on demand using `playwright-cli snapshot` command. All the options below can be combined as needed.
+Anda juga dapat mengambil snapshot sesuai kebutuhan dengan perintah `playwright-cli snapshot`. Semua opsi di bawah dapat digabungkan sesuai kebutuhan.
 
 ```bash
 # default - save to a file with timestamp-based name
@@ -296,9 +296,9 @@ playwright-cli find "Add to cart"
 playwright-cli find --regex "\\$[0-9]+\\.[0-9]{2}"
 ```
 
-## Targeting elements
+## Menargetkan elemen
 
-By default, use refs from the snapshot to interact with page elements.
+Secara default, gunakan ref dari snapshot untuk berinteraksi dengan elemen halaman.
 
 ```bash
 # get snapshot with refs
@@ -308,7 +308,7 @@ playwright-cli snapshot
 playwright-cli click e15
 ```
 
-You can also use css selectors or Playwright locators.
+Anda juga dapat menggunakan pemilih css atau locator Playwright.
 
 ```bash
 # css selector
@@ -321,7 +321,7 @@ playwright-cli click "getByRole('button', { name: 'Submit' })"
 playwright-cli click "getByTestId('submit-button')"
 ```
 
-## Browser Sessions
+## Sesi browser
 
 ```bash
 # create new browser session named "mysession" with persistent profile
@@ -339,17 +339,17 @@ playwright-cli close-all
 playwright-cli kill-all
 ```
 
-## Installation
+## Instalasi
 
-If global `playwright-cli` command is not available, try a local version via `npx playwright cli`:
+Jika perintah global `playwright-cli` tidak tersedia, coba versi lokal melalui `npx playwright cli`:
 
 ```bash
 npx --no-install playwright --version
 ```
 
-When a local project version is available, use `npx --no-install playwright cli`; otherwise use the preinstalled `playwright-cli` binary if present in the environment (`command -v playwright-cli`). Do not run `npm install -g` inside sandboxed worker containers (which do not ship Node/Playwright or allow global installs).
+Jika versi proyek lokal tersedia, gunakan `npx --no-install playwright cli`; jika tidak, gunakan biner `playwright-cli` yang sudah terpasang langsung bila tersedia di lingkungan (`command -v playwright-cli`). Jangan jalankan `npm install -g` di dalam kontainer worker sandbox (yang tidak menyediakan Node/Playwright atau tidak mengizinkan pemasangan global).
 
-## Example: Form submission
+## Contoh: pengiriman formulir
 
 ```bash
 playwright-cli open https://example.com/form
@@ -362,7 +362,7 @@ playwright-cli snapshot
 playwright-cli close
 ```
 
-## Example: Multi-tab workflow
+## Contoh: alur kerja multi-tab
 
 ```bash
 playwright-cli open https://example.com
@@ -373,7 +373,7 @@ playwright-cli snapshot
 playwright-cli close
 ```
 
-## Example: Debugging with DevTools
+## Contoh: debugging dengan DevTools
 
 ```bash
 playwright-cli open https://example.com
@@ -393,14 +393,14 @@ playwright-cli tracing-stop
 playwright-cli close
 ```
 
-## Specific tasks
+## Tugas spesifik
 
-* **Running and Debugging Playwright tests** [references/playwright-tests.md](references/playwright-tests.md)
-* **Request mocking** [references/request-mocking.md](references/request-mocking.md)
-* **Running Playwright code** [references/running-code.md](references/running-code.md)
-* **Browser session management** [references/session-management.md](references/session-management.md)
-* **Storage state (cookies, localStorage)** [references/storage-state.md](references/storage-state.md)
-* **Test generation (plan / generate / heal)** [references/test-generation.md](references/test-generation.md)
-* **Tracing** [references/tracing.md](references/tracing.md)
-* **Video recording** [references/video-recording.md](references/video-recording.md)
-* **Inspecting element attributes** [references/element-attributes.md](references/element-attributes.md)
+* **Menjalankan dan men-debug pengujian Playwright** [references/playwright-tests.md](references/playwright-tests.md)
+* **Mocking permintaan** [references/request-mocking.md](references/request-mocking.md)
+* **Menjalankan kode Playwright** [references/running-code.md](references/running-code.md)
+* **Manajemen sesi browser** [references/session-management.md](references/session-management.md)
+* **Keadaan penyimpanan (cookies, localStorage)** [references/storage-state.md](references/storage-state.md)
+* **Pembuatan pengujian (plan / generate / heal)** [references/test-generation.md](references/test-generation.md)
+* **Pelacakan** [references/tracing.md](references/tracing.md)
+* **Perekaman video** [references/video-recording.md](references/video-recording.md)
+* **Memeriksa atribut elemen** [references/element-attributes.md](references/element-attributes.md)

@@ -1,29 +1,33 @@
-# Repeating the Go transport and cooldown tests
+# Mengulang tes transport dan cooldown Go
 
-Run these packages from the repository root with the Go version from `go.mod`.
-The tests use local fixtures and require no live services or accounts.
+Jalankan paket ini dari root repository dengan versi Go dari `go.mod`.
+Tes ini menggunakan fixture lokal dan tidak memerlukan service aktif atau akun.
 
 ```sh
 go test -count=20 -shuffle=101 -cpu=1,4 -timeout=90s ./chatbridge ./mcphttp ./llmpool
 go test -race -count=3 -shuffle=101 ./chatbridge ./mcphttp ./llmpool
 ```
 
-In PowerShell, quote `'-cpu=1,4'`. The race detector needs a supported
-platform with cgo and a C compiler. Use `-shuffle=on` to try another order
-and replay the printed seed with `-shuffle=<seed>`. Repeat the whole package
-first if a failure depends on a preceding test.
+Di PowerShell, beri tanda kutip pada `'-cpu=1,4'`. Race detector memerlukan
+platform yang didukung dengan cgo dan C compiler. Gunakan `-shuffle=on`
+untuk mencoba urutan lain dan putar ulang seed yang dicetak dengan
+`-shuffle=<seed>`. Jalankan ulang seluruh paket terlebih dahulu jika
+kegagalan bergantung pada tes sebelumnya.
 
-## Fixture boundaries
+## Batasan fixture
 
-- `newLocalMCPServer` owns its loopback listener and scopes the environment
-  change with `t.Setenv`. Keep tests using it serial. The suite should also
-  pass when the parent environment sets `ARTEX_MCP_ALLOW_LOCAL=0`.
-- The MCP timeout test performs discovery over loopback. A delayed in-memory
-  response then exercises the client's deadline on the `testing/synctest`
-  clock. Keep real network I/O outside that clock.
-- Telegram cancellation starts when the fixture receives the poll. The
-  five-second timer bounds a failure. The same fixture can abort its own
-  response to produce a transport error without relying on an unused port.
-- The model pool tests check the breaker one nanosecond before expiry and
-  at expiry using virtual time. The callback test probes the registry lock
-  directly so its result is independent of goroutine scheduling.
+- `newLocalMCPServer` memiliki listener loopback sendiri dan membatasi
+  perubahan environment dengan `t.Setenv`. Jalankan tes yang menggunakannya
+  secara serial. Suite juga harus lulus saat environment induk mengatur
+  `ARTEX_MCP_ALLOW_LOCAL=0`.
+- Tes timeout MCP melakukan discovery melalui loopback. Respons in-memory
+  yang tertunda kemudian menguji deadline client pada clock
+  `testing/synctest`. Jaga I/O jaringan nyata tetap di luar clock tersebut.
+- Pembatalan Telegram dimulai saat fixture menerima poll. Timer lima detik
+  membatasi kegagalan. Fixture yang sama dapat membatalkan responsnya
+  sendiri untuk menghasilkan error transport tanpa mengandalkan port yang
+  tidak terpakai.
+- Tes model pool memeriksa breaker satu nanosecond sebelum kedaluwarsa dan
+  saat kedaluwarsa menggunakan virtual time. Tes callback memeriksa
+  registry lock secara langsung agar hasilnya tidak bergantung pada
+  penjadwalan goroutine.

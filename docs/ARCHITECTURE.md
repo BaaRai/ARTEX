@@ -1,126 +1,126 @@
-# ARTEX architecture (code-level companion)
+# Arsitektur ARTEX (pendamping level kode)
 
-The README's [Architecture](https://github.com/BaaRai/ARTEX#architecture) section has the
-component diagram and the 10,000-foot view. This document records the code-level map,
-the execution flow and the trust boundaries that are easy to miss when reading the
-packages in isolation.
+Bagian [Arsitektur](https://github.com/BaaRai/ARTEX#architecture) di README memuat
+diagram komponen dan gambaran umum 10,000-foot. Dokumen ini mencatat peta level kode,
+alur eksekusi, dan batas kepercayaan yang mudah terlewat saat membaca
+package secara terpisah.
 
-## 1. The two graphs
+## 1. Dua graf
 
-ARTEX keeps two linked graphs, both in PostgreSQL (`db/schema.sql`):
+ARTEX menjaga dua graf yang terhubung, keduanya di PostgreSQL (`db/schema.sql`):
 
-| Graph | Answers | Main tables | Code |
+| Graf | Fungsi | Tabel utama | Kode |
 | --- | --- | --- | --- |
-| **Asset graph** | *What exists?* | `companies`, `company_scope`, `assets`, `task_scope` | `db/assets.go`, `db/companies.go`, `db/company_scope.go`, `db/task_assets.go` |
-| **Exploration graph** | *What was tried, with what result and why?* | `explorations`, `exploration_nodes`, `activity`, `intent_*`, `coverage_*` | `db/exploration.go`, `db/coverage_ledger.go`, `db/finding_assets.go` |
+| **Graf aset** | *Apa yang ada?* | `companies`, `company_scope`, `assets`, `task_scope` | `db/assets.go`, `db/companies.go`, `db/company_scope.go`, `db/task_assets.go` |
+| **Graf eksplorasi** | *Apa saja yang dicoba, hasilnya apa, dan alasannya apa?* | `explorations`, `exploration_nodes`, `activity`, `intent_*`, `coverage_*` | `db/exploration.go`, `db/coverage_ledger.go`, `db/finding_assets.go` |
 
-Anchors tie a finding to the assets that justify it (`db/finding_assets.go`). Traffic
-snapshots are archived separately and referenced from findings
+Anchor mengikat finding ke aset yang membenarkannya (`db/finding_assets.go`). Snapshot traffic
+diarsipkan secara terpisah dan dirujuk dari finding
 (`db/finding_traffic.go`, `db/finding_traffic_archive.go`, `traffic/archive.go`).
 
-`db.Open` executes the idempotent `schema.sql` on every startup, then applies pending
-numbered migrations from `db/migrations/*.sql`, recording name + SHA-256 in
-`schema_migrations`. A published migration is never edited; fix forward with a new one.
+`db.Open` mengeksekusi `schema.sql` yang idempotent pada setiap startup, lalu menerapkan
+migration bernomor yang tertunda dari `db/migrations/*.sql`, mencatat nama + SHA-256 di
+`schema_migrations`. Migration yang telah dipublikasikan tidak pernah diubah; perbaiki ke depan dengan migration baru.
 
-## 2. Package map
+## 2. Peta package
 
-| Package | Responsibility | Notes |
+| Package | Tanggung jawab | Catatan |
 | --- | --- | --- |
-| `cmd/artex` | Process entry point | Flags (`-addr`, `-data`, `-proxy`), startup config snapshot, signal handling, graceful drain |
-| `config` | Resolve config file + env | `Path`, `Load`, `PostgresDSN`, `SkillDir`, `KeyDir`, `Redact`. Env wins over file |
-| `db` | All persistence | `DB`, `Manager`-independent stores; AES-256-GCM secret columns in `secrets.go` |
-| `agent` | LLM roles and tools | `goals`, `planner`, `worker`, `mainagent`, `retester`; `ToolSet` in `tools.go`; tool catalog in `toolcatalog.go` |
-| `server` | HTTP API + orchestration | `net/http` mux (~270 routes), `Manager`, `Engine`, JWT auth, SSE broadcaster |
-| `traffic` | Recording proxy | MITM proxy built on `go-mitmproxy`, replay, rewrite rules, body archive |
-| `evidence` | Evidence store | Persisted request/response snapshots used by findings |
-| `intercept` | Approval gate | Judge, argv grammar, target gate, pins, risk scoring (a `PreToolUse` hook) |
-| `guard` | Hook wiring | Binds `intercept` decisions into Norma's hook registry; `NewTargetOnly` for planner/mainagent |
-| `egress` | Noise governor | Per-host token bucket, jitter, concurrency caps, 429/503 backoff; default profile is strict passthrough |
-| `llmpool` / `llmrec` | Provider pool / recorder | Rotation, health, usage + raw wire capture |
-| `mcphttp` | MCP client | HTTP/SSE transport for configured MCP servers |
-| `notify` | Outbound notifications | Email, webhook, Telegram, Slack, Microsoft Teams, Feishu, DingTalk, WeCom with masking and SSRF guards |
-| `report` | Deliverables | Markdown, CSV and JSON rendering of findings |
-| `sidequestion` | Operator Q&A | Asks a human mid-run and suspends intent until answered |
-| `skills/` | Skill definitions | One `SKILL.md` per subdirectory, loaded from `SkillDir()` |
+| `cmd/artex` | Titik masuk proses | Flag (`-addr`, `-data`, `-proxy`), snapshot konfigurasi startup, penanganan sinyal, graceful drain |
+| `config` | Resolve file konfigurasi + env | `Path`, `Load`, `PostgresDSN`, `SkillDir`, `KeyDir`, `Redact`. Env menang atas file |
+| `db` | Semua persistensi | `DB`, store independen terhadap `Manager`; kolom secret AES-256-GCM di `secrets.go` |
+| `agent` | Peran dan tool LLM | `goals`, `planner`, `worker`, `mainagent`, `retester`; `ToolSet` di `tools.go`; katalog tool di `toolcatalog.go` |
+| `server` | HTTP API + orkestrasi | Mux `net/http` (~270 route), `Manager`, `Engine`, autentikasi JWT, SSE broadcaster |
+| `traffic` | Recording proxy | Proxy MITM berbasis `go-mitmproxy`, replay, aturan rewrite, body archive |
+| `evidence` | Evidence store | Snapshot request/response yang disimpan dan dipakai oleh finding |
+| `intercept` | Approval gate | Judge, grammar argv, target gate, pin, risk scoring (hook `PreToolUse`) |
+| `guard` | Wiring hook | Mengikat keputusan `intercept` ke hook registry Norma; `NewTargetOnly` untuk planner/mainagent |
+| `egress` | Noise governor | Token bucket per-host, jitter, batas konkurensi, backoff 429/503; profil default adalah strict passthrough |
+| `llmpool` / `llmrec` | Pool provider / recorder | Rotasi, kesehatan, penggunaan + capture raw wire |
+| `mcphttp` | Client MCP | Transport HTTP/SSE untuk MCP server yang dikonfigurasi |
+| `notify` | Notifikasi outbound | Email, webhook, Telegram, Slack, Microsoft Teams, Feishu, DingTalk, WeCom dengan masking dan guard SSRF |
+| `report` | Deliverable | Rendering Markdown, CSV, dan JSON untuk finding |
+| `sidequestion` | Q&A operator | Meminta jawaban manusia di tengah run dan menangguhkan intent sampai dijawab |
+| `skills/` | Definisi skill | Satu `SKILL.md` per subdirektori, dimuat dari `SkillDir()` |
 
-The frontend lives in `web/` (Next.js 16, React 19) and is embedded into the Go
-binary via `server/webui_embed.go` when built with `-tags embedui`.
+Frontend berada di `web/` (Next.js 16, React 19) dan disematkan ke binary Go
+lewat `server/webui_embed.go` bila dibangun dengan `-tags embedui`.
 
-## 3. End-to-end flow: goal → finding with evidence
+## 3. Aliran end-to-end: goal → finding dengan bukti
 
-1. **Task creation.** `server.createTask` → `Manager.CreateTaskWithOptions` writes the
-   task, its scope and seed goals, and creates the exploration graph (`db/tasks.go`).
-2. **Loop start.** `Engine.Run` (`server/engine.go`) starts a planner loop and N worker
-   goroutines under a task-scoped context. Nothing needs an LLM to be configured for the
-   loops to exist; they idle until one is.
-3. **Decomposition.** The `goals` role writes goals and operation constraints through
+1. **Pembuatan task.** `server.createTask` → `Manager.CreateTaskWithOptions` menulis
+   task, scope, dan seed goal, lalu membuat graf eksplorasi (`db/tasks.go`).
+2. **Mulai loop.** `Engine.Run` (`server/engine.go`) memulai planner loop dan N worker
+   goroutine di bawah context yang ter-scope per task. Loop tetap ada tanpa LLM yang dikonfigurasi;
+   loop idle sampai LLM tersedia.
+3. **Dekomposisi.** Peran `goals` menulis goal dan batasan operasi lewat
    `set_goals` / `set_constraints` (`agent/toolcatalog.go`, `agent/tools.go`).
-4. **Planning.** `Planner.Plan` (`agent/planner.go`) reads the route, queries the asset
-   graph, judges goals and emits intents (`addOneIntent`). Every intent is an
-   exploration node, so it is auditable like any other activity.
-5. **Execution.** `Worker.Execute` (`agent/worker.go`) claims an intent, runs tools with
-   the guard hooks attached and writes observed facts back to the exploration graph.
-6. **Tools and traffic.** Shell and HTTP/WebFetch calls go through the recording proxy
-   and the egress governor. Platform-owned HTTP clients use `intercept.PinnedDialer`
-   and `intercept.RedirectCheck`, so a redirect or a direct retry is re-checked at
-   dial time. When a call's traffic goes through a proxy, the gate checks its pins by
-   name only: the proxy makes the outbound connection, so no IP binding can be claimed.
-   This is decided per check, never stored on the pin: a connection the platform opens
-   itself (`PinnedDialer`: the target fingerprint, asset enrichment, an http tool without
-   a proxy) always goes to the addresses it compared, whatever proxy is set.
-7. **Findings.** `addFinding` (`agent/tools.go`) records severity, class, confidence and
-   asset references; `db/findings.go` dedups and keeps the status workflow. Evidence is
-   linked to captured traffic (`traffic/evidence.go`, `db/finding_traffic.go`).
-8. **Completion.** `prove_goal` marks a goal met; the last met goal completes the task.
-   `goal_met` is deliberately unbound by default because it bypasses per-goal proof.
+4. **Perencanaan.** `Planner.Plan` (`agent/planner.go`) membaca route, menanyakan graf
+   aset, menilai goal, dan menerbitkan intent (`addOneIntent`). Setiap intent adalah
+   node eksplorasi, sehingga dapat diaudit seperti aktivitas lain.
+5. **Eksekusi.** `Worker.Execute` (`agent/worker.go`) mengklaim intent, menjalankan tool dengan
+   guard hook terpasang, dan menulis fakta hasil observasi kembali ke graf eksplorasi.
+6. **Tool dan traffic.** Panggilan shell dan HTTP/WebFetch melewati recording proxy
+   dan egress governor. HTTP client milik platform memakai `intercept.PinnedDialer`
+   dan `intercept.RedirectCheck`, sehingga redirect atau retry langsung diperiksa ulang pada
+   saat dial. Bila traffic panggilan melewati proxy, gate memeriksa pin hanya berdasarkan
+   nama: proxy yang membuat koneksi outbound, sehingga tidak ada pengikatan IP yang dapat diklaim.
+   Keputusan ini diambil per pemeriksaan, tidak pernah disimpan pada pin: koneksi yang dibuka
+   platform sendiri (`PinnedDialer`: fingerprint target, enrichment aset, tool http tanpa
+   proxy) selalu diarahkan ke alamat yang telah dibandingkan, apa pun proxy yang diatur.
+7. **Finding.** `addFinding` (`agent/tools.go`) mencatat severity, class, confidence, dan
+   referensi aset; `db/findings.go` melakukan dedup dan menjaga workflow status. Evidence
+   dihubungkan ke traffic yang ditangkap (`traffic/evidence.go`, `db/finding_traffic.go`).
+8. **Penyelesaian.** `prove_goal` menandai goal terpenuhi; goal terpenuhi terakhir menyelesaikan task.
+   `goal_met` sengaja tidak diikat secara default karena melewati proof per-goal.
 
-### Traffic retention
+### Retensi traffic
 
-Recorded exchanges can outgrow the disk; bound finding evidence cannot. The
-`traffic_retention_days` setting (System → Settings, `0` = keep forever, the default)
-drives an hourly server-side sweep and an on-demand
-`POST /api/traffic/retention/run` ("Prune now"). The sweep calls
-`traffic.DeleteOlderThan(cutoff)` (`server/traffic_retention.go`), which reuses the
-staged host-tree deletion, blob GC and incremental index reclamation of the manual
-deletes. Evidence snapshots live in the evidence store and are untouched, so findings
-keep their receipts after the raw capture is gone.
+Exchange yang direkam dapat melebihi kapasitas disk; evidence finding yang terikat tidak dapat. Pengaturan
+`traffic_retention_days` (System → Settings, `0` = tetap selamanya, default)
+menggerakkan sweep server-side per jam dan
+`POST /api/traffic/retention/run` on-demand ("Prune now"). Sweep memanggil
+`traffic.DeleteOlderThan(cutoff)` (`server/traffic_retention.go`), yang memakai ulang
+penghapusan host-tree bertahap, blob GC, dan reklamasi index incremental dari penghapusan
+manual. Snapshot evidence berada di evidence store dan tidak disentuh, sehingga finding
+tetap memiliki bukti penerimaan setelah raw capture hilang.
 
-## 4. Execution control
+## 4. Kontrol eksekusi
 
-- **Per-task context:** pause/cancel/kill attach a named cause via
-  `context.WithCancelCause` so the activity trace records who initiated a stop.
-- **Per-intent control:** the UI can pause/cancel one intent; `steerBox` queues a
-  planner course-correction that the worker's `PreToolUse` hook drains before the next
-  tool call, re-planning without killing the run.
-- **Delete barrier:** `Engine.BeginDelete` makes installing the barrier atomic with
-  registering an in-flight operation; after it returns, no new task-owned writes are
-  admitted and the task context is cancelled once existing writers drain.
-- **Quiet mode:** an unchanged open-goal fingerprint suppresses redundant planning
-  rounds while work is still in flight.
+- **Context per task:** pause/cancel/kill melampirkan penyebab bernama lewat
+  `context.WithCancelCause` sehingga activity trace mencatat siapa yang memulai stop.
+- **Kontrol per intent:** UI dapat pause/cancel satu intent; `steerBox` mengantrekan
+  koreksi arah planner yang di-drain oleh hook `PreToolUse` milik worker sebelum tool call berikutnya,
+  lalu melakukan re-planning tanpa menghentikan run.
+- **Delete barrier:** `Engine.BeginDelete` membuat pemasangan barrier menjadi atomik dengan
+  registrasi operasi in-flight; setelah fungsi ini kembali, tidak ada write milik task baru yang
+  diterima dan task context dibatalkan begitu writer yang sudah ada selesai drain.
+- **Quiet mode:** fingerprint open-goal yang tidak berubah menekan ronde perencanaan
+  redundan ketika pekerjaan masih in flight.
 
-## 5. Trust boundaries
+## 5. Batas kepercayaan
 
-| Boundary | Implementation |
+| Batas | Implementasi |
 | --- | --- |
-| Tool output → model | Norma's untrusted-output boundary: nonce-tagged markers around tool results. On by default; `ARTEX_UNTRUSTED_BOUNDARY=0` disables it. See `agent/untrusted_boundary.go` |
-| Command → host | Allow rules match one Bash simple command with the exact prefix: a pipeline, redirection, wrapper (`env`, `sudo`, `xargs`, `find -exec`, a shell `-c`), substitution or expansion does not inherit an allow. Deny and ask rules also inspect every simple command inside wrappers, lists and pipelines. `ArgvPrefixOf` derives the human-readable prefix |
-| URL → network | Target gate + `PinnedDialer` + `RedirectCheck`: scope decisions are re-made against a fresh DNS lookup at dial time, and a client that dials the target itself connects only to the addresses it compared; traffic that goes through a proxy is checked by name only |
-| Secrets → disk/log | `db/secrets.go` seals API keys, proxy credentials, MCP env, task credentials and captured auth headers with AES-256-GCM, nonce per value, AAD `table.column`. JWT keys live in `KeyDir()`, never in the browsable data dir. The boot snapshot logs only `config.Redact(dsn)` |
-| Approval → audit | Every decision records the approver, source and decision. For decisions made in the panel or through the API, the approver is the user name of the request's principal (`requestPrincipal` in `server/principal.go`). The chat bridge records the chat app and the user's id in it. Turbo decisions record `turbo` as the deciding actor and no approver; history is queryable through `/api/intercept/history` and `/api/intercept/history/{id}` (with `/execution` for the audit detail). `/api/tasks/{id}/intercept-rules` manages rules, not history |
+| Output tool → model | Batas untrusted-output Norma: marker bertag nonce di sekitar hasil tool. Aktif secara default; `ARTEX_UNTRUSTED_BOUNDARY=0` menonaktifkannya. Lihat `agent/untrusted_boundary.go` |
+| Perintah → host | Aturan allow cocok dengan satu simple command Bash dengan prefix persis: pipeline, redirection, wrapper (`env`, `sudo`, `xargs`, `find -exec`, shell `-c`), substitution, atau expansion tidak mewarisi allow. Aturan deny dan ask juga memeriksa setiap simple command di dalam wrapper, list, dan pipeline. `ArgvPrefixOf` menurunkan prefix yang dapat dibaca manusia |
+| URL → network | Target gate + `PinnedDialer` + `RedirectCheck`: keputusan scope dibuat ulang berdasarkan lookup DNS baru pada saat dial, dan client yang dial ke target sendiri hanya terhubung ke alamat yang telah dibandingkan; traffic melalui proxy diperiksa hanya berdasarkan nama |
+| Secret → disk/log | `db/secrets.go` menyegel API key, kredensial proxy, MCP env, kredensial task, dan auth header yang ditangkap dengan AES-256-GCM, nonce per value, AAD `table.column`. Kunci JWT berada di `KeyDir()`, tidak pernah di data dir yang dapat dijelajahi. Boot snapshot hanya mencatat `config.Redact(dsn)` |
+| Approval → audit | Setiap keputusan mencatat approver, sumber, dan keputusan. Untuk keputusan di panel atau melalui API, approver adalah nama pengguna dari principal request (`requestPrincipal` di `server/principal.go`). Chat bridge mencatat aplikasi chat dan id pengguna di dalamnya. Keputusan Turbo mencatat `turbo` sebagai aktor yang memutuskan dan tanpa approver; riwayat dapat ditanyakan melalui `/api/intercept/history` dan `/api/intercept/history/{id}` (dengan `/execution` untuk detail audit). `/api/tasks/{id}/intercept-rules` mengelola rule, bukan riwayat |
 
-## 6. Decisions
+## 6. Keputusan
 
-- **ADR-001 — Nonce-tagged untrusted output.** Tool output is framed with a per-run
-  nonce rather than trusting the model to distinguish instructions from data.
-- **ADR-002 — Pin at dial time.** A URL decision is not enough: DNS can change between
-  the hook and the connection, so the dialer re-resolves and connects only to compared
-  addresses.
-- **ADR-003 — AES-GCM with per-column AAD.** Sealed values are bound to their table and
-  column (and settings to their key), so a ciphertext cannot be moved to another field.
+- **ADR-001: Output tidak terpercaya bertag nonce.** Output tool dibingkai dengan nonce per-run,
+  bukan dengan mempercayai model untuk membedakan instruksi dari data.
+- **ADR-002: Pin pada saat dial.** Keputusan URL saja tidak cukup: DNS dapat berubah di antara
+  hook dan koneksi, sehingga dialer melakukan resolve ulang dan hanya terhubung ke
+  alamat yang telah dibandingkan.
+- **ADR-003: AES-GCM dengan AAD per kolom.** Nilai yang disegel terikat pada table dan
+  column miliknya (dan settings terikat pada key miliknya), sehingga ciphertext tidak dapat dipindahkan ke field lain.
 
-## 7. Where to look next
+## 7. Referensi lanjutan
 
-- `docs/OPS.md` for startup, configuration precedence, backup and key rotation.
-- `docs/vulnerability-traffic-evidence.md` for how a finding keeps its receipts.
-- `docs/traffic-rewrite-rules.md` for the rewrite engine.
-- `scripts/verify.sh` to reproduce the CI checks locally.
+- `docs/OPS.md` untuk startup, presedensi konfigurasi, backup, dan rotasi kunci.
+- `docs/vulnerability-traffic-evidence.md` untuk cara finding menyimpan bukti penerimaannya.
+- `docs/traffic-rewrite-rules.md` untuk rewrite engine.
+- `scripts/verify.sh` untuk mereproduksi pemeriksaan CI secara lokal.

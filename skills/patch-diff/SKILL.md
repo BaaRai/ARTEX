@@ -1,32 +1,32 @@
 ---
 name: patch-diff
-description: "Invoke this skill when the task is recovering a vulnerability from a vendor fix: a CVE with a patch but no public PoC, Patch Tuesday triage, a distribution backport gap, or a closed-source security patch that needs root-cause analysis. Diff the patched and unpatched builds, infer the bug class from the added guards, and verify with a PoC that crashes only the unpatched build."
+description: "Gunakan skill ini saat tugasnya memulihkan kerentanan dari perbaikan vendor, seperti CVE dengan patch tetapi tanpa PoC publik, triage Patch Tuesday, celah backport distribusi, atau patch keamanan closed-source yang memerlukan analisis akar penyebab. Bandingkan build yang sudah dipatch dan yang belum dipatch, simpulkan kelas bug dari guard yang ditambahkan, lalu verifikasi dengan PoC yang hanya membuat build yang belum dipatch mengalami crash."
 ---
 
-# Patch Diff (N-day recovery from vendor fixes)
+# Patch diff (pemulihan N-day dari perbaikan vendor)
 
-Under an **authorized** engagement, recover a vulnerability from the fix that closed it: obtain the before and after builds, align symbols, diff the binaries, read the added checks to infer the bug class, then prove the bug with a PoC that reproduces on the unpatched build and runs clean on the patched one. The standing finding quality gates and the adversarial gate in your system prompt apply throughout: a crash you cannot reproduce on demand is a hypothesis, not a finding.
+Dalam engagement yang **resmi**, pulihkan kerentanan dari perbaikan yang menutupnya: dapatkan build before dan after, selaraskan simbol, lakukan diff pada binernya, baca pemeriksaan tambahan untuk menyimpulkan kelas bug, lalu buktikan bug dengan PoC yang dapat direproduksi di build yang belum dipatch dan berjalan bersih di build yang sudah dipatch. Gerbang kualitas temuan yang berlaku serta gerbang adversarial dalam system prompt Anda berlaku di seluruh proses: crash yang tidak dapat direproduksi saat diminta masih berupa hipotesis.
 
-Attribution: adapted from the `patch-diff-exploit` playbook of [zhaoxuya520/reverse-skill](https://github.com/zhaoxuya520/reverse-skill) (MIT License).
+Atribusi: diadaptasi dari playbook `patch-diff-exploit` milik [zhaoxuya520/reverse-skill](https://github.com/zhaoxuya520/reverse-skill) (MIT License).
 
-## Boundaries and authorization
+## Batasan dan otorisasi
 
-| Allowed | Prohibited |
+| Diizinkan | Dilarang |
 |---|---|
-| Diffing and testing builds in your own lab, on machines covered by written engagement scope, or inside CTF and benchmark ranges | Running a recovered PoC against systems you do not own, even when a program covers the underlying bug |
-| Writing PoCs that demonstrate the bug (crash, hang, memory-corruption evidence) | Turning a PoC into a deliverable payload |
-| Publishing or reporting with `{target}`, `{host}`, `{user}` placeholders | Publishing unredacted hostnames, IPs, or usernames |
+| Diffing dan pengujian build di lab Anda sendiri, di mesin yang tercakup dalam ruang lingkup engagement tertulis, atau di dalam rentang CTF dan benchmark | Menjalankan PoC hasil pemulihan terhadap sistem yang bukan milik Anda, meski program tersebut mencakup bug yang mendasarinya |
+| Membuat PoC yang menunjukkan bug (bukti crash, hang, atau kerusakan memori) | Mengubah PoC menjadi payload yang diserahkan sebagai deliverable |
+| Mempublikasikan atau melaporkan dengan placeholder `{target}`, `{host}`, `{user}` | Mempublikasikan hostname, IP, atau username tanpa redaksi |
 
-If the environment lacks a tool a step needs (see Environment notes), report the gap and stop. Never simulate diff output or fabricate crash evidence.
+Jika lingkungan tidak memiliki tool yang dibutuhkan suatu langkah (lihat Catatan lingkungan), laporkan celahnya dan berhenti. Jangan pernah mensimulasikan output diff atau memfabrikasi bukti crash.
 
-## When to use
+## Kapan digunakan
 
-1. **Known CVE, no public PoC.** The advisory names the component and bug class but ships only the fix.
-2. **Patch Tuesday triage.** Rank the month's kernel and driver fixes by likely exploitability before committing to deep analysis.
-3. **Backport gap.** The mainline fix is merged but a distribution, LTS branch, or OEM kernel has not picked it up.
-4. **Closed-source security patches.** Drivers, engines, virtualization components where the advisory is the only documentation.
+1. **CVE diketahui, tanpa PoC publik.** Advisory menyebutkan komponen dan kelas bug, tetapi hanya menyediakan perbaikannya.
+2. **Triage Patch Tuesday.** Peringkatkan perbaikan kernel dan driver bulan itu berdasarkan kemungkinan dapat dieksploitasi sebelum berkomitmen pada analisis mendalam.
+3. **Celah backport.** Perbaikan mainline sudah digabung, tetapi distribusi, branch LTS, atau kernel OEM belum menerimanya.
+4. **Patch keamanan closed-source.** Driver, engine, dan komponen virtualisasi yang dokumentasinya hanya berupa advisory tersebut.
 
-## Core method
+## Metode inti
 
 ```text
 patched build (after)            unpatched build (before)
@@ -46,65 +46,65 @@ patched build (after)            unpatched build (before)
  verify: unpatched crashes, patched runs clean → bug confirmed
 ```
 
-Patch pattern to bug class lookup:
+Pemetaan pola patch ke kelas bug:
 
-| New guard in the patched build | Likely bug class |
+| Guard baru di build yang sudah dipatch | Kelas bug yang mungkin |
 |---|---|
-| `if (a + b < a)`, `__builtin_add_overflow` | integer overflow |
-| `KeAcquireSpinLock`, `mutex_lock` | race condition (TOCTOU, double free) |
-| `if (idx >= MAX)`, `if (len > buf_size)` | out-of-bounds read or write |
-| `RtlZeroMemory`, `memset(struct, 0, ...)` | uninitialized memory info leak |
-| `InterlockedDecrement` plus refcount check | UAF, reference-count bug |
-| `ProbeForRead` / `ProbeForWrite` | unvalidated user-mode pointer |
-| `SeAccessCheck`, capability checks | missing permission check |
-| removed or tightened IOCTL codes | attack-surface reduction (study the old path) |
+| `if (a + b < a)`, `__builtin_add_overflow` | luapan bilangan bulat |
+| `KeAcquireSpinLock`, `mutex_lock` | kondisi race (TOCTOU, double free) |
+| `if (idx >= MAX)`, `if (len > buf_size)` | pembacaan atau penulisan di luar batas |
+| `RtlZeroMemory`, `memset(struct, 0, ...)` | kebocoran informasi dari memori yang belum diinisialisasi |
+| `InterlockedDecrement` ditambah pemeriksaan refcount | UAF, bug reference-count |
+| `ProbeForRead` / `ProbeForWrite` | pointer user-mode yang belum divalidasi |
+| `SeAccessCheck`, pemeriksaan kapabilitas | pemeriksaan izin yang hilang |
+| kode IOCTL yang dihapus atau diperketat | pengurangan permukaan serangan (pelajari jalur lamanya) |
 
-## Workflow
+## Alur kerja
 
-**Step 1: obtain before and after builds.**
+**Langkah 1: dapatkan build before dan after.**
 
-- Windows: Microsoft Update Catalog for the MSU packages of two builds (last unpatched, first patched); unpack with `expand.exe pkg.msu -F:* out\`, then the inner `.cab`; extract `ntoskrnl.exe`, `win32kfull.sys`, and the affected drivers.
-- Linux: `apt download linux-image-<version>` for both builds, `dpkg-deb -x` each; restore the vmlinux ELF from `boot/vmlinuz` with extract-vmlinux; fetch the matching dbgsym package.
-- Third-party software: vendor archives for the N-1 and N installers.
+- Windows: Microsoft Update Catalog untuk paket MSU dari dua build (terakhir yang belum dipatch, pertama yang sudah dipatch); unpack dengan `expand.exe pkg.msu -F:* out\`, lalu `.cab` di dalamnya; ekstrak `ntoskrnl.exe`, `win32kfull.sys`, dan driver yang terdampak.
+- Linux: `apt download linux-image-<version>` untuk kedua build, `dpkg-deb -x` masing-masing; pulihkan ELF vmlinux dari `boot/vmlinuz` dengan extract-vmlinux; ambil paket dbgsym yang cocok.
+- Perangkat lunak pihak ketiga: arsip vendor untuk installer N-1 dan N.
 
-Record sha256 for every artifact; the report cites hashes, not filenames.
+Catat sha256 untuk setiap artefak; laporan mengutip hash, bukan nama file.
 
-**Step 2: align symbols.**
+**Langkah 2: selaraskan simbol.**
 
 - Windows: `symchk /v module.dll /s SRV*c:\sym*https://msdl.microsoft.com/download/symbols`.
-- Linux: vmlinux plus `System.map` or dbgsym for both builds.
+- Linux: vmlinux ditambah `System.map` atau dbgsym untuk kedua build.
 
-**Step 3: diff.**
+**Langkah 3: lakukan diff.**
 
-- Preferred in this environment: `ghidriff old_build new_build -o out/` (Ghidra headless, pip-installable, markdown report).
-- BinDiff or Diaphora only where an IDA/Ghidra toolchain with exports already exists.
+- Pilihan yang disarankan di lingkungan ini: `ghidriff old_build new_build -o out/` (Ghidra headless, dapat dipasang melalui pip, laporan markdown).
+- BinDiff atau Diaphora hanya jika toolchain IDA/Ghidra dengan export sudah tersedia.
 
-**Step 4: locate the change.** Filter to functions with similarity roughly 0.5 to 0.95: identical functions are noise, completely different ones are usually new or renamed. Read the added conditions, loop bounds, and deleted blocks (a deletion is also a clue). Judge by control flow and data flow, not token-level diffs; patches carry unrelated cleanup and renames.
+**Langkah 4: temukan perubahannya.** Saring ke fungsi dengan kesamaan kira-kira 0.5 sampai 0.95: fungsi yang identik adalah noise, fungsi yang sangat berbeda biasanya baru atau diganti namanya. Baca kondisi yang ditambahkan, batas loop, dan blok yang dihapus (penghapusan juga merupakan petunjuk). Nilai berdasarkan control flow dan data flow, bukan diff tingkat token; patch membawa cleanup dan rename yang tidak terkait.
 
-**Step 5: write and verify the PoC.**
+**Langkah 5: tulis dan verifikasi PoC.**
 
-- Integer overflow: boundary values (`INT_MAX-1`, `0xFFFFFFFF`).
-- Race: concurrent threads hammering the open/close plus ioctl path.
+- Integer overflow: nilai batas (`INT_MAX-1`, `0xFFFFFFFF`).
+- Race: thread konkuren yang terus-menerus membuka dan menutup jalur open/close plus ioctl.
 - UAF: spray, free, reuse.
-- OOB: length or index just past the guard.
+- OOB: panjang atau indeks tepat melewati guard.
 
-Run the same harness against the patched build and confirm the clean result; an untested patched build proves nothing, since the crash could be environmental.
+Jalankan harness yang sama terhadap build yang sudah dipatch dan konfirmasi hasil bersihnya; build yang sudah dipatch yang belum diuji tidak membuktikan apa pun, karena crash bisa saja berasal dari lingkungan.
 
-## Warnings
+## Peringatan
 
-- **A patch can shrink the attack surface instead of fixing the bug.** The original flaw may still be reachable from another path; treat the fix as a lead, not ground truth.
-- **Mitigations are not fixes.** CFG/XFG instrumentation such as `_guard_xfg_dispatch_icall_fptr` is hardening, not a root-cause fix.
-- **Compiler churn is diff noise.** Compare builds from the same toolchain; never diff across major compiler versions.
-- **Anonymize before anything leaves the lab.**
+- **Patch dapat memperkecil permukaan serangan, bukan memperbaiki bug.** Cacat aslinya mungkin masih dapat dicapai dari jalur lain; perlakukan perbaikan sebagai petunjuk, bukan kebenaran mutlak.
+- **Mitigasi bukan perbaikan.** Instrumentasi CFG/XFG seperti `_guard_xfg_dispatch_icall_fptr` adalah hardening, bukan perbaikan akar penyebab.
+- **Churn compiler adalah noise pada diff.** Bandingkan build dari toolchain yang sama; jangan pernah melakukan diff antar versi compiler utama yang berbeda.
+- **Anonimkan sebelum apa pun meninggalkan lab.**
 
-## Environment notes for this platform
+## Catatan lingkungan untuk platform ini
 
-- The rea MCP server (`mcp__rea__*`) opens files read-only on the host and never executes targets. Use it for structure, strings, and symbol questions on either build; files must live under the shared data mount and rea takes host-side paths.
-- `ghidriff` needs Java plus a Ghidra install. Verify availability before promising a diff; if no diff toolchain exists, say so and stop.
-- PoC execution belongs in an authorized lab VM, never in the task container.
+- Server MCP rea (`mcp__rea__*`) membuka file secara read-only di host dan tidak pernah mengeksekusi target. Gunakan untuk pertanyaan tentang struktur, string, dan simbol pada kedua build; file harus berada di bawah shared data mount dan rea mengambil path sisi host.
+- `ghidriff` membutuhkan Java dan instalasi Ghidra. Verifikasi ketersediaannya sebelum menjanjikan diff; jika tidak ada toolchain diff, katakan demikian dan berhenti.
+- Eksekusi PoC harus dilakukan di VM lab yang resmi, bukan di container tugas.
 
-## Completion self-check
+## Pemeriksaan mandiri sebelum selesai
 
-- [ ] every workflow step was executed, not just read
-- [ ] the diff, the inferred bug class, and the PoC artifacts are in the work dir with hashes
-- [ ] the patched build was actually tested and its clean result recorded
+- [ ] setiap langkah alur kerja benar-benar dieksekusi, bukan hanya dibaca
+- [ ] diff, kelas bug yang disimpulkan, dan artefak PoC berada di direktori kerja beserta hash-nya
+- [ ] build yang sudah dipatch benar-benar diuji dan hasil bersihnya tercatat

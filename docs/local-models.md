@@ -1,29 +1,29 @@
-# Running ARTEX on a self-hosted model
+# Menjalankan ARTEX pada model self-hosted
 
-A task closes its goals by proof: `prove_goal` accepts a finding or a fact only with verified evidence. On a hosted frontier model the defaults mostly work. On a self-hosted model, four settings decide whether a task can finish by proof at all, and each one fails without an error message: findings appear, goals stay open, and the task ends on its timeout.
+Sebuah task menutup goal-nya berdasarkan bukti: `prove_goal` hanya menerima finding atau fact bila ada bukti yang terverifikasi. Pada model frontier yang dihosting, pengaturan default umumnya sudah bekerja. Pada model self-hosted, empat pengaturan menentukan apakah sebuah task sama sekali bisa selesai berdasarkan bukti, dan masing-masing gagal tanpa pesan error: finding tetap muncul, goal tetap terbuka, dan task berakhir karena timeout.
 
-## Before the first task
+## Sebelum task pertama
 
-| Check | Why | Where |
+| Pemeriksaan | Alasan | Lokasi |
 |---|---|---|
-| **Traffic capture on** | `prove_goal` closes a goal with an HTTP finding only when verified captured traffic is bound to it. Capture is off by default. | System Settings, `traffic_capture` |
-| **Agent Auto Traffic Binding on** | With it off, the agent never sees the binding tool or the traffic fields of `report_finding`, so a web finding cannot get the bound traffic the proof needs. It is off by default ([vulnerability-traffic-evidence.md](vulnerability-traffic-evidence.md)) and costs extra tokens. | System Settings, `agent_traffic_binding` |
-| **Context window set on the model profile** | A profile left at `context_window_k = 0` is treated as a 200K window for compaction (`defaultWindowK` in `agent/provider.go`). A model served with 128K or less overflows before compaction starts. Set it a little below the served window, for example 120 for 128K. | LLM Configuration, the profile's context window |
-| **Enough parallel slots on the model server** | In our runs ARTEX made about as many concurrent model calls as workers plus three. With fewer parallel slots on the server, calls queue and intents run into their time limit. We served 2 workers with 5 slots. | Your model server (for example llama-server `--parallel`, vLLM, LM Studio) |
+| **Traffic capture aktif** | `prove_goal` menutup sebuah goal dengan finding HTTP hanya jika traffic hasil capture yang terverifikasi terikat padanya. Capture nonaktif secara default. | System Settings, `traffic_capture` |
+| **Agent Auto Traffic Binding aktif** | Jika nonaktif, agent tidak pernah melihat tool binding atau field traffic pada `report_finding`, sehingga finding web tidak dapat memperoleh traffic terikat yang dibutuhkan bukti. Pengaturan ini nonaktif secara default ([vulnerability-traffic-evidence.md](vulnerability-traffic-evidence.md)) dan menghabiskan token tambahan. | System Settings, `agent_traffic_binding` |
+| **Context window diatur pada profil model** | Profil yang dibiarkan pada `context_window_k = 0` diperlakukan sebagai window 200K untuk compaction (`defaultWindowK` di `agent/provider.go`). Model yang disajikan dengan 128K atau kurang akan overflow sebelum compaction dimulai. Atur nilainya sedikit di bawah window yang disajikan, misalnya 120 untuk 128K. | LLM Configuration, context window pada profil tersebut |
+| **Slot paralel yang cukup pada server model** | Dalam pengujian kami, ARTEX membuat panggilan model bersamaan kira-kira sebanyak workers ditambah tiga. Jika slot paralel pada server lebih sedikit, panggilan akan mengantre dan intent akan mencapai batas waktunya. Kami menjalankan 2 workers dengan 5 slot. | Server model Anda (misalnya llama-server `--parallel`, vLLM, LM Studio) |
 
-## Symptoms and causes
+## Gejala dan penyebab
 
-| What you see | Likely cause |
+| Yang Anda lihat | Penyebab yang mungkin |
 |---|---|
-| Findings reported, `prove_goal` keeps refusing, goals stay open until the task times out | Traffic capture or Agent Auto Traffic Binding is off |
-| Context overflow errors from the model server, or long stalls after many turns | `context_window_k` left at 0 on a model with a smaller window |
-| Many intents hit their time limit while the server shows requests waiting | Too few parallel slots for the workers plus the planner and main agent |
-| Facts quote a tool result but never count as proof | A build from before #1098: a small model leaves out `confidence` on `record_fact`. Since #1098 a fact the server has tied to a recorded tool result is labelled `observed` when the model leaves the field empty |
+| Finding dilaporkan, `prove_goal` terus menolak, goal tetap terbuka hingga task timeout | Traffic capture atau Agent Auto Traffic Binding nonaktif |
+| Error overflow context dari server model, atau stall panjang setelah banyak turn | `context_window_k` dibiarkan pada 0 pada model dengan window yang lebih kecil |
+| Banyak intent mencapai batas waktunya sementara server menunjukkan request yang menunggu | Slot paralel terlalu sedikit untuk workers ditambah planner dan main agent |
+| Fact mengutip hasil tool tetapi tidak pernah dihitung sebagai bukti | Build sebelum #1098: model kecil menghilangkan `confidence` pada `record_fact`. Sejak #1098, fact yang telah dikaitkan server dengan hasil tool yang tercatat diberi label `observed` ketika model membiarkan field tersebut kosong |
 
-## Check that a run finished by proof
+## Periksa apakah run selesai berdasarkan bukti
 
-The task status alone does not show it. Look at the goals: each met goal should name the finding or fact that proved it, and a web finding should have traffic bound with the role `proof`. Count the `prove_goal` calls the task's activity shows as accepted and refused: a run where most calls are refused points at the settings above, not at the model's skill.
+Status task saja tidak menunjukkannya. Periksa goal-nya: setiap goal yang terpenuhi harus menyebutkan finding atau fact yang membuktikannya, dan finding web harus memiliki traffic yang terikat dengan role `proof`. Hitung panggilan `prove_goal` yang ditampilkan aktivitas task sebagai diterima dan ditolak: run yang sebagian besar panggilannya ditolak menunjukkan masalah pada pengaturan di atas.
 
-## What we measured
+## Hasil pengukuran kami
 
-On a 27B open-weight model served by llama-server with 5 parallel slots of 128K, 2 workers, and an 8-hour budget: seven runs without all four checks in place never finished by proof. With them in place, four runs in a row finished with all 7 goals met by proof, in between 2 and a little over 6 hours. Those four runs also carried two small server-side changes of our own: `record_fact` labelling a verified tool-output fact `observed` (since merged as #1098), and `report_finding` binding the one captured exchange that matches a finding. Without capture and binding no web finding could prove a goal, and the unset window overflowed the server; whether the four checks are enough without the second change we have not measured. Instructions in the agent's prompt alone (asking it to bind traffic or set confidence) moved the results very little: a small model skips prompt rules that the tools do not enforce.
+Pada model open-weight 27B yang disajikan oleh llama-server dengan 5 slot paralel berukuran 128K, 2 workers, dan anggaran 8 jam: tujuh run tanpa keempat pemeriksaan terpasang tidak pernah selesai berdasarkan bukti. Dengan keempatnya terpasang, empat run berturut-turut selesai dengan semua 7 goal terpenuhi berdasarkan bukti, dalam waktu antara 2 dan sedikit lebih dari 6 jam. Keempat run tersebut juga menyertakan dua perubahan kecil di sisi server dari kami: `record_fact` memberi label `observed` pada fact hasil tool yang terverifikasi (sejak digabungkan sebagai #1098), dan `report_finding` mengikat satu exchange hasil capture yang cocok dengan finding. Tanpa capture dan binding, tidak ada finding web yang dapat membuktikan sebuah goal, dan window yang tidak diatur menyebabkan overflow pada server; apakah keempat pemeriksaan sudah cukup tanpa perubahan kedua belum kami ukur. Instruksi dalam prompt agent saja (meminta agent mengikat traffic atau mengatur confidence) hampir tidak mengubah hasil: model kecil melewati aturan prompt yang tidak ditegakkan oleh tool.

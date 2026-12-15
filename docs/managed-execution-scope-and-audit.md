@@ -1,46 +1,46 @@
-# Managed execution scope and access audit
+# Ruang lingkup eksekusi terkelola dan audit akses
 
-Status: **partially implemented; Docker is the current execution backend**.
-Reconciled on 2026-12-02 against main
+Status: **terimplementasi sebagian; Docker adalah backend eksekusi saat ini**.
+Direkonsiliasi pada 2026-12-02 terhadap main
 [`8f91643`](https://github.com/BaaRai/ARTEX/tree/8f91643).
-This PR updates the design and completion assessment only; it changes no runtime
-behavior, dependency or default.
+PR ini hanya memperbarui desain dan penilaian penyelesaian; PR ini tidak mengubah
+perilaku runtime, dependensi, atau default apa pun.
 
-The original 2026-11-27 Go/bubblewrap choice and fixed four-PR delivery order are
-superseded. Main already implements task isolation and scoped egress with Docker;
-there is no reason to build a second bubblewrap backend to satisfy those same
-requirements. **The execution foundation has shipped, but the full audit and
-independent action-authorization design has not.** Do not close the feature issues
-merely because commands run in containers.
+Pilihan Go/bubblewrap awal pada 2026-11-27 dan urutan pengiriman tetap empat PR sudah
+digantikan. Main sudah mengimplementasikan isolasi tugas dan egress terarah dengan Docker;
+tidak ada alasan untuk membangun backend bubblewrap kedua untuk memenuhi persyaratan
+yang sama. **Fondasi eksekusi sudah dirilis, tetapi desain audit penuh dan otorisasi aksi
+yang independen belum.** Jangan tutup issue fitur tersebut hanya karena perintah
+berjalan dalam container.
 
-Tracking: [audit #553](https://github.com/BaaRai/ARTEX/issues/553),
+Pelacakan: [audit #553](https://github.com/BaaRai/ARTEX/issues/553),
 [runtime #554](https://github.com/BaaRai/ARTEX/issues/554),
-[design #555](https://github.com/BaaRai/ARTEX/pull/555).
-The issue descriptions retain the earlier proposal; the matrix below identifies
-what this revision replaces and what remains an acceptance requirement.
+[desain #555](https://github.com/BaaRai/ARTEX/pull/555).
+Deskripsi issue mempertahankan usulan sebelumnya; matriks di bawah mengidentifikasi
+apa yang digantikan oleh revisi ini dan apa yang tetap menjadi persyaratan penerimaan.
 
-## Completion assessment
+## Penilaian penyelesaian
 
-“Main” means code merged at the pinned baseline, not every platform qualified.
-“Pending PR” means implemented on a review branch, not available in main.
+"Main" berarti kode yang telah digabungkan pada baseline yang disematkan, bukan setiap platform telah terkualifikasi.
+"PR tertunda" berarti terimplementasi pada branch review, bukan tersedia di main.
 
-| Original requirement | Current status | Evidence and remaining boundary |
+| Persyaratan awal | Status saat ini | Bukti dan batas yang masih tersisa |
 | --- | --- | --- |
-| Isolated command execution and no silent host fallback | **Main: implemented with Docker** | [agent/sandbox.go](../agent/sandbox.go), [server/sandbox.go](../server/sandbox.go), [sandbox/docker.go](../sandbox/docker.go). `ARTEX_SANDBOX=required` is the default; `off` explicitly degrades isolation. One worker container per task, not per logical worker/run. |
-| Private execution network and final-dial scope checks | **Main: implemented for enrolled paths** | [sandbox/policy.go](../sandbox/policy.go), [sandbox/proxy.go](../sandbox/proxy.go), [docker-compose.yml](../docker-compose.yml). Per-task internal network and domain/CIDR proxy; panel HTTP/WebFetch have separate scope checks. This is not the entire proposed policy gateway. |
-| Operator scope cannot be widened by agent-discovered assets | **Main: implemented with regression coverage** | [server/sandbox.go](../server/sandbox.go), [scope-drift tests](../server/sandbox_scope_drift_test.go), [company-grant tests](../server/sandbox_company_egress_test.go). Operator-approved scope and approved company snapshots; task intercept allow rules also enter the egress scope. Target-gate approval alone does not widen task egress. |
-| Execution failure/timeout cleanup and deletion | **Main: hardened by merged #764** | [PR #764](https://github.com/BaaRai/ARTEX/pull/764), [exec cleanup tests](../sandbox/exec_cleanup_test.go), [concurrency tests](../sandbox/exec_concurrency_test.go). Unprovable completion/timeouts remove the captured worker; Delete removes worker before network and retains failed cleanup state. This does not prove all policy-revocation/tunnel semantics. |
-| Process and resource containment | **Main: baseline limits implemented** | Non-root worker, read-only rootfs, dropped capabilities, no-new-privileges, Docker CPU/memory/PID limits and bounded exec output. Whole-task network quotas, accounting across panel/MCP/proxy paths and a complete capability matrix remain open. |
-| Connection metadata outside worker control | **Main: implemented** | Proxy-only `egress.jsonl` contains task, host/port, resolved address, decision/protocol and bytes. Main's CONNECT/SOCKS are opaque; these logs are not a full URL index. |
-| Capture-independent HTTP(S) URL/time search | **Pending PR #596: implemented, not merged** | [#596](https://github.com/BaaRai/ARTEX/pull/596), reviewed head `203185f`. Includes existing producers, Docker HTTPS inspection, task proxy authentication, trusted collection and SQLite search/UI. Read the limitations below before calling audit complete. |
-| Exact task/run/tool/action/policy/approval provenance | **Partial / open** | #596 has trusted identities where available; Docker observations identify a task, not an exact worker/run/Bash invocation. A common policy-revision/approval/evidence graph is not implemented. |
-| Recognizable secondary destinations and SSRF/RCE investigation | **Open** | Submitted-target and command/artifact indexing, exact triggering-action links and independently correlated receipts are missing. A remote second hop is outside Docker's network boundary. |
-| One authoritative action/policy/budget contract for every executor | **Partial / open** | Scope checks, target gate, judge and scheduler budgets already exist. Typed deny/port/protocol/method/path rules, independent indirect-action authorization, cross-path consistency and bounded revocation need further implementation/qualification. |
-| Remote-content prompt-injection protection | **Existing layers; end-to-end qualification incomplete** | Code-owned prompt tails, nonce framing and judge warnings exist. Docker bounds some resulting actions; neither Docker nor successful boundary unit tests proves model immunity or complete summary/handoff provenance. |
-| Strict audit durability and complete coverage intervals | **Open** | #596 uses bounded best-effort queues/spools and reports detected loss. It does not stop all work on audit loss or implement a durable, complete coverage-interval ledger. |
-| New Go/bubblewrap runtime as a release prerequisite | **Replaced by Docker** | [Backend decision](bubblewrap-backend-plan.md). Preserve the old document path for links; a future alternative requires its own demonstrated need and qualification. |
+| Eksekusi perintah terisolasi dan tidak ada fallback host diam-diam | **Main: terimplementasi dengan Docker** | [agent/sandbox.go](../agent/sandbox.go), [server/sandbox.go](../server/sandbox.go), [sandbox/docker.go](../sandbox/docker.go). `ARTEX_SANDBOX=required` adalah default; `off` secara eksplisit menurunkan isolasi. Satu container worker per tugas, bukan per logical worker/run. |
+| Network eksekusi privat dan pemeriksaan scope pada dial akhir | **Main: terimplementasi untuk jalur yang terdaftar** | [sandbox/policy.go](../sandbox/policy.go), [sandbox/proxy.go](../sandbox/proxy.go), [docker-compose.yml](../docker-compose.yml). Network internal per tugas dan proxy domain/CIDR; HTTP/WebFetch panel memiliki pemeriksaan scope terpisah. Ini bukan seluruh policy gateway yang diusulkan. |
+| Scope operator tidak dapat diperluas oleh aset yang ditemukan agent | **Main: terimplementasi dengan cakupan regresi** | [server/sandbox.go](../server/sandbox.go), [uji scope-drift](../server/sandbox_scope_drift_test.go), [uji company-grant](../server/sandbox_company_egress_test.go). Scope yang disetujui operator dan snapshot perusahaan yang disetujui; aturan allow intercept per tugas juga masuk ke scope egress. Persetujuan target-gate saja tidak memperluas egress tugas. |
+| Cleanup dan penghapusan kegagalan/timeout eksekusi | **Main: diperkuat oleh #764 yang telah digabungkan** | [PR #764](https://github.com/BaaRai/ARTEX/pull/764), [uji exec cleanup](../sandbox/exec_cleanup_test.go), [uji concurrency](../sandbox/exec_concurrency_test.go). Penyelesaian/timeout yang tidak dapat dibuktikan menghapus worker yang ditangkap; Delete menghapus worker sebelum network dan mempertahankan status cleanup yang gagal. Ini tidak membuktikan semua semantik policy-revocation/tunnel. |
+| Containment proses dan sumber daya | **Main: batas baseline terimplementasi** | Worker non-root, rootfs read-only, capabilities yang dibuang, no-new-privileges, batas CPU/memory/PID Docker dan output exec yang dibatasi. Kuota network seluruh tugas, akuntansi lintas jalur panel/MCP/proxy dan matriks capability lengkap masih terbuka. |
+| Metadata koneksi di luar kontrol worker | **Main: terimplementasi** | `egress.jsonl` khusus proxy berisi tugas, host/port, alamat hasil resolusi, keputusan/protocol dan byte. CONNECT/SOCKS milik main bersifat opaque; log ini bukan indeks URL lengkap. |
+| Pencarian URL/waktu HTTP(S) yang independen dari capture | **PR #596 tertunda: terimplementasi, belum digabungkan** | [#596](https://github.com/BaaRai/ARTEX/pull/596), head yang direviu `203185f`. Mencakup producer yang sudah ada, inspeksi HTTPS Docker, autentikasi proxy tugas, pengumpulan terpercaya dan pencarian/UI SQLite. Baca batasan di bawah sebelum menyebut audit selesai. |
+| Provenance task/run/tool/action/policy/approval yang tepat | **Sebagian / terbuka** | #596 memiliki identitas terpercaya jika tersedia; observasi Docker mengidentifikasi suatu tugas, bukan invocation Bash/worker/run yang tepat. Graf policy-revision/approval/evidence bersama belum terimplementasi. |
+| Tujuan sekunder yang dapat dikenali dan investigasi SSRF/RCE | **Terbuka** | Pengindeksan submitted-target dan command/artifact, tautan aksi pemicu yang tepat dan receipt yang dikorelasikan secara independen masih hilang. Hop kedua jarak jauh berada di luar batas network Docker. |
+| Satu kontrak action/policy/budget otoritatif untuk setiap executor | **Sebagian / terbuka** | Pemeriksaan scope, target gate, judge dan anggaran scheduler sudah ada. Aturan typed deny/port/protocol/method/path, otorisasi aksi tidak langsung yang independen, konsistensi lintas jalur dan pencabutan terbatas memerlukan implementasi/kualifikasi lebih lanjut. |
+| Perlindungan prompt injection dari konten jarak jauh | **Lapisan yang sudah ada; kualifikasi end-to-end belum lengkap** | Prompt tail milik kode, nonce framing dan peringatan judge sudah ada. Docker membatasi sebagian aksi yang dihasilkan; baik Docker maupun unit test boundary yang berhasil tidak membuktikan imunitas model atau provenance summary/handoff lengkap. |
+| Durabilitas audit ketat dan interval cakupan lengkap | **Terbuka** | #596 menggunakan antrean/spool best-effort yang dibatasi dan melaporkan kehilangan yang terdeteksi. Hal ini tidak menghentikan semua pekerjaan saat audit hilang atau mengimplementasikan ledger interval cakupan yang durable dan lengkap. |
+| Runtime Go/bubblewrap baru sebagai prasyarat rilis | **Digantikan oleh Docker** | [Keputusan backend](bubblewrap-backend-plan.md). Pertahankan path dokumen lama untuk tautan; alternatif di masa depan memerlukan kebutuhan yang ditunjukkan dan kualifikasi tersendiri. |
 
-## Current architecture and trust boundaries
+## Arsitektur saat ini dan batas kepercayaan
 
 ```text
 trusted panel: scheduler, model calls, judge, target approval, task scope
@@ -62,268 +62,279 @@ trusted panel: scheduler, model calls, judge, target approval, task scope
 remote target A --> target B is outside this execution boundary
 ```
 
-The Docker socket belongs to the runner, not the worker. The runner is a privileged
-control-plane service, not a sandbox for attacker code. The logical agent/model
-loop remains in the panel. A task's logical workers and overlapping Bash calls
-share its container and writable workspace; this is **task separation**, not
-mutually distrusting per-agent/per-run isolation. A timeout destroying that worker
-also terminates sibling executions in the same task. Other tasks keep their own
-workers. Workspace contents survive worker recreation by design.
+Socket Docker dimiliki oleh runner, bukan worker. Runner adalah layanan control plane
+yang privileged, bukan sandbox untuk kode penyerang. Loop agent/model logis tetap
+berada di panel. Logical worker suatu tugas dan pemanggilan Bash yang tumpang tindih
+berbagi container dan workspace yang dapat ditulis miliknya; ini adalah **pemisahan
+tugas**, bukan isolasi per-agent/per-run yang saling tidak percaya. Timeout yang
+menghancurkan worker tersebut juga menghentikan eksekusi sibling dalam tugas yang sama.
+Tugas lain mempertahankan worker masing-masing. Isi workspace tetap ada setelah
+worker dibuat ulang sesuai desain.
 
-At the pinned main baseline the runner API is authenticated, but the worker-facing
-HTTP/SOCKS proxies do not yet require #596's task credentials. Broad CIDR grants
-must account for peer-proxy reachability; a private audit mount alone does not
-prove which task initiated a request through that proxy.
+Pada baseline main yang disematkan, API runner terautentikasi, tetapi proxy HTTP/SOCKS
+yang menghadap worker belum mewajibkan kredensial tugas milik #596. Grant CIDR yang luas
+harus memperhitungkan jangkauan peer-proxy; mount audit privat saja tidak membuktikan
+tugas mana yang memulai permintaan melalui proxy tersebut.
 
-Bash and custom command tools use the runner when required. Native HTTP and
-WebFetch run in the panel and use task-scope validation/pinned dialers; they do not
-all traverse the same container proxy. Browser navigation guards are not proof
-that every browser subresource/socket is confined. Shared/remote MCP and file-tool
-paths need their own ownership, confinement and attribution evidence. Wrapping
-Bash must not be described as wrapping every tool, service or goroutine.
+Bash dan tool perintah kustom menggunakan runner saat diwajibkan. HTTP native dan
+WebFetch berjalan di panel dan menggunakan validasi scope tugas/dialer yang disematkan;
+tidak semua lalu lintas tersebut melewati proxy container yang sama. Guard navigasi
+browser bukan bukti bahwa setiap subresource/socket browser terkonfinasi. Jalur MCP
+bersama/jarak jauh dan tool file memerlukan bukti kepemilikan, confinement dan atribusi
+tersendiri. Membungkus Bash tidak boleh digambarkan sebagai membungkus setiap tool,
+layanan atau goroutine.
 
-See [agent/sandbox.go](../agent/sandbox.go),
+Lihat [agent/sandbox.go](../agent/sandbox.go),
 [server/customtool.go](../server/customtool.go),
-[server/sharedbrowser_guard.go](../server/sharedbrowser_guard.go) and
+[server/sharedbrowser_guard.go](../server/sharedbrowser_guard.go) dan
 [server/mcpdiscover_sandbox_test.go](../server/mcpdiscover_sandbox_test.go).
 
-## Scope enforcement already in main
+## Penegakan scope yang sudah ada di main
 
-The execution boundary has default-deny target permissions when no approved
-scope is available. Main's `EgressPolicy` authorizes domain suffixes and explicit
-IP/CIDR entries, resolves a destination and dials a selected permitted address.
-Private/metadata/IPv6 destinations are denied by default; explicit CIDR grants
-can authorize otherwise denied addresses. Do not describe that as an absolute
-metadata/private-address ban. Mixed DNS answers select a permitted address rather
-than rejecting the entire response just because another answer is denied.
+Batas eksekusi memiliki izin target default-deny saat tidak ada scope disetujui yang
+tersedia. `EgressPolicy` milik main mengotorisasi suffix domain dan entri IP/CIDR
+eksplisit, melakukan resolusi tujuan dan melakukan dial ke alamat yang diizinkan dan dipilih.
+Tujuan private/metadata/IPv6 ditolak secara default; grant CIDR eksplisit dapat
+mengotorisasi alamat yang seharusnya ditolak. Jangan gambarkan hal itu sebagai larangan
+metadata/alamat privat yang absolut. Jawaban DNS campuran memilih alamat yang diizinkan
+daripada menolak seluruh respons hanya karena jawaban lain ditolak.
 
-HTTP, CONNECT and SOCKS5 TCP use this policy. Removing proxy environment variables
-does not give a worker a direct external route. SOCKS is still an allowed TCP
-transport, not URL-level inspection. DNS resolution is a separate deployment
-boundary; proxy destination checks alone are not proof that every DNS channel is
-contained. UDP, ICMP, QUIC, arbitrary browser traffic and remote executors do not
-inherit a blanket support claim.
+HTTP, CONNECT dan SOCKS5 TCP menggunakan kebijakan ini. Menghapus variabel lingkungan
+proxy tidak memberi worker rute eksternal langsung. SOCKS tetap merupakan transport TCP
+yang diizinkan, bukan inspeksi tingkat URL. Resolusi DNS merupakan batas deployment
+terpisah; pemeriksaan tujuan proxy saja bukan bukti bahwa setiap kanal DNS terkonfinasi.
+UDP, ICMP, QUIC, lalu lintas browser arbitrer dan executor jarak jauh tidak mewarisi
+klaim dukungan menyeluruh.
 
-The task gate/judge and the proxy are distinct enforcement layers. Scope lowering
-currently carries domains/CIDRs and supported task allow rules; it is not a
-versioned translation of every intercept deny rule or exact-host/port/path rule.
-Approval of a tool operation does not by itself approve a new network target.
-Conversely, an allowed target does not authorize every operation on that target.
+Gate tugas/judge dan proxy adalah lapisan penegakan yang berbeda. Penurunan scope saat
+ini membawa domain/CIDR dan aturan allow tugas yang didukung; ini bukan terjemahan
+berversi dari setiap aturan deny intercept atau aturan exact-host/port/path. Persetujuan
+atas operasi tool dengan sendirinya tidak menyetujui target network baru. Sebaliknya,
+target yang diizinkan tidak mengotorisasi setiap operasi pada target tersebut.
 
-Scope changes cause proxy reconciliation through task execution/scope snapshots.
-This is not a demonstrated immediate revocation channel for every in-flight
-request, pooled connection and existing tunnel. Pause/Kill targets worker
-processes and may preserve the proxy; Delete removes the proxy/network. Publish
-and test revocation semantics separately rather than inferring them from Delete.
+Perubahan scope menyebabkan rekonsiliasi proxy melalui snapshot eksekusi/scope tugas.
+Ini bukan saluran pencabutan langsung yang telah didemonstrasikan untuk setiap permintaan
+in-flight, koneksi pooled dan tunnel yang ada. Pause/Kill menargetkan proses worker dan
+dapat mempertahankan proxy; Delete menghapus proxy/network. Publikasikan dan uji
+semantik pencabutan secara terpisah daripada menyimpulkannya dari Delete.
 
-## Audit implementation in pending #596
+## Implementasi audit pada #596 yang tertunda
 
-The reviewed implementation is
+Implementasi yang telah direviu adalah
 [`203185f`](https://github.com/renaesop/ARTEX/tree/203185f6dbb23dadafa8e84e25b196aa2dcbdb93),
-not main. Its [implementation/coverage documentation](https://github.com/renaesop/ARTEX/blob/203185f6dbb23dadafa8e84e25b196aa2dcbdb93/docs/access-audit.md)
-is the source for this section. It must be reconciled with newly merged main work,
-including #764, before merge; branch test results do not certify a future rebase.
+bukan main. [Dokumentasi implementasi/cakupan](https://github.com/renaesop/ARTEX/blob/203185f6dbb23dadafa8e84e25b196aa2dcbdb93/docs/access-audit.md)
+miliknya adalah sumber untuk bagian ini. Implementasi tersebut harus direkonsiliasi dengan
+pekerjaan main yang baru digabungkan, termasuk #764, sebelum penggabungan; hasil pengujian
+branch tidak mensertifikasi rebase di masa depan.
 
-- `native_http`, WebFetch trace, local execution proxy, recording proxy and
-  operator-reported imports are separately labeled producers. Docker adds
-  `docker_egress` request/response-header/error observations while full capture is
-  off. CONNECT alone is not a visited URL, and a response is not proof of business
-  processing at the origin.
-- Each task proxy generates a persistent CA. Only the public trust bundle is
-  mounted read-only into its worker; the signer and audit spool remain private.
-  Upstream TLS verification and scope/pinned dialing stay enabled. HTTP and
-  SOCKS require independent task credentials, preventing another task from
-  borrowing proxy attribution merely because a broad CIDR includes both proxies.
-- The runner exposes authenticated, bounded, task-confined spool reads. The panel
-  imports observations, deduplication keys and cursors transactionally. Docker
-  task identity is supplied by the trusted collector, never by target headers.
-  Unknown worker/run/tool-call identity stays unknown.
-- The chosen store is SQLite `traffic/_index/access.sqlite`, not the earlier
-  proposed PostgreSQL metadata schema. There is no new PostgreSQL migration;
-  `0024_task_scope_egress` remains unrelated and untouched by #596. Retention is
-  30 days / 500,000 events; task/full-capture deletion does not delete this index.
-- Search supports URL/path substring, exact host, task, source and a bounded time
-  window with keyset pagination. Userinfo, **all query keys/values**, fragments,
-  headers and bodies are omitted. URL paths can still contain secrets. This is
-  searchable redacted URL/path evidence, not preservation of every original URL
-  byte or the full set of proposed event/filter fields.
-- Proxy spools keep two 4 MiB segments per task. Bounded asynchronous queues,
-  rotation and crashes can lose records. Detected gaps and collection state are
-  visible; normal task networking does not stop merely because audit persistence
-  is unavailable. Startup readiness checks do not turn this into strict durable
-  auditing. Runner-imported observations preserve producer time; HAR/extension
-  reports currently use ingestion time and are labeled external reports.
+- `native_http`, jejak WebFetch, proxy eksekusi lokal, proxy perekaman dan impor yang
+  dilaporkan operator adalah producer yang diberi label terpisah. Docker menambahkan
+  observasi `docker_egress` berupa request/response-header/error saat full capture
+  nonaktif. CONNECT saja bukan URL yang dikunjungi, dan respons bukan bukti pemrosesan
+  bisnis di origin.
+- Setiap proxy tugas menghasilkan CA persisten. Hanya bundle kepercayaan publik yang
+  dimount read-only ke dalam worker miliknya; signer dan spool audit tetap privat.
+  Verifikasi TLS upstream dan dialing scope/disematkan tetap aktif. HTTP dan SOCKS
+  memerlukan kredensial tugas yang independen, sehingga tugas lain tidak dapat meminjam
+  atribusi proxy hanya karena CIDR luas mencakup kedua proxy.
+- Runner mengekspos pembacaan spool yang terautentikasi, dibatasi dan terkonfinasi per
+  tugas. Panel mengimpor observasi, kunci deduplikasi dan kursor secara transaksional.
+  Identitas tugas Docker disediakan oleh collector terpercaya, tidak pernah oleh header
+  target. Identitas worker/run/tool-call yang tidak diketahui tetap tidak diketahui.
+- Store yang dipilih adalah SQLite `traffic/_index/access.sqlite`, bukan skema metadata
+  PostgreSQL yang sebelumnya diusulkan. Tidak ada migrasi PostgreSQL baru;
+  `0024_task_scope_egress` tetap tidak terkait dan tidak disentuh oleh #596. Retensi adalah
+  30 hari / 500,000 peristiwa; penghapusan tugas/full capture tidak menghapus indeks ini.
+- Pencarian mendukung substring URL/path, host yang tepat, tugas, sumber dan jendela waktu
+  yang dibatasi dengan pagination keyset. Userinfo, **semua query key/value**, fragmen,
+  header dan body dihilangkan. Path URL masih dapat berisi rahasia. Ini adalah bukti
+  URL/path teredaksi yang dapat dicari, bukan pelestarian setiap byte URL asli atau
+  seluruh rangkaian field event/filter yang diusulkan.
+- Spool proxy mempertahankan dua segmen 4 MiB per tugas. Antrean asinkron yang dibatasi,
+  rotasi dan crash dapat menghilangkan record. Celah yang terdeteksi dan status
+  pengumpulan terlihat; networking tugas normal tidak berhenti hanya karena persistensi
+  audit tidak tersedia. Pemeriksaan kesiapan startup tidak mengubah hal ini menjadi audit
+  durable yang ketat. Observasi yang diimpor runner mempertahankan waktu producer;
+  laporan HAR/extension saat ini menggunakan waktu ingestion dan diberi label laporan
+  eksternal.
 
-### TLS compatibility and deployment
+### Kompatibilitas TLS dan deployment
 
-The selected Docker audit mode decrypts HTTPS to observe paths. Certificate-pinned,
-mutual-TLS and HTTP/2-only clients are not supported by this inspection path;
-there is no silent opaque HTTPS fallback. Custom private origin CAs belong in the
-proxy image's trust store. Client `curl -k` does not disable upstream verification.
-SOCKS/raw TCP still have connection-only visibility, so full URL coverage is not
-universal even after this PR. Do not equate inspection with method/path enforcement.
+Mode audit Docker yang dipilih mendekripsi HTTPS untuk mengamati path. Klien
+certificate-pinned, mutual-TLS dan khusus HTTP/2 tidak didukung oleh jalur inspeksi ini;
+tidak ada fallback HTTPS opaque diam-diam. CA origin privat kustom harus berada di trust
+store image proxy. `curl -k` di sisi klien tidak menonaktifkan verifikasi upstream.
+SOCKS/TCP raw tetap hanya memiliki visibilitas koneksi, sehingga cakupan URL lengkap tidak
+universal bahkan setelah PR ini. Jangan samakan inspeksi dengan penegakan method/path.
 
-Deploy matching panel, runner and egress-proxy images. #596 rejects an unready/old
-proxy image and recreates pre-audit workers to install the trust mount while
-preserving their workspace. A rollback must restore compatible components and
-workers; it must not silently set `ARTEX_SANDBOX=off` or erase retained audit data.
+Deploy image panel, runner dan egress-proxy yang cocok. #596 menolak image proxy yang
+belum siap/lama dan membuat ulang worker pra-audit untuk memasang mount kepercayaan sambil
+mempertahankan workspace mereka. Rollback harus memulihkan komponen dan worker yang
+kompatibel; rollback tidak boleh secara diam-diam menetapkan `ARTEX_SANDBOX=off` atau
+menghapus data audit yang dipertahankan.
 
-## Remaining policy and authorization contract
+## Kontrak kebijakan dan otorisasi yang masih tersisa
 
-Extend the existing scope/target-gate/judge and task budget mechanisms rather than
-creating a competing gateway or scheduler. The following are **acceptance targets**,
-not claims about current Docker behavior:
+Perluas mekanisme scope/target-gate/judge dan anggaran tugas yang sudah ada daripada
+membuat gateway atau scheduler yang bersaing. Berikut ini adalah **target penerimaan**,
+bukan klaim tentang perilaku Docker saat ini:
 
-| Area | Remaining contract |
+| Area | Kontrak yang masih tersisa |
 | --- | --- |
-| Policy identity | Server-owned policy ID/revision/digest, execution binding, effective/expiry/revocation state and approver reference; requests cannot self-select a stronger grant. |
-| Rule semantics | Typed host/IP/CIDR, address constraints, explicit deny precedence, port/protocol and optional method/path rules; document exact/suffix/IDNA and normalization behavior without silently changing existing rules. |
-| Final hop | Recheck the effective rule at the actual dial/request and each redirect; an upstream proxy must offer equivalent address enforcement or report unsupported. |
-| Revocation | Stop affected actions and established channels within a measured bound, including keepalive, CONNECT, SOCKS, WebSocket and SSE. Restart/scope-edit handling must not revive an old grant. |
-| Indirect action | Recognizable submitted secondary destinations and action classes receive deterministic scope checks plus applicable judge/operator approval. Unknown remote effects remain unresolved/reviewable, never implicitly authorized. |
-| Control plane | Narrow operational grants and protected credentials; model or returned text cannot change policy, approve itself, raise limits, disable audit or borrow a trusted actor identity. |
-| Coverage | Explicit contracts for panel-native HTTP, browser, MCP and file tools. Unsupported required capabilities reject that profile; the default Docker setting is not proof of universal enrollment. |
-| Budgets | Reuse existing task/intent token, turn and time accounting. Add request/byte/connection/redirect limits and aggregate enforcement across worker, proxy, panel and enrolled services; record limits, stop authority, overshoot and authorized resume. |
+| Identitas kebijakan | ID/revisi/digest kebijakan milik server, binding eksekusi, status effective/expiry/revocation dan referensi approver; permintaan tidak dapat memilih sendiri grant yang lebih kuat. |
+| Semantik aturan | Host/IP/CIDR bertipe, constraint alamat, presedensi deny eksplisit, aturan port/protocol dan method/path opsional; dokumentasikan perilaku exact/suffix/IDNA dan normalisasi tanpa mengubah aturan yang ada secara diam-diam. |
+| Hop akhir | Periksa ulang aturan efektif pada dial/request aktual dan setiap redirect; proxy upstream harus menawarkan penegakan alamat yang setara atau melaporkan tidak didukung. |
+| Pencabutan | Hentikan aksi yang terpengaruh dan kanal yang sudah terbentuk dalam batas yang terukur, termasuk keepalive, CONNECT, SOCKS, WebSocket dan SSE. Penanganan restart/edit scope tidak boleh menghidupkan kembali grant lama. |
+| Aksi tidak langsung | Tujuan sekunder yang diajukan dan dapat dikenali serta kelas aksi menerima pemeriksaan scope deterministik plus persetujuan judge/operator yang berlaku. Efek jarak jauh yang tidak diketahui tetap unresolved/dapat direviu, tidak pernah diotorisasi secara implisit. |
+| Control plane | Grant operasional sempit dan kredensial terproteksi; model atau teks hasil tidak dapat mengubah kebijakan, menyetujui dirinya sendiri, menaikkan batas, menonaktifkan audit atau meminjam identitas aktor tepercaya. |
+| Cakupan | Kontrak eksplisit untuk HTTP native panel, browser, MCP dan tool file. Kemampuan wajib yang tidak didukung menolak profil tersebut; pengaturan Docker default bukan bukti pendaftaran universal. |
+| Anggaran | Gunakan kembali akuntansi token task/intent, turn dan waktu yang sudah ada. Tambahkan batas request/byte/koneksi/redirect dan penegakan agregat lintas worker, proxy, panel dan layanan yang terdaftar; catat batas, otoritas penghentian, overshoot dan resume yang diotorisasi. |
 
-Docker CPU/memory/PID settings and capped stdout are useful implemented limits;
-they do not finish this whole-task budget contract. Effective host capabilities,
-concurrent descendants, failure cleanup and limit exhaustion need measured tests.
-This status update does not requalify kernel isolation or workspace/download/
-storage quotas. Those omitted areas must not acquire an unsupported guarantee.
+Pengaturan CPU/memory/PID Docker dan stdout yang dibatasi adalah batas terimplementasi
+yang berguna; pengaturan tersebut tidak menyelesaikan kontrak anggaran seluruh tugas.
+Kapabilitas host efektif, descendant konkuren, cleanup kegagalan dan kehabisan batas
+memerlukan pengujian yang terukur. Pembaruan status ini tidak mengkualifikasi ulang
+isolasi kernel atau kuota workspace/download/storage. Area yang tidak dibahas tersebut
+tidak boleh memperoleh jaminan yang tidak didukung.
 
-## Remote-content injection and indirect-access investigation
+## Injeksi konten jarak jauh dan investigasi akses tidak langsung
 
-Retain the existing [code-owned prompt rules](../agent/untrusted_prompt.go),
-[nonce framing](../agent/untrusted_boundary.go), MCP-description boundaries and
-[judge input rules](../intercept/prompt.go). Returned pages, headers, MCP output,
-scanner output, downloaded artifacts and their summaries are untrusted data even
-when the destination was approved. Source IDs and roles must be assigned outside
-that text. Compaction, memory and handoff must preserve the distinction; neither
-summarization nor a forged “human approved” field may create authority.
+Pertahankan [aturan prompt milik kode](../agent/untrusted_prompt.go),
+[nonce framing](../agent/untrusted_boundary.go), batas deskripsi MCP dan
+[aturan input judge](../intercept/prompt.go) yang sudah ada. Halaman yang dikembalikan,
+header, output MCP, output scanner, artifact yang diunduh dan ringkasannya adalah data
+tidak tepercaya bahkan ketika tujuan telah disetujui. ID sumber dan peran harus ditetapkan
+di luar teks tersebut. Compaction, memori dan handoff harus mempertahankan pembedaan
+tersebut; baik ringkasan maupun field "human approved" palsu tidak boleh menciptakan
+otoritas.
 
-The missing acceptance chain is: trusted source/artifact reference → proposed
-exact action → independent decision/policy revision → actual observation. Test it
-with inert fake roles, delimiters, operator claims, secret-read/callback requests,
-summary-to-next-turn propagation and benign quoted instructions. Assert the
-resulting authorization/network/file boundary independently of what the model
-says. Boundary unit tests are valuable, not a proof of model-level immunity.
+Rantai penerimaan yang hilang adalah: referensi source/artifact terpercaya → aksi tepat
+yang diusulkan → keputusan/revisi kebijakan independen → observasi aktual. Uji hal tersebut
+dengan peran palsu inert, delimiter, klaim operator, permintaan secret-read/callback,
+propagasi summary ke turn berikutnya dan instruksi yang dikutip tanpa maksud berbahaya.
+Tegaskan batas otorisasi/network/file yang dihasilkan secara independen dari apa yang
+dikatakan model. Unit test boundary bermanfaat, bukan bukti imunitas tingkat model.
 
-**Allowed-channel callbacks remain possible.** An injected command can use an
-allowed HTTP(S)/SOCKS destination for data transfer or command exchange. Task
-isolation, TLS inspection and audit do not make reverse shells universally
-impossible. Stronger restrictions require explicit action/protocol/target policies
-and a corresponding compatibility decision.
+**Callback melalui kanal yang diizinkan tetap mungkin.** Perintah yang diinjeksi dapat
+menggunakan tujuan HTTP(S)/SOCKS yang diizinkan untuk transfer data atau pertukaran
+perintah. Isolasi tugas, inspeksi TLS dan audit tidak membuat reverse shell secara
+universal mustahil. Pembatasan yang lebih kuat memerlukan kebijakan
+action/protocol/target yang eksplisit dan keputusan kompatibilitas yang sesuai.
 
-A request from ARTEX to allowed target A can induce A to contact B. Neither Docker
-nor a local proxy controls A's network. The original #553 investigation requirement
-therefore remains open even if every direct request to A is collected:
+Permintaan dari ARTEX ke target A yang diizinkan dapat menyebabkan A menghubungi B. Baik
+Docker maupun proxy lokal tidak mengendalikan network milik A. Oleh karena itu persyaratan
+investigasi #553 awal tetap terbuka bahkan jika setiap permintaan langsung ke A dikumpulkan:
 
-1. Index candidate command/script/artifact references and destinations actually
-   submitted in supported query/form/JSON payloads, before general redaction.
-   Keep bounded, versioned extraction, safe target structure, artifact digests and
-   exact trusted action IDs; do not retain arbitrary raw bodies/queries by default.
-2. Distinguish `command_reference`, `submitted_target`, `network_observation` and
-   independently sourced `correlated_receipt`. A URL merely quoted in a returned
-   document is not an action or a visit. Extraction grants no authority and must
-   not fetch the extracted URL or execute an artifact.
-3. Accept independently obtained callback/OAST or target receipts with real
-   correlation. Host/time proximity alone does not establish a causal edge.
-   Dynamic/opaque code can remain unresolved; Docker cannot prove a remote negative.
-4. Starting with only a reported destination/time window, expose the triggering
-   task and exact action/artifact in the UI/API without live agent disk scanning.
-   Concurrent tasks cannot borrow each other's evidence; archive references and
-   unknown attribution remain explicit.
+1. Indeks referensi kandidat command/script/artifact dan tujuan yang benar-benar diajukan
+   dalam payload query/form/JSON yang didukung, sebelum redaksi umum. Pertahankan ekstraksi
+   terbatas yang berversi, struktur target yang aman, digest artifact dan ID aksi tepercaya
+   yang tepat; jangan pertahankan body/query raw arbitrer secara default.
+2. Bedakan `command_reference`, `submitted_target`, `network_observation` dan
+   `correlated_receipt` yang bersumber secara independen. URL yang hanya dikutip dalam
+   dokumen yang dikembalikan bukan aksi atau kunjungan. Ekstraksi tidak memberikan otoritas
+   dan tidak boleh mengambil URL hasil ekstraksi atau mengeksekusi artifact.
+3. Terima callback/OAST atau receipt target yang diperoleh secara independen dengan korelasi
+   nyata. Kedekatan host/waktu saja tidak menetapkan hubungan kausal. Kode dinamis/opaque
+   dapat tetap unresolved; Docker tidak dapat membuktikan negatif jarak jauh.
+4. Dengan hanya memulai dari tujuan/jendela waktu yang dilaporkan, ekspos tugas pemicu dan
+   aksi/artifact yang tepat di UI/API tanpa pemindaian disk agent secara langsung. Tugas
+   konkuren tidak dapat meminjam bukti satu sama lain; referensi arsip dan atribusi yang
+   tidak diketahui tetap eksplisit.
 
-These are basic investigation requirements, not a new automatic honeypot detector.
-Keep target claims, observations, operator/judge assessments and corroboration
-separate. Do not turn a fabricated success response into a verified finding or use
-suspected honeytokens automatically. The existing
-[advisory review guide](operator-advisory-review.md) helps check vulnerability
-claims; it does not implement an automated deception/evidence engine.
+Ini adalah persyaratan investigasi dasar, bukan detektor honeypot otomatis baru. Pertahankan
+klaim target, observasi, penilaian operator/judge dan korroborasi secara terpisah. Jangan
+ubah respons sukses fabricasi menjadi temuan terverifikasi atau gunakan honeytoken yang
+diduga secara otomatis. [Panduan review advisory](operator-advisory-review.md) yang sudah ada
+membantu memeriksa klaim kerentanan; panduan tersebut tidak mengimplementasikan mesin
+deception/bukti otomatis.
 
-## Audit contract still to complete
+## Kontrak audit yang masih harus diselesaikan
 
-Preserve immutable/idempotent observations separately from assessments. Add exact
-policy/approval links, observation versus ingestion times, actual endpoint details,
-retry/redirect relationships, capture/artifact/archive references and budget/stop
-history only where instrumentation establishes them. Do not synthesize all those
-fields from today's smaller Event struct.
+Pertahankan observasi immutable/idempotent secara terpisah dari penilaian. Tambahkan
+tautan policy/approval yang tepat, waktu observasi versus ingestion, detail endpoint
+aktual, hubungan retry/redirect, referensi capture/artifact/archive dan riwayat
+budget/stop hanya jika instrumentation menetapkannya. Jangan sintesiskan semua field tersebut
+dari struct Event yang lebih kecil saat ini.
 
-A direct socket blocked outside a proxy may have no per-destination event. A proxy
-403 is not an upstream 403; a response-header event is not stream completion. A
-transcript match is an investigation candidate, not backfilled network history.
-Never display “no access” when only “no matching retained observation” is known.
+Socket langsung yang diblokir di luar proxy mungkin tidak memiliki event per tujuan. 403
+dari proxy bukan 403 upstream; event response-header bukan penyelesaian stream. Kecocokan
+transcript adalah kandidat investigasi, bukan riwayat network hasil backfill. Jangan pernah
+tampilkan "tidak ada akses" ketika yang diketahui hanya "tidak ada observasi yang
+dipertahankan yang cocok".
 
-The proposed strict audited profile additionally needs measured backpressure,
-explicit coverage intervals and refusal of new work when neither durable storage
-nor its bounded spool can accept required evidence. #596 does not implement that
-profile. Retention/administrative deletion, archived-task pointers and authorized
-raw evidence/export access need their own tested semantics; existing capture and
-archive features must remain usable. Do not weaken redaction to fill provenance
-fields or imply current audit rows are cryptographically tamper-proof.
+Profil audited ketat yang diusulkan juga memerlukan backpressure yang terukur, interval
+cakupan eksplisit dan penolakan pekerjaan baru ketika storage durable maupun spool
+terbatasnya tidak dapat menerima bukti yang diperlukan. #596 tidak mengimplementasikan
+profil tersebut. Retensi/penghapusan administratif, pointer tugas terarsip dan akses
+evidence/export raw yang diotorisasi memerlukan semantik teruji tersendiri; fitur capture
+dan archive yang sudah ada harus tetap dapat digunakan. Jangan lemahkan redaksi untuk
+mengisi field provenance atau mengisyaratkan baris audit saat ini tahan terhadap manipulasi
+kriptografis.
 
-## Upstream distribution and migration contract
+## Kontrak distribusi upstream dan migrasi
 
-Docker execution is already required by default, including the standard Compose
-configuration. Do not document a new opt-in bwrap rollout or silently migrate
-users to `off`. Missing runner/token/daemon/images must fail required task
-execution with diagnostics; management/audit features do not thereby gain a new
-bwrap dependency. Preserve the explicitly degraded local mode and its warnings.
+Eksekusi Docker sudah diwajibkan secara default, termasuk konfigurasi Compose standar.
+Jangan dokumentasikan rollout bwrap opt-in baru atau secara diam-diam memigrasikan pengguna
+ke `off`. Runner/token/daemon/image yang hilang harus menggagalkan eksekusi tugas yang
+diwajibkan disertai diagnostik; fitur manajemen/audit tidak dengan demikian memperoleh
+dependensi bwrap baru. Pertahankan mode lokal yang secara eksplisit terdegradasi beserta
+peringatannya.
 
-Keep all five controller release targets: Linux amd64/arm64, macOS amd64/arm64 and
-Windows amd64. See [release workflow](../.github/workflows/release.yml). Container
-build targets are Linux amd64/arm64; image publication is not equivalent to runtime
-qualification on every architecture/host. A controller ZIP does not bundle a
-Docker daemon or establish native macOS/Windows tool isolation. Docker Desktop,
-Linux guests and separately hosted runners require their own mount/network/trust
-and failure tests; only claim platforms actually qualified.
+Pertahankan kelima target rilis controller: Linux amd64/arm64, macOS amd64/arm64 dan
+Windows amd64. Lihat [workflow rilis](../.github/workflows/release.yml). Target build
+container adalah Linux amd64/arm64; publikasi image tidak setara dengan kualifikasi
+runtime pada setiap arsitektur/host. ZIP controller tidak menyertakan daemon Docker atau
+menetapkan isolasi tool native macOS/Windows. Docker Desktop, guest Linux dan runner yang
+dihosting secara terpisah memerlukan pengujian mount/network/trust dan kegagalan tersendiri;
+hanya klaimkan platform yang benar-benar telah dikualifikasi.
 
-The [runtime evaluation](sandbox-runtime-evaluation.md) keeps earlier alternatives
-as dated research. Native non-Linux sandboxes, VM/gVisor profiles, general browser
-or nested-container support and fleet orchestration are separate proposals, not
-prerequisites for claiming the Docker baseline that already exists.
+[Evaluasi runtime](sandbox-runtime-evaluation.md) mempertahankan alternatif sebelumnya
+sebagai riset bertanggal. Sandbox native non-Linux, profil VM/gVisor, dukungan browser
+umum atau nested-container dan orkestrasi fleet adalah proposal terpisah, bukan prasyarat
+untuk mengklaim baseline Docker yang sudah ada.
 
-## Revised delivery and exit gates
+## Gerbang pengiriman dan exit yang direvisi
 
-The fixed four-PR sequence no longer describes upstream history. Keep the original
-requirements as acceptance criteria; do not create three redundant implementation
-PRs or mark all requirements finished to preserve the old PR count.
+Urutan empat PR tetap tersebut tidak lagi menggambarkan riwayat upstream. Pertahankan
+persyaratan awal sebagai kriteria penerimaan; jangan buat tiga PR implementasi redundan
+atau tandai semua persyaratan selesai demi mempertahankan jumlah PR lama.
 
-| Workstream | Current disposition | Next exit gate |
+| Alur kerja | Disposisi saat ini | Gerbang exit berikutnya |
 | --- | --- | --- |
-| #555 design | Update to this Docker baseline and completion matrix | Source-backed distinctions between merged, pending, replaced and open work. Documentation only. |
-| Execution backend | Already in main; #764 lifecycle fixes merged | Maintain Docker regression coverage and qualify declared hosts/architectures; no replacement bwrap prerequisite. |
-| #596 audit/search | Direct observation and Docker audit implemented on its Draft branch | Reconcile current main, retain safe collection/TLS/identity behavior, and complete the outstanding investigation acceptance before claiming the full audit feature complete. |
-| Policy/action/budget work | Existing controls plus remaining contracts above | Review changes to the existing paths, with cross-executor policy, indirect-action, prompt-boundary, revocation and quota fixtures; no unimplemented “strict” label. |
-| Additional runtimes/advanced analysis | Optional follow-ups | A concrete need, support contract, maintenance owner and separate qualification. |
+| Desain #555 | Perbarui ke baseline Docker ini dan matriks penyelesaian | Pembedaan berbasis sumber antara pekerjaan yang digabungkan, tertunda, digantikan dan terbuka. Hanya dokumentasi. |
+| Backend eksekusi | Sudah ada di main; perbaikan lifecycle #764 telah digabungkan | Pertahankan cakupan regresi Docker dan kualifikasi host/arsitektur yang dideklarasikan; tidak ada prasyarat bwrap pengganti. |
+| Audit/pencarian #596 | Observasi langsung dan audit Docker terimplementasi pada branch Draft miliknya | Rekonsiliasi dengan main saat ini, pertahankan perilaku pengumpulan/TLS/identitas yang aman, dan selesaikan penerimaan investigasi yang masih tersisa sebelum mengklaim fitur audit lengkap selesai. |
+| Pekerjaan policy/action/budget | Kontrol yang sudah ada plus kontrak yang masih tersisa di atas | Review perubahan pada jalur yang sudah ada, dengan fixture kebijakan lintas executor, aksi tidak langsung, batas prompt, pencabutan dan kuota; tidak ada label "ketat" yang belum terimplementasi. |
+| Runtime tambahan/analisis lanjutan | Tindak lanjut opsional | Kebutuhan konkret, kontrak dukungan, pemilik pemeliharaan dan kualifikasi terpisah. |
 
-Use owned synthetic HTTP/TLS services, controlled DNS and inert artifacts. Required
-fixtures include scope denials, explicit CIDRs, DNS changes, redirects, missing
-proxy variables, native transports, task credential forgery, cross-task versus
-same-task behavior, long-lived channels, timeout/cancel/delete/restart, failed
-cleanup retry, capture-off collection, spool loss/restart/deduplication, TLS
-compatibility, and the A→B investigation cases above. Preserve existing capture,
-rewrite, HAR, archive and governance behavior. Unsupported environments are
-reported separately; a failed promised property must not be relabeled a skip.
+Gunakan layanan HTTP/TLS sintetis milik sendiri, DNS terkendali dan artifact inert. Fixture
+yang diperlukan mencakup penolakan scope, CIDR eksplisit, perubahan DNS, redirect, variabel
+proxy yang hilang, transport native, pemalsuan kredensial tugas, perilaku antar tugas versus
+dalam tugas yang sama, kanal berumur panjang, timeout/cancel/delete/restart, retry cleanup
+yang gagal, pengumpulan capture-off, kehilangan spool/restart/deduplikasi, kompatibilitas
+TLS, dan kasus investigasi A→B di atas. Pertahankan perilaku capture, rewrite, HAR, archive
+dan governance yang sudah ada. Lingkungan yang tidak didukung dilaporkan secara terpisah;
+properti yang dijanjikan dan gagal tidak boleh dilabeli ulang sebagai skip.
 
-Readiness requires measured functional/security acceptance and review. Passing
-automated checks does not complete an unmet product requirement. #596 remains
-Draft for its missing indirect-access investigation workflow; Docker execution
-itself is already implemented upstream.
+Kesiapan memerlukan penerimaan fungsional/keamanan yang terukur dan review. Kelulusan
+pemeriksaan otomatis tidak menyelesaikan persyaratan produk yang belum terpenuhi. #596 tetap
+Draft karena workflow investigasi akses tidak langsungnya masih hilang; eksekusi Docker itu
+sendiri sudah terimplementasi di upstream.
 
-## Verification record and limits
+## Catatan verifikasi dan batasan
 
-The earlier cc01 Linux run for #596 head `203185f` passed 48 focused Docker/security
-tests and skipped 3 PostgreSQL-dependent tests in that focused invocation. It
-covered owned HTTP/TLS targets, curl/Python, task-proxy impersonation across an
-allowed CIDR, read-only public CA, private-key separation, collection and cleanup.
-Broad regression/race runs had the known root/local-executor
-`TestPrepareExecPrivilegeOwnsKeysAndConfigAsRoot` failure, independently reproduced
-on then-main `0f22112`. These are branch/host-specific results, not qualification
-of this newer main, all five platforms, every proposed budget or remote RCE effects.
+Run Linux cc01 sebelumnya untuk head #596 `203185f` lulus 48 pengujian Docker/security
+terfokus dan melewatkan 3 pengujian yang bergantung pada PostgreSQL dalam pemanggilan
+terfokus tersebut. Pengujian itu mencakup target HTTP/TLS milik sendiri, curl/Python,
+impersonasi task-proxy lintas CIDR yang diizinkan, CA publik read-only, pemisahan
+private-key, pengumpulan dan cleanup. Run regresi/race luas mengalami kegagalan
+root/local-executor `TestPrepareExecPrivilegeOwnsKeysAndConfigAsRoot` yang telah diketahui,
+yang direproduksi secara independen pada main saat itu `0f22112`. Ini adalah hasil khusus
+branch/host, bukan kualifikasi main yang lebih baru ini, kelima platform, setiap anggaran
+yang diusulkan atau efek RCE jarak jauh.
 
-For this documentation revision, validate local/pinned source links, consistent
-status/defaults, Markdown and `git diff --check` on the designated Linux checkout,
-and run focused existing nonce/prompt-tail/sandbox regressions. Record actual
-commands, base/head and skips in the PR description. No runtime deployment or
-new containment qualification is performed merely by updating this document.
+Untuk revisi dokumentasi ini, validasi tautan sumber lokal/disematkan, status/default yang
+konsisten, Markdown dan `git diff --check` pada checkout Linux yang ditentukan, serta
+jalankan regresi nonce/prompt-tail/sandbox terfokus yang sudah ada. Catat perintah aktual,
+base/head dan skip dalam deskripsi PR. Tidak ada deployment runtime atau kualifikasi
+containment baru yang dilakukan hanya dengan memperbarui dokumen ini.

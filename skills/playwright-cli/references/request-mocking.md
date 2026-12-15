@@ -1,8 +1,8 @@
-# Request Mocking
+# Mocking request
 
-Intercept, mock, modify, and block network requests.
+Intersepsi, mock, modifikasi, dan blokir request jaringan.
 
-## CLI Route Commands
+## Perintah route CLI
 
 ```bash
 # Mock with custom status
@@ -25,7 +25,7 @@ playwright-cli unroute "**/*.jpg"
 playwright-cli unroute
 ```
 
-## URL Patterns
+## Pola URL
 
 ```
 **/api/users           - Exact path match
@@ -34,11 +34,11 @@ playwright-cli unroute
 **/search?q=*          - Match query parameters
 ```
 
-## Advanced Mocking with run-code
+## Mocking lanjutan dengan run-code
 
-For conditional responses, request body inspection, response modification, or delays:
+Untuk respons bersyarat, pemeriksaan body request, modifikasi respons, atau penundaan:
 
-### Conditional Response Based on Request
+### Respons bersyarat berdasarkan request
 
 ```bash
 playwright-cli run-code "async page => {
@@ -53,7 +53,7 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-### Modify Real Response
+### Modifikasi respons asli
 
 ```bash
 playwright-cli run-code "async page => {
@@ -66,7 +66,7 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-### Simulate Network Failures
+### Simulasi kegagalan jaringan
 
 ```bash
 playwright-cli run-code "async page => {
@@ -75,7 +75,7 @@ playwright-cli run-code "async page => {
 # Options: connectionrefused, timedout, connectionreset, internetdisconnected
 ```
 
-### Delayed Response
+### Respons dengan penundaan
 
 ```bash
 playwright-cli run-code "async page => {

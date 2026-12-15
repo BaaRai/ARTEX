@@ -1,147 +1,147 @@
-# Chat Bot (Inbound Chat Bridge)
+# Bot chat (Inbound Chat Bridge)
 
-The chat bot lets an operator talk to ARTEX from a chat app instead of the web UI. Telegram is the
-first transport. This page covers connecting a bot, who may use it, the task commands, the
-main-agent conversation and remote approvals
-([issue #5](https://github.com/BaaRai/ARTEX/issues/5)).
+Bot chat memungkinkan operator berbicara dengan ARTEX dari aplikasi chat, bukan dari UI web. Telegram adalah
+transport pertama. Halaman ini membahas cara menghubungkan bot, siapa yang boleh menggunakannya, perintah task, percakapan
+main agent, dan persetujuan jarak jauh
+([isu #5](https://github.com/BaaRai/ARTEX/issues/5)).
 
-Outbound notifications (pushing findings to a chat) are a separate feature under
-**System → Notifications** and keep working without the bot.
+Notifikasi keluar (mengirim temuan ke chat) adalah fitur terpisah di
+**System → Notifications** dan tetap berfungsi tanpa bot.
 
 ---
 
-## Setup
+## Pengaturan
 
-1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its token. Give ARTEX a bot of
-   its own: Telegram allows one consumer per token, so a token already used by another poller or by
-   a webhook fails with a conflict error.
-2. Open **System → Chat bot**, paste the token, switch the bot on and save. **Test connection** asks
-   Telegram which bot the token belongs to; it sends no message. The status card shows **Online**
-   and the bot's username once it is polling.
-3. With the allowlist still empty the bot serves no chat. From each chat you want to use (a private
-   chat or a group), send the bot any message: it answers once with a refusal that names the chat ID.
-4. Add those chat IDs to **Allowed chat IDs** and save. The change applies at once.
-5. For a group, also add the user ID of each person who may give the bot commands to **Allowed user
-   IDs**. A member who is not listed gets a refusal naming their user ID. The list belongs to the
-   bot, not to one group: a listed user can use the bot in every allowed group.
-6. Send `/help` to see the commands. `/whoami` shows the chat ID and your user ID.
-7. Send `/tasks`, then `/task <id>` to pick the task this chat works on.
+1. Buat bot dengan [@BotFather](https://t.me/BotFather) dan salin tokennya. Beri ARTEX bot sendiri:
+   Telegram mengizinkan satu consumer per token, jadi token yang sudah dipakai poller lain atau oleh
+   webhook akan gagal dengan error konflik.
+2. Buka **System → Chat bot**, tempel tokennya, nyalakan bot, lalu simpan. **Test connection** menanyakan
+   Telegram bot mana yang dimiliki token tersebut; tidak mengirim pesan apa pun. Kartu status menampilkan **Online**
+   dan username bot setelah bot mulai polling.
+3. Selama allowlist masih kosong, bot tidak melayani chat apa pun. Dari setiap chat yang ingin digunakan (chat pribadi
+   atau grup), kirim pesan apa pun ke bot: bot akan membalas sekali dengan penolakan yang menyebutkan ID chat.
+4. Tambahkan ID chat tersebut ke **Allowed chat IDs** lalu simpan. Perubahan langsung berlaku.
+5. Untuk grup, tambahkan juga ID pengguna setiap orang yang boleh memberi perintah ke bot ke **Allowed user
+   IDs**. Anggota yang tidak terdaftar menerima penolakan yang menyebutkan ID penggunanya. Daftar ini milik
+   bot, bukan milik satu grup: pengguna yang terdaftar dapat menggunakan bot di semua grup yang diizinkan.
+6. Kirim `/help` untuk melihat perintahnya. `/whoami` menampilkan ID chat dan ID pengguna Anda.
+7. Kirim `/tasks`, lalu `/task <id>` untuk memilih task yang dikerjakan chat ini.
 
-## Commands
+## Perintah
 
-| Command | What it does |
+| Perintah | Fungsinya |
 | --- | --- |
-| `/tasks` | The ten most recent tasks (pinned first) with status and finding counts |
-| `/task <id>` | Select the task this chat works on. Without an id, show the selected task |
-| `/pause [id]` | Pause the task, as the pause button in the web UI does |
-| `/resume [id]` | Resume the task. It may be queued if the concurrency limit is reached |
-| `/findings [id]` | Finding counts and the ten most severe findings: title, severity and status |
-| `/whoami` | The chat ID and your user ID |
-| `/help` | The command list |
+| `/tasks` | Sepuluh task terbaru (yang disematkan lebih dulu) beserta status dan jumlah temuan |
+| `/task <id>` | Memilih task yang dikerjakan chat ini. Tanpa id, menampilkan task yang dipilih |
+| `/pause [id]` | Menjeda task, seperti tombol pause di UI web |
+| `/resume [id]` | Memulai ulang task. Task dapat masuk antrean jika batas konkurensi tercapai |
+| `/findings [id]` | Jumlah temuan dan sepuluh temuan paling parah: judul, tingkat keparahan, dan status |
+| `/whoami` | ID chat dan ID pengguna Anda |
+| `/help` | Daftar perintah |
 
-`[id]` defaults to the selected task. Each chat keeps its own selection, stored in the database, so
-it survives a restart and two chats can work on different tasks. The selection is a convenience,
-not a limit: like an administrator in the web UI, an allowed user can name any task, for example
+`[id]` defaultnya adalah task yang dipilih. Setiap chat menyimpan pilihannya sendiri di database, jadi
+pilihan tetap ada setelah restart dan dua chat dapat mengerjakan task berbeda. Pilihan ini hanya kemudahan,
+bukan batasan: seperti administrator di UI web, pengguna yang diizinkan dapat menyebutkan task apa pun, misalnya
 `/pause 12`.
 
-Any message that is not a command goes to the **main agent** of the selected task. It is the same
-conversation as the task's web chat: the message shows up there, the agent works as it would for a
-web message, and when the turn ends the chat is told that it answered, with a link (see
-**Text excerpts** below for relaying the answer itself). While the agent is still
-answering, a new message is refused; send it again after the answer arrives. Pausing the task stops
-the turn in progress, and the chat is told so.
+Pesan apa pun yang bukan perintah diteruskan ke **main agent** dari task yang dipilih. Ini adalah
+percakapan yang sama dengan web chat task tersebut: pesan muncul di sana, agent bekerja seperti untuk pesan
+web, dan ketika turn selesai, chat diberi tahu bahwa agent telah menjawab, disertai tautan (lihat
+**Text excerpts** di bawah untuk cara meneruskan jawabannya sendiri). Selama agent masih
+menjawab, pesan baru ditolak; kirim lagi setelah jawaban tiba. Menjeda task menghentikan turn
+yang sedang berjalan, dan chat diberi tahu soal itu.
 
-Replies link back to ARTEX when **Link-back URL** is set under **System → Notifications**.
+Balasan menautkan kembali ke ARTEX ketika **Link-back URL** diatur di **System → Notifications**.
 
-## Approvals
+## Persetujuan
 
-When an interception rule or the target gate asks for a human decision on a task, the request is
-sent to every chat that selected the task with `/task`, with **Allow** and **Block** buttons. A
-press decides the request exactly as the buttons in ARTEX do, and the approval records name the
-chat user as the approver (`telegram:<user id>`). The message is then edited to show the outcome
-and the buttons are removed.
+Ketika aturan intersep atau target gate meminta keputusan manusia pada sebuah task, permintaan tersebut
+dikirim ke setiap chat yang memilih task tersebut dengan `/task`, disertai tombol **Allow** dan **Block**. Satu
+kali tekan memutuskan permintaan itu persis seperti tombol di ARTEX, dan catatan persetujuan mencantumkan
+pengguna chat sebagai approver (`telegram:<user id>`). Pesan kemudian diedit untuk menampilkan hasil dan
+tombolnya dihapus.
 
-- The message shows the task, the tool, the agent, the target address for a target request and
-  the risk score. The request itself and the rule's reason are free-form, so they are shown only
-  with **Send text excerpts** on, filtered.
-- The buttons work once, only in the chat and on the message they were sent with, and expire after
-  30 minutes. If the request is decided in ARTEX or elsewhere first, or the buttons expire, the
-  message is edited and the buttons are removed. After that, decide in ARTEX.
-- In a group, only allowed users can press; anyone else gets a notice with their user ID. A group
-  with no allowed users gets no approval requests.
-- Requests are looked for every few seconds while the bot is on.
+- Pesan menampilkan task, tool, agent, alamat target untuk permintaan target, dan
+  skor risiko. Permintaan itu sendiri dan alasan aturan bersifat teks bebas, jadi hanya ditampilkan
+  bila **Send text excerpts** aktif, dan itu pun difilter.
+- Tombol hanya berfungsi satu kali, hanya di chat dan pada pesan tempat tombol tersebut dikirim, dan kedaluwarsa setelah
+  30 menit. Jika permintaan diputuskan lebih dulu di ARTEX atau di tempat lain, atau tombol kedaluwarsa,
+  pesan diedit dan tombolnya dihapus. Setelah itu, putuskan di ARTEX.
+- Dalam grup, hanya pengguna yang diizinkan yang dapat menekan tombol; siapa pun selain itu menerima pemberitahuan berisi ID penggunanya. Grup
+  tanpa pengguna yang diizinkan tidak menerima permintaan persetujuan.
+- Permintaan dicari setiap beberapa detik selama bot aktif.
 
-### Text excerpts
+### Kutipan teks
 
-**Send text excerpts** is off by default. Off, everything the bot sends is fixed wording, titles,
-statuses, counts and links: a main-agent answer is announced with a link, and an unnamed task is
-listed as `(unnamed)` rather than by its description. On, the bot also relays the answer and shows
-the description of unnamed tasks, filtered as described below. Turn it on only if the chat may
-receive what agents write about the target.
+**Send text excerpts** nonaktif secara default. Saat nonaktif, semua yang dikirim bot memakai redaksi tetap, judul,
+status, jumlah, dan tautan: jawaban main agent diumumkan dengan tautan, dan task tanpa nama
+dicantumkan sebagai `(unnamed)` alih-alih deskripsinya. Saat aktif, bot juga meneruskan jawaban tersebut dan menampilkan
+deskripsi task tanpa nama, difilter seperti dijelaskan di bawah. Aktifkan hanya jika chat boleh
+menerima apa yang ditulis agent tentang target.
 
-## Security model
+## Model keamanan
 
-- **Only allowlisted chats are served.** A chat that is not listed gets one refusal line, naming its
-  chat ID, and is then ignored. The bot remembers up to 1024 refused chats, across saves of the same
-  bot; past that it starts over, so a chat may be refused one more time but a new chat always learns
-  its ID. An empty allowlist serves no chat at all; that is the state a new bot starts in while you
-  collect chat IDs.
-- **In a group, only allowed users give commands.** The sender must also be in **Allowed user
-  IDs**, and a group with no allowed users serves nobody. A member who is not listed gets one refusal
-  naming their user ID. A private chat is its own user and needs no entry.
-- **An allowed group is a shared audience.** The user list decides who can give commands, not who
-  reads the replies. Every member of an allowed group sees everything the bot sends there (task
-  lists, findings, approval requests), including members added later and, depending on the group's
-  history setting, earlier messages too. Allow a group only if every member may see that.
-- **Summaries and links only by default.** Replies carry task and finding titles, statuses and
-  counts, never finding evidence or summaries. Free-form text goes out only with **Send text
-  excerpts** on, and then through a filter: code is dropped (fenced and indented blocks, where agents
-  put requests, responses and tool output), the task's stored credentials are masked, and so are
-  common secret shapes (credentials in URLs, authorization and cookie headers, bearer tokens, JWTs,
-  well-known API key formats, `curl -u`, session cookies and `password=…`-style pairs, quoted values
-  included). The text is cut to 1500 characters, and the full answer stays in ARTEX. A filter cannot
-  know every shape a credential takes, which is why excerpts are opt-in.
-- **One-time approval buttons.** Each approval message carries a random nonce in its button data.
-  Only the SHA-256 of the nonce is stored, so reading the database does not give a working button.
-  A press is checked against the chat, the message, the expiry and whether the nonce was used, and
-  the nonce is spent in the same database statement, so a replayed or forwarded press, a second
-  press, or a press racing a decision in ARTEX cannot act twice. Presses go through the same access
-  rules as messages.
-- **Late answers are re-checked.** An answer is dropped if, while the agent worked, the bridge was
-  switched off, the chat was removed from the allowlist or, in a group, the user who asked was
-  removed from the user list.
-- **No inbound port.** The bot uses long polling (`getUpdates`) over outbound HTTPS.
-- **The token is a secret.** It is encrypted at rest with `keys/secret.key` like other stored
-  secrets, shown masked in the UI and API, and never written to logs or error messages (errors keep
-  only the scheme and host of the API address). Changing the API address requires entering the
-  token again, so a stored token is never sent to a new host. The API address must use `https`:
-  the token travels in the URL path, and the replies are the updates the bot acts on. Plain `http`
-  is accepted only with `ARTEX_NOTIFY_ALLOW_LOCAL=1`, for a local test server.
-- **Same network guard as notifications.** Calls refuse loopback and link-local addresses (including
-  cloud metadata) unless `ARTEX_NOTIFY_ALLOW_LOCAL=1`, and never follow a cross-host redirect.
-- **No replays.** The update cursor is committed before a batch is acted on, so a crash loses a
-  batch rather than running it twice. Messages older than two minutes when they reach ARTEX (for
-  example a backlog queued while ARTEX was down) are dropped and logged instead of executed.
-- **Message text is not logged.** Logs (tag `[tgbot]`) record the chat, the sender and the decision,
-  plus which user paused, resumed or messaged which task.
+- **Hanya chat yang masuk allowlist yang dilayani.** Chat yang tidak terdaftar menerima satu baris penolakan yang menyebutkan ID
+  chatnya, lalu diabaikan. Bot mengingat hingga 1024 chat yang ditolak, lintas penyimpanan bot yang sama;
+  setelah melewati batas itu bot mulai dari awal lagi, jadi sebuah chat dapat ditolak satu kali lagi tetapi chat baru selalu
+  diberi tahu ID-nya. Allowlist kosong tidak melayani chat apa pun; itulah keadaan awal bot baru selama Anda
+  mengumpulkan ID chat.
+- **Dalam grup, hanya pengguna yang diizinkan yang memberi perintah.** Pengirim juga harus ada di **Allowed user
+  IDs**, dan grup tanpa pengguna yang diizinkan tidak melayani siapa pun. Anggota yang tidak terdaftar menerima satu penolakan
+  yang menyebutkan ID penggunanya. Chat pribadi adalah penggunanya sendiri dan tidak memerlukan entri.
+- **Grup yang diizinkan adalah audiens bersama.** Daftar pengguna menentukan siapa yang dapat memberi perintah, bukan siapa
+  yang dapat membaca balasan. Setiap anggota grup yang diizinkan melihat semua yang dikirim bot di sana (daftar
+  task, temuan, permintaan persetujuan), termasuk anggota yang ditambahkan kemudian dan, tergantung
+  pengaturan riwayat grup, pesan sebelumnya juga. Izinkan grup hanya jika setiap anggota boleh melihat hal itu.
+- **Secara default hanya ringkasan dan tautan.** Balasan membawa judul task dan temuan, status, dan
+  jumlah, tidak pernah bukti temuan atau ringkasannya. Teks bebas hanya keluar bila **Send text
+  excerpts** aktif, dan itu pun melalui filter: kode dihapus (blok fenced dan indented, di tempat agent
+  menaruh permintaan, respons, dan output tool), kredensial task yang tersimpan dimasking, dan begitu juga
+  bentuk secret yang umum (kredensial dalam URL, header authorization dan cookie, token bearer, JWT,
+  format API key yang dikenal luas, `curl -u`, cookie sesi, dan pasangan gaya `password=…`, termasuk
+  nilai yang dikutip). Teks dipotong hingga 1500 karakter, dan jawaban lengkap tetap ada di ARTEX. Filter tidak dapat
+  mengetahui setiap bentuk kredensial, karena itu kutipan bersifat opt-in.
+- **Tombol persetujuan satu kali pakai.** Setiap pesan persetujuan membawa nonce acak dalam data tombolnya.
+  Hanya SHA-256 dari nonce yang disimpan, jadi membaca database tidak memberikan tombol yang berfungsi.
+  Penekanan diperiksa terhadap chat, pesan, kedaluwarsa, dan apakah nonce sudah dipakai, dan
+  nonce habis dipakai dalam pernyataan database yang sama, jadi penekanan yang diputar ulang atau diteruskan, penekanan
+  kedua, atau penekanan yang bersamaan dengan keputusan di ARTEX tidak dapat bertindak dua kali. Penekanan melewati aturan akses yang
+  sama seperti pesan.
+- **Jawaban yang terlambat diperiksa ulang.** Jawaban dibuang bila, saat agent bekerja, bridge
+  dimatikan, chat dihapus dari allowlist atau, dalam grup, pengguna yang bertanya
+  dihapus dari daftar pengguna.
+- **Tidak ada port masuk.** Bot menggunakan long polling (`getUpdates`) melalui HTTPS keluar.
+- **Token adalah secret.** Token dienkripsi saat disimpan dengan `keys/secret.key` seperti secret tersimpan
+  lainnya, ditampilkan dalam bentuk masked di UI dan API, dan tidak pernah ditulis ke log atau pesan error (error hanya menyimpan
+  skema dan host dari alamat API). Mengubah alamat API mengharuskan memasukkan token lagi,
+  jadi token tersimpan tidak pernah dikirim ke host baru. Alamat API harus menggunakan `https`:
+  token berada dalam path URL, dan balasan adalah update yang ditindaklanjuti bot. `http`
+  polos hanya diterima dengan `ARTEX_NOTIFY_ALLOW_LOCAL=1`, untuk server uji lokal.
+- **Pengaman jaringan yang sama seperti notifikasi.** Panggilan menolak alamat loopback dan link-local (termasuk
+  metadata cloud) kecuali `ARTEX_NOTIFY_ALLOW_LOCAL=1`, dan tidak pernah mengikuti redirect lintas host.
+- **Tidak ada replay.** Kursor update di-commit sebelum batch ditindaklanjuti, jadi
+  crash menghilangkan satu batch alih-alih menjalankannya dua kali. Pesan yang berusia lebih dari dua menit saat mencapai ARTEX (misalnya
+  backlog yang mengantre saat ARTEX down) dibuang dan dicatat, bukan dijalankan.
+- **Teks pesan tidak dicatat.** Log (tag `[tgbot]`) mencatat chat, pengirim, dan keputusan,
+  serta pengguna mana yang menjeda, melanjutkan, atau mengirim pesan ke task mana.
 
-## Configuration changes
+## Perubahan konfigurasi
 
-Saving the form takes effect immediately, without a restart: a poll in progress is interrupted and
-the new configuration is read. A new token clears the update cursor, because Telegram update IDs
-are per bot. A batch fetched under a configuration that was replaced during the poll is dropped.
+Menyimpan formulir langsung berlaku, tanpa restart: polling yang sedang berjalan disela dan
+konfigurasi baru dibaca. Token baru menghapus kursor update, karena ID update Telegram
+berlaku per bot. Batch yang diambil berdasarkan konfigurasi yang diganti selama polling dibuang.
 
 ## API
 
-All routes require the administrator JWT.
+Semua route memerlukan JWT administrator.
 
-| Method | Path | Purpose |
+| Metode | Jalur | Tujuan |
 | --- | --- | --- |
-| `GET` | `/api/chat-bridges` | Every transport with its masked configuration, allowlist and live status |
-| `PUT` | `/api/chat-bridges/{kind}` | Save `enabled`, `config`, `allowed_chats`, `allowed_users` and `share_text`; omitted fields keep their stored value |
-| `POST` | `/api/chat-bridges/{kind}/test` | Check the stored token and return the bot identity |
+| `GET` | `/api/chat-bridges` | Setiap transport beserta konfigurasi masked, allowlist, dan status langsungnya |
+| `PUT` | `/api/chat-bridges/{kind}` | Menyimpan `enabled`, `config`, `allowed_chats`, `allowed_users`, dan `share_text`; field yang dihilangkan tetap memakai nilai tersimpan |
+| `POST` | `/api/chat-bridges/{kind}/test` | Memeriksa token tersimpan dan mengembalikan identitas bot |
 
-`config` follows the notification channel convention: a masked value sent back unchanged keeps the
-stored secret, and an empty string clears a field. Telegram's fields are `bot_token` and the
-optional `base_url` (an `https` address of a self-hosted Bot API server). The live `status.state`
-is `off`, `connecting`, `online` or `error`, with `last_error` when it fails.
+`config` mengikuti konvensi channel notifikasi: nilai masked yang dikirim balik tanpa perubahan mempertahankan
+secret tersimpan, dan string kosong menghapus sebuah field. Field Telegram adalah `bot_token` dan
+`base_url` opsional (alamat `https` dari server Bot API self-hosted). `status.state` langsung
+adalah `off`, `connecting`, `online`, atau `error`, dengan `last_error` saat gagal.

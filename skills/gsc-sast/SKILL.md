@@ -1,51 +1,39 @@
 ---
 name: gsc-sast
-description: When target source code, Git repos, dependency manifests, or build artifacts are exposed, call GSC MCP for SAST/SCA/secret scanning producing verifiable code-level findings with PoC verification.
+description: Bila kode sumber target, repo Git, manifest dependensi, atau artefak build terekspos, panggil GSC MCP untuk pemindaian SAST/SCA/rahasia yang menghasilkan temuan tingkat kode yang dapat diverifikasi dengan verifikasi PoC.
 ---
 
-# GSC SAST — Static Code Scanning
+# GSC SAST: Pemindaian kode statis
 
-For users with a **deployed GSC instance**. Connect GSC via MCP so ARTEX agents
-can run static security scans on **code assets** discovered during penetration testing,
-closing the gap between external surface (recon/DAST) and code-internal issues.
+Untuk pengguna dengan **instans GSC yang telah di-deploy**. Hubungkan GSC via MCP agar agen ARTEX dapat menjalankan pemindaian keamanan statis pada **aset kode** yang ditemukan selama uji penetrasi, menutup celah antara permukaan eksternal (recon/DAST) dan masalah internal kode.
 
-`GSC_ALLOWED_ROOTS` limits scannable paths; `scan_repo` only accepts directories
-under it. When unset GSC applies its default policy. Set explicitly in production.
+`GSC_ALLOWED_ROOTS` membatasi jalur yang dapat dipindai; `scan_repo` hanya menerima direktori di bawahnya. Bila tidak diatur, GSC menerapkan kebijakan bawaannya. Tetapkan secara eksplisit di production.
 
-## 0. Prerequisites
+## 0. Prasyarat
 
-GSC ships as a public Docker image (engine + MCP service + PoC sandbox).
-Deploy via image — no source checkout or extra sandbox images needed.
+GSC dikirim sebagai image Docker publik (engine + layanan MCP + sandbox PoC).
+Deploy via image, tanpa perlu checkout source atau image sandbox tambahan.
 
-- **Image**: `ghcr.io/poliakarmai/gsc-scanner`, **pinned by digest** (never use
-  mutable tags like `:latest` or `:v1`):
+- **Image**: `ghcr.io/poliakarmai/gsc-scanner`, **di-pin berdasarkan digest** (jangan pernah gunakan tag yang dapat berubah seperti `:latest` atau `:v1`):
   ```bash
   IMAGE=ghcr.io/poliakarmai/gsc-scanner@sha256:d56381e83e300dcbca06ad17475d877a648a0f59263f45330da9d7d4c4c3bf05
   docker pull "$IMAGE"
   ```
-- **State volume**: `scan_repo` persists findings to SQLite (`/app/.hermes/state`).
-  Mount a writable volume: `-v gsc-state:/app/.hermes/state`.
-- **Sandbox (bwrap)**: `verify_finding` executes PoCs inside a bubblewrap sandbox
-  (mount/pid/net/user namespaces, empty env, read-only system tree). Requires two
-  container flags:
+- **Volume state**: `scan_repo` menyimpan temuan ke SQLite (`/app/.hermes/state`). Pasang volume yang dapat ditulis: `-v gsc-state:/app/.hermes/state`.
+- **Sandbox (bwrap)**: `verify_finding` menjalankan PoC di dalam sandbox bubblewrap (namespace mount/pid/net/user, env kosong, pohon sistem read-only). Membutuhkan dua flag container:
   ```bash
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined
   ```
-  Without them the kernel denies user namespaces and `verify_finding` returns
-  `status: "unavailable"` — meaning "PoC did not execute", NOT "no vulnerability found".
+  Tanpa flag tersebut kernel menolak user namespace dan `verify_finding` mengembalikan `status: "unavailable"`, artinya "PoC tidak dijalankan", BUKAN "tidak ada kerentanan ditemukan".
 
-`unavailable` = PoC **was not run**. Only `verified` / `not_reproducible` are
-findings on the code. Never use `GSC_ALLOW_HOST_POC=1` — that executes PoCs on the
-host without isolation. Never mount `docker.sock`: that gives PoCs root-equivalent
-host daemon access, not isolation.
+`unavailable` = PoC **tidak dijalankan**. Hanya `verified` / `not_reproducible` yang merupakan temuan pada kode. Jangan pernah gunakan `GSC_ALLOW_HOST_POC=1`, itu menjalankan PoC pada host tanpa isolasi. Jangan pernah mount `docker.sock`: itu memberikan akses PoC ke daemon host setara root, bukan isolasi.
 
-## 1. Setup
+## 1. Penyiapan
 
 ### 1.1 Deploy GSC MCP
 
-GSC's MCP service uses Streamable HTTP (SSE response), default endpoint `/mcp`.
-For same-host deployment (ARTEX + GSC on one machine), bind only to the host
-loopback. The token travels over plain HTTP — never expose it to the network:
+Layanan MCP GSC menggunakan Streamable HTTP (respons SSE), endpoint default `/mcp`.
+Untuk deployment pada host yang sama (ARTEX + GSC pada satu mesin), bind hanya ke loopback host. Token berjalan melalui HTTP biasa, jangan pernah mengeksposnya ke jaringan:
 
 ```bash
 IMAGE=ghcr.io/poliakarmai/gsc-scanner@sha256:d56381e83e300dcbca06ad17475d877a648a0f59263f45330da9d7d4c4c3bf05
@@ -59,84 +47,64 @@ docker run --rm \
   "$IMAGE" mcp --transport http --host 0.0.0.0 --port 8001
 ```
 
-`--host 0.0.0.0` lets the server accept connections arriving via the Docker
-bridge. `-p 127.0.0.1:8001:8001` restricts the host-side bind to loopback — the
-port is NOT exposed to the network.
+`--host 0.0.0.0` memungkinkan server menerima koneksi yang datang melalui bridge Docker. `-p 127.0.0.1:8001:8001` membatasi bind sisi host ke loopback, port tersebut TIDAK terekspos ke jaringan.
 
-When GSC and ARTEX are on different machines, do not use `--host 0.0.0.0` with
-plain HTTP and a token — use TLS termination or a reverse proxy (nginx/caddy
-with HTTPS terminating to loopback), or an SSH tunnel to bring the remote port
-to the local loopback.
+Bila GSC dan ARTEX berada pada mesin yang berbeda, jangan gunakan `--host 0.0.0.0` dengan HTTP biasa dan token, gunakan terminasi TLS atau reverse proxy (nginx/caddy dengan HTTPS yang diterminasi ke loopback), atau tunnel SSH untuk membawa port remote ke loopback lokal.
 
-### 1.2 Configure ARTEX MCP
+### 1.2 Konfigurasikan ARTEX MCP
 
-In ARTEX: **System → MCP → Add Server**, fill in the form:
+Di ARTEX: **System → MCP → Add Server**, isi formulir:
 
 - **Transport**: `http (remote)`
 - **Name**: `gsc`
 - **URL**: `http://127.0.0.1:8001/mcp`
-- **Request headers** (one `KEY=VALUE` per line):
+- **Header request** (satu `KEY=VALUE` per baris):
   ```
   Authorization=Bearer <GSC_MCP_TOKEN>
   ```
 
-Save and reload. Confirm the tool list includes `mcp__gsc__scan_repo`,
-`mcp__gsc__verify_finding`, etc.
+Simpan dan muat ulang. Konfirmasikan daftar tool mencakup `mcp__gsc__scan_repo`, `mcp__gsc__verify_finding`, dst.
 
 ---
 
-## 2. Tools
+## 2. Alat
 
-| Tool | Purpose |
+| Tool | Tujuan |
 | --- | --- |
-| `mcp__gsc__scan_repo` | Run GSC scan on a local repo path; returns severity summary + top findings |
-| `mcp__gsc__scan_diff` | Scan only files changed relative to the git base (PR review) |
-| `mcp__gsc__list_findings` | Quick-read recent findings from GSC's database (no re-scan) |
-| `mcp__gsc__verify_finding` | Re-run a finding's PoC in the sandbox; report whether still exploitable |
-| `mcp__gsc__get_finding` | Fetch full details for one finding (rule, location, fix, confidence) |
-| `mcp__gsc__list_detectors` | List available scan engine detectors (rule ID + language) |
+| `mcp__gsc__scan_repo` | Jalankan pemindaian GSC pada jalur repo lokal; mengembalikan ringkasan severity + temuan teratas |
+| `mcp__gsc__scan_diff` | Pindai hanya file yang berubah relatif terhadap base git (tinjauan PR) |
+| `mcp__gsc__list_findings` | Baca cepat temuan terbaru dari database GSC (tanpa pemindaian ulang) |
+| `mcp__gsc__verify_finding` | Jalankan ulang PoC sebuah temuan di sandbox; laporkan apakah masih dapat dieksploitasi |
+| `mcp__gsc__get_finding` | Ambil detail lengkap untuk satu temuan (rule, lokasi, perbaikan, confidence) |
+| `mcp__gsc__list_detectors` | Daftar detector engine pemindaian yang tersedia (ID rule + bahasa) |
 
-All tools are read-only: they do not modify target code, auto-fix, or open PRs.
-Findings are for human confirmation. Also available: `mcp__gsc__verify_findings`
-(batch verification), `mcp__gsc__verify_fix`, `mcp__gsc__get_poc`, `mcp__gsc__doctor`
-(self-check: sandbox, volumes, root downgrades).
+Semua tool bersifat read-only: tool tidak memodifikasi kode target, melakukan auto-fix, atau membuka PR. Temuan ditujukan untuk konfirmasi manusia. Juga tersedia: `mcp__gsc__verify_findings` (verifikasi batch), `mcp__gsc__verify_fix`, `mcp__gsc__get_poc`, `mcp__gsc__doctor` (pemeriksaan mandiri: sandbox, volume, downgrade root).
 
 ---
 
-## 3. Common Workflows
+## 3. Alur kerja umum
 
-### 3.1 Discover source / repo → static scan
+### 3.1 Temukan source / repo → pemindaian statis
 
-When recon finds exposed source (`.git` leak, public repo, source tarball,
-front-end bundle `.map` files, dependency manifests like `package.json` /
-`requirements.txt`):
+Bila recon menemukan source yang terekspos (kebocoran `.git`, repo publik, tarball source, file bundle front-end `.map`, manifest dependensi seperti `package.json` / `requirements.txt`):
 
-1. Place the source in a local directory (must be under `GSC_ALLOWED_ROOTS`)
+1. Tempatkan source di direktori lokal (harus berada di bawah `GSC_ALLOWED_ROOTS`)
 2. `mcp__gsc__scan_repo(repo_path=<path>)`
-3. Read CRITICAL/HIGH `rule_id` / `file` / `line` from the `top` list
+3. Baca `rule_id` / `file` / `line` CRITICAL/HIGH dari daftar `top`
 
-### 3.2 Use discovered secrets / credentials for next steps
+### 3.2 Gunakan secret / kredensial yang ditemukan untuk langkah berikutnya
 
-GSC findings of hardcoded keys, DB connection strings, JWT secrets, cloud
-provider keys, internal addresses — treat these as **attack-surface leads**
-(auth bypass, privilege escalation, SSRF into internal networks), not as
-vulnerabilities in themselves. Always `mcp__gsc__verify_finding` first.
+Temuan GSC berupa kunci hardcoded, string koneksi DB, secret JWT, kunci provider cloud, alamat internal, perlakukan ini sebagai **petunjuk permukaan serangan** (bypass auth, privilege escalation, SSRF ke jaringan internal), bukan sebagai kerentanan itu sendiri. Selalu jalankan `mcp__gsc__verify_finding` terlebih dahulu.
 
-### 3.3 Verify whether a finding is exploitable
+### 3.3 Verifikasi apakah sebuah temuan dapat dieksploitasi
 
-`mcp__gsc__verify_finding(repo_path=<path>, finding_key=<key>)` executes the
-PoC in the sandbox, returning `verified` / `not_reproducible`. Only `verified`
-findings go into the report — static rule hits are not confirmed vulnerabilities.
+`mcp__gsc__verify_finding(repo_path=<path>, finding_key=<key>)` menjalankan PoC di sandbox, mengembalikan `verified` / `not_reproducible`. Hanya temuan `verified` yang masuk ke laporan, hit rule statis bukan kerentanan yang terkonfirmasi.
 
 ---
 
-## 4. Limits & Notes
+## 4. Batasan & catatan
 
-- **Read-only**: GSC MCP never writes to targets, auto-fixes, or opens PRs.
-  Findings are for human confirmation only.
-- **Authorization**: Only scan authorized targets. Respect project scope and
-  rate limits.
-- **Paths**: `scan_repo` rejects paths outside `GSC_ALLOWED_ROOTS`.
-- **Semantics**: GSC is **static** (source-level) scanning, complementary to
-  ARTEX's dynamic surface (recon/DAST/traffic). Use findings for cross-validation,
-  not as a replacement for dynamic confirmation.
+- **Read-only**: GSC MCP tidak pernah menulis ke target, melakukan auto-fix, atau membuka PR. Temuan hanya untuk konfirmasi manusia.
+- **Authorization**: Hanya pindai target yang berhak. Hormati scope proyek dan batasan rate.
+- **Paths**: `scan_repo` menolak jalur di luar `GSC_ALLOWED_ROOTS`.
+- **Semantics**: GSC adalah pemindaian **statis** (tingkat source), komplementer terhadap permukaan dinamis ARTEX (recon/DAST/traffic). Gunakan temuan untuk validasi silang, bukan sebagai pengganti konfirmasi dinamis.

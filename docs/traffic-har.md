@@ -1,16 +1,16 @@
-# Traffic HAR 1.2 Import and Export
+# Impor dan ekspor traffic HAR 1.2
 
-ARTEX supports importing and exporting captured HTTP traffic using the **HAR 1.2** JSON format so operators can bring captures from browser DevTools or external proxies into the Traffic store and export filtered subsets out of ARTEX.
+ARTEX mendukung impor dan ekspor traffic HTTP yang ditangkap menggunakan format JSON **HAR 1.2** agar operator dapat memasukkan hasil tangkapan dari DevTools browser atau proxy eksternal ke Traffic store dan mengekspor subset terfilter keluar dari ARTEX.
 
-Both routes require the standard administrator JWT (`Authorization: Bearer <token>`) like the rest of `/api/traffic`, and return `503` when the traffic store is unavailable.
+Kedua route memerlukan JWT administrator standar (`Authorization: Bearer <token>`) seperti route lain di `/api/traffic`, dan mengembalikan `503` ketika traffic store tidak tersedia.
 
 ---
 
-## Import: `POST /api/traffic/import/har`
+## Impor: `POST /api/traffic/import/har`
 
-### Request format
+### Format permintaan
 
-Send a raw HAR 1.2 JSON document directly as the HTTP request body (`Content-Type: application/json`), capped at the standard API JSON body limit (**32 MiB**; oversized bodies return `413 Request Entity Too Large`).
+Kirim dokumen JSON HAR 1.2 mentah langsung sebagai body permintaan HTTP (`Content-Type: application/json`), dengan batas standar body JSON API (**32 MiB**; body yang lebih besar mengembalikan `413 Request Entity Too Large`).
 
 ```bash
 curl -X POST \
@@ -20,21 +20,21 @@ curl -X POST \
   http://127.0.0.1:8787/api/traffic/import/har
 ```
 
-The Traffic page also provides an **Import HAR** file picker (with the same 32 MiB limit) that reads a `.har` / `.json` file, posts it to this endpoint, displays loading/error state and a count summary, and refreshes the table.
+Halaman Traffic juga menyediakan pemilih file **Import HAR** (dengan batas 32 MiB yang sama) yang membaca file `.har` / `.json`, mengirimkannya ke endpoint ini, menampilkan status loading/error dan ringkasan jumlah, lalu me-refresh tabel.
 
-### Validation & error handling
+### Validasi dan penanganan error
 
-The request is rejected with `400 Bad Request` naming the reason when:
+Permintaan ditolak dengan `400 Bad Request` yang menyebutkan alasannya ketika:
 
-- the body is empty or malformed JSON (including trailing content after the root object),
-- the `log` object is missing,
-- `log.version` is not `"1.2"`,
-- `log.entries` is missing or `null`,
-- `log.entries` exceeds the per-import entry cap (`2000` entries).
+- body kosong atau JSON tidak valid (termasuk konten setelah objek root),
+- objek `log` tidak ada,
+- `log.version` bukan `"1.2"`,
+- `log.entries` tidak ada atau `null`,
+- `log.entries` melebihi batas entry per impor (`2000` entries).
 
-Individual malformed entries (invalid `startedDateTime`, non-HTTP(S) URL, invalid HTTP method, header/cookie names or values containing CR/LF/NUL, out-of-range status, invalid base64 or unsupported body encoding) do **not** fail the whole import: they are counted in `failed` and reported in `errors` (up to 50 error details) while valid entries continue importing. HTTP/2 pseudo-headers starting with `:` (such as `:authority` or `:method` from browser DevTools) are skipped cleanly.
+Entry individual yang tidak valid (invalid `startedDateTime`, URL non-HTTP(S), metode HTTP tidak valid, nama atau nilai header/cookie yang mengandung CR/LF/NUL, status di luar rentang, base64 tidak valid atau encoding body yang tidak didukung) **tidak** menggagalkan seluruh impor: entry tersebut dihitung di `failed` dan dilaporkan di `errors` (hingga 50 detail error) sementara entry yang valid tetap diimpor. Pseudo-header HTTP/2 yang diawali `:` (seperti `:authority` atau `:method` dari DevTools browser) dilewati dengan bersih.
 
-### Response
+### Respons
 
 ```json
 {
@@ -48,95 +48,87 @@ Individual malformed entries (invalid `startedDateTime`, non-HTTP(S) URL, invali
 }
 ```
 
-### Deterministic IDs, round-trip fidelity, & idempotence
+### ID deterministik, kesetiaan round-trip, dan idempotensi
 
-- **ARTEX exports (`_artexExchangeId`)**: Every entry exported by ARTEX carries the HAR 1.2 custom field `_artexExchangeId` set to the exchange's stored ID. When a valid `_artexExchangeId` (`[A-Za-z0-9._:-]`, 1–128 chars) is present on import, ARTEX preserves it. This guarantees that two distinct ARTEX exchanges recorded within the same second with identical method, URL, status, and bodies do **not** collapse into one row when imported into a fresh store, and that re-importing an export into the source store stays idempotent (`skipped`).
-- **External HARs (no `_artexExchangeId`)**: Each entry receives a deterministic content-based ID:
+- **Ekspor ARTEX (`_artexExchangeId`)**: Setiap entry yang diekspor ARTEX membawa field kustom HAR 1.2 `_artexExchangeId` berisi ID exchange yang tersimpan. Ketika `_artexExchangeId` yang valid (`[A-Za-z0-9._:-]`, 1 sampai 128 karakter) ada saat impor, ARTEX mempertahankannya. Hal ini menjamin bahwa dua exchange ARTEX berbeda yang tercatat dalam detik yang sama dengan metode, URL, status, dan body yang identik **tidak** menyatu menjadi satu baris ketika diimpor ke store baru, dan bahwa impor ulang hasil ekspor ke store sumber tetap idempotent (`skipped`).
+- **HAR eksternal (tanpa `_artexExchangeId`)**: Setiap entry menerima ID berbasis konten yang deterministik:
 
 ```text
 har-<hex(sha256(ts_unix_seconds + NUL + METHOD + NUL + canonical_url + NUL + status + NUL + sha256(req_body) + NUL + sha256(resp_body)))>
 ```
 
-  `ts_unix_seconds` is `startedDateTime` parsed as RFC 3339 and truncated to UTC Unix seconds (matching `exchanges.ts`). Re-importing the same external HAR skips existing IDs (`INSERT OR IGNORE`, hot rows always win). Identical entries in the same external HAR sharing `(ts_unix_seconds, method, canonical_url, status, req_body, resp_body)` are deduplicated (the first is imported, duplicates are counted in `skipped`).
+  `ts_unix_seconds` adalah `startedDateTime` yang diurai sebagai RFC 3339 dan dipotong ke detik Unix UTC (sesuai `exchanges.ts`). Impor ulang HAR eksternal yang sama melewati ID yang sudah ada (`INSERT OR IGNORE`, baris hot selalu menang). Entry identik dalam HAR eksternal yang sama yang berbagi `(ts_unix_seconds, method, canonical_url, status, req_body, resp_body)` dideduplikasi (yang pertama diimpor, duplikat dihitung di `skipped`).
 
-### Storage, bodies, cookies, `postData.params`, and userinfo
+### Penyimpanan, body, cookie, `postData.params`, dan userinfo
 
-- **URL userinfo**: Any `user:pass@` userinfo in `request.url` is stripped before storing, indexing, listing, exporting, or reporting errors (matching ARTEX's asset store).
-- `host` is derived from `URL.Hostname()` and `url_template` from `db.TemplatePath(URL.EscapedPath())`; `path` stays empty.
-- **Bodies & base64**: `response.content.text` and `request.postData.text` are stored as raw UTF-8 bytes when `encoding` is empty, and decoded via standard base64 when `encoding` is `"base64"`. When `request.postData.text` is empty and `request.postData.params` is populated, ARTEX reconstructs the form body as `application/x-www-form-urlencoded` (preserving parameter order).
-- **Cookies arrays**: When `request.headers` does not already include a `Cookie` header and `request.cookies` is non-empty, ARTEX synthesizes a `Cookie` header from `request.cookies`. Likewise, when `response.headers` does not already include a `Set-Cookie` header and `response.cookies` is non-empty, ARTEX synthesizes `Set-Cookie` headers from `response.cookies`. When the headers are already present, they are kept as-is without duplication.
-- `req_len` and `resp_len` record the actual decoded byte lengths.
-- `content_type` comes from `response.content.mimeType` (falling back to the response `Content-Type` header).
-- Bodies larger than the 256 KiB inline threshold spill to the content-addressed blob store (`_blobs/sha256/...`) with `blob_refs` rows, and searchable text bodies are added to the `ex_fts` full-text index — identical to proxy capture and `ImportArchive`.
+- **Userinfo URL**: Setiap userinfo `user:pass@` di `request.url` dihapus sebelum menyimpan, mengindeks, menampilkan daftar, mengekspor, atau melaporkan error (sesuai asset store ARTEX).
+- `host` diturunkan dari `URL.Hostname()` dan `url_template` dari `db.TemplatePath(URL.EscapedPath())`; `path` tetap kosong.
+- **Body dan base64**: `response.content.text` dan `request.postData.text` disimpan sebagai byte UTF-8 mentah ketika `encoding` kosong, dan didekode melalui base64 standar ketika `encoding` adalah `"base64"`. Ketika `request.postData.text` kosong dan `request.postData.params` terisi, ARTEX merekonstruksi body formulir sebagai `application/x-www-form-urlencoded` (dengan urutan parameter dipertahankan).
+- **Array cookie**: Ketika `request.headers` belum menyertakan header `Cookie` dan `request.cookies` tidak kosong, ARTEX membuat header `Cookie` dari `request.cookies`. Demikian pula, ketika `response.headers` belum menyertakan header `Set-Cookie` dan `response.cookies` tidak kosong, ARTEX membuat header `Set-Cookie` dari `response.cookies`. Ketika header sudah ada, header tersebut dipertahankan apa adanya tanpa duplikasi.
+- `req_len` dan `resp_len` mencatat panjang byte aktual hasil dekode.
+- `content_type` berasal dari `response.content.mimeType` (dengan cadangan header `Content-Type` respons).
+- Body yang lebih besar dari ambang inline 256 KiB dialihkan ke blob store yang dialamatkan konten (`_blobs/sha256/...`) dengan baris `blob_refs`, dan body teks yang dapat dicari ditambahkan ke indeks full-text `ex_fts`, sama seperti tangkapan proxy dan `ImportArchive`.
 
-### Capture rewrite rules are NOT applied
+### Aturan penulisan ulang tangkapan tidak diterapkan
 
-HAR import writes directly to the traffic store without passing through the MITM capture proxy. **Capture rewrite rules are never applied to imported exchanges**, no `exchange_rewrites` rows are created, and imported rows always have `rewritten: false`.
+Impor HAR menulis langsung ke traffic store tanpa melewati proxy tangkapan MITM. **Aturan penulisan ulang tangkapan tidak pernah diterapkan pada exchange yang diimpor**, tidak ada baris `exchange_rewrites` yang dibuat, dan baris yang diimpor selalu memiliki `rewritten: false`.
 
-### Import limits
+### Batas impor
 
-| Limit | Default | Behavior when exceeded |
+| Batas | Default | Perilaku ketika terlampaui |
 |---|---|---|
-| Raw HTTP request body | 32 MiB | `413 Request Entity Too Large` |
-| Entries per HAR | 2,000 | `400 Bad Request` |
-| Total decoded request + response body bytes | 32 MiB | Stops importing remaining entries, sets `"truncated": true`, counts remaining entries in `skipped`, and appends an explanatory item in `errors`. |
+| Body permintaan HTTP mentah | 32 MiB | `413 Request Entity Too Large` |
+| Entry per HAR | 2,000 | `400 Bad Request` |
+| Total byte body permintaan + respons hasil dekode | 32 MiB | Berhenti mengimpor entry sisanya, menetapkan `"truncated": true`, menghitung entry sisanya di `skipped`, dan menambahkan item penjelasan di `errors`. |
 
 ---
 
-## Export: `GET /api/traffic/export/har`
+## Ekspor: `GET /api/traffic/export/har`
 
-### Request & filters
+### Permintaan dan filter
 
-Returns an `application/json` HAR 1.2 document (`Content-Disposition: attachment; filename="artex-traffic.har"`) ordered deterministically by `(ts ASC, id ASC)`.
+Mengembalikan dokumen HAR 1.2 `application/json` (`Content-Disposition: attachment; filename="artex-traffic.har"`) yang diurutkan secara deterministik berdasarkan `(ts ASC, id ASC)`.
 
-It reuses the same filter parser and SQL predicate builder as `GET /api/traffic`, supporting:
+Endpoint ini menggunakan kembali parser filter dan pembangun predikat SQL yang sama dengan `GET /api/traffic`, dan mendukung:
 
 - `host`, `method`, `path`, `status`, `q`, `body`, `rewritten` (`all` | `rewritten` | `original` | `true` | `false`), `resp_min`, `resp_max`, `since`, `until`.
 
-`since` and `until` are optional, inclusive capture-time bounds in RFC 3339 format
-with a timezone, for example `2026-06-01T08:00:00Z`. Numeric offsets must be URL-encoded
-(for example, `+02:00` as `%2B02:00`). Bounds use the store's Unix-second precision;
-fractional seconds are truncated. Either bound can be used alone. Empty values are
-ignored, malformed timestamps return `400 Bad Request`, and an inverted range
-matches no exchanges. The bounds combine with the other filters and apply to the
-list, its matching total, and HAR export.
+`since` dan `until` adalah batas waktu tangkapan opsional dan inklusif dalam format RFC 3339 dengan zona waktu, misalnya `2026-06-01T08:00:00Z`. Offset numerik harus di-URL-encode (misalnya, `+02:00` sebagai `%2B02:00`). Batas menggunakan presisi detik Unix pada store; detik fraksional dipotong. Setiap batas dapat digunakan sendiri. Nilai kosong diabaikan, timestamp tidak valid mengembalikan `400 Bad Request`, dan rentang terbalik tidak cocok dengan exchange mana pun. Batas ini dikombinasikan dengan filter lain dan berlaku untuk daftar, total yang cocok, dan ekspor HAR.
 
-The Traffic page's **Captured from** and **Captured until**
-inputs use the browser's local timezone and convert to UTC for API requests.
-**Export HAR** uses the same applied time bounds; **Clear filters** removes them.
+Input **Captured from** dan **Captured until** di halaman Traffic menggunakan zona waktu lokal browser dan mengonversi ke UTC untuk permintaan API. **Export HAR** menggunakan batas waktu yang diterapkan yang sama; **Clear filters** menghapus batas tersebut.
 
-### HAR 1.2 compliance & unknown placeholders
+### Kepatuhan HAR 1.2 dan placeholder tidak dikenal
 
-- `log.version` is `"1.2"` and `log.creator` is `{"name": "ARTEX", "version": "<build-version>"}`.
-- `startedDateTime` is formatted from `exchanges.ts` as UTC RFC 3339, and `_artexExchangeId` carries the exchange's stored ID.
-- Request and response headers are parsed from the stored raw heads (`req_head` / `resp_head`). ARTEX does not invent `serverIPAddress` or headers that are not present in the store.
-- Required HAR 1.2 fields whose values are not recorded by ARTEX are emitted with explicit **unknown placeholders** rather than fabricated measurements:
+- `log.version` adalah `"1.2"` dan `log.creator` adalah `{"name": "ARTEX", "version": "<build-version>"}`.
+- `startedDateTime` diformat dari `exchanges.ts` sebagai RFC 3339 UTC, dan `_artexExchangeId` membawa ID exchange yang tersimpan.
+- Header permintaan dan respons diurai dari head mentah yang tersimpan (`req_head` / `resp_head`). ARTEX tidak mengarang `serverIPAddress` atau header yang tidak ada di store.
+- Field HAR 1.2 wajib yang nilainya tidak dicatat ARTEX dikeluarkan dengan **placeholder tidak dikenal** eksplisit daripada pengukuran yang dibuat-buat:
   - `entry.time`: `0`
   - `entry.cache`: `{}`
-  - `entry.timings`: `{"send": -1, "wait": -1, "receive": -1}` (unknown/unavailable per HAR 1.2)
+  - `entry.timings`: `{"send": -1, "wait": -1, "receive": -1}` (tidak dikenal/tidak tersedia per HAR 1.2)
   - `request.cookies`, `request.queryString`, `response.cookies`: `[]`
-  - `request.headersSize`, `response.headersSize`: `-1` (unknown per HAR 1.2)
+  - `request.headersSize`, `response.headersSize`: `-1` (tidak dikenal per HAR 1.2)
   - `response.redirectURL`: `""`
-- Bodies are read in full from inline columns or spilled blobs: valid NUL-free UTF-8 bodies are emitted as plain `text`, and binary / non-UTF-8 bodies are emitted with `encoding: "base64"`.
+- Body dibaca penuh dari kolom inline atau blob yang dialihkan: body UTF-8 valid tanpa NUL dikeluarkan sebagai `text` biasa, dan body biner / non-UTF-8 dikeluarkan dengan `encoding: "base64"`.
 
-### Export limits, import-compatibility invariant, & truncation reporting
+### Batas ekspor, invarian kompatibilitas impor, dan pelaporan pemotongan
 
-| Limit | Default | `truncatedReason` |
+| Batas | Default | `truncatedReason` |
 |---|---|---|
-| Exported entries | 1,000 | `max_entries` |
-| Total raw request + response headers and bodies | 20 MiB | `max_bytes` |
-| Marshaled JSON size backstop | 31 MiB | `max_bytes` |
+| Entry yang diekspor | 1,000 | `max_entries` |
+| Total header dan body permintaan + respons mentah | 20 MiB | `max_bytes` |
+| Batas pengaman ukuran JSON hasil marshal | 31 MiB | `max_bytes` |
 
-**Cap invariant**: Every HAR produced by `GET /api/traffic/export/har` fits inside `POST /api/traffic/import/har`'s **32 MiB** HTTP body limit (and the Traffic page's 32 MiB file limit). Raw headers and bodies are capped at **20 MiB** so worst-case base64 expansion (`4/3x ≈ 26.7 MiB`) plus JSON structure stays comfortably under 32 MiB, backed by an explicit **31 MiB** marshaled-JSON cap so even heavily JSON-escaped payloads cannot trigger a `413` on re-import.
+**Invarian batas**: Setiap HAR yang dihasilkan oleh `GET /api/traffic/export/har` muat dalam batas body HTTP **32 MiB** milik `POST /api/traffic/import/har` (dan batas file 32 MiB di halaman Traffic). Header dan body mentah dibatasi di **20 MiB** agar ekspansi base64 skenario terburuk (`4/3x ≈ 26.7 MiB`) ditambah struktur JSON tetap jauh di bawah 32 MiB, didukung batas **31 MiB** untuk JSON hasil marshal eksplisit sehingga payload yang sangat ter-escape JSON pun tidak dapat memicu `413` saat impor ulang.
 
-Truncation is never silent. Every export reports it in both HTTP response headers and HAR 1.2 custom (`_`-prefixed) `log` fields:
+Pemotongan selalu dilaporkan. Setiap ekspor melaporkan pemotongan tersebut di header respons HTTP dan di field `log` kustom HAR 1.2 yang diawali `_`:
 
-- Headers:
+- Header:
   - `X-ARTEX-HAR-Truncated: true|false`
-  - `X-ARTEX-HAR-Truncated-Reason: max_entries|max_bytes` (when truncated)
+  - `X-ARTEX-HAR-Truncated-Reason: max_entries|max_bytes` (ketika dipotong)
   - `X-ARTEX-HAR-Exported: <count>`
   - `X-ARTEX-HAR-Matched: <total matching rows>`
-- JSON (`log` object, omitted when not truncated):
+- JSON (objek `log`, dihilangkan ketika tidak dipotong):
   - `_truncated: true`
   - `_truncatedReason: "max_entries" | "max_bytes"`
   - `_totalMatched: <total matching rows>`

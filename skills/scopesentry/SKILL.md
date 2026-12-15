@@ -1,76 +1,76 @@
 ---
 name: scopesentry
-description: "Manage the security scanning platform (projects, tasks, templates, assets, nodes) through the ScopeSentry MCP. Invoke this skill when the task needs ScopeSentry operations: creating scans, querying assets, or reading scan results."
+description: "Kelola platform pemindaian keamanan (proyek, tugas, template, aset, node) melalui ScopeSentry MCP. Gunakan skill ini saat tugas memerlukan operasi ScopeSentry: membuat pemindaian, menanyakan aset, atau membaca hasil pemindaian."
 mcps: scopesentry
 ---
 
-# ScopeSentry MCP usage guide
+# Panduan penggunaan ScopeSentry MCP
 
-For deployments connected to an external **ScopeSentry instance** through ARTEX's MCP integration.
+Untuk deployment yang terhubung ke **instance ScopeSentry** eksternal melalui integrasi MCP ARTEX.
 
-## 1. Preparation
+## 1. Persiapan
 
-### 1.1 Confirm the service is reachable
+### 1.1 Pastikan layanan dapat dijangkau
 
-- Default web interface: `http://<host>`
-- MCP endpoint: `http://<host>/mcp` (if a reverse proxy or frontend proxy sits in front, use the actual `/mcp` address)
+- Antarmuka web default: `http://<host>`
+- Endpoint MCP: `http://<host>/mcp` (jika ada reverse proxy atau frontend proxy di depan, gunakan alamat `/mcp` yang sebenarnya)
 
-### 1.2 Create an API Key
+### 1.2 Buat API key
 
-1. Log in to the ScopeSentry web interface in a browser
-2. Go to the **API Key** management page to create a key (or create one through the admin-provided endpoint)
-3. Save the returned `ssk_...` string (**shown only once**)
+1. Masuk ke antarmuka web ScopeSentry melalui browser
+2. Buka halaman pengelolaan **API Key** untuk membuat key (atau buat melalui endpoint yang disediakan admin)
+3. Simpan string `ssk_...` yang dikembalikan (**hanya ditampilkan sekali**)
 
-### 1.3 Configure the MCP server in ARTEX
+### 1.3 Konfigurasikan server MCP di ARTEX
 
-In ARTEX, open **System -> MCP -> Add Server** (HTTP/Streamable HTTP transport):
+Di ARTEX, buka **System -> MCP -> Add Server** (transport HTTP/Streamable HTTP):
 - **Name**: `scopesentry`
 - **URL**: `http://<your-host>:8082/mcp`
-- **Headers**: `X-API-Key: ssk_your-key` (or `Authorization: Bearer ssk_your-key`)
-- Bind it to the agents that should query ScopeSentry.
+- **Headers**: `X-API-Key: ssk_your-key` (atau `Authorization: Bearer ssk_your-key`)
+- Ikatkan ke agen yang harus menanyakan ScopeSentry.
 
-In ARTEX, MCP tools are exposed with the server prefix `mcp__scopesentry__<tool>` (for example `mcp__scopesentry__list_assets` and `mcp__scopesentry__list_tasks`; do not confuse them with ARTEX's built-in `list_assets` or `list_tasks` tools).
+Di ARTEX, tool MCP diekspos dengan prefiks server `mcp__scopesentry__<tool>` (misalnya `mcp__scopesentry__list_assets` dan `mcp__scopesentry__list_tasks`; jangan tertukar dengan tool bawaan ARTEX `list_assets` atau `list_tasks`).
 
 ---
 
-## 2. Tool overview
+## 2. Gambaran umum tool
 
 
-| Tool                      | Purpose                |
+| Tool                      | Tujuan                |
 | ---------------------- | ----------------- |
-| `mcp__scopesentry__list_projects`        | Project tree grouped by tag (with project IDs) |
-| `mcp__scopesentry__list_projects_data`   | Paginated project list, searchable by name     |
-| `mcp__scopesentry__get_project`          | Project details              |
-| `mcp__scopesentry__create_project`       | Create a project              |
-| `mcp__scopesentry__list_tasks`           | Scan task list            |
-| `mcp__scopesentry__get_task`             | Task details              |
-| `mcp__scopesentry__list_scan_templates`  | Scan template list            |
-| `mcp__scopesentry__get_scan_template`    | Template details              |
-| `mcp__scopesentry__list_plugin_modules`  | Scan pipeline module names          |
-| `mcp__scopesentry__list_plugins`         | Available plugins (with hash, default parameters) |
-| `mcp__scopesentry__create_scan_template` | Create a scan template            |
-| `mcp__scopesentry__create_scan_task`     | Create a scan task            |
-| `mcp__scopesentry__list_assets`          | Query all kinds of assets (paginated list)       |
-| `mcp__scopesentry__count_assets`         | Count assets (`/api/assets/common/total`) |
-| `mcp__scopesentry__get_asset_detail`     | Asset or vulnerability details           |
-| `mcp__scopesentry__add_asset_tag`        | Add a tag to an asset           |
-| `mcp__scopesentry__list_nodes`           | Scan node list            |
+| `mcp__scopesentry__list_projects`        | Pohon proyek yang dikelompokkan menurut tag (dengan ID proyek) |
+| `mcp__scopesentry__list_projects_data`   | Daftar proyek berpaginasi, dapat dicari berdasarkan nama     |
+| `mcp__scopesentry__get_project`          | Detail proyek              |
+| `mcp__scopesentry__create_project`       | Buat proyek              |
+| `mcp__scopesentry__list_tasks`           | Daftar tugas pemindaian            |
+| `mcp__scopesentry__get_task`             | Detail tugas              |
+| `mcp__scopesentry__list_scan_templates`  | Daftar template pemindaian            |
+| `mcp__scopesentry__get_scan_template`    | Detail template              |
+| `mcp__scopesentry__list_plugin_modules`  | Nama modul pipeline pemindaian          |
+| `mcp__scopesentry__list_plugins`         | Plugin yang tersedia (dengan hash, parameter default) |
+| `mcp__scopesentry__create_scan_template` | Buat template pemindaian            |
+| `mcp__scopesentry__create_scan_task`     | Buat tugas pemindaian            |
+| `mcp__scopesentry__list_assets`          | Kueri semua jenis aset (daftar berpaginasi)       |
+| `mcp__scopesentry__count_assets`         | Hitung aset (`/api/assets/common/total`) |
+| `mcp__scopesentry__get_asset_detail`     | Detail aset atau kerentanan           |
+| `mcp__scopesentry__add_asset_tag`        | Tambahkan tag ke aset           |
+| `mcp__scopesentry__list_nodes`           | Daftar node pemindaian            |
 
 
-Refer to each tool's MCP description (schema) for parameters; `mcp__scopesentry__list_assets` / `mcp__scopesentry__count_assets` share the same search and filter syntax - read the `mcp__scopesentry__list_assets` description before querying assets.
+Lihat deskripsi MCP (schema) masing-masing tool untuk parameternya; `mcp__scopesentry__list_assets` / `mcp__scopesentry__count_assets` berbagi sintaks pencarian dan filter yang sama. Baca deskripsi `mcp__scopesentry__list_assets` sebelum menanyakan aset.
 
-Use `mcp__scopesentry__count_assets` (it maps to the Web paginated-total endpoint) when you need to know "how many in total"; there is no need to page through `mcp__scopesentry__list_assets` just to count.
+Gunakan `mcp__scopesentry__count_assets` (tool ini dipetakan ke endpoint total berpaginasi web) saat Anda perlu mengetahui "berapa totalnya"; tidak perlu melakukan paging melalui `mcp__scopesentry__list_assets` hanya untuk menghitung.
 
 ---
 
-## 3. Common workflows
+## 3. Alur kerja umum
 
-### 3.1 Query assets by project
+### 3.1 Kueri aset berdasarkan proyek
 
-When the user or context **already has a project constraint**, include `filter.project` to narrow the scope and avoid slow responses from too much cross-project data. Without an explicit project, the project filter is not mandatory.
+Saat pengguna atau konteks **sudah memiliki batasan proyek**, sertakan `filter.project` untuk mempersempit cakupan dan menghindari respons lambat akibat terlalu banyak data lintas proyek. Tanpa proyek yang eksplisit, filter proyek tidak wajib.
 
-1. Use `mcp__scopesentry__list_projects` or `mcp__scopesentry__list_projects_data` to get the target project's **ObjectID** (`id` / `children[].value`)
-2. Pass `filter.project` to `mcp__scopesentry__list_assets` (**it must be the ID, not the project's display name**)
+1. Gunakan `mcp__scopesentry__list_projects` atau `mcp__scopesentry__list_projects_data` untuk mendapatkan **ObjectID** proyek target (`id` / `children[].value`)
+2. Teruskan `filter.project` ke `mcp__scopesentry__list_assets` (**harus berupa ID, bukan nama tampilan proyek**)
 
 ```json
 {
@@ -84,25 +84,25 @@ When the user or context **already has a project constraint**, include `filter.p
 }
 ```
 
-### 3.2 Create a scan task
+### 3.2 Buat tugas pemindaian
 
-1. `list_nodes` to get online node names
-2. `list_scan_templates` or `create_scan_template` to get the template **ObjectID**
-3. `create_scan_task`: `name` and `node` are required; `template` takes the template ID (not the template name)
+1. `list_nodes` untuk mendapatkan nama node yang online
+2. `list_scan_templates` atau `create_scan_template` untuk mendapatkan **ObjectID** template
+3. `create_scan_task`: `name` dan `node` wajib diisi; `template` menerima ID template (bukan nama template)
 
-**Target source `targetSource` (same as the Web UI):**
+**Sumber target `targetSource` (sama seperti Web UI):**
 
-| targetSource | Description | Required parameters |
+| targetSource | Deskripsi | Parameter wajib |
 | --- | --- | --- |
-| `general` | Targets entered directly | `target` |
-| `project` | Read targets from a project | `project` (array of project ObjectIDs) |
-| `asset` | Search the web asset store | `search`; optional `project`, `filter`, `targetNumber` |
-| `RootDomain` | Search the root domain store | `search`; optional `project`, `filter`, `targetNumber` |
-| `subdomain` | Search the subdomain store | `search`; optional `project`, `filter`, `targetNumber` |
-| `UrlScan` | Search URL scan results | `search`; optional `project`, `filter`, `targetNumber` |
-| `*Source` (e.g. `subdomainSource`) | Created from the asset page via "select/search" | Use `search` when `targetTp=search`; use `targetIds` when `targetTp=select` |
+| `general` | Target yang dimasukkan secara langsung | `target` |
+| `project` | Baca target dari proyek | `project` (array dari ObjectID proyek) |
+| `asset` | Cari di penyimpanan aset web | `search`; opsional `project`, `filter`, `targetNumber` |
+| `RootDomain` | Cari di penyimpanan root domain | `search`; opsional `project`, `filter`, `targetNumber` |
+| `subdomain` | Cari di penyimpanan subdomain | `search`; opsional `project`, `filter`, `targetNumber` |
+| `UrlScan` | Cari hasil pemindaian URL | `search`; opsional `project`, `filter`, `targetNumber` |
+| `*Source` (mis. `subdomainSource`) | Dibuat dari halaman aset melalui "select/search" | Gunakan `search` saat `targetTp=search`; gunakan `targetIds` saat `targetTp=select` |
 
-**Example — scan root domains directly:**
+**Contoh pemindaian root domain secara langsung:**
 
 ```json
 {
@@ -115,7 +115,7 @@ When the user or context **already has a project constraint**, include `filter.p
 }
 ```
 
-**Example — continue scanning from the subdomain store (filtered by the previous task name):**
+**Contoh, lanjutkan pemindaian dari penyimpanan subdomain (difilter berdasarkan nama tugas sebelumnya):**
 
 ```json
 {
@@ -128,28 +128,28 @@ When the user or context **already has a project constraint**, include `filter.p
 }
 ```
 
-### 3.3 Full information gathering for root domains (two stages recommended)
+### 3.3 Pengumpulan informasi lengkap untuk root domain (disarankan dua tahap)
 
-When the input is a **root domain** and **full information gathering** is required, run two scans instead of the whole pipeline in one go.
+Saat input berupa **root domain** dan diperlukan **pengumpulan informasi lengkap**, jalankan dua pemindaian alih alih menjalankan seluruh pipeline sekaligus.
 
-**Why:** distributed tasks are dispatched per **single target**. When a root domain is the target, the node it lands on keeps running the follow-up modules for every subdomain discovered on that node, which easily causes uneven load, slowness, and errors.
+**Alasannya:** tugas terdistribusi dikirim per **target tunggal**. Saat root domain menjadi target, node tempat tugas itu mendarat akan terus menjalankan modul lanjutan untuk setiap subdomain yang ditemukan pada node tersebut, yang mudah menyebabkan beban tidak merata, kelambatan, dan error.
 
-**Best practice:**
+**Praktik terbaik:**
 
-1. **Stage 1 — subdomain collection only**
+1. **Tahap 1, pengumpulan subdomain saja**
    - `targetSource`: `general`
-   - `target`: all root domains (multiple lines)
-   - Template: enable only `SubdomainScan` and `SubdomainSecurity` (subdomain scanning + subdomain takeover)
-   - Use `get_task` to wait for the task to finish
+   - `target`: semua root domain (beberapa baris)
+   - Template: aktifkan hanya `SubdomainScan` dan `SubdomainSecurity` (pemindaian subdomain + pengambilalihan subdomain)
+   - Gunakan `get_task` untuk menunggu tugas selesai
 
-2. **Stage 2 — follow-up modules**
+2. **Tahap 2, modul lanjutan**
    - `targetSource`: `subdomain`
-   - `search`: `task=="<stage-1-task-name>"` (exact match on the task name)
-   - Optional `project` to narrow the scope
-   - Template: port scanning, asset mapping, vulnerability scanning, etc. (SubdomainScan can be omitted)
-   - Subdomains are dispatched to nodes as independent targets, with better parallel efficiency
+   - `search`: `task=="<stage-1-task-name>"` (pencocokan persis dengan nama tugas)
+   - `project` opsional untuk mempersempit cakupan
+   - Template: pemindaian port, pemetaan aset, pemindaian kerentanan, dan lain-lain (SubdomainScan dapat dihilangkan)
+   - Subdomain dikirim ke node sebagai target independen, dengan efisiensi paralel yang lebih baik
 
-You can also filter by task name on the "Subdomain" asset page in the web UI and use "Create task from subdomains"; the effect is the same.
+Anda juga dapat memfilter berdasarkan nama tugas pada halaman aset "Subdomain" di antarmuka web dan menggunakan "Create task from subdomains"; hasilnya sama.
 
 ```mermaid
 flowchart LR
@@ -159,17 +159,17 @@ flowchart LR
   D --> E[Port/asset/vulnerability modules]
 ```
 
-### 3.4 Create a scan template
+### 3.4 Buat template pemindaian
 
-1. `list_plugin_modules` → module name list
-2. `list_plugins` (filterable by `module`) → each plugin's `hash` and default `parameter`
-3. `create_scan_template`: use `modules` to specify "module → array of plugin hashes"
+1. `list_plugin_modules` → daftar nama modul
+2. `list_plugins` (dapat difilter berdasarkan `module`) → `hash` dan `parameter` default setiap plugin
+3. `create_scan_template`: gunakan `modules` untuk menentukan "modul → array hash plugin"
 
 ---
 
-## 4. Asset queries (`mcp__scopesentry__list_assets` / `mcp__scopesentry__count_assets`)
+## 4. Kueri aset (`mcp__scopesentry__list_assets` / `mcp__scopesentry__count_assets`)
 
-`mcp__scopesentry__count_assets` takes the same `asset_type`, `search`, and `filter` as `mcp__scopesentry__list_assets`, returns `{ "total": N }`, and maps to the web endpoint `/api/assets/common/total`.
+`mcp__scopesentry__count_assets` menerima `asset_type`, `search`, dan `filter` yang sama seperti `mcp__scopesentry__list_assets`, mengembalikan `{ "total": N }`, dan dipetakan ke endpoint web `/api/assets/common/total`.
 
 ```json
 {
@@ -179,54 +179,54 @@ flowchart LR
 }
 ```
 
-**Performance tips (common to `mcp__scopesentry__list_assets` / `mcp__scopesentry__count_assets`):** with a project constraint, prefer `filter.project` to narrow the scope; in `search`, prefer `==` equality or `^` prefix matching on indexed fields (see [4.3](#43-search-expressions)) and avoid large-scale `=` fuzzy queries that slow responses. Without project context, the project filter is not mandatory.
+**Tips performa (berlaku untuk `mcp__scopesentry__list_assets` / `mcp__scopesentry__count_assets`):** dengan batasan proyek, utamakan `filter.project` untuk mempersempit cakupan; pada `search`, utamakan equality `==` atau pencocokan prefiks `^` pada field yang terindeks (lihat [4.3](#43-search-expressions)) dan hindari kueri fuzzy `=` berskala besar yang memperlambat respons. Tanpa konteks proyek, filter proyek tidak wajib.
 
-See the [4.4](#44-filter-exact-filtering) table for types that support `filter.project`.
+Lihat tabel [4.4](#44-filter-exact-filtering) untuk jenis yang mendukung `filter.project`.
 
-### 4.1 Asset types `asset_type`
+### 4.1 Jenis aset `asset_type`
 
 `asset`, `RootDomain`, `subdomain`, `app`, `mp`, `UrlScan`, `SensitiveResult`, `DirScanResult`, `crawler`, `vulnerability`, `PageMonitoring`, `IPAsset`, `SubdomainTakerResult`
 
-Alias examples: `web`→asset, `vuln`→vulnerability, `ip`→IPAsset, `url`→UrlScan
+Contoh alias: `web`→asset, `vuln`→vulnerability, `ip`→IPAsset, `url`→UrlScan
 
-### 4.2 Parameters
+### 4.2 Parameter
 
 
-| Parameter                      | Description                                      |
+| Parameter                      | Deskripsi                                      |
 | ------------------------ | --------------------------------------- |
-| `pageIndex` / `pageSize` | Pagination, defaults 1 / 20 |
-| `search`                 | Search expression (see the next section) |
-| `filter`                 | Exact-filter JSON (see the next section) |
-| `sort`                   | Only UrlScan and DirScanResult support sorting by `length` |
-| `sid`                    | SensitiveResult only: sensitive rule name |
+| `pageIndex` / `pageSize` | Paginasi, default 1 / 20 |
+| `search`                 | Ekspresi pencarian (lihat bagian berikutnya) |
+| `filter`                 | JSON exact filter (lihat bagian berikutnya) |
+| `sort`                   | Hanya UrlScan dan DirScanResult yang mendukung pengurutan berdasarkan `length` |
+| `sid`                    | Hanya SensitiveResult: nama aturan sensitif |
 
 
-`search` and `filter` **can be used together**.
+`search` dan `filter` **dapat digunakan bersama**.
 
-### 4.3 search expressions
+### 4.3 Ekspresi search
 
-A custom DSL (**not SQL**):
+DSL khusus (**bukan SQL**):
 
 
-| Operator | Meaning | Index | Example |
+| Operator | Arti | Indeks | Contoh |
 | ---- | ---- | ---- | --------------------------- |
-| `=`  | Fuzzy match (regex) | No index | `domain=example` |
-| `==` | Exact match (equality) | **Uses index** | `port==443` |
-| `!=` | Exclude | — | `port!="80"` |
-| `&&` | AND | — | `domain==example.com && port==443` |
-| `||` | OR | — | `title=admin || body=login` |
+| `=`  | Pencocokan fuzzy (regex) | Tanpa indeks | `domain=example` |
+| `==` | Pencocokan persis (equality) | **Menggunakan indeks** | `port==443` |
+| `!=` | Kecualikan | Tidak berlaku | `port!="80"` |
+| `&&` | AND | Tidak berlaku | `domain==example.com && port==443` |
+| `||` | OR | Tidak berlaku | `title=admin || body=login` |
 
 
-**Indexes and operators:** fields such as `domain`, `ip`, `port`, and `title` are indexed, but only **`==` equality** or **prefix matching where the value starts with `^`** (e.g. `domain=^example.com`) uses the index; **`=` becomes a regex fuzzy match and cannot use the index**, which gets slow on large datasets.
+**Indeks dan operator:** field seperti `domain`, `ip`, `port`, dan `title` terindeks, tetapi hanya **equality `==`** atau **pencocokan prefiks saat nilai diawali `^`** (mis. `domain=^example.com`) yang menggunakan indeks; **`=` menjadi pencocokan fuzzy regex dan tidak dapat menggunakan indeks**, yang menjadi lambat pada dataset besar.
 
-**search fields common to all types:** `tag`, `task` (task name), `rootDomain`
+**Field search yang umum untuk semua jenis:** `tag`, `task` (nama tugas), `rootDomain`
 
-**project cannot go in search** (invalid, or errors when combined with `&&`). Filter projects with `filter.project`.
+**project tidak dapat dimasukkan ke search** (tidak valid, atau menyebabkan error saat digabungkan dengan `&&`). Filter proyek dengan `filter.project`.
 
-**Common search fields per type:**
+**Field search umum per jenis:**
 
 
-| asset_type           | Fields |
+| asset_type           | Field |
 | -------------------- | ----------------------------------------------------------------------------------- |
 | asset                | domain, ip, port, service, app, title, statuscode, icon, banner, type, body, header |
 | RootDomain           | domain, icp, company                                                                |
@@ -243,42 +243,42 @@ A custom DSL (**not SQL**):
 | SubdomainTakerResult | domain, value, type, response                                                       |
 
 
-**search examples:**
+**Contoh search:**
 
-- `domain==www.example.com && port==443` (equality, uses the index)
-- `domain=^example.com` (prefix match, uses the index)
+- `domain==www.example.com && port==443` (equality, menggunakan indeks)
+- `domain=^example.com` (pencocokan prefiks, menggunakan indeks)
 - `ip==192.168.1.1`
 - `task=="some-task-name"`
-- `level==high` (vulnerability)
+- `level==high` (kerentanan)
 - `statuscode==200` (DirScanResult)
 
-Use `=` only when you need fuzzy containment, e.g. `title=admin` (no index; best combined with a project or similar constraint to narrow the scope).
+Gunakan `=` hanya saat Anda memerlukan pencocokan fuzzy untuk containment, mis. `title=admin` (tanpa indeks; sebaiknya digabungkan dengan proyek atau batasan serupa untuk mempersempit cakupan).
 
-### 4.4 filter exact filtering
+### 4.4 Filter exact
 
-A JSON object: multiple values for the same key mean **OR**; different keys mean **AND**.
+Objek JSON: beberapa nilai untuk key yang sama berarti **OR**; key yang berbeda berarti **AND**.
 
-**Prefer `project` when you have one:** if the user or context already names a project and the asset_type supports `project`, include it to narrow the scope; without project information it is not mandatory.
+**Utamakan `project` jika Anda memilikinya:** jika pengguna atau konteks sudah menyebutkan proyek dan asset_type mendukung `project`, sertakan untuk mempersempit cakupan; tanpa informasi proyek, hal ini tidak wajib.
 
 
-| filter key   | Meaning | Value notes |
+| filter key   | Arti | Catatan nilai |
 | ------------ | -------- | -------------------------------------------------------- |
-| `project`    | Owning project | **ObjectID**, obtained via `mcp__scopesentry__list_projects` / `mcp__scopesentry__list_projects_data` |
-| `task`       | Source task | **Task name**, the `name` from `mcp__scopesentry__list_tasks` |
-| `port`       | Port | e.g. `"443"` |
-| `service`    | Service/protocol | e.g. `"https"` |
-| `app`        | Application fingerprint | e.g. `"Nginx"` |
-| `icon`       | Icon hash | |
-| `statuscode` | HTTP status code | Mainly for asset |
-| `status`     | Status | UrlScan/DirScan HTTP code; vulnerability/sensitive-info handling status |
-| `level`      | Vulnerability severity | critical / high / medium / low / info |
-| `type`       | Type | e.g. subdomain record types A, CNAME |
-| `color`      | Sensitive rule color | SensitiveResult |
-| `sname`      | Sensitive rule name | SensitiveResult |
-| `tags`       | Tags | |
+| `project`    | Proyek pemilik | **ObjectID**, diperoleh melalui `mcp__scopesentry__list_projects` / `mcp__scopesentry__list_projects_data` |
+| `task`       | Tugas sumber | **Nama tugas**, yaitu `name` dari `mcp__scopesentry__list_tasks` |
+| `port`       | Port | mis. `"443"` |
+| `service`    | Service/protokol | mis. `"https"` |
+| `app`        | Fingerprint aplikasi | mis. `"Nginx"` |
+| `icon`       | Hash ikon | |
+| `statuscode` | Kode status HTTP | Terutama untuk asset |
+| `status`     | Status | Kode HTTP untuk UrlScan/DirScan; status penanganan kerentanan/info sensitif |
+| `level`      | Tingkat keparahan kerentanan | critical / high / medium / low / info |
+| `type`       | Jenis | mis. tipe record subdomain A, CNAME |
+| `color`      | Warna aturan sensitif | SensitiveResult |
+| `sname`      | Nama aturan sensitif | SensitiveResult |
+| `tags`       | Tag | |
 
 
-**Available filter keys per type:**
+**Kunci filter yang tersedia per jenis:**
 
 
 | asset_type                            | filter key                                                      |
@@ -296,13 +296,13 @@ A JSON object: multiple values for the same key mean **OR**; different keys mean
 | IPAsset                               | project, port, service, app                                     |
 
 
-**filter example:**
+**Contoh filter:**
 
 ```json
 {"project": ["<project-ObjectID>"], "port": ["443"]}
 ```
 
-**Combined query example:**
+**Contoh kueri gabungan:**
 
 ```json
 {
@@ -314,42 +314,42 @@ A JSON object: multiple values for the same key mean **OR**; different keys mean
 }
 ```
 
-**Notes:**
+**Catatan:**
 
-- With a project constraint, include `filter.project` (when supported); without project context it is optional
-- Do not put the project display name in `filter.project`
-- Use `==` for known values and `^` for prefixes; avoid heavy `=` fuzzy matching on large tables
-- UrlScan HTTP status goes in `filter.status`; DirScanResult can use `statuscode==200` in search
-- SensitiveResult by rule name: use `sname=rule-name` in `search`, or `filter.sname`
+- Dengan batasan proyek, sertakan `filter.project` (jika didukung); tanpa konteks proyek, hal ini opsional
+- Jangan masukkan nama tampilan proyek ke `filter.project`
+- Gunakan `==` untuk nilai yang diketahui dan `^` untuk prefiks; hindari pencocokan fuzzy `=` yang berat pada tabel besar
+- Status HTTP UrlScan dimasukkan ke `filter.status`; DirScanResult dapat menggunakan `statuscode==200` pada search
+- SensitiveResult berdasarkan nama aturan: gunakan `sname=rule-name` pada `search`, atau `filter.sname`
 
-### 4.5 Sorting (sort)
+### 4.5 Pengurutan (sort)
 
-Only **UrlScan** and **DirScanResult** support it:
+Hanya **UrlScan** dan **DirScanResult** yang mendukungnya:
 
 ```json
 {"length": "ascending"}
 ```
 
-Other types ignore `sort` and use the default time-based ordering.
+Jenis lain mengabaikan `sort` dan menggunakan pengurutan default berdasarkan waktu.
 
 ---
 
-## 5. Scan template module names
+## 5. Nama modul template pemindaian
 
 `TargetHandler`, `SubdomainScan`, `SubdomainSecurity`, `PortScanPreparation`, `PortScan`, `PortFingerprint`, `AssetMapping`, `AssetHandle`, `URLScan`, `WebCrawler`, `URLSecurity`, `DirScan`, `VulnerabilityScan`, `PassiveScan`
 
 ---
 
-## 6. Troubleshooting
+## 6. Pemecahan masalah
 
 
-| Symptom        | Fix                                                 |
+| Gejala        | Perbaikan                                                 |
 | --------- | -------------------------------------------------- |
-| No MCP tools | Check the URL, the API Key, and whether ScopeSentry is running |
-| 401 / 403 | Recreate or replace the API Key |
-| Assets not found | Confirm `filter.project` is an ObjectID; do not put project in search |
-| Template/task creation failed | `template` must be a template ObjectID; `node` takes an online node name |
-| Queries slow/stuck | Add `filter.project` when you have a project; in search use `==` or `^` prefixes on indexed fields, use `=` sparingly; reduce `pageSize` |
+| Tidak ada tool MCP | Periksa URL, API Key, dan apakah ScopeSentry sedang berjalan |
+| 401 / 403 | Buat ulang atau ganti API Key |
+| Aset tidak ditemukan | Pastikan `filter.project` merupakan ObjectID; jangan masukkan project ke search |
+| Pembuatan template/tugas gagal | `template` harus berupa ObjectID template; `node` menerima nama node yang online |
+| Kueri lambat/macet | Tambahkan `filter.project` jika Anda memiliki proyek; pada search gunakan prefiks `==` atau `^` pada field terindeks, gunakan `=` seperlunya; kurangi `pageSize` |
 
 
 ---

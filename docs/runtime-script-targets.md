@@ -1,39 +1,48 @@
-# Script target extraction in required Docker mode
+# Ekstraksi target script dalam mode Docker wajib
 
-Bash and custom command/script handlers execute behind the mandatory per-task
-proxy. For a task with no enabled global/task block rules and no enabled task
-allow rules, Bash command strings and rendered command/script bodies are no
-longer interpreted as evidence of a network request. Printing a URL, a heredoc,
-or grepping an IP does not create target approval requests at those scan
-points. Main already avoids DNS for unapproved names after #993. Actual connections still require proxy scope.
+Handler Bash serta handler command/script kustom berjalan di balik proxy
+wajib per task. Untuk task tanpa rule block global/task yang aktif dan tanpa
+rule allow task yang aktif, string command Bash dan isi command/script yang
+telah dirender tidak lagi ditafsirkan sebagai bukti adanya request jaringan.
+Mencetak URL, heredoc, atau melakukan grep pada IP tidak lagi membuat
+request persetujuan target pada titik pemindaian tersebut. Main sudah
+menghindari DNS untuk nama yang belum disetujui setelah #993. Koneksi nyata
+tetap memerlukan scope proxy.
 
-This is independent of the network_access tool in #815. Native HTTP tools,
-unmanaged remote tools, and sandbox-off execution retain their target gates.
-Only trusted sandbox context setup enables the optimization; JSON arguments
-cannot do so. Retests use conversation scopes rather than task scopes and keep
-the classic scan: local commands pass, while declared targets require approval.
+Hal ini terpisah dari tool network_access di #815. Tool HTTP native, tool
+remote yang tidak dikelola, dan eksekusi dengan sandbox nonaktif tetap
+mempertahankan gate targetnya. Hanya penyiapan konteks sandbox tepercaya
+yang dapat mengaktifkan optimasi ini; argumen JSON tidak dapat
+melakukannya. Retest menggunakan scope conversation, bukan scope task, dan
+tetap memakai pemindaian klasik: command lokal lolos, sedangkan target yang
+dideklarasikan memerlukan persetujuan.
 
-Custom tool preflight still scans input parameters. Only their rendered
-command/script handlers can skip a scan; HTTP handlers always gate the rendered
-URL. No tool-kind/name snapshot is retained at intent start, so changing a
-custom tool to HTTP cannot leave its generic preflight exempt.
+Preflight tool kustom tetap memindai parameter input. Hanya handler
+command/script hasil rendernya yang dapat melewati pemindaian; handler HTTP
+selalu menerapkan gate pada URL hasil render. Tidak ada snapshot
+tool-kind/name yang disimpan pada awal intent, sehingga perubahan tool
+kustom menjadi HTTP tidak dapat membuat preflight generiknya tetap terbebas
+dari pemindaian.
 
-Block and task allow rules are reread before each skipped scan. Any enabled
-rule restores the existing scan for that task, including URL and fuzzy-IP
-blocks. Task allow rules can grant proxy egress but cannot satisfy the target
-gate's human pin or remove its audit trail. Unreadable policy refuses execution.
-The conservative block fallback remains necessary until matching runtime deny
-coverage is available; URL/path rules cannot simply be handed to an opaque
-CONNECT proxy. No deny transport, matcher, or proxy protocol is added here.
+Rule block dan rule allow task dibaca ulang sebelum setiap pemindaian yang
+dilewati. Rule aktif apa pun memulihkan pemindaian yang ada untuk task
+tersebut, termasuk block URL dan fuzzy-IP. Rule allow task dapat memberikan
+izin egress proxy, tetapi tidak dapat memenuhi pin manusia pada target gate
+atau menghapus audit trail-nya. Policy yang tidak dapat dibaca menolak
+eksekusi. Fallback block yang konservatif tetap diperlukan sampai cakupan
+deny runtime yang setara tersedia; rule URL/path tidak dapat begitu saja
+diserahkan ke proxy CONNECT yang opaque. Tidak ada transport deny,
+matcher, atau protokol proxy yang ditambahkan di sini.
 
-Default installs retain the classic scan: the four seeded, enabled global
-block rules prevent this optimization. Disabling protection to activate it is
-not recommended; general default-policy support requires runtime deny handling
-(#821). This PR only covers tasks whose policy already has no such rules.
+Instalasi default tetap menggunakan pemindaian klasik: empat rule block
+global bawaan yang aktif mencegah optimasi ini. Menonaktifkan perlindungan
+untuk mengaktifkannya tidak disarankan; dukungan umum untuk default policy
+memerlukan penanganan deny runtime (#821). PR ini hanya mencakup task yang
+policy-nya memang sudah tidak memiliki rule semacam itu.
 
-On the skipped path there is no per-destination target pin or target-decision
-row. Approved task/company scope is the network authorization, enforced by the
-mandatory proxy; out-of-scope connections are denied. Proxy egress events and
-tool history are not a replacement for target-gate decision auditing. Runtime
-approval and equivalent decision auditing remain follow-up work, not guarantees
-of this PR.
+Pada jalur yang dilewati, tidak ada pin target per destination atau baris
+target-decision. Scope task/company yang disetujui menjadi otorisasi
+jaringan, ditegakkan oleh proxy wajib; koneksi di luar scope ditolak. Event
+egress proxy dan riwayat tool bukan pengganti audit keputusan target gate.
+Persetujuan runtime dan audit keputusan yang setara masih merupakan
+pekerjaan lanjutan dan tidak dijamin oleh PR ini.

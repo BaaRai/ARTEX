@@ -1,34 +1,36 @@
-# Installation video script
+# Naskah video instalasi
 
-Audience: a first-time self-hoster who has Docker but has never seen ARTEX.
-Length: 75 to 90 seconds. Format: 16:9, 1080p, terminal and browser, captions, optional calm
-voiceover. The commands must match [INSTALL.md](../INSTALL.md); if the guide changes, update this
-script in the same pull request.
+Audiens: pengguna yang pertama kali melakukan self-hosting, sudah memiliki Docker tetapi belum
+pernah melihat ARTEX. Durasi: 75 sampai 90 detik. Format: 16:9, 1080p, terminal dan browser,
+caption, voiceover tenang opsional. Perintah harus sesuai dengan [INSTALL.md](../INSTALL.md); jika
+panduan berubah, perbarui naskah ini dalam pull request yang sama.
 
-## Before recording
+## Sebelum perekaman
 
-- Use a clean terminal, dark theme, font size 16 or larger, and a neutral prompt such as
-  `~/artex-demo`.
-- Use the placeholder password `change-me-please`. Never show a real setup token, API key, cookie
-  or target data. Replace the token with `SETUP-TOKEN` in post if needed.
-- Pre-pull the base images so the build does not dominate the video.
-- Keep the cursor movements deliberate. Cut dead time; do not speed up text the viewer must read.
+- Gunakan terminal yang bersih, tema gelap, ukuran font 16 atau lebih besar, dan prompt
+  netral seperti `~/artex-demo`.
+- Gunakan password placeholder `change-me-please`. Jangan pernah menampilkan setup token,
+  API key, cookie, atau data target asli. Ganti token dengan `SETUP-TOKEN` pada tahap
+  pascaproduksi jika perlu.
+- Pull base image terlebih dahulu agar build tidak mendominasi video.
+- Jaga gerakan kursor tetap terencana. Potong waktu yang tidak perlu; jangan percepat teks
+  yang harus dibaca penonton.
 
-## Shot list
+## Daftar shot
 
-| Time | Visual | On-screen text | Voiceover |
+| Waktu | Visual | Teks di layar | Voiceover |
 | --- | --- | --- | --- |
-| 0:00 to 0:08 | ARTEX logo and console screenshot | Install ARTEX in three commands | ARTEX is self-hosted and installs with Docker Compose. |
-| 0:08 to 0:20 | Requirement card | Docker Desktop or Docker Engine, Compose v2, buildx. An LLM key is optional at install time. | You need Docker with Compose v2 and buildx. PostgreSQL comes with the stack. |
-| 0:20 to 0:38 | Terminal: clone, enter, copy env | `git clone`, `cd ARTEX`, `cp .env.example .env` | Clone the repository and create your environment file. |
-| 0:38 to 0:48 | Editor open on `.env`, cursor on `POSTGRES_PASSWORD` | Set `POSTGRES_PASSWORD` and `ARTEX_RUNNER_TOKEN` | Set a database password and the runner token. Add an LLM key here or later in the UI. |
-| 0:48 to 1:05 | Terminal: compose build, compose up, compose ps | `docker compose build artex artex-runner`, `docker compose --profile build-only build artex-worker artex-egress-proxy`, `docker compose up -d`, `docker compose ps` | Build the stack images — the second command builds the sandbox images the runner starts per task. Three containers come up: ARTEX, its runner and PostgreSQL. |
-| 1:05 to 1:20 | Terminal: log grep, then browser at localhost:8787 | `docker compose logs artex \| grep "Setup token"` | The logs print a one-time setup token. Open localhost port 8787 and paste it. |
-| 1:20 to 1:28 | Browser setup screen, fake token, password form | One-time setup, then choose your console password | Choose the console password and you are in. |
-| 1:28 to 1:38 | Three troubleshooting cards | Cannot open: check `docker compose port artex 8787`. Docker Desktop: add the desktop overlay. Version says `dev`: run `./update.sh`. | If localhost does not answer, check the port mapping. On Docker Desktop use the overlay file. |
-| 1:38 to 1:45 | End card | INSTALL.md, Discord | The full guide and troubleshooting are in INSTALL.md. Questions go to Discord. |
+| 0:00 sampai 0:08 | Logo ARTEX dan screenshot konsol | Instal ARTEX dalam tiga perintah | ARTEX bersifat self-hosted dan diinstal dengan Docker Compose. |
+| 0:08 sampai 0:20 | Kartu persyaratan | Docker Desktop atau Docker Engine, Compose v2, buildx. LLM key bersifat opsional pada saat instalasi. | Anda membutuhkan Docker dengan Compose v2 dan buildx. PostgreSQL termasuk dalam stack. |
+| 0:20 sampai 0:38 | Terminal: clone, masuk, salin env | `git clone`, `cd ARTEX`, `cp .env.example .env` | Clone repositori dan buat file environment Anda. |
+| 0:38 sampai 0:48 | Editor terbuka pada `.env`, kursor pada `POSTGRES_PASSWORD` | Atur `POSTGRES_PASSWORD` dan `ARTEX_RUNNER_TOKEN` | Atur password database dan runner token. Tambahkan LLM key di sini atau nanti di UI. |
+| 0:48 sampai 1:05 | Terminal: compose build, compose up, compose ps | `docker compose build artex artex-runner`, `docker compose --profile build-only build artex-worker artex-egress-proxy`, `docker compose up -d`, `docker compose ps` | Build image stack. Perintah kedua membangun image sandbox yang dijalankan runner per task. Tiga container mulai berjalan: ARTEX, runner-nya, dan PostgreSQL. |
+| 1:05 sampai 1:20 | Terminal: grep log, lalu browser di localhost:8787 | `docker compose logs artex \| grep "Setup token"` | Log mencetak setup token sekali pakai. Buka port localhost 8787 dan tempel token itu. |
+| 1:20 sampai 1:28 | Layar setup browser, token palsu, form password | Setup sekali pakai, lalu pilih password konsol Anda | Pilih password konsol dan Anda sudah masuk. |
+| 1:28 sampai 1:38 | Tiga kartu troubleshooting | Tidak bisa dibuka: periksa `docker compose port artex 8787`. Docker Desktop: tambahkan overlay desktop. Versi menunjukkan `dev`: jalankan `./update.sh`. | Jika localhost tidak merespons, periksa mapping port. Pada Docker Desktop, gunakan file overlay. |
+| 1:38 sampai 1:45 | Kartu penutup | INSTALL.md, Discord | Panduan lengkap dan troubleshooting tersedia di INSTALL.md. Pertanyaan diajukan di Discord. |
 
-## Commands to record
+## Perintah yang direkam
 
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
@@ -43,22 +45,22 @@ docker compose logs artex | grep "Setup token"
 # open http://localhost:8787
 ```
 
-Docker Desktop alternative for the troubleshooting card (after the builds above; the overlay only
-swaps the bind mounts for named volumes):
+Alternatif Docker Desktop untuk kartu troubleshooting (setelah build di atas; overlay hanya
+mengganti bind mount dengan named volume):
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-## Caption style
+## Gaya caption
 
-- Commands in monospace, one per line, no wrapping in the middle of a flag.
-- Say "localhost port 8787" instead of reading the URL character by character.
-- Use "one-time setup token", not "password", for the token.
-- No meme captions or hype. The tone is a short, accurate setup demo.
+- Perintah dalam monospace, satu per baris, tanpa pemotongan di tengah flag.
+- Ucapkan "port localhost 8787" daripada membaca URL karakter per karakter.
+- Gunakan "setup token sekali pakai", bukan "password", untuk token tersebut.
+- Tanpa caption meme atau hype. Nadanya adalah demo setup yang singkat dan akurat.
 
-## What not to show
+## Yang tidak boleh ditampilkan
 
-- A real setup token, database password, API key or JWT.
-- Real target names or captured traffic.
-- A terminal history or shell prompt containing a username you do not want published.
+- Setup token, password database, API key, atau JWT yang asli.
+- Nama target asli atau traffic yang tertangkap.
+- Riwayat terminal atau shell prompt yang memuat username yang tidak ingin Anda publikasikan.

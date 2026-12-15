@@ -1,63 +1,69 @@
-# Contributing
+# Berkontribusi
 
 [Deutsch](CONTRIBUTING.de.md)
 
-## First contribution
+## Kontribusi pertama
 
-- **Share feedback.** Check [open issues](https://github.com/BaaRai/ARTEX/issues) for the same problem or proposal and add any new details there. For a new idea, explain what you were trying to do and what would make it easier.
-- **Report a problem.** Include a short reproduction and the relevant environment. For a UI issue, a sanitized screenshot and the browser version can help. Remove credentials, private URLs, and sensitive task data before posting.
-- **Report a security issue.** Do not open a public issue for a vulnerability; follow [SECURITY.md](SECURITY.md) to report it privately.
-- **Send a small change.** A documentation correction or a focused UI improvement is a good place to start. Check [open pull requests](https://github.com/BaaRai/ARTEX/pulls) for overlapping work and refer to the relevant issue in your PR so readers can find the discussion.
+- **Bagikan masukan.** Periksa [issue terbuka](https://github.com/BaaRai/ARTEX/issues) untuk masalah atau usulan yang sama dan tambahkan detail baru di sana. Untuk ide baru, jelaskan apa yang ingin dilakukan dan apa yang akan mempermudahnya.
+- **Laporkan masalah.** Sertakan reproduksi singkat dan lingkungan yang relevan. Untuk masalah UI, screenshot yang sudah dibersihkan dan versi browser dapat membantu. Hapus kredensial, URL privat, dan data tugas yang sensitif sebelum mempostingnya.
+- **Laporkan masalah keamanan.** Jangan buat issue publik untuk kerentanan. Ikuti [SECURITY.md](SECURITY.md) untuk melaporkannya secara privat.
+- **Kirim perubahan kecil.** Koreksi dokumentasi atau peningkatan UI yang terfokus merupakan awal yang baik. Periksa [pull request terbuka](https://github.com/BaaRai/ARTEX/pulls) untuk pekerjaan yang tumpang tindih dan rujuk issue yang relevan di PR agar pembaca dapat menemukan diskusinya.
 
-## Pull requests
+## Pull request
 
-- **At most 7 open pull requests per contributor.** The repository enforces this with GitHub's pull request creation limit, drafts included: when you reach it, close or merge one before opening another. Review is manual, one change at a time, so a larger batch makes the queue unmanageable and slows everyone down, including you. If you have more changes queued, open one issue that lists them and wait for the current ones to be reviewed.
-- **One focused change per PR.** If a change has independent parts, split it into a small number of PRs and say in each description what the other parts depend on.
-- **Keep each PR reviewable.** Split independent parts and say in each description what the other parts depend on. Aim for one coherent change per PR, not an arbitrary line count. A large mechanical change (localization files, documentation, generated code, test fixtures) is fine when a key-parity check, a schema check or a test verifies it; say how you verified it. If a PR is too large to review or audit reliably, it is parked with the `feature` label and we ask you to split it by subsystem. The PR is the unit of review, not the unit of the feature.
-- **Security, concurrency and database changes stay small.** They are reviewed line by line, with an automated audit pass before merge; split early and keep the risky part isolated.
-- **Every PR gets a first answer.** A parked PR stays open; address the split request and ask for review again. Duplicate or superseded PRs are closed with the reason and the number of the PR that replaces them.
-- **First come, first served on overlapping work.** When two or more PRs address the same issue or the same fix, the earliest one gets the first chance. Post the review findings on that PR and give its author time to address them. Merge a later duplicate, or open a maintainer-side replacement, only if the earlier PR is abandoned or cannot be fixed. When you replace it, say so in the closing comment and credit the original author.
-- **Describe the change.** State the problem, the behavior change and what you tested. A pull request with no description is a request for changes.
-- **Provider support stays generic.** Any OpenAI- or Anthropic-compatible endpoint works through a model profile; provider convenience goes in as a neutral preset (name and base URL) or a docs recipe, with no vendor logos, promotional codes, baked vendor endpoints, or vendor-specific environment variables. A new wire format needs a schema migration, a profile save/load test, and a live connection test.
+- **Maksimal 7 pull request terbuka per kontributor.** Repositori menerapkan batas ini melalui batas pembuatan pull request GitHub, termasuk draft: setelah mencapai batas, tutup atau gabungkan satu pull request sebelum membuka yang lain. Peninjauan dilakukan manual, satu perubahan pada satu waktu, sehingga kumpulan perubahan yang lebih besar membuat antrean sulit dikelola dan memperlambat semua orang, termasuk Anda. Jika ada lebih banyak perubahan yang mengantre, buat satu issue yang mencantumkannya dan tunggu pull request saat ini selesai ditinjau.
+- **Satu perubahan terfokus per PR.** Jika suatu perubahan memiliki bagian yang independen, pecah menjadi beberapa PR kecil dan jelaskan dalam deskripsi masing-masing apa yang menjadi ketergantungan bagian lainnya.
+- **Jaga agar setiap PR tetap mudah ditinjau.** Pecah bagian yang independen dan jelaskan dalam deskripsi masing-masing apa yang menjadi ketergantungan bagian lainnya. Targetkan satu perubahan yang koheren per PR, bukan jumlah baris yang sembarang. Perubahan mekanis yang besar (file lokalisasi, dokumentasi, kode hasil generate, fixture pengujian) tidak masalah jika pemeriksaan paritas kunci, pemeriksaan skema, atau pengujian memverifikasinya. Jelaskan cara memverifikasinya. Jika PR terlalu besar untuk ditinjau atau diaudit secara andal, PR tersebut diparkir dengan label `feature` dan Anda diminta memecahnya berdasarkan subsistem. Unit peninjauan adalah PR, bukan fitur.
+- **Perubahan keamanan, konkurensi, dan basis data tetap kecil.** Perubahan tersebut ditinjau baris demi baris, dengan audit otomatis sebelum penggabungan. Pecah sejak awal dan jaga bagian yang berisiko tetap terpisah.
+- **Setiap PR mendapat jawaban pertama.** PR yang diparkir tetap terbuka. Tangani permintaan pemecahan dan minta peninjauan lagi. PR duplikat atau yang sudah tergantikan ditutup beserta alasan dan nomor PR penggantinya.
+- **Yang lebih dulu mengajukan didahulukan untuk pekerjaan yang tumpang tindih.** Jika dua PR atau lebih menangani issue yang sama atau perbaikan yang sama, PR yang paling awal mendapat kesempatan pertama. Tuliskan temuan peninjauan pada PR tersebut dan beri penulisnya waktu untuk menindaklanjuti. Gabungkan duplikat yang lebih baru, atau buat pengganti dari sisi maintainer, hanya jika PR yang lebih awal ditinggalkan atau tidak dapat diperbaiki. Saat menggantikannya, sebutkan hal itu dalam komentar penutup dan cantumkan kredit untuk penulis aslinya.
+- **Jelaskan perubahan.** Sebutkan masalahnya, perubahan perilakunya, dan hal yang telah diuji. Pull request tanpa deskripsi merupakan permintaan perubahan.
+- **Dukungan provider tetap bersifat generik.** Endpoint apa pun yang kompatibel dengan OpenAI atau Anthropic dapat digunakan melalui profil model. Kenyamanan khusus provider dimasukkan sebagai preset netral (nama dan URL dasar) atau resep di dokumentasi, tanpa logo vendor, kode promosi, endpoint vendor yang sudah tertanam, atau variabel lingkungan khusus vendor. Format wire baru memerlukan migrasi skema, pengujian simpan dan muat profil, serta pengujian koneksi langsung.
 
-## Checking the web app
+## Memeriksa aplikasi web
 
-Use Node 22 and run `bash scripts/verify.sh --web-only --keep-going` from the
-repository root. This checks TypeScript and runs every `test:*` script in
-`web/package.json`. The failure summary gives the command to rerun each
-failed check. Omit `--keep-going` to stop at the first failure.
+Gunakan Node 22 dan jalankan `bash scripts/verify.sh --web-only --keep-going` dari
+root repositori. Langkah ini memeriksa TypeScript dan menjalankan setiap
+skrip `test:*` di `web/package.json`. Ringkasan kegagalan mencantumkan
+perintah untuk menjalankan ulang setiap pemeriksaan yang gagal. Hilangkan
+`--keep-going` untuk berhenti pada kegagalan pertama.
 
-Add `--full` for Biome and the static build. Use a checkout with LF line
-endings for Biome and a POSIX shell for the static build. To reproduce a
-clean CI install, run `(cd web && npm ci)` first. The verifier reuses an
-existing `web/node_modules` unless the lockfile is newer.
+Tambahkan `--full` untuk Biome dan build statis. Gunakan checkout dengan
+akhiran baris LF untuk Biome dan shell POSIX untuk build statis. Untuk
+mereproduksi instalasi CI yang bersih, jalankan `(cd web && npm ci)` terlebih
+dahulu. Verifier menggunakan ulang `web/node_modules` yang sudah ada kecuali
+lockfile lebih baru.
 
-For each new `test:*` script, add a matching `npm run test:…` step to the
-`web` job in `.github/workflows/ci.yml`. Run `bash scripts/test-verify.sh`
-to check that the local and CI commands agree without installing dependencies.
+Untuk setiap skrip `test:*` baru, tambahkan langkah `npm run test:…` yang
+sesuai ke job `web` di `.github/workflows/ci.yml`. Jalankan
+`bash scripts/test-verify.sh` untuk memeriksa bahwa perintah lokal dan CI
+sesuai, tanpa memasang dependensi.
 
-## Checking Go dependencies
+## Memeriksa dependensi Go
 
-The main CI job and release builds use the Go version in `go.mod`. Before building, CI and
-`scripts/verify.sh --go-only` run `go mod tidy -diff` to report stale module
-files and `go mod verify` to check the downloaded module cache for changes.
-If the first check shows a diff, run `go mod tidy` with the project's Go version
-and review the changes to `go.mod` and `go.sum` together. If every line of
-`go.sum` shows up as changed in an existing Windows checkout, save it with LF
-line endings and repeat the check.
+Job CI utama dan build rilis menggunakan versi Go di `go.mod`. Sebelum build,
+CI dan `scripts/verify.sh --go-only` menjalankan `go mod tidy -diff` untuk
+melaporkan file modul yang kedaluwarsa dan `go mod verify` untuk memeriksa
+cache modul yang diunduh apakah ada perubahan. Jika pemeriksaan pertama
+menunjukkan diff, jalankan `go mod tidy` dengan versi Go proyek dan tinjau
+perubahan pada `go.mod` dan `go.sum` secara bersamaan. Jika setiap baris
+`go.sum` terlihat berubah dalam checkout Windows yang sudah ada, simpan file
+tersebut dengan akhiran baris LF dan ulangi pemeriksaannya.
 
-## Updating Docker image pins
+## Memperbarui pin image Docker
 
-The Dockerfile and the PostgreSQL service in `docker-compose.yml` use a readable tag followed
-by a digest. Review these pins regularly for upstream security updates. When refreshing a pin,
-run `docker buildx imagetools inspect <image>:<tag>` and use the top-level index digest. Check
-that the index includes `linux/amd64` and `linux/arm64` before proposing the update. Record the
-old and new digests in the PR so reviewers can verify the change.
+Dockerfile dan layanan PostgreSQL di `docker-compose.yml` menggunakan tag
+yang mudah dibaca diikuti digest. Tinjau pin ini secara berkala untuk
+pembaruan keamanan upstream. Saat memperbarui pin, jalankan
+`docker buildx imagetools inspect <image>:<tag>` dan gunakan digest indeks
+tingkat atas. Periksa bahwa indeks mencakup `linux/amd64` dan `linux/arm64`
+sebelum mengusulkan pembaruan. Catat digest lama dan baru di PR agar
+peninjau dapat memverifikasi perubahan.
 
-## Issues
+## Laporan masalah
 
-- One problem per issue. Include the version or commit, what you ran and what you expected.
+- Satu masalah per issue. Sertakan versi atau commit, apa yang dijalankan, dan hasil yang diharapkan.
 
-## Security
+## Keamanan
 
-- Do not open a public issue for a vulnerability in ARTEX itself. Follow the [private reporting instructions](SECURITY.md#reporting-a-vulnerability).
+- Jangan buat issue publik untuk kerentanan pada ARTEX sendiri. Ikuti [instruksi pelaporan privat](SECURITY.md#reporting-a-vulnerability).

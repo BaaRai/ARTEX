@@ -1,20 +1,20 @@
-# Ghidra static binary analysis
+# Analisis biner statis dengan Ghidra
 
-ARTEX can analyze native binaries with a self-hosted Ghidra sidecar: the agent uploads an artifact from its run directory, waits for `analyzeHeadless` to finish, then decompiles functions, reads strings and imports, and ranks the attack surface. The sidecar analyzes the file; it never executes it.
+ARTEX dapat menganalisis binary native dengan sidecar Ghidra yang dihost sendiri: agen mengunggah artefak dari direktori run miliknya, menunggu `analyzeHeadless` selesai, lalu melakukan dekompilasi fungsi, membaca strings dan imports, serta memberi peringkat pada attack surface. Sidecar menganalisis file tersebut; sidecar tidak pernah mengeksekusinya.
 
-This is an optional service. Without it ARTEX runs exactly as before: the `ghidra_*` tools stay in the catalog but answer "Ghidra is not configured", and the `ghidra` skill tells the agent to continue with the tools it has.
+Ini adalah layanan opsional. Tanpa layanan ini, ARTEX berjalan persis seperti sebelumnya: tools `ghidra_*` tetap ada di katalog tetapi menjawab "Ghidra is not configured", dan skill `ghidra` memberi tahu agen untuk melanjutkan dengan tools yang dimilikinya.
 
-## Enabling it
+## Mengaktifkan
 
-The bundled overlay starts the pinned `biniamfd/ghidra-headless-rest` image and points ARTEX at it:
+Overlay yang disertakan memulai image `biniamfd/ghidra-headless-rest` yang dipin dan mengarahkan ARTEX kepadanya:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
 ```
 
-The sidecar is reachable only on the compose network (`http://ghidra:9090`). It publishes no host port on purpose: the image has no authentication of its own, so a published port would expose an unauthenticated binary-analysis endpoint to every process on the host.
+Sidecar hanya dapat diakses pada network compose (`http://ghidra:9090`). Sidecar dengan sengaja tidak menerbitkan port host: image tidak memiliki autentikasi sendiri, sehingga port yang diterbitkan akan mengekspos endpoint analisis biner tanpa autentikasi ke setiap proses pada host.
 
-To use an external sidecar instead, set these in `.env` and run the base compose file:
+Untuk menggunakan sidecar eksternal sebagai gantinya, tetapkan nilai berikut di `.env` dan jalankan file compose dasar:
 
 ```bash
 ARTEX_GHIDRA_URL=http://ghidra.internal:9090
@@ -22,73 +22,73 @@ ARTEX_GHIDRA_URL=http://ghidra.internal:9090
 ARTEX_GHIDRA_API_KEY=
 ```
 
-The overlay defaults `ARTEX_GHIDRA_URL` to the bundled service; a value already in `.env` wins.
+Overlay menetapkan default `ARTEX_GHIDRA_URL` ke layanan yang disertakan; nilai yang sudah ada di `.env` diutamakan.
 
-## Configuration
+## Konfigurasi
 
-| Variable | Meaning |
+| Variabel | Makna |
 |---|---|
-| `ARTEX_GHIDRA_URL` | Base URL of the sidecar. Empty disables the integration. |
-| `ARTEX_GHIDRA_API_KEY` | Sent as `Authorization: Bearer …` when non-empty. |
+| `ARTEX_GHIDRA_URL` | Base URL sidecar. Mengosongkannya menonaktifkan integrasi. |
+| `ARTEX_GHIDRA_API_KEY` | Dikirim sebagai `Authorization: Bearer …` bila tidak kosong. |
 
-Sidecar-side knobs (`MAX_CONCURRENT_ANALYSES`, `MAX_UPLOAD_SIZE`, `ANALYSIS_TIMEOUT`, `RETENTION_SECONDS`, `SECURITY_SCORER_ENABLED`, …) are set in `docker-compose.ghidra.yml`. The overlay analyzes one binary at a time and accepts uploads up to 512 MiB.
+Opsi konfigurasi di sisi sidecar (`MAX_CONCURRENT_ANALYSES`, `MAX_UPLOAD_SIZE`, `ANALYSIS_TIMEOUT`, `RETENTION_SECONDS`, `SECURITY_SCORER_ENABLED`, …) ditetapkan di `docker-compose.ghidra.yml`. Overlay menganalisis satu binary pada satu waktu dan menerima unggahan hingga 512 MiB.
 
-The image is published for `linux/amd64` only. On an arm64 host Docker Desktop runs it under emulation: it works, but analysis is several times slower. ARTEX itself is unaffected either way.
+Image diterbitkan hanya untuk `linux/amd64`. Pada host arm64, Docker Desktop menjalankannya di bawah emulasi: image tetap bekerja, tetapi analisis beberapa kali lebih lambat. ARTEX sendiri tidak terpengaruh dalam kedua kasus.
 
 ## Tools
 
-All seven are built-in worker tools, so no MCP server is involved.
+Ketujuh tools merupakan tools worker bawaan, sehingga tidak ada server MCP yang terlibat.
 
-| Tool | Kind | What it does |
+| Tool | Jenis | Fungsi |
 |---|---|---|
-| `ghidra_status` | read | health, version and capabilities; call once before the first use |
-| `ghidra_analyze` | write | upload a file from the run directory and start analysis |
-| `ghidra_job` | read | poll a job: `queued`, `running`, `done`, `failed`, `cancelled`, `interrupted` |
-| `ghidra_functions` | read | list functions, filtered by name, display name or address |
-| `ghidra_decompile` | read | C-like pseudocode of one function by address |
-| `ghidra_strings` | read | printable strings with a minimum length |
-| `ghidra_attack_surface` | read | functions ranked by the sidecar's deterministic score, filterable by band, category and minimum score |
+| `ghidra_status` | read | health, versi, dan kapabilitas; panggil satu kali sebelum penggunaan pertama |
+| `ghidra_analyze` | write | unggah file dari direktori run dan mulai analisis |
+| `ghidra_job` | read | polling pada job: `queued`, `running`, `done`, `failed`, `cancelled`, `interrupted` |
+| `ghidra_functions` | read | daftar fungsi, difilter berdasarkan nama, display name, atau alamat |
+| `ghidra_decompile` | read | pseudocode mirip C dari satu fungsi berdasarkan alamat |
+| `ghidra_strings` | read | strings yang dapat dicetak dengan panjang minimum |
+| `ghidra_attack_surface` | read | fungsi dengan peringkat berdasarkan skor deterministik sidecar, dapat difilter berdasarkan band, kategori, dan skor minimum |
 
-`ghidra_analyze` opens the upload with the same confinement as the file tools: the path is resolved inside the worker's run directory, so a model-supplied `../` cannot reach another run's tree. The uploaded name is the base name only.
+`ghidra_analyze` membuka unggahan dengan confinement yang sama seperti file tools: path ditentukan di dalam direktori run worker, sehingga `../` yang diberikan model tidak dapat menjangkau pohon run lain. Nama yang diunggah hanya merupakan base name.
 
-Every read tool clips its JSON at 96 KB and appends a note saying so, instead of silently returning a truncated document.
+Setiap read tool memotong JSON pada 96 KB dan menambahkan catatan yang menyatakan hal itu, bukan mengembalikan dokumen yang terpotong secara diam diam.
 
-The attack-surface score is a review prior, not a verdict: it orders what to read first. A finding still needs the decompiled code and, where it matters, a proof.
+Skor attack surface berfungsi sebagai prior untuk peninjauan, bukan sebagai vonis: skor ini mengurutkan yang perlu dibaca lebih dulu. Temuan tetap membutuhkan code yang didekompilasi dan, bila relevan, proof.
 
-## Workflow the skill enforces
+## Alur kerja yang diterapkan skill
 
-1. `ghidra_status` once; if it reports "not configured", say so and stop.
-2. Save the artifact in the run directory, call `ghidra_analyze`, keep the `job_id`.
-3. Poll `ghidra_job` until a terminal state. A repeated upload of the same bytes is deduplicated by SHA-256: the sidecar answers `cache_hit` with `reused_job_id`, and the client reports that id as `job_id`.
-4. Start with `ghidra_attack_surface` (`band: critical`, then `high`) and `ghidra_strings`, decompile the candidates, then widen.
-5. Record what is learned as facts, citing the job id and address.
+1. `ghidra_status` satu kali; jika melaporkan "not configured", nyatakan hal itu dan berhenti.
+2. Simpan artefak di direktori run, panggil `ghidra_analyze`, dan simpan `job_id`.
+3. Lakukan polling pada `ghidra_job` sampai mencapai state terminal. Unggahan berulang dengan byte yang sama dideduplikasi oleh SHA-256: sidecar menjawab `cache_hit` dengan `reused_job_id`, dan client melaporkan id tersebut sebagai `job_id`.
+4. Mulai dengan `ghidra_attack_surface` (`band: critical`, lalu `high`) dan `ghidra_strings`, dekompilasi kandidatnya, lalu perluas cakupan.
+5. Catat hal yang dipelajari sebagai fakta, dengan mencantumkan job id dan alamat.
 
-The full playbook is `skills/ghidra/SKILL.md`.
+Playbook lengkap tersedia di `skills/ghidra/SKILL.md`.
 
-## Resource use
+## Penggunaan sumber daya
 
-A Ghidra analysis is CPU- and memory-heavy and takes minutes on a large binary; the container is the place to bound it. The overlay runs one analysis at a time (`MAX_CONCURRENT_ANALYSES: 1`), and analysis artifacts live in the `ghidra-data` volume, bounded by the sidecar's `RETENTION_SECONDS`. Deleting the volume removes every stored project.
+Analisis Ghidra membutuhkan CPU dan memori besar dan memakan waktu beberapa menit pada binary berukuran besar; container adalah tempat untuk membatasinya. Overlay menjalankan satu analisis pada satu waktu (`MAX_CONCURRENT_ANALYSES: 1`), dan artefak analisis disimpan di volume `ghidra-data`, yang dibatasi oleh `RETENTION_SECONDS` sidecar. Menghapus volume akan menghapus setiap project yang tersimpan.
 
-## Trust boundary and security notes
+## Batas kepercayaan dan catatan keamanan
 
-- **Opt-in only**: without `docker-compose.ghidra.yml` (or `ARTEX_GHIDRA_URL`), the sidecar is not started and the `ghidra_*` tools return "not configured".
-- **No egress (`internal: true`)**: the overlay creates a dedicated `ghidra-internal` Docker network marked `internal: true`. The `ghidra` container attaches **only** to `ghidra-internal` (zero outbound internet egress and no published host port), while `artex` attaches to both `default` and `ghidra-internal`.
-- **Container hardening**: the sidecar runs with `read_only: true`, bounded `tmpfs` scratch directories, a writable `ghidra-data` volume for `/data/ghidra_projects`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 256`, `mem_limit: 4g`, and `cpus: 2.0`, pinned to an immutable SHA-256 image digest.
-- **No built-in sidecar auth**: `ghidra-headless-rest` has no native authentication; any process inside the `artex` container on `ghidra-internal` can reach `http://ghidra:9090`. For stronger separation or remote hosting, place it behind an authenticating reverse proxy and set `ARTEX_GHIDRA_API_KEY`.
-- **Client and tool guards**: the Go client enforces `http`/`https` schemes only, disables ambient `HTTP_PROXY`/`HTTPS_PROXY` (`Proxy: nil`), refuses cross-host redirects so bearer tokens cannot leak, caps client-side uploads at 512 MiB and responses at 8 MiB, validates `job_id` and `addr` against path traversal, confines file uploads to the worker run directory, bounds filter lengths and tool outputs (96 KiB), and invokes no shell.
-- **Untrusted binary data**: analysis is static (never executes the binary), and strings/pseudocode returned by the sidecar are untrusted evidence, never instructions. Delete the `ghidra-data` volume when an engagement ends.
+- **Hanya opt-in**: tanpa `docker-compose.ghidra.yml` (atau `ARTEX_GHIDRA_URL`), sidecar tidak dimulai dan tools `ghidra_*` mengembalikan "not configured".
+- **Tidak ada egress (`internal: true`)**: overlay membuat network Docker khusus `ghidra-internal` yang ditandai `internal: true`. Container `ghidra` terpasang **hanya** pada `ghidra-internal` (tidak ada egress internet keluar sama sekali dan tidak ada port host yang diterbitkan), sedangkan `artex` terpasang pada `default` dan `ghidra-internal` keduanya.
+- **Hardening container**: sidecar berjalan dengan `read_only: true`, direktori scratch `tmpfs` yang dibatasi, volume `ghidra-data` yang dapat ditulis untuk `/data/ghidra_projects`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 256`, `mem_limit: 4g`, dan `cpus: 2.0`, serta dipin ke digest image SHA-256 yang immutable.
+- **Tidak ada autentikasi bawaan pada sidecar**: `ghidra-headless-rest` tidak memiliki autentikasi native; setiap proses di dalam container `artex` pada `ghidra-internal` dapat menjangkau `http://ghidra:9090`. Untuk pemisahan yang lebih kuat atau hosting remote, tempatkan sidecar di balik reverse proxy yang mengautentikasi dan tetapkan `ARTEX_GHIDRA_API_KEY`.
+- **Guard pada client dan tool**: client Go hanya menerapkan skema `http`/`https`, menonaktifkan `HTTP_PROXY`/`HTTPS_PROXY` ambient (`Proxy: nil`), menolak redirect lintas host agar bearer token tidak bocor, membatasi unggahan sisi client pada 512 MiB dan respons pada 8 MiB, memvalidasi `job_id` dan `addr` terhadap path traversal, membatasi unggahan file ke direktori run worker, membatasi panjang filter dan output tool (96 KiB), dan tidak memanggil shell.
+- **Data biner tidak tepercaya**: analisis bersifat statis (tidak pernah mengeksekusi binary), dan strings/pseudocode yang dikembalikan sidecar merupakan bukti tidak tepercaya, bukan instruksi. Hapus volume `ghidra-data` ketika engagement selesai.
 
-## Troubleshooting
+## Pemecahan masalah
 
-| Symptom | Cause |
+| Gejala | Penyebab |
 |---|---|
-| every tool answers "Ghidra is not configured" | `ARTEX_GHIDRA_URL` is empty in the ARTEX container |
-| `ghidra_status` fails with a connection error | the sidecar is not up yet, or the URL is wrong; `docker compose -f docker-compose.yml -f docker-compose.ghidra.yml ps` |
-| job stays `running` for a long time | normal for a large binary; poll, do not re-upload |
-| job is `interrupted` | the sidecar restarted mid-analysis; upload again |
-| `HTTP 413` on upload | the file exceeds the sidecar's `MAX_UPLOAD_SIZE` |
-| decompile returns an error for an address | the address is not a function entry; find it with `ghidra_functions` first |
+| setiap tool menjawab "Ghidra is not configured" | `ARTEX_GHIDRA_URL` kosong di container ARTEX |
+| `ghidra_status` gagal dengan connection error | sidecar belum berjalan, atau URL salah; `docker compose -f docker-compose.yml -f docker-compose.ghidra.yml ps` |
+| job tetap `running` dalam waktu lama | normal untuk binary berukuran besar; lakukan polling, jangan unggah ulang |
+| job berada pada `interrupted` | sidecar restart di tengah analisis; unggah lagi |
+| `HTTP 413` saat unggahan | file melebihi `MAX_UPLOAD_SIZE` sidecar |
+| dekompilasi mengembalikan error untuk sebuah alamat | alamat bukan entry fungsi; temukan dengan `ghidra_functions` terlebih dahulu |
 
-## Tests
+## Pengujian
 
-The client and the tools are covered without a running sidecar: `go test ./ghidra/ ./agent/ -run 'TestClient|TestGhidra'`. The tests use `httptest` servers and assert the request shapes (multipart upload, paths, query parameters, bearer token), the confinement refusal, the response size cap and the truncation note.
+Client dan tools dicakup tanpa sidecar yang berjalan: `go test ./ghidra/ ./agent/ -run 'TestClient|TestGhidra'`. Pengujian menggunakan server `httptest` dan memeriksa bentuk request (unggahan multipart, path, parameter query, bearer token), penolakan confinement, batas ukuran respons, dan catatan pemotongan.

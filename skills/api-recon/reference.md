@@ -1,28 +1,28 @@
-# api-recon — reference manual
+# api-recon: manual referensi
 
-Grep recipes, `config.json` templates, and troubleshooting. All greps run against the `js/` directory. For single-line bundles, run `js-beautify` or `sed 's/}/}\n/g'` first; a raw grep with a context window is usually enough.
+Resep grep, template `config.json`, dan pemecahan masalah. Semua grep dijalankan terhadap direktori `js/`. Untuk bundle satu baris, jalankan `js-beautify` atau `sed 's/}/}\n/g'` terlebih dahulu; grep mentah dengan jendela konteks biasanya sudah cukup.
 
-## Script notes
+## Catatan script
 
-Every file in `scripts/` is a **reference template** and must be adapted to the target site before running. Typical changes:
+Setiap file di `scripts/` adalah **template referensi** dan harus disesuaikan dengan situs target sebelum dijalankan. Perubahan yang umum:
 
-| Script | Common adjustments |
+| Script | Penyesuaian yang umum |
 |---|---|
-| `harvest_static.py` | endpoint regex, webpack/Vite manifest parsing, micro-frontend publicPath, retries/concurrency |
-| `runtime_harvest.js` | neutralize field names and success values, stub matching rules and body structure, routes source, WS recording, `waitUntil`/`routeTimeout`/`proxy` |
-| `preload.js` | `loginPathRe`, L1 stubs, `neutralize.fields`, `apiPattern`, whether to enable L3, `recordDetail`, `observe.*`, `neutralizeVueRouter` |
-| `spider_mpa.py` | `--exclude` destructive links, cookie, depth/max, same-domain filtering |
-| `extract_route_map.py` | `routeMap` / `routeLink` regex, KEY naming pattern |
-| `build_perm_tree.py` | `userRouteAuth` parsing, `ROOTS`/`PREFIX_PARENT` hierarchy heuristics, stub outer field names |
-| `config.json` | single entry point for all the site-specific parameters above |
+| `harvest_static.py` | regex endpoint, parsing manifest webpack/Vite, publicPath micro-frontend, retry/konkurensi |
+| `runtime_harvest.js` | netralkan nama field dan nilai success, aturan pencocokan stub dan struktur body, sumber routes, perekaman WS, `waitUntil`/`routeTimeout`/`proxy` |
+| `preload.js` | `loginPathRe`, stub L1, `neutralize.fields`, `apiPattern`, apakah L3 diaktifkan, `recordDetail`, `observe.*`, `neutralizeVueRouter` |
+| `spider_mpa.py` | tautan destruktif dengan `--exclude`, cookie, depth/max, penyaringan same-domain |
+| `extract_route_map.py` | regex `routeMap` / `routeLink`, pola penamaan KEY |
+| `build_perm_tree.py` | parsing `userRouteAuth`, heuristik hierarki `ROOTS`/`PREFIX_PARENT`, nama field luar stub |
+| `config.json` | satu titik masuk untuk semua parameter khusus situs di atas |
 
-Put adjusted files in the task working directory (e.g. `recon/`) and note the concrete changes relative to the reference scripts in the report.
+Letakkan file yang sudah disesuaikan di direktori kerja tugas (misalnya `recon/`) dan catat perubahan konkret dibandingkan script referensi dalam laporan.
 
 ---
 
-## A. Reverse-engineering the three gates
+## A. Merekayasa balik tiga gerbang
 
-### A1. Render gate — "how does the app decide you are logged in?"
+### A1. Gerbang render: "bagaimana aplikasi memutuskan Anda sudah login?"
 
 ```bash
 grep -rhoaE '.{0,40}(isLogin|isAuthenticated|loggedIn|hasLogin|requireAuth)\b.{0,80}' js | head
@@ -32,19 +32,19 @@ grep -rhoaE '(Cookies?|cookie)\.(get|load)\("[^"]+"\)' js | sort -u
 grep -rhoaE '\batob\(|JSON\.parse\(|jwt|decode' js | head
 ```
 
-Find the chain `isLogin = f(getUser())` → `getUser = decode(storage.read(KEY))`, then pin down the **storage key**, **container** (Cookie vs localStorage), and **encoding**:
+Temukan rantai `isLogin = f(getUser())` → `getUser = decode(storage.read(KEY))`, lalu pastikan **kunci storage**, **container** (Cookie vs localStorage), dan **encoding**:
 
-| Encoding | How to forge it in config |
+| Encoding | Cara memalsukannya di config |
 |---|---|
-| Plaintext string / `"1"` / token | `"value": "anything-truthy"` |
+| String plaintext / `"1"` / token | `"value": "anything-truthy"` |
 | `JSON.parse(x)` | `"value": "json:{\"id\":1,\"username\":\"admin\"}"` |
 | `JSON.parse(atob(x))` | `"value": "b64json:{\"id\":1,\"username\":\"admin\"}"` |
-| JWT | An unsigned/`alg:none` JWT, or one signed with the key found in the bundle |
-| Encrypted (SM2/AES/RSA) | Find the hardcoded key; forgeable when the render gate only needs a decodable blob; otherwise fall back to static |
+| JWT | JWT tanpa tanda tangan/`alg:none`, atau JWT yang ditandatangani dengan kunci yang ditemukan di bundle |
+| Terenkripsi (SM2/AES/RSA) | Temukan kunci hardcoded; dapat dipalsukan saat gerbang render hanya membutuhkan blob yang dapat didekode; jika tidak, gunakan fallback statis |
 
-→ write into `cookies` / `localStorage`.
+→ tulis ke `cookies` / `localStorage`.
 
-### A2. Interceptor gate — "what triggers a redirect to /login?"
+### A2. Gerbang interceptor: "apa yang memicu redirect ke /login?"
 
 ```bash
 grep -rhoaE '.{0,60}(interceptors\.response|axios|request\.use).{0,120}' js | head
@@ -53,15 +53,15 @@ grep -rhoaE '.{0,40}(not logged in|please log in again|login has expired|unautho
 grep -rhoaE '.{0,30}(location\.href|router\.(push|replace)|navigate)\([^)]*login[^)]*\)' js | head
 ```
 
-Pin down the **field name**, the **success value** (usually `0` or `200`), and the **failure value that triggers the redirect**. Verify with a junk session:
+Pastikan **nama field**, **nilai success** (biasanya `0` atau `200`), dan **nilai kegagalan yang memicu redirect**. Verifikasi dengan sesi dummy:
 
 ```bash
 curl -sk -X POST -H 'Cookie: <fakekey>=junk' https://target/api/<protected> -d '{}' -H 'Content-Type: application/json'
 ```
 
-→ write into `neutralize.fields` + `neutralize.success`.
+→ tulis ke `neutralize.fields` + `neutralize.success`.
 
-### A3. Content gate — "where do menus/permissions come from?"
+### A3. Gerbang konten: "dari mana menu/permission berasal?"
 
 ```bash
 grep -rhoaE '"/api[^"]*(permission|perm|role|menu|acl|resource|nav)[^"]*"' js | sort -u
@@ -70,24 +70,24 @@ grep -rhoaE 'userRouteAuth|getResultTree|routeMap|routeLink|hasPermission|checkA
 grep -rhoaE '([A-Z_][A-Z0-9_]*):\{name:"[^"]*",link:"/[^"]+"\}' js | head
 ```
 
-**Two layers of data** (typical enterprise backends):
+**Dua lapis data** (backend enterprise pada umumnya):
 
-| API | Typical payload | Consumer |
+| API | Payload pada umumnya | Konsumen |
 |---|---|---|
-| `.../role_permissions` | `{ permissions: string[], role_type }` | Route guards, button-level ACL |
-| `.../permissions/all` | `tree[{ code, position, children }]` | Sidebar menu rendering |
-| `userRouteAuth` in the bundle | `{ CODE: { url, name? } }` | code → frontend path |
-| `routeMap` in the bundle | `{ KEY: { name, link } }` | Alias resolution (webpack `o.DASHBOARD`) |
+| `.../role_permissions` | `{ permissions: string[], role_type }` | Route guard, ACL tingkat tombol |
+| `.../permissions/all` | `tree[{ code, position, children }]` | Render menu sidebar |
+| `userRouteAuth` di bundle | `{ CODE: { url, name? } }` | kode → path frontend |
+| `routeMap` di bundle | `{ KEY: { name, link } }` | Resolusi alias (webpack `o.DASHBOARD`) |
 
-Read the consumer code to confirm how `getResultTree(tree, permissions)` filters and which field `v-if` / `hasAuth(code)` checks.
+Baca kode konsumen untuk memastikan cara `getResultTree(tree, permissions)` menyaring dan field mana yang diperiksa `v-if` / `hasAuth(code)`.
 
-**Manual forge** (small sites): build a permissive payload → `stubs`.
+**Pemalsuan manual** (situs kecil): buat payload permisif → `stubs`.
 
-**Full permission-tree restoration** (large sites where the sidebar/submodules stay blank): see **section I**.
+**Pemulihan pohon permission penuh** (situs besar saat sidebar/submodul tetap kosong): lihat **bagian I**.
 
 ---
 
-## B. config.json template
+## B. Template config.json
 
 ```json
 {
@@ -150,18 +150,18 @@ Read the consumer code to confirm how `getResultTree(tree, permissions)` filters
 }
 ```
 
-Field notes:
+Catatan field:
 - `runtimeMode`: `depth` (Puppeteer), `coverage` (browser MCP), `both`
-- `cookies[].value` prefixes: `b64json:` → base64(JSON); `json:` → raw JSON; no prefix → literal
-- `forward: true` forwards real requests and rewrites the code fields; `false` means fully offline stubs
-- `mockTier`: which tiers the preload enables in coverage mode, e.g. `L1+L2`, `L1+L2+L3`
-- `routes` comes from `routes.txt`; after forging menus the harness appends `<a href>` automatically
-- `captureResponses` / `recordWs` only take effect in depth mode
-- `waitUntil`: use `domcontentloaded` for large SPAs to avoid hanging on `networkidle2`
-- `routeTimeout`: per-route `page.goto` timeout (milliseconds)
-- `proxy`: Puppeteer `--proxy-server`; you can also set `HTTP_PROXY` / `HTTPS_PROXY`
+- `cookies[].value` awalan: `b64json:` → base64(JSON); `json:` → JSON mentah; tanpa awalan → literal
+- `forward: true` meneruskan request asli dan menulis ulang field code; `false` berarti stub sepenuhnya offline
+- `mockTier`: tier yang diaktifkan preload dalam mode coverage, misalnya `L1+L2`, `L1+L2+L3`
+- `routes` berasal dari `routes.txt`; setelah menu dipalsukan, harness menambahkan `<a href>` secara otomatis
+- `captureResponses` / `recordWs` hanya berlaku dalam mode depth
+- `waitUntil`: gunakan `domcontentloaded` untuk SPA besar agar tidak macet di `networkidle2`
+- `routeTimeout`: timeout `page.goto` per route (milidetik)
+- `proxy`: Puppeteer `--proxy-server`; `HTTP_PROXY` / `HTTPS_PROXY` juga dapat diatur
 
-### B1. Dual stub template (role_permissions + permissions/all)
+### B1. Template stub ganda (role_permissions + permissions/all)
 
 ```json
 "stubs": [
@@ -193,13 +193,13 @@ Field notes:
 ]
 ```
 
-The outer field names (`response_code` / `code` / `data`) must match the A2 interceptor gate; `permissions` must cover every leaf code in the tree.
+Nama field luar (`response_code` / `code` / `data`) harus cocok dengan gerbang interceptor A2; `permissions` harus mencakup setiap kode leaf dalam pohon.
 
 ---
 
-## C. coverage mode: preload configuration
+## C. Mode coverage: konfigurasi preload
 
-Edit the `CONFIG` object at the top of `scripts/preload.js`, or replace it before CDP injection:
+Ubah objek `CONFIG` di bagian atas `scripts/preload.js`, atau ganti sebelum injeksi CDP:
 
 ```javascript
 const CONFIG = {
@@ -216,9 +216,9 @@ const CONFIG = {
 };
 ```
 
-Verify: `window.__API_RECON_PRELOAD__ === true` and the pathname is stable.
+Verifikasi: `window.__API_RECON_PRELOAD__ === true` dan pathname tetap stabil.
 
-Export the recorded results:
+Ekspor hasil rekaman:
 
 ```javascript
 JSON.stringify({
@@ -231,27 +231,27 @@ JSON.stringify({
 
 ---
 
-## D. preload / runtime hook capabilities
+## D. Kemampuan hook preload / runtime
 
-Browser hook capabilities built into preload (coverage) and runtime_harvest (depth), and their coverage:
+Kemampuan hook browser yang dibangun ke preload (coverage) dan runtime_harvest (depth), beserta cakupannya:
 
-| Hook capability | Value for API discovery | Coverage |
+| Kemampuan hook | Nilai untuk penemuan API | Cakupan |
 |---|---|---|
-| Hook fetch / XHR.open | Record request URL/method | ✅ `recordDetail` + `__API_RECON_LOG__` |
-| Hook XHR.setRequestHeader | Discover headers such as Authorization | ✅ `observe.xhrHeaders` |
-| Hook localStorage/cookie reads | Confirm session key names | ⚠️ optional `observe.storageReads/cookieReads` |
-| Vue route capture | Fill in frontendRoutes | ✅ `__API_RECON_ROUTES__` (already-loaded routes) |
-| Vue route-guard neutralization / login-redirect blocking | Pry modules open to trigger APIs | ✅ `neutralizeVueRouter` + native redirect neutralization |
-| React route capture | Fill in routes | ⚠️ static + clicks; no dedicated hook |
-| Navigation blocking (login path) | Stay on page for analysis | ⚠️ blocks only the login path so business navigation is unaffected |
-| Hook crypto libraries (CryptoJS/SM etc.) | Encrypted parameters → plaintext API body | ❌ requires manually hooking the crypto function's inputs; write conclusions to config |
-| Anti-debugging bypass | Otherwise runtime records no APIs | ❌ must be handled manually; static still works |
+| Hook fetch / XHR.open | Merekam URL/method request | ✅ `recordDetail` + `__API_RECON_LOG__` |
+| Hook XHR.setRequestHeader | Menemukan header seperti Authorization | ✅ `observe.xhrHeaders` |
+| Hook pembacaan localStorage/cookie | Memastikan nama kunci sesi | ⚠️ opsional `observe.storageReads/cookieReads` |
+| Penangkapan route Vue | Mengisi frontendRoutes | ✅ `__API_RECON_ROUTES__` (route yang sudah dimuat) |
+| Netralisasi Vue route-guard / pemblokiran redirect login | Membuka modul untuk memicu API | ✅ `neutralizeVueRouter` + netralisasi redirect native |
+| Penangkapan route React | Mengisi routes | ⚠️ statis + klik; tanpa hook khusus |
+| Pemblokiran navigasi (path login) | Tetap di halaman untuk analisis | ⚠️ hanya memblokir path login sehingga navigasi bisnis tidak terpengaruh |
+| Hook pustaka crypto (CryptoJS/SM dll.) | Parameter terenkripsi → body API plaintext | ❌ membutuhkan hook manual pada input fungsi crypto; tulis kesimpulan ke config |
+| Bypass anti-debugging | Jika tidak, runtime tidak merekam API apa pun | ❌ harus ditangani manual; statis tetap berfungsi |
 
 ---
 
-## E. Endpoint extraction regexes (when static yields too little)
+## E. Regex ekstraksi endpoint (saat hasil statis terlalu sedikit)
 
-Loosen `extract_endpoints` in `harvest_static.py`, or do it by hand:
+Longgarkan `extract_endpoints` di `harvest_static.py`, atau lakukan manual:
 
 ```bash
 grep -rhoaE '"/[a-z][A-Za-z0-9_/\-]{3,}"' js | sort -u
@@ -260,60 +260,60 @@ grep -rhoaE '/api/[a-zA-Z0-9_./-]+' js | sort -u
 
 ---
 
-## F. Troubleshooting
+## F. Pemecahan masalah
 
-| Symptom | Cause → fix |
+| Gejala | Penyebab → perbaikan |
 |---|---|
-| Few static APIs | Endpoint dialect mismatch → loosen the regex (section D) |
-| Chunk count ≪ manifest | CSS-only or undeployed chunks; 404s already retried |
-| runtime still shows the login page | Render gate is wrong → recheck A1: key name, container, encoding, domain |
-| Inside the shell but modules blank | Content gate → forge menus (A3); the `routes` paths may be wrong |
-| Only bootstrap/locale per route | Incomplete permission codes → section I permission-tree restoration; check the `role_permissions` + `permissions/all` dual stub |
-| Sidebar has items but subpages blank | The tree misses intermediate nodes, or codes disagree with `userRouteAuth` |
-| Every API redirects to login | Interceptor gate → confirm `neutralize`; nested fields need extended walk logic |
-| Zero WS frames | Subscribes only after user interaction; lengthen `perRouteMs` |
-| Empty response bodies | Real responses exist only with `forward: true` |
-| Chromium missing | Install chromium or set `config.chromium` / `CHROMIUM` |
-| Many mocks but still bounces to login | Hooks too late or missing the `location.href` setter → document-start + preload |
-| Lists all empty | L3 empty arrays are normal; keep clicking tabs/settings/details |
-| Mistaking Redux actions for routes | Filter internal paths containing get/set/change/clear/toggle/upload |
-| Vue still redirects to login | preload is not document-start → change the injection timing; or clear guards manually when `neutralizeVueRouter: false` |
-| URLs in responses but not in the log | Enable `extractUrlsFromResponse`; or extract manually from `__API_RECON_DETAIL__` |
-| Unknown Authorization header name | Enable `observe.xhrHeaders` or inspect request headers in DevTools |
-| runtime extremely slow / times out | Switch to `waitUntil: domcontentloaded`; lower `routeTimeout`; do not use `networkidle2` |
-| Proxy connection failed | Check `proxy` / env vars; Puppeteer and curl must use the same proxy port |
+| Sedikit API statis | Dialek endpoint tidak cocok → longgarkan regex (bagian D) |
+| Jumlah chunk ≪ manifest | Chunk hanya CSS atau belum deployed; 404 sudah di-retry |
+| runtime masih menampilkan halaman login | Gerbang render salah → periksa ulang A1: nama kunci, container, encoding, domain |
+| Di dalam shell tetapi modul kosong | Gerbang konten → palsukan menu (A3); path `routes` mungkin salah |
+| Hanya bootstrap/locale per route | Kode permission tidak lengkap → pemulihan pohon permission bagian I; periksa stub ganda `role_permissions` + `permissions/all` |
+| Sidebar memiliki item tetapi subhalaman kosong | Pohon melewatkan node perantara, atau kode tidak cocok dengan `userRouteAuth` |
+| Setiap API redirect ke login | Gerbang interceptor → pastikan `neutralize`; field bersarang membutuhkan penelusuran yang diperluas |
+| Tidak ada frame WS | Berlangganan hanya setelah interaksi pengguna; perpanjang `perRouteMs` |
+| Body respons kosong | Respons asli hanya ada dengan `forward: true` |
+| Chromium tidak ditemukan | Install chromium atau atur `config.chromium` / `CHROMIUM` |
+| Mock banyak tetapi tetap kembali ke login | Hook terlalu lambat atau setter `location.href` tidak terpasang → document-start + preload |
+| Semua daftar kosong | Array kosong L3 normal; terus klik tab/pengaturan/detail |
+| Salah mengira action Redux sebagai route | Saring path internal yang mengandung get/set/change/clear/toggle/upload |
+| Vue masih redirect ke login | preload bukan document-start → ubah timing injeksi; atau bersihkan guard secara manual saat `neutralizeVueRouter: false` |
+| URL ada di respons tetapi tidak di log | Aktifkan `extractUrlsFromResponse`; atau ekstrak manual dari `__API_RECON_DETAIL__` |
+| Nama header Authorization tidak diketahui | Aktifkan `observe.xhrHeaders` atau periksa header request di DevTools |
+| runtime sangat lambat / timeout | Beralih ke `waitUntil: domcontentloaded`; turunkan `routeTimeout`; jangan gunakan `networkidle2` |
+| Koneksi proxy gagal | Periksa `proxy` / variabel env; Puppeteer dan curl harus menggunakan port proxy yang sama |
 
 ---
 
-## G. Hardened targets
+## G. Target yang diperkeras
 
-When the server validates sessions step by step (signed cookies that cannot be forged, server-rendered menus that cannot be stubbed), runtime gets stuck at the shell. Expected behavior:
+Saat server memvalidasi sesi selangkah demi selangkah (cookie bertanda tangan yang tidak dapat dipalsukan, menu hasil render server yang tidak dapat di-stub), runtime macet di shell. Perilaku yang diharapkan:
 
-- **Static is enough for endpoint enumeration** — module paths are in the code
-- If authorization allows, run the same harness with a **real session**: `forward: true`, no neutralize needed, capturing real methods/params/responses
-
----
-
-## H. Single-task checklist
-
-1. Confirm the authorized scope
-2. **Read** `scripts/harvest_static.py` → adjust for the target → run → review `api_static.txt`, `routes.txt`
-3. **Phase 1b**: path anchor window expansion + binding layer → `param_candidates.json` (section J)
-4. Reverse-engineer A1/A2/A3 → write a site-specific `config.json`
-5. **Read and adjust** `runtime_harvest.js` / `preload.js` before executing
-6. `runtimeMode=depth`: `npm ci --ignore-scripts` (installs the versions in `package-lock.json`) → run the adjusted harvest script
-7. `runtimeMode=coverage/both`: inject the adjusted preload at document-start → browser MCP dynamic enumeration + **parameter trigger matrix**
-8. Modules do not render → **section I permission-tree restoration** → patch stubs → rerun
-9. Multi-sample parameter diff + error-driven inference → `params_merged.json`
-10. Merge → `site_map.json` + `api_merged.txt`, honestly noting coverage, gaps, and script changes
+- **Statis sudah cukup untuk enumerasi endpoint**: path modul ada di kode
+- Jika otorisasi mengizinkan, jalankan harness yang sama dengan **sesi asli**: `forward: true`, tanpa neutralize, sambil menangkap method/parameter/respons asli
 
 ---
 
-## I. Permission-tree restoration (Phase 4 deep dive)
+## H. Daftar periksa tugas tunggal
 
-Use when forging a simple `menus: [{ path, show: true }]` does not work and submodules still do not mount.
+1. Konfirmasi ruang lingkup yang diizinkan
+2. **Baca** `scripts/harvest_static.py` → sesuaikan untuk target → jalankan → tinjau `api_static.txt`, `routes.txt`
+3. **Phase 1b**: perluasan jendela anchor path + lapisan binding → `param_candidates.json` (bagian J)
+4. Rekayasa balik A1/A2/A3 → tulis `config.json` khusus situs
+5. **Baca dan sesuaikan** `runtime_harvest.js` / `preload.js` sebelum menjalankan
+6. `runtimeMode=depth`: `npm ci --ignore-scripts` (menginstal versi dalam `package-lock.json`) → jalankan script harvest yang sudah disesuaikan
+7. `runtimeMode=coverage/both`: suntikkan preload yang sudah disesuaikan di document-start → enumerasi dinamis browser MCP + **matriks pemicu parameter**
+8. Modul tidak ter-render → **pemulihan pohon permission bagian I** → patch stub → jalankan ulang
+9. Diff parameter multi-sampel + inferensi berbasis error → `params_merged.json`
+10. Gabungkan → `site_map.json` + `api_merged.txt`, dengan catatan jujur soal cakupan, celah, dan perubahan script
 
-### I1. Locate the auth module
+---
+
+## I. Pemulihan pohon permission (penyelaman mendalam Phase 4)
+
+Gunakan saat memalsukan `menus: [{ path, show: true }]` sederhana tidak berhasil dan submodul tetap tidak ter-mount.
+
+### I1. Temukan modul auth
 
 ```bash
 grep -l 'userRouteAuth' js/*.js
@@ -321,40 +321,40 @@ grep -l 'routeMap\|routeLink' js/*.js
 grep -rhoaE 'getResultTree|role_permissions|permissions/all' js | head
 ```
 
-Record: **permission API paths**, **response field names**, **consuming chunk file names**.
+Catat: **path API permission**, **nama field respons**, **nama file chunk konsumen**.
 
-### I2. Extract the routeMap
+### I2. Ekstrak routeMap
 
 ```bash
 python3 scripts/extract_route_map.py recon/js recon/
 # produces recon/route_map.json
 ```
 
-If `[!] no routeMap pattern found`: loosen the regex in `extract_route_map.py`, or grep by hand:
+Jika `[!] no routeMap pattern found`: longgarkan regex di `extract_route_map.py`, atau grep manual:
 
 ```bash
 grep -rhoaE '([A-Z_][A-Z0-9_]*):\{name:"[^"]*",link:"/[^"]+"\}' js | head -20
 ```
 
-### I3. Build the permission tree + stubs
+### I3. Bangun pohon permission + stub
 
 ```bash
 python3 scripts/build_perm_tree.py recon/js recon/ --config recon/config.json
 ```
 
-Script logic:
-1. Parse `userRouteAuth={MONITOR:{url:...},...}` (including webpack aliases like `He=o.DASHBOARD`)
-2. Use `route_map.json` to resolve aliases → real paths
-3. Infer parents from code prefixes (`MONITOR_ALERT` → `MONITOR`)
-4. Output `permissions_tree.json`, `permissions_all_stub.json`, `role_permissions_stub.json`
-5. With `--config`, automatically write `config.json` `stubs` and extend `routes`
+Logika script:
+1. Parse `userRouteAuth={MONITOR:{url:...},...}` (termasuk alias webpack seperti `He=o.DASHBOARD`)
+2. Gunakan `route_map.json` untuk menyelesaikan alias → path asli
+3. Inferensi parent dari awalan kode (`MONITOR_ALERT` → `MONITOR`)
+4. Keluarkan `permissions_tree.json`, `permissions_all_stub.json`, `role_permissions_stub.json`
+5. Dengan `--config`, tulis otomatis `stubs` di `config.json` dan perluas `routes`
 
-**Adjust for the target** (at the top of the script):
-- `DEFAULT_ROOTS`: list of top-level module codes
-- `DEFAULT_PREFIX_PARENT`: `PREFIX_` → parent mapping
-- `DEFAULT_EXTRA_PARENT`: orphan nodes without a prefix relationship
+**Sesuaikan untuk target** (di bagian atas script):
+- `DEFAULT_ROOTS`: daftar kode modul tingkat atas
+- `DEFAULT_PREFIX_PARENT`: pemetaan `PREFIX_` → parent
+- `DEFAULT_EXTRA_PARENT`: node yatim yang tidak memiliki relasi awalan
 
-### I4. Validate stub consistency
+### I4. Validasi konsistensi stub
 
 ```bash
 # the number of permissions should be ≈ the number of userRouteAuth entries
@@ -363,33 +363,33 @@ wc -l recon/perm_codes_all.txt
 python3 -c "import json; m=json.load(open('recon/route_map.json')); r=set(json.load(open('recon/config.json'))['routes']); print('missing', [v['link'] for v in m.values() if v['link'] not in r])"
 ```
 
-### I5. Rerun runtime and compare
+### I5. Jalankan ulang runtime dan bandingkan
 
 ```bash
 node recon/runtime_harvest.js recon/config.json
 # compare runtime_api.json entry counts before/after forging; check whether module APIs such as /attack and /asset appear
 ```
 
-| Before forging | After forging (success) |
+| Sebelum pemalsuan | Setelah pemalsuan (berhasil) |
 |---|---|
-| The same 3–5 bootstrap calls per route | Different routes trigger different module APIs |
-| Only `/api/locale/language` | `/api/web/...` module endpoints appear |
-| Single-digit routes in `routes.txt` | `routes` 80–110+ from route_map |
+| Panggilan bootstrap 3-5 yang sama per route | Route berbeda memicu API modul yang berbeda |
+| Hanya `/api/locale/language` | Endpoint modul `/api/web/...` muncul |
+| Route satu digit dalam `routes.txt` | `routes` 80-110+ dari route_map |
 
-### I6. If it still fails
+### I6. Jika masih gagal
 
-- **coverage mode**: click the sidebar + tabs; permission gating may only be requested after interaction
-- **stub fields**: compare the real API (curl + real session) with the stub's nesting
-- **extra guards**: grep button-level checks such as `hasPermission|checkRole|func.` and extend `role_permissions.permissions`
-- **static fallback**: module API paths are still in `api_static.txt`, runtime only adds METHOD/body; parameters stay in `param_candidates.json` + recorded samples
+- **mode coverage**: klik sidebar + tab; gating permission mungkin baru diminta setelah interaksi
+- **field stub**: bandingkan API asli (curl + sesi asli) dengan nesting stub
+- **guard tambahan**: grep pemeriksaan tingkat tombol seperti `hasPermission|checkRole|func.` dan perluas `role_permissions.permissions`
+- **fallback statis**: path API modul tetap ada di `api_static.txt`; runtime hanya menambahkan METHOD/body; parameter tetap di `param_candidates.json` + sampel hasil rekaman
 
 ---
 
-## J. Parameter reverse engineering (Phase 1b / 5b / 5c)
+## J. Rekayasa balik parameter (Phase 1b / 5b / 5c)
 
-**A methodology, not a universal script.** Regexes for paths; anchor window expansion + UI binding chains + multi-sample diff + error-driven inference for parameters.
+**Sebuah metodologi, bukan script universal.** Regex untuk path; perluasan jendela anchor + rantai binding UI + diff multi-sampel + inferensi berbasis error untuk parameter.
 
-### J1. Anchor window expansion — find the payload-assembly object from a path
+### J1. Perluasan jendela anchor: temukan objek perakitan payload dari sebuah path
 
 ```bash
 # anchor on a path known from Phase 1
@@ -399,7 +399,7 @@ grep -rhoaE '(params|data|body|payload)\s*:\s*\{' js | head
 grep -rhoaE '(get|post|put|delete|patch)\([^,]+,\s*\{' js | head
 ```
 
-### J2. Wrapper layers and transport shapes
+### J2. Lapisan wrapper dan bentuk transport
 
 ```bash
 # axios / unified request
@@ -418,7 +418,7 @@ grep -rhoaE 'path:\s*"/[^"]*:[^"]+"' js | head
 grep -rhoaE 'useParams|route\.params|\$route\.params' js | head
 ```
 
-### J3. Validation gate — required / format / enum
+### J3. Gerbang validasi: required / format / enum
 
 ```bash
 grep -rhoaE '(required|message|pattern|enum|validator)\s*:' js | head
@@ -427,74 +427,74 @@ grep -rhoaE 'rules\s*:\s*\[|name:\s*["\'][a-zA-Z_]+["\']' js | head
 grep -rhoaE 'label.*value|options\s*:\s*\[' js | head
 ```
 
-### J4. Binding layer — form → API
+### J4. Lapisan binding: form → API
 
 ```bash
 grep -rhoaE 'onFinish|handleSubmit|getFieldsValue|validateFields' js | head
 grep -rhoaE '(pick|omit|transform|dayjs|moment)\(' js | head
 ```
 
-Filling the gaps at runtime: DevTools → Network → request → **Initiator** (call stack), walk up from `fetch`/`send` to the payload-assembly function.
+Mengisi celah saat runtime: DevTools → Network → request → **Initiator** (call stack), telusuri naik dari `fetch`/`send` ke fungsi perakitan payload.
 
-### J5. Encrypted parameters
+### J5. Parameter terenkripsi
 
 ```bash
 grep -rhoaE 'encrypt|decrypt|sign|CryptoJS|sm2|sm3|sm4|RSA|AES' js | head
 ```
 
-**Do not guess fields from ciphertext** — hook the crypto function's **inputs** and record the plaintext payload before encryption; write conclusions to `config.json` / `param_candidates.json`.
+**Jangan menebak field dari ciphertext**: hook **input** fungsi crypto dan rekam payload plaintext sebelum enkripsi; tulis kesimpulan ke `config.json` / `param_candidates.json`.
 
-### J6. Parameter trigger matrix (mandatory in Phase 3)
+### J6. Matriks pemicu parameter (wajib di Phase 3)
 
-Record once per operation per module and diff the request body/query:
+Rekam sekali per operasi per modul dan diff body/query request:
 
-| Operation | Watch for |
+| Operasi | Yang perlu diperhatikan |
 |---|---|
-| List first screen | Pagination defaults |
-| Search | keyword, filters |
-| Advanced filter | optional fields |
-| Create/edit | the full entity |
-| Bulk/export | `ids[]`, `exportType` |
-| Sort/paginate | `sortField`, `order` |
+| Layar pertama daftar | Pagination default |
+| Pencarian | keyword, filter |
+| Filter lanjutan | field opsional |
+| Buat/edit | entitas lengkap |
+| Massal/export | `ids[]`, `exportType` |
+| Urutkan/paginasi | `sortField`, `order` |
 
-Produces `param_samples.json`: `[{ "path", "method", "action": "search", "body", "query", "headers" }]`
+Menghasilkan `param_samples.json`: `[{ "path", "method", "action": "search", "body", "query", "headers" }]`
 
-### J7. Confidence rules
+### J7. Aturan tingkat kepercayaan
 
-| Confidence | Condition |
+| Tingkat kepercayaan | Kondisi |
 |---|---|
-| **High** | static callsite + ≥2 consistent runtime samples |
-| **Medium** | static only, or just 1 runtime sample |
-| **Low** | inferred from responses/errors, without a second verification |
-| **Awaiting trigger** | field known statically, but the UI/permission path was never exercised |
+| **Tinggi** | callsite statis + ≥2 sampel runtime yang konsisten |
+| **Sedang** | statis saja, atau hanya 1 sampel runtime |
+| **Rendah** | disimpulkan dari respons/error, tanpa verifikasi kedua |
+| **Menunggu pemicu** | field diketahui secara statis, tetapi path UI/permission tidak pernah dicoba |
 
-### J8. Quick recipes per scenario
+### J8. Resep cepat per skenario
 
-| Scenario | Sequence |
+| Skenario | Urutan |
 |---|---|
-| REST list page | J1 payload object → J6 four diffs → J3 rules |
-| Create/edit form | J3 Form name → J4 submit chain → submit at runtime + deliberately leave fields empty to see the 400 |
-| GraphQL | J2 variables declarations → record variables for each operation at runtime |
-| Encrypted body | J5 hook the inputs → the pre-encryption fields are the real params |
+| Halaman daftar REST | J1 objek payload → J6 empat diff → J3 aturan |
+| Form buat/edit | J3 nama Form → J4 rantai submit → submit saat runtime + sengaja kosongkan field untuk melihat 400 |
+| GraphQL | J2 deklarasi variabel → rekam variabel untuk setiap operasi saat runtime |
+| Body terenkripsi | J5 hook input → field sebelum enkripsi adalah parameter asli |
 
-### J9. Mapping to api-recon phases
+### J9. Pemetaan ke fase api-recon
 
-| api-recon | parameter recon |
+| api-recon | Recon parameter |
 |---|---|
-| Phase 1 static | J1 anchor window expansion |
-| Phase 2 A2 interceptor | globally injected fields (tenantId, sign) |
-| Phase 3 runtime | J6 trigger matrix + `param_samples.json` |
-| Phase 4 permission tree | different modules have different forms → full fields trigger only with sufficient permissions |
-| Phase 5 merge | `params_merged.json` + confidence; never settle required/optional from a single sample |
+| Phase 1 statis | Perluasan jendela anchor J1 |
+| Phase 2 interceptor A2 | field yang disuntikkan global (tenantId, sign) |
+| Phase 3 runtime | Matriks pemicu J6 + `param_samples.json` |
+| Phase 4 pohon permission | Modul berbeda memiliki form berbeda → field lengkap hanya terpicu dengan permission yang cukup |
+| Phase 5 gabungan | `params_merged.json` + tingkat kepercayaan; jangan pernah menetapkan required/optional dari satu sampel |
 
-### J10. Troubleshooting
+### J10. Pemecahan masalah
 
-| Symptom | Fix |
+| Gejala | Perbaikan |
 |---|---|
-| Field names found statically never appear at runtime | Mark "awaiting trigger"; complete the permission tree / click advanced filters / try each option of linked selects |
-| Same path with different body shapes | Normal — record one entry per `action`, do not force-merge schemas |
-| Stub responses are fake but you want the params | **Look at the outbound request** body/headers; do not infer from stub responses |
-| 400 reports a nested field | Mind the outer wrappers `data`/`bizData`/`variables` |
-| GraphQL shows only the operation name | Expand the `variables` JSON; find `$var: Type` statically |
+| Nama field yang ditemukan secara statis tidak pernah muncul saat runtime | Tandai "menunggu pemicu"; lengkapi pohon permission / klik filter lanjutan / coba setiap opsi select terkait |
+| Path sama dengan bentuk body berbeda | Normal: rekam satu entri per `action`, jangan paksa gabungkan skema |
+| Respons stub palsu tetapi Anda membutuhkan parameter | **Lihat body/header request keluar**; jangan simpulkan dari respons stub |
+| 400 melaporkan field bersarang | Perhatikan wrapper luar `data`/`bizData`/`variables` |
+| GraphQL hanya menampilkan nama operasi | Uraikan JSON `variables`; temukan `$var: Type` secara statis |
 
 ---

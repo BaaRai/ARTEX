@@ -1,79 +1,24 @@
-# ARTEX Sandbox MVP (`docker-compose.sandbox.yml`)
+# Sandbox ARTEX MVP (`docker-compose.sandbox.yml`)
 
-The sandbox overlay separates the privileged **panel** (`artex`, holding
-PostgreSQL credentials, `jwt.key`, `secret.key`, `config.json`, and LLM keys)
-from disposable per-task **worker** containers (`artex-worker:local`).
+Overlay sandbox memisahkan **panel** yang privileged (`artex`, yang menyimpan kredensial PostgreSQL, `jwt.key`, `secret.key`, `config.json`, dan kunci LLM) dari container **worker** sekali pakai per task (`artex-worker:local`).
 
-## Components
+## Komponen
 
-1. **`artex` (panel)**: API, UI, DB-only tools (`report_finding`, `insert_assets`,
-   `record_fact`). Never mounts `/var/run/docker.sock` and never executes agent
-   commands locally when `ARTEX_SANDBOX=required` (default).
-2. **`artex-runner` (`:8789` on internal `runner-net`)**: The **only** service
-   mounting an engine socket. The host side comes from `ARTEX_DOCKER_SOCK` (default
-   `/var/run/docker.sock`, set automatically for rootless Podman), and it is always
-   mounted at `/var/run/docker.sock` inside the runner so that path is the only one
-   the runner ever dials. Requires `Authorization: Bearer $ARTEX_RUNNER_TOKEN`
-   on every endpoint including `GET /v1/health`. Creates and tracks one worker +
-   one egress proxy per task by Docker label (`artex.task=<id>`).
-3. **`artex-worker-<id>` (`artex-worker:local`)**: Runs as `10001:10001`,
-   `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`,
-   `--pids-limit 512`, `--memory 2g` by default ([configurable](#worker-memory-limits)), `--cpus 2`, bounded `tmpfs` on `/tmp` and
-   `/home/exec`, mounted **only** with `/app/data/tasks/<id>:/workspace:rw` (plus
-   optional operator-allowlisted read-only binds strictly under `/mnt/extra/<subpath>`,
-   a root-owned prefix on the read-only rootfs outside `/workspace`, when
-   `ARTEX_WORKER_EXTRA_BINDS` and `ARTEX_WORKER_EXTRA_BIND_ROOTS` are configured), and
-   attached **only** to the per-task `internal: true` network `artex-task-<id>`.
-   Task bridges require Docker Engine 28 or later. The runner requests isolated
-   IPv4 and IPv6 gateway modes and inhibits the bridge IPv4 address. A daemon
-   rejection or a legacy task bridge with missing isolation stops setup. Before
-   upgrading, stop existing tasks and detach their containers, then remove the
-   old per-task bridges so the runner can recreate them. Workspaces are separate
-   from these networks. [Docker Engine 28 release notes](https://docs.docker.com/engine/release-notes/28/)
-4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
-   `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR
-   allowlists (deny by default, blocking RFC1918, loopback, link-local, metadata
-   endpoints `169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`, `100.100.100.200`,
-   and non-public/special-use IPv6 outside global unicast `2000::/3` unless explicitly in `ARTEX_SCOPE_CIDRS`) on both HTTP/HTTPS CONNECT
-   (`:3128`) and SOCKS5 (`:1080`) with DNS pinning (no rebinding window).
-   No scope opens loopback, the unspecified addresses, link-local
-   (`169.254.0.0/16`, `fe80::/10`), `168.63.129.16`, `100.100.100.200`,
-   `fd00:ec2::254`, `fd20:ce::254`, the subnets of `egress-net` (every task's
-   proxy is on it), of `capture-net` (the panel is on it) and of the task
-   network, the gateway of every bridge network
-   (an address of the Docker host), or the NAT64 forms of the denied IPv4
-   ranges: the runner reads the networks when it creates the proxy and passes
-   the list as `ARTEX_NEVER_CIDRS`. The host's other addresses (LAN, public)
-   stay reachable when a scope covers them.
-   Management overlay ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48`
-   (including mapped/NAT64/6to4 forms) are also denied regardless of scope,
-   including by panel tools using `EgressPolicy`. LLM/notification endpoint
-   exceptions do not open task egress. On upgrade, replace and verify existing
-   task proxies before resuming tasks; a runner restart alone is insufficient.
-   See [management-network destinations](../SECURITY.md#management-network-destinations).
-   `ARTEX_TASK_DNS` can pin the proxy's resolver; the worker never resolves
-   names. A `deny_rules` list (`exact_domain`, `domain_suffix`, `fuzzy_domain`,
-   `exact_ip`, `cidr`) is applied **before** the allowlists and to resolved
-   addresses, so a rule denies even when the host is in scope. Exec and stdio
-   MCP requests both carry the list to the runner, which hands it to the proxy;
-   the panel loads enabled global asset blocks and task-level `action=block`
-   rules into every sandbox run; malformed rules or a failed rule read fail
-   closed. URL-only and fuzzy-IP rules remain enforced by the target gate
-   because they have no safe raw-socket equivalent. Logs one JSON line per connection to
-   `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
+1. **`artex` (panel)**: API, UI, tool khusus DB (`report_finding`, `insert_assets`, `record_fact`). Tidak pernah melakukan mount `/var/run/docker.sock` dan tidak pernah mengeksekusi perintah agent secara lokal ketika `ARTEX_SANDBOX=required` (default).
+2. **`artex-runner` (`:8789` pada `runner-net` internal)**: Satu-satunya service yang melakukan mount socket engine. Sisi host berasal dari `ARTEX_DOCKER_SOCK` (default `/var/run/docker.sock`, disetel otomatis untuk Podman rootless), dan selalu di-mount pada `/var/run/docker.sock` di dalam runner, sehingga path itulah satu-satunya yang pernah dihubungi runner. Memerlukan `Authorization: Bearer $ARTEX_RUNNER_TOKEN` pada setiap endpoint, termasuk `GET /v1/health`. Membuat dan melacak satu worker + satu egress proxy per task berdasarkan label Docker (`artex.task=<id>`).
+3. **`artex-worker-<id>` (`artex-worker:local`)**: Berjalan sebagai `10001:10001`, `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`, `--pids-limit 512`, `--memory 2g` secara default ([dapat dikonfigurasi](#worker-memory-limits)), `--cpus 2`, `tmpfs` terbatas pada `/tmp` dan `/home/exec`, di-mount **hanya** dengan `/app/data/tasks/<id>:/workspace:rw` (ditambah bind read-only opsional yang diizinkan operator secara ketat di bawah `/mnt/extra/<subpath>`, prefix milik root pada rootfs read-only di luar `/workspace`, ketika `ARTEX_WORKER_EXTRA_BINDS` dan `ARTEX_WORKER_EXTRA_BIND_ROOTS` dikonfigurasi), dan terpasang **hanya** pada network `internal: true` per task, yaitu `artex-task-<id>`. Bridge task memerlukan Docker Engine 28 atau yang lebih baru. Runner meminta mode gateway IPv4 dan IPv6 yang terisolasi serta menghambat alamat bridge IPv4. Penolakan daemon atau bridge task lama yang kehilangan isolasi akan menghentikan penyiapan. Sebelum upgrade, hentikan task yang ada dan lepas containernya, lalu hapus bridge lama per task agar runner dapat membuatnya kembali. Workspace terpisah dari network ini. [Catatan rilis Docker Engine 28](https://docs.docker.com/engine/release-notes/28/)
+4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Terpasang pada `artex-task-<id>` dan `egress-net`. Menegakkan allowlist suffix domain dan CIDR task (deny secara default, memblokir RFC1918, loopback, link-local, endpoint metadata `169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`, `100.100.100.200`, dan IPv6 non-publik atau special-use di luar global unicast `2000::/3` kecuali dinyatakan secara eksplisit dalam `ARTEX_SCOPE_CIDRS`) pada HTTP/HTTPS CONNECT (`:3128`) dan SOCKS5 (`:1080`) dengan DNS pinning (tanpa jendela rebinding). Tidak ada scope yang membuka loopback, alamat unspecified, link-local (`169.254.0.0/16`, `fe80::/10`), `168.63.129.16`, `100.100.100.200`, `fd00:ec2::254`, `fd20:ce::254`, subnet dari `egress-net` (proxy setiap task berada di sana), dari `capture-net` (panel berada di sana) dan dari network task, gateway dari setiap bridge network (alamat Docker host), atau bentuk NAT64 dari rentang IPv4 yang ditolak: runner membaca network saat membuat proxy dan meneruskan daftarnya sebagai `ARTEX_NEVER_CIDRS`. Alamat host lainnya (LAN, publik) tetap dapat dijangkau ketika scope mencakupnya. Rentang overlay manajemen `100.64.0.0/10` dan `fd7a:115c:a1e0::/48` (termasuk bentuk mapped/NAT64/6to4) juga ditolak terlepas dari scope, termasuk oleh tool panel yang menggunakan `EgressPolicy`. Pengecualian endpoint LLM/notifikasi tidak membuka egress task. Saat upgrade, ganti dan verifikasi proxy task yang ada sebelum melanjutkan task; restart runner saja tidak cukup. Lihat [destinasi network manajemen](../SECURITY.md#management-network-destinations). `ARTEX_TASK_DNS` dapat menetapkan resolver proxy; worker tidak pernah me-resolve nama. Daftar `deny_rules` (`exact_domain`, `domain_suffix`, `fuzzy_domain`, `exact_ip`, `cidr`) diterapkan **sebelum** allowlist dan pada alamat yang telah di-resolve, sehingga aturan menolak bahkan ketika host berada dalam scope. Request exec dan MCP stdio sama-sama membawa daftar itu ke runner, yang meneruskannya ke proxy; panel memuat blok aset global yang aktif dan aturan `action=block` tingkat task ke setiap run sandbox; aturan yang tidak valid atau pembacaan aturan yang gagal bersifat fail closed. Aturan URL-only dan fuzzy-IP tetap ditegakkan oleh target gate karena tidak memiliki padanan raw-socket yang aman. Mencatat satu baris JSON per koneksi ke `/app/data/egress-audit/<id>/egress.jsonl` dan stdout.
 
-## Running with the sandbox
+## Menjalankan dengan sandbox
 
-The runner, worker and proxy are part of `docker-compose.yml` and
-`docker-compose.ghcr.yml`. `install.sh` and `update.sh` generate
-`ARTEX_RUNNER_TOKEN` and build the three images:
+Runner, worker, dan proxy adalah bagian dari `docker-compose.yml` dan `docker-compose.ghcr.yml`. `install.sh` dan `update.sh` menghasilkan `ARTEX_RUNNER_TOKEN` dan membangun ketiga image:
 
 ```bash
 ./install.sh   # first install
 ./update.sh    # existing checkout
 ```
 
-Manual, from a source checkout (put `ARTEX_RUNNER_TOKEN` in `.env` once):
+Manual, dari checkout sumber (letakkan `ARTEX_RUNNER_TOKEN` di `.env` sekali saja):
 
 ```bash
 docker compose build artex artex-runner
@@ -81,276 +26,135 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
 ```
 
-From the published images:
+Dari image yang diterbitkan:
 
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`docker-compose.sandbox.yml` is kept as a compatibility overlay; it is no longer
-required.
+`docker-compose.sandbox.yml` dipertahankan sebagai overlay kompatibilitas; file ini tidak lagi diperlukan.
 
-## Breaking change: `ARTEX_SANDBOX=required` by default
+## Perubahan breaking: `ARTEX_SANDBOX=required` secara default
 
-Starting with this release, `ARTEX_SANDBOX` defaults to **`required`**. If
-`artex-runner` is unavailable, ARTEX refuses to start new tasks and pauses
-running tasks rather than falling back to local execution on the panel.
+Mulai rilis ini, `ARTEX_SANDBOX` secara default adalah **`required`**. Jika `artex-runner` tidak tersedia, ARTEX menolak memulai task baru dan menjeda task yang sedang berjalan, bukan fallback ke eksekusi lokal pada panel.
 
-To opt out explicitly in development (degraded mode — logs a prominent startup
-warning banner and records `sandbox=off` in every task event log):
+Untuk keluar dari perilaku ini secara eksplisit dalam pengembangan (mode terdegradasi, yang mencatat banner peringatan startup yang mencolok dan merekam `sandbox=off` di setiap log event task):
 
 ```bash
 ARTEX_SANDBOX=off
 ```
 
-### Tool availability in required mode
+### Ketersediaan tool dalam mode required
 
-Task commands use the tools installed in the worker image. The stock worker
-includes Bash, curl, DNS utilities, Git, jq, Nmap, and Python. The panel and
-worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
-[the worker Dockerfile](../Dockerfile.worker). The task egress policy also
-applies to any runtime dependency downloads initiated inside the worker.
+Perintah task menggunakan tool yang terpasang di image worker. Worker stok mencakup Bash, curl, utilitas DNS, Git, jq, Nmap, dan Python. Panel dan worker memiliki daftar paket terpisah dalam [Dockerfile panel](../Dockerfile) dan [Dockerfile worker](../Dockerfile.worker). Kebijakan egress task juga berlaku untuk setiap unduhan dependensi runtime yang dimulai di dalam worker.
 
-### Android emulator (optional KVM)
+### Emulator Android (KVM opsional)
 
-The worker has no `/dev/kvm`, so an Android emulator inside it runs in TCG (software): it works, but slowly. With `ARTEX_WORKER_KVM=on` the runner passes `/dev/kvm` into the worker and adds `ARTEX_WORKER_KVM_GID` as a supplementary group (the device is `root:kvm 0660` on the host and the worker runs as uid 10001). The host must expose the device and the worker image must carry the emulator. Off by default: `/dev/kvm` lets the agent create virtual machines, which widens the sandbox.
+Worker tidak memiliki `/dev/kvm`, sehingga emulator Android di dalamnya berjalan dalam TCG (software): berfungsi, tetapi lambat. Dengan `ARTEX_WORKER_KVM=on`, runner meneruskan `/dev/kvm` ke worker dan menambahkan `ARTEX_WORKER_KVM_GID` sebagai grup supplementary (device tersebut adalah `root:kvm 0660` pada host dan worker berjalan sebagai uid 10001). Host harus mengekspos device tersebut dan image worker harus membawa emulatornya. Nonaktif secara default: `/dev/kvm` memungkinkan agent membuat virtual machine, yang memperlebar sandbox.
 
-### Android ADB endpoint (worker and REA MCP)
+### Endpoint ADB Android (worker dan REA MCP)
 
-A task reaches an external Android device only through a runner-configured ADB
-server endpoint; the worker has no direct route and no host subnet enters
-`task_scope`. Set two runner variables:
+Task mencapai perangkat Android eksternal hanya melalui endpoint server ADB yang dikonfigurasi runner; worker tidak memiliki rute langsung dan tidak ada subnet host yang masuk ke `task_scope`. Tetapkan dua variabel runner berikut:
 
-- `ARTEX_ADB_ENDPOINTS`: exact `ip:port` entries (optional `tcp:` prefix) for
-  the ADB **server** endpoint, for example `172.22.0.1:5037`. The runner gives
-  each task egress proxy an exact SOCKS5-only allowance for these entries (never
-  a CIDR, never HTTP/HTTPS) and passes the first one to the worker and the REA
-  MCP container as `ARTEX_ADB_ENDPOINT`.
-- `ARTEX_ADB_SERIAL`: the one device serial exposed to tasks (`adb devices`
-  format, for example `emulator-5554`). It is required for the ADB path and is
-  enforced by the egress proxy's ADB protocol filter and by the task broker; no
-  other device serial on that ADB server is visible or reachable.
+- `ARTEX_ADB_ENDPOINTS`: entri `ip:port` yang persis (prefix `tcp:` opsional) untuk endpoint **server** ADB, misalnya `172.22.0.1:5037`. Runner memberikan setiap egress proxy task izin SOCKS5-only yang persis untuk entri ini (tidak pernah CIDR, tidak pernah HTTP/HTTPS) dan meneruskan yang pertama ke worker dan container REA MCP sebagai `ARTEX_ADB_ENDPOINT`.
+- `ARTEX_ADB_SERIAL`: satu serial perangkat yang diekspos ke task (format `adb devices`, misalnya `emulator-5554`). Variabel ini diperlukan untuk jalur ADB dan ditegakkan oleh filter protokol ADB pada egress proxy serta oleh task broker; tidak ada serial perangkat lain pada server ADB tersebut yang terlihat atau dapat dijangkau.
 
-When the panel process has both `ARTEX_ADB_ENDPOINTS` and `ARTEX_ADB_SERIAL`
-(the compose files pass both to the panel and runner), device-required coverage
-cells count toward coverage-mode completion instead of being skipped as
-static-only. Keep these variables consistent across the panel, runner and task
-environments. This is a configuration check, not a live reachability probe: if
-the configured device is unreachable, close the device cells with recorded
-outcomes or have an operator waive them.
+Ketika proses panel memiliki `ARTEX_ADB_ENDPOINTS` dan `ARTEX_ADB_SERIAL` (file compose meneruskan keduanya ke panel dan runner), sel cakupan yang memerlukan perangkat dihitung menuju penyelesaian mode cakupan, alih-alih dilewati sebagai static-only. Jaga variabel ini tetap konsisten di lingkungan panel, runner, dan task. Ini adalah pemeriksaan konfigurasi, bukan probe keterjangkauan langsung: jika perangkat yang dikonfigurasi tidak dapat dijangkau, tutup sel perangkat dengan outcome yang tercatat atau minta operator untuk mengabaikannya.
 
-The worker and REA MCP images install a pinned platform-tools `adb` shim
-(`/usr/local/bin/adb`, Linux/amd64) and `artex-adb-broker`. On first use the
-shim starts the broker on worker loopback; the real adb client talks to
-`ADB_SERVER_SOCKET=tcp:127.0.0.1:5037`. The broker tunnels every connection
-through the task SOCKS5 proxy to the exact endpoint, pins the serial, refuses
-server-wide commands (`host:kill`, another device transport, `host:forward`),
-refuses `reboot` and `tcpip`, and implements `adb forward tcp:<port> ...` as a
-loopback listener inside the task container. Frida therefore reaches the device
-through `adb forward` (or the REA remote-device tool) without exposing a second
-host port. The egress proxy independently parses the ADB control stream on the
-allowed endpoint, so a worker process that opens its own SOCKS5 connection still
-cannot kill the server, address another device or send unsafe services. The
-existing exact-IP allowance, block-rule precedence and `allow_adb`/`deny_adb`
-audit decisions are unchanged.
+Image worker dan REA MCP memasang shim `adb` platform-tools yang dipin (`/usr/local/bin/adb`, Linux/amd64) dan `artex-adb-broker`. Saat pertama kali digunakan, shim memulai broker pada loopback worker; client adb asli berbicara dengan `ADB_SERVER_SOCKET=tcp:127.0.0.1:5037`. Broker meneruskan setiap koneksi melalui proxy SOCKS5 task ke endpoint yang persis, menetapkan serial, menolak perintah seluruh server (`host:kill`, transport perangkat lain, `host:forward`), menolak `reboot` dan `tcpip`, serta mengimplementasikan `adb forward tcp:<port> ...` sebagai listener loopback di dalam container task. Dengan demikian Frida mencapai perangkat melalui `adb forward` (atau tool perangkat remote REA) tanpa mengekspos port host kedua. Egress proxy secara independen mem-parsing stream kontrol ADB pada endpoint yang diizinkan, sehingga proses worker yang membuka koneksi SOCKS5-nya sendiri tetap tidak dapat mematikan server, menujukan perangkat lain, atau mengirim service yang tidak aman. Izin exact-IP yang ada, preseden aturan blok, dan keputusan audit `allow_adb`/`deny_adb` tidak berubah.
 
-`nmap` on the worker PATH is a TCP connect scan through the task proxy
-([cmd/artex-nmap](../cmd/artex-nmap), installed as `/usr/local/bin/nmap`). The
-worker has no default route and stock nmap ignores `ALL_PROXY`, so
-`/usr/bin/nmap` reports every port of an approved target `filtered
-(net-unreach)`. The shim makes one SOCKS5 CONNECT through the task proxy per
-target and port, so the proxy's scope, never-list and audit log decide every
-connection. A port is `open` only when the proxy made the connection. Every
-other port is `inconclusive`, because the proxy refuses an out-of-scope or
-denylisted address, a closed port, a filtered port and an unreachable host
-alike; a scan with no usable proxy says so and exits 1. It takes `-sT -Pn -n
+`nmap` pada PATH worker adalah pemindaian TCP connect melalui proxy task ([cmd/artex-nmap](../cmd/artex-nmap), terpasang sebagai `/usr/local/bin/nmap`). Worker tidak memiliki default route dan nmap stok mengabaikan `ALL_PROXY`, sehingga `/usr/bin/nmap` melaporkan setiap port dari target yang disetujui sebagai `filtered
+(net-unreach)`. Shim melakukan satu SOCKS5 CONNECT melalui proxy task per target dan port, sehingga scope proxy, daftar never, dan log audit yang memutuskan setiap koneksi. Port dinyatakan `open` hanya ketika proxy yang membuat koneksi. Setiap port lain adalah `inconclusive`, karena proxy menolak alamat di luar scope atau yang masuk denylist, port tertutup, port terfilter, dan host yang tidak dapat dijangkau secara sama; pemindaian tanpa proxy yang dapat digunakan menyatakannya dan keluar dengan kode 1. Shim menerima `-sT -Pn -n
 -6 -p -oN -oX --open --reason -v -d -T --max-rate --max-retries
---unprivileged` and single IP address or host name targets, refuses raw SYN,
-UDP, ICMP and other raw-packet modes, and is bounded to 1024 connections per
-run, 16 in flight (1 at `-T0` to `-T2`), 10 seconds per connection and 5
-minutes per run. Version detection (`-sV`), default scripts (`-sC`) and other
-script options (`--script`) are not supported and are refused with the list of
-supported options; OS detection (`-O`) and `-A` are refused as raw-packet
-modes. Results of the stock `/usr/bin/nmap` in the worker, `filtered` or
-`net-unreach`, are inconclusive, not evidence that a port is closed or
-filtered. Without `-p` it scans
-the 1000 most frequent ports of nmap's services file. The proxy resolves a host
-name target, so the `-oX` output of such a scan has no address and
-`ingest_scan_output` skips it: scan the address to ingest the result.
+--unprivileged` dan target berupa satu alamat IP atau nama host, menolak SYN mentah, UDP, ICMP, dan mode raw-packet lainnya, serta dibatasi menjadi 1024 koneksi per run, 16 yang berjalan bersamaan (1 pada `-T0` sampai `-T2`), 10 detik per koneksi, dan 5 menit per run. Deteksi versi (`-sV`), script default (`-sC`), dan opsi script lainnya (`--script`) tidak didukung dan ditolak dengan daftar opsi yang didukung; deteksi OS (`-O`) dan `-A` ditolak sebagai mode raw-packet. Hasil dari `/usr/bin/nmap` stok di worker, `filtered` atau `net-unreach`, bersifat inconclusive, bukan bukti bahwa port tertutup atau terfilter. Tanpa `-p`, shim memindai 1000 port paling sering pada file services milik nmap. Proxy me-resolve target nama host, sehingga output `-oX` dari pemindaian seperti itu tidak memiliki alamat dan `ingest_scan_output` melewatinya: pindai alamatnya untuk meng-ingest hasil.
 
-In required mode, a finding retest gets its own worker, egress proxy and
-workspace at `tasks/retest-<conversation-id>`. Bash and the confined file tools
-share that workspace. The first retest turn inherits the source task's current
-operator-approved egress scope through the same scope builder as normal tasks.
-Finding evidence, retest notes and conversation approval pins do not grant
-egress. A finding without a source task or approved scope can run local commands
-in the worker, but its network access remains denied by default. The conversation's
-target approval gate still applies.
+Dalam mode required, retest temuan mendapatkan worker, egress proxy, dan workspace sendiri pada `tasks/retest-<conversation-id>`. Bash dan tool file yang terbatas berbagi workspace tersebut. Giliran retest pertama mewarisi scope egress yang saat ini telah disetujui operator dari task sumber melalui scope builder yang sama seperti task normal. Bukti temuan, catatan retest, dan pin persetujuan percakapan tidak memberikan egress. Temuan tanpa task sumber atau scope yang disetujui dapat menjalankan perintah lokal di worker, tetapi akses jaringannya tetap ditolak secara default. Target approval gate percakapan tetap berlaku.
 
-The worker, proxy and network are removed when the retest finishes, fails or is
-cancelled; workspace files and the conversation transcript are retained. A new
-retest uses a new workspace. Follow-up discussion of a completed retest and
-ordinary standalone chats do not gain sandbox execution context, so they are not
-offered Bash, WebFetch or custom command, script and HTTP tools (see #805).
-Check the transcript before interpreting **Cannot confirm**: a denied target,
-missing worker dependency or unavailable runner still prevents verification.
+Worker, proxy, dan network dihapus ketika retest selesai, gagal, atau dibatalkan; file workspace dan transkrip percakapan dipertahankan. Retest baru menggunakan workspace baru. Diskusi lanjutan dari retest yang telah selesai dan chat mandiri biasa tidak memperoleh konteks eksekusi sandbox, sehingga mereka tidak ditawari Bash, WebFetch, atau tool perintah kustom, script, dan HTTP kustom (lihat #805). Periksa transkrip sebelum menafsirkan **Cannot confirm**: target yang ditolak, dependensi worker yang hilang, atau runner yang tidak tersedia tetap mencegah verifikasi.
 
-## Startup permission migration
+## Migrasi izin saat startup
 
-With a root server and executor privilege dropping enabled, the first start
-repairs existing task/session workspace permissions recursively. Successful
-directory migrations are recorded in `<data>/.exec-permissions-v1` (root-owned,
-0700, outside task archives). Later starts check task/session/run directory
-metadata without opening the contents of unchanged, migrated workspaces.
+Dengan server root dan penurunan privilege executor yang diaktifkan, startup pertama memperbaiki izin workspace task/session yang ada secara rekursif. Migrasi direktori yang berhasil dicatat dalam `<data>/.exec-permissions-v1` (milik root, 0700, di luar arsip task). Startup berikutnya memeriksa metadata direktori task/session/run tanpa membuka isi workspace yang tidak berubah dan telah dimigrasi.
 
-Missing records, a changed executor UID/GID, replaced directories, changed root
-permissions or direct additions/removals trigger another migration of that
-directory. Archive restores always repair the extracted tree. Records are
-published only after successful migration of a stable directory snapshot; an
-interrupted pass or additions/removals during the walk are retried. Replacing
-the directory during migration fails startup rather than certifying a different tree.
-Without a cache (including archive restores), concurrent writes do not add a
-new failure condition; ordinary I/O and hard-link errors still fail the repair.
+Catatan yang hilang, UID/GID executor yang berubah, direktori yang diganti, izin root yang berubah, atau penambahan/penghapusan langsung memicu migrasi lain pada direktori tersebut. Restore arsip selalu memperbaiki tree yang diekstrak. Catatan diterbitkan hanya setelah migrasi snapshot direktori yang stabil berhasil; pass yang terinterupsi atau penambahan/penghapusan selama penelusuran akan diulang kembali. Penggantian direktori selama migrasi akan menggagalkan startup, alih-alih mensertifikasi tree yang berbeda. Tanpa cache (termasuk restore arsip), penulisan bersamaan tidak menambah kondisi kegagalan baru; error I/O biasa dan hard-link tetap menggagalkan perbaikan.
 
-This is a **first-start migration**, not a recurring permission repair. Unlike
-previous releases, a restart does not repair files or directories newly created
-below an already-migrated root: nested 0600/0700 entries stay that way, and may
-be inaccessible to the executor. After an external restore or manual changes **inside** an
-existing workspace, remove `<data>/.exec-permissions-v1` while ARTEX is stopped
-to force a complete repair at the next start. Preserve file permissions when
-copying data. A data directory writable by other users cannot safely hold these
-records, so it retains the full startup walk.
+Ini adalah **migrasi startup pertama**, bukan perbaikan izin berulang. Berbeda dengan rilis sebelumnya, restart tidak memperbaiki file atau direktori yang baru dibuat di bawah root yang telah dimigrasi: entri bersarang 0600/0700 tetap seperti itu, dan mungkin tidak dapat diakses oleh executor. Setelah restore eksternal atau perubahan manual **di dalam** workspace yang ada, hapus `<data>/.exec-permissions-v1` saat ARTEX berhenti untuk memaksa perbaikan lengkap pada startup berikutnya. Pertahankan izin file saat menyalin data. Direktori data yang dapat ditulis oleh pengguna lain tidak dapat menyimpan catatan ini dengan aman, sehingga direktori tersebut mempertahankan penelusuran startup penuh.
 
-Isolation self-tests, key protection and recursive repair's symlink/hard-link
-checks remain enabled. Traffic blob permission scanning is unchanged. Startup
-logs report reused/migrated directory counts and elapsed permission-setup time.
+Self-test isolasi, perlindungan kunci, dan pemeriksaan symlink/hard-link pada perbaikan rekursif tetap diaktifkan. Pemindaian izin blob trafik tidak berubah. Log startup melaporkan jumlah direktori yang digunakan kembali/dimigrasi dan waktu penyiapan izin yang telah berlalu.
 
-## Security Hardening Notes
+## Catatan penguatan keamanan
 
-### Worker cleanup after execution errors
+### Pembersihan worker setelah error eksekusi
 
-Command timeout, cancellation or a broken execution stream removes the worker
-container that ran the command. The runner also removes it when Docker cannot
-confirm that the exec has finished. This terminates detached children and **all
-other concurrent commands and background services in that task**. The next exec
-recreates the worker; the task's `/workspace` directory survives. Successful
-commands keep their worker and may leave intentional background services running.
+Timeout perintah, pembatalan, atau stream eksekusi yang rusak menghapus container worker yang menjalankan perintah. Runner juga menghapusnya ketika Docker tidak dapat mengonfirmasi bahwa exec telah selesai. Ini menghentikan child yang terlepas dan **semua perintah bersamaan lainnya serta service latar belakang di task tersebut**. Exec berikutnya membuat ulang worker; direktori `/workspace` task tetap ada. Perintah yang berhasil mempertahankan workernya dan dapat meninggalkan service latar belakang yang disengaja tetap berjalan.
 
-Cleanup uses the captured container ID, so a delayed completion cannot remove a
-replacement worker or another task's worker. Failed removal returns an error and
-keeps the worker tracked for retry. Deleting a task removes its worker before its
-proxy and network, including when no application processes remain in the worker.
+Pembersihan menggunakan ID container yang ditangkap, sehingga penyelesaian yang tertunda tidak dapat menghapus worker pengganti atau worker task lain. Penghapusan yang gagal mengembalikan error dan mempertahankan worker dalam keadaan terlacak untuk dicoba lagi. Penghapusan task menghapus workernya sebelum proxy dan network-nya, termasuk ketika tidak ada proses aplikasi yang tersisa di worker.
 
-Run the unit and simulated Engine tests with `go test -race ./sandbox`. On a
-dedicated Docker host with the sandbox images built, enable the detached-child
-cleanup test with:
+Jalankan test unit dan test Engine yang disimulasikan dengan `go test -race ./sandbox`. Pada host Docker khusus dengan image sandbox yang telah dibangun, aktifkan test pembersihan detached-child dengan:
 
 ```bash
 ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetachedChild -v
 ```
 
-- **Tamper-proof egress audit log**: `artex-egress-<id>` writes JSONL connection logs to a proxy-only bind mount (`/app/data/egress-audit/<id>/egress.jsonl`, mounted at `/audit:rw` inside the proxy) and stdout. The worker container only mounts `/app/data/tasks/<id>:/workspace:rw` and cannot read, truncate, or forge the egress audit log.
-- **Kernel-backed kill-switch (no agent-writable state)**: `artex-worker-<id>` runs `/usr/local/bin/artex-exec-wrap --init` as PID 1 (reaping all orphaned children). On `POST /v1/tasks/{id}/kill`, `artex-runner` executes `/usr/local/bin/artex-exec-wrap --kill-uid 10001` as uid `10001` (preserving `--cap-drop ALL`) scanning `/proc` directly (defeating `setsid`, `nohup`, nested double-forked daemons, `trap '' TERM`, and `/tmp` tampering), verifies zero non-PID-1 uid-10001 processes remain, and falls back to force-removing the worker container if any check fails.
-- **Browser & `WebFetch` containment**: In `ARTEX_SANDBOX=required` mode, local stdio MCP servers (including the default private browser MCP) are skipped on the panel; `WebFetch` enforces the task's `sandbox.EgressPolicy` on every URL, redirect hop, and pinned dial (with direct retry disabled); and the opt-in panel-hosted shared browser MCP is only attached when `target_gate` is enabled or an explicit egress proxy is configured, with every browser navigation URL gated against the task's `sandbox.EgressPolicy` (execution containment + scope-gated panel fetch/browser; full subresource browser network isolation requires running the shared browser behind `egress-guard` in `EGRESS_MODE=enforce`).
+- **Log audit egress yang tahan manipulasi**: `artex-egress-<id>` menulis log koneksi JSONL ke bind mount khusus proxy (`/app/data/egress-audit/<id>/egress.jsonl`, di-mount pada `/audit:rw` di dalam proxy) dan stdout. Container worker hanya melakukan mount `/app/data/tasks/<id>:/workspace:rw` dan tidak dapat membaca, memotong, atau memalsukan log audit egress.
+- **Kill-switch yang didukung kernel (tanpa state yang dapat ditulis agent)**: `artex-worker-<id>` menjalankan `/usr/local/bin/artex-exec-wrap --init` sebagai PID 1 (melakukan reaping untuk semua child yatim). Pada `POST /v1/tasks/{id}/kill`, `artex-runner` mengeksekusi `/usr/local/bin/artex-exec-wrap --kill-uid 10001` sebagai uid `10001` (mempertahankan `--cap-drop ALL`) dengan memindai `/proc` secara langsung (mengalahkan `setsid`, `nohup`, daemon double-forked bersarang, `trap '' TERM`, dan manipulasi `/tmp`), memverifikasi tidak ada proses uid-10001 non-PID-1 yang tersisa, dan fallback ke penghapusan paksa container worker jika pemeriksaan apa pun gagal.
+- **Penahanan browser & `WebFetch`**: Dalam mode `ARTEX_SANDBOX=required`, server MCP stdio lokal (termasuk MCP browser privat default) dilewati pada panel; `WebFetch` menegakkan `sandbox.EgressPolicy` task pada setiap URL, hop redirect, dan dial yang dipin (dengan retry langsung dinonaktifkan); dan MCP browser bersama yang di-host panel dan bersifat opt-in hanya dilampirkan ketika `target_gate` diaktifkan atau egress proxy eksplisit dikonfigurasi, dengan setiap URL navigasi browser yang melewati gate terhadap `sandbox.EgressPolicy` task (penahanan eksekusi + fetch/browser panel yang ter-gate scope; isolasi network browser subresource penuh memerlukan menjalankan browser bersama di belakang `egress-guard` dalam `EGRESS_MODE=enforce`).
 
-- **Traffic capture and the panel tools**: with traffic capture on, `WebFetch` and http tools with `use_recording_proxy` go through the recording proxy (`traffic.ProxyAddr()`, `127.0.0.1:8788` by default). The sandbox dialer opens exactly that `host:port` as a proxy hop, registered by the panel at startup (`agent.SetSandboxRecordingProxy`), and only for a call whose proxy it is; the target URL and every redirect hop are checked against the task's `sandbox.EgressPolicy` before the proxy is asked for them, as behind any proxy. The recording proxy has no destination check and would resolve the name again, so the dialer also pins each connection it opens to the proxy (`traffic.PinUpstream`): the proxy sends every upstream connection of that client connection to a loopback leg of the panel, where the same policy (the task's current one at each connection) resolves, checks and dials the target. The address it approves is opened the way the recording proxy leaves the panel: through the global egress proxy when one is set, directly otherwise. A name that rebinds to loopback or a metadata address between the URL check and the dial is refused there. Without a registered pin there is no hop. Loopback is not added to the task scope, and any other loopback address, port or proxy is still checked as a target.
+- **Penangkapan trafik dan tool panel**: dengan penangkapan trafik aktif, `WebFetch` dan tool http dengan `use_recording_proxy` melewati recording proxy (`traffic.ProxyAddr()`, `127.0.0.1:8788` secara default). Dialer sandbox membuka tepat `host:port` tersebut sebagai hop proxy, yang didaftarkan panel saat startup (`agent.SetSandboxRecordingProxy`), dan hanya untuk panggilan yang memang menggunakan proxy tersebut; URL target dan setiap hop redirect diperiksa terhadap `sandbox.EgressPolicy` task sebelum proxy diminta untuk URL itu, seperti di belakang proxy mana pun. Recording proxy tidak memiliki pemeriksaan destinasi dan akan me-resolve nama itu kembali, sehingga dialer juga mem-pin setiap koneksi yang dibukanya ke proxy (`traffic.PinUpstream`): proxy mengirim setiap koneksi upstream dari koneksi client tersebut ke leg loopback panel, di mana policy yang sama (policy task saat ini pada setiap koneksi) me-resolve, memeriksa, dan menghubungi target. Alamat yang disetujui dibuka dengan cara recording proxy meninggalkan panel: melalui egress proxy global ketika ada yang disetel, langsung jika tidak. Nama yang melakukan rebinding ke loopback atau alamat metadata antara pemeriksaan URL dan dial akan ditolak di sana. Tanpa pin yang terdaftar tidak ada hop. Loopback tidak ditambahkan ke scope task, dan alamat, port, atau proxy loopback lainnya tetap diperiksa sebagai target.
 
-- **No scope drift (`approved_by_operator`)**: Only operator-approved `task_scope` rows (`approved_by_operator = true`, set exclusively via the operator API/UI or `TaskCreateOptions.CompanyIDs`) and operator `task_intercept_rules` grant sandbox egress to Bash, `WebFetch`, and the shared browser. Agent-added (`add_task_scope`), auto-added (`insert_assets`), and expanded rows are coverage-only (`approved_by_operator = false`). Tasks with no approved scope deny all egress by default.
+- **Tidak ada drift scope (`approved_by_operator`)**: Hanya baris `task_scope` yang disetujui operator (`approved_by_operator = true`, disetel secara eksklusif melalui API/UI operator atau `TaskCreateOptions.CompanyIDs`) dan `task_intercept_rules` operator yang memberikan egress sandbox ke Bash, `WebFetch`, dan browser bersama. Baris yang ditambahkan agent (`add_task_scope`), ditambahkan otomatis (`insert_assets`), dan yang diperluas bersifat coverage-only (`approved_by_operator = false`). Task tanpa scope yang disetujui menolak semua egress secara default.
 
-### Worker memory limits
+### Batasan memori worker
 
-Each Docker worker defaults to **2048 MiB (2 GiB)**. At startup, `artex-runner`
-reads `ARTEX_WORKER_MEMORY_MIB` as an integer from **512 to 32768**. An empty
-value keeps the default. Invalid values log a warning and fall back to 2048 MiB.
+Setiap worker Docker secara default memiliki **2048 MiB (2 GiB)**. Saat startup, `artex-runner` membaca `ARTEX_WORKER_MEMORY_MIB` sebagai integer dari **512 sampai 32768**. Nilai kosong mempertahankan default. Nilai tidak valid mencatat peringatan dan fallback ke 2048 MiB.
 
-The limit applies when Docker creates the worker. Existing containers keep
-their previous limits, even after a runner restart. A replacement worker for
-the same task uses the current setting.
+Batasan diterapkan ketika Docker membuat worker. Container yang sudah ada mempertahankan batasan sebelumnya, bahkan setelah restart runner. Worker pengganti untuk task yang sama menggunakan pengaturan saat ini.
 
-Kubernetes uses `ARTEX_KUBE_WORKER_MEMORY_LIMIT` (default `2Gi`). The Docker
-egress proxy keeps its 256 MiB limit, and [MCP containers](MCP-CONTAINERS.md)
-use the `memory_mib` value from their own profiles.
+Kubernetes menggunakan `ARTEX_KUBE_WORKER_MEMORY_LIMIT` (default `2Gi`). Egress proxy Docker mempertahankan batasan 256 MiB, dan [Container MCP](MCP-CONTAINERS.md) menggunakan nilai `memory_mib` dari profilnya sendiri.
 
-### Traffic capture of worker commands
+### Penangkapan trafik perintah worker
 
-With traffic capture on and `ARTEX_CAPTURE_UPSTREAM` set on the runner (the compose files set it to
-`artex:8788` and attach the panel to the internal `capture-net`, `ARTEX_CAPTURE_NET`), the HTTP(S)
-traffic of a sandboxed worker's commands lands in the traffic store, as a local Bash command's does:
+Dengan penangkapan trafik aktif dan `ARTEX_CAPTURE_UPSTREAM` disetel pada runner (file compose menyetelnya ke `artex:8788` dan memasang panel pada `capture-net` internal, `ARTEX_CAPTURE_NET`), trafik HTTP(S) dari perintah worker yang di-sandbox mendarat di traffic store, seperti perintah Bash lokal:
 
-1. The worker's `HTTP_PROXY` / `HTTPS_PROXY` stay `artex-egress-<id>:3128`. The egress proxy checks
-   each plain-HTTP request and each `CONNECT` against the task policy (scope, never-list), with the
-   same denial and the same audit entry (`http`, `https-connect`) as without capture.
-2. An allowed request is handed to the recording proxy at `ARTEX_CAPTURE_UPSTREAM` with the
-   `Proxy-Authorization` marker `artex-capture:<direct port>:<capture token>[:<task id>]` (the task id attributes the recorded exchanges; it is not part of the authenticated secret); the recording proxy
-   records it (and paces it under the noise profile, as it paces local Bash). The token is a secret
-   the recording proxy makes at startup; the panel sends it with each exec request and the runner
-   gives it to the task's egress proxy only. The recording proxy opens the chain for a marker with
-   that token, on the first request a client connection sends to the proxy itself, and keeps that
-   route for the connection: a marker without the token is refused with `407`, and one inside an
-   intercepted tunnel or on a later request is ignored.
-3. The recording proxy has no destination check, so for a marked connection it never dials a target:
-   every upstream connection of that client connection (the `CONNECT` target, a plain-HTTP request,
-   a request in the intercepted tunnel that names another host, a WebSocket) goes back to the same
-   egress proxy's direct leg on `:3129`, at the peer address of the marked connection. The direct
-   leg is the same policy without the chain: it checks, pins and dials the target and logs
-   `capture-http` / `capture-https-connect` entries (denials included).
+1. `HTTP_PROXY` / `HTTPS_PROXY` worker tetap `artex-egress-<id>:3128`. Egress proxy memeriksa setiap request HTTP biasa dan setiap `CONNECT` terhadap policy task (scope, never-list), dengan penolakan yang sama dan entri audit yang sama (`http`, `https-connect`) seperti tanpa penangkapan.
+2. Request yang diizinkan diteruskan ke recording proxy pada `ARTEX_CAPTURE_UPSTREAM` dengan marker `Proxy-Authorization` berupa `artex-capture:<direct port>:<capture token>[:<task id>]` (ID task mengatribusikan exchange yang direkam; ID itu bukan bagian dari secret yang diautentikasi); recording proxy merekamnya (dan mengatur lajunya berdasarkan noise profile, seperti mengatur perintah Bash lokal). Token adalah secret yang dibuat recording proxy saat startup; panel mengirimkannya dengan setiap request exec dan runner memberikannya hanya kepada egress proxy task. Recording proxy membuka chain untuk marker dengan token tersebut, pada request pertama yang dikirim koneksi client ke proxy itu sendiri, dan mempertahankan rute itu untuk koneksi tersebut: marker tanpa token ditolak dengan `407`, dan marker di dalam tunnel yang diintersep atau pada request berikutnya diabaikan.
+3. Recording proxy tidak memiliki pemeriksaan destinasi, sehingga untuk koneksi yang ditandai, proxy tidak pernah menghubungi target: setiap koneksi upstream dari koneksi client tersebut (target `CONNECT`, request HTTP biasa, request dalam tunnel yang diintersep yang menamai host lain, WebSocket) kembali ke direct leg milik egress proxy yang sama pada `:3129`, pada alamat peer dari koneksi yang ditandai. Direct leg adalah policy yang sama tanpa chain: leg ini memeriksa, mem-pin, dan menghubungi target serta mencatat entri `capture-http` / `capture-https-connect` (penolakan termasuk di dalamnya).
 
-Every connection to a target is therefore still opened by the task's egress proxy under its policy;
-a redirect is a new proxy request and is checked again, and a name that rebinds between the two legs
-is refused by the direct leg. If the recording proxy cannot be reached, an allowed request fails with
-`502` rather than being sent unrecorded.
+Dengan demikian, setiap koneksi ke target tetap dibuka oleh egress proxy task berdasarkan policy-nya; redirect adalah request proxy baru dan diperiksa lagi, dan nama yang melakukan rebinding di antara dua leg ditolak oleh direct leg. Jika recording proxy tidak dapat dijangkau, request yang diizinkan gagal dengan `502`, alih-alih dikirim tanpa direkam.
 
-The panel is not on `egress-net`: every task's proxy is there, with any container an operator
-attaches, and the recording proxy (`:8788`) and the panel (`:8787`) would be reachable from all of
-them. A task's proxy joins `capture-net` only while it is chained, and the subnet of `capture-net`
-is on every proxy's never-list, so no scope lets a worker reach the panel through its proxy. A
-deployment that keeps an older compose file still attaches the panel to `egress-net`: take the new
-file when upgrading.
+Panel tidak berada pada `egress-net`: proxy setiap task berada di sana, bersama container apa pun yang dilampirkan operator, dan recording proxy (`:8788`) serta panel (`:8787`) akan dapat dijangkau dari semua container tersebut. Proxy task bergabung dengan `capture-net` hanya saat dalam keadaan chained, dan subnet `capture-net` berada pada never-list setiap proxy, sehingga tidak ada scope yang memungkinkan worker mencapai panel melalui proxy-nya. Deployment yang masih mempertahankan file compose lama tetap memasang panel pada `egress-net`: gunakan file baru saat upgrade.
 
-The runner writes the recording CA (certificates only; the request is refused otherwise) to
-`<audit root>/_capture-ca/<id>/ca.pem` and mounts that directory read-only at `/etc/artex-capture`
-in the worker; while capture is on each command gets `SSL_CERT_FILE`, `CURL_CA_BUNDLE`,
-`REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS` pointing at it, in place of the
-panel's own CA path. Turning capture on or off recreates the task's egress proxy (not the worker),
-and so does a new capture token (a panel restart): until the task's next command recreates it, a
-chained proxy that still holds the old token is refused by the recording proxy (`407`, a `502` for
-the worker).
-With capture off, or `ARTEX_CAPTURE_UPSTREAM` empty, the proxy dials targets directly as before.
+Runner menulis recording CA (hanya sertifikat; request ditolak jika tidak demikian) ke `<audit root>/_capture-ca/<id>/ca.pem` dan melakukan mount direktori tersebut secara read-only pada `/etc/artex-capture` di worker; saat penangkapan aktif, setiap perintah mendapatkan `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO`, dan `NODE_EXTRA_CA_CERTS` yang menunjuk kepadanya, menggantikan path CA milik panel sendiri. Mengaktifkan atau menonaktifkan penangkapan membuat ulang egress proxy task (bukan worker), dan hal yang sama berlaku untuk token penangkapan baru (restart panel): sampai perintah task berikutnya membuatnya kembali, proxy chained yang masih memegang token lama ditolak oleh recording proxy (`407`, sebuah `502` untuk worker). Dengan penangkapan nonaktif, atau `ARTEX_CAPTURE_UPSTREAM` kosong, proxy menghubungi target secara langsung seperti sebelumnya.
 
-Limits: SOCKS5 (`ALL_PROXY`, the `nmap` wrapper) is not recorded, so a connect scan still reports a
-port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`,
-or uses the direct leg itself, is enforced but not recorded. Chained traffic does not use the
-global egress proxy (the egress proxy dials targets, as it always did in sandbox mode). Exchanges
-are stored by host like every other capture. This is the Docker backend; the Kubernetes backend
-ignores the capture state.
+Batasan: SOCKS5 (`ALL_PROXY`, wrapper `nmap`) tidak direkam, sehingga pemindaian connect tetap melaporkan port terbuka hanya ketika egress proxy yang membuat koneksi; perintah yang melewati `HTTP(S)_PROXY`, atau yang menggunakan direct leg itu sendiri, ditegakkan tetapi tidak direkam. Trafik chained tidak menggunakan egress proxy global (egress proxy menghubungi target, seperti selalu dilakukannya dalam mode sandbox). Exchange disimpan berdasarkan host seperti setiap penangkapan lainnya. Ini adalah backend Docker; backend Kubernetes mengabaikan state penangkapan.
 
-### Operator Scope Writers & Archive Restore Semantics
+### Penulis scope operator & semantik restore arsip
 
-| Write path | Sets `approved_by_operator` | Notes |
+| Jalur penulisan | Menetapkan `approved_by_operator` | Catatan |
 |---|---|---|
-| `POST /api/tasks` (`TaskCreateOptions.CompanyIDs`, operator API) | `true` | Operator-selected companies at task creation |
-| `POST /api/tasks/{id}/scope` (`AddOperatorScope`) | `true` | Operator API/UI; promotes existing unapproved coverage row if present |
-| `POST /api/tasks/{id}/retarget` (`db.RetargetTask`) | `true` | Operator retarget to a newly provisioned target host |
-| `add_task_scope` (`AddAgentScope`) | `false` | Agent coverage-only (even if `source="manual"` is passed) |
-| `insert_assets` (`AddAutoScope`) | `false` | Auto-discovered coverage-only |
-| `spawn_task` (`CompanyScopeByAgent: true`) | `false`; `true` only for a company whose whole inventory the operator approved **and** the calling task is itself operator-approved for | Standing consent inherits only through the caller's trust boundary (#841); a spawn with no task caller (chat session, direct API) stays coverage-only pending operator confirmation (#830) |
-| Archive restore (`restoreTaskScopes`) | preserved (`false` if absent) | Post-0023 archives preserve `approved_by_operator`; legacy pre-0023 archives default to `false` (fail-closed — operators must re-approve scope rows before sandbox egress is granted) |
+| `POST /api/tasks` (`TaskCreateOptions.CompanyIDs`, operator API) | `true` | Perusahaan yang dipilih operator saat pembuatan task |
+| `POST /api/tasks/{id}/scope` (`AddOperatorScope`) | `true` | API/UI operator; mempromosikan baris coverage yang belum disetujui yang sudah ada jika ada |
+| `POST /api/tasks/{id}/retarget` (`db.RetargetTask`) | `true` | Retarget oleh operator ke host target yang baru disediakan |
+| `add_task_scope` (`AddAgentScope`) | `false` | Coverage-only dari agent (bahkan jika `source="manual"` diteruskan) |
+| `insert_assets` (`AddAutoScope`) | `false` | Coverage-only dari penemuan otomatis |
+| `spawn_task` (`CompanyScopeByAgent: true`) | `false`; `true` hanya untuk perusahaan yang seluruh inventarisnya disetujui operator **dan** task pemanggil itu sendiri telah disetujui operator | Persetujuan tetap hanya diwariskan melalui batas kepercayaan pemanggil (#841); spawn tanpa pemanggil task (sesi chat, API langsung) tetap coverage-only sambil menunggu konfirmasi operator (#830) |
+| Restore arsip (`restoreTaskScopes`) | dipertahankan (`false` jika tidak ada) | Arsip pasca-0023 mempertahankan `approved_by_operator`; arsip lama pra-0023 secara default menjadi `false` (fail-closed, operator harus menyetujui ulang baris scope sebelum egress sandbox diberikan) |
 
-### Target-Gate Approval vs. Worker Egress (MVP Behavior)
+### Persetujuan target-gate vs egress worker (perilaku MVP)
 
-In `ARTEX_SANDBOX=required` mode, **target-gate approval only clears the tool-call approval gate; worker egress (as well as sandbox `WebFetch` and shared-browser navigation) still requires an operator-approved Task Scope entry (`POST /api/tasks/{id}/scope`) or a task allow rule.**
+Dalam mode `ARTEX_SANDBOX=required`, **persetujuan target-gate hanya membersihkan gate persetujuan tool-call; egress worker (serta `WebFetch` sandbox dan navigasi browser bersama) tetap memerlukan entri Task Scope yang disetujui operator (`POST /api/tasks/{id}/scope`) atau aturan allow task.**
 
-This behavior is surfaced explicitly rather than failing silently:
-- Approving a pending target-gate request via `POST /api/intercept/pending/{id}/decide` or `POST /api/intercept/pending/batch-decide` includes `sandbox_egress_note` in the JSON response when `ARTEX_SANDBOX=required`.
-- Every sandbox egress denial from the per-task proxy (`HTTP 403`), `WebFetch`, and the shared browser states verbatim that target-gate approval only clears the tool gate and directs the operator to approve the target in Task Scope.
-- A task in Turbo mode changes none of this: Turbo accepts the target-gate request automatically, which clears the tool-call gate exactly as a click does, and worker egress still needs the operator-approved Task Scope entry or task allow rule.
+Perilaku ini ditampilkan secara eksplisit, bukan gagal secara diam-diam:
+- Menyetujui request target-gate yang tertunda melalui `POST /api/intercept/pending/{id}/decide` atau `POST /api/intercept/pending/batch-decide` menyertakan `sandbox_egress_note` dalam respons JSON ketika `ARTEX_SANDBOX=required`.
+- Setiap penolakan egress sandbox dari proxy per task (`HTTP 403`), `WebFetch`, dan browser bersama menyatakan secara verbatim bahwa persetujuan target-gate hanya membersihkan gate tool dan mengarahkan operator untuk menyetujui target di Task Scope.
+- Task dalam mode Turbo tidak mengubah hal ini: Turbo menerima request target-gate secara otomatis, yang membersihkan gate tool-call persis seperti klik, dan egress worker tetap memerlukan entri Task Scope yang disetujui operator atau aturan allow task.
 
-### Reading the Enforced Egress View
+### Membaca tampilan egress yang ditegakkan
 
-`GET /api/tasks/{id}/egress` (operator auth) returns what the per-task proxy was started with and what it decided lately, so an operator can tell a blocked host from a host nothing approved: the sandbox mode, the allowlist as it was handed to `artex-egress-<id>` (`domains` and `cidrs`, derived exactly as the proxy derives them — operator-approved task scope, frozen company grants and operator task allow rules), the count of task allow rules that also grant egress, whether `/app/data/egress-audit/<id>/egress.jsonl` exists (`audit_written`, with `audit_size` and `audit_mtime`), and the most recent decision lines from it (`entries`: task, time, host, port, resolved address, protocol, decision, bytes), with `entries_truncated` when older lines were cut. Degraded reads stay `200`: an audit file that does not exist yet returns `audit_written=false` with no entries, and an unavailable PostgreSQL scope read returns a non-empty `scope_error` instead of failing the request. The task Overview tab renders this in its `Task egress` card.
+`GET /api/tasks/{id}/egress` (auth operator) mengembalikan apa yang dipakai untuk memulai proxy per task dan apa yang telah diputuskan belakangan ini, sehingga operator dapat membedakan host yang diblokir dari host yang tidak disetujui apa pun: mode sandbox, allowlist sebagaimana diserahkan ke `artex-egress-<id>` (`domains` dan `cidrs`, yang diturunkan persis seperti proxy menurunkannya, yaitu scope task yang disetujui operator, grant perusahaan yang dibekukan, dan aturan allow task operator), jumlah aturan allow task yang juga memberikan egress, apakah `/app/data/egress-audit/<id>/egress.jsonl` ada (`audit_written`, dengan `audit_size` dan `audit_mtime`), dan baris keputusan terbaru darinya (`entries`: task, waktu, host, port, alamat ter-resolve, protokol, keputusan, byte), dengan `entries_truncated` ketika baris lama dipotong. Pembacaan terdegradasi tetap `200`: file audit yang belum ada mengembalikan `audit_written=false` tanpa entri, dan pembacaan scope PostgreSQL yang tidak tersedia mengembalikan `scope_error` yang tidak kosong, alih-alih menggagalkan request. Tab Overview task menampilkannya dalam kartunya, `Task egress`.
 
-### Upgrade Notes (Migration `0023`)
+### Catatan upgrade (migrasi `0023`)
 
-- Migration `0023_task_scope_operator_approval.sql` adds `task_scope.approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE` and backfills `approved_by_operator = TRUE` for all existing `source = 'manual'` rows so upgraded operator-scoped tasks retain sandbox egress immediately.
-- Goal-derived/agent scopes (`source = 'agent'`, created via `add_task_scope`) and auto-discovered scopes (`source = 'auto'`, created via `insert_assets`) remain `approved_by_operator = FALSE` (coverage-only) and **must be re-approved once via the Task Scope UI (`POST /api/tasks/{id}/scope`)** if sandbox egress is required for those hosts.
+- Migrasi `0023_task_scope_operator_approval.sql` menambahkan `task_scope.approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE` dan mengisi balik `approved_by_operator = TRUE` untuk semua baris `source = 'manual'` yang ada, sehingga task yang discope operator hasil upgrade mempertahankan egress sandbox segera.
+- Scope turunan goal/agent (`source = 'agent'`, dibuat melalui `add_task_scope`) dan scope hasil penemuan otomatis (`source = 'auto'`, dibuat melalui `insert_assets`) tetap `approved_by_operator = FALSE` (coverage-only) dan **harus disetujui ulang sekali melalui UI Task Scope (`POST /api/tasks/{id}/scope`)** jika egress sandbox diperlukan untuk host tersebut.

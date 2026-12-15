@@ -1,8 +1,8 @@
-# Browse a local VEDAS catalog
+# Telusuri katalog VEDAS lokal
 
-The optional operator CLI lists signature provenance, checks file digests and reads selected Nuclei metadata. It keeps duplicate template IDs as separate entries and marks the collision. The catalog runs as a one-shot command and does not start the ARTEX server.
+CLI operator opsional ini mencantumkan provenance signature, memeriksa digest file, dan membaca metadata Nuclei yang dipilih. ID template duplikat tetap disimpan sebagai entri terpisah dan tabrakannya ditandai. Katalog berjalan sebagai perintah sekali jalan dan tidak menjalankan server ARTEX.
 
-Stage a reviewed VEDAS Git revision outside ARTEX's data directory, task workspaces and official template paths. From a trusted local VEDAS checkout, use a new staging directory and the full reviewed commit SHA.
+Siapkan revisi Git VEDAS yang sudah ditinjau di luar direktori data ARTEX, workspace tugas, dan path template resmi. Dari checkout VEDAS lokal tepercaya, gunakan direktori staging baru dan SHA commit lengkap yang sudah ditinjau.
 
 ```sh
 revision=3a39c1dc807a3330fb3f2748fe734d0527304bc1
@@ -20,14 +20,14 @@ artex -vedas-catalog-root "$CATALOG_ROOT" -vedas-revision "$revision" \
   -vedas-query CVE-2026 -vedas-limit 20
 ```
 
-Keep the staged tree operator-owned and read-only to the process browsing it. For containers, bind it read-only in a separate one-shot invocation. Keep it out of the long-running panel and worker mounts. Stage a new revision in a new directory before selecting it. Select the previous revision to roll back. Preserve VEDAS's MIT LICENSE and NOTICE with each snapshot. No upstream signatures are included in ARTEX.
+Pertahankan tree yang di-stage agar dimiliki operator dan read-only bagi proses yang menelusurinya. Untuk container, bind tree tersebut sebagai read-only dalam pemanggilan sekali jalan terpisah. Jauhkan tree dari mount panel dan worker yang berjalan lama. Stage revisi baru di direktori baru sebelum memilihnya. Pilih revisi sebelumnya untuk rollback. Pertahankan MIT LICENSE dan NOTICE dari VEDAS pada setiap snapshot. Tidak ada signature upstream yang disertakan di ARTEX.
 
-The manifest lists lowercase SHA-256 values and relative paths separated by two spaces and sorted by path. It verifies staged bytes against operator-prepared digests. Provenance depends on the trusted local checkout and staging process. A malformed manifest, missing source or incompatible revision fails the command. Individual unreadable or malformed files are reported with validation status. Use the returned `next_offset` with the same query and snapshot. Suricata records are file-level metadata. Catalog status records digest checks and metadata parsing. VEDAS warns that generated content needs logical tests and human review.
+Manifest mencantumkan nilai SHA-256 huruf kecil dan path relatif yang dipisahkan oleh dua spasi dan diurutkan berdasarkan path. Manifest memverifikasi byte yang di-stage terhadap digest yang disiapkan operator. Provenance bergantung pada checkout lokal tepercaya dan proses staging. Manifest yang malformed, sumber yang hilang, atau revisi yang tidak kompatibel akan menggagalkan perintah. File satu per satu yang tidak dapat dibaca atau malformed dilaporkan beserta status validasinya. Gunakan `next_offset` yang dikembalikan dengan query dan snapshot yang sama. Record Suricata berupa metadata tingkat file. Status katalog mencatat pemeriksaan digest dan parsing metadata. VEDAS memperingatkan bahwa konten yang dihasilkan memerlukan pengujian logis dan peninjauan manusia.
 
-The isolated worker only receives its task workspace. ARTEX has no per-template approval record enforced by the worker, so this catalog has no import or activation action. Run ARTEX normally without the catalog flags to continue using the bundled official templates.
+Worker terisolasi hanya menerima workspace tugasnya. ARTEX tidak memiliki record persetujuan per template yang ditegakkan oleh worker, jadi katalog ini tidak memiliki aksi import atau aktivasi. Jalankan ARTEX seperti biasa tanpa flag katalog untuk terus menggunakan template resmi bawaan.
 
-## Connecting an independent MCP service
+## Menghubungkan layanan MCP independen
 
-ARTEX also supports independently deployed MCP servers through its existing System MCP configuration. Select HTTP transport and provide the service's private Streamable HTTP endpoint; configure any bearer authorization header through the existing secret handling. Ensure the panel can reach the service on its private network and that the service permits the panel's Host header. Follow the service operator's authentication and TLS guidance.
+ARTEX juga mendukung server MCP yang diterapkan secara independen melalui konfigurasi System MCP yang sudah ada. Pilih transport HTTP dan sediakan endpoint Streamable HTTP privat layanan tersebut. Konfigurasikan header otorisasi bearer apa pun melalui penanganan secret yang sudah ada. Pastikan panel dapat menjangkau layanan di jaringan privatnya dan layanan mengizinkan header Host dari panel. Ikuti panduan autentikasi dan TLS dari operator layanan.
 
-The existing loopback exception `ARTEX_MCP_ALLOW_LOCAL=1` affects all MCP connections for the panel and should only be enabled deliberately. Normal ARTEX tool approvals, task scope, and worker isolation continue to apply. Catalog inspection and MCP connection are independent; neither imports nor activates signatures.
+Pengecualian loopback `ARTEX_MCP_ALLOW_LOCAL=1` yang sudah ada memengaruhi semua koneksi MCP untuk panel dan hanya boleh diaktifkan secara sengaja. Persetujuan tool ARTEX normal, cakupan tugas, dan isolasi worker tetap berlaku. Inspeksi katalog dan koneksi MCP bersifat independen. Keduanya tidak mengimpor atau mengaktifkan signature.

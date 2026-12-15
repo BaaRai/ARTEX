@@ -1,8 +1,8 @@
-# Video Recording
+# Rekaman video
 
-Capture browser automation sessions as video for debugging, documentation, or verification. Produces WebM (VP8/VP9 codec).
+Rekam sesi otomasi browser sebagai video untuk debugging, dokumentasi, atau verifikasi. Menghasilkan WebM (codec VP8/VP9).
 
-## Basic Recording
+## Perekaman dasar
 
 ```bash
 # Open browser first
@@ -27,9 +27,9 @@ playwright-cli fill e2 "test input"
 playwright-cli video-stop
 ```
 
-## Best Practices
+## Praktik terbaik
 
-### 1. Use Descriptive Filenames
+### 1. Pakai nama file yang deskriptif
 
 ```bash
 # Include context in filename
@@ -37,16 +37,16 @@ playwright-cli video-start recordings/login-flow-2024-01-15.webm
 playwright-cli video-start recordings/checkout-test-run-42.webm
 ```
 
-### 2. Record entire hero scripts.
+### 2. Rekam seluruh skrip hero.
 
-When recording a video for the user or as a proof of work, it is best to create a code snippet and execute it with run-code.
-It allows inserting appropriate pauses between the actions and annotating the video. There are new Playwright APIs for that.
+Saat merekam video untuk pengguna atau sebagai bukti hasil kerja, cara terbaik adalah membuat cuplikan kode dan menjalankannya dengan run-code.
+Cara ini memungkinkan penambahan jeda yang sesuai di antara tindakan dan pemberian anotasi pada video. Ada API Playwright baru untuk keperluan tersebut.
 
-1) Perform scenario using CLI and take note of all locators and actions. You'll need those locators to request their bounding boxes for highlight.
-2) Create a file with the intended script for video (below). Use pressSequentially w/ delay for nice typing, make reasonable pauses.
-3) Use playwright-cli run-code --filename your-script.js
+1) Jalankan skenario menggunakan CLI dan catat semua locator dan tindakan. Anda akan memerlukan locator tersebut untuk meminta bounding box guna keperluan highlight.
+2) Buat file dengan skrip yang dimaksud untuk video (di bawah). Gunakan pressSequentially dengan delay agar pengetikan terlihat rapi, dan berikan jeda yang wajar.
+3) Gunakan playwright-cli run-code --filename your-script.js
 
-**Important**: Overlays are `pointer-events: none` — they do not interfere with page interactions. You can safely keep sticky overlays visible while clicking, filling, or performing any actions on the page.
+**Penting**: Overlay memakai `pointer-events: none`, jadi tidak mengganggu interaksi halaman. Anda dapat membiarkan overlay tetap tampil saat mengklik, mengisi, atau melakukan tindakan lain di halaman.
 
 ```js
 async page => {
@@ -117,27 +117,27 @@ async page => {
 }
 ```
 
-Embrace creativity, overlays are powerful.
+Manfaatkan kreativitas Anda. Overlay sangat berguna.
 
-### Overlay API Summary
+### Ringkasan API overlay
 
-| Method | Use Case |
+| Metode | Kasus penggunaan |
 |--------|----------|
-| `page.screencast.showChapter(title, { description?, duration?, styleSheet? })` | Full-screen chapter card with blurred backdrop — ideal for section transitions |
-| `page.screencast.showOverlay(html, { duration? })` | Custom HTML overlay — use for callouts, labels, highlights |
-| `disposable.dispose()` | Remove a sticky overlay added without duration |
-| `page.screencast.hideOverlays()` / `page.screencast.showOverlays()` | Temporarily hide/show all overlays |
+| `page.screencast.showChapter(title, { description?, duration?, styleSheet? })` | Kartu bab layar penuh dengan latar buram, ideal untuk transisi antarbagian |
+| `page.screencast.showOverlay(html, { duration? })` | Overlay HTML kustom, dipakai untuk callout, label, dan highlight |
+| `disposable.dispose()` | Hapus overlay tetap yang ditambahkan tanpa durasi |
+| `page.screencast.hideOverlays()` / `page.screencast.showOverlays()` | Sembunyikan atau tampilkan sementara semua overlay |
 
-## Tracing vs Video
+## Tracing vs video
 
-| Feature | Video | Tracing |
+| Fitur | Video | Tracing |
 |---------|-------|---------|
-| Output | WebM file | Trace file (viewable in Trace Viewer) |
-| Shows | Visual recording | DOM snapshots, network, console, actions |
-| Use case | Demos, documentation | Debugging, analysis |
-| Size | Larger | Smaller |
+| Hasil | File WebM | File trace (dapat dilihat di Trace Viewer) |
+| Ditampilkan | Rekaman visual | Snapshot DOM, jaringan, konsol, tindakan |
+| Kasus penggunaan | Demo, dokumentasi | Debugging, analisis |
+| Ukuran | Lebih besar | Lebih kecil |
 
-## Limitations
+## Batasan
 
-- Recording adds slight overhead to automation
-- Large recordings can consume significant disk space
+- Perekaman menambah overhead kecil pada otomasi
+- Rekaman berukuran besar dapat mengonsumsi ruang disk yang signifikan

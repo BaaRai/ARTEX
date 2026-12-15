@@ -1,32 +1,32 @@
-# Install ARTEX
+# Instalasi ARTEX
 
-ARTEX is self-hosted. The supported setup is Docker Compose, which starts ARTEX and PostgreSQL
-together. You need an LLM API key for exploration, but the console starts without one and you can
-add it later in the UI.
+ARTEX bersifat self-hosted. Pengaturan yang didukung adalah Docker Compose, yang menjalankan ARTEX dan PostgreSQL
+bersamaan. Anda membutuhkan API key LLM untuk eksplorasi, tetapi konsol dapat berjalan tanpanya dan Anda dapat
+menambahkannya nanti melalui UI.
 
-| Path | Needs | Use it when |
+| Jalur | Kebutuhan | Pakai bila |
 | --- | --- | --- |
-| One-click script | Docker with Compose v2, or Go 1.26 and Node 22 | You want the script to choose Docker or a local build |
-| Docker Compose | Docker Engine 24+ or Docker Desktop, Compose v2, buildx | You want to see and control every step |
-| Prebuilt binary or source build | Go 1.26, Node 22, an existing PostgreSQL, Linux started as root | You cannot run Docker or want a single binary |
+| Skrip sekali klik | Docker dengan Compose v2, atau Go 1.26 dan Node 22 | Anda ingin skrip memilih Docker atau build lokal |
+| Docker Compose | Docker Engine 24+ atau Docker Desktop, Compose v2, buildx | Anda ingin melihat dan mengontrol setiap langkah |
+| Binary prebuilt atau build dari source | Go 1.26, Node 22, PostgreSQL yang sudah ada, Linux dijalankan sebagai root | Anda tidak dapat menjalankan Docker atau ingin binary tunggal |
 
-## Requirements
+## Persyaratan
 
-- Docker Engine with the Compose v2 plugin and the buildx plugin. Docker Desktop includes both.
-  The checkout build stops at `failed to parse platform` when buildx is missing.
-- Rootless Podman works for the container engine when its API socket is reachable as a Unix socket.
-  The runner always dials `/var/run/docker.sock` inside its container, and Compose mounts the host
-  side from `ARTEX_DOCKER_SOCK`; `install.sh` and `update.sh` resolve a rootless Podman socket
-  (`podman info`), validate it, and write it to `.env`. Set `ARTEX_DOCKER_SOCK` yourself for any other
-  engine path. Task networking, cgroup limits and port publishing under rootless Podman are not
-  verified yet (#742), so the scripts still warn rather than claiming full support.
-- PostgreSQL 16 is started by the Compose files. A local binary or a standalone container needs an
-  existing database.
-- An Anthropic or OpenAI compatible API key for exploration. It can be set in `.env` or later in
+- Docker Engine dengan plugin Compose v2 dan plugin buildx. Docker Desktop sudah mencakup keduanya.
+  Build dari checkout akan berhenti pada `failed to parse platform` bila buildx tidak tersedia.
+- Rootless Podman dapat digunakan sebagai container engine bila socket API-nya dapat diakses sebagai Unix socket.
+  Runner selalu menghubungi `/var/run/docker.sock` di dalam container-nya, dan Compose melakukan mount sisi host
+  dari `ARTEX_DOCKER_SOCK`; `install.sh` dan `update.sh` mencari socket rootless Podman
+  (`podman info`), memvalidasinya, dan menuliskannya ke `.env`. Tetapkan `ARTEX_DOCKER_SOCK` sendiri untuk path engine lain.
+  Jaringan task, batas cgroup, dan penerbitan port di bawah rootless Podman belum
+  terverifikasi (#742), sehingga skrip tetap memberi peringatan alih-alih menyatakan dukungan penuh.
+- PostgreSQL 16 dijalankan oleh file Compose. Binary lokal atau container mandiri membutuhkan
+  database yang sudah ada.
+- API key yang kompatibel dengan Anthropic atau OpenAI untuk eksplorasi. Kunci ini dapat ditetapkan di `.env` atau nanti di
   **System, LLM**.
-- Ports 8787 (console) and 8788 (recording proxy) free on the host.
+- Port 8787 (konsol) dan 8788 (recording proxy) bebas di host.
 
-## Option 1: one-click script, recommended
+## Opsi 1: skrip sekali klik, disarankan
 
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
@@ -34,17 +34,17 @@ cd ARTEX
 ./install.sh
 ```
 
-Choose **1) all-Docker**. The script creates `.env`, starts the stack and prints the URL. It can
-also install Docker on supported Linux distributions.
+Pilih **1) all-Docker**. Skrip membuat `.env`, menjalankan stack, dan mencetak URL. Skrip ini juga dapat
+memasang Docker pada distribusi Linux yang didukung.
 
-Open <http://localhost:8787>. On the first visit, `/setup` asks for the one-time setup token printed
-at startup:
+Buka <http://localhost:8787>. Pada kunjungan pertama, `/setup` meminta token setup sekali pakai yang dicetak
+saat startup:
 
 ```bash
 docker compose logs artex | grep "Setup token"
 ```
 
-## Option 2: Docker Compose manual
+## Opsi 2: Docker Compose manual
 
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
@@ -58,13 +58,13 @@ docker compose up -d
 docker compose logs artex | grep "Setup token"
 ```
 
-The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
-services the runner instantiates per task, and a plain `docker compose up -d --build` skips them
-(the first task then fails with `No such image: artex-egress-proxy:local`, #900).
+Kedua perintah build tersebut sama-sama diperlukan: `artex-worker` dan `artex-egress-proxy` adalah layanan build-only
+yang diinstansiasi runner per task, dan `docker compose up -d --build` biasa akan melewatkannya
+(task pertama kemudian gagal dengan `No such image: artex-egress-proxy:local`, #900).
 
-Open <http://localhost:8787>, paste the setup token, then choose the console password.
+Buka <http://localhost:8787>, tempel token setup, lalu pilih kata sandi konsol.
 
-Check the stack:
+Periksa stack:
 
 ```bash
 docker compose ps
@@ -72,13 +72,13 @@ docker compose port artex 8787
 curl -sS http://127.0.0.1:8787/api/health
 ```
 
-`/api/health` answers `{"ok":true}` without a session. `docker compose port` should show
+`/api/health` membalas `{"ok":true}` tanpa sesi. `docker compose port` harus menampilkan
 `127.0.0.1:8787`.
 
-### Docker Desktop on Windows and macOS
+### Docker Desktop di Windows dan macOS
 
-Docker Desktop serves host bind mounts in a way that defeats the agent isolation self-test, so the
-`artex` container can restart in a loop with `self-test failed`. Layer the named-volume file:
+Docker Desktop menyajikan bind mount host dengan cara yang menggagalkan self-test isolasi agen, sehingga
+container `artex` dapat restart berulang dengan `self-test failed`. Lapisi file named-volume berikut:
 
 ```bash
 # From this checkout — the build-only sandbox images need an explicit build (#900):
@@ -87,22 +87,22 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). Docker Engine inside WSL2
-with the repository under `/mnt/c` has the same problem: use the overlay or move the checkout to the
-WSL2 native filesystem. See the README section
-[Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) for the
-migration of an existing `keys` and `data` directory.
+Gunakan pasangan `-f` yang sama untuk perintah berikutnya (`logs`, `up -d artex`, `down`). Docker Engine di dalam WSL2
+dengan repositori di bawah `/mnt/c` memiliki masalah yang sama: gunakan overlay atau pindahkan checkout ke
+filesystem native WSL2. Lihat bagian README
+[Docker Desktop di Windows dan macOS](README.md#docker-desktop-on-windows-and-macos) untuk
+migrasi direktori `keys` dan `data` yang sudah ada.
 
-### Access from another machine
+### Akses dari mesin lain
 
-The console binds `127.0.0.1` by default. To reach it from Windows when ARTEX runs in WSL, from a
-remote server, or from another host, either keep the loopback binding and use a tunnel:
+Konsol mengikat `127.0.0.1` secara default. Untuk mengaksesnya dari Windows saat ARTEX berjalan di WSL, dari
+server jarak jauh, atau dari host lain, pertahankan binding loopback dan gunakan tunnel:
 
 ```bash
 ssh -L 8787:127.0.0.1:8787 user@server
 ```
 
-then open <http://localhost:8787> on your machine, or expose it deliberately:
+lalu buka <http://localhost:8787> di mesin Anda, atau ekspos secara sengaja:
 
 ```bash
 # .env
@@ -113,74 +113,73 @@ ARTEX_BIND_ADDR=0.0.0.0
 docker compose up -d artex
 ```
 
-Only expose it behind a firewall or a reverse proxy. The setup token protects the first-run claim,
-not the console afterwards.
+Hanya ekspos di belakang firewall atau reverse proxy. Token setup melindungi klaim pertama kali,
+bukan konsol setelahnya.
 
-## Other installation paths
+## Jalur instalasi lain
 
-- Prebuilt binaries and release archives: see [Installation](README.md#installation) options 3 and 5.
-- Build the binary from source: see option 4 in the same section.
-- Prebuilt GHCR images: `0.7.1` and later are published and pull anonymously; see
-  [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
+- Binary prebuilt dan arsip rilis: lihat opsi 3 dan 5 di [Instalasi](README.md#installation).
+- Build binary dari source: lihat opsi 4 di bagian yang sama.
+- Image GHCR prebuilt: versi `0.7.1` dan yang lebih baru diterbitkan dan dapat di-pull secara anonim; lihat
+  [Stack Compose dari image prebuilt](README.md#compose-stack-from-the-prebuilt-image).
 
-## Troubleshooting
+## Pemecahan masalah
 
-### `http://localhost:8787` does not answer
+### `http://localhost:8787` tidak merespons
 
-1. `docker compose ps` must show `postgres` and `artex` as running, not restarting.
-2. `docker compose port artex 8787` must show a mapping. If it prints nothing, you started the wrong
-   Compose file or an override removed the ports.
-3. `curl -sS http://127.0.0.1:8787/api/health` on the Docker host. If it returns `{"ok":true}`, ARTEX
-   is up and the problem is networking or the browser.
-4. Read the startup log: `docker compose logs --tail=120 artex`. Do not share the setup token.
-5. If the browser is not on the Docker host, see [Access from another machine](#access-from-another-machine).
+1. `docker compose ps` harus menampilkan `postgres` dan `artex` dalam keadaan running, bukan restarting.
+2. `docker compose port artex 8787` harus menampilkan mapping. Jika tidak ada output, Anda menjalankan
+   file Compose yang salah atau override menghapus port tersebut.
+3. Jalankan `curl -sS http://127.0.0.1:8787/api/health` di host Docker. Jika mengembalikan `{"ok":true}`, ARTEX
+   sudah berjalan dan masalahnya ada pada jaringan atau browser.
+4. Baca log startup: `docker compose logs --tail=120 artex`. Jangan bagikan token setup.
+5. Jika browser tidak berada di host Docker, lihat [Akses dari mesin lain](#access-from-another-machine).
 
-### The `artex` container restarts in a loop
+### Container `artex` restart berulang
 
-Look for `self-test failed` or `crash` in the logs. On Docker Desktop, or with Docker Engine inside
-WSL2 on `/mnt/c`, use the [Desktop overlay](#docker-desktop-on-windows-and-macos). On native Linux,
-check that `./data`, `./keys` and `./skills` are on a filesystem that enforces POSIX ownership, not a
-Windows or 9p mount.
+Cari `self-test failed` atau `crash` di log. Pada Docker Desktop, atau dengan Docker Engine di dalam
+WSL2 pada `/mnt/c`, gunakan [overlay untuk Desktop](#docker-desktop-on-windows-and-macos). Pada Linux native,
+periksa bahwa `./data`, `./keys`, dan `./skills` berada pada filesystem yang menerapkan kepemilikan POSIX, bukan
+mount Windows atau 9p.
 
-### SELinux denies access to `./data`, `./keys` or `./skills`
+### SELinux menolak akses ke `./data`, `./keys`, atau `./skills`
 
-On Fedora, RHEL, Rocky or Alma with SELinux enforcing, a bind mount needs a label. Layer the opt-in
-overlay, which applies private `:Z` labels so only the ARTEX container can read the keys:
+Pada Fedora, RHEL, Rocky, atau Alma dengan SELinux enforcing, bind mount membutuhkan label. Lapisi
+overlay opt-in, yang menerapkan label privat `:Z` sehingga hanya container ARTEX yang dapat membaca kunci:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 ```
 
-Do not add `:z` to the base file: a shared label lets other containers on the host read the
-encryption keys.
+Jangan tambahkan `:z` ke file dasar: label bersama memungkinkan container lain di host membaca
+kunci enkripsi.
 
-### `docker buildx version` fails
+### `docker buildx version` gagal
 
-Install the buildx plugin:
+Pasang plugin buildx:
 
 - Debian/Ubuntu: `sudo apt-get install docker-buildx-plugin`
 - Fedora: `sudo dnf install docker-buildx-plugin`
-- macOS with Colima: `brew install docker-buildx`
+- macOS dengan Colima: `brew install docker-buildx`
 
-### A local build stops with `agent isolation self-test failed`
+### Build lokal berhenti dengan `agent isolation self-test failed`
 
-A binary started outside Docker (`./install.sh` option 2, `./start.sh`, `./artex`) runs agent
-processes as an unprivileged executor (uid 10001), and startup is fail-closed when that isolation
-cannot be checked:
+Binary yang dijalankan di luar Docker (`./install.sh` opsi 2, `./start.sh`, `./artex`) menjalankan proses agen
+sebagai executor tanpa privilege (uid 10001), dan startup bersifat fail-closed bila isolasi
+tersebut tidak dapat diperiksa:
 
-- `the server is not root` or `the privilege drop is off`: start ARTEX as root, for example
+- `the server is not root` atau `the privilege drop is off`: jalankan ARTEX sebagai root, misalnya
   `sudo ./start.sh`.
-- `the probe did not run through the Bash shim: exit status 126 ... Permission denied`: the key
-  directory is the directory of the `artex` binary, which the server makes 0700, so the executor
-  cannot run the binary. Builds from this checkout default to `keys/` next to the binary. With an
-  older build, start it with `ARTEX_JWT_KEY_DIR="$PWD/keys"`, after moving any existing `jwt.key` and
-  `secret.key` into `keys/` (without `secret.key` the stored secrets cannot be decrypted), and
-  `chmod 755` the binary's directory once.
+- `the probe did not run through the Bash shim: exit status 126 ... Permission denied`: direktori kunci adalah direktori binary `artex`, yang dibuat server menjadi 0700, sehingga executor
+  tidak dapat menjalankan binary tersebut. Build dari checkout ini secara default menggunakan `keys/` di samping binary. Dengan
+  build yang lebih lama, jalankan dengan `ARTEX_JWT_KEY_DIR="$PWD/keys"`, setelah memindahkan `jwt.key` dan
+  `secret.key` yang sudah ada ke `keys/` (tanpa `secret.key`, secret yang tersimpan tidak dapat didekripsi), dan
+  jalankan `chmod 755` pada direktori binary satu kali.
 
 ### `fork/exec /usr/bin/bash: no such file or directory`
 
-The agent Bash tool starts `bash` before running your command, so your command never ran. This is a
-host or image problem, not a command error. Inside the container or on the host:
+Tool Bash agen memulai `bash` sebelum menjalankan perintah Anda, sehingga perintah Anda tidak pernah berjalan. Ini adalah
+masalah host atau image, bukan kesalahan perintah. Di dalam container atau di host:
 
 ```bash
 ls -l /usr/bin/bash /bin/bash /bin/sh
@@ -188,50 +187,50 @@ file /usr/bin/bash
 ldd /usr/bin/bash
 ```
 
-Install bash if it is missing (`apt-get install -y bash` on Debian/Ubuntu, `apk add bash` on Alpine).
-If only `/bin/bash` exists, create the expected path with `ln -s /bin/bash /usr/bin/bash` as root, or
-use the official Docker image, which includes bash. Restart ARTEX after the fix.
+Pasang bash bila belum ada (`apt-get install -y bash` di Debian/Ubuntu, `apk add bash` di Alpine).
+Jika hanya `/bin/bash` yang ada, buat path yang diharapkan dengan `ln -s /bin/bash /usr/bin/bash` sebagai root, atau
+gunakan image Docker resmi, yang sudah mencakup bash. Restart ARTEX setelah perbaikan.
 
-### The top right says `dev`
+### Bagian kanan atas menampilkan `dev`
 
-`dev` means the build carried no version stamp, not a different branch. A checkout built through
-`install.sh` or `update.sh` on current main stamps `ARTEX_VERSION` from `git describe` and
-`ARTEX_REVISION` from `git rev-parse HEAD`. To identify an older local build, run `git describe
---tags --always --dirty` or `git rev-parse HEAD` in the checkout it was built from. If the checkout is
-gone, the image ID and build date are the only remaining identifiers.
+`dev` berarti build tidak membawa version stamp, bukan branch yang berbeda. Checkout yang dibangun melalui
+`install.sh` atau `update.sh` pada main saat ini menetapkan `ARTEX_VERSION` dari `git describe` dan
+`ARTEX_REVISION` dari `git rev-parse HEAD`. Untuk mengidentifikasi build lokal yang lebih lama, jalankan `git describe
+--tags --always --dirty` atau `git rev-parse HEAD` di checkout tempat build tersebut dibuat. Jika checkout
+sudah tidak ada, image ID dan tanggal build adalah satu-satunya identifier yang tersisa.
 
-### Port 8787 or 8788 is already allocated
+### Port 8787 atau 8788 sudah teralokasi
 
-Stop the process using the port (`ss -ltnp | grep 8787`) or change the host side of the mapping in
-`docker-compose.yml`. The container side stays 8787.
+Hentikan proses yang menggunakan port tersebut (`ss -ltnp | grep 8787`) atau ubah sisi host dari mapping di
+`docker-compose.yml`. Sisi container tetap 8787.
 
-### I lost the setup token
+### Token setup hilang
 
-The token is printed at startup. Read it again from the current container log:
+Token dicetak saat startup. Baca kembali dari log container saat ini:
 
 ```bash
 docker compose logs artex | grep -i "setup token"
 ```
 
-If the first-run setup is already complete, use the console password instead. Restarting the stack
-does not reset an existing password.
+Jika setup pertama kali sudah selesai, gunakan kata sandi konsol sebagai gantinya. Restart stack
+tidak akan mengatur ulang kata sandi yang sudah ada.
 
-### The GHCR image cannot be pulled
+### Image GHCR tidak dapat di-pull
 
-`ghcr.io/baarai/artex:0.7.1` pulls without GHCR credentials. A `denied` error means the tag is
-misspelled or predates the first publish: set `ARTEX_IMAGE_TAG` to a published tag (`0.7.1` or
-`latest`), or use the checkout build in [Option 2](#option-2-docker-compose-manual).
+`ghcr.io/baarai/artex:0.7.1` dapat di-pull tanpa kredensial GHCR. Error `denied` berarti tag
+salah eja atau berasal dari sebelum publikasi pertama: tetapkan `ARTEX_IMAGE_TAG` ke tag yang sudah diterbitkan (`0.7.1` atau
+`latest`), atau gunakan build checkout di [Opsi 2](#option-2-docker-compose-manual).
 
-## Update and back up
+## Pembaruan dan pencadangan
 
-Update a checkout build with `./update.sh`, or after a `git pull` rebuild the images with the two
-`docker compose … build` commands from [Option 2](#option-2-docker-compose-manual) (the
-`--profile build-only` one rebuilds the per-task sandbox images too) and run `docker compose up -d`.
-Back up PostgreSQL, `./data` and `./keys`: see [Backups](README.md#backups). A database
-dump without `keys/secret.key` cannot restore the encrypted secrets.
+Perbarui build checkout dengan `./update.sh`, atau setelah `git pull` bangun kembali image dengan dua
+perintah `docker compose … build` dari [Opsi 2](#option-2-docker-compose-manual) (perintah dengan
+`--profile build-only` juga membangun ulang image sandbox per task) lalu jalankan `docker compose up -d`.
+Cadangkan PostgreSQL, `./data`, dan `./keys`: lihat [Pencadangan](README.md#backups). Dump
+database tanpa `keys/secret.key` tidak dapat memulihkan secret terenkripsi.
 
-## Getting help
+## Mendapatkan bantuan
 
-Open an installation issue with your OS, Docker setup, installation method, `docker compose ps`,
-the exact error and the last 120 log lines. Remove the setup token, passwords, API keys and target
-data first. The issue form asks for these fields.
+Buka issue instalasi dengan OS Anda, pengaturan Docker, metode instalasi, `docker compose ps`,
+error yang persis, dan 120 baris log terakhir. Hapus token setup, kata sandi, API key, dan data target
+terlebih dahulu. Formulir issue meminta bidang-bidang tersebut.

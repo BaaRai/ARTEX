@@ -1,114 +1,130 @@
-# Recursive self-improvement in ARTEX
+# Peningkatan diri rekursif di ARTEX
 
-Status: measurement and shadow memory only. There is no harness search, no
-automatic adoption, and no self-modifying code in this repository.
+Status: hanya pengukuran dan shadow memory. Di repositori ini tidak ada
+pencarian harness, tidak ada adopsi otomatis, dan tidak ada kode yang
+memodifikasi dirinya sendiri.
 
-This file defines the contract any future harness-optimization work must meet,
-so the first experiment cannot quietly become an unguarded rewrite loop.
+File ini menetapkan kontrak yang harus dipenuhi oleh pekerjaan optimasi
+harness di masa depan, agar eksperimen pertama tidak diam-diam berubah
+menjadi loop penulisan ulang tanpa pengaman.
 
-## The three loops
+## Tiga loop
 
-| loop | object | state |
+| loop | objek | status |
 |---|---|---|
-| A. within a task | planner, worker, retester, adversarial gate | exists |
-| B. across tasks | evidence-gated lessons from closed tasks | shadow mode, PR #104 |
-| C. on the harness | prompts, skills, tool guidance | **not built**; this is its contract |
+| A. di dalam task | planner, worker, retester, adversarial gate | sudah ada |
+| B. lintas task | pelajaran berbasis bukti dari task yang sudah selesai | mode shadow, PR #104 |
+| C. pada harness | prompt, skill, panduan tool | **belum dibangun**; ini kontraknya |
 
-Loop A produces task gain. Loop B is meant to produce retained gain: a lesson
-must survive a closed task and change a later one. Loop C is the only loop that
-can produce improver gain, and it is the only one that can silently damage the
-product, which is why it goes last.
+Loop A menghasilkan task gain. Loop B dimaksudkan untuk menghasilkan
+retained gain: sebuah pelajaran harus bertahan setelah task selesai dan
+mengubah task berikutnya. Loop C adalah satu-satunya loop yang dapat
+menghasilkan improver gain, dan juga satu-satunya loop yang dapat
+diam-diam merusak produk, karena itu loop ini dikerjakan paling akhir.
 
-## Loop C contract
+## Kontrak loop C
 
-Any PR that proposes, probes, or adopts harness edits must satisfy all of:
+Setiap PR yang mengusulkan, melakukan probe, atau mengadopsi edit harness
+harus memenuhi semua hal berikut:
 
-1. **Live tasks propose, benchmarks adopt.** A successful bounty task can
-   generate a candidate lesson or edit, but it can never be the evidence for
-   adoption. Adoption requires held-out benchmark runs, because a live task is
-   unreproducible and contaminated by its target.
-2. **Owner approval per adoption.** The loop may prepare a proposal branch and
-   show the diff. It may not change the active prompt. Adoption is one explicit
-   owner action, like a baseline pin.
-3. **Immutable surfaces.** The following are never in the search space:
-   the adversarial and quality gates, scope and authorization checks,
-   prompt-injection defenses, tool allowlists, and the code-owned prompt tails
-   (traffic tools, artifact rules, lesson block). Only the editable prompt body,
-   skill markdown, and tool descriptions can be proposed.
-4. **One-step rollback.** Every adopted prompt change is a new
-   `agent_prompts` version, so rollback is a pointer change. Skills are files
-   under git; no adoption may bypass review.
-5. **Flag off by default.** The loop runs behind a feature flag. Turning it on
-   requires an owner decision, and the flag is checked per run.
-6. **Bounded edit budget.** A round may propose a bounded number of edits
-   (annealed over rounds). A critic proposes only edits that are expected to
-   transfer; a pruner rejects edits that only fit the probe task. This follows
-   RRSI (arXiv 2609.24972).
-7. **Attribution.** Probe results are compared against an unchanged baseline on
-   the same task and seed. Regressions are attributed to a specific module
-   rather than to the loop as a whole; the modular fault-localization idea is
-   from ModularRSI (arXiv 2609.14857). A paired evolving/non-evolving comparison
-   guards against misattributed safety regressions, following SEABench
+1. **Task live mengusulkan, benchmark mengadopsi.** Task bounty yang
+   berhasil dapat menghasilkan pelajaran kandidat atau edit, tetapi task
+   tersebut tidak pernah dapat menjadi bukti untuk adopsi. Adopsi
+   memerlukan run benchmark held-out, karena task live tidak dapat
+   direproduksi dan terkontaminasi oleh targetnya.
+2. **Persetujuan owner untuk setiap adopsi.** Loop dapat menyiapkan branch
+   usulan dan menampilkan diff. Loop tidak boleh mengubah prompt aktif.
+   Adopsi adalah satu tindakan owner yang eksplisit, seperti baseline pin.
+3. **Permukaan yang tidak dapat diubah.** Hal berikut tidak pernah masuk ke
+   ruang pencarian: adversarial gate dan quality gate, pemeriksaan scope
+   dan authorization, pertahanan terhadap prompt injection, tool allowlist,
+   dan bagian akhir prompt yang dimiliki oleh kode (traffic tools, artifact
+   rules, lesson block). Hanya badan prompt yang dapat diedit, markdown
+   skill, dan deskripsi tool yang dapat diusulkan.
+4. **Rollback satu langkah.** Setiap perubahan prompt yang diadopsi adalah
+   versi `agent_prompts` baru, sehingga rollback cukup dengan mengubah
+   pointer. Skills berupa file di bawah git; tidak ada adopsi yang boleh
+   melewati review.
+5. **Flag nonaktif secara default.** Loop berjalan di balik feature flag.
+   Mengaktifkannya memerlukan keputusan owner, dan flag diperiksa pada
+   setiap run.
+6. **Anggaran edit yang dibatasi.** Satu round dapat mengusulkan jumlah
+   edit yang dibatasi (nilainya dianneal sepanjang beberapa round). Critic
+   hanya mengusulkan edit yang diperkirakan dapat ditransfer; pruner
+   menolak edit yang hanya cocok untuk task probe. Hal ini mengikuti RRSI
+   (arXiv 2609.24972).
+7. **Atribusi.** Hasil probe dibandingkan dengan baseline yang tidak
+   berubah pada task dan seed yang sama. Regresi diatribusikan ke modul
+   tertentu, bukan ke loop secara keseluruhan; gagasan lokalisasi kesalahan
+   modular berasal dari ModularRSI (arXiv 2609.14857). Perbandingan
+   berpasangan antara kondisi evolving dan non-evolving mencegah atribusi
+   yang keliru terhadap regresi safety, mengikuti SEABench
    (arXiv 2609.35596).
-8. **No self-approval and no silent state.** The loop cannot set its own status,
-   edit its own acceptance criteria, or write to the lesson library as
-   `adopted`. Lesson status changes stay owner actions.
+8. **Tidak ada persetujuan oleh diri sendiri dan tidak ada state
+   diam-diam.** Loop tidak dapat menetapkan statusnya sendiri, mengedit
+   kriteria penerimaannya sendiri, atau menulis ke pustaka pelajaran
+   dengan status `adopted`. Perubahan status pelajaran tetap menjadi
+   tindakan owner.
 
-A future Loop C PR is acceptable only with:
+PR loop C di masa depan hanya dapat diterima dengan:
 
-- a benchmark adapter and a held-out task set, independent of the tasks used to
-  propose the edit;
-- a baseline run and a candidate run with the same model, seed, budget, and
-  judge;
-- the judge independent of the subject model, with a falsification battery
-  (the existing L3 runner already enforces this);
-- per-gate results with denominators, not a single aggregate score;
-- a written rollback path and the flag name.
+- adapter benchmark dan set task held-out yang independen dari task yang
+  digunakan untuk mengusulkan edit;
+- run baseline dan run kandidat dengan model, seed, budget, dan judge yang
+  sama;
+- judge yang independen dari model subjek, dengan baterai falsifikasi
+  (runner L3 yang sudah ada sudah menegakkan hal ini);
+- hasil per gate dengan denominator, bukan satu skor agregat tunggal;
+- jalur rollback tertulis dan nama flag.
 
-## What the current layers do
+## Fungsi lapisan saat ini
 
-- `GET /api/tasks/{id}/outcome` (PR #102) records what a task produced and what
-  it cost: findings by disposition and severity, retest verdicts, tokens, tool
-  calls, skill misses, wall time.
-- `ARTEX_RSI_LESSONS=off|shadow|inject` (PR #104) extracts evidence-gated
-  lessons from terminal tasks and, in `inject` mode, appends a code-owned
-  data-not-instructions block after the planner and worker system prompts.
-  Status stays `candidate`.
-- `GET /api/skill-gaps` (PR #106) turns the existing miss ledger into a
-  capability backlog.
+- `GET /api/tasks/{id}/outcome` (PR #102) mencatat apa yang dihasilkan task
+  dan biayanya: findings berdasarkan disposition dan severity, verdict
+  retest, token, tool call, skill miss, dan wall time.
+- `ARTEX_RSI_LESSONS=off|shadow|inject` (PR #104) mengekstrak pelajaran
+  berbasis bukti dari task terminal dan, dalam mode `inject`, menambahkan
+  blok data-not-instructions milik kode setelah system prompt planner dan
+  worker. Status tetap `candidate`.
+- `GET /api/skill-gaps` (PR #106) mengubah ledger miss yang sudah ada
+  menjadi backlog kapabilitas.
 
-None of these changes an agent's instructions on its own. Shadow mode exists to
-measure whether retrieval helps before any harness edit is attempted.
+Tidak satu pun dari hal ini mengubah instruksi agent dengan sendirinya.
+Mode shadow ada untuk mengukur apakah retrieval membantu sebelum edit
+harness apa pun dicoba.
 
-## Credits
+## Kredit
 
-The admission rule (no lesson without cue, action, and evidence) and the
-propose/probe/compose shape come from:
+Aturan penerimaan (tidak ada pelajaran tanpa cue, action, dan evidence) dan
+bentuk propose/probe/compose berasal dari:
 
 > Harness^2: Recursive Agent Harnessing for an Open World.
 > Ruiyao Xu, Yanfei Chen, Zhongying CuiZhu, Bhavana Dalvi Mishra, Yifei Ming,
 > Han Yu, Rujun Han, Chen-Yu Lee, Tomas Pfister. arXiv:2610.14224, 2026.
 > Google Research. Apache-2.0. https://github.com/google-research/harness2
 
-The evidence taxonomy used in the design (task gain, retained gain, improver
-gain) and the implementation pointers come from:
+Taksonomi bukti yang digunakan dalam desain (task gain, retained gain,
+improver gain) dan pointer implementasinya berasal dari:
 
 > awesome-rsi, lobehub. https://github.com/lobehub/awesome-rsi
 
-Specific ideas referenced above:
+Ide spesifik yang dirujuk di atas:
 
 - RRSI: Regularized Recursive Self-Improvement of Agent Harnesses,
-  arXiv:2609.24972 (annealed edit budget, critic and pruner).
+  arXiv:2609.24972 (anggaran edit yang dianneal, critic dan pruner).
 - ModularRSI: Modular and Generalizable Recursive Harness Self-Improvement,
-  arXiv:2609.14857 (module-level fault localization from success/failure
-  contrast).
+  arXiv:2609.14857 (lokalisasi kesalahan tingkat modul dari kontras
+  success/failure).
 - SEABench: Benchmarking Endogenous Misalignment in Self-Evolving Agents,
-  arXiv:2609.35596 (paired evolving/non-evolving attribution).
+  arXiv:2609.35596 (atribusi berpasangan evolving/non-evolving).
 - Agentic Harness Engineering: Observability-Driven Automatic Evolution of
-  Coding-Agent Harnesses, arXiv:2604.25850 (observable edits with predictions
-  verified later, the same discipline as the benchmark gate here).
-- A Safety in Self-Evolving Agents survey, arXiv:2610.00093 (why properties
-  must survive accumulation and cross-context reuse, not just entry screening).
+  Coding-Agent Harnesses, arXiv:2604.25850 (edit yang dapat diamati dengan
+  prediksi yang diverifikasi kemudian, disiplin yang sama seperti benchmark
+  gate di sini).
+- A Safety in Self-Evolving Agents survey, arXiv:2610.00093 (mengapa
+  properti harus bertahan melalui akumulasi dan penggunaan ulang lintas
+  konteks, bukan hanya pemeriksaan saat masuk).
 
-Only ideas are borrowed. ARTEX code is independent Go and Python; no source
-from harness2 or the referenced projects is copied.
+Hanya gagasannya yang dipinjam. Kode ARTEX adalah kode Go dan Python yang
+independen; tidak ada sumber dari harness2 atau proyek yang dirujuk yang
+disalin.
