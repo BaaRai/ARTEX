@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // Approving a target can also write the task scope the egress proxy reads.
@@ -36,11 +37,23 @@ func TestTargetApprovalAllowEgressMatchesRunner(t *testing.T) {
 	}
 
 	info := taskSandboxRunInfo(g.m.pg, t.TempDir(), task.ID)
-	if !scopeHas(info.ScopeDomains, "app.example.com") {
-		t.Fatalf("runner domains = %v, want app.example.com", info.ScopeDomains)
+	if !scopeHas(info.ScopeDomains, "=app.example.com") {
+		t.Fatalf("runner domains = %v, want =app.example.com", info.ScopeDomains)
 	}
-	if scopeHas(info.ScopeDomains, "example.com") || scopeHas(info.ScopeDomains, "evil.example") {
+	if scopeHas(info.ScopeDomains, "app.example.com") || scopeHas(info.ScopeDomains, "example.com") || scopeHas(info.ScopeDomains, "evil.example") {
 		t.Fatalf("runner domains = %v widened past the approved host", info.ScopeDomains)
+	}
+	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pol.HostInScope("app.example.com") {
+		t.Fatal("exact host denied")
+	}
+	for _, host := range []string{"example.com", "www.app.example.com", "evil.example"} {
+		if pol.HostInScope(host) {
+			t.Fatalf("approving app.example.com allowed %s", host)
+		}
 	}
 	if !scopeHas(info.ScopeCIDRs, "203.0.113.7/32") {
 		t.Fatalf("runner cidrs = %v, want 203.0.113.7/32", info.ScopeCIDRs)
