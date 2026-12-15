@@ -100,6 +100,11 @@ func evaluateFindingAssertions(assertions []db.FindingAssertion, ev assertionEvi
 			}
 			continue
 		}
+		// "supporting" is optional evidence: record the outcome so the UI can
+		// show it, but never let it gate or downgrade the machine verdict.
+		if a.Role == "supporting" {
+			continue
+		}
 		detail := out.Detail
 		if detail == "" {
 			detail = "assertion did not pass"

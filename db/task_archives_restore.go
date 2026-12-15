@@ -398,6 +398,9 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 	if err := restoreFindingRetests(tx, remappedTables["finding_retests"], snapshot.DataCounts["finding_retests"]); err != nil {
 		return nil, fmt.Errorf("restore finding retests: %w", err)
 	}
+	if err := restoreFindingAssertionsTx(tx, snapshot); err != nil {
+		return nil, fmt.Errorf("restore finding assertions: %w", err)
+	}
 	if err := restoreFindingTrafficTx(tx, snapshot); err != nil {
 		return nil, fmt.Errorf("restore finding traffic: %w", err)
 	}

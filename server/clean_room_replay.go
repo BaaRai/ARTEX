@@ -568,7 +568,7 @@ func (s *Server) settleReplayedCleanRoom(ctx context.Context, retest *db.Finding
 	if err != nil {
 		log.Printf("[clean-room] retest %d: replay not stored: %v", retest.ID, err)
 		passed, detail = false, "the result of the replay could not be stored"
-		s.finishRetest(retest.ID, "failed", detail)
+		s.finishRetest(retest.ID, retest.FindingID, "failed", detail)
 	}
 	confirmed, err := s.m.pg.SettleCleanRoom(ctx, retest.ID, passed, detail)
 	if err != nil {

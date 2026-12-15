@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -102,9 +104,16 @@ FROM finding_assertions WHERE finding_id=$1 ORDER BY id`, findingID)
 	return out, rows.Err()
 }
 
+// replaceFindingAssertionsTestHook lets tests inject a SQL failure inside the
+// replacement transaction to verify the verdict and assertions roll back together.
+var replaceFindingAssertionsTestHook func(ctx context.Context, tx *sql.Tx, findingID int64, inputs int) error
+
 // ReplaceFindingAssertions atomically replaces a finding's assertion spec and
-// resets every result to pending. Any stale verdict is therefore discarded the
-// moment the spec changes; callers must immediately recompute verification.
+// resets every result to pending. Any stale verdict is discarded the moment the
+// spec changes; when the last assertion is removed, the verified verdict is
+// downgraded inside the same transaction, so a partial failure can never leave
+// a verified finding with zero assertions. Callers must recompute verification
+// after a successful replacement.
 func (d *DB) ReplaceFindingAssertions(ctx context.Context, findingID int64, inputs []FindingAssertionInput) error {
 	if findingID <= 0 {
 		return fmt.Errorf("invalid finding id")
@@ -129,6 +138,15 @@ func (d *DB) ReplaceFindingAssertions(ctx context.Context, findingID int64, inpu
 		return err
 	}
 	defer tx.Rollback()
+	// Lock the finding before touching assertions so a concurrent verification
+	// recompute cannot observe a half-replaced spec or re-verify a stale verdict.
+	var locked int64
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(&locked); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrFindingNotFound
+		}
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM finding_assertions WHERE finding_id=$1`, findingID); err != nil {
 		return err
 	}
@@ -139,6 +157,18 @@ func (d *DB) ReplaceFindingAssertions(ctx context.Context, findingID int64, inpu
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO finding_assertions(finding_id, role, kind, traffic_id, spec)
 VALUES ($1,$2,$3,NULLIF($4,''),$5::jsonb)`, findingID, normaliseAssertionRole(in.Role), in.Kind, in.TrafficID, string(spec)); err != nil {
+			return err
+		}
+	}
+	if replaceFindingAssertionsTestHook != nil {
+		if err := replaceFindingAssertionsTestHook(ctx, tx, findingID, len(inputs)); err != nil {
+			return err
+		}
+	}
+	if len(inputs) == 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE findings SET verification_status=$2,
+			verification_note='assertion spec removed; verification must be re-established'
+			WHERE id=$1 AND verification_status=$3`, findingID, VerificationUnverified, VerificationVerified); err != nil {
 			return err
 		}
 	}

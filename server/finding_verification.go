@@ -298,7 +298,7 @@ func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string
 		}
 		for _, bb := range bodies {
 			if bb.nonText {
-				return db.VerificationNotAssessed, "non-text evidence", poe
+				return db.VerificationNotAssessed, "non-text evidence"
 			}
 		}
 		for _, bb := range bodies {
@@ -311,9 +311,9 @@ func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string
 				return db.VerificationUnverified, "a binary message is no text evidence"
 			}
 		}
-		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q), poe
+		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q)
 	}
-	return db.VerificationVerified, "", poe
+	return db.VerificationVerified, ""
 }
 
 // recomputeAssertionVerification re-evaluates a finding that has structured

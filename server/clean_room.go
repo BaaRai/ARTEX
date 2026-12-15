@@ -209,7 +209,7 @@ func cleanRoomNext(runs []db.CleanRoomRun, version int64) (cleanRoomDecision, st
 // ApplyReportVerification already reserved inside its transaction.
 func (s *Server) launchReservedCleanRoom(retest *db.FindingRetest, conv *db.Conversation) {
 	if s.ctx.Err() != nil {
-		s.finishRetest(retest.ID, "stopped", "server is shutting down")
+		s.finishRetest(retest.ID, retest.FindingID, "stopped", "server is shutting down")
 		s.settleCleanRoom(conv.ID, retest, &cleanRoomRun{}, false)
 		return
 	}
@@ -238,7 +238,7 @@ func (s *Server) launchReservedCleanRoom(retest *db.FindingRetest, conv *db.Conv
 			delete(s.chatBusy, busyKey)
 			delete(s.chatCancel, busyKey)
 			s.chatMu.Unlock()
-			s.finishRetest(retest.ID, "failed", room.metaErr)
+			s.finishRetest(retest.ID, retest.FindingID, "failed", room.metaErr)
 			s.settleCleanRoom(conv.ID, retest, room, false)
 			return
 		}

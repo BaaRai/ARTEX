@@ -54,7 +54,9 @@ func (s *Server) putFindingAssertions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A spec change resets results to pending. Recompute immediately so no
-	// consumer ever sees a finding with a stale machine verdict.
+	// consumer ever sees a finding with a stale machine verdict; when no
+	// assertions remain, ReplaceFindingAssertions already downgraded the verdict
+	// in the same transaction and this is a no-op.
 	if err := s.recomputeAssertionVerification(r.Context(), id); err != nil {
 		writeErr(w, 500, "assertions saved, but verification recompute failed: "+err.Error())
 		return
