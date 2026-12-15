@@ -1,5 +1,3 @@
-# Normalize line endings on check-in; keep the per-type overrides below.
-* text=auto
 *.bat text eol=crlf
 *.sh  text eol=lf
 # Match the format emitted by go mod tidy on every platform.
