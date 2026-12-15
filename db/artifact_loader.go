@@ -45,11 +45,19 @@ var artifactPythonStartupPattern = artifactLoaderPattern(
 // Installing from the target: a local path, a git URL, or an index that is not
 // the default. -I (--ignore-installed) is not an index flag. ~/ and a bare ~
 // are home paths. ~= is a version operator (package~=2.31), not a path; the v7
-// seed used ~/? and asked on that operator.
+// seed used ~/? and asked on that operator. A path is ./, ../, .\, ..\, a
+// bare ".", ".[extra]", an absolute /dir/name, a file: URL, or a Windows
+// drive. A version dot (foo.bar, ==1.2.3) is not a path. The command is seen
+// with JSON escapes still in place, so one backslash in the command is two in
+// the pattern.
 func packageInstallPattern(tilde string) string {
+	return packageInstallPatternPaths(tilde, `\./|\.\.\\`)
+}
+
+func packageInstallPatternPaths(tilde, paths string) string {
 	return artifactLoaderPattern(
 		`(?:` +
-			`(?:\\[nrt]|\b)pip3?\s+install\b.{0,240}?(?:\./|\.\.\\|git\+|` + tilde + `|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` +
+			`(?:\\[nrt]|\b)pip3?\s+install\b.{0,240}?(?:` + paths + `|git\+|` + tilde + `|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` +
 			`(?:\\[nrt]|\b)npm\s+ci\b|(?:\\[nrt]|\b)npm\s+install\b.{0,120}?(?-i:--registry\b)` +
 			`)`,
 	)
@@ -59,7 +67,14 @@ var oldArtifactPackageInstallPattern = packageInstallPattern(`~/?`)
 
 // Go's regexp has no lookahead, so ~= is excluded by requiring ~ to start a
 // path: ~/ or ~user/ , or a bare ~ at the end of a command token.
-var artifactPackageInstallPattern = packageInstallPattern(`~(?:[A-Za-z0-9_.-]*/|[\s"\\]|$)`)
+const pipPathTilde = `~(?:[A-Za-z0-9_.-]*/|[\s"\\]|$)`
+
+// v8 widened the home-path match and still only knew ./ and .\.
+var v8ArtifactPackageInstallPattern = packageInstallPattern(pipPathTilde)
+
+const localInstallPaths = `\./|\.\./|\.\\\\|\.\.\\\\|\.(?:[\s"\\]|\[)|(?:[\s"\\])/[A-Za-z0-9._~-]+/|file:|[A-Za-z]:\\\\`
+
+var artifactPackageInstallPattern = packageInstallPatternPaths(pipPathTilde, localInstallPaths)
 
 // Helpers that run a program named by a file from the workspace.
 var artifactCommandHelperPattern = artifactLoaderPattern(
@@ -120,4 +135,20 @@ func (d *DB) seedDefaultInterceptRulesV8() error {
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v8", "done")
+}
+
+// seedDefaultInterceptRulesV9 makes the install rule see local paths other
+// than ./ and .\. Fresh installs already get that pattern from v7. A database
+// that stored the v8 seed is rewritten in place. A row the operator edited no
+// longer equals that seed and is left alone; a deleted row is not recreated.
+func (d *DB) seedDefaultInterceptRulesV9() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v9"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Install from a target path or index"
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		artifactPackageInstallPattern, name, v8ArtifactPackageInstallPattern); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v9", "done")
 }
