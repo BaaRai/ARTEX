@@ -17,7 +17,7 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 [![Go](https://img.shields.io/github/go-mod/go-version/BaaRai/ARTEX?color=6b34db)](go.mod)
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh)
 
-[Quick start](#quick-start) · [Install guide](INSTALL.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Installation](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
+[Quick start](#quick-start) · [Operator quick start](QUICKSTART.md) · [Roadmap](ROADMAP.md) · [Install guide](INSTALL.md) · [Architecture](Architecture.md) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Installation](#installation) · [Configuration](#configuration) · [Security](SECURITY.md)
 
 [![Join us on Discord](https://img.shields.io/badge/JOIN%20US%20ON-DISCORD-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VKyvMTcgXh) [![Follow me on X](web/public/x-badge-big.svg)](https://x.com/racem_m3lm)
 
@@ -365,6 +365,9 @@ worker remains confined to the intent it claimed.
 - **Optional Ghidra static analysis**: a self-hosted sidecar gives the agent `ghidra_*` tools to
   decompile functions, extract strings and rank attack surface in native binaries; see
   [`docs/ghidra.md`](docs/ghidra.md).
+- **Optional bbot passive recon**: a sidecar runs seeds-only bbot scans outside the sandbox (DNS
+  and third-party sources), with Task Scope checks on every seed, `bbot_*` agent tools and a
+  Engagements → Recon page; see [`docs/bbot.md`](docs/bbot.md).
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
   configured in **System → Settings** with the key encrypted at rest; search can also egress
   through its own proxy.

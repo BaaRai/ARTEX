@@ -1,0 +1,64 @@
+# Optional bbot recon sidecar (Function → Recon, bbot_* tools).
+#
+# Enable by adding this overlay to every compose command (start-artex.cmd does):
+#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml \
+#                  -f docker-compose.ghidra.yml -f docker-compose.bbot.yml up -d
+#
+# bbot needs DNS and the third-party recon sources, so it lives outside the
+# per-task egress proxy by design. It runs passive (Mode P) scans only: seeds,
+# no target contact. Agent-started scans are checked against Task Scope by the
+# bbot_recon tool; the operator page is an explicit operator action.
+services:
+  artex:
+    environment:
+      ARTEX_BBOT_URL: ${ARTEX_BBOT_URL:-http://bbot:8090}
+      ARTEX_BBOT_API_KEY: ${ARTEX_BBOT_API_KEY:-}
+    networks:
+      - bbot-net
+    depends_on:
+      bbot:
+        condition: service_healthy
+
+  bbot:
+    build:
+      context: .
+      dockerfile: Dockerfile.bbot
+    image: artex-bbot:local
+    # Dedicated network only: no postgres, no runner-net, no access to the
+    # panel's database or task networks. It still shares the Docker host's
+    # outbound route (DNS and internet), which passive scans need.
+    networks:
+      - bbot-net
+    volumes:
+      - bbot-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    pids_limit: 512
+    mem_limit: 2g
+    cpus: 2.0
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8090/v1/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+networks:
+  # A normal bridge network: bbot needs DNS and outbound internet. The panel
+  # joins it only to reach the sidecar; postgres and the runner do not.
+  bbot-net:
+    driver: bridge
+
+volumes:
+  bbot-data:

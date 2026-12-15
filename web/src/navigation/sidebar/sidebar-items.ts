@@ -15,6 +15,7 @@ import {
   Network,
   Plug,
   Radio,
+  Radar,
   ScrollText,
   Send,
   Settings2,
@@ -79,6 +80,7 @@ export const sidebarItems: NavGroup[] = [
     label: t("Engagements"),
     items: [
       { id: "tasks", title: t("Tasks"), url: "/function/tasks", icon: Target },
+      { id: "recon", title: t("Recon"), url: "/function/recon", icon: Radar },
       { id: "findings", title: t("Findings"), url: "/function/findings", icon: Bug },
       { id: "assets", title: t("Assets"), url: "/function/assets", icon: Network },
       { id: "sync", title: t("Asset Sync"), url: "/function/sync", icon: FolderSync },

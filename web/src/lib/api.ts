@@ -7,6 +7,7 @@ import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
 import { t } from "@/i18n";
 import { ApiError, apiFetch, errorMessage, getToken } from "@/lib/api-fetch";
 import { clearSession } from "@/lib/auth";
+import type { BbotHealth, BbotScan } from "@/lib/bbot";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
@@ -1703,4 +1704,17 @@ export const api = {
   // ledger, exact per call, covering per-agent bindings / pooling / interrupted spend).
   tokensByModel: (task: string) =>
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+
+  // ---- bbot recon sidecar (optional; ARTEX_BBOT_URL) ----
+  bbotHealth: () => get<{ url: string; health: BbotHealth }>("/bbot/health"),
+  bbotScans: (limit = 20) =>
+    get<{ scans: BbotScan[] }>(`/bbot/scans?limit=${limit}`).then((r) => ({ scans: arr(r.scans) })),
+  bbotStart: (input: { seeds: string[]; scan_name?: string; timeout_seconds?: number }) =>
+    post<BbotScan>("/bbot/scans", input),
+  bbotScan: (id: string) => get<BbotScan>(`/bbot/scans/${encodeURIComponent(id)}`),
+  bbotOutput: async (id: string): Promise<string> => {
+    const r = await apiFetch(`/bbot/scans/${encodeURIComponent(id)}/output`);
+    if (!r.ok) throw new Error((await r.text()) || `HTTP ${r.status}`);
+    return r.text();
+  },
 };

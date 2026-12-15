@@ -45,6 +45,8 @@ var noTargetTools = strSet(
 	// local static analysis: inputs are paths, job ids and filters, never a connection
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
+	// bbot sidecar status/polling/fetch: paths, job ids and filters only
+	"bbot_status", "bbot_recon_status", "bbot_recon_fetch",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// noa context compaction: the input is a summary of the block, and the hosts
@@ -109,6 +111,19 @@ func extractDeclared(toolName string, input []byte) targetList {
 		}
 	case "Bash", "shell_open", "Monitor":
 		out.scan(declaredFields(input).Command)
+	case "bbot_recon":
+		// Seeds are bare host names, IPs or CIDRs; a bare name is not read by the
+		// command-string rules, so normalize each one explicitly.
+		var in struct {
+			Seeds []string `json:"seeds"`
+		}
+		if json.Unmarshal(input, &in) == nil {
+			for _, seed := range in.Seeds {
+				if t, ok := NormalizeTarget(seed); ok {
+					out.add(t)
+				}
+			}
+		}
 	case "shell_send":
 		f := declaredFields(input)
 		out.scan(f.Text)

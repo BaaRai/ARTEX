@@ -1,0 +1,48 @@
+# Optional bbot recon sidecar (Function → Recon, bbot_* tools).
+#
+# Runs passive bbot scans outside the sandbox worker, where DNS and the
+# third-party recon sources are reachable. Built on the panel image because it
+# already carries the pinned bbot venv and module tools; the Go server is small.
+# The service is reachable only on the compose network (no host port), has no
+# database credentials and no Docker socket, and runs as uid 10001 with a
+# read-only rootfs and a writable /data volume.
+#
+# Build (after artex:local exists):
+#   docker compose -f docker-compose.yml -f docker-compose.bbot.yml build bbot
+
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY bbot/ ./bbot/
+COPY cmd/artex-bbot/ ./cmd/artex-bbot/
+ARG TARGETOS=linux
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+      go build -trimpath -ldflags="-s -w" -o /out/artex-bbot ./cmd/artex-bbot
+
+FROM artex:local
+
+USER root
+
+COPY --from=build /out/artex-bbot /usr/local/bin/artex-bbot
+
+# bbot's helper.mkdir insists every deps dir is writable, including tools/. The
+# baked tools live on the read-only image; skip the writability probe when the
+# directory exists. --no-deps is always passed, so bbot never writes there.
+RUN sed -i 's/^        self\.mkdir(self\.tools_dir)$/        if not self.tools_dir.exists(): self.mkdir(self.tools_dir)/' \
+      /opt/bbot/lib/python3.12/site-packages/bbot/core/helpers/helper.py \
+ && grep -q 'if not self.tools_dir.exists()' \
+      /opt/bbot/lib/python3.12/site-packages/bbot/core/helpers/helper.py \
+ && cp -a /root/.bbot/cache /opt/bbot-cache \
+ && chmod -R a+rX /opt/bbot-cache \
+ && mkdir -p /data \
+ && chown 10001:10001 /data
+
+USER 10001:10001
+ENV HOME=/data/home \
+    BBOT_SHARED_DEPS_DIR=/data/deps \
+    PYTHONDONTWRITEBYTECODE=1
+
+EXPOSE 8090
+ENTRYPOINT ["/usr/local/bin/artex-bbot"]
+CMD ["-addr", ":8090", "-data", "/data"]
