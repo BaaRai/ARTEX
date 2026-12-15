@@ -401,6 +401,7 @@ func (s *Server) restoreTaskRuntimes() {
 	m := s.m
 	// reload tasks persisted on disk so the task list survives a restart, and
 	// restore persisted paused state (so a task paused before restart stays paused).
+	trapHold := map[string]bool{}
 	for _, t := range m.LoadExisting() {
 		lifecycle := t.lifecycleSnapshot()
 		// clear stale 'running' intents from a prior crash/restart (no live worker
@@ -418,9 +419,14 @@ func (s *Server) restoreTaskRuntimes() {
 		if lifecycle.Paused {
 			s.engine.Pause(t.ID, agent.AbortPausedOnReload)
 		}
+		// A report_trap that committed its hash but not a terminal status must
+		// not be started. Settle it here; a read error also holds the task.
+		if !isTerminalStatus(lifecycle.Status) && s.holdUnclearedReportTrap(t) {
+			trapHold[t.ID] = true
+		}
 		// Task-level timeout: start a deadline coordinator for every non-terminal task with a timeout, independent of the planner/worker
 		// loop — inactive tasks also get wrapped up on time after a restart (an already-passed deadline runs the wrap-up sequence immediately).
-		if !isTerminalStatus(lifecycle.Status) {
+		if !isTerminalStatus(t.lifecycleSnapshot().Status) {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
@@ -429,11 +435,40 @@ func (s *Server) restoreTaskRuntimes() {
 	// occupants without live loops, which could permanently block the persistent
 	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
 	for _, t := range m.List() {
+		if trapHold[t.ID] {
+			continue
+		}
 		lifecycle := t.lifecycleSnapshot()
 		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
 			s.engine.Run(s.ctx, t)
 		}
 	}
+}
+
+// holdUnclearedReportTrap is true when this task must not be resumed on
+// startup. A pending report_trap is settled to timeout/end_reason=trap first.
+// A database error fails closed.
+func (s *Server) holdUnclearedReportTrap(t *Task) bool {
+	if s == nil || s.m == nil || s.m.pg == nil || t == nil {
+		return false
+	}
+	n, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil {
+		log.Printf("[trap] task %s: bad id, not resuming", t.ID)
+		return true
+	}
+	pending, err := s.m.pg.TaskTrapPending(n)
+	if err != nil {
+		log.Printf("[trap] task %s: cannot read pending traps, not resuming: %v", t.ID, err)
+		return true
+	}
+	if !pending {
+		return false
+	}
+	if _, serr := s.m.SetTaskStatusGuarded(t.ID, "timeout", db.EndReasonTrap); serr != nil {
+		log.Printf("[trap] task %s: pending trap but terminal settle failed, not resuming: %v", t.ID, serr)
+	}
+	return true
 }
 
 // Wait blocks until task and conversation runs (including sandbox cleanup),

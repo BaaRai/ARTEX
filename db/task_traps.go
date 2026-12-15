@@ -75,11 +75,52 @@ RETURNING id`,
 	return id, nil
 }
 
+// RecordTaskTrapAndStop stores the trap and, when the task is not already
+// terminal, sets status=timeout and end_reason=trap in the same transaction.
+// If the status write fails, the trap row rolls back with it. A crash cannot
+// leave the hash recorded while the task is still running. stopped is false
+// when the task was already terminal; the trap row is still kept.
+func (d *DB) RecordTaskTrapAndStop(taskID int64, artifactHash, artifactPath, reason, reportedBy string, factNodeID *int64) (id int64, stopped bool, err error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRow(`
+INSERT INTO task_traps(task_id, artifact_hash, artifact_path, reason, fact_node_id, reported_by)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (task_id, artifact_hash) DO NOTHING
+RETURNING id`,
+		taskID, artifactHash, artifactPath, reason, factNodeID, reportedBy,
+	).Scan(&id)
+	if err == sql.ErrNoRows {
+		err = tx.QueryRow(`SELECT id FROM task_traps WHERE task_id=$1 AND artifact_hash=$2`, taskID, artifactHash).Scan(&id)
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	res, err := tx.Exec(`
+UPDATE tasks
+   SET status = 'timeout',
+       completed_at = COALESCE(completed_at, now()),
+       end_reason = $2
+ WHERE id = $1 AND status NOT IN ('done','failed','timeout')`, taskID, EndReasonTrap)
+	if err != nil {
+		return 0, false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, false, err
+	}
+	return id, n > 0, nil
+}
+
 // TaskTrapPending reports whether task taskID has at least one uncleared trap.
-// The sole caller is the task admission chokepoint (server/goals.go
-// admitTaskWhen), so every revival path — explicit UI resume, the agent's
-// automatic set_goals/add_intent revival, and task-control resume — is covered
-// by one check instead of one per call site.
+// Admission (server/goals.go admitTaskWhen) and startup (restoreTaskRuntimes)
+// both use it, so a revival and a restart see the same stop.
 func (d *DB) TaskTrapPending(taskID int64) (bool, error) {
 	var exists bool
 	err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_traps WHERE task_id=$1 AND NOT cleared)`, taskID).Scan(&exists)

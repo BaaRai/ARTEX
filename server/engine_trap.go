@@ -60,23 +60,29 @@ func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string) error 
 		return fmt.Errorf("trapTask: bad task id %q: %w", t.ID, err)
 	}
 	var factNodeID *int64
-	if _, err := e.m.pg.RecordTaskTrap(taskID, r.ArtifactHash, r.ArtifactPath, r.Reason, reportedBy, factNodeID); err != nil {
+	// The hash and the terminal status commit together. A crash after this
+	// returns cannot leave the trap recorded on a task that restart would run.
+	_, stopped, err := e.m.pg.RecordTaskTrapAndStop(taskID, r.ArtifactHash, r.ArtifactPath, r.Reason, reportedBy, factNodeID)
+	if err != nil {
 		return fmt.Errorf("trapTask: record trap: %w", err)
 	}
 	log.Printf("[trap] task %s: worker %q flagged artifact hash=%s as malicious (%s); stopping the task", t.ID, reportedBy, r.ArtifactHash, r.Reason)
 	// Stop every running planner/worker under this task right away, same
 	// mechanism as a user pause — but do not mark it "paused" (that would make
-	// it eligible for the ordinary resume path); the terminal write below plus
-	// trapBlocksRevive is what keeps it stopped.
+	// it eligible for the ordinary resume path). The terminal status committed
+	// above, plus trapBlocksRevive, is what keeps it stopped.
 	e.cancelExec(t.ID, agent.AbortTrapped)
 	if e.sandboxMode == sandbox.ModeRequired {
 		e.killSandboxTask(t.ID)
 	} else {
 		e.killLocalTask(t.ID)
 	}
+	if stopped {
+		e.m.NoteTrapTerminal(t.ID)
+	}
 	if !e.markSettling(t.ID) {
-		// Already settling (e.g. a concurrent timeout/budget settle) — the trap is
-		// recorded and will block revival regardless of which terminal state wins.
+		// Already settling (e.g. a concurrent timeout/budget settle). The trap
+		// and, when this call won the status, the terminal row are committed.
 		return nil
 	}
 	hardStop := time.Now().Add(settleDrainGrace)
@@ -88,14 +94,10 @@ func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string) error 
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	won, serr := e.m.SetTaskStatusGuarded(t.ID, "timeout", db.EndReasonTrap)
-	switch {
-	case serr != nil:
-		log.Printf("[trap] task %s: failed to settle the terminal state: %v", t.ID, serr)
-	case won:
+	if stopped {
 		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: fmt.Sprintf("Task stopped: artifact hash=%s flagged malicious by %s (%s). Pending operator review; the task cannot resume until the trap is cleared.", r.ArtifactHash, reportedBy, r.Reason)})
-	default:
-		log.Printf("[trap] task %s: was already terminal when the trap settled it, keeping the original state", t.ID)
+	} else {
+		log.Printf("[trap] task %s: was already terminal when the trap was recorded, keeping the original state", t.ID)
 	}
 	return nil
 }

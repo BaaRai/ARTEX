@@ -1903,6 +1903,31 @@ func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, 
 	return true, nil
 }
 
+// NoteTrapTerminal reflects a trap stop that the database already committed.
+// RecordTaskTrapAndStop writes the row; this only updates memory, lessons, and
+// the terminal hook. It does not write the database again.
+func (m *Manager) NoteTrapTerminal(id string) {
+	if m == nil {
+		return
+	}
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Status = "timeout"
+			if state.CompletedAt == 0 {
+				state.CompletedAt = time.Now().Unix()
+			}
+		})
+	}
+	m.mu.Unlock()
+	if n, err := strconv.ParseInt(id, 10, 64); err == nil {
+		m.extractLessons(n)
+	}
+	m.notifyTerminal(id)
+}
+
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
 func (m *Manager) SetTaskStatus(id, status string) error {

@@ -1,6 +1,10 @@
 package db
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 // TestTaskTraps (#767 Slice 2) exercises the cross-worker trap table end to
 // end: recording a trap blocks TaskTrapPending, a second report of the same
@@ -113,5 +117,70 @@ func TestTaskTraps(t *testing.T) {
 		t.Fatalf("TaskTrapPending (both cleared): %v", err)
 	} else if pending {
 		t.Fatalf("TaskTrapPending = true after both traps were cleared")
+	}
+}
+
+func TestRecordTaskTrapAndStopCommitsTerminalStatus(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("trap-stop", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteTrapTestTask(t, d, task.ID)
+
+	id, stopped, err := d.RecordTaskTrapAndStop(task.ID, "hash-stop", "/workspace/a.pkl", "poisoned", "worker-1", nil)
+	if err != nil || !stopped || id <= 0 {
+		t.Fatalf("RecordTaskTrapAndStop = %d, %v, %v", id, stopped, err)
+	}
+	var status, reason string
+	if err := d.QueryRow(`SELECT status, end_reason FROM tasks WHERE id=$1`, task.ID).Scan(&status, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if status != "timeout" || reason != EndReasonTrap {
+		t.Fatalf("task status=%q end_reason=%q, want timeout/%s", status, reason, EndReasonTrap)
+	}
+	again, stoppedAgain, err := d.RecordTaskTrapAndStop(task.ID, "hash-stop", "/workspace/a.pkl", "again", "worker-2", nil)
+	if err != nil || stoppedAgain || again != id {
+		t.Fatalf("repeat = %d stopped=%v err=%v, want id %d and stopped=false", again, stoppedAgain, err, id)
+	}
+}
+
+func TestRecordTaskTrapAndStopRollsBackWhenStatusWriteFails(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("trap-stop-rollback", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteTrapTestTask(t, d, task.ID)
+	name := fmt.Sprintf("trap_stop_failure_%d", task.ID)
+	_, err = d.Exec(fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test stop failure'; END $$;
+CREATE TRIGGER %s BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id=%d AND NEW.status='timeout' AND NEW.end_reason='trap') EXECUTE FUNCTION %s()`, name, name, task.ID, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(fmt.Sprintf(`DROP TRIGGER %s ON tasks; DROP FUNCTION %s()`, name, name))
+
+	_, _, err = d.RecordTaskTrapAndStop(task.ID, strings.Repeat("d", 16), "", "poisoned", "worker-1", nil)
+	if err == nil {
+		t.Fatal("accepted a failed terminal write")
+	}
+	var traps int
+	var status string
+	if err := d.QueryRow(`SELECT count(*) FROM task_traps WHERE task_id=$1`, task.ID).Scan(&traps); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT status FROM tasks WHERE id=$1`, task.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if traps != 0 || status == "timeout" {
+		t.Fatalf("partial trap persisted: traps=%d status=%s", traps, status)
 	}
 }
