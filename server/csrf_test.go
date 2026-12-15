@@ -74,8 +74,8 @@ func TestCookieIsNeverASession(t *testing.T) {
 			t.Errorf("%s: status=%d handler reached=%v, want %d", tc.name, rec.Code, reached, tc.want)
 		}
 	}
-	// The handlers that validate the session themselves (event streams,
-	// change-password, approver) read it through extractToken too.
+	// The event streams recheck the session through extractToken, and
+	// change-password keys its rate limit on it.
 	r := csrfRequest("GET", "/api/logs/stream", "", map[string]string{"Cookie": tok})
 	if got := extractToken(r); got != "" {
 		t.Errorf("extractToken took the session from the cookie: %q", got)
@@ -113,6 +113,7 @@ func TestCookieCSRFThroughRealMux(t *testing.T) {
 		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
 		_, _ = m.pg.Exec(`DELETE FROM mcp_servers WHERE name LIKE $1`, prefix+"%")
 	}()
+	defer clearArtexPassword(t, m)()
 	s.setupMu.Lock()
 	s.setupToken = "setup-ok"
 	s.setupMu.Unlock()

@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,36 @@ import (
 	"strings"
 	"time"
 )
+
+var dreamerArchiveTables = [...]string{"task_dreamer_state", "task_dreamer_activity", "task_dreamer_batches"}
+
+// An archived task has no live settings row. Serialize with restore so late
+// usage lands either in the archive metadata or in the restored row, once.
+func (d *DB) recordLateDreamerUsage(ctx context.Context, taskID int64, input, output int) error {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var archived bool
+	err = tx.QueryRowContext(ctx, `SELECT t.archived_at IS NOT NULL FROM task_archives a
+JOIN tasks t ON t.id=a.task_id WHERE a.task_id=$1 FOR UPDATE OF a,t`, taskID).Scan(&archived)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	query := `UPDATE task_dreamer_state SET input_tokens=input_tokens+$2,output_tokens=output_tokens+$3 WHERE task_id=$1`
+	if archived {
+		query = `UPDATE task_archives SET aggregate_stats=aggregate_stats || jsonb_build_object(
+'dreamer_late_input',COALESCE((aggregate_stats->>'dreamer_late_input')::bigint,0)+$2,
+'dreamer_late_output',COALESCE((aggregate_stats->>'dreamer_late_output')::bigint,0)+$3)
+WHERE task_id=$1 AND data_counts->>'task_dreamer_state'='1'`
+	}
+	var updated int64
+	if err := tx.QueryRowContext(ctx, query+" RETURNING task_id", taskID, input, output).Scan(&updated); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
 // CompleteTaskArchive performs the hot-store compaction only after the external
 // package has been fully written and checksummed. The task/exploration rows remain
@@ -50,6 +81,27 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	}
 	if state != Archiving || taskID != snapshot.TaskID || expID != snapshot.ExplorationID {
 		return fmt.Errorf("%w: archive snapshot identity/state mismatch", ErrTaskArchiveState)
+	}
+	// A setting or late usage charge may have committed while the package was
+	// being written. Roll back compaction rather than discard a newer value.
+	current, _, err := queryArchiveRows(tx, archiveDreamerState+" FOR UPDATE", taskID)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(current, snapshot.Tables["task_dreamer_state"]) {
+		return fmt.Errorf("%w: Dreamer settings changed during archive", ErrTaskArchiveState)
+	}
+	for _, table := range dreamerArchiveTables {
+		if len(snapshot.Tables[table]) == 0 {
+			return fmt.Errorf("%w: missing %s", ErrTaskArchiveFormatMismatch, table)
+		}
+		res, err := tx.Exec("DELETE FROM "+table+" WHERE task_id=$1", taskID)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != snapshot.DataCounts[table] {
+			return fmt.Errorf("%w: %s changed during archive", ErrTaskArchiveState, table)
+		}
 	}
 	var dependent int64
 	err = tx.QueryRow(`SELECT child.id FROM task_relations relation
@@ -188,9 +240,11 @@ func (d *DB) restoreTaskArchive(
 	}
 	var taskID, expID int64
 	var state string
-	if err := tx.QueryRow(`SELECT archive.task_id,task.exploration_id,archive.state
+	var hasDreamer bool
+	if err := tx.QueryRow(`SELECT archive.task_id,task.exploration_id,archive.state,
+archive.data_counts ? 'task_dreamer_state'
 FROM task_archives archive JOIN tasks task ON task.id=archive.task_id
-WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state); err != nil {
+WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state, &hasDreamer); err != nil {
 		return nil, err
 	}
 	if state != Restoring || taskID != snapshot.TaskID || expID != snapshot.ExplorationID {
@@ -231,6 +285,41 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 		return nil, err
 	}
 	if err := restoreTaskStub(tx, taskRow, taskID, remainingTimeoutSeconds); err != nil {
+		return nil, err
+	}
+	missing := 0
+	for _, table := range dreamerArchiveTables {
+		raw, present := snapshot.Tables[table]
+		count, counted := snapshot.DataCounts[table]
+		if !present && !counted {
+			missing++
+			continue
+		}
+		if !present || !counted {
+			return nil, fmt.Errorf("%w: incomplete %s", ErrTaskArchiveFormatMismatch, table)
+		}
+		// Restrict every row to the archived task, including its opt-in.
+		query := "INSERT INTO " + table + " SELECT * FROM json_populate_recordset(NULL::" + table + ",$1::json) WHERE task_id=$2"
+		if table == "task_dreamer_state" {
+			query += " AND lease_token='' AND lease_until IS NULL"
+		}
+		res, err := tx.Exec(query, string(raw), taskID)
+		if err != nil {
+			return nil, fmt.Errorf("restore %s: %w", table, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != count {
+			return nil, fmt.Errorf("%w: invalid %s rows", ErrTaskArchiveFormatMismatch, table)
+		}
+	}
+
+	// Legacy archives omit the entire group, including all three counts.
+	if missing != 0 && (hasDreamer || missing != len(dreamerArchiveTables)) {
+		return nil, fmt.Errorf("%w: incomplete Dreamer archive", ErrTaskArchiveFormatMismatch)
+	}
+	if _, err := tx.Exec(`UPDATE task_dreamer_state s SET
+input_tokens=s.input_tokens+(a.aggregate_stats->>'dreamer_late_input')::bigint,
+output_tokens=s.output_tokens+(a.aggregate_stats->>'dreamer_late_output')::bigint
+FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats ? 'dreamer_late_input'`, archiveID); err != nil {
 		return nil, err
 	}
 
@@ -298,8 +387,10 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
-	if err := restoreInterceptRows(tx, remappedTables["intercept_pending"]); err != nil {
+	if warning, err := restoreInterceptRows(tx, remappedTables["intercept_pending"]); err != nil {
 		return nil, err
+	} else {
+		warnings = append(warnings, warning...)
 	}
 	warningsRaw, _ := json.Marshal(warnings)
 	if _, err := tx.Exec(`UPDATE task_archives SET warnings=$2,phase='database_restored',progress=85,error='' WHERE id=$1`, archiveID, string(warningsRaw)); err != nil {
@@ -694,11 +785,15 @@ func restoreTaskLLMProfiles(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	return warnings, nil
 }
 
-func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
+func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	rows, err := decodeArchiveRows(raw)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	warnings := []string{}
+	// Existence of each referenced rule/conversation is checked once, however
+	// many archived rows point at it, and each deleted reference warns once.
+	exists := map[string]bool{}
 	for _, row := range rows {
 		// Archives predating approval snapshots lack this NOT NULL column.
 		if source, _ := row["decision_source"].(string); source == "" {
@@ -728,13 +823,68 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
 			// An archived run cannot resume its former result callback.
 			audit["execution_status"] = "unknown"
 		}
+		// A rule or conversation deleted while the task was archived leaves a
+		// stale foreign key in the snapshot: inserting it as-is fails the
+		// whole restore, and every retry replays the same insert. Null the
+		// reference instead, mirroring ON DELETE SET NULL for rule_id and
+		// preserving the audit row for conversation_id. This runs after the
+		// decision_source backfill so a legacy row still records that a rule
+		// made the decision even when that rule is gone.
+		for _, ref := range []struct{ key, table, label string }{
+			{"rule_id", "intercept_rules", "intercept rule"},
+			{"conversation_id", "conversations", "conversation"},
+		} {
+			id, ok := jsonInt64(row[ref.key])
+			if !ok || id <= 0 {
+				continue
+			}
+			cacheKey := ref.table + "/" + strconv.FormatInt(id, 10)
+			live, checked := exists[cacheKey]
+			if !checked {
+				var err error
+				live, err = lockArchivedReference(tx, ref.table, id)
+				if err != nil {
+					return nil, err
+				}
+				exists[cacheKey] = live
+				if !live {
+					warnings = append(warnings, fmt.Sprintf("%s %d has been deleted; restored approval history no longer references it", ref.label, id))
+				}
+			}
+			if !live {
+				row[ref.key] = nil
+			}
+		}
 	}
 	if len(rows) == 0 {
-		return nil
+		return warnings, nil
 	}
 	encoded, _ := json.Marshal(rows)
 	_, err = tx.Exec(`INSERT INTO intercept_pending SELECT * FROM json_populate_recordset(NULL::intercept_pending,$1::json)`, string(encoded))
-	return err
+	return warnings, err
+}
+
+// lockArchivedReference reports whether an intercept_pending foreign key
+// parent (an intercept rule or a conversation) still exists, and holds it
+// for the rest of the restore transaction. FOR KEY SHARE keeps the parent
+// from being deleted between this check and the restore INSERT, which would
+// otherwise fail the whole restore with SQLSTATE 23503, while still allowing
+// concurrent shared access and non-key updates. Only sql.ErrNoRows means the
+// parent is gone; any other error is a genuine query failure and propagates
+// instead of being mistaken for a deleted parent.
+func lockArchivedReference(tx *sql.Tx, table string, id int64) (bool, error) {
+	if table != "intercept_rules" && table != "conversations" {
+		return false, fmt.Errorf("unsupported archived reference table %q", table)
+	}
+	var lockedID int64
+	err := tx.QueryRow(`SELECT id FROM `+table+` WHERE id=$1 FOR KEY SHARE`, id).Scan(&lockedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func liveTaskExists(tx *sql.Tx, id int64) bool {

@@ -81,6 +81,7 @@ type Client struct {
 	legacySSE    bool
 	messageURL   string
 	streamBody   io.ReadCloser
+	streamCtx    context.Context
 	streamCancel context.CancelFunc
 	streamDone   chan struct{}
 	legacyMu     sync.Mutex
@@ -100,6 +101,18 @@ func normalizeHeaders(headers map[string]string) (map[string]string, error) {
 		out[clean] = value
 	}
 	return out, nil
+}
+
+// applyHeaders attaches configured headers to a request. Go's HTTP transport
+// ignores Header["Host"]; the virtual host must be set on Request.Host.
+func applyHeaders(req *http.Request, headers map[string]string) {
+	for key, value := range headers {
+		if strings.EqualFold(key, "Host") {
+			req.Host = value
+			continue
+		}
+		req.Header.Set(key, value)
+	}
 }
 
 // originKey returns the scheme, host and effective port of u, in a form two
@@ -210,31 +223,48 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	}
 	hc := &http.Client{CheckRedirect: redirectPolicy(base), Transport: mcpTransport(insecure)} // the SSE stream is intentionally long-lived.
 	streamCtx, cancel := context.WithCancel(context.Background())
+	// Honor ctx during the initial GET /sse + endpoint handshake without
+	// tying the long-lived SSE stream lifetime to the handshake context.
+	stopHandshake := context.AfterFunc(ctx, cancel)
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, sseURL, nil)
 	if err != nil {
+		stopHandshake()
 		cancel()
 		return nil, err
 	}
 	req.Header.Set("Accept", "text/event-stream")
-	for k, v := range cleanHeaders {
-		req.Header.Set(k, v)
-	}
+	applyHeaders(req, cleanHeaders)
 	resp, err := hc.Do(req)
 	if err != nil {
+		stopHandshake()
 		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		defer resp.Body.Close()
+		snippet := readSnippet(resp.Body)
+		resp.Body.Close()
+		stopHandshake()
 		cancel()
-		return nil, fmt.Errorf("mcp sse http %d: %s", resp.StatusCode, readSnippet(resp.Body))
+		return nil, fmt.Errorf("mcp sse http %d: %s", resp.StatusCode, snippet)
 	}
 	reader := bufio.NewReader(resp.Body)
 	endpoint, err := readSSEEndpoint(reader, base)
 	if err != nil {
 		resp.Body.Close()
+		stopHandshake()
 		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
+	}
+	if !stopHandshake() {
+		resp.Body.Close()
+		cancel()
+		return nil, ctx.Err()
 	}
 	c := &Client{
 		server:       server,
@@ -244,6 +274,7 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		legacySSE:    true,
 		messageURL:   endpoint,
 		streamBody:   resp.Body,
+		streamCtx:    streamCtx,
 		streamCancel: cancel,
 		streamDone:   make(chan struct{}),
 		pending:      make(map[int]chan *rpcResponse),
@@ -519,9 +550,7 @@ func (c *Client) Close() error {
 		return nil
 	}
 	req.Header.Set("Mcp-Session-Id", sid)
-	for k, v := range c.headers {
-		req.Header.Set(k, v)
-	}
+	applyHeaders(req, c.headers)
 	if resp, err := c.http.Do(req); err == nil {
 		resp.Body.Close()
 	}
@@ -577,9 +606,7 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	if initialized && version != "" {
 		req.Header.Set("MCP-Protocol-Version", version)
 	}
-	for k, v := range c.headers {
-		req.Header.Set(k, v)
-	}
+	applyHeaders(req, c.headers)
 	if sid != "" {
 		req.Header.Set("Mcp-Session-Id", sid)
 	}
@@ -636,6 +663,17 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	c.legacyMu.Lock()
 	defer c.legacyMu.Unlock()
 
+	select {
+	case <-c.streamDone:
+		select {
+		case err := <-c.streamErr:
+			return nil, fmt.Errorf("mcp sse stream: %w", err)
+		default:
+			return nil, errors.New("mcp sse stream closed")
+		}
+	default:
+	}
+
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -652,15 +690,19 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 			c.pendingMu.Unlock()
 		}()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.messageURL, bytes.NewReader(data))
+	postCtx, postCancel := context.WithCancel(ctx)
+	defer postCancel()
+	if c.streamCtx != nil {
+		stopPost := context.AfterFunc(c.streamCtx, postCancel)
+		defer stopPost()
+	}
+	req, err := http.NewRequestWithContext(postCtx, http.MethodPost, c.messageURL, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	for k, v := range c.headers {
-		req.Header.Set(k, v)
-	}
+	applyHeaders(req, c.headers)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -676,7 +718,24 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	case response := <-responseCh:
 		return response, nil
 	case err := <-c.streamErr:
+		select {
+		case response := <-responseCh:
+			return response, nil
+		default:
+		}
 		return nil, fmt.Errorf("mcp sse stream: %w", err)
+	case <-c.streamDone:
+		select {
+		case response := <-responseCh:
+			return response, nil
+		default:
+		}
+		select {
+		case err := <-c.streamErr:
+			return nil, fmt.Errorf("mcp sse stream: %w", err)
+		default:
+			return nil, errors.New("mcp sse stream closed")
+		}
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
