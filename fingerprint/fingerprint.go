@@ -274,7 +274,7 @@ func Transport(dial DialFunc, caPool *x509.CertPool, insecure bool) *http.Transp
 				return nil, err
 			}
 			_ = uc.SetDeadline(time.Time{})
-			return tlsStateConn{uc}, nil
+			return &h2Conn{tlsStateConn: tlsStateConn{uc}}, nil
 		},
 	}
 }
@@ -309,9 +309,10 @@ func UpstreamTLS() func(ctx context.Context, raw net.Conn, chi *tls.ClientHelloI
 		}
 		_ = uc.SetDeadline(time.Time{})
 		Logf("[fingerprint] upstream TLS via %s profile", b.name)
-		// tlsStateConn converts the uTLS connection state into the standard
-		// library one, which is what the proxy reads back for the flow record.
-		return tlsStateConn{uc}, nil
+		// h2Conn rewrites the h2 first flight; the embedded tlsStateConn still
+		// converts the uTLS connection state into the standard library one, which
+		// is what the proxy reads back for the flow record.
+		return &h2Conn{tlsStateConn: tlsStateConn{uc}}, nil
 	}
 }
 
