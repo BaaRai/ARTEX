@@ -1254,6 +1254,11 @@ export type LLMPolicyInput = Pick<
   "session_header_key" | "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode"
 > & { provider: string; base_url: string };
 
+export interface LLMModelLimits {
+  context_window?: number;
+  max_output_tokens?: number;
+}
+
 export interface LLMProfile {
   id: string;
   name: string;
