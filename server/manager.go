@@ -114,20 +114,21 @@ type Task struct {
 // updateLifecycle instead of reading or writing the corresponding Task fields
 // directly after the task has been published by Manager.
 type taskLifecycleState struct {
-	Name          string
-	PinnedAt      int64
-	Status        string
-	Paused        bool
-	Queued        bool
-	QueuedAt      int64
-	QueueMode     string
-	CompletedAt   int64
-	FirstRunAt    int64
-	DeadlineAt    int64
-	SourceTaskIDs []int64
-	CompanyIDs    []int64
-	CategoryID    *int64
-	CategoryName  string
+	Name           string
+	PinnedAt       int64
+	Status         string
+	Paused         bool
+	Queued         bool
+	QueuedAt       int64
+	QueueMode      string
+	CompletedAt    int64
+	FirstRunAt     int64
+	DeadlineAt     int64
+	TimeoutSeconds int
+	SourceTaskIDs  []int64
+	CompanyIDs     []int64
+	CategoryID     *int64
+	CategoryName   string
 }
 
 func (t *Task) lifecycleSnapshot() taskLifecycleState {
@@ -141,20 +142,21 @@ func (t *Task) lifecycleSnapshot() taskLifecycleState {
 
 func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 	return taskLifecycleState{
-		Name:          t.Name,
-		PinnedAt:      t.PinnedAt,
-		Status:        t.Status,
-		Paused:        t.Paused,
-		Queued:        t.Queued,
-		QueuedAt:      t.QueuedAt,
-		QueueMode:     t.QueueMode,
-		CompletedAt:   t.CompletedAt,
-		FirstRunAt:    t.FirstRunAt,
-		DeadlineAt:    t.DeadlineAt,
-		SourceTaskIDs: append([]int64(nil), t.SourceTaskIDs...),
-		CompanyIDs:    append([]int64(nil), t.CompanyIDs...),
-		CategoryID:    cloneInt64Ptr(t.CategoryID),
-		CategoryName:  t.CategoryName,
+		Name:           t.Name,
+		PinnedAt:       t.PinnedAt,
+		Status:         t.Status,
+		Paused:         t.Paused,
+		Queued:         t.Queued,
+		QueuedAt:       t.QueuedAt,
+		QueueMode:      t.QueueMode,
+		CompletedAt:    t.CompletedAt,
+		FirstRunAt:     t.FirstRunAt,
+		DeadlineAt:     t.DeadlineAt,
+		TimeoutSeconds: t.TimeoutSeconds,
+		SourceTaskIDs:  append([]int64(nil), t.SourceTaskIDs...),
+		CompanyIDs:     append([]int64(nil), t.CompanyIDs...),
+		CategoryID:     cloneInt64Ptr(t.CategoryID),
+		CategoryName:   t.CategoryName,
 	}
 }
 
@@ -175,6 +177,7 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.CompletedAt = state.CompletedAt
 	t.FirstRunAt = state.FirstRunAt
 	t.DeadlineAt = state.DeadlineAt
+	t.TimeoutSeconds = state.TimeoutSeconds
 	t.SourceTaskIDs = append(t.SourceTaskIDs[:0], state.SourceTaskIDs...)
 	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
 	t.CategoryID = cloneInt64Ptr(state.CategoryID)
@@ -1826,7 +1829,7 @@ func (m *Manager) StampTaskFirstRun(id string) (int64, error) {
 	m.mu.RLock()
 	timeout := 0
 	if t := m.tasks[id]; t != nil {
-		timeout = t.TimeoutSeconds
+		timeout = t.lifecycleSnapshot().TimeoutSeconds
 	}
 	m.mu.RUnlock()
 	dl, err := m.pg.StampFirstRun(n, timeout)
@@ -2510,6 +2513,19 @@ func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, erro
 	if err != nil {
 		return 0, 0, err
 	}
+	m.mu.RLock()
+	t := m.tasks[id]
+	m.mu.RUnlock()
+	if t == nil {
+		return 0, 0, pgdb.ErrTaskNotFound
+	}
+	snap := t.lifecycleSnapshot()
+	if isTerminalStatus(snap.Status) {
+		return 0, 0, pgdb.ErrTaskTerminal
+	}
+	if snap.TimeoutSeconds <= 0 {
+		return 0, 0, pgdb.ErrTaskTimeoutUnbounded
+	}
 	newTimeout, dl, err := m.pg.ExtendTaskTimeout(n, addSeconds)
 	if err != nil {
 		return 0, 0, err
@@ -2520,8 +2536,8 @@ func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, erro
 	}
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
-		t.TimeoutSeconds = newTimeout
 		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.TimeoutSeconds = newTimeout
 			if dlUnix > 0 {
 				state.DeadlineAt = dlUnix
 			}
@@ -2529,4 +2545,38 @@ func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, erro
 	}
 	m.mu.Unlock()
 	return newTimeout, dlUnix, nil
+}
+
+// ClearTaskTimeout removes the task's timeout and absolute deadline for a
+// non-terminal task and mirrors both on the live handle. It returns
+// changed=true only when the task transitioned from bounded to unlimited.
+func (m *Manager) ClearTaskTimeout(id string) (bool, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	m.mu.RLock()
+	t := m.tasks[id]
+	m.mu.RUnlock()
+	if t == nil {
+		return false, pgdb.ErrTaskNotFound
+	}
+	if isTerminalStatus(t.lifecycleSnapshot().Status) {
+		return false, pgdb.ErrTaskTerminal
+	}
+	changed, err := m.pg.ClearTaskTimeout(n)
+	if err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.TimeoutSeconds = 0
+			state.DeadlineAt = 0
+		})
+	}
+	m.mu.Unlock()
+	return changed, nil
 }
