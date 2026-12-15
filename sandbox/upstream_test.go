@@ -334,6 +334,7 @@ func TestProxyPlainHTTPUpstreamOriginForms(t *testing.T) {
 	}{
 		{name: "empty path becomes slash", get: "http://api.example", want: "/"},
 		{name: "query preserved", get: "http://api.example/x?a=b+c&d=1", want: "/x?a=b+c&d=1"},
+		{name: "double-slash path stays origin-form", get: "http://api.example//admin?x=1", want: "//admin?x=1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

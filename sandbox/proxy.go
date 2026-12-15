@@ -241,10 +241,17 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		// override the request-line target with the path-absolute form;
 		// RawQuery stays in place and RequestURI() appends it exactly once
 		// (with Opaque carrying a pre-joined "?query" it would double).
+		// A target path beginning with "//" must NOT go through Opaque:
+		// URL.RequestURI() re-prefixes a "//"-prefixed Opaque with
+		// "scheme:" so it parses as an authority, turning "//admin" into
+		// "http://admin" on the wire. Left unset there, the request line
+		// is written from EscapedPath, which keeps the path verbatim.
 		// The Host header
 		// keeps the ORIGINAL name for virtual hosting: the pin governs the
 		// tunnel, not HTTP semantics.
-		outReq.URL.Opaque = originFormPath(r.URL)
+		if target := originFormPath(r.URL); !strings.HasPrefix(target, "//") {
+			outReq.URL.Opaque = target
+		}
 	}
 
 	var tr *http.Transport
