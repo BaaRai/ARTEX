@@ -5353,13 +5353,32 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.engine.decInflight(id)
 	}
-	newTimeout, dlUnix, err := s.m.ExtendTaskTimeout(id, req.Seconds)
+	var (
+		newTimeout int
+		dlUnix     int64
+		err        error
+	)
+	if s.engine != nil {
+		newTimeout, dlUnix, err = s.engine.extendTaskTimeout(s.ctx, t, req.Seconds)
+	} else {
+		newTimeout, dlUnix, err = s.m.ExtendTaskTimeout(id, req.Seconds)
+	}
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		switch {
+		case errors.Is(err, db.ErrTaskNotFound):
+			writeErr(w, 404, "task not found")
+		case errors.Is(err, db.ErrTaskTerminal):
+			writeErr(w, 409, "cannot extend a terminal task")
+		case errors.Is(err, db.ErrTaskTimeoutUnbounded):
+			writeErr(w, 409, "task has no timeout configured (timeout_seconds=0); cannot extend an unbounded task")
+		case errors.Is(err, errTaskSettling):
+			writeErr(w, 409, "task is settling; cannot extend the time limit")
+		default:
+			writeErr(w, 500, err.Error())
+		}
 		return
 	}
 	if s.engine != nil {
-		s.engine.ExtendTaskDeadline(s.ctx, t, dlUnix)
 		s.engine.emitActivity(t, db.Activity{
 			Worker:  "system",
 			Kind:    "text",
@@ -5404,20 +5423,34 @@ func (s *Server) clearTaskTimeoutHandler(w http.ResponseWriter, r *http.Request)
 		}
 		defer s.engine.decInflight(id)
 	}
-	wasBounded := t.lifecycleSnapshot().TimeoutSeconds > 0
-	if err := s.m.ClearTaskTimeout(id); err != nil {
-		writeErr(w, 500, err.Error())
+	var (
+		changed bool
+		err     error
+	)
+	if s.engine != nil {
+		changed, err = s.engine.clearTaskTimeout(t)
+	} else {
+		changed, err = s.m.ClearTaskTimeout(id)
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrTaskNotFound):
+			writeErr(w, 404, "task not found")
+		case errors.Is(err, db.ErrTaskTerminal):
+			writeErr(w, 409, "cannot remove the time limit of a terminal task")
+		case errors.Is(err, errTaskSettling):
+			writeErr(w, 409, "task is settling; cannot remove the time limit")
+		default:
+			writeErr(w, 500, err.Error())
+		}
 		return
 	}
-	if s.engine != nil {
-		s.engine.ClearTaskDeadline(t)
-		if wasBounded {
-			s.engine.emitActivity(t, db.Activity{
-				Worker:  "system",
-				Kind:    "text",
-				Summary: "Task time limit removed (task is now unlimited)",
-			})
-		}
+	if s.engine != nil && changed {
+		s.engine.emitActivity(t, db.Activity{
+			Worker:  "system",
+			Kind:    "text",
+			Summary: "Task time limit removed (task is now unlimited)",
+		})
 	}
 	writeJSON(w, 200, map[string]any{
 		"id":                id,
