@@ -202,10 +202,14 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 		}
 	}
 
-	// Re-ingestion adds no frontier cell, no ledger observation and no duplicated host fact.
+	// Re-ingestion short-circuits cleanly without re-running insert_assets, adding frontier cells, or duplicating facts.
+	writesBefore := tsx.Writes()
 	again, res := call(tsx, "android_surface.json")
-	if res.IsError || again["frontier_cells_added"] != 0.0 || again["ledger_entries_added"] != 0.0 || again["intel_facts_written"] != 0.0 || again["intel_facts_existing"] != 3.0 {
+	if res.IsError || again["already_ingested"] != true || again["assets_written"] != 0.0 || again["frontier_cells_added"] != 0.0 || again["ledger_entries_added"] != 0.0 || again["intel_facts_written"] != 0.0 || again["intel_facts_existing"] != 3.0 {
 		t.Fatalf("re-ingestion = %s", res.Flatten())
+	}
+	if tsx.Writes().Assets != writesBefore.Assets {
+		t.Fatalf("re-ingestion should not increment asset writes: before=%+v after=%+v", writesBefore, tsx.Writes())
 	}
 	if n := count(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1`, task.ID); n != 6 {
 		t.Fatalf("frontier rows after re-ingestion = %d", n)
@@ -217,7 +221,9 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 		t.Fatalf("ledger history rows after re-ingestion = %d", n)
 	}
 
-	// Without a declared app scope, an APK produces no blocking frontier cells.
+	// Without a declared app scope, an APK produces no blocking frontier cells;
+	// adding the app scope later still allows first-time frontier seeding, and a
+	// subsequent call then short-circuits.
 	task2, err := d.CreateTaskWithOptions("android no app scope", "unscoped APK", db.TaskCreateOptions{
 		TaskMode:        db.TaskModeCoverage,
 		CoverageProfile: "android_apk",
@@ -238,5 +244,16 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 	}
 	if n := count(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1`, task2.ID); n != 0 {
 		t.Fatalf("unscoped APK created %d frontier cells", n)
+	}
+	if _, err := d.Assets().AddOperatorScope(task2.ID, "app", "com.example.lab", "scope added after initial ingest"); err != nil {
+		t.Fatal(err)
+	}
+	seededLater, res := call(ts2, "android_surface.json")
+	if res.IsError || seededLater["already_ingested"] == true || seededLater["frontier_cells_added"] != 6.0 {
+		t.Fatalf("post-scope ingestion should seed frontier: %s", res.Flatten())
+	}
+	shortLater, res := call(ts2, "android_surface.json")
+	if res.IsError || shortLater["already_ingested"] != true || shortLater["frontier_cells_added"] != 0.0 {
+		t.Fatalf("subsequent post-scope ingestion should short-circuit: %s", res.Flatten())
 	}
 }
