@@ -1,30 +1,30 @@
 ---
 name: edr-bypass-re
-description: "Invoke this skill for authorized adversary-simulation work that must understand and evaluate endpoint defense telemetry: mapping what an EDR or AV actually monitors (user-mode hooks, kernel callbacks, ETW providers, AMSI), surveying installed hooks from memory, and evaluating countermeasure combinations in an isolated lab, mapped to MITRE ATT&CK T1562."
+description: "Gunakan skill ini untuk pekerjaan simulasi adversari yang berizin dan harus memahami serta mengevaluasi telemetri pertahanan endpoint: memetakan apa yang sebenarnya dipantau oleh EDR atau AV (hook user-mode, callback kernel, provider ETW, AMSI), mensurvei hook yang terpasang dari memori, dan mengevaluasi kombinasi penanggulangan di lab terisolasi, dipetakan ke MITRE ATT&CK T1562."
 ---
 
-# EDR Bypass RE (defense telemetry analysis for authorized adversary simulation)
+# EDR Bypass RE (analisis telemetri pertahanan untuk simulasi adversari yang berizin)
 
-Reverse the defender's implementation first, then reason about countermeasures. This skill covers the RE half (what the EDR monitors and how its components are built) and the evaluation half (which countermeasure classes defeat which telemetry, verified in an isolated lab). It maps to MITRE ATT&CK T1562 (Impair Defenses), T1562.001 and T1562.006, with T1055 and T1027 adjacent.
+Balik implementasi pembela terlebih dahulu, lalu pertimbangkan penanggulangannya. Skill ini mencakup paruh RE (apa yang dipantau EDR dan bagaimana komponennya dibangun) dan paruh evaluasi (kelas penanggulangan mana yang mengalahkan telemetri mana, yang diverifikasi di lab terisolasi). Skill ini dipetakan ke MITRE ATT&CK T1562 (Impair Defenses), T1562.001 dan T1562.006, dengan T1055 dan T1027 sebagai teknik terkait.
 
-Attribution: adapted from the `edr-bypass-re` playbook of [zhaoxuya520/reverse-skill](https://github.com/zhaoxuya520/reverse-skill) (MIT License).
+Atribusi: diadaptasi dari playbook `edr-bypass-re` milik [zhaoxuya520/reverse-skill](https://github.com/zhaoxuya520/reverse-skill) (Lisensi MIT).
 
-## Boundaries (read first)
+## Batasan (baca terlebih dahulu)
 
-- Authorized environments only: your own lab machines and VMs, or hosts covered by written engagement scope (SoW, test contract, program scope statement). Nothing here may ever be applied to an unowned or out-of-scope system.
-- The deliverable is measurement and a report: which telemetry sources detected which technique, at what stage, with what fidelity. Findings go to the engagement's responsible-disclosure channel.
-- ARTEX tasks run in a Linux container. Every step here needs an authorized Windows lab VM reachable from the task environment; if none is provisioned, report the gap and stop. Never simulate observations you did not make.
-- Report placeholders only: `{target_ip}`, `{hostname}`, `{user}`. Anonymize before anything leaves the lab.
+- Hanya lingkungan yang berizin: mesin lab dan VM milik Anda sendiri, atau host yang tercakup dalam ruang lingkup engagement tertulis (SoW, kontrak pengujian, pernyataan ruang lingkup program). Semua yang ada di sini tidak boleh pernah diterapkan pada sistem yang tidak dimiliki atau berada di luar ruang lingkup.
+- Hasil akhirnya adalah pengukuran dan laporan: sumber telemetri mana yang mendeteksi teknik mana, pada tahap apa, dan dengan fidelitas apa. Temuan disampaikan melalui kanal responsible disclosure milik engagement.
+- Tugas ARTEX berjalan di kontainer Linux. Setiap langkah di sini memerlukan VM lab Windows yang berizin dan dapat dijangkau dari lingkungan tugas; jika tidak ada yang disediakan, laporkan celahnya dan berhenti. Jangan pernah mensimulasikan observasi yang tidak Anda lakukan.
+- Laporkan placeholder saja: `{target_ip}`, `{hostname}`, `{user}`. Anonimkan sebelum apa pun meninggalkan lab.
 
-## Applicable task types
+## Jenis tugas yang berlaku
 
-1. Purple-team and detection-gap assessment: measure what the deployed EDR actually catches.
-2. Product security evaluation: test your own endpoint product against known technique classes.
-3. CTF or exercise scenarios requiring execution on hardened hosts, within the exercise rules.
+1. Penilaian purple-team dan celah deteksi: ukur apa yang sebenarnya ditangkap oleh EDR yang diterapkan.
+2. Evaluasi keamanan produk: uji produk endpoint Anda sendiri terhadap kelas teknik yang dikenal.
+3. Skenario CTF atau latihan yang membutuhkan eksekusi pada host yang diperkeras, sesuai aturan latihan.
 
-Not applicable: evasion against systems outside written authorization; building mass-distributed malware; any engagement where the objective is intrusion rather than measurement.
+Tidak berlaku: pengelakan terhadap sistem di luar izin tertulis; pembuatan malware yang didistribusikan secara massal; engagement apa pun yang tujuannya intrusi dan bukan pengukuran.
 
-## The four telemetry surfaces and the countermeasure classes
+## Empat permukaan telemetri dan kelas penanggulangan
 
 ```text
 EDR monitoring surface             countermeasure class (lab evaluation)
@@ -46,55 +46,55 @@ AMSI scanning (amsi.dll)       ◄─► AmsiScanBuffer patching; hardware-
                                    clean amsi.dll copy
 ```
 
-Working knowledge:
+Pengetahuan kerja:
 
-- An EDR is not a black box. Its user-mode DLLs and providers can be loaded into IDA or Ghidra and read like any other binary; rea can assist with static structure on host-side copies.
-- Countermeasure classes must be combined: each surface needs its own answer, and ordering matters. Silencing telemetry before unhooking avoids the unhook alert arriving first.
-- Modern EDRs treat ETW plus kernel callbacks as the primary battlefield; user-mode unhooking alone is a dated answer.
+- EDR bukan kotak hitam. DLL user-mode dan providernya dapat dimuat ke IDA atau Ghidra dan dibaca seperti binary lain; rea dapat membantu memeriksa struktur statis pada salinan sisi host.
+- Kelas penanggulangan harus dikombinasikan: setiap permukaan memerlukan jawabannya sendiri, dan urutan menjadi penting. Membungkam telemetri sebelum unhooking mencegah alert unhook muncul terlebih dahulu.
+- EDR modern memperlakukan ETW dan callback kernel sebagai medan utama; unhooking user-mode saja adalah jawaban yang sudah ketinggalan zaman.
 
-## Workflow
+## Alur kerja
 
-**Step 1: identify the defenses on the lab host.**
+**Langkah 1: identifikasi pertahanan pada host lab.**
 
 ```powershell
 Get-Service | Where-Object {$_.Name -match 'CSAgent|SentinelAgent|elasticendpoint|esets|ekrn|MsMpEng|wdsvc|cyserver|sysmon|aswbidsagent'}
 fltmc filters
 ```
 
-Kernel-callback enumeration needs kernel debugging (windbg) or a driver-inspection tool. Record every callback class you can observe; the inventory is the baseline artifact.
+Enumerasi callback kernel memerlukan debugging kernel (windbg) atau alat inspeksi driver. Catat setiap kelas callback yang dapat Anda amati; inventaris tersebut menjadi artefak baseline.
 
-**Step 2: survey user-mode hooks.** Dump the in-memory `ntdll.dll` `.text` section from a process carrying the EDR's injected DLL, diff it against the on-disk `C:\Windows\System32\ntdll.dll`, and treat every divergence as a hook site. `pe-sieve64.exe /pid <pid> /shellc 3 /modules 3 /dir hooks_dump` automates the sweep. The dump is the artifact; the report cites hook offsets.
+**Langkah 2: survei hook user-mode.** Dump bagian `.text` dari `ntdll.dll` di memori dari proses yang membawa DLL yang diinjeksi EDR, bandingkan dengan `C:\Windows\System32\ntdll.dll` di disk, dan perlakukan setiap perbedaan sebagai situs hook. `pe-sieve64.exe /pid <pid> /shellc 3 /modules 3 /dir hooks_dump` mengotomatiskan survei tersebut. Dump menjadi artefaknya; laporan mencantumkan offset hook.
 
-**Step 3: select the countermeasure combination to evaluate.**
+**Langkah 3: pilih kombinasi penanggulangan yang akan dievaluasi.**
 
-| Telemetry surface | Countermeasure class under test |
+| Permukaan telemetri | Kelas penanggulangan yang diuji |
 |---|---|
-| ntdll inline hooks | indirect syscall with dynamic SSN resolution |
-| ETW-TI provider | EtwEventWrite head patch |
-| AMSI (PowerShell, .NET) | AmsiScanBuffer patch or HWBP redirection |
-| kernel callbacks | call-stack spoofing via legitimate gadgets |
-| Sysmon ProcessCreate | PPID spoofing plus unbacked memory |
+| ntdll inline hooks | indirect syscall dengan resolusi SSN dinamis |
+| ETW-TI provider | patch pada awal EtwEventWrite |
+| AMSI (PowerShell, .NET) | patch AmsiScanBuffer atau pengalihan HWBP |
+| kernel callbacks | spoofing call-stack melalui gadget yang sah |
+| Sysmon ProcessCreate | spoofing PPID plus memori tanpa backing |
 
-**Step 4: implement in the test harness.** Reference implementations for each technique class are public: SysWhispers3 for syscall stub generation, the Hell's Gate and Halo's Gate writeups for dynamic SSN resolution, Ekko for sleep-time memory obfuscation. Cite the exact references used, and never paste unvetted code into the lab host.
+**Langkah 4: implementasikan dalam test harness.** Implementasi referensi untuk setiap kelas teknik bersifat publik: SysWhispers3 untuk pembuatan stub syscall, tulisan Hell's Gate dan Halo's Gate untuk resolusi SSN dinamis, Ekko untuk obfuscation memori saat sleep. Cantumkan referensi persis yang digunakan, dan jangan pernah tempelkan kode yang belum diperiksa ke host lab.
 
-**Step 5: verify in the isolated lab.** Stand up the target EDR trial (Defender is the default baseline) with Sysmon in an isolated VM, run the harness, and record every alert source that fires: AMSI, ETW-TI, Sysmon events 1/7/8/10, the EDR console. Negative results are results; telemetry that catches the technique belongs in the report.
+**Langkah 5: verifikasi di lab terisolasi.** Jalankan uji coba EDR target (Defender adalah baseline default) dengan Sysmon di VM terisolasi, jalankan harness, dan catat setiap sumber alert yang terpicu: AMSI, ETW-TI, event Sysmon 1/7/8/10, konsol EDR. Hasil negatif tetap merupakan hasil; telemetri yang menangkap teknik tersebut harus dicantumkan dalam laporan.
 
-**Step 6: write the evaluation.** Map every observed detection to MITRE ATT&CK (T1562.001, T1562.006, T1055, T1027) and hand the detection-gap list to the engagement owner.
+**Langkah 6: tulis evaluasi.** Petakan setiap deteksi yang teramati ke MITRE ATT&CK (T1562.001, T1562.006, T1055, T1027) dan serahkan daftar celah deteksi kepada pemilik engagement.
 
-## Tools
+## Alat
 
-| Tool | Use | Install |
+| Alat | Penggunaan | Instalasi |
 |---|---|---|
-| pe-sieve | in-memory hook and injection survey | github.com/hasherezade/pe-sieve |
-| SysWhispers3 | syscall stub generation | git clone plus python |
-| API Monitor | dynamic API observation | manual download |
-| windbg plus IDA or Ghidra | static analysis of EDR DLLs and drivers | manual |
-| Sysmon | lab telemetry baseline | official download |
+| pe-sieve | survei hook dan injeksi di memori | github.com/hasherezade/pe-sieve |
+| SysWhispers3 | pembuatan stub syscall | git clone dan python |
+| API Monitor | observasi API dinamis | unduhan manual |
+| windbg dan IDA atau Ghidra | analisis statis DLL dan driver EDR | manual |
+| Sysmon | baseline telemetri lab | unduhan resmi |
 
-Verify availability in the lab environment before promising a step, and report gaps instead of improvising downloads from unverified sources.
+Verifikasi ketersediaan di lingkungan lab sebelum menjanjikan suatu langkah, dan laporkan celah daripada mengimprovisasi unduhan dari sumber yang belum terverifikasi.
 
-## Completion self-check
+## Pemeriksaan mandiri penyelesaian
 
-- [ ] every technique run in the lab has a recorded observation (alert fired or did not fire) with the telemetry source named.
-- [ ] the report contains placeholders only, never real hostnames or IPs.
-- [ ] nothing was executed outside the authorized lab VMs.
+- [ ] setiap teknik yang dijalankan di lab memiliki observasi yang tercatat (alert terpicu atau tidak) dengan sumber telemetri yang disebutkan.
+- [ ] laporan hanya berisi placeholder saja, tidak pernah berisi hostname atau IP asli.
+- [ ] tidak ada yang dieksekusi di luar VM lab yang berizin.

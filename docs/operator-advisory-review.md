@@ -1,12 +1,12 @@
-# Reviewing a published vulnerability advisory
+# Meninjau advisory kerentanan yang telah diterbitkan
 
-When a finding cites a CVE or GHSA identifier, look up that exact identifier in the
-[NVD vulnerability search](https://nvd.nist.gov/vuln/search) or the
-[GitHub Advisory Database](https://github.com/advisories). Check the issuer's advisory for the
-affected product, version range and fixed versions. An identifier alone cannot confirm that an
-installed version is affected.
+Ketika suatu temuan mengutip identifier CVE atau GHSA, cari identifier yang sama persis di
+[pencarian kerentanan NVD](https://nvd.nist.gov/vuln/search) atau
+[GitHub Advisory Database](https://github.com/advisories). Periksa advisory dari penerbit untuk
+produk yang terpengaruh, rentang versi, dan versi perbaikan. Identifier saja tidak dapat memastikan bahwa
+versi yang terinstal terpengaruh.
 
-Record the identifier, source URL, advisory's last-updated date when available, and the installed
-version in your review notes. If the advisory and the observed version disagree, document the
-difference and defer the applicability decision until you can confirm it. Search using public identifiers
-and keep private hostnames, logs and credentials in your ARTEX instance.
+Catat identifier, URL sumber, tanggal terakhir diperbarui pada advisory jika tersedia, dan versi yang terinstal
+dalam catatan peninjauan. Jika advisory dan versi yang teramati tidak sesuai, dokumentasikan perbedaannya dan
+tunda keputusan mengenai keberlakuan hingga hal tersebut dapat dipastikan. Lakukan pencarian menggunakan identifier
+publik dan simpan hostname privat, log, dan kredensial di instance ARTEX.

@@ -1,56 +1,56 @@
-# Opt-in SOCKS5 Inbound Proxy & Raw TCP Recording (P4.1a)
+# Proksi inbound SOCKS5 opt-in & perekaman TCP mentah (P4.1a)
 
-ARTEX ships an opt-in **RFC 1928 SOCKS5 `CONNECT`** inbound listener in `traffic/` that records raw TCP connections separately from HTTP traffic.
+ARTEX menyediakan listener inbound **RFC 1928 SOCKS5 `CONNECT`** opt-in di `traffic/` yang mencatat koneksi TCP mentah secara terpisah dari traffic HTTP.
 
-## Opt-in Configuration (Off by Default)
+## Konfigurasi opt-in (nonaktif secara default)
 
-| Environment Variable | Default | Behavior |
+| Variabel lingkungan | Default | Perilaku |
 |---|---|---|
-| `ARTEX_SOCKS5_ENABLED` | unset (off) | Set to `1` / `true` / `on` / `yes` to start the SOCKS5 listener on `127.0.0.1:1080` (loopback). Explicit `0` / `false` / `off` / `no` forces it off even if `ARTEX_SOCKS5_ADDR` is set. |
-| `ARTEX_SOCKS5_ADDR` | `127.0.0.1:1080` | Explicit TCP bind address; setting a non-empty value also enables the listener unless `ARTEX_SOCKS5_ENABLED` is explicitly false. |
+| `ARTEX_SOCKS5_ENABLED` | tidak diatur (nonaktif) | Atur ke `1` / `true` / `on` / `yes` untuk menjalankan listener SOCKS5 di `127.0.0.1:1080` (loopback). Nilai eksplisit `0` / `false` / `off` / `no` memaksanya nonaktif meskipun `ARTEX_SOCKS5_ADDR` diatur. |
+| `ARTEX_SOCKS5_ADDR` | `127.0.0.1:1080` | Alamat bind TCP eksplisit; nilai non-kosong juga mengaktifkan listener kecuali `ARTEX_SOCKS5_ENABLED` secara eksplisit bernilai false. |
 
-- **Flag off**: no SOCKS5 listener is started and the HTTP MITM recording proxy is byte-identical.
-- **Requires traffic recorder**: the server only starts the SOCKS5 listener when the traffic recorder is enabled (inside the traffic proxy block in `server/manager.go`). If traffic capture is disabled, setting `ARTEX_SOCKS5_ENABLED` / `ARTEX_SOCKS5_ADDR` does not open a listener.
-- **Agents unchanged**: workers and tools keep `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` pointing to the existing HTTP proxy; ARTEX does not silently switch agents to SOCKS5.
-- **Loopback clients only**: RFC 1929 username/password (`0x02`) does not verify credentials (the username only carries the pace marker `artex-pace`), so it is offered on the same terms as no-auth (`0x00`): to loopback clients only. A client connecting from any other address is refused with `0xFF` (*no acceptable methods*) whichever method it offers, so binding `ARTEX_SOCKS5_ADDR` to a non-loopback address does not expose an open proxy; it simply accepts no remote clients. The target gate and egress governor still apply to every accepted connection.
+- **Flag nonaktif**: tidak ada listener SOCKS5 yang dijalankan dan proksi perekaman HTTP MITM tetap sama persis per byte.
+- **Memerlukan traffic recorder**: server hanya menjalankan listener SOCKS5 jika traffic recorder diaktifkan (di dalam blok proksi traffic di `server/manager.go`). Jika penangkapan traffic dinonaktifkan, pengaturan `ARTEX_SOCKS5_ENABLED` / `ARTEX_SOCKS5_ADDR` tidak membuka listener.
+- **Agent tidak berubah**: worker dan tool tetap menunjuk `HTTP_PROXY`, `HTTPS_PROXY`, dan `ALL_PROXY` ke proksi HTTP yang sudah ada; ARTEX tidak mengalihkan agent ke SOCKS5 secara diam-diam.
+- **Hanya klien loopback**: RFC 1929 username/password (`0x02`) tidak memverifikasi kredensial (username hanya membawa penanda pace `artex-pace`), sehingga metode ini ditawarkan dengan ketentuan yang sama seperti tanpa autentikasi (`0x00`): hanya untuk klien loopback. Klien yang terhubung dari alamat lain ditolak dengan `0xFF` (*tidak ada metode yang dapat diterima*) apa pun metode yang ditawarkannya, sehingga pengikatan `ARTEX_SOCKS5_ADDR` ke alamat non-loopback tidak membuka proksi terbuka; konfigurasi itu hanya tidak menerima klien remote. Target gate dan egress governor tetap berlaku untuk setiap koneksi yang diterima.
 
-## Protocol Scope (P4.1a)
+## Cakupan protokol (P4.1a)
 
-- **Commands**: `CONNECT` (`0x01`) by default. `BIND` (`0x02`) and unknown commands return RFC 1928 reply `0x07` (*Command not supported*). `UDP ASSOCIATE` (`0x03`) also returns `0x07` unless `ARTEX_SOCKS5_UDP_ENABLED=1` is set (see [docs/traffic-socks5-udp.md](traffic-socks5-udp.md)).
-- **Addressing**: IPv4 (`0x01`), domain name (`0x03`), and IPv6 (`0x04`). Unknown address types return `0x08` (*Address type not supported*).
-- **Authentication**:
-  - Loopback peers (`net.IP.IsLoopback()`) may connect with **No Auth** (`0x00`). Non-loopback peers offering only `0x00` are rejected with `0x05 0xFF`.
-  - **Username/Password** (`0x02`, RFC 1929) is accepted without requiring credentials so clients can pass the pace marker (`artex-pace`, `egress.PaceUser`) in the username.
-- **Relay**: Full-duplex, half-close aware (`CloseWrite` on EOF in each direction).
+- **Perintah**: `CONNECT` (`0x01`) secara default. `BIND` (`0x02`) dan perintah yang tidak dikenal mengembalikan balasan RFC 1928 `0x07` (*Perintah tidak didukung*). `UDP ASSOCIATE` (`0x03`) juga mengembalikan `0x07` kecuali `ARTEX_SOCKS5_UDP_ENABLED=1` diatur (lihat [docs/traffic-socks5-udp.md](traffic-socks5-udp.md)).
+- **Pengalamatan**: IPv4 (`0x01`), nama domain (`0x03`), dan IPv6 (`0x04`). Tipe alamat yang tidak dikenal mengembalikan `0x08` (*Tipe alamat tidak didukung*).
+- **Autentikasi**:
+  - Peer loopback (`net.IP.IsLoopback()`) dapat terhubung dengan **No Auth** (`0x00`). Peer non-loopback yang hanya menawarkan `0x00` ditolak dengan `0x05 0xFF`.
+  - **Username/Password** (`0x02`, RFC 1929) diterima tanpa memerlukan kredensial agar klien dapat mengirim penanda pace (`artex-pace`, `egress.PaceUser`) melalui username.
+- **Relay**: full-duplex, menangani half-close (`CloseWrite` saat EOF pada setiap arah).
 
-## Policy Enforcement Before Dialing
+## Penegakan kebijakan sebelum dialing
 
-Before opening any outbound TCP socket, the listener invokes the same controls used by the HTTP path:
+Sebelum membuka soket TCP keluar apa pun, listener memanggil kontrol yang sama dengan yang digunakan jalur HTTP:
 
-1. **Egress governor (`egress.Do(egress.Current(), ...)`)**: enforces the active noise profile (`off` is a zero-delay passthrough). If waiting for a slot/token exceeds `PaceTimeout`, the connection is refused before dialing with SOCKS5 reply `0x02` (*Connection not allowed by ruleset*).
-2. **Target gate (`intercept.Interceptor.DialSOCKS5` / `intercept.PinnedDialer`)**: enforces global asset block rules (before and after fresh DNS resolution) and any enabled `intercept.TargetScope` pins/exemptions, dialing only verified addresses. Blocked targets return `0x02` before dialing; DNS lookup failures return `0x04` (*Host unreachable*).
+1. **Egress governor (`egress.Do(egress.Current(), ...)` )**: menegakkan profil noise yang aktif (`off` adalah passthrough tanpa penundaan). Jika waktu tunggu untuk slot/token melampaui `PaceTimeout`, koneksi ditolak sebelum dialing dengan balasan SOCKS5 `0x02` (*Koneksi tidak diizinkan oleh ruleset*).
+2. **Target gate (`intercept.Interceptor.DialSOCKS5` / `intercept.PinnedDialer`)**: menegakkan aturan blokir aset global (sebelum dan sesudah resolusi DNS terbaru) dan pin/pengecualian `intercept.TargetScope` yang diaktifkan, serta hanya melakukan dial ke alamat yang terverifikasi. Target yang diblokir mengembalikan `0x02` sebelum dialing; kegagalan pencarian DNS mengembalikan `0x04` (*Host tidak dapat dijangkau*).
 
-## Raw TCP Storage (SQLite)
+## Penyimpanan TCP mentah (SQLite)
 
-Each completed relayed connection writes one row to the `raw_tcp_streams` table in the SQLite traffic index (`traffic/traffic.go`, `indexSchema` — no PostgreSQL migration):
+Setiap koneksi yang selesai direlay menulis satu baris ke tabel `raw_tcp_streams` dalam indeks traffic SQLite (`traffic/traffic.go`, `indexSchema`, tanpa migrasi PostgreSQL):
 
-- Columns: `id` (`tcp-<ms>-<seq>`), `protocol` (`'tcp'`), `host`, `port`, `started_at`, `ended_at`, `duration_ms`, `c2s_bytes`, `s2c_bytes`, `truncated`, `c2s_preview`, `c2s_blob`, `s2c_preview`, `s2c_blob`.
-- **No HTTP exchange row**: raw TCP streams never insert into `exchanges`.
+- Kolom: `id` (`tcp-<ms>-<seq>`), `protocol` (`'tcp'`), `host`, `port`, `started_at`, `ended_at`, `duration_ms`, `c2s_bytes`, `s2c_bytes`, `truncated`, `c2s_preview`, `c2s_blob`, `s2c_preview`, `s2c_blob`.
+- **Tanpa baris exchange HTTP**: stream TCP mentah tidak pernah menyisipkan data ke `exchanges`.
 - **Preview & blob spilling**:
-  - Directional payloads up to `PreviewBytes` (default `8 KiB`) stay inline in `c2s_preview` / `s2c_preview`.
-  - Payloads above `PreviewBytes` keep the leading `PreviewBytes` inline and spill the captured bytes (up to `MaxBytesPerDir`) atomically (temp file + rename) into `_blobs/sha256/` with references registered in `blob_refs` under the stream's `tcp-*` ID.
-  - Exceeding `MaxBytesPerDir` sets `truncated = 1` while continuing to count exact total relayed `c2s_bytes` / `s2c_bytes`.
+  - Payload per arah hingga `PreviewBytes` (default `8 KiB`) tetap inline di `c2s_preview` / `s2c_preview`.
+  - Payload yang melebihi `PreviewBytes` mempertahankan bagian awal sepanjang `PreviewBytes` secara inline dan melakukan spill byte yang ditangkap (hingga `MaxBytesPerDir`) secara atomik (file sementara + rename) ke `_blobs/sha256/`, dengan referensi terdaftar di `blob_refs` menggunakan ID `tcp-*` milik stream tersebut.
+  - Jika `MaxBytesPerDir` terlampaui, `truncated = 1` diatur sementara penghitungan total `c2s_bytes` / `s2c_bytes` yang direlay secara tepat tetap berlanjut.
 
-## Operational Bounds
+## Batas operasional
 
 | Parameter | Default |
 |---|---|
-| `MaxConcurrent` | `64` active streams (excess connections receive `0x01`) |
-| `MaxBytesPerDir` | `4 MiB` captured per direction |
-| `PreviewBytes` | `8 KiB` inline preview per direction |
-| `IdleTimeout` | `2m` per-direction read/write deadline |
-| `HandshakeTimeout` | `10s` for greeting, auth, and `CONNECT` request |
-| `DialTimeout` | `30s` outbound TCP connect timeout |
-| `PaceTimeout` | `30s` egress governor wait bound |
+| `MaxConcurrent` | `64` stream aktif (koneksi berlebih menerima `0x01`) |
+| `MaxBytesPerDir` | `4 MiB` yang ditangkap per arah |
+| `PreviewBytes` | `8 KiB` preview inline per arah |
+| `IdleTimeout` | `2m` deadline baca/tulis per arah |
+| `HandshakeTimeout` | `10s` untuk greeting, auth, dan permintaan `CONNECT` |
+| `DialTimeout` | `30s` timeout koneksi TCP keluar |
+| `PaceTimeout` | `30s` batas waktu tunggu egress governor |
 
-Closing `Traffic` stops accepting new SOCKS5 connections, closes active sockets, and waits for all handler goroutines to exit before closing SQLite.
+Penutupan `Traffic` menghentikan penerimaan koneksi SOCKS5 baru, menutup soket aktif, dan menunggu semua goroutine handler keluar sebelum SQLite ditutup.

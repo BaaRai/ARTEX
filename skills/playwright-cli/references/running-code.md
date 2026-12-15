@@ -1,8 +1,8 @@
-# Running Custom Playwright Code
+# Menjalankan kode Playwright khusus
 
-Use `run-code` to execute arbitrary Playwright code for advanced scenarios not covered by CLI commands.
+Gunakan `run-code` untuk menjalankan kode Playwright apa pun pada skenario lanjutan yang tidak tercakup perintah CLI.
 
-## Syntax
+## Sintaks
 
 ```bash
 playwright-cli run-code "async page => {
@@ -11,17 +11,17 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-You can also load the function from a file:
+Anda juga dapat memuat fungsi dari file:
 
 ```bash
 playwright-cli run-code --filename=./my-script.js
 ```
 
 
-The code must be a single function expression, it is wrapped in `(...)` and evaluated.
-import/export/require syntax is not supported.
+Kode harus berupa satu ekspresi fungsi. Kode dibungkus dalam `(...)` dan dievaluasi.
+Sintaks import/export/require tidak didukung.
 
-## Geolocation
+## Geolokasi
 
 ```bash
 # Grant geolocation permission and set location
@@ -42,7 +42,7 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-## Permissions
+## Izin
 
 ```bash
 # Grant multiple permissions
@@ -63,7 +63,7 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-## Media Emulation
+## Emulasi media
 
 ```bash
 # Emulate dark color scheme
@@ -87,7 +87,7 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-## Wait Strategies
+## Strategi menunggu
 
 ```bash
 # Wait for network idle
@@ -111,7 +111,7 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-## Frames and Iframes
+## Frame dan iframe
 
 ```bash
 # Work with iframe
@@ -127,7 +127,7 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-## File Downloads
+## Unduhan file
 
 ```bash
 # Handle file download
@@ -155,7 +155,7 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-## Page Information
+## Informasi halaman
 
 ```bash
 # Get page title
@@ -179,7 +179,7 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-## JavaScript Execution
+## Eksekusi JavaScript
 
 ```bash
 # Execute JavaScript and return result
@@ -200,7 +200,7 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-## Error Handling
+## Penanganan error
 
 ```bash
 # Try-catch in run-code
@@ -214,7 +214,7 @@ playwright-cli run-code "async page => {
 }"
 ```
 
-## Complex Workflows
+## Alur kerja kompleks
 
 ```bash
 # Login and save state

@@ -1,16 +1,18 @@
-# Dreamer task settings
+# Pengaturan tugas Dreamer
 
-Dreamer is off by default. Opening the tab only reads the current setting.
-Saving an enabled switch allows Dreamer to add unverified facts or open intents
-without further approval. These can affect later steps. Disabling Dreamer keeps
-existing records. Graph details label Dreamer facts as unverified and preserve
-the original state in the raw data.
+Dreamer nonaktif secara default. Membuka tab hanya membaca pengaturan saat ini.
+Menyimpan switch yang aktif memungkinkan Dreamer menambah fakta yang belum
+terverifikasi atau membuka intent tanpa persetujuan tambahan. Hal ini dapat
+memengaruhi langkah selanjutnya. Menonaktifkan Dreamer mempertahankan record
+yang sudah ada. Detail graph memberi label fakta Dreamer sebagai belum
+terverifikasi dan mempertahankan state asli di raw data.
 
-Reload refreshes the setting, daily attempts, token totals and last completion.
-Save sends the last known revision to `PUT /api/tasks/{id}/dreamer/settings`
-(#1307). A conflict reloads the current value for review. Other save errors
-trigger one read to check for a lost response. A failed read disables editing
-until reload. Switching tasks cancels pending requests.
+Reload menyegarkan pengaturan, percobaan harian, total token, dan penyelesaian
+terakhir. Save mengirim revisi terakhir yang diketahui ke `PUT /api/tasks/{id}/dreamer/settings`
+(#1307). Konflik memuat ulang nilai saat ini untuk ditinjau. Error save lain
+memicu satu kali pembacaan untuk memeriksa respons yang hilang. Pembacaan yang
+gagal menonaktifkan pengeditan sampai reload dilakukan. Mengganti tugas
+membatalkan request yang masih tertunda.
 
-Run `web/scripts/dreamer-settings-browser.py` against a static build at
-`ARTEX_TEST_URL` to check the controls and graph labels with fixture APIs.
+Jalankan `web/scripts/dreamer-settings-browser.py` terhadap static build di
+`ARTEX_TEST_URL` untuk memeriksa kontrol dan label graph dengan fixture API.

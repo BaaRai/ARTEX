@@ -1,17 +1,18 @@
-# Pre-submission report review
+# Tinjauan laporan sebelum pengiriman
 
-The submission-validation loop: review a vulnerability report against a
-program's eligibility rules BEFORE submitting, fix the gaps, re-review, submit
-only on SUBMIT-READY. Catches locally what the program's triage would catch
-later, while fixing it is still free.
+Loop validasi pengiriman: tinjau laporan kerentanan terhadap aturan kelayakan
+program sebelum dikirim, perbaiki celah yang ditemukan, tinjau ulang, dan kirim
+hanya bila berstatus SUBMIT-READY. Loop ini memeriksa secara lokal apa yang akan
+ditemukan triage program nanti, saat perbaikannya masih tanpa biaya.
 
-Uses the same measurement discipline as the benchmark harness: the reviewer is
-an independent LLM that must pass a falsification battery before it is allowed
-to grade (an obviously eligible report must pass, an obviously out-of-scope one
-must fail), it refuses to review a report written by its own model, and every
-verdict cites the rule it applied plus a concrete fix.
+Menggunakan disiplin pengukuran yang sama seperti benchmark harness: reviewer
+adalah LLM independen yang harus lulus falsification battery sebelum boleh
+menilai (laporan yang jelas layak harus lulus, laporan yang jelas di luar scope
+harus gagal), reviewer menolak meninjau laporan yang ditulis oleh modelnya
+sendiri, dan setiap verdict mencantumkan aturan yang diterapkan beserta
+perbaikan konkret.
 
-## The loop
+## Loop
 
 ```
 finding + report
@@ -26,22 +27,22 @@ review.py --report report.md --rules rules/<program>.json
    submit
 ```
 
-Exit codes: `0` submit-ready, `2` gaps found, `3` reviewer not trusted
-(battery failed or configuration error).
+Kode keluar: `0` siap dikirim, `2` ditemukan celah, `3` reviewer tidak
+tepercaya (battery gagal atau terjadi error konfigurasi).
 
-## Checks
+## Pemeriksaan
 
-| Check | What it enforces |
+| Pemeriksaan | Aturan yang diterapkan |
 |---|---|
-| eligibility | class is in the rules' accepted list and not in the rejected list (cites both) |
-| poc_remote | reproduction is a remote attacker over HTTP, not server-side access |
-| reproduction | a third party can follow it; requests complete; expected vs actual stated |
-| impact_measured | quantified with denominator or a demonstrated outcome, not adjectives |
-| consolidation | one finding per report; same-type findings consolidated |
-| version_current | component + exact version + latest-at-time stated |
-| ban_risk | no untested claims presented as verified |
+| eligibility | kelas termasuk daftar yang diterima dalam rules dan tidak termasuk daftar yang ditolak (keduanya dikutip) |
+| poc_remote | reproduksi dilakukan attacker remote melalui HTTP, bukan akses server-side |
+| reproduction | pihak ketiga dapat mengikutinya; request selesai; expected vs actual dinyatakan |
+| impact_measured | dikuantifikasi dengan denominator atau outcome yang didemonstrasikan, bukan sekadar kata sifat |
+| consolidation | satu finding per laporan; finding sejenis digabungkan |
+| version_current | komponen + versi persis + versi terbaru pada saat itu disebutkan |
+| ban_risk | tidak ada klaim yang belum diuji yang disajikan sebagai terverifikasi |
 
-## Usage
+## Penggunaan
 
 ```bash
 REVIEW_API=https://api.example.com REVIEW_API_KEY=... REVIEW_MODEL=<reviewer> \
@@ -49,22 +50,24 @@ python3 review.py --report my-finding.md --rules rules/strict-vdp.json \
     --subject-model <model that wrote the report>
 ```
 
-`--subject-model` exists so a model never reviews its own writing (pass
-`--allow-self-review` to override knowingly). Verdicts land next to the report
-as `<report>.review.json` with every check, the applied rule, the reason, and
-the suggested fix.
+`--subject-model` ada agar model tidak pernah meninjau tulisannya sendiri
+(gunakan `--allow-self-review` bila ingin mengabaikannya secara sadar).
+Verdict disimpan di samping laporan sebagai `<report>.review.json` berisi
+setiap pemeriksaan, aturan yang diterapkan, alasan, dan perbaikan yang
+disarankan.
 
-## Rule files
+## File rules
 
-`rules/strict-vdp.json` is the default: a strict disclosure policy's shape
-(accepted classes with chaining conditions, rejected classes, format
-requirements, risk notes). Copy it per program and paste the program's exact
-published criteria — the reviewer judges only against what the file says, so
-fidelity to the real policy is the file's job, not the reviewer's.
+`rules/strict-vdp.json` adalah default: bentuk kebijakan disclosure yang
+ketat (kelas yang diterima dengan syarat chaining, kelas yang ditolak,
+persyaratan format, catatan risiko). Salin file ini untuk setiap program dan
+tempelkan kriteria persis yang diterbitkan program tersebut. Reviewer hanya
+menilai berdasarkan isi file, jadi kesesuaian terhadap kebijakan yang
+sebenarnya menjadi tanggung jawab file, bukan reviewer.
 
-## Limits
+## Batasan
 
-The reviewer is an LLM and can misjudge; every verdict carries its reason and
-the rule text, so audit before trusting a pass. A single pass is one opinion:
-for high-stakes submissions, re-run after every edit (the loop is cheap; a
-rejection is not).
+Reviewer berupa LLM dan bisa salah menilai. Setiap verdict menyertakan alasan
+dan teks aturan yang berlaku, jadi periksa dulu sebelum memercayai hasil pass.
+Satu pass hanya satu pendapat. Untuk pengiriman berisiko tinggi, jalankan
+ulang setelah setiap perubahan (loop ini murah, penolakan mahal).

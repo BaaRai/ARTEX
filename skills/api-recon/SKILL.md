@@ -1,121 +1,121 @@
 ---
 name: api-recon
-description: Invoke this skill when collecting a website's API endpoints.
+description: Panggil skill ini saat mengumpulkan endpoint API sebuah situs web.
 ---
 
-# API Recon (frontend API reconnaissance)
+# API recon (rekognisi API frontend)
 
-Under an **authorized** engagement, discover as completely as possible: **backend APIs** (paths, methods, parameters, response bodies), **frontend routes**, and **UI feature trigger points** (tabs, modals, table actions, etc.).
+Dalam engagement yang **terotorisasi**, temukan semaksimal mungkin: **API backend** (path, method, parameter, body respons), **rute frontend**, dan **titik pemicu fitur UI** (tab, modal, aksi tabel, dll.).
 
 ---
 
-## Boundaries and prohibitions (agents must read · violation means going out of bounds)
+## Batasan dan larangan (agen wajib membaca, pelanggaran berarti keluar dari batas)
 
-This skill **only performs API / parameter-surface reconnaissance**; it is not the vulnerability-hunting or exploitation phase.
+Skill ini **hanya melakukan rekognisi API / permukaan parameter**; ini bukan fase berburu kerentanan atau eksploitasi.
 
-### Task boundaries
+### Batasan tugas
 
-| Scope | Allowed | Prohibited |
+| Cakupan | Diizinkan | Dilarang |
 |---|---|---|
-| **Target** | Enumerate paths, methods, parameters, routes, UI trigger points | SQLi/XSS/privilege-escalation/brute-force/fuzz vulnerabilities, modified-packet attacks, destructive operations |
-| **Auth** | Hook + stub/mock to bypass the **client-side** login gate | Asking the user for or guessing credentials; attempting real login form submissions |
-| **Runtime** | Hook endpoints without credentials and use mock responses to get the SPA into its post-login shell | Flows that require a real backend session to continue |
+| **Target** | Daftarkan path, method, parameter, rute, titik pemicu UI | Kerentanan SQLi/XSS/eskalasi privilege/brute-force/fuzz, serangan paket termodifikasi, operasi destruktif |
+| **Auth** | Hook + stub/mock untuk melewati gerbang login **sisi klien** | Meminta kredensial kepada pengguna atau menebaknya; mencoba pengiriman form login asli |
+| **Runtime** | Hook endpoint tanpa kredensial dan gunakan respons mock untuk membawa SPA ke shell pasca-login | Alur yang memerlukan sesi backend asli untuk dilanjutkan |
 
-### Credential-free dynamic analysis (Phase 3 default)
+### Analisis dinamis tanpa kredensial (default Phase 3)
 
-1. Use `preload.js` / `runtime_harvest.js` to **intercept and stub** bootstrap endpoints such as login, permissions, and menus;
-2. Return mock bodies for business query endpoints that are **structurally correct, carry a success business code, and may have empty data**;
-3. Keep the frontend rendering post-login pages even without a backend or under 401s, thereby triggering more XHR/fetch/WebSocket traffic;
-4. **Empty data, blank tables, and placeholder UI are all expected** — do not switch to real login or vulnerability testing over them.
+1. Gunakan `preload.js` / `runtime_harvest.js` untuk **mencegat dan memberi stub** endpoint bootstrap seperti login, izin, dan menu;
+2. Kembalikan body mock untuk endpoint query bisnis yang **strukturnya benar, membawa kode bisnis sukses, dan datanya boleh kosong**;
+3. Tetap render halaman pasca-login di frontend bahkan tanpa backend atau dalam kondisi 401, sehingga memicu lebih banyak trafik XHR/fetch/WebSocket;
+4. **Data kosong, tabel kosong, dan UI placeholder adalah hal yang diharapkan**, jangan beralih ke login asli atau pengujian kerentanan karena hal itu.
 
-**In one sentence**: use mocks to pry open frontend routes and component mounting and **record outbound requests only**; what the backend returns does not matter — what matters is **which other endpoints the frontend still calls**.
+**Dalam satu kalimat**: gunakan mock untuk membuka rute frontend dan mounting komponen serta **hanya catat permintaan keluar**; apa pun yang dikembalikan backend tidak penting, yang penting adalah **endpoint lain mana saja yang masih dipanggil frontend**.
 
-### Hard process prohibitions
+### Larangan proses yang ketat
 
-| Prohibited | Do this instead |
+| Dilarang | Lakukan sebagai gantinya |
 |---|---|
-| grep/curl/Read the main entry `index-*.js` to extract API paths before Phase 1 completes | Run `OUTDIR/harvest_static.py` |
-| Hand-writing harvest replacement scripts such as `extract_apis.py` | Edit `OUTDIR/harvest_static.py` and rerun |
-| Repeating the same grep/command after ≥2 failures | Switch strategy: read tool_logs, adjust harvest, consult reference |
-| Skipping gates A/B and running the originals straight from `scripts/` | Copy into OUTDIR and adapt to the target |
-| Real usernames/passwords, OTP, OAuth and other authentication | stub/mock (see above) |
-| Skipping stubs "to get real data" and running privilege-escalation/injection tests | Record outbound only; that is the recon boundary |
-| Irreversible operations such as deletion, exporting sensitive data, or bulk writes | Same for clicks during coverage |
-| Claiming all pages and endpoints are captured before runtime + dynamic enumeration complete | See "Definition of done" or note limitations |
-| Claiming full parameter coverage before the parameter trigger matrix + diff are done | Phase 3b matrix + Phase 5 diff |
-| Inferring required/optional from a single runtime sample | Multi-sample diff or validation rules / error-driven inference |
+| Melakukan grep/curl/Read pada entry utama `index-*.js` untuk mengekstrak path API sebelum Phase 1 selesai | Jalankan `OUTDIR/harvest_static.py` |
+| Menulis skrip pengganti harvest secara manual seperti `extract_apis.py` | Edit `OUTDIR/harvest_static.py` lalu jalankan ulang |
+| Mengulangi grep/perintah yang sama setelah ≥2 kegagalan | Ganti strategi: baca tool_logs, sesuaikan harvest, konsultasikan reference |
+| Melewati gerbang A/B dan menjalankan yang asli langsung dari `scripts/` | Salin ke OUTDIR dan sesuaikan dengan target |
+| Username/password asli, OTP, OAuth, dan autentikasi lain | stub/mock (lihat di atas) |
+| Melewati stub "untuk mendapatkan data asli" dan menjalankan pengujian eskalasi privilege/injeksi | Hanya catat permintaan keluar; itu batas recon |
+| Operasi yang tidak dapat dibalikkan seperti penghapusan, ekspor data sensitif, atau penulisan massal | Berlaku sama untuk klik selama coverage |
+| Mengklaim semua halaman dan endpoint sudah tertangkap sebelum enumerasi runtime + dinamis selesai | Lihat "Definisi selesai" atau catat keterbatasannya |
+| Mengklaim coverage parameter penuh sebelum matriks pemicu parameter + diff selesai | Matriks Phase 3b + diff Phase 5 |
+| Menyimpulkan required/optional dari satu sampel runtime | Diff multisampel atau aturan validasi / inferensi berbasis error |
 
 ---
 
-## Two-layer model + run modes
+## Model dua lapis + mode eksekusi
 
-| Layer | Output | Limits |
+| Lapisan | Output | Keterbatasan |
 |---|---|---|
-| **Static** (JS bundle) | Full endpoint paths, draft routes, payload-assembly field candidates | No HTTP methods; parameters need Phase 1b; misses runtime-assembled URLs |
-| **Runtime** (live session) | Methods + bodies + responses + dynamic URLs + WS/SSE; multi-sample diff fills in parameters | Pages must actually render before requests fire; a single sample cannot settle required/optional |
+| **Statis** (bundle JS) | Path endpoint lengkap, draft rute, kandidat field perakitan payload | Tanpa method HTTP; parameter perlu Phase 1b; melewatkan URL yang dirakit saat runtime |
+| **Runtime** (sesi live) | Method + body + respons + URL dinamis + WS/SSE; diff multisampel mengisi parameter | Halaman harus benar-benar ter-render sebelum permintaan terpanggil; satu sampel tidak dapat menentukan required/optional |
 
-| Run mode | Engine | Best for |
+| Mode eksekusi | Engine | Paling cocok untuk |
 |---|---|---|
-| **depth** | `runtime_harvest.js` (Puppeteer) | API inventory, METHOD/params/response bodies, WS/SSE, reproducible batch runs |
-| **coverage** | browser + `preload.js` | Clicking tabs/modals/tables for deeper feature coverage |
-| **both** | depth then coverage | Most complete, most time-consuming |
+| **depth** | `runtime_harvest.js` (Puppeteer) | Inventaris API, METHOD/parameter/body respons, WS/SSE, eksekusi batch yang dapat direproduksi |
+| **coverage** | browser + `preload.js` | Klik tab/modal/tabel untuk coverage fitur lebih dalam |
+| **both** | depth lalu coverage | Paling lengkap, paling memakan waktu |
 
-**Parameter methodology** (no universal script): paths via harvest/regex; parameters via **anchor window expansion + UI binding chains + multi-sample diff + error-driven inference** (grep recipes in [reference.md](reference.md) section J).
-
----
-
-## Definition of done
-
-Recon may only be declared complete when all of the following hold:
-
-- [ ] **Static**: Phase 1 harvest produced `api_static.txt`, `routes.txt`, `js/`
-- [ ] **Runtime**: at least one of depth or coverage; coverage/both require **working hooks + the dynamic enumeration loop**
-- [ ] **Inside the shell**: visiting business paths does not end up at `/login` (watch out for hash routing)
-- [ ] **Parameters**: coverage/both completed the parameter trigger matrix + `param_samples.json`; Phase 5 merged `params_merged.json`
-- [ ] **Depth** (if module pages are blank): Phase 4 permission-tree restoration and rerun until **module-level APIs** appear (not just locale/bootstrap)
-- [ ] **Delivery**: Phase 5 outputs complete (see the Phase 5 output table); `insert_assets` writes the service and endpoint assets
+**Metodologi parameter** (tidak ada skrip universal): path melalui harvest/regex; parameter melalui **perluasan jendela anchor + rantai binding UI + diff multisampel + inferensi berbasis error** (resep grep ada di [reference.md](reference.md) bagian J).
 
 ---
 
-## Scripts and gates
+## Definisi selesai
 
-`scripts/` are reference templates only; it is **forbidden** to run the originals directly and treat the results as final.
+Recon hanya boleh dinyatakan selesai bila semua hal berikut terpenuhi:
 
-**Rule**: read first → adapt to the target → write into `OUTDIR` (e.g. `recon/`) → record `CHANGES.md`; if it does not fit, rewrite per the methodology and borrow only the structure.
+- [ ] **Statis**: harvest Phase 1 menghasilkan `api_static.txt`, `routes.txt`, `js/`
+- [ ] **Runtime**: minimal salah satu dari depth atau coverage; coverage/both memerlukan **hook yang berfungsi + loop enumerasi dinamis**
+- [ ] **Di dalam shell**: mengunjungi path bisnis tidak berakhir di `/login` (hati-hati dengan hash routing)
+- [ ] **Parameter**: coverage/both telah menyelesaikan matriks pemicu parameter + `param_samples.json`; Phase 5 telah menggabungkan `params_merged.json`
+- [ ] **Depth** (jika halaman modul kosong): pemulihan pohon izin Phase 4 dan jalankan ulang sampai **API tingkat modul** muncul (bukan hanya locale/bootstrap)
+- [ ] **Pengiriman**: output Phase 5 lengkap (lihat tabel output Phase 5); `insert_assets` menulis aset service dan endpoint
 
-| Gate | When | Reference script → OUTDIR copy | Commonly required edits |
+---
+
+## Skrip dan gerbang
+
+`scripts/` hanya merupakan template referensi; **dilarang** menjalankan yang asli secara langsung dan memperlakukan hasilnya sebagai final.
+
+**Aturan**: baca dulu → sesuaikan dengan target → tulis ke `OUTDIR` (mis. `recon/`) → catat `CHANGES.md`; jika tidak cocok, tulis ulang mengikuti metodologi dan hanya pinjam strukturnya.
+
+| Gerbang | Kapan | Skrip referensi → salinan OUTDIR | Edit yang umum diperlukan |
 |---|---|---|---|
-| **A (static)** | After Phase 0, before the **first** harvest/spider run | `harvest_static.py` / `spider_mpa.py` | **Most sites run fine with the default regex**; only adjust the endpoint regex, webpack/Vite `publicPath`, or MPA exclude/cookie when the manifest/dialect does not match |
-| **B (runtime)** | After Phase 2, before running depth/coverage | `runtime_harvest.js` / `preload.js` + `config.json` | Cookie/localStorage keys, neutralized success values, stubs, login regex, API prefix, hash/history routing |
+| **A (statis)** | Setelah Phase 0, sebelum eksekusi harvest/spider **pertama** | `harvest_static.py` / `spider_mpa.py` | **Sebagian besar situs berjalan baik dengan regex default**; hanya sesuaikan regex endpoint, `publicPath` webpack/Vite, atau exclude/cookie MPA bila manifest/dialek tidak cocok |
+| **B (runtime)** | Setelah Phase 2, sebelum menjalankan depth/coverage | `runtime_harvest.js` / `preload.js` + `config.json` | Kunci Cookie/localStorage, nilai sukses yang dinetralkan, stub, regex login, prefix API, routing hash/history |
 
-**Mandatory SPA ordering** (not swappable; phase numbers take precedence over "explore first, script later"):
+**Urutan SPA wajib** (tidak dapat ditukar; nomor phase lebih diutamakan daripada "eksplorasi dulu, skrip belakangan"):
 
-| Step | Required | Prohibited |
+| Langkah | Wajib | Dilarang |
 |---|---|---|
-| After Phase 0 | Next Bash command = `python3 OUTDIR/harvest_static.py <URL> OUTDIR` | curl/grep/Read the main entry `index-*.js` (usually >500KB) |
-| Gate A | Copy the script → make small edits as needed → **run immediately** | Hand-extracting APIs first and only then deciding whether to harvest |
-| Before Phase 1 completes | Verify outputs with `wc -l`; on 404s fix harvest and retry | Hand-written extract scripts; repeatedly grepping URLs that were never downloaded |
-| From Phase 1b on | grep only `OUTDIR/js/*.js` | Substituting the main bundle for harvest |
+| Setelah Phase 0 | Perintah Bash berikutnya = `python3 OUTDIR/harvest_static.py <URL> OUTDIR` | curl/grep/Read entry utama `index-*.js` (biasanya >500KB) |
+| Gate A | Salin skrip → lakukan edit kecil seperlunya → **jalankan segera** | Mengekstrak API secara manual terlebih dahulu lalu memutuskan apakah akan harvest |
+| Sebelum Phase 1 selesai | Verifikasi output dengan `wc -l`; bila 404 perbaiki harvest lalu coba lagi | Skrip ekstrak tulisan tangan; terus-menerus melakukan grep pada URL yang tidak pernah diunduh |
+| Mulai Phase 1b | grep hanya `OUTDIR/js/*.js` | Menggantikan harvest dengan bundle utama |
 
-- ✅ Copy `harvest_static.py` → (optionally) adjust regex → **run immediately**
-- ❌ curl the main bundle → grep repeatedly → write a throwaway extract → harvest only at the end
-- **MPA**: after Phase 0 the next Bash command = `python3 OUTDIR/spider_mpa.py ...`
+- ✅ Salin `harvest_static.py` → (opsional) sesuaikan regex → **jalankan segera**
+- ❌ curl bundle utama → grep berulang kali → tulis ekstrak sekali pakai → harvest hanya di akhir
+- **MPA**: setelah Phase 0 perintah Bash berikutnya = `python3 OUTDIR/spider_mpa.py ...`
 
 ---
 
-## Tooling and output constraints
+## Batasan tooling dan output
 
-| Constraint | Details |
+| Batasan | Detail |
 |---|---|
-| Large files | >100KB `index-*.js` files are **forbidden** to Read/grep into context; batch-process them with OUTDIR scripts |
-| grep output | Must use `\| head -20` or `-m 5`; keep only path summaries in the conversation, do not paste bundle fragments |
-| Verification | Use `wc -l`, `ls \| wc -l`; do not Read whole directories |
-| Regex first probes | Optional, ≤1 time, only on ≤50KB small chunks or HTML; official static results come from harvest |
-| reference | Recipes/templates/troubleshooting live in [reference.md](reference.md); do not inline the full text repeatedly |
+| File besar | File `index-*.js` >100KB **dilarang** dimasukkan ke konteks melalui Read/grep; proses secara batch dengan skrip OUTDIR |
+| Output grep | Harus menggunakan `\| head -20` atau `-m 5`; hanya simpan ringkasan path dalam percakapan, jangan tempel fragmen bundle |
+| Verifikasi | Gunakan `wc -l`, `ls \| wc -l`; jangan Read seluruh direktori |
+| Probe pertama regex | Opsional, ≤1 kali, hanya pada potongan kecil ≤50KB atau HTML; hasil statis resmi berasal dari harvest |
+| reference | Resep/template/troubleshooting ada di [reference.md](reference.md); jangan tampilkan teks lengkap secara inline berulang kali |
 
 ---
 
-## Execution roadmap
+## Roadmap eksekusi
 
 ```
 Phase 0 classify + OUTDIR
@@ -127,74 +127,74 @@ Phase 0 classify + OUTDIR
   → Phase 5 merge report + insert_assets batch-inserts every discovered service and endpoint API asset; never omit a discovered asset when inserting
 ```
 
-Check items off in order; **do not move to the next phase before the previous one completes**.
+Centang item secara berurutan; **jangan pindah ke phase berikutnya sebelum phase sebelumnya selesai**.
 
-1. [ ] **Phase 0**: initial SPA/MPA triage; create `OUTDIR` → [Phase 0](#phase-0--classification)
-2. [ ] **Gate A + Phase 1**: copy the script → harvest **immediately** → verify with `wc -l` → [Phase 1](#phase-1--static)
-3. [ ] **Phase 1b**: anchor window expansion + binding layer → `param_candidates.json` → [Phase 1b](#phase-1b--parameter-reverse-engineering)
-4. [ ] **Phase 2**: the three auth gates → `config.json` → [Phase 2](#phase-2--the-three-auth-gates)
-5. [ ] **Gate B**: adjust the runtime scripts → [Phase 3](#phase-3--runtime)
-6. [ ] **Phase 3**: depth / coverage / both; confirm we are inside the shell; parameter trigger matrix → `param_samples.json`
-7. [ ] **Phase 4** (if needed): permission tree → patch stubs → rerun Phase 3 → [Phase 4](#phase-4--permission-tree-restoration)
-8. [ ] **Phase 5**: merge outputs + report + `insert_assets` → [Phase 5](#phase-5--merge-and-report)
+1. [ ] **Phase 0**: triage awal SPA/MPA; buat `OUTDIR` → [Phase 0](#phase-0--classification)
+2. [ ] **Gate A + Phase 1**: salin skrip → harvest **segera** → verifikasi dengan `wc -l` → [Phase 1](#phase-1--static)
+3. [ ] **Phase 1b**: perluasan jendela anchor + lapisan binding → `param_candidates.json` → [Phase 1b](#phase-1b--parameter-reverse-engineering)
+4. [ ] **Phase 2**: tiga gerbang auth → `config.json` → [Phase 2](#phase-2--the-three-auth-gates)
+5. [ ] **Gate B**: sesuaikan skrip runtime → [Phase 3](#phase-3--runtime)
+6. [ ] **Phase 3**: depth / coverage / both; pastikan berada di dalam shell; matriks pemicu parameter → `param_samples.json`
+7. [ ] **Phase 4** (bila perlu): pohon izin → perbaiki stub → jalankan ulang Phase 3 → [Phase 4](#phase-4--permission-tree-restoration)
+8. [ ] **Phase 5**: gabungkan output + laporan + `insert_assets` → [Phase 5](#phase-5--merge-and-report)
 
 ---
 
-## Phase 0 — Classification
+## Phase 0 - klasifikasi
 
-Fetch the entry HTML and **create `OUTDIR`** (do not modify the skill's `scripts/`):
+Ambil HTML entry dan **buat `OUTDIR`** (jangan ubah `scripts/` milik skill):
 
-- **SPA**: empty shell + `<div id=app>` + chunks → Phase 1–5
-- **MPA**: SSR + `<form>`, no endpoint bundle → after gate A:
+- **SPA**: shell kosong + `<div id=app>` + chunk → Phase 1-5
+- **MPA**: SSR + `<form>`, tanpa bundle endpoint → setelah gerbang A:
 
 ```bash
 python3 recon/spider_mpa.py <BASE_URL> <OUTDIR> [--cookie "session=..."] [--max 300] [--depth 5] [--exclude "logout|delete|destroy"]
 ```
 
-Produces `forms.txt`, `links.txt`, `api_inline.txt`. For an SPA, if forms ≈ 0 → switch to Phase 1.
+Menghasilkan `forms.txt`, `links.txt`, `api_inline.txt`. Untuk SPA, jika forms ≈ 0 → beralih ke Phase 1.
 
 ---
 
-## Phase 1 — Static
+## Phase 1 - statis
 
-Follow [Scripts and gates](#scripts-and-gates) · [Tooling and output constraints](#tooling-and-output-constraints).
+Ikuti [Skrip dan gerbang](#scripts-and-gates) · [Batasan tooling dan output](#tooling-and-output-constraints).
 
 ```bash
 python3 recon/harvest_static.py <BASE_URL> <OUTDIR>
 ```
 
-harvest: parse HTML scripts → webpack/Vite manifest → download all lazy chunks → produce `js/`, `api_static.txt`, `routes.txt`, `chunkmap.txt`.
+harvest: parse skrip HTML → manifest webpack/Vite → unduh semua lazy chunk → hasilkan `js/`, `api_static.txt`, `routes.txt`, `chunkmap.txt`.
 
 ```bash
 wc -l OUTDIR/api_static.txt OUTDIR/routes.txt
 ls OUTDIR/js | wc -l
 ```
 
-- chunk count vs manifest: on 404s fix harvest and retry; do not hand-curl chunks one by one
-- Too few entries in `api_static.txt` → loosen the endpoint regex inside OUTDIR and rerun (see reference)
+- jumlah chunk vs manifest: bila 404 perbaiki harvest lalu coba lagi; jangan curl chunk satu per satu secara manual
+- Entri dalam `api_static.txt` terlalu sedikit → longgarkan regex endpoint di dalam OUTDIR lalu jalankan ulang (lihat reference)
 
-### Phase 1b — Parameter reverse engineering
+### Phase 1b - rekayasa balik parameter
 
-Paths come from Phase 1; parameter fields need separate recon. See [Tooling and output constraints](#tooling-and-output-constraints) for grep rules.
+Path berasal dari Phase 1; field parameter memerlukan recon terpisah. Lihat [Batasan tooling dan output](#tooling-and-output-constraints) untuk aturan grep.
 
-**Completion bar**: for every important endpoint you can answer — field names, transport location, type inference, required or not, sample values, confidence.
+**Kriteria selesai**: untuk setiap endpoint penting, Anda dapat menjawab nama field, lokasi transport, inferensi tipe, wajib atau tidak, nilai sampel, dan tingkat kepercayaan.
 
-#### 1b.0 — Transport shapes
+#### 1b.0 - bentuk transport
 
-| Shape | Where parameters live | Look first statically |
+| Bentuk | Lokasi parameter | Periksa pertama secara statis |
 |---|---|---|
-| REST JSON | body + query | `(params\|data\|body)\s*:\s*\{` next to the path anchor |
-| GraphQL | `variables` | gql templates, `$page: Int` |
-| Traditional form | urlencoded | `<form>`, `FormData` |
-| File upload | multipart | `FormData.append` |
-| Path parameters | `/user/:id` | route tables + `useParams` / `$route.params` |
-| Encrypted/signed | wrapped in `sign`/`data` | Hook the crypto function's inputs (reference section D) |
+| REST JSON | body + query | `(params\|data\|body)\s*:\s*\{` di dekat anchor path |
+| GraphQL | `variables` | template gql, `$page: Int` |
+| Formulir tradisional | urlencoded | `<form>`, `FormData` |
+| Unggahan file | multipart | `FormData.append` |
+| Parameter path | `/user/:id` | tabel rute + `useParams` / `$route.params` |
+| Terenkripsi/ditandatangani | dibungkus dalam `sign`/`data` | Hook input fungsi kripto (reference bagian D) |
 
-Output: annotate each endpoint with `transport: query|json|form|graphql|encrypted`.
+Output: beri anotasi setiap endpoint dengan `transport: query|json|form|graphql|encrypted`.
 
-#### 1b.1 — Anchor window expansion
+#### 1b.1 - perluasan jendela anchor
 
-Anchor on a known path and widen the window to find the payload-assembly object:
+Lakukan anchor pada path yang diketahui dan lebarkan jendelanya untuk menemukan objek perakitan payload:
 
 ```bash
 grep -n '"/api/user/list"' OUTDIR/js/*.js | head -20
@@ -202,190 +202,190 @@ grep -rhoaE '.{0,120}("/api[^"]+").{0,200}' OUTDIR/js/*.js | head -20
 grep -rhoaE '(params|data|body|payload)\s*:\s*\{' OUTDIR/js/*.js | head -20
 ```
 
-| Wrapper layer | Parameter clues |
+| Lapisan pembungkus | Petunjuk parameter |
 |---|---|
-| axios instance | `data` / `params` |
-| Unified request | Global fields injected by interceptors |
-| OpenAPI client | Generated method signatures |
-| React Query / SWR | The hook's second argument |
-| Vue composable | Composable inputs |
+| instance axios | `data` / `params` |
+| Permintaan terpadu | Field global yang diinjeksi interceptor |
+| Klien OpenAPI | Signature method yang dihasilkan |
+| React Query / SWR | Argumen kedua hook |
+| Vue composable | Input composable |
 
-Type leftovers: `yup`/`zod`/rules, `Form.Item name=`, embedded Swagger.
+Sisa tipe: `yup`/`zod`/rules, `Form.Item name=`, Swagger yang tertanam.
 
 → `param_candidates.json`:`{ path, fields[], source: "static-callsite", confidence }`
 
-#### 1b.2 — Binding layer
+#### 1b.2 - lapisan binding
 
 ```
 Form field → onFinish/handleSubmit → transform → API payload
 ```
 
-| Binding source | Technique |
+| Sumber binding | Teknik |
 |---|---|
-| Form submit | Follow submit → transform → API |
-| Table search | `getFieldsValue()` → `params` |
-| Route | `:id` / `?tab=` |
-| Interceptor | Global `tenantId`, pagination, sign |
-| Enum select | `options` → API enum values |
+| Submit form | Ikuti submit → transform → API |
+| Pencarian tabel | `getFieldsValue()` → `params` |
+| Rute | `:id` / `?tab=` |
+| Interceptor | `tenantId` global, pagination, sign |
+| Pilihan enum | `options` → nilai enum API |
 
-Use the DevTools call stack to walk up from `fetch`/`XHR.send` to the payload-assembly function.
+Gunakan call stack DevTools untuk menelusuri ke atas dari `fetch`/`XHR.send` ke fungsi perakitan payload.
 
-#### 1b.3 — Three payload-assembly questions (≠ Phase 2's three auth gates)
+#### 1b.3 - tiga pertanyaan perakitan payload (bukan tiga gerbang auth Phase 2)
 
-| Question | What to answer |
+| Pertanyaan | Yang harus dijawab |
 |---|---|
-| **Assembly** | Where the payload is built, transform traces |
-| **Validation** | required, pattern, enum |
+| **Perakitan** | Di mana payload dibangun, jejak transform |
+| **Validasi** | required, pattern, enum |
 | **Transport** | path / query / body / multipart / headers |
 
-The interceptor gate (Phase 2) is also where globally injected fields get read (Authorization, `X-Tenant-Id`, sign).
+Gerbang interceptor (Phase 2) juga merupakan tempat field yang diinjeksi secara global dibaca (Authorization, `X-Tenant-Id`, sign).
 
-#### 1b.4 — Connecting to Phase 3
+#### 1b.4 - menghubungkan ke Phase 3
 
-Candidate fields come from the static/binding layers; **required/optional/conditional dependencies** need the Phase 3 parameter matrix + diff + Phase 5 error-driven inference.
+Field kandidat berasal dari lapisan statis/binding; **dependensi required/optional/kondisional** memerlukan matriks parameter Phase 3 + diff + inferensi berbasis error Phase 5.
 
 ---
 
-## Phase 2 — The three auth gates
+## Phase 2 - tiga gerbang auth
 
-grep in `OUTDIR/js/` (with `head`) and write the findings into `config.json` (recipes in reference):
+grep di `OUTDIR/js/` (dengan `head`) dan tulis temuannya ke `config.json` (resep ada di reference):
 
-| Gate | Question | Keywords |
+| Gerbang | Pertanyaan | Kata kunci |
 |---|---|---|
-| **Render gate** | How does the app decide the user is logged in? | `isLogin`, `getToken`, Cookie/localStorage |
-| **Interceptor gate** | What triggers a redirect to `/login`? | `response_code`, `errno`, axios interceptor |
-| **Content gate** | Where do menus/permissions come from? | `menu`, `permission`, `role`, `acl`, `routes` |
+| **Gerbang render** | Bagaimana aplikasi menentukan pengguna sudah login? | `isLogin`, `getToken`, Cookie/localStorage |
+| **Gerbang interceptor** | Apa yang memicu redirect ke `/login`? | `response_code`, `errno`, axios interceptor |
+| **Gerbang konten** | Dari mana menu/izin berasal? | `menu`, `permission`, `role`, `acl`, `routes` |
 
-Never treat a localStorage key name as a credential — confirm it from chunks/the request chain.
+Jangan pernah memperlakukan nama kunci localStorage sebagai kredensial, konfirmasikan dari chunk/rantai permintaan.
 
-**Exit = gate B**: land the conclusions in `config.json` and edit `OUTDIR/runtime_harvest.js` / `preload.js`.
+**Keluar = gerbang B**: tulis kesimpulan ke `config.json` dan edit `OUTDIR/runtime_harvest.js` / `preload.js`.
 
-### Phase 2b — API observation (optional)
+### Phase 2b - observasi API (opsional)
 
-Use the OUTDIR copy of `preload.js` to confirm session key names, Authorization, and nested API URLs:
+Gunakan salinan `preload.js` di OUTDIR untuk mengkonfirmasi nama kunci sesi, Authorization, dan URL API bersarang:
 
-| Config | Output |
+| Konfigurasi | Output |
 |---|---|
 | `recordDetail: true` | `__API_RECON_DETAIL__` |
-| `observe.xhrHeaders: true` | Header observation |
-| `extractUrlsFromResponse: true` | Sub-APIs inside responses |
-| `observe.storageReads/cookieReads: true` | Backfill config |
+| `observe.xhrHeaders: true` | Observasi header |
+| `extractUrlsFromResponse: true` | Sub-API di dalam respons |
+| `observe.storageReads/cookieReads: true` | Mengisi ulang config |
 | `neutralizeVueRouter: true` | `__API_RECON_ROUTES__` |
 
-Every coverage round exports: `__API_RECON_LOG__`, `__API_RECON_DETAIL__`, `__API_RECON_ROUTES__`, `__API_RECON_OBSERVE__`.
+Setiap ronde coverage mengekspor: `__API_RECON_LOG__`, `__API_RECON_DETAIL__`, `__API_RECON_ROUTES__`, `__API_RECON_OBSERVE__`.
 
 ---
 
-## Phase 3 — Runtime
+## Phase 3 - runtime
 
-Gate B must have passed; follow [Boundaries and prohibitions](#boundaries-and-prohibitions-agents-must-read--violation-means-going-out-of-bounds) · the credential-free mock strategy.
+Gate B harus sudah lolos; ikuti [Batasan dan larangan](#boundaries-and-prohibitions-agents-must-read--violation-means-going-out-of-bounds) · strategi mock tanpa kredensial.
 
-Set `"runtimeMode": "depth" | "coverage" | "both"` in `config.json` (template in reference).
+Atur `"runtimeMode": "depth" | "coverage" | "both"` di `config.json` (template ada di reference).
 
-### Hook and stub (shared by depth + coverage)
+### Hook dan stub (bersama untuk depth + coverage)
 
-| Layer | Scope | Purpose |
+| Lapisan | Cakupan | Tujuan |
 |---|---|---|
-| L1 precise | auth/permissions/bootstrap stubs | Pass first-screen auth |
-| L2 negative fix-up | All JSON responses | Not-logged-in code → success |
-| L3 fallback | `/api` etc. not matched by L1 | Empty success body to pry open the UI |
+| L1 presisi | stub auth/izin/bootstrap | Loloskan auth layar pertama |
+| L2 perbaikan negatif | Semua respons JSON | Kode belum login → sukses |
+| L3 fallback | `/api` dll. yang tidak cocok dengan L1 | Body sukses kosong untuk membuka UI |
 
-- **depth**: fake auth + `forward` to patch business codes + `stubs`; iterate `routes` (hash/history); produce `runtime_api.json`
-- **coverage**: inject `preload.js` at **document-start** (CDP `addScriptToEvaluateOnNewDocument` or a Userscript)
+- **depth**: auth palsu + `forward` untuk mempatch kode bisnis + `stubs`; iterasikan `routes` (hash/history); hasilkan `runtime_api.json`
+- **coverage**: injeksikan `preload.js` di **document-start** (CDP `addScriptToEvaluateOnNewDocument` atau Userscript)
 
-Verify: `window.__API_RECON_PRELOAD__` exists; business paths do not fall back to `/login`.
+Verifikasi: `window.__API_RECON_PRELOAD__` ada; path bisnis tidak jatuh kembali ke `/login`.
 
 ```bash
 cd recon && npm ci --ignore-scripts
 node runtime_harvest.js config.json
 ```
 
-### 3b — Coverage dynamic enumeration (mandatory)
+### 3b - enumerasi dinamis coverage (wajib)
 
-1. Main nav/sidebar — click each item, wait 1–3s for the network
-2. Tabs — `role=tab`, `.ant-tabs-tab`
-3. Tables — first-row view/edit/detail
-4. Toolbars — export, filter, create (**avoid irreversible deletes**)
-5. On entering each module — merge APIs/routes
-6. SPA — controlled `pushState` for paths not covered by `routes.txt` (forbidden for MPA)
+1. Nav utama/sidebar: klik setiap item, tunggu 1-3s untuk jaringan
+2. Tab: `role=tab`, `.ant-tabs-tab`
+3. Tabel: lihat/edit/detail baris pertama
+4. Toolbar: export, filter, create (**hindari penghapusan yang tidak dapat dibalikkan**)
+5. Saat masuk ke setiap modul: gabungkan API/rute
+6. SPA: `pushState` terkontrol untuk path yang tidak tercakup `routes.txt` (dilarang untuk MPA)
 
-**Parameter trigger matrix** (mandatory): record once per operation type per module and **diff the multiple samples**:
+**Matriks pemicu parameter** (wajib): catat sekali per jenis operasi per modul dan **diff beberapa sampel**:
 
-| Operation | Parameters usually gained |
+| Operasi | Parameter yang biasanya diperoleh |
 |---|---|
-| List first screen | Pagination + default filters |
-| Click search | keyword, filter |
-| Advanced filter | More optionals |
-| Create/edit | Full entity |
-| Bulk/export/sort | `ids[]`, `exportType`, `sortField` |
+| Layar pertama daftar | Pagination + filter default |
+| Klik pencarian | keyword, filter |
+| Filter lanjutan | Lebih banyak optional |
+| Buat/edit | Entitas lengkap |
+| Massal/export/urutkan | `ids[]`, `exportType`, `sortField` |
 
-**Under stubs the outbound body/headers are still real** — the request is the source of truth. Recording → `scan_raw.json`, `param_samples.json`, `api_detail.json`.
+**Saat memakai stub, body/header keluar tetap asli**, permintaan adalah sumber kebenaran. Pencatatan → `scan_raw.json`, `param_samples.json`, `api_detail.json`.
 
-- **Vue**: `neutralizeVueRouter: true` + document-start preload
-- **React**: `routes.txt` + sidebar clicks + `pushState`
-- **both**: 3a depth first, then 3b coverage
+- **Vue**: `neutralizeVueRouter: true` + preload document-start
+- **React**: `routes.txt` + klik sidebar + `pushState`
+- **both**: depth 3a terlebih dahulu, lalu coverage 3b
 
 ---
 
-## Phase 4 — Permission tree restoration
+## Phase 4 - pemulihan pohon izin
 
-**Trigger**: blank module pages / only bootstrap (e.g. locale) per route → the content gate has not passed.
+**Pemicu**: halaman modul kosong / hanya bootstrap (mis. locale) per rute → gerbang konten belum lolos.
 
-| Symptom | Meaning |
+| Gejala | Makna |
 |---|---|
-| Successfully inside the shell | Render gate + interceptor gate passed |
-| Sidebar items missing/blank on click | Incomplete stub shape or permission codes |
-| Same and very few APIs per route | `v-if permission` not passing |
-| `routes.txt` far smaller than the bundle | Must be completed from the auth module |
+| Berhasil masuk ke dalam shell | Gerbang render + gerbang interceptor lolos |
+| Item sidebar hilang/kosong saat diklik | Bentuk stub tidak lengkap atau kode izin tidak lengkap |
+| API per rute sama dan sangat sedikit | `v-if permission` tidak lolos |
+| `routes.txt` jauh lebih kecil daripada bundle | Harus dilengkapi dari modul auth |
 
 ```bash
 grep -rhoaE '"/api[^"]*(permission|perm|role|menu|acl)[^"]*"' OUTDIR/js/*.js | sort -u | head -30
 grep -rhoaE 'userRouteAuth|getResultTree|routeMap|routeLink|menuList|authList' OUTDIR/js/*.js | head -20
 ```
 
-Typical chain: `role_permissions` (flat codes) + `permissions/all` (tree) → `getResultTree` → `userRouteAuth[CODE].url`.
+Rantai khas: `role_permissions` (kode datar) + `permissions/all` (pohon) → `getResultTree` → `userRouteAuth[CODE].url`.
 
 ```bash
 python3 recon/extract_route_map.py recon/js recon/
 python3 recon/build_perm_tree.py recon/js recon/ --config recon/config.json
 ```
 
-Intermediate outputs: `route_map.json`, `userRouteAuth.json`, `permissions_tree.json`, `*_stub.json`, `perm_codes_all.txt`.
+Output antara: `route_map.json`, `userRouteAuth.json`, `permissions_tree.json`, `*_stub.json`, `perm_codes_all.txt`.
 
-Stub checks: the outer `response_code` matches the interceptor gate; flat codes align with the tree; `routes` covers every link in `route_map`.
+Pemeriksaan stub: `response_code` luar cocok dengan gerbang interceptor; kode datar selaras dengan pohon; `routes` mencakup setiap link di `route_map`.
 
-After updating `config.json`, **rerun Phase 3**. For large SPAs tune `waitUntil`, `routeTimeout`, `perRouteMs` (see reference sections A3/I).
+Setelah memperbarui `config.json`, **jalankan ulang Phase 3**. Untuk SPA besar, sesuaikan `waitUntil`, `routeTimeout`, `perRouteMs` (lihat bagian A3/I di reference).
 
 ---
 
-## Phase 5 — Merge and report
+## Phase 5 - penggabungan dan laporan
 
-### Output table
+### Tabel output
 
-| File | Phase | Content |
+| File | Phase | Isi |
 |---|---|---|
-| `js/`, `api_static.txt`, `routes.txt`, `chunkmap.txt` | 1 | Static bundle and paths |
-| `param_candidates.json` | 1b | Static parameter field candidates |
-| `config.json` | 2 | Three gates + runtime configuration |
-| `runtime_api.json` | 3a | Detailed depth recording (incl. WS/SSE) |
-| `param_samples.json`, `scan_raw.json`, `api_detail.json` | 3b | Multi-samples, click logs, detail |
-| `route_map.json` etc. | 4 | Permission-tree intermediates (if executed) |
-| `params_merged.json` | 5 | Merged parameter fields + confidence |
+| `js/`, `api_static.txt`, `routes.txt`, `chunkmap.txt` | 1 | Bundle statis dan path |
+| `param_candidates.json` | 1b | Kandidat field parameter statis |
+| `config.json` | 2 | Tiga gerbang + konfigurasi runtime |
+| `runtime_api.json` | 3a | Pencatatan depth terperinci (termasuk WS/SSE) |
+| `param_samples.json`, `scan_raw.json`, `api_detail.json` | 3b | Multisampel, log klik, detail |
+| `route_map.json` etc. | 4 | Intermediate pohon izin (bila dijalankan) |
+| `params_merged.json` | 5 | Field parameter yang digabungkan + kepercayaan |
 | `api_merged.txt` | 5 | `METHOD /path [params] [static\|runtime\|both]` |
-| `site_map.json` | 5 | Routes, APIs, params, feature points, limitations |
-| **insert_assets** | 5 | Write all service and endpoint assets into the asset store |
+| `site_map.json` | 5 | Rute, API, parameter, titik fitur, keterbatasan |
+| **insert_assets** | 5 | Tulis semua aset service dan endpoint ke asset store |
 
-### 5b — Parameter merging
+### 5b - penggabungan parameter
 
-Diff from `param_samples.json`; there is **no universal merge script**. Confidence rules are in reference J7 (high/medium/low/awaiting-trigger).
+Diff dari `param_samples.json`; **tidak ada skrip penggabungan universal**. Aturan kepercayaan ada di reference J7 (high/medium/low/awaiting-trigger).
 
-### 5c — Error-driven inference
+### 5c - inferensi berbasis error
 
-Within the authorized scope you may send incomplete requests to read 400s (**this is parameter recon, not vulnerability testing**): `field 'x' is required`, enum errors, etc. Watch for `data` wrapping, `variables`, and pre-encryption `bizData`.
+Dalam cakupan yang terotorisasi, Anda boleh mengirim permintaan tidak lengkap untuk membaca 400s (**ini adalah recon parameter, bukan pengujian kerentanan**): `field 'x' is required`, error enum, dll. Perhatikan pembungkusan `data`, `variables`, dan `bizData` sebelum enkripsi.
 
-The report must state: runtimeMode, static/runtime API counts, parameter confidence, uncovered modules, and a `CHANGES.md` summary relative to the reference scripts.
+Laporan harus menyatakan: runtimeMode, jumlah API statis/runtime, kepercayaan parameter, modul yang belum tercakup, dan ringkasan `CHANGES.md` relatif terhadap skrip referensi.
 
-Suggested `site_map.json` structure:
+Struktur `site_map.json` yang disarankan:
 
 ```json
 {
@@ -404,22 +404,22 @@ Suggested `site_map.json` structure:
 }
 ```
 
-More fields and grep recipes in [reference.md](reference.md).
+Field lain dan resep grep ada di [reference.md](reference.md).
 
 ---
 
-## General notes
+## Catatan umum
 
-- **Framework-agnostic**: webpack/Vite/Angular lazy loading works the same way
-- **Transport**: REST/JSON, GraphQL, WebSocket, SSE; gRPC-web is out of scope
-- **SSR**: client-side fetch is recordable; RSC/Server Actions are not fully enumerable
-- **Blind spots**: JSVMP, WASM, strict HMAC/mTLS → static + note limitations
-- **Parameter blind spots**: conditional coupling, hidden params, WASM payload assembly → "awaiting trigger" / "unreachable"
-- **Static is the safety net**: when runtime is blocked, static can still enumerate endpoints
+- **Agnostik framework**: lazy loading webpack/Vite/Angular bekerja dengan cara yang sama
+- **Transport**: REST/JSON, GraphQL, WebSocket, SSE; gRPC-web di luar cakupan
+- **SSR**: fetch sisi klien dapat direkam; RSC/Server Actions tidak sepenuhnya dapat dienumerasi
+- **Titik buta**: JSVMP, WASM, HMAC/mTLS yang ketat → statis + catat keterbatasan
+- **Titik buta parameter**: coupling kondisional, parameter tersembunyi, perakitan payload WASM → "awaiting trigger" / "unreachable"
+- **Statis adalah jaring pengaman**: bila runtime terhambat, statis tetap dapat mengenumerasi endpoint
 
 ---
 
-## Additional resources
+## Sumber daya tambahan
 
-- Grep recipes, `config.json` template, troubleshooting, hooks, parameter reverse engineering section J, site_map template: **[reference.md](reference.md)**
-- Reference script paths are in the [Scripts and gates](#scripts-and-gates) table
+- Resep grep, template `config.json`, troubleshooting, hook, bagian J rekayasa balik parameter, template site_map: **[reference.md](reference.md)**
+- Path skrip referensi ada di tabel [Skrip dan gerbang](#scripts-and-gates)

@@ -1,183 +1,219 @@
-# Black-box external attack-surface methodology (field lessons)
+# Metodologi attack surface eksternal black-box (pelajaran lapangan)
 
-Deterministic, evidence-gated lessons distilled from a multi-week black-box
-external assessment of a governed carrier-tech estate (multiple zones, cloud
-fleet, API gateways, monitoring stacks). Like [rsi-lessons.md](rsi-lessons.md),
-every rule below carries the mechanic that produced it: each was born from a
-false positive we nearly reported, a negative we nearly mislabelled, or a find
-that no scanner produced. Client details are removed; the mechanics are not.
+Pelajaran deterministik yang mensyaratkan bukti, disaring dari penilaian
+eksternal black-box selama beberapa minggu pada estate teknologi carrier
+yang terkelola (banyak zona, fleet cloud, API gateway, stack monitoring).
+Seperti [rsi-lessons.md](rsi-lessons.md), setiap aturan di bawah ini
+mencantumkan mekanisme yang menghasilkannya: setiap aturan lahir dari
+false positive yang hampir dilaporkan, negatif yang hampir salah label,
+atau temuan yang tidak dihasilkan scanner mana pun. Detail klien dihapus;
+mekanismenya tidak.
 
-Format: **cue → action → why**, grouped by phase.
+Format: **isyarat → tindakan → alasan**, dikelompokkan menurut fase.
 
-## 1. Scope and boundaries
+## 1. Ruang lingkup dan batasan
 
-- **Cue: any target IP before any packet.** Action: resolve ownership from the
-  whois `inetnum`/netname of that exact IP, not from notes or DNS. Why: notes
-  carry wider CIDRs than reality (sweeping them puts traffic on third-party
-  space) and stale DNS records point into blocks the target stopped owning
-  years ago. The stale record is itself the finding — takeover-class hygiene —
-  and the ask is record retirement, never service testing.
-- **Cue: an aggressive-scope authorization ("full swing").** Action: treat it
-  as covering the assessed organization's own externals only. Customer/tenant
-  networks are a separate principal with a separate written permission. Owner
-  intelligence pointing at a client-side host sets priority; it never grants
-  access.
-- **Cue: a target that belongs to a shared mail/hosting farm, CDN or ISP.**
-  Action: stop at the boundary and file the governance observation instead.
-  Why: attacking a provider box to reach one tenant harms strangers.
+- **Isyarat: IP target apa pun sebelum paket apa pun dikirim.** Tindakan:
+  tentukan kepemilikan dari `inetnum`/netname whois untuk IP persis itu,
+  bukan dari catatan atau DNS. Alasan: catatan membawa CIDR yang lebih
+  luas dari kenyataan (menyapu CIDR itu menempatkan trafik pada ruang
+  pihak ketiga) dan record DNS yang basi menunjuk ke blok yang sudah
+  tidak dimiliki target sejak bertahun-tahun lalu. Record yang basi itu
+  sendiri adalah temuannya, termasuk hygiene kelas takeover, dan
+  permintaannya adalah pensiun record, bukan pengujian service.
+- **Isyarat: otorisasi scope agresif ("full swing").** Tindakan: anggap
+  otorisasi itu hanya mencakup eksternal milik organisasi yang dinilai.
+  Jaringan customer/tenant adalah pihak terpisah dengan izin tertulis
+  terpisah. Intelijen pemilik yang menunjuk ke host sisi klien menetapkan
+  prioritas; intelijen itu tidak pernah memberikan akses.
+- **Isyarat: target milik mail/hosting farm bersama, CDN, atau ISP.**
+  Tindakan: berhenti di batas dan buat observasi governance sebagai
+  gantinya. Alasan: menyerang box provider untuk mencapai satu tenant
+  merugikan pihak yang tidak terlibat.
 
-## 2. Enumeration beats scanning
+## 2. Enumerasi didahulukan dibanding scanning
 
-- **Cue: an ASN with few indexed hosts.** Action: enumerate the estate from
-  the RIPE/APNIC `inetnum` of a known asset IP; do not trust a CIDR written in
-  a ticket. A whole owned /24 can hide in the tail of a misnoted /22.
-- **Cue: CT-log work.** Action: query certificate history for the bare brand
-  word across TLDs, not just the known domains; cert-name sets are asset
-  lists and unseal whole un-inventoried zones (carrier-tenant platforms, dev
-  interfaces, payment edges). When the big CT aggregator answers HTML to
-  script clients (frequent), fall back to CertSpotter's issuances API instead
-  of debugging it.
-- **Cue: hosts covered by a wildcard certificate.** Action: know that CT logs
-  are blind to them — individual subdomains never appear as issuances. Only a
-  DNS wordlist sweep over every zone variant finds them. "Not in CT" is not
-  "not there".
-- **Cue: every response you fetch.** Action: grep headers (CSP
-  `frame-ancestors`/`connect-src`, `Location`, error bodies) and JS bundles
-  for FQDNs and absolute URLs, then resolve and probe. Bundles bake in PaaS
-  backends that no inventory tracks; a corporate HR app on hobby PaaS +
-  commodity CDN is a real pattern, and the finding is data governance, not
-  exploitability.
-- **Cue: a passive index (InternetDB-class) shows ports an earlier active scan
-  recorded closed.** Action: re-verify actively before restating a census —
-  index history re-opens "complete" censuses. A box documented as
-  "ssh+dns only" was carrying nine live services, an internet-facing database
-  port and a default-OS webroot included.
+- **Isyarat: ASN dengan sedikit host terindeks.** Tindakan: enumerasikan
+  estate dari `inetnum` RIPE/APNIC untuk IP aset yang diketahui; jangan
+  percaya CIDR yang ditulis di ticket. Seluruh /24 milik sendiri dapat
+  tersembunyi di ekor /22 yang salah dicatat.
+- **Isyarat: pekerjaan CT-log.** Tindakan: query riwayat sertifikat untuk
+  kata brand polos lintas TLD, bukan hanya domain yang diketahui; set
+  nama sertifikat adalah daftar aset dan membuka seluruh zona yang belum
+  terinventarisir (platform tenant carrier, antarmuka dev, edge
+  pembayaran). Ketika agregator CT besar menjawab HTML untuk klien
+  script (sering terjadi), beralih ke issuances API CertSpotter saja
+  daripada men-debugnya.
+- **Isyarat: host yang dicakup sertifikat wildcard.** Tindakan: ketahui
+  bahwa CT log buta terhadap host tersebut, subdomain individual tidak
+  pernah muncul sebagai issuance. Hanya sweep daftar kata DNS pada
+  setiap varian zona yang menemukannya. "Tidak ada di CT" bukan berarti
+  "tidak ada di sana".
+- **Isyarat: setiap respons yang Anda ambil.** Tindakan: grep header (CSP
+  `frame-ancestors`/`connect-src`, `Location`, body error) dan bundle JS
+  untuk FQDN dan URL absolut, lalu resolve dan probe. Bundle memuat
+  backend PaaS yang tidak dilacak inventaris mana pun; aplikasi HR
+  korporat di atas PaaS hobi + CDN komoditas adalah pola nyata, dan
+  temuannya adalah governance data, bukan exploitability.
+- **Isyarat: indeks pasif (kelas InternetDB) menunjukkan port yang
+  dicatat tertutup oleh scan aktif sebelumnya.** Tindakan: verifikasi
+  ulang secara aktif sebelum menyatakan sensus ulang, riwayat indeks
+  membuka kembali sensus yang "complete". Box yang didokumentasikan
+  sebagai "ssh+dns only" ternyata membawa 9 service live, port database
+  yang menghadap internet, dan webroot default OS termasuk di dalamnya.
 
-## 3. Scanner-failure discipline
+## 3. Disiplin kegagalan scanner
 
-- **An empty sweep is a scanner failure until its output file proves
-  otherwise.** SYN scans without privileges print "requires root" and quit —
-  piped through grep this is indistinguishable from "nothing found". Take IPs
-  from inventories by regex, never by `cut -f<field>` on a guessed column.
-  Verify the completion trailer before publishing any fleet negative.
-- **`--open` hides filtered states by design.** A census that matters runs
-  once without it to distinguish closed from filtered.
-- **Never trust a self-parsed zero**: cross-check parse counts against the
-  scanner's own stdout; a wrong port regex once read "0 open" on a run with 61
-  hits.
+- **Sweep kosong adalah kegagalan scanner sampai file outputnya
+  membuktikan sebaliknya.** Scan SYN tanpa privilese mencetak "requires
+  root" lalu berhenti, bila outputnya melewati grep ini tidak dapat
+  dibedakan dari "nothing found". Ambil IP dari inventaris dengan regex,
+  jangan pernah dengan `cut -f<field>` pada kolom yang ditebak.
+  Verifikasi trailer penyelesaian sebelum memublikasikan negatif fleet
+  apa pun.
+- **`--open` menyembunyikan status filtered berdasarkan desain.**
+  Sensus yang penting dijalankan sekali tanpa opsi itu untuk membedakan
+  closed dari filtered.
+- **Jangan pernah percaya nol hasil parse sendiri**: periksa silang
+  jumlah hasil parse terhadap stdout scanner itu sendiri; regex port
+  yang salah pernah membaca "0 open" pada run dengan 61 hit.
 
-## 4. Layer attribution and error classes
+## 4. Atribusi lapisan dan kelas error
 
-- **Diff the 404s, not the 200s.** Multiple 404 *classes* on one host expose
-  the proxy stack (front proxy with a 9-byte plain body vs application page
-  vs container default page). Attribute every error page to the layer that
-  produced it before believing anything about the service behind it.
-- **Error pages echo what they should not.** A container default page whose
-  detail field reflects the *rewritten* request path discloses internal
-  deployment contexts (an API context name no inventory carried) from a
-  single unauthenticated GET. Ask: what does this page reflect that the
-  request did not contain?
-- **A misconfigured handler is a file-existence oracle.** When a path serves
-  raw source for existing files but a catch-all shell for everything else,
-  the status/content-type matrix is a directory listing. Run small existence
-  batteries on the handler's terms.
-- **Bonus findings come from misconfig noise**: 301 `Location` headers
-  leaking internal k8s hostnames, error pages echoing internal URLs,
-  pre-prod hosts answering without public DNS. File them as real tickets.
+- **Bandingkan 404, bukan 200.** Beberapa kelas 404 *pada satu host*
+  memperlihatkan stack proxy (front proxy dengan body plain 9-byte vs
+  halaman aplikasi vs halaman default container). Atribusikan setiap
+  halaman error ke lapisan yang menghasilkannya sebelum mempercayai apa
+  pun tentang service di baliknya.
+- **Halaman error memantulkan hal yang seharusnya tidak dipantulkan.**
+  Halaman default container yang field detailnya memantulkan path
+  request yang *telah ditulis ulang* mengungkap konteks deployment
+  internal (nama konteks API yang tidak ada di inventaris mana pun) dari
+  satu GET yang tidak terautentikasi. Tanyakan: apa yang dipantulkan
+  halaman ini yang tidak ada di request?
+- **Handler yang salah konfigurasi adalah oracle keberadaan file.**
+  Ketika path menyajikan source mentah untuk file yang ada tetapi shell
+  catch-all untuk semua hal lain, matriks status/content-type adalah
+  directory listing. Jalankan baterai keberadaan kecil dengan mengikuti
+  ketentuan handler.
+- **Temuan bonus berasal dari noise salah konfigurasi**: header
+  `Location` 301 yang membocorkan hostname k8s internal, halaman error
+  yang memantulkan URL internal, host pre-prod yang menjawab tanpa DNS
+  publik. Ajukan semuanya sebagai ticket sungguhan.
 
-## 5. Monitoring and dashboards are credential vaults
+## 5. Monitoring dan dashboard adalah vault kredensial
 
-- **Cue: any Grafana/Kibana-like host.** Action: `GET /login` and read the
-  boot-config JSON unauthenticated. Older Grafana serializes the entire
-  datasource config — plaintext per-datasource passwords, internal connection
-  strings, named-person usernames — into the login page.
-- **Datasource proxy routes forward unauthenticated callers to the backing
-  store.** An internet dashboard became an internet read path into a
-  production analytics cluster holding daily billing indices. Proof
-  discipline for PII stores: cluster health + index *names only* — never read
-  a document, never write — and record the restraint in the report.
-- **A login-page hint or hardcoded pair in a shipped JS bundle is a finding
-  whether or not it works** — pairs like that are routinely reused across
-  environments. Disclose; do not exercise (exercising it is accessing systems
-  with no defined action).
+- **Isyarat: host Grafana/Kibana atau sejenisnya.** Tindakan:
+  `GET /login` dan baca JSON boot-config tanpa autentikasi. Grafana
+  versi lama menserialisasikan seluruh konfigurasi datasource (kata
+  sandi per-datasource plain text, connection string internal, username
+  atas nama orang) ke halaman login.
+- **Route proxy datasource meneruskan pemanggil yang tidak
+  terautentikasi ke store pendukung.** Dashboard internet menjadi jalur
+  baca internet menuju cluster analitik produksi yang menampung indeks
+  billing harian. Disiplin pembuktian untuk store PII: health cluster +
+  *nama indeks saja*, jangan pernah membaca dokumen, jangan pernah
+  menulis, dan catat pengekangan itu di laporan.
+- **Petunjuk halaman login atau pasangan hardcoded di bundle JS yang
+  dikirim adalah temuan, terlepas dari apakah pasangan itu berfungsi
+  atau tidak**. Pasangan seperti itu rutin dipakai ulang lintas
+  environment. Ungkapkan; jangan jalankan (menjalankannya berarti
+  mengakses sistem tanpa tindakan yang terdefinisi).
 
-## 6. Protocol fingerprints that replace version banners
+## 6. Fingerprint protokol sebagai pengganti banner versi
 
-- **MySQL/MariaDB: a greeting starting `0xFF` is not a greeting.** An ERR
-  packet before any username exists (host-gate 1130) means the grant table is
-  the wall, credential spray from that vantage is structurally impossible,
-  and the server version never reaches you. The error text carrying your own
-  reverse-resolved hostname proves the server resolves every connector:
-  hostname-pattern grants are then only as strong as PTR control. Report
-  policy-wrong port + free oracle, not an auth path.
-- **Scrubbed banners confess through crypto.** Version-hidden SSH/FTP daemons
-  still date themselves through their algorithm suites; an estate-unique
-  hidden node with pre-2015 suites is a ticket by itself.
-- **A TCP port that accepts then speaks nothing** is a port-forward to a dead
-  upstream or an allow-listed service — unattributable externally, still an
-  owner row: an anonymous two-month-old public listener is exactly what goes
-  unpatched.
-- **Source disclosure upgrades design flaws for free.** A raw-served PHP shim
-  revealed both an internal decryption service contract and an
-  identity-by-header pattern (`X-MSISDN` accepted as subscriber identity).
-  The leak and the design are two findings; file both.
+- **MySQL/MariaDB: sapaan yang dimulai dengan `0xFF` bukan sapaan.**
+  Paket ERR sebelum username apa pun ada (host-gate 1130) berarti tabel
+  grant adalah dindingnya, credential spray dari vantage itu mustahil
+  secara struktural, dan versi server tidak pernah mencapai Anda. Teks
+  error yang membawa hostname reverse-resolved milik Anda sendiri
+  membuktikan server me-resolve setiap konektor: grant berbasis pola
+  hostname kemudian hanya sekuat kontrol PTR. Laporkan port yang salah
+  menurut policy + oracle gratis, bukan jalur auth.
+- **Daemon SSH/FTP dengan banner yang di-scrub tetap dapat
+  diidentifikasi umurnya dari suite algoritmenya**; node tersembunyi
+  yang unik di estate dengan suite pra-2015 adalah ticket dengan
+  sendirinya.
+- **Port TCP yang menerima koneksi lalu tidak berbicara apa pun** adalah
+  port-forward ke upstream yang mati atau service yang ter-allow-list,
+  tidak dapat diatribusikan dari luar, tetap menjadi baris pemilik:
+  listener publik anonim berusia dua bulan adalah tepat hal yang tidak
+  ter-patch.
+- **Pengungkapan source menaikkan kelas flaw desain secara gratis.**
+  Shim PHP yang disajikan mentah mengungkap kontrak service dekripsi
+  internal dan pola identity-by-header (`X-MSISDN` diterima sebagai
+  identitas subscriber). Kebocoran dan desainnya adalah dua temuan;
+  ajukan keduanya.
 
-## 7. Framing/desync batteries
+## 7. Baterai pengujian framing/desync
 
-- **Self-prove the baseline first.** Fire the identical clean request 3x; if
-  it varies, the verdict is *pool config drift*, publish that as its own
-  finding, and mark smuggling inconclusive — never "negative".
-- **Any desync signal is provisional until a determinism retest**: >=10 probe
-  repeats plus >=5 clean controls on the same connection pattern. A canary
-  anomaly whose clean control also flips is LB-pool drift, not request
-  parsing. (This rule retracted one headline claim; the drift finding it
-  produced stayed.)
-- **A front layer rejecting ambiguity with 400/422 is a SAFE-shape negative
-  for that shape** — record what was NOT fuzzed. A gateway deny ("no route")
-  is not a verdict: nothing was proxied.
+- **Buktikan dulu baseline sendiri.** Tembakkan request bersih identik
+  sebanyak 3x; jika hasilnya bervariasi, verdict-nya adalah *pool config
+  drift*, publikasikan itu sebagai temuan sendiri, dan tandai smuggling
+  sebagai inconclusive, jangan pernah "negative".
+- **Sinyal desync apa pun bersifat sementara sampai retest
+  determinisme**: ulangan probe >=10 plus kontrol bersih >=5 dengan pola
+  koneksi yang sama. Anomali canary yang kontrol bersihnya juga berbalik
+  adalah drift pool LB, bukan parsing request. (Aturan ini menarik
+  kembali satu klaim headline; temuan drift yang dihasilkannya tetap
+  bertahan.)
+- **Lapisan depan yang menolak ambiguitas dengan 400/422 adalah negatif
+  berbentuk SAFE untuk bentuk itu**, catat apa yang TIDAK di-fuzz.
+  Penolakan gateway ("no route") bukan verdict: tidak ada yang
+  di-proxy.
 
-## 8. Credential discipline
+## 8. Disiplin kredensial
 
-- Targeted users x owner-sanctioned patterns only; stop at first auth with
-  one read-only proof; log "authorized by owner" beside the evidence.
-- **Lockout probe before any login battery**: a daemon can blackhole handshakes
-  after N connections while never locking accounts — a fast matrix dying at
-  the Nth attempt proved a defense, not a test failure. Measure the ban window
-  and correct the claim.
-- Uniform auth errors yield to a crash differential (the one account that
-  returns 500 exists), validated with random controls on the same domain.
+- User targeted x pola yang disetujui pemilik saja; berhenti pada auth
+  pertama dengan satu bukti read-only; catat "authorized by owner" di
+  samping bukti.
+- **Probe lockout sebelum baterai login apa pun**: daemon dapat
+  melakukan blackhole handshake setelah N koneksi sementara tidak pernah
+  mengunci akun, matriks cepat yang mati pada percobaan ke-N membuktikan
+  adanya pertahanan, bukan kegagalan pengujian. Ukur window ban dan
+  koreksi klaimnya.
+- Error auth yang seragam dapat dipecahkan lewat crash differential
+  (satu akun yang mengembalikan 500 memang ada), divalidasi dengan
+  kontrol acak pada domain yang sama.
 
-## 9. Verdict vocabulary and honesty mechanics
+## 9. Kosakata verdict dan mekanisme kejujuran
 
-- Four verdicts only: **PROVEN / PRESUMED / UNREACHABLE / NOT FOUND**. Never
-  "not vulnerable" from absence of signal; a clean exploit test on an
-  unguarded thing is "not vulnerable *but open*" and stays high because it is
-  exploitable without an exploit.
-- **Headlines get corrected DOWN when determinism retests fail**, and the
-  correction propagates to every artifact that carried the claim — register,
-  one-pagers, summary. An in-place file fix repairs only the local copy;
-  name the copies in circulation.
-- **Restraint is logged and categorized at write time**: *impossible* (the
-  control held — itself a finding) versus *held back* (proportionality,
-  scope). A restraint record that blurs the two reads as overclaim or
-  timidity.
-- **Evidence manifests rebuild by overwrite, never append** — an append-
-  inflated manifest claims more files than exist and under-attests the ones
-  that do. Verify by file-index integrity, not line count.
-- A detector hit is a hypothesis, never a finding: triage scanner CVE lists
-  (version-attribution noise), audit fetched PoCs, and run negative controls
-  against every oracle before believing positives.
+- Hanya empat verdict: **PROVEN / PRESUMED / UNREACHABLE / NOT FOUND**.
+  Jangan pernah menyimpulkan "tidak rentan" hanya dari ketiadaan sinyal;
+  uji exploit bersih pada hal yang tidak dijaga adalah "tidak rentan
+  *tetapi terbuka*" dan tetap tinggi karena dapat dieksploitasi tanpa
+  exploit.
+- **Koreksi headline dilakukan ke bawah saat retest determinisme
+  gagal**, dan koreksi itu menyebar ke setiap artefak yang membawa klaim
+  tersebut, register, one-pager, ringkasan. Perbaikan file di tempat
+  hanya memperbaiki salinan lokal; sebutkan salinan yang beredar.
+- **Pengekangan dicatat dan dikategorikan pada saat penulisan**:
+  *impossible* (kontrol menahan, itu sendiri temuan) dibandingkan *held
+  back* (proporsionalitas, scope). Catatan pengekangan yang mengaburkan
+  keduanya terkesan sebagai klaim berlebihan atau terlalu hati-hati.
+- **Manifest bukti dibangun ulang dengan overwrite, jangan pernah
+  append**: manifest yang menggelembung karena append mengklaim lebih
+  banyak file daripada yang ada dan memberikan atestasi yang kurang
+  untuk file yang memang ada. Verifikasi berdasarkan integritas indeks
+  file, bukan jumlah baris.
+- Detector hit adalah hipotesis, jangan pernah temuan: triage daftar CVE
+  scanner (noise atribusi versi), audit PoC yang diambil, dan jalankan
+  kontrol negatif terhadap setiap oracle sebelum memercayai hasil
+  positif.
 
-## 10. Estates change mid-window
+## 10. Estate berubah di tengah window penilaian
 
-- **Re-run config probes before publishing** — estates fix things during the
-  audit window, and a coordinated cross-platform change landing in <24h is
-  itself evidence (the org *can* push centrally; that sharpens every
-  remaining upgrade ticket).
-- **New state during the window is a timeline fact**: a dark IP that starts
-  serving mid-window, an edge migrating to a new cloud while absent from the
-  owner's inventory (CMDB divergence is its own finding), a hash-changed
-  page proving the thing is maintained.
-- Closure asks name the minimum internal artifact that would certify what
-  external testing cannot: one version command, one route table, one log
-  window — not "please audit".
+- **Jalankan ulang probe konfigurasi sebelum publikasi**: estate
+  memperbaiki hal-hal selama window audit, dan perubahan lintas platform
+  terkoordinasi yang mendarat dalam <24h adalah bukti itu sendiri
+  (organisasi *bisa* mendorong perubahan secara terpusat; hal itu
+  mempertajam setiap ticket upgrade yang tersisa).
+- **State baru selama window adalah fakta timeline**: IP yang tidak
+  aktif mulai melayani di tengah window, edge yang bermigrasi ke cloud
+  baru selagi tidak ada di inventaris pemilik (divergensi CMDB adalah
+  temuan sendiri), halaman dengan hash berubah yang membuktikan hal itu
+  terawat.
+- Permintaan penutupan menyebutkan artefak internal minimum yang akan
+  mensertifikasi apa yang tidak dapat disertifikasi pengujian eksternal:
+  satu perintah versi, satu tabel rute, satu window log, bukan "tolong
+  audit".

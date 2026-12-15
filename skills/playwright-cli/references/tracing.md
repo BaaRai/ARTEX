@@ -1,8 +1,8 @@
 # Tracing
 
-Capture detailed execution traces for debugging and analysis. Traces include DOM snapshots, screenshots, network activity, and console logs.
+Rekam trace eksekusi secara detail untuk keperluan debugging dan analisis. Trace mencakup snapshot DOM, screenshot, aktivitas jaringan, dan log console.
 
-## Basic Usage
+## Penggunaan dasar
 
 ```bash
 # Start trace recording
@@ -17,51 +17,54 @@ playwright-cli fill e2 "test"
 playwright-cli tracing-stop
 ```
 
-## Trace Output Files
+## File output trace
 
-When you start tracing, Playwright creates a `traces/` directory with several files:
+Saat tracing dimulai, Playwright membuat direktori `traces/` dengan beberapa file:
 
 ### `trace-{timestamp}.trace`
 
-**Action log** - The main trace file containing:
-- Every action performed (clicks, fills, navigations)
-- DOM snapshots before and after each action
-- Screenshots at each step
-- Timing information
-- Console messages
-- Source locations
+**Log tindakan**: file trace utama yang berisi:
+
+- Setiap tindakan yang dilakukan (klik, pengisian, navigasi)
+- Snapshot DOM sebelum dan sesudah setiap tindakan
+- Screenshot pada setiap langkah
+- Informasi timing
+- Pesan console
+- Lokasi sumber
 
 ### `trace-{timestamp}.network`
 
-**Network log** - Complete network activity:
-- All HTTP requests and responses
-- Request headers and bodies
-- Response headers and bodies
+**Log jaringan**: aktivitas jaringan lengkap:
+
+- Semua request dan response HTTP
+- Header dan body request
+- Header dan body response
 - Timing (DNS, connect, TLS, TTFB, download)
-- Resource sizes
-- Failed requests and errors
+- Ukuran resource
+- Request yang gagal dan error
 
 ### `resources/`
 
-**Resources directory** - Cached resources:
-- Images, fonts, stylesheets, scripts
-- Response bodies for replay
-- Assets needed to reconstruct page state
+**Direktori resources**: resource yang disimpan dalam cache:
 
-## What Traces Capture
+- Gambar, font, stylesheet, script
+- Body response untuk replay
+- Aset yang diperlukan untuk merekonstruksi kondisi halaman
 
-| Category | Details |
+## Yang direkam dalam trace
+
+| Kategori | Detail |
 |----------|---------|
-| **Actions** | Clicks, fills, hovers, keyboard input, navigations |
-| **DOM** | Full DOM snapshot before/after each action |
-| **Screenshots** | Visual state at each step |
-| **Network** | All requests, responses, headers, bodies, timing |
-| **Console** | All console.log, warn, error messages |
-| **Timing** | Precise timing for each operation |
+| **Tindakan** | Klik, pengisian, hover, input keyboard, navigasi |
+| **DOM** | Snapshot DOM penuh sebelum dan sesudah setiap tindakan |
+| **Screenshot** | Kondisi visual pada setiap langkah |
+| **Jaringan** | Semua request, response, header, body, dan timing |
+| **Console** | Semua pesan console.log, warn, dan error |
+| **Timing** | Waktu yang tepat untuk setiap operasi |
 
-## Use Cases
+## Kasus penggunaan
 
-### Debugging Failed Actions
+### Debugging tindakan yang gagal
 
 ```bash
 playwright-cli tracing-start
@@ -74,7 +77,7 @@ playwright-cli tracing-stop
 # Open trace to see DOM state when click was attempted
 ```
 
-### Analyzing Performance
+### Menganalisis performa
 
 ```bash
 playwright-cli tracing-start
@@ -84,7 +87,7 @@ playwright-cli tracing-stop
 # View network waterfall to identify slow resources
 ```
 
-### Capturing Evidence
+### Merekam bukti
 
 ```bash
 # Record a complete user flow for documentation
@@ -100,20 +103,20 @@ playwright-cli tracing-stop
 # Trace shows exact sequence of events
 ```
 
-## Trace vs Video vs Screenshot
+## Trace vs video vs screenshot
 
-| Feature | Trace | Video | Screenshot |
+| Fitur | Trace | Video | Screenshot |
 |---------|-------|-------|------------|
-| **Format** | .trace file | .webm video | .png/.jpeg image |
-| **DOM inspection** | Yes | No | No |
-| **Network details** | Yes | No | No |
-| **Step-by-step replay** | Yes | Continuous | Single frame |
-| **File size** | Medium | Large | Small |
-| **Best for** | Debugging | Demos | Quick capture |
+| **Format** | File .trace | Video .webm | Gambar .png/.jpeg |
+| **Inspeksi DOM** | Ya | Tidak | Tidak |
+| **Detail jaringan** | Ya | Tidak | Tidak |
+| **Replay langkah demi langkah** | Ya | Berkelanjutan | Satu frame |
+| **Ukuran file** | Sedang | Besar | Kecil |
+| **Paling cocok untuk** | Debugging | Demo | Tangkapan cepat |
 
-## Best Practices
+## Praktik terbaik
 
-### 1. Start Tracing Before the Problem
+### 1. Mulai tracing sebelum masalah terjadi
 
 ```bash
 # Trace the entire flow, not just the failing step
@@ -123,17 +126,17 @@ playwright-cli open https://example.com
 playwright-cli tracing-stop
 ```
 
-### 2. Clean Up Old Traces
+### 2. Bersihkan trace lama
 
-Traces can consume significant disk space:
+Trace dapat menghabiskan banyak ruang disk:
 
 ```bash
 # Remove traces older than 7 days
 find .playwright-cli/traces -mtime +7 -delete
 ```
 
-## Limitations
+## Keterbatasan
 
-- Traces add overhead to automation
-- Large traces can consume significant disk space
-- Some dynamic content may not replay perfectly
+- Trace menambah overhead pada otomasi
+- Trace berukuran besar dapat menghabiskan banyak ruang disk
+- Sebagian konten dinamis mungkin tidak dapat direplay dengan sempurna

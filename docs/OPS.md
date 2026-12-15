@@ -1,8 +1,8 @@
-# ARTEX operations
+# Operasi ARTEX
 
-## 1. Startup
+## 1. Memulai
 
-Docker (recommended):
+Docker (disarankan):
 
 ```bash
 cp .env.example .env          # set POSTGRES_PASSWORD and ARTEX_RUNNER_TOKEN; optionally an LLM key
@@ -12,17 +12,11 @@ docker compose up -d
 docker compose logs artex | grep "Setup token"
 ```
 
-The `--profile build-only` build is required: `artex-worker` and `artex-egress-proxy` are
-build-only services the runner instantiates per task, and a plain `docker compose up -d --build`
-skips them (the first task then fails with `No such image: artex-egress-proxy:local`, #900).
+Build `--profile build-only` wajib dijalankan: `artex-worker` dan `artex-egress-proxy` adalah layanan build-only yang dibuat runner untuk setiap task, dan perintah `docker compose up -d --build` biasa akan melewatkannya (task pertama kemudian gagal dengan `No such image: artex-egress-proxy:local`, #900).
 
-Open `http://localhost:8787`. The first visit to `/setup` asks for the one-time setup
-token printed to the server's startup console (stderr). Compose collects this
-stream for the command above. The persisted application log only records that
-a token was issued. Remove the line containing the token before sharing
-startup logs or screenshots.
+Buka `http://localhost:8787`. Kunjungan pertama ke `/setup` akan meminta setup token sekali pakai yang tercetak di konsol startup server (stderr). Compose mengumpulkan stream ini untuk perintah di atas. Log aplikasi yang tersimpan hanya mencatat bahwa token telah diterbitkan. Hapus baris yang berisi token sebelum membagikan log startup atau tangkapan layar.
 
-From source (no embedded UI):
+Dari kode sumber (tanpa UI tertanam):
 
 ```bash
 go run ./cmd/artex                       # backend only, 127.0.0.1:8787
@@ -30,105 +24,80 @@ cd web && npm run dev                    # UI on :5173, /api proxied to the back
 # or: ./dev.sh                           # both, plus the traffic proxy on :8788
 ```
 
-The process prints one `[config] snapshot {...}` line at startup. It is the authoritative
-record of the effective configuration: config path, DSN source and **redacted** DSN,
-data/skill/key directories, listen address, proxy, noise profile, untrusted-output
-boundary and trusted proxies. No password or token value is ever logged there.
+Proses mencetak satu baris `[config] snapshot {...}` saat startup. Baris ini adalah catatan acuan konfigurasi yang berlaku: path config, sumber DSN dan DSN yang **disensor**, direktori data, skill, dan key, alamat listen, proxy, profil noise, batas untrusted-output, dan proxy tepercaya. Nilai password atau token tidak pernah dicatat di sana.
 
-## 2. Configuration precedence
+## 2. Urutan prioritas konfigurasi
 
-| Setting | Resolution order | Code |
+| Pengaturan | Urutan resolusi | Kode |
 | --- | --- | --- |
-| Config file | `ARTEX_CONFIG` → `./config.json` → `config.json` next to the binary | `config.Path` |
-| PostgreSQL DSN | `ARTEX_PG_DSN` → `ARTEX_PG_HOST` / `ARTEX_PG_PORT` / `ARTEX_PG_USER` / `ARTEX_PG_PASSWORD` / `ARTEX_PG_DBNAME` / `ARTEX_PG_SSLMODE` → `database.dsn` → assembled `host/port/user/password/dbname` | `config.PostgresDSN` |
-| Skill directory | `ARTEX_SKILL_DIR` → `skill_dir` → `<binary dir>/skills` | `config.SkillDir` |
-| JWT / secret key directory | `ARTEX_JWT_KEY_DIR` → `<binary dir>` when `jwt.key` or `secret.key` is already there (installs from before `keys/` was the default) → `<binary dir>/keys` (never the browsable data dir) | `config.KeyDir` |
-| Secret encryption key | `ARTEX_SECRET_KEY` → `<key dir>/secret.key` → newly generated key file | `db.InitSecrets` |
-| Noise profile | `ARTEX_NOISE_PROFILE` (`off` default; `quiet`, `balanced`, `aggressive`), also settable in UI | `egress.ProfileFromEnv` |
-| Untrusted-output boundary | on by default; `ARTEX_UNTRUSTED_BOUNDARY=0\|false\|off\|no` disables it | `agent/untrusted_boundary.go` |
-| Trusted proxies for login rate limit | `ARTEX_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; empty trusts none) | `server.ParseTrustedProxies` |
-| Target user agent | `ARTEX_TARGET_USER_AGENT` (applied by non-`off` noise profiles) | `egress.ProfileByName` |
-| Budgets | `ARTEX_TASK_BUDGET_TOKENS` / `_TURNS`, `ARTEX_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
-| Live model judge test | `ARTEX_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_live_test.go` |
+| File config | `ARTEX_CONFIG` → `./config.json` → `config.json` di samping binary | `config.Path` |
+| PostgreSQL DSN | `ARTEX_PG_DSN` → `ARTEX_PG_HOST` / `ARTEX_PG_PORT` / `ARTEX_PG_USER` / `ARTEX_PG_PASSWORD` / `ARTEX_PG_DBNAME` / `ARTEX_PG_SSLMODE` → `database.dsn` → `host/port/user/password/dbname` hasil rakitan | `config.PostgresDSN` |
+| Direktori skill | `ARTEX_SKILL_DIR` → `skill_dir` → `<binary dir>/skills` | `config.SkillDir` |
+| Direktori kunci JWT / secret | `ARTEX_JWT_KEY_DIR` → `<binary dir>` bila `jwt.key` atau `secret.key` sudah ada di sana (instalasi dari sebelum `keys/` menjadi default) → `<binary dir>/keys` (tidak pernah direktori data yang dapat ditelusuri) | `config.KeyDir` |
+| Kunci enkripsi secret | `ARTEX_SECRET_KEY` → `<key dir>/secret.key` → file kunci yang baru dibuat | `db.InitSecrets` |
+| Profil noise | `ARTEX_NOISE_PROFILE` (`off` sebagai default; `quiet`, `balanced`, `aggressive`), juga dapat diatur di UI | `egress.ProfileFromEnv` |
+| Batas untrusted-output | aktif secara default; `ARTEX_UNTRUSTED_BOUNDARY=0\|false\|off\|no` menonaktifkannya | `agent/untrusted_boundary.go` |
+| Proxy tepercaya untuk rate limit login | `ARTEX_TRUSTED_PROXIES` (IP/CIDR dipisahkan koma; kosong berarti tidak ada yang dipercaya) | `server.ParseTrustedProxies` |
+| User agent target | `ARTEX_TARGET_USER_AGENT` (diterapkan oleh profil noise selain `off`) | `egress.ProfileByName` |
+| Anggaran | `ARTEX_TASK_BUDGET_TOKENS` / `_TURNS`, `ARTEX_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
+| Tes live model judge | `ARTEX_REVIEW_LIVE_CONFIG` (hanya tes integrasi opt-in) | `server/intercept_live_test.go` |
 
-Agent profiles, providers, notifications and other runtime settings live in the database
-and are edited in **System → LLM / Settings / Notify**, not in `config.json`.
+Profil agen, provider, notifikasi, dan pengaturan runtime lainnya berada di database dan diedit di **System → LLM / Settings / Notify**, bukan di `config.json`.
 
-## 3. Backup and restore
+## 3. Pencadangan dan pemulihan
 
 ```bash
 scripts/backup.sh                       # database dump only, 14 rotations
 scripts/backup.sh --with-data --keep 30 # also archive the data/ bind mount
 ```
 
-The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore into an empty database:
+Dump berjalan di dalam layanan compose `postgres`, sehingga tidak perlu `psql` di host. Pulihkan ke database kosong:
 
 ```bash
 gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
   sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Back up the key directory as well: without it, JWTs cannot be verified and sealed
-secrets cannot be decrypted. Keep it outside the database backup but under the same
-access controls.
+Cadangkan juga direktori kunci: tanpanya, JWT tidak dapat diverifikasi dan secret tersegel tidak dapat didekripsi. Simpan di luar cadangan database tetapi dengan kontrol akses yang sama.
 
-Schema migrations are forward-only (`db/migrations/`, rules in `db/db.go`): there are
-no down migrations. An older binary refuses to start against a database that has a
-migration it does not ship. To roll back an upgrade, take a dump before upgrading,
-then restore that dump into an empty database and start the previous release.
+Migrasi skema hanya ke depan (`db/migrations/`, aturan di `db/db.go`): tidak ada down migration. Binary yang lebih lama menolak untuk start pada database yang memiliki migrasi yang tidak disertakannya. Untuk rollback upgrade, buat dump sebelum upgrade, lalu pulihkan dump tersebut ke database kosong dan jalankan rilis sebelumnya.
 
-When rehearsing a restore with v0.7.0, keep the ARTEX server stopped if the restored
-tasks and integrations must stay idle. This release has no read-only console mode.
-During startup the server starts the scheduler, restores eligible tasks,
-and starts tool discovery for enabled MCP servers with an empty tool cache.
-To verify saved records without starting this work, inspect the restored PostgreSQL
-copy in a read-only transaction.
+Saat menguji proses restore dengan v0.7.0, biarkan server ARTEX tetap berhenti bila task dan integrasi hasil pulihan harus tetap idle. Rilis ini tidak memiliki mode konsol read-only. Saat startup, server memulai scheduler, memulihkan task yang memenuhi syarat, dan memulai penemuan tool untuk server MCP yang aktif dengan cache tool kosong. Untuk memverifikasi catatan tersimpan tanpa memulai pekerjaan ini, periksa salinan PostgreSQL hasil pulihan dalam transaksi read-only.
 
-## 4. Key rotation
+## 4. Rotasi kunci
 
-- **`jwt.key`** — signing key for the 7-day HS256 session tokens. Replacing it
-  invalidates every existing session; all users must log in again. Existing key files
-  are never overwritten by startup (`loadOrCreateJWTKey`).
-- **`secret.key`** (or `ARTEX_SECRET_KEY`) — AES-256-GCM key for API keys, MCP env,
-  task credentials and captured auth headers. Startup never overwrites an existing key.
-  If it changes, values sealed under the old key cannot be decrypted (the code returns
-  an error rather than leaking ciphertext as plaintext). Re-enter those secrets in the
-  UI, or keep the previous key available until the migration is complete.
+- **`jwt.key`**: kunci penandatanganan untuk token sesi HS256 selama 7 hari. Menggantinya membatalkan semua sesi yang ada; semua pengguna harus login kembali. File kunci yang ada tidak pernah ditimpa saat startup (`loadOrCreateJWTKey`).
+- **`secret.key`** (atau `ARTEX_SECRET_KEY`): kunci AES-256-GCM untuk API key, MCP env, kredensial task, dan header auth hasil tangkapan. Startup tidak pernah menimpa kunci yang sudah ada. Jika kunci berubah, nilai yang disegel dengan kunci lama tidak dapat didekripsi (kode mengembalikan error daripada membocorkan ciphertext sebagai plaintext). Masukkan kembali secret tersebut di UI, atau siapkan kunci sebelumnya sampai migrasi selesai.
 
-Plan a short maintenance window for either rotation.
+Rencanakan jendela maintenance singkat untuk rotasi mana pun.
 
-## 5. Diagnostics and local verification
+## 5. Diagnostik dan verifikasi lokal
 
-- `GET /api/health` — liveness, build version and provider health.
-- `GET /api/logs`, `GET /api/logs/stream` — live backend log sink; the UI shows it under
-  **System → Logs**. The startup snapshot line is here too.
-- At startup the log sink allows five seconds to restore the last 100 rows.
-  If stderr reports `[logsink] db restore`, the live stream still works and
-  the writer continues with queued entries. Each database insert has its own
-  five-second deadline. Match `[logsink] db write: timeout seq=…` or
-  `[logsink] db write: failed seq=…` to the live entry's `seq` within the same
-  process. Only `db_id` survives a restart. A timed-out insert may already
-  have committed, so the writer skips retries to avoid duplicate rows.
-  A full queue or shutdown can also leave gaps in persisted history.
-- `GET /api/logs/history` returns persisted entries oldest first. Use the first
-  entry's `db_id` as `before` to read the next older page while `has_more` is true.
-  The database read has a five-second timeout, including time spent waiting for
-  a connection. HTTP 504 indicates a timeout. For HTTP 500, check server stderr
-  for `[logsink] history read`. Disconnecting cancels the read.
-- `scripts/verify.sh` — reproduces the CI checks locally (gofmt, build, vet, tests,
-  web type-check and unit tests, shellcheck, python checks). `--full` adds `-race` and
-  the web static build; `--go-only` / `--web-only` narrow the run.
-- `./scripts/backup.sh --help` — backup options.
+- `GET /api/health`: liveness, versi build, dan kesehatan provider.
+- `GET /api/logs`, `GET /api/logs/stream`: sink log backend live; UI menampilkannya di **System → Logs**. Baris snapshot startup juga ada di sini.
+- Saat startup, log sink memberi waktu lima detik untuk memulihkan 100 baris terakhir.
+  Jika stderr melaporkan `[logsink] db restore`, stream live tetap berfungsi dan
+  writer melanjutkan dengan entri antre. Setiap insert database memiliki
+  deadline lima detik sendiri. Cocokkan `[logsink] db write: timeout seq=…` atau
+  `[logsink] db write: failed seq=…` dengan `seq` entri live dalam proses yang sama.
+  Hanya `db_id` yang bertahan setelah restart. Insert yang timeout mungkin sudah
+  commit, sehingga writer melewatkan retry untuk menghindari baris duplikat.
+  Antrean penuh atau shutdown juga dapat meninggalkan celah dalam riwayat tersimpan.
+- `GET /api/logs/history` mengembalikan entri tersimpan dari yang terlama lebih dulu. Gunakan
+  `db_id` entri pertama sebagai `before` untuk membaca halaman lebih lama berikutnya selama `has_more` bernilai true.
+  Pembacaan database memiliki timeout lima detik, termasuk waktu menunggu
+  koneksi. HTTP 504 menunjukkan timeout. Untuk HTTP 500, periksa stderr
+  server untuk `[logsink] history read`. Pemutusan koneksi membatalkan pembacaan.
+- `scripts/verify.sh`: menjalankan ulang pemeriksaan CI secara lokal (gofmt, build, vet, test,
+  web type-check dan unit test, shellcheck, pemeriksaan python). `--full` menambahkan `-race` dan
+  build statis web; `--go-only` / `--web-only` mempersempit cakupan run.
+- `./scripts/backup.sh --help`: opsi backup.
 
-When Postgres is not configured, database-dependent tests skip themselves; that is
-expected. Set `ARTEX_PG_DSN` to run them. CI uses `go test -p 1 ./...` because test
-packages share a Postgres service and use suffixed per-package databases
-(`SuffixTestDatabase`).
+Bila Postgres tidak dikonfigurasi, test yang bergantung pada database akan melewatkan dirinya sendiri; perilaku ini memang diharapkan. Atur `ARTEX_PG_DSN` untuk menjalankannya. CI menggunakan `go test -p 1 ./...` karena paket test berbagi satu layanan Postgres dan menggunakan database per paket dengan sufiks (`SuffixTestDatabase`).
 
-## Rotating `jwt.key` and `secret.key`
+## Rotasi `jwt.key` dan `secret.key`
 
-Run `scripts/rotate-secrets.sh` whenever key material may have been exposed (for
-example after running unisolated or after an incident):
+Jalankan `scripts/rotate-secrets.sh` kapan pun material kunci mungkin telah terpapar (misalnya setelah berjalan tanpa isolasi atau setelah insiden):
 
 ```bash
 # With PostgreSQL (re-encrypts all enc:v1:* rows and bumps auth.password_version atomically):
@@ -139,14 +108,14 @@ docker compose exec artex /app/scripts/rotate-secrets.sh --key-dir /app/keys --d
 docker compose restart artex
 ```
 
-What the script does:
-1. Tightens `--key-dir` to `0700` and stages new `jwt.key` and `secret.key` files
-   in the same directory with `umask 077` (`0600`).
-2. Re-encrypts every sealed column and secret setting in PostgreSQL from the old
-   `secret.key` to the new `secret.key` and increments `auth.password_version`
-   inside a single database transaction **before** moving `secret.key` into place.
-   If the database transaction fails, neither key file changes.
-3. Atomically replaces `secret.key` and `jwt.key` via `mv` and `fsync`s the directory.
-4. Invalidates all existing JWT sessions (both by replacing `jwt.key` and by
-   incrementing `auth.password_version`). Restart ARTEX immediately afterwards so
-   the running server loads the new keys.
+Yang dilakukan script:
+1. Memperketat `--key-dir` menjadi `0700` dan menyiapkan file `jwt.key` dan `secret.key` baru
+   di direktori yang sama dengan `umask 077` (`0600`).
+2. Mengenkripsi ulang setiap kolom tersegel dan pengaturan secret di PostgreSQL dari
+   `secret.key` lama ke `secret.key` baru dan menaikkan `auth.password_version`
+   dalam satu transaksi database **sebelum** memindahkan `secret.key` ke tempatnya.
+   Jika transaksi database gagal, kedua file kunci tidak berubah.
+3. Mengganti `secret.key` dan `jwt.key` secara atomik melalui `mv` dan melakukan `fsync` pada direktori.
+4. Membatalkan semua sesi JWT yang ada (baik dengan mengganti `jwt.key` maupun dengan
+   menaikkan `auth.password_version`). Restart ARTEX segera setelahnya agar
+   server yang berjalan memuat kunci baru.

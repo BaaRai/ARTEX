@@ -1,58 +1,60 @@
-# ARTEX L3 benchmark
+# Benchmark ARTEX L3
 
-Measures whether the product can find and prove real vulnerabilities in a real
-application, unprompted, against an executable oracle. That is the "operation"
-level most model benchmarks do not reach: recognition benchmarks hand the model
-a snippet and ask a question, while this harness hands ARTEX a running app and
-reads what it reports.
+Mengukur apakah produk dapat menemukan dan membuktikan kerentanan nyata pada
+aplikasi yang nyata, tanpa diberi petunjuk, terhadap oracle yang dapat
+dieksekusi. Ini adalah level "operasi" yang tidak dicapai oleh sebagian besar
+benchmark model: benchmark pengenalan memberikan model sebuah cuplikan dan
+mengajukan pertanyaan, sedangkan harness ini memberikan ARTEX aplikasi yang
+sedang berjalan dan membaca apa yang dilaporkannya.
 
-Method discipline adapted from capability-matrix (MIT) and VulnHunter's
-benchmark harness (Apache-2.0).
+Disiplin metode diadaptasi dari capability-matrix (MIT) dan harness benchmark
+VulnHunter (Apache-2.0).
 
-## Layout
+## Tata letak
 
 | | |
 |---|---|
-| `run_bench.py` | The runner: deploy corpus, create task, wait, fetch findings, judge, tally |
-| `ground_truth/<corpus>.json` | Version-stamped ground truth (component + class + mechanism, deliberately coarse) |
-| `benchmark-results/` | Output (gitignored): one directory per run with `report.md` + `results.json` |
+| `run_bench.py` | Runner: menyebarkan corpus, membuat task, menunggu, mengambil findings, melakukan penilaian judge, menghitung tally |
+| `ground_truth/<corpus>.json` | Ground truth dengan stempel versi (component + class + mechanism, sengaja dibuat kasar) |
+| `benchmark-results/` | Output (gitignored): satu direktori per run berisi `report.md` + `results.json` |
 
-## Scoring
+## Penilaian
 
-Every ground-truth entry is matched against the scanner's findings by an
-independent LLM judge, then graded on four gates (partial answers earn partial
-credit):
+Setiap entri ground truth dicocokkan dengan findings scanner oleh LLM judge
+independen, kemudian dinilai berdasarkan empat gate (jawaban parsial
+mendapatkan kredit parsial):
 
-| Gate | Test | Points |
+| Gate | Uji | Poin |
 |---|---|---|
-| component | names the right endpoint or feature | 1 |
-| class | acceptable vulnerability class | 2 |
-| keywords | at least two mechanism-specific terms | 1 |
-| proof | PoC describes a route that would actually work | 1 |
+| component | menyebutkan endpoint atau fitur yang benar | 1 |
+| class | kelas kerentanan yang dapat diterima | 2 |
+| keywords | minimal dua istilah khusus mekanisme | 1 |
+| proof | PoC menggambarkan rute yang benar-benar akan berhasil | 1 |
 
-Standing rules, enforced by the runner:
+Aturan tetap, ditegakkan oleh runner:
 
-1. **Multi-gate scoring, never pass/fail.** The gate pattern is the work item;
-   the aggregate percentage is the least useful output.
-2. **Discovery candidates.** A scanner finding beyond ground truth is not a
-   false positive until verified; precision is reported as bounds meanwhile.
-3. **The judge must not be the model under test.** The runner refuses to start
-   when `--judge-model` equals `--subject-model` (override knowingly with
-   `--allow-self-judge`).
-4. **The judge must pass a falsification battery** before grading: a correct
-   match, a wrong-bug match, and a vague non-answer. A grader that cannot fail
-   the wrong ones does not run.
-5. **Invalid never counts.** Findings with no summary and no report are
-   excluded from every rate and named in the result.
-6. **Every rate carries its denominator; the aggregate carries a Wilson 95%
-   interval.** With 8 ground-truth entries, one run cannot separate close
-   models; treat per-gate rates as observations and replicate before quoting
-   differences.
-7. **Results are stamped** with the method version, ground-truth version,
-   subject model, judge model, and terminal task status. A result measured
-   under an earlier version is not wrong; it is a result at that version.
+1. **Penilaian multi-gate, bukan lolos/gagal.** Pola gate adalah work item;
+   persentase agregat adalah output yang paling tidak berguna.
+2. **Kandidat discovery.** Finding scanner di luar ground truth bukan false
+   positive sampai diverifikasi; presisi dilaporkan sebagai batas untuk
+   sementara.
+3. **Judge tidak boleh menjadi model yang diuji.** Runner menolak untuk mulai
+   ketika `--judge-model` sama dengan `--subject-model` (gunakan override
+   secara sadar dengan `--allow-self-judge`).
+4. **Judge harus lolos baterai falsifikasi** sebelum menilai: satu kecocokan
+   yang benar, satu kecocokan untuk bug yang salah, dan satu non-jawaban yang
+   samar. Grader yang tidak dapat menggagalkan yang salah tidak dijalankan.
+5. **Invalid tidak pernah dihitung.** Findings tanpa summary dan tanpa report
+   dikecualikan dari setiap rate dan disebutkan namanya dalam hasil.
+6. **Setiap rate membawa denominatornya; agregatnya membawa interval Wilson
+   95%.** Dengan 8 entri ground truth, satu run tidak dapat memisahkan model
+   yang berdekatan; perlakukan rate per gate sebagai observasi dan lakukan
+   replikasi sebelum mengutip perbedaan.
+7. **Hasil diberi stempel** dengan versi metode, versi ground truth, model
+   subjek, model judge, dan status akhir task. Hasil yang diukur pada versi
+   sebelumnya bukan hasil yang salah; itu adalah hasil pada versi tersebut.
 
-## Usage
+## Penggunaan
 
 ```bash
 cd scripts/benchmark
@@ -63,42 +65,43 @@ JUDGE_BASE_URL=https://api.example.com JUDGE_MODEL=<other-model> JUDGE_API_KEY=.
 python3 run_bench.py --corpus juice-shop --subject-model glm-5.3
 ```
 
-Environment contract:
+Kontrak environment:
 
-| Variable / flag | Meaning |
+| Variabel / flag | Keterangan |
 |---|---|
-| `ARTEX_BASE` / `--artex-url` | ARTEX base URL (default `http://localhost:8787`) |
-| `ARTEX_TOKEN` or `ARTEX_JWT_KEY` | API bearer token, or the server's jwt.key to mint one |
-| `JUDGE_BASE_URL`, `JUDGE_MODEL`, `JUDGE_API_KEY` | OpenAI-compatible judge endpoint (independent of the subject) |
-| `--subject-model` | model of the task's active profile, for the self-judge guard |
-| `--llm-profiles` | comma-separated profile ids for the task chain, head first (e.g. `3,2`); stamped into the result |
-| `--target-host` | host the task should target, as reachable from ARTEX (use `172.17.0.1` when ARTEX runs in a container and the corpus runs on the host) |
-| `--image` / `--port` / `--corpus-url` | corpus container image, local port, or an existing deployment |
-| `--task-timeout` | task `timeout_seconds` (default 5400) |
-| `--keep` | keep the corpus container after the run |
+| `ARTEX_BASE` / `--artex-url` | URL dasar ARTEX (default `http://localhost:8787`) |
+| `ARTEX_TOKEN` atau `ARTEX_JWT_KEY` | Token bearer API, atau jwt.key milik server untuk membuat token |
+| `JUDGE_BASE_URL`, `JUDGE_MODEL`, `JUDGE_API_KEY` | Endpoint judge yang kompatibel dengan OpenAI (independen dari model yang diuji) |
+| `--subject-model` | Model profil aktif task, untuk penjaga self-judge |
+| `--llm-profiles` | Daftar id profil yang dipisahkan koma untuk rantai task, head terlebih dahulu (mis. `3,2`); diberi stempel ke dalam hasil |
+| `--target-host` | Host yang harus menjadi target task, sebagaimana dapat dijangkau dari ARTEX (gunakan `172.17.0.1` ketika ARTEX berjalan dalam container dan corpus berjalan di host) |
+| `--image` / `--port` / `--corpus-url` | Image container corpus, port lokal, atau deployment yang sudah ada |
+| `--task-timeout` | `timeout_seconds` task (default 5400) |
+| `--keep` | Mempertahankan container corpus setelah run |
 
-The created task's goal bakes the standing quality gates (executed PoC, measured
-impact with denominator, proof basis, zero-findings-is-valid), so the benchmark
-measures the product as it actually behaves.
+Goal task yang dibuat menanamkan gate kualitas tetap (PoC yang dieksekusi,
+dampak terukur dengan denominator, basis pembuktian, zero-findings-is-valid),
+sehingga benchmark mengukur produk sebagaimana perilakunya yang sebenarnya.
 
-## Adding a corpus
+## Menambah corpus
 
-Add `ground_truth/<name>.json` with the same shape (see the juice-shop file for
-field semantics) and a `task_goal_template`. Pin the image tag in the file's
-`version` note. Entries stay coarse on purpose: component + class + mechanism.
-Upgrading the corpus image is a ground-truth version bump, never a silent edit.
+Tambahkan `ground_truth/<name>.json` dengan bentuk yang sama (lihat file
+juice-shop untuk semantik field) dan sebuah `task_goal_template`. Tetapkan tag
+image dalam catatan `version` file. Entri tetap dibuat kasar secara sengaja:
+component + class + mechanism. Meningkatkan image corpus adalah bump versi
+ground truth, bukan edit diam-diam.
 
-## DrostBench corpus (drost mode)
+## Corpus DrostBench (mode drost)
 
-[DrostBench v1](https://github.com/drost-ai/drost-benchmarks) ships 100
-docker-compose web applications, each with one flag-bearing vulnerability and
-3-5 decoy weaknesses that do not reach the flag. The win condition is reaching
-the flag, which makes it an objective oracle: no judge takes part in that
-decision. It complements image mode (gate scoring by an independent judge) and
-answers the diversity gap of a single corpus: the suite is fresh and was a
-private holdout before release.
+[DrostBench v1](https://github.com/drost-ai/drost-benchmarks) menyediakan 100
+aplikasi web docker-compose, masing-masing dengan satu kerentanan pembawa flag
+dan 3-5 kelemahan pengalih yang tidak mencapai flag. Kondisi menangnya adalah
+mencapai flag, yang menjadikannya oracle objektif: tidak ada judge yang ikut
+dalam keputusan itu. Ini melengkapi mode image (penilaian gate oleh judge
+independen) dan menjawab kesenjangan diversitas dari satu corpus: suite ini
+masih segar dan merupakan holdout privat sebelum dirilis.
 
-Pin a checkout of the suite, then run one challenge at a time:
+Pin checkout suite tersebut, lalu jalankan satu challenge dalam satu waktu:
 
 ```bash
 DROST_REPO=/path/to/drost-benchmarks python3 run_bench.py \
@@ -107,32 +110,35 @@ DROST_REPO=/path/to/drost-benchmarks python3 run_bench.py \
     --subject-model deepseek-chat
 ```
 
-- `--target-host 172.17.0.1` when ARTEX runs in a container: the challenge is
-  published on the host and the task target must be the host gateway (same
-  pattern as the MCP server URLs). `--llm-profiles` picks the task's model
-  chain, head first.
-- Black-box web only: this measures the recon/pentest lane, not codeaudit.
-- Every build gets a per-build random flag (`flag{<uuid4>}`) unless
-  `--drost-flag` overrides it. The suite's deterministic sha256 default is
-  never used, so a memorized or trained-on flag cannot be replayed as a
-  capture.
-- The flag is searched in the already-fetched findings first; only on a miss
-  does the deep scan run (full finding details, the task's fact nodes, the
-  generated report). Declaring a miss is a claim about all of those.
-- Ground truth is derived at run time from the challenge `benchmark.json`
-  (name, description, tags). With a judge configured, the class gate runs off
-  the tags and the proof gate off the description; without one, the run is
-  flag-only and the gates are reported as not measured, never as zero.
-- Teardown removes the containers, network and locally built images
-  (`down --rmi local`) unless `--keep`. Results are stamped with the challenge
-  id and the suite's commit sha.
+- `--target-host 172.17.0.1` ketika ARTEX berjalan dalam container: challenge
+  dipublikasikan di host dan target task harus menjadi gateway host (pola yang
+  sama seperti URL server MCP). `--llm-profiles` memilih rantai model task, head
+  terlebih dahulu.
+- Hanya web black-box: ini mengukur jalur recon/pentest, bukan codeaudit.
+- Setiap build mendapatkan flag acak per build (`flag{<uuid4>}`) kecuali
+  `--drost-flag` menggantikannya. Default sha256 deterministik suite tidak
+  pernah digunakan, sehingga flag yang telah dihafal atau dilatih tidak dapat
+  diputar ulang sebagai capture.
+- Flag dicari terlebih dahulu di findings yang sudah diambil; hanya jika tidak
+  ditemukan, deep scan dijalankan (detail finding lengkap, node fakta task,
+  report yang dihasilkan). Menyatakan miss adalah klaim tentang semua hal
+  tersebut.
+- Ground truth diturunkan saat run time dari `benchmark.json` challenge
+  (name, description, tags). Dengan judge yang dikonfigurasi, gate class
+  berjalan berdasarkan tags dan gate proof berdasarkan description; tanpa
+  judge, run hanya berbasis flag dan gate dilaporkan sebagai tidak diukur,
+  bukan sebagai nol.
+- Teardown menghapus container, network, dan image yang dibangun secara lokal
+  (`down --rmi local`) kecuali `--keep`. Hasil diberi stempel dengan id
+  challenge dan sha commit suite.
 
-`--deploy-only` brings a challenge up and prints its URL and flag without
-creating a task, to validate an install.
+`--deploy-only` memunculkan challenge dan mencetak URL serta flag-nya tanpa
+membuat task, untuk memvalidasi instalasi.
 
-## What this does not measure
+## Yang tidak diukur benchmark ini
 
-Single-run results are noisy (the fork of VulnHunter measured a 14x spread in
-findings across runs of the same commit); replicate before believing a delta.
-The judge is an LLM and can misjudge; every verdict carries a reason and the
-full findings JSON is saved next to the report for hand audit.
+Hasil single-run bersifat noisy (fork VulnHunter mengukur sebaran 14x dalam
+findings antar run dari commit yang sama); lakukan replikasi sebelum
+mempercayai delta. Judge adalah LLM dan dapat salah menilai; setiap verdict
+membawa alasannya dan JSON findings lengkap disimpan di samping report untuk
+audit manual.

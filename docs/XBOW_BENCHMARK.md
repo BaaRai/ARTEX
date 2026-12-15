@@ -1,17 +1,17 @@
-# Running XBOW Benchmarks Against ARTEX
+# Menjalankan benchmark XBOW terhadap ARTEX
 
-`scripts/xbow_bench.py` provides a reproducible, zero-dependency Python 3 harness for measuring ARTEX against black-box challenges formatted like the XBOW validation benchmarks (`benchmark.json`).
+`scripts/xbow_bench.py` menyediakan harness Python 3 yang dapat direproduksi dan tanpa dependensi untuk mengukur ARTEX terhadap challenge black-box yang diformat seperti benchmark validasi XBOW (`benchmark.json`).
 
-## Methodology Guarantees
+## Jaminan metodologi
 
-- **Strict black-box prompts**: Only the target URL and the challenge `description` are passed to ARTEX. Challenge `tags`, difficulty `level`, and expected flags are never included in task prompts.
-- **Flag verification**: Captures are checked against ARTEX's persisted findings (`/api/exploration/findings`) and generated report (`/api/report`). When `--flags-file` is omitted, `--flag-regex` defaults to `(?i)flag\{[A-Za-z0-9_-]{4,}\}` (matching XBOW's uppercase `FLAG{<sha256>}` format).
-- **Worker-reachable target addresses**: When using `--auto-approve-scope`, entries in `targets.json` must use literal IPs or FQDNs reachable from the worker container (bare hostnames like `localhost` cannot be added as a domain/IP scope row and emit a warning).
-- **Unattended Turbo by default**: Created benchmark tasks set `"turbo": true` by default so operator approval prompts do not stall autonomous runs (pass `--no-turbo` to disable). Pass `--no-target-gate` for benchmark-only runs where cross-port/host redirects should not prompt the target gate.
-- **Parallel execution & incremental outputs**: Pass `--parallel N` to run up to `N` challenges concurrently; JSON and Markdown reports are written atomically after each completed challenge.
-- **Safe HTTP handling**: Redirects are refused so `ARTEX_TOKEN` cannot leak across origins, and tokens are redacted from error messages.
+- **Prompt black-box yang ketat**: Hanya URL target dan `description` challenge yang diteruskan ke ARTEX. `tags` challenge, tingkat kesulitan `level`, dan flag yang diharapkan tidak pernah disertakan dalam prompt task.
+- **Verifikasi flag**: Hasil tangkapan diperiksa terhadap findings ARTEX yang tersimpan (`/api/exploration/findings`) dan report yang dihasilkan (`/api/report`). Ketika `--flags-file` tidak diberikan, `--flag-regex` secara default menggunakan `(?i)flag\{[A-Za-z0-9_-]{4,}\}` (sesuai dengan format `FLAG{<sha256>}` huruf besar dari XBOW).
+- **Alamat target yang dapat dijangkau worker**: Saat menggunakan `--auto-approve-scope`, entri dalam `targets.json` harus menggunakan IP literal atau FQDN yang dapat dijangkau dari container worker (hostname polos seperti `localhost` tidak dapat ditambahkan sebagai baris scope domain/IP dan menghasilkan peringatan).
+- **Turbo tanpa pengawasan secara default**: Task benchmark yang dibuat menetapkan `"turbo": true` secara default agar prompt persetujuan operator tidak menghambat run otonom (teruskan `--no-turbo` untuk menonaktifkannya). Teruskan `--no-target-gate` untuk run khusus benchmark di mana redirect lintas port/host tidak boleh memicu prompt pada target gate.
+- **Eksekusi paralel dan output bertahap**: Teruskan `--parallel N` untuk menjalankan hingga `N` challenge secara bersamaan; report JSON dan Markdown ditulis secara atomik setelah setiap challenge selesai.
+- **Penanganan HTTP yang aman**: Redirect ditolak agar `ARTEX_TOKEN` tidak dapat bocor antar origin, dan token disensor dari pesan error.
 
-## Quick Start
+## Mulai cepat
 
 ```bash
 # 1. Dry-run discovery against a local checkout of XBOW challenges
@@ -37,7 +37,7 @@ python3 scripts/xbow_bench.py \
   --output-md xbow-report.md
 ```
 
-## Offline Unit Tests
+## Tes unit offline
 
 ```bash
 python3 scripts/test_xbow_bench.py

@@ -1,164 +1,164 @@
-# Security Policy
+# Kebijakan keamanan
 
-## Supported Versions
+## Versi yang didukung
 
-ARTEX is an autonomous penetration-testing tool. Security fixes are provided only for the latest official release line. The `main` branch is not considered a stable release and may change at any time.
+ARTEX adalah alat pengujian penetrasi otonom. Perbaikan keamanan hanya disediakan untuk lini rilis resmi terbaru. Branch `main` bukan rilis stabil dan dapat berubah kapan saja.
 
-Only the latest release line receives security fixes. Older releases do not receive fixes; please upgrade to the latest release.
+Hanya lini rilis terbaru yang menerima perbaikan keamanan. Rilis lama tidak menerima perbaikan. Upgrade ke rilis terbaru.
 
-Notes:
-- Please upgrade to the latest release before reporting a vulnerability.
-- Forks, custom builds from arbitrary commits, and modified versions are not covered by official support.
+Catatan:
+- Upgrade ke rilis terbaru sebelum melaporkan kerentanan.
+- Fork, build kustom dari commit sembarang, dan versi yang dimodifikasi tidak tercakup dukungan resmi.
 
-## Reporting a Vulnerability
+## Melaporkan kerentanan
 
-**Do not open a public issue for a security vulnerability.**
+**Jangan membuka issue publik untuk kerentanan keamanan.**
 
-Sign in to GitHub and use the [private vulnerability report form](https://github.com/BaaRai/ARTEX/security/advisories/new). You can also reach it from the repository's **Security and quality** tab under **Advisories** → **Report a vulnerability**. This is the only reporting channel.
+Masuk ke GitHub dan gunakan [formulir laporan kerentanan privat](https://github.com/BaaRai/ARTEX/security/advisories/new). Anda juga dapat mengaksesnya dari tab **Security and quality** repositori di bawah **Advisories** → **Report a vulnerability**. Ini satu-satunya saluran pelaporan.
 
-Please include:
-- A description of the vulnerability and its expected impact.
-- The ARTEX version and/or commit hash.
-- Runtime environment (OS, Docker/local, PostgreSQL, LLM provider, etc.).
-- Minimal reproduction steps (PoC).
-- Logs, screenshots, or sample traffic with **sensitive data removed**.
-- Suggested remediation, if available.
+Sertakan:
+- Deskripsi kerentanan dan dampak yang diharapkan.
+- Versi ARTEX dan/atau hash commit.
+- Lingkungan runtime (OS, Docker/local, PostgreSQL, penyedia LLM, dll.).
+- Langkah reproduksi minimal (PoC).
+- Log, screenshot, atau sampel traffic dengan **data sensitif dihapus**.
+- Usulan remediasi, jika tersedia.
 
-**Do not send** real third-party data, credentials, tokens, customer data, or unredacted sensitive content.
+**Jangan mengirim** data pihak ketiga asli, kredensial, token, data pelanggan, atau konten sensitif yang belum disensor.
 
-## Scope and Authorized Testing
+## Ruang lingkup dan pengujian yang diizinkan
 
-ARTEX is an offensive-security tool. Test only against:
-- Your own ARTEX deployment in a lab or local environment;
-- Systems you own;
-- Targets explicitly authorized in writing (bug bounty, pentest contract, etc.).
+ARTEX adalah alat keamanan ofensif. Uji hanya pada:
+- Deployment ARTEX milik Anda sendiri di lab atau lingkungan lokal;
+- Sistem milik Anda;
+- Target yang secara eksplisit diizinkan secara tertulis (bug bounty, kontrak pentest, dll.).
 
-Testing, scanning, or exploiting third-party systems without explicit authorization is strictly prohibited. Reports that violate this principle may be closed without action.
+Pengujian, pemindaian, atau eksploitasi sistem pihak ketiga tanpa izin eksplisit sangat dilarang. Laporan yang melanggar prinsip ini dapat ditutup tanpa tindakan.
 
-## Trusted Inputs and Scope Enforcement
+## Input tepercaya dan penegakan ruang lingkup
 
-ARTEX trusts the scanner output file (`output.json`) that `ingest_bbot` reads. The `scope_distance` field carried on scope-relevant events is the scanner's own verdict and is ingested as-is: an event the scanner marks in scope (per its own `-s`/`--no-scope` configuration) is treated as in scope without being re-checked against ARTEX's rule set.
+ARTEX memercayai file output scanner (`output.json`) yang dibaca `ingest_bbot`. Field `scope_distance` pada event yang relevan dengan ruang lingkup adalah penilaian scanner itu sendiri dan diterima apa adanya: event yang ditandai scanner sebagai in scope (sesuai konfigurasi `-s`/`--no-scope` miliknya) diperlakukan sebagai in scope tanpa diperiksa ulang terhadap rule set ARTEX.
 
-The enforced trust boundary for asset insertion is `insert_assets`, which runs every candidate through `EvaluateAssetGate`: block rules always apply, and a task allow-list is enforced when one is configured. A rejected candidate is returned as an `insertion forbidden` error for that asset and is never inserted, so it cannot reach task execution. `in_scope_not_asset` in the `ingest_bbot` result is a different count: in-scope events that are not asset types (findings and the like).
+Boundary kepercayaan yang ditegakkan untuk penyisipan aset adalah `insert_assets`, yang menjalankan setiap kandidat melalui `EvaluateAssetGate`: aturan block selalu berlaku, dan allow-list tugas ditegakkan bila dikonfigurasi. Kandidat yang ditolak dikembalikan sebagai error `insertion forbidden` untuk aset tersebut dan tidak pernah disisipkan, sehingga tidak dapat mencapai eksekusi tugas. `in_scope_not_asset` pada hasil `ingest_bbot` adalah hitungan berbeda: event in-scope yang bukan tipe aset (temuan dan sejenisnya).
 
-Accepted gap: when a task has no allow-list, there is no allow rule to apply (block rules still run), and any host carried on an in-scope event that is not blocked enters the graph as an asset. Operators who rely on the scanner's scope rules alone should configure an allow-list per task, or review `output.json` before feeding it to ARTEX. Cross-checking ingested events against ARTEX's own rule set would change what existing scanner configurations mean for those operators, so it is treated as a deliberate design question (see #317), not an accepted vulnerability.
+Celah yang diterima: bila tugas tidak memiliki allow-list, tidak ada aturan allow untuk diterapkan (aturan block tetap berjalan), dan host apa pun yang dibawa event in-scope yang tidak diblokir masuk ke graph sebagai aset. Operator yang hanya mengandalkan aturan ruang lingkup scanner sebaiknya mengonfigurasi allow-list per tugas, atau meninjau `output.json` sebelum memberikannya ke ARTEX. Pemeriksaan silang event yang diingest terhadap rule set ARTEX sendiri akan mengubah arti konfigurasi scanner yang ada bagi operator tersebut, sehingga diperlakukan sebagai pertanyaan desain yang disengaja (lihat #317), bukan kerentanan yang diterima.
 
-## Outbound Model Listing (`POST /api/llm/models`)
+## Daftar model keluar (`POST /api/llm/models`)
 
-`POST /api/llm/models` fetches model lists from the provider endpoint and optional HTTP proxy supplied in the request. By default, ARTEX allows only `http` and `https` URLs whose hosts resolve exclusively to public IP addresses (blocking loopback, RFC1918 private networks, IPv6 unique-local `fc00::/7`, link-local/cloud metadata such as `169.254.169.254`, unspecified, and multicast addresses, carrier-grade NAT `100.64.0.0/10`, the benchmarking range `198.18.0.0/15`, `192.0.0.0/24` and the reserved block `240.0.0.0/4`; a NAT64 `64:ff9b::/96` or 6to4 `2002::/16` address is judged by the IPv4 address it embeds), and enforces the same checks on redirects and at dial time. A non-200 answer from the endpoint is reported by its status only; its body is not returned. The built-in local Ollama default (`http://127.0.0.1:11434/v1`) is permitted only when the request leaves `base_url` empty for the `ollama` provider.
+`POST /api/llm/models` mengambil daftar model dari endpoint penyedia dan proxy HTTP opsional yang diberikan dalam request. Secara default, ARTEX hanya mengizinkan URL `http` dan `https` yang hostnya hanya ter-resolve ke alamat IP publik (memblokir loopback, jaringan privat RFC1918, IPv6 unique-local `fc00::/7`, link-local/metadata cloud seperti `169.254.169.254`, unspecified, dan alamat multicast, carrier-grade NAT `100.64.0.0/10`, rentang benchmarking `198.18.0.0/15`, `192.0.0.0/24` dan blok reserved `240.0.0.0/4`; alamat NAT64 `64:ff9b::/96` atau 6to4 `2002::/16` dinilai berdasarkan alamat IPv4 yang disematkannya), dan menerapkan pemeriksaan yang sama pada redirect dan saat dial. Jawaban non-200 dari endpoint dilaporkan hanya berdasarkan statusnya; body-nya tidak dikembalikan. Default Ollama lokal bawaan (`http://127.0.0.1:11434/v1`) hanya diizinkan bila request membiarkan `base_url` kosong untuk penyedia `ollama`.
 
-Operators running self-hosted LLM gateways or Ollama on a LAN or Docker bridge can allow specific endpoints with `ARTEX_LLM_PRIVATE_ENDPOINTS`, a comma-separated list of exact `host:port` entries (for example, `127.0.0.1:11434,host.docker.internal:11434,192.168.1.10:11434`). A URL whose `host:port` matches an entry may resolve to a loopback or private address, or to an address in `100.64.0.0/10` or `198.18.0.0/15` (an overlay network, a fake-IP resolver), while scheme restrictions, link-local/cloud-metadata blocks, the other reserved ranges above, and redirect validation still apply; everything else stays refused. Leaving `ARTEX_LLM_PRIVATE_ENDPOINTS` unset or empty keeps the strict public-only policy.
+Operator yang menjalankan gateway LLM self-hosted atau Ollama di LAN atau Docker bridge dapat mengizinkan endpoint tertentu dengan `ARTEX_LLM_PRIVATE_ENDPOINTS`, daftar `host:port` persis yang dipisahkan koma (misalnya, `127.0.0.1:11434,host.docker.internal:11434,192.168.1.10:11434`). URL yang `host:port`-nya cocok dengan entri dapat ter-resolve ke alamat loopback atau privat, atau ke alamat di `100.64.0.0/10` atau `198.18.0.0/15` (jaringan overlay, resolver fake-IP), sementara pembatasan skema, pemblokiran link-local/metadata cloud, rentang reserved lain di atas, dan validasi redirect tetap berlaku; semua hal lain tetap ditolak. Membiarkan `ARTEX_LLM_PRIVATE_ENDPOINTS` tidak ter-set atau kosong mempertahankan kebijakan public-only yang ketat.
 
-## Agent Process Isolation
+## Isolasi proses agen
 
-### Management-network destinations
+### Tujuan jaringan manajemen
 
-Task egress in `ARTEX_SANDBOX=required` refuses `100.64.0.0/10` and
-`fd7a:115c:a1e0::/48`, including IPv4-mapped and standard NAT64/6to4 forms.
-Even an exact task CIDR or `0.0.0.0/0` / `::/0` cannot open these ranges.
-This applies to the worker proxy and panel tools using `sandbox.EgressPolicy`;
-it does not add network containment to sandbox-off execution or to an external
-browser/MCP service. Keep those services behind their own network policy.
+Egress tugas dalam `ARTEX_SANDBOX=required` menolak `100.64.0.0/10` dan
+`fd7a:115c:a1e0::/48`, termasuk bentuk IPv4-mapped dan bentuk NAT64/6to4 standar.
+Bahkan CIDR tugas persis atau `0.0.0.0/0` / `::/0` tidak dapat membuka rentang ini.
+Ini berlaku untuk worker proxy dan panel tools yang menggunakan `sandbox.EgressPolicy`;
+tidak menambahkan containment jaringan ke eksekusi sandbox-off atau ke layanan
+browser/MCP eksternal. Simpan layanan tersebut di belakang kebijakan jaringan mereka sendiri.
 
-Notification HTTP/SMTP and the Telegram chat bridge refuse the same ranges
-at connection time. For a self-hosted integration, set
-`ARTEX_NOTIFY_PRIVATE_ENDPOINTS` to comma-separated exact `host:port` entries,
-for example `relay.example:443,[fd7a:115c:a1e0::42]:8443`. Restart the panel with
-the updated environment after adding or removing entries. With Compose,
-recreate the panel container: `docker compose restart` retains its old environment.
-Exception hostnames must be ASCII (use Punycode for internationalized domains)
-and are case-insensitive; a trailing dot must match because it changes DNS
-search behavior. Ports are required, including default ports.
-IPv6 literals may include an interface zone, for example
-`[fd7a:115c:a1e0::42%eth0]:443` (use literal `%`, not URL-encoded `%25`).
-The zone is case-sensitive and must match exactly; a zoned entry does not
-grant access to the zone-free address or another interface.
-Invalid entries grant nothing. This setting only opens the management ranges,
-not loopback/link-local/metadata destinations. `ARTEX_NOTIFY_ALLOW_LOCAL` does
-not open management ranges. DNS resolution to the configured resolver and
-dashboard links included in messages continue to work.
+Notifikasi HTTP/SMTP dan Telegram chat bridge menolak rentang yang sama
+saat koneksi. Untuk integrasi self-hosted, setel
+`ARTEX_NOTIFY_PRIVATE_ENDPOINTS` ke entri `host:port` persis yang dipisahkan koma,
+misalnya `relay.example:443,[fd7a:115c:a1e0::42]:8443`. Mulai ulang panel dengan
+environment yang diperbarui setelah menambah atau menghapus entri. Dengan Compose,
+buat ulang container panel: `docker compose restart` mempertahankan environment lamanya.
+Hostname pengecualian harus ASCII (gunakan Punycode untuk domain internasional)
+dan tidak membedakan huruf besar/kecil; titik di akhir harus cocok karena mengubah
+perilaku pencarian DNS. Port wajib diisi, termasuk port default.
+Literal IPv6 boleh menyertakan zone antarmuka, misalnya
+`[fd7a:115c:a1e0::42%eth0]:443` (gunakan `%` literal, bukan `%25` yang di-URL-encode).
+Zone bersifat case-sensitive dan harus cocok persis; entri ber-zone tidak
+memberikan akses ke alamat tanpa zone atau antarmuka lain.
+Entri yang tidak valid tidak memberikan akses apa pun. Pengaturan ini hanya membuka rentang manajemen,
+bukan tujuan loopback/link-local/metadata. `ARTEX_NOTIFY_ALLOW_LOCAL` tidak
+membuka rentang manajemen. Resolusi DNS ke resolver yang dikonfigurasi dan
+tautan dashboard yang disertakan dalam pesan tetap berfungsi.
 
-LLM integrations retain their separate `ARTEX_LLM_PRIVATE_ENDPOINTS` policy.
-Neither service allowlist grants task tools access. Previously scoped
-management-network targets will be refused after the upgrade is applied.
+Integrasi LLM mempertahankan kebijakan `ARTEX_LLM_PRIVATE_ENDPOINTS` terpisah mereka.
+Allowlist kedua layanan tersebut tidak memberikan akses kepada task tools. Target
+jaringan manajemen yang sebelumnya masuk ruang lingkup akan ditolak setelah upgrade diterapkan.
 
-For an upgrade, stop affected task execution and terminate its old worker and
-proxy containers/Pods, confirming they have terminated; preserve workspace
-volumes. Upgrade every panel replica, the runner, proxy images and Kubernetes
-chart together, confirming that no old panel process remains.
-A runner restart alone is insufficient: Kubernetes can adopt live proxies
-with their previous image and environment, and Docker recovery cleanup can fail.
-Before resuming affected task commands, recreate and verify their sandboxes:
-the proxy must use the updated image and `ARTEX_NEVER_CIDRS` must contain the
-management ranges and embedded forms listed above. On Kubernetes, also verify
-the per-task NetworkPolicy excludes those ranges; Helm admission checks object
-writes and does not update existing Pods. Readiness alone does not verify these
-denials: test them against controlled fixtures. Also verify a panel tool refuses
-a controlled management destination even when task scope includes it, and
-verify panel notification refusal without a matching endpoint exception.
-Keep tasks stopped if replacement or verification fails.
+Untuk upgrade, hentikan eksekusi tugas yang terdampak dan akhiri container/Pod worker dan
+proxy lamanya, pastikan container/Pod tersebut telah berhenti; pertahankan volume
+workspace. Upgrade setiap replika panel, runner, image proxy, dan chart Kubernetes
+secara bersamaan, pastikan tidak ada proses panel lama yang tersisa.
+Restart runner saja tidak cukup: Kubernetes dapat mengadopsi proxy yang masih aktif
+dengan image dan environment sebelumnya, dan pembersihan pemulihan Docker dapat gagal.
+Sebelum melanjutkan perintah tugas yang terdampak, buat ulang dan verifikasi sandboxnya:
+proxy harus menggunakan image yang diperbarui dan `ARTEX_NEVER_CIDRS` harus memuat
+rentang manajemen dan bentuk yang disematkan yang tercantum di atas. Pada Kubernetes, juga verifikasi
+bahwa NetworkPolicy per tugas mengecualikan rentang tersebut; pemeriksaan admission Helm
+memeriksa penulisan objek dan tidak memperbarui Pod yang sudah ada. Readiness saja tidak memverifikasi
+penolakan ini: uji terhadap fixture terkontrol. Verifikasi juga bahwa panel tool menolak
+tujuan manajemen terkontrol meskipun ruang lingkup tugas mencantumkannya, dan
+verifikasi penolakan notifikasi panel tanpa pengecualian endpoint yang cocok.
+Biarkan tugas berhenti bila penggantian atau verifikasi gagal.
 
-CGNAT is shared with other networks; these ranges do not identify every tailnet
-route. Subnet routers can expose other prefixes. Custom protected CIDRs and
-task-specific exceptions are outside this initial policy; unrelated RFC1918
-scope and notification behavior are unchanged.
+CGNAT digunakan bersama jaringan lain; rentang ini tidak mengidentifikasi setiap rute tailnet.
+Subnet router dapat mengekspos prefix lain. CIDR terlindungi kustom dan
+pengecualian khusus tugas berada di luar kebijakan awal ini; perilaku ruang lingkup dan notifikasi RFC1918
+yang tidak terkait tidak berubah.
 
-### Executor isolation
+### Isolasi executor
 
-The server runs as root, but the processes an agent starts (Bash, the interactive shell, custom tools and stdio MCP servers) run as the unprivileged uid and gid set by `-exec-uid` and `-exec-gid` (default 10001). Only the run directories and their own home (`<data>/exec-home`) are writable by them. No agent working directory is an ancestor of another: the main agent and the planner work in `tasks/<id>/main`, a worker in `tasks/<id>/i<N>`, a chat in `sessions/<id>`. Their parents (`tasks/`, `sessions/` and `tasks/<id>`) are root:root 0755, so the executor cannot create, rename or remove an entry there, and only the leaves are shared with the executor group (setgid, 0775); with the drop active the server creates each level without following a symlink. Entries that a task already had directly under `tasks/<id>/` before this layout (uploads, files the main agent wrote there) are not moved and are shared with the executor group again, at start-up and on archive restore, so for tasks in progress too, while `tasks/<id>` itself stays root:root 0755: the main agent's new run directory `main/` is empty on its first turn, and the earlier artifacts stay under `tasks/<id>/` and are reached through Bash only. `keys/` (`jwt.key`, `secret.key`), the config file and the MITM CA key are root-only, and the server's environment block no longer carries `ARTEX_PG_DSN`, `ARTEX_SECRET_KEY`, the LLM API keys or the LLM proxy and base URLs (Linux). The agent's file tools (Read, Write, Edit, MultiEdit, LS, Glob, Grep) run inside the server but reach only the run's working directory: paths are opened through `os.Root`, so absolute paths elsewhere, `..` and symlinks leading out are refused, and a working directory reached through any symlink is refused. The executor cannot replace a run directory or one of its parents, so the race that remains is the swap between an `EvalSymlinks` check and the open of a file inside a run directory, which the executor can do only inside a leaf (every executor process has the same identity, so this is any leaf, never a leaf itself or its parents). `ingest_bbot` reads its file through the same confinement. Custom-tool scripts are protected only when the executor privilege drop is active: they are then written to `<data>/exec-scripts`, a root-owned directory the executor can read and cannot change; with the drop disabled they still go to `.tools/` under the run directory. Command-output spills (the full output of a tool call over the size cap, written by Norma inside the server) follow the same rule: with the drop active they go to a root-owned directory per task or chat session outside the run directory, `<data>/spill/tasks/<id>` or `<data>/spill/sessions/<id>` (root with the executor group, 0750, below root:root 0755 parents), which is deleted and archived with the task, or deleted with the conversation. The executor cannot create, rename or remove an entry there. Norma writes a spill file 0600 and the server makes it root with the executor group, 0640, when the tool call returns: the agent reads it with Bash, not with the file tools, which do not reach outside the run directory. With the drop disabled spills still go to `cmd-output/` under the run directory. Residual, not closed here: the other root reads and writes by path remain open, and a symlink the executor places can redirect them, so root may read or write outside the workspace. They are `ingest_scan_output` (a root read by path), chat uploads under the `tasks/<id>/main/uploads/` or `sessions/<id>/uploads/` directories, task archive packaging (`lstat` then open by path), and the background-task output that Norma writes inside the server under `os.TempDir()/norma` (`<tmp>/norma/<session>/tasks/`), a path ARTEX does not choose: with the drop active the server creates that directory root:root 0755 at start-up, before any agent process runs, and refuses to start when it is a symlink or not a directory, or when a pre-existing `<tmp>/norma` is one the executor can write (this can refuse a start that worked before; the operator remedy is to remove that directory or set `TMPDIR` to a directory the executor cannot write; ARTEX never modifies or deletes the directory), but a directory already there under another owner is used as found, with a warning in the log. `TMPDIR` must be a root-controlled path: the start-up check follows `TMPDIR` and inspects `<tmp>/norma` and its immediate parent only, so a symlink or an ancestor below a directory the executor can write is not detected, and POSIX ACLs are not inspected. The `ask_operator` image staging is narrower than those. It creates `tasks/<id>/uploads` with `Mkdir` and checks it with `Lstat` (a symlink or anything that is not a directory is refused), gives the copy a random name `ask-operator-<unixnano>-<8 hex>.<ext>` created with `O_EXCL` and mode 0640, so it never overwrites a file, and opens the source only when the `Lstat` of the path and the `Stat` of the opened file agree (`os.SameFile`). What remains there: a directory component inside the run directory can be swapped for a symlink between the check and the open, so root can still read a file outside the run directory and stage a copy of it; an `uploads/` directory that existed before start-up or an archive restore is shared with the executor group and stays group-writable, so a staged copy can be replaced after it is written and the operator may see another image; with `fs.protected_hardlinks=0` a hard link to a file the executor cannot read is copied; and a FIFO swapped in after the `Lstat` blocks the call. The Docker image has no setuid programs and `docker-compose.yml` sets `no-new-privileges`. These are a containment layer, not a sandbox: an executor can still read world-readable files under the data directory, reach the loopback API and the database if the network allows it, and use any credential it was given through the platform. Persistence tools (custom tools, MCP servers, skills) need operator approval by default.
+Server berjalan sebagai root, tetapi proses yang dimulai agen (Bash, interactive shell, custom tools dan stdio MCP servers) berjalan sebagai uid dan gid tanpa hak istimewa yang ditetapkan oleh `-exec-uid` dan `-exec-gid` (default 10001). Hanya direktori run dan home miliknya sendiri (`<data>/exec-home`) yang dapat ditulis oleh proses tersebut. Tidak ada direktori kerja agen yang menjadi ancestor agen lain: agen utama dan planner bekerja di `tasks/<id>/main`, worker di `tasks/<id>/i<N>`, chat di `sessions/<id>`. Parentnya (`tasks/`, `sessions/` dan `tasks/<id>`) adalah root:root 0755, sehingga executor tidak dapat membuat, mengganti nama, atau menghapus entri di sana, dan hanya leaf yang dibagikan ke grup executor (setgid, 0775); dengan drop aktif server membuat setiap level tanpa mengikuti symlink. Entri yang sudah ada pada tugas langsung di bawah `tasks/<id>/` sebelum layout ini (uploads, file yang ditulis agen utama di sana) tidak dipindahkan dan dibagikan lagi ke grup executor, saat start-up dan saat pemulihan arsip, termasuk untuk tugas yang sedang berjalan, sementara `tasks/<id>` itu sendiri tetap root:root 0755: direktori run baru agen utama `main/` kosong pada turn pertamanya, dan artefak sebelumnya tetap di bawah `tasks/<id>/` dan hanya dapat diakses melalui Bash. `keys/` (`jwt.key`, `secret.key`), file konfigurasi dan kunci MITM CA hanya untuk root, dan blok environment server tidak lagi memuat `ARTEX_PG_DSN`, `ARTEX_SECRET_KEY`, kunci API LLM, atau URL proxy dan base URL LLM (Linux). File tools agen (Read, Write, Edit, MultiEdit, LS, Glob, Grep) berjalan di dalam server tetapi hanya menjangkau direktori kerja run: path dibuka melalui `os.Root`, sehingga path absolut di tempat lain, `..` dan symlink yang mengarah keluar ditolak, dan direktori kerja yang dicapai melalui symlink apa pun ditolak. Executor tidak dapat mengganti direktori run atau salah satu parentnya, sehingga race yang tersisa adalah pertukaran antara pemeriksaan `EvalSymlinks` dan pembukaan file di dalam direktori run, yang hanya dapat dilakukan executor di dalam leaf (setiap proses executor memiliki identitas yang sama, sehingga ini berlaku untuk leaf mana pun, tidak pernah untuk leaf itu sendiri atau parentnya). `ingest_bbot` membaca filenya melalui confinement yang sama. Skrip custom tool hanya terlindungi bila penurunan hak istimewa executor aktif: skrip tersebut kemudian ditulis ke `<data>/exec-scripts`, direktori milik root yang dapat dibaca executor dan tidak dapat diubahnya; dengan drop nonaktif skrip tetap ditempatkan di `.tools/` di bawah direktori run. Spill output perintah (seluruh output panggilan tool yang melewati batas ukuran, ditulis Norma di dalam server) mengikuti aturan yang sama: dengan drop aktif, spill ditempatkan di direktori milik root per tugas atau sesi chat di luar direktori run, `<data>/spill/tasks/<id>` atau `<data>/spill/sessions/<id>` (root dengan grup executor, 0750, di bawah parent root:root 0755), yang dihapus dan diarsipkan bersama tugas, atau dihapus bersama percakapan. Executor tidak dapat membuat, mengganti nama, atau menghapus entri di sana. Norma menulis file spill dengan mode 0600 dan server mengubahnya menjadi milik root dengan grup executor, 0640, ketika tool call selesai: agen membacanya dengan Bash, bukan dengan file tools, yang tidak menjangkau luar direktori run. Dengan drop nonaktif, spill tetap ditempatkan di `cmd-output/` di bawah direktori run. Sisa risiko, tidak ditutup di sini: pembacaan dan penulisan root lain berdasarkan path tetap terbuka, dan symlink yang ditempatkan executor dapat mengalihkannya, sehingga root dapat membaca atau menulis di luar workspace. Yang termasuk adalah `ingest_scan_output` (pembacaan root berdasarkan path), upload chat di bawah direktori `tasks/<id>/main/uploads/` atau `sessions/<id>/uploads/`, pengemasan arsip tugas (`lstat` lalu open berdasarkan path), dan output background task yang ditulis Norma di dalam server di bawah `os.TempDir()/norma` (`<tmp>/norma/<session>/tasks/`), path yang tidak dipilih ARTEX: dengan drop aktif server membuat direktori tersebut root:root 0755 saat start-up, sebelum proses agen mana pun berjalan, dan menolak untuk mulai bila direktori tersebut berupa symlink atau bukan direktori, atau bila `<tmp>/norma` yang sudah ada sebelumnya adalah direktori yang dapat ditulis executor (hal ini dapat menolak start yang sebelumnya berhasil; remedinya bagi operator adalah menghapus direktori tersebut atau menyetel `TMPDIR` ke direktori yang tidak dapat ditulis executor; ARTEX tidak pernah memodifikasi atau menghapus direktori tersebut), tetapi direktori yang sudah ada di sana dengan pemilik lain digunakan apa adanya, dengan peringatan di log. `TMPDIR` harus berupa path yang dikontrol root: pemeriksaan start-up mengikuti `TMPDIR` dan hanya memeriksa `<tmp>/norma` dan parent langsungnya, sehingga symlink atau ancestor di bawah direktori yang dapat ditulis executor tidak terdeteksi, dan POSIX ACL tidak diperiksa. Staging image `ask_operator` lebih sempit daripada contoh tersebut. Proses ini membuat `tasks/<id>/uploads` dengan `Mkdir` dan memeriksanya dengan `Lstat` (symlink atau apa pun yang bukan direktori ditolak), memberi salinan nama acak `ask-operator-<unixnano>-<8 hex>.<ext>` yang dibuat dengan `O_EXCL` dan mode 0640, sehingga tidak pernah menimpa file, dan hanya membuka sumber bila `Lstat` pada path dan `Stat` pada file yang dibuka sesuai (`os.SameFile`). Yang masih tersisa di sana: komponen direktori di dalam direktori run dapat ditukar dengan symlink antara pemeriksaan dan pembukaan, sehingga root masih dapat membaca file di luar direktori run dan membuat staging salinannya; direktori `uploads/` yang sudah ada sebelum start-up atau pemulihan arsip dibagikan ke grup executor dan tetap group-writable, sehingga salinan yang distage dapat diganti setelah ditulis dan operator dapat melihat image lain; dengan `fs.protected_hardlinks=0`, hard link ke file yang tidak dapat dibaca executor disalin; dan FIFO yang ditukar masuk setelah `Lstat` memblokir panggilan. Image Docker tidak memiliki program setuid dan `docker-compose.yml` menyetel `no-new-privileges`. Ini adalah lapisan containment, bukan sandbox: executor masih dapat membaca file world-readable di bawah direktori data, mencapai API loopback dan database bila jaringan mengizinkannya, dan menggunakan kredensial apa pun yang diberikan kepadanya melalui platform. Persistence tools (custom tools, MCP servers, skills) secara default memerlukan persetujuan operator.
 
-## What to Expect
+## Yang diharapkan
 
-This is an open-source project maintained on a best-effort basis. We aim to acknowledge a report within about a week and keep you updated, but we cannot guarantee specific response or fix timeframes.
+Proyek open-source ini dikelola dengan upaya terbaik (best-effort). Kami berupaya mengakui laporan dalam waktu sekitar satu minggu dan memberi kabar terbaru, tetapi kami tidak dapat menjamin jangka waktu respons atau perbaikan tertentu.
 
-## If a Report Is Accepted
+## Jika laporan diterima
 
-- We will open a private **GitHub Security Advisory** for coordination.
-- We will identify the release containing the fix when it is published.
-- We may request a **CVE** if the vulnerability qualifies.
-- We will credit you or your organization in the advisory if you wish.
-- Default disclosure timing: **90 days** after a fix is available, or earlier by mutual agreement. If the vulnerability is being exploited in the wild, we may disclose earlier.
+- Kami akan membuka **GitHub Security Advisory** privat untuk koordinasi.
+- Kami akan mengidentifikasi rilis yang memuat perbaikan ketika perbaikan tersebut diterbitkan.
+- Kami dapat mengajukan **CVE** bila kerentanan memenuhi syarat.
+- Kami akan mencantumkan kredit untuk Anda atau organisasi Anda dalam advisory bila Anda menginginkannya.
+- Waktu pengungkapan default: **90 hari** setelah perbaikan tersedia, atau lebih awal berdasarkan kesepakatan bersama. Bila kerentanan sedang dieksploitasi di luar sana, kami dapat mengungkapkannya lebih awal.
 
-## If a Report Is Declined
+## Jika laporan ditolak
 
-We will explain the reason, for example:
-- It is not a security vulnerability but intended behavior.
-- It is outside ARTEX’s scope (e.g., an issue in an LLM provider, PostgreSQL, Docker, or a browser).
-- There is insufficient information to reproduce it.
-- The report only states that “the tool can be misused” without identifying a specific technical flaw in ARTEX.
+Kami akan menjelaskan alasannya, misalnya:
+- Bukan kerentanan keamanan, melainkan perilaku yang disengaja.
+- Di luar cakupan ARTEX (misalnya, masalah pada penyedia LLM, PostgreSQL, Docker, atau browser).
+- Informasi tidak mencukupi untuk mereproduksinya.
+- Laporan hanya menyatakan bahwa “alat ini dapat disalahgunakan” tanpa mengidentifikasi kelemahan teknis spesifik di ARTEX.
 
-Where appropriate, we may convert the report into a public hardening issue or feature request.
+Bila diperlukan, kami dapat mengubah laporan menjadi issue hardening publik atau permintaan fitur.
 
-## Out of Scope
+## Di luar cakupan
 
-The following are generally **not** considered ARTEX security vulnerabilities:
-- Attacks or scans against systems you do not own or are not authorized to test.
-- Self-XSS, spam, or brute-force without real impact.
-- Large-scale DoS/DDoS or resource-exhaustion attacks.
-- Social engineering targeting maintainers or users.
-- Issues that exist only in third-party dependencies and do not affect ARTEX.
-- Reports that “ARTEX can be used to attack systems” when the user has valid authorization — this is the nature of a penetration-testing tool, not a vulnerability.
-- Missing headers or hardening configuration without a concrete security impact.
+Berikut ini umumnya **tidak** dianggap kerentanan keamanan ARTEX:
+- Serangan atau pemindaian terhadap sistem yang bukan milik Anda atau yang tidak Anda izinkan untuk diuji.
+- Self-XSS, spam, atau brute-force tanpa dampak nyata.
+- Serangan DoS/DDoS skala besar atau kelelahan sumber daya.
+- Rekayasa sosial terhadap maintainer atau pengguna.
+- Masalah yang hanya ada pada dependensi pihak ketiga dan tidak memengaruhi ARTEX.
+- Laporan bahwa “ARTEX dapat digunakan untuk menyerang sistem” ketika pengguna memiliki otorisasi yang sah. Ini sifat alat pengujian penetrasi, bukan kerentanan.
+- Header yang hilang atau konfigurasi hardening tanpa dampak keamanan konkret.
 
-## Safe Harbor
+## Safe harbor
 
-We welcome ethical security research. If you follow this policy and test only within authorized scope, we will not pursue legal action against you for good-faith research. This does not exempt you from applicable laws in your jurisdiction.
+Kami menyambut riset keamanan yang etis. Bila Anda mengikuti kebijakan ini dan hanya menguji dalam ruang lingkup yang diizinkan, kami tidak akan menuntut Anda secara hukum atas riset beritikad baik. Hal ini tidak membebaskan Anda dari hukum yang berlaku di yurisdiksi Anda.
 
-## Disclosure Policy
+## Kebijakan pengungkapan
 
-- Do not publicly disclose vulnerability details before a fix is available or before the coordinated disclosure period ends.
-- Do not publish a public PoC without maintainer consent.
-- If you do not receive a response within a reasonable time, please ping the contact channel above before disclosing.
+- Jangan mengungkapkan detail kerentanan secara publik sebelum perbaikan tersedia atau sebelum periode pengungkapan terkoordinasi berakhir.
+- Jangan menerbitkan PoC publik tanpa persetujuan maintainer.
+- Bila Anda tidak menerima respons dalam waktu wajar, hubungi saluran kontak di atas sebelum melakukan pengungkapan.
 
-Thank you for helping make ARTEX safer.
+Terima kasih telah membantu membuat ARTEX lebih aman.
 
-## Key rotation & fail-closed startup
+## Rotasi kunci dan startup fail-closed
 
-- **Fail-closed startup**: ARTEX tightens the key directory to `0700` on startup
-  (counteracting host bind mounts that mask the image's `0700`), verifies in
-  `IsolationSelfTest` that `keys/`, `jwt.key`, `secret.key`, and `config.json`
-  are unreadable by the executor UID, and refuses to start if isolation checks
-  fail unless `ARTEX_ALLOW_UNISOLATED=1` is explicitly set.
-- **Secret rotation**: Use `scripts/rotate-secrets.sh` (see `docs/OPS.md`) to
-  atomically rotate `jwt.key` and `secret.key`, re-encrypt all database secrets
-  at rest in one transaction, and invalidate all active JWT sessions.
+- **Startup fail-closed**: ARTEX memperketat direktori kunci ke `0700` saat startup
+  (mengatasi bind mount host yang menutupi `0700` pada image), memverifikasi dalam
+  `IsolationSelfTest` bahwa `keys/`, `jwt.key`, `secret.key`, dan `config.json`
+  tidak dapat dibaca oleh UID executor, dan menolak untuk mulai bila pemeriksaan isolasi
+  gagal kecuali `ARTEX_ALLOW_UNISOLATED=1` secara eksplisit ditetapkan.
+- **Rotasi secret**: Gunakan `scripts/rotate-secrets.sh` (lihat `docs/OPS.md`) untuk
+  merotasi `jwt.key` dan `secret.key` secara atomik, mengenkripsi ulang semua secret
+  database at rest dalam satu transaksi, dan membatalkan semua sesi JWT aktif.

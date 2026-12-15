@@ -1,106 +1,122 @@
-# Dreamer: background consolidation with candidate write-back
+# Dreamer: konsolidasi background dengan write-back kandidat
 
-Depends on the candidate storage/API/display in #1255. A separate UI change adds
-the per-task switch. This layer is off by default and exposes authenticated
-`GET`/`PUT /api/tasks/{id}/dreamer/settings`. GET returns a decimal string
-revision. PUT requires the revision read by the client, for example
-`{"enabled":true,"revision":"0"}`. A conflicting change returns HTTP 409.
-A retry that already matches the saved setting leaves it unchanged.
+Bergantung pada penyimpanan/API/tampilan kandidat di #1255. Perubahan UI
+terpisah menambahkan switch per task. Lapisan ini nonaktif secara default dan
+mengekspos `GET`/`PUT /api/tasks/{id}/dreamer/settings` yang terotentikasi. GET
+mengembalikan revision sebagai string desimal. PUT memerlukan revision yang
+dibaca client, misalnya `{"enabled":true,"revision":"0"}`. Perubahan yang
+konflik mengembalikan HTTP 409. Retry yang sudah sesuai dengan setting
+tersimpan membiarkannya tidak berubah.
 
-The service reads existing task records and writes `task_dreamer_batches`, its
-own processed-record and usage rows, and — for each candidate of a newly
-stored batch — one write-back node in the task's exploration graph. Candidate
-batches are for review and stay out of planner context and task-tool input.
-The model request has no tools. Dreamer automatically adds unverified facts
-or open intents to the task without per-candidate approval. These can affect
-later steps. Disabling Dreamer stops new additions and leaves existing
-candidates, facts and intents in place.
+Service membaca record task yang ada dan menulis `task_dreamer_batches`, baris
+processed-record dan usage miliknya sendiri, dan, untuk setiap kandidat dari
+batch yang baru disimpan, satu node write-back di exploration graph milik task.
+Batch kandidat hanya untuk review dan tetap di luar planner context dan input
+task-tool. Request model tidak memiliki tool. Dreamer secara otomatis
+menambahkan fakta yang belum terverifikasi atau intent terbuka ke task tanpa
+persetujuan per kandidat. Ini dapat memengaruhi langkah berikutnya.
+Menonaktifkan Dreamer menghentikan penambahan baru dan membiarkan kandidat,
+fakta, dan intent yang sudah ada tetap di tempatnya.
 
-## Processing and limits
+## Pemrosesan dan batas
 
-- One sequential worker per server, checking once a minute. Only started, running,
-  unpaused, unqueued tasks qualify; settling/deleting tasks do not qualify.
-- A PostgreSQL lease prevents two servers from processing the same task together.
-  Each task waits at least five minutes between attempts, with at most 48 attempts
-  per database day. Restarting or toggling the switch does not reset this budget.
-- A pass reads up to 20 unprocessed eligible activity records, plus up to four
-  recent facts. Source reads and excerpts are bounded. Thinking/usage records and
-  Dreamer output are excluded before window selection and budget charging.
-  Processed IDs are retained so a lower ID committed late is still read. This is incremental coverage, not a guarantee that
-  all historical records have already been processed.
-- Stored task credentials and common credential patterns are removed before the
-  model sees data. Excerpts use the existing safe-text projection, including code
-  omission. Fact confidence, source and provenance qualifiers remain separate
-  from the truncated summary. A credential-read failure makes the pass fail closed.
-- Use the current stored task profile, or the stored global profile when the
-  task has none. Environment-only model configuration is not used by this prototype. The guarded model client retains the existing destination policy.
-  There is no automatic model failover, task pause or task-budget mutation.
-- One completion per pass without provider retries, a two-minute deadline and a 4096-token output request.
-  Usage, including rejected completions, is recorded in the separate Dreamer
-  ledger. Operator/model failures leave records unconsumed and existing candidates intact.
+- Satu sequential worker per server, memeriksa sekali per menit. Hanya task
+  yang berstatus started, running, unpaused, dan unqueued yang memenuhi
+  syarat; task yang settling/deleting tidak memenuhi syarat.
+- Lease PostgreSQL mencegah dua server memproses task yang sama secara
+  bersamaan. Setiap task menunggu minimal lima menit antar percobaan, dengan
+  maksimal 48 percobaan per hari database. Restart atau mengalihkan switch
+  tidak mereset budget ini.
+- Satu pass membaca hingga 20 record aktivitas eligible yang belum diproses,
+  plus hingga empat fakta terbaru. Pembacaan source dan excerpt dibatasi.
+  Record thinking/usage dan output Dreamer dikeluarkan sebelum window
+  selection dan charging budget. ID yang sudah diproses dipertahankan agar ID
+  lebih rendah yang commit terlambat tetap dibaca. Ini adalah cakupan
+  inkremental, bukan jaminan bahwa semua record historis sudah diproses.
+- Kredensial task yang tersimpan dan pola kredensial umum dihapus sebelum
+  model melihat data. Excerpt menggunakan proyeksi safe-text yang sudah ada,
+  termasuk penghilangan kode. Kualifikator confidence, source, dan provenance
+  fakta tetap terpisah dari ringkasan yang terpotong. Kegagalan membaca
+  kredensial membuat pass fail closed.
+- Gunakan profil task tersimpan saat ini, atau profil global tersimpan ketika
+  task tidak memilikinya. Konfigurasi model yang hanya berasal dari
+  environment tidak dipakai oleh prototipe ini. Guarded model client
+  mempertahankan destination policy yang sudah ada. Tidak ada failover model
+  otomatis, pause task, atau mutasi budget task.
+- Satu completion per pass tanpa retry provider, dengan deadline dua menit
+  dan request output 4096-token. Usage, termasuk completion yang ditolak,
+  dicatat di ledger Dreamer terpisah. Kegagalan operator/model membiarkan
+  record tidak terkonsumsi dan kandidat yang sudah ada tetap utuh.
 
-## Cancellation and publication
+## Pembatalan dan publikasi
 
-The pass inherits the existing task execution context solely for cancellation;
-it does not start task execution. Pausing/stopping a task or shutting down the
-server cancels it. Disabling Dreamer invalidates its lease generation. Changes to
-the selected model are checked during the call and before publication.
+Pass mewarisi konteks eksekusi task yang sudah ada hanya untuk pembatalan;
+pass ini tidak memulai eksekusi task. Pause/stop pada task atau shutdown
+server membatalkannya. Menonaktifkan Dreamer membatalkan generasi lease-nya.
+Perubahan model yang dipilih diperiksa selama call dan sebelum publication.
 
-The final transaction locks the task and Dreamer state, verifies the live lease,
-enabled generation and task status, locks and rechecks the selected model profile, then stores the candidate batch,
-promotes each of its candidates into the task graph and marks its input records consumed together. A stale/late response cannot overwrite newer data or skip
-history. Failed passes retry on the normal cadence, subject to the daily limit.
+Transaksi final mengunci task dan state Dreamer, memverifikasi lease yang
+aktif, generasi enabled, dan status task, mengunci dan memeriksa ulang profil
+model yang dipilih, lalu menyimpan batch kandidat, mempromosikan setiap
+kandidatnya ke graph task, dan menandai record inputnya terkonsumsi secara
+bersamaan. Respons stale/late tidak dapat menimpa data yang lebih baru atau
+melewati history. Pass yang gagal diulang pada cadence normal, dengan tunduk
+pada batas harian.
 
-The source snapshots remain display artifacts even if original records are later
-edited or deleted. The first stored result for an input hash remains immutable.
+Snapshot source tetap menjadi artifact tampilan meskipun record asli kemudian
+diedit atau dihapus. Hasil tersimpan pertama untuk input hash tetap immutable.
 
-## Archive and restore
+## Arsip dan restore
 
-The archive includes settings, token counts, processed activity IDs and
-candidate batches. Restore rejects incomplete groups and accepts legacy
-archives that predate these tables. Active leases stay out of the package.
-Usage received after compaction is stored in the archive metadata and
-added to the saved counts on restore. An uncertain commit cannot be charged
-again through this path.
+Arsip mencakup settings, jumlah token, ID aktivitas yang diproses, dan batch
+kandidat. Restore menolak grup yang tidak lengkap dan menerima arsip lama
+yang mendahului tabel-tabel ini. Lease aktif tidak dimasukkan ke paket.
+Usage yang diterima setelah compaction disimpan di metadata arsip dan
+ditambahkan ke jumlah tersimpan saat restore. Commit yang tidak pasti tidak
+dapat dibebankan lagi melalui jalur ini.
 
-## Candidate write-back
+## Write-back kandidat
 
-Each candidate of a newly stored batch is promoted into the task's exploration
-graph in the same publication transaction. The choice is made when the lead is
-produced, from the candidate's own kind:
+Setiap kandidat dari batch yang baru disimpan dipromosikan ke exploration
+graph task dalam transaksi publication yang sama. Pilihan dibuat saat lead
+dihasilkan, berdasarkan kind kandidat itu sendiri:
 
-| Candidate kind | Write-back |
+| Jenis kandidat | Write-back |
 | --- | --- |
-| `candidate_fact` | fact node (`confirmed`), carrying its evidence quotes |
-| `relation` | fact node carrying `relation`, `from_fact_id` and `to_fact_id` |
-| `advice` | open intent node |
+| `candidate_fact` | node fakta (`confirmed`), membawa kutipan evidence-nya |
+| `relation` | node fakta yang membawa `relation`, `from_fact_id`, dan `to_fact_id` |
+| `advice` | node intent terbuka |
 
-Nodes carry `origin: dreamer` and priority 5, mirroring the `record_fact` and
-`add_intent` contracts. Facts are stored `inferred`/`inference`/`unverified`:
-a recovered candidate proves what was recorded, not that a claim is true.
-Intents trace to the task's origin fact via `derived_from`, like planner-created
-top-level intents.
+Node membawa `origin: dreamer` dan priority 5, mengikuti kontrak
+`record_fact` dan `add_intent`. Fakta disimpan sebagai
+`inferred`/`inference`/`unverified`: kandidat yang dipulihkan membuktikan apa
+yang direkam, bukan bahwa suatu klaim benar. Intent melacak kembali ke origin
+fact task melalui `derived_from`, seperti intent top-level yang dibuat
+planner.
 
-Write-back happens only when the batch row was newly inserted, so a repeated
-input window cannot duplicate nodes; a write-back failure rolls back the batch,
-the nodes and the cursor together. Written-back nodes are ordinary graph nodes:
-they appear in `graph_overview` and `list_facts` like any other fact or intent,
-while the candidate batches remain display artifacts. The per-task Dreamer
-switch remains the only gate.
+Write-back hanya terjadi ketika baris batch baru saja di-insert, sehingga
+window input yang berulang tidak dapat menduplikasi node; kegagalan
+write-back menyebabkan batch, node, dan cursor di-rollback bersamaan. Node hasil
+write-back adalah node graph biasa: mereka muncul di `graph_overview` dan
+`list_facts` seperti fakta atau intent lain, sementara batch kandidat tetap
+menjadi artifact tampilan. Hanya switch Dreamer per task yang menjadi gate.
 
-## Validation
+## Validasi
 
-Tests use synthetic reports and a fake provider. They cover default-off behavior,
-inactive-task skips, competing leases, the daily budget, publication, out-of-order activity commits, model fencing, cancellable database reads,
-credential/thinking exclusion, provider failure, disable/re-enable, task-context
-cancellation and model changes during a call. The write-back regressions check
-that a published batch promotes one node per candidate — confirmed facts for
-recovered observations and links, an open intent for a gap note tracing to the
-origin fact — that a repeated input window cannot duplicate nodes and that an
-invalid write-back is rejected before anything is stored. The display layer
-separately checks that neither `graph_overview` nor `list_facts` reads the
-candidate batches.
+Tes menggunakan laporan sintetik dan fake provider. Tes mencakup perilaku
+default-off, melewatkan task tidak aktif, lease yang bersaing, budget harian,
+publication, commit aktivitas out-of-order, model fencing, pembacaan database
+yang dapat dibatalkan, pengecualian kredensial/thinking, kegagalan provider,
+disable/re-enable, pembatalan konteks task, dan perubahan model selama call.
+Regresi write-back memeriksa bahwa batch yang dipublikasikan mempromosikan
+satu node per kandidat, fakta confirmed untuk observasi dan link yang
+dipulihkan, intent terbuka untuk catatan gap yang melacak ke origin fact,
+bahwa window input yang berulang tidak dapat menduplikasi node dan bahwa
+write-back yang tidak valid ditolak sebelum ada yang disimpan. Lapisan
+tampilan secara terpisah memeriksa bahwa baik `graph_overview` maupun
+`list_facts` tidak membaca batch kandidat.
 
-These checks establish storage and lifecycle contracts, not model quality or any
-effect on autonomous planning. The guarded production client is exercised against a loopback HTTP fixture;
-no live targets or external provider calls are required.
+Pemeriksaan ini menetapkan kontrak storage dan lifecycle, bukan kualitas
+model atau efek apa pun pada autonomous planning. Guarded production client
+diuji terhadap fixture HTTP loopback; tidak diperlukan target live atau call
+ke provider eksternal.

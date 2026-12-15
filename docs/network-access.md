@@ -1,21 +1,23 @@
-# Explicit network access requests
+# Permintaan akses jaringan eksplisit
 
 `network_access({"host":"api.example.com","reason":"why the task needs it"})`
-records an intended host/IP without DNS or a connection. It returns `in_scope`,
-`approval_pending`, or `denied`; invalid input or unavailable policy is an error.
-Task identity is platform-owned and model arguments cannot approve a request.
+mencatat host/IP yang dimaksudkan tanpa DNS atau koneksi. Mengembalikan `in_scope`,
+`approval_pending`, atau `denied`; input yang tidak valid atau kebijakan yang tidak
+tersedia merupakan error. Identitas Task dimiliki platform, dan argumen model tidak
+dapat menyetujui suatu permintaan.
 
-An out-of-scope declaration creates an unapproved Task Scope row. The operator
-can approve it by adding the same domain/IP in Task → Overview → Test scope
-(the existing POST scope API upgrades the row). Grants are task-wide, cover all
-ports, and include subdomains. Repeated requests reuse the pending row. Pending
-results tell the agent to wait or do independent work rather than poll.
+Deklarasi di luar cakupan membuat baris Task Scope yang belum disetujui. Operator
+dapat menyetujuinya dengan menambahkan domain/IP yang sama di Task → Overview → Test scope
+(POST scope API yang sudah ada meningkatkan baris tersebut). Izin yang diberikan
+berlaku untuk seluruh task, mencakup semua port, dan mencakup subdomain. Permintaan
+berulang menggunakan kembali baris yang tertunda. Hasil tertunda memberi tahu agent
+untuk menunggu atau melakukan pekerjaan independen daripada melakukan polling.
 
-Approved scope is refreshed before subsequent sandbox commands and panel dials.
-Revocation affects subsequent operations, not an already-open connection. Pause
-the task for immediate revocation. A failed refresh prevents execution.
+Cakupan yang disetujui diperbarui sebelum perintah sandbox dan panggilan panel
+berikutnya. Pencabutan izin memengaruhi operasi berikutnya, bukan koneksi yang sudah
+terbuka. Jeda task untuk pencabutan segera. Pembaruan yang gagal mencegah eksekusi.
 
-A matching host/IP block rule or common runner hard deny returns `denied`, even
-when the task target gate is disabled. This declaration does not resolve DNS or
-inspect runner-specific network ranges or URL paths: `in_scope` is not a promise
-that a later connection will pass all runtime checks.
+Aturan blokir host/IP yang cocok atau hard deny runner yang umum mengembalikan
+`denied`, bahkan saat gerbang target task dinonaktifkan. Deklarasi ini tidak melakukan
+resolusi DNS atau memeriksa rentang jaringan khusus runner maupun path URL: `in_scope`
+bukan janji bahwa koneksi berikutnya akan melewati semua pemeriksaan runtime.

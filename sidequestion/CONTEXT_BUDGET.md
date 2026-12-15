@@ -1,50 +1,50 @@
-# Side Conversations and Context Budget
+# Percakapan sampingan dan budget konteks
 
-2026-09-11 fix. The original implementation treated the request JSON's character count directly as tokens and inherited the main task's 32K output reservation, so snapshots with lots of HTML, JS, and tool results would reject normal side questions prematurely.
+Perbaikan 2026-09-11. Implementasi awal memperlakukan jumlah karakter JSON permintaan langsung sebagai token dan mewarisi reservasi output 32K dari tugas utama, sehingga snapshot dengan banyak HTML, JS, dan hasil tool dapat menolak pertanyaan sampingan normal terlalu dini.
 
-## Open-Source Implementation Review
+## Tinjauan implementasi open source
 
-- [Grok CLI side context](https://github.com/superagent-ai/grok-cli/blob/fb97af83f06dca873281d60168430f06c8de6324/src/agent/agent.ts#L739): excerpts fragments from recent user and assistant text, with a character budget of about 2000 and at most 400 characters per entry. It does not maintain a continuous side Q&A history on this path.
-- [Grok CLI independent request](https://github.com/superagent-ai/grok-cli/blob/fb97af83f06dca873281d60168430f06c8de6324/src/utils/side-question.ts): independent cancellation signal; output capped at 2048 tokens when the model supports it; no tools provided.
-- [Grok CLI main session compaction](https://github.com/superagent-ai/grok-cli/blob/fb97af83f06dca873281d60168430f06c8de6324/src/agent/compaction.ts): estimates tokens, keeps recent content, folds new content into the old summary, and handles cross-turn truncation.
-- [OpenCode session compaction](https://github.com/anomalyco/opencode/blob/b3f1a96c6dd7adeb28b36dd11add1998fc84d67b/packages/core/src/session/compaction.ts): full-request estimation, output/buffer reservation, recent content plus rolling summary, tool-free summary requests; that implementation defaults to a recent budget of 8000 and a summary output cap of 4096 tokens.
-- [OpenCode overflow recovery](https://github.com/anomalyco/opencode/blob/b3f1a96c6dd7adeb28b36dd11add1998fc84d67b/packages/core/src/session/runner/llm.ts): overflow recovery is attempted only when assistant output has not started; the recovered call does not re-enter the same overflow recovery path.
+- [konteks sampingan Grok CLI](https://github.com/superagent-ai/grok-cli/blob/fb97af83f06dca873281d60168430f06c8de6324/src/agent/agent.ts#L739): mengambil potongan dari teks user dan assistant terkini, dengan budget karakter sekitar 2000 dan paling banyak 400 karakter per entri. Jalur ini tidak memelihara riwayat Q&A sampingan yang berkelanjutan.
+- [permintaan independen Grok CLI](https://github.com/superagent-ai/grok-cli/blob/fb97af83f06dca873281d60168430f06c8de6324/src/utils/side-question.ts): sinyal pembatalan independen; output dibatasi 2048 token saat model mendukungnya; tidak ada tool yang disediakan.
+- [compaction sesi utama Grok CLI](https://github.com/superagent-ai/grok-cli/blob/fb97af83f06dca873281d60168430f06c8de6324/src/agent/compaction.ts): memperkirakan jumlah token, mempertahankan konten terkini, menggabungkan konten baru ke ringkasan lama, dan menangani pemotongan lintas turn.
+- [compaction sesi OpenCode](https://github.com/anomalyco/opencode/blob/b3f1a96c6dd7adeb28b36dd11add1998fc84d67b/packages/core/src/session/compaction.ts): estimasi permintaan penuh, reservasi output/buffer, konten terkini plus ringkasan bergulir, permintaan ringkasan tanpa tool; implementasi tersebut secara default menggunakan budget konten terkini 8000 dan batas output ringkasan 4096 token.
+- [pemulihan overflow OpenCode](https://github.com/anomalyco/opencode/blob/b3f1a96c6dd7adeb28b36dd11add1998fc84d67b/packages/core/src/session/runner/llm.ts): pemulihan overflow hanya dicoba ketika output assistant belum dimulai; panggilan hasil pemulihan tidak masuk kembali ke jalur pemulihan overflow yang sama.
 
-ARTEX borrows the independent output budget, recent content plus rolling summary, and bounded recovery. It keeps norma v0.3.6's structured messages and tool pairing, does not copy Grok's text excerpting, and does not write OpenCode's main-session compaction events into the ARTEX main transcript.
+ARTEX meminjam budget output independen, konten terkini plus ringkasan bergulir, dan pemulihan terbatas. ARTEX mempertahankan pesan terstruktur dan pasangan tool dari norma v0.3.6, tidak menyalin excerpt teks ala Grok, dan tidak menulis event compaction sesi utama OpenCode ke transkrip utama ARTEX.
 
-## Request Budget and Execution
+## Budget permintaan dan eksekusi
 
-- Messages use norma's per-content-block UTF-8 byte estimate with a 4/3 margin; system prompts, tool schemas, and message framing overhead are also counted. The estimate is not the model's exact token count.
-- Side output defaults to at most 8192 tokens and never exceeds the output cap already set in the main configuration. The service environment variable `ARTEX_BTW_MAX_OUTPUT_TOKENS` can set a cap of 256–32768; it does not modify the product default model or main-task parameters.
-- The input budget is the context window minus the output cap and a safety margin; unknown windows use the platform default of 200K. The safety margin is 5% of the window, with a minimum of 128 and a maximum of 8192 tokens.
-- Successful Q&A exchanges load in ascending ordinal order, at most 20 per batch. At most 20 exchanges are kept verbatim, with a token budget of at most 1/4 of the input budget and no more than 16K.
-- Overflow exchanges are folded into a rolling summary. The summary carries historical provenance and context time; historical assistant answers are not equivalent to new tool evidence, and the latest main snapshot takes precedence in case of conflict.
-- When the main context is still too long, only the older messages in the copy are summarized, keeping at most 8K tokens of recent content; the cut point never splits a tool call from its result. An oversized single group enters the summary as a whole.
-- Summary input is chunked UTF-8-safely according to the actual remaining window, with an output cap of 2048 tokens; empty summaries, truncation, tool calls, or exceeding the summary budget are never written to cache. A single side question makes at most 12 summary calls, under the same 120-second timeout; reaching the cap fails explicitly without looping forever.
-- If the model first returns context overflow and has not yet output text or tool calls, retry at most once after further reduction; if the estimated size did not decrease, recovery stops immediately. Other model errors and partial streamed output do not trigger this recovery.
-- All obtained usage, including summaries, failed attempts, and usage at cancellation, accumulates onto the same side request. When the provider returns no usage, only zero can be recorded; estimates must not be disguised as actual usage.
+- Pesan menggunakan estimasi byte UTF-8 per blok konten dari norma dengan margin 4/3; prompt sistem, skema tool, dan overhead framing pesan juga dihitung. Estimasi ini bukan jumlah token persis dari model.
+- Output sampingan secara default paling banyak 8192 token dan tidak pernah melebihi batas output yang sudah ditetapkan di konfigurasi utama. Environment variable layanan `ARTEX_BTW_MAX_OUTPUT_TOKENS` dapat menetapkan batas 256 sampai 32768; variabel ini tidak mengubah model default produk atau parameter tugas utama.
+- Budget input adalah context window dikurangi batas output dan margin keamanan; window yang tidak diketahui menggunakan default platform 200K. Margin keamanan adalah 5% dari window, dengan minimum 128 dan maksimum 8192 token.
+- Pertukaran Q&A yang berhasil dimuat dalam urutan ordinal menaik, paling banyak 20 per batch. Paling banyak 20 pertukaran dipertahankan verbatim, dengan budget token paling banyak 1/4 dari budget input dan tidak lebih dari 16K.
+- Pertukaran overflow dilipat ke dalam ringkasan bergulir. Ringkasan membawa provenance historis dan waktu konteks; jawaban assistant historis tidak setara dengan bukti tool baru, dan snapshot utama terbaru diutamakan jika terjadi konflik.
+- Ketika konteks utama masih terlalu panjang, hanya pesan lama dalam salinan yang diringkaskan, dengan mempertahankan paling banyak 8K token konten terkini; titik potong tidak pernah memisahkan tool call dari hasilnya. Satu grup berukuran terlalu besar masuk ke ringkasan secara utuh.
+- Input ringkasan dibagi per chunk dengan aman untuk UTF-8 sesuai window tersisa aktual, dengan batas output 2048 token; ringkasan kosong, truncation, tool call, atau kelebihan dari budget ringkasan tidak pernah ditulis ke cache. Satu pertanyaan sampingan membuat paling banyak 12 panggilan ringkasan, dengan timeout 120 detik yang sama; mencapai batas tersebut gagal secara eksplisit tanpa looping tanpa akhir.
+- Jika model pertama kali mengembalikan context overflow dan belum mengeluarkan teks atau tool call, coba ulang paling banyak satu kali setelah reduksi lebih lanjut; jika ukuran estimasi tidak berkurang, pemulihan berhenti segera. Error model lain dan output streaming parsial tidak memicu pemulihan ini.
+- Semua usage yang diperoleh, termasuk ringkasan, percobaan gagal, dan usage saat pembatalan, terakumulasi pada permintaan sampingan yang sama. Ketika provider tidak mengembalikan usage, hanya nol yang dapat dicatat; estimasi tidak boleh disamarkan sebagai usage aktual.
 
-## Persistence and UI
+## Persistensi dan UI
 
-`side_question_sessions.memory` stores the old Q&A summary, the covered ordinal, and the main-context summary cached by snapshot identity. `side_question_requests.context_info` stores the preparation phase, the actual number of replayed exchanges, summary usage, and budget estimates.
+`side_question_sessions.memory` menyimpan ringkasan Q&A lama, ordinal yang tercakup, dan ringkasan konteks utama yang di-cache berdasarkan identitas snapshot. `side_question_requests.context_info` menyimpan fase persiapan, jumlah aktual pertukaran yang diputar ulang, usage ringkasan, dan estimasi budget.
 
-Summaries are saved only when the original request is still running and the cleanup generation matches; clearing also clears the cache, and late writes do not resurrect cleared data. A new snapshot does not reuse an old snapshot's summary. Summary fields are archived with v3 task archives; when restoring an old v3 archive missing the fields, empty objects are filled in; v1/v2 remain compatible.
+Ringkasan hanya disimpan ketika permintaan asli masih berjalan dan generasi cleanup cocok; pembersihan juga mengosongkan cache, dan penulisan terlambat tidak menghidupkan kembali data yang telah dibersihkan. Snapshot baru tidak menggunakan ulang ringkasan snapshot lama. Field ringkasan diarsipkan bersama arsip tugas v3; ketika memulihkan arsip v3 lama yang tidak memiliki field tersebut, objek kosong diisi; v1/v2 tetap kompatibel.
 
-POST accepts and returns the request first; preparation and compression run in the background without holding the admission lock or a database transaction. SSE/history show the preparing, organizing Q&A, compressing copy, and answering phases; a compression failure is saved as the failed terminal state of that side request. The frontend keeps the error and restores the draft of the failed question instead of covering the input box with a floating notification; history polling no longer wipes the submit error.
+POST menerima dan mengembalikan permintaan terlebih dahulu; persiapan dan kompresi berjalan di background tanpa menahan admission lock atau transaksi database. SSE/riwayat menampilkan fase menyiapkan, mengorganisasi Q&A, mengompresi salinan, dan menjawab; kegagalan kompresi disimpan sebagai status terminal gagal dari permintaan sampingan tersebut. Frontend mempertahankan error dan memulihkan draft pertanyaan yang gagal alih alih menutupi kotak input dengan notifikasi mengambang; polling riwayat tidak lagi menghapus error submit.
 
-## Validation Record
+## Catatan validasi
 
-- Replay of 19/20/21/50 exchanges, retention of pre-20-exchange old conclusions, summary-cache reuse across restart: automated tests pass.
-- Overlong Chinese answers and code contexts, chunked request budgets, tool pairing, snapshot immutability, new-snapshot cache invalidation: automated tests pass.
-- Summary failure/cancellation/truncation/oversize/tool return, clear race, call cap, single overflow recovery and no retry of partial streams: automated tests pass.
-- Standalone PostgreSQL pagination, restart, v1/v2/v3 archives, summary cache and budget metadata archive restore, old v3 missing new fields, 20 parent sessions sharing four concurrency slots: pass.
-- Go candidate service build, frontend TypeScript check, Biome check of modified components, and Next.js production build in a separate directory: pass.
-- The built-in browser used standalone UI fixtures to verify at 1280×720 and 390×844 the organizing phase, summary scope notice, draft restore after failure, no floating error notifications, no horizontal overflow, and no console errors. Temporary fixtures were removed.
-- Read-only replay of this machine's existing Worker snapshots passed the new budget checks; for example, Worker #3's 293085-character snapshot is no longer wrongly rejected by local character counting. This item made no external model calls.
-- The real conversation test that would have sent private Worker snapshots to Grok this time was rejected by the auto-approval review, was not executed, and does not count as a pass.
-- 2026-09-11 00:37: restarted the local backend at the user's request, keeping the original database, data directory, and login configuration. The running file and the candidate binary have identical SHA-256; `/api/health` returns OK from both the backend and the frontend proxy.
+- Replay 19/20/21/50 pertukaran, retensi kesimpulan lama sebelum 20 pertukaran, penggunaan ulang summary-cache lintas restart: tes otomatis lulus.
+- Jawaban Tiongkok yang terlalu panjang dan konteks kode, budget permintaan per chunk, pairing tool, imutabilitas snapshot, invalidasi cache snapshot baru: tes otomatis lulus.
+- Ringkasan gagal/dibatalkan/terpotong/terlalu besar/mengembalikan tool, race saat clear, batas panggilan, satu pemulihan overflow dan tidak ada retry untuk stream parsial: tes otomatis lulus.
+- Pagination PostgreSQL mandiri, restart, arsip v1/v2/v3, pemulihan arsip metadata budget dan summary cache, v3 lama tanpa field baru, 20 sesi induk berbagi empat slot konkurensi: lulus.
+- Build layanan kandidat Go, pemeriksaan TypeScript frontend, pemeriksaan Biome pada komponen yang diubah, dan build produksi Next.js di direktori terpisah: lulus.
+- Browser bawaan menggunakan fixture UI mandiri untuk memverifikasi pada 1280×720 dan 390×844 fase pengorganisasian, pemberitahuan cakupan ringkasan, pemulihan draft setelah kegagalan, tidak adanya notifikasi error mengambang, tidak adanya overflow horizontal, dan tidak adanya error konsol. Fixture sementara telah dihapus.
+- Replay read-only dari snapshot Worker yang sudah ada di mesin ini berhasil melewati pemeriksaan budget baru; misalnya, snapshot 293085 karakter milik Worker #3 tidak lagi ditolak secara keliru oleh penghitungan karakter lokal. Butir ini tidak melakukan panggilan model eksternal apa pun.
+- Tes percakapan nyata yang akan mengirim snapshot Worker pribadi ke Grok kali ini ditolak oleh peninjauan auto-approval, tidak dieksekusi, dan tidak dihitung sebagai lulus.
+- 2026-09-11 00:37: backend lokal dimulai ulang atas permintaan pengguna, dengan mempertahankan database, direktori data, dan konfigurasi login asli. File yang berjalan dan binary kandidat memiliki SHA-256 identik; `/api/health` mengembalikan OK dari backend maupun proxy frontend.
 
-Validation commands (standalone test database only):
+Perintah validasi (hanya database uji mandiri):
 
 ```sh
 go test -race ./sidequestion ./db ./server -run 'TestSide|TestCheckpoint|TestSnapshot|TestBuildRequest|TestService|TestMainSide|TestTaskArchive' -count=1
@@ -53,4 +53,4 @@ npx tsc --noEmit
 npm run build -- --webpack
 ```
 
-The frontend production build used a standalone copy to avoid overwriting the `.next` of the current preview. The candidate service is at `/private/tmp/artex-btw-budget-candidate`, copied to `/private/tmp/artex-btw-preview/artex` and started; the original binary is backed up as `artex.before-context-budget` in the same directory.
+Build produksi frontend menggunakan salinan mandiri untuk menghindari penimpaan `.next` dari pratinjau saat ini. Layanan kandidat berada di `/private/tmp/artex-btw-budget-candidate`, disalin ke `/private/tmp/artex-btw-preview/artex` dan dimulai; binary asli dicadangkan sebagai `artex.before-context-budget` di direktori yang sama.

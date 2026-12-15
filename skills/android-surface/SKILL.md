@@ -1,14 +1,15 @@
 ---
 name: android-surface
-description: "Deterministic static surface extraction for an Android APK from an authorized target: manifest components (activities, services, receivers, providers), exported flags, intent filters and deep links, permissions, network security config, embedded hosts/URLs/secrets and native libraries, without running the app or using the network. Invoke when a task has an APK artifact and needs its attack surface enumerated or an Android testing plan."
+description: "Ekstraksi permukaan statis yang deterministik untuk APK Android dari target yang terotorisasi: komponen manifest (activities, services, receivers, providers), flag exported, intent filter dan deep link, permission, network security config, host/URL/secret yang tertanam dan native library, tanpa menjalankan aplikasi atau menggunakan jaringan. Panggil ketika tugas memiliki artefak APK dan memerlukan enumerasi attack surface atau rencana pengujian Android."
 ---
 
-# android-surface: offline APK surface extraction
+# android-surface: ekstraksi permukaan APK offline
 
-`artex-android-surface` is a deterministic, offline worker helper. It reads one
-APK and writes a versioned JSON document (`artex.android_surface.v1`). It never
-executes package code and makes no network connections, so it runs inside the
-sandbox like any other local tool.
+`artex-android-surface` adalah helper worker yang deterministik dan offline.
+Tool ini membaca satu APK dan menulis dokumen JSON berversi
+(`artex.android_surface.v1`). Tool ini tidak pernah mengeksekusi kode paket
+dan tidak membuat koneksi jaringan, sehingga berjalan di dalam sandbox
+seperti tool lokal lainnya.
 
 ```sh
 # Run from your current working directory (the worker workspace, e.g. /workspace/i123).
@@ -17,85 +18,93 @@ jq '{app, permissions, components, network_security_config, hosts}' \
   android_surface.json
 ```
 
-The JSON contains:
+JSON tersebut berisi:
 
 - `app`: package, versionName/versionCode, min/target SDK, debuggable,
-  allowBackup, usesCleartextTraffic, testOnly, network security config ref.
-- `permissions`: uses-permission entries.
-- `components`: activity, activity-alias, service, receiver and provider with
-  `exported` (explicit declaration), `exported_effective` (legacy default:
-  an intent filter makes it exported), `has_intent_filter`, `permission`,
-  provider `authorities`/`read_permission`/`write_permission`, and
-  `intent_filters` (`actions`, `categories`, `data` schemes/hosts/ports/paths).
-- `network_security_config`: parsed `res/xml/*` configs with base and
-  per-domain cleartext flags, `trust_user_certs` (user-installed CA trust in
-  base/domain config), `debug_trust_user_certs` (user CA trust under
-  `debug-overrides`, active only for debuggable builds), and certificate pins.
-  `insecure_config` seeds when base/domain trust user CAs, or when a debuggable
-  build trusts user CAs via debug-overrides.
-- `urls`, `hosts` (with `third_party: true` tagged for known SDK/analytics/XML
-  hosts and the files that mention each host), `secrets` (high-confidence
-  patterns emitted as redacted `preview` + `sha256` fingerprint, never raw
-  values, alongside their source files), `native_libs` (paths, sizes, SHA-256),
-  `assets`.
-- `apk`: path, SHA-256, size.
+  allowBackup, usesCleartextTraffic, testOnly, referensi network security config.
+- `permissions`: entri uses-permission.
+- `components`: activity, activity-alias, service, receiver, dan provider dengan
+  `exported` (deklarasi eksplisit), `exported_effective` (default legacy:
+  intent filter membuatnya menjadi exported), `has_intent_filter`, `permission`,
+  provider `authorities`/`read_permission`/`write_permission`, dan
+  `intent_filters` (`actions`, `categories`, `data` berupa schemes/hosts/ports/paths).
+- `network_security_config`: konfigurasi `res/xml/*` yang telah diparse dengan
+  flag cleartext base dan per domain, `trust_user_certs` (kepercayaan CA yang
+  diinstal pengguna dalam konfigurasi base/domain), `debug_trust_user_certs`
+  (kepercayaan CA pengguna di bawah `debug-overrides`, hanya aktif untuk build
+  debuggable), dan pin sertifikat. `insecure_config` di-seed ketika base/domain
+  mempercayai CA pengguna, atau ketika build debuggable mempercayai CA pengguna
+  melalui debug-overrides.
+- `urls`, `hosts` (dengan `third_party: true` yang ditandai untuk host
+  SDK/analytics/XML yang dikenal dan file yang menyebutkan setiap host),
+  `secrets` (pola high-confidence yang dikeluarkan sebagai `preview` teredaksi +
+  fingerprint `sha256`, tidak pernah nilai mentah, beserta file sumbernya),
+  `native_libs` (path, ukuran, SHA-256), `assets`.
+- `apk`: path, SHA-256, ukuran.
 
-## Workflow
+## Alur kerja
 
-1. Get the APK into your current working directory from an in-scope source,
-   then hash it (`sha256sum`) and run `artex-android-surface -o android_surface.json ./app.apk`
-   as above. Keep paths relative to the current directory: the sandbox rotates
-   the working directory per intent and the ingest tool refuses absolute paths
-   or `..` outside it.
-2. Call `ingest_android_surface` with `path: "android_surface.json"`. It is the preferred path:
-   it registers the app asset, registers non-third-party hosts only when they
-   fall inside a declared domain/IP root, records every third-party SDK and
-   out-of-scope host as a `third_party_intel` fact, and seeds frontier
-   candidates with their entry vector (`activity`, `provider`, `deeplink`,
-   `manifest`, `secret:<kind>`, `static:native` when `native_libs` is non-empty,
-   `runtime:logging`, `runtime:storage`, `static:crypto`, `runtime:webview`,
-   `static:secrets`) and `requires_device` flag. The generic app-level cells
-   ensure `insecure_logging`, `insecure_storage`, `weak_crypto`, `webview`,
-   `native_code` (when `.so` libraries exist) and DEX/native hardcoded-secret
-   review are covered even when the static surface found no manifest artifact
-   for them; a clean `secrets` list never closes `static:secrets` by itself.
-   It never adds `task_scope` rows.
-   - `ingest_android_surface` only needs to be run once per APK on a task. If
-     the task's facts or seeded frontier cells already show this APK was
-     ingested (or `ingest_android_surface` returns `already_ingested: true`),
-     do not re-run `artex-android-surface` or re-ingest the same APK unless a
-     new APK build (different SHA-256) appears or an app scope root was just
-     added after a `frontier_skipped` result.
-   - Frontier candidates are seeded only when the app package is a declared app
-     scope root (`task_scope kind=app`, for example `com.example.app`; the app
-     scope is coverage-only and grants no network egress) and the task is in
-     coverage mode. If the tool returns `frontier_skipped`, ask the planner or
-     operator to declare the app scope; do not declare it yourself for every
-     host and never declare third-party packages.
-   - If you ingest manually, follow the same rules: host candidates are not
-     scope, third-party SDK hosts are intel only, and never call
-     `add_task_scope` for every host in the JSON.
-3. Dispatch intents for the seeded cells and record outcomes with
-   `record_coverage`, reusing the exact seeded `surface`, `risk_area`, `vector`,
-   and `actor` from the seeded coverage frontier block verbatim rather than
-   inventing custom surface or actor variants (exported component/deep
-   link/provider cells use `app:external` by default).
-   Intent filters whose `exported_effective` is true without an explicit
-   `exported` flag are especially worth checking on Android 12+ builds.
-4. Use the `rea` skill (or other available static tools) to decompile the
-   classes behind an interesting component; use this JSON to choose what to
-   decompile instead of reading the whole APK.
-5. This surface is static only. `deeplink` and `provider_access` cells require a
-   device: do not mark them tested without device evidence. Anything that needs
-   a live device or emulator (runtime intent delivery, provider access, WebView
-   behavior, storage/crypto, root or emulator detection, TLS pinning bypass) is
-   a device-required direction.
+1. Ambil APK ke direktori kerja saat ini dari sumber yang berada dalam scope,
+   lalu buat hash-nya (`sha256sum`) dan jalankan
+   `artex-android-surface -o android_surface.json ./app.apk` seperti di atas.
+   Pertahankan path relatif terhadap direktori saat ini: sandbox merotasi
+   direktori kerja untuk setiap intent dan tool ingest menolak path absolut
+   atau `..` di luar direktori tersebut.
+2. Panggil `ingest_android_surface` dengan `path: "android_surface.json"`. Ini
+   adalah jalur yang disukai: tool ini mendaftarkan aset aplikasi, mendaftarkan
+   host non-pihak ketiga hanya ketika host tersebut berada di dalam root
+   domain/IP yang dideklarasikan, mencatat setiap SDK pihak ketiga dan host di
+   luar scope sebagai fakta `third_party_intel`, dan melakukan seeding kandidat
+   frontier dengan vektor masukannya (`activity`, `provider`, `deeplink`,
+   `manifest`, `secret:<kind>`, `static:native` ketika `native_libs` tidak
+   kosong, `runtime:logging`, `runtime:storage`, `static:crypto`,
+   `runtime:webview`, `static:secrets`) dan flag `requires_device`. Sel generik
+   tingkat aplikasi memastikan `insecure_logging`, `insecure_storage`,
+   `weak_crypto`, `webview`, `native_code` (ketika library `.so` tersedia) dan
+   tinjauan hardcoded secret DEX/native tercakup bahkan ketika permukaan statis
+   tidak menemukan artefak manifest untuknya; daftar `secrets` yang bersih tidak
+   pernah menutup `static:secrets` dengan sendirinya. Tool ini tidak pernah
+   menambahkan baris `task_scope`.
+   - `ingest_android_surface` hanya perlu dijalankan sekali per APK dalam satu
+     tugas. Jika fakta tugas atau sel frontier yang di-seed sudah menunjukkan
+     APK ini telah diingest (atau `ingest_android_surface` mengembalikan
+     `already_ingested: true`), jangan jalankan ulang `artex-android-surface`
+     atau ingest ulang APK yang sama kecuali muncul build APK baru (SHA-256
+     berbeda) atau root scope aplikasi baru saja ditambahkan setelah hasil
+     `frontier_skipped`.
+   - Kandidat frontier hanya di-seed ketika paket aplikasi merupakan root scope
+     aplikasi yang dideklarasikan (`task_scope kind=app`, misalnya
+     `com.example.app`; scope aplikasi hanya untuk coverage dan tidak memberikan
+     egress jaringan) dan tugas berada dalam mode coverage. Jika tool
+     mengembalikan `frontier_skipped`, minta planner atau operator untuk
+     mendeklarasikan scope aplikasi; jangan deklarasikan sendiri untuk setiap
+     host dan jangan pernah mendeklarasikan paket pihak ketiga.
+   - Jika Anda melakukan ingest secara manual, ikuti aturan yang sama:
+     kandidat host bukan scope, host SDK pihak ketiga hanya merupakan intel,
+     dan jangan pernah memanggil `add_task_scope` untuk setiap host dalam JSON.
+3. Kirim intent untuk sel yang di-seed dan catat hasilnya dengan
+   `record_coverage`, dengan menggunakan kembali `surface`, `risk_area`,
+   `vector`, dan `actor` hasil seed secara persis dari blok frontier coverage
+   yang di-seed secara verbatim, bukan mengarang varian surface atau actor
+   khusus (sel komponen exported/deep link/provider secara default menggunakan
+   `app:external`). Intent filter yang nilai `exported_effective`-nya adalah
+   true tanpa flag `exported` eksplisit sangat layak diperiksa terutama pada
+   build Android 12+.
+4. Gunakan skill `rea` (atau tool statis lain yang tersedia) untuk
+   mendekompilasi kelas di balik komponen yang menarik; gunakan JSON ini untuk
+   memilih apa yang perlu didekompilasi daripada membaca seluruh APK.
+5. Permukaan ini bersifat statis saja. Sel `deeplink` dan `provider_access`
+   memerlukan perangkat: jangan tandai telah diuji tanpa bukti perangkat.
+   Apa pun yang membutuhkan perangkat aktif atau emulator (pengiriman intent
+   runtime, akses provider, perilaku WebView, storage/crypto, deteksi root atau
+   emulator, bypass TLS pinning) merupakan arahan yang memerlukan perangkat.
 
-## Safety and evidence
+## Keamanan dan bukti
 
-- Do not paste secret values into notes, findings or chat; reference the
-  `secrets[].sources` file and exchange evidence instead, and report a secret
-  as a finding only when it is in scope and reportable.
-- The JSON file stays in your current working directory; read the fields you
-  need with `jq` instead of printing the whole document into context.
-- Run the tool only on APKs from the authorized engagement scope.
+- Jangan tempel nilai secret ke dalam catatan, temuan, atau chat; sebagai
+  gantinya rujuk file `secrets[].sources` dan evidence yang dipertukarkan, dan
+  laporkan secret sebagai temuan hanya ketika secret tersebut berada dalam
+  scope dan dapat dilaporkan.
+- File JSON tetap berada di direktori kerja saat ini; baca field yang Anda
+  perlukan dengan `jq` daripada mencetak seluruh dokumen ke dalam konteks.
+- Jalankan tool hanya pada APK dari scope engagement yang terotorisasi.

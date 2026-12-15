@@ -1,127 +1,127 @@
-# Execution backend decision: Docker supersedes the bubblewrap plan
+# Keputusan backend eksekusi: Docker menggantikan rencana bubblewrap
 
-Status: **the former Go/bubblewrap implementation prerequisite is superseded**.
-Reconciled 2026-12-02 against main
+Status: **prasyarat implementasi Go/bubblewrap sebelumnya sudah digantikan**.
+Diselaraskan pada 2026-12-02 terhadap main
 [`8f91643`](https://github.com/BaaRai/ARTEX/tree/8f91643).
-The historical filename is retained so existing PR/issue links keep working.
-Companion: [scope/audit design and completion matrix](managed-execution-scope-and-audit.md).
+Nama file historis ini dipertahankan agar tautan PR/issue yang sudah ada tetap berfungsi.
+Dokumen pendamping: [desain scope/audit dan matriks penyelesaian](managed-execution-scope-and-audit.md).
 
-## Decision
+## Keputusan
 
-Use and harden the Docker backend that upstream already ships. Do not introduce
-an external `bwrap` binary, a second supervisor/private bridge or a new runtime
-selection dependency merely to implement the old plan literally. The requirement
-was a managed execution boundary; Docker satisfies substantial parts of it using
-a different implementation. It does not automatically satisfy every proposed
-policy, audit, action-authorization or platform requirement.
+Gunakan dan perkuat backend Docker yang sudah disediakan upstream. Jangan tambahkan
+binary `bwrap` eksternal, supervisor/private bridge kedua, atau dependensi pemilihan runtime
+baru hanya untuk menerapkan rencana lama secara harfiah. Kebutuhannya adalah batas
+eksekusi yang dikelola; Docker memenuhi sebagian besar kebutuhan itu dengan
+implementasi yang berbeda. Docker tidak otomatis memenuhi setiap kebijakan, audit,
+otorisasi tindakan, atau kebutuhan platform yang diusulkan.
 
-The earlier plan remains available in
-[the previous design revision](https://github.com/renaesop/ARTEX/blob/bd3547a3d65a609a2d5483a3593ce1113f7c8de7/docs/bubblewrap-backend-plan.md).
-It is history, not an instruction to replace current Docker defaults. A future
-alternative backend requires a concrete unmet need and separate acceptance.
+Rencana sebelumnya masih tersedia di
+[revisi desain sebelumnya](https://github.com/renaesop/ARTEX/blob/bd3547a3d65a609a2d5483a3593ce1113f7c8de7/docs/bubblewrap-backend-plan.md).
+Rencana itu adalah catatan historis, bukan instruksi untuk mengganti default Docker saat ini. Backend alternatif di masa depan memerlukan kebutuhan konkret yang belum terpenuhi dan persetujuan terpisah.
 
-## Implemented execution boundary
+## Batas eksekusi yang telah diimplementasikan
 
-Main's [Compose configuration](../docker-compose.yml) and
-[sandbox mode contract](../sandbox/types.go) default to `ARTEX_SANDBOX=required`.
-`off` is an explicit degraded mode with warnings, not a fallback when Docker fails.
-The panel authenticates to `artex-runner`; the runner controls Docker via its socket.
-The worker receives neither that socket nor the runner's bearer token.
+[Konfigurasi Compose](../docker-compose.yml) dan
+[kontrak mode sandbox](../sandbox/types.go) di main secara default memakai `ARTEX_SANDBOX=required`.
+`off` adalah mode degradasi eksplisit yang disertai peringatan, bukan fallback ketika Docker gagal.
+Panel melakukan autentikasi ke `artex-runner`; runner mengendalikan Docker melalui socket miliknya.
+Worker tidak menerima socket tersebut maupun bearer token runner.
 
-For each task, [DockerBackend](../sandbox/docker.go) creates:
+Untuk setiap task, [DockerBackend](../sandbox/docker.go) membuat:
 
-- One worker container for that task's command executions, including concurrent
-  logical workers. It runs as UID/GID 10001, with a read-only root filesystem,
-  all capabilities dropped, no-new-privileges, a task workspace and bounded tmpfs.
-  The main baseline mounts the workspace; pending #596 adds only the public CA
-  bundle as an additional read-only file mount.
-- One internal task network. The worker has no general external-network attachment.
-- One egress proxy attached to both the internal task network and the egress
-  network. It enforces approved domain/CIDR scope and pins upstream dials.
-  Its audit directory is not mounted into the worker.
+- Satu container worker untuk eksekusi perintah task tersebut, termasuk logical worker
+  yang berjalan bersamaan. Worker berjalan sebagai UID/GID 10001, dengan root filesystem read-only,
+  semua capability di-drop, no-new-privileges, workspace task, dan tmpfs terbatas.
+  Baseline main memasang workspace tersebut; #596 yang masih tertunda hanya menambahkan
+  bundle CA publik sebagai file mount read-only tambahan.
+- Satu jaringan internal task. Worker tidak terpasang ke jaringan eksternal secara umum.
+- Satu egress proxy yang terpasang ke jaringan internal task dan jaringan egress.
+  Proxy ini menegakkan scope domain/CIDR yang disetujui dan mem-pin dial upstream.
+  Direktori auditnya tidak di-mount ke worker.
 
-Model calls, scheduling, approvals and the logical agent loop remain in the panel.
-Panel HTTP/WebFetch use separate task-scope checks. Browser, MCP and file services
-must be evaluated by their actual execution path, not declared isolated because
-Bash uses Docker. Task-level separation does not make processes within the same
-task mutually untrusted peers with private per-run credentials/workspaces.
+Panggilan model, penjadwalan, persetujuan, dan logical agent loop tetap berada di panel.
+HTTP/WebFetch panel memakai pemeriksaan task-scope terpisah. Browser, MCP, dan layanan file
+harus dievaluasi berdasarkan jalur eksekusi aktualnya, bukan dinyatakan terisolasi hanya
+karena Bash memakai Docker. Pemisahan tingkat task tidak menjadikan proses di dalam task yang sama
+sebagai peer yang saling tidak tepercaya dengan kredensial/workspace privat per run.
 
-## Existing contracts and limits
+## Kontrak dan batasan yang ada
 
-| Area | Main implementation | Remaining acceptance boundary |
+| Area | Implementasi main | Batas penerimaan yang tersisa |
 | --- | --- | --- |
-| Runner API | Bearer-authenticated health, exec, kill and delete; structured argv, cwd, filtered environment, timeout and scope fields | This is the actual API in [runner.go](../sandbox/runner.go) and [types.go](../sandbox/types.go), not the old proposed versioned policy/capability/session API. |
-| Admission | Required-mode checks fail without a usable runner/Docker; no automatic local execution fallback | Diagnose missing images, credentials, networking and effective host capabilities; startup success alone does not qualify every isolation property. |
-| Worker limits | 2 GiB memory, 2 CPUs, PID limit 512; exec output bounded by the runner | Settings are container-level, shared by sibling executions. They are not an end-to-end task network budget or aggregate accounting for panel/MCP work. |
-| Proxy limits | 256 MiB memory, 0.5 CPU, PID limit 128 | Attribute proxy costs separately; audit/network saturation and failure behavior still need explicit contracts. |
-| Egress | HTTP/CONNECT/SOCKS TCP with scope and final-address checks | Main's CONNECT/SOCKS are opaque. No complete port/protocol/path/explicit-deny policy translation, universal browser/MCP enrollment or immediate live-policy revocation guarantee follows. |
-| Evidence | Proxy-owned connection JSONL | Full URL audit, task-proxy credentials, CA mounts and authenticated collection are pending in #596, not in this main baseline. |
-| Identity | Task-bound container/network/workspace, filtered execution environment | Independent hostile workers within one task are not separately contained; exact run/tool-call attribution requires additional trusted correlation. |
-| Maintenance | Existing runner/worker/proxy images and Go/Docker integration | Continue dependency/image updates, effective-limit tests and compatible rollback. Do not add bwrap package/version qualification as a duplicate release blocker. |
+| Runner API | Health, exec, kill, dan delete dengan autentikasi Bearer; argv, cwd, environment yang difilter, timeout, dan field scope yang terstruktur | Ini adalah API aktual di [runner.go](../sandbox/runner.go) dan [types.go](../sandbox/types.go), bukan API policy/capability/session berversi yang dulu diusulkan. |
+| Admission | Pemeriksaan mode required gagal tanpa runner/Docker yang dapat dipakai; tidak ada fallback eksekusi lokal otomatis | Diagnosis untuk image, kredensial, jaringan, dan capability host efektif yang hilang; keberhasilan startup saja tidak membuktikan semua properti isolasi terpenuhi. |
+| Batasan worker | Memori 2 GiB, 2 CPUs, batas PID 512; output exec dibatasi oleh runner | Pengaturan ini berlaku di tingkat container dan dipakai bersama oleh eksekusi sibling. Pengaturan ini bukan anggaran jaringan task end-to-end maupun pencatatan agregat untuk pekerjaan panel/MCP. |
+| Batasan proxy | Memori 256 MiB, 0.5 CPU, batas PID 128 | Catat biaya proxy secara terpisah; saturasi audit/network dan perilaku kegagalan masih memerlukan kontrak eksplisit. |
+| Egress | TCP HTTP/CONNECT/SOCKS dengan pemeriksaan scope dan alamat akhir | CONNECT/SOCKS di main bersifat opaque. Tidak ada jaminan lanjutan berupa translasi kebijakan port/protocol/path/explicit-deny yang lengkap, pendaftaran browser/MCP universal, atau pencabutan live-policy yang segera. |
+| Bukti | JSONL koneksi milik proxy | Audit URL lengkap, kredensial task-proxy, mount CA, dan pengumpulan terautentikasi masih tertunda di #596, bukan di baseline main ini. |
+| Identitas | Container/network/workspace yang terikat pada task, environment eksekusi yang difilter | Worker independen yang bermusuhan di dalam satu task tidak terisolasi secara terpisah; atribusi run/tool-call yang tepat memerlukan korelasi tepercaya tambahan. |
+| Pemeliharaan | Image runner/worker/proxy yang ada dan integrasi Go/Docker | Lanjutkan pembaruan dependensi/image, pengujian batas efektif, dan rollback yang kompatibel. Jangan tambahkan kualifikasi paket/versi bwrap sebagai blocker rilis duplikat. |
 
-CPU/memory/PID settings are applied through Docker container creation before
-commands execute. The support matrix must still verify that a particular host
-actually enforces them. Existing task/intent token, turn and wall-clock budgets
-remain authoritative; use their ledger rather than introduce competing accounting.
-The larger budget contract is in the [main design](managed-execution-scope-and-audit.md#remaining-policy-and-authorization-contract).
+Pengaturan CPU/memory/PID diterapkan melalui pembuatan container Docker sebelum
+perintah dieksekusi. Matriks dukungan tetap harus memverifikasi bahwa host tertentu
+benar-benar menegakkan pengaturan tersebut. Anggaran task/intent token, turn, dan wall-clock yang ada
+tetap menjadi acuan utama; gunakan ledger anggaran tersebut daripada memperkenalkan pencatatan yang bersaing.
+Kontrak anggaran yang lebih besar ada di
+[desain utama](managed-execution-scope-and-audit.md#remaining-policy-and-authorization-contract).
 
-## Lifecycle work now merged
+## Pekerjaan lifecycle yang kini telah digabungkan
 
-[PR #764](https://github.com/BaaRai/ARTEX/pull/764) is merged at this baseline.
-It serializes task lifecycle changes, rejects unproven exec completion, removes
-the exact worker after timeout/cancellation/failure, preserves replacement workers
-from delayed cleanup, and removes workers before deleting their networks.
-Failed removal keeps identifiers available for retry.
+[PR #764](https://github.com/BaaRai/ARTEX/pull/764) telah digabungkan pada baseline ini.
+PR ini membuat perubahan lifecycle task menjadi serial, menolak penyelesaian exec yang belum terbukti, menghapus
+worker yang tepat setelah timeout/cancellation/failure, menjaga worker pengganti
+dari cleanup yang tertunda, dan menghapus worker sebelum menghapus jaringannya.
+Penghapusan yang gagal mempertahankan identifier agar dapat dicoba ulang.
 
-Whole-container removal terminates that task's sibling executions too, while
-preserving its workspace and leaving other tasks' workers alone. Pause/Kill can
-use the UID process scan and retain the proxy/network; the deletion path is a
-different operation. Do not turn process cleanup tests into a claim that every
-existing proxy tunnel is synchronously revoked by a scope edit. Scope revocation,
-long-lived channels and control-plane/policy failure remain explicit test cases.
+Penghapusan seluruh container juga menghentikan eksekusi sibling untuk task tersebut, sambil
+mempertahankan workspace task itu dan membiarkan worker task lain apa adanya. Pause/Kill dapat
+memakai pemindaian proses berdasarkan UID dan mempertahankan proxy/network; jalur deletion adalah
+operasi yang berbeda. Jangan ubah pengujian pembersihan proses menjadi klaim bahwa setiap
+tunnel proxy yang ada dicabut secara sinkron oleh edit scope. Pencabutan scope,
+channel yang berumur panjang, dan kegagalan control-plane/policy tetap menjadi kasus pengujian eksplisit.
 
-Relevant regressions: [exec cleanup](../sandbox/exec_cleanup_test.go),
-[concurrency](../sandbox/exec_concurrency_test.go),
-[delete/kill retry](../sandbox/docker_cleanup_test.go),
-[real Docker containment](../sandbox/docker_e2e_test.go) and
-[exec wrapper implementation](../cmd/artex-exec-wrap/main.go).
+Regresi terkait: [pembersihan exec](../sandbox/exec_cleanup_test.go),
+[konkurensi](../sandbox/exec_concurrency_test.go),
+[retry delete/kill](../sandbox/docker_cleanup_test.go),
+[containment Docker nyata](../sandbox/docker_e2e_test.go), dan
+[implementasi exec wrapper](../cmd/artex-exec-wrap/main.go).
 
-## Compatibility and qualification
+## Kompatibilitas dan kualifikasi
 
-Preserve the five controller release targets and the Linux amd64/arm64 container
-builds in the [release workflow](../.github/workflows/release.yml). Those are build
-contracts, not evidence of native Windows/macOS isolation. Linux containers on a
-Desktop/VM/remote daemon execute Linux tools; host sharing, credentials, mounts,
-networking, restart/revocation and effective limits need separate tests.
+Pertahankan lima target rilis controller dan build container Linux amd64/arm64 di
+[workflow rilis](../.github/workflows/release.yml). Keduanya adalah kontrak build,
+bukan bukti isolasi native Windows/macOS. Container Linux di
+Desktop/VM/remote daemon menjalankan tool Linux; pembagian host, kredensial, mount,
+jaringan, restart/revocation, dan batas efektif memerlukan pengujian terpisah.
 
-The earlier cc01 x86_64 Docker results are useful scoped evidence for the tested
-branch, not an ARM64/Desktop/fleet certification. A documentation update does not
-extend that support matrix. Kernel/VM comparisons and storage quota design are
-not expanded in this revision, and no new guarantees in those areas are claimed.
+Hasil Docker cc01 x86_64 sebelumnya adalah bukti terbatas yang berguna untuk
+branch yang diuji, bukan sertifikasi ARM64/Desktop/fleet. Pembaruan dokumentasi tidak
+memperluas matriks dukungan tersebut. Perbandingan kernel/VM dan desain kuota storage
+tidak diperluas dalam revisi ini, dan tidak ada jaminan baru yang diklaim dalam area tersebut.
 
-The network compatibility tradeoff remains explicit: approved destinations can
-carry callbacks or data exfiltration even after an injected action is confined.
-Docker and URL logging do not promise reverse-shell prevention. Stronger action
-or protocol restrictions need separately reviewed policy and compatibility tests.
+Tradeoff kompatibilitas jaringan tetap dinyatakan secara eksplisit: tujuan yang disetujui dapat
+membawa callback atau eksfiltrasi data bahkan setelah aksi yang diinjeksi dibatasi.
+Docker dan logging URL tidak menjanjikan pencegahan reverse-shell. Pembatasan aksi
+atau protokol yang lebih kuat memerlukan kebijakan yang ditinjau terpisah dan pengujian kompatibilitas.
 
-For pending #596, deploy matching panel/runner/proxy images and preserve its
-per-task public-CA-only mount and independent proxy credentials. Pinning, mTLS and
-HTTP/2-only clients cannot use its HTTPS inspection path; SOCKS remains opaque.
-Rollback restores compatible components, not unsandboxed execution, and preserves
-retained audit data.
+Untuk #596 yang masih tertunda, deploy image panel/runner/proxy yang cocok dan pertahankan
+mount public CA khusus per task serta kredensial proxy independennya. Client dengan pinning, mTLS, dan
+HTTP/2-only tidak dapat memakai jalur inspeksi HTTPS miliknya; SOCKS tetap opaque.
+Rollback memulihkan komponen yang kompatibel, bukan eksekusi tanpa sandbox, dan mempertahankan
+data audit yang disimpan.
 
-## Remaining work instead of a second backend PR
+## Pekerjaan tersisa pengganti PR backend kedua
 
-1. Reconcile and complete #596's audit/investigation acceptance, including exact
-   action/artifact and secondary-destination evidence; do not call its Draft code
-   merged or treat connection metadata as full URL evidence.
-2. Extend current scope/gates with the remaining policy, indirect-action, budget,
-   trusted-provenance and revocation contracts in the main design.
-3. Maintain synthetic Linux regressions for missing proxy variables, cross-task
-   access, failed cleanup, restart, timeout effects on siblings, long-lived
-   channels, output pressure and effective resource limits. Qualify additional
-   platforms only with actual platform tests.
+1. Selaraskan dan selesaikan penerimaan audit/investigasi #596, termasuk bukti
+   action/artifact yang tepat dan bukti tujuan sekunder; jangan sebut kode Draft miliknya
+   sudah digabungkan atau perlakukan metadata koneksi sebagai bukti URL lengkap.
+2. Perluas scope/gates saat ini dengan kontrak policy, indirect-action, budget,
+   trusted-provenance, dan revocation yang tersisa di desain utama.
+3. Pertahankan regresi Linux sintetis untuk variabel proxy yang hilang, akses lintas task,
+   cleanup yang gagal, restart, efek timeout terhadap sibling, channel yang berumur panjang,
+   tekanan output, dan batas sumber daya efektif. Kualifikasi platform tambahan
+   hanya dengan pengujian platform aktual.
 
-The original four-PR order is retired. Existing Docker implementation and merged
-#764 count as delivered work; tests and packaging stay with the behavior they
-validate. Do not recreate completed work to preserve planning slot numbers.
+Urutan empat PR yang semula sudah tidak dipakai. Implementasi Docker yang ada dan #764 yang telah digabungkan
+dihitung sebagai pekerjaan yang sudah diserahkan; pengujian dan pengemasan tetap mengikuti perilaku yang
+divalidasi. Jangan buat ulang pekerjaan yang sudah selesai hanya untuk mempertahankan nomor slot perencanaan.

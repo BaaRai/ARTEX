@@ -1,99 +1,115 @@
-# Sandbox runtime evaluation: current decision and historical research
+# Evaluasi runtime sandbox: keputusan saat ini dan riset historis
 
-Reconciled 2026-12-02 against main
+Diperiksa ulang pada 2026-12-02 terhadap main
 [`8f91643`](https://github.com/BaaRai/ARTEX/tree/8f91643).
-**Current execution backend: Docker, already integrated upstream.**
-Companions: [scope/audit status](managed-execution-scope-and-audit.md) and
-[backend decision](bubblewrap-backend-plan.md).
+**Backend eksekusi saat ini: Docker, sudah terintegrasi di upstream.**
+Dokumen pendamping: [status ruang lingkup/audit](managed-execution-scope-and-audit.md) dan
+[keputusan backend](bubblewrap-backend-plan.md).
 
-## Evidence and scope
+## Bukti dan ruang lingkup
 
-The earlier 2026-11-27 research compared SRT, Go/bubblewrap and other runtime or
-orchestration options. It preceded upstream's current Docker task execution
-architecture and selected a new bubblewrap adapter. That selection is superseded;
-it must not be presented as an outstanding implementation prerequisite.
+Riset sebelumnya pada 2026-11-27 membandingkan SRT, Go/bubblewrap, dan opsi
+runtime atau orkestrasi lain. Riset itu mendahului arsitektur eksekusi tugas
+Docker upstream saat ini dan memilih adapter bubblewrap baru. Pilihan tersebut
+sudah tidak berlaku; pilihan itu tidak boleh disajikan sebagai prasyarat
+implementasi yang masih tertunda.
 
-The detailed, dated research is preserved in
-[the previous evaluation](https://github.com/renaesop/ARTEX/blob/bd3547a3d65a609a2d5483a3593ce1113f7c8de7/docs/sandbox-runtime-evaluation.md).
-Its package/release numbers, vendor feature claims and Windows limitations are a
-historical snapshot, not current version recommendations or new qualification.
-This revision checks ARTEX source/PR state; it does not repeat every vendor survey,
-install an alternative runtime or run new cross-platform containment benchmarks.
+Riset terperinci yang bertanggal itu tersimpan di
+[evaluasi sebelumnya](https://github.com/renaesop/ARTEX/blob/bd3547a3d65a609a2d5483a3593ce1113f7c8de7/docs/sandbox-runtime-evaluation.md).
+Nomor paket/rilis, klaim fitur vendor, dan batasan Windows di dalamnya adalah
+potret historis, bukan rekomendasi versi saat ini atau kualifikasi baru.
+Revisi ini memeriksa keadaan source/PR ARTEX; revisi ini tidak mengulang setiap
+survei vendor, menginstal runtime alternatif, atau menjalankan benchmark
+containment lintas platform yang baru.
 
-## Why the decision changed
+## Mengapa keputusan berubah
 
-Main already provides an authenticated Go runner, per-task Docker workers and
-networks, scope-enforcing proxies, isolation defaults, image packaging and
-lifecycle cleanup. [#764](https://github.com/BaaRai/ARTEX/pull/764) is now merged.
-Building a parallel bubblewrap supervisor/private gateway bridge would duplicate
-substantial delivered work and introduce another lifecycle/support contract.
+Main sudah menyediakan runner Go dengan autentikasi, Docker worker dan network
+per tugas, proxy yang menegakkan ruang lingkup, default isolasi, pengemasan
+image, dan pembersihan lifecycle. [#764](https://github.com/BaaRai/ARTEX/pull/764)
+sekarang sudah digabungkan. Membangun bridge supervisor/gateway privat
+bubblewrap secara paralel akan menduplikasi banyak pekerjaan yang sudah selesai
+dan menambah kontrak lifecycle/support lain.
 
-The remaining work is primarily policy consistency, trusted evidence, investigation,
-revocation and qualification. Changing the containment primitive does not by
-itself supply those features. The useful comparison is therefore whether an
-alternative closes a concrete measured gap, not whether it matches the old plan
-or happens to use Go.
+Pekerjaan yang tersisa terutama mencakup konsistensi kebijakan, bukti yang
+tepercaya, investigasi, pencabutan, dan kualifikasi. Mengganti primitive
+containment sendiri tidak menyediakan fitur tersebut. Perbandingan yang berguna
+karena itu adalah apakah alternatif menutup celah terukur yang konkret, bukan
+apakah alternatif itu cocok dengan rencana lama atau kebetulan menggunakan Go.
 
-Docker is not declared universally superior, and existing integration is not
-proof of complete security qualification. Keep hardening the current implementation
-against its stated guarantees. The exact distinction between main and pending
-[#596](https://github.com/BaaRai/ARTEX/pull/596) is maintained in the
-[completion matrix](managed-execution-scope-and-audit.md#completion-assessment).
+Docker tidak dinyatakan unggul secara universal, dan integrasi yang ada bukan
+bukti kualifikasi keamanan yang lengkap. Terus perkuat implementasi saat ini
+terhadap jaminan yang dinyatakannya. Perbedaan persis antara main dan
+[#596](https://github.com/BaaRai/ARTEX/pull/596) yang masih tertunda
+dipertahankan dalam
+[matriks penyelesaian](managed-execution-scope-and-audit.md#completion-assessment).
 
-## Four different portability claims
+## Empat klaim portabilitas yang berbeda
 
-1. The ARTEX controller compiles/runs on a host OS.
-2. Its client can contact a runner or sandbox service from that OS.
-3. A backend actually creates and enforces an execution boundary there.
-4. That boundary executes the required guest/tool OS and tool set.
+1. Controller ARTEX terkompilasi dan berjalan di OS host.
+2. Kliennya dapat menghubungi runner atau layanan sandbox dari OS tersebut.
+3. Backend benar-benar membuat dan menegakkan batas eksekusi di OS tersebut.
+4. Batas tersebut menjalankan OS guest/tool dan rangkaian tool yang diperlukan.
 
-A Go API or Windows ZIP does not establish native Windows isolation. Docker Linux
-containers execute Linux tools even when the controller is elsewhere. Build
-artifacts, source availability and a successful startup are not runtime acceptance.
-Preserve Linux amd64/arm64, macOS amd64/arm64 and Windows amd64 controller builds;
-qualify the actual executor platform separately. An x86_64 cc01 test does not
-certify ARM64, Desktop/WSL, nested containers or arbitrary remote runners.
+API Go atau ZIP Windows tidak membuktikan isolasi Windows natif. Container Linux
+Docker menjalankan tool Linux meskipun controller berada di tempat lain.
+Artefak build, ketersediaan source, dan startup yang berhasil bukan penerimaan
+runtime. Pertahankan build controller Linux amd64/arm64, macOS amd64/arm64, dan
+Windows amd64; kualifikasi platform executor yang sebenarnya secara terpisah.
+Pengujian x86_64 cc01 tidak mensertifikasi ARM64, Desktop/WSL, container
+bersarang, atau runner remote sembarang.
 
-## Alternatives retained for a demonstrated need
+## Alternatif yang dipertahankan untuk kebutuhan yang terbukti
 
-- A lightweight local adapter, including the former bubblewrap direction, could
-  be reconsidered if a supported deployment genuinely cannot use the Docker
-  contract. It needs its own lifecycle, policy transport, capabilities and tests.
-- A native macOS/Windows backend must meet actual host credential, process, file,
-  network and tool requirements. Do not inherit a qualification claim from an SDK,
-  helper's presence in an archive or the Linux implementation.
-- Stronger VM/runtime profiles can be evaluated for an explicit threat model.
-  They are not substitutes for policy, prompt boundaries or evidence provenance.
-- Fleet platforms and orchestration systems become relevant when scheduling,
-  snapshots or remote pools are concrete requirements. They are not required just
-  to update this design or finish the existing Docker audit path.
+- Adapter lokal yang ringan, termasuk arah bubblewrap sebelumnya, dapat
+  dipertimbangkan kembali bila deployment yang didukung benar-benar tidak dapat
+  menggunakan kontrak Docker. Adapter itu memerlukan lifecycle, policy
+  transport, kapabilitas, dan pengujian sendiri.
+- Backend macOS/Windows natif harus memenuhi persyaratan credential, proses,
+  file, network, dan tool host yang sebenarnya. Jangan mewarisi klaim
+  kualifikasi dari SDK, keberadaan helper dalam arsip, atau implementasi Linux.
+- Profil VM/runtime yang lebih kuat dapat dievaluasi untuk model ancaman yang
+  eksplisit. Profil tersebut bukan pengganti kebijakan, batas prompt, atau
+  provenance bukti.
+- Platform fleet dan sistem orkestrasi menjadi relevan bila penjadwalan,
+  snapshot, atau pool remote merupakan kebutuhan konkret. Platform dan sistem
+  tersebut tidak diperlukan semata-mata untuk memperbarui desain ini atau
+  menyelesaikan jalur audit Docker yang ada.
 
-No new dependency on bwrap, Node/SRT, Fence, a VMM or an orchestration service is
-introduced by this design revision. Existing frontend and tool dependencies keep
-their own requirements. Any future selection must recheck the candidate's current
-official sources and supported artifacts rather than reuse the historical survey
-as a present-day security endorsement.
+Revisi desain ini tidak memperkenalkan dependensi baru pada bwrap, Node/SRT,
+Fence, VMM, atau layanan orkestrasi. Dependensi frontend dan tool yang ada
+tetap memiliki persyaratannya sendiri. Pemilihan di masa mendatang harus
+memeriksa kembali sumber resmi terkini dan artefak yang didukung kandidat,
+bukan menggunakan kembali survei historis sebagai dukungan keamanan saat ini.
 
-## Acceptance for any supported execution profile
+## Kriteria penerimaan untuk setiap profil eksekusi yang didukung
 
-- Name the runtime/image/platform/capability versions, maintenance owner, supported
-  installation path and compatible upgrade/rollback procedure.
-- Test admission failures and unsupported capabilities without silent host or
-  privileged fallback. Configuration values alone do not prove effective limits.
-- Verify task separation, environment/credential boundaries and actual execution
-  ownership. State whether concurrent workers within one task share the boundary.
-- Check final-dial scope, redirects, DNS/address rules, upstream proxies, live
-  revocation and long-lived channels across all declared managed paths.
-- State TLS visibility and compatibility explicitly. Inspecting HTTPS does not
-  itself implement URL/method policy, and opaque traffic cannot supply a URL path.
-- Exercise capture-off metadata, attribution, retries/restart, bounded loss,
-  durability semantics and investigation from reported destination to action.
-- Verify timeout/cancel/delete cleanup, retained retry state and aggregate resource
-  accounting. Preserve existing scheduler budgets and approval semantics.
-- Use inert prompt-injection/deception and A→B fixtures. Distinguish observations
-  from target claims and remote effects; do not promise model immunity, automatic
-  honeypot recognition or complete prevention of allowed-channel callbacks.
+- Sebutkan versi runtime/image/platform/kapabilitas, pemilik perawatan, jalur
+  instalasi yang didukung, dan prosedur upgrade/rollback yang kompatibel.
+- Uji kegagalan admission dan kapabilitas yang tidak didukung tanpa fallback
+  host atau privileged yang diam-diam. Nilai konfigurasi saja tidak membuktikan
+  batas efektif.
+- Verifikasi pemisahan tugas, batas environment/credential, dan kepemilikan
+  eksekusi yang sebenarnya. Nyatakan apakah worker konkuren dalam satu tugas
+  berbagi batas yang sama.
+- Periksa ruang lingkup final-dial, redirect, aturan DNS/address, upstream
+  proxy, pencabutan langsung, dan kanal berumur panjang di seluruh jalur
+  terkelola yang dinyatakan.
+- Nyatakan visibilitas dan kompatibilitas TLS secara eksplisit. Inspeksi HTTPS
+  sendiri tidak menerapkan kebijakan URL/method, dan trafik opaque tidak dapat
+  menyediakan URL path.
+- Uji metadata capture-off, atribusi, retry/restart, kehilangan terbatas,
+  semantik durability, dan investigasi dari tujuan yang dilaporkan hingga
+  tindakan.
+- Verifikasi pembersihan timeout/cancel/delete, state retry yang dipertahankan,
+  dan akuntansi sumber daya agregat. Pertahankan anggaran scheduler yang ada
+  dan semantik approval.
+- Gunakan fixture prompt-injection/deception yang inert dan A→B. Bedakan
+  observasi dari klaim target dan efek remote; jangan menjanjikan imunitas
+  model, pengenalan honeypot otomatis, atau pencegahan lengkap callback melalui
+  kanal yang diizinkan.
 
-These criteria remain applicable to Docker. Delivered runtime mechanics and
-unmet product/security contracts must be assessed separately. The old fixed
-four-PR plan is not an implementation checklist for today's upstream.
+Kriteria ini tetap berlaku untuk Docker. Mekanika runtime yang sudah selesai
+dan kontrak produk/keamanan yang belum terpenuhi harus dinilai secara terpisah.
+Rencana lama dengan empat PR yang tetap itu bukan checklist implementasi untuk
+upstream saat ini.

@@ -1,12 +1,12 @@
-# Provider cache affinity
+# Afinitas cache provider
 
-The provider layer resolves endpoint-specific cache-routing hints and can recover an expired TokenHub routing binding. The profile and connection-test APIs pass normalized settings through `agent.Config.Options`; the environment fallback retains its existing behavior without enabling affinity. Direct callers that omit the new options retain legacy behavior.
+Layer provider menyelesaikan petunjuk routing cache yang spesifik per endpoint dan dapat memulihkan binding routing TokenHub yang sudah kedaluwarsa. API profil dan uji koneksi meneruskan pengaturan yang sudah dinormalisasi melalui `agent.Config.Options`; fallback environment mempertahankan perilaku yang sudah ada tanpa mengaktifkan afinitas. Pemanggil langsung yang melewatkan opsi baru mempertahankan perilaku legacy.
 
-## Configuration contract
+## Kontrak konfigurasi
 
-A zero `llmpolicy.Options{}` in `agent.Config` preserves the existing provider path: an empty `SessionHeaderKey` sends no header, and a nonempty key carries the logical session ID. It does not add a body cache key or expired-binding recovery. `Config.CachePolicy()` reports the same legacy policy.
+Nilai nol `llmpolicy.Options{}` di `agent.Config` mempertahankan jalur provider yang sudah ada: `SessionHeaderKey` kosong tidak mengirim header, dan kunci nonkosong membawa ID sesi logis. Cara ini tidak menambahkan body cache key atau pemulihan binding kedaluwarsa. `Config.CachePolicy()` melaporkan kebijakan legacy yang sama.
 
-A caller can enable endpoint defaults explicitly:
+Pemanggil dapat mengaktifkan default endpoint secara eksplisit:
 
 ```go
 cfg.Options = llmpolicy.Options{
@@ -16,53 +16,53 @@ cfg.Options = llmpolicy.Options{
 }
 ```
 
-For an explicitly selected policy, omitted modes normalize to `off`, except that a nonempty legacy header name selects `custom` when the header mode is omitted. The supported modes are:
+Untuk kebijakan yang dipilih secara eksplisit, mode yang dilewatkan dinormalisasi menjadi `off`, kecuali nama header legacy yang nonkosong memilih `custom` ketika mode header dilewatkan. Mode yang didukung adalah:
 
-- `SessionHeaderMode`: `auto`, `custom`, or `off`; `SessionHeaderKey` names the custom header.
-- `SessionRecoveryMode`: `auto` or `off`; automatic recovery is limited to the TokenHub response below.
-- `PromptCacheKeyMode`: `auto`, `session`, or `off`; an explicit session key requires the Chat Completions or Responses wire format.
+- `SessionHeaderMode`: `auto`, `custom`, atau `off`; `SessionHeaderKey` menentukan nama header custom.
+- `SessionRecoveryMode`: `auto` atau `off`; pemulihan otomatis terbatas pada respons TokenHub di bawah.
+- `PromptCacheKeyMode`: `auto`, `session`, atau `off`; session key eksplisit memerlukan format wire Chat Completions atau Responses.
 
-These controls are independent. Turning off the header disables header-based recovery but does not turn off the body key or the provider's own implicit cache. `llmpolicy.Resolve` and `Config.CachePolicy()` resolve policies without DNS or provider requests. Their results contain no credentials, prompts or session identifier values.
+Kontrol ini saling independen. Mematikan header menonaktifkan pemulihan berbasis header, tetapi tidak mematikan body key atau cache implisit provider itu sendiri. `llmpolicy.Resolve` dan `Config.CachePolicy()` menyelesaikan kebijakan tanpa DNS atau request provider. Hasilnya tidak berisi kredensial, prompt, atau nilai identifier sesi.
 
-## Profile configuration
+## Konfigurasi profil
 
-Profiles persist `session_header_mode`, `session_recovery_mode` and `prompt_cache_key_mode`. Existing nonempty custom headers migrate to `custom`; empty headers migrate to `off`. Recovery and cache keys default to `off`, including new rows and read fallbacks. Migration is repeatable and preserves explicit modes, including `auto`. The API applies the same normalized policy to active profiles, profile-bound providers and connection tests.
+Profil menyimpan `session_header_mode`, `session_recovery_mode` dan `prompt_cache_key_mode`. Header custom nonkosong yang sudah ada dimigrasi ke `custom`; header kosong dimigrasi ke `off`. Recovery dan cache key secara default `off`, termasuk baris baru dan fallback pembacaan. Migrasi dapat diulang dan mempertahankan mode eksplisit, termasuk `auto`. API menerapkan kebijakan ternormalisasi yang sama ke profil aktif, provider terikat profil, dan uji koneksi.
 
-Omitted settings preserve the saved values. Without a saved profile, omitted modes are `off` (a supplied legacy header still selects `custom`); setting only the cache-key mode never enables header routing or recovery. New-profile forms default to `off`, and the environment fallback does not enable affinity. Select modes explicitly in a profile to opt in. An older client explicitly sending an empty `session_header_key` without a mode disables the header; explicitly selecting `auto` enables endpoint defaults. Legacy `POST /api/llm` updates preserve the saved policy and output-token limit, validate compatible protocol changes before saving, and rebuild the runtime from the full saved profile.
+Pengaturan yang dilewatkan mempertahankan nilai tersimpan. Tanpa profil tersimpan, mode yang dilewatkan adalah `off` (header legacy yang diberikan tetap memilih `custom`); menetapkan hanya mode cache key tidak pernah mengaktifkan routing header atau recovery. Formulir profil baru secara default `off`, dan fallback environment tidak mengaktifkan afinitas. Pilih mode secara eksplisit dalam profil untuk opt in. Klien lama yang secara eksplisit mengirim `session_header_key` kosong tanpa mode menonaktifkan header; memilih `auto` secara eksplisit mengaktifkan default endpoint. Pembaruan `POST /api/llm` legacy mempertahankan kebijakan tersimpan dan batas output token, memvalidasi perubahan protokol yang kompatibel sebelum menyimpan, dan membangun ulang runtime dari profil tersimpan penuh.
 
-## Settings preview
+## Pratinjau pengaturan
 
-The LLM settings drawer exposes the header, recovery and body-key modes, and previews their resolved policy as the endpoint, API format or options change. It distinguishes disabled hints from unsupported automatic defaults. A recognized platform does not guarantee a cache hit.
+Drawer pengaturan LLM mengekspos mode header, recovery, dan body key, serta mempratinjau kebijakan terselesaikan mereka saat endpoint, format API, atau opsi berubah. Drawer membedakan petunjuk yang dinonaktifkan dari default otomatis yang tidak didukung. Platform yang dikenali tidak menjamin cache hit.
 
-The authenticated, read-only `POST /api/llm/policy` endpoint uses the same policy resolver and SDK URL defaults as the runtime. It does not load credentials, access the database, resolve DNS, contact a provider or save a profile. Omitted draft modes normalize to `off`, matching runtime options; the UI submits its selected modes explicitly. The UI debounces requests and ignores responses for outdated inputs; draft changes still require Save.
+Endpoint `POST /api/llm/policy` terautentikasi dan hanya baca menggunakan resolver kebijakan dan default URL SDK yang sama dengan runtime. Endpoint ini tidak memuat kredensial, mengakses database, menyelesaikan DNS, menghubungi provider, atau menyimpan profil. Mode draft yang dilewatkan dinormalisasi menjadi `off`, sesuai opsi runtime; UI mengirim mode yang dipilih secara eksplisit. UI menahan request dengan debounce dan mengabaikan respons untuk masukan yang sudah ketinggalan; perubahan draft tetap memerlukan Save.
 
-## Defaults and evidence
+## Nilai default dan bukti
 
-Automatic matches require HTTPS, the exact parsed hostname, default port or 443, a matching path segment, and a supported API format. Longer matching paths take precedence. Hostname substrings, DNS aliases, model-name guesses and unrecognized private proxies do not trigger defaults.
+Pencocokan otomatis memerlukan HTTPS, hostname hasil parse yang tepat, port default atau 443, segmen path yang cocok, dan format API yang didukung. Path yang cocok dan lebih panjang diutamakan. Substring hostname, alias DNS, tebakan berdasarkan nama model, dan proxy privat yang tidak dikenali tidak memicu default.
 
-| Endpoint / path prefix | API formats | Automatic header | Automatic body key / recovery | Evidence |
+| Endpoint / awalan path | Format API | Header otomatis | Body key / pemulihan otomatis | Bukti |
 | --- | --- | --- | --- | --- |
-| `tokenhub.tencentmaas.com/v1` | Chat | `X-Session-ID` | Key; one expired-binding recovery | [Caching](https://cloud.tencent.com/document/product/1823/131410), [Chat fields](https://cloud.tencent.com/document/product/1823/135872), [error codes](https://cloud.tencent.com/document/product/1823/131595) |
-| `openrouter.ai/api` | Chat, Responses, Messages | `x-session-id` | Neither | [Sticky routing](https://openrouter.ai/docs/guides/best-practices/prompt-caching), [Messages](https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-a-message) |
-| `api.fireworks.ai/inference/v1` | Chat | `x-session-affinity` | Neither | [Prompt caching](https://docs.fireworks.ai/guides/prompt-caching) |
-| `api.modelarts-maas.com`, `api-ap-southeast-1.modelarts-maas.com` | Chat, Messages | `X-Session-ID` | Neither | [MaaS caching guide](https://support.huaweicloud.com/bestpractice-maas/bestpractice_maas_0027_02.html) |
-| `opencode.ai/inference/openai`, `/inference/go/openai` | Chat, Responses | `x-opencode-session` | Neither | [Harness integration](https://opencode.ai/docs/console/harnesses/) |
-| `opencode.ai/inference/anthropic`, `/inference/go/anthropic` | Messages | `x-opencode-session` | Neither | [Harness integration](https://opencode.ai/docs/console/harnesses/) |
-| `ark.cn-beijing.volces.com/api/v3` | Chat, Responses | None | Key only | [Context caching](https://console.volcengine.com/ark/region:cn-beijing/docs/context-cache) |
-| `api.openai.com/v1` | Chat, Responses | None | Neither; explicit session key available | Conservative default; users can opt in |
+| `tokenhub.tencentmaas.com/v1` | Chat | `X-Session-ID` | Kunci; satu pemulihan binding kedaluwarsa | [Caching](https://cloud.tencent.com/document/product/1823/131410), [Bidang Chat](https://cloud.tencent.com/document/product/1823/135872), [kode error](https://cloud.tencent.com/document/product/1823/131595) |
+| `openrouter.ai/api` | Chat, Responses, Messages | `x-session-id` | Tidak keduanya | [Sticky routing](https://openrouter.ai/docs/guides/best-practices/prompt-caching), [Messages](https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-a-message) |
+| `api.fireworks.ai/inference/v1` | Chat | `x-session-affinity` | Tidak keduanya | [Prompt caching](https://docs.fireworks.ai/guides/prompt-caching) |
+| `api.modelarts-maas.com`, `api-ap-southeast-1.modelarts-maas.com` | Chat, Messages | `X-Session-ID` | Tidak keduanya | [Panduan caching MaaS](https://support.huaweicloud.com/bestpractice-maas/bestpractice_maas_0027_02.html) |
+| `opencode.ai/inference/openai`, `/inference/go/openai` | Chat, Responses | `x-opencode-session` | Tidak keduanya | [Integrasi harness](https://opencode.ai/docs/console/harnesses/) |
+| `opencode.ai/inference/anthropic`, `/inference/go/anthropic` | Messages | `x-opencode-session` | Tidak keduanya | [Integrasi harness](https://opencode.ai/docs/console/harnesses/) |
+| `ark.cn-beijing.volces.com/api/v3` | Chat, Responses | Tidak ada | Hanya kunci | [Context caching](https://console.volcengine.com/ark/region:cn-beijing/docs/context-cache) |
+| `api.openai.com/v1` | Chat, Responses | Tidak ada | Tidak keduanya; session key eksplisit tersedia | Default konservatif; pengguna dapat opt in |
 
-Support for a routing field does not prove that every model caches or that a particular request will hit. Model support, prefix length/stability, eviction and load still matter. TokenHub Responses/Anthropic automatic affinity, Ark Messages metadata, Gemini cache resources and unknown gateways are deliberately outside this initial table. OpenRouter can reroute an unavailable provider itself; ARTEX does not invent a generic client-side session reset for other platforms.
+Dukungan untuk bidang routing tidak membuktikan bahwa setiap model melakukan cache atau bahwa request tertentu akan hit. Dukungan model, panjang/stabilitas awalan, eviction, dan beban tetap berperan. Afinitas otomatis TokenHub Responses/Anthropic, metadata Ark Messages, resource cache Gemini, dan gateway tidak dikenal sengaja berada di luar tabel awal ini. OpenRouter dapat merutekan ulang provider yang tidak tersedia dengan sendirinya; ARTEX tidak mengarang reset sesi sisi klien generik untuk platform lain.
 
-## Request and recovery behavior
+## Perilaku request dan pemulihan
 
-The existing logical transcript session ID remains stable. Where enabled, the request-level `prompt_cache_key` is its 64-character SHA-256 digest; it does not include prompts, credentials or a freshly generated per-call identifier. The transport adds the key only to eligible Chat and Responses generation requests with a session ID. Other JSON values, including token limits and tool data, are preserved as raw JSON. Anthropic serialization is unchanged.
+ID sesi transcript logis yang sudah ada tetap stabil. Jika diaktifkan, `prompt_cache_key` tingkat request adalah digest SHA-256 64 karakter darinya; nilai ini tidak menyertakan prompt, kredensial, atau identifier per panggilan yang baru dibuat. Transport menambahkan kunci hanya ke request generasi Chat dan Responses yang memenuhi syarat dan memiliki ID sesi. Nilai JSON lain, termasuk batas token dan data tool, dipertahankan sebagai JSON mentah. Serialisasi Anthropic tidak berubah.
 
-With an explicitly selected policy, headers are applied only to generation POST requests. TokenHub recovery requires HTTP 410 plus structured code `410001`, the actual `X-Session-ID` header, a replayable body, an active context, and an unused per-invocation recovery budget. It changes only the routing header, retries once with the same body/deadline, and preserves the logical conversation, body cache key and output-token limit. The wrapper forwards `MaxTokens` unchanged, including zero (let the SDK/provider choose); it does not reduce the configured cap or change the selected token-limit field. The budget is shared across SDK HTTP retries. Generic 410 responses, 429/5xx, ordinary network errors and cache misses do not rotate the session.
+Dengan kebijakan yang dipilih secara eksplisit, header hanya diterapkan ke request POST generasi. Pemulihan TokenHub memerlukan HTTP 410 plus kode terstruktur `410001`, header `X-Session-ID` aktual, body yang dapat di-replay, context aktif, dan anggaran pemulihan per pemanggilan yang belum dipakai. Pemulihan hanya mengubah header routing, mencoba ulang satu kali dengan body/deadline yang sama, dan mempertahankan percakapan logis, body cache key, dan batas output token. Wrapper meneruskan `MaxTokens` tanpa perubahan, termasuk nol (biarkan SDK/provider yang memilih); wrapper tidak mengurangi cap yang dikonfigurasi atau mengubah bidang batas token yang dipilih. Anggaran tersebut dipakai bersama lintas retry HTTP SDK. Respons 410 generik, 429/5xx, error jaringan biasa, dan cache miss tidak merotasi sesi.
 
-Rotated bindings are held per provider instance and origin/logical session, synchronized for concurrent callers, limited to 4096 entries and expired after 24 idle hours. A process restart/eviction may cause another recoverable 410. Cross-origin redirects remain blocked and stricter existing redirect policies are preserved. Recovery logs contain only platform/status/code, never header values.
+Binding yang dirotasi disimpan per instance provider dan per origin/sesi logis, disinkronkan untuk pemanggil konkuren, dibatasi hingga 4096 entri, dan kedaluwarsa setelah 24 jam idle. Restart proses/eviction dapat menyebabkan 410 lain yang dapat dipulihkan. Redirect lintas origin tetap diblokir dan kebijakan redirect yang lebih ketat yang sudah ada dipertahankan. Log pemulihan hanya berisi platform/status/kode, tidak pernah nilai header.
 
-## Integration and dependency
+## Integrasi dan dependensi
 
-The provider, profile/API and settings UI changes are separate review units. Profile and draft-preview inputs normalize options before constructing or inspecting a provider; older clients retain their omitted-field and explicitly cleared-header semantics.
+Perubahan provider, profil/API, dan UI pengaturan merupakan unit review yang terpisah. Input profil dan pratinjau draft menormalisasi opsi sebelum membuat atau memeriksa provider; klien lama mempertahankan semantik bidang yang dilewatkan dan header yang dikosongkan secara eksplisit.
 
-This uses the same official `github.com/BaaRai/Norma v0.4.13` release as main. Request-scoped cache keys are applied by the ARTEX transport; endpoint fallback mirrors that pinned SDK release and is passed explicitly to the SDK. There is no personal fork or unreleased SDK prerequisite.
+Ini menggunakan rilis resmi `github.com/BaaRai/Norma v0.4.13` yang sama dengan main. Cache key lingkup request diterapkan oleh transport ARTEX; fallback endpoint mencerminkan rilis SDK terpaku tersebut dan diteruskan secara eksplisit ke SDK. Tidak ada fork pribadi atau prasyarat SDK yang belum dirilis.

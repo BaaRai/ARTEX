@@ -1,43 +1,55 @@
-# Comparing authorization-test traffic
+# Membandingkan traffic pengujian otorisasi
 
-`diff_identity` compares two already-recorded HTTP exchanges captured during an
-authorized test with different sessions. It helps investigate object- and
-function-level authorization issues without fetching the target again. The tool
-is available with the other traffic tools when capture is enabled and is bound
-to workers by default; agent bindings remain configurable in System → Tools.
+`diff_identity` membandingkan dua pertukaran HTTP yang sudah direkam
+selama pengujian terotorisasi dengan sesi yang berbeda. Alat ini membantu
+menyelidiki masalah otorisasi tingkat objek dan tingkat fungsi tanpa
+mengambil target lagi. Alat ini tersedia bersama alat traffic lain saat
+capture diaktifkan dan secara default terikat ke worker; binding untuk
+agent tetap dapat dikonfigurasi di System → Tools.
 
 ```json
 {"baseline_id":"1700000000-0001","comparison_id":"1700000000-0002"}
 ```
 
-Capture a baseline using an account that owns the test resource, and a comparison
-using another test account or no session, with the same method, URL and body.
-Find their IDs with `traffic_search`, then call `diff_identity`. It returns:
+Rekam baseline menggunakan akun yang memiliki resource pengujian, dan
+rekaman pembanding menggunakan akun pengujian lain atau tanpa sesi,
+dengan method, URL, dan body yang sama. Temukan ID keduanya dengan
+`traffic_search`, lalu panggil `diff_identity`. Hasil yang dikembalikan:
 
-- Both evidence IDs and status codes.
-- `request_matches`: whether method, URL, non-credential headers and complete request bodies match.
-- `credentials`: `same`, `different` or `not_observed`, based only on captured
-  Authorization, Cookie and X-API-Key headers. Values are never returned.
-- `body_equal`: complete response equality, ignoring JSON whitespace and key
-  order. Large numeric JSON IDs retain their precision.
-- `changed_json_fields`: at most 20 changed top-level JSON field names, without
-  values. `fields_truncated` flags omitted or shortened names.
-- `limitations`: incomplete evidence, different requests, possible expired
-  sessions, proxy rewrites or stream handshakes. Body equality is omitted for
-  incomplete or rewritten captures.
+- ID evidence dan kode status dari keduanya.
+- `request_matches`: apakah method, URL, header non-kredensial, dan body
+  request yang lengkap cocok.
+- `credentials`: `same`, `different`, atau `not_observed`, berdasarkan
+  hanya pada header Authorization, Cookie, dan X-API-Key yang terekam.
+  Nilainya tidak pernah dikembalikan.
+- `body_equal`: kesetaraan response yang lengkap, dengan mengabaikan
+  whitespace JSON dan urutan key. ID JSON numerik yang besar tetap
+  mempertahankan presisinya.
+- `changed_json_fields`: paling banyak 20 nama field JSON tingkat atas
+  yang berubah, tanpa nilainya. `fields_truncated` menandai nama yang
+  dihilangkan atau dipersingkat.
+- `limitations`: evidence yang tidak lengkap, request yang berbeda,
+  kemungkinan sesi yang kedaluwarsa, rewrite oleh proxy, atau handshake
+  stream. Kesetaraan body dihilangkan untuk capture yang tidak lengkap
+  atau telah ditulis ulang.
 
-Inline, blob-backed and legacy bodies use the existing evidence reader. Request,
-response and decompressed response bodies are limited to 1 MiB each. Gzip, zlib
-(deflate) and Brotli responses are decoded; corrupt or unsupported encodings are
-reported as limitations rather than compared as partial content.
+Body inline, body berbasis blob, dan body legacy menggunakan evidence
+reader yang sudah ada. Body request, body response, dan body response
+yang telah didekompresi masing-masing dibatasi 1 MiB. Response Gzip,
+zlib (deflate), dan Brotli didekode; encoding yang rusak atau tidak
+didukung dilaporkan sebagai limitations, bukan dibandingkan sebagai
+konten parsial.
 
-Different credentials do not prove different users. Establish account identity,
-resource ownership and expected permissions separately. Shared public content,
-login pages and a pair of HTTP 200 responses are not proof of unauthorized
-access. Inspect the actual request/response with `traffic_get`/`traffic_blob` and
-bind the relevant evidence through the existing finding workflow. The comparison
-never assigns a vulnerability verdict, verifies a finding or changes its state.
+Credentials yang berbeda tidak membuktikan pengguna yang berbeda.
+Tetapkan identitas akun, kepemilikan resource, dan permission yang
+diharapkan secara terpisah. Konten publik yang sama, halaman login, dan
+pasangan response HTTP 200 bukan bukti akses tanpa otorisasi. Periksa
+request/response yang sebenarnya dengan `traffic_get`/`traffic_blob`
+dan kaitkan evidence yang relevan melalui workflow finding yang sudah
+ada. Perbandingan ini tidak pernah menetapkan verdict kerentanan,
+memverifikasi finding, atau mengubah statusnya.
 
-The workflow is inspired by FailSafe ARTEX's
-[`diff_identity`](https://github.com/failsafe-security/artex/blob/main/traffic/traffic.go),
-implemented here using ARTEX's existing evidence and tool catalog interfaces.
+Workflow ini terinspirasi oleh
+[`diff_identity`](https://github.com/failsafe-security/artex/blob/main/traffic/traffic.go)
+dari FailSafe ARTEX, dan diimplementasikan di sini menggunakan interface
+evidence dan tool catalog ARTEX yang sudah ada.

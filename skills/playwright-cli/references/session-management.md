@@ -1,10 +1,10 @@
-# Browser Session Management
+# Manajemen sesi browser
 
-Run multiple isolated browser sessions concurrently with state persistence.
+Jalankan beberapa sesi browser terisolasi secara bersamaan dengan persistensi state.
 
-## Named Browser Sessions
+## Sesi browser bernama
 
-Use `-s` flag to isolate browser contexts:
+Gunakan flag `-s` untuk mengisolasi konteks browser:
 
 ```bash
 # Browser 1: Authentication flow
@@ -18,17 +18,17 @@ playwright-cli -s=auth fill e1 "user@example.com"
 playwright-cli -s=public snapshot
 ```
 
-## Browser Session Isolation Properties
+## Properti isolasi sesi browser
 
-Each browser session has independent:
+Setiap sesi browser memiliki hal berikut secara independen:
 - Cookies
 - LocalStorage / SessionStorage
 - IndexedDB
 - Cache
-- Browsing history
-- Open tabs
+- Riwayat penelusuran
+- Tab yang terbuka
 
-## Browser Session Commands
+## Perintah sesi browser
 
 ```bash
 # List all browser sessions
@@ -49,18 +49,18 @@ playwright-cli delete-data                # delete default browser data
 playwright-cli -s=mysession delete-data   # delete named browser data
 ```
 
-## Environment Variable
+## Variabel lingkungan
 
-Set a default browser session name via environment variable:
+Tetapkan nama sesi browser default melalui variabel lingkungan:
 
 ```bash
 export PLAYWRIGHT_CLI_SESSION="mysession"
 playwright-cli open example.com  # Uses "mysession" automatically
 ```
 
-## Common Patterns
+## Pola umum
 
-### Concurrent Scraping
+### Scraping secara bersamaan
 
 ```bash
 #!/bin/bash
@@ -81,7 +81,7 @@ playwright-cli -s=site3 snapshot
 playwright-cli close-all
 ```
 
-### A/B Testing Sessions
+### Sesi pengujian A/B
 
 ```bash
 # Test different user experiences
@@ -93,9 +93,9 @@ playwright-cli -s=variant-a screenshot
 playwright-cli -s=variant-b screenshot
 ```
 
-### Persistent Profile
+### Profil persisten
 
-By default, browser profile is kept in memory only. Use `--persistent` flag on `open` to persist the browser profile to disk:
+Secara default, profil browser hanya disimpan di memori. Gunakan flag `--persistent` pada `open` untuk menyimpan profil browser ke disk:
 
 ```bash
 # Use persistent profile (auto-generated location)
@@ -105,13 +105,13 @@ playwright-cli open https://example.com --persistent
 playwright-cli open https://example.com --profile=/path/to/profile
 ```
 
-## Attaching to a Running Browser
+## Menghubungkan ke browser yang sedang berjalan
 
-Use `attach` to connect to a browser that is already running, instead of launching a new one.
+Gunakan `attach` untuk terhubung ke browser yang sudah berjalan, bukan meluncurkan browser baru.
 
-### Attach by channel name
+### Menghubungkan berdasarkan nama channel
 
-Connect to a running Chrome or Edge instance by its channel name. The browser must have remote debugging enabled — navigate to `chrome://inspect/#remote-debugging` in the target browser and check "Allow remote debugging for this browser instance".
+Hubungkan ke instance Chrome atau Edge yang sedang berjalan berdasarkan nama channel-nya. Browser tersebut harus mengaktifkan remote debugging: buka `chrome://inspect/#remote-debugging` di browser tujuan dan centang "Allow remote debugging for this browser instance".
 
 ```bash
 # Attach to Chrome
@@ -127,29 +127,29 @@ playwright-cli attach --cdp=msedge
 playwright-cli attach --cdp=msedge-dev
 ```
 
-Supported channels: `chrome`, `chrome-beta`, `chrome-dev`, `chrome-canary`, `msedge`, `msedge-beta`, `msedge-dev`, `msedge-canary`.
+Channel yang didukung: `chrome`, `chrome-beta`, `chrome-dev`, `chrome-canary`, `msedge`, `msedge-beta`, `msedge-dev`, `msedge-canary`.
 
-When `--session` is not provided, the session is named after the channel (e.g. `--cdp=msedge` creates a session called `msedge`), so parallel attaches to Chrome and Edge don't collide on `default`. Pass `--session=<name>` to override.
+Jika `--session` tidak diberikan, sesi akan dinamai berdasarkan channel tersebut (misalnya `--cdp=msedge` membuat sesi bernama `msedge`), sehingga attach paralel ke Chrome dan Edge tidak bertabrakan pada `default`. Berikan `--session=<name>` untuk menggantinya.
 
-### Attach via CDP endpoint
+### Menghubungkan melalui endpoint CDP
 
-Connect to a browser that exposes a Chrome DevTools Protocol endpoint:
+Hubungkan ke browser yang mengekspos endpoint Chrome DevTools Protocol:
 
 ```bash
 playwright-cli attach --cdp=http://localhost:9222
 ```
 
-### Attach via browser extension
+### Menghubungkan melalui ekstensi browser
 
-Connect to a browser with the Playwright extension installed:
+Hubungkan ke browser dengan ekstensi Playwright terpasang:
 
 ```bash
 playwright-cli attach --extension
 ```
 
-### Detach
+### Melepaskan
 
-Tear down an attached session without affecting the external browser:
+Putuskan sesi yang terhubung tanpa memengaruhi browser eksternal:
 
 ```bash
 # Detach the default attached session
@@ -159,11 +159,11 @@ playwright-cli detach
 playwright-cli -s=msedge detach
 ```
 
-`detach` only works on sessions created via `attach`. For sessions created via `open`, use `close`.
+`detach` hanya berfungsi pada sesi yang dibuat melalui `attach`. Untuk sesi yang dibuat melalui `open`, gunakan `close`.
 
-## Default Browser Session
+## Sesi browser default
 
-When `-s` is omitted, commands use the default browser session:
+Jika `-s` tidak disertakan, perintah akan menggunakan sesi browser default:
 
 ```bash
 # These use the same default browser session
@@ -172,9 +172,9 @@ playwright-cli snapshot
 playwright-cli close  # Stops default browser
 ```
 
-## Browser Session Configuration
+## Konfigurasi sesi browser
 
-Configure a browser session with specific settings when opening:
+Konfigurasikan sesi browser dengan pengaturan tertentu saat membuka:
 
 ```bash
 # Open with config file
@@ -190,9 +190,9 @@ playwright-cli open https://example.com --headed
 playwright-cli open https://example.com --persistent
 ```
 
-## Best Practices
+## Praktik terbaik
 
-### 1. Name Browser Sessions Semantically
+### 1. Beri nama sesi browser secara semantik
 
 ```bash
 # GOOD: Clear purpose
@@ -203,7 +203,7 @@ playwright-cli -s=docs-scrape open https://docs.example.com
 playwright-cli -s=s1 open https://github.com
 ```
 
-### 2. Always Clean Up
+### 2. Selalu bersihkan
 
 ```bash
 # Stop browsers when done
@@ -217,7 +217,7 @@ playwright-cli close-all
 playwright-cli kill-all
 ```
 
-### 3. Delete Stale Browser Data
+### 3. Hapus data browser lama
 
 ```bash
 # Remove old browser data to free disk space

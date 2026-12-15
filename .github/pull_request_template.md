@@ -1,20 +1,20 @@
-## What
+## Apa yang berubah
 
-<!-- One paragraph: the problem and the change. -->
+<!-- Satu paragraf: masalahnya dan perubahannya. -->
 
-## Why
+## Mengapa
 
-<!-- The issue or the behavior this fixes. Write "none" when it is a refactor. -->
+<!-- Isu atau perilaku yang diperbaiki. Tulis "tidak ada" bila ini refactor. -->
 
-## Reviewability
+## Kemudahan review
 
-- [ ] This PR covers one coherent change. If it depends on another PR, I linked it above.
-- [ ] For a large mechanical change, I described the verification method under Tests.
+- [ ] PR ini berisi satu perubahan yang utuh dan saling terkait. Jika perubahan ini bergantung pada PR lain, saya sudah menautkannya di atas.
+- [ ] Untuk perubahan mekanis yang besar, saya sudah menjelaskan metode verifikasinya di bagian Pengujian.
 
-## Tests
+## Pengujian
 
-<!-- Commands run and the result. Say which tests are skipped and why. -->
+<!-- Perintah yang dijalankan dan hasilnya. Sebutkan pengujian yang dilewati dan alasannya. -->
 
-## Behavior change
+## Perubahan perilaku
 
-<!-- What an operator or an agent will notice. Write "none" when nothing changes. -->
+<!-- Yang akan diperhatikan oleh operator atau agen. Tulis "tidak ada" bila tidak ada yang berubah. -->
