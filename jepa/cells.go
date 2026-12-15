@@ -109,6 +109,26 @@ type Delta struct {
 	Calibration Calibration
 }
 
+// plus returns d with the counts of o added.
+func (d Delta) plus(o Delta) Delta {
+	d.Counters.Observed += o.Counters.Observed
+	d.Counters.Advised += o.Counters.Advised
+	d.Counters.PrunedNoop += o.Counters.PrunedNoop
+	d.Counters.PrunedBlock += o.Counters.PrunedBlock
+	d.Counters.Surprises += o.Counters.Surprises
+	d.Counters.Suppressed += o.Counters.Suppressed
+	d.Calibration.Compared += o.Calibration.Compared
+	d.Calibration.NoopHit += o.Calibration.NoopHit
+	d.Calibration.NoopMiss += o.Calibration.NoopMiss
+	d.Calibration.NoopFalse += o.Calibration.NoopFalse
+	d.Calibration.BlockHit += o.Calibration.BlockHit
+	d.Calibration.BlockMiss += o.Calibration.BlockMiss
+	d.Calibration.BlockFalse += o.Calibration.BlockFalse
+	d.Calibration.UncertaintySum += o.Calibration.UncertaintySum
+	d.Calibration.SurpriseSum += o.Calibration.SurpriseSum
+	return d
+}
+
 type taskState struct {
 	cells   map[cellKey]*cell
 	scopes  map[scopeKey]*scope

@@ -26,6 +26,7 @@ const (
 const (
 	exchangeQueue = 128              // recorded exchanges waiting to be read
 	saveEvery     = 64               // exchanges of a task between two saves of its counts
+	saveRetry     = 30 * time.Second // time without a save of its own after one that failed
 	holdMemory    = 10 * time.Minute // time during which a call held once is not held again
 	maxHeld       = 1024             // calls remembered as held
 	breakerPause  = 30 * time.Second // time without a call after a failure of the service
@@ -89,8 +90,10 @@ type Hooks struct {
 	Resolve func(task int64, host string) int64
 	// Signal receives a verified surprise.
 	Signal func(Signal)
-	// Save adds a task's new counts to its stored ones.
-	Save func(task int64, d Delta)
+	// Save adds a task's new counts to its stored ones. When it returns an
+	// error the engine keeps those counts and hands them over again later,
+	// with what the task gathered meanwhile.
+	Save func(task int64, d Delta) error
 }
 
 // Status is what the engine reports of itself. It never holds the token.
@@ -128,11 +131,12 @@ type Engine struct {
 
 	lastHealth atomic.Int64
 
-	mu      sync.Mutex
-	tasks   map[int64]*taskState
-	total   Counters
-	held    map[string]time.Time // calls held back once, until when they are let through
-	evicted []savedDelta
+	mu        sync.Mutex
+	tasks     map[int64]*taskState
+	total     Counters
+	held      map[string]time.Time // calls held back once, until when they are let through
+	evicted   map[int64]Delta      // unsaved counts of tasks the engine no longer follows
+	saveAfter time.Time            // the last save failed: the engine starts none of its own before
 }
 
 type savedDelta struct {
@@ -151,7 +155,7 @@ func newEngine(cfg Config, root *os.Root, hooks Hooks, now func() time.Time) (*E
 	e := &Engine{
 		cfg: cfg, hooks: hooks, now: now,
 		queue: make(chan Exchange, exchangeQueue), done: make(chan struct{}),
-		tasks: map[int64]*taskState{}, held: map[string]time.Time{},
+		tasks: map[int64]*taskState{}, held: map[string]time.Time{}, evicted: map[int64]Delta{},
 	}
 	if _, err := rand.Read(e.salt[:]); err != nil {
 		return nil, err
@@ -408,13 +412,14 @@ func (e *Engine) Advise(ctx context.Context, c Call) (adv Advice, ok bool) {
 // sees them up to date.
 func (e *Engine) Flush(task int64) {
 	e.mu.Lock()
-	var d Delta
+	d := e.evicted[task]
+	delete(e.evicted, task)
 	if st := e.tasks[task]; st != nil {
-		d, st.unsaved = st.unsaved, Delta{}
+		d, st.unsaved = d.plus(st.unsaved), Delta{}
 	}
 	e.mu.Unlock()
-	if d != (Delta{}) && e.hooks.Save != nil {
-		e.hooks.Save(task, d)
+	if d != (Delta{}) {
+		e.hand([]savedDelta{{task, d}})
 	}
 }
 
@@ -464,7 +469,7 @@ func (e *Engine) task(id int64, now time.Time) *taskState {
 				}
 			}
 			if d := e.tasks[oldest].unsaved; d != (Delta{}) {
-				e.evicted = append(e.evicted, savedDelta{oldest, d})
+				e.evicted[oldest] = e.evicted[oldest].plus(d)
 			}
 			delete(e.tasks, oldest)
 		}
@@ -476,11 +481,21 @@ func (e *Engine) task(id int64, now time.Time) *taskState {
 }
 
 // save hands the unsaved counts to the Save hook: those of every task when
-// all is set, otherwise those of the tasks that gathered enough of them.
+// all is set, otherwise those of the tasks that gathered enough of them and
+// of the tasks the engine no longer follows. Without all it does nothing for
+// saveRetry after a save that failed: a store that is down is not asked again
+// after every batch.
 func (e *Engine) save(all bool) {
 	e.mu.Lock()
-	out := e.evicted
-	e.evicted = nil
+	if !all && e.now().Before(e.saveAfter) {
+		e.mu.Unlock()
+		return
+	}
+	var out []savedDelta
+	for id, d := range e.evicted {
+		out = append(out, savedDelta{id, d})
+	}
+	clear(e.evicted)
 	for id, st := range e.tasks {
 		if d := st.unsaved; d != (Delta{}) && (all || d.Counters.Observed >= saveEvery) {
 			out = append(out, savedDelta{id, d})
@@ -488,11 +503,36 @@ func (e *Engine) save(all bool) {
 		}
 	}
 	e.mu.Unlock()
+	e.hand(out)
+}
+
+// hand gives each of out to the Save hook, without the lock. When the hook
+// fails, the store is not asked for the rest: what was not saved goes back to
+// the engine, added to what its task gathered meanwhile, or kept aside when
+// the engine no longer follows the task, and the next save hands it over
+// again. Counts are moved, never copied, and added, never written over, so
+// each reaches the store once. One case stays open: a save that failed after
+// the store had applied it is counted twice, which only a key per save would
+// rule out.
+func (e *Engine) hand(out []savedDelta) {
 	if e.hooks.Save == nil {
 		return
 	}
-	for _, s := range out {
-		e.hooks.Save(s.task, s.d)
+	for i, s := range out {
+		if e.hooks.Save(s.task, s.d) == nil {
+			continue
+		}
+		e.mu.Lock()
+		for _, s := range out[i:] {
+			if st := e.tasks[s.task]; st != nil {
+				st.unsaved = st.unsaved.plus(s.d)
+			} else {
+				e.evicted[s.task] = e.evicted[s.task].plus(s.d)
+			}
+		}
+		e.saveAfter = e.now().Add(saveRetry)
+		e.mu.Unlock()
+		return
 	}
 }
 

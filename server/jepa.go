@@ -249,13 +249,16 @@ func (l *jepaLink) resolve(task int64, host string) int64 {
 	return asset
 }
 
-// save is the engine's Save hook.
-func (l *jepaLink) save(task int64, d jepa.Delta) {
+// save is the engine's Save hook. On an error the engine keeps the counts and
+// hands them over again later.
+func (l *jepaLink) save(task int64, d jepa.Delta) error {
 	ctx, cancel := context.WithTimeout(context.Background(), jepaStoreTimeout)
 	defer cancel()
-	if err := l.m.pg.AddJepaCounts(ctx, task, d); err != nil {
-		log.Printf("[jepa] task %d: save counts: %v", task, err)
+	err := l.m.pg.AddJepaCounts(ctx, task, d)
+	if err != nil {
+		log.Printf("[jepa] task %d: save counts, kept for the next save: %v", task, err)
 	}
+	return err
 }
 
 // signal is the engine's Signal hook. The surprise is written to the ledger

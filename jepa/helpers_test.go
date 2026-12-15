@@ -136,10 +136,11 @@ func (r *recorder) hooks() Hooks {
 			r.signals = append(r.signals, s)
 			r.mu.Unlock()
 		},
-		Save: func(task int64, d Delta) {
+		Save: func(task int64, d Delta) error {
 			r.mu.Lock()
-			r.saved[task] = plus(r.saved[task], d)
+			r.saved[task] = r.saved[task].plus(d)
 			r.mu.Unlock()
+			return nil
 		},
 	}
 }
@@ -162,25 +163,6 @@ func (r *recorder) stored(e *Engine, task int64) Delta {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.saved[task]
-}
-
-func plus(a, b Delta) Delta {
-	a.Counters.Observed += b.Counters.Observed
-	a.Counters.Advised += b.Counters.Advised
-	a.Counters.PrunedNoop += b.Counters.PrunedNoop
-	a.Counters.PrunedBlock += b.Counters.PrunedBlock
-	a.Counters.Surprises += b.Counters.Surprises
-	a.Counters.Suppressed += b.Counters.Suppressed
-	a.Calibration.Compared += b.Calibration.Compared
-	a.Calibration.NoopHit += b.Calibration.NoopHit
-	a.Calibration.NoopMiss += b.Calibration.NoopMiss
-	a.Calibration.NoopFalse += b.Calibration.NoopFalse
-	a.Calibration.BlockHit += b.Calibration.BlockHit
-	a.Calibration.BlockMiss += b.Calibration.BlockMiss
-	a.Calibration.BlockFalse += b.Calibration.BlockFalse
-	a.Calibration.UncertaintySum += b.Calibration.UncertaintySum
-	a.Calibration.SurpriseSum += b.Calibration.SurpriseSum
-	return a
 }
 
 // testEngine starts an engine with a long deadline, so that a slow test

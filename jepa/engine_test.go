@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -318,6 +320,100 @@ func TestTasksAreBounded(t *testing.T) {
 	rec.mu.Unlock()
 	if followed != maxTasks || first.Counters.Observed != 1 {
 		t.Fatalf("followed=%d, counts of the first task=%+v", followed, first)
+	}
+}
+
+// A save the store refuses loses nothing: the counts go back to the engine,
+// join what was read while the store was failing, and the next save stores
+// all of it once.
+func TestCountsOfAFailedSaveAreStoredOnce(t *testing.T) {
+	rec := newRecorder(7)
+	hooks := rec.hooks()
+	store := hooks.Save
+	var (
+		e     *Engine
+		calls atomic.Int64
+	)
+	hooks.Save = func(task int64, d Delta) error {
+		if calls.Add(1) == 1 {
+			// An exchange read while the save is failing.
+			e.process([]Exchange{exchange("810-0003", 1, "/api/me", 200, bodyA)})
+			return errors.New("the store is down")
+		}
+		return store(task, d)
+	}
+	e = testEngine(t, ModeOff, "", newClock(), hooks)
+	stored := func() Delta {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		return rec.saved[1]
+	}
+	e.process([]Exchange{exchange("810-0001", 1, "/api/me", 200, bodyA), exchange("810-0002", 1, "/api/me", 200, bodyB)})
+	e.Flush(1)
+	if got := stored(); got != (Delta{}) || calls.Load() != 1 {
+		t.Fatalf("after the failed save: stored=%+v after %d calls, want nothing stored", got, calls.Load())
+	}
+	e.Flush(1)
+	if got := stored(); got.Counters.Observed != 3 || calls.Load() != 2 {
+		t.Fatalf("after the next save: stored=%+v after %d calls, want the 3 exchanges once", got, calls.Load())
+	}
+	e.Flush(1)
+	e.save(true)
+	if got := stored(); got.Counters.Observed != 3 || calls.Load() != 2 {
+		t.Fatalf("nothing was left to save: stored=%+v after %d calls", got, calls.Load())
+	}
+}
+
+// After a save that failed the engine does not ask the store again after
+// every batch: it waits saveRetry. The counts of a task it no longer follows
+// wait with the others and are stored once too.
+func TestFailedSaveIsTriedAgainAfterAPause(t *testing.T) {
+	rec := newRecorder(7)
+	clock := newClock()
+	hooks := rec.hooks()
+	store := hooks.Save
+	var (
+		calls atomic.Int64
+		down  atomic.Bool
+	)
+	hooks.Save = func(task int64, d Delta) error {
+		calls.Add(1)
+		if down.Load() {
+			return errors.New("the store is down")
+		}
+		return store(task, d)
+	}
+	e := testEngine(t, ModeOff, "", clock, hooks)
+	// Task 1 leaves the engine with one exchange unsaved, and task 2 gathers
+	// enough of them for a save.
+	for task := int64(1); task <= maxTasks+1; task++ {
+		e.process([]Exchange{exchange("820-0001", task, "/api/me", 200, bodyA)})
+		clock.Add(time.Second)
+	}
+	for range saveEvery - 1 {
+		e.process([]Exchange{exchange("820-0002", 2, "/api/me", 200, bodyA)})
+	}
+	stored := func(task int64) int64 {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		return rec.saved[task].Counters.Observed
+	}
+
+	down.Store(true)
+	e.save(false) // the first save fails: the store is not asked for the second
+	down.Store(false)
+	e.save(false) // too early
+	if calls.Load() != 1 || stored(1) != 0 || stored(2) != 0 {
+		t.Fatalf("within the pause: %d calls, stored %d and %d, want 1 call and nothing stored", calls.Load(), stored(1), stored(2))
+	}
+	clock.Add(saveRetry)
+	e.save(false)
+	if calls.Load() != 3 || stored(1) != 1 || stored(2) != saveEvery {
+		t.Fatalf("after the pause: %d calls, stored %d and %d, want 3 calls, 1 and %d", calls.Load(), stored(1), stored(2), saveEvery)
+	}
+	e.save(true)
+	if n := calls.Load() - int64(maxTasks-1); n != 3 || stored(1) != 1 || stored(2) != saveEvery {
+		t.Fatalf("at the end: %d calls beyond the other tasks, stored %d and %d", n, stored(1), stored(2))
 	}
 }
 
