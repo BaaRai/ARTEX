@@ -182,16 +182,6 @@ func normalizeCoverageEntries(e CoverageEntry) ([]CoverageEntry, error) {
 	return entries, nil
 }
 
-// normalizeCoverageEntry normalises the agent-reported fields of e and checks
-// them: required fields, the outcome and the length limits.
-func normalizeCoverageEntry(e CoverageEntry) (CoverageEntry, error) {
-	entries, err := normalizeCoverageEntries(e)
-	if err != nil {
-		return e, err
-	}
-	return entries[0], nil
-}
-
 // RecordCoverage upserts the current row of (task, surface, risk_area) and appends
 // the write to the history, in one transaction. Reviewed risk-area aliases are
 // canonicalised (expanding compound aliases atomically across their canonical
@@ -365,7 +355,7 @@ func BuildCoverageLedger(entries []CoverageEntry, mandatory []string, c Coverage
 	}
 	classes := map[string]bool{}
 	for _, m := range mandatory {
-		if m = normRiskArea(m); m != "" && !seen[m] && !classes[m] {
+		if m = normRiskArea(m); m != "" && !mandatoryRiskAreaSeen(seen, m) && !classes[m] {
 			classes[m] = true
 			l.Unexamined = append(l.Unexamined, m)
 		}

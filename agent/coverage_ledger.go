@@ -97,6 +97,11 @@ func recordCoverageSchema() map[string]any {
 	}, "surface", "risk_area", "outcome")
 }
 
+const (
+	legacyRecordCoverageDescription  = "Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), including negative results, so an absent finding is never read as a clean target."
+	legacyRecordCoverageRiskAreaDesc = "risk class, e.g. sqli, xss, idor"
+)
+
 // Keep stored annotations while repairing the fixed handler's input structure.
 func repairCoverageSchema(stored map[string]any) map[string]any {
 	schema := recordCoverageSchema()
@@ -104,7 +109,11 @@ func repairCoverageSchema(stored map[string]any) map[string]any {
 	for name, field := range schema["properties"].(map[string]any) {
 		previous, _ := old[name].(map[string]any)
 		if desc, ok := previous["description"].(string); ok && strings.TrimSpace(desc) != "" && name != "discovery_artifact" {
-			field.(map[string]any)["description"] = desc
+			if name == "risk_area" && desc == legacyRecordCoverageRiskAreaDesc {
+				// Upgrade the legacy default parameter text to canonical-class guidance.
+			} else {
+				field.(map[string]any)["description"] = desc
+			}
 		}
 		if value, ok := previous["default"]; ok && name != "discovery_artifact" {
 			field.(map[string]any)["default"] = value

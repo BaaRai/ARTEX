@@ -110,3 +110,19 @@ func expandCanonicalRiskAreas(raws []string) []string {
 	}
 	return out
 }
+
+func mandatoryRiskAreaSeen(seen map[string]bool, norm string) bool {
+	if seen[norm] {
+		return true
+	}
+	canon := CanonicalCoverageRiskAreas(norm)
+	if len(canon) == 0 {
+		return false
+	}
+	for _, c := range canon {
+		if !seen[c] {
+			return false
+		}
+	}
+	return true
+}

@@ -87,6 +87,39 @@ func TestCanonicalCoverageRiskAreas(t *testing.T) {
 	}
 }
 
+func TestBuildCoverageLedgerMatchesAliasMandatoryClasses(t *testing.T) {
+	// Canonical entry satisfies equivalent single-class alias mandatory label.
+	l := BuildCoverageLedger(
+		[]CoverageEntry{{Surface: "/v1/orders", RiskArea: "idor_bola", Outcome: OutcomeNoIssueFound, Evidence: "fact#1"}},
+		[]string{"Broken Access Control (IDOR/BOLA)"},
+		CoverageCompleteness{},
+	)
+	if len(l.Unexamined) != 0 || len(l.Gaps) != 0 {
+		t.Fatalf("canonical entry did not satisfy alias mandatory class: unexamined=%v gaps=%v", l.Unexamined, l.Gaps)
+	}
+
+	// Compound mandatory label requires BOTH canonical classes to be present.
+	partial := BuildCoverageLedger(
+		[]CoverageEntry{{Surface: "/v1/orders", RiskArea: "business_logic", Outcome: OutcomeNoIssueFound, Evidence: "fact#2"}},
+		[]string{"Mass Assignment / SSRF / Business Logic"},
+		CoverageCompleteness{},
+	)
+	if len(partial.Unexamined) != 1 {
+		t.Fatalf("partial compound coverage should remain unexamined: unexamined=%v", partial.Unexamined)
+	}
+	full := BuildCoverageLedger(
+		[]CoverageEntry{
+			{Surface: "/v1/orders", RiskArea: "business_logic", Outcome: OutcomeNoIssueFound, Evidence: "fact#2"},
+			{Surface: "/v1/orders", RiskArea: "ssrf", Outcome: OutcomeNoIssueFound, Evidence: "fact#3"},
+		},
+		[]string{"Mass Assignment / SSRF / Business Logic"},
+		CoverageCompleteness{},
+	)
+	if len(full.Unexamined) != 0 || len(full.Gaps) != 0 {
+		t.Fatalf("complete compound coverage should satisfy mandatory class: unexamined=%v gaps=%v", full.Unexamined, full.Gaps)
+	}
+}
+
 func TestEffectiveCoverageRiskAreasCanonicalizesAliasGoalsPG(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

@@ -503,10 +503,7 @@ JOIN tasks t ON t.exploration_id=n.exploration_id
 WHERE t.id=$1 AND n.kind='goal' AND COALESCE(btrim(n.payload->>'vulnclass'),'')<>'' ORDER BY 1`, taskID); err != nil {
 		return nil, "", false, err
 	}
-	canonical := make([]string, 0, len(configured)+len(goalClasses))
-	canonical = append(canonical, expandCanonicalRiskAreas(configured)...)
-	canonical = append(canonical, expandCanonicalRiskAreas(goalClasses)...)
-	_, _, riskAreas, err := NormalizeTaskModeAndCoverage(TaskModeCoverage, "", canonical)
+	_, _, riskAreas, err := NormalizeTaskModeAndCoverage(TaskModeCoverage, "", append(append([]string(nil), configured...), goalClasses...))
 	if err != nil || len(riskAreas) == 0 {
 		return nil, "", false, err
 	}
