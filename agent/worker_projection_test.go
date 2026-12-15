@@ -113,6 +113,21 @@ func TestWorkerIntentProjectionFiltersUnrelatedHostsAndShrinksContext(t *testing
 	if len(renderedProj) >= len(renderedFull) {
 		t.Fatalf("expected intent projection (%d bytes) to be smaller than full graph overview (%d bytes)", len(renderedProj), len(renderedFull))
 	}
+	if !strings.Contains(renderedProj, "20 unrelated-host fact(s) and 3 finding(s) omitted from this intent-scoped view") {
+		t.Fatalf("projection omitted counts not stated: %s", renderedProj)
+	}
+	workerToolNames := map[string]bool{}
+	for _, tool := range tools.WorkerTools() {
+		workerToolNames[tool.Name()] = true
+	}
+	for _, name := range []string{"graph_overview", "list_facts"} {
+		if workerToolNames[name] {
+			t.Fatalf("test assumption broken: worker has %s", name)
+		}
+		if strings.Contains(renderedProj, name) {
+			t.Fatalf("projection points workers at unbound tool %q: %s", name, renderedProj)
+		}
+	}
 }
 
 func TestWorkerIntentProjectionFallbackWithoutHost(t *testing.T) {

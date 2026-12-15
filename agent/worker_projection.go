@@ -326,7 +326,9 @@ func renderWorkerIntentProjection(proj WorkerIntentProjection, env dataEnvelope)
 	}
 	omissionNote := ""
 	if proj.OmittedFacts > 0 || proj.OmittedFindings > 0 {
-		omissionNote = fmt.Sprintf(" (%d unrelated-host fact(s) and %d finding(s) omitted; call graph_overview or list_facts if cross-host context is needed)", proj.OmittedFacts, proj.OmittedFindings)
+		// Workers intentionally do not have graph_overview or list_facts: keep
+		// this note from naming tools outside WorkerTools().
+		omissionNote = fmt.Sprintf(" (%d unrelated-host fact(s) and %d finding(s) omitted from this intent-scoped view)", proj.OmittedFacts, proj.OmittedFindings)
 	}
 	return env.intro() +
 		renderOverviewSections(proj.TaskFields, env) +
