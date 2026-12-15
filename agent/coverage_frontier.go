@@ -11,6 +11,7 @@ const (
 	coverageFrontierField       = "coverage_frontier"
 	plannerFrontierTopUncovered = 10
 	plannerFrontierGatePreview  = 5
+	workerFrontierTopUncovered  = 25
 )
 
 func (t *ToolSet) loadCoverageFrontier(topN int) (*db.CoverageFrontierReport, error) {
@@ -22,6 +23,69 @@ func (t *ToolSet) loadCoverageFrontier(topN int) (*db.CoverageFrontierReport, er
 	}
 	_, _, _ = t.as.RefreshFrontierFromTaskAssets(t.taskID)
 	return t.as.CoverageFrontierSummary(t.taskID, topN)
+}
+
+func (t *ToolSet) loadWorkerCoverageFrontier(topN int) (*db.CoverageFrontierReport, error) {
+	if t.frontierSummaryFn != nil {
+		return t.frontierSummaryFn(t.taskID)
+	}
+	if t.as == nil || t.taskID <= 0 {
+		return nil, nil
+	}
+	return t.as.CoverageFrontierSummary(t.taskID, topN)
+}
+
+// workerCoverageFrontierBlock returns a concise, bounded, untrusted-data-framed
+// block of the task's seeded open frontier cells for a worker prompt in coverage
+// mode. In goal mode, when coverage is disabled, or when no open frontier cells
+// exist, it returns "" so non-coverage tasks incur zero prompt overhead.
+func (t *ToolSet) workerCoverageFrontierBlock(env dataEnvelope) string {
+	if t.coverageDisabled {
+		return ""
+	}
+	rep, err := t.loadWorkerCoverageFrontier(workerFrontierTopUncovered)
+	if err != nil || rep == nil || rep.TaskMode != db.TaskModeCoverage || len(rep.TopUncovered) == 0 {
+		return ""
+	}
+	return renderWorkerCoverageFrontier(rep, env)
+}
+
+func renderWorkerCoverageFrontier(rep *db.CoverageFrontierReport, env dataEnvelope) string {
+	if rep == nil || rep.TaskMode != db.TaskModeCoverage || len(rep.TopUncovered) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(rep.TopUncovered))
+	for _, c := range rep.TopUncovered {
+		parts := []string{
+			"surface=" + c.Surface,
+			"risk_area=" + c.RiskArea,
+		}
+		if c.Vector != "" {
+			parts = append(parts, "vector="+c.Vector)
+		}
+		if c.Actor != "" {
+			parts = append(parts, "actor="+c.Actor)
+		}
+		line := "- " + strings.Join(parts, " | ")
+		if c.RequiresDevice {
+			line += " [device]"
+		}
+		lines = append(lines, line)
+	}
+	var b strings.Builder
+	if rep.DeviceOpenCount > 0 {
+		fmt.Fprintf(&b, "\n\n[Seeded open coverage frontier cells (reference for record_coverage; static open %d, device %d / total %d)]:\n",
+			rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount)
+	} else {
+		fmt.Fprintf(&b, "\n\n[Seeded open coverage frontier cells (reference for record_coverage; open %d / total %d)]:\n",
+			rep.OpenCount, rep.TotalCount)
+	}
+	b.WriteString("Stay on your assigned intent. When calling record_coverage for any cell below, reuse its exact seeded surface, risk_area, vector, and actor verbatim instead of inventing custom variants. Cells marked [device] require runtime device/emulator evidence.\n")
+	b.WriteString(env.wrap(coverageFrontierField, strings.Join(lines, "\n")))
+	if rem := rep.OpenCount - len(rep.TopUncovered); rem > 0 {
+		fmt.Fprintf(&b, "\n- and %d more open frontier cells", rem)
+	}
+	return b.String()
 }
 
 // coverageFrontierBlock returns the planner's Active-SLAM frontier block when
