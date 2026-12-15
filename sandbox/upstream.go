@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Upstream (corporate) proxy support for the per-task egress proxy.
@@ -22,7 +23,8 @@ import (
 // The policy decision never moves: ResolveAndCheck runs first and pins the
 // resolved target IP, and only an ALLOWED flow is handed to the upstream
 // transport. The upstream is pure dial transport; a transport failure is
-// audited as "error" and never widens scope. Credentials in the upstream URL
+// audited as "error", an explicit upstream refusal as "upstream_refused"
+// with a bounded detail, and neither ever widens scope. Credentials in the upstream URL
 // stay inside the egress container and never reach the worker.
 //
 // The parser is a local twin of traffic.ValidateProxyURL (same accepted
@@ -125,6 +127,46 @@ func defaultUpstreamPort(scheme string) int {
 // dialUpstream establishes a tunnel to host:port THROUGH policy.Upstream,
 // after the caller already passed the scope policy. The returned conn
 // carries exactly the target stream (upstream protocol framing consumed).
+// UpstreamRefused is an explicit refusal by the upstream proxy itself: a
+// CONNECT status line outside 2xx, a SOCKS5 REP, or a SOCKS5 auth
+// rejection. It unwraps to ErrEgressUpstream so the handlers answer the
+// worker with 502 / SOCKS 0x05 (not the policy-deny 403 / 0x02 shape), and
+// carries the bounded, control-char-stripped Summary the audit records as
+// the upstream_refused decision's detail.
+type UpstreamRefused struct{ Summary string }
+
+func (e *UpstreamRefused) Error() string { return "upstream refused: " + e.Summary }
+func (e *UpstreamRefused) Unwrap() error { return ErrEgressUpstream }
+
+// upstreamDetailBytes bounds the audit detail so a chatty error page cannot
+// inflate every audit line.
+const upstreamDetailBytes = 256
+
+// briefUpstream flattens an upstream's status line and error-page body into
+// one bounded single-line summary.
+func briefUpstream(status, body string) string {
+	s := strings.TrimSpace(status)
+	if t := strings.TrimSpace(body); t != "" {
+		s += " | " + t
+	}
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == '\r' || r == '\n' || r == '\t':
+			return ' '
+		case r < 0x20 || r == 0x7f:
+			return -1
+		}
+		return r
+	}, s)
+	if len(s) > upstreamDetailBytes {
+		s = s[:upstreamDetailBytes]
+		for i := 0; i < 4 && len(s) > 0 && !utf8.RuneStart(s[len(s)-1]); i++ {
+			s = s[:len(s)-1] // never end mid-rune; JSON stays valid
+		}
+	}
+	return s
+}
+
 func dialUpstream(ctx context.Context, p *EgressPolicy, host string, port int) (net.Conn, error) {
 	u := p.Upstream
 	dialFn := p.Dialer
@@ -208,8 +250,13 @@ func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host strin
 	}
 	code, err := strconv.Atoi(fields[1])
 	if err != nil || code < 200 || code > 299 {
+		// The upstream's error page (a Squid 403 explanation, say) is what
+		// an operator needs in the audit; keep a bounded snippet inside the
+		// same header budget before closing.
+		snip, _ := io.ReadAll(io.LimitReader(hr, 512))
+		refused := &UpstreamRefused{Summary: briefUpstream(strings.TrimSpace(line), string(snip))}
 		c.Close()
-		return nil, fmt.Errorf("upstream CONNECT refused: %s", strings.TrimSpace(line))
+		return nil, refused
 	}
 	// Drain headers up to the blank line; the tunnel starts right after.
 	for {
@@ -290,7 +337,7 @@ func dialUpstreamSOCKS5(ctx context.Context, c net.Conn, u *url.URL, host string
 		st := make([]byte, 2)
 		if _, err := io.ReadFull(br, st); err != nil || st[0] != 0x01 || st[1] != 0x00 {
 			closeErr(c)
-			return nil, fmt.Errorf("socks5 auth refused %v", st)
+			return nil, &UpstreamRefused{Summary: fmt.Sprintf("socks5 auth refused %v", st)}
 		}
 	}
 	// CONNECT request: domain form for names, IP form for literals.
@@ -325,7 +372,7 @@ func dialUpstreamSOCKS5(ctx context.Context, c net.Conn, u *url.URL, host string
 	}
 	if hdr[1] != 0x00 {
 		closeErr(c)
-		return nil, fmt.Errorf("socks5 upstream refused CONNECT (REP=0x%02x)", hdr[1])
+		return nil, &UpstreamRefused{Summary: fmt.Sprintf("socks5 upstream refused CONNECT (REP=0x%02x)", hdr[1])}
 	}
 	switch hdr[3] {
 	case 0x01:

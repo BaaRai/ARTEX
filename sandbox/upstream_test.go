@@ -389,6 +389,123 @@ func TestProxyPlainHTTPUpstreamOriginForms(t *testing.T) {
 	}
 }
 
+// TestUpstreamRefusedConnectAudit pins the review requirement that an
+// upstream refusal (here a CONNECT 403 with a body) is distinguishable from
+// an ARTEX policy denial end to end: the error unwraps to ErrEgressUpstream
+// (so the worker gets 502 / SOCKS 0x05, not the 403 / 0x02 deny shape), and
+// the audit carries a dedicated upstream_refused decision with the
+// upstream's status line and a bounded snippet of its body — with the
+// configured upstream password never present.
+func TestUpstreamRefusedConnectAudit(t *testing.T) {
+	ln, addr := mustListener(t)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if line == "\r\n" {
+				break
+			}
+		}
+		c.Write([]byte("HTTP/1.1 403 Forbidden\r\nContent-Length: 18\r\n\r\nblocked-by-policy\n"))
+	}()
+	lg, path := newTempLogger(t)
+	p := newPolicyWithUpstream(t, "http://proxyuser:sup3rs3cret@"+addr, lg)
+	_, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
+	if err == nil {
+		t.Fatal("want refused error")
+	}
+	if !errors.Is(err, ErrEgressUpstream) {
+		t.Fatalf("error %v must unwrap to ErrEgressUpstream", err)
+	}
+	if got := egressErrorStatus(err); got != http.StatusBadGateway {
+		t.Fatalf("worker status for upstream refusal = %d, want 502", got)
+	}
+	if got := socksReplyCode(err); got != 0x05 {
+		t.Fatalf("socks reply for upstream refusal = 0x%02x, want 0x05", got)
+	}
+	lines := readAuditLines(t, *path)
+	var refused []map[string]any
+	for _, m := range lines {
+		if m["decision"] == EgressDecisionUpstreamRefused {
+			refused = append(refused, m)
+		}
+	}
+	if len(refused) != 1 {
+		t.Fatalf("audit decisions = %v, want exactly one %s", lines, EgressDecisionUpstreamRefused)
+	}
+	detail, _ := refused[0]["detail"].(string)
+	if !strings.Contains(detail, "403") || !strings.Contains(detail, "blocked-by-policy") {
+		t.Fatalf("detail %q must carry the status line and a body snippet", detail)
+	}
+	if strings.Contains(detail, "sup3rs3cret") || strings.Contains(detail, "proxyuser:sup3rs3cret") {
+		t.Fatalf("detail leaks upstream credentials: %q", detail)
+	}
+}
+
+// TestUpstreamRefusedSocks5Reply covers the SOCKS5 upstream refusal: a REP
+// other than 0x00 must classify as ErrEgressUpstream with an
+// upstream_refused audit line naming the reply code.
+func TestUpstreamRefusedSocks5Reply(t *testing.T) {
+	ln, addr := mustListener(t)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		b := make([]byte, 3)
+		if _, err := io.ReadFull(c, b); err != nil {
+			return
+		}
+		c.Write([]byte{0x05, 0x00})
+		hdr := make([]byte, 4)
+		if _, err := io.ReadFull(c, hdr); err != nil {
+			return
+		}
+		n := 4 + 2
+		if hdr[3] == 0x03 {
+			n += int(hdr[4])
+		} else if hdr[3] == 0x01 {
+			n += 4
+		} else {
+			n += 16
+		}
+		if _, err := io.ReadFull(c, make([]byte, n-4)); err != nil {
+			return
+		}
+		c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	}()
+	lg, path := newTempLogger(t)
+	p := newPolicyWithUpstream(t, "socks5://"+addr, lg)
+	_, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
+	if err == nil || !errors.Is(err, ErrEgressUpstream) {
+		t.Fatalf("want ErrEgressUpstream, got %v", err)
+	}
+	if got := socksReplyCode(err); got != 0x05 {
+		t.Fatalf("socks reply = 0x%02x, want 0x05", got)
+	}
+	var found bool
+	for _, m := range readAuditLines(t, *path) {
+		if m["decision"] == EgressDecisionUpstreamRefused {
+			d, _ := m["detail"].(string)
+			if strings.Contains(d, "0x02") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no upstream_refused audit line carrying the REP code")
+	}
+}
+
 // TestUpstreamCONNECTHeaderFlood pins review blocker 4: an upstream that
 // answers CONNECT with a 200 status line and then an endless flood with no
 // line ending must fail the dial under a bounded header budget, promptly and

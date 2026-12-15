@@ -70,6 +70,10 @@ type EgressLogEntry struct {
 	Decision   string `json:"decision"`
 	Bytes      int64  `json:"bytes"`
 	Upstream   string `json:"upstream,omitempty"`
+	// Detail carries a bounded, credential-free explanation for
+	// upstream_refused rows (the upstream's status line / reply code plus a
+	// short body snippet). Empty for every other decision.
+	Detail string `json:"detail,omitempty"`
 }
 
 // EgressLogger writes JSONL connection records to stdout and optionally a per-task file.
@@ -659,6 +663,11 @@ var ErrEgressUpstream = errors.New("upstream connection failed")
 const (
 	EgressDecisionResolveFailed = "resolve_failed"
 	EgressDecisionError         = "error"
+	// EgressDecisionUpstreamRefused marks an ALLOWED target whose dial
+	// through the operator's upstream proxy the upstream itself refused
+	// (CONNECT status line, SOCKS5 REP): the worker sees 502 / SOCKS 0x05,
+	// and the audit keeps the refusal distinguishable from an ARTEX deny.
+	EgressDecisionUpstreamRefused = "upstream_refused"
 )
 
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -854,8 +863,25 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 	if p.Upstream != nil {
 		conn, err := dialUpstream(ctx, p, addr.String(), port)
 		if err != nil {
-			p.logDecision(host, port, addr.String(), protocol, EgressDecisionError, 0)
-			return nil, err
+			// An upstream refusal is the UPSTREAM's decision, not ARTEX's:
+			// audit it as upstream_refused with a bounded, credential-free
+			// detail, and hand the handler an ErrEgressUpstream-wrapped
+			// error so the worker sees 502 / SOCKS 0x05, never the deny
+			// shape that would teach it the target is out of scope.
+			decision := EgressDecisionError
+			detail := ""
+			var refused *UpstreamRefused
+			if errors.As(err, &refused) {
+				decision = EgressDecisionUpstreamRefused
+				detail = refused.Summary
+				if p.Upstream.User != nil {
+					if pw, ok := p.Upstream.User.Password(); ok && pw != "" {
+						detail = strings.ReplaceAll(detail, pw, "***")
+					}
+				}
+			}
+			p.logDecisionDetail(host, port, addr.String(), protocol, decision, 0, detail)
+			return nil, fmt.Errorf("egress: %w to %s via upstream: %w", ErrEgressUpstream, net.JoinHostPort(addr.String(), strconv.Itoa(port)), err)
 		}
 		return conn, nil
 	}
@@ -874,6 +900,12 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 }
 
 func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64) {
+	p.logDecisionDetail(host, port, ip, protocol, decision, n, "")
+}
+
+// logDecisionDetail is logDecision with a bounded free-form detail (never
+// credentials: callers must scrub any configured upstream password).
+func (p *EgressPolicy) logDecisionDetail(host string, port int, ip, protocol, decision string, n int64, detail string) {
 	if p.Logger != nil {
 		p.Logger.Log(EgressLogEntry{
 			TaskID:     p.TaskID,
@@ -884,6 +916,7 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 			Decision:   decision,
 			Bytes:      n,
 			Upstream:   UpstreamLabel(p.Upstream),
+			Detail:     detail,
 		})
 	}
 }
