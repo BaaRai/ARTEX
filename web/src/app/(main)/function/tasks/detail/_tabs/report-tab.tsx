@@ -6,6 +6,7 @@ import { CheckIcon, CopyIcon, FileTextIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Markdown } from "@/components/markdown";
+import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { t } from "@/i18n";
@@ -58,9 +59,9 @@ export function ReportTab({ taskId }: { taskId: string }) {
     );
   } else if (report) {
     content = (
-      <div className="max-h-[60vh] overflow-auto rounded-md border bg-muted/20 p-4">
+      <ScrollToEndArea contentKey={report} viewportClassName="max-h-[60vh] rounded-md border bg-muted/20 p-4">
         <Markdown text={report} />
-      </div>
+      </ScrollToEndArea>
     );
   } else {
     content = (

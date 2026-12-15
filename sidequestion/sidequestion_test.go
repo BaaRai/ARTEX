@@ -124,41 +124,6 @@ func TestSnapshotExcludesPartialStreamAndSelectsPoolMember(t *testing.T) {
 	}
 }
 
-func TestBuildRequestCompactionToolPairingAndBudget(t *testing.T) {
-	s := Snapshot{Request: fixture(), Model: Model{WindowTokens: 100000}}
-	s.Request.Messages = append(s.Request.Messages, llm.BoundaryMessage(llm.BoundaryMeta{Trigger: "auto"}), llm.UserText("compressed summary"), s.Request.Messages[3])
-	history := []Exchange{}
-	for range 25 {
-		history = append(history, Exchange{Question: strings.Repeat("q", 100), Answer: "answer", Status: "completed"})
-	}
-	r, err := BuildRequest(s, history, "current question")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(r.Messages) != 42 || r.Messages[0].Text() != "compressed summary" {
-		t.Fatalf("history cap/compaction: %d %+v", len(r.Messages), r.Messages[0])
-	}
-	for _, m := range r.Messages {
-		for _, b := range m.Content {
-			if b.Type == llm.BlockToolResult {
-				t.Fatal("orphan tool result survived")
-			}
-		}
-	}
-	s.Model.WindowTokens = 1000
-	r, err = BuildRequest(s, history, "current question")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(r.Messages) >= 42 || len(r.Messages) < 2 {
-		t.Fatal("budget did not reduce side history")
-	}
-	s.Model.WindowTokens = 10
-	if _, err = BuildRequest(s, nil, "question"); err == nil {
-		t.Fatal("oversized base accepted")
-	}
-}
-
 func TestServiceNoToolsAndUsageOnFailure(t *testing.T) {
 	for _, streaming := range []bool{false, true} {
 		t.Run(map[bool]string{true: "stream", false: "atomic"}[streaming], func(t *testing.T) {

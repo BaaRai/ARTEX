@@ -853,9 +853,9 @@ func TestUpstreamFailureAuditedAsError(t *testing.T) {
 // --- fingerprint hot-recreation ------------------------------------------------
 
 func TestScopeFingerprintTracksUpstream(t *testing.T) {
-	base := scopeFingerprint([]string{"a.example"}, nil, "")
-	same := scopeFingerprint([]string{"a.example"}, nil, "  ")
-	changed := scopeFingerprint([]string{"a.example"}, nil, "http://proxy:3128")
+	base := scopeFingerprint([]string{"a.example"}, nil, nil, "")
+	same := scopeFingerprint([]string{"a.example"}, nil, nil, "  ")
+	changed := scopeFingerprint([]string{"a.example"}, nil, nil, "http://proxy:3128")
 	if base != same {
 		t.Fatal("blank upstream must normalize to direct")
 	}
@@ -864,11 +864,11 @@ func TestScopeFingerprintTracksUpstream(t *testing.T) {
 	}
 	// Review blocker 5: the fingerprint is kept and compared; it must not
 	// retain the raw URL, and a credential change must still alter it.
-	fp := scopeFingerprint([]string{"a.example"}, nil, "http://usr:sup3rs3cr3t@proxy:3128")
+	fp := scopeFingerprint([]string{"a.example"}, nil, nil, "http://usr:sup3rs3cr3t@proxy:3128")
 	if strings.Contains(fp, "sup3rs3cr3t") {
 		t.Fatalf("fingerprint must not retain the raw password: %q", fp)
 	}
-	other := scopeFingerprint([]string{"a.example"}, nil, "http://usr:s3cr3t@proxy:3128")
+	other := scopeFingerprint([]string{"a.example"}, nil, nil, "http://usr:s3cr3t@proxy:3128")
 	if fp == other || base == other {
 		t.Fatal("credential change must alter the fingerprint")
 	}
@@ -1037,7 +1037,7 @@ func TestBufferedConnCloseWrite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		bc := &bufferedConn{Conn: c}
+		bc := &upstreamBufferedConn{Conn: c}
 		if _, err := bc.Write([]byte("hi")); err != nil {
 			t.Fatal(err)
 		}
@@ -1052,7 +1052,7 @@ func TestBufferedConnCloseWrite(t *testing.T) {
 	t.Run("falls back to Close without CloseWrite", func(t *testing.T) {
 		p1, p2 := net.Pipe()
 		defer p2.Close()
-		bc := &bufferedConn{Conn: plainConn{p1}}
+		bc := &upstreamBufferedConn{Conn: plainConn{p1}}
 		if err := bc.CloseWrite(); err != nil {
 			t.Fatalf("fallback CloseWrite: %v", err)
 		}

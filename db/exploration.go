@@ -231,10 +231,10 @@ func (s *ExplorationStore) AddNode(kind string, payload map[string]any, priority
 		return 0, err
 	}
 	defer tx.Rollback()
-	// Validate fact anchors before creating a node. Key-share locks retain the
+	// Validate asset anchors before creating a node. Key-share locks retain the
 	// checked assets through commit, closing the check/insert deletion race.
-	if kind == KindFact && len(anchors) > 0 {
-		if err := checkFactAnchorAssets(tx, anchors); err != nil {
+	if len(anchors) > 0 {
+		if err := checkAnchorAssets(tx, anchors); err != nil {
 			return 0, err
 		}
 	}
@@ -253,7 +253,7 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 	return id, tx.Commit()
 }
 
-func checkFactAnchorAssets(tx *sql.Tx, ids []int64) error {
+func checkAnchorAssets(tx *sql.Tx, ids []int64) error {
 	rows, err := tx.Query("SELECT id FROM assets WHERE id = ANY($1::bigint[]) ORDER BY id FOR KEY SHARE", ids)
 	if err != nil {
 		return err
@@ -275,16 +275,23 @@ func checkFactAnchorAssets(tx *sql.Tx, ids []int64) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	var missing []int64
-	for _, id := range ids {
-		if !found[id] {
-			missing = append(missing, id)
-		}
-	}
-	if len(missing) != 0 {
+	if missing := missingAnchorAssetIDs(ids, found); len(missing) != 0 {
 		return fmt.Errorf("asset IDs do not exist: %v; use existing IDs or register the assets first", missing)
 	}
 	return nil
+}
+
+func missingAnchorAssetIDs(ids []int64, found map[int64]bool) []int64 {
+	var missing []int64
+	seen := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if found[id] || seen[id] {
+			continue
+		}
+		seen[id] = true
+		missing = append(missing, id)
+	}
+	return missing
 }
 
 // AddIntent is a convenience: an open intent.
@@ -346,22 +353,71 @@ func (s *ExplorationStore) SetNodeState(id int64, state string) error {
 }
 
 // UpdateGoalPayload rewrites a goal node's payload text (and optional vulnclass);
-// scoped to kind='goal' so it can never mutate an intent/fact by id. Returns an
-// error if no such goal exists in this exploration.
+// scoped to kind='goal' AND state='open' so it can never mutate an intent/fact by
+// id and can never overwrite the sign-off fields of a waived goal (the payload is
+// replaced wholesale, so editing a settled goal would erase who waived it, when,
+// and why). Returns an error if no open goal with that id exists.
 func (s *ExplorationStore) UpdateGoalPayload(id int64, text, vulnclass string) error {
 	payload := map[string]any{"text": text}
 	if vulnclass != "" {
 		payload["vulnclass"] = vulnclass
 	}
 	raw, _ := json.Marshal(payload)
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1 WHERE id=$2 AND exploration_id=$3 AND kind='goal'`, string(raw), id, s.expID)
+	res, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1 WHERE id=$2 AND exploration_id=$3 AND kind='goal' AND state='open'`, string(raw), id, s.expID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("goal does not exist")
+		return fmt.Errorf("open goal does not exist")
 	}
 	return nil
+}
+
+// WaiveGoal marks an open goal abandoned with an operator sign-off: the goal is
+// settled (HasOpenGoal counts 'abandoned' as settled, so the task can complete)
+// without destroying the goal record the way DeleteGoal does, and the sign-off
+// is stamped into the payload (reason, operator identity, time) so the completion
+// trail stays honest about HOW the goal closed (operator waiver, not verified
+// evidence) and WHO closed it. Scoped to kind='goal' AND state='open' so it can
+// never flip a met goal back or touch an intent/fact by id. Returns the goal text
+// that was actually waived (as stored at the moment of the update) and an error
+// when no open goal with that id exists.
+//
+// The sign-off is merged into the payload in the same UPDATE that flips the
+// state, rather than read-modify-write: a concurrent text edit that commits
+// between a read and a write would otherwise be silently overwritten with the
+// older payload.
+func (s *ExplorationStore) WaiveGoal(id int64, reason, actor string) (string, error) {
+	patch := map[string]any{
+		"waived_by_operator": true,
+		"waiver_reason":      reason,
+		"waived_at":          time.Now().UTC().Format(time.RFC3339),
+	}
+	if actor != "" {
+		patch["waived_by"] = actor
+	}
+	raw, err := json.Marshal(patch)
+	if err != nil {
+		return "", err
+	}
+	var waivedText string
+	err = s.db.QueryRow(`UPDATE exploration_nodes
+		SET payload = payload || $1::jsonb, state='abandoned', content_version=content_version+1
+		WHERE id=$2 AND exploration_id=$3 AND kind='goal' AND state='open'
+		RETURNING COALESCE(payload->>'text', '')`, string(raw), id, s.expID).Scan(&waivedText)
+	if err == sql.ErrNoRows {
+		return "", fmt.Errorf("open goal does not exist")
+	}
+	return waivedText, err
+}
+
+// CountAbandonedGoals counts this exploration's operator-waived goals. The
+// completion message uses it so a task finished by waiver is not reported as if
+// every goal had been met.
+func (s *ExplorationStore) CountAbandonedGoals() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='goal' AND state='abandoned'`, s.expID).Scan(&n)
+	return n, err
 }
 
 // DeleteGoal hard-deletes a goal node; scoped to kind='goal' so it can never drop
@@ -392,19 +448,22 @@ func (s *ExplorationStore) DeleteGoal(id int64) error {
 // the takeover are one atomic UPDATE on the database clock, and clearing
 // unclaim_token fences the previous claimer out. The engine also calls this
 // periodically, so a claim that was still live at startup is taken over once it
-// expires.
+// expires. A crashed server never ran its deferred cell cleanup, so release
+// unfinished cells of exactly the reclaimed intents in the same statement.
 func (s *ExplorationStore) ResetRunningIntents() (int64, error) {
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, unclaim_token=NULL
-WHERE exploration_id=$1 AND kind='intent' AND state='running'
-  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < now() - $2 * INTERVAL '1 second')`, s.expID, IntentClaimTTL.Seconds())
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return n, nil
+	var n int64
+	err := s.db.QueryRow(`WITH reclaimed AS (
+    UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, unclaim_token=NULL
+    WHERE exploration_id=$1 AND kind='intent' AND state='running'
+      AND (last_heartbeat_at IS NULL OR last_heartbeat_at < now() - $2 * INTERVAL '1 second')
+    RETURNING id
+), released AS (
+    UPDATE coverage_frontier SET state='untested', updated_at=now()
+    WHERE task_id=(SELECT id FROM tasks WHERE exploration_id=$1)
+      AND state='running' AND intent_id IN (SELECT id FROM reclaimed)
+)
+SELECT count(*) FROM reclaimed`, s.expID, IntentClaimTTL.Seconds()).Scan(&n)
+	return n, err
 }
 
 // ReopenIntent flips ONE not-successfully-finished intent (blocked/exhausted/stopped)
@@ -1067,15 +1126,9 @@ func (s *ExplorationStore) NodesByIDs(ids []int64) ([]*Node, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	args := make([]any, 0, len(ids)+1)
-	args = append(args, s.expID)
-	marks := make([]string, 0, len(ids))
-	for _, id := range ids {
-		args = append(args, id)
-		marks = append(marks, "$"+fmt.Sprint(len(args)))
-	}
+	marks, args := inListArgs(s.expID, ids)
 	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
-WHERE exploration_id=$1 AND id IN (`+strings.Join(marks, ",")+`) ORDER BY id`, args...)
+WHERE exploration_id=$1 AND id IN (`+marks+`) ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1089,29 +1142,15 @@ func (s *ExplorationStore) EdgesTouching(ids []int64) ([]Edge, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	args := make([]any, 0, len(ids)+1)
-	args = append(args, s.expID)
-	marks := make([]string, 0, len(ids))
-	for _, id := range ids {
-		args = append(args, id)
-		marks = append(marks, "$"+fmt.Sprint(len(args)))
-	}
-	list := strings.Join(marks, ",")
-	rows, err := s.db.Query(`SELECT src_id, rel, dst_id FROM exploration_edges
+	list, args := inListArgs(s.expID, ids)
+	return queryList(s.db, scanEdge, `SELECT src_id, rel, dst_id FROM exploration_edges
 WHERE exploration_id=$1 AND (src_id IN (`+list+`) OR dst_id IN (`+list+`))`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Edge
-	for rows.Next() {
-		var e Edge
-		if err := rows.Scan(&e.From, &e.Rel, &e.To); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
+}
+
+func scanEdge(rows *sql.Rows) (Edge, error) {
+	var e Edge
+	err := rows.Scan(&e.From, &e.Rel, &e.To)
+	return e, err
 }
 
 // Edge is one row from exploration_edges.
@@ -1126,20 +1165,7 @@ func (s *ExplorationStore) Edges(limit int) ([]Edge, error) {
 	if limit <= 0 {
 		limit = 5000
 	}
-	rows, err := s.db.Query(`SELECT src_id, rel, dst_id FROM exploration_edges WHERE exploration_id=$1 LIMIT $2`, s.expID, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Edge
-	for rows.Next() {
-		var e Edge
-		if err := rows.Scan(&e.From, &e.Rel, &e.To); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	return queryList(s.db, scanEdge, `SELECT src_id, rel, dst_id FROM exploration_edges WHERE exploration_id=$1 LIMIT $2`, s.expID, limit)
 }
 
 // FactsYielded returns the ids of fact nodes an intent produced (intent --yields-->
@@ -1174,15 +1200,7 @@ func (s *ExplorationStore) FactsYielded(intentID int64) ([]int64, error) {
 // empty (not error) for a nonexistent node.
 func (s *ExplorationStore) FindingLineage(nodeID int64) ([]*Node, []Edge, error) {
 	// anc = the node + everything that can reach it via edges (walk src<-dst).
-	nodeRows, err := s.db.Query(`
-WITH RECURSIVE anc(id) AS (
-    SELECT $2::bigint
-  UNION
-    SELECT e.src_id
-    FROM exploration_edges e
-    JOIN anc ON e.dst_id = anc.id
-    WHERE e.exploration_id = $1
-)
+	nodeRows, err := s.db.Query(lineageAncestorsCTE+`
 SELECT `+nodeCols+`
 FROM exploration_nodes
 WHERE exploration_id = $1 AND id IN (SELECT id FROM anc)
@@ -1198,15 +1216,7 @@ ORDER BY id`, s.expID, nodeID)
 		return nil, nil, nil
 	}
 	// edges among the ancestor set only (the lineage's internal relations).
-	edgeRows, err := s.db.Query(`
-WITH RECURSIVE anc(id) AS (
-    SELECT $2::bigint
-  UNION
-    SELECT e.src_id
-    FROM exploration_edges e
-    JOIN anc ON e.dst_id = anc.id
-    WHERE e.exploration_id = $1
-)
+	edges, err := queryList(s.db, scanEdge, lineageAncestorsCTE+`
 SELECT src_id, rel, dst_id
 FROM exploration_edges
 WHERE exploration_id = $1
@@ -1215,39 +1225,27 @@ WHERE exploration_id = $1
 	if err != nil {
 		return nil, nil, err
 	}
-	defer edgeRows.Close()
-	var edges []Edge
-	for edgeRows.Next() {
-		var e Edge
-		if err := edgeRows.Scan(&e.From, &e.Rel, &e.To); err != nil {
-			return nil, nil, err
-		}
-		edges = append(edges, e)
-	}
-	return nodes, edges, edgeRows.Err()
+	return nodes, edges, nil
 }
+
+const lineageAncestorsCTE = `
+WITH RECURSIVE anc(id) AS (
+    SELECT $2::bigint
+  UNION
+    SELECT e.src_id
+    FROM exploration_edges e
+    JOIN anc ON e.dst_id = anc.id
+    WHERE e.exploration_id = $1
+)`
 
 // FindingIntents maps each finding id to the intent that produced it (the
 // intent --yields--> finding edge; report_finding links it). Findings with no
 // producing intent are absent. Precise (JOIN, no edge-scan limit).
 func (s *ExplorationStore) FindingIntents() (map[int64]int64, error) {
-	rows, err := s.db.Query(`SELECT e.dst_id, e.src_id
+	return queryIDMap(s.db, `SELECT e.dst_id, e.src_id
 FROM exploration_edges e
 JOIN exploration_nodes n ON n.id = e.dst_id AND n.exploration_id = e.exploration_id
 WHERE e.exploration_id=$1 AND e.rel=$2 AND n.kind='finding'`, s.expID, RelYields)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[int64]int64{}
-	for rows.Next() {
-		var findingID, intentID int64
-		if err := rows.Scan(&findingID, &intentID); err != nil {
-			return nil, err
-		}
-		out[findingID] = intentID
-	}
-	return out, rows.Err()
 }
 
 // FactOnlyIntent is one intent that yielded facts and no finding — the measurable
@@ -1275,7 +1273,11 @@ func (s *ExplorationStore) FactOnlyIntents(limit int) ([]FactOnlyIntent, error) 
 	if limit <= 0 {
 		limit = 10
 	}
-	rows, err := s.db.Query(`SELECT i.id, COALESCE(i.payload->>'summary',''), count(*)
+	return queryList(s.db, func(rows *sql.Rows) (FactOnlyIntent, error) {
+		var r FactOnlyIntent
+		err := rows.Scan(&r.IntentID, &r.Summary, &r.Facts)
+		return r, err
+	}, `SELECT i.id, COALESCE(i.payload->>'summary',''), count(*)
 FROM exploration_edges e
 JOIN exploration_nodes i ON i.id=e.src_id AND i.exploration_id=e.exploration_id
 JOIN exploration_nodes d ON d.id=e.dst_id AND d.exploration_id=e.exploration_id
@@ -1289,44 +1291,18 @@ WHERE e.exploration_id=$1 AND e.rel=$2 AND d.kind=$3
 GROUP BY i.id, 2
 ORDER BY i.id DESC
 LIMIT $4`, s.expID, RelYields, KindFact, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []FactOnlyIntent
-	for rows.Next() {
-		var r FactOnlyIntent
-		if err := rows.Scan(&r.IntentID, &r.Summary, &r.Facts); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
 }
 
 // FindingIntentsTerminal is the inherited-history variant: it returns finding
 // lineage only when the producing intent has reached an immutable terminal
 // state. This keeps a source task's live worker topology private.
 func (s *ExplorationStore) FindingIntentsTerminal() (map[int64]int64, error) {
-	rows, err := s.db.Query(`SELECT e.dst_id, e.src_id
+	return queryIDMap(s.db, `SELECT e.dst_id, e.src_id
 	FROM exploration_edges e
 	JOIN exploration_nodes finding ON finding.id=e.dst_id AND finding.exploration_id=e.exploration_id
 	JOIN exploration_nodes intent ON intent.id=e.src_id AND intent.exploration_id=e.exploration_id
 	WHERE e.exploration_id=$1 AND e.rel=$2 AND finding.kind='finding'
 	  AND intent.kind='intent' AND intent.state IN ('done','blocked','exhausted','stopped')`, s.expID, RelYields)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[int64]int64{}
-	for rows.Next() {
-		var findingID, intentID int64
-		if err := rows.Scan(&findingID, &intentID); err != nil {
-			return nil, err
-		}
-		out[findingID] = intentID
-	}
-	return out, rows.Err()
 }
 
 // Frontier returns open intents ordered by priority desc then id (FIFO tiebreak).
@@ -1770,31 +1746,26 @@ func (d *DB) GoalCountsAll() (map[int64]GoalCounts, error) {
 // TokenStatsByWorker sums token usage per worker for this exploration (from the
 // kind='result' records that carry usage). Used by the per-agent token display.
 func (s *ExplorationStore) TokenStatsByWorker() ([]TokenUsage, error) {
-	rows, err := s.db.Query(`SELECT COALESCE(worker,''),
+	return queryList(s.db, func(rows *sql.Rows) (TokenUsage, error) {
+		var u TokenUsage
+		err := rows.Scan(&u.Worker, &u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheWriteTokens)
+		return u, err
+	}, `SELECT COALESCE(worker,''),
 		COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
 		COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0)
 	FROM activity WHERE exploration_id=$1 AND kind='result'
 	GROUP BY worker ORDER BY worker`, s.expID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []TokenUsage{}
-	for rows.Next() {
-		var u TokenUsage
-		if err := rows.Scan(&u.Worker, &u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheWriteTokens); err != nil {
-			return nil, err
-		}
-		out = append(out, u)
-	}
-	return out, rows.Err()
 }
 
 // TokenStatsBySession aggregates every persisted completed run, independent of
 // activity-history pagination. Main/planner use fixed keys; Worker executions use
 // their intent node id, even when a different work#N process handled a retry.
 func (s *ExplorationStore) TokenStatsBySession() ([]SessionTokenUsage, error) {
-	rows, err := s.db.Query(`SELECT
+	return queryList(s.db, func(rows *sql.Rows) (SessionTokenUsage, error) {
+		var u SessionTokenUsage
+		err := rows.Scan(&u.Session, &u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheWriteTokens)
+		return u, err
+	}, `SELECT
 		CASE
 			WHEN COALESCE(a.worker,'')='mainagent' THEN 'main:' || COALESCE(a.main_seg,0)::text
 			WHEN COALESCE(a.worker,'')='planner' THEN 'plan'
@@ -1810,19 +1781,6 @@ func (s *ExplorationStore) TokenStatsBySession() ([]SessionTokenUsage, error) {
 	  AND (COALESCE(a.worker,'') IN ('mainagent','planner') OR n.id IS NOT NULL)
 	GROUP BY session_key
 	ORDER BY session_key`, s.expID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []SessionTokenUsage{}
-	for rows.Next() {
-		var u SessionTokenUsage
-		if err := rows.Scan(&u.Session, &u.InputTokens, &u.OutputTokens, &u.CacheReadTokens, &u.CacheWriteTokens); err != nil {
-			return nil, err
-		}
-		out = append(out, u)
-	}
-	return out, rows.Err()
 }
 
 // ActivityList returns steps after sinceID (exclusive), optionally filtered by node.
@@ -1831,34 +1789,40 @@ func (s *ExplorationStore) ActivityList(nodeID *int64, sinceID int64, limit int)
 	if limit <= 0 {
 		limit = 300
 	}
-	var rows *sql.Rows
-	var err error
 	const cols = `id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), metadata, created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg`
+	q, args := `SELECT `+cols+`
+FROM activity WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`, []any{s.expID, sinceID, limit}
 	if nodeID != nil {
-		rows, err = s.db.Query(`SELECT `+cols+`
-FROM activity WHERE exploration_id=$1 AND node_id=$2 AND id>$3 ORDER BY id LIMIT $4`, s.expID, *nodeID, sinceID, limit)
-	} else {
-		rows, err = s.db.Query(`SELECT `+cols+`
-FROM activity WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`, s.expID, sinceID, limit)
+		q, args = `SELECT `+cols+`
+FROM activity WHERE exploration_id=$1 AND node_id=$2 AND id>$3 ORDER BY id LIMIT $4`, []any{s.expID, *nodeID, sinceID, limit}
 	}
+	out, err := queryList(s.db, scanActivity, q, args...)
 	if err != nil {
 		return nil, sinceID, err
 	}
-	defer rows.Close()
-	out := []Activity{}
+	return out, activityCursor(out, sinceID), nil
+}
+
+func scanActivity(rows *sql.Rows) (Activity, error) {
+	var a Activity
+	err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.Metadata, &a.CreatedAt,
+		&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.MainSeg)
+	return a, err
+}
+
+func scanTerminalActivity(rows *sql.Rows) (Activity, error) {
+	var a Activity
+	err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.CreatedAt,
+		&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens)
+	return a, err
+}
+
+func activityCursor(items []Activity, sinceID int64) int64 {
 	cursor := sinceID
-	for rows.Next() {
-		var a Activity
-		if err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.Metadata, &a.CreatedAt,
-			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.MainSeg); err != nil {
-			return nil, sinceID, err
-		}
-		if a.ID > cursor {
-			cursor = a.ID
-		}
-		out = append(out, a)
+	for _, a := range items {
+		cursor = max(cursor, a.ID)
 	}
-	return out, cursor, rows.Err()
+	return cursor
 }
 
 // ActivityContainingEvidence returns the newest activity recorded for nodeID
@@ -1888,27 +1852,251 @@ ORDER BY id DESC LIMIT 1`, s.expID, nodeID, lines).Scan(&id, &createdAt)
 	return id, createdAt, true, nil
 }
 
+// evidenceMaxToolResults bounds the tool_result rows one evidence lookup
+// examines, newest first.
+const evidenceMaxToolResults = 20
+
+// evidenceMaxToolInputs bounds the earlier tool_use rows one evidence lookup
+// reads to check that the quoted lines were not the agent's own input. A
+// lookup with more candidate rows refuses every result.
+const evidenceMaxToolInputs = 500
+
 // ToolResultActivityContainingEvidence returns the newest tool_result activity
 // recorded for nodeID in THIS exploration whose summary or detail contains one
-// of the given verbatim evidence lines. Restricting to kind='tool_result'
-// ensures assistant prose or thinking rows cannot corroborate tool_output facts.
-func (s *ExplorationStore) ToolResultActivityContainingEvidence(nodeID int64, lines []string) (id int64, createdAt time.Time, ok bool, err error) {
+// of the given verbatim evidence lines, provided that none of the lines it
+// contains occurs in the input of a tool call of this exploration recorded
+// before it (its own call, with the same tool_use_id, included). Text the
+// agent wrote into a tool's input (a heredoc, echo, printf, or a file written
+// by one call and read back by another) is not an observation. echoed is true
+// when a result contained a line but every such result was refused that way.
+// Restricting to kind='tool_result' ensures assistant prose or thinking rows
+// cannot corroborate tool_output facts.
+//
+// The result returned must also hold every quoted line of the evidence
+// (EvidenceLinesIn), so free text cannot ride along with one real output line:
+// all of them in that one result, the one recorded as provenance. incomplete
+// is true when no result qualified and one that was not refused as an echo
+// lacked a quoted line.
+func (s *ExplorationStore) ToolResultActivityContainingEvidence(nodeID int64, lines, quoted []string) (id int64, createdAt time.Time, ok, echoed, incomplete bool, err error) {
 	if nodeID <= 0 || len(lines) == 0 {
-		return 0, time.Time{}, false, nil
+		return 0, time.Time{}, false, false, false, nil
 	}
-	err = s.db.QueryRow(`SELECT id, created_at FROM activity a
+	type result struct {
+		id        int64
+		createdAt time.Time
+		matched   []string
+	}
+	rows, err := s.db.Query(`SELECT id, created_at,
+       array_to_string(ARRAY(SELECT line FROM unnest($3::text[]) AS line
+                             WHERE strpos(COALESCE(a.detail,''), line) > 0
+                                OR strpos(COALESCE(a.summary,''), line) > 0), E'\n')
+FROM activity a
 WHERE exploration_id=$1 AND node_id=$2 AND kind='tool_result'
   AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS line
               WHERE strpos(COALESCE(a.detail,''), line) > 0
                  OR strpos(COALESCE(a.summary,''), line) > 0)
-ORDER BY id DESC LIMIT 1`, s.expID, nodeID, lines).Scan(&id, &createdAt)
+ORDER BY id DESC LIMIT $4`, s.expID, nodeID, lines, evidenceMaxToolResults)
+	if err != nil {
+		return 0, time.Time{}, false, false, false, err
+	}
+	var results []result
+	for rows.Next() {
+		var r result
+		var matched string
+		if err := rows.Scan(&r.id, &r.createdAt, &matched); err != nil {
+			rows.Close()
+			return 0, time.Time{}, false, false, false, err
+		}
+		r.matched = strings.Split(matched, "\n")
+		results = append(results, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, time.Time{}, false, false, false, err
+	}
+	if len(results) == 0 {
+		return 0, time.Time{}, false, false, false, nil
+	}
+	inputs, complete, err := s.toolInputsQuoting(results[0].id, lines)
+	if err != nil {
+		return 0, time.Time{}, false, false, false, err
+	}
+	if !complete {
+		return 0, time.Time{}, false, true, false, nil
+	}
+	for _, r := range results {
+		if linesInToolInputs(r.matched, inputs, r.id) {
+			echoed = true
+			continue
+		}
+		holds, err := s.ToolResultContainsQuotedLines(r.id, quoted)
+		if err != nil {
+			return 0, time.Time{}, false, false, false, err
+		}
+		if holds {
+			return r.id, r.createdAt, true, false, false, nil
+		}
+		incomplete = true
+	}
+	return 0, time.Time{}, false, echoed && !incomplete, incomplete, nil
+}
+
+// evidenceWholeLineRunes is the length below which a quoted evidence line must
+// equal a whole output line; agent.factEvidenceMinRunes uses the same value.
+const evidenceWholeLineRunes = 12
+
+// EvidenceLinesIn reports whether output holds every quoted line. A line is
+// compared without its leading and trailing whitespace, and a blank line is
+// skipped. A line of evidenceWholeLineRunes runes or more may be any part of
+// the output; a shorter line ("ok", "}") must equal a whole output line, also
+// trimmed, so a short fragment cannot be found inside a longer word.
+func EvidenceLinesIn(output string, quoted []string) bool {
+	var whole map[string]bool
+	for _, q := range quoted {
+		q = strings.TrimSpace(q)
+		if q == "" {
+			continue
+		}
+		if len([]rune(q)) >= evidenceWholeLineRunes {
+			if !strings.Contains(output, q) {
+				return false
+			}
+			continue
+		}
+		if whole == nil {
+			whole = map[string]bool{}
+			for line := range strings.SplitSeq(output, "\n") {
+				whole[strings.TrimSpace(line)] = true
+			}
+		}
+		if !whole[q] {
+			return false
+		}
+	}
+	return true
+}
+
+// ToolResultContainsQuotedLines reports whether activityID is a tool_result of
+// THIS exploration whose detail, or else whose summary, holds every quoted
+// line (EvidenceLinesIn).
+func (s *ExplorationStore) ToolResultContainsQuotedLines(activityID int64, quoted []string) (bool, error) {
+	var summary, detail string
+	err := s.db.QueryRow(`SELECT COALESCE(summary,''), COALESCE(detail,'') FROM activity
+WHERE exploration_id=$1 AND id=$2 AND kind='tool_result'`, s.expID, activityID).Scan(&summary, &detail)
 	if err == sql.ErrNoRows {
-		return 0, time.Time{}, false, nil
+		return false, nil
 	}
 	if err != nil {
-		return 0, time.Time{}, false, err
+		return false, err
 	}
-	return id, createdAt, true, nil
+	return EvidenceLinesIn(detail, quoted) || EvidenceLinesIn(summary, quoted), nil
+}
+
+// toolInput is the text of a recorded tool call's input.
+type toolInput struct {
+	id   int64
+	text string
+}
+
+// toolInputsQuoting returns the tool_use rows of this exploration recorded
+// before activity beforeID that may contain one of lines: the SQL filter keeps
+// a row that holds the longest run of each line's characters that JSON never
+// escapes, so it cannot drop a row whose decoded input holds the line. Each
+// row's text is its decoded JSON strings and its input as written. complete
+// is false when more than evidenceMaxToolInputs rows qualify.
+func (s *ExplorationStore) toolInputsQuoting(beforeID int64, lines []string) (inputs []toolInput, complete bool, err error) {
+	anchors := make([]string, len(lines))
+	for i, line := range lines {
+		anchors[i] = jsonSafeRun(line)
+	}
+	rows, err := s.db.Query(`SELECT id, COALESCE(detail,'') FROM activity a
+WHERE exploration_id=$1 AND kind='tool_use' AND id < $2
+  AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS anchor WHERE strpos(COALESCE(a.detail,''), anchor) > 0)
+ORDER BY id DESC LIMIT $4`, s.expID, beforeID, anchors, evidenceMaxToolInputs+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var in toolInput
+		var detail string
+		if err := rows.Scan(&in.id, &detail); err != nil {
+			return nil, false, err
+		}
+		in.text = detail + "\n" + jsonStrings(detail)
+		inputs = append(inputs, in)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	if len(inputs) > evidenceMaxToolInputs {
+		return nil, false, nil
+	}
+	return inputs, true, nil
+}
+
+// linesInToolInputs reports whether one of lines occurs in a tool input
+// recorded before activity beforeID.
+func linesInToolInputs(lines []string, inputs []toolInput, beforeID int64) bool {
+	for _, in := range inputs {
+		if in.id >= beforeID {
+			continue
+		}
+		for _, line := range lines {
+			if line != "" && strings.Contains(in.text, line) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// jsonSafeRun returns the longest run of s made of printable ASCII that no JSON
+// encoder escapes (everything but " \ / < > &). Any JSON text whose decoded
+// strings hold s holds that run verbatim.
+func jsonSafeRun(s string) string {
+	best, start := "", -1
+	for i := 0; i <= len(s); i++ {
+		safe := i < len(s) && s[i] >= 0x20 && s[i] < 0x7f && !strings.ContainsRune(`"\/<>&`, rune(s[i]))
+		if safe && start < 0 {
+			start = i
+		}
+		if !safe && start >= 0 {
+			if i-start > len(best) {
+				best = s[start:i]
+			}
+			start = -1
+		}
+	}
+	return best
+}
+
+// jsonStrings returns every string value of a JSON document, one per line, or
+// "" when detail is not JSON.
+func jsonStrings(detail string) string {
+	var v any
+	if json.Unmarshal([]byte(detail), &v) != nil {
+		return ""
+	}
+	var sb strings.Builder
+	var walk func(any)
+	walk = func(x any) {
+		switch t := x.(type) {
+		case string:
+			sb.WriteString(t)
+			sb.WriteByte('\n')
+		case []any:
+			for _, e := range t {
+				walk(e)
+			}
+		case map[string]any:
+			for _, e := range t {
+				walk(e)
+			}
+		}
+	}
+	walk(v)
+	return sb.String()
 }
 
 // ActivityMatchesProvenance checks that activityID exists in THIS task's
@@ -1955,7 +2143,7 @@ func (s *ExplorationStore) ActivityListForTerminalIntent(nodeID, sinceID int64, 
 	if limit <= 0 {
 		limit = 300
 	}
-	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
+	out, err := queryList(s.db, scanTerminalActivity, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
 		COALESCE(a.tool,''), COALESCE(a.tool_use_id,''), a.is_error, COALESCE(a.summary,''),
 		a.created_at, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens
 	FROM activity a
@@ -1967,21 +2155,7 @@ func (s *ExplorationStore) ActivityListForTerminalIntent(nodeID, sinceID int64, 
 	if err != nil {
 		return nil, sinceID, err
 	}
-	defer rows.Close()
-	out := []Activity{}
-	cursor := sinceID
-	for rows.Next() {
-		var a Activity
-		if err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.CreatedAt,
-			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens); err != nil {
-			return nil, sinceID, err
-		}
-		if a.ID > cursor {
-			cursor = a.ID
-		}
-		out = append(out, a)
-	}
-	return out, cursor, rows.Err()
+	return out, activityCursor(out, sinceID), nil
 }
 
 // ActivitySessionFilter selects one UI "session" within a task's activity stream.
@@ -2041,21 +2215,8 @@ func (s *ExplorationStore) ActivityPage(f ActivitySessionFilter, before int64, l
 	q := fmt.Sprintf(`SELECT `+cols+`
 FROM activity WHERE exploration_id=$1%s AND ($%d <= 0 OR id < $%d)
 ORDER BY id DESC LIMIT $%d`, cond, beforeArg, beforeArg, limitArg)
-	rows, err := s.db.Query(q, args...)
+	desc, err := queryList(s.db, scanActivity, q, args...)
 	if err != nil {
-		return nil, false, err
-	}
-	defer rows.Close()
-	desc := []Activity{}
-	for rows.Next() {
-		var a Activity
-		if err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.Metadata, &a.CreatedAt,
-			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens, &a.MainSeg); err != nil {
-			return nil, false, err
-		}
-		desc = append(desc, a)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, false, err
 	}
 	hasMore := len(desc) > limit
@@ -2077,7 +2238,7 @@ func (s *ExplorationStore) ActivityPageForTerminalIntent(nodeID, before int64, l
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
+	desc, err := queryList(s.db, scanTerminalActivity, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
 		COALESCE(a.tool,''), COALESCE(a.tool_use_id,''), a.is_error, COALESCE(a.summary,''),
 		a.created_at, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens
 	FROM activity a
@@ -2088,19 +2249,6 @@ func (s *ExplorationStore) ActivityPageForTerminalIntent(nodeID, before int64, l
 	  AND ($3 <= 0 OR a.id < $3)
 	ORDER BY a.id DESC LIMIT $4`, s.expID, nodeID, before, limit+1)
 	if err != nil {
-		return nil, false, err
-	}
-	defer rows.Close()
-	desc := []Activity{}
-	for rows.Next() {
-		var a Activity
-		if err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.CreatedAt,
-			&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens); err != nil {
-			return nil, false, err
-		}
-		desc = append(desc, a)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, false, err
 	}
 	hasMore := len(desc) > limit
@@ -2361,6 +2509,42 @@ ORDER BY en.id DESC`, assetID, s.expID)
 	return out, rows.Err()
 }
 
+// NodeIDsAnchoredToAssets returns the set of fact/finding node IDs in this
+// exploration anchored to any of assetIDs.
+func (s *ExplorationStore) NodeIDsAnchoredToAssets(assetIDs []int64) (map[int64]bool, error) {
+	out := make(map[int64]bool)
+	if s == nil || s.db == nil || len(assetIDs) == 0 {
+		return out, nil
+	}
+	clean := make([]int64, 0, len(assetIDs))
+	for _, id := range assetIDs {
+		if id > 0 {
+			clean = append(clean, id)
+		}
+	}
+	if len(clean) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.Query(`
+SELECT DISTINCT ea.node_id
+FROM exploration_anchors ea
+JOIN exploration_nodes en ON en.id = ea.node_id
+WHERE ea.asset_id = ANY($1::bigint[]) AND en.exploration_id = $2 AND en.kind IN ('fact','finding')`,
+		clean, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
 // ActivityTraceSearchExcluding keyword-searches every node's steps in this
 // exploration EXCEPT one node's own (excludeNodeID) — so a worker's
 // search_all_worker_traces doesn't return its own in-progress trace (which is
@@ -2391,28 +2575,15 @@ func (s *ExplorationStore) ActivityByIDs(ids []int64) ([]Activity, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	ph := make([]string, len(ids))
-	args := make([]any, len(ids)+1)
-	args[0] = s.expID
-	for i, id := range ids {
-		ph[i] = fmt.Sprintf("$%d", i+2)
-		args[i+1] = id
-	}
-	rows, err := s.db.Query(`SELECT id, node_id, COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(detail,'')
-FROM activity WHERE exploration_id=$1 AND kind<>'thinking' AND id IN (`+strings.Join(ph, ",")+`) ORDER BY id`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Activity{}
-	for rows.Next() {
-		var a Activity
-		if err := rows.Scan(&a.ID, &a.NodeID, &a.Kind, &a.Tool, &a.IsError, &a.Detail); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
+	marks, args := inListArgs(s.expID, ids)
+	return queryList(s.db, scanActivityDetail, `SELECT id, node_id, COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(detail,'')
+FROM activity WHERE exploration_id=$1 AND kind<>'thinking' AND id IN (`+marks+`) ORDER BY id`, args...)
+}
+
+func scanActivityDetail(rows *sql.Rows) (Activity, error) {
+	var a Activity
+	err := rows.Scan(&a.ID, &a.NodeID, &a.Kind, &a.Tool, &a.IsError, &a.Detail)
+	return a, err
 }
 
 // ActivityByIDsForTerminalIntents is the inherited-detail read boundary. It
@@ -2423,32 +2594,13 @@ func (s *ExplorationStore) ActivityByIDsForTerminalIntents(ids []int64) ([]Activ
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	ph := make([]string, len(ids))
-	args := make([]any, len(ids)+1)
-	args[0] = s.expID
-	for i, id := range ids {
-		ph[i] = fmt.Sprintf("$%d", i+2)
-		args[i+1] = id
-	}
-	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.detail,'')
+	marks, args := inListArgs(s.expID, ids)
+	return queryList(s.db, scanActivityDetail, `SELECT a.id, a.node_id, COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.detail,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 		WHERE a.exploration_id=$1 AND a.kind NOT IN ('thinking','usage') AND n.kind='intent'
 	  AND n.state IN ('done','blocked','exhausted','stopped')
-	  AND a.id IN (`+strings.Join(ph, ",")+`) ORDER BY a.id`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Activity{}
-	for rows.Next() {
-		var a Activity
-		if err := rows.Scan(&a.ID, &a.NodeID, &a.Kind, &a.Tool, &a.IsError, &a.Detail); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
+	  AND a.id IN (`+marks+`) ORDER BY a.id`, args...)
 }
 
 // AddStandaloneFinding writes a finding to the standalone findings table, which

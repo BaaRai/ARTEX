@@ -37,6 +37,19 @@ test("formatTokens keeps one decimal and drops a trailing .0", () => {
   assert.equal(formatTokens(50_000_000), "50M");
 });
 
+test("formatTokens rounds half steps up in both units", () => {
+  for (const [scale, suffix] of [
+    [1, "k"],
+    [1000, "M"],
+  ]) {
+    const midpoint = 1150 * scale;
+    assert.equal(formatTokens(midpoint - 1), `1.1${suffix}`);
+    assert.equal(formatTokens(midpoint), `1.2${suffix}`);
+    assert.equal(formatTokens(midpoint + 1), `1.2${suffix}`);
+    assert.equal(formatTokens(9950 * scale), `10${suffix}`);
+  }
+});
+
 test("formatTokens switches to M where k would round up to 1000k", () => {
   assert.equal(formatTokens(999_949), "999.9k");
   assert.equal(formatTokens(999_950), "1M");
@@ -55,4 +68,10 @@ test("formatShortDateTime honours the seconds, year and empty options", () => {
   assert.match(formatShortDateTime(ts, { year: true, seconds: false }), /^11\/26\/26, 0?2:03\s?PM$/);
   assert.equal(formatShortDateTime("", { empty: "—" }), "—");
   assert.equal(formatShortDateTime(undefined), "");
+});
+
+test("formatBytes moves to the next unit instead of rounding up to 1024.0", () => {
+  assert.equal(formatBytes(1024 ** 2 - 1), "1.0 MB");
+  assert.equal(formatBytes(1024 ** 3 - 1), "1.0 GB");
+  assert.equal(formatBytes(1023), "1023 B");
 });

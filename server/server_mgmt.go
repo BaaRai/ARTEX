@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"mime"
 	"net"
@@ -34,7 +33,6 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
-	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
 )
@@ -271,13 +269,10 @@ func (s *Server) pgDeleteTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	if s.sandboxClient != nil && s.sandboxMode == sandbox.ModeRequired {
-		dctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		_, derr := s.sandboxClient.Delete(dctx, id)
-		cancel()
-		if derr != nil && !errors.Is(derr, sandbox.ErrNotFound) {
-			log.Printf("[sandbox] delete task %s container resources: %v", id, derr)
-		}
+	if err := s.releaseTaskSandbox(r.Context(), id); err != nil {
+		slog.Warn("[task-delete] sandbox cleanup failed", "task_id", id, "err", err)
+		writeErr(w, http.StatusServiceUnavailable, "sandbox cleanup failed; retry task deletion when the runner is available")
+		return
 	}
 	result, err := s.m.DeleteTask(id, opts)
 	if err != nil {
@@ -929,6 +924,16 @@ func (s *Server) pgResetTool(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+	if key == "dnslog" {
+		tool := s.dnslogTool()
+		schema, _ := json.Marshal(tool.InputSchema())
+		if err := pg.UpsertToolForce(key, tool.Description(), schema, json.RawMessage(`["worker","planner","pentest","assistant"]`)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
 	// orchestration/platform tools (auto agent) — default-bind to "auto".
@@ -2138,10 +2143,15 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	// would get wrong — legacy/partial clients that never send it stay streaming.
 	var body struct {
 		db.LLMProfile
-		APIKey             string `json:"api_key"`
-		CustomHeaders      string `json:"custom_headers"`
-		ClearCustomHeaders bool   `json:"clear_custom_headers"`
-		Streaming          *bool  `json:"streaming"`
+		SessionHeaderKey    *string `json:"session_header_key"`
+		SessionHeaderMode   *string `json:"session_header_mode"`
+		SessionRecoveryMode *string `json:"session_recovery_mode"`
+		PromptCacheKeyMode  *string `json:"prompt_cache_key_mode"`
+		APIKey              string  `json:"api_key"`
+		CustomHeaders       string  `json:"custom_headers"`
+		ClearCustomHeaders  bool    `json:"clear_custom_headers"`
+		Streaming           *bool   `json:"streaming"`
+		ExtraBody           *string `json:"extra_body"`
 		// Prices shadow the embedded fields so an omitted one keeps the stored
 		// value instead of resetting it to 0 (every save rewrites all four).
 		PriceInputPerM      *float64 `json:"price_input_per_m"`
@@ -2155,42 +2165,67 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p := body.LLMProfile
 	p.APIKey = body.APIKey
+	var stored *db.LLMProfile
+	if p.ID != 0 {
+		var err error
+		stored, err = pg.ProfileByID(p.ID)
+		if err != nil {
+			writeErr(w, 500, "load provider settings failed: "+err.Error())
+			return
+		}
+		if stored == nil {
+			writeErr(w, 404, "LLM profile not found")
+			return
+		}
+	}
+	key, opts, affinityErr := resolveAffinityInput(affinityInput{body.SessionHeaderKey, body.SessionHeaderMode, body.SessionRecoveryMode, body.PromptCacheKeyMode}, stored)
+	if affinityErr != nil {
+		writeErr(w, 400, affinityErr.Error())
+		return
+	}
+	p.SessionHeaderKey, p.Options = key, opts
+	if p.PromptCacheKeyMode == "session" && p.Format != "openai" && p.Format != "openai-responses" && p.Format != "ollama" {
+		writeErr(w, 400, "prompt_cache_key requires Chat Completions or Responses")
+		return
+	}
 	p.CustomHeaders = body.CustomHeaders
 	p.ClearCustomHeaders = body.ClearCustomHeaders
-	// The list returns the proxy masked: resolve it before comparing the
-	// credential route so an unchanged masked proxy keeps stored secrets while
-	// a newly supplied proxy triggers re-entry.
+	// Resolve a masked proxy before comparing routes, so omitted extra arguments
+	// are kept only when the request still targets the saved endpoint and proxy.
 	if isMaskedSecret(p.Proxy) {
-		stored, err := pg.ProfileByID(p.ID)
-		if p.ID == 0 || err != nil || stored == nil {
+		if stored == nil {
 			writeErr(w, 400, "proxy is a masked placeholder but no stored proxy to keep; enter the proxy or clear it")
 			return
 		}
 		p.Proxy = stored.Proxy
 	}
+	sameRoute := stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
+	p.ExtraBody = resolveExtraBody(body.ExtraBody, stored, sameRoute)
+	extra, err := agent.ParseExtraBody(p.ExtraBody)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if len(extra) > 0 && p.Format != "openai-responses" {
+		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
+		return
+	}
 	// A blank api_key keeps the stored key (db.SaveProfile). That key may only
 	// stay with the provider, endpoint and proxy it was saved for, whatever the
 	// format: a changed route needs the key entered again.
-	if p.ID != 0 {
-		stored, err := pg.ProfileByID(p.ID)
-		if err != nil {
-			writeErr(w, 500, err.Error())
-			return
+	if stored != nil && !sameRoute {
+		if strings.TrimSpace(p.APIKey) == "" {
+			if p.Format == "bedrock-gateway" {
+				writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
+				return
+			}
+			if stored.APIKey != "" {
+				writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
+				return
+			}
 		}
-		if stored != nil && !sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy) {
-			if strings.TrimSpace(p.APIKey) == "" {
-				if p.Format == "bedrock-gateway" {
-					writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
-					return
-				}
-				if stored.APIKey != "" {
-					writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
-					return
-				}
-			}
-			if p.Format == "bedrock-gateway" && p.CustomHeaders == "" {
-				p.ClearCustomHeaders = true
-			}
+		if p.Format == "bedrock-gateway" && p.CustomHeaders == "" {
+			p.ClearCustomHeaders = true
 		}
 	}
 	if p.Format == "bedrock-gateway" {
@@ -2211,14 +2246,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	if p.MaxTokens < 0 {
 		p.MaxTokens = 0
 	}
-	var stored *db.LLMProfile
-	if p.ID != 0 && (body.PriceInputPerM == nil || body.PriceOutputPerM == nil || body.PriceCacheReadPerM == nil || body.PriceCacheWritePerM == nil) {
-		var err error
-		if stored, err = pg.ProfileByID(p.ID); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
+	// The profile loaded above also preserves omitted prices.
 	var old db.LLMProfile
 	if stored != nil {
 		old = *stored
@@ -2248,6 +2276,12 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.UserAgent = ua
+	// The endpoint and proxy pass the connection test's guard; the run-time
+	// client enforces it again on every request (guardModelConfig).
+	if err := s.checkModelRoute(r.Context(), agent.ConfigFrom(p.Format, p.Model, p.BaseURL, "", p.Proxy)); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if p.Format == "bedrock-gateway" {
 		validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
 		validate.CustomHeaders = p.CustomHeaders
@@ -2632,6 +2666,12 @@ func (g *modelURLGuard) blockDial(_, address string, _ syscall.RawConn) error {
 // resolve strictly to public addresses unless their exact host:port is listed
 // in ARTEX_LLM_PRIVATE_ENDPOINTS. Errors never include resolved IP addresses.
 func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*url.URL, error) {
+	return g.validateModelURL(ctx, rawURL, role, false)
+}
+
+// The search probe has no dial hook. Pin its proxy to a validated address
+// so a second lookup cannot change the destination. TLS verification stays on.
+func (g *modelURLGuard) validateModelURL(ctx context.Context, rawURL, role string, pin bool) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, &modelURLRefusalError{msg: fmt.Sprintf("invalid %s URL", role)}
@@ -2662,6 +2702,9 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 		if allowPrivate {
 			g.allowDialAddr(addr, port)
 		}
+		if pin {
+			u.Host = hostPort
+		}
 		return u, nil
 	}
 	if !allowPrivate && !(g.s != nil && g.s.allowLoopbackModels) && (normHost == "localhost" || strings.HasSuffix(normHost, ".localhost")) {
@@ -2680,6 +2723,9 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 		for _, addr := range addrs {
 			g.allowDialAddr(addr, port)
 		}
+	}
+	if pin {
+		u.Host = net.JoinHostPort(addrs[0].String(), strconv.Itoa(port))
 	}
 	return u, nil
 }
@@ -2749,6 +2795,95 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 	}
 	transport.DialContext = dialCtx
 	return transport
+}
+
+// isDefaultOllama reports whether cfg is an Ollama config on the built-in
+// default URL, which an empty base URL becomes. That URL is code-owned.
+func isDefaultOllama(cfg agent.Config) bool {
+	base := strings.TrimSpace(cfg.BaseURL)
+	return cfg.Format == agent.FormatOllama && (base == "" || base == agent.DefaultOllamaBaseURL)
+}
+
+// checkModelRoute applies the connection test's checks to the endpoint and
+// proxy of a model config that is about to be saved: both must pass the model
+// URL guard, except the built-in Ollama default.
+func (s *Server) checkModelRoute(ctx context.Context, cfg agent.Config) error {
+	guard := newModelURLGuard(s)
+	if p := strings.TrimSpace(cfg.Proxy); p != "" {
+		if _, err := guard.validateURL(ctx, p, "proxy"); err != nil {
+			return err
+		}
+	}
+	if isDefaultOllama(cfg) || strings.TrimSpace(cfg.BaseURL) == "" {
+		return nil
+	}
+	_, err := guard.validateURL(ctx, cfg.BaseURL, "endpoint")
+	return err
+}
+
+// guardModelConfig returns cfg with an HTTP client that goes through the model
+// URL guard like the connection test's: the proxy and each request URL are
+// validated before the request is sent, every connection is checked on the
+// address it dials (a name that later resolves to a refused address is still
+// refused), and a redirect is validated and must stay on the configured origin.
+// Every completion provider the server builds uses it, so a stored profile the
+// guard refuses gets no request, and no key, at run time.
+func (s *Server) guardModelConfig(cfg agent.Config) agent.Config {
+	guard := newModelURLGuard(s)
+	checkURL := true
+	if isDefaultOllama(cfg) {
+		guard.allowDefaultOllama()
+		checkURL = false
+	}
+	proxy := strings.TrimSpace(cfg.Proxy)
+	var proxyURL *url.URL
+	if u, err := url.Parse(proxy); proxy != "" && err == nil && (u.Scheme == "http" || u.Scheme == "https") {
+		proxyURL = u
+	}
+	cfg.HTTPTransport = &guardedModelTransport{guard: guard, base: s.modelTransport(guard, proxyURL), proxy: proxy, checkURL: checkURL}
+	cfg.RedirectPolicy = sameOriginModelRedirects{guard: guard}
+	return cfg
+}
+
+// guardedModelTransport validates the proxy and the request URL with the guard
+// before each request (a refused proxy, SOCKS5 included, refuses every request).
+type guardedModelTransport struct {
+	guard    *modelURLGuard
+	base     *http.Transport
+	proxy    string
+	checkURL bool
+}
+
+func (t *guardedModelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	refuse := func(err error) (*http.Response, error) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	if t.proxy != "" {
+		if _, err := t.guard.validateURL(req.Context(), t.proxy, "proxy"); err != nil {
+			return refuse(err)
+		}
+	}
+	if t.checkURL {
+		if _, err := t.guard.validateURL(req.Context(), req.URL.String(), "endpoint"); err != nil {
+			return refuse(err)
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
+// sameOriginModelRedirects keeps the model client's own rule, a hop that
+// leaves the configured origin is returned as the final response so the
+// credentials are not replayed there, and validates the others with the guard.
+type sameOriginModelRedirects struct{ guard *modelURLGuard }
+
+func (p sameOriginModelRedirects) CheckRedirect(req *http.Request, via []*http.Request) error {
+	if origin := via[0].URL; !strings.EqualFold(req.URL.Scheme, origin.Scheme) || !strings.EqualFold(req.URL.Host, origin.Host) {
+		return http.ErrUseLastResponse
+	}
+	return p.guard.CheckRedirect(req, via)
 }
 
 // pgListModels fetches available models from the provider's API endpoint.
@@ -2905,7 +3040,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	client := &http.Client{
 		Transport:     transport,
 		Timeout:       30 * time.Second,
-		CheckRedirect: guard.CheckRedirect,
+		CheckRedirect: sameOriginModelRedirects{guard: guard}.CheckRedirect,
 	}
 
 	// Try each candidate; return the first that yields a non-empty model list.

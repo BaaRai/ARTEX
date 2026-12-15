@@ -6,6 +6,8 @@ import (
 	"os"
 	"sort"
 	"strings"
+
+	"github.com/Autumn-27/artex/agent"
 )
 
 // Environment of the agent processes. When a process crosses from the server's
@@ -23,8 +25,9 @@ import (
 // executorEnvNames are the server variables an agent process keeps: the search
 // path and locale, the temp directory, the non-interactive defaults Norma sets, the
 // proxy and CA trust variables the agents pass to their shells (agent.proxyEnv),
-// the browser location of the image (Dockerfile), and the shim's own non-secret
-// variables. HOME and XDG_CACHE_HOME are replaced by the executor's home.
+// the browser location of the image (Dockerfile), the shim's own non-secret
+// variables, and the task name the agents give their shells (agent.ExecTaskEnv).
+// HOME and XDG_CACHE_HOME are replaced by the executor's home.
 var executorEnvNames = nameSet(
 	"PATH", "HOME", "XDG_CACHE_HOME",
 	"LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR",
@@ -37,6 +40,7 @@ var executorEnvNames = nameSet(
 	"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS",
 	"PLAYWRIGHT_BROWSERS_PATH",
 	envExecBash, envExecUID, envExecGID, envExecHome,
+	agent.ExecTaskEnv,
 )
 
 func nameSet(names ...string) map[string]bool {

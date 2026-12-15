@@ -21,19 +21,21 @@ test("preferences restore filters and view and mark hydration", () => {
   assert.equal(empty.preferencesHydrated, true);
 });
 
-test("filter fingerprint change resets pagination, expansion and snapshots but keeps the edit buffer", () => {
+const browsed = (edit) => [
+  { type: "assetScopeSelected", scope: "host:a" },
+  { type: "groupPagination", action: { type: "pagination/pageChanged", page: 3 } },
+  { type: "pagination/pageChanged", page: 4 },
+  { type: "list/loaded", items: [{ id: 1 }], total: 1 },
+  { type: "list/loadFinished" },
+  { type: "groupToggled", key: "7", open: true },
+  { type: "groupLoadStarted", key: "7", page: 1, pageSize: 10 },
+  { type: "rowExpanded", key: "finding:1", edit },
+];
+
+test("a filter change resets pagination, expansion and snapshots in the same update, but keeps the edit buffer", () => {
   const edit = { name: "x", vulnclass: "xss", severity: "high" };
-  const s = reduce([
-    { type: "groupPagination", action: { type: "pagination/pageChanged", page: 3 } },
-    { type: "pagination/pageChanged", page: 4 },
-    { type: "list/loaded", items: [{ id: 1 }], total: 1 },
-    { type: "list/loadFinished" },
-    { type: "groupToggled", key: "7", open: true },
-    { type: "groupLoadStarted", key: "7", page: 1, pageSize: 10 },
-    { type: "assetScopeSelected", scope: "host:a" },
-    { type: "rowExpanded", key: "finding:1", edit },
-    { type: "filterFingerprintChanged" },
-  ]);
+  const s = reduce([...browsed(edit), { type: "filterChanged", patch: { severity: "high" } }]);
+  assert.equal(s.filters.severity, "high");
   assert.equal(s.groupPagination.page, 1);
   assert.equal(s.grouped.expanded.size, 0);
   assert.deepEqual(s.grouped.findings, {});
@@ -125,4 +127,30 @@ test("editChanged accepts values and functional updates", () => {
   assert.equal(collapsed.expandedRow.key, null);
   assert.equal(collapsed.expandedRow.edit, null);
   assert.equal(findingsPageReducer(collapsed, { type: "editChanged", edit: (e) => e }), collapsed);
+});
+
+test("typing in the search box does not reset; the debounced query does", () => {
+  const s = reduce([...browsed({}), { type: "filterChanged", patch: { search: " sqli " } }]);
+  assert.equal(s.pagination.page, 4);
+  const debounced = reduce([{ type: "searchDebounced" }], s);
+  assert.equal(debounced.filters.query, "sqli");
+  assert.equal(debounced.pagination.page, 1);
+});
+
+test("a company switch resets the views; the same company keeps the state", () => {
+  const s = reduce([...browsed({})]);
+  assert.equal(reduce([{ type: "companyChanged", company: undefined }], s), s);
+  const switched = reduce([{ type: "companyChanged", company: "2" }], s);
+  assert.equal(switched.company, "2");
+  assert.equal(switched.pagination.page, 1);
+  assert.equal(switched.asset.scope, null);
+});
+
+test("picking another asset node returns to page 1", () => {
+  const s = reduce([
+    { type: "pagination/pageChanged", page: 4 },
+    { type: "assetScopeSelected", scope: "host:b" },
+  ]);
+  assert.equal(s.asset.scope, "host:b");
+  assert.equal(s.pagination.page, 1);
 });

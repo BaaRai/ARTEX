@@ -145,22 +145,6 @@ func (p *Pack) SourceInfo(name string) (SourceInfo, bool) {
 	return s.info, true
 }
 
-// Lookup returns the entry with the exact id in one source.
-func (p *Pack) Lookup(source, id string) (Entry, bool) {
-	if p == nil {
-		return Entry{}, false
-	}
-	s, ok := p.sources[strings.ToLower(strings.TrimSpace(source))]
-	if !ok {
-		return Entry{}, false
-	}
-	i, ok := s.byID[strings.ToUpper(strings.TrimSpace(id))]
-	if !ok {
-		return Entry{}, false
-	}
-	return s.entries[i], true
-}
-
 // Search returns up to limit matches for query in one source and the total
 // number of matches before the limit. An exact id wins and returns one entry.
 func (p *Pack) Search(source, query string, limit int) ([]Entry, int, error) {

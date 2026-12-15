@@ -36,11 +36,15 @@ func run() int {
 	}
 	if len(os.Args) == 3 && os.Args[1] == "--kill-uid" {
 		uid, err := strconv.Atoi(strings.TrimSpace(os.Args[2]))
-		if err != nil || uid <= 0 {
+		if err != nil || uid <= 0 || uid != os.Geteuid() {
 			fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap --kill-uid <uid>")
 			return 2
 		}
-		return killUID(uid)
+		if err := killUID(uid); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
 	}
 	if len(os.Args) < 4 || os.Args[2] != "--" {
 		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap <timeout_ms> -- <argv...>")
@@ -136,13 +140,16 @@ func terminateGroup(pgid int, waitCh <-chan error, grace time.Duration) {
 // terminates every non-zombie process belonging to targetUID except PID 1 and
 // os.Getpid(). Sends SIGTERM, polls up to 2s, then loops SIGKILL until verified
 // zero matching processes remain (exits 1 if any survive).
-func killUID(targetUID int) int {
+func killUID(targetUID int) error {
 	self := os.Getpid()
 	selfPGID := syscall.Getpgrp()
 
-	pids := findProcessesByUID(targetUID, self)
+	pids, err := findProcessesByUID("/proc", targetUID, self)
+	if err != nil {
+		return err
+	}
 	if len(pids) == 0 {
-		return 0
+		return nil
 	}
 	for _, pid := range pids {
 		if pgid, err := syscall.Getpgid(pid); err == nil && pgid > 1 && pgid != selfPGID {
@@ -155,17 +162,24 @@ func killUID(targetUID int) int {
 	// daemons still get SIGKILLed and verified dead well within the 5s SLA.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if len(findProcessesByUID(targetUID, self)) == 0 {
-			return 0
+		rem, err := findProcessesByUID("/proc", targetUID, self)
+		if err != nil {
+			return err
+		}
+		if len(rem) == 0 {
+			return nil
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 
 	// Escalate to SIGKILL in rounds to defeat fork/respawn loops.
 	for round := 0; round < 20; round++ {
-		rem := findProcessesByUID(targetUID, self)
+		rem, err := findProcessesByUID("/proc", targetUID, self)
+		if err != nil {
+			return err
+		}
 		if len(rem) == 0 {
-			return 0
+			return nil
 		}
 		for _, pid := range rem {
 			if pgid, err := syscall.Getpgid(pid); err == nil && pgid > 1 && pgid != selfPGID {
@@ -176,67 +190,67 @@ func killUID(targetUID int) int {
 		time.Sleep(30 * time.Millisecond)
 	}
 
-	if rem := findProcessesByUID(targetUID, self); len(rem) > 0 {
-		fmt.Fprintf(os.Stderr, "kill-uid %d: surviving pids=%v\n", targetUID, rem)
-		return 1
+	rem, err := findProcessesByUID("/proc", targetUID, self)
+	if err != nil {
+		return err
 	}
-	return 0
+	if len(rem) > 0 {
+		return fmt.Errorf("kill-uid %d: surviving pids=%v", targetUID, rem)
+	}
+	return nil
 }
 
 // findProcessesByUID returns all non-zombie PIDs (excluding PID 1 and excludePID)
 // whose /proc/<pid>/status Uid line contains targetUID.
-func findProcessesByUID(targetUID, excludePID int) []int {
-	entries, err := os.ReadDir("/proc")
+func findProcessesByUID(procDir string, targetUID, excludePID int) ([]int, error) {
+	entries, err := os.ReadDir(procDir)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []int
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
-		name := e.Name()
-		if len(name) == 0 || name[0] < '0' || name[0] > '9' {
-			continue
-		}
-		pid, err := strconv.Atoi(name)
+		pid, err := strconv.Atoi(e.Name())
 		if err != nil || pid <= 1 || pid == excludePID {
 			continue
 		}
-		statRaw, err := os.ReadFile(filepath.Join("/proc", name, "stat"))
+		raw, err := os.ReadFile(filepath.Join(procDir, e.Name(), "status"))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			continue
+		}
 		if err != nil {
-			continue
+			return nil, err
 		}
-		s := string(statRaw)
-		rparen := strings.LastIndexByte(s, ')')
-		if rparen < 0 || rparen+2 >= len(s) {
-			continue
-		}
-		fields := strings.Fields(s[rparen+2:])
-		if len(fields) == 0 || fields[0] == "Z" || fields[0] == "X" {
-			continue
-		}
-		statusRaw, err := os.ReadFile(filepath.Join("/proc", name, "status"))
-		if err != nil {
-			continue
-		}
-		matched := false
-		for _, line := range strings.Split(string(statusRaw), "\n") {
-			if strings.HasPrefix(line, "Uid:") {
-				for _, uf := range strings.Fields(line[4:]) {
-					if u, err := strconv.Atoi(uf); err == nil && u == targetUID {
-						matched = true
-						break
-					}
-				}
-				break
+		var state string
+		var uids []string
+		for _, line := range strings.Split(string(raw), "\n") {
+			if value, ok := strings.CutPrefix(line, "State:"); ok {
+				state = strings.TrimSpace(value)
+			}
+			if value, ok := strings.CutPrefix(line, "Uid:"); ok {
+				uids = strings.Fields(value)
 			}
 		}
-		if matched {
+		if state == "" || len(uids) != 4 {
+			return nil, fmt.Errorf("incomplete process status for pid %d", pid)
+		}
+		matched := false
+		for _, value := range uids {
+			uid, err := strconv.ParseUint(value, 10, 32)
+			if err != nil {
+				return nil, fmt.Errorf("invalid uid for pid %d: %w", pid, err)
+			}
+			if uid == uint64(targetUID) {
+				matched = true
+			}
+		}
+		if matched && state[0] != 'Z' && state[0] != 'X' {
 			out = append(out, pid)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func exitCodeFrom(err error) int {

@@ -45,7 +45,7 @@ func TestFix410ReleasedDefaultsRefreshed(t *testing.T) {
 	}
 	defer m.Close()
 	s := &Server{m: m}
-	const flag = "tool_schema_refresh_record_fact_facts_only"
+	const flag = "tool_schema_refresh_record_fact_evidence_lines"
 	seed := recordFactSeed(t)
 	seedSchema, _ := json.Marshal(seed.Schema)
 	seedAgents, _ := json.Marshal(seed.Agents)

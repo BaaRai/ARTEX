@@ -24,6 +24,7 @@ import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { MentionTextarea } from "@/components/mention-textarea";
+import { ScrollToBottomButton, useStickyBottomScroll } from "@/components/scroll-to-bottom-button";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { TodoPopover } from "@/components/todo-popover";
 import { Transcript } from "@/components/transcript";
@@ -613,7 +614,6 @@ function ChatView({
 
   // ---- transcript auto-scroll (open → bottom; stick to bottom unless scrolled up) ----
   const contentRef = React.useRef<HTMLDivElement | null>(null);
-  const atBottomRef = React.useRef(true);
   const viewport = React.useCallback(
     () => (contentRef.current?.closest('[data-slot="scroll-area-viewport"]') as HTMLElement | null) ?? null,
     [],
@@ -642,33 +642,35 @@ function ChatView({
       loadingMoreRef.current = false;
     }
   }, [conv.id, viewport]);
-  React.useEffect(() => {
-    const vp = viewport();
-    if (!vp) return;
-    const onScroll = () => {
+  const ignoreTranscriptScroll = React.useCallback(
+    () => Boolean(approvalFocus.state && !focusHistory.ready),
+    [approvalFocus.state, focusHistory.ready],
+  );
+  const handleTranscriptScroll = React.useCallback(
+    (vp: HTMLElement) => {
       if (approvalFocus.state && !focusHistory.ready) return;
-      atBottomRef.current = vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 60;
       if (vp.scrollTop <= 80) void loadEarlier(); // near top → pull an older page
-    };
-    vp.addEventListener("scroll", onScroll, { passive: true });
-    return () => vp.removeEventListener("scroll", onScroll);
-  }, [viewport, loadEarlier, approvalFocus.state, focusHistory.ready]);
+    },
+    [approvalFocus.state, focusHistory.ready, loadEarlier],
+  );
+  const { showScrollToBottom, scrollToBottom, resetToBottom, syncBottom } = useStickyBottomScroll({
+    getViewport: viewport,
+    contentRef,
+    rebindKey: conv.id,
+    suppressAutoScroll: Boolean(approvalFocus.state),
+    ignoreScroll: ignoreTranscriptScroll,
+    onScroll: handleTranscriptScroll,
+  });
   // open/switch a conversation → jump to the latest (bottom)
   // biome-ignore lint/correctness/useExhaustiveDependencies: changing conversations intentionally retriggers the scroll reset.
   React.useLayoutEffect(() => {
-    const vp = viewport();
-    if (vp) {
-      vp.scrollTop = vp.scrollHeight;
-      atBottomRef.current = true;
-    }
-  }, [conv.id, viewport]);
+    resetToBottom();
+  }, [conv.id, resetToBottom]);
   // new activity → stick to bottom only if the user is already pinned there
   // biome-ignore lint/correctness/useExhaustiveDependencies: message and running changes intentionally retrigger bottom anchoring.
   React.useLayoutEffect(() => {
-    if (approvalFocus.state || !atBottomRef.current) return;
-    const vp = viewport();
-    if (vp) vp.scrollTop = vp.scrollHeight;
-  }, [messages, running, viewport, approvalFocus.state]);
+    syncBottom();
+  }, [messages, running, syncBottom]);
 
   // Per-conversation token total, live — same accounting as the main-agent
   // console: completed runs' `result` sum + the in-progress run's latest `usage`.
@@ -787,30 +789,33 @@ function ChatView({
       <ApprovalExecutionFocus focus={approvalFocus} history={focusHistory} />
 
       {/* messages */}
-      <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
-        <div className="min-w-0 max-w-full px-4 py-3" ref={contentRef}>
-          {messages.length === 0 && !running ? (
-            <div className="text-muted-foreground py-10 text-center text-sm">
-              {t('Start a conversation with "{name}"', { name: agent?.name ?? conv.agent_key })}
-            </div>
-          ) : (
-            <>
-              {hasMore && (
-                <div className="text-muted-foreground/70 pb-2 text-center text-[11px]">
-                  {t("Scroll up to load earlier messages…")}
-                </div>
-              )}
-              <Transcript
-                activity={messages}
-                live={running}
-                chat
-                fetchDetail={fetchDetail}
-                focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
-              />
-            </>
-          )}
-        </div>
-      </ScrollArea>
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <ScrollArea type="auto" className="min-h-0 min-w-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:block!">
+          <div className="min-w-0 max-w-full px-4 py-3" ref={contentRef}>
+            {messages.length === 0 && !running ? (
+              <div className="text-muted-foreground py-10 text-center text-sm">
+                {t('Start a conversation with "{name}"', { name: agent?.name ?? conv.agent_key })}
+              </div>
+            ) : (
+              <>
+                {hasMore && (
+                  <div className="text-muted-foreground/70 pb-2 text-center text-[11px]">
+                    {t("Scroll up to load earlier messages…")}
+                  </div>
+                )}
+                <Transcript
+                  activity={messages}
+                  live={running}
+                  chat
+                  fetchDetail={fetchDetail}
+                  focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
+                />
+              </>
+            )}
+          </div>
+        </ScrollArea>
+        <ScrollToBottomButton visible={showScrollToBottom} onClick={scrollToBottom} />
+      </div>
 
       <Composer
         value={input}
@@ -1241,10 +1246,6 @@ export default function ChatPage() {
     else dispatch({ type: "selection/cleared" });
   }
 
-  function exitSelectionMode() {
-    dispatch({ type: "selectionModeExited" });
-  }
-
   const del = React.useCallback(
     async (id: number) => {
       try {
@@ -1390,7 +1391,7 @@ export default function ChatPage() {
                       {t("Delete")}
                     </Button>
                   )}
-                  <Button size="sm" variant="ghost" onClick={exitSelectionMode}>
+                  <Button size="sm" variant="ghost" onClick={() => dispatch({ type: "selectionModeExited" })}>
                     {t("Done")}
                   </Button>
                 </div>

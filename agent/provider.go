@@ -12,6 +12,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
@@ -35,6 +37,8 @@ import (
 
 // Config describes the LLM backend resolved from the environment.
 type Config struct {
+	// Zero Options preserves legacy behavior. Explicit options enable affinity.
+	llmpolicy.Options
 	Format  llm.Format
 	BaseURL string
 	APIKey  string
@@ -82,13 +86,13 @@ type Config struct {
 	// max_tokens outright with unsupported_parameter, while most compatible gateways
 	// accept only the former — so no auto-detection; the user picks per endpoint.
 	MaxTokensField string
-	// SessionHeaderKey, when non-empty, makes every LLM request carry a custom HTTP
-	// header named by this value, with the [current session's session id] as its value
-	// (chat session = conv-<id>, worker = exp<x>-worker-i<intent>, etc.; see
-	// WorkerSessionID). Used by gateways that do prompt caching / sticky routing keyed
-	// on a session-id header. Empty = don't send. The value is attached to the request
-	// context via transcript.WithSessionID and read by the RoundTripper, so even a
-	// shared provider emits different header values per session.
+	// ExtraBody adds top-level fields to OpenAI Responses requests. Empty means
+	// the provider sends its normal request unchanged.
+	ExtraBody string
+	// SessionHeaderKey names the header used in custom mode; its value is the
+	// current logical session ID (or a recovered routing binding). Auto mode
+	// resolves endpoint defaults, and off sends no session header. A nonempty
+	// legacy key with zero Options keeps the original header transport.
 	SessionHeaderKey string
 	// UserAgent, when non-empty, overrides the User-Agent header on every outbound
 	// LLM request built from this config. Empty = don't set it, leaving the Go/Norma
@@ -414,7 +418,11 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
-	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, c.UserAgent)
+	sessionHeader := c.SessionHeaderKey
+	if c.Options != (llmpolicy.Options{}) {
+		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
+	}
+	client, err := quotaAwareHTTPClient(c.Proxy, sessionHeader, c.UserAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -460,6 +468,16 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		client.Transport = qt
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
+	extraBody, err := ParseExtraBody(c.ExtraBody)
+	if err != nil {
+		return nil, err
+	}
+	if len(extraBody) > 0 {
+		if wireFormat != llm.FormatOpenAIResponses {
+			return nil, errors.New("extra arguments require the OpenAI Responses format")
+		}
+		client.Transport = extraBodyTransport{base: client.Transport, extraBody: extraBody}
+	}
 	lc := llm.Config{
 		Format:     wireFormat,
 		BaseURL:    baseURL,
@@ -485,7 +503,18 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
 		lc.RateLimit = &llm.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute}
 	}
-	return llm.NewProvider(lc)
+	if c.Options == (llmpolicy.Options{}) {
+		return llm.NewProvider(lc)
+	}
+	_, err = attachAffinity(client, &lc, c)
+	if err != nil {
+		return nil, err
+	}
+	inner, err := llm.NewProvider(lc)
+	if err != nil {
+		return nil, err
+	}
+	return &affinityProvider{inner: inner}, nil
 }
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
@@ -508,7 +537,7 @@ func IsQuotaExhaustedMessage(message string) bool {
 		return false
 	}
 	markers := []string{
-		"insufficient_quota", "quota_exceeded", "quota exceeded", "quota exhausted",
+		"insufficient_quota", "quota_exceeded", "quota exceeded", "quota exhausted", "quota has been exhausted",
 		"exceeded your current quota", "billing_hard_limit_reached",
 		"billing hard limit", "billing_not_active", "credit balance", "insufficient credit",
 		"insufficient balance", "balance is too low", "payment required", "status 402",
@@ -525,6 +554,82 @@ func IsQuotaExhaustedMessage(message string) bool {
 	return strings.Contains(message, "resource_exhausted") &&
 		!strings.Contains(message, "rate limit") &&
 		!strings.Contains(message, "too many requests")
+}
+
+// ParseExtraBody accepts only additional request fields, not fields that ARTEX
+// itself owns when constructing a Responses API call.
+func ParseExtraBody(raw string) (map[string]json.RawMessage, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	if len(raw) > 4096 {
+		return nil, errors.New("extra arguments exceed 4096 bytes")
+	}
+	var extra map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &extra); err != nil || extra == nil {
+		return nil, errors.New("extra arguments must be a JSON object")
+	}
+	for key := range extra {
+		switch key {
+		case "model", "input", "instructions", "tools", "tool_choice", "stream", "store", "prompt_cache_key", "max_output_tokens", "previous_response_id", "conversation":
+			return nil, fmt.Errorf("extra arguments cannot replace %q", key)
+		}
+	}
+	return extra, nil
+}
+
+func mergeExtraBody(req *http.Request, extra map[string]json.RawMessage) (*http.Request, error) {
+	if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/responses") {
+		return req, nil
+	}
+	if req.Body == nil {
+		return nil, errors.New("Responses request has no body")
+	}
+	raw, err := io.ReadAll(req.Body)
+	_ = req.Body.Close()
+	if err != nil {
+		return nil, fmt.Errorf("read Responses request: %w", err)
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
+		return nil, errors.New("Responses request is not a JSON object")
+	}
+	for key, value := range extra {
+		if current, exists := body[key]; exists {
+			var a, b bytes.Buffer
+			_ = json.Compact(&a, current)
+			_ = json.Compact(&b, value)
+			if !bytes.Equal(a.Bytes(), b.Bytes()) {
+				return nil, fmt.Errorf("extra arguments cannot replace request field %q", key)
+			}
+			continue // a same-origin redirect may resend an already-merged body
+		}
+		body[key] = value
+	}
+	merged, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("encode Responses request: %w", err)
+	}
+	copy := req.Clone(req.Context())
+	copy.Body = io.NopCloser(bytes.NewReader(merged))
+	copy.ContentLength = int64(len(merged))
+	copy.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(merged)), nil }
+	return copy, nil
+}
+
+// extraBodyTransport merges profile fields before the inner transport records
+// or sends a Responses request. The inner transport is already configured.
+type extraBodyTransport struct {
+	base      http.RoundTripper
+	extraBody map[string]json.RawMessage
+}
+
+func (t extraBodyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req, err := mergeExtraBody(req, t.extraBody)
+	if err != nil {
+		return nil, err
+	}
+	return t.base.RoundTrip(req)
 }
 
 // quotaAwareTransport preserves Norma's normal retry behavior except for a 429
@@ -616,16 +721,22 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Clie
 	if proxy == "" {
 		transport.Proxy = nil // empty = direct; no fallback to the HTTP_PROXY/HTTPS_PROXY env vars
 	} else {
+		// Validation errors reach API responses and logs: never quote the
+		// proxy address, its scheme, or url.Parse's raw error (which quotes
+		// its input), since the URL may carry credentials.
 		proxyURL, err := url.Parse(proxy)
 		if err != nil {
-			return nil, fmt.Errorf("llm: invalid proxy %q: %w", proxy, err)
+			return nil, errors.New("llm: proxy address is not a valid URL")
 		}
 		switch proxyURL.Scheme {
 		case "http", "https", "socks5":
 		case "":
-			return nil, fmt.Errorf("llm: proxy %q missing scheme (use http://, https:// or socks5://)", proxy)
+			return nil, errors.New("llm: proxy address is missing a scheme (use http://, https://, or socks5://)")
 		default:
-			return nil, fmt.Errorf("llm: unsupported proxy scheme %q (use http, https or socks5)", proxyURL.Scheme)
+			return nil, errors.New("llm: unsupported proxy scheme (use http, https, or socks5)")
+		}
+		if proxyURL.Host == "" {
+			return nil, errors.New("llm: proxy address is missing a host")
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}

@@ -225,7 +225,7 @@ func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host strin
 	// Hand the tunnel whatever the budget reader already buffered past the
 	// header block: no tunnel byte is lost, and tunnel reads are no longer
 	// capped by the header budget. A plain reader chain (not a fresh
-	// bufio.Reader) so bufferedConn.Read cannot mistake "not yet buffered"
+	// bufio.Reader) so upstreamBufferedConn.Read cannot mistake "not yet buffered"
 	// for "nothing carried".
 	var carry io.Reader
 	if n := hr.Buffered(); n > 0 {
@@ -237,7 +237,7 @@ func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host strin
 		carry = io.MultiReader(bytes.NewReader(rest), c)
 	}
 	_ = c.SetDeadline(time.Time{})
-	return &bufferedConn{Conn: c, r: carry}, nil
+	return &upstreamBufferedConn{Conn: c, r: carry}, nil
 }
 
 // dialUpstreamSOCKS5 performs a SOCKS5 CONNECT (RFC 1928, with RFC 1929
@@ -353,22 +353,22 @@ func dialUpstreamSOCKS5(ctx context.Context, c net.Conn, u *url.URL, host string
 		return nil, fmt.Errorf("socks5 connect: unknown ATYP 0x%02x", hdr[3])
 	}
 	_ = c.SetDeadline(time.Time{})
-	return &bufferedConn{Conn: c, r: br}, nil
+	return &upstreamBufferedConn{Conn: c, r: br}, nil
 }
 
 func closeErr(c net.Conn) { _ = c.Close() }
 
 func binaryPutUint16(b []byte, v uint16) { b[0] = byte(v >> 8); b[1] = byte(v) }
 
-// bufferedConn keeps any bytes the handshake reader pulled past the framing.
+// upstreamBufferedConn keeps any bytes the handshake reader pulled past the framing.
 // r is the carry-over stream (nil when the handshake buffered nothing):
 // reads drain r until its EOF, then fall through to the raw conn.
-type bufferedConn struct {
+type upstreamBufferedConn struct {
 	net.Conn
 	r io.Reader
 }
 
-func (b *bufferedConn) Read(p []byte) (int, error) {
+func (b *upstreamBufferedConn) Read(p []byte) (int, error) {
 	if b.r != nil {
 		n, err := b.r.Read(p)
 		if n > 0 {
@@ -387,7 +387,7 @@ func (b *bufferedConn) Read(p []byte) (int, error) {
 // it delegates to the underlying conn when that supports it (plain TCP),
 // and falls back to a full Close otherwise (a TLS-tunneled upstream has no
 // mid-stream half-close; the proxy ends the tunnel on its own FIN path).
-func (b *bufferedConn) CloseWrite() error {
+func (b *upstreamBufferedConn) CloseWrite() error {
 	if cw, ok := b.Conn.(interface{ CloseWrite() error }); ok {
 		return cw.CloseWrite()
 	}

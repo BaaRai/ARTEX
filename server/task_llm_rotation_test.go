@@ -79,7 +79,7 @@ func TestRotationConcurrentProvidersAndPrecedence(t *testing.T) {
 		_, _ = m.pg.Exec(`DELETE FROM llm_usage WHERE task_id = $1`, task.ID)
 		_, _ = m.DeleteTask(task.ID, DeleteTaskOptions{})
 	}()
-	s := &Server{m: m, provByProfile: map[int64]*provEntry{}}
+	s := &Server{m: m, provByProfile: map[int64]*provEntry{}, allowLoopbackModels: true} // the endpoints listen on loopback (test-only guard seam)
 	runtime := &taskLLMRuntime{s: s, taskID: task.ID, agentKey: "worker"}
 	done := make(chan error, 3)
 	dispatch := func(want int) {

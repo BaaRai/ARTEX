@@ -2,9 +2,11 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BanIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -18,6 +20,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { refreshQueries } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useReadState } from "@/lib/query/use-fresh-read";
 import type { AssetInterceptKind, AssetInterceptRule } from "@/lib/types";
 
 import {
@@ -88,63 +93,56 @@ function frontValidate(form: RuleForm): string | null {
 
 export default function AssetInterceptPage() {
   const [state, dispatch] = React.useReducer(assetInterceptPageReducer, initialAssetInterceptPageState);
-  const { items: rules } = state.list;
-  const loading = !state.list.loaded;
   const { open, editing, form } = state.editor;
-  const saving = state.requests.save.pending;
 
-  const load = React.useCallback(async () => {
-    try {
-      dispatch({ type: "list/loaded", items: await api.assetInterceptRules() });
-    } catch {
-      toast.error(t("Failed to load asset interception rules"));
-    } finally {
-      dispatch({ type: "list/loadFinished" });
-    }
-  }, []);
+  const queryClient = useQueryClient();
+  const rulesQuery = useQuery({
+    queryKey: queryKeys.assetInterceptRules(),
+    queryFn: () => api.assetInterceptRules(),
+  });
+  const rules = rulesQuery.data ?? [];
+  const loading = rulesQuery.isPending;
+  const rulesRead = useReadState(queryKeys.assetInterceptRules());
+  const rulesFresh = rulesRead.fresh;
+  const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.assetInterceptRules() });
 
+  const save = useMutation({
+    mutationFn: async ({ id, payload }: { id: number | null; payload: RuleForm }) => {
+      if (id !== null) await api.updateAssetInterceptRule(id, payload);
+      else await api.createAssetInterceptRule(payload);
+    },
+    onSuccess: (_, { id }) => {
+      toast.success(id !== null ? t("Rule updated") : t("Rule created"));
+      if (id === null) draft.current = null;
+      dispatch({ type: "editorOpenChanged", open: false });
+      reload();
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const saving = save.isPending;
+
+  const draft = React.useRef<RuleForm | null>(null);
   React.useEffect(() => {
-    void load();
-  }, [load]);
-
-  function set(patch: Partial<RuleForm>) {
-    dispatch({ type: "formFieldChanged", patch });
-  }
+    if (open && !editing) draft.current = form;
+  }, [open, editing, form]);
 
   function openNew() {
     dispatch({ type: "newRuleOpened" });
+    if (draft.current) dispatch({ type: "formFieldChanged", patch: draft.current });
   }
 
-  function openEdit(rule: AssetInterceptRule) {
-    dispatch({ type: "editRuleOpened", rule });
-  }
-
-  async function handleSave() {
+  function handleSave() {
+    if (editing && !rulesFresh) return;
     const err = frontValidate(form);
     if (err) {
       toast.error(err);
       return;
     }
-    const payload = { ...form, pattern: form.pattern.trim() };
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      if (editing) {
-        await api.updateAssetInterceptRule(editing.id, payload);
-        toast.success(t("Rule updated"));
-      } else {
-        await api.createAssetInterceptRule(payload);
-        toast.success(t("Rule created"));
-      }
-      dispatch({ type: "editorOpenChanged", open: false });
-      void load();
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+    save.mutate({ id: editing?.id ?? null, payload: { ...form, pattern: form.pattern.trim() } });
   }
 
   async function handleDelete(rule: AssetInterceptRule) {
+    if (!rulesRead.seen) return;
     if (
       !window.confirm(
         t('Are you sure you want to delete asset interception rule "{pattern}"?', { pattern: rule.pattern }),
@@ -154,7 +152,7 @@ export default function AssetInterceptPage() {
     try {
       await api.deleteAssetInterceptRule(rule.id);
       toast.success(t("Rule deleted"));
-      void load();
+      reload();
     } catch (e) {
       toast.error((e as Error).message);
     }
@@ -163,7 +161,7 @@ export default function AssetInterceptPage() {
   async function handleToggle(rule: AssetInterceptRule) {
     try {
       await api.toggleAssetInterceptRule(rule.id, !rule.enabled);
-      void load();
+      reload();
     } catch (e) {
       toast.error((e as Error).message);
     }
@@ -200,7 +198,11 @@ export default function AssetInterceptPage() {
 
       <Card>
         <CardContent className="p-0">
-          {loading ? (
+          {!rulesRead.seen && rulesQuery.isError ? (
+            <div className="p-6">
+              <ReadErrorNotice error={rulesQuery.error} onRetry={reload} />
+            </div>
+          ) : loading ? (
             <p className="p-6 text-sm text-muted-foreground">{t("Loading…")}</p>
           ) : rules.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
@@ -248,13 +250,20 @@ export default function AssetInterceptPage() {
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center justify-end gap-0.5">
-                        <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => openEdit(rule)}>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7"
+                          onClick={() => dispatch({ type: "editRuleOpened", rule })}
+                          disabled={!rulesFresh}
+                        >
                           <PencilIcon className="h-3.5 w-3.5" />
                         </Button>
                         <Button
                           size="icon"
                           variant="ghost"
                           className="h-7 w-7 text-destructive hover:text-destructive"
+                          disabled={!rulesRead.seen}
                           onClick={() => handleDelete(rule)}
                         >
                           <Trash2Icon className="h-3.5 w-3.5" />
@@ -281,7 +290,10 @@ export default function AssetInterceptPage() {
 
           <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5">
             <Field label={t("Match type")}>
-              <Select value={form.kind} onValueChange={(v) => set({ kind: v as AssetInterceptKind })}>
+              <Select
+                value={form.kind}
+                onValueChange={(v) => dispatch({ type: "formFieldChanged", patch: { kind: v as AssetInterceptKind } })}
+              >
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -315,7 +327,7 @@ export default function AssetInterceptPage() {
               <Input
                 placeholder={placeholder}
                 value={form.pattern}
-                onChange={(e) => set({ pattern: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { pattern: e.target.value } })}
               />
             </Field>
 
@@ -323,7 +335,7 @@ export default function AssetInterceptPage() {
               <Textarea
                 placeholder={t("Describe what this rule is for")}
                 value={form.note}
-                onChange={(e) => set({ note: e.target.value })}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { note: e.target.value } })}
                 rows={2}
                 className="resize-none"
               />
@@ -332,7 +344,11 @@ export default function AssetInterceptPage() {
             <Separator />
 
             <div className="flex items-center gap-3">
-              <Switch id="asset-rule-enabled" checked={form.enabled} onCheckedChange={(v) => set({ enabled: v })} />
+              <Switch
+                id="asset-rule-enabled"
+                checked={form.enabled}
+                onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { enabled: v } })}
+              />
               <Label htmlFor="asset-rule-enabled" className="cursor-pointer">
                 {t("Enable this rule")}
               </Label>
@@ -340,10 +356,16 @@ export default function AssetInterceptPage() {
           </div>
 
           <SheetFooter className="border-t px-6 py-4 flex-row justify-end gap-2">
-            <Button variant="outline" onClick={() => dispatch({ type: "editorOpenChanged", open: false })}>
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (!editing) draft.current = null;
+                dispatch({ type: "editorOpenChanged", open: false });
+              }}
+            >
               {t("Cancel")}
             </Button>
-            <Button onClick={handleSave} disabled={saving}>
+            <Button onClick={handleSave} disabled={saving || (editing !== null && !rulesFresh)}>
               {saving ? t("Saving…") : t("Save")}
             </Button>
           </SheetFooter>

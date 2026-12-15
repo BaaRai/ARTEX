@@ -13,12 +13,12 @@ import (
 // exec env stays clean — the panel's own proxy settings must never leak into
 // the task (sandbox.FilterPanelEnv is the enforcement point).
 
-type captureRunner struct {
+type upstreamCaptureRunner struct {
 	taskID string
 	req    sandbox.ExecRequest
 }
 
-func (c *captureRunner) Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+func (c *upstreamCaptureRunner) Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
 	c.taskID, c.req = taskID, req
 	return sandbox.ExecResponse{ExitCode: 0}, nil
 }
@@ -26,7 +26,7 @@ func (c *captureRunner) Exec(ctx context.Context, taskID string, req sandbox.Exe
 func TestExecInSandboxCarriesEgressUpstream(t *testing.T) {
 	prev := CurrentSandboxExecutor()
 	t.Cleanup(func() { SetSandboxExecutor(prev) })
-	r := &captureRunner{}
+	r := &upstreamCaptureRunner{}
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: r})
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
 		TaskID:         "42",

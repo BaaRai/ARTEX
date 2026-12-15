@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/google/uuid"
@@ -121,41 +122,19 @@ func (d *DB) CurrentSideRequest(ctx context.Context, key string) (*sidequestion.
 }
 
 func (d *DB) SideHistory(ctx context.Context, key string, before int64, limit int) ([]sidequestion.Exchange, error) {
-	rows, err := d.QueryContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=$1 AND ($2::bigint=0 OR ordinal<$2) ORDER BY ordinal DESC LIMIT $3`, key, before, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []sidequestion.Exchange{}
-	for rows.Next() {
-		e, err := scanSide(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	return queryListContext(ctx, d, scanSideRows, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=$1 AND ($2::bigint=0 OR ordinal<$2) ORDER BY ordinal DESC LIMIT $3`, key, before, limit)
 }
 
 func (d *DB) SideReplay(ctx context.Context, key string) ([]sidequestion.Exchange, error) {
-	rows, err := d.QueryContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=$1 AND status='completed' ORDER BY ordinal DESC LIMIT 20`, key)
+	out, err := queryListContext(ctx, d, scanSideRows, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=$1 AND status='completed' ORDER BY ordinal DESC LIMIT 20`, key)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []sidequestion.Exchange{}
-	for rows.Next() {
-		e, err := scanSide(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	return out, rows.Err()
+	slices.Reverse(out)
+	return out, nil
 }
+
+func scanSideRows(rows *sql.Rows) (sidequestion.Exchange, error) { return scanSide(rows) }
 
 func (d *DB) StartSideRequest(ctx context.Context, s sidequestion.Snapshot, clientID, question string) (*sidequestion.Exchange, bool, error) {
 	tx, err := d.BeginTx(ctx, nil)

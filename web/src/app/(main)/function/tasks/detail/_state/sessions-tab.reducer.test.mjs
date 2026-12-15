@@ -119,6 +119,14 @@ test("SSE trims over the cap unless the active session is scrolled up", () => {
   assert.equal(reading.store.plan.hasMore, false);
 });
 
+test("the activity connection starts pending and distinguishes a first error from a successful retry", () => {
+  assert.equal(initial.taskStatus.sseLive, null);
+  const failed = reduce([{ type: "taskStatusChanged", patch: { sseLive: false } }]);
+  assert.equal(failed.taskStatus.sseLive, false);
+  const live = reduce([{ type: "taskStatusChanged", patch: { sseLive: true } }], failed);
+  assert.equal(live.taskStatus.sseLive, true);
+});
+
 test("taskChanged resets per-task state but keeps composer and list layout", () => {
   const dirty = reduce([
     { type: "sessionSelected", id: "42" },
@@ -126,7 +134,7 @@ test("taskChanged resets per-task state but keeps composer and list layout", () 
     { type: "inputChanged", input: "hi" },
     { type: "firstIntentsLoaded", items: [{ id: "1" }], hasMore: true, displaced: [] },
     { type: "olderIntentsLoaded", items: [{ id: "0" }], hasMore: true, knownIntents: [] },
-    { type: "workersChanged", patch: { assets: [{ intent_id: 1 }] } },
+    { type: "workersChanged", patch: { assets: [{ intent_id: 1 }], dirs: ["main", "i1"] } },
     { type: "taskStatusChanged", patch: { sseLive: true } },
     { type: "mainSegmentsResolved", segs: [{ seq: 2, created_at: "x" }], current: 2, key: "main:2", id: "s-main-2" },
     frame("plan", act(1)),
@@ -139,8 +147,9 @@ test("taskChanged resets per-task state but keeps composer and list layout", () 
   assert.deepEqual(s.workers.intents, []);
   assert.deepEqual(s.workers.olderIntents, []);
   assert.deepEqual(s.workers.assets, []);
+  assert.deepEqual(s.workers.dirs, []);
   assert.equal(s.workers.hasLoadedOlderPage, false);
-  assert.equal(s.taskStatus.sseLive, false);
+  assert.equal(s.taskStatus.sseLive, null);
   assert.equal(s.composer.input, "hi");
   assert.equal(s.nav.listOpen, true);
 });
@@ -281,7 +290,7 @@ test("selecting a session collapses the list and drops the worker draft", () => 
 
 test("unchanged chat-running and SSE flags return the same state", () => {
   assert.equal(sessionsTabReducer(initial, { type: "mainChanged", patch: { chatRunning: null } }), initial);
-  assert.equal(sessionsTabReducer(initial, { type: "taskStatusChanged", patch: { sseLive: false } }), initial);
+  assert.equal(sessionsTabReducer(initial, { type: "taskStatusChanged", patch: { sseLive: null } }), initial);
   assert.equal(
     sessionsTabReducer(initial, { type: "mainChanged", patch: { chatRunning: false } }).main.chatRunning,
     false,

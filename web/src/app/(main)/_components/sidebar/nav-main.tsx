@@ -5,7 +5,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/sidebar";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
 import { cn } from "@/lib/utils";
 import type {
@@ -86,7 +87,38 @@ function hasSubItems(item: NavMainItem): item is NavMainParentItem {
   return Boolean(item.subItems?.length);
 }
 
+// Sidebar categories the user folded, by group id, kept across reloads.
+const CLOSED_GROUPS_KEY = "artex-sidebar-closed-groups";
+
+function useClosedGroups() {
+  const [closed, setClosed] = React.useState<ReadonlySet<number>>(() => new Set());
+  // Read after mount: the static export renders every group open, and reading
+  // storage during render would make hydration disagree with that markup.
+  React.useEffect(() => {
+    try {
+      const ids = JSON.parse(getLocalStorageValue(CLOSED_GROUPS_KEY) ?? "[]");
+      if (Array.isArray(ids)) setClosed(new Set(ids.filter((id): id is number => typeof id === "number")));
+    } catch {
+      // A malformed value just leaves every group open.
+    }
+  }, []);
+  const toggle = React.useCallback((id: number, open: boolean) => {
+    setClosed((prev) => {
+      const next = new Set(prev);
+      if (open) next.delete(id);
+      else next.add(id);
+      setLocalStorageValue(CLOSED_GROUPS_KEY, JSON.stringify([...next]));
+      return next;
+    });
+  }, []);
+  return { closed, toggle };
+}
+
 export function NavMain({ items }: NavMainProps) {
+  const { state, isMobile } = useSidebar();
+  // Collapsed to icons, the labels are hidden, so every group shows its icons.
+  const iconsOnly = state === "collapsed" && !isMobile;
+  const { closed, toggle } = useClosedGroups();
   const rawPath = usePathname();
   // Route segments contain Chinese, so the pathname may be percent-encoded; decode it before comparing against nav urls so highlighting hits.
   const path = (() => {
@@ -115,13 +147,8 @@ export function NavMain({ items }: NavMainProps) {
 
   return (
     <>
-      {items.map((group) => (
-        <SidebarGroup key={group.id}>
-          {group.label && (
-            <SidebarGroupLabel className="group-data-[collapsible=icon]:pointer-events-none">
-              {group.label}
-            </SidebarGroupLabel>
-          )}
+      {items.map((group) => {
+        const menu = (
           <SidebarGroupContent>
             <SidebarMenu>
               {group.items.map((item) => (
@@ -135,8 +162,32 @@ export function NavMain({ items }: NavMainProps) {
               ))}
             </SidebarMenu>
           </SidebarGroupContent>
-        </SidebarGroup>
-      ))}
+        );
+        if (!group.label) {
+          return <SidebarGroup key={group.id}>{menu}</SidebarGroup>;
+        }
+        return (
+          <Collapsible
+            key={group.id}
+            open={iconsOnly || !closed.has(group.id)}
+            onOpenChange={(open) => toggle(group.id, open)}
+            className="group/category"
+          >
+            <SidebarGroup>
+              <SidebarGroupLabel
+                asChild
+                className="cursor-pointer hover:text-sidebar-foreground group-data-[collapsible=icon]:pointer-events-none"
+              >
+                <CollapsibleTrigger>
+                  {group.label}
+                  <ChevronDown className="ml-auto transition-transform duration-200 group-data-[state=closed]/category:-rotate-90" />
+                </CollapsibleTrigger>
+              </SidebarGroupLabel>
+              <CollapsibleContent>{menu}</CollapsibleContent>
+            </SidebarGroup>
+          </Collapsible>
+        );
+      })}
     </>
   );
 }

@@ -2,9 +2,11 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlugZapIcon, SaveIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,7 +16,10 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { ChatBridgeStatus } from "@/lib/types";
+import { POLL, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useReadState } from "@/lib/query/use-fresh-read";
+import type { ChatBridge, ChatBridgeStatus } from "@/lib/types";
 
 import { chatBridgePageReducer, initialChatBridgePageState } from "./_state/chat-bridge-page.reducer";
 
@@ -46,65 +51,61 @@ function StatusBadge({ status }: { status: ChatBridgeStatus }) {
 
 export default function ChatBridgePage() {
   const [state, dispatch] = React.useReducer(chatBridgePageReducer, initialChatBridgePageState);
-  const { bridge, form, loaded } = state;
-  const saving = state.requests.save.pending;
-  const testing = state.requests.test.pending;
+  const { form, loaded } = state;
 
-  const load = React.useCallback(async (resetForm: boolean) => {
-    const list = await api.chatBridges();
-    const b = list.find((x) => x.kind === KIND);
-    dispatch({ type: "bridgeLoaded", bridge: b, resetForm });
-  }, []);
+  const queryClient = useQueryClient();
+  const bridges = useQuery({
+    queryKey: queryKeys.chatBridges(),
+    queryFn: api.chatBridges,
+    refetchInterval: STATUS_POLL_MS,
+    ...POLL,
+  });
+  const bridge = bridges.data?.find((x) => x.kind === KIND);
+  // A missed refresh is retried on the next tick; the status card keeps its last value.
+  const bridgesSeen = useReadState(queryKeys.chatBridges(), { quietAfterSeen: true }).seen;
 
+  // Only the status is refreshed; the form keeps what the operator is typing.
   React.useEffect(() => {
-    load(true).catch((e) =>
-      toast.error(t("Failed to load the chat bot settings: {error}", { error: (e as Error).message })),
-    );
-    // Only the status is refreshed; the form keeps what the operator is typing.
-    const id = window.setInterval(() => {
-      load(false).catch(() => {
-        // A missed refresh is retried on the next tick; the status card keeps its last value.
-      });
-    }, STATUS_POLL_MS);
-    return () => window.clearInterval(id);
-  }, [load]);
+    if (!loaded && bridgesSeen && bridges.data) {
+      dispatch({ type: "formReset", bridge: bridges.data.find((x) => x.kind === KIND) });
+    }
+  }, [loaded, bridgesSeen, bridges.data]);
 
   const storedToken = typeof bridge?.config.bot_token === "string" ? bridge.config.bot_token : "";
 
-  async function save() {
-    const config: Record<string, unknown> = { base_url: form.baseURL.trim() };
-    // An empty token field keeps the stored token: the masked value tells the server "unchanged".
-    config.bot_token = form.token.trim() || storedToken;
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      const saved = await api.chatBridgeSave(KIND, {
+  const save = useMutation({
+    mutationFn: () => {
+      const config: Record<string, unknown> = { base_url: form.baseURL.trim() };
+      // An empty token field keeps the stored token: the masked value tells the server "unchanged".
+      config.bot_token = form.token.trim() || storedToken;
+      return api.chatBridgeSave(KIND, {
         enabled: form.enabled,
         config,
         allowed_chats: parseIDs(form.chats),
         allowed_users: parseIDs(form.users),
         share_text: form.shareText,
       });
-      dispatch({ type: "bridgeSaved", bridge: saved });
+    },
+    onSuccess: (saved) => {
+      void writeQueryData<ChatBridge[]>(queryClient, queryKeys.chatBridges(), (list = []) =>
+        list.some((x) => x.kind === KIND) ? list.map((x) => (x.kind === KIND ? saved : x)) : [...list, saved],
+      );
+      dispatch({ type: "formReset", bridge: saved });
       toast.success(t("Saved"));
-    } catch (e) {
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
-  }
+    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+  });
 
-  async function test() {
-    dispatch({ type: "request/started", key: "test" });
-    try {
-      const r = await api.chatBridgeTest(KIND);
-      toast.success(t("Connected to @{bot} in {ms} ms", { bot: r.bot.username, ms: String(r.latency_ms) }));
-    } catch (e) {
-      toast.error(t("Connection test failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "test" });
-    }
-  }
+  const test = useMutation({
+    mutationFn: () => api.chatBridgeTest(KIND),
+    onSuccess: (r) =>
+      toast.success(t("Connected to @{bot} in {ms} ms", { bot: r.bot.username, ms: String(r.latency_ms) })),
+    onError: (e) => toast.error(t("Connection test failed: {error}", { error: e.message })),
+  });
+  const saving = save.isPending;
+  const testing = test.isPending;
 
+  const statusKnown = bridges.data !== undefined;
   const status: ChatBridgeStatus = bridge?.status ?? { state: "off" };
   const chats = parseIDs(form.chats);
   const chatCount = chats.length;
@@ -127,16 +128,22 @@ export default function ChatBridgePage() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             {t("Status")}
-            <StatusBadge status={status} />
+            {statusKnown && <StatusBadge status={status} />}
           </CardTitle>
         </CardHeader>
         <CardContent className="grid gap-1 text-sm">
+          {!statusKnown &&
+            (bridges.isError ? (
+              <ReadErrorNotice error={bridges.error} onRetry={() => void bridges.refetch()} />
+            ) : (
+              <p className="text-muted-foreground">{t("Loading…")}</p>
+            ))}
           {status.bot && (
             <p>
               {t("Bot")}: <span className="font-mono">@{status.bot.username}</span>
             </p>
           )}
-          {status.state === "off" && (
+          {statusKnown && status.state === "off" && (
             <p className="text-muted-foreground">{t("The bot is off. Enter a token and switch it on.")}</p>
           )}
           {status.last_poll_at && (
@@ -265,11 +272,11 @@ export default function ChatBridgePage() {
           </div>
 
           <div className="flex flex-wrap gap-2">
-            <Button onClick={save} disabled={!loaded || saving}>
+            <Button onClick={() => save.mutate()} disabled={!loaded || saving}>
               <SaveIcon />
               {saving ? t("Saving…") : t("Save")}
             </Button>
-            <Button variant="outline" onClick={test} disabled={!bridge?.configured || testing}>
+            <Button variant="outline" onClick={() => test.mutate()} disabled={!bridge?.configured || testing}>
               <PlugZapIcon />
               {testing ? t("Testing…") : t("Test connection")}
             </Button>

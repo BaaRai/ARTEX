@@ -38,7 +38,7 @@ numbered migrations from `db/migrations/*.sql`, recording name + SHA-256 in
 | `egress` | Noise governor | Per-host token bucket, jitter, concurrency caps, 429/503 backoff; default profile is strict passthrough |
 | `llmpool` / `llmrec` | Provider pool / recorder | Rotation, health, usage + raw wire capture |
 | `mcphttp` | MCP client | HTTP/SSE transport for configured MCP servers |
-| `notify` | Outbound notifications | Email, webhook, Telegram, Slack, Feishu, DingTalk, WeCom with masking and SSRF guards |
+| `notify` | Outbound notifications | Email, webhook, Telegram, Slack, Microsoft Teams, Feishu, DingTalk, WeCom with masking and SSRF guards |
 | `report` | Deliverables | Markdown, CSV and JSON rendering of findings |
 | `sidequestion` | Operator Q&A | Asks a human mid-run and suspends intent until answered |
 | `skills/` | Skill definitions | One `SKILL.md` per subdirectory, loaded from `SkillDir()` |
@@ -63,13 +63,27 @@ binary via `server/webui_embed.go` when built with `-tags embedui`.
 6. **Tools and traffic.** Shell and HTTP/WebFetch calls go through the recording proxy
    and the egress governor. Platform-owned HTTP clients use `intercept.PinnedDialer`
    and `intercept.RedirectCheck`, so a redirect or a direct retry is re-checked at
-   dial time. When a proxy is in the path the gate records the pin as name-only: the
-   proxy makes the outbound connection, so no IP binding can be claimed.
+   dial time. When a call's traffic goes through a proxy, the gate checks its pins by
+   name only: the proxy makes the outbound connection, so no IP binding can be claimed.
+   This is decided per check, never stored on the pin: a connection the platform opens
+   itself (`PinnedDialer`: the target fingerprint, asset enrichment, an http tool without
+   a proxy) always goes to the addresses it compared, whatever proxy is set.
 7. **Findings.** `addFinding` (`agent/tools.go`) records severity, class, confidence and
    asset references; `db/findings.go` dedups and keeps the status workflow. Evidence is
    linked to captured traffic (`traffic/evidence.go`, `db/finding_traffic.go`).
 8. **Completion.** `prove_goal` marks a goal met; the last met goal completes the task.
    `goal_met` is deliberately unbound by default because it bypasses per-goal proof.
+
+### Traffic retention
+
+Recorded exchanges can outgrow the disk; bound finding evidence cannot. The
+`traffic_retention_days` setting (System → Settings, `0` = keep forever, the default)
+drives an hourly server-side sweep and an on-demand
+`POST /api/traffic/retention/run` ("Prune now"). The sweep calls
+`traffic.DeleteOlderThan(cutoff)` (`server/traffic_retention.go`), which reuses the
+staged host-tree deletion, blob GC and incremental index reclamation of the manual
+deletes. Evidence snapshots live in the evidence store and are untouched, so findings
+keep their receipts after the raw capture is gone.
 
 ## 4. Execution control
 
@@ -90,9 +104,9 @@ binary via `server/webui_embed.go` when built with `-tags embedui`.
 | --- | --- |
 | Tool output → model | Norma's untrusted-output boundary: nonce-tagged markers around tool results. On by default; `ARTEX_UNTRUSTED_BOUNDARY=0` disables it. See `agent/untrusted_boundary.go` |
 | Command → host | Allow rules match one Bash simple command with the exact prefix: a pipeline, redirection, wrapper (`env`, `sudo`, `xargs`, `find -exec`, a shell `-c`), substitution or expansion does not inherit an allow. Deny and ask rules also inspect every simple command inside wrappers, lists and pipelines. `ArgvPrefixOf` derives the human-readable prefix |
-| URL → network | Target gate + `PinnedDialer` + `RedirectCheck`: scope decisions are re-made against a fresh DNS lookup at dial time, and without a proxy the client connects only to the addresses it compared; with a proxy the pin is name-only |
+| URL → network | Target gate + `PinnedDialer` + `RedirectCheck`: scope decisions are re-made against a fresh DNS lookup at dial time, and a client that dials the target itself connects only to the addresses it compared; traffic that goes through a proxy is checked by name only |
 | Secrets → disk/log | `db/secrets.go` seals API keys, proxy credentials, MCP env, task credentials and captured auth headers with AES-256-GCM, nonce per value, AAD `table.column`. JWT keys live in `KeyDir()`, never in the browsable data dir. The boot snapshot logs only `config.Redact(dsn)` |
-| Approval → audit | Every decision records the approver (`jwtSubject`), source and decision; history is queryable through `/api/intercept/history` and `/api/intercept/history/{id}` (with `/execution` for the audit detail). `/api/tasks/{id}/intercept-rules` manages rules, not history |
+| Approval → audit | Every decision records the approver, source and decision. For decisions made in the panel or through the API, the approver is the user name of the request's principal (`requestPrincipal` in `server/principal.go`). The chat bridge records the chat app and the user's id in it. Turbo decisions record `turbo` as the deciding actor and no approver; history is queryable through `/api/intercept/history` and `/api/intercept/history/{id}` (with `/execution` for the audit detail). `/api/tasks/{id}/intercept-rules` manages rules, not history |
 
 ## 6. Decisions
 

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -34,7 +33,8 @@ func assetInterceptCandidates(item assetInputItem) (domains, ips, urls []string)
 	if item.URL != "" {
 		if u, err := url.Parse(item.URL); err == nil {
 			if h := u.Hostname(); h != "" {
-				if net.ParseIP(h) != nil {
+				// A zone-qualified IPv6 host is an IP too; net.ParseIP refuses it.
+				if _, ok := db.CanonicalInterceptIP(h); ok {
 					add(&ips, h)
 				} else {
 					add(&domains, h)
@@ -139,8 +139,10 @@ func insertAssetsRuleLoadFailure(err error) (actool.Result, bool) {
 // service has nothing to resolve or probe on its own.
 //
 // The trigger is best-effort by design: the engine dedups by cooldown, drops the
-// job when its queue is full, resolves DNS ungated and gates the HTTP probe on
-// the target scope carried by ctx (a probe without a scope dials nothing). A nil
+// job when its queue is full, and gates both jobs on the target scope carried by
+// ctx: a lookup without a scope resolves nothing, and under a gated scope only a
+// name the scope approves when the job runs is resolved; a probe without a scope
+// dials nothing. A nil
 // engine — no manager, or a tool set built outside a worker run — is a no-op.
 func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, item assetInputItem) {
 	if t.enrich == nil || id <= 0 {
@@ -149,7 +151,7 @@ func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, i
 	switch typ {
 	case "root_domain", "subdomain":
 		if host := strings.TrimSpace(item.Domain); host != "" {
-			t.enrich.ResolveDomain(id, host)
+			t.enrich.ResolveDomain(ctx, id, host)
 		}
 	case "service":
 		// Only the HTTP branch (url set) has something to probe; a non-HTTP
@@ -271,6 +273,9 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 
 			var results []result
 			var errs []errEntry
+			// Batch frontier seeding after the asset loop so multi-asset inserts
+			// filter by declared scope and use normalized stored labels in one pass.
+			frontierAssetIDs := make([]int64, 0, len(a.Assets))
 
 			// Interception rules = global ∪ task-level block; allow rules = task-level allow.
 			// Fail closed: a rule-load error must not evaluate as an empty set (allow all).
@@ -424,8 +429,15 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					if svcIP == "" {
 						svcIP = item.IP
 					}
-					_ = t.as.AddAutoScope(taskID, typ, item.Domain, item.URL, svcIP)
+					_ = t.as.AddAutoScope(taskID, typ, notSandboxProxy(taskID, item.Domain),
+						notSandboxProxy(taskID, item.URL), notSandboxProxy(taskID, svcIP))
+					if taskID > 0 && !t.coverageDisabled {
+						frontierAssetIDs = append(frontierAssetIDs, id)
+					}
 				}
+			}
+			if len(frontierAssetIDs) > 0 {
+				_, _, _ = t.as.SeedFrontierAssetsInDeclaredScope(taskID, frontierAssetIDs)
 			}
 
 			if len(results) > 0 && t.notify != nil {
@@ -503,15 +515,15 @@ const taskScopeLabel = "coverage scope, not enforced"
 func (t *ToolSet) addTaskScope() actool.CoreTool {
 	return writeTool(
 		"add_task_scope",
-		"Add test scope to [this task] — "+taskScopeLabel+": it is the denominator of asset test coverage; nothing blocks a tool call outside it.\n"+
-			"Supported kinds: company (all assets under the company) / root_domain (a whole root domain, including all subdomains) / subdomain (a single precise subdomain) / ip / cidr / icp / keyword.\n"+
+		"Add test scope to [this task] — "+taskScopeLabel+": it is the denominator of asset test coverage; this tool does not grant network access. In Docker mode the proxy enforces operator-approved scope; use network_access for a network approval request.\n"+
+			"Supported kinds: company (all assets under the company) / root_domain (a whole root domain, including all subdomains) / subdomain (a single precise subdomain) / ip / cidr / icp / keyword / app (an Android package id declared as the APK surface coverage root; app scope never grants network egress).\n"+
 			"Note: hosts a worker touches one by one are [automatically] added to the scope by the system (precise subdomains), but they count toward coverage and list_untested_assets only under a declared domain or IP root (a root_domain/subdomain/ip/cidr goal target or scope added here or manually; a company/icp/keyword entry is not such a root); this tool is for [deliberate widening] — pulling in a whole root domain / whole company, or adding a specific subdomain/IP.\n"+
-			"value: for company pass the company name or id (the company must already exist); for root_domain/subdomain pass a domain; for ip/cidr pass an IP or range; for icp/keyword pass an ICP number or company keyword.\n"+
+			"value: for company pass the company name or id (the company must already exist); for root_domain/subdomain pass a domain; for ip/cidr pass an IP or range; for icp/keyword pass an ICP number or company keyword; for app pass the Android package id (e.g. com.example.app).\n"+
 			"Always give reason explaining the basis (auditable). Use the entries array for multiple entries.",
 		obj(map[string]any{
-			"entries": map[string]any{"type": "array", "description": "batch: [{kind, value}]. kind ∈ company/root_domain/subdomain/ip/cidr/icp/keyword.", "items": map[string]any{"type": "object"}},
-			"kind":    str("[single] company / root_domain / subdomain / ip / cidr / icp / keyword"),
-			"value":   str("[single] company name or id / domain / IP / CIDR / ICP / keyword"),
+			"entries": map[string]any{"type": "array", "description": "batch: [{kind, value}]. kind ∈ company/root_domain/subdomain/ip/cidr/icp/keyword/app.", "items": map[string]any{"type": "object"}},
+			"kind":    str("[single] company / root_domain / subdomain / ip / cidr / icp / keyword / app"),
+			"value":   str("[single] company name or id / domain / IP / CIDR / ICP / keyword / Android package id"),
 			"reason":  str("basis for adding (for audit); required"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
@@ -538,6 +550,14 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			var added []map[string]any
 			errs := map[string]string{}
 			for i, e := range items {
+				if isSandboxProxy(t.taskID, e.Value) {
+					errs[strconv.Itoa(i)] = e.Value + " is this task's own sandbox egress proxy, not a target"
+					continue
+				}
+				if isADBEndpoint(e.Value) {
+					errs[strconv.Itoa(i)] = e.Value + " is a configured ADB platform endpoint, not a target"
+					continue
+				}
 				ts, err := t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
@@ -713,7 +733,7 @@ func splitLines(s string) []string {
 // WorkerTools returns the tool set for a work agent.
 func (t *ToolSet) WorkerTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		t.getIntentContext(),
+		t.networkAccess(), t.getIntentContext(),
 		// list_findings stays: check the task's confirmed findings before reporting, to
 		// avoid reporting the same finding twice.
 		t.listFindings(),
@@ -729,6 +749,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		t.ingestBbot(),
 		// scanner output (nmap -oX) by path, without the raw output.
 		t.ingestScanOutput(),
+		// Android APK static surface JSON: app asset, scoped hosts, intel facts
+		// and declared-app frontier candidates.
+		t.ingestAndroidSurface(),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),
@@ -763,7 +786,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 // MainAgentTools returns the human-interface tool set.
 func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
+		t.networkAccess(), t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
 		t.expandDigest(), // cold-digest §6.1
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.addHint(), t.addIntent(),
 		// steer_work: the human can inject a course-correction instruction into a running
@@ -789,11 +812,19 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 // deduped by name (mainagent order wins). Used by the server to build a registry
 // for injecting domain tools into agents (Auto, custom) that don't own a per-task
 // ToolSet. The caller provides real stores; tools are callable at taskID=0 scope.
+//
+// The coverage-only tools are excluded: every instance here is task-less by
+// construction, so record_coverage/list_untested_assets can only answer
+// "requires a task context". Registering them would re-inject the tool into a
+// run whose own ToolSet deliberately dropped it (coverage_enabled=false).
 func (t *ToolSet) AllDomainTools() []actool.CoreTool {
 	seen := map[string]bool{}
 	var out []actool.CoreTool
 	all := append(append(t.MainAgentTools(), t.PlannerTools()...), t.WorkerTools()...)
 	for _, tool := range all {
+		if coverageOnlyTools[tool.Name()] {
+			continue
+		}
 		if !seen[tool.Name()] {
 			seen[tool.Name()] = true
 			out = append(out, tool)

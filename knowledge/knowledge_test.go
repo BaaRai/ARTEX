@@ -35,7 +35,7 @@ func TestLoadSources(t *testing.T) {
 	}
 }
 
-func TestLookupExact(t *testing.T) {
+func TestSearchExactIDEntries(t *testing.T) {
 	p := load(t)
 	cases := []struct {
 		source, id, name string
@@ -45,24 +45,16 @@ func TestLookupExact(t *testing.T) {
 		{"cwe", "CWE-79", "Improper Neutralization of Input During Web Page Generation"},
 	}
 	for _, c := range cases {
-		e, ok := p.Lookup(c.source, c.id)
-		if !ok {
-			t.Fatalf("%s %s not found", c.source, c.id)
+		matches, _, err := p.Search(c.source, c.id, 1)
+		if err != nil || len(matches) != 1 {
+			t.Fatalf("%s %s not found: %v", c.source, c.id, err)
 		}
+		e := matches[0]
 		if e.Name != c.name {
 			t.Errorf("%s name = %q, want %q", c.id, e.Name, c.name)
 		}
 		if e.URL == "" {
 			t.Errorf("%s has no url", c.id)
-		}
-	}
-}
-
-func TestLookupIsCaseInsensitiveAndTrimmed(t *testing.T) {
-	p := load(t)
-	for _, id := range []string{"t1190", " T1190 ", "T1190"} {
-		if _, ok := p.Lookup("ATTACK", id); !ok {
-			t.Errorf("Lookup(ATTACK, %q) not found", id)
 		}
 	}
 }

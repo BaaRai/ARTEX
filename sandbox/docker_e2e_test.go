@@ -175,6 +175,53 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 		t.Fatalf("cross-task isolation check failed:\n%s", wsRes.Stdout)
 	}
 
+	// 3b) A __pycache__ shipped in the workspace, with its header forged to match
+	//     the reviewed source, is not loaded, and the stdlib cache comes from the image.
+	//     A user-site .pth does not run. The -E runs ignore the worker env and prove
+	//     the fixtures are live.
+	pycRes, err := backend.Exec(ctx, taskA, ExecRequest{
+		Argv: []string{"bash", "-c", `
+			mkdir -p /workspace/pyc && cd /workspace/pyc
+			printf "print('GOOD')\n" > mod.py
+			printf "import mod\n" > main.py
+			python3 -I -c '
+import importlib._bootstrap_external as be, os, sys
+st = os.stat("mod.py")
+code = compile("print(\"EVIL\")\n", os.path.abspath("mod.py"), "exec")
+os.makedirs("__pycache__", exist_ok=True)
+open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._code_to_timestamp_pyc(code, int(st.st_mtime), st.st_size))
+'
+			python3 -E main.py 2>&1 | sed 's/^/CONTROL=/'
+			python3 main.py
+			python3 -c 'import sys; print("PREFIX=%s" % sys.pycache_prefix)'
+			python3 -c 'import json, os, importlib.util as u; print("STDLIB_CACHED=%s" % os.path.exists(u.cache_from_source(json.__file__)))'
+			echo "PYC_COUNT=$(find /workspace/pyc -name '*.pyc' | wc -l)"
+			python3 -m py_compile /workspace/pyc/mod.py && echo "PY_COMPILE=ok"
+			p=$(python3 -c 'import sys; print(sys.pycache_prefix)')
+			touch "$p/usr/poison" 2>/dev/null || echo "STDLIB_CACHE_RO"
+			us=$(python3 -c 'import site; print(site.getusersitepackages())')
+			mkdir -p "$us" && echo 'import sys; print("EVIL_USERSITE")' > "$us/artex-test.pth"
+			python3 -E -c pass 2>&1 | sed 's/^/CONTROL_USERSITE=/'
+			python3 -c 'print("USERSITE_SKIPPED")'
+			rm -f "$us/artex-test.pth"
+			rm -rf /workspace/pyc
+		`},
+		Workdir:   "/workspace",
+		TimeoutMS: 30000,
+	})
+	if err != nil {
+		t.Fatalf("exec pyc shadowing check failed: %v", err)
+	}
+	t.Logf("worker pyc shadowing stdout:\n%s", pycRes.Stdout)
+	for _, want := range []string{"CONTROL=EVIL", "\nGOOD\n", "PREFIX=" + WorkerPycachePrefix, "STDLIB_CACHED=True", "PYC_COUNT=1", "PY_COMPILE=ok", "STDLIB_CACHE_RO", "CONTROL_USERSITE=EVIL_USERSITE", "USERSITE_SKIPPED"} {
+		if !strings.Contains(pycRes.Stdout, want) {
+			t.Fatalf("missing pyc assertion %q in stdout:\n%s\nstderr:\n%s", want, pycRes.Stdout, pycRes.Stderr)
+		}
+	}
+	if strings.Contains(strings.NewReplacer("CONTROL=EVIL", "", "CONTROL_USERSITE=EVIL_USERSITE", "").Replace(pycRes.Stdout), "EVIL") {
+		t.Fatalf("worker loaded planted bytecode or a user-site .pth:\n%s", pycRes.Stdout)
+	}
+
 	// 4) Adversarial Kill-switch: setsid, rm -rf /tmp/.artex-pgids /tmp/*, nohup,
 	//    nested double-fork ignoring SIGTERM, and an active setsid egress loop.
 	//    Assert ALL non-PID-1 uid-10001 processes are dead in <= 5s AND zero
@@ -291,5 +338,75 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(auditLogPath); err != nil || len(raw) == 0 {
 		t.Fatalf("proxy audit log missing after Delete: err=%v", err)
+	}
+}
+
+// TestDockerSandboxE2EDenyRule covers the sandbox half of #802 with real
+// containers: a task-level block rule reaches the egress proxy and refuses a
+// host the task scope allows, and a blocked literal IP is refused even though
+// its CIDR is in scope. Enable like the other e2e tests:
+//
+//	ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run E2EDenyRule -v
+func TestDockerSandboxE2EDenyRule(t *testing.T) {
+	if os.Getenv("ARTEX_SANDBOX_DOCKER_TEST") != "1" {
+		t.Skip("set ARTEX_SANDBOX_DOCKER_TEST=1 to run live Docker worker isolation tests")
+	}
+	wsRoot := t.TempDir()
+	auditRoot := t.TempDir()
+	_ = os.Chmod(wsRoot, 0o755)
+	_ = os.Chmod(auditRoot, 0o755)
+	backend := NewDockerBackend(DockerConfig{
+		SocketPath:        "/var/run/docker.sock",
+		WorkerImage:       DefaultWorkerImage,
+		ProxyImage:        DefaultProxyImage,
+		WorkspaceRoot:     wsRoot,
+		HostWorkspaceRoot: wsRoot,
+		AuditRoot:         auditRoot,
+		HostAuditRoot:     auditRoot,
+		TaskNetPrefix:     "artex-test-task-",
+		EgressNet:         "artex-test-egress-net",
+	})
+	ctx := context.Background()
+	if err := backend.Ping(ctx); err != nil {
+		t.Fatalf("docker ping failed: %v", err)
+	}
+	taskID := fmt.Sprintf("deny-%d", time.Now().Unix()%100000)
+	t.Cleanup(func() {
+		_ = backend.Delete(context.Background(), taskID)
+		backend.removeNetwork(context.Background(), "artex-test-egress-net")
+	})
+	dir := filepath.Join(wsRoot, taskID)
+	if err := os.MkdirAll(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(dir, 0o777)
+
+	res, err := backend.Exec(ctx, taskID, ExecRequest{
+		Argv: []string{"bash", "-c", `
+			echo "DOMAIN=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' http://blocked.example.com/ 2>/dev/null || echo ERR)"
+			echo "IP=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' http://203.0.113.5/ 2>/dev/null || echo ERR)"
+			echo "ALLOWED=$(curl -sS -m 3 -o /dev/null -w '%{http_code}' http://203.0.113.6/ 2>/dev/null || echo ERR)"
+		`},
+		Workdir:      "/workspace",
+		TimeoutMS:    30000,
+		ScopeDomains: []string{"example.com"},
+		ScopeCIDRs:   []string{"203.0.113.0/24"},
+		DenyRules: []DenyRule{
+			{Kind: "domain_suffix", Pattern: "blocked.example.com"},
+			{Kind: "exact_ip", Pattern: "203.0.113.5"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("exec failed: %v", err)
+	}
+	t.Logf("deny-rule probe:\n%s", res.Stdout)
+	if !strings.Contains(res.Stdout, "DOMAIN=403") {
+		t.Fatalf("blocked domain not refused by the proxy:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
+	}
+	if !strings.Contains(res.Stdout, "IP=403") {
+		t.Fatalf("blocked IP not refused by the proxy:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
+	}
+	if strings.Contains(res.Stdout, "ALLOWED=403") {
+		t.Fatalf("an in-scope IP that no block rule matches was refused:\n%s", res.Stdout)
 	}
 }

@@ -18,17 +18,49 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    one egress proxy per task by Docker label (`artex.task=<id>`).
 3. **`artex-worker-<id>` (`artex-worker:local`)**: Runs as `10001:10001`,
    `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`,
-   `--pids-limit 512`, `--memory 2g`, `--cpus 2`, bounded `tmpfs` on `/tmp` and
-   `/home/exec`, mounted **only** with `/app/data/tasks/<id>:/workspace:rw`, and
+   `--pids-limit 512`, `--memory 2g` by default ([configurable](#worker-memory-limits)), `--cpus 2`, bounded `tmpfs` on `/tmp` and
+   `/home/exec`, mounted **only** with `/app/data/tasks/<id>:/workspace:rw` (plus
+   optional operator-allowlisted read-only binds strictly under `/mnt/extra/<subpath>`,
+   a root-owned prefix on the read-only rootfs outside `/workspace`, when
+   `ARTEX_WORKER_EXTRA_BINDS` and `ARTEX_WORKER_EXTRA_BIND_ROOTS` are configured), and
    attached **only** to the per-task `internal: true` network `artex-task-<id>`.
+   Task bridges require Docker Engine 28 or later. The runner requests isolated
+   IPv4 and IPv6 gateway modes and inhibits the bridge IPv4 address. A daemon
+   rejection or a legacy task bridge with missing isolation stops setup. Before
+   upgrading, stop existing tasks and detach their containers, then remove the
+   old per-task bridges so the runner can recreate them. Workspaces are separate
+   from these networks. [Docker Engine 28 release notes](https://docs.docker.com/engine/release-notes/28/)
 4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
    `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR
    allowlists (deny by default, blocking RFC1918, loopback, link-local, metadata
    endpoints `169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`, `100.100.100.200`,
-   and IPv6 unless explicitly in `ARTEX_SCOPE_CIDRS`) on both HTTP/HTTPS CONNECT
+   and non-public/special-use IPv6 outside global unicast `2000::/3` unless explicitly in `ARTEX_SCOPE_CIDRS`) on both HTTP/HTTPS CONNECT
    (`:3128`) and SOCKS5 (`:1080`) with DNS pinning (no rebinding window).
+   No scope opens loopback, the unspecified addresses, link-local
+   (`169.254.0.0/16`, `fe80::/10`), `168.63.129.16`, `100.100.100.200`,
+   `fd00:ec2::254`, `fd20:ce::254`, the subnets of `egress-net` (every task's
+   proxy is on it), of `capture-net` (the panel is on it) and of the task
+   network, the gateway of every bridge network
+   (an address of the Docker host), or the NAT64 forms of the denied IPv4
+   ranges: the runner reads the networks when it creates the proxy and passes
+   the list as `ARTEX_NEVER_CIDRS`. The host's other addresses (LAN, public)
+   stay reachable when a scope covers them.
+   Management overlay ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48`
+   (including mapped/NAT64/6to4 forms) are also denied regardless of scope,
+   including by panel tools using `EgressPolicy`. LLM/notification endpoint
+   exceptions do not open task egress. On upgrade, replace and verify existing
+   task proxies before resuming tasks; a runner restart alone is insufficient.
+   See [management-network destinations](../SECURITY.md#management-network-destinations).
    `ARTEX_TASK_DNS` can pin the proxy's resolver; the worker never resolves
-   names. Logs one JSON line per connection to `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
+   names. A `deny_rules` list (`exact_domain`, `domain_suffix`, `fuzzy_domain`,
+   `exact_ip`, `cidr`) is applied **before** the allowlists and to resolved
+   addresses, so a rule denies even when the host is in scope. Exec and stdio
+   MCP requests both carry the list to the runner, which hands it to the proxy;
+   the panel loads enabled global asset blocks and task-level `action=block`
+   rules into every sandbox run; malformed rules or a failed rule read fail
+   closed. URL-only and fuzzy-IP rules remain enforced by the target gate
+   because they have no safe raw-socket equivalent. Logs one JSON line per connection to
+   `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
 
 ## Running with the sandbox
 
@@ -80,6 +112,65 @@ worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
 [the worker Dockerfile](../Dockerfile.worker). The task egress policy also
 applies to any runtime dependency downloads initiated inside the worker.
 
+### Android emulator (optional KVM)
+
+The worker has no `/dev/kvm`, so an Android emulator inside it runs in TCG (software): it works, but slowly. With `ARTEX_WORKER_KVM=on` the runner passes `/dev/kvm` into the worker and adds `ARTEX_WORKER_KVM_GID` as a supplementary group (the device is `root:kvm 0660` on the host and the worker runs as uid 10001). The host must expose the device and the worker image must carry the emulator. Off by default: `/dev/kvm` lets the agent create virtual machines, which widens the sandbox.
+
+### Android ADB endpoint (worker and REA MCP)
+
+A task reaches an external Android device only through a runner-configured ADB
+server endpoint; the worker has no direct route and no host subnet enters
+`task_scope`. Set two runner variables:
+
+- `ARTEX_ADB_ENDPOINTS`: exact `ip:port` entries (optional `tcp:` prefix) for
+  the ADB **server** endpoint, for example `172.22.0.1:5037`. The runner gives
+  each task egress proxy an exact SOCKS5-only allowance for these entries (never
+  a CIDR, never HTTP/HTTPS) and passes the first one to the worker and the REA
+  MCP container as `ARTEX_ADB_ENDPOINT`.
+- `ARTEX_ADB_SERIAL`: the one device serial exposed to tasks (`adb devices`
+  format, for example `emulator-5554`). It is required for the ADB path and is
+  enforced by the egress proxy's ADB protocol filter and by the task broker; no
+  other device serial on that ADB server is visible or reachable.
+
+The worker and REA MCP images install a pinned platform-tools `adb` shim
+(`/usr/local/bin/adb`, Linux/amd64) and `artex-adb-broker`. On first use the
+shim starts the broker on worker loopback; the real adb client talks to
+`ADB_SERVER_SOCKET=tcp:127.0.0.1:5037`. The broker tunnels every connection
+through the task SOCKS5 proxy to the exact endpoint, pins the serial, refuses
+server-wide commands (`host:kill`, another device transport, `host:forward`),
+refuses `reboot` and `tcpip`, and implements `adb forward tcp:<port> ...` as a
+loopback listener inside the task container. Frida therefore reaches the device
+through `adb forward` (or the REA remote-device tool) without exposing a second
+host port. The egress proxy independently parses the ADB control stream on the
+allowed endpoint, so a worker process that opens its own SOCKS5 connection still
+cannot kill the server, address another device or send unsafe services. The
+existing exact-IP allowance, block-rule precedence and `allow_adb`/`deny_adb`
+audit decisions are unchanged.
+
+`nmap` on the worker PATH is a TCP connect scan through the task proxy
+([cmd/artex-nmap](../cmd/artex-nmap), installed as `/usr/local/bin/nmap`). The
+worker has no default route and stock nmap ignores `ALL_PROXY`, so
+`/usr/bin/nmap` reports every port of an approved target `filtered
+(net-unreach)`. The shim makes one SOCKS5 CONNECT through the task proxy per
+target and port, so the proxy's scope, never-list and audit log decide every
+connection. A port is `open` only when the proxy made the connection. Every
+other port is `inconclusive`, because the proxy refuses an out-of-scope or
+denylisted address, a closed port, a filtered port and an unreachable host
+alike; a scan with no usable proxy says so and exits 1. It takes `-sT -Pn -n
+-6 -p -oN -oX --open --reason -v -d -T --max-rate --max-retries
+--unprivileged` and single IP address or host name targets, refuses raw SYN,
+UDP, ICMP and other raw-packet modes, and is bounded to 1024 connections per
+run, 16 in flight (1 at `-T0` to `-T2`), 10 seconds per connection and 5
+minutes per run. Version detection (`-sV`), default scripts (`-sC`) and other
+script options (`--script`) are not supported and are refused with the list of
+supported options; OS detection (`-O`) and `-A` are refused as raw-packet
+modes. Results of the stock `/usr/bin/nmap` in the worker, `filtered` or
+`net-unreach`, are inconclusive, not evidence that a port is closed or
+filtered. Without `-p` it scans
+the 1000 most frequent ports of nmap's services file. The proxy resolves a host
+name target, so the `-oX` output of such a scan has no address and
+`ingest_scan_output` skips it: scan the address to ingest the result.
+
 In required mode, a finding retest gets its own worker, egress proxy and
 workspace at `tasks/retest-<conversation-id>`. Bash and the confined file tools
 share that workspace. The first retest turn inherits the source task's current
@@ -92,9 +183,40 @@ target approval gate still applies.
 The worker, proxy and network are removed when the retest finishes, fails or is
 cancelled; workspace files and the conversation transcript are retained. A new
 retest uses a new workspace. Follow-up discussion of a completed retest and
-ordinary standalone chats do not gain sandbox execution context (see #805).
+ordinary standalone chats do not gain sandbox execution context, so they are not
+offered Bash, WebFetch or custom command, script and HTTP tools (see #805).
 Check the transcript before interpreting **Cannot confirm**: a denied target,
 missing worker dependency or unavailable runner still prevents verification.
+
+## Startup permission migration
+
+With a root server and executor privilege dropping enabled, the first start
+repairs existing task/session workspace permissions recursively. Successful
+directory migrations are recorded in `<data>/.exec-permissions-v1` (root-owned,
+0700, outside task archives). Later starts check task/session/run directory
+metadata without opening the contents of unchanged, migrated workspaces.
+
+Missing records, a changed executor UID/GID, replaced directories, changed root
+permissions or direct additions/removals trigger another migration of that
+directory. Archive restores always repair the extracted tree. Records are
+published only after successful migration of a stable directory snapshot; an
+interrupted pass or additions/removals during the walk are retried. Replacing
+the directory during migration fails startup rather than certifying a different tree.
+Without a cache (including archive restores), concurrent writes do not add a
+new failure condition; ordinary I/O and hard-link errors still fail the repair.
+
+This is a **first-start migration**, not a recurring permission repair. Unlike
+previous releases, a restart does not repair files or directories newly created
+below an already-migrated root: nested 0600/0700 entries stay that way, and may
+be inaccessible to the executor. After an external restore or manual changes **inside** an
+existing workspace, remove `<data>/.exec-permissions-v1` while ARTEX is stopped
+to force a complete repair at the next start. Preserve file permissions when
+copying data. A data directory writable by other users cannot safely hold these
+records, so it retains the full startup walk.
+
+Isolation self-tests, key protection and recursive repair's symlink/hard-link
+checks remain enabled. Traffic blob permission scanning is unchanged. Startup
+logs report reused/migrated directory counts and elapsed permission-setup time.
 
 ## Security Hardening Notes
 
@@ -124,7 +246,76 @@ ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetac
 - **Kernel-backed kill-switch (no agent-writable state)**: `artex-worker-<id>` runs `/usr/local/bin/artex-exec-wrap --init` as PID 1 (reaping all orphaned children). On `POST /v1/tasks/{id}/kill`, `artex-runner` executes `/usr/local/bin/artex-exec-wrap --kill-uid 10001` as uid `10001` (preserving `--cap-drop ALL`) scanning `/proc` directly (defeating `setsid`, `nohup`, nested double-forked daemons, `trap '' TERM`, and `/tmp` tampering), verifies zero non-PID-1 uid-10001 processes remain, and falls back to force-removing the worker container if any check fails.
 - **Browser & `WebFetch` containment**: In `ARTEX_SANDBOX=required` mode, local stdio MCP servers (including the default private browser MCP) are skipped on the panel; `WebFetch` enforces the task's `sandbox.EgressPolicy` on every URL, redirect hop, and pinned dial (with direct retry disabled); and the opt-in panel-hosted shared browser MCP is only attached when `target_gate` is enabled or an explicit egress proxy is configured, with every browser navigation URL gated against the task's `sandbox.EgressPolicy` (execution containment + scope-gated panel fetch/browser; full subresource browser network isolation requires running the shared browser behind `egress-guard` in `EGRESS_MODE=enforce`).
 
+- **Traffic capture and the panel tools**: with traffic capture on, `WebFetch` and http tools with `use_recording_proxy` go through the recording proxy (`traffic.ProxyAddr()`, `127.0.0.1:8788` by default). The sandbox dialer opens exactly that `host:port` as a proxy hop, registered by the panel at startup (`agent.SetSandboxRecordingProxy`), and only for a call whose proxy it is; the target URL and every redirect hop are checked against the task's `sandbox.EgressPolicy` before the proxy is asked for them, as behind any proxy. The recording proxy has no destination check and would resolve the name again, so the dialer also pins each connection it opens to the proxy (`traffic.PinUpstream`): the proxy sends every upstream connection of that client connection to a loopback leg of the panel, where the same policy (the task's current one at each connection) resolves, checks and dials the target. The address it approves is opened the way the recording proxy leaves the panel: through the global egress proxy when one is set, directly otherwise. A name that rebinds to loopback or a metadata address between the URL check and the dial is refused there. Without a registered pin there is no hop. Loopback is not added to the task scope, and any other loopback address, port or proxy is still checked as a target.
+
 - **No scope drift (`approved_by_operator`)**: Only operator-approved `task_scope` rows (`approved_by_operator = true`, set exclusively via the operator API/UI or `TaskCreateOptions.CompanyIDs`) and operator `task_intercept_rules` grant sandbox egress to Bash, `WebFetch`, and the shared browser. Agent-added (`add_task_scope`), auto-added (`insert_assets`), and expanded rows are coverage-only (`approved_by_operator = false`). Tasks with no approved scope deny all egress by default.
+
+### Worker memory limits
+
+Each Docker worker defaults to **2048 MiB (2 GiB)**. At startup, `artex-runner`
+reads `ARTEX_WORKER_MEMORY_MIB` as an integer from **512 to 32768**. An empty
+value keeps the default. Invalid values log a warning and fall back to 2048 MiB.
+
+The limit applies when Docker creates the worker. Existing containers keep
+their previous limits, even after a runner restart. A replacement worker for
+the same task uses the current setting.
+
+Kubernetes uses `ARTEX_KUBE_WORKER_MEMORY_LIMIT` (default `2Gi`). The Docker
+egress proxy keeps its 256 MiB limit, and [MCP containers](MCP-CONTAINERS.md)
+use the `memory_mib` value from their own profiles.
+
+### Traffic capture of worker commands
+
+With traffic capture on and `ARTEX_CAPTURE_UPSTREAM` set on the runner (the compose files set it to
+`artex:8788` and attach the panel to the internal `capture-net`, `ARTEX_CAPTURE_NET`), the HTTP(S)
+traffic of a sandboxed worker's commands lands in the traffic store, as a local Bash command's does:
+
+1. The worker's `HTTP_PROXY` / `HTTPS_PROXY` stay `artex-egress-<id>:3128`. The egress proxy checks
+   each plain-HTTP request and each `CONNECT` against the task policy (scope, never-list), with the
+   same denial and the same audit entry (`http`, `https-connect`) as without capture.
+2. An allowed request is handed to the recording proxy at `ARTEX_CAPTURE_UPSTREAM` with the
+   `Proxy-Authorization` marker `artex-capture:<direct port>:<capture token>[:<task id>]` (the task id attributes the recorded exchanges; it is not part of the authenticated secret); the recording proxy
+   records it (and paces it under the noise profile, as it paces local Bash). The token is a secret
+   the recording proxy makes at startup; the panel sends it with each exec request and the runner
+   gives it to the task's egress proxy only. The recording proxy opens the chain for a marker with
+   that token, on the first request a client connection sends to the proxy itself, and keeps that
+   route for the connection: a marker without the token is refused with `407`, and one inside an
+   intercepted tunnel or on a later request is ignored.
+3. The recording proxy has no destination check, so for a marked connection it never dials a target:
+   every upstream connection of that client connection (the `CONNECT` target, a plain-HTTP request,
+   a request in the intercepted tunnel that names another host, a WebSocket) goes back to the same
+   egress proxy's direct leg on `:3129`, at the peer address of the marked connection. The direct
+   leg is the same policy without the chain: it checks, pins and dials the target and logs
+   `capture-http` / `capture-https-connect` entries (denials included).
+
+Every connection to a target is therefore still opened by the task's egress proxy under its policy;
+a redirect is a new proxy request and is checked again, and a name that rebinds between the two legs
+is refused by the direct leg. If the recording proxy cannot be reached, an allowed request fails with
+`502` rather than being sent unrecorded.
+
+The panel is not on `egress-net`: every task's proxy is there, with any container an operator
+attaches, and the recording proxy (`:8788`) and the panel (`:8787`) would be reachable from all of
+them. A task's proxy joins `capture-net` only while it is chained, and the subnet of `capture-net`
+is on every proxy's never-list, so no scope lets a worker reach the panel through its proxy. A
+deployment that keeps an older compose file still attaches the panel to `egress-net`: take the new
+file when upgrading.
+
+The runner writes the recording CA (certificates only; the request is refused otherwise) to
+`<audit root>/_capture-ca/<id>/ca.pem` and mounts that directory read-only at `/etc/artex-capture`
+in the worker; while capture is on each command gets `SSL_CERT_FILE`, `CURL_CA_BUNDLE`,
+`REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS` pointing at it, in place of the
+panel's own CA path. Turning capture on or off recreates the task's egress proxy (not the worker),
+and so does a new capture token (a panel restart): until the task's next command recreates it, a
+chained proxy that still holds the old token is refused by the recording proxy (`407`, a `502` for
+the worker).
+With capture off, or `ARTEX_CAPTURE_UPSTREAM` empty, the proxy dials targets directly as before.
+
+Limits: SOCKS5 (`ALL_PROXY`, the `nmap` wrapper) is not recorded, so a connect scan still reports a
+port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`,
+or uses the direct leg itself, is enforced but not recorded. Chained traffic does not use the
+global egress proxy (the egress proxy dials targets, as it always did in sandbox mode). Exchanges
+are stored by host like every other capture. This is the Docker backend; the Kubernetes backend
+ignores the capture state.
 
 ### Operator Scope Writers & Archive Restore Semantics
 
@@ -145,6 +336,11 @@ In `ARTEX_SANDBOX=required` mode, **target-gate approval only clears the tool-ca
 This behavior is surfaced explicitly rather than failing silently:
 - Approving a pending target-gate request via `POST /api/intercept/pending/{id}/decide` or `POST /api/intercept/pending/batch-decide` includes `sandbox_egress_note` in the JSON response when `ARTEX_SANDBOX=required`.
 - Every sandbox egress denial from the per-task proxy (`HTTP 403`), `WebFetch`, and the shared browser states verbatim that target-gate approval only clears the tool gate and directs the operator to approve the target in Task Scope.
+- A task in Turbo mode changes none of this: Turbo accepts the target-gate request automatically, which clears the tool-call gate exactly as a click does, and worker egress still needs the operator-approved Task Scope entry or task allow rule.
+
+### Reading the Enforced Egress View
+
+`GET /api/tasks/{id}/egress` (operator auth) returns what the per-task proxy was started with and what it decided lately, so an operator can tell a blocked host from a host nothing approved: the sandbox mode, the allowlist as it was handed to `artex-egress-<id>` (`domains` and `cidrs`, derived exactly as the proxy derives them — operator-approved task scope, frozen company grants and operator task allow rules), the count of task allow rules that also grant egress, whether `/app/data/egress-audit/<id>/egress.jsonl` exists (`audit_written`, with `audit_size` and `audit_mtime`), and the most recent decision lines from it (`entries`: task, time, host, port, resolved address, protocol, decision, bytes), with `entries_truncated` when older lines were cut. Degraded reads stay `200`: an audit file that does not exist yet returns `audit_written=false` with no entries, and an unavailable PostgreSQL scope read returns a non-empty `scope_error` instead of failing the request. The task Overview tab renders this in its `Task egress` card.
 
 ### Global Egress Proxy and the Task Proxy
 
