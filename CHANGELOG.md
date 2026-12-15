@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed
+
+- **Seed intents get a 10-minute budget floor, capped at half the worker run timeout and at the task budget (#1497).** `SeedIntentBudget` was 20% of the task or worker run budget and fell back to 180 s when nothing was configured, so the default `run_seconds=1200` capped a seed intent at 240 s and `run_seconds=0` gave it 180 s; on a slow local model one streamed completion can take longer than that, so a normal seed run was killed by its own cap. The cap now stays at 20% of the task or run budget but never drops below `SeedIntentBudgetFloor` (10 min), never exceeds half of the worker's run timeout, so a short run is not all seed, and is clamped to the task budget when one is set. A task deadline still clamps the run at execution time.
+
+- **A sandbox runner transport timeout stays a runner outage and keeps the `sandbox_unavailable` pause cause (#1497).** A wrapped `context.DeadlineExceeded` from the sandbox runner while the task context is alive is a transport timeout, not the task's deadline: the task pauses with `sandbox_unavailable` and the sandbox log now names it a runner transport timeout instead of a generic runner outage. An expired run deadline returns the context error and does not pause the task.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
