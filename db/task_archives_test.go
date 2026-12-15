@@ -610,6 +610,95 @@ func TestFillArchiveDefaults(t *testing.T) {
 	if err != nil || string(out) != string(in) {
 		t.Fatalf("activity changed: %s err=%v", out, err)
 	}
+
+	// NOT NULL columns of migration 0042 get their defaults too.
+	out, err = fillArchiveDefaults("findings", json.RawMessage(`[{"id":1}]`))
+	for _, want := range []string{`"cvss_vector":""`, `"cvss_confirmed":false`} {
+		if err != nil || !strings.Contains(string(out), want) {
+			t.Fatalf("findings default %s missing: %s err=%v", want, out, err)
+		}
+	}
+}
+
+// archiveForRestore archives a paused task, then queues and claims its restore.
+// It returns the job id and the snapshot the restore reads.
+func archiveForRestore(t *testing.T, d *DB, taskID int64) (int64, *TaskArchiveSnapshot) {
+	t.Helper()
+	if err := d.EnsureLLMRecordsTable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.EnsureLLMUsageTable(); err != nil {
+		t.Fatal(err)
+	}
+	job, err := d.QueueTaskArchive(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || claimed == nil || claimed.ID != job.ID {
+		t.Fatalf("archive claim = %+v, %v", claimed, err)
+	}
+	snapshot, err := d.SnapshotTaskArchive(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CompleteTaskArchive(job.ID, snapshot, "/tmp/restore-fixture.tar.zst", "fixture", 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.QueueTaskArchiveRestore(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || claimed == nil || claimed.ID != job.ID {
+		t.Fatalf("restore claim = %+v, %v", claimed, err)
+	}
+	return job.ID, snapshot
+}
+
+// newPausedArchiveTask creates a paused task that is removed when the test ends.
+func newPausedArchiveTask(t *testing.T, d *DB, name string) *Task {
+	t.Helper()
+	task, err := d.CreateTask(name, name, nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, task.ID)
+		_ = d.DeleteTask(task.ID)
+	})
+	if err := d.SetPaused(task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	return task
+}
+
+// An archive written before migration 0042 has no key for its NOT NULL
+// columns; json_populate_recordset turns the missing key into NULL, so the
+// restore must fill the default instead of failing with 23502.
+func TestRestoreArchiveWithoutNewColumns(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task := newPausedArchiveTask(t, d, "legacy archive columns")
+	if _, err := d.AddFinding(task.ID, 0, "XSS", "legacy finding", "medium", "summary", "evidence", "worker", nil); err != nil {
+		t.Fatal(err)
+	}
+	jobID, snapshot := archiveForRestore(t, d, task.ID)
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal(snapshot.Tables["findings"], &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("findings rows = %d, %v", len(rows), err)
+	}
+	delete(rows[0], "cvss_vector")
+	delete(rows[0], "cvss_confirmed")
+	snapshot.Tables["findings"], _ = json.Marshal(rows)
+	if _, err := d.RestoreTaskArchive(jobID, snapshot, 0); err != nil {
+		t.Fatalf("restore of a pre-0042 archive: %v", err)
+	}
+	var vector string
+	var confirmed bool
+	if err := d.QueryRow(`SELECT cvss_vector,cvss_confirmed FROM findings WHERE task_id=$1`, task.ID).Scan(&vector, &confirmed); err != nil || vector != "" || confirmed {
+		t.Fatalf("restored finding defaults = %q %v, %v", vector, confirmed, err)
+	}
 }
 
 // FailTaskArchiveJob fails a job that is still running. A failure reported after
