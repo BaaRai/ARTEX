@@ -31,6 +31,10 @@ All notable changes to this project are documented in this file. The format is b
 
 - **The target gate no longer treats URL-shaped request body values as destinations (#1221).** `ExtractTargets` scanned the whole command line, so a URL inside curl or wget request data (`-d 'next=https://callback.example.com/'`, `--json`, `--data-urlencode`, `-F`, wget `--post-data`) opened an approval request for the callback host even though the client only connects to the URL it fetches. For one simple `curl` or `wget` command, the values of the body-data options are blanked before the command-string scan, keeping the other words, quotes and target order intact. Header values such as `Host` and `User-Agent` stay targets, and a pipeline, list, wrapper or expansion keeps the conservative full scan.
 
+### Security
+
+- **`pip install` of a compatible release no longer asks as a local path.** The install ask rule treated the `~` in `package~=2.31` as a home-directory path. `~/` and a bare `~` still ask. An existing database keeps an operator-edited pattern; a row still holding the v7 seed text is rewritten (`intercept_default_rules_v8`).
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
