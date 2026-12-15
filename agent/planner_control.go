@@ -25,12 +25,18 @@ func plannerCompactViewEnabled() bool {
 	return false
 }
 
+// plannerCompactSystemSuffix is appended to the code-owned tail of the planner
+// system prompt when compact view mode is active so even customized prompts
+// explicitly note that historical lists must be fetched on demand.
+const plannerCompactSystemSuffix = "\n\n## Compact Control-State View\nThis round attaches only the compact control-state subset of graph_overview (task, goals, queue and frontier counts, active/paused intents, findings, coverage, guard state, and error flags), not the full snapshot. Historical lists (recent_facts, recent_done_intents, cold_digests, related_tasks, planning_continuations) are omitted from the launch message even if earlier instructions assume a full attached overview. Call graph_overview for the full snapshot, or use list_facts, list_findings, list_planning_continuations, or node_detail when you need historical detail."
+
 // plannerControlOverviewKeys is the allowlist retained in compact mode. It keeps
 // the task contract, goals, queue state, coverage signals, findings and guard
 // state, and drops the growing history lists that the planner can query on demand.
 var plannerControlOverviewKeys = []string{
 	"task", "goals", "hints", "task_credentials", "task_credentials_note",
 	"frontier_ready", "goals_total", "open_goals_total", "goals_order", "goals_count_error",
+	"planning_continuations_error",
 	"open_intents", "running_intents",
 	"paused_intents", "paused_intents_total", "paused_intents_error", "paused_work_instruction",
 	"frontier_open", "done_intents_total",
@@ -66,4 +72,11 @@ func appendCompactPlannerLead(lead string, compact bool) string {
 		return lead
 	}
 	return lead + plannerCompactViewLeadSuffix
+}
+
+func plannerCompactSystemNote(compact bool) string {
+	if !compact {
+		return ""
+	}
+	return plannerCompactSystemSuffix
 }
