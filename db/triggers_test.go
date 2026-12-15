@@ -117,3 +117,92 @@ func TestTriggerActivationStamps(t *testing.T) {
 		t.Fatal("goal stamp is nil after enabling a trigger created disabled")
 	}
 }
+
+// A task created and committed while an enabling update is blocked on the
+// trigger row lock was created while the trigger was still disabled, so it
+// must not become eligible once the update lands. The activation stamp has
+// to be captured after the lock is acquired: a stamp taken at transaction
+// start (now()) predates the wait and the task, and the scheduler's
+// at-or-after check would then fire for it.
+func TestTriggerActivationStampAfterRowLockWait(t *testing.T) {
+	dsn := scratchDSN(t, "trigger_lock_wait")
+	d, err := Open(dsn)
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	tr, err := d.CreateTrigger(&AgentTrigger{
+		AgentKey: "agent", Enabled: false, OnTaskCreate: true,
+		TaskCreateMessage: "created",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the trigger row lock so the enabling update blocks on it. The
+	// update runs on its own single-connection pool so the test can observe
+	// its backend waiting, which also proves its transaction has started.
+	blocker, err := d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback()
+	if _, err := blocker.Exec(`SELECT id FROM agent_triggers WHERE id=$1 FOR UPDATE`, tr.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	updater, updaterPID := openSingleConnectionTestDB(t, dsn)
+	enable := *tr
+	enable.Enabled = true
+	done := make(chan error, 1)
+	go func() { done <- updater.UpdateTrigger(&enable) }()
+	if err := waitForBackendBlock(d, updaterPID, done); err != nil {
+		t.Fatal(err)
+	}
+
+	// The trigger is still disabled in committed state while the update
+	// waits. A task created and committed now predates activation.
+	task, err := d.CreateTask("created while trigger disabled", "must not fire the trigger", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitForMutationResult(done); err != nil {
+		t.Fatalf("enabling update: %v", err)
+	}
+
+	trs, err := d.ListTriggersFor("agent")
+	if err != nil || len(trs) != 1 {
+		t.Fatalf("ListTriggersFor = %v, %v", trs, err)
+	}
+	stamp := trs[0].TaskCreateEnabledAt
+	if stamp == nil {
+		t.Fatal("task-create stamp is nil after enabling")
+	}
+	if !stamp.After(task.CreatedAt) {
+		t.Fatalf("task-create stamp = %v, want after task created at %v while the trigger was disabled", stamp, task.CreatedAt)
+	}
+
+	// The scheduler compares the event time against the stamp, so the task
+	// event must read as occurring before activation.
+	events, err := d.NewTasksSince(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range events {
+		if e.TaskID == task.ID {
+			found = true
+			if !e.OccurredAt.Before(*stamp) {
+				t.Fatalf("task event occurred at %v, want before activation stamp %v", e.OccurredAt, stamp)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("task %d missing from NewTasksSince events %v", task.ID, events)
+	}
+}

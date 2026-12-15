@@ -92,16 +92,19 @@ func scanTrigger(sc interface{ Scan(...any) error }) (*AgentTrigger, error) {
 
 // CreateTrigger inserts a trigger for agentKey and returns it. Each event
 // condition that starts active on an enabled trigger is stamped with the
-// activation time, so the scheduler excludes events from before it.
+// activation time, so the scheduler excludes events from before it. The
+// stamp is clock_timestamp() at insert time, not now(): now() is fixed at
+// transaction start and would also cover events from before the trigger
+// row existed.
 func (d *DB) CreateTrigger(t *AgentTrigger) (*AgentTrigger, error) {
 	row := d.QueryRow(`
 INSERT INTO agent_triggers(agent_key, enabled, interval_sec, on_finding, on_goal_met, on_task_timeout, on_tool_call, on_task_create, interval_message, finding_message, goal_message, task_timeout_message, tool_call_message, task_create_message, tool_names, finding_enabled_at, goal_enabled_at, task_timeout_enabled_at, tool_call_enabled_at, task_create_enabled_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
-CASE WHEN $2 AND $4 THEN now() END,
-CASE WHEN $2 AND $5 THEN now() END,
-CASE WHEN $2 AND $6 THEN now() END,
-CASE WHEN $2 AND $7 THEN now() END,
-CASE WHEN $2 AND $8 THEN now() END) RETURNING `+triggerCols,
+CASE WHEN $2 AND $4 THEN clock_timestamp() END,
+CASE WHEN $2 AND $5 THEN clock_timestamp() END,
+CASE WHEN $2 AND $6 THEN clock_timestamp() END,
+CASE WHEN $2 AND $7 THEN clock_timestamp() END,
+CASE WHEN $2 AND $8 THEN clock_timestamp() END) RETURNING `+triggerCols,
 		t.AgentKey, t.Enabled, t.IntervalSec, t.OnFinding, t.OnGoalMet, t.OnTaskTimeout, t.OnToolCall, t.OnTaskCreate,
 		t.IntervalMessage, t.FindingMessage, t.GoalMessage, t.TaskTimeoutMessage, t.ToolCallMessage, t.TaskCreateMessage, marshalToolNames(t.ToolNames))
 	return scanTrigger(row)
@@ -114,17 +117,51 @@ CASE WHEN $2 AND $8 THEN now() END) RETURNING `+triggerCols,
 // tool-name change also restamps the tool-call condition, since the newly
 // selected tools were not active before the edit. Column names on the right
 // side of each CASE read the pre-update row.
+//
+// The row is locked before the activation timestamp is captured, and that
+// one timestamp is shared by every condition the update activates. now()
+// cannot be used for the stamp: it is fixed at transaction start, so an
+// update that waits on the row lock would stamp activation from before the
+// wait, and an event created and committed during the wait, while the
+// trigger was still disabled, would compare at or after the stamp and fire
+// once the update lands. clock_timestamp() read after the lock is held is
+// later than any such event, so the scheduler's at-or-after eligibility
+// check excludes it.
 func (d *DB) UpdateTrigger(t *AgentTrigger) error {
-	_, err := d.Exec(`UPDATE agent_triggers SET enabled=$2, interval_sec=$3, on_finding=$4, on_goal_met=$5, on_task_timeout=$6, on_tool_call=$7, on_task_create=$8, interval_message=$9, finding_message=$10, goal_message=$11, task_timeout_message=$12, tool_call_message=$13, task_create_message=$14, tool_names=$15,
-finding_enabled_at = CASE WHEN NOT $2 OR NOT $4 THEN NULL WHEN NOT enabled OR NOT on_finding THEN now() ELSE finding_enabled_at END,
-goal_enabled_at = CASE WHEN NOT $2 OR NOT $5 THEN NULL WHEN NOT enabled OR NOT on_goal_met THEN now() ELSE goal_enabled_at END,
-task_timeout_enabled_at = CASE WHEN NOT $2 OR NOT $6 THEN NULL WHEN NOT enabled OR NOT on_task_timeout THEN now() ELSE task_timeout_enabled_at END,
-tool_call_enabled_at = CASE WHEN NOT $2 OR NOT $7 THEN NULL WHEN NOT enabled OR NOT on_tool_call OR tool_names <> $15 THEN now() ELSE tool_call_enabled_at END,
-task_create_enabled_at = CASE WHEN NOT $2 OR NOT $8 THEN NULL WHEN NOT enabled OR NOT on_task_create THEN now() ELSE task_create_enabled_at END
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var lockedID int64
+	err = tx.QueryRow(`SELECT id FROM agent_triggers WHERE id=$1 FOR UPDATE`, t.ID).Scan(&lockedID)
+	if err == sql.ErrNoRows {
+		// Preserve the previous behaviour for a missing trigger: the bare
+		// UPDATE matched no rows and reported success.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	var activatedAt time.Time
+	if err := tx.QueryRow(`SELECT clock_timestamp()`).Scan(&activatedAt); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(`UPDATE agent_triggers SET enabled=$2, interval_sec=$3, on_finding=$4, on_goal_met=$5, on_task_timeout=$6, on_tool_call=$7, on_task_create=$8, interval_message=$9, finding_message=$10, goal_message=$11, task_timeout_message=$12, tool_call_message=$13, task_create_message=$14, tool_names=$15,
+finding_enabled_at = CASE WHEN NOT $2 OR NOT $4 THEN NULL WHEN NOT enabled OR NOT on_finding THEN $16 ELSE finding_enabled_at END,
+goal_enabled_at = CASE WHEN NOT $2 OR NOT $5 THEN NULL WHEN NOT enabled OR NOT on_goal_met THEN $16 ELSE goal_enabled_at END,
+task_timeout_enabled_at = CASE WHEN NOT $2 OR NOT $6 THEN NULL WHEN NOT enabled OR NOT on_task_timeout THEN $16 ELSE task_timeout_enabled_at END,
+tool_call_enabled_at = CASE WHEN NOT $2 OR NOT $7 THEN NULL WHEN NOT enabled OR NOT on_tool_call OR tool_names <> $15 THEN $16 ELSE tool_call_enabled_at END,
+task_create_enabled_at = CASE WHEN NOT $2 OR NOT $8 THEN NULL WHEN NOT enabled OR NOT on_task_create THEN $16 ELSE task_create_enabled_at END
 WHERE id=$1`,
 		t.ID, t.Enabled, t.IntervalSec, t.OnFinding, t.OnGoalMet, t.OnTaskTimeout, t.OnToolCall, t.OnTaskCreate,
-		t.IntervalMessage, t.FindingMessage, t.GoalMessage, t.TaskTimeoutMessage, t.ToolCallMessage, t.TaskCreateMessage, marshalToolNames(t.ToolNames))
-	return err
+		t.IntervalMessage, t.FindingMessage, t.GoalMessage, t.TaskTimeoutMessage, t.ToolCallMessage, t.TaskCreateMessage, marshalToolNames(t.ToolNames), activatedAt); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DeleteTrigger removes a trigger.
