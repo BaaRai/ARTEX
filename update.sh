@@ -4,7 +4,9 @@
 # No manual DB migration needed — artex idempotently re-runs schema.sql on every start (with ADD COLUMN/CREATE
 # INDEX IF NOT EXISTS), so "restart equals migrate". Data (pgdata volume, ./data, ./skills) is not affected.
 set -euo pipefail
+umask 077
 cd "$(cd "$(dirname "$0")" && pwd)"
+[ ! -f .env ] || chmod 600 .env
 
 info(){ printf '\033[36m[*]\033[0m %s\n' "$*"; }
 ok(){   printf '\033[32m[+]\033[0m %s\n' "$*"; }
@@ -20,13 +22,14 @@ BUILD_REVISION=""
 # set_env replaces KEY=... in .env (or appends it) without touching other lines.
 set_env(){
   local key="$1" value="$2" tmp
+  chmod 600 .env
   tmp="$(mktemp)"
   awk -v k="$key" -v v="$value" '
     $0 ~ "^" k "=" { print k "=" v; found=1; next }
     { print }
     END { if (!found) print k "=" v }
   ' .env > "$tmp"
-  chmod --reference=.env "$tmp" 2>/dev/null || true
+  chmod 600 "$tmp"
   mv "$tmp" .env
 }
 
@@ -222,6 +225,7 @@ update_docker(){
   docker buildx version >/dev/null 2>&1 \
     || die "docker buildx not detected; the image build needs it (see the Docker section of the README)"
   [ -f .env ] || die ".env not found; run ./install.sh first to complete the initial deployment"
+  chmod 600 .env
 
   ensure_docker_engine
   normalize_env

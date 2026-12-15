@@ -15,6 +15,7 @@
 #   gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
 #     sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 set -euo pipefail
+umask 077
 cd "$(dirname "$0")/.."
 
 usage() { sed -n '2,16p' "$0" | sed -E 's/^# ?//'; }
@@ -46,6 +47,7 @@ PGUSER_NAME="${POSTGRES_USER:-artex}"
 PGDATABASE_NAME="${POSTGRES_DB:-artex}"
 
 mkdir -p "$OUTPUT_DIR"
+chmod 700 "$OUTPUT_DIR"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 DB_OUT="$OUTPUT_DIR/artex-db-$TS.sql.gz"
 if [ -e "$DB_OUT" ]; then

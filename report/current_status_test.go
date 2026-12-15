@@ -48,7 +48,7 @@ func TestMarkdownUsesLatestAvailableFindingStatus(t *testing.T) {
 			if tc.wantIncluded {
 				count = 1
 			}
-			if !strings.Contains(md, "Confirmed findings: **"+strconv.Itoa(count)+"**") {
+			if !strings.Contains(md, "Findings needing review: **"+strconv.Itoa(count)+"**") {
 				t.Errorf("report count ignored the available triage status:\n%s", md)
 			}
 			if included := strings.Contains(md, "operator-triaged-finding"); included != tc.wantIncluded {

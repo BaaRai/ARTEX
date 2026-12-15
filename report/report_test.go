@@ -62,6 +62,26 @@ func reportNode(id int64, severity, name string) *db.Node {
 	return &db.Node{ID: id, Kind: db.KindFinding, Payload: []byte(payload)}
 }
 
+func TestMarkdownSeparatesVerifiedAndUnverifiedFindings(t *testing.T) {
+	findings := []*db.Node{reportNode(1, "high", "verified"), reportNode(2, "high", "pending"), reportNode(3, "high", "unverified")}
+	quality := map[int64]db.FindingQuality{
+		1: {FindingMeta: db.FindingMeta{Status: db.FindingConfirmed}, VerificationStatus: db.VerificationVerified},
+		2: {FindingMeta: db.FindingMeta{Status: db.FindingPending}, VerificationStatus: db.VerificationUnverified},
+		3: {FindingMeta: db.FindingMeta{Status: db.FindingConfirmed}, VerificationStatus: db.VerificationUnverified},
+	}
+	md := Markdown(Input{Title: "synthetic", Findings: findings, Quality: quality})
+	for _, want := range []string{
+		"- Confirmed and verified findings: **1**",
+		"- Findings needing review: **2**",
+		"- **Report classification**: Confirmed and verified",
+		"- **Report classification**: Needs review",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q in report:\n%s", want, md)
+		}
+	}
+}
+
 // A finding with a populated standalone row must show its whole defensibility
 // footprint: record id, poe level, verification state, bound evidence count, the
 // two attestations, and the reporter-written body.
@@ -478,7 +498,7 @@ func TestMarkdownLeavesOutTriagedFindings(t *testing.T) {
 		4: {FindingMeta: db.FindingMeta{ID: 40, Status: db.FindingIgnored}},
 	}
 	md := Markdown(Input{Title: "t", Findings: findings, Quality: rows})
-	for _, want := range []string{"Confirmed findings: **2**", "real-idor", "fixed-ssrf",
+	for _, want := range []string{"Confirmed and verified findings: **0**", "Findings needing review: **2**", "real-idor", "fixed-ssrf",
 		"Left out after triage (false positive, duplicate or ignored): 3"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("missing %q in\n%s", want, md)
@@ -492,7 +512,7 @@ func TestMarkdownLeavesOutTriagedFindings(t *testing.T) {
 
 	// Every finding triaged away: the report says nothing was confirmed.
 	md = Markdown(Input{Title: "t", Findings: []*db.Node{triaged(2, "fp-sqli", db.FindingFalsePositive)}})
-	if !strings.Contains(md, "Confirmed findings: **0**") || !strings.Contains(md, "_No vulnerabilities confirmed this time._") {
+	if !strings.Contains(md, "Confirmed and verified findings: **0**") || !strings.Contains(md, "_No vulnerabilities confirmed this time._") {
 		t.Errorf("all-triaged report still claims findings:\n%s", md)
 	}
 }

@@ -1,5 +1,5 @@
 // Package report renders a deliverable Markdown report from the exploration
-// graph: confirmed findings (with severity/evidence) (docs §15 P5).
+// graph with each finding's triage and verification state (docs §15 P5).
 package report
 
 import (
@@ -46,6 +46,19 @@ type findingView struct {
 	PoC       string
 	Status    string  // triage label mirrored onto the node ("" when never triaged)
 	Q         Quality // proof-strength fields grafted from the standalone row
+}
+
+// A confirmed report claim needs both an operator disposition and verified
+// evidence. Other active findings stay visible, but require review.
+func (f findingView) confirmedAndVerified() bool {
+	if f.Q.Verification != db.VerificationVerified {
+		return false
+	}
+	switch f.Status {
+	case db.FindingConfirmed, db.FindingResolved, db.FindingFixed, db.FindingRiskAccepted:
+		return true
+	}
+	return false
 }
 
 func parseFinding(n *db.Node) findingView {
@@ -96,6 +109,7 @@ func Markdown(in Input) string {
 		if row, ok := in.Quality[n.ID]; ok && strings.TrimSpace(row.Status) != "" {
 			status = row.Status
 		}
+		v.Status = status
 		if db.FindingStatusInvalidatesGoal(status) {
 			excluded++
 			continue
@@ -105,7 +119,14 @@ func Markdown(in Input) string {
 
 	// summary
 	fmt.Fprintf(&b, "## Summary\n\n")
-	fmt.Fprintf(&b, "- Confirmed findings: **%d**\n", len(fs))
+	confirmed := 0
+	for _, f := range fs {
+		if f.confirmedAndVerified() {
+			confirmed++
+		}
+	}
+	fmt.Fprintf(&b, "- Confirmed and verified findings: **%d**\n", confirmed)
+	fmt.Fprintf(&b, "- Findings needing review: **%d**\n", len(fs)-confirmed)
 	if excluded > 0 {
 		fmt.Fprintf(&b, "- Left out after triage (false positive, duplicate or ignored): %d\n", excluded)
 	}
@@ -132,6 +153,12 @@ func Markdown(in Input) string {
 		for i, f := range fs {
 			fmt.Fprintf(&b, "### %d. [%s] %s\n\n", i+1, strings.ToUpper(nz(f.Severity, "info")), nz(f.Name, nz(f.VulnClass, "Uncategorized")))
 			fmt.Fprintf(&b, "%s\n\n", nz(f.Summary, ""))
+			if f.confirmedAndVerified() {
+				b.WriteString("- **Report classification**: Confirmed and verified\n")
+			} else {
+				b.WriteString("- **Report classification**: Needs review\n")
+			}
+			fmt.Fprintf(&b, "- **Triage status**: %s\n", oneLine(nz(f.Status, db.FindingPending)))
 			b.WriteString(qualityBullets(f.Q, true)) // honest proof strength, including its gaps
 			if f.PoC != "" {
 				fmt.Fprintf(&b, "**PoC / Evidence:**\n\n%s\n", fencedBlock(f.PoC))

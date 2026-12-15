@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ARTEX install script: 1) all-Docker  2) local build & run
 set -euo pipefail
+umask 077
 cd "$(cd "$(dirname "$0")" && pwd)"
 
 info(){ printf '\033[36m[*]\033[0m %s\n' "$*"; }
@@ -17,13 +18,14 @@ BUILD_REVISION=""
 # set_env replaces KEY=... in .env (or appends it) without touching other lines.
 set_env(){
   local key="$1" value="$2" tmp
+  chmod 600 .env
   tmp="$(mktemp)"
   awk -v k="$key" -v v="$value" '
     $0 ~ "^" k "=" { print k "=" v; found=1; next }
     { print }
     END { if (!found) print k "=" v }
   ' .env > "$tmp"
-  chmod --reference=.env "$tmp" 2>/dev/null || true
+  chmod 600 "$tmp"
   mv "$tmp" .env
 }
 
@@ -304,9 +306,11 @@ install_docker(){
   ensure_docker
   ensure_buildx
   ensure_docker_engine
+  [ ! -f .env ] || chmod 600 .env
   normalize_env
   if [ ! -f .env ]; then
     cp .env.example .env 2>/dev/null || true
+    chmod 600 .env
     local pw key
     pw="$(ask 'Postgres password (press Enter to generate randomly)' "$(rand)")"
     key="$(ask 'ANTHROPIC_API_KEY (may be empty, configure later in the UI)' '')"
@@ -316,6 +320,7 @@ install_docker(){
     normalize_env
     ok ".env generated (POSTGRES_PASSWORD set)"
   else
+    chmod 600 .env
     info "reusing existing .env"
   fi
   stamp_version
