@@ -170,6 +170,13 @@ func validateKubeUpstream(raw string, denied []string, never []netip.Prefix) err
 		return nil // name: decided at dial time
 	}
 	addr = addr.Unmap()
+	if addr.Is6() {
+		// The per-task NetworkPolicy's egress is built from IPv4 ipBlocks
+		// and ProxyDeniedCIDRs accepts IPv4 only, so no IPv6 route exists
+		// for the proxy pod: refuse at creation rather than let the task
+		// discover an unexplained dial failure later.
+		return fmt.Errorf("egress upstream %s: the per-task egress NetworkPolicy routes IPv4 only, so a literal IPv6 upstream is unreachable; use an IPv4 address or a hostname", UpstreamLabel(u))
+	}
 	for _, d := range append(append([]string{}, DefaultProxyDeniedCIDRs...), denied...) {
 		if p, err := netip.ParsePrefix(d); err == nil && p.Contains(addr) {
 			return fmt.Errorf("egress upstream %s: the per-task egress NetworkPolicy never opens a path to %s (denied range %s); host global_proxy outside the denied ranges, or open a cluster-level exception for it", UpstreamLabel(u), addr, p)

@@ -409,7 +409,7 @@ func TestKubeUpstreamUnreachableRejected(t *testing.T) {
 		c.ProxyDeniedCIDRs = append(c.ProxyDeniedCIDRs, "214.0.0.0/8")
 	})
 	ctx := context.Background()
-	reach := []string{"", "http://203.0.113.10:3128", "socks5://proxy.corp.example:1080", "http://[2001:db8::5]:3128"}
+	reach := []string{"", "http://203.0.113.10:3128", "socks5://proxy.corp.example:1080"}
 	for i, up := range reach {
 		req := execReq("true")
 		req.EgressUpstream = up
@@ -422,6 +422,10 @@ func TestKubeUpstreamUnreachableRejected(t *testing.T) {
 		"http://192.168.1.7:8080",
 		"socks5://100.79.1.1:1080",
 		"http://214.1.2.3:3128",
+		// The per-task NetworkPolicy routes IPv4 only: no IPv6 literal
+		// is reachable, whatever its address.
+		"http://[2001:db8::5]:3128",
+		"http://[fd00::5]:3128",
 	}
 	for i, up := range cases {
 		req := execReq("true")
