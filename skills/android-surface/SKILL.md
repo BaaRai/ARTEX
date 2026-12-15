@@ -28,8 +28,11 @@ The JSON contains:
   provider `authorities`/`read_permission`/`write_permission`, and
   `intent_filters` (`actions`, `categories`, `data` schemes/hosts/ports/paths).
 - `network_security_config`: parsed `res/xml/*` configs with base and
-  per-domain cleartext flags, `trust_user_certs` (user-installed CA trust), and
-  certificate pins.
+  per-domain cleartext flags, `trust_user_certs` (user-installed CA trust in
+  base/domain config), `debug_trust_user_certs` (user CA trust under
+  `debug-overrides`, active only for debuggable builds), and certificate pins.
+  `insecure_config` seeds when base/domain trust user CAs, or when a debuggable
+  build trusts user CAs via debug-overrides.
 - `urls`, `hosts` (with `third_party: true` tagged for known SDK/analytics/XML
   hosts and the files that mention each host), `secrets` (high-confidence
   patterns emitted as redacted `preview` + `sha256` fingerprint, never raw

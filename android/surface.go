@@ -98,11 +98,12 @@ type DomainConfig struct {
 
 // NetworkSecurityConfig summarizes one res/xml network security config.
 type NetworkSecurityConfig struct {
-	File           string         `json:"file"`
-	BaseCleartext  *bool          `json:"base_cleartext,omitempty"`
-	TrustUserCerts bool           `json:"trust_user_certs,omitempty"`
-	Domains        []DomainConfig `json:"domains,omitempty"`
-	Pins           []string       `json:"pins,omitempty"`
+	File                string         `json:"file"`
+	BaseCleartext       *bool          `json:"base_cleartext,omitempty"`
+	TrustUserCerts      bool           `json:"trust_user_certs,omitempty"`
+	DebugTrustUserCerts bool           `json:"debug_trust_user_certs,omitempty"`
+	Domains             []DomainConfig `json:"domains,omitempty"`
+	Pins                []string       `json:"pins,omitempty"`
 }
 
 // HostRef is a host discovered in the package with the files that mention it.
@@ -510,6 +511,12 @@ func parseNetworkSecurityConfig(name string, data []byte) (NetworkSecurityConfig
 			}
 		case "domain-config":
 			checkDomainConfig(kid)
+		case "debug-overrides":
+			for _, dk := range kid.Kids {
+				if strings.EqualFold(dk.Tag, "trust-anchors") && trustAnchorsHasUserCerts(dk) {
+					nsc.DebugTrustUserCerts = true
+				}
+			}
 		}
 	}
 	walkXML(root, func(n *xmlNode) {

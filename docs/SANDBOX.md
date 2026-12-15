@@ -132,6 +132,14 @@ server endpoint; the worker has no direct route and no host subnet enters
   enforced by the egress proxy's ADB protocol filter and by the task broker; no
   other device serial on that ADB server is visible or reachable.
 
+When the panel process has both `ARTEX_ADB_ENDPOINTS` and `ARTEX_ADB_SERIAL`
+(the compose files pass both to the panel and runner), device-required coverage
+cells count toward coverage-mode completion instead of being skipped as
+static-only. Keep these variables consistent across the panel, runner and task
+environments. This is a configuration check, not a live reachability probe: if
+the configured device is unreachable, close the device cells with recorded
+outcomes or have an operator waive them.
+
 The worker and REA MCP images install a pinned platform-tools `adb` shim
 (`/usr/local/bin/adb`, Linux/amd64) and `artex-adb-broker`. On first use the
 shim starts the broker on worker loopback; the real adb client talks to

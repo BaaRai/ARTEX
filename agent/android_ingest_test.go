@@ -121,6 +121,18 @@ func TestAndroidFrontierHashForFact(t *testing.T) {
 	}
 }
 
+func TestAndroidNetworkConfigRiskyDebugOverrides(t *testing.T) {
+	if !androidNetworkConfigRisky([]android.NetworkSecurityConfig{{DebugTrustUserCerts: true}}, true) {
+		t.Fatal("debuggable app with debug-overrides user CA must be risky")
+	}
+	if androidNetworkConfigRisky([]android.NetworkSecurityConfig{{DebugTrustUserCerts: true}}, false) {
+		t.Fatal("non-debuggable app with only debug-overrides user CA must not be risky")
+	}
+	if !androidNetworkConfigRisky([]android.NetworkSecurityConfig{{TrustUserCerts: true}}, false) {
+		t.Fatal("base/domain user CA trust must be risky even when not debuggable")
+	}
+}
+
 func TestAndroidValidSHA256(t *testing.T) {
 	valid := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	if !androidValidSHA256(valid) || !androidValidSHA256(strings.ToUpper(valid)) {

@@ -682,4 +682,7 @@ func TestNetworkSecurityConfigTrustUserCerts(t *testing.T) {
 	if byFile["res/xml/nsc_system_only.xml"].TrustUserCerts {
 		t.Fatalf("expected TrustUserCerts=false when user CA is only in debug-overrides: %+v", byFile["res/xml/nsc_system_only.xml"])
 	}
+	if !byFile["res/xml/nsc_system_only.xml"].DebugTrustUserCerts {
+		t.Fatalf("expected DebugTrustUserCerts=true for debug-overrides user trust-anchor: %+v", byFile["res/xml/nsc_system_only.xml"])
+	}
 }

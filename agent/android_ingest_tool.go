@@ -65,12 +65,12 @@ func androidIntentFilterHasData(f android.IntentFilter) bool {
 	return false
 }
 
-func androidNetworkConfigRisky(configs []android.NetworkSecurityConfig) bool {
+func androidNetworkConfigRisky(configs []android.NetworkSecurityConfig, debuggable bool) bool {
 	for _, c := range configs {
 		if c.BaseCleartext != nil && *c.BaseCleartext {
 			return true
 		}
-		if c.TrustUserCerts {
+		if c.TrustUserCerts || (debuggable && c.DebugTrustUserCerts) {
 			return true
 		}
 		for _, d := range c.Domains {
@@ -103,10 +103,11 @@ func androidSurfaceCells(s *android.Surface, pkg string, appAssetID int64, calle
 		cells = append(cells, c)
 	}
 
-	riskyConfig := (s.App.Debuggable != nil && *s.App.Debuggable) ||
+	debuggable := s.App.Debuggable != nil && *s.App.Debuggable
+	riskyConfig := debuggable ||
 		(s.App.AllowBackup != nil && *s.App.AllowBackup) ||
 		(s.App.UsesCleartext != nil && *s.App.UsesCleartext) ||
-		androidNetworkConfigRisky(s.NetworkSecurity)
+		androidNetworkConfigRisky(s.NetworkSecurity, debuggable)
 	if riskyConfig && !full() {
 		add(db.AndroidFrontierCell{
 			Surface:        "android:" + pkg,
@@ -510,7 +511,9 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	// If the APK was already ingested under an older frontier schema (e.g.
 	// pre-upgrade fact with fewer candidate cells or missing frontier_hash),
 	// reconcile only the missing frontier/ledger rows while preserving all
-	// existing verdicts, assets, and host intel facts.
+	// existing verdicts, assets, and host intel facts. Cells from an older
+	// generator that are no longer candidates are left for operator waiver
+	// rather than deleted here, so recorded verdicts are never discarded.
 	if findErr == nil && matched && coverageMode && declared && len(candidateCells) > 0 &&
 		prior.AppAssetID > 0 && prior.FrontierSeeded != nil && *prior.FrontierSeeded {
 		cells := candidateCells
