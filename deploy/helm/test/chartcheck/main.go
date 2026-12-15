@@ -1191,17 +1191,21 @@ func (c *checker) fields(reqs []recorded) {
 // rendered checks the chart's own NetworkPolicies, Role and ServiceAccounts.
 func (c *checker) rendered(docs []doc, reqs []recorded) {
 	env := runnerEnv(docs, c.ns)
-	var protected []netip.Prefix // cluster and API server CIDRs, metadata, and NAT64 forms
-	for _, s := range append(strings.Split(env["ARTEX_KUBE_CLUSTER_CIDRS"], ","),
-		"169.254.0.0/16", "100.100.100.200/32", "168.63.129.16/32", "fe80::/10", "fd00:ec2::254/128", "fd00:ec2::23/128", "fd20:ce::254/128") {
-		p := netip.MustParsePrefix(s).Masked()
-		protected = append(protected, p)
-		if p.Addr().Is4() {
-			a, v := netip.MustParseAddr("64:ff9b::").As16(), p.Addr().As4()
-			copy(a[12:], v[:])
-			protected = append(protected, netip.PrefixFrom(netip.AddrFrom16(a), 96+p.Bits()))
+	withNAT64 := func(cidrs []string) (out []netip.Prefix) { // each range, and the NAT64 form of an IPv4 one
+		for _, s := range cidrs {
+			p := netip.MustParsePrefix(s).Masked()
+			out = append(out, p)
+			if p.Addr().Is4() {
+				a, v := netip.MustParseAddr("64:ff9b::").As16(), p.Addr().As4()
+				copy(a[12:], v[:])
+				out = append(out, netip.PrefixFrom(netip.AddrFrom16(a), 96+p.Bits()))
+			}
 		}
+		return out
 	}
+	// cluster and API server CIDRs, metadata, and NAT64 forms
+	protected := withNAT64(append(strings.Split(env["ARTEX_KUBE_CLUSTER_CIDRS"], ","),
+		"169.254.0.0/16", "100.100.100.200/32", "168.63.129.16/32", "fe80::/10", "fd00:ec2::254/128", "fd00:ec2::23/128", "fd20:ce::254/128"))
 	inside := func(p, in netip.Prefix) bool { return in.Bits() <= p.Bits() && in.Contains(p.Addr()) }
 	ports := func(ps []netv1.NetworkPolicyPort) string {
 		var out []string
@@ -1503,8 +1507,7 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 
 	// jepa.weights: the policy of the download Job selects its pods and no
 	// workload of the release, the sidecar included, and admits nothing in.
-	// Out: the DNS pods, and TCP 443 on address blocks that except each
-	// protected range.
+	// Out: the DNS pods, and TCP 443 on public addresses only.
 	fp := find[netv1.NetworkPolicy](docs, "NetworkPolicy", "-jepa-fetch")
 	if fp == nil || fetch == nil {
 		return
@@ -1521,6 +1524,24 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 		}
 	}
 	c.result(ok, "rendered: the weights download policy selects the Job's pods only, under the release default-deny, and admits nothing in", "")
+	// Unlike the panel's, its blocks leave no private address open. Besides
+	// the protected ranges they except what the internet rule of a task's
+	// egress proxy excepts (the backend's own list, sandbox.proxyDeniedCIDRs
+	// included), the private, shared and loopback ranges named here whatever
+	// that list becomes, the unique local IPv6 addresses, the NAT64 form of
+	// each IPv4 range, and the whole local-use NAT64 prefix, where a private
+	// address may stand under a form the chart does not know.
+	private := []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "::1/128", "fc00::/7", "64:ff9b:1::/48"}
+	for _, r := range c.object("networkpolicies", created(reqs, "task-none", "networkpolicies", "egress-proxy")).(*netv1.NetworkPolicy).Spec.Egress {
+		for _, p := range r.To {
+			if p.IPBlock != nil && p.IPBlock.CIDR == "0.0.0.0/0" {
+				private = append(private, p.IPBlock.Except...)
+			}
+		}
+	}
+	closed := append(slices.Clone(protected), withNAT64(private)...)
+	// A public IPv4 address, a public IPv6 one, and the first through NAT64.
+	reach := map[string]bool{"8.8.8.8/32": false, "2001:4860:4860::8888/128": false, "64:ff9b::808:808/128": false}
 	got, open = nil, nil
 	blocks := 0
 	for _, r := range fp.Spec.Egress {
@@ -1531,13 +1552,29 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 		blocks++
 		for _, p := range r.To {
 			b := netip.MustParsePrefix(p.IPBlock.CIDR)
-			for _, n := range protected {
-				if inside(b, n) || inside(n, b) && !slices.ContainsFunc(p.IPBlock.Except, func(e string) bool { return inside(n, netip.MustParsePrefix(e)) }) {
+			excepted := func(n netip.Prefix) bool {
+				return slices.ContainsFunc(p.IPBlock.Except, func(e string) bool { return inside(n, netip.MustParsePrefix(e)) })
+			}
+			for _, n := range closed {
+				if inside(b, n) || inside(n, b) && !excepted(n) {
 					open = append(open, b.String()+" opens "+n.String())
+				}
+			}
+			for a := range reach {
+				if n := netip.MustParsePrefix(a); inside(n, b) && !excepted(n) {
+					reach[a] = true
 				}
 			}
 		}
 	}
 	c.result(blocks == 1 && slices.Equal(got, []string{rule(ports(dns.Ports), dns.To)}) && len(open) == 0,
-		"rendered: the weights download reaches only DNS, and TCP 443 on no metadata, cluster or API server address, nor their NAT64 forms", strings.Join(append(got, open...), "; "))
+		"rendered: the weights download reaches only DNS, and TCP 443 on no private, loopback, metadata, cluster or API server address, nor their NAT64 forms", strings.Join(append(got, open...), "; "))
+	var missed []string
+	for a, ok := range reach {
+		if !ok {
+			missed = append(missed, a)
+		}
+	}
+	slices.Sort(missed)
+	c.result(len(missed) == 0, "rendered: the weights download still reaches public IPv4 and IPv6 addresses on TCP 443, and public IPv4 through NAT64", strings.Join(missed, ", "))
 }

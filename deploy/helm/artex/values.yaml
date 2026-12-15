@@ -131,9 +131,10 @@ jepa:
   # most 512 MiB) and installs it on the checkpoint volume only once its
   # SHA-256 is sha256; the sidecar waits for the file before it starts. The
   # Job runs in a pod of its own, with its own NetworkPolicy (DNS and TCP 443
-  # on public addresses): the sidecar still reaches nothing. A checkpoint
-  # that is already on the volume is kept. The URL shows in the Job: no
-  # signed or secret URL.
+  # on public addresses only: no private, cluster or metadata address, so a
+  # checkpoint on a private address is out of its reach): the sidecar still
+  # reaches nothing. A checkpoint that is already on the volume is kept. The
+  # URL shows in the Job: no signed or secret URL.
   weights:
     url: ""
     sha256: ""

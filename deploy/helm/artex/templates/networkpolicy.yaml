@@ -112,10 +112,13 @@ spec:
           port: 8790
 {{- if include "artex.jepaWeights" . }}
 ---
-# The Job that downloads jepa.weights: cluster DNS, then TCP 443 on the address
-# blocks of the panel's policy below (no metadata endpoint, no cluster or API
-# server address). Nothing reaches it. It selects the pods of that Job only:
-# the sidecar's policy above still gives the sidecar no egress.
+# The Job that downloads jepa.weights: cluster DNS, then TCP 443 on public
+# addresses only. Its address blocks are not the panel's below: they also
+# except every private, shared, loopback and reserved range with its NAT64
+# form, the unique local IPv6 addresses and the local-use NAT64 prefix,
+# besides the metadata endpoints and the cluster and API server addresses.
+# Nothing reaches it. It selects the pods of that Job only: the sidecar's
+# policy above still gives the sidecar no egress.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -133,7 +136,7 @@ spec:
         - protocol: TCP
           port: 443
       to:
-        {{- include "artex.publicBlocks" . | nindent 8 }}
+        {{- include "artex.jepaFetchBlocks" . | nindent 8 }}
 {{- end }}
 {{- end }}
 ---
