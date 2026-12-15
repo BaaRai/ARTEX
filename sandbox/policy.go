@@ -860,7 +860,11 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 	// pinned dialing exists to remove). CONNECT authority and SOCKS5 ATYP
 	// therefore carry addr; inner TLS/HTTP semantics (SNI, Host) are
 	// end-to-end and unaffected.
-	if p.Upstream != nil {
+	// ADB endpoints skip the upstream: they are an operator configuration for
+	// LOCAL devices (explicitly allow-listed, protocol-restricted to the ADB
+	// legs), and a corporate proxy can neither route nor meaningfully audit
+	// private device addresses, so the carved-out flow stays a direct dial.
+	if p.Upstream != nil && !p.IsADBEndpoint(addr, port) {
 		conn, err := dialUpstream(ctx, p, addr.String(), port)
 		if err != nil {
 			// An upstream refusal is the UPSTREAM's decision, not ARTEX's:
