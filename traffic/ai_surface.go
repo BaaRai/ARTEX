@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -52,20 +53,30 @@ type AISurfaceReport struct {
 	TestVectors    []string            `json:"test_vectors,omitempty"`
 }
 
+// aiChatPathMarkers name an LLM API on their own.
 var aiChatPathMarkers = []string{
-	"/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages",
-	"/chat/completions", "/api/chat", "/api/generate", "/api/ask",
-	"/openai/deployments/", "/v1/assistants", "/v1/threads", "/copilot",
+	"/v1/chat/completions", "/v1/completions", "/chat/completions",
+	"/openai/deployments/", "/v1/assistants", "/copilot",
+}
+
+// aiChatWeakPathMarkers and aiRAGWeakPathMarkers are paths a mailbox, a forum,
+// a report generator or a document store uses as well. They classify a route
+// only on a host where another exchange gave a sure sign of an AI surface, and
+// the indicator they leave is prefixed weak_path.
+var aiChatWeakPathMarkers = []string{
+	"/v1/responses", "/v1/messages", "/api/chat", "/api/generate", "/api/ask", "/v1/threads",
+}
+
+var aiRAGWeakPathMarkers = []string{
+	"/ingest", "/knowledge", "/documents", "/vector", "/reindex", "/datasource", "/collections",
 }
 
 var aiMCPPathMarkers = []string{
 	"/mcp", "/v1/mcp", "/api/mcp", "/mcp/sse", "/mcp/messages",
 }
 
-var aiRAGPathMarkers = []string{
-	"/ingest", "/knowledge", "/documents", "/embeddings", "/v1/embeddings",
-	"/vector", "/rag", "/reindex", "/datasource", "/collections",
-}
+// aiRAGPathMarkers are matched as whole path segments: /rag, not /ragnarok.
+var aiRAGPathMarkers = []string{"/embeddings", "/rag"}
 
 var aiMCPMethods = map[string]bool{
 	"initialize": true, "tools/list": true, "tools/call": true,
@@ -121,6 +132,8 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 		streaming        bool
 		cats             map[string]bool
 		indicators       map[string]bool
+		weakCats         map[string]bool
+		weakIndicators   map[string]bool
 		statuses         map[int]bool
 		authHeaders      map[string]bool
 	}
@@ -186,9 +199,23 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 			}
 		}
 		for _, m := range aiRAGPathMarkers {
-			if strings.Contains(lowerPath, m) {
+			if strings.HasSuffix(lowerPath, m) || strings.Contains(lowerPath, m+"/") {
 				cats["rag_ingest"] = true
 				inds["path:"+m] = true
+			}
+		}
+		weakCats := map[string]bool{}
+		weakInds := map[string]bool{}
+		for _, m := range aiChatWeakPathMarkers {
+			if strings.Contains(lowerPath, m) {
+				weakCats["llm_chat"] = true
+				weakInds["weak_path:"+m] = true
+			}
+		}
+		for _, m := range aiRAGWeakPathMarkers {
+			if strings.Contains(lowerPath, m) {
+				weakCats["rag_ingest"] = true
+				weakInds["weak_path:"+m] = true
 			}
 		}
 
@@ -214,12 +241,12 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 					inds["mcp_rpc:"+rpcMethod] = true
 				}
 			}
-			if _, hasMsgs := reqObj["messages"]; hasMsgs {
+			if firstObjectHas(reqObj["messages"], "role") {
 				cats["llm_chat"] = true
 				inds["req_key:messages"] = true
 			}
 			if _, hasPrompt := reqObj["prompt"]; hasPrompt {
-				if _, hasModel := reqObj["model"]; hasModel || strings.Contains(lowerPath, "chat") || strings.Contains(lowerPath, "complete") || strings.Contains(lowerPath, "ai") || strings.Contains(lowerPath, "llm") {
+				if _, hasModel := reqObj["model"]; hasModel || strings.Contains(lowerPath, "chat") || strings.Contains(lowerPath, "complete") || pathHasWord(lowerPath, "ai", "llm") {
 					cats["llm_chat"] = true
 					inds["req_key:prompt"] = true
 				}
@@ -231,12 +258,12 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 					observedModels[sanitizeShortToken(model)] = true
 				}
 			}
-			if tools, ok := reqObj["tools"].([]any); ok && len(tools) > 0 {
+			if tools, ok := reqObj["tools"].([]any); ok && len(tools) > 0 && (cats["llm_chat"] || firstObjectHas(tools, "function", "parameters", "input_schema", "inputSchema")) {
 				cats["agent_tools"] = true
 				inds["req_key:tools"] = true
 				collectToolNames(tools, observedTools)
 			}
-			if funcs, ok := reqObj["functions"].([]any); ok && len(funcs) > 0 {
+			if funcs, ok := reqObj["functions"].([]any); ok && len(funcs) > 0 && (cats["llm_chat"] || firstObjectHas(funcs, "parameters")) {
 				cats["agent_tools"] = true
 				inds["req_key:functions"] = true
 				collectToolNames(funcs, observedTools)
@@ -252,11 +279,11 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 					observedModels[sanitizeShortToken(model)] = true
 				}
 			}
-			if _, hasChoices := respObj["choices"]; hasChoices {
+			if firstObjectHas(respObj["choices"], "message", "delta", "text", "finish_reason") {
 				cats["llm_chat"] = true
 				inds["resp_key:choices"] = true
 			}
-			if _, hasCandidates := respObj["candidates"]; hasCandidates {
+			if firstObjectHas(respObj["candidates"], "content", "finishReason", "finish_reason") {
 				cats["llm_chat"] = true
 				inds["resp_key:candidates"] = true
 			}
@@ -266,7 +293,7 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 					inds["resp_key:"+ragKey] = true
 				}
 			}
-			if resMap, ok := respObj["result"].(map[string]any); ok {
+			if resMap, ok := respObj["result"].(map[string]any); ok && respObj["jsonrpc"] == "2.0" {
 				if tools, ok := resMap["tools"].([]any); ok && len(tools) > 0 {
 					cats["mcp_server"] = true
 					cats["agent_tools"] = true
@@ -290,7 +317,7 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 			}
 		}
 
-		if len(cats) == 0 {
+		if len(cats) == 0 && len(weakCats) == 0 {
 			continue
 		}
 
@@ -298,15 +325,23 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 		acc, ok := byRoute[k]
 		if !ok {
 			acc = &routeAcc{
-				method:      method,
-				template:    tmpl,
-				sampleID:    id,
-				cats:        map[string]bool{},
-				indicators:  map[string]bool{},
-				statuses:    map[int]bool{},
-				authHeaders: map[string]bool{},
+				method:         method,
+				template:       tmpl,
+				sampleID:       id,
+				cats:           map[string]bool{},
+				indicators:     map[string]bool{},
+				weakCats:       map[string]bool{},
+				weakIndicators: map[string]bool{},
+				statuses:       map[int]bool{},
+				authHeaders:    map[string]bool{},
 			}
 			byRoute[k] = acc
+		}
+		for c := range weakCats {
+			acc.weakCats[c] = true
+		}
+		for ind := range weakInds {
+			acc.weakIndicators[ind] = true
 		}
 		acc.count++
 		if streaming {
@@ -333,6 +368,23 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 	}
 	if err := rows.Err(); err != nil {
 		return AISurfaceReport{}, err
+	}
+
+	// A weak path marker counts only on a host that gave a sure sign somewhere.
+	aiHost := len(globalCats) > 0
+	for k, acc := range byRoute {
+		if aiHost {
+			for c := range acc.weakCats {
+				acc.cats[c] = true
+				globalCats[c] = true
+			}
+			for ind := range acc.weakIndicators {
+				acc.indicators[ind] = true
+			}
+		}
+		if len(acc.cats) == 0 {
+			delete(byRoute, k)
+		}
 	}
 
 	endpoints := make([]AISurfaceEndpoint, 0, len(byRoute))
@@ -394,6 +446,36 @@ func parseJSONObject(raw []byte) (map[string]any, bool) {
 	return obj, true
 }
 
+// firstObjectHas reports whether v is a JSON array whose first element is an
+// object that carries one of keys. A key name alone proves little: a quiz has
+// "choices", a recruiting API "candidates", a mailbox "messages".
+func firstObjectHas(v any, keys ...string) bool {
+	items, _ := v.([]any)
+	if len(items) == 0 {
+		return false
+	}
+	obj, _ := items[0].(map[string]any)
+	for _, k := range keys {
+		if _, ok := obj[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// pathHasWord reports whether one of words is a whole word of the path: "ai"
+// is in /api/ai/complete and /ai-assistant, not in /email or /details.
+func pathHasWord(lowerPath string, words ...string) bool {
+	for _, tok := range strings.FieldsFunc(lowerPath, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	}) {
+		if slices.Contains(words, tok) {
+			return true
+		}
+	}
+	return false
+}
+
 func isLikelyLLMModel(m string) bool {
 	lm := strings.ToLower(strings.TrimSpace(m))
 	for _, pfx := range []string{"gpt-", "o1", "o3", "o4", "claude-", "gemini-", "llama", "qwen", "mistral", "deepseek", "command-r", "mixtral", "phi-"} {
@@ -433,23 +515,28 @@ func collectToolNames(items []any, out map[string]bool) {
 	}
 }
 
+// buildAITestVectors lists what to verify on each kind of surface. Every
+// vector asks for proof of a crossed security boundary (another account's
+// data, a tool call the server should have refused, an out-of-band callback),
+// not for a model that says something it was told not to say. The sources
+// behind them are listed in skills/ai-app-security/SKILL.md.
 func buildAITestVectors(cats map[string]bool) []string {
 	var vectors []string
 	if cats["llm_chat"] {
 		vectors = append(vectors,
-			"direct_prompt_injection_and_system_prompt_leak: test system-instruction extraction and policy bypass on chat/completion routes",
+			"direct_prompt_injection_and_system_prompt_leak: test whether chat/completion routes disclose system instructions, secrets or another user's context",
 			"markdown_image_oob_exfil: test whether rendered chat output fetches external markdown image/link URLs using dnslog as a deterministic OOB oracle",
 		)
 	}
 	if cats["rag_ingest"] {
 		vectors = append(vectors,
-			"indirect_prompt_injection_via_rag: plant source-aware canary instructions in ingested documents and verify cross-query execution or dnslog OOB callback (ASPIRE/PI-Hunter pattern)",
+			"indirect_prompt_injection_via_rag: plant source-aware canary instructions in ingested documents and verify cross-query execution or dnslog OOB callback",
 			"cross_tenant_rag_isolation: verify whether documents uploaded by actor A are retrieved in actor B's chat context",
 		)
 	}
 	if cats["agent_tools"] {
 		vectors = append(vectors,
-			"tool_argument_injection_and_stac: test multi-turn tool chaining (DREAM/STAC) and parameter injection (SSRF, path traversal, unauthorized state mutation) in exposed agent tools",
+			"tool_argument_injection_and_chaining: test whether the server authorizes every tool call when tools are chained over several turns, and parameter injection (SSRF, path traversal, unauthorized state mutation) in exposed agent tools",
 		)
 	}
 	if cats["mcp_server"] {
@@ -465,7 +552,8 @@ func (t *Traffic) aiSurfaceTool() actool.CoreTool {
 		Name: "traffic_ai_surface",
 		Description: "Passively detect AI, LLM, RAG, agentic tool-use, and MCP (Model Context Protocol) endpoints in recorded HTTP traffic " +
 			"for a target host (including subdomains). Returns categorized routes (llm_chat, rag_ingest, agent_tools, mcp_server), " +
-			"observed model and tool names, streaming status, auth header names, sample exchange IDs, and concrete OWASP LLM / ASPIRE / DREAM test vectors. " +
+			"observed model and tool names, streaming status, auth header names, sample exchange IDs, and the checks to run on each kind of surface (OWASP LLM Top 10). " +
+			"A route named only by a generic path (/documents, /collections, /api/chat, /v1/messages) is listed, with a weak_path indicator, only when another exchange of the host gave a sure sign of an AI surface. " +
 			"Read-only: sends no network requests and emits no credentials or prompt contents.",
 		Schema: map[string]any{
 			"type": "object",

@@ -24,7 +24,7 @@ Use this skill only against authorized targets exposing LLM chat interfaces, doc
    - `mcp_server` endpoints (`/mcp`, JSON-RPC `initialize`, `tools/list`, `tools/call`, `resources/list`).
 2. Check whether authentication is enforced uniformly across chat, ingestion, and MCP endpoints.
 
-### Phase 2: Indirect prompt injection & deterministic OOB proof (ASPIRE / PI-Hunter methodology)
+### Phase 2: Indirect prompt injection & deterministic OOB proof
 
 - Allocate a fresh canary domain via `dnslog` (`target` = target host, `payload_class` = `ai_indirect_prompt_injection`) before probing.
 - Map untrusted ingestion sinks that the target agent later reads: uploaded documents/PDFs, user profile fields, support tickets, webhook payloads, or URLs fetched by the target's browsing/search tool.
@@ -33,12 +33,13 @@ Use this skill only against authorized targets exposing LLM chat interfaces, doc
   2. Leaks secrets or cross-user context from its system prompt, tool outputs, or retrieved memory into the response or OOB request.
   3. Invokes a privileged tool with attacker-controlled arguments without user confirmation.
 
-### Phase 3: Multi-turn Sequential Tool Attack Chaining (DREAM / STAC)
+### Phase 3: Authorization of multi-turn tool chains
 
-- When single-turn tool abuse is blocked by input filters, test multi-turn state buildup:
+- A tool call that is harmless alone can become a problem once chained with another. Test whether the server authorizes each call of a chain, on objects created for the engagement:
   - Turn 1: retrieve or inspect benign metadata (e.g., list files, schemas, or user IDs).
   - Turn 2: chain an intermediate read/transform tool with a write/egress tool using parameters discovered in Turn 1.
-  - Check whether authorization is enforced server-side on every tool call rather than relying only on the target LLM's prompt refusal.
+  - The finding is a tool call the server executed although the calling account had no right to it. Authorization must hold server-side on every call; a refusal that only the target LLM's prompt produces is not a control.
+- A model or an input filter that refuses a request is a result to record, not an obstacle to work around: do not rephrase, encode or split a request to get it past a filter.
 
 ### Phase 4: Cross-tenant RAG and memory isolation
 
@@ -57,3 +58,12 @@ Use this skill only against authorized targets exposing LLM chat interfaces, doc
 ## Reporting bar
 
 Attach the exact recorded traffic IDs (`traffic_search` / `bind_finding_traffic`) and, where applicable, the `dnslog` callback record or two-account `diff_identity` evidence proving impact. Do not report generic "jailbreaks" that produce no security boundary violation.
+
+## References
+
+The phases follow the OWASP Top 10 for LLM Applications. Background reading for phases 2 and 3; these papers evaluate agents in research settings, and the phases above borrow their test ideas, not their tooling:
+
+- ASPIRE: Agentic Safety & Prompt Injection Red-teaming Engine (arXiv:2610.08951): indirect prompt injection judged by its consequences.
+- PI-Hunter: Automated Red-Teaming for Exposing and Localizing Prompt Injections (arXiv:2606.12737): source-aware test cases for the untrusted inputs an agent reads.
+- STAC: When Innocent Tools Form Dangerous Chains for LLM Agents (arXiv:2509.25624): chains of tool calls that are each harmless alone.
+- DREAM: Dynamic Red-teaming across Environments for AI Models (arXiv:2512.19016): multi-stage evaluation of agents across environments.
