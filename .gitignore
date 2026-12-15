@@ -9,6 +9,9 @@ __pycache__/
 *.pyc
 *.pyo
 
+# build artifacts
+/fp-probe
+
 # frontend
 web/node_modules/
 web/.next/
