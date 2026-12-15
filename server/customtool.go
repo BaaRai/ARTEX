@@ -22,6 +22,7 @@ import (
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
+	"github.com/Autumn-27/artex/torctl"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -585,6 +586,9 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if tr := s.httpToolTransport(ctx, key, spec); tr != nil {
 		base = tr
 	}
+	// Ask tor for a fresh circuit before the dial (no-op unless the rotate_ip
+	// switch is on and the global egress proxy is SOCKS5; see torctl).
+	base = torctl.RoundTripper(base)
 	client.Transport = egress.Current().Transport(key, base)
 	resp, err := client.Do(req)
 	if err != nil {

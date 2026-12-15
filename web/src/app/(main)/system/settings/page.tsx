@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { CpuIcon, FlaskConicalIcon, KeyboardIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
+import { CpuIcon, FlaskConicalIcon, KeyboardIcon, RadioTowerIcon, RotateCwIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -10,11 +10,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
-import type { Settings } from "@/lib/types";
+import type { Settings, RotateCampaignStatus } from "@/lib/types";
 
 import { NoiseProfileCard } from "./noise-profile-card";
 
@@ -46,6 +48,15 @@ export default function SystemSettingsPage() {
   const [savingProxy, setSavingProxy] = React.useState(false);
   const [globalProxyInput, setGlobalProxyInput] = React.useState("");
   const [savingGlobalProxy, setSavingGlobalProxy] = React.useState(false);
+  // IP rotation via the Tor control port (NEWNYM per request); off by default.
+  const [rotateIp, setRotateIp] = React.useState(false);
+  const [savingRotateIp, setSavingRotateIp] = React.useState(false);
+  // Rotation campaign: hammers a URL list while the Tor circuit rotates each iteration.
+  const [campaign, setCampaign] = React.useState<RotateCampaignStatus | null>(null);
+  const [campaignUrls, setCampaignUrls] = React.useState("");
+  const [campaignIterations, setCampaignIterations] = React.useState("3");
+  const [campaignCheckIp, setCampaignCheckIp] = React.useState(true);
+  const [campaignBusy, setCampaignBusy] = React.useState(false);
   const [testing, setTesting] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
@@ -71,6 +82,7 @@ export default function SystemSettingsPage() {
     setKeenableKeySet(!!s.keenable_key_set);
     setProxyInput(s.web_search_proxy ?? "");
     setGlobalProxyInput(s.global_proxy ?? "");
+    setRotateIp(!!s.rotate_ip);
     setPyInterp(s.python_interpreter ?? "");
     setWorkers(String(s.workers ?? 3));
     setInjectPlanner(s.constraints_inject_planner !== false);
@@ -121,7 +133,65 @@ export default function SystemSettingsPage() {
       .then(apply)
       .catch(() => undefined)
       .finally(() => setLoaded(true));
+    // Surface a campaign still running from a previous page visit.
+    api
+      .rotateCampaign()
+      .then(setCampaign)
+      .catch(() => undefined);
   }, [apply]);
+
+  // Polls while a campaign is running so the iteration/exit-IP table stays live.
+  React.useEffect(() => {
+    if (!campaign?.running) return;
+    const id = window.setInterval(() => {
+      api
+        .rotateCampaign()
+        .then(setCampaign)
+        .catch(() => undefined);
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [campaign?.running]);
+
+  const toggleRotateIp = (v: boolean) => {
+    setRotateIp(v); // optimistic
+    setSavingRotateIp(true);
+    api
+      .setSettings({ rotate_ip: v })
+      .then(apply)
+      .catch(() => setRotateIp(!v)) // revert on failure
+      .finally(() => setSavingRotateIp(false));
+  };
+
+  const startCampaign = () => {
+    const urls = campaignUrls
+      .split("\n")
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (urls.length === 0) {
+      toast.error(t("Add at least one URL"));
+      return;
+    }
+    const iterations = Number(campaignIterations);
+    if (!Number.isInteger(iterations) || iterations < 0) {
+      toast.error(t("Iterations must be an integer >= 0 (0 = until stopped)"));
+      return;
+    }
+    setCampaignBusy(true);
+    api
+      .startRotateCampaign({ urls, iterations, check_ip: campaignCheckIp })
+      .then(setCampaign)
+      .catch((e) => toast.error(t("Failed to start the campaign: {error}", { error: (e as Error).message })))
+      .finally(() => setCampaignBusy(false));
+  };
+
+  const stopCampaign = () => {
+    setCampaignBusy(true);
+    api
+      .stopRotateCampaign()
+      .then(setCampaign)
+      .catch((e) => toast.error(t("Failed to stop the campaign: {error}", { error: (e as Error).message })))
+      .finally(() => setCampaignBusy(false));
+  };
 
   const toggleTraffic = (v: boolean) => {
     setTrafficCapture(v); // optimistic
@@ -415,6 +485,126 @@ export default function SystemSettingsPage() {
                 ? t("Configured · all target traffic egresses through this proxy")
                 : t("Not configured · target traffic egresses directly")}
             </p>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <RotateCwIcon className="size-4" />
+              {t("IP rotation")}
+            </CardTitle>
+            <CardDescription>
+              {rich(
+                t(
+                  "With a <b>SOCKS5</b> <b>global proxy</b> (e.g. <code>socks5://tor:1080</code>), each request asks the Tor control port for a <b>NEWNYM</b> circuit and waits for the bootstrap to reach 100%, so consecutive calls leave from different exit IPs. No-op for http(s) proxies, or when the control port is unreachable (it falls back to the SOCKS5 dial).",
+                ),
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="rotate-ip" className="text-sm font-normal text-muted-foreground">
+                {rotateIp ? t("Rotate IP · On") : t("Rotate IP · Off")}
+              </Label>
+              <Switch
+                id="rotate-ip"
+                checked={rotateIp}
+                disabled={!loaded || savingRotateIp}
+                onCheckedChange={toggleRotateIp}
+              />
+            </div>
+
+            <Separator />
+
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="rotate-campaign-urls" className="text-sm font-normal text-muted-foreground">
+                {t("Campaign · target URLs (one per line, up to 20)")}
+              </Label>
+              <Textarea
+                id="rotate-campaign-urls"
+                rows={3}
+                placeholder={"https://example.com\nhttps://example.org"}
+                value={campaignUrls}
+                disabled={campaignBusy || campaign?.running}
+                onChange={(e) => setCampaignUrls(e.target.value)}
+              />
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2">
+                  <Label htmlFor="rotate-campaign-iters" className="text-sm font-normal text-muted-foreground whitespace-nowrap">
+                    {t("Iterations")}
+                  </Label>
+                  <Input
+                    id="rotate-campaign-iters"
+                    type="number"
+                    min={0}
+                    className="w-24"
+                    value={campaignIterations}
+                    disabled={campaignBusy || campaign?.running}
+                    onChange={(e) => setCampaignIterations(e.target.value)}
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <Label htmlFor="rotate-campaign-checkip" className="text-sm font-normal text-muted-foreground">
+                    {t("Check exit IP")}
+                  </Label>
+                  <Switch
+                    id="rotate-campaign-checkip"
+                    checked={campaignCheckIp}
+                    disabled={campaignBusy || campaign?.running}
+                    onCheckedChange={setCampaignCheckIp}
+                  />
+                </div>
+                {campaign?.running ? (
+                  <Button type="button" variant="outline" className="ml-auto" onClick={stopCampaign} disabled={campaignBusy}>
+                    {t("Stop")}
+                  </Button>
+                ) : (
+                  <Button type="button" className="ml-auto" onClick={startCampaign} disabled={campaignBusy || !loaded}>
+                    {t("Start campaign")}
+                  </Button>
+                )}
+              </div>
+              {campaign && campaign.results.length > 0 && (
+                <div className="border-border overflow-x-auto rounded-md border">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-muted-foreground border-b">
+                        <th className="px-2 py-1 text-left font-normal">#</th>
+                        <th className="px-2 py-1 text-left font-normal">{t("Exit IP")}</th>
+                        <th className="px-2 py-1 text-left font-normal">{t("Results")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {campaign.results.slice(0, 10).map((it) => (
+                        <tr key={it.n} className="border-b last:border-0">
+                          <td className="px-2 py-1">{it.n}</td>
+                          <td className="px-2 py-1 font-mono">{it.exit_ip ?? "—"}</td>
+                          <td className="px-2 py-1">
+                            {it.results.map((r) => `${r.url} → ${r.error ?? r.status} (${r.ms} ms)`).join(" · ")}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {campaign && campaign.results.length === 0 && (
+                <p className="text-muted-foreground text-xs">
+                  {campaign.running
+                    ? t("Running · iteration {n}/{max}", {
+                        n: campaign.iteration,
+                        max: campaign.max_iterations === 0 ? "∞" : campaign.max_iterations,
+                      })
+                    : campaign.iteration > 0
+                      ? t("Finished · {n} iterations · {ips} distinct exit IPs", {
+                          n: campaign.iteration,
+                          ips: campaign.exit_ips.length,
+                        })
+                      : t("No campaign run yet")}
+                </p>
+              )}
+            </div>
           </CardContent>
         </Card>
 

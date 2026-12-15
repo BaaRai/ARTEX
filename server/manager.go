@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,6 +25,7 @@ import (
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/torctl"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	actool "github.com/Autumn-27/norma/tool"
@@ -258,6 +261,7 @@ type Manager struct {
 	pg          *pgdb.DB
 	assets      *pgdb.AssetStore
 	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
+	socks       *traffic.SocksServer   // SOCKS5 listener for raw-socket tools (may be nil)
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 
@@ -291,6 +295,13 @@ type Manager struct {
 	// capture is on it becomes the MITM's upstream; when capture is off it is
 	// injected into agent bash env / WebFetch directly. See ProxyAddr.
 	globalProxy string
+	// rotateIP asks tor for a fresh circuit before every WebFetch / HTTP tool
+	// call (see torctl). Only meaningful when the global egress proxy is socks5:
+	// then the exit IP belongs to the tor container.
+	rotateIP bool
+	// torRot is the control-port client behind the rotate_ip hook; built in
+	// NewManager, never nil afterwards.
+	torRot *torctl.Rotator
 }
 
 // Settings keys the UI toggles at runtime.
@@ -307,8 +318,12 @@ const (
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
 	settingGlobalProxy = "global_proxy"
-	settingWorkers     = "workers"
-	settingLLMRecord   = "llm_record"
+	// settingRotateIP asks tor for a fresh circuit before every WebFetch / HTTP
+	// tool call (see torctl). Only meaningful when the global egress proxy is
+	// socks5 — then the exit IP belongs to the tor container.
+	settingRotateIP  = "rotate_ip"
+	settingWorkers   = "workers"
+	settingLLMRecord = "llm_record"
 	// LLM failover (round-robin). Off by default — when on, an agent on the "globally
 	// active profile" switches to the next profile automatically when the current one is
 	// unavailable (out of credit/dead key/rate limit/service error).
@@ -470,6 +485,48 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 				}
 			}()
 		}
+		// SOCKS5 listener for tools that don't honour HTTP_PROXY (nmap -sT and
+		// other raw-socket scanners): proxychains-ng points at it. The upstream
+		// mirrors ProxyAddr(): the recording proxy when capture is on, the
+		// global egress proxy otherwise, direct when neither is configured.
+		socksAddr := strings.TrimSpace(os.Getenv("ARTEX_SOCKS_ADDR"))
+		if socksAddr == "" {
+			host, _, addrErr := net.SplitHostPort(proxyAddr)
+			if addrErr != nil {
+				host = ""
+			}
+			socksAddr = net.JoinHostPort(host, "1080")
+		}
+		socks, socksErr := traffic.OpenSocks(socksAddr, func() *url.URL {
+			addr := m.ProxyAddr()
+			if addr == "" {
+				return nil
+			}
+			// ProxyAddr returns a scheme-ful URL when capture is on
+			// ("http://host:port"); only add one when it is a bare host:port.
+			if !strings.Contains(addr, "://") {
+				if host, port, splitErr := net.SplitHostPort(addr); splitErr == nil && host == "" {
+					addr = net.JoinHostPort("127.0.0.1", port)
+				}
+				addr = "http://" + addr
+			}
+			u, parseErr := url.Parse(addr)
+			if parseErr != nil {
+				return nil
+			}
+			return u
+		})
+		if socksErr != nil {
+			log.Printf("[socks5] disabled: %v", socksErr)
+		} else {
+			m.socks = socks
+			go func() {
+				log.Printf("[socks5] SOCKS5 listener on %s (proxychains-ng raw-socket tools route here)", socks.Addr())
+				if err := socks.Serve(); err != nil {
+					log.Printf("[socks5] stopped: %v", err)
+				}
+			}()
+		}
 	}
 	// Asset auto-completion engine (§5): HTTP probes routed through the recording
 	// proxy (via m.ProxyAddr, which honors the traffic-capture toggle).
@@ -506,6 +563,12 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			log.Printf("[proxy] global proxy %q invalid, ignored: %v", m.globalProxy, err)
 		}
 	}
+	// IP rotation: when the switch is on and the global egress proxy is a
+	// SOCKS5 proxy (the tor container), ask tor's control port for a fresh
+	// circuit before every WebFetch / HTTP tool call. See torctl.
+	m.rotateIP = pg.GetBool(settingRotateIP, false)
+	m.torRot = torctl.New()
+	torctl.SetHook(m.rotateHook)
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.
@@ -911,11 +974,60 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	return nil
 }
 
+// RotateIPEnabled reports whether every WebFetch / HTTP tool call should ask
+// tor for a fresh circuit first (see torctl).
+func (m *Manager) RotateIPEnabled() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.rotateIP
+}
+
+// SetRotateIP persists and applies the IP-rotation switch. The torctl hook
+// reads the flag on every call, so no agent rebuild is needed.
+func (m *Manager) SetRotateIP(on bool) error {
+	if err := m.pg.SetBool(settingRotateIP, on); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.rotateIP = on
+	m.mu.Unlock()
+	return nil
+}
+
+// rotateHook is the torctl hook: rotate before a request when the switch is on
+// and the global egress proxy is a SOCKS5 proxy — the only case where the exit
+// IP belongs to tor. The control address defaults to the proxy's host on the
+// conventional control port (9051); ARTEX_TOR_CONTROL overrides it wholesale.
+func (m *Manager) rotateHook(ctx context.Context) error {
+	m.mu.RLock()
+	on, proxy := m.rotateIP, m.globalProxy
+	m.mu.RUnlock()
+	if !on || proxy == "" {
+		return nil
+	}
+	u, err := url.Parse(proxy)
+	if err != nil || (u.Scheme != "socks5" && u.Scheme != "socks5h") {
+		return nil
+	}
+	addr := os.Getenv("ARTEX_TOR_CONTROL")
+	if addr == "" {
+		host := u.Hostname()
+		if host == "" {
+			return nil
+		}
+		addr = net.JoinHostPort(host, torctl.DefaultControlPort)
+	}
+	return m.torRot.Rotate(ctx, addr)
+}
+
 func (m *Manager) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.traffic != nil {
 		m.traffic.Close()
+	}
+	if m.socks != nil {
+		m.socks.Close()
 	}
 	return m.pg.Close()
 }

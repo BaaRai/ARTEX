@@ -12,6 +12,7 @@ import (
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/fingerprint"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/torctl"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -41,7 +42,7 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 	pinned := intercept.PinnedDialer("WebFetch", scoped)
 	dial := gatedProxyDial(pinned, proxy, gated)
 	webFetch := actool.NewWebFetch(actool.WebFetchConfig{
-		Transport:          fingerprint.RoundTripper(dial, loadCapPool(caCert), false),
+		Transport:          torctl.RoundTripper(fingerprint.RoundTripper(dial, loadCapPool(caCert), false)),
 		CheckRedirect:      intercept.RedirectCheck("WebFetch"),
 		DisableDirectRetry: gated})
 	return append(tools[:len(tools):len(tools)], governedFetch{webFetch})

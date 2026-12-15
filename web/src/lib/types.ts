@@ -991,6 +991,38 @@ export interface TrafficHost {
   count: number;
 }
 
+// ---- IP rotation campaign (server/rotate_campaign.go) ----
+export interface RotateCampaignUrlResult {
+  url: string;
+  status: number;
+  error?: string;
+  ms: number;
+}
+
+export interface RotateCampaignIteration {
+  n: number;
+  at: string; // RFC3339 UTC
+  exit_ip?: string; // absent when check_ip is off or the lookup failed
+  results: RotateCampaignUrlResult[];
+}
+
+export interface RotateCampaignStatus {
+  running: boolean;
+  iteration: number;
+  max_iterations: number;
+  urls: string[];
+  check_ip: boolean;
+  started_at: string;
+  exit_ips: string[]; // distinct exit IPs seen so far, most recent first
+  results: RotateCampaignIteration[]; // capped, most recent first
+}
+
+export interface RotateCampaignStart {
+  urls: string[];
+  iterations: number; // 0 = until stopped
+  check_ip: boolean;
+}
+
 // ---- App settings (runtime toggles) ----
 export interface Settings {
   traffic_capture: boolean;
@@ -1012,6 +1044,9 @@ export interface Settings {
   // Global egress proxy (http/https/socks5, may carry user:pass) that all target traffic goes
   // through. Acts as the MITM upstream when traffic capture is on; injected directly into the agent's bash/WebFetch when capture is off. Empty = direct.
   global_proxy?: string;
+  // When the global proxy is SOCKS5, ask the Tor control port for a NEWNYM circuit before each
+  // request, so consecutive calls leave from different exit IPs. No-op for http(s)/socks4.
+  rotate_ip?: boolean;
   python_interpreter?: string; // python interpreter path for custom script tools (empty = detect at runtime)
   workers?: number; // concurrent worker agent count (default 3); applies to tasks started afterwards
   // Task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the limit queue and start automatically when a slot frees up.

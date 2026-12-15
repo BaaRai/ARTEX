@@ -896,6 +896,11 @@ export const api = {
   // ---- app settings (runtime toggles) ----
   settings: () => get<Settings>(`/settings`),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
+  // ---- IP rotation campaign (requires a SOCKS5 global proxy; see rotate_campaign.go) ----
+  rotateCampaign: () => get<import("@/lib/types").RotateCampaignStatus>("/rotate/campaign"),
+  startRotateCampaign: (input: import("@/lib/types").RotateCampaignStart) =>
+    post<import("@/lib/types").RotateCampaignStatus>("/rotate/campaign", input),
+  stopRotateCampaign: () => post<import("@/lib/types").RotateCampaignStatus>("/rotate/campaign/stop", {}),
   noiseStatus: () => get<import("@/lib/types").NoiseStatus>(`/settings/noise`),
   // Run a real "test" search with the given (or saved) config to verify it works.
   testWebSearch: (patch: {

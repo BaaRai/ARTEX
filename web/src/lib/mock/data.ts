@@ -3338,6 +3338,7 @@ export const settings: Settings = {
   keenable_key_set: false,
   web_search_proxy: "",
   global_proxy: "",
+  rotate_ip: false,
   python_interpreter: "/usr/bin/python3",
   workers: 3,
   llm_pool_enabled: true,
