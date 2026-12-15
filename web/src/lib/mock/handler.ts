@@ -2699,6 +2699,32 @@ let ssrfVerificationURL = "";
 // Proxy pool (#545), in memory. Like the server, it never returns an address.
 type MockPoolEntry = import("@/lib/types").ProxyPoolEntry;
 const mockPool: MockPoolEntry[] = [];
+const mockPoolAddresses = new WeakMap<MockPoolEntry, string>();
+
+// Like the server's NormalizeProxyAddress: scheme and host in lower case and
+// the default port made explicit, so "http://h" and "http://h:80" are the same
+// address. Anything that does not parse is kept as typed.
+function mockNormalizeProxyAddress(raw: string): string {
+  const trimmed = raw.trim();
+  try {
+    const u = new URL(trimmed);
+    const scheme = u.protocol.slice(0, -1).toLowerCase();
+    const defaults: Record<string, string> = { http: "80", https: "443", socks5: "1080" };
+    if (!(scheme in defaults)) return trimmed;
+    const user = u.username ? `${u.username}${u.password ? `:${u.password}` : ""}@` : "";
+    const port = String(Number(u.port || defaults[scheme]));
+    return `${scheme}://${user}${u.hostname.toLowerCase()}:${port}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+// The handshake a reachability check reports, by scheme, as the server does.
+function mockHandshake(address: string): "tcp" | "tls" | "socks5" | "socks5_auth" {
+  if (address.startsWith("http://")) return "tcp";
+  if (address.startsWith("https://")) return "tls";
+  return address.includes("@") ? "socks5_auth" : "socks5";
+}
 let mockPoolNextID = 1;
 let mockGlobalProxySet = false;
 let mockCheckURLSet = false;
@@ -2746,6 +2772,7 @@ function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): un
       created_at: now,
       updated_at: now,
     };
+    mockPoolAddresses.set(e, mockNormalizeProxyAddress(String(b.address ?? "")));
     mockPool.push(e);
     return structuredClone(e);
   }
@@ -2756,8 +2783,17 @@ function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): un
     if (b.enabled === false && e.active) throw new Error("the active proxy pool entry cannot be disabled or deleted");
     if (typeof b.label === "string") e.label = b.label.trim();
     if (typeof b.enabled === "boolean") e.enabled = b.enabled;
+    const typed = typeof b.address === "string" ? b.address.trim() : "";
+    const address = typed === "" || typed.startsWith("__masked__") ? "" : mockNormalizeProxyAddress(typed);
+    const moved = address !== "" && address !== mockPoolAddresses.get(e);
+    if (moved) {
+      mockPoolAddresses.set(e, address);
+      e.egress_ip = null;
+      e.last_check_at = null;
+      e.last_check_ok = null;
+    }
     e.updated_at = now;
-    return structuredClone(typeof b.address === "string" && e.active ? { ...e, applied } : e);
+    return structuredClone(moved && e.active ? { ...e, applied } : e);
   }
   if (seg.length === 2 && m === "DELETE") {
     if (e.active) throw new Error("the active proxy pool entry cannot be disabled or deleted");
@@ -2771,9 +2807,14 @@ function mockProxyPool(m: string, seg: string[], b: Record<string, unknown>): un
     return structuredClone({ ...e, applied });
   }
   if (seg[2] === "check" && m === "POST") {
+    const egressIP = mockCheckURLSet ? "203.0.113.7" : null;
+    const check: NonNullable<MockPoolEntry["check"]> = egressIP
+      ? { ok: true, mode: "echo", egress_ip: egressIP, latency_ms: 85 }
+      : { ok: true, mode: "reachability", handshake: mockHandshake(mockPoolAddresses.get(e) ?? ""), latency_ms: 85 };
+    e.egress_ip = egressIP;
     e.last_check_at = now;
-    e.last_check_ok = true;
-    return structuredClone({ ...e, check: { ok: true, mode: "reachability", handshake: "socks5", latency_ms: 85 } });
+    e.last_check_ok = check.ok;
+    return structuredClone({ ...e, check });
   }
   throw new Error("mock: unsupported proxy pool route");
 }
