@@ -142,12 +142,30 @@ func (e *UpstreamRefused) Unwrap() error { return ErrEgressUpstream }
 // inflate every audit line.
 const upstreamDetailBytes = 256
 
+// upstreamPassword returns the configured upstream password, if any: the
+// refusal Summary must be scrubbed before it is bounded and before it is
+// embedded in the error the handler writes to the worker, so no sink ever
+// sees the raw credential.
+func upstreamPassword(u *url.URL) string {
+	if u != nil && u.User != nil {
+		if pw, ok := u.User.Password(); ok {
+			return pw
+		}
+	}
+	return ""
+}
+
 // briefUpstream flattens an upstream's status line and error-page body into
-// one bounded single-line summary.
-func briefUpstream(status, body string) string {
+// one bounded single-line summary. The password is replaced BEFORE the byte
+// bound is applied: truncating first can cut a credential mid-string and
+// leave an unscrubbed fragment behind.
+func briefUpstream(status, body, pw string) string {
 	s := strings.TrimSpace(status)
 	if t := strings.TrimSpace(body); t != "" {
 		s += " | " + t
+	}
+	if pw != "" {
+		s = strings.ReplaceAll(s, pw, "***")
 	}
 	s = strings.Map(func(r rune) rune {
 		switch {
@@ -254,7 +272,7 @@ func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host strin
 		// an operator needs in the audit; keep a bounded snippet inside the
 		// same header budget before closing.
 		snip, _ := io.ReadAll(io.LimitReader(hr, 512))
-		refused := &UpstreamRefused{Summary: briefUpstream(strings.TrimSpace(line), string(snip))}
+		refused := &UpstreamRefused{Summary: briefUpstream(strings.TrimSpace(line), string(snip), upstreamPassword(u))}
 		c.Close()
 		return nil, refused
 	}

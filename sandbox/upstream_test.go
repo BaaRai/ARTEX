@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -414,7 +415,12 @@ func TestUpstreamRefusedConnectAudit(t *testing.T) {
 				break
 			}
 		}
-		c.Write([]byte("HTTP/1.1 403 Forbidden\r\nContent-Length: 18\r\n\r\nblocked-by-policy\n"))
+		// Echo the supplied credential twice: once inside the 256-byte
+		// summary (reaches the worker's 502 body unscrubbed today) and
+		// once straddling the bound (a scrub after truncation leaves a
+		// fragment in the audit detail).
+		body := "blocked-by-policy " + "sup3rs3cret" + strings.Repeat("x", 174) + "sup3rs3cret" + strings.Repeat("y", 20)
+		c.Write([]byte("HTTP/1.1 403 Forbidden\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body))
 	}()
 	lg, path := newTempLogger(t)
 	p := newPolicyWithUpstream(t, "http://proxyuser:sup3rs3cret@"+addr, lg)
@@ -445,8 +451,14 @@ func TestUpstreamRefusedConnectAudit(t *testing.T) {
 	if !strings.Contains(detail, "403") || !strings.Contains(detail, "blocked-by-policy") {
 		t.Fatalf("detail %q must carry the status line and a body snippet", detail)
 	}
-	if strings.Contains(detail, "sup3rs3cret") || strings.Contains(detail, "proxyuser:sup3rs3cret") {
-		t.Fatalf("detail leaks upstream credentials: %q", detail)
+	if strings.Contains(detail, "sup3") {
+		t.Fatalf("detail leaks upstream credentials or a truncated fragment: %q", detail)
+	}
+	// The same Summary reaches the worker inside the error the handler
+	// writes into the 502 body: scrubbing at the audit sink alone is not
+	// enough; it must happen before the Summary is built at all.
+	if strings.Contains(err.Error(), "sup3") {
+		t.Fatalf("worker-visible refusal error leaks credentials: %q", err.Error())
 	}
 }
 

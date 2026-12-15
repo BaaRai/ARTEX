@@ -877,12 +877,11 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 			var refused *UpstreamRefused
 			if errors.As(err, &refused) {
 				decision = EgressDecisionUpstreamRefused
+				// Summary is already credential-scrubbed, control-stripped
+				// and bounded at construction (briefUpstream), so every
+				// sink — audit row and the handler's worker-visible error
+				// alike — sees the same cleaned text.
 				detail = refused.Summary
-				if p.Upstream.User != nil {
-					if pw, ok := p.Upstream.User.Password(); ok && pw != "" {
-						detail = strings.ReplaceAll(detail, pw, "***")
-					}
-				}
 			}
 			p.logDecisionDetail(host, port, addr.String(), protocol, decision, 0, detail)
 			return nil, fmt.Errorf("egress: %w to %s via upstream: %w", ErrEgressUpstream, net.JoinHostPort(addr.String(), strconv.Itoa(port)), err)
