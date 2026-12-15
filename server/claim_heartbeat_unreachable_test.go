@@ -38,7 +38,7 @@ func TestClaimHeartbeatCancelsWhenClaimCannotBeRenewed(t *testing.T) {
 
 		ctx, cancel := context.WithCancelCause(context.Background())
 		defer cancel(nil)
-		stop := startClaimHeartbeat(store, db.IntentClaimHeartbeatInterval, "work#1", 1, "token-1", cancel)
+		stop := startClaimHeartbeat(store, db.IntentClaimHeartbeatInterval, "work#1", 1, "token-1", time.Now(), cancel)
 		defer stop()
 
 		// Still running while the claim is valid.
@@ -104,7 +104,7 @@ func TestClaimHeartbeatCancelsWhenRenewalStalls(t *testing.T) {
 		ctx, cancel := context.WithCancelCause(context.Background())
 		defer cancel(nil)
 		interval := db.IntentClaimHeartbeatInterval
-		stop := startClaimHeartbeat(store, interval, "work#1", 1, "token-1", cancel)
+		stop := startClaimHeartbeat(store, interval, "work#1", 1, "token-1", time.Now(), cancel)
 		defer func() { close(release); stop() }()
 
 		// The first heartbeat is acknowledged, then the connection stalls.
@@ -124,6 +124,45 @@ func TestClaimHeartbeatCancelsWhenRenewalStalls(t *testing.T) {
 		synctest.Wait()
 		if ctx.Err() == nil {
 			t.Fatalf("run still going %v after its last acknowledged heartbeat (claim TTL %v) with the renewal stalled", db.IntentClaimTTL-time.Second, db.IntentClaimTTL)
+		}
+		if cause := context.Cause(ctx); !errors.Is(cause, agent.AbortWorkClaimLost) {
+			t.Fatalf("cancel cause = %v, want %v", cause, agent.AbortWorkClaimLost)
+		}
+	})
+}
+
+// The claim statement itself may block before it returns, while the database
+// has already stamped the claim. The lease is counted from before the claim was
+// sent, so a slow claim must not push the run's cancellation past the expiry.
+func TestClaimHeartbeatCountsLeaseFromBeforeSlowClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var attempts atomic.Int64
+		sqlDB := sql.OpenDB(unreachableConnector{&attempts})
+		defer sqlDB.Close()
+		store := (&db.DB{DB: sqlDB}).Exploration(1)
+
+		// The claim was sent here, then took 23s to return.
+		claimedAt := time.Now()
+		const claimDelay = 23 * time.Second
+		time.Sleep(claimDelay)
+
+		ctx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(nil)
+		stop := startClaimHeartbeat(store, db.IntentClaimHeartbeatInterval, "work#1", 1, "token-1", claimedAt, cancel)
+		defer stop()
+
+		// Still running while the claim is valid.
+		time.Sleep(db.IntentClaimTTL - 2*db.IntentClaimHeartbeatInterval - claimDelay)
+		synctest.Wait()
+		if ctx.Err() != nil {
+			t.Fatalf("run cancelled %v after the claim was sent, while the claim was still valid", db.IntentClaimTTL-2*db.IntentClaimHeartbeatInterval)
+		}
+
+		// Cancelled before the claim expires, counting from when it was sent.
+		time.Sleep(2*db.IntentClaimHeartbeatInterval - time.Second)
+		synctest.Wait()
+		if ctx.Err() == nil {
+			t.Fatalf("run still going %v after its claim was sent (claim TTL %v, claim took %v)", db.IntentClaimTTL-time.Second, db.IntentClaimTTL, claimDelay)
 		}
 		if cause := context.Cause(ctx); !errors.Is(cause, agent.AbortWorkClaimLost) {
 			t.Fatalf("cancel cause = %v, want %v", cause, agent.AbortWorkClaimLost)
