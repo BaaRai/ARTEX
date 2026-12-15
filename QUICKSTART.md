@@ -1,150 +1,255 @@
-# ARTEX quick start
+# ARTEX quick start — testfire.net example
 
-The short path from a fresh stack to a scoped task with bbot recon. For the
-topology and service URLs see [Architecture.md](Architecture.md); for the full
-install reference see [INSTALL.md](INSTALL.md).
+This walks through a real first task end to end using **`http://testfire.net/`**
+(Altoro Mutual, a deliberately vulnerable demo published by HCL). Use it as the
+example, then repeat the same flow with your own authorized target.
 
-## 1. Start the stack
+> Only test systems you own or are explicitly permitted to test. `testfire.net`
+> is published as a vulnerability demo; still keep testing non-destructive and
+> rate-limited because it is a shared instance.
 
-Requirements: Docker Desktop (Windows/macOS) or Docker Engine (Linux), 4+ CPU
-cores, 8 GB+ RAM, and enough disk for the images and task data.
+## 1. Start and log in
+
+The stack includes the panel, PostgreSQL, runner, Ghidra and bbot:
 
 ```powershell
 cd C:\path\to\ARTEX
 .\start-artex.cmd
 ```
 
-`start-artex.cmd` runs the base compose file plus the desktop, Ghidra and bbot
-overlays. The equivalent command is:
+Open **http://127.0.0.1:8787**. Your account already exists; log in with your
+password. If the stack is already running, skip this section.
 
-```bash
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml \
-  -f docker-compose.ghidra.yml -f docker-compose.bbot.yml up -d
-```
-
-First login:
+If you ever need the first-run setup token:
 
 ```powershell
 docker logs artex-artex-1 2>&1 | Select-String "Setup token"
 ```
 
-Open <http://127.0.0.1:8787/setup>, paste the token, set the password. The UI is
-then at <http://127.0.0.1:8787>.
+## 2. Check the model before creating a task
 
-## 2. Configure a model
+Go to **System → LLM**.
 
-**System → LLM** → add a profile (provider, base URL, key, model) → test → set it
-active. A task cannot plan or run without a working model.
+- The active profile must pass **Test**.
+- If it fails (for example `401 invalid API key`), fix the key/base URL or
+  activate another profile.
+- A task cannot plan without a working model.
 
-`.env` can seed the same values (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-`ARTEX_LLM_PROVIDER`, `ARTEX_LLM_MODEL`, `ARTEX_LLM_BASE_URL`). For a local
-Ollama/vLLM, add its exact endpoint to `ARTEX_LLM_PRIVATE_ENDPOINTS` (for example
-`host.docker.internal:11434`).
+Do this before creating the task; otherwise the task sits without progress.
 
-## 3. The three concepts that matter
+## 3. The four concepts you need
 
-- **Task** — one engagement run: a goal, a test scope, a model chain and a
-  planner/worker loop. The planner splits the goal into intents; workers execute
-  them with the real tools.
-- **Target / Test Scope** — the authorized assets. A row can be a company,
-  root domain, subdomain, IP or CIDR. **Operator-approved rows are both the
-  coverage denominator and the worker's egress allowlist.** Agent-discovered
-  assets are coverage-only until you approve them.
-- **Target gate** — a per-call approval of the target a tool call declares. It
-  clears the tool call; **it does not widen worker egress**. Task Scope does.
+| Concept | What it means |
+|---|---|
+| **Task** | One engagement: a goal, a target scope, a model chain, and a planner/worker loop. |
+| **Test Scope / Target** | The hosts you are authorized to test. **Operator-approved rows are the worker's egress allowlist.** No approved row = no connection. |
+| **Target gate** | Approves the target a *tool call* declares. It clears the tool call but **does not** widen network egress. |
+| **Turbo mode** | Automatically accepts approval requests for the task. It does not widen scope or bypass block rules. |
 
-## 4. Create a task and add targets
+Two independent checks:
 
-1. **Function → Tasks → New task**.
-2. Write the goal, for example:  
-   *"Map example.com and test its public web surface. Stay inside the approved
-   test scope and verify every finding with evidence."*
-3. Optional: link a **Company** (shared asset inventory), choose a category, a
-   model chain, coverage profile, target gate or Turbo mode.
-4. Create/start the task.
-5. Open the task → **Overview → Test scope** → add the target:
-   - `root_domain` → `example.com`
-   - `cidr` → `203.0.113.0/24`
-   - `ip` / `subdomain` / `company` as needed.
-6. A row you add here as the operator is approved immediately; the worker's
-   egress allowlist is refreshed without restarting the task.
+1. Target gate: "may the agent attempt this call?"
+2. Test Scope: "may the worker connect to this host?"
 
-If the target gate is on, approve its in-run requests in the task. Remember:
-those approvals are per call; the scope row is what lets the worker connect.
+You need both where each applies.
 
-## 5. Passive recon with bbot
+## 4. Create the task
 
-bbot runs on the optional sidecar because the sandboxed worker has no DNS and no
-route to third-party sources. It performs **passive (Mode P) scans only**:
-seeds, no target contact.
+**Function → Tasks → New task.** The drawer is, top to bottom:
 
-**Check it:** **Function → Recon** should show bbot `3.1.0` and `idle`, or:
+| Field | What to do for this example |
+|---|---|
+| **Task template** | Leave empty (`No task templates yet`). Optional. |
+| **Name (optional)** | `Altoro Mutual test` |
+| **Task category** | Leave empty. Categories only organize the list. |
+| **Description** | **Required even though it is not marked as such.** Paste the text below. |
+| **Goal** | **Required.** Paste the goal below. |
+| **Linked tasks** | Leave empty. |
+| **Linked company asset scope** | Leave empty for this simple task. A company is optional. |
+| **Task-level asset intercept / allow rules** | Leave empty. |
+| **LLM config chain** | Leave empty to use the active profile, or pick the profile that passed Test. |
+| **Test accounts (optional)** | Optional: add `testfire.net` / `jsmith` / `Demo1234` for authenticated coverage. These public demo credentials are commonly published; confirm they work on `/login.jsp`. Values declared here are sent to the model provider. |
+| **Advanced settings** | Expand it and **turn Turbo mode off** for this shared demo. Keep target gate on `Auto` (it will be off for this task because nothing is scoped yet). Leave timeout/heartbeat empty. |
 
-```powershell
-docker ps --filter "name=artex-bbot-1"
-```
+**Description** (copy):
 
-**Operator scan (quick intel):** Function → Recon → enter seeds
-(`example.com`, one per line) → **Start passive scan** → watch the log, download
-`output.json`. Operator scans are not task-scoped; use them for a quick look.
+> Altoro Mutual (AltoroJ) intentionally vulnerable demo published by HCL.
+> Authorized scope: `testfire.net` and `www.testfire.net`, HTTP only — the HTTPS
+> certificate is expired. Non-destructive testing only: no denial-of-service, no
+> password brute force, no destructive SQL. Verify findings with recorded
+> requests/responses.
 
-**Task scan (ties results to assets/facts):**
+**Goal** (copy):
 
-1. Approve the seed in **Test scope** first.
-2. Ask the agent, for example:
+> Test http://testfire.net/ (Altoro Mutual, a deliberately vulnerable demo) for
+> OWASP Top 10 issues: authentication/session flaws, SQL injection, XSS, CSRF,
+> access control and exposed API endpoints. Use HTTP only — the HTTPS
+> certificate is expired. Stay on testfire.net and www.testfire.net.
+> Non-destructive, rate-limited testing; no denial-of-service, no password brute
+> force. Verify every finding with a recorded request/response and report only
+> what the evidence supports.
 
-   > Use `bbot_recon` on example.com (already in Test Scope) with scan name
-   > `passive-subdoms`. Poll it with `bbot_recon_status`, fetch it with
-   > `bbot_recon_fetch`, then call `ingest_bbot` on the returned path. Summarize
-   > the in-scope discoveries before testing them.
+Click **Create**.
 
-The agent's tool chain is:
+### Why the previous attempt failed
+
+The **Description** field is required by the create handler even though the UI
+does not put an asterisk on it. With only the Goal filled, **Create** produces a
+red error toast at the bottom right: *"Please fill in the description and goal"*.
+Fill both and it succeeds.
+
+## 5. What you see next
+
+You are returned to **Function → Tasks**. The row shows **Created**, the name,
+and the Goal. The banner may say:
+
+> Target approvals are off for 1 unfinished tasks … Turbo mode accepts approvals
+> automatically for 1 unfinished tasks.
+
+That is expected:
+
+- **Target approvals are off** because the task is not linked to a company or
+  asset rules, so the target gate defaults to off. Egress is still controlled by
+  Test Scope.
+- **Created** is the list status; the planner can already be working. Use
+  **Activity** and **Sessions** to see real progress.
+- **Turbo** may be on in this UI build. Turn it off in the task Overview if you
+  want to review approvals manually.
+
+Click the **eye icon** on the task row to open it.
+
+## 6. Add the target — the most important step
+
+In the task, open **Overview** and find the **Test scope** card.
+
+Add:
+
+- **kind:** `root_domain`
+- **value:** `testfire.net`
+
+Click **Add**.
+
+This does two things:
+
+1. It authorizes `testfire.net` **and** `www.testfire.net` (root domain).
+2. It promotes any auto-added coverage-only row for `testfire.net` to
+   **operator-approved**, which is what grants worker egress.
+
+ARTEX may already have added a coverage-only `testfire.net` row when the task
+started; adding the operator row promotes it. You can confirm on the
+**Task egress** card: `testfire.net` should appear in the allowlist.
+
+### If the workers already paused
+
+Workers that hit the missing scope call `ask_operator` and pause. Approving scope
+does **not** automatically resume them. Open the **Sessions** tab, find the
+paused workers, and either click **Resume** or send:
+
+> Scope is approved: testfire.net is now in Test Scope. Egress works. Continue
+> the assigned intent, HTTP only, non-destructive.
+
+Sending a message resumes the worker immediately and gives it the context.
+
+## 7. Let the testing run
+
+With the scope approved, workers use `httpx`, `curl`, `katana`, `nuclei` and
+Bash in the sandbox. All target traffic goes through the per-task egress proxy
+and is recorded.
+
+Watch:
+
+- **Overview → Running intents** — current work.
+- **Overview → Blocked/errored intents** — re-runnable failures.
+- **Sessions** — per-worker activity; resume/message paused workers.
+- **Findings** — reported issues and proof strength.
+- **Traffic** — recorded requests/responses.
+- **Activity** — the full step log.
+
+For this target use **HTTP URLs only**; the HTTPS certificate is expired. A tool
+that upgrades to HTTPS will fail for a target reason, not an ARTEX bug.
+
+## 8. Passive recon with bbot
+
+bbot is a **separate service** (`artex-bbot`) with its own API and network. It is
+not an automatic stage: it runs when you start a scan or when the agent calls the
+tool. It is passive only — seeds, no target contact.
+
+### Operator scan (quick intel)
+
+**Function → Recon:**
+
+1. Seeds: `testfire.net` (one per line or comma-separated).
+2. Optional scan name; otherwise a timestamped name is used.
+3. **Start passive scan**.
+4. Watch the log; when `done`, preview/download `output.json`.
+
+The sidecar runs one scan at a time. An operator scan is **not task-scoped** and
+is not automatically ingested into the task; it is for quick intel.
+
+### Task scan (ties results to assets/facts)
+
+1. Make sure `testfire.net` is approved in **Test scope**.
+2. Ask the agent:
+
+   > Run `bbot_recon` on `testfire.net` with scan name `testfire-passive`.
+   > Poll it with `bbot_recon_status`, fetch it with `bbot_recon_fetch`, then
+   > call `ingest_bbot` on the returned path. Summarize in-scope discoveries
+   > before continuing.
+
+The tool chain is:
 
 ```
 bbot_recon(seeds)
   → bbot_recon_status(scan_id, wait_seconds)
-  → bbot_recon_fetch(scan_id)      # writes bbot-output/<scan>/output.json
-  → ingest_bbot(path)              # scope_distance 0 → assets; rest → intel facts
+  → bbot_recon_fetch(scan_id)     # writes bbot-output/<scan>/output.json
+  → ingest_bbot(path)             # in-scope assets; other events become intel
 ```
 
-If a seed is refused, it is not in the operator-approved Task Scope. Approve it
-there; target-gate approval alone will not pass.
+Notes:
 
-## 6. Test and verify
+- `bbot_recon` refuses seeds that are not in the task's operator-approved scope.
+  Target-gate approval does not change this.
+- If the sidecar is busy with the operator scan, the tool returns
+  "a scan is already running"; wait for it to finish.
+- The bbot tools work without the skill, but enabling **`bbot-recon`** for the
+  Worker/Auto/Penetration agents (**System → Agents → Skills**) helps the model
+  choose them.
+- Use the tools, not the `bbot` CLI in the worker: the sandbox has no DNS; the
+  sidecar is the component with DNS.
 
-With the scope approved, the agent can run `httpx`, `katana`, `nuclei`, `ffuf`,
-`sqlmap`, `nmap` and Bash in the sandbox worker. All target traffic leaves
-through the per-task egress proxy, so it is allowlisted and recorded.
+## 9. Verify findings
 
-Review **Function → Findings** (status, severity, proof), **Function → Traffic**
-(recorded exchanges) and **Function → Browser** (shared browser). A finding is
-only `verified` when its evidence supports it.
+Open **Function → Findings**. A finding is only `verified` when the bound
+traffic/evidence supports it. For each candidate:
 
-## 7. Optional add-ons
+- open its traffic and confirm the request/response,
+- check the evidence quotes,
+- use the retest loop if you fix/retest something.
 
-| Want | Enable |
+Scanner output is a lead; the recorded exchange is the proof.
+
+## 10. Troubleshooting
+
+| Symptom | Cause and fix |
 |---|---|
-| Mobile/APK analysis (JADX, Frida, ADB) | Build the REA MCP image and register the `rea` profile — [MCP-CONTAINERS.md](docs/MCP-CONTAINERS.md) |
-| Android device/emulator | `ARTEX_ADB_ENDPOINTS`, `ARTEX_ADB_SERIAL`; `ARTEX_WORKER_KVM=on` on Linux |
-| Local model | Ollama on the host + `ARTEX_LLM_PRIVATE_ENDPOINTS=host.docker.internal:11434` |
-| Chat control / alerts | System → Chat bot, System → Notifications |
-| External tools via MCP | System → MCP (Streamable HTTP or SSE) |
-| Outbound allowlist (Linux) | `docker-compose.egress.yml`, `EGRESS_MODE=enforce` |
-| Backups | `scripts/backup.sh` — [OPS.md](docs/OPS.md) |
+| Create shows a red error, nothing happens | **Description** is required (even without `*`). Fill Description and Goal. |
+| Task row stays **Created** | The list status can lag; check **Activity/Sessions**. If nothing moves, check the model test and the panel log. |
+| Workers paused / “operator input” | They called `ask_operator` (often the missing scope). Approve scope, then **Sessions → Resume** or send a message. |
+| `egress denied: domain "…" is not in task scope` | Add the host to **Test scope** as an operator. Target-gate approval alone does not fix this. |
+| Target gate prompt appears | Approve the call, then also ensure the host is in Test Scope. The two are independent. |
+| bbot: `seed(s) not in the task's operator-approved scope` | Add/promote the seed in **Test scope** first. |
+| bbot: `a scan is already running` | Finish the operator scan on **Function → Recon**; the sidecar runs one at a time. |
+| `https://testfire.net` certificate error | Expected: the demo certificate is expired. Use `http://`. |
+| First task fails with `No such image` | Build the worker/egress images: `docker compose --profile build-only build artex-worker artex-egress-proxy`. |
+| Panel won’t start after a reboot | Use `.\start-artex.cmd` (desktop + Ghidra + bbot overlays), not a bare `docker compose up`. |
 
-The full list with trade-offs is in [Architecture.md](Architecture.md#optional-services-and-capabilities).
+## 11. Optional add-ons
 
-## Common gotchas
+- Local LLM: System → LLM + `ARTEX_LLM_PRIVATE_ENDPOINTS=host.docker.internal:11434`.
+- Telegram/notifications: System → Chat bot and System → Notifications.
+- Ghidra: already enabled; use the `ghidra_*` tools on downloaded binaries.
+- Mobile/APK: REA MCP + ADB (see `docs/MCP-CONTAINERS.md`).
+- Backups: `scripts/backup.sh` (see `docs/OPS.md`).
 
-- **403 or "no route" from the worker** — the host is not in an approved Test
-  Scope row (or is denied by a block rule).
-- **bbot seed refused** — approve it in Test Scope, not only the target gate.
-- **"bbot/Ghidra is not configured"** — the overlay is not running or
-  `ARTEX_BBOT_URL` / `ARTEX_GHIDRA_URL` is empty; start with `start-artex.cmd`.
-- **Worker cannot resolve DNS** — expected. The worker has no external DNS; the
-  egress proxy resolves for proxied requests, and bbot does discovery on the
-  sidecar.
-- **First task fails with "No such image"** — build the worker and egress proxy
-  images (`docker compose --profile build-only build artex-worker artex-egress-proxy`).
-- **Windows/macOS isolation self-test** — use the desktop overlay; `start-artex.cmd`
-  includes it.
+Full topology and service URLs: [Architecture.md](Architecture.md). Priorities and
+follow-ups: [ROADMAP.md](ROADMAP.md).
