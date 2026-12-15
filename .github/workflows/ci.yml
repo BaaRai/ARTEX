@@ -216,6 +216,8 @@ jobs:
       - run: bash scripts/test-start-sh.sh
       - run: bash scripts/test-build-packaging.sh
       - run: bash scripts/test-docker-sock.sh
+      - run: shellcheck -S warning scripts/test-update-sync.sh
+      - run: bash scripts/test-update-sync.sh
       # The triage bot's repository summary must expose every top-level
       # directory; a truncated file list once made it deny that docs/ and
       # scripts/benchmark/ exist.

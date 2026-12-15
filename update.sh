@@ -70,7 +70,16 @@ ensure_runner_token(){
 
 # ── Optional: sync the repo to the latest code (compose/scripts/local build sources all update through it) ───────
 sync_repo(){
-  [ -d .git ] && command -v git >/dev/null 2>&1 || { warn "not a git working copy, skipping git pull"; return 0; }
+  # Linked worktrees have a .git file. Require this directory to be the root,
+  # not merely a source archive nested inside some other Git checkout.
+  local prefix
+  if ! command -v git >/dev/null 2>&1 \
+    || [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" != true ] \
+    || ! prefix="$(git rev-parse --show-prefix 2>/dev/null)" \
+    || [ -n "$prefix" ]; then
+    warn "not a git working copy, skipping git pull"
+    return 0
+  fi
   if [ "$(ask 'Pull the latest code (git pull --ff-only)? (y/n)' y)" = y ]; then
     if ! git pull --ff-only; then
       # Continuing would rebuild the OLD tree and still print "Build complete":
