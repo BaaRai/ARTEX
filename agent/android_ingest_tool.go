@@ -80,7 +80,9 @@ func androidNetworkConfigRisky(configs []android.NetworkSecurityConfig) bool {
 // androidSurfaceCells derives deterministic frontier candidates from a parsed
 // APK surface. Exported components are static-closable manifest cells; deep
 // links and provider authorities require a device and stay out of the static
-// phase stop. App config and hardcoded-secret cells are static as well.
+// phase stop. App config and hardcoded-secret cells are static as well. Generic
+// app-level review cells cover logging, storage, crypto, WebView and DEX/native
+// secrets even when the static extractor found no manifest artifact for them.
 func androidSurfaceCells(s *android.Surface, pkg string, appAssetID int64, caller string) []db.AndroidFrontierCell {
 	if caller == "" {
 		caller = androidExternalActor
@@ -180,6 +182,24 @@ func androidSurfaceCells(s *android.Surface, pkg string, appAssetID int64, calle
 			RequiresDevice: false,
 			AssetID:        appAssetID,
 		})
+	}
+	// App-level review cells for classes that the static surface extractor
+	// cannot reliably close from the manifest alone. Every APK gets one so the
+	// worker must record an explicit outcome before the frontier can close.
+	// Logging, storage and WebView behavior need a device; crypto and the
+	// aggregate DEX/native secret review can be closed statically with evidence.
+	review := []db.AndroidFrontierCell{
+		{Surface: "android:" + pkg, Vector: "runtime:logging", RiskArea: db.AndroidRiskInsecureLogging, RequiresDevice: true, AssetID: appAssetID},
+		{Surface: "android:" + pkg, Vector: "runtime:storage", RiskArea: db.AndroidRiskInsecureStorage, RequiresDevice: true, AssetID: appAssetID},
+		{Surface: "android:" + pkg, Vector: "static:crypto", RiskArea: db.AndroidRiskWeakCrypto, RequiresDevice: false, AssetID: appAssetID},
+		{Surface: "android:" + pkg, Vector: "runtime:webview", RiskArea: db.AndroidRiskWebview, RequiresDevice: true, AssetID: appAssetID},
+		{Surface: "android:" + pkg, Vector: "static:secrets", RiskArea: db.AndroidRiskHardcodedSecret, RequiresDevice: false, AssetID: appAssetID},
+	}
+	for _, c := range review {
+		if full() {
+			break
+		}
+		add(c)
 	}
 	sort.SliceStable(cells, func(i, j int) bool {
 		a, b := cells[i], cells[j]
@@ -311,8 +331,8 @@ func (t *ToolSet) ingestAndroidSurface() actool.CoreTool {
 		Description: "Ingest the JSON output of artex-android-surface (-o android_surface.json) by path.\n" +
 			"path is relative to your working directory; a path outside it, a symlink or a non-regular file is refused.\n" +
 			"Registers the app asset, registers embedded hosts only when they are not third_party and fall inside a declared domain/IP root through insert_assets, and records every SDK/third-party or out-of-scope host as a third_party_intel fact (never an asset and never task_scope). " +
-			"Seeds frontier candidates with their entry vector and requires_device flag (exported components, deep links, provider authorities, risky app config, hardcoded-secret kinds) only when the app package is a declared app scope root and the task is in coverage mode; otherwise it returns frontier_skipped and adds no blocking cell. " +
-			"Use the android_apk coverage profile for the matching risk areas (exported_component, deeplink, provider_access, insecure_config, hardcoded_secret). " +
+			"Seeds frontier candidates with their entry vector and requires_device flag (exported components, deep links, provider authorities, risky app config, hardcoded-secret kinds, plus app-level review cells for logging, storage, crypto, WebView and DEX/native secrets) only when the app package is a declared app scope root and the task is in coverage mode; otherwise it returns frontier_skipped and adds no blocking cell. " +
+			"Use the android_apk coverage profile for the matching risk areas (exported_component, deeplink, provider_access, insecure_config, hardcoded_secret, insecure_logging, insecure_storage, weak_crypto, webview). " +
 			"Never paste secret values into notes: the surface document only carries redacted previews/hashes. " +
 			"Only needs to run once per APK on a task: re-ingesting an identical (package, apk_sha256) surface short-circuits cleanly with already_ingested=true without re-running insert_assets or duplicating facts.\n" +
 			"Returns: {package, app_asset_id, already_ingested, exported_components, frontier_candidates, frontier_cells_added, ledger_entries_added, frontier_capped, frontier_skipped, app_in_declared_scope, coverage_mode, assets_written, asset_errors, hosts_in_scope, hosts_third_party_intel, hosts_out_of_scope_intel, intel_facts_written, intel_facts_existing, fact_errors}",

@@ -46,6 +46,11 @@ func TestAndroidSurfaceCellsVectorsAndDeviceFlag(t *testing.T) {
 		{Surface: "android:com.example.lab", Vector: "manifest", RiskArea: db.AndroidRiskInsecureConfig, AssetID: 42},
 		{Surface: "android:com.example.lab", Vector: "secret:google_api_key", RiskArea: db.AndroidRiskHardcodedSecret, AssetID: 42},
 		{Surface: "android:com.example.lab", Vector: "secret:jwt", RiskArea: db.AndroidRiskHardcodedSecret, AssetID: 42},
+		{Surface: "android:com.example.lab", Vector: "runtime:logging", RiskArea: db.AndroidRiskInsecureLogging, RequiresDevice: true, AssetID: 42},
+		{Surface: "android:com.example.lab", Vector: "runtime:storage", RiskArea: db.AndroidRiskInsecureStorage, RequiresDevice: true, AssetID: 42},
+		{Surface: "android:com.example.lab", Vector: "static:crypto", RiskArea: db.AndroidRiskWeakCrypto, AssetID: 42},
+		{Surface: "android:com.example.lab", Vector: "runtime:webview", RiskArea: db.AndroidRiskWebview, RequiresDevice: true, AssetID: 42},
+		{Surface: "android:com.example.lab", Vector: "static:secrets", RiskArea: db.AndroidRiskHardcodedSecret, AssetID: 42},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("cells = %d, want %d: %+v", len(got), len(want), cells)
@@ -61,10 +66,22 @@ func TestAndroidSurfaceCellsVectorsAndDeviceFlag(t *testing.T) {
 		}
 	}
 
-	// No risky flags and no secrets -> no config/secret cells.
+	// No risky flags and no secrets -> only the generic app-level review cells.
 	clean := androidSurfaceCells(&android.Surface{App: android.AppInfo{Package: "com.example.lab"}}, "com.example.lab", 1, "shell")
-	if len(clean) != 0 {
-		t.Fatalf("clean app produced cells: %+v", clean)
+	if len(clean) != 5 {
+		t.Fatalf("clean app produced %d cells, want 5 generic review cells: %+v", len(clean), clean)
+	}
+	wantClean := map[string]bool{
+		db.AndroidRiskInsecureLogging + "|runtime:logging": true,
+		db.AndroidRiskInsecureStorage + "|runtime:storage": true,
+		db.AndroidRiskWeakCrypto + "|static:crypto":        true,
+		db.AndroidRiskWebview + "|runtime:webview":         true,
+		db.AndroidRiskHardcodedSecret + "|static:secrets":  true,
+	}
+	for _, c := range clean {
+		if !wantClean[c.RiskArea+"|"+c.Vector] || c.Actor != "" || c.Surface != "android:com.example.lab" {
+			t.Fatalf("unexpected generic review cell: %+v", c)
+		}
 	}
 }
 

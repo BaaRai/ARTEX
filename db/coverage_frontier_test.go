@@ -46,6 +46,52 @@ func TestNormalizeTaskModeAndCoverage(t *testing.T) {
 	}
 }
 
+func TestAndroidCoverageProfileClasses(t *testing.T) {
+	_, _, classes, err := NormalizeTaskModeAndCoverage("coverage", "android_apk", nil)
+	if err != nil {
+		t.Fatalf("android_apk profile failed: %v", err)
+	}
+	got := map[string]bool{}
+	for _, c := range classes {
+		got[c] = true
+	}
+	for _, want := range []string{
+		AndroidRiskExportedComponent,
+		AndroidRiskDeeplink,
+		AndroidRiskProviderAccess,
+		AndroidRiskInsecureConfig,
+		AndroidRiskHardcodedSecret,
+		AndroidRiskInsecureLogging,
+		AndroidRiskInsecureStorage,
+		AndroidRiskWeakCrypto,
+		AndroidRiskWebview,
+	} {
+		if !got[want] {
+			t.Errorf("android_apk profile missing %q: %v", want, classes)
+		}
+	}
+}
+
+func TestWithoutAndroidOnlyRiskAreasDropsAllAndroidClasses(t *testing.T) {
+	in := []string{
+		AndroidRiskExportedComponent,
+		AndroidRiskDeeplink,
+		AndroidRiskProviderAccess,
+		AndroidRiskInsecureConfig,
+		AndroidRiskHardcodedSecret,
+		AndroidRiskInsecureLogging,
+		AndroidRiskInsecureStorage,
+		AndroidRiskWeakCrypto,
+		AndroidRiskWebview,
+		"route_discovery",
+		"sqli",
+	}
+	got := withoutAndroidOnlyRiskAreas(in)
+	if len(got) != 2 || got[0] != "route_discovery" || got[1] != "sqli" {
+		t.Fatalf("withoutAndroidOnlyRiskAreas = %v, want [route_discovery sqli]", got)
+	}
+}
+
 func TestFrontierStateForOutcome(t *testing.T) {
 	cases := []struct {
 		name  string

@@ -110,7 +110,7 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 	if first["app_asset_id"] == nil || first["app_asset_id"].(float64) <= 0 {
 		t.Fatalf("missing app asset id: %s", res.Flatten())
 	}
-	if first["exported_components"] != 2.0 || first["frontier_candidates"] != 6.0 || first["frontier_cells_added"] != 6.0 || first["ledger_entries_added"] != 6.0 || first["frontier_capped"] != false {
+	if first["exported_components"] != 2.0 || first["frontier_candidates"] != 11.0 || first["frontier_cells_added"] != 11.0 || first["ledger_entries_added"] != 11.0 || first["frontier_capped"] != false {
 		t.Fatalf("frontier counters = %s", res.Flatten())
 	}
 	if first["hosts_in_scope"] != 1.0 || first["hosts_third_party_intel"] != 1.0 || first["hosts_out_of_scope_intel"] != 1.0 || first["assets_written"] != 1.0 {
@@ -165,7 +165,7 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 	}
 	// Only Android surface cells: android-only risk classes must not be seeded
 	// onto the in-scope host asset by the generic asset matrix.
-	if rep.TotalCount != 6 || rep.StaticOpenCount != 4 || rep.DeviceOpenCount != 2 || rep.BlockingOpenCount() != 4 {
+	if rep.TotalCount != 11 || rep.StaticOpenCount != 6 || rep.DeviceOpenCount != 5 || rep.BlockingOpenCount() != 6 {
 		t.Fatalf("android frontier summary = %+v", rep)
 	}
 	vectors := map[string]int{}
@@ -181,7 +181,7 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 			t.Fatalf("provider authority cell must require a device: %+v", c)
 		}
 	}
-	for _, v := range []string{"activity", "deeplink", "provider", "manifest", "secret:google_api_key"} {
+	for _, v := range []string{"activity", "deeplink", "provider", "manifest", "secret:google_api_key", "runtime:logging", "runtime:storage", "static:crypto", "runtime:webview", "static:secrets"} {
 		if vectors[v] == 0 {
 			t.Fatalf("missing vector %q in %+v", v, vectors)
 		}
@@ -193,8 +193,8 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ledger.Entries) != 6 {
-		t.Fatalf("ledger entries = %d, want 6", len(ledger.Entries))
+	if len(ledger.Entries) != 11 {
+		t.Fatalf("ledger entries = %d, want 11", len(ledger.Entries))
 	}
 	for _, e := range ledger.Entries {
 		if e.Outcome != db.OutcomeNeedsFollowUp || e.Vector == "" || e.Evidence != "android_surface.json sha256=unknown" {
@@ -211,13 +211,13 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 	if tsx.Writes().Assets != writesBefore.Assets {
 		t.Fatalf("re-ingestion should not increment asset writes: before=%+v after=%+v", writesBefore, tsx.Writes())
 	}
-	if n := count(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1`, task.ID); n != 6 {
+	if n := count(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1`, task.ID); n != 11 {
 		t.Fatalf("frontier rows after re-ingestion = %d", n)
 	}
-	if n := count(`SELECT count(*) FROM coverage_ledger WHERE task_id=$1`, task.ID); n != 6 {
+	if n := count(`SELECT count(*) FROM coverage_ledger WHERE task_id=$1`, task.ID); n != 11 {
 		t.Fatalf("ledger rows after re-ingestion = %d", n)
 	}
-	if n := count(`SELECT count(*) FROM coverage_ledger_history WHERE task_id=$1`, task.ID); n != 6 {
+	if n := count(`SELECT count(*) FROM coverage_ledger_history WHERE task_id=$1`, task.ID); n != 11 {
 		t.Fatalf("ledger history rows after re-ingestion = %d", n)
 	}
 
@@ -249,7 +249,7 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 		t.Fatal(err)
 	}
 	seededLater, res := call(ts2, "android_surface.json")
-	if res.IsError || seededLater["already_ingested"] == true || seededLater["frontier_cells_added"] != 6.0 {
+	if res.IsError || seededLater["already_ingested"] == true || seededLater["frontier_cells_added"] != 11.0 {
 		t.Fatalf("post-scope ingestion should seed frontier: %s", res.Flatten())
 	}
 	shortLater, res := call(ts2, "android_surface.json")

@@ -48,8 +48,13 @@ The JSON contains:
    fall inside a declared domain/IP root, records every third-party SDK and
    out-of-scope host as a `third_party_intel` fact, and seeds frontier
    candidates with their entry vector (`activity`, `provider`, `deeplink`,
-   `manifest`, `secret:<kind>`) and `requires_device` flag. It never adds
-   `task_scope` rows.
+   `manifest`, `secret:<kind>`, `runtime:logging`, `runtime:storage`,
+   `static:crypto`, `runtime:webview`, `static:secrets`) and `requires_device`
+   flag. The generic app-level cells ensure `insecure_logging`,
+   `insecure_storage`, `weak_crypto`, `webview` and DEX/native hardcoded-secret
+   review are covered even when the static surface found no manifest artifact
+   for them; a clean `secrets` list never closes `static:secrets` by itself.
+   It never adds `task_scope` rows.
    - `ingest_android_surface` only needs to be run once per APK on a task. If
      the task's facts or seeded frontier cells already show this APK was
      ingested (or `ingest_android_surface` returns `already_ingested: true`),

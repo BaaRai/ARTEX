@@ -47,7 +47,7 @@ var coverageProfiles = map[string][]string{
 	"web_api":       {"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig"},
 	"auth_access":   {"authn_bypass", "session_mgmt", "idor_bola", "privilege_escalation", "csrf_cors"},
 	"recon_surface": {"subdomain_asset", "port_service", "route_discovery", "js_static_secrets", "misconfig"},
-	"android_apk":   {"exported_component", "deeplink", "provider_access", "insecure_config", "hardcoded_secret"},
+	"android_apk":   {"exported_component", "deeplink", "provider_access", "insecure_config", "hardcoded_secret", "insecure_logging", "insecure_storage", "weak_crypto", "webview"},
 }
 
 // CoverageProfileNames returns the sorted list of built-in coverage profile names.
@@ -223,7 +223,8 @@ func frontierRiskPriority(riskArea string) int {
 	case "authn_authz", "authn_bypass", "session_mgmt", "idor_bola", "privilege_escalation", "csrf_cors",
 		"exported_component", "deeplink", "provider_access":
 		return 1
-	case "injection", "sqli", "xss", "ssrf", "business_logic", "misconfig", "insecure_config", "hardcoded_secret":
+	case "injection", "sqli", "xss", "ssrf", "business_logic", "misconfig", "insecure_config", "hardcoded_secret",
+		"insecure_logging", "insecure_storage", "weak_crypto", "webview":
 		return 2
 	default:
 		return 3
@@ -569,7 +570,8 @@ func withoutAndroidOnlyRiskAreas(riskAreas []string) []string {
 	out := make([]string, 0, len(riskAreas))
 	for _, ra := range riskAreas {
 		switch normRiskArea(ra) {
-		case AndroidRiskExportedComponent, AndroidRiskDeeplink, AndroidRiskProviderAccess, AndroidRiskInsecureConfig, AndroidRiskHardcodedSecret:
+		case AndroidRiskExportedComponent, AndroidRiskDeeplink, AndroidRiskProviderAccess, AndroidRiskInsecureConfig, AndroidRiskHardcodedSecret,
+			AndroidRiskInsecureLogging, AndroidRiskInsecureStorage, AndroidRiskWeakCrypto, AndroidRiskWebview:
 			continue
 		}
 		out = append(out, ra)
