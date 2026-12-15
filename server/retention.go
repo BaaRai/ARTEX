@@ -37,7 +37,7 @@ import (
 //     default 180 — it is the money-trail, kept long) and
 //     side_question_sessions (ARTEX_RETENTION_SIDE_QUESTION_DAYS, default 45,
 //     counted from the session's last question) whose created_at only exists
-//     since migration 0036 — old rows age from the deploy forward. Activity and
+//     since migration 0039 — old rows age from the deploy forward. Activity and
 //     side-question pruning are
 //     lifecycle-aware: rows whose task is still alive (any status but
 //     done/timeout) survive however old they are, because they are working

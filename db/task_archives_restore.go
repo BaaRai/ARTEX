@@ -469,7 +469,7 @@ var archiveDefaults = map[string]map[string]string{
 }
 
 // archiveNow stands for a now() column default: the row ages from the restore,
-// as rows that predate migration 0036 age from its deploy.
+// as rows that predate migration 0039 age from its deploy.
 const archiveNow = "now()"
 
 // fillArchiveDefaults restores the default of a column an older archive
@@ -874,7 +874,7 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 			decided = append(decided, row)
 		}
 	}
-	// artex.ledger_skip gates trg_decision_ledger_ins (migration 0038) for this
+	// artex.ledger_skip gates trg_decision_ledger_ins (migration 0041) for this
 	// transaction only; it ends cleared.
 	for _, batch := range []struct {
 		skip string

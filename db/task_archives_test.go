@@ -614,7 +614,7 @@ func TestFillArchiveDefaults(t *testing.T) {
 		t.Fatalf("activity changed: %s err=%v", out, err)
 	}
 
-	// NOT NULL columns of migrations 0036/0039/0043 get their defaults too.
+	// NOT NULL columns of migrations 0039/0042/0045 get their defaults too.
 	out, err = fillArchiveDefaults("findings", json.RawMessage(`[{"id":1}]`))
 	for _, want := range []string{`"canary_matched":false`, `"cvss_vector":""`, `"cvss_confirmed":false`} {
 		if err != nil || !strings.Contains(string(out), want) {
@@ -680,7 +680,7 @@ func newPausedArchiveTask(t *testing.T, d *DB, name string) *Task {
 	return task
 }
 
-// An archive written before migrations 0036/0039/0043 has no key for their
+// An archive written before migrations 0039/0042/0045 has no key for their
 // NOT NULL columns; json_populate_recordset turns the missing key into NULL,
 // so the restore must fill the default instead of failing with 23502.
 func TestRestoreArchiveWithoutNewColumns(t *testing.T) {
@@ -712,7 +712,7 @@ func TestRestoreArchiveWithoutNewColumns(t *testing.T) {
 	strip("side_question_sessions", "created_at")
 	strip("findings", "canary_matched", "cvss_vector", "cvss_confirmed")
 	if _, err := d.RestoreTaskArchive(jobID, snapshot, 0); err != nil {
-		t.Fatalf("restore of a pre-0036/0039/0043 archive: %v", err)
+		t.Fatalf("restore of a pre-0039/0042/0045 archive: %v", err)
 	}
 	var vector string
 	var canary, confirmed bool

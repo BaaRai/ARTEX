@@ -1,4 +1,4 @@
--- 0040: task_canaries — one random canary token per task, planted into the
+-- 0042: task_canaries — one random canary token per task, planted into the
 -- target's HTML responses by a capture-proxy tampering hook
 -- (traffic_tamper_hooks row "canary-task-<id>"). A finding whose text carries
 -- its own task's token proves that text was reflected from the live target,
