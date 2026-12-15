@@ -49,7 +49,7 @@ import { CachePolicyPreview } from "./_components/cache-policy-preview";
 import { ModelCatalog, ProfileWindowHint } from "./_components/model-catalog";
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
 import { initialLLMPageState, llmPageReducer } from "./_state/llm-page.reducer";
-import { catalogNeedsBaseUrl, profileWindow } from "./_state/model-catalog";
+import { catalogNeedsBaseUrl, profileWindow, suggestedBaseUrlFor } from "./_state/model-catalog";
 import {
   createProfileSheetState,
   type ProfileForm,
@@ -1236,6 +1236,23 @@ function ProfileSheet({
               value={baseUrl}
               onChange={(e) => dispatch({ type: "formFieldChanged", patch: { baseUrl: e.target.value } })}
             />
+            {(() => {
+              const suggestedUrl = suggestedBaseUrlFor(state.form);
+              if (!suggestedUrl) return null;
+              return (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground text-xs">
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="xs"
+                    className="h-auto max-w-full whitespace-normal break-all p-0 text-left font-mono text-xs"
+                    onClick={() => dispatch({ type: "formFieldChanged", patch: { baseUrl: suggestedUrl } })}
+                  >
+                    {t("Use {url}", { url: suggestedUrl })}
+                  </Button>
+                </div>
+              );
+            })()}
             {compatPreset && (
               <p className="text-muted-foreground text-xs">
                 {t("Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.")}

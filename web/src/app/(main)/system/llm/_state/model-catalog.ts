@@ -10,6 +10,8 @@ export type ModelPreset = {
   contextK: number;
   maxOutput?: number;
   deprecated?: boolean;
+  /** Optional official OpenAI-compatible base URL shown as a one-click suggestion; never auto-filled. */
+  suggestedBaseUrl?: string;
 };
 
 // Versioned choices, not a list of endpoints. Provider aliases (e.g. deepseek-flash)
@@ -27,16 +29,82 @@ export const MODEL_CATALOG: readonly ModelPreset[] = [
     maxOutput: 128000,
     deprecated: true,
   },
-  { name: "Gemini 4 Carbon", id: "gemini-4-carbon", format: "compatible", contextK: 1000, maxOutput: 65536 },
-  { name: "Gemini 4 Neon", id: "gemini-4-neon", format: "compatible", contextK: 1000, maxOutput: 65536 },
-  { name: "Kimi K3.1 Pro", id: "kimi-k3.1-pro", format: "compatible", contextK: 1000 },
-  { name: "DeepSeek V4.1 Flash", id: "deepseek-flash", format: "compatible", contextK: 1000, maxOutput: 393216 },
-  { name: "DeepSeek V4 Pro", id: "deepseek-v4-pro", format: "compatible", contextK: 1000, maxOutput: 393216 },
-  { name: "Qwen 3.6 Plus", id: "qwen3.6-plus", format: "compatible", contextK: 1000, maxOutput: 64000 },
-  { name: "Grok 4.7", id: "grok-4.7", format: "compatible", contextK: 500 },
-  { name: "Mistral Large 4", id: "mistral-large-4-0", format: "compatible", contextK: 1000 },
-  { name: "GLM-5.1", id: "glm-5.1", format: "compatible", contextK: 200, maxOutput: 128000 },
-  { name: "MiniMax M4", id: "MiniMax-M4", format: "compatible", contextK: 1000 },
+  {
+    name: "Gemini 4 Carbon",
+    id: "gemini-4-carbon",
+    format: "compatible",
+    contextK: 1000,
+    maxOutput: 65536,
+    suggestedBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+  },
+  {
+    name: "Gemini 4 Neon",
+    id: "gemini-4-neon",
+    format: "compatible",
+    contextK: 1000,
+    maxOutput: 65536,
+    suggestedBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+  },
+  {
+    name: "Kimi K3.1 Pro",
+    id: "kimi-k3.1-pro",
+    format: "compatible",
+    contextK: 1000,
+    suggestedBaseUrl: "https://api.moonshot.ai/v1",
+  },
+  {
+    name: "DeepSeek V4.1 Flash",
+    id: "deepseek-flash",
+    format: "compatible",
+    contextK: 1000,
+    maxOutput: 393216,
+    suggestedBaseUrl: "https://api.deepseek.com/v1",
+  },
+  {
+    name: "DeepSeek V4 Pro",
+    id: "deepseek-v4-pro",
+    format: "compatible",
+    contextK: 1000,
+    maxOutput: 393216,
+    suggestedBaseUrl: "https://api.deepseek.com/v1",
+  },
+  {
+    name: "Qwen 3.6 Plus",
+    id: "qwen3.6-plus",
+    format: "compatible",
+    contextK: 1000,
+    maxOutput: 64000,
+    suggestedBaseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+  },
+  {
+    name: "Grok 4.7",
+    id: "grok-4.7",
+    format: "compatible",
+    contextK: 500,
+    suggestedBaseUrl: "https://api.x.ai/v1",
+  },
+  {
+    name: "Mistral Large 4",
+    id: "mistral-large-4-0",
+    format: "compatible",
+    contextK: 1000,
+    suggestedBaseUrl: "https://api.mistral.ai/v1",
+  },
+  {
+    name: "GLM-5.1",
+    id: "glm-5.1",
+    format: "compatible",
+    contextK: 200,
+    maxOutput: 128000,
+    suggestedBaseUrl: "https://api.z.ai/api/paas/v4",
+  },
+  {
+    name: "MiniMax M4",
+    id: "MiniMax-M4",
+    format: "compatible",
+    contextK: 1000,
+    suggestedBaseUrl: "https://api.minimax.io/v1",
+  },
 ];
 
 export function contextLabel(k: number) {
@@ -48,6 +116,15 @@ export function contextLabel(k: number) {
 export function catalogNeedsBaseUrl({ catalogFormat, format }: Pick<ProfileForm, "catalogFormat" | "format">) {
   if (!catalogFormat || format === "ollama" || format === "bedrock-gateway") return false;
   return catalogFormat === "compatible" || (catalogFormat === "anthropic") !== (format === "anthropic");
+}
+
+// Optional one-click official URL hint for OpenAI-compatible catalog models.
+// Only shown while baseUrl is empty so an explicit gateway or saved route is
+// never overwritten or redirected silently.
+export function suggestedBaseUrlFor(form: Pick<ProfileForm, "model" | "format" | "baseUrl">) {
+  if (form.format !== "openai" || form.baseUrl.trim() !== "") return undefined;
+  const preset = MODEL_CATALOG.find((p) => p.id === form.model.trim());
+  return preset?.format === "compatible" ? preset.suggestedBaseUrl : undefined;
 }
 
 // Only explicit catalogue selections use the published size automatically.

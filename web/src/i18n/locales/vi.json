@@ -2952,5 +2952,6 @@
   "Output limit: {tokens}": "Giới hạn đầu ra: {tokens}",
   "Use {size} ({source})": "Dùng {size} ({source})",
   "Base URL (required)": "URL cơ sở (bắt buộc)",
-  "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "Nhập URL cơ sở tương thích OpenAI của nhà cung cấp hoặc cổng kết nối, thường kết thúc bằng /v1."
+  "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "Nhập URL cơ sở tương thích OpenAI của nhà cung cấp hoặc cổng kết nối, thường kết thúc bằng /v1.",
+  "Use {url}": "Dùng {url}"
 }
