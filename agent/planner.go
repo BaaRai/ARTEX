@@ -422,6 +422,9 @@ type triggerLookup struct {
 	// factOnly renders the «proved but not registered» block: intents that produced
 	// facts and no finding. Nil in tests that do not care about it.
 	factOnly func(dataEnvelope) string
+	// blindspots renders the scoped-observation blind spots that remain untested.
+	// Nil in tests that do not care about it.
+	blindspots func(dataEnvelope) string
 }
 
 func storeTriggerLookup(ts *db.ExplorationStore) triggerLookup {
@@ -430,6 +433,7 @@ func storeTriggerLookup(ts *db.ExplorationStore) triggerLookup {
 		workerOutput:  func(id int64) string { return workerOutput(ts, id) },
 		factIDs:       func(id int64) string { return factIDsYielded(ts, id) },
 		factOnly:      func(env dataEnvelope) string { return factOnlyBlock(ts, env) },
+		blindspots:    func(env dataEnvelope) string { return observationBlindspotBlock(ts, env) },
 	}
 }
 
@@ -472,7 +476,11 @@ func plannerSituational(evs []TriggerEvent, look triggerLookup, data map[string]
 	if look.factOnly != nil {
 		block = look.factOnly(env)
 	}
-	return env.intro() + renderTriggers(evs, env, look) + renderGraphOverview(data, env) + block
+	blindspots := ""
+	if look.blindspots != nil {
+		blindspots = look.blindspots(env)
+	}
+	return env.intro() + renderTriggers(evs, env, look) + renderGraphOverview(data, env) + blindspots + block
 }
 
 // plannerDefaultTmpl is the built-in EDITABLE body (section [A]) of the planner
