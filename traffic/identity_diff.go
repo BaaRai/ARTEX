@@ -3,7 +3,6 @@ package traffic
 import (
 	"bytes"
 	"compress/gzip"
-	"compress/zlib"
 	"context"
 	"encoding/json"
 	"errors"
@@ -263,7 +262,7 @@ func identityResponseBody(r io.Reader, encoding string) ([]byte, error) {
 	case "gzip", "x-gzip":
 		decoded, err = gzip.NewReader(bytes.NewReader(body))
 	case "deflate":
-		decoded, err = zlib.NewReader(bytes.NewReader(body))
+		decoded, err = newDeflateReader(bytes.NewReader(body))
 	case "br":
 		decoded = brotli.NewReader(bytes.NewReader(body))
 	default:

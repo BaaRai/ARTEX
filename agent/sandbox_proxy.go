@@ -83,8 +83,12 @@ func isSandboxProxy(taskID int64, raw string) bool {
 	return key == entry.name || entry.addrs[key]
 }
 
+func isADBEndpoint(v string) bool {
+	return intercept.IsADBEndpoint(v)
+}
+
 func notSandboxProxy(taskID int64, v string) string {
-	if isSandboxProxy(taskID, v) {
+	if isSandboxProxy(taskID, v) || isADBEndpoint(v) {
 		return ""
 	}
 	return v

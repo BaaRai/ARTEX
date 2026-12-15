@@ -55,6 +55,8 @@ type Server struct {
 	engine        *Engine
 	ctx           context.Context
 
+	proxyChecks sync.Map // ids of the proxy pool entries being checked
+
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
 
@@ -503,6 +505,7 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 	cfg.ReasoningEffort = p.ReasoningEffort
 	cfg.Stream = p.Streaming
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
+	cfg.ExtraBody = p.ExtraBody
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
@@ -528,6 +531,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 	streaming := true // legacy DBs / new saves default to streaming
 	var maxTokens int
 	var maxTokensField string
+	var extraBody string
 	var sessionHeaderKey string
 	var userAgent string
 	var affinityOptions llmpolicy.Options
@@ -544,6 +548,8 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 			// proxy.
 			if !sameLLMRoute(format, cfg.BaseURL, cfg.Proxy, p.Format, p.BaseURL, p.Proxy) {
 				clearCustomHeaders = true
+			} else {
+				extraBody = p.ExtraBody
 			}
 			id, priority, poolExclude, streaming = p.ID, p.Priority, p.PoolExclude, p.Streaming
 			maxTokens, maxTokensField = p.MaxTokens, p.MaxTokensField
@@ -559,7 +565,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 		APIKey: cfg.APIKey, RatePerSecond: cfg.RatePerSecond, RatePerMinute: cfg.RatePerMinute,
 		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
 		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
-		MaxTokens: maxTokens, MaxTokensField: maxTokensField, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
+		MaxTokens: maxTokens, MaxTokensField: maxTokensField, ExtraBody: extraBody, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
 		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders,
 	}, nil
 }
@@ -687,6 +693,7 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	cfg.ReasoningEffort = p.ReasoningEffort
 	cfg.Stream = p.Streaming
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
+	cfg.ExtraBody = p.ExtraBody
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
@@ -726,6 +733,27 @@ func (s *Server) resolveChatAgent(c *db.Conversation) *agent.ChatAgent {
 		}
 	}
 	return ca
+}
+
+type globalEngineLLM struct {
+	Configured bool   `json:"configured"`
+	Format     string `json:"format"`
+	Model      string `json:"model"`
+}
+
+// globalEngineLLM reports only the non-secret parts of the global default LLM.
+// Task/agent profile pins and the failover pool may select a different model.
+func (s *Server) globalEngineLLM() globalEngineLLM {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if !s.llmOn {
+		return globalEngineLLM{}
+	}
+	return globalEngineLLM{
+		Configured: true,
+		Format:     s.llmCfg.Provider(),
+		Model:      s.llmCfg.Model,
+	}
 }
 
 // chatUnavailableReason explains why no ChatAgent could be resolved, so the user
@@ -848,6 +876,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
 	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
 	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
+	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
@@ -1144,12 +1173,14 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "PUT /api/traffic/rewrite-rules/{id}", perm.Authenticated, s.rewriteUpdateRule)
 	s.handle(mux, "DELETE /api/traffic/rewrite-rules/{id}", perm.Authenticated, s.rewriteDeleteRule)
 	s.handle(mux, "POST /api/traffic/rewrite-rules/{id}/toggle", perm.Authenticated, s.rewriteToggleRule)
-	// Proxy pool (#545): stored candidates for the global proxy; activating one sets it.
+	// Proxy pool (#545): stored candidates for the global proxy; activating one
+	// sets it, checking one probes it (stored entries only).
 	s.handle(mux, "GET /api/proxy-pool", perm.Authenticated, s.proxyPoolList)
 	s.handle(mux, "POST /api/proxy-pool", perm.Authenticated, s.proxyPoolCreate)
 	s.handle(mux, "PATCH /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolUpdate)
 	s.handle(mux, "DELETE /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolDelete)
 	s.handle(mux, "POST /api/proxy-pool/{id}/activate", perm.Authenticated, s.proxyPoolActivate)
+	s.handle(mux, "POST /api/proxy-pool/{id}/check", perm.Authenticated, s.proxyPoolCheck)
 
 	// capture-proxy constrained Go tampering hooks (P4.2, operator-only, opt-in via ARTEX_TAMPER_HOOKS_ENABLED)
 	s.handle(mux, "GET /api/traffic/hooks", perm.Authenticated, s.tamperListHooks)
@@ -1226,10 +1257,10 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 // --- handlers ---
 
 // health answers without a token (requireAuth exempts it), but only a caller
-// with a valid token gets the service name and version; the web UI's
+// with a valid session gets the service name and version; the web UI's
 // preferences panel reads the version, and sends its token.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	if !s.sessionOK(extractToken(r)) {
+	if _, err := s.authenticate(r); err != nil {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
@@ -1730,6 +1761,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		// Which request key carries the output cap (openai format only): "" = max_tokens,
 		// "max_completion_tokens" = the newer key. Omitted (nil) = the stored profile's choice.
 		MaxTokensField      *string `json:"max_tokens_field"`
+		ExtraBody           *string `json:"extra_body"`
 		SessionHeaderMode   *string `json:"session_header_mode"`
 		SessionRecoveryMode *string `json:"session_recovery_mode"`
 		PromptCacheKeyMode  *string `json:"prompt_cache_key_mode"`
@@ -1802,6 +1834,17 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg.Format != llm.FormatOpenAI || cfg.MaxTokensField != llm.MaxTokensFieldCompletion {
 		cfg.MaxTokensField = ""
+	}
+	cfg.ExtraBody = resolveExtraBody(req.ExtraBody, stored,
+		stored != nil && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy))
+	extra, err := agent.ParseExtraBody(cfg.ExtraBody)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if len(extra) > 0 && cfg.Format != llm.FormatOpenAIResponses {
+		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
+		return
 	}
 	// The custom session header name follows that profile too: when non-empty, the test request also sends it (value is a one-off random session id,
 	// see TestConnection). Endpoints like opencode zen that mandate x-opencode-session return
@@ -2437,7 +2480,18 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"scope": rows})
+	// The banner needs the same grants the target gate honors, including the
+	// CIDRs frozen from approved company grants (task_scope_egress). They are
+	// not task_scope rows, so they cannot be derived from the list above.
+	grants, err := s.m.PG().TaskEgressGrants(taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if grants == nil {
+		grants = []db.ScopeEgress{}
+	}
+	writeJSON(w, 200, map[string]any{"scope": rows, "egress": grants})
 }
 
 func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
@@ -3679,11 +3733,11 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "streaming unsupported")
 		return
 	}
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	if _, ok := requestPrincipal(r); !ok {
+		writeErr(w, 401, "Unauthorized")
 		return
 	}
+	tok := extractToken(r) // checked again on every line and keep-alive
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -3736,11 +3790,11 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
-	tok := extractToken(r)
-	if !s.sessionOK(tok) {
-		writeErr(w, 401, "token is invalid or expired")
+	if _, ok := requestPrincipal(r); !ok {
+		writeErr(w, 401, "Unauthorized")
 		return
 	}
+	tok := extractToken(r) // checked again on every event and keep-alive
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
 		writeErr(w, 404, "task not found")
@@ -3773,10 +3827,17 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no") // disable proxy buffering
 
-	// Subscribe BEFORE replaying history so events in between aren't lost; dedup the
-	// overlap by skipping channel events whose id was already replayed.
+	// Subscribe BEFORE opening the stream and replaying history so events in
+	// between aren't lost; dedup the overlap by skipping channel events whose
+	// id was already replayed.
 	ch, unsub := s.engine.Broadcaster().Subscribe(t.ID)
 	defer unsub()
+
+	// Open the stream before the history replay below, which runs DB queries:
+	// until the first bytes arrive the client keeps showing "Reconnecting".
+	// A comment line is body data, so buffering proxies pass it on too.
+	_, _ = io.WriteString(w, ": ok\n\n")
+	flusher.Flush()
 
 	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
 	// auto-reconnect (see cursor precedence above).
@@ -4187,6 +4248,7 @@ func (s *Server) settingsPayload() map[string]any {
 	on, backend, braveKey, tavilyKey, keenableKey, proxy := s.m.WebSearch()
 	globalProxy, poolEntry := s.globalProxyView()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
+	proxyCheckURL, _, _ := s.m.pg.GetSetting(settingProxyCheckURL)
 	concOn, concLimit := s.m.ConcurrencyLimit()
 	if concLimit == 0 {
 		concLimit = defaultConcurrencyLimit // when off, still echo a sane default to the UI
@@ -4209,6 +4271,8 @@ func (s *Server) settingsPayload() map[string]any {
 		"global_proxy":             maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
 		"global_proxy_set":         globalProxy != "",
 		"global_proxy_pool_entry":  poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
+		"proxy_check_url":          maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
+		"proxy_check_url_set":      proxyCheckURL != "",
 		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
 		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
 		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
@@ -4292,6 +4356,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		KeenableKey      *string `json:"keenable_search_api_key"`
 		WebSearchProxy   *string `json:"web_search_proxy"`   // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
 		GlobalProxy      *string `json:"global_proxy"`       // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
+		ProxyCheckURL    *string `json:"proxy_check_url"`    // echo URL for the pool health check (http/https); null or masked = keep, "" = clear
 		PythonInterp     *string `json:"python_interpreter"` // python interpreter path for the custom script tool
 		Workers          *int    `json:"workers"`            // number of concurrent worker agents (>0); applies to tasks started afterwards
 		// task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the cap queue and start automatically as slots free up.
@@ -4324,6 +4389,20 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
 		return
+	}
+	// The echo URL is masked in GET: echoing the placeholder keeps it. It is
+	// validated before any field is written, so a bad value changes nothing.
+	req.ProxyCheckURL = keepIfMasked(req.ProxyCheckURL)
+	var proxyCheckURL string
+	if req.ProxyCheckURL != nil {
+		u, err := validateProxyCheckURL(*req.ProxyCheckURL)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if u != nil {
+			proxyCheckURL = u.String()
+		}
 	}
 	notifications, err := req.notifySettingsPatch.values()
 	if err != nil {
@@ -4495,6 +4574,16 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		changed = true
 	}
+	if req.ProxyCheckURL != nil {
+		// Read per check, so no rebuild: it only changes what the next check
+		// fetches. The store error is logged, not returned: it is about a
+		// secret setting.
+		if err := s.m.pg.SetSetting(settingProxyCheckURL, proxyCheckURL); err != nil {
+			log.Printf("[settings] proxy check URL not saved: %v", err)
+			writeErr(w, 500, "the proxy check URL could not be saved")
+			return
+		}
+	}
 	if req.GlobalProxy != nil {
 		// Validation failure (bad scheme/host) is a client error; a failure to
 		// save or apply a valid value is not.
@@ -4545,70 +4634,137 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.settingsPayload())
 }
 
-// testWebSearch runs a real "test" search with the given (or currently saved)
-// backend/proxy/key to verify the config can actually reach a search backend —
-// mirroring testLLM. Backend/proxy come from the request (so the form's unsaved
-// edits are tested); empty API keys fall back to stored values so the user need
-// not retype them. Always 200 with {ok, error?, count?, backend?}.
+// testWebSearch probes the form settings. Saved credentials are only used
+// on the configured route.
 func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Backend     string `json:"web_search_backend"`
-		Proxy       string `json:"web_search_proxy"`
-		BraveKey    string `json:"brave_search_api_key"`
-		TavilyKey   string `json:"tavily_search_api_key"`
-		KeenableKey string `json:"keenable_search_api_key"`
+		Backend     string  `json:"web_search_backend"`
+		Proxy       *string `json:"web_search_proxy"`
+		BraveKey    string  `json:"brave_search_api_key"`
+		TavilyKey   string  `json:"tavily_search_api_key"`
+		KeenableKey string  `json:"keenable_search_api_key"`
 	}
-	// Empty body is fine — fall back entirely to the saved config below.
+	// An omitted proxy uses the saved route. An explicit empty proxy means direct.
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-		writeErr(w, 400, err.Error())
+		writeErr(w, 400, "invalid search test request")
 		return
 	}
-	_, backend, storedBraveKey, storedTavilyKey, storedKeenableKey, storedProxy := s.m.WebSearch()
-	if strings.TrimSpace(req.Backend) != "" {
-		backend = req.Backend
+	_, storedBackend, braveKey, tavilyKey, keenableKey, storedProxy := s.m.WebSearch()
+	backend := strings.ToLower(strings.TrimSpace(req.Backend))
+	if backend == "" {
+		backend = storedBackend
 	}
-	// Proxy is taken from the form as-is (empty = direct), so testing reflects exactly
-	// what's shown — including an intentional "clear proxy to test direct" before saving.
-	// The masked placeholder the form shows for a saved proxy means the saved one.
-	proxy := strings.TrimSpace(req.Proxy)
-	if isMaskedSecret(proxy) {
-		proxy = storedProxy
+	proxy := strings.TrimSpace(storedProxy)
+	if req.Proxy != nil && !isMaskedSecret(*req.Proxy) {
+		proxy = strings.TrimSpace(*req.Proxy)
 	}
-	// API keys are secrets the form omits when already saved, so fall back to stored.
-	braveKey := storedBraveKey
-	if strings.TrimSpace(req.BraveKey) != "" {
-		braveKey = req.BraveKey
-	}
-	tavilyKey := storedTavilyKey
-	if strings.TrimSpace(req.TavilyKey) != "" {
-		tavilyKey = req.TavilyKey
-	}
-	keenableKey := storedKeenableKey
-	if strings.TrimSpace(req.KeenableKey) != "" {
-		keenableKey = req.KeenableKey
-	}
-	cfg := actool.WebSearchConfig{Backend: backend, BraveAPIKey: braveKey, TavilyAPIKey: tavilyKey, KeenableAPIKey: keenableKey, KeenableTitle: agent.KeenableSearchTitle, Proxy: proxy}
-	// Hard cap so a slow/blocked proxy can't hang the request.
+	fail := func(msg string) { writeJSON(w, 200, map[string]any{"ok": false, "error": msg, "backend": backend}) }
+	cfg := actool.WebSearchConfig{Backend: backend, KeenableTitle: agent.KeenableSearchTitle}
 	wall := 30 * time.Second
-	// deepseek's credentials are not in the form; they come from the currently active LLM profile. Each search also runs one
-	// model inference, so the generic 30s cap is tight — relaxed just for it. We don't pre-judge whether the profile works: this test
-	// exists precisely for the user to confirm, and a real failure's error below says more than any pre-check.
 	probeQuery := "test"
-	if strings.TrimSpace(backend) == deepSeekWebSearchBackend {
-		cfg.DeepSeekBaseURL, cfg.DeepSeekAPIKey, cfg.DeepSeekModel = s.m.deepSeekSearchCreds()
+	// Only select the active backend's key. A saved key is bound to the
+	// backend and proxy it was configured for, even when the key is optional.
+	sameRoute := backend == storedBackend && proxy == strings.TrimSpace(storedProxy)
+	var supplied, stored string
+	var key *string
+	// These are the fixed origins used by the search providers.
+	endpoint := &url.URL{Scheme: "https"}
+	switch backend {
+	case "brave-free":
+		endpoint.Host = "api.search.brave.com"
+		supplied, stored, key = req.BraveKey, braveKey, &cfg.BraveAPIKey
+	case "tavily":
+		endpoint.Host = "api.tavily.com"
+		supplied, stored, key = req.TavilyKey, tavilyKey, &cfg.TavilyAPIKey
+	case "keenable":
+		endpoint.Host = "api.keenable.ai"
+		supplied, stored, key = req.KeenableKey, keenableKey, &cfg.KeenableAPIKey
+	case deepSeekWebSearchBackend:
+		if !sameRoute {
+			fail("the saved profile requires its configured search route")
+			return
+		}
+		profile, err := s.m.pg.ActiveProfile()
+		if err != nil || profile == nil || proxy != strings.TrimSpace(profile.Proxy) {
+			fail("an active profile with the same proxy is required")
+			return
+		}
+		// The probe cannot enforce a redirect policy. Only use the official
+		// messages endpoint, never a custom profile host or redirect path.
+		u, err := url.Parse(strings.TrimSpace(profile.BaseURL))
+		if err != nil || profile.Format != "anthropic" || u.Scheme != "https" ||
+			!strings.EqualFold(u.Hostname(), "api.deepseek.com") || (u.Port() != "" && u.Port() != "443") ||
+			u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			fail("the active profile must use the official messages endpoint")
+			return
+		}
+		switch strings.TrimRight(u.EscapedPath(), "/") {
+		case "/anthropic", "/anthropic/v1", "/anthropic/v1/messages":
+			cfg.DeepSeekBaseURL = "https://api.deepseek.com/anthropic"
+		default:
+			fail("the active profile must use the official messages endpoint")
+			return
+		}
+		cfg.DeepSeekAPIKey, cfg.DeepSeekModel = profile.APIKey, profile.Model
 		wall = 120 * time.Second
-		// The search term is decided by the model on DeepSeek's side; "test" is too vague and would make it skip the search and answer directly.
 		probeQuery = "DeepSeek company official website"
+	case "ddgs":
+		endpoint.Host = "html.duckduckgo.com"
+	default:
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "unknown search backend"})
+		return
+	}
+	if key != nil {
+		*key = strings.TrimSpace(supplied)
+		if *key == "" || isMaskedSecret(*key) {
+			if !sameRoute && strings.TrimSpace(stored) != "" {
+				fail("enter the API key to test a different backend or proxy")
+				return
+			}
+			*key = stored
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wall)
 	defer cancel()
+	guard := newModelURLGuard(s)
+	if proxy != "" {
+		u, err := guard.validateModelURL(ctx, proxy, "proxy", true)
+		if err != nil {
+			fail("search proxy is invalid or not allowed")
+			return
+		}
+		// The probe cannot set a separate TLS server name. An HTTPS proxy
+		// must present a certificate valid for the pinned IP address.
+		cfg.Proxy = u.String()
+	}
+	if backend == deepSeekWebSearchBackend {
+		var err error
+		endpoint, err = guard.validateURL(ctx, cfg.DeepSeekBaseURL, "endpoint")
+		if err != nil {
+			fail("search endpoint is invalid or not allowed")
+			return
+		}
+	}
+	// Without a configured proxy, the probe uses http.DefaultTransport.
+	// Refuse any implicit change of route before releasing credentials.
+	if cfg.Proxy == "" {
+		if via, err := http.ProxyFromEnvironment(&http.Request{URL: endpoint}); err != nil || via != nil {
+			fail("an environment proxy would override direct search. Configure the search proxy explicitly")
+			return
+		}
+	}
 	results, err := actool.WebSearchProbe(ctx, cfg, probeQuery, 3)
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error(), "backend": backend})
+		var hostnameError x509.HostnameError
+		if strings.HasPrefix(cfg.Proxy, "https://") && errors.As(err, &hostnameError) {
+			fail("TLS name verification failed. HTTPS proxy certificates must cover the validated IP address")
+			return
+		}
+		fail("search test failed. Check the backend, API key and proxy")
 		return
 	}
 	if len(results) == 0 {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": "search returned 0 results (possibly rate-limited or the proxy is unreachable)", "backend": backend})
+		fail("search returned 0 results (possibly rate-limited or the proxy is unreachable)")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "count": len(results), "backend": backend})

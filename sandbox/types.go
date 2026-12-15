@@ -24,6 +24,12 @@ const (
 	EnvEgressNet     = "ARTEX_EGRESS_NET"
 	EnvRunnerBackend = "ARTEX_RUNNER_BACKEND"
 
+	// Docker worker memory limits, in MiB.
+	EnvWorkerMemoryMiB     = "ARTEX_WORKER_MEMORY_MIB"
+	DefaultWorkerMemoryMiB = 2048
+	MinWorkerMemoryMiB     = 512
+	MaxWorkerMemoryMiB     = 32768
+
 	BackendDocker     = "docker"
 	BackendKubernetes = "kubernetes"
 
@@ -116,6 +122,12 @@ var (
 	ErrBadRequest        = errors.New("sandbox runner invalid request")
 	ErrNotFound          = errors.New("sandbox task not found")
 	ErrDockerUnavailable = errors.New("sandbox runner cannot reach docker")
+	// ErrRunnerCanceled marks a runner call that ended because its own context
+	// ended: the run deadline expired or the task was canceled. The runner may
+	// be healthy, so IsUnavailable is false for it (#1295); the caller sees the
+	// context error too, through errors.Is(err, context.DeadlineExceeded) or
+	// context.Canceled.
+	ErrRunnerCanceled = errors.New("sandbox runner request canceled")
 	// ErrMissingSandboxContext marks a call that never reached the runner: the
 	// context carries no task sandbox run info (e.g. a standalone chat agent,
 	// #805). It is deliberately not runner-unavailable: the runner may be

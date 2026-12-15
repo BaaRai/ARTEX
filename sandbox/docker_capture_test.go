@@ -63,7 +63,7 @@ func (f *captureDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/artex-task-"):
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"Internal": true,
-			"Labels":   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: strings.TrimPrefix(p, "/networks/artex-task-")},
+			"Driver":   "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: strings.TrimPrefix(p, "/networks/artex-task-")},
 		})
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
@@ -249,10 +249,10 @@ func TestDockerCaptureReplacesWorkerWithoutMount(t *testing.T) {
 
 func TestCaptureExecEnv(t *testing.T) {
 	in := map[string]string{"SSL_CERT_FILE": "/app/data/traffic/_ca/mitmproxy-ca-cert.pem", "NODE_EXTRA_CA_CERTS": "/app/x.pem", "FOO": "bar"}
-	if got := captureExecEnv(in, false, false); !mapsEqual(got, in) {
+	if got := captureExecEnv(in, false, false, false); !mapsEqual(got, in) {
 		t.Fatalf("capture off changed the env: %v", got)
 	}
-	got := captureExecEnv(in, true, true)
+	got := captureExecEnv(in, true, true, true)
 	for _, k := range captureEnvNames {
 		if got[k] != WorkerCaptureDir+"/ca.pem" {
 			t.Fatalf("%s = %q, want the worker capture CA", k, got[k])
@@ -261,7 +261,7 @@ func TestCaptureExecEnv(t *testing.T) {
 	if got["FOO"] != "bar" || in["SSL_CERT_FILE"] != "/app/data/traffic/_ca/mitmproxy-ca-cert.pem" {
 		t.Fatalf("env = %v, input = %v", got, in)
 	}
-	got = captureExecEnv(in, true, false)
+	got = captureExecEnv(in, true, false, false)
 	for _, k := range captureEnvNames {
 		if _, ok := got[k]; ok {
 			t.Fatalf("unchained capture kept %s=%q", k, got[k])
