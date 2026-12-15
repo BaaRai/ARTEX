@@ -1567,7 +1567,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				t.Notify()
 			})
 		})
-		if capDur := agent.SeedIntentBudget(t.TimeoutSeconds, worker.RunTimeout()); capDur > 0 {
+		if capDur := agent.SeedIntentBudget(t.lifecycleSnapshot().TimeoutSeconds, worker.RunTimeout()); capDur > 0 {
 			workCtx = agent.WithSeedBudgetCap(workCtx, capDur)
 		}
 	}

@@ -130,7 +130,7 @@ func (e *Engine) resetSettledRun(taskID string) {
 // stampFirstRun records first_run_at + deadline_at on the FIRST real run (LLM ready)
 // of a timeout task, once per process. No-op when the task has no timeout.
 func (e *Engine) stampFirstRun(t *Task) {
-	if t.TimeoutSeconds <= 0 {
+	if t.lifecycleSnapshot().TimeoutSeconds <= 0 {
 		return
 	}
 	if _, loaded := e.stamped.LoadOrStore(t.ID, true); loaded {
@@ -156,7 +156,7 @@ func (e *Engine) clockCtx(base context.Context, t *Task, final bool) context.Con
 	if dl <= 0 && !final {
 		return base // no timeout → unchanged behavior
 	}
-	return agent.WithTaskClock(base, agent.TaskClock{DeadlineUnix: dl, BudgetSeconds: t.TimeoutSeconds, Final: final})
+	return agent.WithTaskClock(base, agent.TaskClock{DeadlineUnix: dl, BudgetSeconds: t.lifecycleSnapshot().TimeoutSeconds, Final: final})
 }
 
 // ---------- coordinator ----------
@@ -165,7 +165,7 @@ func (e *Engine) clockCtx(base context.Context, t *Task, final bool) context.Con
 // Called from Run() and from the restart reload path, so non-active timeout tasks
 // still get settled after their deadline even without live planner/worker loops.
 func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
-	if t == nil || t.TimeoutSeconds <= 0 {
+	if t == nil || t.lifecycleSnapshot().TimeoutSeconds <= 0 {
 		return
 	}
 	e.deleteMu.RLock()
@@ -200,9 +200,13 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
 			return // already finished (goals met / failed) — nothing to time out
 		}
+		snap := t.lifecycleSnapshot()
+		if snap.TimeoutSeconds <= 0 {
+			return // the time limit was removed; nothing left to settle
+		}
 		// User pause only (lifecycle flag): Engine.IsPaused also covers the
 		// queue-admission and delete barriers, which do not freeze the budget.
-		if t.lifecycleSnapshot().Paused {
+		if snap.Paused {
 			if sleepCtx(ctx, deadlinePollInterval) {
 				return
 			}
@@ -226,6 +230,9 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			// A resume credited the pause after this deadline was cached.
 			e.deadline.Store(t.ID, live)
 			continue
+		}
+		if t.lifecycleSnapshot().TimeoutSeconds <= 0 {
+			return // removed while this coordinator was waking for the deadline
 		}
 		e.settleTask(ctx, t, false)
 		return
@@ -390,4 +397,14 @@ func (e *Engine) ExtendTaskDeadline(ctx context.Context, t *Task, deadlineAt int
 		e.deadline.Store(t.ID, deadlineAt)
 	}
 	e.startDeadlineCoordinator(ctx, t)
+}
+
+// ClearTaskDeadline drops the engine's cached deadline after the task timeout
+// was removed. The coordinator observes TimeoutSeconds=0 and exits on its next
+// wake-up instead of settling the task at the stale deadline.
+func (e *Engine) ClearTaskDeadline(t *Task) {
+	if e == nil || t == nil {
+		return
+	}
+	e.deadline.Delete(t.ID)
 }

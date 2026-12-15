@@ -973,3 +973,17 @@ UPDATE tasks
  RETURNING timeout_seconds, deadline_at`, id, addSeconds).Scan(&timeoutSeconds, &deadline)
 	return timeoutSeconds, deadline, err
 }
+
+// ClearTaskTimeout removes the configured timeout and its absolute deadline so
+// the running task becomes unlimited immediately.
+func (d *DB) ClearTaskTimeout(id int64) (int, *time.Time, error) {
+	var timeoutSeconds int
+	var deadline *time.Time
+	err := d.QueryRow(`
+UPDATE tasks
+   SET timeout_seconds = 0,
+       deadline_at = NULL
+ WHERE id = $1 AND deleted_at IS NULL
+ RETURNING timeout_seconds, deadline_at`, id).Scan(&timeoutSeconds, &deadline)
+	return timeoutSeconds, deadline, err
+}
