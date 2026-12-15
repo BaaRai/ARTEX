@@ -208,6 +208,52 @@ func TestOpenJepaDirIsOwnerOnly(t *testing.T) {
 	}
 }
 
+// An archive directory that another uid owns is refused as it is: a mode
+// means nothing where the owner can put it back. Given to the server again,
+// it is narrowed and opened.
+func TestOpenJepaDirRefusesAnotherOwner(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root, to give the directory to another uid")
+	}
+	data := t.TempDir()
+	path := filepath.Join(data, jepaDirName)
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Mkdir leaves the umask its say; the mode the check must not touch is set here.
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(path, DefaultExecUID, DefaultExecGID); err != nil {
+		t.Fatal(err)
+	}
+	mode := func() os.FileMode {
+		t.Helper()
+		fi, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Mode().Perm()
+	}
+	root, err := openJepaDir(data)
+	if err == nil {
+		root.Close()
+		t.Fatal("a directory of another uid was opened as the archive")
+	}
+	if !strings.Contains(err.Error(), "not owned") || mode() != 0o755 {
+		t.Fatalf("err = %v, mode = %v: want a refusal that names the owner and leaves the mode", err, mode())
+	}
+
+	if err := os.Chown(path, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	root, err = openJepaDir(data)
+	if err != nil || mode() != 0o700 {
+		t.Fatalf("the server's own directory: err=%v mode=%v, want it narrowed to 0700", err, mode())
+	}
+	root.Close()
+}
+
 // The link hands a recorded exchange to the engine under the same host name
 // the tool side uses, with the asset the task holds for it, and says when the
 // answer is a filter page. What it writes to the archive holds neither the

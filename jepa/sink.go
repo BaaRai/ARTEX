@@ -111,8 +111,10 @@ func (s *sink) run() {
 
 // openArchive opens name in root for appending, readable by its owner only,
 // and returns its size. A new file is created exclusively. An existing one
-// must be a regular file that is still the same file once opened: a link
-// planted under that name is refused instead of followed.
+// must be a regular file that the server's uid owns under a single name
+// (checkArchiveFile), and still the same file once opened: a link planted
+// under that name is refused instead of followed, and so is a file that has
+// a second name elsewhere, as an archive restored onto a reused volume can.
 func openArchive(root *os.Root, name string) (*os.File, int64, error) {
 	f, err := root.OpenFile(name, os.O_WRONLY|os.O_APPEND|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
@@ -125,8 +127,8 @@ func openArchive(root *os.Root, name string) (*os.File, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	if !before.Mode().IsRegular() {
-		return nil, 0, fmt.Errorf("jepa: %s is not a regular file", name)
+	if err := checkArchiveFile(before); err != nil {
+		return nil, 0, fmt.Errorf("jepa: %s is %w", name, err)
 	}
 	if f, err = root.OpenFile(name, os.O_WRONLY|os.O_APPEND, 0); err != nil {
 		return nil, 0, err
@@ -135,6 +137,11 @@ func openArchive(root *os.Root, name string) (*os.File, int64, error) {
 	if err != nil || !os.SameFile(before, after) {
 		f.Close()
 		return nil, 0, fmt.Errorf("jepa: %s changed while it was opened", name)
+	}
+	// Again on the opened file: a second name may have appeared since the first look.
+	if err := checkArchiveFile(after); err != nil {
+		f.Close()
+		return nil, 0, fmt.Errorf("jepa: %s is %w", name, err)
 	}
 	if after.Mode().Perm() != 0o600 {
 		if err := f.Chmod(0o600); err != nil {

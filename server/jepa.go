@@ -104,9 +104,12 @@ func (m *Manager) startJepa(cfg jepa.Config) {
 
 // openJepaDir opens the archive directory under the data directory, creating
 // it owner-only when it is missing. A directory that is a link is refused.
-// One left wider by whoever created it (a container runtime making the mount
-// point of the trainer, for instance) is narrowed through the opened
-// directory, and refused when it still is not owner-only.
+// So is one the server's uid does not own, as a reused volume can hold: it is
+// left as it is, since its owner could widen it again whatever mode it is
+// given (jepa.CheckArchiveDir). One left wider by whoever created it (a
+// container runtime making the mount point of the trainer, for instance) is
+// narrowed through the opened directory, and refused when it still is not
+// owner-only.
 //
 // It is not one of privateDataDirs: the start of the panel checks those and
 // fails closed, and a directory of this optional feature must never stop it.
@@ -126,19 +129,36 @@ func openJepaDir(dataDir string) (*os.Root, error) {
 	if runtime.GOOS == "windows" {
 		return dir, nil // no POSIX modes to check, as for the other private directories
 	}
-	if d, err := dir.Open("."); err == nil {
-		_ = d.Chmod(0o700) // checked below
-		d.Close()
-	}
-	fi, err := dir.Stat(".")
-	if err == nil && fi.Mode().Perm() != 0o700 {
-		err = fmt.Errorf("%s is not owner-only (%s)", jepaDirName, fi.Mode().Perm())
-	}
-	if err != nil {
+	if err := narrowJepaDir(dir); err != nil {
 		dir.Close()
 		return nil, err
 	}
 	return dir, nil
+}
+
+// narrowJepaDir makes the opened archive directory owner-only. Its owner is
+// checked first, on the descriptor its mode is then changed through.
+func narrowJepaDir(dir *os.Root) error {
+	d, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	fi, err := d.Stat()
+	if err != nil {
+		return err
+	}
+	if err := jepa.CheckArchiveDir(fi); err != nil {
+		return fmt.Errorf("%s is %w: left as it is", jepaDirName, err)
+	}
+	_ = d.Chmod(0o700) // checked below
+	if fi, err = d.Stat(); err != nil {
+		return err
+	}
+	if fi.Mode().Perm() != 0o700 {
+		return fmt.Errorf("%s is not owner-only (%s)", jepaDirName, fi.Mode().Perm())
+	}
+	return nil
 }
 
 // close stops the engine, which saves its counts, then releases the archive.
