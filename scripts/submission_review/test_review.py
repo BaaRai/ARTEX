@@ -94,9 +94,10 @@ class ReviewValidationTests(unittest.TestCase):
         string_false = _all_verdicts({"eligibility": {"pass": "false"}})
         int_true = _all_verdicts({"eligibility": {"pass": 1}})
         missing_check = _all_verdicts()[:-1]
+        extra_check = [*_all_verdicts(), {"check": "bogus", "pass": True}]
         non_dict_entry = [*_all_verdicts()[:-1], "not-a-dict"]
 
-        for bad_grade in (string_false, int_true, missing_check, non_dict_entry):
+        for bad_grade in (string_false, int_true, missing_check, extra_check, non_dict_entry):
             with self.subTest(bad_grade=bad_grade):
                 if self.out_path.exists():
                     self.out_path.unlink()
@@ -118,6 +119,18 @@ class ReviewValidationTests(unittest.TestCase):
         self.assertEqual(self._run_main([battery_ok, battery_str_false]), 3)
         # Battery returns non-dict list -> exits 3 (not uncaught AttributeError -> 1)
         self.assertEqual(self._run_main([json.dumps(["bad"])]), 3)
+        # Missing/malformed rules file -> exits 3 (configuration error)
+        missing_rules = self.tmp / "missing-rules.json"
+        with mock.patch.object(
+            review.sys, "argv", ["review.py", "--report", str(self.report_path), "--rules", str(missing_rules)]
+        ), mock.patch.dict(
+            review.os.environ,
+            {"REVIEW_API": "https://api.example.test", "REVIEW_API_KEY": "k", "REVIEW_MODEL": "m"},
+            clear=True,
+        ):
+            with self.assertRaises(SystemExit) as cm:
+                review.main()
+            self.assertEqual(cm.exception.code, 3)
 
     def test_llm_transport_error_exits_three(self) -> None:
         with mock.patch.object(review.urllib.request, "urlopen", side_effect=review.urllib.error.URLError("down")):

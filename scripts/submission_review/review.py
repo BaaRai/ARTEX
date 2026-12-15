@@ -111,6 +111,9 @@ def parse_verdicts(raw: str, *, require_all_checks: bool = False) -> list[dict]:
         missing = [c for c in REQUIRED_CHECKS if c not in seen]
         if missing:
             raise ValueError(f"missing required checks: {', '.join(missing)}")
+        extra = [c for c in seen if c not in REQUIRED_CHECKS]
+        if extra:
+            raise ValueError(f"unexpected checks: {', '.join(extra)}")
     return verdicts
 
 
@@ -152,8 +155,13 @@ def main() -> None:
     if args.subject_model and args.subject_model == model and not args.allow_self_review:
         _untrusted(f"reviewer model equals the report's model ({model}); refusing. Pass --allow-self-review to override knowingly.")
 
-    rules = json.loads(pathlib.Path(args.rules).read_text())
-    report = sys.stdin.read() if args.report == "-" else pathlib.Path(args.report).read_text()
+    try:
+        rules = json.loads(pathlib.Path(args.rules).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        _untrusted(f"failed to load rules {args.rules}: {exc}")
+    if not isinstance(rules, dict):
+        _untrusted(f"rules file {args.rules} must contain a JSON object")
+    report = sys.stdin.read() if args.report == "-" else pathlib.Path(args.report).read_text(encoding="utf-8")
     if not report.strip():
         raise SystemExit("empty report")
 
