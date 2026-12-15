@@ -105,3 +105,14 @@ func TestFindingVerificationKeepsUnrelatedArtifactFromPromotingCallback(t *testi
 		t.Fatalf("unrelated artifact promoted callback: status=%s note=%q", status, note)
 	}
 }
+
+func TestTruncatedCallbackReceiptDoesNotVerify(t *testing.T) {
+	body := boundBody{text: "admin session issued", truncated: true}
+	body.claimOnly = callbackClaim(db.TrafficEvidenceSnapshot{
+		URL: "https://target.example/callback", Status: 201,
+	}, body)
+	status, note := assessBoundQuotes([]string{"admin session issued"}, []boundBody{body})
+	if status != db.VerificationUnverified || !strings.Contains(note, "receipt") {
+		t.Fatalf("truncated callback receipt: status=%s note=%q", status, note)
+	}
+}

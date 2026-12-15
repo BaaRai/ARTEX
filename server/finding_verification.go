@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net/url"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -232,24 +230,14 @@ func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string
 // callbackClaim recognizes acknowledgements on an explicit callback endpoint.
 // Status codes and generic fields such as user or hostname alone are not a
 // signal: normal resource creation and data disclosure can have both.
+// A receipt status is a receipt even when the body is truncated or non-text.
 func callbackClaim(snap db.TrafficEvidenceSnapshot, body boundBody) string {
-	u, err := url.Parse(snap.URL)
-	if err != nil || body.nonText || body.truncated {
-		return ""
-	}
-	callback := false
-	for _, part := range strings.Split(strings.ToLower(u.Path), "/") {
-		switch part {
-		case "callback", "callbacks", "beacon", "telemetry":
-			callback = true
-		}
-	}
-	if !callback {
-		return ""
-	}
-	codeStatus := responseStatus(db.FindingTrafficBinding{Snapshot: snap})
-	if codeStatus == 201 || codeStatus == 202 || codeStatus == 204 {
+	status := responseStatus(db.FindingTrafficBinding{Snapshot: snap})
+	if db.CallbackReceipt(snap.URL, status) {
 		return "a callback acknowledgement is receipt, not execution"
+	}
+	if !db.CallbackPath(snap.URL) || body.nonText || body.truncated {
+		return ""
 	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal([]byte(body.text), &obj) != nil || len(obj) == 0 {
@@ -263,9 +251,9 @@ func callbackClaim(snap db.TrafficEvidenceSnapshot, body boundBody) string {
 			return "a callback acknowledgement is receipt, not execution"
 		}
 	}
-	var status string
-	if json.Unmarshal(obj["status"], &status) == nil {
-		switch strings.ToLower(status) {
+	var ack string
+	if json.Unmarshal(obj["status"], &ack) == nil {
+		switch strings.ToLower(ack) {
 		case "received", "accepted", "acknowledged":
 			return "a callback acknowledgement is receipt, not execution"
 		}
@@ -274,19 +262,7 @@ func callbackClaim(snap db.TrafficEvidenceSnapshot, body boundBody) string {
 }
 
 func responseStatus(b db.FindingTrafficBinding) int {
-	if b.Snapshot.Status != 0 {
-		return b.Snapshot.Status
-	}
-	line, _, _ := strings.Cut(b.Snapshot.RespHead, "\n")
-	fields := strings.Fields(line)
-	if len(fields) < 2 {
-		return 0
-	}
-	n, err := strconv.Atoi(fields[1])
-	if err != nil {
-		return 0
-	}
-	return n
+	return db.ResponseStatus(b.Snapshot.Status, b.Snapshot.RespHead)
 }
 
 // A beacon requires host, identity and workspace telemetry together. A lone
