@@ -1731,6 +1731,7 @@
   "Pending approvals ({count})": "待审批（{count}）",
   "Penetration test report (Markdown)": "渗透测试报告（Markdown）",
   "per page": "条/页",
+  "Rows per page": "每页行数",
   "Permanent delete failed: {error}": "永久删除失败：{error}",
   "Permanently delete": "永久删除",
   "Permanently delete {count}": "永久删除 {count} 项",
