@@ -214,10 +214,23 @@ func buildBackend() (sandbox.Backend, error) {
 	}
 }
 
-func main() {
+// runnerToken reads ARTEX_RUNNER_TOKEN. The runner does not start without a
+// token, nor with one that nothing expanded (sandbox.CheckRunnerToken).
+func runnerToken() (string, error) {
 	token := strings.TrimSpace(os.Getenv(sandbox.EnvRunnerToken))
 	if token == "" {
-		log.Fatalf("[runner] %s is required (refusing to start unauthenticated)", sandbox.EnvRunnerToken)
+		return "", fmt.Errorf("%s is required (refusing to start unauthenticated)", sandbox.EnvRunnerToken)
+	}
+	if err := sandbox.CheckRunnerToken(token); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+func main() {
+	token, err := runnerToken()
+	if err != nil {
+		log.Fatalf("[runner] %v", err)
 	}
 	addr := envOr("ARTEX_RUNNER_ADDR", sandbox.DefaultRunnerAddr)
 	backend, err := buildBackend()

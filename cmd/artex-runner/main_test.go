@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func TestParseDNSList(t *testing.T) {
@@ -139,5 +141,40 @@ func TestParseExtraHosts(t *testing.T) {
 				t.Fatalf("parseExtraHosts(%q) = %v, want %v", tc.input, got, tc.want)
 			}
 		})
+	}
+}
+
+// main asks for the token first, so a missing or unexpanded one stops the
+// runner before it builds a backend or recovers a container. The refusal
+// never repeats the value.
+func TestRunnerTokenRefusesAMissingOrUnexpandedToken(t *testing.T) {
+	for _, bad := range []string{
+		"",
+		" \t\n",
+		"$(openssl rand -hex 32)",
+		"  $(openssl rand -hex 32)\n",
+		"${ARTEX_RUNNER_TOKEN_FROM_A_VAULT}",
+		"hunter2-$(openssl rand -hex 32)",
+	} {
+		t.Setenv(sandbox.EnvRunnerToken, bad)
+		token, err := runnerToken()
+		if err == nil || token != "" {
+			t.Errorf("runnerToken() with %q: token %q, error %v; want a refusal and no token", bad, token, err)
+			continue
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, sandbox.EnvRunnerToken) {
+			t.Errorf("the refusal of %q does not name %s: %s", bad, sandbox.EnvRunnerToken, msg)
+		}
+		if value := strings.TrimSpace(bad); value != "" && (strings.Contains(msg, value) ||
+			strings.Contains(msg, "hunter2") || strings.Contains(msg, "openssl") || strings.Contains(msg, "VAULT")) {
+			t.Errorf("the refusal of %q prints the token: %s", bad, msg)
+		}
+	}
+	for _, ok := range []string{"testtoken", strings.Repeat("0123456789abcdef", 4), "pa$$word"} {
+		t.Setenv(sandbox.EnvRunnerToken, "  "+ok+"\n")
+		if token, err := runnerToken(); err != nil || token != ok {
+			t.Errorf("runnerToken() with %q: token %q, error %v; want the token", ok, token, err)
+		}
 	}
 }
