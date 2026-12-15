@@ -74,3 +74,6 @@ posture-runs/
 
 # benchmark runner output (one dir per run)
 benchmark-results/
+
+# ignore local docker compose override
+/docker-compose.override.yml
