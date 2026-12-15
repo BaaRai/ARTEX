@@ -24,6 +24,12 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    a root-owned prefix on the read-only rootfs outside `/workspace`, when
    `ARTEX_WORKER_EXTRA_BINDS` and `ARTEX_WORKER_EXTRA_BIND_ROOTS` are configured), and
    attached **only** to the per-task `internal: true` network `artex-task-<id>`.
+   Task bridges require Docker Engine 28 or later. The runner requests isolated
+   IPv4 and IPv6 gateway modes and inhibits the bridge IPv4 address. A daemon
+   rejection or a legacy task bridge with missing isolation stops setup. Before
+   upgrading, stop existing tasks and detach their containers, then remove the
+   old per-task bridges so the runner can recreate them. Workspaces are separate
+   from these networks. [Docker Engine 28 release notes](https://docs.docker.com/engine/release-notes/28/)
 4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
    `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR
    allowlists (deny by default, blocking RFC1918, loopback, link-local, metadata

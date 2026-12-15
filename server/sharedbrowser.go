@@ -836,15 +836,23 @@ func (b *sharedBrowser) Status() SharedBrowserStatus {
 // While the operator holds control the agent's browser tools are refused.
 func (b *sharedBrowser) SetOperator(on bool) {
 	b.mu.Lock()
-	b.operator = on
 	if on {
-		b.operatorSince = b.now()
+		b.takeControlLocked(b.now())
 	} else {
+		b.operator = false
 		b.operatorSince = time.Time{}
 		b.pinned = false
 	}
 	b.mu.Unlock()
 	b.broadcastStatus()
+}
+
+func (b *sharedBrowser) takeControlLocked(now time.Time) {
+	b.operator = true
+	b.operatorSince = now
+	if b.cdpProxy != nil {
+		b.cdpProxy.disconnectAll()
+	}
 }
 
 // SelectTab shows a tab in the live view.
@@ -906,8 +914,7 @@ func (b *sharedBrowser) Input(ctx context.Context, events []sbInput) error {
 		b.mu.Unlock()
 		return nil
 	}
-	b.operator = true
-	b.operatorSince = now
+	b.takeControlLocked(now)
 	b.mu.Unlock()
 	if !wasOperator {
 		b.broadcastStatus()
@@ -988,8 +995,7 @@ func (b *sharedBrowser) Navigate(ctx context.Context, action, target string) err
 	b.mu.Lock()
 	conn := b.conn
 	viewed := b.viewed
-	b.operator = true
-	b.operatorSince = b.now()
+	b.takeControlLocked(b.now())
 	b.mu.Unlock()
 	b.broadcastStatus()
 	if conn == nil {
