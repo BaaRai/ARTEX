@@ -2666,6 +2666,12 @@ func (g *modelURLGuard) blockDial(_, address string, _ syscall.RawConn) error {
 // resolve strictly to public addresses unless their exact host:port is listed
 // in ARTEX_LLM_PRIVATE_ENDPOINTS. Errors never include resolved IP addresses.
 func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*url.URL, error) {
+	return g.validateModelURL(ctx, rawURL, role, false)
+}
+
+// The search probe has no dial hook. Pin its proxy to a validated address
+// so a second lookup cannot change the destination. TLS verification stays on.
+func (g *modelURLGuard) validateModelURL(ctx context.Context, rawURL, role string, pin bool) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, &modelURLRefusalError{msg: fmt.Sprintf("invalid %s URL", role)}
@@ -2696,6 +2702,9 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 		if allowPrivate {
 			g.allowDialAddr(addr, port)
 		}
+		if pin {
+			u.Host = hostPort
+		}
 		return u, nil
 	}
 	if !allowPrivate && !(g.s != nil && g.s.allowLoopbackModels) && (normHost == "localhost" || strings.HasSuffix(normHost, ".localhost")) {
@@ -2714,6 +2723,9 @@ func (g *modelURLGuard) validateURL(ctx context.Context, rawURL, role string) (*
 		for _, addr := range addrs {
 			g.allowDialAddr(addr, port)
 		}
+	}
+	if pin {
+		u.Host = net.JoinHostPort(addrs[0].String(), strconv.Itoa(port))
 	}
 	return u, nil
 }
@@ -3028,7 +3040,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	client := &http.Client{
 		Transport:     transport,
 		Timeout:       30 * time.Second,
-		CheckRedirect: guard.CheckRedirect,
+		CheckRedirect: sameOriginModelRedirects{guard: guard}.CheckRedirect,
 	}
 
 	// Try each candidate; return the first that yields a non-empty model list.
