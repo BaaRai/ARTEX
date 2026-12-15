@@ -136,6 +136,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					continue
 				}
 				_ = pg.UpdateMCPHealth(m.ID, true, "")
+				if shared {
+					ts = filterSharedBrowserTools(ts)
+				}
 				for _, t := range ts {
 					// MCP tools return target-influenced content (browser pages, remote
 					// analyses). Flag it in the description (cached prompt + on-demand
