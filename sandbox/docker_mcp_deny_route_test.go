@@ -57,3 +57,38 @@ func TestMCPRouteKeepsTheTaskDenyRules(t *testing.T) {
 		t.Fatalf("an invalid MCP request rebuilt the proxy: %q", got)
 	}
 }
+
+// Same rebuild hazard as the deny rules, one level up: an MCP request that
+// lost the operator's global proxy would rebuild the task proxy without it
+// and the task would silently dial direct.
+func TestMCPRouteKeepsTheTaskUpstream(t *testing.T) {
+	f := &denyDocker{}
+	b := newDenyBackend(t, f)
+	const up = "http://corp.example:3128"
+	if _, err := b.ensureTask(t.Context(), "t1", []string{"example.com"}, nil, nil, up); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := NewRunnerServer("token", "test", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/v1/tasks/t1/mcp", strings.NewReader(
+		`{"server":"fixture","method":"list","timeout_ms":5000,"scope_domains":["example.com"],"egress_upstream":"`+up+`"}`))
+	r.Header.Set("Authorization", "Bearer token")
+	w := httptest.NewRecorder()
+	rs.Handler().ServeHTTP(w, r)
+	// The MCP container 500s on this fake (as in the deny-rules test); the
+	// proxy state at that point is what this test pins.
+	if n := len(f.proxies); n != 1 {
+		t.Fatalf("%d proxies created across exec setup and one MCP call, want 1 (no rebuild, no silent direct)", n)
+	}
+	if got := envValue(f.proxies[0], "ARTEX_EGRESS_UPSTREAM"); got != up {
+		t.Fatalf("task proxy env ARTEX_EGRESS_UPSTREAM = %q, want %q", got, up)
+	}
+	if _, err := b.ensureTask(t.Context(), "t1", []string{"example.com"}, nil, nil, up); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := b.tasks["t1"].scopeHash, scopeFingerprint([]string{"example.com"}, nil, nil, up); got != want {
+		t.Fatalf("task fingerprint = %q, want %q", got, want)
+	}
+}
