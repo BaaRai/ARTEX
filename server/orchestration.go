@@ -83,6 +83,7 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolSearchWorkerTraces(),
 		s.toolGetTaskNodeDetail(),
 		s.toolUpdateFindingReport(),
+		s.toolSetFindingStatus(),
 		s.toolGetFindingTraffic(),
 		s.toolBindFindingTraffic(),
 	}
@@ -569,6 +570,156 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				msg += " - " + note + "\nwarning: the report is saved but the finding is not verified. To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
 			}
 			return actool.Text(msg), nil
+		})
+}
+
+// findingStatusWritableByCaller applies the task-scoped write rule for
+// set_finding_status. A task run (or triggered chat with source tasks) may only
+// change findings owned by that task, not inherited ones; a manual or
+// orchestrator chat has no caller task ids and may change any finding.
+func (s *Server) findingStatusWritableByCaller(ctx context.Context, f *db.DBFinding) error {
+	ids := findingCallerTaskIDs(ctx)
+	if len(ids) == 0 {
+		return nil
+	}
+	inherited := false
+	for _, id := range ids {
+		task := s.m.ResolveTask(strconv.FormatInt(id, 10))
+		if task == nil {
+			continue
+		}
+		_, in, allowed := findingProvenanceInTask(task, f.TaskID)
+		if !allowed {
+			continue
+		}
+		if !in {
+			return nil
+		}
+		inherited = true
+	}
+	if inherited {
+		return errors.New("findings inherited from another task are read-only; change the status in the source task")
+	}
+	return fmt.Errorf("the current task cannot change finding %d: it belongs to another task", f.ID)
+}
+
+// parseSetFindingStatusIDs validates, parses and deduplicates the finding_ids
+// argument of set_finding_status. Non-positive, non-numeric or missing entries
+// are errors; duplicate ids keep their first position.
+func parseSetFindingStatusIDs(raw json.RawMessage) ([]int64, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, errors.New("finding_ids is required and must be a non-empty array of finding IDs")
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, errors.New("finding_ids must be an array of positive integer finding IDs")
+	}
+	if len(items) == 0 {
+		return nil, errors.New("finding_ids must contain at least one finding ID")
+	}
+	seen := make(map[int64]bool, len(items))
+	ids := make([]int64, 0, len(items))
+	for i, item := range items {
+		id := parseProfileID(item)
+		if id <= 0 {
+			return nil, fmt.Errorf("finding_ids[%d] must be a positive integer finding ID", i)
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) > maxBulkFindingStatus {
+		return nil, fmt.Errorf("finding_ids contains %d unique IDs; at most %d are allowed", len(ids), maxBulkFindingStatus)
+	}
+	return ids, nil
+}
+
+// toolSetFindingStatus changes the triage status of one or more findings. It
+// reuses the same notifying batch update as the HTTP bulk-status endpoint, so
+// notification events, node payload mirroring and goal reopening stay in sync.
+func (s *Server) toolSetFindingStatus() actool.CoreTool {
+	validStatuses := []string{
+		db.FindingPending, db.FindingInProgress, db.FindingConfirmed, db.FindingResolved, db.FindingFixed,
+		db.FindingFalsePositive, db.FindingIgnored, db.FindingDuplicate, db.FindingRiskAccepted,
+	}
+	return wrTool("set_finding_status",
+		"Change the triage status of one or more findings (single or batch). finding_ids are standalone finding record IDs (the finding_id field returned by list_findings/list_task_findings or report_finding), not exploration node IDs. Valid statuses: pending, in_progress, confirmed, resolved, fixed, false_positive, ignored, duplicate, risk_accepted. A task-scoped run can only change findings owned by its task; a manual chat or orchestrator run can change any finding. Unknown IDs are reported per ID; setting the same status is a no-op and sends no notification.",
+		objSchema(map[string]any{
+			"finding_ids": map[string]any{
+				"type":        "array",
+				"minItems":    1,
+				"maxItems":    maxBulkFindingStatus,
+				"items":       map[string]any{"type": "integer"},
+				"description": "standalone finding record IDs to update (deduplicated; 1..500 unique IDs)",
+			},
+			"status": map[string]any{
+				"type":        "string",
+				"enum":        validStatuses,
+				"description": "new triage status for every listed finding",
+			},
+		}, "finding_ids", "status"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var args struct {
+				FindingIDs json.RawMessage `json:"finding_ids"`
+				Status     string          `json:"status"`
+			}
+			if err := json.Unmarshal(in, &args); err != nil {
+				return actool.Errorf("invalid set_finding_status arguments: " + err.Error()), nil
+			}
+			status := strings.TrimSpace(args.Status)
+			if status == "" || !db.ValidFindingStatus(status) {
+				return actool.Errorf(fmt.Sprintf("invalid status %q; valid statuses: pending, in_progress, confirmed, resolved, fixed, false_positive, ignored, duplicate, risk_accepted", args.Status)), nil
+			}
+			ids, err := parseSetFindingStatusIDs(args.FindingIDs)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			// Check ownership before any write so a mixed batch never updates a
+			// foreign finding before failing.
+			for _, id := range ids {
+				f, err := s.m.pg.GetFinding(id)
+				if err != nil {
+					return actool.Errorf(fmt.Sprintf("look up finding %d: %v", id, err)), nil
+				}
+				if f == nil {
+					continue
+				}
+				if err := s.findingStatusWritableByCaller(ctx, f); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+			}
+			results, err := s.m.pg.SetFindingStatusesWithNotify(ctx, ids, status)
+			if err != nil {
+				return actool.Errorf("set finding status: " + err.Error()), nil
+			}
+			updated, unchanged, missing, notified := 0, 0, 0, 0
+			missingIDs := make([]int64, 0)
+			for _, r := range results {
+				switch {
+				case !r.Found:
+					missing++
+					missingIDs = append(missingIDs, r.ID)
+				case r.Changed:
+					updated++
+				default:
+					unchanged++
+				}
+				if r.Notified {
+					notified++
+				}
+			}
+			return jsonResult(map[string]any{
+				"status":      status,
+				"updated":     updated,
+				"unchanged":   unchanged,
+				"missing":     missing,
+				"missing_ids": missingIDs,
+				"notified":    notified,
+				"results":     results,
+			})
 		})
 }
 
