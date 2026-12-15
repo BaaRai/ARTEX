@@ -4,7 +4,7 @@
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export type TaskMode = "goal" | "coverage";
-export type CoverageProfile = "web_api" | "auth_access" | "recon_surface";
+export type CoverageProfile = "web_api" | "auth_access" | "recon_surface" | "android_apk";
 
 export interface Task {
   id: string;
@@ -1253,6 +1253,11 @@ export type LLMPolicyInput = Pick<
   LLMProfile,
   "session_header_key" | "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode"
 > & { provider: string; base_url: string };
+
+export interface LLMModelLimits {
+  context_window?: number;
+  max_output_tokens?: number;
+}
 
 export interface LLMProfile {
   id: string;

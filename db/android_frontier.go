@@ -33,14 +33,19 @@ func ClampCoverageField(s string, max int) string {
 	return string(runes[:max-suffixLen]) + "~" + hexSum[:8]
 }
 
-// Android static risk areas seeded by ingest_android_surface. They match the
-// built-in android_apk coverage profile.
+// Android risk areas seeded by ingest_android_surface and the generic app
+// review cells. They match the built-in android_apk coverage profile.
 const (
 	AndroidRiskExportedComponent = "exported_component"
 	AndroidRiskDeeplink          = "deeplink"
 	AndroidRiskProviderAccess    = "provider_access"
 	AndroidRiskInsecureConfig    = "insecure_config"
 	AndroidRiskHardcodedSecret   = "hardcoded_secret"
+	AndroidRiskInsecureLogging   = "insecure_logging"
+	AndroidRiskInsecureStorage   = "insecure_storage"
+	AndroidRiskWeakCrypto        = "weak_crypto"
+	AndroidRiskWebview           = "webview"
+	AndroidRiskNativeCode        = "native_code"
 )
 
 // AndroidFrontierCell is one frontier candidate derived from static Android

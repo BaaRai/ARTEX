@@ -1088,6 +1088,13 @@ CREATE TABLE IF NOT EXISTS agent_triggers (
     task_create_message         TEXT NOT NULL DEFAULT '',
     tool_names                  TEXT NOT NULL DEFAULT '',
     last_fire                   TIMESTAMPTZ,
+    -- Per-condition activation stamps (see db/triggers.go). NULL means the
+    -- condition is inactive, or was already active before stamps existed.
+    finding_enabled_at          TIMESTAMPTZ,
+    goal_enabled_at             TIMESTAMPTZ,
+    task_timeout_enabled_at     TIMESTAMPTZ,
+    tool_call_enabled_at        TIMESTAMPTZ,
+    task_create_enabled_at      TIMESTAMPTZ,
     created_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -1099,6 +1106,11 @@ ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS tool_call_message   TEXT    
 ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS tool_names          TEXT    NOT NULL DEFAULT '';
 ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS on_task_create      BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS task_create_message TEXT    NOT NULL DEFAULT '';
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS finding_enabled_at      TIMESTAMPTZ;
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS goal_enabled_at         TIMESTAMPTZ;
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS task_timeout_enabled_at TIMESTAMPTZ;
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS tool_call_enabled_at    TIMESTAMPTZ;
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS task_create_enabled_at  TIMESTAMPTZ;
 DROP TRIGGER IF EXISTS trg_agent_triggers_upd ON agent_triggers;
 CREATE TRIGGER trg_agent_triggers_upd BEFORE UPDATE ON agent_triggers
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();

@@ -191,11 +191,27 @@ type DeleteResponse struct {
 
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
+	// Configured mode only. An empty value means the backend did not report it.
+	LandlockMode string `json:"landlock_mode"`
+
 	OK      bool     `json:"ok"`
 	Docker  bool     `json:"docker"`
 	Workers int      `json:"workers"`
 	TaskIDs []string `json:"task_ids,omitempty"`
 	Version string   `json:"version"`
+	// LandlockABI is the ABI visible to this runner. A worker may run on
+	// a different node or under a different runtime.
+	LandlockABI int `json:"landlock_abi"`
+	// LandlockPaths lists base grants including inherited policy rights.
+	// Neither this table nor the ABI probe confirms per-worker enforcement.
+	LandlockPaths []PolicyPath `json:"landlock_paths,omitempty"`
+}
+
+// PolicyPath is one row of the admin-visible filesystem manifest.
+type PolicyPath struct {
+	Path      string `json:"path"`
+	Explicit  string `json:"explicit"`
+	Effective string `json:"effective"`
 }
 
 // PanelConfig holds panel-side sandbox configuration parsed from env.
