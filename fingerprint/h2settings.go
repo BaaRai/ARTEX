@@ -1,7 +1,10 @@
 package fingerprint
 
 import (
+	"bytes"
 	"encoding/binary"
+
+	"golang.org/x/net/http2/hpack"
 )
 
 // The h2 first flight a real Chrome sends, verified against Chromium source
@@ -26,6 +29,10 @@ import (
 // different from Go's, and the server decides how much to send from the
 // advertised value, so a Go client that sees Chrome's numbers simply receives
 // within the same bounds.
+//
+// The header block itself is shaped in h2headers.go: field order, and keeping
+// the HPACK dynamic tables of the standard library's encoder, a mirror decoder
+// and a dedicated encoder in sync.
 
 const h2Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
@@ -65,13 +72,25 @@ const (
 //
 // The connection still satisfies net.Conn, and keeps the connectionStater and
 // handshaker methods net/http looks for, because everything is promoted from the
-// embedded tlsStateConn; only Write is overridden.
+// embedded tlsStateConn; Write and Read are the only overridden methods.
 type h2Conn struct {
 	tlsStateConn
 	stage int    // one of the h2Stage* constants
 	buf   []byte // bytes received but not yet processed
-	out   []byte // rewritten first-flight bytes, emitted in one write
+	out   []byte // rewritten bytes, emitted in one write
 	err   error  // first error surfaced by the inner connection
+	// hdrDec mirrors every block the standard library's encoder wrote, so its
+	// dynamic table stays in step with that encoder. hdrEnc re-encodes the
+	// reordered fields; hdrBuf is its output buffer. Both are created lazily by
+	// headerShapers. scanBuf watches the read direction for SETTINGS frames.
+	hdrDec  *hpack.Decoder
+	hdrEnc  *hpack.Encoder
+	hdrBuf  bytes.Buffer
+	scanBuf []byte
+	// hdrPending is true while a HEADERS frame waits for its CONTINUATION
+	// frames: the bytes in buf belong to that frame and flush must not emit
+	// them raw.
+	hdrPending bool
 	// write overrides where bytes go; nil means the embedded tlsStateConn. A
 	// test sets it to capture the rewritten bytes without a real TLS handshake.
 	write func([]byte) (int, error)
@@ -85,13 +104,13 @@ func (c *h2Conn) emit(b []byte) (int, error) {
 	return c.tlsStateConn.Write(b)
 }
 
-// Write buffers the first flight, rewrites it, and emits it; once the first
-// flight is through, writes pass straight to the inner connection. Buffering the
-// first flight and emitting it in one go also matches Chrome, which sends its
-// first flight as a single coalesced segment.
+// Write buffers what the standard library wrote, rewrites the first flight and
+// every HEADERS frame that follows, and emits the result in one coalesced write.
+// Buffering the first flight and emitting it in one go also matches Chrome, which
+// sends its first flight as a single coalesced segment.
 func (c *h2Conn) Write(b []byte) (int, error) {
-	if c.stage == h2StageDone {
-		return c.emit(b)
+	if c.err != nil {
+		return 0, c.err
 	}
 	c.buf = append(c.buf, b...)
 	c.drain()
@@ -128,7 +147,19 @@ func (c *h2Conn) drain() {
 			c.stage = h2StageDone
 		}
 	}
+	c.rewriteFrames()
 	c.flush()
+}
+
+// rewriteFrames rewrites every complete HEADERS frame left in the buffer after
+// the first flight. It stops at the first incomplete frame, leaving it buffered
+// for the next Write.
+func (c *h2Conn) rewriteFrames() {
+	for c.err == nil && len(c.buf) > 0 {
+		if !c.processNext() {
+			return
+		}
+	}
 }
 
 // consumeFrame parses one frame off the buffer and emits it, rewriting it when
@@ -183,11 +214,18 @@ func (c *h2Conn) rewriteFrame(typ byte, frame []byte) []byte {
 // remaining buffered bytes in a single write, so the server sees one coalesced
 // segment like a real browser instead of several TLS records.
 func (c *h2Conn) flush() {
-	if len(c.out) == 0 && len(c.buf) == 0 {
+	if c.hdrPending {
+		// A HEADERS frame is waiting for its CONTINUATION frames; the bytes in
+		// buf belong to it and must not go out raw. Only what the state machine
+		// already completed goes out.
+		if len(c.out) == 0 {
+			return
+		}
+	} else if len(c.out) == 0 && len(c.buf) == 0 {
 		return
 	}
 	all := c.out
-	if len(c.buf) > 0 {
+	if !c.hdrPending && len(c.buf) > 0 {
 		all = append(all, c.buf...)
 	}
 	if _, err := c.emit(all); err != nil {
@@ -196,5 +234,7 @@ func (c *h2Conn) flush() {
 		}
 	}
 	c.out = c.out[:0]
-	c.buf = c.buf[:0]
+	if !c.hdrPending {
+		c.buf = c.buf[:0]
+	}
 }
