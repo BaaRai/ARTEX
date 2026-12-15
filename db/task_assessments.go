@@ -1,7 +1,7 @@
 // Task assessment guidance (onda 5.3 / F9): operator-provided, binding context
 // for one task — risk areas, do-not-touch lists, known credentials, prior
 // findings and API specs. Stored one-row-per-task in task_assessments
-// (migration 0031) and rendered into the planner prompt by Assessment.Brief().
+// (migration 0039) and rendered into the planner prompt by Assessment.Brief().
 // Absence is data, not an error: Get returns (nil, false, nil) and the prompt
 // stays byte-identical to the no-F9 build.
 package db
@@ -166,7 +166,7 @@ func unmarshalList[T any](raw string, dst *[]T) error {
 	return json.Unmarshal([]byte(raw), dst)
 }
 
-// Brief rendering pins (docs/superpowers/plans/2026-12-03-artex-onda5):
+// Brief rendering pins:
 //   - fixed section order, each section omitted when empty;
 //   - items with an empty primary field are dropped (avoid needs kind+value);
 //   - optional parts (note/severity/username/location) vanish with their

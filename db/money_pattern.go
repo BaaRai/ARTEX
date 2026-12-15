@@ -63,16 +63,15 @@ const (
 	// hosts never read as money.
 	moneySegment = `/(?:` + moneyWords + `)[^\p{L}\p{N}_]`
 
-	// moneyAmountParams is the amount-like query-param family. validators.
-	// moneyParamRe mirrors this list on purpose: one definition of "money" for
-	// egress pacing, the ask-gate and the deterministic probe.
+	// moneyAmountParams is the amount-like query-param family: one definition
+	// of "money" for egress pacing and the ask-gate.
 	moneyAmountParams = `amount|values?|prices?|quantit(?:y|ies)|qtys?|totals?|sums?|fees?|rates?|` +
 		`deposits?|withdrawals?|topups?|credits?|debits?|slippage|spreads?|payouts?|shar(?:e|es)|units?|lots?|costs?|balances?`
 )
 
 // MoneyWritePattern composes the three alternatives around the shared money
 // segment. Keep the pieces named above: the vocabulary is edited in one place
-// and all three lanes (ask-gate, egress pacing, validator probes) move together.
+// and both lanes (ask-gate, egress pacing) move together.
 const MoneyWritePattern = `(?:(?i:\b(?:POST|PUT|PATCH|DELETE)\b)|-(?:d|F|J|T)(?:[= ]|$)|--(?:data(?:-binary|-raw|-urlencode)?|form|json|upload-file|request|post-data)(?:[= ]|$))(?:[^\\]|\\[^n]|\\\\\\n){0,400}?` +
 	moneySegment +
 	`|` + moneySegment + `[^\s"',;()&\\?]*\?(?:[^\\&\s"',;)]*(?:&|\\u0026))*?(?i:` + moneyAmountParams + `)(?:=|&|\\u0026)` +

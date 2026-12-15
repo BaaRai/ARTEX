@@ -1,5 +1,5 @@
 // Assessment guidance API (onda 5.3 / F9): per-task operator-provided binding
-// context stored through the db layer (task_assessments, migration 0031).
+// context stored through the db layer (task_assessments, migration 0039).
 // Absence is data, not an error: GET of a task without an assessment answers
 // 200 {}; unknown task ids answer 404 on both verbs. PUT replaces the whole
 // row (omitted lists are cleared, never merged).

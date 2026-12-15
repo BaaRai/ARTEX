@@ -30,9 +30,8 @@ type ResolveCWE func(vulnclass, name string) (CWERef, bool)
 // more specific (multi-word) patterns precede bare-word ones they contain.
 // Only widely-documented ids are listed; anything absent falls through to the
 // knowledge pack, then to the internal slug.
-// Pinned pairs follow docs/superpowers/plans/2026-12-03-artex-onda5
-// ("Regras pinadas", Task 2); first match wins, so specific multi-word
-// patterns precede the bare-word ones they contain.
+// First match wins, so specific multi-word patterns precede the bare-word
+// ones they contain.
 var cweTable = []struct{ pat, id, name string }{
 	// SSRF family
 	{"server-side request forgery", "CWE-918", "Server-Side Request Forgery (SSRF)"},
