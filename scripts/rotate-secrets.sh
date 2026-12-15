@@ -81,8 +81,30 @@ chmod 0600 "$TMP_JWT"
 gen_secret_key > "$TMP_SECRET"
 chmod 0600 "$TMP_SECRET"
 
+has_db_config() {
+  [ -n "$DSN" ] \
+    || [ -n "${ARTEX_PG_HOST:-}" ] \
+    || [ -n "${ARTEX_PG_USER:-}" ] \
+    || [ -n "${ARTEX_PG_DBNAME:-}" ] \
+    || [ -n "${ARTEX_CONFIG:-}" ]
+}
+
+run_rotate_db() {
+  if [ -n "$DSN" ]; then
+    export ARTEX_PG_DSN="$DSN"
+  fi
+  if [ -n "$ARTEX_BIN" ]; then
+    "$ARTEX_BIN" -rotate-secrets -rotate-old-secret-file "$OLD_SECRET_FOR_DB" -rotate-new-secret-file "$TMP_SECRET"
+  elif command -v artex >/dev/null 2>&1; then
+    artex -rotate-secrets -rotate-old-secret-file "$OLD_SECRET_FOR_DB" -rotate-new-secret-file "$TMP_SECRET"
+  else
+    REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+    (cd "$REPO_ROOT" && go run ./cmd/artex -rotate-secrets -rotate-old-secret-file "$OLD_SECRET_FOR_DB" -rotate-new-secret-file "$TMP_SECRET")
+  fi
+}
+
 # Re-encrypt DB secrets and invalidate active sessions BEFORE replacing secret.key on disk.
-if [ "$FILES_ONLY" -eq 0 ] && [ -n "$DSN" ]; then
+if [ "$FILES_ONLY" -eq 0 ] && has_db_config; then
   if [ -f "$SECRET_PATH" ]; then
     OLD_SECRET_FOR_DB="$SECRET_PATH"
   else
@@ -90,17 +112,11 @@ if [ "$FILES_ONLY" -eq 0 ] && [ -n "$DSN" ]; then
     # so backfill/session invalidation still runs atomically.
     OLD_SECRET_FOR_DB="$TMP_SECRET"
   fi
-  if [ -n "$ARTEX_BIN" ]; then
-    ARTEX_PG_DSN="$DSN" "$ARTEX_BIN" -rotate-secrets       -rotate-old-secret-file "$OLD_SECRET_FOR_DB"       -rotate-new-secret-file "$TMP_SECRET"
-  elif command -v artex >/dev/null 2>&1; then
-    ARTEX_PG_DSN="$DSN" artex -rotate-secrets       -rotate-old-secret-file "$OLD_SECRET_FOR_DB"       -rotate-new-secret-file "$TMP_SECRET"
-  else
-    REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-    (cd "$REPO_ROOT" && ARTEX_PG_DSN="$DSN" go run ./cmd/artex -rotate-secrets       -rotate-old-secret-file "$OLD_SECRET_FOR_DB"       -rotate-new-secret-file "$TMP_SECRET")
-  fi
+  run_rotate_db
 elif [ "$FILES_ONLY" -eq 0 ] && [ -f "$SECRET_PATH" ]; then
-  echo "[rotate-secrets] WARN: ARTEX_PG_DSN/--dsn not set; rotating key files only." >&2
-  echo "[rotate-secrets] WARN: If PostgreSQL holds enc:v1:* rows sealed with the old secret.key, re-run with --dsn or restore the old secret.key before starting artex." >&2
+  echo "[rotate-secrets] ERROR: existing $SECRET_PATH will not be overwritten without database re-encryption." >&2
+  echo "[rotate-secrets] ERROR: pass --dsn / ARTEX_PG_DSN (or set ARTEX_PG_HOST/ARTEX_CONFIG), or pass --files-only to replace key files without updating PostgreSQL." >&2
+  exit 1
 fi
 
 # Atomic POSIX rename into place; sync directory metadata if python3 is available.
