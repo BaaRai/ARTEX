@@ -494,7 +494,7 @@ export function ApprovalDetail({
             {t("Execution result:")} <span className="text-foreground">{detail ? execution : t("Loading…")}</span>
           </p>
         </div>
-        <div className="flex min-w-0 flex-col gap-4 lg:border-l lg:pl-5">
+        <div className="flex min-w-0 flex-col gap-4 lg:border-s lg:ps-5">
           <h3 className="font-medium text-muted-foreground text-xs">
             {current.status === "pending" ? t("Review status") : t("Approval decision")}
           </h3>
@@ -531,7 +531,7 @@ export function ApprovalDetail({
                     <span className="text-muted-foreground">{row.risk.score}/100</span>
                   </span>
                   {row.risk.reasons.length ? (
-                    <ul className="list-disc pl-4">
+                    <ul className="list-disc ps-4">
                       {row.risk.reasons.map((reason) => (
                         <li key={reason}>{reason}</li>
                       ))}
@@ -1182,7 +1182,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
         <Alert variant="destructive">
           <AlertDescription>
             <p>{t("{count} selected request(s) were not decided and stay pending:", { count: batchErrors.length })}</p>
-            <ul className="list-disc pl-4">
+            <ul className="list-disc ps-4">
               {batchErrors.map((f) => (
                 <li key={f.id}>
                   #{f.id}: {f.error}
