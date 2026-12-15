@@ -1,0 +1,10 @@
+{
+  "name": "opencode-artex",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "ARTEX passive security research & SRC toolkit plugin for OpenCode (MCP + skills)",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  }
+}

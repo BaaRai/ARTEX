@@ -33,6 +33,8 @@ Thumbs.db
 
 # single-binary artifact with embedded frontend
 /artex
+# plugin build output (installed per machine by plugin/scripts/install.sh)
+/plugin/bin/
 # intermediate artifacts left next to the executable by one-click update (staging file / backup / failed version / upgrade marker)
 /artex.new
 /artex.new.sha256
