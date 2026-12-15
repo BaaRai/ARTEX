@@ -198,3 +198,21 @@ func TestRecordCoverageToolWritesEntry(t *testing.T) {
 		t.Fatalf("planner line=%q", s)
 	}
 }
+
+func TestRecordCoverageDescriptionNamesCanonicalClasses(t *testing.T) {
+	tool := NewToolSet(nil, "worker").recordCoverage()
+	desc := tool.Description()
+	if strings.Contains(strings.ToLower(desc), "goal's vulnclass") {
+		t.Fatalf("record_coverage description must not tell agents to use the goal's vulnclass: %q", desc)
+	}
+	for _, want := range []string{"canonical", "idor_bola", "authn_authz"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("record_coverage description missing %q: %q", want, desc)
+		}
+	}
+	props := tool.InputSchema()["properties"].(map[string]any)
+	raDesc, _ := props["risk_area"].(map[string]any)["description"].(string)
+	if !strings.Contains(raDesc, "idor_bola") {
+		t.Fatalf("risk_area schema description should name canonical classes: %q", raDesc)
+	}
+}
