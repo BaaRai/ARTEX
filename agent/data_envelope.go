@@ -104,6 +104,11 @@ func renderWorkerIntentAssets(assets any, env dataEnvelope) string {
 // chat and the no-LLM steering fallback store "human" (see addOneHint).
 const operatorHintOrigin = "human"
 
+// WorldModelHintOrigin is the hint origin of the JEPA world model. Its hints
+// are advisory signals the panel wrote from typed values; like every hint not
+// written by the operator they are shown inside the agent frame.
+const WorldModelHintOrigin = "jepa"
+
 // agentCredentialSource marks credentials written by an agent via save_task_credential.
 const agentCredentialSource = "agent"
 

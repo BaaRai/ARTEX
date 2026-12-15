@@ -252,10 +252,12 @@ func (s *Server) wsResolveConfined(rel string) (confinedPath, bool) {
 // archives holds task archives; egress-audit holds proxy audit logs, the
 // runner-owned resolver file, and capture CA certificates; transcripts, noa,
 // exec-scripts, and .exec-permissions-v1 hold server-internal session transcripts
-// and execution-privilege state.
+// and execution-privilege state; jepa holds the transition archive of the
+// world model (jepa.go).
 var workspaceDeniedPrefixes = []string{
 	"traffic/_ca", "traffic/_index", "traffic/_blobs", "traffic/_delete_staging",
 	"archives", "egress-audit", "transcripts", "noa", "exec-scripts", ".exec-permissions-v1",
+	jepaDirName,
 }
 
 // workspacePathDenied reports whether realPath lands in a platform-internal
