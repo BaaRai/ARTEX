@@ -1,0 +1,193 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/Autumn-27/artex/android"
+	"github.com/Autumn-27/artex/db"
+)
+
+func TestAndroidSurfaceCellsVectorsAndDeviceFlag(t *testing.T) {
+	yes := true
+	surf := &android.Surface{
+		App: android.AppInfo{Package: "com.example.lab", Debuggable: &yes},
+		Components: []android.Component{
+			{
+				Type: "activity", Name: "com.example.lab.MainActivity", ExportedEffective: true,
+				IntentFilters: []android.IntentFilter{{Data: []android.DataSpec{{Scheme: "lab", Host: "open"}}}},
+			},
+			{Type: "service", Name: "com.example.lab.InternalService", ExportedEffective: false},
+			{Type: "provider", Name: "com.example.lab.DataProvider", ExportedEffective: true, Authorities: []string{"com.example.lab.data"}},
+		},
+		Secrets: []android.SecretRef{
+			{Kind: "google_api_key"},
+			{Kind: "google_api_key"},
+			{Kind: "jwt"},
+		},
+	}
+	cells := androidSurfaceCells(surf, "com.example.lab", 42, "")
+	type key struct{ surface, vector, risk, actor string }
+	got := map[key]db.AndroidFrontierCell{}
+	for _, c := range cells {
+		k := key{c.Surface, c.Vector, c.RiskArea, c.Actor}
+		if _, dup := got[k]; dup {
+			t.Fatalf("duplicate cell %+v", c)
+		}
+		got[k] = c
+	}
+	want := []db.AndroidFrontierCell{
+		{Surface: "android:com.example.lab/.MainActivity", Vector: "activity", RiskArea: db.AndroidRiskExportedComponent, Actor: "app:external", AssetID: 42},
+		{Surface: "android:com.example.lab/.MainActivity", Vector: "deeplink", RiskArea: db.AndroidRiskDeeplink, Actor: "app:external", RequiresDevice: true, AssetID: 42},
+		{Surface: "android:com.example.lab/.DataProvider", Vector: "provider", RiskArea: db.AndroidRiskExportedComponent, Actor: "app:external", AssetID: 42},
+		{Surface: "content://com.example.lab.data", Vector: "provider", RiskArea: db.AndroidRiskProviderAccess, Actor: "app:external", RequiresDevice: true, AssetID: 42},
+		{Surface: "android:com.example.lab", Vector: "manifest", RiskArea: db.AndroidRiskInsecureConfig, AssetID: 42},
+		{Surface: "android:com.example.lab", Vector: "secret:google_api_key", RiskArea: db.AndroidRiskHardcodedSecret, AssetID: 42},
+		{Surface: "android:com.example.lab", Vector: "secret:jwt", RiskArea: db.AndroidRiskHardcodedSecret, AssetID: 42},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("cells = %d, want %d: %+v", len(got), len(want), cells)
+	}
+	for _, w := range want {
+		k := key{w.Surface, w.Vector, w.RiskArea, w.Actor}
+		c, ok := got[k]
+		if !ok {
+			t.Fatalf("missing cell %+v in %+v", w, cells)
+		}
+		if c.RequiresDevice != w.RequiresDevice || c.AssetID != w.AssetID {
+			t.Fatalf("cell %+v = %+v, want %+v", k, c, w)
+		}
+	}
+
+	// No risky flags and no secrets -> no config/secret cells.
+	clean := androidSurfaceCells(&android.Surface{App: android.AppInfo{Package: "com.example.lab"}}, "com.example.lab", 1, "shell")
+	if len(clean) != 0 {
+		t.Fatalf("clean app produced cells: %+v", clean)
+	}
+}
+
+func TestAndroidValidSHA256(t *testing.T) {
+	valid := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if !androidValidSHA256(valid) || !androidValidSHA256(strings.ToUpper(valid)) {
+		t.Fatal("valid SHA-256 rejected")
+	}
+	for _, bad := range []string{"", "abc", strings.Repeat("z", 64), strings.Repeat("a", 63), strings.Repeat("a", 65)} {
+		if androidValidSHA256(bad) {
+			t.Errorf("invalid SHA-256 accepted: %q", bad)
+		}
+	}
+}
+
+func TestAndroidSurfaceCellsClampAndCap(t *testing.T) {
+	pkg := "com." + strings.Repeat("a", 190) + ".app"
+	if len(pkg) > 200 {
+		t.Fatalf("test package too long: %d", len(pkg))
+	}
+	longName := pkg + "." + strings.Repeat("Component", 60)
+	surf := &android.Surface{
+		App: android.AppInfo{Package: pkg},
+		Components: []android.Component{
+			{Type: "activity", Name: longName, ExportedEffective: true},
+			{Type: "provider", Name: pkg + ".P", ExportedEffective: true, Authorities: []string{strings.Repeat("authority", 60)}},
+		},
+	}
+	cells := androidSurfaceCells(surf, pkg, 1, "app:"+strings.Repeat("x", 400))
+	if len(cells) < 3 {
+		t.Fatalf("cells = %d, want at least 3", len(cells))
+	}
+	for _, c := range cells {
+		if n := len([]rune(c.Surface)); n > db.MaxCoverageSurface {
+			t.Fatalf("surface length %d > %d: %q", n, db.MaxCoverageSurface, c.Surface)
+		}
+		if n := len([]rune(c.Vector)); n > db.MaxCoverageVector {
+			t.Fatalf("vector length %d > %d: %q", n, db.MaxCoverageVector, c.Vector)
+		}
+		if n := len([]rune(c.Actor)); n > db.MaxCoverageActor {
+			t.Fatalf("actor length %d > %d", n, db.MaxCoverageActor)
+		}
+	}
+
+	many := &android.Surface{App: android.AppInfo{Package: "com.example.many"}}
+	for i := 0; i < db.MaxFrontierCellsPerTask+500; i++ {
+		many.Components = append(many.Components, android.Component{
+			Type: "activity", Name: fmt.Sprintf("com.example.many.C%d", i), ExportedEffective: true,
+		})
+	}
+	capped := androidSurfaceCells(many, "com.example.many", 1, "")
+	if len(capped) != db.MaxFrontierCellsPerTask {
+		t.Fatalf("cell cap = %d, want %d", len(capped), db.MaxFrontierCellsPerTask)
+	}
+}
+
+func makeAndroidIngestFactNode(t *testing.T, id int64, detail map[string]any) *db.Node {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"summary": androidSurfaceIngestSummaryPrefix + " 2 exported components, 6 frontier candidates, 3 hosts classified",
+		"detail":  androidQuotedJSON(detail),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &db.Node{ID: id, Kind: db.KindFact, Payload: payload}
+}
+
+func TestAndroidSurfaceIngestShortCircuitRules(t *testing.T) {
+	shaA := strings.Repeat("a", 64)
+	shaB := strings.Repeat("b", 64)
+
+	seededNode := makeAndroidIngestFactNode(t, 10, map[string]any{
+		"package": "com.example.lab", "apk_sha256": shaA, "actor": androidExternalActor,
+		"app_asset_id": 42, "frontier_seeded": true,
+		"hosts_in_scope": 1, "hosts_third_party_intel": 2, "hosts_out_of_scope_intel": 1,
+	})
+	unseededNode := makeAndroidIngestFactNode(t, 11, map[string]any{
+		"package": "com.example.lab", "apk_sha256": shaA, "actor": androidExternalActor,
+		"app_asset_id": 42, "frontier_seeded": false,
+		"hosts_in_scope": 1, "hosts_third_party_intel": 2, "hosts_out_of_scope_intel": 1,
+	})
+
+	// 1. Identical (package, apk_sha256, actor) already seeded -> short-circuit.
+	prior, ok := matchPriorAndroidSurfaceIngest([]*db.Node{seededNode}, "com.example.lab", shaA, androidExternalActor)
+	if !ok || prior.AppAssetID != 42 || prior.HostsThirdPartyIntel != 2 {
+		t.Fatalf("expected prior match, got ok=%v meta=%+v", ok, prior)
+	}
+	if !shouldShortCircuitAndroidIngest(prior, ok, true, true, 6) {
+		t.Fatal("expected short-circuit for identical seeded APK")
+	}
+
+	// 2. Different APK SHA-256 -> must NOT short-circuit.
+	if _, ok := matchPriorAndroidSurfaceIngest([]*db.Node{seededNode}, "com.example.lab", shaB, androidExternalActor); ok {
+		t.Fatal("different APK SHA-256 must not match prior ingestion")
+	}
+
+	// 3. Different actor -> must NOT short-circuit.
+	if _, ok := matchPriorAndroidSurfaceIngest([]*db.Node{seededNode}, "com.example.lab", shaA, "app:com.other"); ok {
+		t.Fatal("different actor must not match prior ingestion")
+	}
+
+	// 4. Prior run had frontier_skipped (frontier_seeded=false):
+	//    - Still short-circuits while app scope is not declared or in goal mode.
+	//    - Does NOT short-circuit once app scope is declared in coverage mode,
+	//      allowing first-time frontier seeding!
+	priorUnseeded, ok := matchPriorAndroidSurfaceIngest([]*db.Node{unseededNode}, "com.example.lab", shaA, androidExternalActor)
+	if !ok {
+		t.Fatal("expected match on unseeded prior node")
+	}
+	if !shouldShortCircuitAndroidIngest(priorUnseeded, ok, true, false, 6) {
+		t.Fatal("expected short-circuit when app scope is still undeclared")
+	}
+	if !shouldShortCircuitAndroidIngest(priorUnseeded, ok, false, true, 6) {
+		t.Fatal("expected short-circuit in goal mode")
+	}
+	if shouldShortCircuitAndroidIngest(priorUnseeded, ok, true, true, 6) {
+		t.Fatal("must not short-circuit when app scope was just added after frontier_skipped")
+	}
+
+	// 5. When both unseeded and seeded facts exist, matchPrior prefers the seeded one.
+	priorBoth, ok := matchPriorAndroidSurfaceIngest([]*db.Node{unseededNode, seededNode}, "com.example.lab", shaA, androidExternalActor)
+	if !ok || !shouldShortCircuitAndroidIngest(priorBoth, ok, true, true, 6) {
+		t.Fatalf("expected seeded fact to win over earlier unseeded fact: ok=%v meta=%+v", ok, priorBoth)
+	}
+}

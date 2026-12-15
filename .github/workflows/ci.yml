@@ -301,6 +301,7 @@ jobs:
       - run: npm run test:auth
       - run: npm run test:tamper-hooks
       - run: npm run test:i18n
+      - run: npm run test:theme-colors
       - run: npm run test:navigation
       - run: npm run test:chat-filter
       - run: npm run test:bash
