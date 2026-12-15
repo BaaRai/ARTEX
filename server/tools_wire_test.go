@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -57,30 +56,13 @@ func TestWireTools(t *testing.T) {
 	if _, ok := worker["record_fact"]; !ok {
 		t.Error("worker lost record_fact")
 	}
-	// Onda 10 / E4: Bash IS surfaced with a change now — the toolbelt seeds are
-	// kind="shell" rows bound to worker, and the shell-hints channel appends them
-	// to Bash's description. Pin both halves: the SDK base survives verbatim as
-	// the prefix, and the appended note carries the inventory (spot-check two
-	// entries: an apt bin and the playwright lane).
+	// SDK generic tools aren't seeded, so their descriptions remain unchanged.
 	if bash, ok := worker["Bash"]; !ok {
 		t.Error("worker lost Bash")
-	} else if base := actool.NewBash().Description(); !strings.HasPrefix(bash.Description(), base) {
-		t.Error("Bash description lost its SDK base")
-	} else if note := strings.TrimPrefix(bash.Description(), base); !strings.Contains(note, "- hydra:") || !strings.Contains(note, "- playwright-cli:") {
-		t.Errorf("Bash toolbelt note unexpected: %q", note)
-	}
-	// The resolved Bash (DB row + toolbelt note on top) reports a missing
-	// executable exactly once.
-	missing := actool.Build(actool.Spec{Name: "Bash", Description: actool.NewBash().Description(), Schema: actool.NewBash().InputSchema(),
-		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
-			return actool.Errorf("bash: line 1: nmapx: command not found"), nil
-		}})
-	if bash := names(agent.ToolResolve()(ctx, "worker", []actool.CoreTool{missing}))["Bash"]; bash == nil {
-		t.Error("worker lost Bash")
-	} else if res, err := bash.Call(ctx, json.RawMessage(`{"command":"nmapx"}`), nil); err != nil {
-		t.Fatal(err)
-	} else if n := strings.Count(res.Flatten(), "[ARTEX diagnostic: missing_executable]"); n != 1 {
-		t.Errorf("missing-executable diagnostic shown %d times, want 1: %s", n, res.Flatten())
+	} else if bash.Description() != actool.NewBash().Description() {
+		t.Error("Bash description changed unexpectedly")
+	} else if _, ok := bash.(*diagnosedShellTool); !ok {
+		t.Error("Bash is missing the runtime missing-executable diagnostic wrapper")
 	}
 	// planner is not bound to record_fact → resolving a base that contains it drops it.
 	planner := names(agent.ToolResolve()(ctx, "planner", base))

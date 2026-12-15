@@ -334,10 +334,6 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			log.Printf("[tools] seed %s failed: %v", t.Name(), err)
 		}
 	}
-	// Onda 10 / E4: declare the worker image's pinned toolbelt through the same
-	// first-insert discipline; the shell-hints channel below turns the rows into
-	// Bash-description text for the agent (see server/toolbelt_inventory.go).
-	seedToolbelt(pg)
 	// bashInteractiveShellNote is appended to Bash's description ONLY for agents whose
 	// interactive_shell is on, so Bash points at shell_open for interactive programs
 	// without ever referencing a tool that isn't injected (§14.1/§14.2).
@@ -427,8 +423,6 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 			note := "\n\nThe following tools are installed in this bash environment and can be called directly via Bash:\n" + strings.Join(shellHints, "\n")
 			for i, t := range out {
 				if t.Name() == "Bash" {
-					// t is already diagnosed (above) and DecorateTool passes Call
-					// through to it: wrapping again would print the diagnostic twice.
 					out[i] = agent.DecorateTool(t, t.Description()+note, t.InputSchema())
 					break
 				}
