@@ -19,7 +19,7 @@ func TestArtifactTrapRestartAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	defer deleteTrapTestTask(t, d, task.ID)
 	hash := strings.Repeat("b", 64)
 	fact, inserted, err := d.Exploration(task.ExplorationID).AddArtifactTrapFact(map[string]any{"summary": "loader executed", "trap_sha256": hash}, "worker", nil)
 	if err != nil || !inserted {
@@ -71,7 +71,7 @@ func TestArtifactTrapPauseFailureRollsBackFact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.DeleteTask(task.ID)
+	defer deleteTrapTestTask(t, d, task.ID)
 	name := fmt.Sprintf("trap_pause_failure_%d", task.ID)
 	_, err = d.Exec(fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test pause failure'; END $$;
 CREATE TRIGGER %s BEFORE UPDATE ON tasks FOR EACH ROW WHEN (NEW.id=%d AND NEW.paused) EXECUTE FUNCTION %s()`, name, name, task.ID, name))
@@ -107,7 +107,7 @@ func TestArtifactTrapConcurrentInitialPause(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.DeleteTask(task.ID)
+	defer deleteTrapTestTask(t, d, task.ID)
 	hash := strings.Repeat("d", 64)
 	var inserted atomic.Int32
 	var wg sync.WaitGroup

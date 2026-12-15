@@ -25,6 +25,12 @@ func TestRecordFactTrapIsTaskScopedAndRefusesOperatorInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cleanup := func(taskID int64) {
+		if err := d.DeleteTask(taskID); err != nil {
+			t.Errorf("delete trap test task %d: %v", taskID, err)
+		}
+	}
+	defer cleanup(task.ID)
 	store := d.Exploration(task.ExplorationID)
 	intentID, err := store.AddIntent(map[string]any{"summary": "open loot"}, 5, nil, "planner")
 	if err != nil {
@@ -65,6 +71,7 @@ func TestRecordFactTrapIsTaskScopedAndRefusesOperatorInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer cleanup(other.ID)
 	miss, err := d.MatchingArtifactTrap(other.ID, []string{h})
 	if err != nil || miss != "" {
 		t.Fatalf("other task saw the trap: %q %v", miss, err)

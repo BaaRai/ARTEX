@@ -18,7 +18,7 @@ func TestTaskTraps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions: %v", err)
 	}
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID) })
+	defer deleteTrapTestTask(t, d, task.ID)
 
 	if pending, err := d.TaskTrapPending(task.ID); err != nil {
 		t.Fatalf("TaskTrapPending (none yet): %v", err)

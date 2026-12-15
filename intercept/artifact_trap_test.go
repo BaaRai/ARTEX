@@ -40,10 +40,17 @@ func TestTrappedHashIsTaskScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cleanup := func(taskID int64) {
+		if err := d.DeleteTask(taskID); err != nil {
+			t.Errorf("delete trap test task %d: %v", taskID, err)
+		}
+	}
+	defer cleanup(task.ID)
 	other, err := d.CreateTask("trap-other", "goal", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer cleanup(other.ID)
 	dir := t.TempDir()
 	body := []byte("hostile-backup")
 	if err := os.WriteFile(filepath.Join(dir, "backup.pkl"), body, 0o600); err != nil {

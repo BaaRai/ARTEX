@@ -6,6 +6,13 @@ import (
 	"testing"
 )
 
+func deleteTrapTestTask(t *testing.T, database *DB, taskID int64) {
+	t.Helper()
+	if err := database.DeleteTask(taskID); err != nil {
+		t.Errorf("delete trap test task %d: %v", taskID, err)
+	}
+}
+
 func TestArtifactTrapIsTaskScoped(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
@@ -17,10 +24,12 @@ func TestArtifactTrapIsTaskScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer deleteTrapTestTask(t, d, a.ID)
 	b, err := d.CreateTask("trap-b", "goal", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer deleteTrapTestTask(t, d, b.ID)
 	sum := sha256.Sum256([]byte("hostile pickle"))
 	h := hex.EncodeToString(sum[:])
 
