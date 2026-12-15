@@ -36,7 +36,7 @@ INSERT INTO exchange_rewrites(exchange_id,seq,phase,rule_id,outcome) VALUES
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if n, err := tr.ExportHosts([]string{"a.example", "b.example"}, dir); err != nil || n != 3 {
+	if n, err := tr.ExportTaskHosts("", []string{"a.example", "b.example"}, dir); err != nil || n != 3 {
 		t.Fatalf("ExportHosts = (%d, %v), want (3, nil)", n, err)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "traffic.json"))
@@ -57,7 +57,7 @@ INSERT INTO exchange_rewrites(exchange_id,seq,phase,rule_id,outcome) VALUES
 	if !got[2].Rewritten || !slices.Equal(got[2].RewriteRuleIDs, []int64{2, 7}) {
 		t.Fatalf("unexpected applied rules: %+v", got[2])
 	}
-	if n, err := tr.ExportHosts([]string{"other.example"}, t.TempDir()); n != 0 || !errors.Is(err, sql.ErrNoRows) {
+	if n, err := tr.ExportTaskHosts("", []string{"other.example"}, t.TempDir()); n != 0 || !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("missing body: ExportHosts = (%d, %v), want (0, sql.ErrNoRows)", n, err)
 	}
 }
@@ -114,7 +114,7 @@ VALUES('legacy',1,'legacy.example','POST','/upload','https://legacy.example/uplo
 			}
 
 			archiveDir := t.TempDir()
-			if n, err := src.ExportHosts([]string{"legacy.example"}, archiveDir); err != nil || n != 1 {
+			if n, err := src.ExportTaskHosts("", []string{"legacy.example"}, archiveDir); err != nil || n != 1 {
 				t.Fatalf("ExportHosts = (%d, %v), want (1, nil)", n, err)
 			}
 			dst, _ := openTraffic(t)
@@ -173,7 +173,7 @@ SELECT id,0,'request',7,'applied' FROM exchanges WHERE rowid%4=0`); err != nil {
 			dir := b.TempDir()
 			b.ReportAllocs()
 			for b.Loop() {
-				if n, err := tr.ExportHosts(hosts, dir); err != nil || n != count {
+				if n, err := tr.ExportTaskHosts("", hosts, dir); err != nil || n != count {
 					b.Fatalf("ExportHosts = (%d, %v), want (%d, nil)", n, err, count)
 				}
 			}

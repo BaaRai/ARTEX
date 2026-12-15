@@ -19,6 +19,7 @@ import (
 const (
 	archiveVersionV1 = 1
 	archiveVersionV2 = 2
+	archiveVersionV3 = 3
 	// maxIndexCompressedInput leaves room for framing overhead and incompressible data.
 	maxIndexCompressedInput = 2 * maxIndexBody
 )
@@ -34,6 +35,7 @@ type ArchiveSnapshot struct {
 
 type ArchiveExchange struct {
 	ID             string  `json:"id"`
+	TaskID         string  `json:"task_id,omitempty"`
 	TS             int64   `json:"ts"`
 	Host           string  `json:"host"`
 	Method         string  `json:"method"`
@@ -53,10 +55,10 @@ type ArchiveExchange struct {
 	RewriteRuleIDs []int64 `json:"rewrite_rule_ids,omitempty"`
 }
 
-// ExportHosts writes an exact-host snapshot to dir. It holds the traffic writer
+// ExportTaskHosts writes one task's exact-host snapshot to dir. It holds the traffic writer
 // lock while reading SQLite and blobs, so each body and its index row come from
 // one consistent point in time.
-func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
+func (t *Traffic) ExportTaskHosts(taskID string, hosts []string, dir string) (int64, error) {
 	if t == nil || len(hosts) == 0 {
 		return 0, nil
 	}
@@ -67,33 +69,34 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 	defer t.wmu.Unlock()
 	unique := uniqueArchiveHosts(hosts)
 	placeholders := make([]string, len(unique))
-	args := make([]any, len(unique))
+	args := make([]any, 0, len(unique)+1)
+	args = append(args, taskID)
 	for i, host := range unique {
 		placeholders[i] = "?"
-		args[i] = host
+		args = append(args, host)
 	}
 	// Keep a single cursor even with a one-connection pool. Aggregate the
 	// trace separately so multiple applied rules never duplicate large bodies.
 	// No applied rows give SQL NULL, while applied hooks alone give JSON [].
-	rows, err := t.db.Query(`SELECT e.id,e.ts,e.host,e.method,e.url_template,e.url,e.status,e.content_type,e.req_len,e.resp_len,e.path,
+	rows, err := t.db.Query(`SELECT e.id,e.task_id,e.ts,e.host,e.method,e.url_template,e.url,e.status,e.content_type,e.req_len,e.resp_len,e.path,
   b.id IS NOT NULL, COALESCE(b.req_head,''), b.req_body, COALESCE(b.req_blob,''),
   COALESCE(b.resp_head,''), b.resp_body, COALESCE(b.resp_blob,''),
   (SELECT json_group_array(DISTINCT r.rule_id ORDER BY r.rule_id) FILTER (WHERE r.rule_id IS NOT NULL)
    FROM exchange_rewrites r WHERE r.exchange_id=e.id AND r.outcome='applied' HAVING count(*)>0)
 FROM exchanges e LEFT JOIN exchange_bodies b ON b.id=e.id
-WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
+WHERE e.task_id=? AND e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
-	snapshot := ArchiveSnapshot{Version: archiveVersionV2}
+	snapshot := ArchiveSnapshot{Version: archiveVersionV3}
 	blobs := map[string]struct{}{}
 	for rows.Next() {
 		var item ArchiveExchange
 		var legacyPath string
 		var hasBody bool
 		var ruleIDs sql.RawBytes
-		if err := rows.Scan(&item.ID, &item.TS, &item.Host, &item.Method, &item.URLTemplate,
+		if err := rows.Scan(&item.ID, &item.TaskID, &item.TS, &item.Host, &item.Method, &item.URLTemplate,
 			&item.URL, &item.Status, &item.ContentType, &item.ReqLen, &item.RespLen, &legacyPath,
 			&hasBody, &item.ReqHead, &item.ReqBody, &item.ReqBlob,
 			&item.RespHead, &item.RespBody, &item.RespBlob, &ruleIDs); err != nil {
@@ -193,6 +196,7 @@ func splitLegacyArchiveHTTP(raw []byte) (string, []byte) {
 // reconstruct minimal applied rows in exchange_rewrites (phase='archived',
 // outcome='applied', rule_snapshot=NULL) so RewriteInfo and the rewritten list
 // filter return the same provenance without inventing a rule snapshot.
+// Version 3 also preserves the task owner of every exchange.
 func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	if t == nil {
 		return 0, nil
@@ -208,7 +212,7 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	if err := json.Unmarshal(raw, &snapshot); err != nil {
 		return 0, err
 	}
-	if snapshot.Version != archiveVersionV1 && snapshot.Version != archiveVersionV2 {
+	if snapshot.Version != archiveVersionV1 && snapshot.Version != archiveVersionV2 && snapshot.Version != archiveVersionV3 {
 		return 0, fmt.Errorf("unsupported traffic archive version %d", snapshot.Version)
 	}
 	t.wmu.Lock()
@@ -254,9 +258,9 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	defer tx.Rollback() //nolint:errcheck
 	var imported int64
 	for _, item := range snapshot.Exchanges {
-		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
-			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen)
+		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
+			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen, item.TaskID)
 		if err != nil {
 			return imported, err
 		}

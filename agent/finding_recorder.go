@@ -17,7 +17,7 @@ type FindingRecorder interface {
 // a finding's bound traffic_ref must still exist in that capture. Without it,
 // finding proofs are refused (#124, P4.3).
 type TrafficCaptureChecker interface {
-	TrafficExists(ctx context.Context, trafficID string) (bool, error)
+	TrafficExistsForTask(ctx context.Context, taskID int64, trafficID string) (bool, error)
 }
 
 func (t *ToolSet) SetFindingRecorder(r FindingRecorder)   { t.findingRecorder = r }

@@ -43,7 +43,7 @@ func TestShortQuoteCapsAtSixtyRunes(t *testing.T) {
 func verificationFixture(t *testing.T, role string) (*Server, *db.RecordedFinding, func(string, string, string) *httptest.ResponseRecorder) {
 	t.Helper()
 	s, f, req := trafficEvidenceServer(t)
-	seedServerEvidenceFlow(t, s, "a", []byte(verificationBody))
+	seedServerEvidenceFlow(t, s, f.FindingID, "a", []byte(verificationBody))
 	if role != "" {
 		base := fmt.Sprintf("/api/exploration/findings/%d/traffic", f.FindingID)
 		w := req("POST", base, fmt.Sprintf(`{"traffic_refs":[{"traffic_id":"a","role":%q}]}`, role))

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -144,7 +145,7 @@ func (s *Store) StageFindingsExport(ctx context.Context, findings []*db.DBFindin
 	})
 }
 
-func (s *Store) prepare(ctx context.Context, refs []db.TrafficRef) ([]db.PreparedTrafficEvidence, error) {
+func (s *Store) prepare(ctx context.Context, taskID int64, refs []db.TrafficRef) ([]db.PreparedTrafficEvidence, error) {
 	refs, err := db.NormalizeTrafficRefs(refs)
 	if err != nil {
 		return nil, err
@@ -160,6 +161,9 @@ func (s *Store) prepare(ctx context.Context, refs []db.TrafficRef) ([]db.Prepare
 		byID[ref.TrafficID] = ref
 	}
 	err = s.Traffic.ReadEvidence(ctx, ids, func(e traffic.EvidenceExchange) error {
+		if taskID <= 0 || e.TaskID != strconv.FormatInt(taskID, 10) {
+			return fmt.Errorf("traffic %s belongs to a different task", e.ID)
+		}
 		rh, err := s.writeBody(e.Request, e.ReqLen, e.ReqHash)
 		if err != nil {
 			return err
@@ -203,11 +207,14 @@ func (s *Store) prepare(ctx context.Context, refs []db.TrafficRef) ([]db.Prepare
 // the live capture this store binds from. prove_goal uses it through the
 // planner's finding recorder; a missing capture store is an error, so the
 // proof is refused rather than accepted.
-func (s *Store) TrafficExists(ctx context.Context, trafficID string) (bool, error) {
+func (s *Store) TrafficExistsForTask(ctx context.Context, taskID int64, trafficID string) (bool, error) {
 	if s == nil {
 		return false, errors.New("evidence store unavailable")
 	}
-	return s.Traffic.ExchangeExists(ctx, trafficID)
+	if taskID <= 0 {
+		return false, nil
+	}
+	return s.Traffic.ExchangeExistsForTask(ctx, strconv.FormatInt(taskID, 10), trafficID)
 }
 
 func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.TrafficRef) (out *db.RecordedFinding, err error) {
@@ -215,7 +222,7 @@ func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.
 		if err := db.LockTaskEvidenceTx(tx, in.TaskID); err != nil {
 			return err
 		}
-		prepared, err := s.prepare(ctx, refs)
+		prepared, err := s.prepare(ctx, in.TaskID, refs)
 		if err != nil {
 			return err
 		}
@@ -230,7 +237,11 @@ func (s *Store) Bind(ctx context.Context, findingID int64, refs []db.TrafficRef)
 		if err := db.LockFindingEvidenceTx(tx, findingID, nil); err != nil {
 			return err
 		}
-		prepared, err := s.prepare(ctx, refs)
+		var taskID sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT task_id FROM findings WHERE id=$1`, findingID).Scan(&taskID); err != nil {
+			return err
+		}
+		prepared, err := s.prepare(ctx, taskID.Int64, refs)
 		if err != nil {
 			return err
 		}

@@ -48,9 +48,9 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 	if s.settingsPayload()[settingAgentTrafficBinding] != false {
 		t.Fatal("missing setting must default off")
 	}
-	seedServerEvidenceFlow(t, s, "handoff-proof", []byte("verified local proof"))
-	seedServerEvidenceFlow(t, s, "handoff-baseline", []byte("local baseline"))
-	seedServerEvidenceFlow(t, s, "handoff-verification", []byte{0, 1, 255})
+	seedServerEvidenceFlow(t, s, initial.FindingID, "handoff-proof", []byte("verified local proof"))
+	seedServerEvidenceFlow(t, s, initial.FindingID, "handoff-baseline", []byte("local baseline"))
+	seedServerEvidenceFlow(t, s, initial.FindingID, "handoff-verification", []byte{0, 1, 255})
 	// Manual binding is independent of the Agent switch.
 	if r := request("POST", fmt.Sprintf("/api/exploration/findings/%d/traffic", initial.FindingID), `{"traffic_refs":[{"traffic_id":"handoff-proof"}]}`); r.Code != 200 {
 		t.Fatal(r.Code, r.Body)
@@ -276,8 +276,8 @@ func TestFindingWorkflowReporterBindsBeforeWritingReport(t *testing.T) {
 	if err := s.m.SetTrafficEnabled(true); err != nil {
 		t.Fatal(err)
 	}
-	seedServerEvidenceFlow(t, s, "reporter-proof", []byte("local proof payload"))
-	seedServerEvidenceFlow(t, s, "reporter-baseline", []byte("local normal response"))
+	seedServerEvidenceFlow(t, s, f.FindingID, "reporter-proof", []byte("local proof payload"))
+	seedServerEvidenceFlow(t, s, f.FindingID, "reporter-baseline", []byte("local normal response"))
 	tools, def, cleanup := agent.AugmentTools(ctx, "reporter", nil)
 	defer cleanup()
 	if !strings.Contains(def.FindingGuidance, "Auto-link traffic before reporting") || !strings.Contains(def.FindingGuidance, "After a successful bind, call get_finding_traffic again") {

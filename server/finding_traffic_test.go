@@ -72,9 +72,13 @@ func trafficEvidenceServer(t *testing.T) (*Server, *db.RecordedFinding, func(str
 	return s, f, request
 }
 
-func seedServerEvidenceFlow(t *testing.T, s *Server, id string, body []byte) {
+func seedServerEvidenceFlow(t *testing.T, s *Server, findingID int64, id string, body []byte) {
 	t.Helper()
-	_, err := s.m.traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES(?,1,'evidence.local','POST','/','http://evidence.local/',200,'application/octet-stream',0,?,'')`, id, len(body))
+	f, err := s.m.pg.GetFinding(findingID)
+	if err != nil || f.TaskID == nil {
+		t.Fatalf("load evidence finding task: %v", err)
+	}
+	_, err = s.m.traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id) VALUES(?,1,'evidence.local','POST','/','http://evidence.local/',200,'application/octet-stream',0,?,'',?)`, id, len(body), fmt.Sprint(*f.TaskID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +155,7 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 	s, f, req := trafficEvidenceServer(t)
 	body := bytes.Repeat([]byte{0, 255, 65, 66}, 5000)
 	for _, id := range []string{"a", "b", "c"} {
-		seedServerEvidenceFlow(t, s, id, body)
+		seedServerEvidenceFlow(t, s, f.FindingID, id, body)
 	}
 	base := fmt.Sprintf("/api/exploration/findings/%d/traffic", f.FindingID)
 	w := req("POST", base, `{"traffic_refs":[{"traffic_id":"a","role":"baseline"},{"traffic_id":"b","role":"proof","note":"proof note"},{"traffic_id":"c"}]}`)
@@ -271,7 +275,7 @@ func TestFindingTrafficArchiveV3RoundTripAndRetry(t *testing.T) {
 	ctx := context.Background()
 	s.ctx = ctx
 	body := []byte("evidence without original traffic\x00\xff")
-	seedServerEvidenceFlow(t, s, "original", body)
+	seedServerEvidenceFlow(t, s, f.FindingID, "original", body)
 	list, err := s.evidenceStore().Bind(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "original", Role: "proof", Note: "keep note"}})
 	if err != nil {
 		t.Fatal(err)
@@ -411,7 +415,7 @@ func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {
 	s, f, req := trafficEvidenceServer(t)
 	ctx := context.Background()
 	text := strings.Repeat("multibyte evidence🙂", 2000)
-	seedServerEvidenceFlow(t, s, "unicode", []byte(text))
+	seedServerEvidenceFlow(t, s, f.FindingID, "unicode", []byte(text))
 	list, err := s.evidenceStore().Bind(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "unicode"}})
 	if err != nil {
 		t.Fatal(err)

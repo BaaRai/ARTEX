@@ -20,24 +20,22 @@ import (
 // Readers are closed before releasing the writer lock, so host deletion cannot
 // remove a blob between its index lookup and its evidence copy.
 type EvidenceExchange struct {
-	ID, URL, Method, ContentType string
-	TS                           int64
-	DurationMs                   int64
-	Status                       int
-	ReqHead, RespHead            string
-	ReqLen, RespLen              int64
-	ReqHash, RespHash            string
-	Request, Response            io.Reader
+	ID, TaskID, URL, Method, ContentType string
+	TS, DurationMs                       int64
+	Status                               int
+	ReqHead, RespHead                    string
+	ReqLen, RespLen                      int64
+	ReqHash, RespHash                    string
+	Request, Response                    io.Reader
 }
 
-// ExchangeExists reports whether id is an exchange in this capture store. A nil
-// store or a failed lookup is an error, never a silent false or true.
-func (t *Traffic) ExchangeExists(ctx context.Context, id string) (bool, error) {
+// ExchangeExistsForTask checks both the exchange ID and its task owner.
+func (t *Traffic) ExchangeExistsForTask(ctx context.Context, taskID, id string) (bool, error) {
 	if t == nil {
 		return false, errors.New("traffic recording store unavailable")
 	}
 	var one int
-	err := t.db.QueryRowContext(ctx, `SELECT 1 FROM exchanges WHERE id=?`, id).Scan(&one)
+	err := t.db.QueryRowContext(ctx, `SELECT 1 FROM exchanges WHERE id=? AND task_id=?`, id, taskID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -67,8 +65,8 @@ func (t *Traffic) ReadEvidence(ctx context.Context, ids []string, consume func(E
 func (t *Traffic) readEvidence(id string, consume func(EvidenceExchange) error) error {
 	e := EvidenceExchange{ID: id}
 	var legacy string
-	if err := t.db.QueryRow(`SELECT ts,COALESCE(duration_ms,0),url,method,status,content_type,req_len,resp_len,path FROM exchanges WHERE id=?`, id).
-		Scan(&e.TS, &e.DurationMs, &e.URL, &e.Method, &e.Status, &e.ContentType, &e.ReqLen, &e.RespLen, &legacy); err != nil {
+	if err := t.db.QueryRow(`SELECT task_id,ts,COALESCE(duration_ms,0),url,method,status,content_type,req_len,resp_len,path FROM exchanges WHERE id=?`, id).
+		Scan(&e.TaskID, &e.TS, &e.DurationMs, &e.URL, &e.Method, &e.Status, &e.ContentType, &e.ReqLen, &e.RespLen, &legacy); err != nil {
 		return err
 	}
 	var req, resp []byte

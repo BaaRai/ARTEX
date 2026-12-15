@@ -614,7 +614,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// The host's finding recorder owns the live capture; prove_goal checks bound
 	// traffic_refs against it. No checker means finding proofs are refused.
 	if c, ok := p.findingRecorder.(TrafficCaptureChecker); ok {
-		tsx.SetTrafficProofChecker(c.TrafficExists)
+		tsx.SetTrafficProofChecker(func(ctx context.Context, trafficID string) (bool, error) {
+			return c.TrafficExistsForTask(ctx, taskID, trafficID)
+		})
 	}
 	if as != nil {
 		tsx.SetAssetStore(as, as.Companies())
