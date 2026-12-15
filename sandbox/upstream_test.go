@@ -1046,14 +1046,16 @@ func TestRedactProxyURL(t *testing.T) {
 // line must reach the tunnel intact.
 func TestUpstreamCONNECTResponseShapes(t *testing.T) {
 	tests := []struct {
-		name    string
-		resp    string // bytes the fake upstream writes after CONNECT
-		wantErr string // "" = expect success + "AB" carry-over
+		name     string
+		resp     string // bytes the fake upstream writes after CONNECT
+		wantErr  string // "" = expect success + "AB" carry-over
+		keepOpen bool   // fake never closes: refusal must come fast anyway
 	}{
 		{name: "headers before blank line", resp: "HTTP/1.1 200 OK\r\nProxy-Connection: keep-alive\r\nX-Proxy: corp\r\n\r\nAB", wantErr: ""},
 		{name: "malformed status line", resp: "we are good\r\n\r\n", wantErr: "malformed status line"},
 		{name: "refused 502", resp: "HTTP/1.1 502 Bad Gateway\r\n\r\n", wantErr: "refused"},
 		{name: "head without blank line EOFs", resp: "HTTP/1.1 200 OK\r\nX: y\r\n", wantErr: "headers"},
+		{name: "refused with head sent and connection kept open", resp: "HTTP/1.1 403 Forbidden\r\nContent-Length: 5\r\n\r\nnope", wantErr: "refused", keepOpen: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1069,8 +1071,15 @@ func TestUpstreamCONNECTResponseShapes(t *testing.T) {
 					return
 				}
 				c.Write([]byte(tt.resp))
-				_, _ = io.Copy(c, br)
+				if tt.keepOpen {
+					// Deliberately never close: the refusal classification
+					// must come from the snippet read's sub-deadline, not
+					// the 15s handshake deadline.
+					_, _ = io.Copy(c, br)
+					return
+				}
 			}()
+			start := time.Now()
 			p := newPolicyWithUpstream(t, "http://"+addr, nil)
 			conn, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
 			if tt.wantErr == "" {
@@ -1087,6 +1096,9 @@ func TestUpstreamCONNECTResponseShapes(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("want %q error, got %v", tt.wantErr, err)
+			}
+			if elapsed := time.Since(start); elapsed > 4*time.Second {
+				t.Fatalf("error path took %v: refusal/EOF classification must not wait out the 15s handshake deadline", elapsed)
 			}
 		})
 	}

@@ -270,7 +270,11 @@ func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host strin
 	if err != nil || code < 200 || code > 299 {
 		// The upstream's error page (a Squid 403 explanation, say) is what
 		// an operator needs in the audit; keep a bounded snippet inside the
-		// same header budget before closing.
+		// same header budget before closing. The read gets its own short
+		// deadline: an appliance that sends the head and keeps the
+		// connection open must not stall the worker's 502 and the
+		// upstream_refused audit for the full handshake deadline.
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
 		snip, _ := io.ReadAll(io.LimitReader(hr, 512))
 		refused := &UpstreamRefused{Summary: briefUpstream(strings.TrimSpace(line), string(snip), upstreamPassword(u))}
 		c.Close()
