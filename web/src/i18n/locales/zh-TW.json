@@ -1731,6 +1731,7 @@
   "Pending approvals ({count})": "待審批（{count}）",
   "Penetration test report (Markdown)": "滲透測試報告（Markdown）",
   "per page": "條/頁",
+  "Rows per page": "每頁列數",
   "Permanent delete failed: {error}": "永久刪除失敗：{error}",
   "Permanently delete": "永久刪除",
   "Permanently delete {count}": "永久刪除 {count} 項",

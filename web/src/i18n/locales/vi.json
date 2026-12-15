@@ -1731,6 +1731,7 @@
   "Pending approvals ({count})": "Chờ phê duyệt ({count})",
   "Penetration test report (Markdown)": "Báo cáo kiểm thử xâm nhập (Markdown)",
   "per page": "mỗi trang",
+  "Rows per page": "Số hàng mỗi trang",
   "Permanent delete failed: {error}": "Xóa vĩnh viễn thất bại: {error}",
   "Permanently delete": "Xóa vĩnh viễn",
   "Permanently delete {count}": "Xóa vĩnh viễn {count}",

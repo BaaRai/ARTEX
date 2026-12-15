@@ -1731,6 +1731,7 @@
   "Pending approvals ({count})": "Bekleyen onaylar ({count})",
   "Penetration test report (Markdown)": "Sızma testi raporu (Markdown)",
   "per page": "sayfa başına",
+  "Rows per page": "Sayfa başına satır",
   "Permanent delete failed: {error}": "Kalıcı silme başarısız: {error}",
   "Permanently delete": "Kalıcı olarak sil",
   "Permanently delete {count}": "{count} arşivi kalıcı olarak sil",
