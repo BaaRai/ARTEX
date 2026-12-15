@@ -5,23 +5,61 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/jackc/pgx/v5"
 )
 
 const timeoutRemovedActivitySummary = "Task time limit removed (task is now unlimited)"
 
+var timeoutTestDBSeq atomic.Uint64
+
+// isolateTimeoutTestDB gives each test or subtest a fresh empty PostgreSQL
+// database so New does not restore unrelated tasks from the shared package DB
+// and start background loops before test fixtures finish configuring the engine.
+func isolateTimeoutTestDB(t *testing.T) {
+	t.Helper()
+	baseDSN, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	u, err := url.Parse(baseDSN)
+	if err != nil {
+		t.Fatalf("parse PostgreSQL DSN: %v", err)
+	}
+	dbName := fmt.Sprintf("artex_tc_%d_%d_%d", os.Getpid(), time.Now().Unix()%100000, timeoutTestDBSeq.Add(1))
+	isoURL := *u
+	isoURL.Path = "/" + dbName
+	adminURL := *u
+	adminURL.Path = "/postgres"
+	adminDSN := adminURL.String()
+
+	t.Setenv("ARTEX_PG_DSN", isoURL.String())
+	t.Cleanup(func() {
+		admin, err := sql.Open("pgx", adminDSN)
+		if err != nil {
+			return
+		}
+		defer admin.Close()
+		_, _ = admin.Exec(`DROP DATABASE IF EXISTS ` + pgx.Identifier{dbName}.Sanitize() + ` WITH (FORCE)`)
+	})
+}
+
 func newTimeoutTestHarness(t *testing.T) (*Manager, *Server, http.Handler, string) {
 	t.Helper()
-	skipWithoutDSN(t)
+	isolateTimeoutTestDB(t)
 
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
@@ -34,7 +72,14 @@ func newTimeoutTestHarness(t *testing.T) (*Manager, *Server, http.Handler, strin
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s := New(ctx, m, "", m.dir, m.dir)
-	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	t.Cleanup(func() {
+		stopTestServer(t, s, cancel)
+		waitCtx, waitCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer waitCancel()
+		if err := s.Wait(waitCtx); err != nil {
+			t.Errorf("server wait on teardown: %v", err)
+		}
+	})
 
 	tok, err := signJWT(s.jwtKey)
 	if err != nil {
@@ -83,7 +128,8 @@ func waitForPGLockWaiter(t *testing.T, pg *db.DB, queryLike string) {
 		err := pg.QueryRow(`
 SELECT COUNT(*)
   FROM pg_stat_activity
- WHERE wait_event_type = 'Lock'
+ WHERE datname = current_database()
+   AND wait_event_type = 'Lock'
    AND query LIKE $1`, queryLike).Scan(&waiting)
 		if err == nil && waiting > 0 {
 			return
@@ -228,11 +274,18 @@ func TestTaskTimeoutClearDuringSettle(t *testing.T) {
 		}()
 
 		coordCtx, coordCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer coordCancel()
 		coordDone := make(chan struct{})
 		go func() {
 			defer close(coordDone)
 			s.engine.deadlineCoordinator(coordCtx, task)
+		}()
+		defer func() {
+			coordCancel()
+			if !inflightReleased {
+				s.engine.decInflight(task.ID)
+				inflightReleased = true
+			}
+			<-coordDone
 		}()
 
 		waitDeadline := time.Now().Add(5 * time.Second)
@@ -294,6 +347,20 @@ func TestTaskTimeoutClearDuringSettle(t *testing.T) {
 		sc := &Scheduler{pg: m.pg}
 		sc.newTaskTimeouts()
 
+		// Configure the fixture resolver before creating any task so no task
+		// loop or settlement goroutine can read it concurrently.
+		provider := &planningLoopProvider{
+			response: func(_ int, _ llm.CompletionRequest) (llm.Message, string, error) {
+				return planningText("goal remains open"), "end_turn", nil
+			},
+		}
+		planner := agent.NewPlanner(provider, "fixture", t.TempDir(), nil, 100000, 4)
+		planner.SetNonStreaming(func() bool { return true })
+		worker, _ := fixtureWorker(t)
+		s.engine.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
+			return planner, worker
+		})
+
 		task, err := m.CreateTaskWithOptions("clear-before-settle", "verify delete beats settle", db.TaskCreateOptions{
 			TimeoutSeconds: 1,
 		})
@@ -318,24 +385,35 @@ func TestTaskTimeoutClearDuringSettle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer func() { _ = tx.Rollback() }()
 		var lockedID int64
 		if err := tx.QueryRow(`SELECT id FROM tasks WHERE id=$1 FOR UPDATE`, task.ID).Scan(&lockedID); err != nil {
-			_ = tx.Rollback()
 			t.Fatal(err)
 		}
 
 		delDone := make(chan *httptest.ResponseRecorder, 1)
+		delReceived := false
 		go func() {
 			delDone <- doDeleteTimeout(h, tok, task.ID)
+		}()
+		defer func() {
+			_ = tx.Rollback()
+			if !delReceived {
+				<-delDone
+			}
 		}()
 		waitForPGLockWaiter(t, m.pg, "%SET timeout_seconds = 0%")
 
 		coordCtx, coordCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer coordCancel()
 		coordDone := make(chan struct{})
 		go func() {
 			defer close(coordDone)
 			s.engine.deadlineCoordinator(coordCtx, task)
+		}()
+		defer func() {
+			_ = tx.Rollback()
+			coordCancel()
+			<-coordDone
 		}()
 		// Give the coordinator time to reach tryBeginDeadlineSettle and block on taskTimeoutMu.
 		time.Sleep(50 * time.Millisecond)
@@ -345,6 +423,7 @@ func TestTaskTimeoutClearDuringSettle(t *testing.T) {
 		}
 
 		delRec := <-delDone
+		delReceived = true
 		if delRec.Code != http.StatusOK {
 			t.Fatalf("DELETE expected 200, got %d (%s)", delRec.Code, delRec.Body.String())
 		}
@@ -368,17 +447,6 @@ func TestTaskTimeoutClearDuringSettle(t *testing.T) {
 		}
 
 		// Compute budget exhaustion remains independent of timeout removal.
-		provider := &planningLoopProvider{
-			response: func(_ int, _ llm.CompletionRequest) (llm.Message, string, error) {
-				return planningText("goal remains open"), "end_turn", nil
-			},
-		}
-		planner := agent.NewPlanner(provider, "fixture", t.TempDir(), nil, 100000, 4)
-		planner.SetNonStreaming(func() bool { return true })
-		worker, _ := fixtureWorker(t)
-		s.engine.SetAuthoritativeAgentResolver(func(*Task) (*agent.Planner, *agent.Worker) {
-			return planner, worker
-		})
 		s.engine.settleTask(coordCtx, task, true)
 		if got := m.TaskStatus(task.ID); got != "timeout" {
 			t.Fatalf("budget settle status = %q, want timeout", got)
