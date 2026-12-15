@@ -201,10 +201,32 @@ func TestDockerfilePointsPublicGitAtTheWrapper(t *testing.T) {
 		NoHooksDir,
 		"ln -sfn /usr/local/bin/artex-git /usr/lib/git-core/git",
 		"ln -sfn /usr/local/bin/artex-git /usr/bin/git",
+		"git-upload-pack",
+		"git-receive-pack",
+		"git-upload-archive",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("Dockerfile.worker lacks %s", want)
 		}
+	}
+}
+
+func TestContinuedValueIsJoinedBeforeTheDrop(t *testing.T) {
+	in := "[remote \"origin\"]\n" +
+		"\turl = ex\\\n" +
+		"\tt::/bin/sh\n" +
+		"\tfetch = +refs/heads/*:refs/remotes/origin/*\n" +
+		"\turl = https://ex\\\n" +
+		"ample.com\n"
+	out, removed := NeutralizeConfig(in)
+	if strings.Contains(out, "ext::") || strings.Contains(out, "t::/bin/sh") || strings.Contains(out, "url = ex") {
+		t.Fatalf("continued ext:: survived:\n%s", out)
+	}
+	if !strings.Contains(out, "fetch = ") || !strings.Contains(out, "https://ex\\") || !strings.Contains(out, "ample.com") {
+		t.Fatalf("benign lines were rewritten:\n%s", out)
+	}
+	if !contains(removed, "remote.origin.url") {
+		t.Fatalf("removed %v", removed)
 	}
 }
 

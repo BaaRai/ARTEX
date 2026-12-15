@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -200,7 +201,6 @@ func neutralizeDirSeen(gitDir string, seen map[string]bool) (removed []string, h
 	if err != nil && !os.IsNotExist(err) {
 		return nil, false, err
 	}
-	worktree := len(cfg) > 0 && hasWorktreeConfig(string(cfg))
 	if len(cfg) > 0 {
 		out, drop := NeutralizeConfig(string(cfg))
 		if len(drop) > 0 {
@@ -216,13 +216,13 @@ func neutralizeDirSeen(gitDir string, seen map[string]bool) (removed []string, h
 	}
 	hooks = h
 
-	if worktree {
-		r, err := neutralizeNamedConfig(gitDir, "config.worktree")
-		if err != nil {
-			return removed, hooks, err
-		}
-		removed = append(removed, r...)
+	// extensions.worktreeConfig often lives in the common config, not in this
+	// directory. Strip config.worktree whenever the file is there.
+	r, err := neutralizeNamedConfig(gitDir, "config.worktree")
+	if err != nil {
+		return removed, hooks, err
 	}
+	removed = append(removed, r...)
 
 	common, err := readCommondir(gitDir)
 	if err != nil {
@@ -237,7 +237,7 @@ func neutralizeDirSeen(gitDir string, seen map[string]bool) (removed []string, h
 		hooks = hooks || h
 	}
 
-	r, h, err := neutralizeNested(gitDir, "modules", seen)
+	r, h, err = neutralizeNested(gitDir, "modules", seen)
 	if err != nil {
 		return removed, hooks, err
 	}
@@ -306,7 +306,7 @@ func neutralizeNested(gitDir, name string, seen map[string]bool) (removed []stri
 		return nil, false, nil
 	}
 	err = walkNoFollowDirs(root, func(dir string) error {
-		if _, statErr := os.Lstat(filepath.Join(dir, "config")); statErr != nil {
+		if !hasGitMeta(dir) {
 			return nil
 		}
 		r, h, nerr := neutralizeDirSeen(dir, seen)
@@ -318,6 +318,15 @@ func neutralizeNested(gitDir, name string, seen map[string]bool) (removed []stri
 		return nil
 	})
 	return removed, hooks, err
+}
+
+func hasGitMeta(dir string) bool {
+	for _, name := range []string{"config", "config.worktree", "commondir"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // NeutralizeHost strips repositories the host command can see: the working
@@ -350,13 +359,109 @@ func NeutralizeHost(workdir, command string, environ []string) error {
 	return first
 }
 
-func walkBashGit(workdir, command string, add func(dir string, args []string)) {
+// CommandCwd is the directory a later command in the same shell would use
+// after command. A parse failure leaves start unchanged.
+func CommandCwd(start, command string) string {
+	if strings.TrimSpace(command) == "" {
+		return start
+	}
+	return walkBashGit(start, command, func(string, []string) {})
+}
+
+var (
+	pyChdirSQ = regexp.MustCompile(`os\.chdir\(\s*'([^']*)'`)
+	pyChdirDQ = regexp.MustCompile(`os\.chdir\(\s*"([^"]*)"`)
+	pyGitCSQ  = regexp.MustCompile(`(?m)(?:^|[^\w./-])git(?:\.exe)?\s+-C\s*'([^']+)'`)
+	pyGitCDQ  = regexp.MustCompile(`(?m)(?:^|[^\w./-])git(?:\.exe)?\s+-C\s*"([^"]+)"`)
+	pyGitCRaw = regexp.MustCompile(`(?m)(?:^|[^\w./-])git(?:\.exe)?\s+-C\s*([^\s'"]+)`)
+	pyGitArg  = []*regexp.Regexp{
+		regexp.MustCompile(`'-C'\s*,\s*'([^']+)'`),
+		regexp.MustCompile(`"-C"\s*,\s*"([^"]+)"`),
+		regexp.MustCompile(`'-C'\s*,\s*"([^"]+)"`),
+		regexp.MustCompile(`"-C"\s*,\s*'([^']+)'`),
+	}
+)
+
+// NeutralizePython strips the working directory and any repository a Python
+// script names with os.chdir or git -C. The script itself is not executed.
+func NeutralizePython(workdir, code string, environ []string) error {
+	if err := NeutralizeHost(workdir, "", environ); err != nil {
+		return err
+	}
+	var first error
+	note := func(err error) {
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	for _, dir := range pythonChdirs(code) {
+		abs := dir
+		if !filepath.IsAbs(dir) && workdir != "" {
+			abs = filepath.Join(workdir, dir)
+		}
+		note(NeutralizeHost(abs, "", environ))
+	}
+	if cmd := pythonGitCommand(code); cmd != "" {
+		note(NeutralizeHost(workdir, cmd, environ))
+	}
+	return first
+}
+
+func pythonChdirs(code string) []string {
+	var out []string
+	for _, re := range []*regexp.Regexp{pyChdirSQ, pyChdirDQ} {
+		for _, m := range re.FindAllStringSubmatch(code, -1) {
+			if len(m) > 1 && m[1] != "" {
+				out = append(out, m[1])
+			}
+		}
+	}
+	return out
+}
+
+func pythonGitCommand(code string) string {
+	var b strings.Builder
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("git -C ")
+		b.WriteString(shellQuote(p))
+	}
+	for _, re := range []*regexp.Regexp{pyGitCSQ, pyGitCDQ, pyGitCRaw} {
+		for _, m := range re.FindAllStringSubmatch(code, -1) {
+			if len(m) > 1 {
+				add(m[1])
+			}
+		}
+	}
+	for _, re := range pyGitArg {
+		for _, m := range re.FindAllStringSubmatch(code, -1) {
+			if len(m) > 1 {
+				add(m[1])
+			}
+		}
+	}
+	return b.String()
+}
+
+func shellQuote(p string) string {
+	if p == "" || strings.ContainsAny(p, " \t'\"$`\\;&|<>(){}") {
+		return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
+	}
+	return p
+}
+
+func walkBashGit(workdir, command string, add func(dir string, args []string)) string {
+	cwd := workdir
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
 	if err != nil {
 		add(workdir, nil)
-		return
+		return cwd
 	}
-	cwd := workdir
 	syntax.Walk(f, func(n syntax.Node) bool {
 		call, ok := n.(*syntax.CallExpr)
 		if !ok {
@@ -378,6 +483,7 @@ func walkBashGit(workdir, command string, add func(dir string, args []string)) {
 		}
 		return true
 	})
+	return cwd
 }
 
 func callArgv(call *syntax.CallExpr) []string {

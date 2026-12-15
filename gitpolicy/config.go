@@ -39,12 +39,28 @@ const utf8BOM = "\ufeff"
 // A continuation line of a dropped key is dropped with it.
 func NeutralizeConfig(in string) (out string, removed []string) {
 	in = strings.TrimPrefix(in, utf8BOM)
+	// Join a trailing backslash before deciding what is hostile. Git strips
+	// that backslash and the newline, so `url = ex\` + `t::/bin/sh` is ext::.
+	return neutralizeLines(configLines(in), len(in))
+}
+
+func neutralizeLines(lines []string, grow int) (out string, removed []string) {
 	var b strings.Builder
-	b.Grow(len(in))
+	b.Grow(grow)
 	section, subsection := "", ""
 	dropSection := false
 	dropCont := false
-	for _, line := range configLines(in) {
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if logical, span := logicalSpan(lines, i); span > 1 && !isSectionLine(logical) {
+			key, raw, ok := parseKey(strings.TrimRight(logical, "\r"))
+			if ok && (dropSection || dropKey(section, subsection, key, valueOf(raw))) {
+				removed = append(removed, qualified(section, subsection, key))
+				i += span - 1
+				dropCont = false
+				continue
+			}
+		}
 		for _, piece := range splitSectionsOnLine(line) {
 			if header, rest, sec, sub, ok := parseSectionLine(piece); ok {
 				section, subsection = sec, sub
@@ -92,6 +108,38 @@ func NeutralizeConfig(in string) (out string, removed []string) {
 		}
 	}
 	return b.String(), removed
+}
+
+func isSectionLine(line string) bool {
+	_, _, _, _, ok := parseSectionLine(strings.TrimSpace(line))
+	return ok
+}
+
+func logicalSpan(lines []string, i int) (logical string, span int) {
+	logical = strings.TrimRight(lines[i], "\r")
+	span = 1
+	for canContinue(logical) && i+span < len(lines) {
+		trimmed := strings.TrimRight(logical, " \t")
+		if !strings.HasSuffix(trimmed, `\`) {
+			break
+		}
+		next := strings.TrimRight(lines[i+span], "\r")
+		next = strings.TrimLeft(next, " \t")
+		logical = trimmed[:len(trimmed)-1] + next
+		span++
+	}
+	return logical, span
+}
+
+func canContinue(line string) bool {
+	if !continued(line) {
+		return false
+	}
+	t := strings.TrimSpace(line)
+	if t == "" || t[0] == '#' || t[0] == ';' {
+		return false
+	}
+	return true
 }
 
 func configLines(in string) []string {
@@ -303,32 +351,4 @@ func isContinuation(line string) bool {
 
 func continued(line string) bool {
 	return strings.HasSuffix(strings.TrimRight(line, " \t\r"), `\`)
-}
-
-func hasWorktreeConfig(data string) bool {
-	section, sub := "", ""
-	for _, line := range configLines(data) {
-		for _, piece := range splitSectionsOnLine(line) {
-			if _, _, sec, s, ok := parseSectionLine(piece); ok {
-				section, sub = sec, s
-				continue
-			}
-			key, raw, ok := parseKey(piece)
-			if !ok || section != "extensions" || sub != "" {
-				continue
-			}
-			if strings.ToLower(key) == "worktreeconfig" && truthy(valueOf(raw)) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func truthy(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "1", "true", "yes", "on":
-		return true
-	}
-	return false
 }

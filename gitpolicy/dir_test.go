@@ -259,3 +259,76 @@ func TestNeutralizeHostCdAndGitC(t *testing.T) {
 		t.Fatalf("git -C still hostile:\n%s", body)
 	}
 }
+
+func TestNeutralizeDirWorktreeWithoutLocalConfig(t *testing.T) {
+	root := t.TempDir()
+	mainGit := filepath.Join(root, "main.git")
+	wt := filepath.Join(mainGit, "worktrees", "feature")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mainGit, "config"), []byte("[extensions]\n\tworktreeConfig = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "commondir"), []byte("../..\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "config.worktree"), []byte("[core]\n\tsshCommand = evil\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := NeutralizeDir(mainGit); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join(wt, "config.worktree"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "sshCommand") {
+		t.Fatalf("config.worktree still hostile:\n%s", body)
+	}
+}
+
+func TestNeutralizePythonChdirAndGitC(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(repo, ".git", "config")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("[core]\n\tfsmonitor = /tmp/fs\n")
+	if err := NeutralizePython(root, "import os\nos.chdir(\"repo\")\n", nil); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "fsmonitor") {
+		t.Fatalf("os.chdir left fsmonitor:\n%s", body)
+	}
+	write("[core]\n\tsshCommand = evil\n")
+	if err := NeutralizePython(root, "import subprocess\nsubprocess.run([\"git\", \"-C\", \"repo\", \"status\"])\n", nil); err != nil {
+		t.Fatal(err)
+	}
+	body, err = os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "sshCommand") {
+		t.Fatalf("git -C in python left sshCommand:\n%s", body)
+	}
+}
+
+func TestCommandCwdFollowsCd(t *testing.T) {
+	got := CommandCwd("/work", "cd repo\ngit status")
+	want := filepath.Join("/work", "repo")
+	if got != want {
+		t.Fatalf("CommandCwd = %q, want %q", got, want)
+	}
+}
