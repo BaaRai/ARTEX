@@ -163,6 +163,17 @@ func (g *Guard) gateScope(ctx context.Context) (intercept.TargetScope, bool) {
 // hook never sees that tool's name, so the rules are evaluated on the inner
 // name and input, and the stricter of the wrapper and inner decisions applies.
 func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) hook.Result {
+	// Assessment-authorization gate (spec P0.1): a task's declared permission
+	// envelope (testing window + permitted/prohibited activity classes) applies
+	// to every tool call, ahead of the user rules and the target gate. It only
+	// ever denies; a task with no authorization record is unaffected.
+	if g.interceptor != nil {
+		if dec, ok := g.interceptor.AuthorizationGate(ctx, ev.ToolName, ev.Input); ok {
+			ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
+			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "denied")
+			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
+		}
+	}
 	if g.targetOnly && g.interceptor != nil {
 		// The planner and the main agent run Bash too (#124, F11): the built-in
 		// deny rules apply to them, before the target gate. User rules and the
