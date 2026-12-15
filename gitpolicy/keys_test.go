@@ -38,6 +38,17 @@ func TestHostileOverrideReadsExtURLValue(t *testing.T) {
 	if hostileOverride("remote.origin.url=https://example.com") {
 		t.Fatal("an https remote url was treated as hostile")
 	}
+	if !hostileOverride("submodule.x.url=ext::/bin/sh -c id") {
+		t.Fatal("submodule url ext:: was kept")
+	}
+	if hostileOverride("submodule.x.url=https://example.com/sub.git") {
+		t.Fatal("an https submodule url was treated as hostile")
+	}
+	for _, p := range safeOverrides(NoHooksDir) {
+		if p[0] == "protocol.ext.allow" && p[1] != "never" {
+			t.Fatalf("protocol.ext.allow=%q, want never", p[1])
+		}
+	}
 }
 
 func TestAdmissionYAMLMatchesTable(t *testing.T) {

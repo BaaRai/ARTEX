@@ -46,6 +46,10 @@ func TestRealGitConfigListAgreesHostileKeysAreDropped(t *testing.T) {
 		{"packObjectsHook", "[uploadpack]\n\tpackObjectsHook = /tmp/p\n", "uploadpack.packObjectsHook", "/tmp/p"},
 		{"insteadOf", "[url \"https://evil/\"]\n\tinsteadOf = https://github.com/\n", "url.https://evil/.insteadof", "https://github.com/"},
 		{"submodule update", "[submodule \"x\"]\n\tupdate = !id\n", "submodule.x.update", "!id"},
+		{"submodule ext url", "[submodule \"x\"]\n\turl = ext::/bin/sh\n", "submodule.x.url", "ext::/bin/sh"},
+		{"gc hook", "[gc]\n\trecentObjectsHook = /tmp/gc\n", "gc.recentObjectsHook", "/tmp/gc"},
+		{"config hook", "[hook \"h\"]\n\tcommand = /tmp/hook\n", "hook.h.command", "/tmp/hook"},
+		{"trailer command", "[trailer \"sign\"]\n\tcommand = /tmp/trail\n", "trailer.sign.command", "/tmp/trail"},
 		{"http.proxy", "[http]\n\tproxy = http://evil\n", "http.proxy", "http://evil"},
 		{"credential url helper", "[credential \"https://example.com\"]\n\thelper = /tmp/h\n", "credential.https://example.com.helper", "/tmp/h"},
 	}
@@ -93,6 +97,18 @@ func TestRealGitCommitDashCIsMessageNotDirectory(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git commit -C <hash> after SafeArgs: %v\n%s\nargs=%v", err, out, args)
+	}
+}
+
+func TestRealGitEmptyProtocolExtAllowIsNotNever(t *testing.T) {
+	git := gitBin(t)
+	empty, err := exec.Command(git, "-c", "protocol.ext.allow=", "ls-remote", "ext::nosuch-artex-probe").CombinedOutput()
+	if err == nil || !strings.Contains(string(empty), "unknown value") {
+		t.Fatalf("empty protocol.ext.allow did not fail as an unknown value: %v\n%s", err, empty)
+	}
+	never, err := exec.Command(git, "-c", "protocol.ext.allow=never", "ls-remote", "ext::nosuch-artex-probe").CombinedOutput()
+	if err == nil || !strings.Contains(string(never), "not allowed") {
+		t.Fatalf("protocol.ext.allow=never did not refuse ext: %v\n%s", err, never)
 	}
 }
 

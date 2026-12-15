@@ -23,7 +23,8 @@ type hostileKey struct {
 	Key         string // empty when Match is matchSection
 	Match       keyMatch
 	ValuePrefix string // if set, configValue(value) must have this prefix
-	Force       string // dotted -c name; empty value; omitted for sshCommand/diff.external
+	Force       string // dotted -c name; omitted for sshCommand/diff.external
+	ForceValue  string // value written with Force; empty unless the key rejects ""
 	ForceHooks  bool   // Force is core.hooksPath with the worker hooks directory
 }
 
@@ -32,7 +33,9 @@ var hostileKeys = []hostileKey{
 	{Section: "core", Key: "fsmonitor", Match: matchKey, Force: "core.fsmonitor"},
 	{Section: "core", Key: "askpass", Match: matchKey, Force: "core.askPass"},
 	{Section: "credential", Key: "helper", Match: matchKey, Force: "credential.helper"},
-	{Section: "protocol", Key: "allow", Match: matchKey, Force: "protocol.ext.allow"},
+	// An empty allow value is not legal. Git reports "unknown value" when a
+	// command consults it, which is not the same as refusing the helper.
+	{Section: "protocol", Key: "allow", Match: matchKey, Force: "protocol.ext.allow", ForceValue: "never"},
 	{Section: "core", Key: "hookspath", Match: matchKey, ForceHooks: true},
 
 	// Deleted from the file and from caller -c; not forced to an empty value.
@@ -56,12 +59,20 @@ var hostileKeys = []hostileKey{
 	{Section: "mergetool", Key: "cmd", Match: matchKey},
 	{Section: "difftool", Key: "cmd", Match: matchKey},
 	{Section: "trailer", Key: "cmd", Match: matchKey},
+	{Section: "trailer", Key: "command", Match: matchKey},
+	{Section: "guitool", Key: "cmd", Match: matchKey},
+	{Section: "hook", Key: "command", Match: matchKey},
+	{Section: "gc", Key: "recentobjectshook", Match: matchKey},
+	{Section: "imap", Key: "tunnel", Match: matchKey},
 	{Section: "browser", Key: "cmd", Match: matchKey},
 	{Section: "man", Key: "cmd", Match: matchKey},
 	{Section: "sequence", Key: "editor", Match: matchKey},
 	{Section: "interactive", Key: "difffilter", Match: matchKey},
 	{Section: "uploadpack", Key: "packobjectshook", Match: matchKey},
 	{Section: "sendemail", Key: "sendmailcmd", Match: matchKey},
+	{Section: "sendemail", Key: "cccmd", Match: matchKey},
+	{Section: "sendemail", Key: "headercmd", Match: matchKey},
+	{Section: "sendemail", Key: "tocmd", Match: matchKey},
 	{Section: "http", Key: "proxy", Match: matchKey},
 	{Section: "http", Key: "cookiefile", Match: matchKey},
 	{Section: "http", Key: "extraheader", Match: matchKey},
@@ -69,6 +80,7 @@ var hostileKeys = []hostileKey{
 	{Section: "url", Key: "insteadof", Match: matchKey},
 	{Section: "url", Key: "pushinsteadof", Match: matchKey},
 	{Section: "submodule", Key: "update", Match: matchKey},
+	{Section: "submodule", Key: "url", Match: matchKey, ValuePrefix: "ext::"},
 	{Section: "remote", Key: "uploadpack", Match: matchKey},
 	{Section: "remote", Key: "receivepack", Match: matchKey},
 	{Section: "remote", Key: "vcs", Match: matchKey},
@@ -85,7 +97,7 @@ func safeOverrides(hooksPath string) [][2]string {
 				pairs = append(pairs, [2]string{"core.hooksPath", hooksPath})
 			}
 		case r.Force != "":
-			pairs = append(pairs, [2]string{r.Force, ""})
+			pairs = append(pairs, [2]string{r.Force, r.ForceValue})
 		}
 	}
 	return pairs

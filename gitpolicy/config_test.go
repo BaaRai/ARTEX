@@ -97,6 +97,9 @@ func TestSafeArgsInsertsOverridesBeforeSubcommand(t *testing.T) {
 		if !strings.Contains(joined, "core.hooksPath") {
 			t.Fatalf("env has no hooksPath: %q", joined)
 		}
+		if !strings.Contains(joined, "GIT_CONFIG_VALUE_3=never") {
+			t.Fatalf("env does not set protocol.ext.allow=never: %q", joined)
+		}
 	}
 }
 
@@ -144,6 +147,19 @@ func TestNeutralizeConfigParserBypasses(t *testing.T) {
 		"\tinsteadOf = https://github.com/\n" +
 		"[submodule \"x\"]\n" +
 		"\tupdate = !id\n" +
+		"\turl = ext::/bin/sh\n" +
+		"[gc]\n" +
+		"\trecentObjectsHook = /tmp/gc\n" +
+		"[imap]\n" +
+		"\ttunnel = /tmp/imap\n" +
+		"[hook \"h\"]\n" +
+		"\tcommand = /tmp/hook\n" +
+		"[guitool \"t\"]\n" +
+		"\tcmd = /tmp/gui\n" +
+		"[trailer \"Signed-off-by\"]\n" +
+		"\tcommand = /tmp/trail\n" +
+		"[sendemail]\n" +
+		"\tccCmd = /tmp/cc\n" +
 		"[uploadpack]\n" +
 		"\tpackObjectsHook = /tmp/p\n" +
 		"[gpg]\n" +
@@ -154,7 +170,8 @@ func TestNeutralizeConfigParserBypasses(t *testing.T) {
 		"\tsmudge = /tmp/tab\n"
 	out, removed := NeutralizeConfig(in)
 	for _, drop := range []string{"alternateRefsCommand", "/tmp/smudge", "ext::", "proxy =", "insteadOf",
-		"update = !id", "packObjectsHook", "ssh.program", "fsmonitor", "/tmp/s", "/tmp/tab"} {
+		"update = !id", "packObjectsHook", "ssh.program", "fsmonitor", "/tmp/s", "/tmp/tab",
+		"/tmp/gc", "/tmp/imap", "/tmp/hook", "/tmp/gui", "/tmp/trail", "/tmp/cc"} {
 		if strings.Contains(out, drop) {
 			t.Errorf("output still has %q\n%s", drop, out)
 		}
