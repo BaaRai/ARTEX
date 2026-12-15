@@ -1,0 +1,121 @@
+# Pentest-tooled variant of the stock sandbox worker.
+#
+# The stock artex-worker image deliberately ships a minimal toolset (Bash,
+# curl, DNS utilities, Git, jq, Nmap proxy shim, Python, ffuf). Agent Bash in
+# ARTEX_SANDBOX=required runs there, so the binaries baked into the panel image
+# (nuclei, httpx, subfinder, katana, dalfox, sqlmap and the nuclei templates)
+# are not reachable from a task by default.
+#
+# This image derives from the stock worker and copies those exact, already
+# checksum-verified binaries and the pinned template set out of the panel image
+# `artex:local`, so versions match what the bundled skills expect. It also
+# carries the panel's Node 22 + Playwright CLI/Chromium and bbot (venv plus
+# preinstalled module tools), so the bbot-recon and playwright-cli skills work
+# inside a task. It does not touch the stock Dockerfile.worker, and the extended
+# image is tagged separately so a stock rebuild does not overwrite it.
+#
+# Build (after artex:local and artex-worker:local exist):
+#   docker build -f Dockerfile.worker.tools -t artex-worker-tools:local .
+#
+# Then set in .env:
+#   ARTEX_WORKER_IMAGE=artex-worker-tools:local
+# and recreate the runner so it picks the image up.
+#
+# Rebuild this image after `update.sh` rebuilds the panel and stock worker.
+
+FROM artex:local AS panel-tools
+
+FROM artex-worker:local
+
+USER root
+
+COPY --from=panel-tools /usr/local/bin/nuclei /usr/local/bin/httpx \
+     /usr/local/bin/subfinder /usr/local/bin/katana /usr/local/bin/dalfox \
+     /usr/local/bin/
+
+COPY --from=panel-tools /opt/sqlmap /opt/sqlmap
+COPY --from=panel-tools /opt/nuclei-templates /opt/nuclei-templates
+
+# --- Node 22 + Playwright CLI + Chromium (copied from the panel image) ---
+# playwright-cli needs Node >= 20; bookworm's apt nodejs is 18, so copy the
+# pinned Node 22 runtime and the global npm packages the panel already has.
+COPY --from=panel-tools /usr/local/bin/node /usr/local/bin/node
+COPY --from=panel-tools /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack \
+ && ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && ln -sf ../lib/node_modules/playwright/cli.js /usr/local/bin/playwright \
+ && ln -sf ../lib/node_modules/@playwright/mcp/cli.js /usr/local/bin/playwright-mcp
+
+# playwright-cli's default browser is the Google Chrome channel
+# (/opt/google/chrome/chrome), which this image does not ship. The wrapper adds
+# `--browser chromium` to `open` unless the caller already chose a browser.
+COPY playwright-cli-wrapper.sh /usr/local/bin/playwright-cli
+
+# Browsers live outside /root so uid 10001 can read them (/root is 0711 and
+# nothing under it is writable by the executor). The panel path is not mounted
+# in a worker, so use a dedicated read-only location and tell Playwright about it.
+COPY --from=panel-tools /root/.cache/ms-playwright /opt/ms-playwright
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+
+# Chromium's shared-library dependencies. The worker base is the same Debian
+# release as the panel; install-deps reads Playwright's own dependency list.
+RUN playwright install-deps chromium >/dev/null 2>&1 \
+ && node --version \
+ && playwright-cli --version >/dev/null
+
+# --- bbot recursive recon (venv + preinstalled module tools from the panel) ---
+# The venv's interpreter is a symlink to /usr/local/bin/python, i.e. the panel's
+# CPython 3.12. The worker base only has Debian's /usr/bin/python3.11, so carry
+# the panel's 3.12 runtime (stdlib + libpython) as well; the venv is not
+# relocatable across minor versions. Only /usr/local/bin/python is added (not
+# python3, which would shadow the system 3.11 the stock worker's frida tooling
+# uses).
+COPY --from=panel-tools /usr/local/bin/python3.12 /usr/local/bin/python3.12
+COPY --from=panel-tools /usr/local/lib/libpython3.12.so.1.0 /usr/local/lib/libpython3.12.so.1.0
+COPY --from=panel-tools /usr/local/lib/python3.12 /usr/local/lib/python3.12
+RUN ln -sf python3.12 /usr/local/bin/python \
+ && ln -sf libpython3.12.so.1.0 /usr/local/lib/libpython3.12.so \
+ && /usr/local/bin/python3.12 --version
+
+# The venv is relocatable at its baked path and the module tools (masscan,
+# gowitness + its Chromium, jadx, trufflehog, ...) are read-only image content.
+# bbot itself expects a writable home for logs/scans/temp, so /usr/local/bin/bbot
+# is a small wrapper that points `home` at this task's workspace and symlinks the
+# read-only tools directory into it.
+COPY --from=panel-tools /opt/bbot /opt/bbot
+COPY --from=panel-tools /root/.bbot/tools /opt/bbot-home/tools
+COPY --from=panel-tools /root/.bbot/cache /opt/bbot-home/cache
+COPY --from=panel-tools /root/.config/bbot/bbot.yml /opt/bbot-home/bbot.yml
+COPY bbot-sandbox-wrapper.sh /usr/local/bin/bbot
+
+# bbot's helper.mkdir() insists every deps dir is writable, including tools/.
+# The baked tools live on the read-only image, so skip the writability probe
+# when the directory already exists; --no-deps means bbot never writes there.
+RUN sed -i 's/^        self\.mkdir(self\.tools_dir)$/        if not self.tools_dir.exists(): self.mkdir(self.tools_dir)/' \
+      /opt/bbot/lib/python3.12/site-packages/bbot/core/helpers/helper.py \
+ && grep -q 'if not self.tools_dir.exists()' \
+      /opt/bbot/lib/python3.12/site-packages/bbot/core/helpers/helper.py
+
+# sqlmap.py's upstream shebang is `#!/usr/bin/env python`, and the worker only
+# has python3.
+RUN ln -sf /opt/sqlmap/sqlmap.py /usr/local/bin/sqlmap \
+ && sed -i '1s|^.*$|#!/usr/bin/env python3|' /opt/sqlmap/sqlmap.py \
+ && chmod -R a+rX /opt/sqlmap /opt/nuclei-templates \
+ && chmod 0755 /usr/local/bin/bbot \
+ && chmod 0755 /usr/local/bin/playwright-cli \
+ && chmod -R a+rX /opt/bbot /opt/bbot-home \
+ && nuclei -version >/dev/null 2>&1 \
+ && httpx -version >/dev/null 2>&1 \
+ && subfinder -version >/dev/null 2>&1 \
+ && katana -version >/dev/null 2>&1 \
+ && dalfox --version >/dev/null 2>&1 \
+ && sqlmap --version >/dev/null 2>&1 \
+ && /opt/bbot/bin/bbot --version >/dev/null 2>&1 \
+ && test "$(nuclei -tl -silent -duc | wc -l)" -gt 0
+
+ENV NUCLEI_TEMPLATES_DIR=/opt/nuclei-templates \
+    DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD=true
+
+USER 10001:10001
+WORKDIR /workspace
