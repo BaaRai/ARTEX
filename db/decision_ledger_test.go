@@ -150,7 +150,7 @@ func TestDecisionLedgerArchiveRestoreLogsOnlyNewDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if err := restoreInterceptRows(tx, raw); err != nil {
+	if _, err := restoreInterceptRows(tx, raw); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
