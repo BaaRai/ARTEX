@@ -670,14 +670,21 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// finding_list still shows those rows, with status, so the planner can see them.
 	out["findings_total"] = countActionableFindings(vulnNodes)
 	out["facts"] = len(factNodes) // number of exploration facts/conclusions (including negative conclusions)
-	// Stagnation surfacing (#99): repeated finished directions with no findings
-	// since their first attempt. Self-describing payload — the instruction ships
-	// with the data so no prompt-template change is needed on deployed installs.
-	if stale := detectStagnation(recentDone, vulnNodes); len(stale) > 0 {
+	// Stagnation & early-stopping surfacing (#99, MAPTA info-gain budget):
+	// repeated directions or host streaks with zero positive information gain
+	// since their first attempt. Self-describing payload framed inside dataEnvelope.
+	if stale := detectInfoGainStagnation(recentDone, factNodes, vulnNodes); len(stale) > 0 {
 		out["stagnation_warning"] = map[string]any{
 			"directions":  stale,
-			"instruction": "these directions were dispatched repeatedly with zero findings produced since their first attempt — do NOT re-dispatch the same approach again; open a materially different direction, or judge the goal on the existing evidence instead of grinding",
+			"instruction": "these directions or host streaks produced zero positive information gain (no findings, verified capabilities, or observed positive facts) — do NOT re-dispatch the same approach; pivot to an unlocked chain or materially different vulnerability class, or judge/close the goal on existing evidence",
 		}
+	}
+	// Symbolic attack-chain perceptor (CHECKMATE PEP, arXiv:2512.11143):
+	// deterministic precondition -> next-hop leads derived from verified capabilities,
+	// confirmed findings, observed surfaces, and credential metadata (no passwords).
+	credsMeta, _ := out["task_credentials"].([]map[string]any)
+	if chains := perceiveUnlockedChains(factNodes, vulnNodes, fr, credsMeta); len(chains) > 0 {
+		out["unlocked_chains"] = chains
 	}
 	// findings are the task's highest-value output → the overview carries the latest
 	// window (≤10 entries; vulnNodes is id-DESC, i.e. newest first) so the planner sees
