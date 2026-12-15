@@ -26,7 +26,11 @@ This is an optional service, and it is off by default. Without it ARTEX runs exa
 | `shadow` | Every recorded exchange of a task is sent to the service after the fact, the predictions are compared with what happened, and the calibration is stored per task. Nothing acts on the result: no hint, no held call, no planner wake. What would have been a hint is still listed as a surprise. |
 | `active` | As `shadow`, and in addition verified surprises become advisory hints, and confident predictions can hold a `WebFetch` call back once. |
 
-An invalid value is a startup error. Run `shadow` first and read the calibration of a few tasks (see [Status](#status)) before switching to `active`.
+An invalid value is a startup error.
+
+**Start with `shadow` and `ARTEX_JEPA_RECORD=true`.** This is the recommended first mode, and what the Compose overlay and the Helm chart set by default: the panel records the archive a model is trained on, compares every prediction with what happened, and nothing acts on the result. Switch to `active` only once a model is trained and the calibration of a few tasks reads well (see [Status](#status)).
+
+`active` changes nothing while the model is untrained. As long as the service answers "untrained" (no checkpoint, or one it could not load), the panel raises no hint and holds no call, in `active` exactly as in `shadow`: it only counts the exchanges it saw.
 
 ## Enabling it (Docker Compose)
 
@@ -63,7 +67,7 @@ Use the tag of the panel image (`ARTEX_IMAGE_TAG`): the two come from the same c
 
 The overlay starts the `jepa` service on a dedicated `jepa-internal` network marked `internal: true`, which the panel also joins. Its bridge is isolated like the bridge of a task ([SANDBOX.md](SANDBOX.md)): the IPv4 and IPv6 gateway modes are `isolated` and the bridge gets no IPv4 address, so on that network the service reaches the panel and nothing else, the Docker host included. Like the task bridges, this needs Docker Engine 28 or later. The service publishes no host port and is attached to no other network. It runs as uid 10002 with `read_only: true`, a bounded `tmpfs` for `/tmp`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 256`, `mem_limit: 2g` and `cpus: 1.0`, and mounts the checkpoint volume `jepa-model` read-only at `/data/jepa`.
 
-The overlay sets the panel's `ARTEX_JEPA_URL=http://jepa:8790`, passes `ARTEX_JEPA_TOKEN` (Compose stops with an error when it is unset), and defaults `ARTEX_JEPA_MODE` to `shadow` and `ARTEX_JEPA_RECORD` to `true`. A value in `.env` wins.
+The overlay sets the panel's `ARTEX_JEPA_URL=http://jepa:8790`, passes `ARTEX_JEPA_TOKEN` (Compose stops with an error when it is unset), and defaults `ARTEX_JEPA_MODE` to `shadow` and `ARTEX_JEPA_RECORD` to `true`. A value in `.env` wins. Keep these two defaults for the first tasks (see [Modes](#modes)).
 
 ## Configuration
 
