@@ -79,6 +79,18 @@ func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	return in, nil
 }
 
+// credentialUpdateAllowed reports whether an incoming write may replace the
+// stored row. Operator passwords stay put. An operator row with no password yet
+// is the "register this account" placeholder, so the agent may fill it. A
+// target observation may not. The stored password is ciphertext, so emptiness
+// has to be decided after it is decrypted.
+func credentialUpdateAllowed(storedSource, storedPassword, incomingSource string) bool {
+	if storedSource != TaskCredentialSourceUser || incomingSource == TaskCredentialSourceUser {
+		return true
+	}
+	return incomingSource == TaskCredentialSourceAgent && storedPassword == ""
+}
+
 // UpsertTaskCredential inserts or updates the (task, domain, username) entry: an
 // agent re-registering the same account overwrites the password in place instead
 // of piling up a second row.
@@ -91,34 +103,57 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	if err != nil {
 		return TaskCredential{}, err
 	}
+	tx, err := d.Begin()
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	defer tx.Rollback()
+
 	var c TaskCredential
-	err = d.QueryRow(`
+	err = tx.QueryRow(`
 		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
 		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (task_id, domain, username) DO UPDATE
-		SET password = EXCLUDED.password,
-		    source   = EXCLUDED.source,
-		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
-		    updated_at = now()
-		WHERE task_credentials.source <> 'user' OR EXCLUDED.source = 'user'
-		   OR (EXCLUDED.source = 'agent' AND task_credentials.password = '')
+		ON CONFLICT (task_id, domain, username) DO NOTHING
 		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
 		taskID, in.Domain, in.Username, pass, in.Source, in.Note).
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = d.QueryRow(`SELECT id, task_id, domain, username, password, source, note, created_at, updated_at
-			FROM task_credentials WHERE task_id=$1 AND domain=$2 AND username=$3`,
-			taskID, in.Domain, in.Username).
-			Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
-	}
 	if err == nil {
-		if c.Source == in.Source {
-			c.Password = in.Password
-		} else {
-			c.Password, err = openSecret(colCredPass, c.Password)
-		}
+		c.Password = in.Password
+		return c, tx.Commit()
 	}
-	return c, err
+	if !errors.Is(err, sql.ErrNoRows) {
+		return TaskCredential{}, err
+	}
+	err = tx.QueryRow(`SELECT id, task_id, domain, username, password, source, note, created_at, updated_at
+		FROM task_credentials WHERE task_id=$1 AND domain=$2 AND username=$3 FOR UPDATE`,
+		taskID, in.Domain, in.Username).
+		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	plain, err := openSecret(colCredPass, c.Password)
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	if !credentialUpdateAllowed(c.Source, plain, in.Source) {
+		c.Password = plain
+		return c, tx.Commit()
+	}
+	note := in.Note
+	if note == "" {
+		note = c.Note
+	}
+	err = tx.QueryRow(`UPDATE task_credentials
+		SET password=$2, source=$3, note=$4, updated_at=now()
+		WHERE id=$1
+		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
+		c.ID, pass, in.Source, note).
+		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	c.Password = in.Password
+	return c, tx.Commit()
 }
 
 // TaskCredentials lists a task's credentials, oldest first (the user-declared
