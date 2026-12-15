@@ -50,6 +50,7 @@ All notable changes to this project are documented in this file. The format is b
 
 - **`pip install` of a compatible release no longer asks as a local path.** The install ask rule treated the `~` in `package~=2.31` as a home-directory path. `~/` and a bare `~` still ask. An existing database keeps an operator-edited pattern; a row still holding the v7 seed text is rewritten (`intercept_default_rules_v8`).
 - **`pip install` of a local path other than `./` asks.** `pip install .`, `pip install ../sdk`, `pip install /tmp/sdk`, `pip install file:///tmp/sdk` and a Windows `.\` or `C:\` path are local installs and now ask. A version dot (`foo.bar`, `pkg==1.2.3`) and `--prefix=/opt` do not. An existing database keeps an operator-edited pattern; a row still holding the v8 seed text is rewritten (`intercept_default_rules_v9`).
+- **`pip install .#egg=pkg` and `pip install /sdk` ask.** A fragment on `.` or `..`, and an absolute path with one directory, are local installs. A version dot and `--prefix=/opt` still do not ask. An existing database keeps an operator-edited pattern; a row still holding the v9 seed text is rewritten (`intercept_default_rules_v10`).
 
 ## [0.7.2] - 2026-12-14
 
