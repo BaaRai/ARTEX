@@ -30,11 +30,22 @@ VALUES(?,'GET / HTTP/1.1','HTTP/1.1 200 OK',?)`, row.id, []byte(row.body)); err 
 	if _, err := tr.DB().Exec(`INSERT INTO blob_refs(hash,exchange_id) VALUES(?, 'foreign')`, hash); err != nil {
 		t.Fatal(err)
 	}
+	ownHash := strings.Repeat("b", 64)
+	if _, err := tr.DB().Exec(`INSERT INTO blob_refs(hash,exchange_id) VALUES(?, 'own')`, ownHash); err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(dir, "_blobs", "sha256", hash[:2], hash+".bin")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte("FOREIGN_BLOB"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ownPath := filepath.Join(dir, "_blobs", "sha256", ownHash[:2], ownHash+".bin")
+	if err := os.MkdirAll(filepath.Dir(ownPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ownPath, []byte("OWN_BLOB"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -56,6 +67,12 @@ VALUES(?,'GET / HTTP/1.1','HTTP/1.1 200 OK',?)`, row.id, []byte(row.body)); err 
 	}
 	if got := call("traffic_get", `{"id":"own"}`); !strings.Contains(got, "OWN_ONLY") {
 		t.Errorf("own traffic_get failed: %s", got)
+	}
+	if got := call("traffic_blob", `{"hash":"`+ownHash+`"}`); !strings.Contains(got, "OWN_BLOB") {
+		t.Errorf("own traffic_blob failed: %s", got)
+	}
+	if got := tr.ToolsForTask(""); len(got) != 0 {
+		t.Errorf("empty task id received %d traffic tools", len(got))
 	}
 	for _, test := range []struct{ name, input string }{
 		{"traffic_get", `{"id":"foreign"}`},
