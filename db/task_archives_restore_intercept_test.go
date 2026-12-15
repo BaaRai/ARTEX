@@ -70,6 +70,10 @@ func (c *restoreInterceptFakeConn) QueryContext(_ context.Context, query string,
 }
 
 func (c *restoreInterceptFakeConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	// The restore toggles the decision-ledger trigger around each batch.
+	if strings.Contains(query, "artex.ledger_skip") {
+		return driver.RowsAffected(0), nil
+	}
 	if !strings.Contains(query, "INSERT INTO intercept_pending") {
 		return nil, fmt.Errorf("unexpected exec: %s", query)
 	}
