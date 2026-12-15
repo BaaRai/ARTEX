@@ -208,6 +208,33 @@ func (s *AssetStore) AddOperatorScope(taskID int64, kind, value, reason string) 
 	return ts, tx.Commit()
 }
 
+// IsPlaceholderDomain reports whether a domain is an RFC 2606 reserved
+// placeholder (example.com/org/net, test, invalid, localhost). These are
+// documentation/example domains that must never be treated as real targets —
+// the model sometimes fabricates them as placeholder values (e.g. "$url"
+// templates or "example.com" in scripts) and they must not escalate into real
+// tasks or scope rows. Note: subdomains of example.com/org/net are allowed
+// (tests use them as fixtures); only the bare reserved domains are blocked.
+func IsPlaceholderDomain(domain string) bool {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	d = strings.TrimSuffix(d, ".")
+	if d == "" {
+		return false
+	}
+	// Bare reserved TLDs/names and exact RFC 2606 example domains
+	switch d {
+	case "example", "test", "invalid", "localhost",
+		"example.com", "example.org", "example.net":
+		return true
+	}
+	// Reserved TLDs and their subdomains (.test/.invalid/.localhost are
+	// dedicated test TLDs; any domain under them is a placeholder)
+	if strings.HasSuffix(d, ".test") || strings.HasSuffix(d, ".invalid") || strings.HasSuffix(d, ".localhost") {
+		return true
+	}
+	return false
+}
+
 // AddAgentScope parses a (kind,value) pair and records it as coverage-only task
 // scope (approved_by_operator is ALWAYS false). Call AddOperatorScope from
 // operator API/UI handlers when granting operator-approved scope.
@@ -255,11 +282,17 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		if root == "" {
 			return ts, fmt.Errorf("invalid root domain: %s", value)
 		}
+		if IsPlaceholderDomain(root) {
+			return ts, fmt.Errorf("placeholder domain %q is not a real target (RFC 2606 reserved names cannot be test scope); use the actual target domain from the task goal or scope", root)
+		}
 		ts.Domain = root
 	case "subdomain":
 		d := DomainKey(stripHostPort(value))
 		if d == "" {
 			return ts, fmt.Errorf("invalid subdomain: %s", value)
+		}
+		if IsPlaceholderDomain(d) {
+			return ts, fmt.Errorf("placeholder domain %q is not a real target (RFC 2606 reserved names cannot be test scope); use the actual target domain from the task goal or scope", d)
 		}
 		ts.Domain = d
 	case "ip", "cidr":

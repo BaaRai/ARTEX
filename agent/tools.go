@@ -817,6 +817,19 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 				// list_assets on demand.
 				m["host_count"] = len(hosts)
 			}
+			// Task-linked assets with real IDs for add_intent. The planner must use
+			// these IDs (not fabricated sequential numbers). Bounded to 50; call
+			// list_assets for the full set on large-scope tasks.
+			if assets, total, err := t.as.TaskLinkedAssetsForOverview(t.taskID, 50); err == nil && len(assets) > 0 {
+				// Convert to lightweight maps for JSON output
+				assetList := make([]map[string]any, len(assets))
+				for i, a := range assets {
+					assetList[i] = map[string]any{"id": a.ID, "type": a.Type, "label": a.Label}
+				}
+				m["task_assets"] = assetList
+				m["task_assets_total"] = total
+				m["task_assets_note"] = "real asset IDs linked to this task; use these id values in add_intent asset_ids (never fabricate sequential numbers like 1,2,3); call list_assets with a DSL query for assets beyond this bounded sample"
+			}
 			if len(m) > 0 {
 				out["coverage"] = m
 			}
@@ -1502,7 +1515,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 		obj(map[string]any{
 			"intents":        map[string]any{"type": "array", "description": "[Prefer this] array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids match this array in length and order.", "items": map[string]any{"type": "object"}},
 			"summary":        str("[single] one sentence describing this exploration direction: what to do + why. Just write the direction clearly; asset ids are not required."),
-			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [target asset ids] this direction tests/attacks (**pass whenever possible**, 0/1/many; these are asset ids from list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this direction targets. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which targets this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global recon with truly no concrete target assets."},
+			"asset_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [target asset ids] this direction tests/attacks (**pass whenever possible**, 0/1/many; these are asset ids from coverage.task_assets in graph_overview or list_assets, not exploration node ids — never fabricate sequential numbers): which assets (sites/endpoints/parameters/hosts etc.) this direction targets. Whenever the direction revolves around concrete assets, be sure to pass them — it is the structured marker of 'which targets this exploration hits', used for coverage dedup and linking the intent into the asset lineage. Leave empty only for pure global recon with truly no concrete target assets."},
 			"not_before":     str("Optional RFC3339 time; do not execute this intent before it is due."),
 			"parent_ids":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed fact/finding] nodes this direction is synthesized from. **Only existing fact/finding node ids may be passed — not intents/goals/hints** — an intent must anchor on confirmed knowledge, finding-driven rather than planned out of thin air. Pass several when multiple facts jointly produce one new intent; leave empty for a top-level brand-new recon direction (it is automatically attached to the task's origin fact)."},
 			"priority":       intp("priority 0-10, default 5"),
@@ -1863,6 +1876,11 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			a.Name = a.Title
 		}
 		a.Name = db.ResolveFindingName(a.Name, a.Summary, a.VulnClass)
+		// Reject unsubstituted template placeholders in name/summary (e.g. "Confirmed flaw at $url").
+		// These indicate the model copied from a template without substituting real values.
+		if hasUnsubstitutedPlaceholder(a.Name) || hasUnsubstitutedPlaceholder(a.Summary) {
+			return actool.Errorf("finding name/summary contains an unsubstituted template placeholder (e.g. $url, ${var}, {{var}}); substitute the real target/value before reporting the finding"), nil
+		}
 		if t.ts == nil {
 			return actool.Errorf("report_finding requires a task context; from a platform conversation, hand the finding to the corresponding task via add_task_hint with the existing traffic_refs in the hint, and let the task agent register it. Already-registered findings can be bound later via bind_finding_traffic."), nil
 		}
@@ -2149,12 +2167,52 @@ func normalizeFactSource(s string) (string, error) {
 	return "", fmt.Errorf("source %q is not valid: use one of %s (omit it for inference)", s, strings.Join(factSources, ", "))
 }
 
+// hasUnsubstitutedPlaceholder reports whether text contains obvious
+// unsubstituted template variables ($url, ${var}, {{var}}, %s) that indicate
+// the model copied from a template/example without filling in real values.
+// Used to reject findings/facts like "Confirmed flaw at $url" where the
+// placeholder was never substituted with the actual target.
+func hasUnsubstitutedPlaceholder(text string) bool {
+	if text == "" {
+		return false
+	}
+	lower := strings.ToLower(text)
+	// Shell-style placeholders with common target-related names
+	placeholders := []string{"$url", "$host", "$domain", "$target", "$path", "$endpoint", "$baseurl", "$base_url"}
+	for _, p := range placeholders {
+		if strings.Contains(lower, p) {
+			return true
+		}
+	}
+	// ${...} pattern
+	if strings.Contains(text, "${") && strings.Contains(text, "}") {
+		return true
+	}
+	// {{...}} pattern (double braces)
+	if strings.Contains(text, "{{") && strings.Contains(text, "}}") {
+		return true
+	}
+	// Standalone format specifiers surrounded by spaces or at string boundaries
+	// (e.g. "flaw at %s" or "%s is vulnerable") — conservative to avoid false
+	// positives on legitimate percentages or code.
+	fields := strings.Fields(text)
+	for _, f := range fields {
+		if f == "%s" || f == "%d" || f == "%v" || f == "%url" {
+			return true
+		}
+	}
+	return false
+}
+
 // recordOneFact writes one fact node and links it to the intent (intent→yields→fact).
 // defaultIntent is the default intent for batch mode (used when this item gives no
 // intent_id).
 func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty: every fact, including each batch item, requires its own one-sentence summary")
+	}
+	if hasUnsubstitutedPlaceholder(it.Summary) {
+		return 0, fmt.Errorf("summary contains an unsubstituted template placeholder (e.g. $url, ${var}, {{var}}); substitute the real target/value before recording the fact")
 	}
 	source, err := normalizeFactSource(it.Source)
 	if err != nil {

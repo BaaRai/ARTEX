@@ -276,7 +276,7 @@ func checkAnchorAssets(tx *sql.Tx, ids []int64) error {
 		return closeErr
 	}
 	if missing := missingAnchorAssetIDs(ids, found); len(missing) != 0 {
-		return fmt.Errorf("asset IDs do not exist: %v; use existing IDs or register the assets first", missing)
+		return fmt.Errorf("asset IDs do not exist: %v; use real IDs from coverage.task_assets in graph_overview or list_assets (DSL query), or register the assets first with insert_assets; never fabricate sequential numbers", missing)
 	}
 	return nil
 }

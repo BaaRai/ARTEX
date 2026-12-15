@@ -448,3 +448,33 @@ func TestRecordFactDefaultsToRunningIntent(t *testing.T) {
 		t.Fatalf("planner fact must not be linked to a worker intent: %v", yielded)
 	}
 }
+
+// TestHasUnsubstitutedPlaceholder verifies detection of template variables
+// that were never substituted (e.g. "$url" in finding summaries).
+func TestHasUnsubstitutedPlaceholder(t *testing.T) {
+	cases := []struct {
+		text string
+		want bool
+	}{
+		// Placeholders — should be detected
+		{"Confirmed business logic flaw at $url", true},
+		{"Flaw at $host/path", true},
+		{"Target is $domain", true},
+		{"Testing ${target} endpoint", true},
+		{"Flaw in {{url}}", true},
+		{"Vulnerability at %s", true},
+		{"Found at %d locations", true},
+		// Real text — should not be detected
+		{"Confirmed flaw at https://api.example.com/v1/users", false},
+		{"SQL injection in login form", false},
+		{"Found 100% coverage", false},
+		{"Price is $100", false},
+		{"URL is https://example.com/?a=b&c=d", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := hasUnsubstitutedPlaceholder(c.text); got != c.want {
+			t.Errorf("hasUnsubstitutedPlaceholder(%q) = %v, want %v", c.text, got, c.want)
+		}
+	}
+}
