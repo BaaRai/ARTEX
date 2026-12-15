@@ -133,15 +133,44 @@ func TestDetectInfoGainStagnationRespectsBlindProbeProgress(t *testing.T) {
 		t.Fatalf("expected 1 pivot warning, got %+v", got)
 	}
 
-	// 2. Same 3 repeated intents, BUT a verified observed positive fact was produced
+	// 2. Same 3 repeated intents, BUT the worker recorded a verified step
 	//    (e.g., blind SQLi boolean divergence confirmed) -> NOT stagnant!
 	posFact := []*db.Node{
 		makeTestNode(t, 2, db.KindFact, "confirmed", map[string]any{
-			"summary": "Observed boolean split on https://app.test/login param user", "outcome": "positive", "confidence": "observed",
+			"summary": "Observed boolean split on https://app.test/login param user", "outcome": "verified", "confidence": "observed",
 		}),
 	}
 	if got := detectInfoGainStagnation(doneRepeat, posFact, nil); len(got) != 0 {
-		t.Fatalf("blind probe with observed positive fact must not be flagged stagnant: %+v", got)
+		t.Fatalf("blind probe with a verified fact must not be flagged stagnant: %+v", got)
+	}
+
+	// A fact with no outcome, or blocked, or incomplete, is what nearly every
+	// intent leaves behind: it must not disarm the warning.
+	for _, outcome := range []string{"", "blocked", "incomplete"} {
+		payload := map[string]any{"summary": "Login form seen on https://app.test/login", "confidence": "observed"}
+		if outcome != "" {
+			payload["outcome"] = outcome
+		}
+		plain := []*db.Node{makeTestNode(t, 2, db.KindFact, "confirmed", payload)}
+		if got := detectInfoGainStagnation(doneRepeat, plain, nil); len(got) != 1 || got[0]["action"] != "pivot" {
+			t.Fatalf("a fact with outcome %q disarmed the warning: %+v", outcome, got)
+		}
+	}
+
+	// A verified fact about another host, or one that names no host, says
+	// nothing about this direction.
+	for _, summary := range []string{"Admin panel reachable on https://other.test/admin", "Session cookie lacks the Secure flag"} {
+		elsewhere := []*db.Node{makeTestNode(t, 2, db.KindFact, "confirmed", map[string]any{"summary": summary, "outcome": "verified", "confidence": "observed"})}
+		if got := detectInfoGainStagnation(doneRepeat, elsewhere, nil); len(got) != 1 || got[0]["action"] != "pivot" {
+			t.Fatalf("the verified fact %q disarmed the warning for app.test: %+v", summary, got)
+		}
+	}
+
+	// A finding still disarms it, with or without a host in its summary, as
+	// it does for detectStagnation.
+	finding := []*db.Node{makeTestNode(t, 3, db.KindFinding, "confirmed", map[string]any{"summary": "IDOR on the invoice export"})}
+	if got := detectInfoGainStagnation(doneRepeat, nil, finding); len(got) != 0 {
+		t.Fatalf("a finding recorded after the first attempt did not disarm the warning: %+v", got)
 	}
 
 	// 3. 5 different intents on the same host with zero positive info gain -> verify_or_close.
@@ -155,5 +184,70 @@ func TestDetectInfoGainStagnationRespectsBlindProbeProgress(t *testing.T) {
 	gotGrind := detectInfoGainStagnation(hostGrind, nil, nil)
 	if len(gotGrind) != 1 || gotGrind[0]["action"] != "verify_or_close" || gotGrind[0]["host"] != "grind.test" {
 		t.Fatalf("expected host verify_or_close warning, got %+v", gotGrind)
+	}
+
+	// The host rule is the lenient one: any observed, non-negative fact about
+	// the host ends the streak, verified or not.
+	observed := []*db.Node{makeTestNode(t, 13, db.KindFact, "confirmed", map[string]any{"summary": "Upload form found on https://grind.test/d", "confidence": "observed"})}
+	if got := detectInfoGainStagnation(hostGrind, observed, nil); len(got) != 0 {
+		t.Fatalf("an observed fact did not end the host streak: %+v", got)
+	}
+}
+
+func TestPerceiveUnlockedChainsMatchesWholeWords(t *testing.T) {
+	// "resource", "enforce" and "source" hold "rce"; "storage" and "coverage"
+	// hold "rag"; "fulfilment" holds "lfi". None of them is that class.
+	facts := []*db.Node{
+		makeTestNode(t, 1, db.KindFact, "confirmed", map[string]any{
+			"summary": "Storage bucket listing and coverage report seen on https://files.example.test/", "confidence": "observed",
+		}),
+	}
+	findings := []*db.Node{
+		makeTestNode(t, 10, db.KindFinding, "confirmed", map[string]any{
+			"summary": "Rate limit not enforced on resource https://app.example.test/login (source: brute force)", "vulnclass": "rate-limit",
+		}),
+		makeTestNode(t, 11, db.KindFinding, "confirmed", map[string]any{
+			"summary": "SQL injection on https://app.example.test/search", "vulnclass": "sqli",
+		}),
+		makeTestNode(t, 12, db.KindFinding, "confirmed", map[string]any{
+			"summary": "Order fulfilment status readable on https://app.example.test/orders", "vulnclass": "info",
+		}),
+	}
+	got := map[string]bool{}
+	for _, c := range perceiveUnlockedChains(facts, findings, nil, nil) {
+		got[c.RuleID] = true
+	}
+	if got["ai_surface_oob_chain"] {
+		t.Errorf("storage and coverage were read as an AI surface: %+v", got)
+	}
+	if got["lfi_to_secret_or_rce"] {
+		t.Errorf("fulfilment was read as a file read: %+v", got)
+	}
+	// Had the first finding been read as code execution, it would have
+	// suppressed the SQL injection chain on the same host.
+	if !got["sqli_to_auth_or_exec"] {
+		t.Errorf("the SQL injection chain is missing, a finding was read as code execution: %+v", got)
+	}
+
+	for _, tc := range []struct {
+		text, word string
+		want       bool
+	}{
+		{"pre-auth rce on /upload", "rce", true},
+		{"rce", "rce", true},
+		{"(rce)", "rce", true},
+		{"resource enforce source", "rce", false},
+		{"storage coverage fragment", "rag", false},
+		{"the rag pipeline", "rag", true},
+		{"ragged edge", "rag", false},
+		{"rcexyz", "rce", false},
+		{"two llms behind the api", "llm", true},
+		{"idors.", "idor", true},
+		{"llmsx", "llm", false},
+		{"https://x.test/mcp", "mcp", true},
+	} {
+		if got := containsWord(tc.text, tc.word); got != tc.want {
+			t.Errorf("containsWord(%q, %q) = %v, want %v", tc.text, tc.word, got, tc.want)
+		}
 	}
 }

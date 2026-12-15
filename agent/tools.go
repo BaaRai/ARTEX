@@ -670,16 +670,17 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// finding_list still shows those rows, with status, so the planner can see them.
 	out["findings_total"] = countActionableFindings(vulnNodes)
 	out["facts"] = len(factNodes) // number of exploration facts/conclusions (including negative conclusions)
-	// Stagnation & early-stopping surfacing (#99, MAPTA info-gain budget):
-	// repeated directions or host streaks with zero positive information gain
-	// since their first attempt. Self-describing payload framed inside dataEnvelope.
+	// Stagnation & early-stopping surfacing (#99): repeated directions with no
+	// finding, verified capability or verified fact since their first attempt,
+	// and host streaks that brought nothing (see detectInfoGainStagnation).
+	// Self-describing payload framed inside dataEnvelope.
 	if stale := detectInfoGainStagnation(recentDone, factNodes, vulnNodes); len(stale) > 0 {
 		out["stagnation_warning"] = map[string]any{
 			"directions":  stale,
-			"instruction": "these directions or host streaks produced zero positive information gain (no findings, verified capabilities, or observed positive facts) — do NOT re-dispatch the same approach; pivot to an unlocked chain or materially different vulnerability class, or judge/close the goal on existing evidence",
+			"instruction": "these repeated directions brought no finding, verified capability or verified fact about their host since their first attempt, and these host streaks brought nothing at all: do NOT re-dispatch the same approach; pivot to an unlocked chain or materially different vulnerability class, or judge/close the goal on existing evidence",
 		}
 	}
-	// Symbolic attack-chain perceptor (CHECKMATE PEP, arXiv:2512.11143):
+	// Attack-chain rules (see UnlockedChain):
 	// deterministic precondition -> next-hop leads derived from verified capabilities,
 	// confirmed findings, observed surfaces, and credential metadata (no passwords).
 	credsMeta, _ := out["task_credentials"].([]map[string]any)
