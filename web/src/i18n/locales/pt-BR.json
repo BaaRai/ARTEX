@@ -2954,5 +2954,7 @@
   "Use {size} ({source})": "Usar {size} ({source})",
   "Base URL (required)": "URL base (obrigatória)",
   "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "Informe a URL base compatível com a OpenAI do provedor ou gateway, geralmente terminada em /v1.",
-  "Use {url}": "Usar {url}"
+  "Use {url}": "Usar {url}",
+  "Delete {count} selected findings?": "Excluir {count} achados selecionados?",
+  "The selected findings will be permanently deleted and removed from the findings list, task findings tabs, and exploration graphs. This action cannot be undone.": "Os achados selecionados serão excluídos permanentemente e removidos da lista de achados, das abas de achados das tarefas e dos gráficos de exploração. Esta ação não pode ser desfeita."
 }
