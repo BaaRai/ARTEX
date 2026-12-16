@@ -175,9 +175,13 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 func renderWorkerTaskBrief(brief TaskBrief, env dataEnvelope) string {
 	// Keep operator goals and guard lease statuses structured; wrap agent/target
 	// summaries inside env so derived content never leaves the data envelope.
+	plainLeases, framedLeases, leaseOK := splitMutationLeaseSummaries(brief.LeaseStatus)
+	if !leaseOK || plainLeases == nil {
+		plainLeases = []map[string]any{}
+	}
 	headerData := map[string]any{
 		"active_goals": brief.ActiveGoals,
-		"lease_status": brief.LeaseStatus,
+		"lease_status": plainLeases,
 	}
 	derivedData := map[string]any{
 		"open_and_running_intents": brief.OpenAndRunningIntents,
@@ -187,6 +191,9 @@ func renderWorkerTaskBrief(brief TaskBrief, env dataEnvelope) string {
 		"ledger_totals":            brief.LedgerTotals,
 		"last_facts":               brief.LastFacts,
 		"last_findings":            brief.LastFindings,
+	}
+	if len(framedLeases) > 0 {
+		derivedData["lease_holder_summaries"] = framedLeases
 	}
 	hb, err1 := json.Marshal(headerData)
 	if len(brief.ReconCovered) > 0 {
