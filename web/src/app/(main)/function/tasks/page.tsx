@@ -2083,13 +2083,15 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             </TableBody>
           </Table>
         )}
-        <TablePagination
-          page={page}
-          pageSize={pageSize}
-          total={total}
-          onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
-          onPageSizeChange={(size) => dispatch({ type: "pagination/sizeChanged", size })}
-        />
+        {archivesQuery.data && (
+          <TablePagination
+            page={page}
+            pageSize={pageSize}
+            total={total}
+            onPageChange={(nextPage) => dispatch({ type: "pagination/pageChanged", page: nextPage })}
+            onPageSizeChange={(size) => dispatch({ type: "pagination/sizeChanged", size })}
+          />
+        )}
       </CardContent>
     </Card>
   );

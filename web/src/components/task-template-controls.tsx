@@ -409,7 +409,7 @@ export function TaskTemplateControls({
   portalContainer,
 }: TaskTemplateControlsProps) {
   const [state, dispatch] = React.useReducer(taskTemplateControlsReducer, initialTaskTemplateControlsState);
-  const { inputValue: templateInputValue, pending: pendingTemplate } = state.picker;
+  const { inputValue: templateInputValue, pending } = state.picker;
   const { open: managerOpen, seed: managerSeed } = state.manager;
 
   const queryClient = useQueryClient();
@@ -418,6 +418,7 @@ export function TaskTemplateControls({
     queryFn: () => api.taskTemplates(),
   });
   const templates = templatesQuery.data ?? NO_TEMPLATES;
+  const pendingTemplate = templates.find((template) => template.id === pending?.id) ?? null;
   const loading = templatesQuery.isPending;
   const templatesFresh = useFreshRead(queryKeys.taskTemplates(), { silent: true });
 
@@ -572,7 +573,10 @@ export function TaskTemplateControls({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => pendingTemplate && applyTemplate(pendingTemplate)}>
+            <AlertDialogAction
+              disabled={!templatesFresh || templatesQuery.isFetching}
+              onClick={() => pendingTemplate && applyTemplate(pendingTemplate)}
+            >
               {t("Overwrite and use")}
             </AlertDialogAction>
           </AlertDialogFooter>

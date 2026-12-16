@@ -14,6 +14,12 @@ test("only edited fields are kept, and reopening drops them", () => {
     { type: "formChanged", patch: { limit: "9" } },
   ]);
   assert.deepEqual(edited.edits, { limit: "9" });
-  const reopened = reduce([{ type: "openChanged", open: false }, { type: "openChanged", open: true }], edited);
+  const reopened = reduce(
+    [
+      { type: "openChanged", open: false },
+      { type: "openChanged", open: true },
+    ],
+    edited,
+  );
   assert.deepEqual(reopened, { open: true, edits: {} });
 });
