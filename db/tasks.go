@@ -72,6 +72,11 @@ type Task struct {
 	TaskMode            string   `json:"task_mode"`
 	CoverageProfile     string   `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
+	// JudgePolicy is the per-task intercept-judge operator policy. When set,
+	// the closed-mode judge adjudicates this task's tool calls against this
+	// text only; the global judge prompt never binds a task-bound call. Empty
+	// (default) = no policy binds the task's calls. See migration 0040.
+	JudgePolicy string `json:"judge_policy"`
 }
 
 // TaskDeleteResult reports optional related-data cleanup performed in the same
@@ -184,6 +189,10 @@ type TaskCreateOptions struct {
 	TaskMode            string
 	CoverageProfile     string
 	CoverageRiskClasses []string
+	// JudgePolicy is the per-task intercept-judge operator policy; empty = no
+	// policy binds the task's judge calls. A task-bound call is judged against
+	// this field alone; the global judge prompt never binds task-bound calls.
+	JudgePolicy string
 	// InterceptRules are task-level asset interception rules, written into task_intercept_rules in the same transaction as the task at creation.
 	InterceptRules []TaskInterceptRuleInput
 	// LLMRotate enables per-intent round-robin rotation of the task's LLM chain
@@ -304,6 +313,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		TaskMode:            taskMode,
 		CoverageProfile:     coverageProfile,
 		CoverageRiskClasses: coverageRiskClasses,
+		JudgePolicy:         opts.JudgePolicy,
 	}
 	rotate := false
 	if opts.LLMRotate != nil {
@@ -319,9 +329,9 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		t.TargetGate = hasScope
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, turbo, judge_policy)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON), opts.Turbo, opts.JudgePolicy).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	t.Turbo = opts.Turbo
@@ -533,12 +543,12 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), turbo, COALESCE(judge_policy,'')`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.Turbo, &t.JudgePolicy); err != nil {
 		return nil, err
 	}
 	if len(rawRiskClasses) > 0 {
@@ -593,9 +603,12 @@ type TaskPatch struct {
 	// TargetGate flips the per-task target-gate opt-in; nil = leave unchanged.
 	TargetGate *bool
 	// Turbo flips the per-task Turbo mode; nil = leave unchanged.
-	Turbo     *bool
-	ChangedBy string
-	ClientIP  string
+	Turbo *bool
+	// JudgePolicy replaces the per-task intercept-judge operator policy;
+	// nil = leave unchanged. An empty (non-nil) string clears it.
+	JudgePolicy *string
+	ChangedBy   string
+	ClientIP    string
 }
 
 // UpdateTask applies a metadata patch and records target gate and Turbo mode
@@ -683,9 +696,10 @@ func updateTask(q queryRower, id int64, patch TaskPatch) (*Task, error) {
 	plan_quiet_mode = CASE WHEN $5::boolean THEN $6 ELSE plan_quiet_mode END,
 	target_gate = CASE WHEN $7::boolean THEN $8 ELSE target_gate END,
 	target_gate_opt_out = CASE WHEN $7::boolean THEN (NOT $8) ELSE target_gate_opt_out END,
-	turbo = CASE WHEN $9::boolean THEN $10 ELSE turbo END
+	turbo = CASE WHEN $9::boolean THEN $10 ELSE turbo END,
+	judge_policy = CASE WHEN $11::boolean THEN $12 ELSE judge_policy END
 WHERE id=$1 AND deleted_at IS NULL
-RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate, patch.Turbo != nil, patch.Turbo))
+RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.PlanQuietMode != nil, patch.PlanQuietMode, patch.TargetGate != nil, patch.TargetGate, patch.Turbo != nil, patch.Turbo, patch.JudgePolicy != nil, patch.JudgePolicy))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -696,6 +710,32 @@ RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, patch.Pla
 }
 
 // GetTask returns one alive task (nil if not found/deleted).
+// CountUnfinishedTasksWithoutJudgePolicy counts live, unfinished tasks with no
+// judge_policy of their own. Used at startup to warn operators whose global
+// judge prompt no longer binds those tasks' calls (migration 0040).
+func (d *DB) CountUnfinishedTasksWithoutJudgePolicy() (int, error) {
+	var n int
+	err := d.QueryRow(`SELECT COUNT(*) FROM tasks
+WHERE deleted_at IS NULL AND archived_at IS NULL
+  AND status NOT IN ('done','failed','timeout')
+  AND COALESCE(judge_policy,'') = ''`).Scan(&n)
+	return n, err
+}
+
+// TaskJudgePolicy reads only a task's intercept-judge operator policy, for the
+// per-verdict policy resolver. found=false means no such live task (deleted or
+// unknown); a non-nil err means the policy could not be read.
+func (d *DB) TaskJudgePolicy(id int64) (policy string, found bool, err error) {
+	err = d.QueryRow(`SELECT COALESCE(judge_policy,'') FROM tasks WHERE id=$1 AND deleted_at IS NULL`, id).Scan(&policy)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return policy, true, nil
+}
+
 func (d *DB) GetTask(id int64) (*Task, error) {
 	t, err := scanTask(d.QueryRow(`SELECT `+taskCols+` FROM tasks WHERE id=$1 AND deleted_at IS NULL`, id))
 	if err != nil {
