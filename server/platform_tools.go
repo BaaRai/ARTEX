@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,20 +56,51 @@ func parseFindingStatusToolInput(in json.RawMessage) ([]int64, string, error) {
 	if !db.ValidFindingStatus(body.Status) {
 		return nil, "", fmt.Errorf("invalid finding status %q", body.Status)
 	}
+	if len(body.FindingIDs) > maxBulkFindingStatus {
+		return nil, "", fmt.Errorf("finding_ids has %d entries; maximum is %d", len(body.FindingIDs), maxBulkFindingStatus)
+	}
 	ids := make([]int64, 0, len(body.FindingIDs)+1)
-	if id := parseProfileID(body.FindingID); id > 0 {
+	if len(body.FindingID) > 0 {
+		id, err := parsePositiveFindingID(body.FindingID, "finding_id")
+		if err != nil {
+			return nil, "", err
+		}
 		ids = append(ids, id)
 	}
-	for _, raw := range body.FindingIDs {
-		if id := parseProfileID(raw); id > 0 {
-			ids = append(ids, id)
+	for idx, raw := range body.FindingIDs {
+		id, err := parsePositiveFindingID(raw, fmt.Sprintf("finding_ids[%d]", idx))
+		if err != nil {
+			return nil, "", err
 		}
+		ids = append(ids, id)
 	}
-	ids = normalizeFindingIDs(ids, maxBulkFindingStatus)
+	ids = normalizeFindingIDs(ids, 0)
 	if len(ids) == 0 {
 		return nil, "", errors.New("provide a positive finding_id or at least one positive finding_ids entry")
 	}
+	if len(ids) > maxBulkFindingStatus {
+		return nil, "", fmt.Errorf("provide at most %d unique finding ids", maxBulkFindingStatus)
+	}
 	return ids, body.Status, nil
+}
+
+func parsePositiveFindingID(raw json.RawMessage, field string) (int64, error) {
+	var id int64
+	if err := json.Unmarshal(raw, &id); err != nil {
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			return 0, fmt.Errorf("%s must be a positive integer", field)
+		}
+		var parseErr error
+		id, parseErr = strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+		if parseErr != nil {
+			return 0, fmt.Errorf("%s must be a positive integer", field)
+		}
+	}
+	if id <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", field)
+	}
+	return id, nil
 }
 
 func (s *Server) toolSetFindingStatus() actool.CoreTool {
@@ -97,7 +129,16 @@ func (s *Server) toolSetFindingStatus() actool.CoreTool {
 			if s.m == nil || s.m.pg == nil {
 				return actool.Errorf("finding store unavailable"), nil
 			}
-			results, err := s.m.pg.SetFindingStatusesWithNotify(ctx, ids, status)
+			callerTasks := findingCallerTaskIDs(ctx)
+			var results []db.FindingStatusBatchResult
+			if len(callerTasks) > 0 {
+				results, err = s.m.pg.SetFindingStatusesWithNotifyForTasks(ctx, ids, status, callerTasks)
+			} else {
+				// Auto's platform-management run has no task binding and may triage
+				// across the global finding list. Any task-bound agent is constrained
+				// by the server-owned RunInfo / source-task context above.
+				results, err = s.m.pg.SetFindingStatusesWithNotify(ctx, ids, status)
+			}
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}

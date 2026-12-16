@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -12,7 +13,7 @@ import (
 func TestParseFindingStatusToolInput(t *testing.T) {
 	ids, status, err := parseFindingStatusToolInput(json.RawMessage(`{
 		"finding_id":7,
-		"finding_ids":[7,8,0],
+		"finding_ids":[7,8,7],
 		"status":"risk_accepted"
 	}`))
 	if err != nil {
@@ -25,10 +26,19 @@ func TestParseFindingStatusToolInput(t *testing.T) {
 		`{"finding_id":7,"status":"not_a_status"}`,
 		`{"finding_ids":[],"status":"confirmed"}`,
 		`{"finding_id":0,"status":"confirmed"}`,
+		`{"finding_id":-1,"status":"confirmed"}`,
+		`{"finding_id":"not-a-number","status":"confirmed"}`,
+		`{"finding_id":"9223372036854775808","status":"confirmed"}`,
+		`{"finding_ids":[7,0],"status":"confirmed"}`,
+		`{"finding_ids":[7,"bad"],"status":"confirmed"}`,
 	} {
 		if _, _, err := parseFindingStatusToolInput(json.RawMessage(input)); err == nil {
 			t.Errorf("input should fail: %s", input)
 		}
+	}
+	overflow := `{"finding_ids":[` + strings.Repeat("1,", maxBulkFindingStatus) + `1],"status":"confirmed"}`
+	if _, _, err := parseFindingStatusToolInput(json.RawMessage(overflow)); err == nil || !strings.Contains(err.Error(), "maximum is 500") {
+		t.Fatalf("overflow error = %v", err)
 	}
 }
 

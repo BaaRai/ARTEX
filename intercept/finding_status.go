@@ -1,9 +1,18 @@
 package intercept
 
-func init() {
-	// Finding disposition changes are operator-visible triage decisions. They
-	// enter the intercept rule system by default, but their ids and status values
-	// are platform data rather than network targets.
-	defaultEnabledTools = append(defaultEnabledTools, "set_finding_status")
-	noTargetTools["set_finding_status"] = true
+// Finding-status changes are operator-visible triage decisions. They are not
+// persistence tools, but they use the same non-bypassable built-in approval
+// path: a saved enabled-tools list, Turbo, and a target-only guard must not skip
+// the operator's decision.
+const FindingStatusTool = "set_finding_status"
+
+func IsFindingStatusTool(name string) bool { return name == FindingStatusTool }
+
+// MatchFindingStatusApproval decides a finding-status call from the built-in
+// approval rule. User allow rules cannot bypass it; a matching deny still wins.
+func (i *Interceptor) MatchFindingStatusApproval(toolName string, input []byte) (Decision, bool) {
+	if !IsFindingStatusTool(toolName) {
+		return Decision{}, false
+	}
+	return i.matchBuiltinHumanApproval(toolName, input)
 }
