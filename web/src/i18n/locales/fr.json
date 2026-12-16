@@ -2993,5 +2993,12 @@
   "Table of contents": "Sommaire",
   "Back to top": "Retour en haut",
   "Could not load the report.": "Impossible de charger le rapport.",
-  "Refresh failed. Showing the previous report.": "Échec de l’actualisation. Le rapport précédent reste affiché."
+  "Refresh failed. Showing the previous report.": "Échec de l’actualisation. Le rapport précédent reste affiché.",
+  "Formatted": "Formaté",
+  "Recorded by {name}": "Consigné par {name}",
+  "Steps": "Étapes",
+  "Traffic IDs": "Identifiants de trafic",
+  "Fact IDs": "Identifiants des faits",
+  "View the full value in Raw.": "Passez en vue brute pour lire la valeur complète.",
+  "PoE L{level}": "PoE niv. {level}"
 }

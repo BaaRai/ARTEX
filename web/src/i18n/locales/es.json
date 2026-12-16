@@ -2993,5 +2993,12 @@
   "Table of contents": "Índice",
   "Back to top": "Volver arriba",
   "Could not load the report.": "No se pudo cargar el informe.",
-  "Refresh failed. Showing the previous report.": "Error al actualizar. Se muestra el informe anterior."
+  "Refresh failed. Showing the previous report.": "Error al actualizar. Se muestra el informe anterior.",
+  "Formatted": "Con formato",
+  "Recorded by {name}": "Registrado por {name}",
+  "Steps": "Pasos",
+  "Traffic IDs": "ID de tráfico",
+  "Fact IDs": "ID de hechos",
+  "View the full value in Raw.": "Consulta el valor completo en la vista sin formato.",
+  "PoE L{level}": "PoE N{level}"
 }

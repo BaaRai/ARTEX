@@ -2993,5 +2993,12 @@
   "Table of contents": "Daftar isi",
   "Back to top": "Kembali ke atas",
   "Could not load the report.": "Laporan gagal dimuat.",
-  "Refresh failed. Showing the previous report.": "Gagal memuat ulang. Laporan sebelumnya tetap ditampilkan."
+  "Refresh failed. Showing the previous report.": "Gagal memuat ulang. Laporan sebelumnya tetap ditampilkan.",
+  "Formatted": "Terformat",
+  "Recorded by {name}": "Dicatat oleh {name}",
+  "Steps": "Langkah",
+  "Traffic IDs": "ID lalu lintas",
+  "Fact IDs": "ID fakta",
+  "View the full value in Raw.": "Lihat nilai lengkap dalam tampilan mentah.",
+  "PoE L{level}": "PoE L{level}"
 }
