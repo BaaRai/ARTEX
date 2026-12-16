@@ -166,7 +166,7 @@ function DataSourceCard({
   const save = () => {
     if (!ready) return;
     if (!url.trim()) return toast.error(t("Please enter the MCP URL"));
-    setUrl(url.trim());
+    if (url !== url.trim()) setUrl(url.trim());
     saveMutation.mutate();
   };
 
@@ -236,7 +236,10 @@ function DataSourceCard({
                   url: savedUrl,
                 })}
                 action={t("Use the saved URL")}
-                onAction={resetUrl}
+                onAction={() => {
+                  resetUrl();
+                  setApiKey("");
+                }}
                 disabled={busy}
               />
             )}

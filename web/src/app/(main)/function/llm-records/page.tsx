@@ -143,9 +143,11 @@ export default function LLMRecordsPage() {
     onSuccess: () => refreshQueries(queryClient, { queryKey: queryKeys.settings() }),
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
   });
-  const recKnown = settingsQuery.isSuccess;
+  const acknowledged = setRecording.submittedAt > settingsQuery.dataUpdatedAt ? setRecording.data : undefined;
+  const confirmedSettings = acknowledged ?? settingsQuery.data;
+  const recKnown = confirmedSettings !== undefined;
   // Optimistic: show the new value while the request is in flight.
-  const recEnabled = setRecording.isPending ? setRecording.variables : !!settingsQuery.data?.llm_record;
+  const recEnabled = setRecording.isPending ? setRecording.variables : !!confirmedSettings?.llm_record;
   const recBusy = setRecording.isPending;
 
   // Inline detail panel (Burp-style split, not a dialog), tracked in the URL.
@@ -332,7 +334,7 @@ export default function LLMRecordsPage() {
             size="sm"
             checked={recKnown && recEnabled}
             onCheckedChange={(on) => setRecording.mutate(on)}
-            disabled={recBusy || !settingsFresh}
+            disabled={recBusy || !recKnown || (!recEnabled && !settingsFresh)}
           />
           <label
             htmlFor="llm-rec-toggle"
