@@ -98,11 +98,12 @@ type BlindDiffResult struct {
 }
 
 type blindSample struct {
-	stats      BlindSampleStats
-	respHead   string
-	body       []byte
-	tokens     map[string]struct{}
-	contentTyp string
+	stats          BlindSampleStats
+	respHead       string
+	body           []byte
+	tokens         map[string]struct{}
+	contentTyp     string
+	bodyIncomplete bool
 }
 
 var (
@@ -130,26 +131,33 @@ func (t *Traffic) DiffBlind(ctx context.Context, req BlindDiffRequest) (BlindDif
 	allIDs = append(allIDs, baseIDs...)
 	allIDs = append(allIDs, probeIDs...)
 	allIDs = append(allIDs, falseIDs...)
+	allIDs = cleanIDs(allIDs)
 
 	byID := map[string]blindSample{}
 	var limitations []string
 	err := t.ReadEvidence(ctx, allIDs, func(e EvidenceExchange) error {
 		_, _, respHeaders := parseStoredResponseHead(e.RespHead)
 		body, berr := identityResponseBody(e.Response, findHeaderValue(respHeaders, "Content-Encoding"))
+		st := BlindSampleStats{
+			ID:         e.ID,
+			Status:     e.Status,
+			DurationMs: e.DurationMs,
+		}
 		if berr != nil {
 			limitations = append(limitations, fmt.Sprintf("%s: %s", e.ID, berr.Error()))
-			body = nil
+			byID[e.ID] = blindSample{
+				stats:          st,
+				respHead:       e.RespHead,
+				contentTyp:     e.ContentType,
+				bodyIncomplete: true,
+			}
+			return nil
 		}
 		text := string(body)
-		st := BlindSampleStats{
-			ID:            e.ID,
-			Status:        e.Status,
-			DurationMs:    e.DurationMs,
-			BodyBytes:     len(body),
-			WordCount:     len(strings.Fields(text)),
-			LineCount:     countLines(text),
-			StructureHash: responseStructureHash(body, e.ContentType),
-		}
+		st.BodyBytes = len(body)
+		st.WordCount = len(strings.Fields(text))
+		st.LineCount = countLines(text)
+		st.StructureHash = responseStructureHash(body, e.ContentType)
 		byID[e.ID] = blindSample{
 			stats:      st,
 			respHead:   e.RespHead,
@@ -185,7 +193,11 @@ func (t *Traffic) DiffBlind(ctx context.Context, req BlindDiffRequest) (BlindDif
 		Limitations: limitations,
 	}
 
-	res.Boolean = evalBooleanOracle(baseSamples, probeSamples, falseSamples)
+	if hasIncompleteBody(baseSamples, probeSamples, falseSamples) {
+		res.Limitations = append(res.Limitations, "boolean_oracle omitted: one or more response bodies could not be decoded or exceeded the comparison limit")
+	} else {
+		res.Boolean = evalBooleanOracle(baseSamples, probeSamples, falseSamples)
+	}
 	res.Timing = evalTimingOracle(baseSamples, probeSamples)
 
 	if canary := strings.TrimSpace(req.Canary); canary != "" {
@@ -193,6 +205,17 @@ func (t *Traffic) DiffBlind(ctx context.Context, req BlindDiffRequest) (BlindDif
 	}
 
 	return res, nil
+}
+
+func hasIncompleteBody(groups ...[]blindSample) bool {
+	for _, g := range groups {
+		for _, s := range g {
+			if s.bodyIncomplete {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func cleanIDs(in []string) []string {
@@ -454,6 +477,12 @@ func evalReflections(base, probes []blindSample, canary string) []ReflectionHit 
 		stem = ""
 	}
 	for _, b := range base {
+		if b.bodyIncomplete {
+			// Without every baseline body, we cannot tell whether the page
+			// already contains the stem word; suppress transformed matches.
+			stem = ""
+			break
+		}
 		if stem != "" && (strings.Contains(string(b.body), stem) || strings.Contains(b.respHead, stem)) {
 			stem = ""
 		}
@@ -505,24 +534,26 @@ func evalReflections(base, probes []blindSample, canary string) []ReflectionHit 
 			})
 		}
 
-		// Check response body occurrences.
-		body := string(p.body)
-		isJSON := strings.Contains(strings.ToLower(p.contentTyp), "json")
-		scriptSpans := scriptSpanRe.FindAllStringIndex(body, 64)
-		find(body, func(pos int, transformed bool) {
-			if len(hits) >= blindMaxReflections {
-				return
-			}
-			hit := ReflectionHit{ExchangeID: p.stats.ID, Context: classifyReflectionContext(body, pos, isJSON, scriptSpans)}
-			if transformed {
-				hit.Transformed = true
-				hit.Snippet = clipSnippet(body, pos, transformedSpan)
-			} else {
-				hit.UnescapedMeta = survivingMeta(canary, metaChars)
-				hit.Snippet = clipSnippet(body, pos, len(canary))
-			}
-			hits = append(hits, hit)
-		})
+		// Check response body occurrences when the body was decoded completely.
+		if !p.bodyIncomplete {
+			body := string(p.body)
+			isJSON := strings.Contains(strings.ToLower(p.contentTyp), "json")
+			scriptSpans := scriptSpanRe.FindAllStringIndex(body, 64)
+			find(body, func(pos int, transformed bool) {
+				if len(hits) >= blindMaxReflections {
+					return
+				}
+				hit := ReflectionHit{ExchangeID: p.stats.ID, Context: classifyReflectionContext(body, pos, isJSON, scriptSpans)}
+				if transformed {
+					hit.Transformed = true
+					hit.Snippet = clipSnippet(body, pos, transformedSpan)
+				} else {
+					hit.UnescapedMeta = survivingMeta(canary, metaChars)
+					hit.Snippet = clipSnippet(body, pos, len(canary))
+				}
+				hits = append(hits, hit)
+			})
+		}
 		if len(hits) >= blindMaxReflections {
 			break
 		}
@@ -600,6 +631,7 @@ func (t *Traffic) blindDiffTool() actool.CoreTool {
 			"the transfer of the bodies, and 0 means not timed. When canary is set (letters and digits first, then the meta characters, e.g. artex7'\"<>), " +
 			"lists every reflection with its context (html_text, html_attr_double, html_attr_single, script_block, json_string, response_header): " +
 			"verbatim with the meta characters that came back unescaped, or transformed=true when only the leading letters and digits came back as sent. " +
+			"Boolean comparison is omitted when any response body cannot be decoded or exceeds the comparison limit. " +
 			"Read-only: sends no network requests.",
 		Schema: map[string]any{
 			"type": "object",
