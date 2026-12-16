@@ -482,11 +482,15 @@ func cleanSignalDetail(s string) string {
 }
 
 var (
-	reSigNumeric   = regexp.MustCompile(`^\d+$`)
-	reSigUUID      = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	reSigHex       = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
-	reSigBase64URL = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	reSigExtraKeys = []*regexp.Regexp{
+	reSigNumeric           = regexp.MustCompile(`^\d+$`)
+	reSigUUID              = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	reSigHex               = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
+	reSigBase64URL         = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	reSigReadableKebabPart = regexp.MustCompile(`^[a-z]{2,}[0-9]{0,4}$`)
+	reSigReadableVersion   = regexp.MustCompile(`^v[0-9]{1,2}$`)
+	reSigUpperSnakeWord    = regexp.MustCompile(`^[A-Z]{2,}$`)
+	reSigCamelIdentifier   = regexp.MustCompile(`^(?:[a-z]{2,})?(?:[A-Z][a-z]{2,}){2,}$`)
+	reSigExtraKeys         = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)\b(?:sk|pk|rk)_(?:live|test)_[0-9A-Za-z_-]{8,}\b`),
 		regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`),
 		regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{12,}\b`),
@@ -522,6 +526,18 @@ var benignSubRouteActions = map[string]bool{
 	"info": true, "rotate": true, "issue": true, "exchange": true,
 	"introspect": true, "check": true, "confirm": true, "password": true,
 	"request": true, "complete": true, "submit": true, "cancel": true,
+	"export": true, "search": true, "upload": true, "download": true,
+	"forgot": true, "change": true, "update": true, "account": true,
+	"google": true, "github": true, "microsoft": true, "apple": true,
+	"okta": true, "oidc": true, "saml": true, "oauth": true,
+	"accept": true, "decline": true, "manager": true, "health": true,
+	"summary": true, "count": true, "schema": true, "types": true,
+	"all": true, "edit": true, "view": true, "settings": true,
+	"config": true, "profile": true, "help": true, "login": true,
+	"logout": true, "register": true, "signup": true, "start": true,
+	"finish": true, "send": true, "resend": true, "email": true,
+	"phone": true, "sms": true, "totp": true, "mfa": true,
+	"sso": true, "webhook": true, "webhooks": true,
 }
 
 func normalizeSegmentLabel(s string) string {
@@ -596,8 +612,128 @@ func looksLikeSecretKVSegment(s string) bool {
 	return false
 }
 
+var sensitiveRouteSegmentWords = map[string]bool{
+	"secret": true, "secrets": true,
+	"token": true, "tokens": true,
+	"cookie": true, "cookies": true,
+	"passwd": true, "password": true, "passwords": true,
+	"credential": true, "credentials": true, "cred": true, "creds": true,
+	"apikey": true, "apikeys": true,
+	"private": true,
+	"bearer":  true,
+	"jwt":     true,
+	"session": true, "sessions": true,
+	"sig": true, "signature": true, "signatures": true,
+	"nonce": true, "nonces": true,
+	"csrf": true, "xsrf": true,
+}
+
+var sensitiveKeyPairWords = map[string]bool{
+	"secret": true, "val": true, "value": true,
+	"token": true, "priv": true, "private": true,
+	"api": true, "access": true, "auth": true, "oauth": true,
+}
+
+func splitSegmentWords(s string) []string {
+	var words []string
+	for _, chunk := range strings.FieldsFunc(s, func(r rune) bool {
+		return r == '_' || r == '-'
+	}) {
+		if chunk == "" {
+			continue
+		}
+		start := 0
+		for i := 1; i < len(chunk); i++ {
+			prev := chunk[i-1]
+			cur := chunk[i]
+			prevLowerOrDigit := (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')
+			curUpper := cur >= 'A' && cur <= 'Z'
+			prevUpper := prev >= 'A' && prev <= 'Z'
+			nextLower := i+1 < len(chunk) && chunk[i+1] >= 'a' && chunk[i+1] <= 'z'
+			if (prevLowerOrDigit && curUpper) || (prevUpper && curUpper && nextLower) {
+				words = append(words, strings.ToLower(chunk[start:i]))
+				start = i
+			}
+		}
+		words = append(words, strings.ToLower(chunk[start:]))
+	}
+	return words
+}
+
+func segmentContainsSensitiveWord(s string) bool {
+	words := splitSegmentWords(s)
+	if len(words) == 0 {
+		return false
+	}
+	hasKey := false
+	hasKeyPair := false
+	for _, w := range words {
+		if sensitiveRouteSegmentWords[w] {
+			return true
+		}
+		if w == "key" || w == "keys" {
+			hasKey = true
+		}
+		if sensitiveKeyPairWords[w] {
+			hasKeyPair = true
+		}
+	}
+	return hasKey && hasKeyPair
+}
+
+func looksLikeReadableRouteSegment(s string) bool {
+	if segmentContainsSensitiveWord(s) {
+		return false
+	}
+	if reSigCamelIdentifier.MatchString(s) {
+		return true
+	}
+	if strings.Contains(s, "_") && !strings.ContainsAny(s, "-.=+~") {
+		parts := strings.Split(s, "_")
+		if len(parts) >= 2 {
+			allUpperWords := true
+			for _, p := range parts {
+				if !reSigUpperSnakeWord.MatchString(p) {
+					allUpperWords = false
+					break
+				}
+			}
+			if allUpperWords {
+				return true
+			}
+		}
+	}
+	if strings.ContainsAny(s, "-_") && !strings.ContainsAny(s, ".=+~") {
+		var sep string
+		switch {
+		case strings.Contains(s, "-") && !strings.Contains(s, "_"):
+			sep = "-"
+		case strings.Contains(s, "_") && !strings.Contains(s, "-"):
+			sep = "_"
+		default:
+			return false
+		}
+		parts := strings.Split(s, sep)
+		if len(parts) >= 2 {
+			hasAlphaWord := false
+			for _, p := range parts {
+				if !reSigReadableKebabPart.MatchString(p) && !reSigReadableVersion.MatchString(p) {
+					return false
+				}
+				if len(p) >= 4 && !strings.ContainsAny(p, "0123456789") {
+					hasAlphaWord = true
+				}
+			}
+			if hasAlphaWord {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func looksLikeOpaqueTokenSegment(s string) bool {
-	if len(s) < 16 {
+	if len(s) < 16 || looksLikeReadableRouteSegment(s) {
 		return false
 	}
 	var hasLower, hasUpper, hasDigit, hasBase64Mark bool

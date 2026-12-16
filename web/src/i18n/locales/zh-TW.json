@@ -2987,5 +2987,11 @@
   "Asset {id}": "資產 {id}",
   "Score {score}": "得分 {score}",
   "Hint written": "已寫入提示",
-  "In shadow mode nothing acts on these.": "影子模式下，不會依據這些訊號採取任何行動。"
+  "In shadow mode nothing acts on these.": "影子模式下，不會依據這些訊號採取任何行動。",
+  "Automated verification": "自動驗證",
+  "Copy report": "複製報告",
+  "Table of contents": "目錄",
+  "Back to top": "回到頂端",
+  "Could not load the report.": "無法載入報告。",
+  "Refresh failed. Showing the previous report.": "重新整理失敗。目前顯示的是先前載入的報告。"
 }
