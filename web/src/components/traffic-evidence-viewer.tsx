@@ -48,7 +48,6 @@ export function TrafficEvidenceViewer({
           current && current[side].next_offset === offset
             ? { ...current, [side]: { ...next, content: current[side].content + next.content } }
             : current,
-        { restart: false },
       ),
     onError: (e) => toast.error(e.message),
   });

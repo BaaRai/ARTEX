@@ -108,6 +108,12 @@ function FindingDetailInner() {
     },
     onSuccess: async (updated, { patch, key }) => {
       await writeQueryData<Finding>(queryClient, key, updated);
+      for (const queryKey of [
+        queryKeys.findingsPageAll(),
+        queryKeys.findingGroupsAll(),
+        queryKeys.findingAssetTreeAll(),
+      ])
+        queryClient.removeQueries({ queryKey, type: "inactive" });
       if ("severity" in patch)
         toast.success(t('Severity changed to "{label}"', { label: statusMeta("severity", patch.severity).label }));
       else if ("status" in patch)

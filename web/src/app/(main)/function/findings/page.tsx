@@ -1131,18 +1131,20 @@ export default function FindingsPage() {
                 </CardContent>
               </Card>
             )}
-            <TablePagination
-              page={page}
-              pageSize={pageSize}
-              total={groupTotal}
-              onPageChange={(nextPage) =>
-                dispatch({ type: "groupPagination", action: { type: "pagination/pageChanged", page: nextPage } })
-              }
-              onPageSizeChange={(nextPageSize) => {
-                dispatch({ type: "groupPagination", action: { type: "pagination/sizeChanged", size: nextPageSize } });
-              }}
-              pageSizeOptions={[5, 10, 20]}
-            />
+            {groupsQuery.data && (
+              <TablePagination
+                page={page}
+                pageSize={pageSize}
+                total={groupTotal}
+                onPageChange={(nextPage) =>
+                  dispatch({ type: "groupPagination", action: { type: "pagination/pageChanged", page: nextPage } })
+                }
+                onPageSizeChange={(nextPageSize) => {
+                  dispatch({ type: "groupPagination", action: { type: "pagination/sizeChanged", size: nextPageSize } });
+                }}
+                pageSizeOptions={[5, 10, 20]}
+              />
+            )}
           </div>
         )}
       </div>
