@@ -29,11 +29,42 @@ const (
 	// A compiled XML file stores a string once and may refer to it from every
 	// attribute, so without this bound a small file could fill the document.
 	maxFactStringLen = 512
+	// maxMetaDataWorkBytes bounds the names and values classified for the
+	// meta-data of one manifest, application and components together. A
+	// compiled manifest can point thousands of elements at one large shared
+	// string, so each value is charged before it is checked or hashed.
+	maxMetaDataWorkBytes = 4 << 20
 	// Shared limits of the per-component lists, over all components.
 	maxComponentMetaData     = 20
 	maxComponentPathSpecsAll = 2000
 	maxComponentMetaDataAll  = 1000
 )
+
+// metaDataBudget bounds the bytes of meta-data names and values classified for
+// one manifest. It is shared by the application and every component, so many
+// small elements cannot add up to unbounded work either.
+type metaDataBudget struct {
+	remaining int
+	exhausted bool
+}
+
+func newMetaDataBudget() *metaDataBudget {
+	return &metaDataBudget{remaining: maxMetaDataWorkBytes}
+}
+
+// take charges n bytes to the budget. It reports false when the budget is
+// already exhausted or this operation would go past it.
+func (b *metaDataBudget) take(n int) bool {
+	if b == nil {
+		return true
+	}
+	if b.exhausted || b.remaining <= 0 || n > b.remaining {
+		b.exhausted = true
+		return false
+	}
+	b.remaining -= n
+	return true
+}
 
 // factString bounds one string copied from the package. A cut value ends in
 // "..." so it is never taken for the whole value.
@@ -183,8 +214,9 @@ func (s *Surface) applyManifestFacts(root *xmlNode) {
 }
 
 // applyApplicationFacts reads the <application> attributes and meta-data that
-// the base extraction leaves out.
-func (s *Surface) applyApplicationFacts(appNode *xmlNode) {
+// the base extraction leaves out. metaBudget is shared with the components of
+// the same manifest.
+func (s *Surface) applyApplicationFacts(appNode *xmlNode, metaBudget *metaDataBudget) {
 	app := &s.App
 	app.TaskAffinity = factPresent(appNode, "taskAffinity")
 	app.FullBackupContent = factAttr(appNode, "fullBackupContent")
@@ -192,7 +224,7 @@ func (s *Surface) applyApplicationFacts(appNode *xmlNode) {
 	app.FullBackupOnly = attrBool(appNode, "fullBackupOnly")
 	app.BackupAgent = factAttr(appNode, "backupAgent")
 	var cut bool
-	if s.MetaData, cut = collectMetaData(appNode, maxMetaDataListed); cut {
+	if s.MetaData, cut = collectMetaData(appNode, maxMetaDataListed, metaBudget); cut {
 		s.noteTruncated("meta_data")
 	}
 }
@@ -212,8 +244,9 @@ func (s *Surface) noteTruncated(list string) {
 // applyComponentFacts adds the task, launch mode, URI grant and meta-data facts
 // of one component. FactsTruncated is set when one of its lists reached its own
 // cap or the cap shared by all components; in the second case the result is
-// true, and the caller records "component_facts" as truncated.
-func applyComponentFacts(c *Component, kind string, node *xmlNode, budget *componentBudget) (shared bool) {
+// true, and the caller records "component_facts" as truncated. metaBudget is
+// shared by the application and every component of the same manifest.
+func applyComponentFacts(c *Component, kind string, node *xmlNode, budget *componentBudget, metaBudget *metaDataBudget) (shared bool) {
 	c.TaskAffinity = factPresent(node, "taskAffinity")
 	c.LaunchMode = factString(launchModeName(attrString(node, "launchMode")))
 	keepSpec := func(have int) bool {
@@ -261,9 +294,9 @@ func applyComponentFacts(c *Component, kind string, node *xmlNode, budget *compo
 		limit = left
 	}
 	var cut bool
-	if c.MetaData, cut = collectMetaData(node, limit); cut {
+	if c.MetaData, cut = collectMetaData(node, limit, metaBudget); cut {
 		c.FactsTruncated = true
-		if limit < maxComponentMetaData {
+		if limit < maxComponentMetaData || (metaBudget != nil && metaBudget.exhausted) {
 			shared = true
 		}
 	}
@@ -507,19 +540,42 @@ func metaDataSecret(name, value string) bool {
 }
 
 // collectMetaData returns the relevant <meta-data> children of node, sorted and
-// capped at limit, and whether the cap cut the list.
-func collectMetaData(node *xmlNode, limit int) ([]MetaData, bool) {
+// capped at limit, and whether the cap or the work budget cut the list.
+func collectMetaData(node *xmlNode, limit int, budget *metaDataBudget) ([]MetaData, bool) {
 	var out []MetaData
+	cut := false
 	for _, kid := range node.Kids {
 		if !strings.EqualFold(kid.Tag, "meta-data") {
 			continue
 		}
 		name := attrString(kid, "name")
-		if name == "" || !metaDataRelevant(name) {
+		if name == "" {
 			continue
 		}
+		// Relevance only needs the part of the name that factString can keep.
+		checkName := name
+		if len(checkName) > maxFactStringLen {
+			checkName = checkName[:maxFactStringLen]
+		}
+		if !metaDataRelevant(checkName) {
+			continue
+		}
+		if limit <= 0 {
+			return nil, true
+		}
+		value := attrString(kid, "value")
+		work := len(name) + 1
+		if value != "" {
+			// Classification scans the value and a redacted value is hashed
+			// and copied for its preview, so charge twice its length.
+			work += 2 * len(value)
+		}
+		if !budget.take(work) {
+			cut = true
+			break
+		}
 		md := MetaData{Name: factString(name), Resource: factAttr(kid, "resource")}
-		if value := attrString(kid, "value"); value != "" {
+		if value != "" {
 			if metaDataSecret(name, value) {
 				sum := sha256.Sum256([]byte(value))
 				md.Value = redactSecret("meta_data", value)
@@ -541,7 +597,7 @@ func collectMetaData(node *xmlNode, limit int) ([]MetaData, bool) {
 		}
 		return out[:limit], true
 	}
-	return out, false
+	return out, cut
 }
 
 func sortMetaData(list []MetaData) {
@@ -552,7 +608,13 @@ func sortMetaData(list []MetaData) {
 		if list[i].Value != list[j].Value {
 			return list[i].Value < list[j].Value
 		}
-		return list[i].Resource < list[j].Resource
+		if list[i].Resource != list[j].Resource {
+			return list[i].Resource < list[j].Resource
+		}
+		if list[i].Redacted != list[j].Redacted {
+			return !list[i].Redacted && list[j].Redacted
+		}
+		return list[i].ValueSHA256 < list[j].ValueSHA256
 	})
 }
 

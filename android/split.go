@@ -272,12 +272,25 @@ func (m *splitMerge) finish(dst *Surface) {
 		}
 		return dst.Components[i].Name < dst.Components[j].Name
 	})
+	m.applyComponentCaps(dst)
 	dst.NetworkSecurity = m.out.NetworkSecurity
 	sort.Slice(dst.NetworkSecurity, func(i, j int) bool { return dst.NetworkSecurity[i].File < dst.NetworkSecurity[j].File })
 	dst.CustomPerms = m.out.CustomPerms
 	dst.ProviderPaths = m.out.ProviderPaths
 	dst.BackupRules = m.out.BackupRules
 	dst.sortStaticFacts()
+	if len(dst.CustomPerms) > maxCustomPermissions {
+		dst.CustomPerms = dst.CustomPerms[:maxCustomPermissions]
+		m.truncated["custom_permissions"] = struct{}{}
+	}
+	if len(dst.ProviderPaths) > maxProviderPathFiles {
+		dst.ProviderPaths = dst.ProviderPaths[:maxProviderPathFiles]
+		m.truncated["provider_paths"] = struct{}{}
+	}
+	if len(dst.BackupRules) > maxBackupRuleFiles {
+		dst.BackupRules = dst.BackupRules[:maxBackupRuleFiles]
+		m.truncated["backup_rules"] = struct{}{}
+	}
 	for md := range m.metaData {
 		dst.MetaData = append(dst.MetaData, md)
 	}
@@ -333,5 +346,51 @@ func (m *splitMerge) finish(dst *Surface) {
 	// Last, once every list of the merged document has been cut to its cap.
 	if len(m.truncated) > 0 {
 		dst.Truncated = sortedKeys(m.truncated)
+	}
+}
+
+// applyComponentCaps enforces the single-document limits on the merged
+// components: each provider list keeps its own cap and the specs and meta-data
+// shared by all components keep theirs. An entry left out marks the component
+// and, when the shared cap cut it, the document as truncated.
+func (m *splitMerge) applyComponentCaps(dst *Surface) {
+	pathSpecs, metaData := 0, 0
+	for i := range dst.Components {
+		c := &dst.Components[i]
+		keepSpec := func(n int) int {
+			if n > maxComponentPathSpecs {
+				n = maxComponentPathSpecs
+				c.FactsTruncated = true
+			}
+			if left := maxComponentPathSpecsAll - pathSpecs; n > left {
+				if left < 0 {
+					left = 0
+				}
+				n = left
+				c.FactsTruncated = true
+				m.truncated["component_facts"] = struct{}{}
+			}
+			pathSpecs += n
+			return n
+		}
+		keepMetaData := func(n int) int {
+			if n > maxComponentMetaData {
+				n = maxComponentMetaData
+				c.FactsTruncated = true
+			}
+			if left := maxComponentMetaDataAll - metaData; n > left {
+				if left < 0 {
+					left = 0
+				}
+				n = left
+				c.FactsTruncated = true
+				m.truncated["component_facts"] = struct{}{}
+			}
+			metaData += n
+			return n
+		}
+		c.URIGrantPaths = c.URIGrantPaths[:keepSpec(len(c.URIGrantPaths))]
+		c.PathPermissions = c.PathPermissions[:keepSpec(len(c.PathPermissions))]
+		c.MetaData = c.MetaData[:keepMetaData(len(c.MetaData))]
 	}
 }

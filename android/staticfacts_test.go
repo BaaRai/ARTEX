@@ -1197,6 +1197,111 @@ func TestSplitArchiveMergedListsAndMetaData(t *testing.T) {
 	}
 }
 
+// Many raw meta-data elements can point at one large shared string; the work
+// budget stops classification before every element scans the whole value.
+func TestMetaDataWorkBudgetStopsClassification(t *testing.T) {
+	big := strings.Repeat("x", 1<<20)
+	app := &xmlNode{Tag: "application"}
+	for i := 0; i < 2000; i++ {
+		app.Kids = append(app.Kids, &xmlNode{
+			Tag: "meta-data",
+			Attrs: map[string]string{
+				"name":  fmt.Sprintf("com.example.endpoint_%04d", i),
+				"value": big,
+			},
+		})
+	}
+	budget := newMetaDataBudget()
+	out, cut := collectMetaData(app, maxMetaDataListed, budget)
+	if !cut || len(out) != 1 {
+		t.Fatalf("budget: %d entries, cut = %v; want 1 entry cut by the budget", len(out), cut)
+	}
+	if budget.remaining <= 0 || !budget.exhausted {
+		t.Errorf("budget remaining = %d, exhausted = %v after the first entry", budget.remaining, budget.exhausted)
+	}
+
+	irrelevant := &xmlNode{Tag: "application", Kids: []*xmlNode{{
+		Tag:   "meta-data",
+		Attrs: map[string]string{"name": "com.example.theme", "value": "dark"},
+	}}}
+	if out, cut := collectMetaData(irrelevant, 0, newMetaDataBudget()); cut || len(out) != 0 {
+		t.Errorf("zero limit with no relevant metadata: %d entries, cut = %v", len(out), cut)
+	}
+	if _, cut := collectMetaData(app, 0, newMetaDataBudget()); !cut {
+		t.Error("zero limit with relevant metadata was not marked truncated")
+	}
+}
+
+// Lists that grow past their cap only once the members are merged say so, and
+// the combined component limits hold across members.
+func TestSplitMergeEnforcesDocumentCaps(t *testing.T) {
+	member := func(tag string) *Surface {
+		s := &Surface{}
+		for i := 0; i < 30; i++ {
+			c := Component{Type: "provider", Name: fmt.Sprintf("%s.P%02d", tag, i)}
+			for j := 0; j < maxComponentPathSpecs; j++ {
+				c.URIGrantPaths = append(c.URIGrantPaths, PathSpec{Path: fmt.Sprintf("/p%d", j)})
+			}
+			for j := 0; j < maxComponentMetaData; j++ {
+				c.MetaData = append(c.MetaData, MetaData{
+					Name:  fmt.Sprintf("com.example.key_%02d_%02d", i, j),
+					Value: "v",
+				})
+			}
+			s.Components = append(s.Components, c)
+		}
+		for i := 0; i < 400; i++ {
+			s.CustomPerms = append(s.CustomPerms, CustomPermission{Name: fmt.Sprintf("%s.PERM%03d", tag, i)})
+		}
+		for i := 0; i < 40; i++ {
+			s.ProviderPaths = append(s.ProviderPaths, ProviderPathsFile{
+				File: fmt.Sprintf("res/xml/%s_paths_%02d.xml", tag, i),
+			})
+			s.BackupRules = append(s.BackupRules, BackupRulesFile{
+				File: fmt.Sprintf("res/xml/%s_backup_%02d.xml", tag, i),
+				Kind: "full-backup-content",
+			})
+		}
+		return s
+	}
+	m := newSplitMerge()
+	m.add(member("a"), "a.apk!/")
+	m.add(member("b"), "b.apk!/")
+	var dst Surface
+	m.finish(&dst)
+
+	pathSpecs, metaData := 0, 0
+	for _, c := range dst.Components {
+		pathSpecs += len(c.URIGrantPaths) + len(c.PathPermissions)
+		metaData += len(c.MetaData)
+	}
+	if pathSpecs != maxComponentPathSpecsAll {
+		t.Errorf("merged path specs = %d, want %d", pathSpecs, maxComponentPathSpecsAll)
+	}
+	if metaData != maxComponentMetaDataAll {
+		t.Errorf("merged component metadata = %d, want %d", metaData, maxComponentMetaDataAll)
+	}
+	if len(dst.CustomPerms) != maxCustomPermissions {
+		t.Errorf("merged custom_permissions = %d, want %d", len(dst.CustomPerms), maxCustomPermissions)
+	}
+	if len(dst.ProviderPaths) != maxProviderPathFiles {
+		t.Errorf("merged provider_paths = %d, want %d", len(dst.ProviderPaths), maxProviderPathFiles)
+	}
+	if len(dst.BackupRules) != maxBackupRuleFiles {
+		t.Errorf("merged backup_rules = %d, want %d", len(dst.BackupRules), maxBackupRuleFiles)
+	}
+	want := []string{"backup_rules", "component_facts", "custom_permissions", "provider_paths"}
+	if !reflect.DeepEqual(dst.Truncated, want) {
+		t.Errorf("truncated = %v, want %v", dst.Truncated, want)
+	}
+	if dst.Components[0].FactsTruncated {
+		t.Error("the first component under every cap is marked truncated")
+	}
+	if !dst.Components[len(dst.Components)-1].FactsTruncated {
+		t.Error("the component cut by the shared cap is not marked truncated")
+	}
+}
+
 // A package with none of the additional facts gains only the signing object,
 // and two runs over the same file give the same bytes.
 func TestStaticFactsAdditiveAndDeterministic(t *testing.T) {

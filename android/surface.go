@@ -441,14 +441,15 @@ func (s *Surface) applyApplication(appNode *xmlNode) {
 	app.UsesCleartext = attrBool(appNode, "usesCleartextTraffic")
 	app.TestOnly = attrBool(appNode, "testOnly")
 	app.NetworkSecurityRef = attrString(appNode, "networkSecurityConfig")
-	s.applyApplicationFacts(appNode)
+	metaBudget := newMetaDataBudget()
+	s.applyApplicationFacts(appNode, metaBudget)
 	var budget componentBudget
 	for _, kid := range appNode.Kids {
 		tag := strings.ToLower(kid.Tag)
 		switch tag {
 		case "activity", "activity-alias", "service", "receiver", "provider":
 			c := buildComponent(tag, kid, app.Package)
-			if applyComponentFacts(&c, tag, kid, &budget) {
+			if applyComponentFacts(&c, tag, kid, &budget, metaBudget) {
 				s.noteTruncated("component_facts")
 			}
 			s.Components = append(s.Components, c)
