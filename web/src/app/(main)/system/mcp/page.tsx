@@ -475,7 +475,11 @@ export default function MCPPage() {
                         </button>
                       </Badge>
                     </PopoverTrigger>
-                    <PopoverContent align="start" className="text-xs break-words" data-card-click-ignore>
+                    <PopoverContent
+                      align="start"
+                      className="max-h-(--radix-popover-content-available-height) overflow-y-auto text-xs break-words"
+                      data-card-click-ignore
+                    >
                       {s.last_connect_err ?? t("connect failed")}
                     </PopoverContent>
                   </Popover>
