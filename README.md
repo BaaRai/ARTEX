@@ -304,7 +304,8 @@ worker remains confined to the intent it claimed.
   targets that were not approved. It governs the targets a tool call declares, not a sandboxed
   worker's sockets, which the sandbox egress list decides. Each flip is recorded in the task's
   activity history with the operator, the client address, and the previous and new setting.
-- **Turbo mode**: a per-task switch, off by default, set at creation or from the task overview.
+- **Turbo mode**: a per-task switch, on by default, set at creation or from the task overview.
+  A task spawned through `spawn_task` takes the Turbo mode of the task that spawns it.
   While it is on, the approval requests of that task (target approvals and interception approvals)
   are accepted automatically instead of waiting for an operator. Each one goes through the decision
   an operator's click takes and is recorded with `decided_by: turbo`; a target approval pins the

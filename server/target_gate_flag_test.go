@@ -375,6 +375,77 @@ func TestSpawnedTaskInheritsGateFromCaller(t *testing.T) {
 	}
 }
 
+// A task spawned through spawn_task takes the Turbo mode of the calling task,
+// read when the child is created: a parent whose operator switched Turbo off
+// spawns children with Turbo off. A conversation and a call with no scope have
+// no Turbo mode, so their children start with Turbo off; parent_ref plays no
+// part.
+func TestSpawnedTaskInheritsTurboFromCaller(t *testing.T) {
+	g := newGateServer(t)
+	on, off := true, false
+	turboParent := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: true})
+	calmParent := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: false})
+	switched := g.newTask(t, db.TaskCreateOptions{TargetGate: &off, Turbo: true})
+	if code, body := g.do(t, "PATCH", "/api/tasks/"+switched.ID, `{"turbo":false}`); code != 200 {
+		t.Fatalf("switch Turbo off: %d %v", code, body)
+	}
+	if !turboParent.targetScope(0).Turbo() || calmParent.targetScope(0).Turbo() || switched.targetScope(0).Turbo() {
+		t.Fatal("control: only the first parent has Turbo on")
+	}
+	conv, err := g.m.pg.CreateConversationGated("auto", "spawn from a chat", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.m.pg.DeleteConversation(conv.ID) })
+	chat := intercept.TargetScope{ConversationID: conv.ID, Enabled: func() bool { return true },
+		WaitBound: intercept.DefaultTargetWaitBound, Interceptor: g.m.interceptor}
+	scoped := func(s intercept.TargetScope) context.Context {
+		return intercept.WithTargetScope(context.Background(), s)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		ctx       context.Context
+		parentRef string
+		turbo     bool
+	}{
+		{"Turbo task", scoped(turboParent.targetScope(0)), "", true},
+		{"Turbo-off task", scoped(calmParent.targetScope(0)), "", false},
+		{"Turbo-off task, parent_ref names a Turbo task", scoped(calmParent.targetScope(0)), turboParent.ID, false},
+		{"task switched off after creation", scoped(switched.targetScope(0)), "", false},
+		{"conversation", scoped(chat), "", false},
+		{"no scope, parent_ref names a Turbo task", context.Background(), turboParent.ID, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{"description": "spawned child", "goal": gateTestGoal}
+			if tc.parentRef != "" {
+				args["parent_ref"] = tc.parentRef
+			}
+			in, _ := json.Marshal(args)
+			res, err := g.s.toolSpawnTask().Call(tc.ctx, in, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			childID, found := strings.CutPrefix(res.Flatten(), "task created: ")
+			if !found {
+				t.Fatalf("spawn_task result: %q", res.Flatten())
+			}
+			g.cleanupTask(t, childID)
+			child, ok := g.m.Task(childID)
+			if !ok {
+				t.Fatalf("spawned task %s not found", childID)
+			}
+			if got := child.targetScope(0).Turbo(); got != tc.turbo {
+				t.Fatalf("spawned task Turbo = %v, want %v", got, tc.turbo)
+			}
+			n, _ := strconv.ParseInt(childID, 10, 64)
+			if stored, err := g.m.pg.GetTask(n); err != nil || stored == nil || stored.Turbo != tc.turbo {
+				t.Fatalf("stored child = %+v, %v; want Turbo %v", stored, err, tc.turbo)
+			}
+		})
+	}
+}
+
 // toolCallProvider is a model that makes one tool call on its first turn and
 // ends the run on the next.
 type toolCallProvider struct {
