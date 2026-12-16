@@ -3,10 +3,13 @@ package traffic
 import (
 	"bufio"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -18,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/egress"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	xproxy "golang.org/x/net/proxy"
 )
@@ -46,6 +50,12 @@ const CaptureMarkerUser = "artex-capture"
 // own pinned leg; the password is the ticket of one PinUpstream call.
 const pinLegUser = "artex-pin"
 
+// TaskMarkerUser is the Proxy-Authorization user for unpaced panel HTTP
+// clients (WebFetch, custom HTTP tools) attributing traffic to a task in
+// non-sandbox mode. Local Bash uses egress.PaceUser so the recording proxy
+// both paces and attributes the connection.
+const TaskMarkerUser = "artex-task"
+
 // pinAcceptWait bounds how long PinUpstream waits for the recording proxy to
 // accept the connection it pins.
 const pinAcceptWait = 2 * time.Second
@@ -58,6 +68,20 @@ type DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error
 // address with open and nothing else: open leaves this host the way the
 // recording proxy does, through the global egress proxy when one is set.
 type PinDial = func(ctx context.Context, network, target string, open DialFunc) (net.Conn, error)
+
+type fingerprintPinKey struct{}
+
+type fingerprintPin struct {
+	reportTLSFailure func(error)
+}
+
+// WithFingerprintPin marks one PinUpstream call as the read-only fingerprint
+// route. Only that route bypasses recorder transformations and authenticates
+// target TLS with system roots inside the recorder. reportTLSFailure returns a
+// verification failure to the caller so the proxy's 502 cannot become a fact.
+func WithFingerprintPin(ctx context.Context, reportTLSFailure func(error)) context.Context {
+	return context.WithValue(ctx, fingerprintPinKey{}, fingerprintPin{reportTLSFailure: reportTLSFailure})
+}
 
 // upstreamPin is one PinUpstream call: its dial, and a context that ends when
 // the pin is released.
@@ -80,6 +104,31 @@ type upstreamRoute struct {
 	// taskID is the sandbox task a chained connection records for; "" for
 	// panel traffic and for markers without attribution.
 	taskID string
+	// Fingerprint pins preserve the read-only request and response the caller
+	// sent and authenticate origin TLS before the recorder sends HTTP bytes.
+	bypassRewrites   bool
+	verifyTargetTLS  bool
+	reportTLSFailure func(error)
+	tlsMu            sync.Mutex
+	tlsErr           error
+}
+
+func (r *upstreamRoute) setTLSVerificationError(err error) {
+	if r == nil || err == nil {
+		return
+	}
+	r.tlsMu.Lock()
+	r.tlsErr = err
+	r.tlsMu.Unlock()
+}
+
+func (r *upstreamRoute) tlsVerificationError() error {
+	if r == nil {
+		return nil
+	}
+	r.tlsMu.Lock()
+	defer r.tlsMu.Unlock()
+	return r.tlsErr
 }
 
 // connKey is the form of a client address shared by the proxy's view of a
@@ -166,13 +215,77 @@ func validCaptureTaskID(id string) bool {
 	return true
 }
 
+// signTaskID computes a compact HMAC tag binding taskID to this proxy instance.
+func (t *Traffic) signTaskID(taskID string) string {
+	if len(t.taskAuthKey) == 0 || taskID == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, t.taskAuthKey)
+	_, _ = mac.Write([]byte(taskID))
+	sum := mac.Sum(nil)
+	return hex.EncodeToString(sum[:16])
+}
+
+// TaskProxyURL returns rawURL with per-task HMAC-authenticated proxy userinfo
+// so non-sandbox connections to the recording proxy carry verified task_id
+// attribution. When paced is true, egress.PaceUser is used so the recording
+// proxy also paces the connection; when false, TaskMarkerUser is used.
+// rawURL is returned unchanged if it cannot be parsed, already carries
+// userinfo, or taskID is invalid.
+func (t *Traffic) TaskProxyURL(rawURL, taskID string, paced bool) string {
+	if t == nil || len(t.taskAuthKey) == 0 {
+		return rawURL
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" || taskID == "0" || !validCaptureTaskID(taskID) {
+		return rawURL
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || u.User != nil {
+		return rawURL
+	}
+	user := TaskMarkerUser
+	if paced {
+		user = egress.PaceUser
+	}
+	u.User = url.UserPassword(user, taskID+"."+t.signTaskID(taskID))
+	return u.String()
+}
+
+// verifyTaskAttribution extracts and verifies a task id from a Basic
+// Proxy-Authorization header minted by TaskProxyURL. Invalid, forged, or
+// unattributed credentials return "".
+func (t *Traffic) verifyTaskAttribution(proxyAuthorization string) string {
+	if t == nil || len(t.taskAuthKey) == 0 {
+		return ""
+	}
+	user, pass, ok := basicCredentials(proxyAuthorization)
+	if !ok || (user != egress.PaceUser && user != TaskMarkerUser) {
+		return ""
+	}
+	dot := strings.LastIndexByte(pass, '.')
+	if dot <= 0 || dot >= len(pass)-1 {
+		return ""
+	}
+	taskID, sig := pass[:dot], pass[dot+1:]
+	if taskID == "0" || !validCaptureTaskID(taskID) {
+		return ""
+	}
+	want := t.signTaskID(taskID)
+	if want == "" || subtle.ConstantTimeCompare([]byte(sig), []byte(want)) != 1 {
+		return ""
+	}
+	return taskID
+}
+
 // admit runs on every request a client sends to the proxy itself (a CONNECT
 // or an absolute URL), never on a request inside an intercepted tunnel. The
 // first one of a client connection decides the connection's upstream route:
 // the pinned leg when PinUpstream registered the connection, the egress
 // proxy's direct leg when the request carries the capture marker with this
-// proxy's token, the recording proxy's own choice otherwise. A capture marker
-// that does not authenticate is refused (407) instead of being served
+// proxy's token, or the recording proxy's own choice otherwise (with verified
+// per-task attribution when TaskProxyURL credentials are present). A capture
+// marker that does not authenticate is refused (407) instead of being served
 // unchained. Later requests of the connection keep the route.
 func (t *Traffic) admit(_ http.ResponseWriter, req *http.Request) (bool, error) {
 	key := connKey(req.RemoteAddr)
@@ -192,6 +305,8 @@ func (t *Traffic) admit(_ http.ResponseWriter, req *http.Request) (bool, error) 
 			return false, errors.New("capture marker refused from " + key)
 		}
 		route = &upstreamRoute{leg: leg, chained: true, taskID: taskID}
+	} else if taskID := t.verifyTaskAttribution(auth); taskID != "" {
+		route = &upstreamRoute{taskID: taskID}
 	}
 	t.routes.LoadOrStore(id, route)
 	return true, nil
@@ -309,6 +424,18 @@ func (t *Traffic) taskIDForConn(c *mproxy.ClientConn) string {
 	return r.(*upstreamRoute).taskID
 }
 
+// bypassRewritesForFlow reports a flow on a pinned fingerprint connection.
+// The recorder still stores the exchange, but must not turn a read-only probe
+// into another method or change the evidence returned to the caller.
+func (t *Traffic) bypassRewritesForFlow(f *mproxy.Flow) bool {
+	c := flowClientConn(f)
+	if c == nil {
+		return false
+	}
+	r, ok := t.routes.Load(c.Id)
+	return ok && r.(*upstreamRoute).bypassRewrites
+}
+
 // connOpened and connClosed keep the live client connections by address.
 func (t *Traffic) connOpened(c *mproxy.ClientConn) {
 	if c != nil && c.Conn != nil {
@@ -333,31 +460,34 @@ func (t *Traffic) connClosed(c *mproxy.ClientConn) {
 // local (the connection's LocalAddr) and has not written to yet. The
 // recording proxy then dials no target for that connection itself; it sends
 // each upstream connection through a loopback leg of this process that calls
-// dial with the target's host:port. A caller whose dial checks and pins the
-// target (the sandbox dialer of a panel tool) thereby keeps the name
-// resolution and the check in one place, whatever the proxy would resolve.
+// dial with the target's host:port. When taskID is a valid non-zero task
+// identifier, every exchange recorded on the pinned connection is attributed
+// to that task_id. A caller whose dial checks and pins the target (the
+// sandbox dialer of a panel tool) thereby keeps the name resolution and the
+// check in one place, whatever the proxy would resolve.
 // release ends the pin and closes the tunnels it still has on the leg; the
 // caller runs it before it closes the connection.
-func (t *Traffic) PinUpstream(ctx context.Context, local net.Addr, dial PinDial) (release func(), err error) {
-	return t.PinUpstreamForTask(ctx, local, "", dial)
-}
-
-// PinUpstreamForTask is PinUpstream with task attribution for exchanges
-// recorded on the pinned client connection. An empty taskID keeps the
-// unattributed panel-traffic behavior of PinUpstream.
-func (t *Traffic) PinUpstreamForTask(ctx context.Context, local net.Addr, taskID string, dial PinDial) (release func(), err error) {
+func (t *Traffic) PinUpstream(ctx context.Context, local net.Addr, taskID string, dial PinDial) (release func(), err error) {
 	if local == nil || dial == nil {
 		return nil, errors.New("pin upstream: no connection or no dialer")
-	}
-	if taskID != "" && !validCaptureTaskID(taskID) {
-		return nil, errors.New("pin upstream: invalid task id")
 	}
 	legAddr, err := t.pinLeg()
 	if err != nil {
 		return nil, err
 	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "0" || !validCaptureTaskID(taskID) {
+		taskID = ""
+	}
 	ticket := rand.Text()
-	route := &upstreamRoute{leg: &url.URL{Scheme: "http", User: url.UserPassword(pinLegUser, ticket), Host: legAddr}, taskID: taskID}
+	fingerprint, isFingerprint := ctx.Value(fingerprintPinKey{}).(fingerprintPin)
+	route := &upstreamRoute{
+		leg:              &url.URL{Scheme: "http", User: url.UserPassword(pinLegUser, ticket), Host: legAddr},
+		taskID:           taskID,
+		bypassRewrites:   isFingerprint,
+		verifyTargetTLS:  isFingerprint,
+		reportTLSFailure: fingerprint.reportTLSFailure,
+	}
 	key := connKey(local.String())
 	pinCtx, cancel := context.WithCancel(context.Background())
 	t.pinTickets.Store(ticket, &upstreamPin{dial: dial, ctx: pinCtx})
@@ -419,7 +549,11 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dial := func(ctx context.Context, network, target string) (net.Conn, error) {
-		return pin.dial(ctx, network, target, t.openUpstream)
+		pinCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(pin.ctx, cancel)
+		defer stop()
+		return pin.dial(pinCtx, network, target, t.openUpstream)
 	}
 	if r.Method != http.MethodConnect {
 		pinForward(w, r, dial)
@@ -546,8 +680,8 @@ func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect
 	}
 	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 	if u.Scheme == "https" {
-		// Unverified, as every other connection the recording proxy opens to
-		// this proxy (SslInsecure in Open).
+		// Keep the proxy hop consistent with the recorder, WebFetch and Bash.
+		// Supporting private proxy CAs is a separate, shared egress setting.
 		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: true})
 		if err := tc.HandshakeContext(ctx); err != nil {
 			conn.Close()

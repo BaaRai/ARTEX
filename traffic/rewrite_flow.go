@@ -461,6 +461,10 @@ func (s *sink) Request(f *mproxy.Flow) {
 		s.bypass.Store(keyOf(f), struct{}{})
 		return
 	}
+	if s.t.bypassRewritesForFlow(f) {
+		s.bypass.Store(keyOf(f), struct{}{})
+		return
+	}
 	set := s.t.rewriteRules.Load()
 	hooks := s.t.tamperHooks.Load()
 	if set.Len(rewrite.PhaseRequest) == 0 && hooks.Len(rewrite.PhaseRequest) == 0 {

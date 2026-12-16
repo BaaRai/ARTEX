@@ -356,10 +356,15 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 // either proxy, the same pinned direct transport is retained.
 func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolicy) *fingerprintProxyTransport {
 	if s != nil && s.m != nil {
-		if recorder := s.m.Traffic(); recorder != nil && s.m.TrafficEnabled() {
+		configuredProxy := strings.TrimSpace(s.m.GlobalProxy())
+		if recorder := s.m.Traffic(); recorder != nil && s.m.TrafficEnabled() && recorder.UsesUpstreamProxy(configuredProxy) {
 			proxy := httpToolProxy{url: proxyURLString(recorder.ProxyAddr()), caFile: recorder.CACertPath()}
-			if tr, ok := s.httpProxyTransport(proxy); tr != nil && ok {
+			if tr, _ := s.httpProxyTransport(proxy); tr != nil {
 				transport := &fingerprintProxyTransport{Transport: tr}
+				captureTaskID := taskID
+				if captureTaskID == "0" {
+					captureTaskID = ""
+				}
 				baseDial := (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 				tr.DialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
 					conn, err := baseDial(dialCtx, network, addr)
@@ -368,7 +373,12 @@ func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolic
 					}
 					errorState, _ := dialCtx.Value(fingerprintUpstreamErrorKey{}).(*fingerprintUpstreamError)
 					values := context.WithoutCancel(dialCtx)
-					release, err := recorder.PinUpstreamForTask(dialCtx, conn.LocalAddr(), taskID,
+					pinCtx := traffic.WithFingerprintPin(dialCtx, func(err error) {
+						if errorState != nil {
+							errorState.recordTLSVerification(err)
+						}
+					})
+					release, err := recorder.PinUpstream(pinCtx, conn.LocalAddr(), captureTaskID,
 						func(legCtx context.Context, network, target string, open func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
 							pinCtx, cancel := context.WithCancel(values)
 							defer cancel()
@@ -392,7 +402,8 @@ func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolic
 				return transport
 			}
 		}
-		if proxy := proxyURLString(s.m.GlobalProxy()); proxy != "" {
+		if configuredProxy != "" {
+			proxy := proxyURLString(configuredProxy)
 			open, err := traffic.ProxyDialer(proxy)
 			if err != nil {
 				open = func(context.Context, string, string) (net.Conn, error) {
@@ -410,9 +421,10 @@ func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolic
 // upstream leg are restored: an actual 502 response from a reachable target is
 // left untouched.
 //
-// Each request carries its own synchronized error slot into DialContext. This
-// keeps concurrent requests independent and associates the asynchronous pinned
-// upstream dial with the RoundTrip that caused it.
+// Each request carries its own synchronized dial and TLS-verification error
+// slots into DialContext. This keeps concurrent requests independent and
+// associates asynchronous pinned-route failures with the RoundTrip that caused
+// them.
 type fingerprintProxyTransport struct {
 	*http.Transport
 }
@@ -420,8 +432,9 @@ type fingerprintProxyTransport struct {
 type fingerprintUpstreamErrorKey struct{}
 
 type fingerprintUpstreamError struct {
-	mu  sync.Mutex
-	err error
+	mu              sync.Mutex
+	dialErr         error
+	verificationErr error
 }
 
 func (s *fingerprintUpstreamError) record(err error) {
@@ -429,21 +442,36 @@ func (s *fingerprintUpstreamError) record(err error) {
 		return
 	}
 	s.mu.Lock()
-	s.err = err
+	s.dialErr = err
 	s.mu.Unlock()
 }
 
-func (s *fingerprintUpstreamError) load() error {
+func (s *fingerprintUpstreamError) recordTLSVerification(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	s.verificationErr = err
+	s.mu.Unlock()
+}
+
+func (s *fingerprintUpstreamError) load() (dialErr, verificationErr error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.err
+	return s.dialErr, s.verificationErr
 }
 
 func (t *fingerprintProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	errorState := &fingerprintUpstreamError{}
 	req = req.Clone(context.WithValue(req.Context(), fingerprintUpstreamErrorKey{}, errorState))
 	resp, err := t.Transport.RoundTrip(req)
-	upstreamErr := errorState.load()
+	upstreamErr, verificationErr := errorState.load()
+	if verificationErr != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, verificationErr
+	}
 	if upstreamErr != nil && (err != nil || resp == nil || resp.StatusCode == http.StatusBadGateway) {
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
@@ -528,7 +556,19 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	if urlStr == "" {
 		return
 	}
+	if s.engine == nil {
+		go func() {
+			if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
+				log.Printf("[fingerprint] task %s (%q): %v", t.ID, urlStr, err)
+			}
+		}()
+		return
+	}
+	if !s.engine.beginTaskOperation(t.ID) {
+		return
+	}
 	go func() {
+		defer s.engine.decInflight(t.ID)
 		if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
 			log.Printf("[fingerprint] task %s (%q): %v", t.ID, urlStr, err)
 		}

@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bufio"
 	"context"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -32,9 +35,23 @@ func TestFingerprintTransportUsesConfiguredProxy(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = recorder.Close() })
+		if err := recorder.SetUpstreamProxy("http://global-proxy.example:3128"); err != nil {
+			t.Fatal(err)
+		}
 
 		m := &Manager{traffic: recorder, trafficOn: true, globalProxy: "http://global-proxy.example:3128"}
 		tr := (&Server{m: m}).fingerprintTransport("42", nil)
+		assertFingerprintProxy(t, tr, recorder.ProxyAddr())
+	})
+
+	t.Run("recording proxy selected by localhost name", func(t *testing.T) {
+		recorder, err := traffic.Open(t.TempDir(), "localhost:43189")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = recorder.Close() })
+
+		tr := (&Server{m: &Manager{traffic: recorder, trafficOn: true}}).fingerprintTransport("42", nil)
 		assertFingerprintProxy(t, tr, recorder.ProxyAddr())
 	})
 }
@@ -74,6 +91,55 @@ func TestFingerprintTransportReturnsPinnedUpstreamDialError(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), intercept.TargetGateUnavailable) {
 		t.Fatalf("pinned upstream refusal: resp=%v err=%v, want the dial error", resp, err)
+	}
+}
+
+func TestFingerprintTransportReturnsTLSVerificationErrorRegardlessOfStatus(t *testing.T) {
+	wantErr := errors.New("certificate verification failed")
+	base := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		state, _ := ctx.Value(fingerprintUpstreamErrorKey{}).(*fingerprintUpstreamError)
+		if state == nil {
+			return nil, errors.New("missing fingerprint error state")
+		}
+		state.recordTLSVerification(wantErr)
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			_, _ = http.ReadRequest(bufio.NewReader(server))
+			_, _ = io.WriteString(server, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+		}()
+		return client, nil
+	}}
+	tr := &fingerprintProxyTransport{Transport: base}
+	t.Cleanup(tr.CloseIdleConnections)
+	req, err := http.NewRequest(http.MethodGet, "http://target.example/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := tr.RoundTrip(req)
+	if resp != nil {
+		resp.Body.Close()
+		t.Fatalf("TLS verification failure returned status %d", resp.StatusCode)
+	}
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("RoundTrip error = %v, want certificate verification failure", err)
+	}
+}
+
+func TestFingerprintDoesNotUseRecorderWithMismatchedUpstream(t *testing.T) {
+	recorder, err := traffic.Open(t.TempDir(), "127.0.0.1:43191")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = recorder.Close() })
+	m := &Manager{traffic: recorder, trafficOn: true, globalProxy: "invalid://stored-proxy"}
+	tr := (&Server{m: m}).fingerprintTransport("42", nil)
+	if tr.Proxy != nil {
+		t.Fatal("fingerprint selected recorder whose effective upstream did not match the configured proxy")
+	}
+	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return false }})
+	if _, err := tr.DialContext(ctx, "tcp", "203.0.113.7:80"); err == nil || !strings.Contains(err.Error(), "configured global proxy is invalid") {
+		t.Fatalf("mismatched recorder fallback dial error = %v", err)
 	}
 }
 

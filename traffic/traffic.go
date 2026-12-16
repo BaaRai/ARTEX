@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -295,6 +296,9 @@ type Traffic struct {
 	routes     sync.Map
 	pinned     sync.Map
 	pinTickets sync.Map
+	// verifyFingerprintTLS is nil in production, where x509.Certificate.Verify
+	// uses system roots. Tests may replace only the verifier, not route behavior.
+	verifyFingerprintTLS func(*x509.Certificate, x509.VerifyOptions) error
 	// flowTasks keeps the task id captured at request time, so a response
 	// recorded after the client connection closed still carries it.
 	flowTasks  sync.Map // flowKey -> string
@@ -302,6 +306,10 @@ type Traffic struct {
 	// captureToken authenticates the capture marker of a sandbox egress
 	// proxy (CaptureToken).
 	captureToken string
+	// taskAuthKey signs per-task local attribution credentials (TaskProxyURL),
+	// kept distinct from captureToken so local Bash cannot forge artex-capture
+	// chains or another task's task_id.
+	taskAuthKey []byte
 	// The loopback leg of PinUpstream, started on first use.
 	pinLegOnce sync.Once
 	pinLegAddr string
@@ -368,7 +376,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable(), captureToken: rand.Text()}
+	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable(), captureToken: rand.Text(), taskAuthKey: []byte(rand.Text())}
 	if err := t.initIndex(); err != nil {
 		db.Close()
 		return nil, err
@@ -441,6 +449,12 @@ func Open(dir, addr string) (*Traffic, error) {
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
+		route, err := t.route(req)
+		if err != nil || route.verifyTargetTLS {
+			// Fingerprints must remain visible to the recorder. An undecided route
+			// also stays intercepted rather than falling into a raw TLS tunnel.
+			return true
+		}
 		return !t.tunneling(hostOnly(req.Host))
 	})
 	p.AddAddon(&sink{t: t})
@@ -684,6 +698,23 @@ func (t *Traffic) SetUpstreamProxy(raw string) error {
 	return nil
 }
 
+// UsesUpstreamProxy reports whether the recorder's effective upstream is the
+// supplied setting. It compares normalized URLs without exposing credentials.
+func (t *Traffic) UsesUpstreamProxy(raw string) bool {
+	if t == nil {
+		return false
+	}
+	if strings.TrimSpace(raw) == "" {
+		return t.upstream.Load() == nil
+	}
+	want, err := ValidateProxyURL(raw)
+	if err != nil {
+		return false
+	}
+	got := t.upstream.Load()
+	return got != nil && got.String() == want.String()
+}
+
 // SetRewriteRules publishes a compiled snapshot of the rewrite rules. The swap
 // is atomic; nil clears the rules. A flow already rewritten keeps the snapshot
 // its request saw for its response as well.
@@ -712,6 +743,10 @@ func ValidateProxyURL(raw string) (*url.URL, error) {
 	}
 	if u.Host == "" {
 		return nil, errors.New("proxy address is missing a host")
+	}
+	if u.Port() == "" {
+		port := map[string]string{"http": "80", "https": "443", "socks5": "1080"}[u.Scheme]
+		u.Host = net.JoinHostPort(u.Hostname(), port)
 	}
 	return u, nil
 }
@@ -780,6 +815,56 @@ type sink struct {
 	paced   sync.Map // ClientConn.Id of a marked connection -> struct{}
 	streams sync.Map // *mproxy.Flow of a live WebSocket/SSE stream -> *streamState (stream.go)
 	bypass  sync.Map // flowKey of a replay flow bypassing rewrite rules -> struct{}
+}
+
+// TlsEstablishedServer authenticates the origin for fingerprint pins after
+// go-mitmproxy's route-specific upstream handshake and before it sends the HTTP
+// request. go-mitmproxy exposes SslInsecure only proxy-wide, so ordinary
+// recorder traffic keeps that setting while this one route verifies explicitly.
+func (s *sink) TlsEstablishedServer(c *mproxy.ConnContext) {
+	if s == nil || s.t == nil || c == nil || c.ClientConn == nil || c.ServerConn == nil {
+		return
+	}
+	v, ok := s.t.routes.Load(c.ClientConn.Id)
+	if !ok {
+		return
+	}
+	route := v.(*upstreamRoute)
+	if !route.verifyTargetTLS {
+		return
+	}
+	fail := func(err error) {
+		route.setTLSVerificationError(err)
+		if c.ServerConn.Conn != nil {
+			_ = c.ServerConn.Conn.Close()
+		}
+		if route.reportTLSFailure != nil {
+			route.reportTLSFailure(err)
+		}
+	}
+	state := c.ServerConn.TlsState()
+	if state == nil || len(state.PeerCertificates) == 0 {
+		fail(errors.New("target fingerprint: origin TLS peer sent no certificate"))
+		return
+	}
+	intermediates := x509.NewCertPool()
+	for _, cert := range state.PeerCertificates[1:] {
+		intermediates.AddCert(cert)
+	}
+	opts := x509.VerifyOptions{
+		DNSName:       hostOnly(c.ServerConn.Address),
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	var err error
+	if s.t.verifyFingerprintTLS != nil {
+		err = s.t.verifyFingerprintTLS(state.PeerCertificates[0], opts)
+	} else {
+		_, err = state.PeerCertificates[0].Verify(opts)
+	}
+	if err != nil {
+		fail(fmt.Errorf("target fingerprint: origin TLS verification failed: %w", err))
+	}
 }
 
 // maybePassthrough marks a host to be tunneled transparently on the next

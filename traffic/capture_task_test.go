@@ -6,13 +6,13 @@ import (
 	"testing"
 )
 
-func TestPinUpstreamForTaskAttributesPinnedRoute(t *testing.T) {
+func TestPinUpstreamTaskAttributesPinnedRoute(t *testing.T) {
 	tr := &Traffic{}
 	tr.pinLegOnce.Do(func() { tr.pinLegAddr = "127.0.0.1:1" })
 	local := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 43189}
 	tr.conns.Store(connKey(local.String()), "connection-id")
 
-	release, err := tr.PinUpstreamForTask(context.Background(), local, "42",
+	release, err := tr.PinUpstream(context.Background(), local, "42",
 		func(context.Context, string, string, DialFunc) (net.Conn, error) { return nil, nil })
 	if err != nil {
 		t.Fatal(err)

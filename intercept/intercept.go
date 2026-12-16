@@ -106,10 +106,10 @@ const DefaultTargetWaitBound = 300 * time.Second
 // WaitBound caps the wait for a human decision; 0 means never wait.
 // Interceptor is the one that owns the gate of this session, so that code
 // holding only a context (an HTTP redirect callback) can reach it.
-// Turbo reports the Turbo mode of the task and is read live, like Enabled; nil
-// means off. It is separate from Enabled: with Turbo on the gate still checks
-// every call, and only the wait for an operator is replaced by an automatic
-// acceptance (see turboAccept). A conversation scope has no Turbo mode.
+// Turbo reports the Turbo mode of the task or conversation and is read live,
+// like Enabled; nil means off. It is separate from Enabled: with Turbo on the
+// gate still checks every call, and only the wait for an operator is replaced
+// by an automatic acceptance (see turboAccept).
 type TargetScope struct {
 	TaskID         string
 	ConversationID int64
