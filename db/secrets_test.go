@@ -294,6 +294,20 @@ func TestSecretsBackfillLegacyAndKeyChecks(t *testing.T) {
 		t.Fatalf("secret key file mode=%v want 0600", fi.Mode().Perm())
 	}
 
+	// An owner-only key file (0400, like a read-only mount) is accepted as-is:
+	// chmod would fail on such a mount, so it must not be attempted.
+	if err := os.Chmod(keyPath, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.InitSecrets(dir); err != nil {
+		t.Fatalf("a 0400 key file must load without chmod: %v", err)
+	}
+	if fi, err := os.Stat(keyPath); err != nil {
+		t.Fatal(err)
+	} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o400 {
+		t.Fatalf("secret key file mode=%v; a 0400 key must be left as-is", fi.Mode().Perm())
+	}
+
 	// A column holding values from two keys (an interrupted rotation) fails at
 	// startup even when the first row still opens with the current key.
 	t.Setenv(secretKeyEnv, base64.StdEncoding.EncodeToString(testSecretKey))

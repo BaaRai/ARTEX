@@ -164,6 +164,35 @@ func TestLoadOrCreateJWTKeyTightensExistingFile(t *testing.T) {
 	assertKeyFileMode(t, path)
 }
 
+func TestLoadOrCreateJWTKeyAcceptsOwnerOnlyFile(t *testing.T) {
+	keyDir, dataDir, _ := jwtKeyDirs(t)
+	if err := os.MkdirAll(keyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(keyDir, jwtKeyFilename)
+	current := "current-key-0123456789abcdefghijk"
+	if err := os.WriteFile(path, []byte(current), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	// The umask may already have tightened the file; force the owner-only mode
+	// a read-only secret mount would hand us.
+	if err := os.Chmod(path, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	key, err := loadOrCreateJWTKey(keyDir, dataDir)
+	if err != nil {
+		t.Fatalf("an owner-only key file must load without chmod: %v", err)
+	}
+	if string(key) != current {
+		t.Fatalf("key=%q want the existing %q", key, current)
+	}
+	if fi, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o400 {
+		t.Fatalf("mode=%v; a 0400 key must be left as-is, not chmodded", fi.Mode().Perm())
+	}
+}
+
 func TestLoadOrCreateJWTKeyNeverOverwrites(t *testing.T) {
 	keyDir, dataDir, baseDir := jwtKeyDirs(t)
 	if err := os.MkdirAll(keyDir, 0o700); err != nil {
