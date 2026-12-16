@@ -164,6 +164,110 @@ func TestRotateDialFailure(t *testing.T) {
 	}
 }
 
+// fakeControlInfo runs a control port that answers cookie auth plus one
+// GETINFO status/bootstrap-phase with the given reply line.
+func fakeControlInfo(t *testing.T, cookie, phaseReply string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				line, _ := r.ReadString('\n')
+				if !strings.HasPrefix(strings.TrimSpace(line), "AUTHENTICATE ") {
+					c.Write([]byte("514 Authentication required.\r\n"))
+					return
+				}
+				got := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "AUTHENTICATE "))
+				if got != hex.EncodeToString([]byte(cookie)) {
+					c.Write([]byte("515 Authentication failed: Wrong length on authentication cookie.\r\n"))
+					return
+				}
+				c.Write([]byte("250 OK\r\n"))
+				r.ReadString('\n') // GETINFO status/bootstrap-phase
+				c.Write([]byte(phaseReply + "\r\n"))
+				io.Copy(io.Discard, c)
+			}(conn)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func TestBootstrapCompleteAt100(t *testing.T) {
+	// The exact reply line dperson/torproxy's tor sends once bootstrapped.
+	addr := fakeControlInfo(t, "c", `250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY="Done"`)
+	ok, err := (&Rotator{CookiePath: writeCookie(t, "c")}).BootstrapComplete(context.Background(), addr)
+	if err != nil {
+		t.Fatalf("BootstrapComplete: %v", err)
+	}
+	if !ok {
+		t.Fatal("want bootstrap complete")
+	}
+}
+
+func TestBootstrapCompletePartial(t *testing.T) {
+	addr := fakeControlInfo(t, "c", "250-status/bootstrap-phase=BOOTSTRAP PHASE DIRECTORY; PROGRESS=62; SUMMARY=Fetching server descriptors")
+	ok, err := (&Rotator{CookiePath: writeCookie(t, "c")}).BootstrapComplete(context.Background(), addr)
+	if err != nil {
+		t.Fatalf("BootstrapComplete: %v", err)
+	}
+	if ok {
+		t.Fatal("want not complete at PROGRESS=62")
+	}
+}
+
+func TestBootstrapCompleteBadCookie(t *testing.T) {
+	addr := fakeControlInfo(t, "expected", "250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY=\"Done\"")
+	_, err := (&Rotator{CookiePath: writeCookie(t, "wrong")}).BootstrapComplete(context.Background(), addr)
+	if err == nil {
+		t.Fatal("want auth error")
+	}
+}
+
+func TestBootstrapCompleteMissingCookieFile(t *testing.T) {
+	addr := fakeControlInfo(t, "c", "250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY=\"Done\"")
+	_, err := (&Rotator{CookiePath: filepath.Join(t.TempDir(), "nope")}).BootstrapComplete(context.Background(), addr)
+	if err == nil {
+		t.Fatal("want error for missing cookie file")
+	}
+}
+
+func TestBootstrapCompleteDialFailure(t *testing.T) {
+	_, err := (&Rotator{CookiePath: writeCookie(t, "c")}).BootstrapComplete(context.Background(), "127.0.0.1:1")
+	if err == nil {
+		t.Fatal("want dial error")
+	}
+}
+
+func TestBootstrapProgressParsing(t *testing.T) {
+	cases := []struct {
+		in     string
+		wantN  int
+		wantOK bool
+	}{
+		{`250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY="Done"`, 100, true},
+		{"250-status/bootstrap-phase=BOOTSTRAP PHASE FINAL; PROGRESS=100; SUMMARY=Done", 100, true},
+		{"250-status/bootstrap-phase=BOOTSTRAP PHASE DIRECTORY; PROGRESS=62; SUMMARY=...", 62, true},
+		{"250-status/bootstrap-phase=...", 0, false},
+		{"511 Unrecognized command", 0, false},
+	}
+	for _, c := range cases {
+		n, ok := bootstrapProgress(c.in)
+		if n != c.wantN || ok != c.wantOK {
+			t.Errorf("bootstrapProgress(%q) = %d,%v; want %d,%v", c.in, n, ok, c.wantN, c.wantOK)
+		}
+	}
+}
+
 func TestHookNoopWithoutRegistration(t *testing.T) {
 	SetHook(nil)
 	if err := Hook(context.Background()); err != nil {

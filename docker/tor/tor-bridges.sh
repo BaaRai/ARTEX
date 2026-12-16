@@ -9,9 +9,13 @@
 # ARTEX_TOR_BRIDGES: linhas obfs4 separadas por ';', ex.:
 #   obfs4 1.2.3.4:443 FINGERPRINT cert=xxxx iat-mode=0;obfs4 5.6.7.8:9001 ...
 # Vazio ou ausente = conexão direta (comportamento do dperson/torproxy puro).
+#
+# Variáveis de teste (ver test-tor-bridges.sh):
+#   ARTEX_TOR_TORRC          usa outro arquivo torrc (default /etc/tor/torrc)
+#   ARTEX_TOR_BRIDGES_DRYRUN=1  só reescreve o torrc, não executa o tor
 set -u
 
-torrc=/etc/tor/torrc
+torrc="${ARTEX_TOR_TORRC:-/etc/tor/torrc}"
 
 # Limpa configurações anteriores sempre (o container pode recriar com ou sem
 # a env; sem isto, bridges de uma execução anterior sobrevivem num restart).
@@ -31,6 +35,11 @@ if [[ -n "${ARTEX_TOR_BRIDGES:-}" ]]; then
     echo "[tor-bridges] $(grep -c '^Bridge ' "$torrc") bridge(s) obfs4 configurada(s)"
 else
     echo "[tor-bridges] ARTEX_TOR_BRIDGES vazio — conexão direta (sem bridges)"
+fi
+
+# Modo de teste (ver test-tor-bridges.sh): reescreve o torrc e para.
+if [[ "${ARTEX_TOR_BRIDGES_DRYRUN:-}" == "1" ]]; then
+    exit 0
 fi
 
 exec /usr/bin/tor

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -147,6 +148,68 @@ func (r *Rotator) Rotate(ctx context.Context, addr string) error {
 	// 250 on NEWNYM is the guarantee; the bootstrap wait is best-effort.
 	c.waitForBootstrap(ctx)
 	return nil
+}
+
+// BootstrapComplete reports whether tor finished bootstrapping, by reading
+// status/bootstrap-phase on the control port. It authenticates with the same
+// cookie Rotate uses. The Docker healthcheck (cmd/tor-healthcheck) turns the
+// boolean into an exit code — stronger than checking that the SOCKS port is
+// open, which passes the moment tor binds 9050, long before circuits exist.
+func (r *Rotator) BootstrapComplete(ctx context.Context, addr string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	raw, err := net.DialTimeout("tcp", addr, defaultDialTimeout)
+	if err != nil {
+		return false, fmt.Errorf("tor control dial %s: %w", addr, err)
+	}
+	c := &ctlConn{Conn: raw, r: bufio.NewReader(raw)}
+	defer c.Close()
+
+	cookie, err := os.ReadFile(r.cookiePathOrDefault())
+	if err != nil {
+		return false, fmt.Errorf("read tor control cookie: %w", err)
+	}
+	if err := c.authenticate(ctx, hex.EncodeToString(cookie)); err != nil {
+		return false, err
+	}
+	// tor answers with a single status line; the phase text varies between
+	// builds ("BOOTSTRAP PHASE FINAL; PROGRESS=100; ..." vs the shorter
+	// "NOTICE BOOTSTRAP PROGRESS=100 TAG=done ..." seen on dperson/torproxy),
+	// so only the PROGRESS=<n> field is parsed.
+	c.send("GETINFO status/bootstrap-phase")
+	reply, err := c.readReply(ctx)
+	if err != nil {
+		return false, fmt.Errorf("tor control GETINFO status/bootstrap-phase: %w", err)
+	}
+	if !strings.HasPrefix(reply, "250") {
+		return false, fmt.Errorf("tor control GETINFO status/bootstrap-phase: %s", reply)
+	}
+	progress, ok := bootstrapProgress(reply)
+	if !ok {
+		return false, fmt.Errorf("tor control bootstrap-phase: no PROGRESS field in %q", reply)
+	}
+	return progress >= 100, nil
+}
+
+// bootstrapProgress extracts the PROGRESS=<n> field from a bootstrap-phase
+// status line ("250-status/bootstrap-phase=... PROGRESS=100 TAG=done ...").
+func bootstrapProgress(reply string) (int, bool) {
+	const key = "PROGRESS="
+	i := strings.Index(reply, key)
+	if i < 0 {
+		return 0, false
+	}
+	rest := reply[i+len(key):]
+	// The field ends at a space or semicolon depending on the tor build.
+	if j := strings.IndexAny(rest, "; "); j >= 0 {
+		rest = rest[:j]
+	}
+	n, err := strconv.Atoi(rest)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 func (r *Rotator) waitSlot(ctx context.Context) error {
