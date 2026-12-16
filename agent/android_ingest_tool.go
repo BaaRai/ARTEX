@@ -293,6 +293,9 @@ type androidSurfaceIngestMeta struct {
 	ExportedComponents   int    `json:"exported_components"`
 	FrontierCandidates   int    `json:"frontier_candidates"`
 	EndpointsInScope     int    `json:"endpoints_in_scope,omitempty"`
+	EndpointsSynced      bool   `json:"endpoints_synced,omitempty"`
+	EndpointsTruncated   bool   `json:"endpoints_truncated,omitempty"`
+	EndpointsOversized   int    `json:"endpoints_oversized,omitempty"`
 	HostsInScope         int    `json:"hosts_in_scope"`
 	HostsThirdPartyIntel int    `json:"hosts_third_party_intel"`
 	HostsOutOfScopeIntel int    `json:"hosts_out_of_scope_intel"`
@@ -327,6 +330,9 @@ func priorAndroidIngestBetter(candidate, current androidSurfaceIngestMeta, wante
 	}
 	if candSeeded != curSeeded {
 		return candSeeded
+	}
+	if candidate.EndpointsSynced != current.EndpointsSynced {
+		return candidate.EndpointsSynced
 	}
 	return candidate.FrontierCandidates > current.FrontierCandidates
 }
@@ -374,8 +380,13 @@ func matchPriorAndroidSurfaceIngest(nodes []*db.Node, pkg, apkSHA, actor, wanted
 	return best, found
 }
 
-func shouldShortCircuitAndroidIngest(prior androidSurfaceIngestMeta, matched, coverageMode, declared bool, candidateCells int, candidateHash string, candidatesCapped bool) bool {
+func shouldShortCircuitAndroidIngest(prior androidSurfaceIngestMeta, matched, coverageMode, declared bool, candidateCells int, candidateHash string, candidatesCapped, hasInScopeEndpoints bool) bool {
 	if !matched {
+		return false
+	}
+	if hasInScopeEndpoints && !prior.EndpointsSynced {
+		// Older pre-endpoint ingest facts or runs that hit partial insert_assets
+		// errors must reconcile endpoint registration before short-circuiting.
 		return false
 	}
 	if coverageMode && declared && candidateCells > 0 {
@@ -393,6 +404,60 @@ func shouldShortCircuitAndroidIngest(prior androidSurfaceIngestMeta, matched, co
 		return prior.FrontierCandidates >= candidateCells
 	}
 	return true
+}
+
+// collectAndroidEndpointAssets extracts normalized in-scope, non-third-party
+// embedded http(s) URLs into endpoint asset items (capped at
+// androidIngestMaxEndpoints). IP-literal URLs populate ServiceIP so IP/CIDR
+// scope rules match the stored endpoint row for frontier seeding.
+func collectAndroidEndpointAssets(urls []string, thirdPartyHosts map[string]bool, hostInScope map[string]bool, checkScope func(host string) (bool, error)) (items []assetInputItem, total int, oversized int, err error) {
+	endpointHosts := map[string]string{}
+	for _, raw := range urls {
+		endpoint, host, ok := androidEndpointURL(raw)
+		if !ok {
+			continue
+		}
+		if thirdPartyHosts[host] || android.IsThirdPartySDKHost(host) {
+			continue
+		}
+		inScope, seen := hostInScope[host]
+		if !seen {
+			inScope, err = checkScope(host)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			hostInScope[host] = inScope
+		}
+		if !inScope {
+			continue
+		}
+		endpointHosts[endpoint] = host
+	}
+	endpointURLs := make([]string, 0, len(endpointHosts))
+	for endpoint := range endpointHosts {
+		endpointURLs = append(endpointURLs, endpoint)
+	}
+	sort.Strings(endpointURLs)
+	total = len(endpointURLs)
+	if len(endpointURLs) > androidIngestMaxEndpoints {
+		endpointURLs = endpointURLs[:androidIngestMaxEndpoints]
+	}
+	items = make([]assetInputItem, 0, len(endpointURLs))
+	for _, endpoint := range endpointURLs {
+		if utf8.RuneCountInString(endpoint) > db.MaxCoverageSurface {
+			oversized++
+		}
+		item := assetInputItem{
+			Type:   "endpoint",
+			URL:    endpoint,
+			Method: androidStaticEndpointMethod,
+		}
+		if host := endpointHosts[endpoint]; net.ParseIP(host) != nil {
+			item.ServiceIP = host
+		}
+		items = append(items, item)
+	}
+	return items, total, oversized, nil
 }
 
 func (t *ToolSet) findPriorAndroidSurfaceIngest(pkg, apkSHA, actor, wantedHash string) (androidSurfaceIngestMeta, bool, error) {
@@ -526,8 +591,33 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	}
 	coverageMode := mode == db.TaskModeCoverage
 
+	thirdPartyHostMap := map[string]bool{}
+	for _, h := range surf.Hosts {
+		if !h.ThirdParty {
+			continue
+		}
+		if norm := scanHost(h.Host); norm != "" {
+			thirdPartyHostMap[norm] = true
+		}
+	}
+	hostInScope := map[string]bool{}
+	endpointAssets, endpointsTotal, endpointsOversized, err := collectAndroidEndpointAssets(
+		surf.URLs,
+		thirdPartyHostMap,
+		hostInScope,
+		func(host string) (bool, error) {
+			return t.as.HostInDeclaredScope(t.taskID, host)
+		},
+	)
+	if err != nil {
+		return actool.Errorf("host scope check: " + err.Error()), nil
+	}
+	endpointsInScope := len(endpointAssets)
+	endpointsTruncated := endpointsTotal > endpointsInScope
+	endpointsOmitted := endpointsTruncated || endpointsOversized > 0
+
 	prior, matched, findErr := t.findPriorAndroidSurfaceIngest(pkg, apkSHA, actor, candidateHash)
-	if findErr == nil && shouldShortCircuitAndroidIngest(prior, matched, coverageMode, declared, len(candidateCells), candidateHash, candidateCellsCapped) {
+	if findErr == nil && shouldShortCircuitAndroidIngest(prior, matched, coverageMode, declared, len(candidateCells), candidateHash, candidateCellsCapped, endpointsInScope > 0) {
 		out := map[string]any{
 			"package":                  pkg,
 			"app_asset_id":             prior.AppAssetID,
@@ -547,6 +637,12 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 			"intel_facts_written":      0,
 			"intel_facts_existing":     prior.HostsThirdPartyIntel + prior.HostsOutOfScopeIntel + 1,
 		}
+		if endpointsTruncated || prior.EndpointsTruncated {
+			out["endpoints_truncated"] = true
+		}
+		if oversized := max(endpointsOversized, prior.EndpointsOversized); oversized > 0 {
+			out["endpoints_oversized"] = oversized
+		}
 		if len(candidateCells) > 0 {
 			switch {
 			case !coverageMode:
@@ -558,64 +654,133 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		return jsonResult(out)
 	}
 	// If the APK was already ingested under an older frontier schema (e.g.
-	// pre-upgrade fact with fewer candidate cells or missing frontier_hash),
-	// reconcile only the missing frontier/ledger rows while preserving all
-	// existing verdicts, assets, and host intel facts. Cells from an older
-	// generator that are no longer candidates are left for operator waiver
-	// rather than deleted here, so recorded verdicts are never discarded.
-	if findErr == nil && matched && coverageMode && declared && len(candidateCells) > 0 &&
-		prior.AppAssetID > 0 && prior.FrontierSeeded != nil && *prior.FrontierSeeded {
-		cells := candidateCells
-		for i := range cells {
-			cells[i].AssetID = prior.AppAssetID
-		}
-		evidence := "android_surface.json sha256=" + apkSHA
-		frontierAdded, ledgerAdded, frontierCapped, err := t.as.IngestAndroidSurfaceCells(t.taskID, pkg, cells, evidence, candidateCellsCapped)
+	// pre-upgrade fact with fewer candidate cells or missing frontier_hash) or
+	// still has unsynced static endpoints (pre-endpoint fact or partial
+	// insert_assets failure), reconcile only the missing frontier/ledger rows
+	// and endpoint assets while preserving all existing verdicts, app/host
+	// assets, and host intel facts. Cells from an older generator that are no
+	// longer candidates are left for operator waiver rather than deleted here,
+	// so recorded verdicts are never discarded.
+	priorFrontierSeeded := prior.FrontierSeeded != nil && *prior.FrontierSeeded
+	frontierNeedsReconcile := coverageMode && declared && len(candidateCells) > 0 && priorFrontierSeeded &&
+		(candidateCellsCapped || (candidateHash != "" && prior.FrontierHash != candidateHash) || (candidateHash == "" && prior.FrontierCandidates < len(candidateCells)))
+	endpointsNeedSync := endpointsInScope > 0 && !prior.EndpointsSynced
+	if findErr == nil && matched && prior.AppAssetID > 0 && (frontierNeedsReconcile || endpointsNeedSync) &&
+		(!coverageMode || !declared || len(candidateCells) == 0 || priorFrontierSeeded) {
 		out := map[string]any{
 			"package":                  pkg,
 			"app_asset_id":             prior.AppAssetID,
 			"already_ingested":         false,
 			"exported_components":      exportedComponents,
-			"frontier_candidates":      len(cells),
+			"frontier_candidates":      len(candidateCells),
 			"app_in_declared_scope":    declared,
 			"coverage_mode":            coverageMode,
 			"assets_written":           0,
 			"hosts_in_scope":           prior.HostsInScope,
-			"endpoints_in_scope":       prior.EndpointsInScope,
+			"endpoints_in_scope":       endpointsInScope,
 			"hosts_third_party_intel":  prior.HostsThirdPartyIntel,
 			"hosts_out_of_scope_intel": prior.HostsOutOfScopeIntel,
 		}
-		frontierSeeded := false
-		if errors.Is(err, db.ErrAndroidAppNotInDeclaredScope) {
-			out["app_in_declared_scope"] = false
-			out["frontier_skipped"] = "app package is not in the task's declared scope; add an app scope entry for " + pkg
-		} else if err != nil {
-			return actool.Errorf("ingest android frontier: " + err.Error()), nil
-		} else {
-			frontierSeeded = true
+		if endpointsTruncated {
+			out["endpoints_truncated"] = true
 		}
-		if frontierSeeded && candidateCellsCapped {
-			frontierCapped = true
+		if endpointsOversized > 0 {
+			out["endpoints_oversized"] = endpointsOversized
+		}
+		frontierAdded, ledgerAdded, frontierCapped := 0, 0, false
+		frontierSeeded := priorFrontierSeeded
+		if frontierNeedsReconcile {
+			cells := candidateCells
+			for i := range cells {
+				cells[i].AssetID = prior.AppAssetID
+			}
+			evidence := "android_surface.json sha256=" + apkSHA
+			frontierAdded, ledgerAdded, frontierCapped, err = t.as.IngestAndroidSurfaceCells(t.taskID, pkg, cells, evidence, candidateCellsCapped)
+			if errors.Is(err, db.ErrAndroidAppNotInDeclaredScope) {
+				frontierSeeded = false
+				out["app_in_declared_scope"] = false
+				out["frontier_skipped"] = "app package is not in the task's declared scope; add an app scope entry for " + pkg
+			} else if err != nil {
+				return actool.Errorf("ingest android frontier: " + err.Error()), nil
+			} else {
+				frontierSeeded = true
+			}
+			if frontierSeeded && candidateCellsCapped {
+				frontierCapped = true
+			}
+		} else if len(candidateCells) > 0 {
+			switch {
+			case !coverageMode:
+				out["frontier_skipped"] = "task is not in coverage mode"
+			case !declared:
+				out["frontier_skipped"] = "app package is not in the task's declared scope; add an app scope entry for " + pkg
+			}
 		}
 		out["frontier_cells_added"] = frontierAdded
 		out["ledger_entries_added"] = ledgerAdded
 		out["frontier_capped"] = frontierCapped
-		factHash := androidFrontierHashForFact(frontierSeeded, frontierCapped, candidateHash)
-		if factHash != "" {
+
+		assetErrCount := 0
+		if endpointsNeedSync {
+			rawAssets, _ := json.Marshal(map[string]any{"assets": endpointAssets})
+			r, callErr := t.insertAssets().Call(ctx, rawAssets, nil)
+			if callErr != nil || r.IsError {
+				return r, callErr
+			}
+			var res struct {
+				Results []json.RawMessage `json:"results"`
+				Errors  []struct {
+					Error string `json:"error"`
+				} `json:"errors"`
+			}
+			_ = json.Unmarshal([]byte(r.Flatten()), &res)
+			out["assets_written"] = len(res.Results)
+			assetErrCount = len(res.Errors)
+			if assetErrCount > 0 {
+				var errs []string
+				for _, e := range res.Errors[:min(assetErrCount, scanNotableMax)] {
+					errs = append(errs, e.Error)
+				}
+				out["asset_errors"] = map[string]any{"count": assetErrCount, "first": errs}
+			}
+		}
+		if coverageMode && endpointsOmitted {
+			if err := t.as.MarkCoverageCandidatesOmitted(t.taskID); err != nil {
+				return actool.Errorf("mark coverage candidates omitted: " + err.Error()), nil
+			}
+		}
+
+		endpointsSynced := prior.EndpointsSynced || (endpointsNeedSync && assetErrCount == 0) || endpointsInScope == 0
+		factHash := prior.FrontierHash
+		if frontierNeedsReconcile {
+			factHash = androidFrontierHashForFact(frontierSeeded, frontierCapped, candidateHash)
+		}
+		shouldRecordReconcileFact := (frontierNeedsReconcile && factHash != "") || (endpointsNeedSync && endpointsSynced)
+		if shouldRecordReconcileFact {
+			reconcileDetail := map[string]any{
+				"package": pkg, "apk_sha256": apkSHA, "actor": actor,
+				"app_asset_id": prior.AppAssetID, "frontier_seeded": frontierSeeded,
+				"exported_components": exportedComponents,
+				"frontier_candidates": len(candidateCells),
+				"hosts_in_scope":      prior.HostsInScope, "endpoints_in_scope": endpointsInScope,
+				"endpoints_synced":         endpointsSynced,
+				"hosts_third_party_intel":  prior.HostsThirdPartyIntel,
+				"hosts_out_of_scope_intel": prior.HostsOutOfScopeIntel,
+			}
+			if factHash != "" {
+				reconcileDetail["frontier_hash"] = factHash
+			}
+			if endpointsTruncated {
+				reconcileDetail["endpoints_truncated"] = true
+			}
+			if endpointsOversized > 0 {
+				reconcileDetail["endpoints_oversized"] = endpointsOversized
+			}
 			reconcileFact := []factItem{{
 				Summary: fmt.Sprintf("%s %d exported components, %d frontier candidates, %d hosts classified",
-					androidSurfaceIngestSummaryPrefix, exportedComponents, len(cells),
+					androidSurfaceIngestSummaryPrefix, exportedComponents, len(candidateCells),
 					prior.HostsInScope+prior.HostsThirdPartyIntel+prior.HostsOutOfScopeIntel),
-				Detail: androidQuotedJSON(map[string]any{
-					"package": pkg, "apk_sha256": apkSHA, "actor": actor,
-					"app_asset_id": prior.AppAssetID, "frontier_seeded": true,
-					"frontier_hash":       factHash,
-					"exported_components": exportedComponents,
-					"frontier_candidates": len(cells),
-					"hosts_in_scope":      prior.HostsInScope, "endpoints_in_scope": prior.EndpointsInScope,
-					"hosts_third_party_intel":  prior.HostsThirdPartyIntel,
-					"hosts_out_of_scope_intel": prior.HostsOutOfScopeIntel,
-				}),
+				Detail: androidQuotedJSON(reconcileDetail),
 				Source: factSourceToolOutput,
 			}}
 			written, existing, factErrs, err := t.recordScanFacts(reconcileFact)
@@ -705,7 +870,6 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	var assets []assetInputItem
 	var facts []factItem
 	inScopeHosts, thirdPartyHosts, outOfScopeHosts := 0, 0, 0
-	hostInScope := map[string]bool{}
 	for _, h := range hosts {
 		detail := androidQuotedJSON(map[string]any{
 			"package": pkg, "host": h.host, "third_party": h.thirdParty, "sources": h.sources,
@@ -719,11 +883,14 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 			})
 			continue
 		}
-		inScope, err := t.as.HostInDeclaredScope(t.taskID, h.host)
-		if err != nil {
-			return actool.Errorf("host scope check: " + err.Error()), nil
+		inScope, seen := hostInScope[h.host]
+		if !seen {
+			inScope, err = t.as.HostInDeclaredScope(t.taskID, h.host)
+			if err != nil {
+				return actool.Errorf("host scope check: " + err.Error()), nil
+			}
+			hostInScope[h.host] = inScope
 		}
-		hostInScope[h.host] = inScope
 		if !inScope {
 			outOfScopeHosts++
 			facts = append(facts, factItem{
@@ -744,42 +911,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	// Embedded http(s) URLs become endpoint assets on in-scope, non-third-party
 	// backends. That makes the backend API part of the tested surface instead of
 	// leaving the host as intel only.
-	endpointSet := map[string]struct{}{}
-	for _, raw := range surf.URLs {
-		endpoint, host, ok := androidEndpointURL(raw)
-		if !ok {
-			continue
-		}
-		if info := hostMap[host]; info != nil && info.thirdParty {
-			continue
-		}
-		inScope, seen := hostInScope[host]
-		if !seen {
-			scope, scopeErr := t.as.HostInDeclaredScope(t.taskID, host)
-			if scopeErr != nil {
-				return actool.Errorf("host scope check: " + scopeErr.Error()), nil
-			}
-			inScope = scope
-			hostInScope[host] = inScope
-		}
-		if !inScope {
-			continue
-		}
-		endpointSet[endpoint] = struct{}{}
-	}
-	endpointURLs := make([]string, 0, len(endpointSet))
-	for endpoint := range endpointSet {
-		endpointURLs = append(endpointURLs, endpoint)
-	}
-	sort.Strings(endpointURLs)
-	endpointsTotal := len(endpointURLs)
-	if len(endpointURLs) > androidIngestMaxEndpoints {
-		endpointURLs = endpointURLs[:androidIngestMaxEndpoints]
-	}
-	endpointsInScope := len(endpointURLs)
-	for _, endpoint := range endpointURLs {
-		assets = append(assets, assetInputItem{Type: "endpoint", URL: endpoint, Method: androidStaticEndpointMethod})
-	}
+	assets = append(assets, endpointAssets...)
 
 	cells := candidateCells
 	for i := range cells {
@@ -799,8 +931,11 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		"hosts_third_party_intel":  thirdPartyHosts,
 		"hosts_out_of_scope_intel": outOfScopeHosts,
 	}
-	if endpointsTotal > endpointsInScope {
+	if endpointsTruncated {
 		out["endpoints_truncated"] = true
+	}
+	if endpointsOversized > 0 {
+		out["endpoints_oversized"] = endpointsOversized
 	}
 	frontierAdded, ledgerAdded, frontierCapped, frontierSeeded := 0, 0, false, false
 	switch {
@@ -830,6 +965,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	out["ledger_entries_added"] = ledgerAdded
 	out["frontier_capped"] = frontierCapped
 
+	assetErrCount := 0
 	if len(assets) > 0 {
 		rawAssets, _ := json.Marshal(map[string]any{"assets": assets})
 		r, err := t.insertAssets().Call(ctx, rawAssets, nil)
@@ -844,22 +980,36 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		}
 		_ = json.Unmarshal([]byte(r.Flatten()), &res)
 		out["assets_written"] = len(res.Results)
-		if len(res.Errors) > 0 {
+		assetErrCount = len(res.Errors)
+		if assetErrCount > 0 {
 			var errs []string
-			for _, e := range res.Errors[:min(len(res.Errors), scanNotableMax)] {
+			for _, e := range res.Errors[:min(assetErrCount, scanNotableMax)] {
 				errs = append(errs, e.Error)
 			}
-			out["asset_errors"] = map[string]any{"count": len(res.Errors), "first": errs}
+			out["asset_errors"] = map[string]any{"count": assetErrCount, "first": errs}
 		}
 	}
+	if coverageMode && endpointsOmitted {
+		if err := t.as.MarkCoverageCandidatesOmitted(t.taskID); err != nil {
+			return actool.Errorf("mark coverage candidates omitted: " + err.Error()), nil
+		}
+	}
+	endpointsSynced := assetErrCount == 0
 	factDetail := map[string]any{
 		"package": pkg, "apk_sha256": apkSHA, "actor": actor,
 		"app_asset_id": appAssetID, "frontier_seeded": frontierSeeded,
 		"exported_components": exportedComponents,
 		"frontier_candidates": len(cells),
 		"hosts_in_scope":      inScopeHosts, "endpoints_in_scope": endpointsInScope,
+		"endpoints_synced":         endpointsSynced,
 		"hosts_third_party_intel":  thirdPartyHosts,
 		"hosts_out_of_scope_intel": outOfScopeHosts,
+	}
+	if endpointsTruncated {
+		factDetail["endpoints_truncated"] = true
+	}
+	if endpointsOversized > 0 {
+		factDetail["endpoints_oversized"] = endpointsOversized
 	}
 	if factHash := androidFrontierHashForFact(frontierSeeded, frontierCapped, candidateHash); factHash != "" {
 		factDetail["frontier_hash"] = factHash

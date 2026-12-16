@@ -144,8 +144,10 @@ resource shrinker keeps its manifest facts but loses `provider_paths` and
    `exported` flag are especially worth checking on Android 12+ builds.
    Backend API cells require traffic or replay evidence; every new in-scope
    endpoint seen in app traffic must be registered with `insert_assets`
-   (`type: "endpoint"`, `url`, `method`) so its risk cells appear, then closed
-   with `record_coverage` after the matching API test.
+   (`type: "endpoint"`, `url` with userinfo, query string and fragment stripped,
+   `method`) so its risk cells appear, then closed with `record_coverage` after
+   the matching API test (with a complete `discovery_artifact` for
+   `route_discovery` closures).
 4. Use the `rea` skill (or other available static tools) to decompile the
    classes behind an interesting component; use this JSON to choose what to
    decompile instead of reading the whole APK.

@@ -256,6 +256,12 @@ func TestAndroidSurfaceIngestShortCircuitRules(t *testing.T) {
 	seededNode := makeAndroidIngestFactNode(t, 10, map[string]any{
 		"package": "com.example.lab", "apk_sha256": shaA, "actor": androidExternalActor,
 		"app_asset_id": 42, "frontier_seeded": true, "frontier_hash": hashV2, "frontier_candidates": 11,
+		"endpoints_synced": true,
+		"hosts_in_scope":   1, "hosts_third_party_intel": 2, "hosts_out_of_scope_intel": 1,
+	})
+	unsyncedEndpointsNode := makeAndroidIngestFactNode(t, 13, map[string]any{
+		"package": "com.example.lab", "apk_sha256": shaA, "actor": androidExternalActor,
+		"app_asset_id": 42, "frontier_seeded": true, "frontier_hash": hashV2, "frontier_candidates": 11,
 		"hosts_in_scope": 1, "hosts_third_party_intel": 2, "hosts_out_of_scope_intel": 1,
 	})
 	legacySeededNode := makeAndroidIngestFactNode(t, 9, map[string]any{
@@ -279,21 +285,31 @@ func TestAndroidSurfaceIngestShortCircuitRules(t *testing.T) {
 	if !ok || prior.AppAssetID != 42 || prior.HostsThirdPartyIntel != 2 {
 		t.Fatalf("expected prior match, got ok=%v meta=%+v", ok, prior)
 	}
-	if !shouldShortCircuitAndroidIngest(prior, ok, true, true, 11, hashV2, false) {
-		t.Fatal("expected short-circuit for identical seeded APK with matching frontier_hash")
+	if !shouldShortCircuitAndroidIngest(prior, ok, true, true, 11, hashV2, false, true) {
+		t.Fatal("expected short-circuit for identical seeded APK with matching frontier_hash and synced endpoints")
 	}
-	if shouldShortCircuitAndroidIngest(prior, ok, true, true, 11, hashV2, true) {
+	if shouldShortCircuitAndroidIngest(prior, ok, true, true, 11, hashV2, true, true) {
 		t.Fatal("capped candidate enumeration must not short-circuit")
+	}
+	// Pre-endpoint or failed-endpoint fact with matching frontier_hash must not
+	// short-circuit when in-scope endpoints are present, but still short-circuits
+	// when the APK has no in-scope endpoints.
+	priorUnsynced, ok := matchPriorAndroidSurfaceIngest([]*db.Node{unsyncedEndpointsNode}, "com.example.lab", shaA, androidExternalActor, hashV2)
+	if !ok || shouldShortCircuitAndroidIngest(priorUnsynced, ok, true, true, 11, hashV2, false, true) {
+		t.Fatalf("unsynced endpoints must not short-circuit when in-scope URLs exist: ok=%v meta=%+v", ok, priorUnsynced)
+	}
+	if !shouldShortCircuitAndroidIngest(priorUnsynced, ok, true, true, 11, hashV2, false, false) {
+		t.Fatal("fact with no in-scope URLs should still short-circuit")
 	}
 
 	// 2. Legacy pre-upgrade fact (no frontier_hash) or stale frontier_hash must NOT short-circuit
 	// so newly introduced frontier cells are reconciled.
 	priorLegacy, ok := matchPriorAndroidSurfaceIngest([]*db.Node{legacySeededNode}, "com.example.lab", shaA, androidExternalActor, hashV2)
-	if !ok || shouldShortCircuitAndroidIngest(priorLegacy, ok, true, true, 11, hashV2, false) {
+	if !ok || shouldShortCircuitAndroidIngest(priorLegacy, ok, true, true, 11, hashV2, false, false) {
 		t.Fatalf("legacy pre-upgrade ingest fact must trigger reconciliation, ok=%v meta=%+v", ok, priorLegacy)
 	}
 	priorOldHash, ok := matchPriorAndroidSurfaceIngest([]*db.Node{olderHashNode}, "com.example.lab", shaA, androidExternalActor, hashV2)
-	if !ok || shouldShortCircuitAndroidIngest(priorOldHash, ok, true, true, 11, hashV2, false) {
+	if !ok || shouldShortCircuitAndroidIngest(priorOldHash, ok, true, true, 11, hashV2, false, false) {
 		t.Fatalf("stale frontier_hash must trigger reconciliation, ok=%v meta=%+v", ok, priorOldHash)
 	}
 
@@ -315,19 +331,19 @@ func TestAndroidSurfaceIngestShortCircuitRules(t *testing.T) {
 	if !ok {
 		t.Fatal("expected match on unseeded prior node")
 	}
-	if !shouldShortCircuitAndroidIngest(priorUnseeded, ok, true, false, 11, hashV2, false) {
+	if !shouldShortCircuitAndroidIngest(priorUnseeded, ok, true, false, 11, hashV2, false, false) {
 		t.Fatal("expected short-circuit when app scope is still undeclared")
 	}
-	if !shouldShortCircuitAndroidIngest(priorUnseeded, ok, false, true, 11, hashV2, false) {
+	if !shouldShortCircuitAndroidIngest(priorUnseeded, ok, false, true, 11, hashV2, false, false) {
 		t.Fatal("expected short-circuit in goal mode")
 	}
-	if shouldShortCircuitAndroidIngest(priorUnseeded, ok, true, true, 11, hashV2, false) {
+	if shouldShortCircuitAndroidIngest(priorUnseeded, ok, true, true, 11, hashV2, false, false) {
 		t.Fatal("must not short-circuit when app scope was just added after frontier_skipped")
 	}
 
-	// 6. When legacy, unseeded and reconciled facts all exist, matchPrior prefers the matching reconciled one.
-	priorAll, ok := matchPriorAndroidSurfaceIngest([]*db.Node{unseededNode, legacySeededNode, seededNode}, "com.example.lab", shaA, androidExternalActor, hashV2)
-	if !ok || !shouldShortCircuitAndroidIngest(priorAll, ok, true, true, 11, hashV2, false) {
-		t.Fatalf("expected reconciled fact to win over earlier unseeded/legacy facts: ok=%v meta=%+v", ok, priorAll)
+	// 6. When legacy, unseeded, unsynced and reconciled facts all exist, matchPrior prefers the reconciled synced one.
+	priorAll, ok := matchPriorAndroidSurfaceIngest([]*db.Node{unseededNode, legacySeededNode, unsyncedEndpointsNode, seededNode}, "com.example.lab", shaA, androidExternalActor, hashV2)
+	if !ok || !shouldShortCircuitAndroidIngest(priorAll, ok, true, true, 11, hashV2, false, true) {
+		t.Fatalf("expected reconciled synced fact to win over earlier facts: ok=%v meta=%+v", ok, priorAll)
 	}
 }

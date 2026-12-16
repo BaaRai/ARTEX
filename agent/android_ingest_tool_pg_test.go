@@ -67,6 +67,9 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE (type='subdomain' AND domain='api.example.test') OR (type='endpoint' AND url IN ('https://api.example.test/v1/orders','https://api.example.test/v1/login'))`)
+	})
 	as := d.Assets()
 	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.lab", "authorized APK package"); err != nil {
 		t.Fatal(err)
@@ -478,5 +481,297 @@ SELECT $1, 'prefill:' || g, 'prefill', '', 'v', false, 'untested' FROM generate_
 	second, res := call()
 	if res.IsError || second["already_ingested"] == true || second["frontier_capped"] != true {
 		t.Fatalf("second capped ingest must not short-circuit: %s", res.Flatten())
+	}
+}
+
+func TestIngestAndroidSurfaceSkipsUnlistedThirdPartySDKURLPG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("android sdk url", "third-party SDK URL absent from Hosts stays excluded", db.TaskCreateOptions{
+		TaskMode:        db.TaskModeCoverage,
+		CoverageProfile: "android_apk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.sdkurl", "authorized APK package"); err != nil {
+		t.Fatal(err)
+	}
+	// Even if an operator declares a broad root matching a known third-party SDK
+	// domain and the URL's host was omitted from surf.Hosts (for example due to
+	// host-list capping), URL ingestion still refuses to register it as an asset.
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", "sentry.io", "broad scope edge case"); err != nil {
+		t.Fatal(err)
+	}
+	surf := android.Surface{
+		Schema: android.SchemaVersion,
+		APK:    android.APKInfo{SHA256: "not-a-sha", Size: 100},
+		App:    android.AppInfo{Package: "com.example.sdkurl"},
+		URLs:   []string{"https://o1.ingest.sentry.io/api/1/envelope/"},
+	}
+	dir := t.TempDir()
+	raw, _ := json.Marshal(surf)
+	if err := os.WriteFile(filepath.Join(dir, "android_surface.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tsx := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
+	tsx.SetTaskID(task.ID)
+	tsx.SetAssetStore(as, d.Companies())
+	in, _ := json.Marshal(map[string]string{"path": "android_surface.json"})
+	res, err := tsx.ingestAndroidSurface().Call(context.Background(), in, &actool.ToolContext{WorkingDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("ingest failed: %s", res.Flatten())
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["endpoints_in_scope"] != 0.0 {
+		t.Fatalf("third-party SDK URL counted in scope: %s", res.Flatten())
+	}
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM assets WHERE type='endpoint' AND url LIKE '%sentry.io%'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("third-party SDK URL became an endpoint asset: count=%d", n)
+	}
+}
+
+func TestIngestAndroidSurfaceIPLiteralEndpointReceivesAPICellsPG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("android ip endpoint", "IP-literal URL gets IP column and API cells", db.TaskCreateOptions{
+		TaskMode:        db.TaskModeCoverage,
+		CoverageProfile: "android_apk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE ip='10.20.0.7' OR url='http://10.20.0.7:8080/v1/orders'`)
+	})
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.ipapi", "authorized APK package"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.AddOperatorScope(task.ID, "ip", "10.20.0.0/24", "lab backend CIDR"); err != nil {
+		t.Fatal(err)
+	}
+	surf := android.Surface{
+		Schema: android.SchemaVersion,
+		APK:    android.APKInfo{SHA256: "not-a-sha", Size: 100},
+		App:    android.AppInfo{Package: "com.example.ipapi"},
+		URLs:   []string{"http://10.20.0.7:8080/v1/orders?token=secret"},
+	}
+	dir := t.TempDir()
+	raw, _ := json.Marshal(surf)
+	if err := os.WriteFile(filepath.Join(dir, "android_surface.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tsx := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
+	tsx.SetTaskID(task.ID)
+	tsx.SetAssetStore(as, d.Companies())
+	in, _ := json.Marshal(map[string]string{"path": "android_surface.json"})
+	res, err := tsx.ingestAndroidSurface().Call(context.Background(), in, &actool.ToolContext{WorkingDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("ingest failed: %s", res.Flatten())
+	}
+	var ipCol string
+	if err := d.QueryRow(`SELECT COALESCE(ip::text, '') FROM assets WHERE type='endpoint' AND url='http://10.20.0.7:8080/v1/orders'`).Scan(&ipCol); err != nil {
+		t.Fatal(err)
+	}
+	if ipCol != "10.20.0.7" {
+		t.Fatalf("IP-literal endpoint stored ip=%q, want 10.20.0.7", ipCol)
+	}
+	rep, err := as.CoverageFrontierSummary(task.ID, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epRisks := map[string]bool{}
+	for _, c := range rep.TopUncovered {
+		if c.Surface == "http://10.20.0.7:8080/v1/orders" {
+			epRisks[c.RiskArea] = true
+		}
+	}
+	for _, want := range []string{"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig"} {
+		if !epRisks[want] {
+			t.Fatalf("IP-literal endpoint missing API risk %q: %+v", want, rep.TopUncovered)
+		}
+	}
+}
+
+func TestIngestAndroidSurfaceEndpointTruncationAndOversizedPersistOmissionPG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("android endpoint omission", "truncated or oversized URLs persist coverage_candidates_omitted", db.TaskCreateOptions{
+		TaskMode:        db.TaskModeCoverage,
+		CoverageProfile: "android_apk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootDomain := fmt.Sprintf("omit-%d.test", task.ID)
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM assets WHERE root_domain=$1`, rootDomain) })
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.omit", "authorized APK package"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", rootDomain, "declared root"); err != nil {
+		t.Fatal(err)
+	}
+	urls := make([]string, 0, androidIngestMaxEndpoints+2)
+	urls = append(urls, "https://api."+rootDomain+"/"+strings.Repeat("a", 210))
+	for i := 0; i < androidIngestMaxEndpoints+1; i++ {
+		urls = append(urls, fmt.Sprintf("https://api.%s/v1/ep%03d", rootDomain, i))
+	}
+	surf := android.Surface{
+		Schema: android.SchemaVersion,
+		APK:    android.APKInfo{SHA256: "not-a-sha", Size: 100},
+		App:    android.AppInfo{Package: "com.example.omit"},
+		URLs:   urls,
+	}
+	dir := t.TempDir()
+	raw, _ := json.Marshal(surf)
+	if err := os.WriteFile(filepath.Join(dir, "android_surface.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tsx := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
+	tsx.SetTaskID(task.ID)
+	tsx.SetAssetStore(as, d.Companies())
+	call := func() (map[string]any, actool.Result) {
+		t.Helper()
+		in, _ := json.Marshal(map[string]string{"path": "android_surface.json"})
+		res, err := tsx.ingestAndroidSurface().Call(context.Background(), in, &actool.ToolContext{WorkingDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.Unmarshal([]byte(res.Flatten()), &out)
+		return out, res
+	}
+	first, res := call()
+	if res.IsError || first["endpoints_truncated"] != true || first["endpoints_oversized"] != 1.0 {
+		t.Fatalf("first ingest = %s", res.Flatten())
+	}
+	rep, err := as.CoverageFrontierSummary(task.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.CandidatesOmitted || !rep.Capped {
+		t.Fatalf("expected persisted CandidatesOmitted after endpoint truncation/oversize, got %+v", rep)
+	}
+	second, res := call()
+	if res.IsError || second["already_ingested"] != true || second["endpoints_truncated"] != true || second["endpoints_oversized"] != 1.0 {
+		t.Fatalf("re-ingest lost truncation/oversize signals: %s", res.Flatten())
+	}
+}
+
+func TestIngestAndroidSurfaceReconcilesEndpointsOnPriorMatchingHashPG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("android endpoint reconcile", "reconcile endpoints when prior fact matches frontier_hash without endpoints_synced", db.TaskCreateOptions{
+		TaskMode:        db.TaskModeCoverage,
+		CoverageProfile: "android_apk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootDomain := fmt.Sprintf("reconcile-%d.test", task.ID)
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM assets WHERE root_domain=$1`, rootDomain) })
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.lab", "authorized APK package"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", rootDomain, "declared root"); err != nil {
+		t.Fatal(err)
+	}
+	appAssetID, err := as.UpsertApp(db.UpsertAppReq{Name: "Artex Lab", BundleID: "com.example.lab", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	surf := androidTestSurface()
+	surf.Hosts = []android.HostRef{{Host: "api." + rootDomain, Sources: []string{"classes.dex"}}}
+	surf.URLs = []string{"https://api." + rootDomain + "/v1/orders"}
+	cells, _ := androidSurfaceCells(&surf, "com.example.lab", appAssetID, androidExternalActor)
+	hash := androidFrontierCellsHash(cells)
+	if _, _, _, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "android_surface.json sha256=unknown", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.RecordCoverage(task.ID, db.CoverageEntry{
+		Surface:  "android:com.example.lab",
+		Vector:   "manifest",
+		RiskArea: db.AndroidRiskInsecureConfig,
+		Outcome:  db.OutcomeNoIssueFound,
+		Evidence: "fact#88",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store := d.Exploration(task.ExplorationID)
+	if _, err := store.AddNode(db.KindFact, map[string]any{
+		"summary": androidSurfaceIngestSummaryPrefix + " 2 exported components, 11 frontier candidates, 1 hosts classified",
+		"detail": androidQuotedJSON(map[string]any{
+			"package": "com.example.lab", "apk_sha256": "unknown", "actor": androidExternalActor,
+			"app_asset_id": appAssetID, "frontier_seeded": true, "frontier_hash": hash,
+			"exported_components": 2, "frontier_candidates": len(cells),
+			"hosts_in_scope": 1, "hosts_third_party_intel": 0, "hosts_out_of_scope_intel": 0,
+		}),
+		"source": factSourceToolOutput,
+	}, 0, "confirmed", "worker-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	raw, _ := json.Marshal(surf)
+	if err := os.WriteFile(filepath.Join(dir, "android_surface.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tsx := NewToolSet(store, "worker-2")
+	tsx.SetTaskID(task.ID)
+	tsx.SetAssetStore(as, d.Companies())
+	call := func() (map[string]any, actool.Result) {
+		t.Helper()
+		in, _ := json.Marshal(map[string]string{"path": "android_surface.json"})
+		res, err := tsx.ingestAndroidSurface().Call(context.Background(), in, &actool.ToolContext{WorkingDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		_ = json.Unmarshal([]byte(res.Flatten()), &out)
+		return out, res
+	}
+	// First call must reconcile the missing static endpoint while preserving verified_clean.
+	first, res := call()
+	if res.IsError || first["already_ingested"] != false || first["assets_written"] != 1.0 || first["endpoints_in_scope"] != 1.0 {
+		t.Fatalf("endpoint reconciliation = %s", res.Flatten())
+	}
+	var manifestState string
+	if err := d.QueryRow(`SELECT state FROM coverage_frontier WHERE task_id=$1 AND surface='android:com.example.lab' AND vector='manifest'`, task.ID).Scan(&manifestState); err != nil {
+		t.Fatal(err)
+	}
+	if manifestState != db.FrontierStateVerifiedClean {
+		t.Fatalf("existing verified_clean state was overwritten: %q", manifestState)
+	}
+	var epCellCount int
+	if err := d.QueryRow(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1 AND surface=$2`, task.ID, "https://api."+rootDomain+"/v1/orders").Scan(&epCellCount); err != nil {
+		t.Fatal(err)
+	}
+	if epCellCount != 7 {
+		t.Fatalf("reconciled endpoint cells = %d, want 7", epCellCount)
+	}
+	// Second call now short-circuits cleanly.
+	second, res := call()
+	if res.IsError || second["already_ingested"] != true || second["assets_written"] != 0.0 {
+		t.Fatalf("post-reconcile short-circuit = %s", res.Flatten())
 	}
 }

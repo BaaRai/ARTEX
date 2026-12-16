@@ -444,17 +444,28 @@ does not trust the certificate (condition 1 is not met);
 record the control (section 12) and fall back to replay from the worker.
 
 - Static ingest seeds backend API cells for each in-scope host and embedded URL
-  (the static endpoint method is `UNKNOWN`; confirm the real methods in
-  traffic). For every new in-scope endpoint you see in the app's traffic,
-  register it with `insert_assets` (`type: "endpoint"`, `url`, `method`,
-  `params` when visible) before recording coverage, so its
-  `route_discovery`, `authn_authz`, `idor_bola`, `injection`, `ssrf`,
-  `business_logic` and `misconfig` cells exist.
+  on tasks that carry the API risk classes (the static endpoint method is
+  `UNKNOWN`; confirm the real methods in traffic). Existing `android_apk` tasks
+  created before this update retain their stored risk classes and will not seed
+  API cells unless those API classes are added or a new task is created with the
+  updated profile. For every new in-scope endpoint you see in the app's traffic,
+  register it with `insert_assets` (`type: "endpoint"`, `url` normalized to
+  `scheme://host[:port]/path` with userinfo, query string and fragment stripped
+  so query credentials never reach `assets.url`, `method`, `params` when
+  visible) before recording coverage, so its `route_discovery`, `authn_authz`,
+  `idor_bola`, `injection`, `ssrf`, `business_logic` and `misconfig` cells
+  exist. Note that multiple HTTP methods (`GET`, `POST`, etc.) for the same URL
+  share the URL-based frontier key: test every observed method before closing a
+  cell as `no_issue_found` or `ruled_out`, and record `needs_follow_up` /
+  re-test if a new method is observed after closure.
 - Close those API cells with `record_coverage` using the seeded host or
   endpoint URL as `surface`, the risk area as `risk_area`, empty `vector`, and
   the seeded `actor` (authn/IDOR cells are actor-scoped when the task has test
-  accounts: test `anon` and each account). Cite the exchange id or fact id;
-  third-party SDK hosts and hosts outside declared scope stay intel only.
+  accounts: test `anon` and each account). `route_discovery` cells require a
+  complete `discovery_artifact` to close as `no_issue_found` or `ruled_out`;
+  when discovery is incomplete, record `needs_follow_up` instead. Cite the
+  exchange id or fact id; third-party SDK hosts and hosts outside declared scope
+  stay intel only.
 
 ## 12. Observed controls
 
