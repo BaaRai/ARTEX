@@ -26,6 +26,8 @@ type TemplateRequest = "save" | "delete";
 export type TemplateEditor = {
   selectedID: number | null;
   draft: TemplateDraft;
+  /** True once the ordered goal list changed in this editor session. */
+  goalsDirty: boolean;
 };
 
 export type TaskTemplateManagerState = {
@@ -70,7 +72,7 @@ export function templateDraft(template: TaskTemplate): TemplateDraft {
 }
 
 export const initialTaskTemplateManagerState: TaskTemplateManagerState = {
-  editor: { selectedID: null, draft: emptyDraft() },
+  editor: { selectedID: null, draft: emptyDraft(), goalsDirty: false },
   categories: [],
   deleteOpen: false,
   requests: createRequests(["save", "delete"]),
@@ -80,8 +82,8 @@ function edit(state: TaskTemplateManagerState, template: TaskTemplate | null): T
   return {
     ...state,
     editor: template
-      ? { selectedID: template.id, draft: templateDraft(template) }
-      : { selectedID: null, draft: emptyDraft() },
+      ? { selectedID: template.id, draft: templateDraft(template), goalsDirty: false }
+      : { selectedID: null, draft: emptyDraft(), goalsDirty: false },
   };
 }
 
@@ -99,7 +101,11 @@ export function taskTemplateManagerReducer(
         const { description, goal, categoryID, interceptRules, goals } = action.seed;
         return {
           ...state,
-          editor: { selectedID: null, draft: { name: "", description, goal, categoryID, interceptRules, goals } },
+          editor: {
+            selectedID: null,
+            draft: { name: "", description, goal, categoryID, interceptRules, goals },
+            goalsDirty: false,
+          },
         };
       }
       return edit(state, action.templates[0] ?? null);
@@ -107,8 +113,13 @@ export function taskTemplateManagerReducer(
       return edit(state, action.template);
     case "newStarted":
       return edit(state, null);
-    case "draftChanged":
-      return { ...state, editor: { ...state.editor, draft: { ...state.editor.draft, ...action.patch } } };
+    case "draftChanged": {
+      const goalsDirty = state.editor.goalsDirty || Object.hasOwn(action.patch, "goals");
+      return {
+        ...state,
+        editor: { ...state.editor, goalsDirty, draft: { ...state.editor.draft, ...action.patch } },
+      };
+    }
     case "templateCreated":
     case "templateUpdated":
       return state.editor === action.submitted ? edit(state, action.template) : state;

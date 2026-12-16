@@ -32,6 +32,9 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 	}
 	s.m.mu.Lock()
 	t.Goal = res.UpdatedGoal
+	if len(t.SeedGoals) > 0 {
+		t.SeedGoals = db.RetargetTemplateGoals(t.SeedGoals, res.OldHost, res.NewHost)
+	}
 	s.m.mu.Unlock()
 
 	// Kill running or open intents still targeting oldHost.

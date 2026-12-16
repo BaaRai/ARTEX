@@ -79,3 +79,14 @@ test("a template without goals starts with an empty goal list", () => {
   const s = reduce([{ type: "templateSelected", template: tpl(6) }]);
   assert.deepEqual(s.editor.draft.goals, []);
 });
+
+test("metadata edits keep goals untouched until the goal list changes", () => {
+  const selected = reduce([{ type: "templateSelected", template: tpl(9, [{ text: "a" }]) }]);
+  assert.equal(selected.editor.goalsDirty, false);
+  const renamed = reduce([{ type: "draftChanged", patch: { name: "renamed" } }], selected);
+  assert.equal(renamed.editor.goalsDirty, false);
+  const cleared = reduce([{ type: "draftChanged", patch: { goals: [] } }], renamed);
+  assert.equal(cleared.editor.goalsDirty, true);
+  const saved = reduce([{ type: "templateUpdated", template: tpl(9, []), submitted: cleared.editor }], cleared);
+  assert.equal(saved.editor.goalsDirty, false);
+});

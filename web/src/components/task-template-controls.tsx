@@ -184,7 +184,7 @@ function TaskTemplateManager({
   onDeleted,
 }: TaskTemplateManagerProps) {
   const [state, dispatch] = React.useReducer(taskTemplateManagerReducer, initialTaskTemplateManagerState);
-  const { selectedID, draft } = state.editor;
+  const { selectedID, draft, goalsDirty } = state.editor;
   const activeSeed = React.useRef("");
   const { categories, deleteOpen } = state;
   const saving = state.requests.save.pending;
@@ -256,10 +256,10 @@ function TaskTemplateManager({
       intercept_rules: draft.interceptRules
         .map((r) => ({ ...r, pattern: r.pattern.trim() }))
         .filter((r) => r.pattern !== ""),
-      goals: draft.goals
-        .map((goal) => ({ text: goal.text.trim(), vulnclass: goal.vulnclass?.trim() || undefined }))
-        .filter((goal) => goal.text !== ""),
     };
+    const goals = draft.goals
+      .map((goal) => ({ text: goal.text.trim(), vulnclass: goal.vulnclass?.trim() || undefined }))
+      .filter((goal) => goal.text !== "");
     if (!input.name || !input.description || !input.goal) {
       toast.error(t("Fill in the template name, description, and goal"));
       return;
@@ -270,7 +270,7 @@ function TaskTemplateManager({
     dispatch({ type: "request/started", key: "save" });
     try {
       if (selectedID == null) {
-        const created = await api.createTaskTemplate(input);
+        const created = await api.createTaskTemplate({ ...input, goals });
         // A pending save must not clear a different or subsequently edited draft.
         if (submittedSeed) {
           if (drafts.current.seedDraft?.key === submittedSeed && drafts.current.seedDraft.draft === submitted.draft)
@@ -280,7 +280,9 @@ function TaskTemplateManager({
         dispatch({ type: "templateCreated", template: created, submitted });
         toast.success(t("Template created"));
       } else {
-        const updated = await api.updateTaskTemplate(selectedID, input);
+        // Metadata-only edits omit goals so a stale editor cannot clear goals
+        // another editor saved while this draft was open.
+        const updated = await api.updateTaskTemplate(selectedID, goalsDirty ? { ...input, goals } : input);
         onUpdated(updated);
         dispatch({ type: "templateUpdated", template: updated, submitted });
         toast.success(t("Template updated"));

@@ -46,7 +46,8 @@ func (s *Server) startTaskEngine(t *Task) {
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
-	seeded := len(t.SeedGoals) > 0
+	pendingSeedGoals := s.takePendingSeedGoals(t)
+	seeded := len(pendingSeedGoals) > 0
 	roundSummary := "round 0 goal decomposition"
 	if seeded {
 		roundSummary = "round 0 template goal seeding"
@@ -55,7 +56,7 @@ func (s *Server) startTaskEngine(t *Task) {
 	var goals []goalSpec
 	var err error
 	if seeded {
-		goals, err = s.seedTemplateGoals(t)
+		goals, err = s.seedTemplateGoals(t, pendingSeedGoals)
 	} else {
 		goals, err = s.createGoals(ctx, t, func(r db.Activity) {
 			s.engine.emitActivity(t, r)
@@ -97,15 +98,26 @@ func (s *Server) startTaskEngine(t *Task) {
 	s.engine.Run(s.ctx, t)
 }
 
+// takePendingSeedGoals atomically takes the in-memory template goal list so a
+// concurrent retarget or restart cannot leave stale goals for seeding.
+func (s *Server) takePendingSeedGoals(t *Task) []db.TemplateGoal {
+	if t == nil || s.m == nil {
+		return nil
+	}
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	goals := append([]db.TemplateGoal(nil), t.SeedGoals...)
+	t.SeedGoals = nil
+	return goals
+}
+
 // seedTemplateGoals materializes the ordered goal list copied from a Task
 // Template. It uses the same goal-node write path as set_goals, but records the
 // template as the origin and never calls the LLM decomposer.
-func (s *Server) seedTemplateGoals(t *Task) ([]goalSpec, error) {
+func (s *Server) seedTemplateGoals(t *Task, goals []db.TemplateGoal) ([]goalSpec, error) {
 	if t == nil || t.Store == nil {
 		return nil, fmt.Errorf("task store is not initialized")
 	}
-	goals := append([]db.TemplateGoal(nil), t.SeedGoals...)
-	t.SeedGoals = nil
 	out := make([]goalSpec, 0, len(goals))
 	for i, g := range goals {
 		text := strings.TrimSpace(g.Text)
