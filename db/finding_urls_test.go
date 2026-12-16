@@ -16,11 +16,12 @@ func TestNormalizeAffectedURLs(t *testing.T) {
 		"   ",
 		"https://app.example.test/api/orders/42",
 		"http://admin.example.test/login?next=/",
+		"https://app.example.test:8443/ok",
 	})
 	if err != nil {
 		t.Fatalf("NormalizeAffectedURLs: %v", err)
 	}
-	want := []string{"https://app.example.test/api/orders/42", "http://admin.example.test/login?next=/"}
+	want := []string{"https://app.example.test/api/orders/42", "http://admin.example.test/login?next=/", "https://app.example.test:8443/ok"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("normalized = %#v, want %#v", got, want)
 	}
@@ -39,7 +40,10 @@ func TestNormalizeAffectedURLs(t *testing.T) {
 	}{
 		{"relative URL", []string{"/api/orders"}, "absolute URL"},
 		{"missing host", []string{"https://"}, "absolute URL"},
+		{"empty hostname", []string{"https://:443/a"}, "absolute URL"},
+		{"userinfo only host", []string{"https://user@:443/a"}, "absolute URL"},
 		{"whitespace", []string{"https://app.example.test/a b"}, "whitespace or control characters"},
+		{"unicode control", []string{"https://app.example.test/a\u0080b"}, "whitespace or control characters"},
 		{"newline", []string{"https://app.example.test/a\nb"}, "whitespace or control characters"},
 		{"too long", []string{"https://app.example.test/" + strings.Repeat("a", MaxFindingAffectedURLLength)}, "exceeds"},
 		{"too many", tooMany, "at most"},

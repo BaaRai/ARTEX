@@ -90,12 +90,12 @@ func NormalizeAffectedURLs(raw []string) ([]string, error) {
 			return nil, fmt.Errorf("affected_urls: entry exceeds %d characters", MaxFindingAffectedURLLength)
 		}
 		for _, r := range u {
-			if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			if unicode.IsControl(r) || unicode.IsSpace(r) {
 				return nil, fmt.Errorf("affected_urls: %q contains whitespace or control characters", u)
 			}
 		}
 		parsed, err := url.Parse(u)
-		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Hostname() == "" {
 			return nil, fmt.Errorf("affected_urls: %q is not an absolute URL", u)
 		}
 		if _, dup := seen[u]; dup {

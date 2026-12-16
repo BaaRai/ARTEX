@@ -196,6 +196,10 @@ func TestSeedFindingAffectedURLsSchema(t *testing.T) {
 	// order, so the rows are restored while the pool is still open.
 	t.Cleanup(func() { m.Close() })
 	s := &Server{m: m}
+	// Seed the system tools through the server startup path so the test also
+	// runs alone on a fresh database.
+	wireTools(m.pg, nil)
+	s.seedOrchestrationTools()
 	keys := []string{"report_finding", "update_finding_report"}
 	for _, key := range keys {
 		old, err := m.pg.GetTool(key)
@@ -318,7 +322,7 @@ func TestUpdateFindingReportAffectedURLs(t *testing.T) {
 	if got := storedURLs(); len(got) != 0 {
 		t.Fatalf("cleared stored affected_urls = %#v", got)
 	}
-	if got, ok := payloadURLs(); !ok || len(got) != 0 {
+	if got, ok := payloadURLs(); !ok || got == nil || len(got) != 0 {
 		t.Fatalf("cleared node payload affected_urls = %#v ok=%v, want present empty array", got, ok)
 	}
 }
