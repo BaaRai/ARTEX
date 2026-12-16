@@ -30,6 +30,6 @@ test("an edited hook keeps its own source and matchers together", () => {
   assert.deepEqual(reduce(edit({ name: "mine" }), read(base, next)), {
     ...next,
     name: "mine",
-    definitionEdited: false,
+    definitionEdited: undefined,
   });
 });

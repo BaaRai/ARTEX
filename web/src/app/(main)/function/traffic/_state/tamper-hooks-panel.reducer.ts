@@ -164,7 +164,7 @@ export function tamperHooksPanelReducer(
         editor: {
           ...state.editor,
           ...action.patch,
-          definitionEdited: state.editor.definitionEdited || HOOK_DEFINITION.some((key) => key in action.patch),
+          definitionEdited: HOOK_DEFINITION.some((key) => key in action.patch) ? true : state.editor.definitionEdited,
         },
       };
     case "editorRebased":
