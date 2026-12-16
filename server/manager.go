@@ -2428,6 +2428,21 @@ func (t *Task) hasPendingOOB() bool {
 	return false
 }
 
+// drainTriggersIfNoOOB atomically clears pending triggers and returns true
+// unless an asynchronous oob_callback trigger is queued, in which case all
+// pending triggers are preserved and it returns false.
+func (t *Task) drainTriggersIfNoOOB() bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "oob_callback" {
+			return false
+		}
+	}
+	t.pendingTriggers = nil
+	return true
+}
+
 // NotifyGoal records that one OR MORE goals were added in a single set_goals call —
 // by the human via the main agent — then wakes the planner, so the next round spells
 // out "the human added N goals: ..." instead of the planner having to spot new open goals in

@@ -89,13 +89,24 @@ type dnslogAttribution struct {
 	CreatedAt    time.Time `json:"created_at,omitempty"`
 }
 
+func truncateDNSLogUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		cut = i
+	}
+	return s[:cut]
+}
+
 func sanitizeDNSLogAttrField(s string) string {
 	s = strings.ReplaceAll(s, "\x00", "")
 	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
-	if len(s) > dnslogMaxAttrField {
-		s = s[:dnslogMaxAttrField]
-	}
-	return s
+	return truncateDNSLogUTF8(s, dnslogMaxAttrField)
 }
 
 func normalizeDNSLogAttribution(a dnslogAttribution) dnslogAttribution {
@@ -247,8 +258,14 @@ func (s *dnslogService) CreateWithAttribution(ctx context.Context, owner string,
 	ok := false
 	defer func() {
 		if !ok {
+			// Mark closed while x.gate is still held (this defer runs before the
+			// gate-release defer) so any waiter blocked in x.acquire sees
+			// x.closed == true instead of polling an unregistered session.
+			x.closed = true
 			s.mu.Lock()
-			delete(s.sessions, x.id)
+			if s.sessions[x.id] == x {
+				delete(s.sessions, x.id)
+			}
 			s.mu.Unlock()
 		}
 	}()

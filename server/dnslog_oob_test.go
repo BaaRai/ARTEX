@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -29,6 +30,7 @@ type encryptedDNSLogStub struct {
 	mu      sync.Mutex
 	pubKeys map[string]*rsa.PublicKey
 	queued  map[string][]json.RawMessage
+	onPoll  func(id string)
 	polls   atomic.Int32
 	srv     *httptest.Server
 }
@@ -70,10 +72,14 @@ func newEncryptedDNSLogStub(t *testing.T) (*encryptedDNSLogStub, dnslogConfigVal
 			st.polls.Add(1)
 			id := r.URL.Query().Get("id")
 			st.mu.Lock()
+			hook := st.onPoll
 			pub := st.pubKeys[id]
 			events := st.queued[id]
 			st.queued[id] = nil
 			st.mu.Unlock()
+			if hook != nil {
+				hook(id)
+			}
 			if len(events) == 0 || pub == nil {
 				_, _ = w.Write([]byte(`{"data":[]}`))
 				return
@@ -495,4 +501,435 @@ func TestDNSLogOOBWakesPlannerLoopUnderQuietModePG(t *testing.T) {
 	task.NotifyOOB(0, "OOB DNSLog callback (dns, 1 hit) remote=198.51.100.88")
 	waitPlanning(t, 5*time.Second, func() bool { return sawOOB.Load() })
 	e.StopTask(task.ID)
+}
+
+func TestDNSLogDrainTriggersIfNoOOBPreservesConcurrentOOB(t *testing.T) {
+	task := &Task{
+		ID:     "901",
+		notify: make(chan struct{}, 1),
+	}
+
+	// Ordinary triggers are drained when no OOB callback is queued.
+	task.NotifyDone(10)
+	if !task.drainTriggersIfNoOOB() {
+		t.Fatal("expected drainTriggersIfNoOOB()=true when only done trigger is pending")
+	}
+	if got := task.drainTriggers(); len(got) != 0 {
+		t.Fatalf("expected empty triggers after drain, got %+v", got)
+	}
+
+	// Presence of an oob_callback prevents draining and preserves all triggers.
+	task.NotifyDone(11)
+	task.NotifyOOB(12, "OOB DNSLog callback (dns, 1 hit)")
+	if task.drainTriggersIfNoOOB() {
+		t.Fatal("expected drainTriggersIfNoOOB()=false when oob_callback is pending")
+	}
+	got := task.drainTriggers()
+	if len(got) != 2 || got[1].Kind != "oob_callback" || got[1].IntentID != 12 {
+		t.Fatalf("expected triggers preserved intact, got %+v", got)
+	}
+
+	// Concurrent race check: an oob_callback arriving concurrently with
+	// drainTriggersIfNoOOB must never be lost regardless of interleaving.
+	for i := range 200 {
+		task.NotifyDone(int64(i + 1))
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			task.NotifyOOB(int64(i+1), "concurrent OOB hit")
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = task.drainTriggersIfNoOOB()
+		}()
+		close(start)
+		wg.Wait()
+
+		remaining := task.drainTriggers()
+		foundOOB := false
+		for _, ev := range remaining {
+			if ev.Kind == "oob_callback" && ev.IntentID == int64(i+1) {
+				foundOOB = true
+				break
+			}
+		}
+		if !foundOOB {
+			t.Fatalf("iteration %d: concurrent oob_callback was dropped (remaining=%+v)", i, remaining)
+		}
+	}
+}
+
+func TestDNSLogOOBSkipsPausedAndDeletedTasksAfterPoll(t *testing.T) {
+	t.Run("zero_active_tasks_skips_config_read", func(t *testing.T) {
+		_, cfg := newEncryptedDNSLogStub(t)
+		paused := &Task{
+			ID:     "101",
+			Status: "running",
+			Paused: true,
+			notify: make(chan struct{}, 1),
+		}
+		var cfgCalls atomic.Int32
+		s := &Server{
+			m: &Manager{tasks: map[string]*Task{"101": paused}},
+			dnslogCfgFn: func() (dnslogConfigValue, error) {
+				cfgCalls.Add(1)
+				return cfg, nil
+			},
+		}
+		if _, err := s.dnslogService.CreateWithAttribution(t.Context(), "task:101", cfg, dnslogAttribution{TaskID: 101}); err != nil {
+			t.Fatal(err)
+		}
+		if woke := s.pollDNSLogOnce(t.Context()); woke != 0 {
+			t.Fatalf("woke = %d, want 0", woke)
+		}
+		if cfgCalls.Load() != 0 {
+			t.Fatalf("cfgCalls = %d, want 0 when no active task holds a session", cfgCalls.Load())
+		}
+	})
+
+	t.Run("paused_mid_poll_skips_write", func(t *testing.T) {
+		stub, cfg := newEncryptedDNSLogStub(t)
+		task := &Task{
+			ID:     "102",
+			Status: "running",
+			notify: make(chan struct{}, 1),
+		}
+		e := NewEngine(nil)
+		s := &Server{
+			m:      &Manager{tasks: map[string]*Task{"102": task}},
+			engine: e,
+			dnslogCfgFn: func() (dnslogConfigValue, error) {
+				return cfg, nil
+			},
+		}
+		alloc, err := s.dnslogService.CreateWithAttribution(t.Context(), "task:102", cfg, dnslogAttribution{TaskID: 102, IntentID: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+		stub.enqueue(alloc.ID, map[string]any{
+			"protocol": "dns", "unique-id": uid, "remote-address": "198.51.100.12",
+		})
+		stub.mu.Lock()
+		stub.onPoll = func(string) {
+			task.updateLifecycle(func(st *taskLifecycleState) { st.Paused = true })
+			e.Pause(task.ID, agent.AbortPausedByUser)
+		}
+		stub.mu.Unlock()
+
+		if woke := s.pollDNSLogOnce(t.Context()); woke != 0 {
+			t.Fatalf("woke = %d, want 0 for task paused mid-poll", woke)
+		}
+		if trigs := task.drainTriggers(); len(trigs) != 0 {
+			t.Fatalf("expected no triggers for mid-poll paused task, got %+v", trigs)
+		}
+		select {
+		case <-task.notify:
+			t.Fatal("planner notify should not fire for task paused mid-poll")
+		default:
+		}
+		if got := e.inflightCount(task.ID); got != 0 {
+			t.Fatalf("inflight = %d, want 0", got)
+		}
+	})
+
+	t.Run("deleting_mid_poll_skips_write", func(t *testing.T) {
+		stub, cfg := newEncryptedDNSLogStub(t)
+		task := &Task{
+			ID:     "103",
+			Status: "running",
+			notify: make(chan struct{}, 1),
+		}
+		e := NewEngine(nil)
+		s := &Server{
+			m:      &Manager{tasks: map[string]*Task{"103": task}},
+			engine: e,
+			dnslogCfgFn: func() (dnslogConfigValue, error) {
+				return cfg, nil
+			},
+		}
+		alloc, err := s.dnslogService.CreateWithAttribution(t.Context(), "task:103", cfg, dnslogAttribution{TaskID: 103, IntentID: 6})
+		if err != nil {
+			t.Fatal(err)
+		}
+		uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+		stub.enqueue(alloc.ID, map[string]any{
+			"protocol": "http", "unique-id": uid, "remote-address": "198.51.100.13",
+		})
+		stub.mu.Lock()
+		stub.onPoll = func(string) {
+			e.BeginDelete(task.ID)
+		}
+		stub.mu.Unlock()
+
+		if woke := s.pollDNSLogOnce(t.Context()); woke != 0 {
+			t.Fatalf("woke = %d, want 0 for task deleting mid-poll", woke)
+		}
+		if trigs := task.drainTriggers(); len(trigs) != 0 {
+			t.Fatalf("expected no triggers for deleting task, got %+v", trigs)
+		}
+		select {
+		case <-task.notify:
+			t.Fatal("planner notify should not fire for deleting task")
+		default:
+		}
+		if got := e.inflightCount(task.ID); got != 0 {
+			t.Fatalf("inflight = %d, want 0", got)
+		}
+	})
+
+	t.Run("deleted_and_unregistered_mid_poll_skips_write", func(t *testing.T) {
+		stub, cfg := newEncryptedDNSLogStub(t)
+		task := &Task{
+			ID:     "104",
+			Status: "running",
+			notify: make(chan struct{}, 1),
+		}
+		m := &Manager{tasks: map[string]*Task{"104": task}}
+		e := NewEngine(m)
+		s := &Server{
+			m:      m,
+			engine: e,
+			dnslogCfgFn: func() (dnslogConfigValue, error) {
+				return cfg, nil
+			},
+		}
+		alloc, err := s.dnslogService.CreateWithAttribution(t.Context(), "task:104", cfg, dnslogAttribution{TaskID: 104, IntentID: 7})
+		if err != nil {
+			t.Fatal(err)
+		}
+		uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+		stub.enqueue(alloc.ID, map[string]any{
+			"protocol": "dns", "unique-id": uid, "remote-address": "198.51.100.14",
+		})
+		stub.mu.Lock()
+		stub.onPoll = func(string) {
+			e.BeginDelete(task.ID)
+			m.mu.Lock()
+			delete(m.tasks, task.ID)
+			m.mu.Unlock()
+			e.StopTask(task.ID)
+		}
+		stub.mu.Unlock()
+
+		if woke := s.pollDNSLogOnce(t.Context()); woke != 0 {
+			t.Fatalf("woke = %d, want 0 for task removed mid-poll", woke)
+		}
+		if trigs := task.drainTriggers(); len(trigs) != 0 {
+			t.Fatalf("expected no triggers for removed task, got %+v", trigs)
+		}
+		select {
+		case <-task.notify:
+			t.Fatal("planner notify should not fire for removed task")
+		default:
+		}
+	})
+}
+
+func TestDNSLogOOBMidPollPauseAndDeleteBlockPGWrites(t *testing.T) {
+	stub, cfg := newEncryptedDNSLogStub(t)
+	s, _, _ := trafficEvidenceServer(t)
+	s.dnslogCfgFn = func() (dnslogConfigValue, error) { return cfg, nil }
+
+	for _, mode := range []string{"pause", "delete"} {
+		t.Run(mode, func(t *testing.T) {
+			task, err := s.m.CreateTask("oob mid-poll "+mode, "verify no post-poll writes", nil, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tid, _ := strconv.ParseInt(task.ID, 10, 64)
+			t.Cleanup(func() {
+				s.engine.StopTask(task.ID)
+				_ = s.m.pg.DeleteTask(tid)
+			})
+			intentID, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "probe"}, 1, "open", "planner", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			alloc, err := s.dnslogService.CreateWithAttribution(t.Context(), "task:"+task.ID, cfg, dnslogAttribution{
+				TaskID:       tid,
+				IntentID:     intentID,
+				PayloadClass: "ssrf",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+			stub.enqueue(alloc.ID, map[string]any{
+				"protocol": "dns", "unique-id": uid, "remote-address": "198.51.100.66",
+			})
+			stub.mu.Lock()
+			stub.onPoll = func(id string) {
+				if id != alloc.ID {
+					return
+				}
+				if mode == "pause" {
+					task.updateLifecycle(func(st *taskLifecycleState) { st.Paused = true })
+					s.engine.Pause(task.ID, agent.AbortPausedByUser)
+				} else {
+					s.engine.BeginDelete(task.ID)
+				}
+			}
+			stub.mu.Unlock()
+
+			if woke := s.pollDNSLogOnce(t.Context()); woke != 0 {
+				t.Fatalf("woke = %d, want 0 after mid-poll %s", woke, mode)
+			}
+			facts, err := task.Store.ListByKind(db.KindFact, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range facts {
+				if f.Origin == "dnslog" {
+					t.Fatalf("unexpected dnslog fact written after mid-poll %s: %+v", mode, f)
+				}
+			}
+			acts, _, err := task.Store.ActivityList(nil, 0, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, a := range acts {
+				if a.Worker == "dnslog" {
+					t.Fatalf("unexpected dnslog activity written after mid-poll %s: %+v", mode, a)
+				}
+			}
+			if trigs := task.drainTriggers(); len(trigs) != 0 {
+				t.Fatalf("unexpected triggers after mid-poll %s: %+v", mode, trigs)
+			}
+		})
+	}
+}
+
+func TestDNSLogFailedCreateClosesSessionForConcurrentPollWaiters(t *testing.T) {
+	t.Setenv("ARTEX_DNSLOG_ALLOW_LOCAL", "1")
+	registerEntered := make(chan struct{})
+	releaseRegister := make(chan struct{})
+	var registerOnce sync.Once
+	var pollCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/register":
+			registerOnce.Do(func() { close(registerEntered) })
+			<-releaseRegister
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/poll":
+			pollCalls.Add(1)
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := dnslogConfigValue{Enabled: true, Server: srv.URL, Domain: "callbacks.example"}
+	var svc dnslogService
+
+	createErrCh := make(chan error, 1)
+	go func() {
+		_, err := svc.CreateWithAttribution(t.Context(), "task:555", cfg, dnslogAttribution{TaskID: 555})
+		createErrCh <- err
+	}()
+
+	<-registerEntered
+
+	sessions := svc.ActiveTaskSessions()
+	if len(sessions) != 1 {
+		close(releaseRegister)
+		t.Fatalf("ActiveTaskSessions = %d, want 1 during in-flight registration", len(sessions))
+	}
+	sess := sessions[0]
+
+	// Synchronously look up the reserved session before registration fails so
+	// the waiter is guaranteed to block inside x.acquire(ctx) on x.gate.
+	reserved, err := svc.lookup(sess.Owner, sess.ID, cfg)
+	if err != nil {
+		close(releaseRegister)
+		t.Fatalf("lookup during registration failed: %v", err)
+	}
+
+	acquireErrCh := make(chan error, 1)
+	go func() {
+		acquireErrCh <- reserved.acquire(t.Context())
+	}()
+
+	pollErrCh := make(chan error, 1)
+	go func() {
+		_, _, err := svc.PollBackground(t.Context(), sess.Owner, sess.ID, cfg)
+		pollErrCh <- err
+	}()
+
+	// Allow both waiters to park on x.gate before letting /register fail.
+	time.Sleep(25 * time.Millisecond)
+	close(releaseRegister)
+
+	if err := <-createErrCh; err == nil {
+		t.Fatal("expected CreateWithAttribution to fail on HTTP 500")
+	}
+	if err := <-acquireErrCh; err == nil {
+		<-reserved.gate
+		t.Fatal("expected blocked x.acquire waiter to see x.closed == true after failed registration")
+	}
+	if err := <-pollErrCh; err == nil {
+		t.Fatal("expected concurrent PollBackground waiter to fail after failed registration")
+	}
+	if got := pollCalls.Load(); got != 0 {
+		t.Fatalf("pollCalls = %d, want 0 for failed registration", got)
+	}
+	if rem := svc.ActiveTaskSessions(); len(rem) != 0 {
+		t.Fatalf("ActiveTaskSessions after failed create = %d, want 0", len(rem))
+	}
+}
+
+func TestDNSLogUTF8SafeTruncation(t *testing.T) {
+	// 3-byte CJK runes and 4-byte emoji straddling dnslogMaxAttrField (256 bytes).
+	cjk := strings.Repeat("漢", 100) // 300 bytes
+	gotAttr := sanitizeDNSLogAttrField(cjk)
+	if !utf8.ValidString(gotAttr) {
+		t.Fatalf("sanitizeDNSLogAttrField split multi-byte CJK rune: len=%d", len(gotAttr))
+	}
+	if len(gotAttr) > dnslogMaxAttrField || len(gotAttr) != 255 {
+		t.Fatalf("sanitizeDNSLogAttrField CJK len = %d, want 255", len(gotAttr))
+	}
+
+	emoji := "a" + strings.Repeat("🔥", 70) // 1 + 280 bytes; byte 256 lands mid-emoji
+	gotEmoji := sanitizeDNSLogAttrField(emoji)
+	if !utf8.ValidString(gotEmoji) {
+		t.Fatalf("sanitizeDNSLogAttrField split multi-byte emoji: len=%d", len(gotEmoji))
+	}
+	if len(gotEmoji) > dnslogMaxAttrField || len(gotEmoji) != 253 {
+		t.Fatalf("sanitizeDNSLogAttrField emoji len = %d, want 253", len(gotEmoji))
+	}
+
+	// parseDNSLogEvent truncates raw-request (limit 512) and full-id (limit 256) on rune boundaries.
+	rawEvent, _ := json.Marshal(map[string]any{
+		"protocol":       "http",
+		"unique-id":      "a" + strings.Repeat("é", 70),   // 1 + 140 bytes, byte 128 lands mid-rune -> 1 + 63*2 = 127
+		"full-id":        "ab" + strings.Repeat("漢", 90),  // 2 + 270 bytes, byte 256 lands mid-rune -> 2 + 84*3 = 254
+		"raw-request":    "ab" + strings.Repeat("🔥", 140), // 2 + 560 bytes, byte 512 lands mid-rune -> 2 + 127*4 = 510
+		"remote-address": "198.51.100.1",
+	})
+	ev := parseDNSLogEvent(rawEvent)
+	for name, val := range map[string]string{
+		"UniqueID":   ev.UniqueID,
+		"FullID":     ev.FullID,
+		"RawRequest": ev.RawRequest,
+	} {
+		if !utf8.ValidString(val) {
+			t.Fatalf("parseDNSLogEvent.%s is not valid UTF-8 (len=%d)", name, len(val))
+		}
+	}
+	if len(ev.UniqueID) != 127 {
+		t.Fatalf("UniqueID len = %d, want 127 (1 + 63*2)", len(ev.UniqueID))
+	}
+	if len(ev.FullID) != 254 {
+		t.Fatalf("FullID len = %d, want 254 (2 + 84*3)", len(ev.FullID))
+	}
+	if len(ev.RawRequest) != 510 {
+		t.Fatalf("RawRequest len = %d, want 510 (2 + 127*4)", len(ev.RawRequest))
+	}
 }

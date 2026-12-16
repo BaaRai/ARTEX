@@ -74,6 +74,11 @@ func (s *Server) dnslogTaskActive(t *Task) bool {
 	if t == nil {
 		return false
 	}
+	if s.m != nil {
+		if cur, ok := s.m.Task(t.ID); !ok || cur != t {
+			return false
+		}
+	}
 	state := t.lifecycleSnapshot()
 	if state.Paused || state.Queued || isTerminalStatus(state.Status) {
 		return false
@@ -95,6 +100,22 @@ func (s *Server) pollDNSLogOnce(ctx context.Context) int {
 	if len(sessions) == 0 {
 		return 0
 	}
+	type pollTarget struct {
+		sess dnslogSessionHandle
+		task *Task
+	}
+	targets := make([]pollTarget, 0, len(sessions))
+	for _, sess := range sessions {
+		taskIDStr := strconv.FormatInt(sess.Attr.TaskID, 10)
+		task, ok := s.m.Task(taskIDStr)
+		if !ok || !s.dnslogTaskActive(task) {
+			continue
+		}
+		targets = append(targets, pollTarget{sess: sess, task: task})
+	}
+	if len(targets) == 0 {
+		return 0
+	}
 	readCfg := s.dnslogConfig
 	if s.dnslogCfgFn != nil {
 		readCfg = s.dnslogCfgFn
@@ -104,23 +125,22 @@ func (s *Server) pollDNSLogOnce(ctx context.Context) int {
 		return 0
 	}
 	woke := 0
-	for _, sess := range sessions {
+	for _, target := range targets {
 		if ctx.Err() != nil {
 			break
 		}
-		taskIDStr := strconv.FormatInt(sess.Attr.TaskID, 10)
-		task, ok := s.m.Task(taskIDStr)
-		if !ok || !s.dnslogTaskActive(task) {
+		if !s.dnslogTaskActive(target.task) {
 			continue
 		}
 		pollCtx, cancel := context.WithTimeout(ctx, dnslogPollTimeout)
-		handle, novel, err := s.dnslogService.PollBackground(pollCtx, sess.Owner, sess.ID, cfg)
+		handle, novel, err := s.dnslogService.PollBackground(pollCtx, target.sess.Owner, target.sess.ID, cfg)
 		cancel()
 		if err != nil || len(novel) == 0 {
 			continue
 		}
-		s.recordDNSLogOOBHits(task, handle, novel)
-		woke++
+		if s.recordDNSLogOOBHits(target.task, handle, novel) {
+			woke++
+		}
 	}
 	return woke
 }
@@ -150,10 +170,7 @@ func parseDNSLogEvent(raw json.RawMessage) dnslogParsedEvent {
 			return ""
 		}
 		v = strings.TrimSpace(stripNUL(v))
-		if limit > 0 && len(v) > limit {
-			v = v[:limit]
-		}
-		return v
+		return truncateDNSLogUTF8(v, limit)
 	}
 	return dnslogParsedEvent{
 		Protocol:      strings.ToLower(readStr("protocol", 32)),
@@ -196,9 +213,18 @@ func formatDNSLogAttribution(handle dnslogSessionHandle) string {
 	return strings.Join(parts, " ")
 }
 
-func (s *Server) recordDNSLogOOBHits(task *Task, handle dnslogSessionHandle, events []json.RawMessage) {
+func (s *Server) recordDNSLogOOBHits(task *Task, handle dnslogSessionHandle, events []json.RawMessage) bool {
 	if task == nil || len(events) == 0 {
-		return
+		return false
+	}
+	if s.engine != nil {
+		if !s.engine.beginTaskOperation(task.ID) {
+			return false
+		}
+		defer s.engine.decInflight(task.ID)
+	}
+	if !s.dnslogTaskActive(task) {
+		return false
 	}
 	parsed := make([]dnslogParsedEvent, 0, len(events))
 	protos := make([]string, 0, len(events))
@@ -311,4 +337,5 @@ func (s *Server) recordDNSLogOOBHits(task *Task, handle dnslogSessionHandle, eve
 		triggerDetail = fmt.Sprintf("fact #%d: %s", factID, detail)
 	}
 	task.NotifyOOB(handle.Attr.IntentID, triggerDetail)
+	return true
 }
