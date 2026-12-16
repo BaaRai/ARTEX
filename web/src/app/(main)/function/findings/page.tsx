@@ -51,6 +51,7 @@ import { updateQuery } from "@/lib/navigation";
 import { OPENED_RECORD, POLL, refreshQueries, writeQueriesData, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
+import { useLastData } from "@/lib/query/use-last-data";
 import { statusMeta } from "@/lib/status";
 import type {
   ActiveFindingRetest,
@@ -266,7 +267,7 @@ export default function FindingsPage() {
     ...POLL,
   });
   const groups = groupsQuery.data?.items ?? [];
-  const groupTotal = groupsQuery.data?.total ?? 0;
+  const groupTotal = useLastData(groupsQuery.data?.total) ?? 0;
   const groupsSettled = groupsQuery.isSuccess && !groupsQuery.isPlaceholderData && !groupsQuery.isFetching;
 
   // Whole-table aggregates (stat cards + vuln-class options) — independent of the
@@ -1131,7 +1132,7 @@ export default function FindingsPage() {
                 </CardContent>
               </Card>
             )}
-            {groupsQuery.data && (
+            {(groupsQuery.data || groupTotal > 0) && (
               <TablePagination
                 page={page}
                 pageSize={pageSize}
