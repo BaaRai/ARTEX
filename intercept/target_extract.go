@@ -249,6 +249,9 @@ var (
 // scan reads the targets of one string with the command-string rules. Each
 // form is blanked once it is read, so a later rule never reads part of it again.
 func (l *targetList) scan(s string) {
+	if filtered, ok := blankNonRoutingHeaderValues(s); ok {
+		s = filtered
+	}
 	l.scanWithDepth(s, 0)
 }
 
