@@ -131,6 +131,7 @@ import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.
 import { POLL, refreshQueries, writeQueriesData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
+import { useLastData } from "@/lib/query/use-last-data";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
   Company,
@@ -1749,7 +1750,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
     ...POLL,
   });
   const archives = archivesQuery.data?.items ?? NO_ARCHIVES;
-  const total = archivesQuery.data?.total ?? 0;
+  const total = useLastData(archivesQuery.data?.total) ?? 0;
   const loading = archivesQuery.isPending;
   const archivesFailed = archivesQuery.isError && !archivesQuery.data;
 
@@ -2083,7 +2084,7 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             </TableBody>
           </Table>
         )}
-        {archivesQuery.data && (
+        {(archivesQuery.data || total > 0) && (
           <TablePagination
             page={page}
             pageSize={pageSize}
