@@ -21,6 +21,10 @@ All notable changes to this project are documented in this file. The format is b
 
 - **Worker filesystem policy upgrade.** Update `artex-runner`, `artex-worker` and `artex-egress-proxy` together. For GHCR installs, merge the release Compose file so the runner receives `ARTEX_LANDLOCK`. On Kubernetes, upgrade the Helm release together with the runner. The previous chart's admission policy rejects worker pods with the new `artex.landlock` annotation. A mode change replaces affected workers on their next command. Administrator-supplied MCP images need no rebuild.
 
+### Added
+
+- **selinux support on helm chart (#1414).** Optional selinux support on helm chart for workspace PVC.
+
 ### Fixed
 
 - **The runner and egress-proxy image builds fail closed on an architecture mismatch (#1458).** The published 0.7.1 `linux/arm64` images of `artex-runner` and `artex-egress-proxy` held x86-64 binaries and died at container start with `exec format error`; the `ARG TARGETARCH=amd64` default behind that was removed in #762, but nothing checked the result, and an empty `TARGETARCH` still let Go fall back to the build host architecture. Both Dockerfiles now reject an empty or unsupported `TARGETARCH`, prove the compiled binary matches it with `go version -m`, and compare the runtime image architecture with the entrypoint ELF machine field, so a wrong-architecture binary fails the build instead of being published. A test keeps both checks and the multi-platform release builds in place.
@@ -83,8 +87,6 @@ All notable changes to this project are documented in this file. The format is b
 - **Sandbox egress enforces operator block rules (#802, #821).** The egress policy, `ExecRequest` and both the Docker and Kubernetes backends accept `DenyRule` entries (`exact_domain`, `domain_suffix`, `fuzzy_domain`, `exact_ip`, `cidr`), pass them to the proxy as `ARTEX_DENY_RULES`, and apply them before the allowlists and to every resolved address. The panel now loads enabled global asset blocks and task-level `action=block` rules into each sandbox run, canonicalizes them, and fails closed when a rule is malformed or cannot be read. A block rule wins over an allowlist entry in `ResolveAndCheck`, `CheckURL`, `AllowsDomain` and `HostInScope`; an IPv4-mapped or NAT64 address is matched through the IPv4 address it carries; and a rule saved mid-task is picked up by the scope refresh. `exact_url`, `fuzzy_url` and `fuzzy_ip` rules have no host/IP equivalent and remain enforced at the target gate. Stdio MCP requests carry the same deny set, so neither replaces a task proxy with one without its block rules.
 
 ### Added
-
-- **selinux support on helm chart (#1414).** Optional selinux support on helm chart for workspace PVC.
 
 - **Configurable Docker worker memory (#1331).** New worker containers use the limit set by `ARTEX_WORKER_MEMORY_MIB` on the runner. The default remains 2 GiB. See [worker memory limits](docs/SANDBOX.md#worker-memory-limits).
 
