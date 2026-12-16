@@ -40,7 +40,7 @@ import { api } from "@/lib/api";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
 import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
-import { useFreshRead } from "@/lib/query/use-fresh-read";
+import { useReadState } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { LLMRecordItem } from "@/lib/types";
 import { cn, copyText } from "@/lib/utils";
@@ -137,7 +137,7 @@ export default function LLMRecordsPage() {
   // recKnown flips once the settings call resolves, so the empty state does not
   // claim "recording is off" while the answer is still in flight.
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
-  const settingsFresh = useFreshRead(queryKeys.settings());
+  const settingsRead = useReadState(queryKeys.settings());
   const [acknowledged, setAcknowledged] = React.useState({ on: false, at: 0 });
   const setRecording = useMutation({
     mutationFn: (on: boolean) => api.setSettings({ llm_record: on }),
@@ -147,9 +147,9 @@ export default function LLMRecordsPage() {
     },
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
   });
-  const recKnown = settingsQuery.data !== undefined;
   const confirmedOn =
     acknowledged.at >= settingsQuery.dataUpdatedAt ? acknowledged.on : !!settingsQuery.data?.llm_record;
+  const recKnown = confirmedOn || settingsRead.seen || acknowledged.at > 0;
   // Optimistic: show the new value while the request is in flight.
   const recEnabled = setRecording.isPending ? setRecording.variables : confirmedOn;
   const recBusy = setRecording.isPending;
@@ -338,7 +338,7 @@ export default function LLMRecordsPage() {
             size="sm"
             checked={recKnown && recEnabled}
             onCheckedChange={(on) => setRecording.mutate(on)}
-            disabled={recBusy || !recKnown || (!recEnabled && !settingsFresh)}
+            disabled={recBusy || !recKnown || (!recEnabled && !settingsRead.fresh)}
           />
           <label
             htmlFor="llm-rec-toggle"
