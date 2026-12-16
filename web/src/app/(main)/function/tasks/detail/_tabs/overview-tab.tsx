@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useQuery } from "@tanstack/react-query";
 import {
   ActivityIcon,
   AlertTriangleIcon,
@@ -40,6 +41,7 @@ import {
 } from "@/lib/coverage-frontier";
 import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
+import { queryKeys } from "@/lib/query/keys";
 import { scopeAddTarget } from "@/lib/scope-approval";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
@@ -1160,6 +1162,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       </Card>
       {/* Egress: what the per-task proxy enforces and its recent decisions */}
       <TaskEgressCard taskId={taskId} />
+      {/* World model: renders nothing while the optional feature is off and has recorded nothing */}
+      <TaskJepaCard taskId={taskId} />
       {/* Heartbeat */}
       <Card>
         <CardHeader>
@@ -1451,6 +1455,179 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
           <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
         )}
         {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+const JEPA_MODE_LABELS: Record<string, string> = {
+  off: t("Off"),
+  shadow: t("Shadow"),
+  active: t("Active"),
+};
+
+// Operator wording of the world model service state the backend reports.
+const JEPA_SERVICE_LABELS: Record<string, string> = {
+  off: t("Not used"),
+  closed: t("Reachable"),
+  open: t("Unreachable"),
+  half_open: t("Retrying"),
+};
+
+const JEPA_SURPRISE_LABELS: Record<string, string> = {
+  structural_shift: t("Structure changed"),
+  status_shift: t("Status changed"),
+  new_route: t("New route"),
+};
+
+const jepaSurprisesShown = 5;
+
+function jepaServiceVariant(service: string) {
+  if (service === "open") return "destructive" as const;
+  if (service === "half_open") return "secondary" as const;
+  if (service === "off") return "outline" as const;
+  return "default" as const;
+}
+
+// jepaRate is hit / (hit + other) as a whole percentage, or a dash when nothing was counted.
+function jepaRate(hit: number, other: number): string {
+  if (hit + other <= 0) return "-";
+  return Math.round((hit / (hit + other)) * 100) + "%";
+}
+
+// TaskJepaCard shows the optional world model for this task: the service state, what it read and
+// scored, how its predictions held up and the latest surprises. Read-only; no polling, refresh re-reads
+// on demand. It renders nothing until the first answer arrives, and nothing while the feature is off
+// and has recorded nothing for this task, so a default install keeps the tab unchanged.
+function TaskJepaCard({ taskId }: { taskId: string }) {
+  const jepa = useQuery({ queryKey: queryKeys.taskJepa(taskId), queryFn: () => api.taskJepa(taskId) });
+
+  const view = jepa.data;
+  if (!view) return null;
+  const { status, counters, calibration, surprises } = view;
+  if (status.mode === "off" && !status.recording && counters.observed === 0 && surprises.length === 0) return null;
+
+  const cells: [string, number][] = [
+    [t("Exchanges read"), counters.observed],
+    [t("Calls scored"), counters.advised],
+    [t("Held back, no change expected"), counters.pruned_noop],
+    [t("Held back, refusal expected"), counters.pruned_block],
+    [t("Surprises"), counters.surprises],
+    [t("Surprises filtered out"), counters.suppressed],
+  ];
+  if (status.recording) cells.push([t("Transitions written (all tasks)"), status.transitions_written]);
+  const dropping = status.recording && (status.transitions_dropped > 0 || status.exchanges_dropped > 0);
+
+  const compared = calibration.compared;
+  const calibrationCells: [string, string | number][] =
+    compared > 0
+      ? [
+          [t("Transitions compared"), compared],
+          [t("Mean uncertainty"), (calibration.uncertainty_sum / compared).toFixed(2)],
+          [t("Mean surprise"), (calibration.surprise_sum / compared).toFixed(2)],
+          [t("No-change precision"), jepaRate(calibration.noop_hit, calibration.noop_false)],
+          [t("No-change recall"), jepaRate(calibration.noop_hit, calibration.noop_miss)],
+          [t("Refusal precision"), jepaRate(calibration.block_hit, calibration.block_false)],
+          [t("Refusal recall"), jepaRate(calibration.block_hit, calibration.block_miss)],
+        ]
+      : [];
+
+  const shown = surprises.slice(0, jepaSurprisesShown);
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <ActivityIcon className="size-4 text-violet-500" /> {t("World model")}
+          <Badge variant="secondary">{JEPA_MODE_LABELS[status.mode] ?? status.mode}</Badge>
+          <Badge variant={jepaServiceVariant(status.service)}>
+            {JEPA_SERVICE_LABELS[status.service] ?? status.service}
+          </Badge>
+        </CardTitle>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={t("Refresh")}
+          disabled={jepa.isFetching}
+          onClick={() => void jepa.refetch()}
+        >
+          <RefreshCwIcon className={jepa.isFetching ? "animate-spin" : undefined} />
+        </Button>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        {jepa.error ? <p className="text-xs text-red-500">{jepa.error.message}</p> : null}
+
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-muted-foreground">{t("Model")}</span>
+            {status.model ? <span className="font-mono">{status.model}</span> : null}
+            <span>{status.trained ? t("Trained") : t("Not trained yet")}</span>
+          </div>
+          {status.mode !== "off" && !status.trained ? (
+            <p className="text-muted-foreground text-xs">{t("An untrained model is never acted on.")}</p>
+          ) : null}
+          {status.last_error && status.service !== "closed" ? (
+            <p className="text-xs text-amber-600 dark:text-amber-400">
+              {t("Last service error: {error}", { error: status.last_error })}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {cells.map(([label, value]) => (
+            <div key={label}>
+              <div className="text-xs text-muted-foreground">{label}</div>
+              <div className="mt-1 text-lg font-semibold tabular-nums">{value}</div>
+            </div>
+          ))}
+        </div>
+        {dropping ? (
+          <p className="text-xs text-amber-600 dark:text-amber-400">
+            {t("Recording is dropping under load: {transitions} transitions and {exchanges} exchanges dropped.", {
+              transitions: status.transitions_dropped,
+              exchanges: status.exchanges_dropped,
+            })}
+          </p>
+        ) : null}
+
+        {calibrationCells.length > 0 ? (
+          <div className="flex flex-col gap-1.5">
+            <div className="text-muted-foreground text-xs">{t("Calibration")}</div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {calibrationCells.map(([label, value]) => (
+                <div key={label}>
+                  <div className="text-xs text-muted-foreground">{label}</div>
+                  <div className="mt-1 text-sm font-semibold tabular-nums">{value}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {shown.length > 0 ? (
+          <div className="flex flex-col gap-1">
+            <div className="text-muted-foreground text-xs">{t("Latest surprises")}</div>
+            {shown.map((s) => (
+              <div key={s.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2 py-1 text-xs">
+                <span className="text-muted-foreground shrink-0">{formatShortDateTime(s.created_at)}</span>
+                <Badge variant="secondary">{JEPA_SURPRISE_LABELS[s.code] ?? s.code}</Badge>
+                {s.asset_id != null ? <span>{t("Asset {id}", { id: s.asset_id })}</span> : null}
+                <span className="min-w-0 truncate font-mono">{s.actor}</span>
+                <span className="text-muted-foreground min-w-0 truncate font-mono">{s.exchange_id}</span>
+                <span className="tabular-nums">{t("Score {score}", { score: s.surprise.toFixed(2) })}</span>
+                {s.node_id != null ? <Badge variant="outline">{t("Hint written")}</Badge> : null}
+              </div>
+            ))}
+            {surprises.length > shown.length ? (
+              <p className="text-muted-foreground text-xs">
+                {t("{count} more", { count: surprises.length - shown.length })}
+              </p>
+            ) : null}
+            {status.mode === "shadow" ? (
+              <p className="text-muted-foreground text-xs">{t("In shadow mode nothing acts on these.")}</p>
+            ) : null}
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );

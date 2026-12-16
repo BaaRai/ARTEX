@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -271,5 +272,94 @@ func TestAndroidPlatformToolsPinnedInWorkerAndReaImages(t *testing.T) {
 	}
 	if !strings.Contains(reaText, "COPY --from=build /out/ /usr/local/bin/") {
 		t.Error("Dockerfile.mcp-rea does not install /out binaries on PATH")
+	}
+}
+
+// Dockerfile.mcp-rea runs npm ci --ignore-scripts so it must fetch and
+// SHA-256-verify frida's prebuilt N-API native binding matching the version
+// locked in sandbox/rea/package-lock.json, and Dockerfile.worker must install
+// the matching pinned Python frida + frida-tools client with --require-hashes.
+func TestFridaPinnedInWorkerAndReaImages(t *testing.T) {
+	rawLock, err := os.ReadFile(filepath.Join("rea", "package-lock.json"))
+	if err != nil {
+		t.Fatalf("read sandbox/rea/package-lock.json: %v", err)
+	}
+	var lock struct {
+		Packages map[string]struct {
+			Version string `json:"version"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal(rawLock, &lock); err != nil {
+		t.Fatalf("parse sandbox/rea/package-lock.json: %v", err)
+	}
+	wantFrida := lock.Packages["node_modules/frida"].Version
+	if wantFrida == "" {
+		t.Fatal("sandbox/rea/package-lock.json missing packages[node_modules/frida].version")
+	}
+
+	parseArgs := func(path string) (string, map[string]string) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		args := map[string]string{}
+		for _, line := range strings.Split(text, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if !strings.HasPrefix(trimmed, "ARG ") {
+				continue
+			}
+			kv := strings.TrimSpace(strings.TrimPrefix(trimmed, "ARG "))
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				args[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+		}
+		return text, args
+	}
+
+	reaText, reaArgs := parseArgs(filepath.Join("..", "Dockerfile.mcp-rea"))
+	workerText, workerArgs := parseArgs(filepath.Join("..", "Dockerfile.worker"))
+
+	if reaArgs["FRIDA_VERSION"] != wantFrida {
+		t.Errorf("Dockerfile.mcp-rea FRIDA_VERSION = %q, want %q (matching sandbox/rea/package-lock.json)", reaArgs["FRIDA_VERSION"], wantFrida)
+	}
+	if workerArgs["FRIDA_VERSION"] != wantFrida {
+		t.Errorf("Dockerfile.worker FRIDA_VERSION = %q, want %q (matching sandbox/rea/package-lock.json)", workerArgs["FRIDA_VERSION"], wantFrida)
+	}
+	if workerArgs["FRIDA_TOOLS_VERSION"] == "" {
+		t.Error("Dockerfile.worker missing pinned ARG FRIDA_TOOLS_VERSION")
+	}
+
+	sha256Re := regexp.MustCompile(`^[0-9a-f]{64}$`)
+	for _, key := range []string{"FRIDA_NAPI_SHA256_AMD64", "FRIDA_NAPI_SHA256_ARM64"} {
+		got := reaArgs[key]
+		if !sha256Re.MatchString(got) {
+			t.Errorf("Dockerfile.mcp-rea %s = %q is not a 64-hex SHA-256 digest", key, got)
+		}
+	}
+
+	for _, needle := range []string{
+		"npm ci --omit=dev --ignore-scripts",
+		"frida-v${FRIDA_VERSION}-napi-v8-linux-${FRIDA_ARCH}.tar.gz",
+		"build/frida_binding.node",
+		"/opt/rea/node_modules/frida/build/frida_binding.node",
+		"require('/opt/rea/node_modules/frida')",
+	} {
+		if !strings.Contains(reaText, needle) {
+			t.Errorf("Dockerfile.mcp-rea missing %q", needle)
+		}
+	}
+
+	for _, needle := range []string{
+		"--require-hashes",
+		"--no-build-isolation",
+		"frida==${FRIDA_VERSION}",
+		"frida-tools==${FRIDA_TOOLS_VERSION}",
+		"import frida, frida_tools",
+		"frida --version",
+	} {
+		if !strings.Contains(workerText, needle) {
+			t.Errorf("Dockerfile.worker missing %q", needle)
+		}
 	}
 }

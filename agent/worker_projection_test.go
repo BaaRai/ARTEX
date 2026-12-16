@@ -113,6 +113,24 @@ func TestWorkerIntentProjectionFiltersUnrelatedHostsAndShrinksContext(t *testing
 	if len(renderedProj) >= len(renderedFull) {
 		t.Fatalf("expected intent projection (%d bytes) to be smaller than full graph overview (%d bytes)", len(renderedProj), len(renderedFull))
 	}
+	if !strings.Contains(renderedProj, "20 fact(s) and 3 finding(s) omitted from this intent-scoped view") {
+		t.Fatalf("projection omitted counts not stated: %s", renderedProj)
+	}
+	if strings.Contains(renderedProj, "unrelated-host") {
+		t.Fatalf("projection note must not mislabel cap-omitted facts as unrelated-host: %s", renderedProj)
+	}
+	workerToolNames := map[string]bool{}
+	for _, tool := range tools.WorkerTools() {
+		workerToolNames[tool.Name()] = true
+	}
+	for _, name := range []string{"graph_overview", "list_facts"} {
+		if workerToolNames[name] {
+			t.Fatalf("test assumption broken: worker has %s", name)
+		}
+		if strings.Contains(renderedProj, name) {
+			t.Fatalf("projection points workers at unbound tool %q: %s", name, renderedProj)
+		}
+	}
 }
 
 func TestWorkerIntentProjectionFallbackWithoutHost(t *testing.T) {
@@ -130,6 +148,10 @@ func TestWorkerIntentProjectionFallbackWithoutHost(t *testing.T) {
 	}
 	if len(proj.TargetFacts) != workerProjectionFallbackFacts || proj.OmittedFacts != 3 {
 		t.Fatalf("expected %d fallback facts and 3 omitted, got %d and %d", workerProjectionFallbackFacts, len(proj.TargetFacts), proj.OmittedFacts)
+	}
+	rendered := renderWorkerIntentProjection(proj, newDataEnvelope())
+	if !strings.Contains(rendered, "3 fact(s) and 0 finding(s) omitted from this intent-scoped view") || strings.Contains(rendered, "unrelated-host") {
+		t.Fatalf("cap-only omission note inaccurate: %s", rendered)
 	}
 }
 
