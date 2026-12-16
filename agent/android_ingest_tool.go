@@ -533,7 +533,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 			cells[i].AssetID = prior.AppAssetID
 		}
 		evidence := "android_surface.json sha256=" + apkSHA
-		frontierAdded, ledgerAdded, frontierCapped, err := t.as.IngestAndroidSurfaceCells(t.taskID, pkg, cells, evidence)
+		frontierAdded, ledgerAdded, frontierCapped, err := t.as.IngestAndroidSurfaceCells(t.taskID, pkg, cells, evidence, candidateCellsCapped)
 		out := map[string]any{
 			"package":                  pkg,
 			"app_asset_id":             prior.AppAssetID,
@@ -727,7 +727,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		out["frontier_skipped"] = "app package is not in the task's declared scope; add an app scope entry for " + pkg
 	default:
 		evidence := "android_surface.json sha256=" + apkSHA
-		frontierAdded, ledgerAdded, frontierCapped, err = t.as.IngestAndroidSurfaceCells(t.taskID, pkg, cells, evidence)
+		frontierAdded, ledgerAdded, frontierCapped, err = t.as.IngestAndroidSurfaceCells(t.taskID, pkg, cells, evidence, candidateCellsCapped)
 		if errors.Is(err, db.ErrAndroidAppNotInDeclaredScope) {
 			declared = false
 			out["app_in_declared_scope"] = false

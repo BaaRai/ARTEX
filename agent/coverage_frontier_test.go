@@ -83,14 +83,27 @@ func TestCoverageFrontierCapBlocksGoalMet(t *testing.T) {
 	tools := NewToolSet(ts, "planner")
 	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
 		return &db.CoverageFrontierReport{
+			TaskMode:          db.TaskModeCoverage,
+			TotalCount:        db.MaxFrontierCellsPerTask,
+			Capped:            true,
+			CandidatesOmitted: true,
+		}, nil
+	}
+	gm := callGuardTool(t, tools.goalMet(), `{"reason":"done"}`)
+	if !gm.IsError || tools.GoalMet || !strings.Contains(gm.Flatten(), "candidate enumeration") {
+		t.Fatalf("goal_met must refuse omitted candidates even with 0 open cells: isErr=%v goalMet=%v out=%s", gm.IsError, tools.GoalMet, gm.Flatten())
+	}
+	// An exhaustive frontier of exactly 2000 rows omitted nothing and must stay completable.
+	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return &db.CoverageFrontierReport{
 			TaskMode:   db.TaskModeCoverage,
 			TotalCount: db.MaxFrontierCellsPerTask,
 			Capped:     true,
 		}, nil
 	}
-	gm := callGuardTool(t, tools.goalMet(), `{"reason":"done"}`)
-	if !gm.IsError || tools.GoalMet || !strings.Contains(gm.Flatten(), "cell cap") {
-		t.Fatalf("goal_met must refuse a capped frontier even with 0 open cells: isErr=%v goalMet=%v out=%s", gm.IsError, tools.GoalMet, gm.Flatten())
+	gm = callGuardTool(t, tools.goalMet(), `{"reason":"all cells covered"}`)
+	if gm.IsError || !tools.GoalMet {
+		t.Fatalf("an exhaustive 2000-cell frontier must be completable: isErr=%v goalMet=%v out=%s", gm.IsError, tools.GoalMet, gm.Flatten())
 	}
 }
 
@@ -147,14 +160,15 @@ func TestCoverageModeOpenFrontierFailsIdleRound(t *testing.T) {
 	}
 	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
 		return &db.CoverageFrontierReport{
-			TaskMode:   db.TaskModeCoverage,
-			TotalCount: db.MaxFrontierCellsPerTask,
-			Capped:     true,
+			TaskMode:          db.TaskModeCoverage,
+			TotalCount:        db.MaxFrontierCellsPerTask,
+			Capped:            true,
+			CandidatesOmitted: true,
 		}, nil
 	}
 	var cappedIdle *PlanningNoProgressError
-	if err := check(); !errors.As(err, &cappedIdle) || !cappedIdle.Retryable || !strings.Contains(cappedIdle.Detail, "frontier_capped=true") {
-		t.Fatalf("capped frontier must fail the idle round with frontier_capped=true, got %v", err)
+	if err := check(); !errors.As(err, &cappedIdle) || !cappedIdle.Retryable || !strings.Contains(cappedIdle.Detail, "frontier_candidates_omitted=true") {
+		t.Fatalf("omitted candidates must fail the idle round with frontier_candidates_omitted=true, got %v", err)
 	}
 	frontier(db.TaskModeGoal, db.FrontierStateUntested)
 	if err := check(); err != nil {

@@ -41,7 +41,9 @@ The JSON contains:
   provider `grant_uri_permissions`, `uri_grant_paths` and `path_permissions`,
   the relevant `meta_data` of the component, and on each intent filter
   `auto_verify` and `web_link`: `web_link` marks a VIEW and BROWSABLE filter on
-  http or https, which is a verified App Link only when `auto_verify` is true.
+  http or https; `auto_verify` is the manifest's request for App Link
+  verification, not proof that Android verified the domain association. Check
+  the actual state on a device with `pm get-app-links <pkg>`.
 - `provider_paths`: every `res/xml` file whose root is `<paths>` (FileProvider
   paths), with each entry's `type`, `name`, `path` and `broad`: true for a
   `root-path`, or a path that is empty, `.` or `/`.

@@ -218,16 +218,16 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	// Uncovered frontier cells of a coverage-mode task are unfinished work all the
 	// same, so that round is held to the acceptance check below.
 	uncovered := 0
-	frontierCapped := false
+	candidatesOmitted := false
 	if after.OpenGoals == 0 {
 		if uncovered, err = tools.coverageFrontierOpen(); err != nil {
 			return err
 		}
 		if uncovered == 0 {
-			if frontierCapped, err = tools.coverageFrontierCapped(); err != nil {
+			if candidatesOmitted, err = tools.coverageFrontierCandidatesOmitted(); err != nil {
 				return err
 			}
-			if !frontierCapped {
+			if !candidatesOmitted {
 				return nil
 			}
 		}
@@ -246,8 +246,8 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	if uncovered > 0 {
 		detail = fmt.Sprintf("uncovered_frontier_cells=%d %s", uncovered, detail)
 	}
-	if frontierCapped {
-		detail = "frontier_capped=true " + detail
+	if candidatesOmitted {
+		detail = "frontier_candidates_omitted=true " + detail
 	}
 	if len(toolErrors) > 0 {
 		detail += " Tool failures: " + strings.Join(toolErrors, "; ")
@@ -255,7 +255,7 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 	if refused {
 		detail = "provider refused the request; do not automatically retry. " + detail
 	}
-	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0 || frontierCapped)}
+	return &PlanningNoProgressError{Detail: detail, Retryable: !refused && terminal == harness.ReasonCompleted && (after.OpenGoals > 0 || uncovered > 0 || candidatesOmitted)}
 }
 
 const planningRoundContract = `
