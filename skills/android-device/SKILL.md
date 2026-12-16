@@ -12,12 +12,29 @@ first. This one starts where it stops: the cells marked `[device]`
 `webview`) and the runtime confirmation of exported components. It does not
 repeat the extraction or ingest rules.
 
-Set two shell variables once and reuse them:
+The commands below use two shell variables and one filter. Set them at the
+start of every command line if your shell does not keep state between calls:
 
 ```sh
 PKG=$(jq -r .app.package android_surface.json)
 APK_SHA=$(jq -r .apk.sha256 android_surface.json)
+mask() { sed -E 's#([A-Za-z0-9_-]{4})[A-Za-z0-9_+=-]{12,}#\1...#g'; }
 ```
+
+Each intent has its own working directory, so the files of the ingest intent
+may not be in yours. Look for them in the other run directories of the task,
+or rebuild the document from the APK. Rebuilding the document is not a new
+ingest: do not call `ingest_android_surface` again.
+
+```sh
+ls ../*/android_surface.json ../*/*.apk ../main/uploads/*.apk 2>/dev/null
+cp ../<run directory>/<file>.apk ./app.apk
+artex-android-surface -o android_surface.json ./app.apk
+```
+
+If the APK is nowhere in the task, take the package from the seeded cells
+(`android:<package>`) and the APK SHA-256 from the ingest fact, and ask the
+operator for the file before any step that installs it.
 
 ## 1. Rules for every step
 
@@ -35,9 +52,13 @@ APK_SHA=$(jq -r .apk.sha256 android_surface.json)
   `record_fact` with the exact command, the verbatim output lines that prove
   it, the APK SHA-256 and the device build. A screenshot supports a fact; it
   does not replace the command output.
-- **No secret values.** Replace tokens, passwords and personal data in the
-  evidence with a short redacted form and say which file or log line holds
-  the value.
+- **No secret values.** Mask tokens, passwords and personal data in the
+  command itself (`... | mask`), then quote the masked line and say which file
+  or log line holds the value. Do not edit a quote by hand: a quote that
+  differs from the recorded command output is stored as an unverified,
+  inferred fact. `mask` keeps the first four characters of any run of sixteen
+  or more letters, digits, `_`, `-`, `+` or `=`, so host names and paths stay
+  readable; check the masked line before you quote it.
 - **State changes only on your own test data.** `content insert`, `update`,
   `delete` and `call`, and any intent that changes account state, are used
   only on objects created for this test.
@@ -69,11 +90,15 @@ adb shell getprop ro.product.cpu.abilist
 - **SDK level.** `ro.build.version.sdk` must be at least `app.min_sdk`. The
   device ABI list must contain one ABI of `native_libs` when the app ships
   native code.
-- **Root.** `adb root` works only on `userdebug` and `eng` images (emulator
-  images without the Play Store). On a `user` image it prints
-  `adbd cannot run as root in production builds`: storage inspection is then
-  limited to debuggable builds (`run-as`). Run `adb unroot` when the root
-  step is done.
+- **Root.** Root exists only on `userdebug` and `eng` images (emulator
+  images without the Play Store). Use `adb shell su 0 <command>` when
+  `adb shell su 0 id` prints `uid=0`: it leaves adbd alone. `adb root` and
+  `adb unroot` restart adbd for every task that shares the device, so use them
+  only after the operator has confirmed the device is dedicated to this task;
+  note the state first (`adb shell id -u`) and restore that state only: never
+  run `adb unroot` on a device that was root when you got it. On a `user`
+  image `adb root` prints `adbd cannot run as root in production builds`:
+  storage inspection is then limited to debuggable builds (`run-as`).
 - **Install and identity.** Install the analyzed file and prove the device
   runs the same build:
 
@@ -84,10 +109,13 @@ adb shell getprop ro.product.cpu.abilist
   adb shell dumpsys package "$PKG" | grep -E 'versionName|versionCode|pkgFlags'
   ```
 
-  For a split delivery use `adb install-multiple` with every split; the base
-  APK hash then differs from the hash of the archive, so record both. If the
-  app was already installed and its hash differs from `$APK_SHA`, say so in
-  every fact: the static surface and the device are then two builds.
+  For a split delivery use `adb install-multiple` with every split and
+  compare the installed `base.apk` with the base split you installed
+  (`sha256sum` of both). If the installed build is not the analyzed one (the
+  install failed and an older build stayed, or the app came from another
+  file), stop: the seeded cells describe another build. Record
+  `needs_follow_up` on the device cells with both hashes and close none of
+  them from this device.
 - **Debuggable.** `app.debuggable` in the surface JSON, confirmed by
   `adb shell run-as "$PKG" id`. A non-debuggable build answers
   `run-as: package not debuggable`.
@@ -166,6 +194,14 @@ adb shell pm get-app-links "$PKG"          # Android 12 and later
 - For `http` and `https` links, `pm get-app-links` shows whether each host
   is `verified`. A host that is not verified can be claimed by another app:
   record it with the output.
+- A filter that declares only a MIME type has no URI to build. Deliver its
+  action and type to the component, and add a data URI when the handler
+  expects a document:
+
+  ```sh
+  adb shell am start -W -n "$PKG/<component name>" -a <action> -t '<mime type>'
+  adb shell am start -W -n "$PKG/<component name>" -a <action> -t '<mime type>' -d 'content://<authority>/<path>'
+  ```
 - Never use a URL on a host outside the task scope as a test value.
 
 ## 6. Content providers
@@ -196,18 +232,28 @@ adb shell content read --uri content://<authority>/<file path>
 ## 7. Logcat
 
 Mark a start time instead of clearing the buffer, exercise the flows, then
-read only the app's lines:
+keep the lines of every process the app had in that window: it can restart
+during the flows, and the lines of the first process matter as much.
 
 ```sh
 start=$(adb shell "date '+%m-%d %H:%M:%S.000'" | tr -d '\r')
+before=$(adb shell pidof "$PKG" | tr -d '\r')
 # sign in, use the main feature, trigger one error
-pid=$(adb shell pidof -s "$PKG" | tr -d '\r')
-adb logcat -d -t "$start" --pid="$pid" > logcat-app.txt
-grep -n -i -E 'passw|token|secret|authorization|bearer|cookie|session|api[_-]?key|otp|iban|card' logcat-app.txt | head -50
+adb logcat -d -t "$start" > logcat-all.txt
+after=$(adb shell pidof "$PKG" | tr -d '\r')
+started=$(sed -n "s/.*Start proc \([0-9][0-9]*\):$PKG[:\/].*/\1/p" logcat-all.txt)
+for p in $(echo $before $after $started | tr ' ' '\n' | sort -u); do
+  awk -v p="$p" '$3 == p' logcat-all.txt
+done > logcat-app.txt
+wc -l logcat-all.txt logcat-app.txt
+grep -n -i -E 'passw|token|secret|authorization|bearer|cookie|session|api[_-]?key|otp|iban|card' logcat-app.txt | mask | head -50
 ```
 
+- An empty `logcat-app.txt`, or a `logcat-all.txt` whose first line is later
+  than `$start` because the buffer wrapped, is an incomplete capture: record
+  `needs_follow_up`, not a clean result.
 - A credential, a session token or personal data in the log of a release
-  build is a finding. Quote the line with the value redacted.
+  build is a finding. Quote the masked line.
 - Verbose logging without sensitive values closes the cell as clean; cite the
   fact that holds the command, the flows exercised and the line count.
 - `adb bugreport` is not needed and collects data of the whole device: do
@@ -220,14 +266,12 @@ Run the flows of section 7 first, so the app has written its state.
 ```sh
 # debuggable build
 adb shell run-as "$PKG" ls -laR . | head -200
-adb shell run-as "$PKG" cat shared_prefs/<file>.xml
+adb shell run-as "$PKG" cat shared_prefs/<file>.xml | mask
 adb exec-out run-as "$PKG" cat databases/<name>.db > app.db
 
-# non-debuggable build on a userdebug or eng image
-adb root && adb wait-for-device
-adb shell ls -laR "/data/data/$PKG" | head -200
-adb shell cat "/data/data/$PKG/shared_prefs/<file>.xml"
-adb unroot
+# non-debuggable build on a userdebug or eng image (see Root in section 2)
+adb shell su 0 ls -laR "/data/data/$PKG" | head -200
+adb shell su 0 cat "/data/data/$PKG/shared_prefs/<file>.xml" | mask
 
 # external storage, any build
 adb shell ls -laR "/sdcard/Android/data/$PKG" | head -100
@@ -313,11 +357,17 @@ frida-ps -H 127.0.0.1:27042 | head
 
 ## 11. App traffic
 
-Requests you replay from the worker with `curl` go through the task proxy
-and are recorded like any other request; only in-scope hosts answer. This is
-the default way to get traffic evidence for the app's backend: take the
-endpoint from the static surface or from the app's own log, and on a
-debuggable build read the session value from storage (section 8).
+Requests you replay from the worker with `curl` go through the task proxy;
+only in-scope hosts answer. This is the default way to get traffic evidence
+for the app's backend: take the endpoint from the static surface or from the
+app's own log, and on a debuggable build read the session value from storage
+(section 8).
+
+A replay is recorded only while traffic capture is on for the task: the
+`traffic_search` tool is then available to you and `/etc/artex-capture/ca.pem`
+exists in the worker. With capture off the replay still works and leaves no
+exchange: say so in the fact, and ask the operator to turn capture on when the
+evidence needs an exchange id.
 
 Traffic of the app itself is captured only when all of these hold:
 

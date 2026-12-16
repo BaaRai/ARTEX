@@ -90,8 +90,10 @@ The JSON contains:
    a live device or emulator (runtime intent delivery, provider access, WebView
    behavior, logging, storage) is a device-required direction: follow the
    `android-device` skill for the procedures and the evidence each cell needs.
-   TLS pinning and root or emulator detection are recorded as observed
-   controls, not bypassed.
+   If that skill is not available to you, ask the operator to enable it for
+   your agent (`ask_operator`) and leave the device cells open. TLS pinning
+   and root or emulator detection are recorded as observed controls, not
+   bypassed.
 
 ## Safety and evidence
 
