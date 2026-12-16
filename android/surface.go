@@ -369,6 +369,7 @@ func parseAPKFile(apkPath string, allowArchive bool) (*Surface, error) {
 	sort.Strings(assetNames)
 	if len(assetNames) > maxAssetsListed {
 		assetNames = assetNames[:maxAssetsListed]
+		s.noteTruncated("assets")
 	}
 	s.Assets = assetNames
 
@@ -378,6 +379,7 @@ func parseAPKFile(apkPath string, allowArchive bool) (*Surface, error) {
 	sort.Strings(s.URLs)
 	if len(s.URLs) > maxScanEntry {
 		s.URLs = s.URLs[:maxScanEntry]
+		s.noteTruncated("urls")
 	}
 	for host, srcs := range hostSources {
 		s.Hosts = append(s.Hosts, HostRef{
@@ -440,11 +442,16 @@ func (s *Surface) applyApplication(appNode *xmlNode) {
 	app.TestOnly = attrBool(appNode, "testOnly")
 	app.NetworkSecurityRef = attrString(appNode, "networkSecurityConfig")
 	s.applyApplicationFacts(appNode)
+	var budget componentBudget
 	for _, kid := range appNode.Kids {
 		tag := strings.ToLower(kid.Tag)
 		switch tag {
 		case "activity", "activity-alias", "service", "receiver", "provider":
-			s.Components = append(s.Components, buildComponent(tag, kid, app.Package))
+			c := buildComponent(tag, kid, app.Package)
+			if applyComponentFacts(&c, tag, kid, &budget) {
+				s.noteTruncated("component_facts")
+			}
+			s.Components = append(s.Components, c)
 		}
 	}
 }
@@ -473,7 +480,6 @@ func buildComponent(kind string, node *xmlNode, pkg string) Component {
 		}
 	}
 	c.HasIntentFilter = len(c.IntentFilters) > 0
-	applyComponentFacts(&c, kind, node)
 	if c.Exported != nil {
 		c.ExportedEffective = *c.Exported
 	} else if c.HasIntentFilter {

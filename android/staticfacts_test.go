@@ -386,6 +386,16 @@ func TestMetaDataSecretRule(t *testing.T) {
 		{"com.example.API_KEY", "short", false},
 		{"com.example.endpoint", "https://api.example.com/v1", false},
 		{"com.example.endpoint", "AKIAABCDEFGHIJKLMNOP", true},
+		// A literal that starts with "@" is not a resource reference.
+		{"com.example.db_password", "@S3cretValue!", true},
+		{"com.example.API_KEY", "@string/maps_key", false},
+		{"com.example.API_KEY", "@android:string/ok", false},
+		{"com.example.API_KEY", "@0x7f120001", false},
+		{"com.example.API_KEY", "@0x7f120001-not-a-reference", true},
+		// A URL with credentials is redacted whatever its name says.
+		{"com.example.API_BASE_URL", "https://deploy:hunter2@api.example.com/v1", true},
+		{"com.example.API_BASE_URL", "ftp://u@h", true},
+		{"com.example.API_BASE_URL", "https://api.example.com/v1?contact=a@b.example", false},
 	}
 	for _, c := range cases {
 		if got := metaDataSecret(c.name, c.value); got != c.want {
@@ -449,6 +459,194 @@ func TestStaticFactsCapsAreReported(t *testing.T) {
 	}
 	if f := s.ProviderPaths[1]; f.PathsTruncated || len(f.Paths) != 1 {
 		t.Errorf("paths file under its cap: %+v", f)
+	}
+}
+
+func TestMetaDataRedactsLookalikesAndURLCredentials(t *testing.T) {
+	apk := buildZip(t, map[string][]byte{
+		"AndroidManifest.xml": []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+  <application>
+    <meta-data android:name="com.example.db_password" android:value="@P4ssw0rd-literal"/>
+    <meta-data android:name="com.example.API_BASE_URL" android:value="https://deploy:hunter2secret@api.example.com/v1"/>
+    <meta-data android:name="com.example.docs_url" android:value="https://docs.example.com/start"/>
+    <service android:name=".Sync">
+      <meta-data android:name="com.example.sync_endpoint" android:value="https://sync:topsecretvalue@sync.example.com/"/>
+    </service>
+  </application>
+</manifest>`),
+	})
+	s, err := ParseAPK(apk)
+	if err != nil {
+		t.Fatalf("ParseAPK: %v", err)
+	}
+	raw, _ := json.Marshal(s)
+	for _, secret := range []string{"P4ssw0rd-literal", "hunter2secret", "topsecretvalue"} {
+		if strings.Contains(string(raw), secret) {
+			t.Errorf("%q reached the document in clear", secret)
+		}
+	}
+	if len(s.MetaData) != 3 || !s.MetaData[0].Redacted || !s.MetaData[1].Redacted || s.MetaData[2].Redacted {
+		t.Fatalf("meta_data = %+v", s.MetaData)
+	}
+	if md := s.MetaData[2]; md.Name != "com.example.docs_url" || md.Value != "https://docs.example.com/start" {
+		t.Errorf("a URL without credentials is no longer listed in clear: %+v", md)
+	}
+	sync := findComponent(t, s, "service", "com.example.app.Sync")
+	if len(sync.MetaData) != 1 || !sync.MetaData[0].Redacted || len(sync.MetaData[0].ValueSHA256) != 64 {
+		t.Errorf("component meta_data = %+v", sync.MetaData)
+	}
+}
+
+// A compiled XML file stores a string once and can refer to it from every
+// attribute. The document must stay small whatever the file does.
+func TestStaticFactsBoundCopiedStrings(t *testing.T) {
+	long := strings.Repeat("a", 30000)
+	paths := &axmlElem{tag: "paths"}
+	for i := 0; i < 120; i++ {
+		paths.kids = append(paths.kids, &axmlElem{tag: "files-path", attrs: []axmlAttr{
+			{name: "name", kind: axmlString, sval: long},
+			{name: "path", kind: axmlString, sval: long},
+		}})
+	}
+	rules := &axmlElem{tag: "full-backup-content"}
+	for i := 0; i < 120; i++ {
+		rules.kids = append(rules.kids, &axmlElem{tag: "exclude", attrs: []axmlAttr{
+			{name: "domain", kind: axmlString, sval: long},
+			{name: "path", kind: axmlString, sval: long},
+		}})
+	}
+	provider := &axmlElem{tag: "provider", attrs: []axmlAttr{
+		{name: "name", kind: axmlString, sval: ".Files"},
+		{name: "authorities", kind: axmlString, sval: "com.example.app.files"},
+		{name: "taskAffinity", kind: axmlString, sval: long},
+	}}
+	for i := 0; i < 40; i++ {
+		provider.kids = append(provider.kids, &axmlElem{tag: "grant-uri-permission", attrs: []axmlAttr{
+			{name: "pathPrefix", kind: axmlString, sval: long},
+		}})
+	}
+	manifest := &axmlElem{
+		tag:   "manifest",
+		attrs: []axmlAttr{{name: "package", kind: axmlString, sval: "com.example.app"}, {name: "sharedUserId", kind: axmlString, sval: long}},
+		kids: []*axmlElem{
+			{tag: "permission", attrs: []axmlAttr{
+				{name: "name", kind: axmlString, sval: long},
+				{name: "protectionLevel", kind: axmlString, sval: long},
+			}},
+			{tag: "application", attrs: []axmlAttr{{name: "backupAgent", kind: axmlString, sval: long}}, kids: []*axmlElem{
+				provider,
+				{tag: "meta-data", attrs: []axmlAttr{
+					{name: "name", kind: axmlString, sval: "com.example.endpoint." + long},
+					{name: "resource", kind: axmlString, sval: long},
+				}},
+			}},
+		},
+	}
+	apk := buildZip(t, map[string][]byte{
+		"AndroidManifest.xml":      encodeAXML(manifest),
+		"res/xml/file_paths.xml":   encodeAXML(paths),
+		"res/xml/backup_rules.xml": encodeAXML(rules),
+	})
+	s, err := ParseAPK(apk)
+	if err != nil {
+		t.Fatalf("ParseAPK: %v", err)
+	}
+	limit := maxFactStringLen + len("...")
+	check := func(what, v string) {
+		t.Helper()
+		if len(v) > limit {
+			t.Errorf("%s is %d bytes, over the %d byte bound", what, len(v), limit)
+		}
+	}
+	check("shared_user_id", s.App.SharedUserID)
+	check("backup_agent", s.App.BackupAgent)
+	if len(s.CustomPerms) != 1 || len(s.ProviderPaths) != 1 || len(s.BackupRules) != 1 || len(s.MetaData) != 1 {
+		t.Fatalf("facts = %d permissions, %d paths files, %d rules files, %d meta-data",
+			len(s.CustomPerms), len(s.ProviderPaths), len(s.BackupRules), len(s.MetaData))
+	}
+	check("custom permission name", s.CustomPerms[0].Name)
+	check("protection level", s.CustomPerms[0].ProtectionLevel)
+	check("meta-data name", s.MetaData[0].Name)
+	check("meta-data resource", s.MetaData[0].Resource)
+	if got := s.ProviderPaths[0].Paths[0].Path; got != strings.Repeat("a", maxFactStringLen)+"..." {
+		t.Errorf("a cut value does not end in the cut marker: %d bytes", len(got))
+	}
+	for _, p := range s.ProviderPaths[0].Paths {
+		check("provider path name", p.Name)
+		check("provider path", p.Path)
+	}
+	for _, r := range s.BackupRules[0].Rules {
+		check("backup rule domain", r.Domain)
+		check("backup rule path", r.Path)
+	}
+	files := findComponent(t, s, "provider", "com.example.app.Files")
+	if files.TaskAffinity == nil {
+		t.Fatal("task affinity missing")
+	}
+	check("task affinity", *files.TaskAffinity)
+	for _, g := range files.URIGrantPaths {
+		check("uri grant path", g.PathPrefix)
+	}
+	raw, _ := json.Marshal(s)
+	// 120 + 120 + 40 entries of two or three strings each, every one copied
+	// from a 30 kB string: about 15 MB without the bound.
+	if len(raw) > 400<<10 {
+		t.Errorf("the document is %d bytes", len(raw))
+	}
+}
+
+func TestNoteTruncatedIsSortedAndUnique(t *testing.T) {
+	s := &Surface{}
+	for _, list := range []string{"urls", "assets", "urls", "meta_data", "assets", "component_facts"} {
+		s.noteTruncated(list)
+	}
+	if want := []string{"assets", "component_facts", "meta_data", "urls"}; !reflect.DeepEqual(s.Truncated, want) {
+		t.Errorf("truncated = %v, want %v", s.Truncated, want)
+	}
+}
+
+// The per-component lists share one cap over all components of the package.
+func TestComponentFactsSharedCap(t *testing.T) {
+	var m strings.Builder
+	m.WriteString(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app"><application>`)
+	providers := maxComponentPathSpecsAll/maxComponentPathSpecs + 2
+	for p := 0; p < providers; p++ {
+		fmt.Fprintf(&m, `<provider android:name=".P%03d" android:authorities="com.example.app.p%03d">`, p, p)
+		for i := 0; i < maxComponentPathSpecs; i++ {
+			fmt.Fprintf(&m, `<grant-uri-permission android:path="/p%d"/>`, i)
+		}
+		m.WriteString(`</provider>`)
+	}
+	services := maxComponentMetaDataAll/maxComponentMetaData + 2
+	for sv := 0; sv < services; sv++ {
+		fmt.Fprintf(&m, `<service android:name=".S%03d">`, sv)
+		for i := 0; i < maxComponentMetaData; i++ {
+			fmt.Fprintf(&m, `<meta-data android:name="com.example.endpoint_%02d" android:value="v"/>`, i)
+		}
+		m.WriteString(`</service>`)
+	}
+	m.WriteString(`</application></manifest>`)
+	s, err := ParseAPK(buildZip(t, map[string][]byte{"AndroidManifest.xml": []byte(m.String())}))
+	if err != nil {
+		t.Fatalf("ParseAPK: %v", err)
+	}
+	if !reflect.DeepEqual(s.Truncated, []string{"component_facts"}) {
+		t.Errorf("truncated = %v", s.Truncated)
+	}
+	specs, meta, flagged := 0, 0, 0
+	for _, c := range s.Components {
+		specs += len(c.URIGrantPaths)
+		meta += len(c.MetaData)
+		if c.FactsTruncated {
+			flagged++
+		}
+	}
+	if specs != maxComponentPathSpecsAll || meta != maxComponentMetaDataAll {
+		t.Errorf("kept %d path entries and %d meta-data entries, want the shared caps %d and %d",
+			specs, meta, maxComponentPathSpecsAll, maxComponentMetaDataAll)
+	}
+	if flagged != 4 {
+		t.Errorf("%d components are marked facts_truncated, want the 2 providers and 2 services past the caps", flagged)
 	}
 }
 
@@ -654,14 +852,14 @@ func TestSigningUnsignedAndMalformed(t *testing.T) {
 	}
 
 	// A pair length that runs past the block ends the walk without a panic.
-	if v2, v3, v31, certs := parseSigningBlock(append(le64(1<<40), make([]byte, 40)...)); v2 || v3 || v31 || certs != nil {
-		t.Errorf("an overlong pair was accepted: %v %v %v %v", v2, v3, v31, certs)
+	if v2, v3, v31, certs, cut := parseSigningBlock(append(le64(1<<40), make([]byte, 40)...)); v2 || v3 || v31 || certs != nil || cut {
+		t.Errorf("an overlong pair was accepted: %v %v %v %v %v", v2, v3, v31, certs, cut)
 	}
-	if got := pkcs7Certificates([]byte{0x30, 0x03, 0x02, 0x01, 0x01}); got != nil {
-		t.Errorf("a structure that is not SignedData gave certificates: %v", got)
+	if got, cut := pkcs7Certificates([]byte{0x30, 0x03, 0x02, 0x01, 0x01}); got != nil || cut {
+		t.Errorf("a structure that is not SignedData gave certificates: %v %v", got, cut)
 	}
-	if got := signerCertificates([]byte{1, 0, 0}); got != nil {
-		t.Errorf("a truncated signer list gave certificates: %v", got)
+	if got, cut := signerCertificates([]byte{1, 0, 0}); got != nil || cut {
+		t.Errorf("a truncated signer list gave certificates: %v %v", got, cut)
 	}
 }
 
@@ -860,6 +1058,110 @@ func TestSplitAPKAttributes(t *testing.T) {
 	}
 	if s.Splits == nil || s.Splits.Split != "" || !isTrue(s.Splits.SplitRequired) {
 		t.Errorf("splits of a base that requires splits = %+v", s.Splits)
+	}
+}
+
+// More certificates than are listed is said, and duplicates do not count.
+func TestSigningCertificateCapIsReported(t *testing.T) {
+	plain := zipBytes(t, map[string][]byte{"AndroidManifest.xml": []byte(minimalManifest)})
+	fake := func(n int) [][]byte {
+		var out [][]byte
+		for i := 0; i < n; i++ {
+			out = append(out, []byte(fmt.Sprintf("not a certificate, number %d", i)))
+		}
+		return out
+	}
+	signing := func(entries ...sigBlockEntry) *SigningInfo {
+		t.Helper()
+		s, err := ParseAPK(writeAPK(t, withSigningBlock(t, plain, entries...)))
+		if err != nil {
+			t.Fatalf("ParseAPK: %v", err)
+		}
+		if s.Signing == nil {
+			t.Fatal("no signing object")
+		}
+		return s.Signing
+	}
+	over := signing(sigBlockEntry{apkSigSchemeV2, testSchemeValue(fake(maxSigningCerts + 1)...)})
+	if len(over.Certificates) != maxSigningCerts || !over.CertificatesTruncated {
+		t.Errorf("one certificate over the cap: %d listed, truncated = %v", len(over.Certificates), over.CertificatesTruncated)
+	}
+	exact := signing(sigBlockEntry{apkSigSchemeV2, testSchemeValue(fake(maxSigningCerts)...)},
+		sigBlockEntry{apkSigSchemeV3, testSchemeValue(fake(maxSigningCerts)...)})
+	if len(exact.Certificates) != maxSigningCerts || exact.CertificatesTruncated {
+		t.Errorf("the same certificates in two schemes: %d listed, truncated = %v", len(exact.Certificates), exact.CertificatesTruncated)
+	}
+	spread := signing(sigBlockEntry{apkSigSchemeV2, testSchemeValue(fake(maxSigningCerts)...)},
+		sigBlockEntry{apkSigSchemeV3, testSchemeValue([]byte("one more, in another scheme"))})
+	if len(spread.Certificates) != maxSigningCerts || !spread.CertificatesTruncated {
+		t.Errorf("a ninth certificate in another scheme: %d listed, truncated = %v", len(spread.Certificates), spread.CertificatesTruncated)
+	}
+	big := signing(sigBlockEntry{apkSigSchemeV2, testSchemeValue(make([]byte, maxSigningCertBytes+1))})
+	if len(big.Certificates) != 0 || !big.CertificatesTruncated {
+		t.Errorf("a certificate over the size limit: %d listed, truncated = %v", len(big.Certificates), big.CertificatesTruncated)
+	}
+	var elements [][]byte
+	for _, f := range fake(maxSigningCerts + 2) {
+		elements = append(elements, derTLV(0x30, f))
+	}
+	if certs, cut := pkcs7Certificates(testPKCS7(elements...)); len(certs) != maxSigningCerts || !cut {
+		t.Errorf("a signature file over the cap: %d certificates, cut = %v", len(certs), cut)
+	}
+	if certs, cut := pkcs7Certificates(testPKCS7(elements[:maxSigningCerts]...)); len(certs) != maxSigningCerts || cut {
+		t.Errorf("a signature file at the cap: %d certificates, cut = %v", len(certs), cut)
+	}
+}
+
+// Lists that grow past their cap only once the members are merged say so, and
+// application meta-data of a feature split is not lost.
+func TestSplitArchiveMergedListsAndMetaData(t *testing.T) {
+	assets := func(prefix string, n int) map[string][]byte {
+		files := map[string][]byte{}
+		for i := 0; i < n; i++ {
+			files[fmt.Sprintf("assets/%s%03d.txt", prefix, i)] = []byte("x")
+		}
+		return files
+	}
+	baseFiles := assets("base", maxAssetsListed-50)
+	baseFiles["AndroidManifest.xml"] = splitManifest("com.example.split", "", false,
+		`<application><meta-data android:name="com.example.base_endpoint" android:value="https://api.split.example/"/></application>`)
+	featureFiles := assets("feature", maxAssetsListed-50)
+	featureFiles["AndroidManifest.xml"] = splitManifest("com.example.split", "feature_pay", true,
+		`<application><meta-data android:name="com.example.pay_endpoint" android:value="https://pay.split.example/"/><meta-data android:name="com.example.base_endpoint" android:value="https://api.split.example/"/></application>`)
+	longName := strings.Repeat("d", maxSplitMemberName) + ".apk"
+	archive := writeAPK(t, zipBytes(t, map[string][]byte{
+		"base.apk":        zipBytes(t, baseFiles),
+		"feature_pay.apk": zipBytes(t, featureFiles),
+		longName:          zipBytes(t, baseFiles),
+	}))
+	s, err := ParseAPK(archive)
+	if err != nil {
+		t.Fatalf("ParseAPK: %v", err)
+	}
+	if len(s.Assets) != maxAssetsListed || !reflect.DeepEqual(s.Truncated, []string{"assets"}) {
+		t.Errorf("%d assets, truncated = %v", len(s.Assets), s.Truncated)
+	}
+	want := []MetaData{
+		{Name: "com.example.base_endpoint", Value: "https://api.split.example/"},
+		{Name: "com.example.pay_endpoint", Value: "https://pay.split.example/"},
+	}
+	if !reflect.DeepEqual(s.MetaData, want) {
+		t.Errorf("meta_data = %+v", s.MetaData)
+	}
+	if s.Splits == nil || len(s.Splits.Members) != 2 || s.Splits.MembersSkipped != 1 {
+		t.Errorf("a member whose name is over the prefix bound was not skipped: %+v", s.Splits)
+	}
+
+	single, err := ParseAPK(writeAPK(t, zipBytes(t, func() map[string][]byte {
+		files := assets("one", maxAssetsListed+1)
+		files["AndroidManifest.xml"] = []byte(minimalManifest)
+		return files
+	}())))
+	if err != nil {
+		t.Fatalf("ParseAPK: %v", err)
+	}
+	if len(single.Assets) != maxAssetsListed || !reflect.DeepEqual(single.Truncated, []string{"assets"}) {
+		t.Errorf("single APK: %d assets, truncated = %v", len(single.Assets), single.Truncated)
 	}
 }
 

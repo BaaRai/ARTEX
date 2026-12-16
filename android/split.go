@@ -12,6 +12,9 @@ import (
 const (
 	maxSplitMembers     = 64
 	maxSplitMemberBytes = 256 << 20
+	// maxSplitMemberName bounds the member name that prefixes every path taken
+	// from that member.
+	maxSplitMemberName = 256
 )
 
 // SplitMember is one APK of a split archive.
@@ -69,7 +72,7 @@ func parseSplitArchive(apkPath string, size int64, sum string, files map[string]
 			break
 		}
 		zf := files[name]
-		if zf.UncompressedSize64 > maxSplitMemberBytes {
+		if len(name) > maxSplitMemberName || zf.UncompressedSize64 > maxSplitMemberBytes {
 			set.MembersSkipped++
 			continue
 		}
@@ -100,7 +103,7 @@ func parseSplitArchive(apkPath string, size int64, sum string, files map[string]
 	out.Permissions, out.Components, out.NetworkSecurity = nil, nil, nil
 	out.URLs, out.Hosts, out.Secrets, out.NativeLibs, out.Assets = nil, nil, nil, nil, nil
 	out.CustomPerms, out.ProviderPaths, out.BackupRules, out.Frameworks = nil, nil, nil, nil
-	out.Truncated = nil
+	out.MetaData, out.Truncated = nil, nil
 
 	acc := newSplitMerge()
 	for i, p := range all {
@@ -156,6 +159,7 @@ type splitMerge struct {
 	hosts      map[string]map[string]struct{}
 	secrets    map[string]*SecretRef
 	frameworks map[string]*Framework
+	metaData   map[MetaData]struct{}
 	truncated  map[string]struct{}
 	out        Surface
 }
@@ -169,6 +173,7 @@ func newSplitMerge() *splitMerge {
 		hosts:      map[string]map[string]struct{}{},
 		secrets:    map[string]*SecretRef{},
 		frameworks: map[string]*Framework{},
+		metaData:   map[MetaData]struct{}{},
 		truncated:  map[string]struct{}{},
 	}
 }
@@ -233,6 +238,9 @@ func (m *splitMerge) add(s *Surface, prefix string) {
 	for _, a := range s.Assets {
 		m.out.Assets = append(m.out.Assets, prefix+a)
 	}
+	for _, md := range s.MetaData {
+		m.metaData[md] = struct{}{}
+	}
 	for _, list := range s.Truncated {
 		m.truncated[list] = struct{}{}
 	}
@@ -269,14 +277,20 @@ func (m *splitMerge) finish(dst *Surface) {
 	dst.CustomPerms = m.out.CustomPerms
 	dst.ProviderPaths = m.out.ProviderPaths
 	dst.BackupRules = m.out.BackupRules
-	if len(m.truncated) > 0 {
-		dst.Truncated = sortedKeys(m.truncated)
-	}
 	dst.sortStaticFacts()
+	for md := range m.metaData {
+		dst.MetaData = append(dst.MetaData, md)
+	}
+	sortMetaData(dst.MetaData)
+	if len(dst.MetaData) > maxMetaDataListed {
+		dst.MetaData = dst.MetaData[:maxMetaDataListed]
+		m.truncated["meta_data"] = struct{}{}
+	}
 
 	dst.URLs = sortedKeys(m.urls)
 	if len(dst.URLs) > maxScanEntry {
 		dst.URLs = dst.URLs[:maxScanEntry]
+		m.truncated["urls"] = struct{}{}
 	}
 	dst.Hosts = make([]HostRef, 0, len(m.hosts))
 	for host, srcs := range m.hosts {
@@ -303,6 +317,7 @@ func (m *splitMerge) finish(dst *Surface) {
 	sort.Strings(dst.Assets)
 	if len(dst.Assets) > maxAssetsListed {
 		dst.Assets = dst.Assets[:maxAssetsListed]
+		m.truncated["assets"] = struct{}{}
 	}
 	names := make([]string, 0, len(m.frameworks))
 	for name := range m.frameworks {
@@ -314,5 +329,9 @@ func (m *splitMerge) finish(dst *Surface) {
 	}
 	if dst.Components == nil {
 		dst.Components = []Component{}
+	}
+	// Last, once every list of the merged document has been cut to its cap.
+	if len(m.truncated) > 0 {
+		dst.Truncated = sortedKeys(m.truncated)
 	}
 }

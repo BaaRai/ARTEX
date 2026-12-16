@@ -49,12 +49,14 @@ The JSON contains:
   `<data-extraction-rules>`, with its include and exclude rules by section.
 - `meta_data`: the `<meta-data>` entries of the application whose name looks
   like a key, an identifier, an endpoint or a security switch. A value that
-  looks like a credential is replaced by a redacted preview with `redacted`
-  and `value_sha256`, never emitted in clear.
+  looks like a credential, or a URL that carries a user name or a password, is
+  replaced by a redacted preview with `redacted` and `value_sha256`, never
+  emitted in clear.
 - `signing`: the signature `schemes` present (`v1`, `v2`, `v3`, `v3.1`), the
   signer `certificates` (subject, issuer, SHA-256, validity) and
   `debug_certificate` when one of them is the Android debug certificate. This
-  is presence only: no signature is verified.
+  is presence only: no signature is verified. `certificates_truncated` says a
+  limit left a certificate out of the list.
 - `frameworks`: application frameworks recognized from bundled files
   (`flutter`, `react_native`, `cordova`, `capacitor`, `xamarin`, `unity`) with
   the files that prove them, and `hermes_bytecode` for a React Native bundle.
@@ -65,9 +67,13 @@ The JSON contains:
   the base package into one document, lists them under `splits.members`,
   counts the rest in `members_skipped`, and prefixes every path taken from a
   member with `<member>!/`.
-- `truncated`: the names of the top-level lists that reached their cap.
-  A component with `facts_truncated`, or a file with `paths_truncated` or
-  `rules_truncated`, had one of its own lists cut.
+- `truncated`: the names of the top-level lists that reached their cap
+  (`assets`, `urls`, `custom_permissions`, `meta_data`, `provider_paths`,
+  `backup_rules`), and `component_facts` when the cap shared by the
+  per-component lists was reached. A component with `facts_truncated`, or a
+  file with `paths_truncated` or `rules_truncated`, had one of its own lists
+  cut. A string copied from the package is cut at 512 bytes and then ends in
+  `...`.
 - `network_security_config`: parsed `res/xml/*` configs with base and
   per-domain cleartext flags, `trust_user_certs` (user-installed CA trust in
   base/domain config), `debug_trust_user_certs` (user CA trust under

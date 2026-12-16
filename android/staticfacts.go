@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/url"
 	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,7 +25,34 @@ const (
 	maxBackupRuleFiles    = 50
 	maxBackupRuleItems    = 200
 	maxFrameworkEvidence  = 5
+
+	// maxFactStringLen bounds every string these facts copy from the package.
+	// A compiled XML file stores a string once and may refer to it from every
+	// attribute, so without this bound a small file could fill the document.
+	maxFactStringLen = 512
+	// Shared limits of the per-component lists, over all components.
+	maxComponentMetaData     = 20
+	maxComponentPathSpecsAll = 2000
+	maxComponentMetaDataAll  = 1000
 )
+
+// factString bounds one string copied from the package. A cut value ends in
+// "..." so it is never taken for the whole value.
+func factString(v string) string {
+	if len(v) <= maxFactStringLen {
+		return v
+	}
+	return strings.ToValidUTF8(v[:maxFactStringLen], "") + "..."
+}
+
+// factAttr is attrString bounded by factString.
+func factAttr(n *xmlNode, name string) string { return factString(attrString(n, name)) }
+
+// componentBudget counts the per-component entries kept so far for one package.
+type componentBudget struct {
+	pathSpecs int
+	metaData  int
+}
 
 // CustomPermission is one <permission> the package declares. ProtectionLevel is
 // the base level followed by its flags, for example "signature|privileged";
@@ -112,8 +141,8 @@ type Framework struct {
 // applyManifestFacts reads the <manifest> attributes and the <permission>
 // declarations that the base extraction leaves out.
 func (s *Surface) applyManifestFacts(root *xmlNode) {
-	s.App.SharedUserID = attrString(root, "sharedUserId")
-	split := attrString(root, "split")
+	s.App.SharedUserID = factAttr(root, "sharedUserId")
+	split := factAttr(root, "split")
 	feature := attrBool(root, "isFeatureSplit")
 	required := attrBool(root, "isSplitRequired")
 	if split != "" || feature != nil || required != nil {
@@ -137,9 +166,9 @@ func (s *Surface) applyManifestFacts(root *xmlNode) {
 		}
 		seen[name] = struct{}{}
 		s.CustomPerms = append(s.CustomPerms, CustomPermission{
-			Name:            name,
-			ProtectionLevel: protectionLevelName(kid.Attrs["protectionLevel"]),
-			Group:           attrString(kid, "permissionGroup"),
+			Name:            factString(name),
+			ProtectionLevel: factString(protectionLevelName(kid.Attrs["protectionLevel"])),
+			Group:           factAttr(kid, "permissionGroup"),
 		})
 	}
 }
@@ -149,72 +178,91 @@ func (s *Surface) applyManifestFacts(root *xmlNode) {
 func (s *Surface) applyApplicationFacts(appNode *xmlNode) {
 	app := &s.App
 	app.TaskAffinity = attrPresent(appNode, "taskAffinity")
-	app.FullBackupContent = attrString(appNode, "fullBackupContent")
-	app.DataExtractionRules = attrString(appNode, "dataExtractionRules")
+	app.FullBackupContent = factAttr(appNode, "fullBackupContent")
+	app.DataExtractionRules = factAttr(appNode, "dataExtractionRules")
 	app.FullBackupOnly = attrBool(appNode, "fullBackupOnly")
-	app.BackupAgent = attrString(appNode, "backupAgent")
+	app.BackupAgent = factAttr(appNode, "backupAgent")
 	var cut bool
-	if s.MetaData, cut = collectMetaData(appNode); cut {
+	if s.MetaData, cut = collectMetaData(appNode, maxMetaDataListed); cut {
 		s.noteTruncated("meta_data")
 	}
 }
 
-// noteTruncated records, once, the name of a top-level list that reached its
-// cap, so a reader never takes a cut list for the whole list.
+// noteTruncated records, once and in order, the name of a top-level list that
+// reached its cap, so a reader never takes a cut list for the whole list.
 func (s *Surface) noteTruncated(list string) {
-	for _, have := range s.Truncated {
-		if have == list {
-			return
-		}
+	pos := sort.SearchStrings(s.Truncated, list)
+	if pos < len(s.Truncated) && s.Truncated[pos] == list {
+		return
 	}
-	s.Truncated = append(s.Truncated, list)
+	s.Truncated = append(s.Truncated, "")
+	copy(s.Truncated[pos+1:], s.Truncated[pos:])
+	s.Truncated[pos] = list
 }
 
 // applyComponentFacts adds the task, launch mode, URI grant and meta-data facts
-// of one component. FactsTruncated is set when one of its lists reached its cap.
-func applyComponentFacts(c *Component, kind string, node *xmlNode) {
-	c.TaskAffinity = attrPresent(node, "taskAffinity")
-	c.LaunchMode = launchModeName(attrString(node, "launchMode"))
+// of one component. FactsTruncated is set when one of its lists reached its own
+// cap or the cap shared by all components; in the second case the result is
+// true, and the caller records "component_facts" as truncated.
+func applyComponentFacts(c *Component, kind string, node *xmlNode, budget *componentBudget) (shared bool) {
+	if v := attrPresent(node, "taskAffinity"); v != nil {
+		cut := factString(*v)
+		c.TaskAffinity = &cut
+	}
+	c.LaunchMode = factString(launchModeName(attrString(node, "launchMode")))
+	keepSpec := func(have int) bool {
+		switch {
+		case have >= maxComponentPathSpecs:
+			c.FactsTruncated = true
+		case budget.pathSpecs >= maxComponentPathSpecsAll:
+			c.FactsTruncated, shared = true, true
+		default:
+			budget.pathSpecs++
+			return true
+		}
+		return false
+	}
 	if kind == "provider" {
 		c.GrantURIPermissions = attrBool(node, "grantUriPermissions")
 		for _, kid := range node.Kids {
 			switch strings.ToLower(kid.Tag) {
 			case "grant-uri-permission":
 				spec := PathSpec{
-					Path:        attrString(kid, "path"),
-					PathPrefix:  attrString(kid, "pathPrefix"),
-					PathPattern: attrString(kid, "pathPattern"),
+					Path:        factAttr(kid, "path"),
+					PathPrefix:  factAttr(kid, "pathPrefix"),
+					PathPattern: factAttr(kid, "pathPattern"),
 				}
-				switch {
-				case spec == (PathSpec{}):
-				case len(c.URIGrantPaths) >= maxComponentPathSpecs:
-					c.FactsTruncated = true
-				default:
+				if spec != (PathSpec{}) && keepSpec(len(c.URIGrantPaths)) {
 					c.URIGrantPaths = append(c.URIGrantPaths, spec)
 				}
 			case "path-permission":
 				pp := PathPermission{
-					Path:            attrString(kid, "path"),
-					PathPrefix:      attrString(kid, "pathPrefix"),
-					PathPattern:     attrString(kid, "pathPattern"),
-					Permission:      attrString(kid, "permission"),
-					ReadPermission:  attrString(kid, "readPermission"),
-					WritePermission: attrString(kid, "writePermission"),
+					Path:            factAttr(kid, "path"),
+					PathPrefix:      factAttr(kid, "pathPrefix"),
+					PathPattern:     factAttr(kid, "pathPattern"),
+					Permission:      factAttr(kid, "permission"),
+					ReadPermission:  factAttr(kid, "readPermission"),
+					WritePermission: factAttr(kid, "writePermission"),
 				}
-				switch {
-				case pp == (PathPermission{}):
-				case len(c.PathPermissions) >= maxComponentPathSpecs:
-					c.FactsTruncated = true
-				default:
+				if pp != (PathPermission{}) && keepSpec(len(c.PathPermissions)) {
 					c.PathPermissions = append(c.PathPermissions, pp)
 				}
 			}
 		}
 	}
-	var cut bool
-	if c.MetaData, cut = collectMetaData(node); cut {
-		c.FactsTruncated = true
+	limit := maxComponentMetaData
+	if left := maxComponentMetaDataAll - budget.metaData; left < limit {
+		limit = left
 	}
+	var cut bool
+	if c.MetaData, cut = collectMetaData(node, limit); cut {
+		c.FactsTruncated = true
+		if limit < maxComponentMetaData {
+			shared = true
+		}
+	}
+	budget.metaData += len(c.MetaData)
+	return shared
 }
 
 // applyIntentFilterFacts records the App Link verification request of a filter.
@@ -405,11 +453,34 @@ func metaDataRelevant(name string) bool {
 	return false
 }
 
+// resourceRefRe matches the two forms a resource reference takes in this
+// package: the raw id of a compiled manifest ("@0x7f120001") and the symbolic
+// form of a plain one ("@string/name", "@android:string/name").
+var resourceRefRe = regexp.MustCompile(`^@(0x[0-9a-fA-F]{1,8}|\+?([A-Za-z0-9_.]+:)?[a-z]+/[A-Za-z0-9_.]+)$`)
+
+// urlHasUserinfo reports whether a value is a URL that carries a user name or
+// a password before its host.
+func urlHasUserinfo(value string) bool {
+	if !strings.Contains(value, "://") || !strings.Contains(value, "@") {
+		return false
+	}
+	u, err := url.Parse(value)
+	return err == nil && u.User != nil
+}
+
 // metaDataSecret reports whether a literal meta-data value must be redacted:
-// the name says it is a credential, or the value matches a credential pattern.
-// Resource references, booleans, numbers and short values are not credentials.
+// it is a URL with credentials, the name says it is a credential, or the value
+// matches a credential pattern. Resource references, booleans, numbers and
+// short values are not credentials. A literal that merely starts with "@" is
+// not a resource reference.
 func metaDataSecret(name, value string) bool {
-	if len(value) < 8 || strings.HasPrefix(value, "@") {
+	if resourceRefRe.MatchString(value) {
+		return false
+	}
+	if urlHasUserinfo(value) {
+		return true
+	}
+	if len(value) < 8 {
 		return false
 	}
 	if _, err := strconv.ParseFloat(value, 64); err == nil {
@@ -430,8 +501,8 @@ func metaDataSecret(name, value string) bool {
 }
 
 // collectMetaData returns the relevant <meta-data> children of node, sorted and
-// capped, and whether the cap cut the list.
-func collectMetaData(node *xmlNode) ([]MetaData, bool) {
+// capped at limit, and whether the cap cut the list.
+func collectMetaData(node *xmlNode, limit int) ([]MetaData, bool) {
 	var out []MetaData
 	for _, kid := range node.Kids {
 		if !strings.EqualFold(kid.Tag, "meta-data") {
@@ -441,7 +512,7 @@ func collectMetaData(node *xmlNode) ([]MetaData, bool) {
 		if name == "" || !metaDataRelevant(name) {
 			continue
 		}
-		md := MetaData{Name: name, Resource: attrString(kid, "resource")}
+		md := MetaData{Name: factString(name), Resource: factAttr(kid, "resource")}
 		if value := attrString(kid, "value"); value != "" {
 			if metaDataSecret(name, value) {
 				sum := sha256.Sum256([]byte(value))
@@ -457,19 +528,29 @@ func collectMetaData(node *xmlNode) ([]MetaData, bool) {
 		}
 		out = append(out, md)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Name != out[j].Name {
-			return out[i].Name < out[j].Name
+	sortMetaData(out)
+	if limit < 0 {
+		limit = 0
+	}
+	if len(out) > limit {
+		if limit == 0 {
+			return nil, true
 		}
-		if out[i].Value != out[j].Value {
-			return out[i].Value < out[j].Value
-		}
-		return out[i].Resource < out[j].Resource
-	})
-	if len(out) > maxMetaDataListed {
-		return out[:maxMetaDataListed], true
+		return out[:limit], true
 	}
 	return out, false
+}
+
+func sortMetaData(list []MetaData) {
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].Name != list[j].Name {
+			return list[i].Name < list[j].Name
+		}
+		if list[i].Value != list[j].Value {
+			return list[i].Value < list[j].Value
+		}
+		return list[i].Resource < list[j].Resource
+	})
 }
 
 // applyResourceXML classifies one res/xml document that is not a network
@@ -487,7 +568,7 @@ func (s *Surface) applyResourceXML(name string, data []byte) {
 			s.noteTruncated("provider_paths")
 			return
 		}
-		file := ProviderPathsFile{File: name, Paths: []ProviderPath{}}
+		file := ProviderPathsFile{File: factString(name), Paths: []ProviderPath{}}
 		for _, kid := range root.Kids {
 			tag := strings.ToLower(kid.Tag)
 			if !strings.HasSuffix(tag, "-path") {
@@ -499,9 +580,9 @@ func (s *Surface) applyResourceXML(name string, data []byte) {
 			}
 			p := attrString(kid, "path")
 			file.Paths = append(file.Paths, ProviderPath{
-				Type:  tag,
-				Name:  attrString(kid, "name"),
-				Path:  p,
+				Type:  factString(tag),
+				Name:  factAttr(kid, "name"),
+				Path:  factString(p),
 				Broad: tag == "root-path" || p == "" || p == "." || p == "/" || p == "./",
 			})
 		}
@@ -511,7 +592,7 @@ func (s *Surface) applyResourceXML(name string, data []byte) {
 			s.noteTruncated("backup_rules")
 			return
 		}
-		file := BackupRulesFile{File: name, Kind: "full-backup-content", Rules: []BackupRule{}}
+		file := BackupRulesFile{File: factString(name), Kind: "full-backup-content", Rules: []BackupRule{}}
 		file.addRules("", root)
 		s.BackupRules = append(s.BackupRules, file)
 	case "data-extraction-rules":
@@ -519,7 +600,7 @@ func (s *Surface) applyResourceXML(name string, data []byte) {
 			s.noteTruncated("backup_rules")
 			return
 		}
-		file := BackupRulesFile{File: name, Kind: "data-extraction-rules", Rules: []BackupRule{}}
+		file := BackupRulesFile{File: factString(name), Kind: "data-extraction-rules", Rules: []BackupRule{}}
 		for _, section := range root.Kids {
 			tag := strings.ToLower(section.Tag)
 			if tag != "cloud-backup" && tag != "device-transfer" {
@@ -547,9 +628,9 @@ func (f *BackupRulesFile) addRules(section string, parent *xmlNode) {
 		f.Rules = append(f.Rules, BackupRule{
 			Section:      section,
 			Action:       action,
-			Domain:       attrString(kid, "domain"),
-			Path:         attrString(kid, "path"),
-			RequireFlags: attrString(kid, "requireFlags"),
+			Domain:       factAttr(kid, "domain"),
+			Path:         factAttr(kid, "path"),
+			RequireFlags: factAttr(kid, "requireFlags"),
 		})
 	}
 }
@@ -609,7 +690,7 @@ func detectFrameworks(files map[string]*zip.File, fileNames []string) []Framewor
 				}
 			}
 			if len(evidence[m.framework]) < maxFrameworkEvidence {
-				evidence[m.framework] = append(evidence[m.framework], name)
+				evidence[m.framework] = append(evidence[m.framework], factString(name))
 			}
 		}
 	}
@@ -640,5 +721,4 @@ func (s *Surface) sortStaticFacts() {
 	sort.Slice(s.CustomPerms, func(i, j int) bool { return s.CustomPerms[i].Name < s.CustomPerms[j].Name })
 	sort.Slice(s.ProviderPaths, func(i, j int) bool { return s.ProviderPaths[i].File < s.ProviderPaths[j].File })
 	sort.Slice(s.BackupRules, func(i, j int) bool { return s.BackupRules[i].File < s.BackupRules[j].File })
-	sort.Strings(s.Truncated)
 }
