@@ -139,6 +139,31 @@ func TestLoadOrCreateJWTKeyGenerates(t *testing.T) {
 	}
 }
 
+func TestLoadOrCreateJWTKeyTightensExistingFile(t *testing.T) {
+	keyDir, dataDir, _ := jwtKeyDirs(t)
+	if err := os.MkdirAll(keyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(keyDir, jwtKeyFilename)
+	current := "current-key-0123456789abcdefghijk"
+	if err := os.WriteFile(path, []byte(current), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The umask may already have tightened the file; force the loose mode the
+	// check is about.
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	key, err := loadOrCreateJWTKey(keyDir, dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(key) != current {
+		t.Fatalf("key=%q want the existing %q", key, current)
+	}
+	assertKeyFileMode(t, path)
+}
+
 func TestLoadOrCreateJWTKeyNeverOverwrites(t *testing.T) {
 	keyDir, dataDir, baseDir := jwtKeyDirs(t)
 	if err := os.MkdirAll(keyDir, 0o700); err != nil {

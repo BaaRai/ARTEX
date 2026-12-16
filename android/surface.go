@@ -706,6 +706,12 @@ var thirdPartySDKSuffixes = []string{
 	"xmlpull.org",
 }
 
+// IsThirdPartySDKHost reports whether host belongs to a known third-party SDK
+// or telemetry domain that should be kept as intel rather than an owned asset.
+func IsThirdPartySDKHost(host string) bool {
+	return isThirdPartySDKHost(host)
+}
+
 func isThirdPartySDKHost(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	for _, sfx := range thirdPartySDKSuffixes {
