@@ -1,0 +1,366 @@
+---
+name: android-device
+description: "Device procedures for the android_apk workflow on an authorized Android target: launch exported activities, services and receivers, deliver deep links and intent extras, query content providers, read logcat, inspect app storage and shared preferences, and capture app traffic when the build trusts user certificates or is a debug build. Invoke after android-surface has seeded the coverage frontier and the task has a device, to close the device-required cells with evidence. TLS pinning and root or emulator detection are recorded as observed controls, never bypassed."
+---
+
+# android-device: device procedures for the android_apk workflow
+
+The `android-surface` skill extracts the static surface of an APK and
+`ingest_android_surface` seeds the coverage frontier from it. Follow that skill
+first. This one starts where it stops: the cells marked `[device]`
+(`deeplink`, `provider_access`, `insecure_logging`, `insecure_storage`,
+`webview`) and the runtime confirmation of exported components. It does not
+repeat the extraction or ingest rules.
+
+Set two shell variables once and reuse them:
+
+```sh
+PKG=$(jq -r .app.package android_surface.json)
+APK_SHA=$(jq -r .apk.sha256 android_surface.json)
+```
+
+## 1. Rules for every step
+
+- **One app, one device.** Test only the package declared as the task's app
+  scope, on the one device the task was given. The device can be shared with
+  other tasks: do not clear its logs, change its settings, uninstall or stop
+  other packages, or reboot it.
+- **Controls are recorded, not bypassed.** TLS pinning, root detection,
+  emulator detection, integrity checks and debugger checks are controls of the
+  app. When one of them stops a test, record it (section 12) and leave the
+  cell open. Do not patch or re-sign the APK, do not hook or replace the
+  result of a trust, pinning, root, emulator, integrity or debugger check, do
+  not hide root, and do not change device properties to get past it.
+- **Evidence is a command and its output.** Every result goes into
+  `record_fact` with the exact command, the verbatim output lines that prove
+  it, the APK SHA-256 and the device build. A screenshot supports a fact; it
+  does not replace the command output.
+- **No secret values.** Replace tokens, passwords and personal data in the
+  evidence with a short redacted form and say which file or log line holds
+  the value.
+- **State changes only on your own test data.** `content insert`, `update`,
+  `delete` and `call`, and any intent that changes account state, are used
+  only on objects created for this test.
+
+## 2. Device and build prerequisites
+
+Check these before any device cell. If one fails, go to section 13.
+
+```sh
+adb devices                      # one line: <serial> device
+adb shell getprop ro.build.version.release
+adb shell getprop ro.build.version.sdk
+adb shell getprop ro.build.type  # user, userdebug or eng
+adb shell getprop ro.product.cpu.abilist
+```
+
+- **Serial.** The task's `adb` is pinned to one serial (`ARTEX_ADB_SERIAL`);
+  it is already selected, so never pass `-s`. Another serial is refused with
+  `device is not allowed for this task`. `adb devices` that prints only the
+  header, or `no Android device endpoint is configured for this task`, means
+  the task has no device.
+- **State.** The device line must end in `device`. `offline` or
+  `unauthorized` is an operator matter: do not try to fix it from the task.
+- **Refused by design.** `adb reboot`, `adb tcpip`, `adb usb`, `adb reverse`,
+  `adb reconnect`, `adb backup`, `adb jdwp` and any other serial are refused.
+  `adb forward tcp:<port> tcp:<port>` and
+  `adb forward tcp:<port> localabstract:<name>` work and listen on loopback
+  inside the task container.
+- **SDK level.** `ro.build.version.sdk` must be at least `app.min_sdk`. The
+  device ABI list must contain one ABI of `native_libs` when the app ships
+  native code.
+- **Root.** `adb root` works only on `userdebug` and `eng` images (emulator
+  images without the Play Store). On a `user` image it prints
+  `adbd cannot run as root in production builds`: storage inspection is then
+  limited to debuggable builds (`run-as`). Run `adb unroot` when the root
+  step is done.
+- **Install and identity.** Install the analyzed file and prove the device
+  runs the same build:
+
+  ```sh
+  adb install -r ./app.apk
+  base=$(adb shell pm path "$PKG" | sed -n 's/^package://p' | grep '/base.apk' | tr -d '\r')
+  adb shell sha256sum "$base"      # compare with $APK_SHA
+  adb shell dumpsys package "$PKG" | grep -E 'versionName|versionCode|pkgFlags'
+  ```
+
+  For a split delivery use `adb install-multiple` with every split; the base
+  APK hash then differs from the hash of the archive, so record both. If the
+  app was already installed and its hash differs from `$APK_SHA`, say so in
+  every fact: the static surface and the device are then two builds.
+- **Debuggable.** `app.debuggable` in the surface JSON, confirmed by
+  `adb shell run-as "$PKG" id`. A non-debuggable build answers
+  `run-as: package not debuggable`.
+
+## 3. Evidence that closes each seeded cell
+
+Reuse the seeded `surface`, `risk_area`, `vector` and `actor` verbatim in
+`record_coverage`. `no_issue_found` needs `evidence` (the fact id of the test);
+`ruled_out` and `not_applicable` need `reason`; a finding uses `reported`.
+
+| Seeded cell (risk_area, vector) | Test that closes it | Section |
+|---|---|---|
+| `exported_component`, component type | Static cell. A device launch adds what the component does when started from outside. | 4 |
+| `deeplink`, `deeplink` | Every scheme, host and path of the component's filters delivered once; parameters that reach a WebView, a file path, a redirect or an account action tested. | 5 |
+| `provider_access`, `provider` | Query and read attempted on each known path; the refusal text, or rows that hold only public data; injection and traversal probes. | 6 |
+| `insecure_logging`, `runtime:logging` | Sign-in, the main feature and one error path exercised while the app log is captured and searched. | 7 |
+| `insecure_storage`, `runtime:storage` | After the same flows: listing and content review of preferences, files, databases and the external directory. | 8 |
+| `webview`, `runtime:webview` | Whether a WebView exists in the exercised flows, what it loads, and whether outside input reaches it. | 9 |
+
+A cell stays open with `needs_follow_up` when the device is missing, when the
+flow needs an account the task does not have, when storage needs root on a
+`user` image, or when an observed control stops the test.
+
+## 4. Exported activities, services and receivers
+
+`adb shell` runs as uid 2000 (`shell`), which holds platform permissions a
+normal app does not have. A launch that succeeds against a component with no
+`permission` attribute is valid for the seeded `app:external` actor. When the
+component declares a permission, look at its level first:
+
+```sh
+adb shell pm list permissions -f | grep -A5 'permission:<permission name>'
+```
+
+A `normal` level is reachable by any app. For `dangerous`, `signature` and
+higher levels, record what `shell` could do as a separate entry with actor
+`shell` and keep the seeded cell open.
+
+```sh
+adb shell am start -W -n "$PKG/<component name>"
+adb shell am start -W -n "$PKG/<component name>" -a <action> \
+    --es <key> <string> --ei <key> <int> --ez <key> <true|false>
+adb shell dumpsys activity activities | grep -i -m3 resumed
+adb exec-out screencap -p > activity.png
+adb shell am startservice -n "$PKG/<service name>" --es <key> <value>
+adb shell am broadcast -n "$PKG/<receiver name>" -a <action> --es <key> <value>
+```
+
+- `Permission Denial: ... not exported from uid` is the expected answer for a
+  component that is not exported: quote it as evidence.
+- A started activity that shows account data, a settings screen or a debug
+  menu without signing in is a finding. Record which extras it read.
+- After each launch look for a crash of the app
+  (`adb logcat -d -b crash -t 20`). A crash from an outside intent is a
+  finding of low severity unless it leaves the app in a weaker state.
+- Use explicit component names (`-n`) for broadcasts: since Android 8 most
+  implicit broadcasts do not reach receivers declared in the manifest.
+
+## 5. Deep links and intent extras
+
+Take each `intent_filters[].data` entry of the component from the surface
+JSON and deliver it once. Quote the URI for the device shell:
+
+```sh
+adb shell "am start -W -a android.intent.action.VIEW \
+    -c android.intent.category.BROWSABLE \
+    -d '<scheme>://<host>/<path>?<name>=<value>' $PKG"
+adb shell dumpsys activity activities | grep -i -m3 resumed
+adb shell pm get-app-links "$PKG"          # Android 12 and later
+```
+
+- Record which activity handled the link and what it did with each
+  parameter. Then test the parameters that look like a URL, a path, an
+  identifier or a flag: a URL on an in-scope host, a path inside the app's own
+  data directory, another user's identifier created for the test.
+- For `http` and `https` links, `pm get-app-links` shows whether each host
+  is `verified`. A host that is not verified can be claimed by another app:
+  record it with the output.
+- Never use a URL on a host outside the task scope as a test value.
+
+## 6. Content providers
+
+```sh
+adb shell content query --uri content://<authority>/<path>
+adb shell "content query --uri content://<authority>/<path> --projection '<col1>:<col2>' --where '<col>=<value>'"
+adb shell content read --uri content://<authority>/<file path>
+```
+
+- Paths come from the decompiled provider (its `UriMatcher`) or from
+  `content://` strings in the package; the authority alone is a valid first
+  query.
+- `Permission Denial: opening provider ... that is not exported` or
+  `requires <permission>` is the expected refusal: quote it. The note on the
+  `shell` identity in section 4 applies to `read_permission` and
+  `write_permission` too.
+- Returned rows are a finding when they hold another user's data, credentials
+  or tokens. Rows of public data close the cell as clean.
+- Probe the query once for injection and the file path once for traversal,
+  then stop:
+
+  ```sh
+  adb shell "content query --uri content://<authority>/<path> --projection \"* FROM sqlite_master --\""
+  adb shell content read --uri "content://<authority>/..%2F..%2Fshared_prefs%2F<file>.xml"
+  ```
+
+## 7. Logcat
+
+Mark a start time instead of clearing the buffer, exercise the flows, then
+read only the app's lines:
+
+```sh
+start=$(adb shell "date '+%m-%d %H:%M:%S.000'" | tr -d '\r')
+# sign in, use the main feature, trigger one error
+pid=$(adb shell pidof -s "$PKG" | tr -d '\r')
+adb logcat -d -t "$start" --pid="$pid" > logcat-app.txt
+grep -n -i -E 'passw|token|secret|authorization|bearer|cookie|session|api[_-]?key|otp|iban|card' logcat-app.txt | head -50
+```
+
+- A credential, a session token or personal data in the log of a release
+  build is a finding. Quote the line with the value redacted.
+- Verbose logging without sensitive values closes the cell as clean; cite the
+  fact that holds the command, the flows exercised and the line count.
+- `adb bugreport` is not needed and collects data of the whole device: do
+  not use it.
+
+## 8. App storage and shared preferences
+
+Run the flows of section 7 first, so the app has written its state.
+
+```sh
+# debuggable build
+adb shell run-as "$PKG" ls -laR . | head -200
+adb shell run-as "$PKG" cat shared_prefs/<file>.xml
+adb exec-out run-as "$PKG" cat databases/<name>.db > app.db
+
+# non-debuggable build on a userdebug or eng image
+adb root && adb wait-for-device
+adb shell ls -laR "/data/data/$PKG" | head -200
+adb shell cat "/data/data/$PKG/shared_prefs/<file>.xml"
+adb unroot
+
+# external storage, any build
+adb shell ls -laR "/sdcard/Android/data/$PKG" | head -100
+```
+
+Read a pulled database with the Python standard library:
+
+```sh
+python3 -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); [print(r) for r in c.execute('select type,name from sqlite_master')]" app.db
+```
+
+- Look for credentials, tokens and personal data in clear text in
+  `shared_prefs`, `files` and `databases`, for files readable by other users
+  (an `r` in the last permission triplet), and for sensitive files on external
+  storage.
+- A secret stored in clear text in the private directory is a finding whose
+  impact needs root, a backup or physical access: say so. The same data
+  world-readable or on external storage is more serious.
+- `androidx.security.crypto` preferences or keys held in the Android Keystore
+  are controls: record them as observed.
+- `adb backup` is refused, so `allow_backup` is judged from the static
+  surface only.
+
+## 9. WebView
+
+```sh
+adb shell dumpsys activity top | grep -i -m5 webview
+adb shell "cat /proc/net/unix" | grep -a webview_devtools_remote
+adb forward tcp:9222 localabstract:webview_devtools_remote_<pid>
+curl -s --noproxy '*' http://127.0.0.1:9222/json/list | jq -r '.[] | .url'
+```
+
+- The first command shows whether the screen in front holds a
+  `android.webkit.WebView`. No WebView in any exercised flow, together with
+  no WebView class in the static review, closes the cell as `not_applicable`
+  with that reason.
+- A `webview_devtools_remote_<pid>` socket means web content debugging is
+  on, and the forwarded port then lists the pages the WebView loaded. On a
+  debuggable build or a `userdebug` or `eng` image the socket can exist
+  without the app asking for it: treat it as a finding only for a
+  non-debuggable build on a `user` image, otherwise as an observation.
+- Test whether outside input reaches the WebView: deliver the deep link or
+  extra of sections 4 and 5 with an in-scope `https` URL, then with a
+  `file://` path inside the app's own data directory, then with a
+  `javascript:` URL. The page list or a screenshot shows what loaded. Loading
+  an arbitrary URL, a local file or script from outside input is a finding.
+- Cleartext pages (`http://`) loaded by the WebView are recorded with their
+  URL.
+
+## 10. Frida, for observation only
+
+The worker carries a pinned Frida client. The server on the device is
+provisioned by the operator; the task cannot download one.
+
+```sh
+frida --version
+adb shell "ps -A | grep -i frida"
+adb forward tcp:27042 tcp:27042
+frida-ps -H 127.0.0.1:27042 | head
+```
+
+- Client and server must have the same major version, and should have the
+  same full version. A mismatch shows as a protocol or version error from
+  `frida-ps`. If the server is missing, stopped or of another version, ask
+  the operator (`ask_operator`) and leave the cell open.
+- A script may log the arguments and results of the app's own calls, for
+  example which URL a WebView loads or which algorithm a cipher is created
+  with. It must call the original and return its result unchanged:
+
+  ```js
+  Java.perform(function () {
+    var WebView = Java.use("android.webkit.WebView");
+    WebView.loadUrl.overload("java.lang.String").implementation = function (url) {
+      console.log("WebView.loadUrl " + url);
+      return this.loadUrl(url);
+    };
+  });
+  ```
+
+- A script must never change the result of a trust, pinning, root, emulator,
+  integrity or debugger check, and must not be used to read traffic of a
+  build that pins its certificates.
+
+## 11. App traffic
+
+Requests you replay from the worker with `curl` go through the task proxy
+and are recorded like any other request; only in-scope hosts answer. This is
+the default way to get traffic evidence for the app's backend: take the
+endpoint from the static surface or from the app's own log, and on a
+debuggable build read the session value from storage (section 8).
+
+Traffic of the app itself is captured only when all of these hold:
+
+1. The build accepts a user-installed certificate: `trust_user_certs` is true
+   in `network_security_config`, or the build is debuggable and
+   `debug_trust_user_certs` is true, or `app.target_sdk` is 23 or lower.
+2. The device already sends its traffic through the task proxy
+   (`adb shell settings get global http_proxy` prints a host and port set by
+   the operator). An external device cannot reach the task proxy and
+   `adb reverse` is refused, so do not set a proxy yourself and never point
+   the device at a proxy outside the task.
+3. The capture certificate of the task (`/etc/artex-capture/ca.pem`, present
+   only while traffic capture is on) is installed on the device as a user
+   certificate. If it is not, ask the operator; do not write to the system
+   trust store.
+
+When they hold, use the app and read the exchanges with `traffic_search` by
+host, then cite the exchange ids. When the connection fails instead, read the
+app log: `Trust anchor for certification path not found` means the build
+does not trust the certificate (condition 1 is not met);
+`Certificate pinning failure` means the app pins. Both end the attempt:
+record the control (section 12) and fall back to replay from the worker.
+
+## 12. Observed controls
+
+Record each control once with `record_fact` (outcome `blocked`, confidence
+`observed`): what the app did, at which step, the log line or screenshot, the
+APK SHA-256 and the device build.
+
+- **TLS pinning**: `pins` in `network_security_config`, or a pinning failure
+  in the log.
+- **Root or emulator detection**: the app shows a warning, closes, or hides a
+  feature on this device; quote the log line or attach the screenshot.
+- **Integrity or debugger checks**: the app refuses to run after install from
+  a file, or exits when a debugger or instrumentation attaches.
+
+The cells the control blocks stay open with `needs_follow_up` and the fact
+id as evidence. Ask the operator for a build without the check, which is the
+normal arrangement for an authorized assessment.
+
+## 13. When there is no usable device
+
+Do not mark a device cell tested from static reading alone. Record
+`needs_follow_up` with the reason (no endpoint, device offline, SDK too low,
+no root on a `user` image, server version mismatch) and continue with the
+static cells. An operator can waive device cells or provide a device later.
