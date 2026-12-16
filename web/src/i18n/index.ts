@@ -94,9 +94,12 @@ function detectLocale(): Locale {
 
 export const locale: Locale = detectLocale();
 
+/** Text direction of the active locale; also set on <html dir>. Pass it to Radix primitives that take a `dir` prop. */
+export const direction: "ltr" | "rtl" = RTL_LOCALES.has(locale) ? "rtl" : "ltr";
+
 if (typeof document !== "undefined") {
   document.documentElement.lang = locale;
-  document.documentElement.dir = RTL_LOCALES.has(locale) ? "rtl" : "ltr";
+  document.documentElement.dir = direction;
 }
 
 /** BCP 47 tag for Intl / toLocaleString calls, e.g. date.toLocaleString(intlLocale). */
