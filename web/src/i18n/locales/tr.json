@@ -2987,5 +2987,11 @@
   "Asset {id}": "Varlık {id}",
   "Score {score}": "Skor {score}",
   "Hint written": "İpucu yazıldı",
-  "In shadow mode nothing acts on these.": "Gölge modunda bunlara göre hiçbir işlem yapılmaz."
+  "In shadow mode nothing acts on these.": "Gölge modunda bunlara göre hiçbir işlem yapılmaz.",
+  "Automated verification": "Otomatik doğrulama",
+  "Copy report": "Raporu kopyala",
+  "Table of contents": "İçindekiler",
+  "Back to top": "Başa dön",
+  "Could not load the report.": "Rapor yüklenemedi.",
+  "Refresh failed. Showing the previous report.": "Yenileme başarısız oldu. Önceki rapor gösteriliyor."
 }

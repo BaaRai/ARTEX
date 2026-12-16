@@ -154,8 +154,37 @@ func TestBuiltinSkillVisibilityIncludesAndroidSurface(t *testing.T) {
 	}
 }
 
+// The device playbook is the second half of the Android workflow: a worker that
+// sees android-surface must see android-device too, or the hand-off between the
+// two skills names a skill it cannot load.
+func TestBuiltinSkillVisibilityIncludesAndroidDevice(t *testing.T) {
+	agents, ok := builtinSkillVisibility["android-device"]
+	if !ok {
+		t.Fatalf("builtinSkillVisibility missing android-device: %v", builtinSkillVisibility)
+	}
+	for _, want := range []string{"pentest", "worker"} {
+		if !slices.Contains(agents, want) {
+			t.Fatalf("builtinSkillVisibility[android-device] = %v, want %q", agents, want)
+		}
+	}
+	if !slices.Equal(agents, builtinSkillVisibility["android-surface"]) {
+		t.Fatalf("android-device is visible to %v, android-surface to %v: the two must match",
+			agents, builtinSkillVisibility["android-surface"])
+	}
+}
+
 func TestAndroidSurfaceSkillVisibilitySeedAndToggleOff(t *testing.T) {
-	const skill = "android-surface"
+	testSkillVisibilitySeedAndToggleOff(t, "android-surface")
+}
+
+func TestAndroidDeviceSkillVisibilitySeedAndToggleOff(t *testing.T) {
+	testSkillVisibilitySeedAndToggleOff(t, "android-device")
+}
+
+// testSkillVisibilitySeedAndToggleOff checks, for one built-in skill, that
+// startup seeding binds it to pentest and worker and that an explicit
+// toggle-off survives the next seed.
+func testSkillVisibilitySeedAndToggleOff(t *testing.T, skill string) {
 	d, err := Open(testDSN(t))
 	if err != nil {
 		t.Fatalf("open test database: %v", err)
@@ -185,8 +214,8 @@ func TestAndroidSurfaceSkillVisibilitySeedAndToggleOff(t *testing.T) {
 		d.Close()
 	})
 
-	// Simulate an existing DB upgraded to a release that ships android-surface
-	// as visible by default: deleting rows leaves "never seeded", and startup
+	// Simulate an existing DB upgraded to a release that ships the skill as
+	// visible by default: deleting rows leaves "never seeded", and startup
 	// seeding must bind both pentest and worker.
 	if err := d.DeleteSkillVisibility(skill); err != nil {
 		t.Fatal(err)
