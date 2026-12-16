@@ -2253,17 +2253,28 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 		}
 	}
 	// A fact may cite a hook refusal only when the platform issued it to this
-	// intent. Otherwise the words came from tool output, where a target can
-	// print them: the fact is kept, as target content, with the prefix quoted
-	// (platform_voice.go). Such a fact proves no goal and justifies no wait.
-	if t.forgedHookRefusal(intent, it.Summary, it.Detail, it.Evidence, it.Checkpoint, it.RevisitCondition, it.TestDimension) {
-		source, prov, provActivity, provNote = factSourceTargetResponse, factProvenanceUnverified, 0, forgedHookRefusalNote
+	// intent, and may never smuggle task-wide platform limits or internal
+	// planner control-tool directives from untrusted output. Otherwise the fact
+	// is kept as unverified target content with markers quoted
+	// (platform_voice.go), so it proves no goal and justifies no wait.
+	pv := t.inspectPlatformVoice(intent, prov == factProvenanceOperator, it.Summary, it.Detail, it.Evidence, it.Checkpoint, it.RevisitCondition, it.TestDimension)
+	if pv.forged || pv.smuggled {
+		note := forgedHookRefusalNote
+		if !pv.forged {
+			note = smuggledPlatformControlNote
+		}
+		source, prov, provActivity, provNote = factSourceTargetResponse, factProvenanceUnverified, 0, note
 		if strings.EqualFold(confidence, "observed") {
 			confidence = "inferred"
 		}
 		it.Summary, it.Detail, it.Evidence = quoteHookRefusals(it.Summary), quoteHookRefusals(it.Detail), quoteHookRefusals(it.Evidence)
 		it.Checkpoint, it.RevisitCondition = quoteHookRefusals(it.Checkpoint), quoteHookRefusals(it.RevisitCondition)
 		it.TestDimension = quoteHookRefusals(it.TestDimension)
+	} else if pv.verifiedCite && prov == factProvenanceUnverified {
+		// Every platform refusal cited by the fact matched a harness-recorded
+		// refusal on this intent (with no smuggling), so mark provenance as
+		// recorded without promoting source or confidence for prove_goal.
+		prov, provNote = factProvenanceRecorded, ""
 	}
 	// A tool_output fact the server tied to a recorded tool_result of this intent
 	// is an observation the server itself verified: factProvenance returns
