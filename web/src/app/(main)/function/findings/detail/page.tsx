@@ -60,7 +60,7 @@ function FieldRow({ label, children }: { label: string; children: React.ReactNod
   return (
     <div className="flex items-start justify-between gap-3 py-2.5">
       <span className="shrink-0 pt-0.5 text-xs text-muted-foreground">{label}</span>
-      <div className="flex min-w-0 flex-col items-end gap-1 text-end text-sm">{children}</div>
+      <div className="flex min-w-0 flex-col items-end gap-1 text-right text-sm">{children}</div>
     </div>
   );
 }
@@ -163,7 +163,7 @@ function FindingDetailInner() {
       {/* Sticky header */}
       <header className="sticky top-0 z-10 flex flex-col gap-2 border-b bg-background/95 px-4 py-2.5 backdrop-blur lg:px-6">
         <div className="flex flex-wrap items-center gap-2">
-          <SidebarTrigger className="-ms-1" />
+          <SidebarTrigger className="-ml-1" />
           <Button asChild variant="ghost" size="icon" className="size-7">
             <Link href={backHref}>
               <ArrowLeftIcon />

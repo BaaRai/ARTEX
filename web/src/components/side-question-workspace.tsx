@@ -206,7 +206,7 @@ function SidePanel({
             )}
             {side.running ? (
               <InputGroupButton
-                className="ms-auto"
+                className="ml-auto"
                 variant="destructive"
                 size="icon-xs"
                 onClick={() => void side.stop()}
@@ -216,7 +216,7 @@ function SidePanel({
               </InputGroupButton>
             ) : (
               <InputGroupButton
-                className="ms-auto"
+                className="ml-auto"
                 variant="default"
                 size="icon-xs"
                 onClick={() => void side.ask(side.draft)}
