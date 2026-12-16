@@ -192,7 +192,9 @@ func TestSeedFindingAffectedURLsSchema(t *testing.T) {
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
 	}
-	defer m.Close()
+	// Register Close before the row restores below: t.Cleanup runs in reverse
+	// order, so the rows are restored while the pool is still open.
+	t.Cleanup(func() { m.Close() })
 	s := &Server{m: m}
 	keys := []string{"report_finding", "update_finding_report"}
 	for _, key := range keys {
@@ -203,7 +205,9 @@ func TestSeedFindingAffectedURLsSchema(t *testing.T) {
 		key := key
 		t.Cleanup(func() {
 			bindings, _ := json.Marshal(old.Agents)
-			m.pg.UpdateTool(old.Key, old.Description, old.Schema, bindings, old.Enabled)
+			if err := m.pg.UpdateTool(old.Key, old.Description, old.Schema, bindings, old.Enabled); err != nil {
+				t.Errorf("restore tool %s: %v", key, err)
+			}
 		})
 		custom := json.RawMessage(`{"type":"object","properties":{"evidence":{"type":"string","description":"user evidence instructions"}},"required":["evidence"]}`)
 		if err := m.pg.UpdateTool(key, "user description", custom, json.RawMessage(`["worker"]`), false); err != nil {
