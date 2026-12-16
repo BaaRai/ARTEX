@@ -876,6 +876,27 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 	return conn, nil
 }
 
+// DialPinnedUDP enforces the policy via Check, pins the resolved IP, and returns
+// a UDP socket connected to that IP:port. UDP is connectionless, so the relay
+// calls this once per distinct destination and re-checks scope each time. It
+// mirrors DialPinned for datagram sockets; Check already logs a denial or
+// resolve failure, and the relay logs the allow once established. The protocol
+// label should not end in "socks5", so the SOCKS5-only ADB TCP exemption in
+// checkTarget does not apply to UDP.
+func (p *EgressPolicy) DialPinnedUDP(ctx context.Context, host string, port int, protocol string) (*net.UDPConn, netip.Addr, error) {
+	addr, err := p.Check(ctx, host, port, protocol)
+	if err != nil {
+		return nil, addr, err
+	}
+	conn, derr := net.DialUDP("udp", nil, &net.UDPAddr{IP: addr.AsSlice(), Port: port})
+	if derr != nil {
+		target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
+		p.logDecision(host, port, addr.String(), protocol, EgressDecisionError, 0)
+		return nil, addr, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, derr)
+	}
+	return conn, addr, nil
+}
+
 func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64) {
 	if p.Logger != nil {
 		p.Logger.Log(EgressLogEntry{

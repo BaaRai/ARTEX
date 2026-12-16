@@ -46,6 +46,13 @@ const (
 	DefaultProxyPort = 3128
 	DefaultSocksPort = 1080
 
+	// UDP relay (SOCKS5 UDP ASSOCIATE) caps. UDP is connectionless and
+	// spoofable, so the relay enforces per-datagram scope plus these bounds to
+	// contain amplification and fan-out (CONTRACT.md §5).
+	MaxUDPDatagramBytes     = 8192 // largest single datagram payload relayed either way
+	MaxUDPUpstreamsPerAssoc = 64   // distinct destinations one association may open
+	UDPAssocIdleSeconds     = 60   // tear down a relay/upstream socket after this idle
+
 	// Traffic capture through the egress proxy (docs/SANDBOX.md). The runner
 	// chains a task's egress proxy to the recording proxy at
 	// EnvCaptureUpstream (host:port on the capture network) while capture is

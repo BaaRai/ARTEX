@@ -320,38 +320,9 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	if _, err := io.ReadFull(br, hdr); err != nil || hdr[0] != 0x05 {
 		return
 	}
-	if hdr[1] != 0x01 { // Only CONNECT (0x01); refuse BIND / UDP ASSOCIATE
-		_, _ = c.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-		return
-	}
-	var host string
-	switch hdr[3] {
-	case 0x01: // IPv4
-		buf := make([]byte, 4)
-		if _, err := io.ReadFull(br, buf); err != nil {
-			return
-		}
-		ip, _ := netip.AddrFromSlice(buf)
-		host = ip.String()
-	case 0x03: // Domain name
-		l, err := br.ReadByte()
-		if err != nil {
-			return
-		}
-		buf := make([]byte, int(l))
-		if _, err := io.ReadFull(br, buf); err != nil {
-			return
-		}
-		host = string(buf)
-	case 0x04: // IPv6
-		buf := make([]byte, 16)
-		if _, err := io.ReadFull(br, buf); err != nil {
-			return
-		}
-		ip, _ := netip.AddrFromSlice(buf)
-		host = ip.String()
-	default:
-		_, _ = c.Write([]byte{0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	host, err := readSOCKSAddr(br, hdr[3])
+	if err != nil {
+		_, _ = c.Write([]byte{0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0}) // address type not supported
 		return
 	}
 	portBuf := make([]byte, 2)
@@ -359,6 +330,19 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 		return
 	}
 	port := int(binary.BigEndian.Uint16(portBuf))
+
+	switch hdr[1] {
+	case 0x01: // CONNECT (TCP): falls through to the dial + relay below.
+	case 0x03: // UDP ASSOCIATE: the parsed host:port is the client's advertised
+		// source, which we do not pin; the relay binds its own socket and
+		// scope-checks each datagram's true destination (SOCKS5 is never chained
+		// through the capture proxy, so UDP bypasses it too).
+		p.handleUDPAssociate(ctx, c)
+		return
+	default: // refuse BIND (0x02) and anything else
+		_, _ = c.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
 
 	pol, err := p.Policy.current(ctx)
 	if err != nil {
@@ -393,6 +377,250 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 	n := relayBidirectional(c, br, up)
 	pol.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", n)
+}
+
+// readSOCKSAddr consumes a SOCKS5 address (ATYP + DST.ADDR, not the port) and
+// returns it as a host string. IPv4/IPv6 come back as literals, domain names as
+// text. An unsupported ATYP or short read is an error.
+func readSOCKSAddr(br *bufio.Reader, atyp byte) (string, error) {
+	switch atyp {
+	case 0x01: // IPv4
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(br, buf); err != nil {
+			return "", err
+		}
+		ip, _ := netip.AddrFromSlice(buf)
+		return ip.String(), nil
+	case 0x03: // Domain name
+		l, err := br.ReadByte()
+		if err != nil {
+			return "", err
+		}
+		buf := make([]byte, int(l))
+		if _, err := io.ReadFull(br, buf); err != nil {
+			return "", err
+		}
+		return string(buf), nil
+	case 0x04: // IPv6
+		buf := make([]byte, 16)
+		if _, err := io.ReadFull(br, buf); err != nil {
+			return "", err
+		}
+		ip, _ := netip.AddrFromSlice(buf)
+		return ip.String(), nil
+	default:
+		return "", fmt.Errorf("unsupported SOCKS atyp %d", atyp)
+	}
+}
+
+// handleUDPAssociate implements the SOCKS5 UDP ASSOCIATE command (RFC 1928). It
+// binds a relay UDP socket on the interface the client reached us on (the
+// per-task network), replies with that BND.ADDR:BND.PORT, then relays datagrams
+// until the TCP control connection c closes. The policy snapshot is taken once
+// per association; each datagram's destination is scope-checked through the
+// same EgressPolicy as TCP, with the caps in types.go to bound amplification
+// and fan-out. ADB endpoints are never exposed over UDP.
+func (p *EgressProxy) handleUDPAssociate(ctx context.Context, c net.Conn) {
+	pol, err := p.Policy.current(ctx)
+	if err != nil {
+		_, _ = c.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	localTCP, ok := c.LocalAddr().(*net.TCPAddr)
+	if !ok {
+		_, _ = c.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	relay, err := net.ListenUDP("udp", &net.UDPAddr{IP: localTCP.IP, Port: 0})
+	if err != nil {
+		_, _ = c.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer relay.Close()
+
+	bnd, ok := relay.LocalAddr().(*net.UDPAddr)
+	ip4 := bnd.IP.To4()
+	if !ok || ip4 == nil {
+		_, _ = c.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	reply := []byte{0x05, 0x00, 0x00, 0x01, ip4[0], ip4[1], ip4[2], ip4[3], byte(bnd.Port >> 8), byte(bnd.Port)}
+	_ = c.SetDeadline(time.Time{})
+	if _, err := c.Write(reply); err != nil {
+		return
+	}
+
+	done := make(chan struct{})
+	go p.runUDPRelay(ctx, pol, relay, done)
+
+	// The association lives as long as the control connection. Any read return
+	// (EOF or error) means the client is gone; tear the relay down then.
+	buf := make([]byte, 256)
+	for {
+		if _, err := c.Read(buf); err != nil {
+			break
+		}
+	}
+	close(done)
+}
+
+type udpUpstream struct {
+	conn *net.UDPConn
+	host string
+	port int
+}
+
+// runUDPRelay pumps datagrams between the single client source and
+// per-destination upstream sockets until done is closed. It learns the client's
+// source address from the first datagram and ignores datagrams from any other
+// source.
+func (p *EgressProxy) runUDPRelay(ctx context.Context, pol *EgressPolicy, relay *net.UDPConn, done <-chan struct{}) {
+	var mu sync.Mutex
+	upstreams := map[string]*udpUpstream{}
+	closed := false
+	defer func() {
+		mu.Lock()
+		closed = true
+		for _, u := range upstreams {
+			_ = u.conn.Close()
+		}
+		mu.Unlock()
+	}()
+	go func() {
+		<-done
+		_ = relay.Close()
+	}()
+
+	var clientAddr *net.UDPAddr
+	buf := make([]byte, 64*1024)
+	for {
+		_ = relay.SetReadDeadline(time.Now().Add(UDPAssocIdleSeconds * time.Second))
+		n, src, err := relay.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		if clientAddr == nil {
+			clientAddr = src
+		} else if !udpAddrEqual(src, clientAddr) {
+			continue // only the associated client may send
+		}
+		host, port, payload, ok := parseSOCKSUDP(buf[:n])
+		if !ok || len(payload) > MaxUDPDatagramBytes {
+			continue
+		}
+		key := net.JoinHostPort(host, strconv.Itoa(port))
+		mu.Lock()
+		u := upstreams[key]
+		atCap := u == nil && len(upstreams) >= MaxUDPUpstreamsPerAssoc
+		mu.Unlock()
+		if atCap {
+			continue
+		}
+		if u == nil {
+			conn, addr, derr := pol.DialPinnedUDP(ctx, host, port, p.proto("socks5-udp"))
+			if derr != nil {
+				continue // DialPinnedUDP already logged the denial
+			}
+			u = &udpUpstream{conn: conn, host: host, port: port}
+			mu.Lock()
+			if closed {
+				mu.Unlock()
+				_ = conn.Close()
+				return
+			}
+			upstreams[key] = u
+			mu.Unlock()
+			pol.logDecision(host, port, addr.String(), p.proto("socks5-udp"), "allow", 0)
+			go p.pumpUDPReplies(relay, u, clientAddr)
+		}
+		_, _ = u.conn.Write(payload)
+	}
+}
+
+// pumpUDPReplies reads datagrams from one upstream and wraps each in a SOCKS5
+// UDP header addressed to the upstream's destination before sending it back to
+// the client through the relay socket.
+func (p *EgressProxy) pumpUDPReplies(relay *net.UDPConn, u *udpUpstream, clientAddr *net.UDPAddr) {
+	buf := make([]byte, 64*1024)
+	for {
+		_ = u.conn.SetReadDeadline(time.Now().Add(UDPAssocIdleSeconds * time.Second))
+		n, err := u.conn.Read(buf)
+		if err != nil {
+			return
+		}
+		if n > MaxUDPDatagramBytes {
+			continue
+		}
+		out := encodeSOCKSUDP(u.host, u.port, buf[:n])
+		if _, err := relay.WriteToUDP(out, clientAddr); err != nil {
+			return
+		}
+	}
+}
+
+// parseSOCKSUDP parses an RFC 1928 UDP request header and returns the
+// destination host/port and the payload. Fragmented datagrams (FRAG != 0) and
+// malformed headers are rejected.
+func parseSOCKSUDP(b []byte) (host string, port int, payload []byte, ok bool) {
+	if len(b) < 4 || b[0] != 0 || b[1] != 0 || b[2] != 0 { // RSV(2)=0, FRAG=0
+		return "", 0, nil, false
+	}
+	off := 4
+	switch b[3] {
+	case 0x01:
+		if len(b) < off+4+2 {
+			return "", 0, nil, false
+		}
+		ip, _ := netip.AddrFromSlice(b[off : off+4])
+		host = ip.String()
+		off += 4
+	case 0x04:
+		if len(b) < off+16+2 {
+			return "", 0, nil, false
+		}
+		ip, _ := netip.AddrFromSlice(b[off : off+16])
+		host = ip.String()
+		off += 16
+	case 0x03:
+		if len(b) < off+1 {
+			return "", 0, nil, false
+		}
+		l := int(b[off])
+		off++
+		if len(b) < off+l+2 {
+			return "", 0, nil, false
+		}
+		host = string(b[off : off+l])
+		off += l
+	default:
+		return "", 0, nil, false
+	}
+	port = int(binary.BigEndian.Uint16(b[off : off+2]))
+	off += 2
+	return host, port, b[off:], true
+}
+
+// encodeSOCKSUDP wraps payload in an RFC 1928 UDP reply header addressed to
+// host:port (an IP literal uses ATYP 1/4; anything else is sent as a domain).
+func encodeSOCKSUDP(host string, port int, payload []byte) []byte {
+	hdr := []byte{0, 0, 0}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Is4() {
+			hdr = append(hdr, 0x01)
+		} else {
+			hdr = append(hdr, 0x04)
+		}
+		hdr = append(hdr, ip.AsSlice()...)
+	} else {
+		hdr = append(hdr, 0x03, byte(len(host)))
+		hdr = append(hdr, host...)
+	}
+	hdr = append(hdr, byte(port>>8), byte(port))
+	return append(hdr, payload...)
+}
+
+func udpAddrEqual(a, b *net.UDPAddr) bool {
+	return a != nil && b != nil && a.Port == b.Port && a.IP.Equal(b.IP)
 }
 
 func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {
