@@ -67,7 +67,7 @@ import { parseCompanyScopeText } from "@/lib/company-scope";
 import { httpHref } from "@/lib/http-href";
 import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
-import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import { httpStatusTone } from "@/lib/status";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -149,8 +149,11 @@ export default function AssetsPage() {
   // Companies + per-type counts (tab badges) — loaded on demand, no background polling.
   const companiesQuery = useQuery({ queryKey: queryKeys.companies(), queryFn: api.companies });
   const companies = companiesQuery.data ?? [];
-  const companiesRead = useReadState(queryKeys.companies());
-  const companiesFresh = companiesRead.fresh;
+  const companiesFresh = useFreshRead(queryKeys.companies(), { silent: true });
+  const companiesReady = companiesFresh && !companiesQuery.isFetching;
+  const companiesNotice = companiesQuery.isError && (
+    <ReadErrorNotice error={companiesQuery.error} onRetry={() => void companiesQuery.refetch()} />
+  );
   const counts = useQuery({ queryKey: queryKeys.assetCounts(), queryFn: () => api.assetCounts() }).data ?? {};
 
   // Manual refresh: reload counts/companies and re-fetch the current page.
@@ -228,8 +231,8 @@ export default function AssetsPage() {
   const rows = (!listQuery.isError && listQuery.data?.assets) || [];
   const total = (!listQuery.isError && listQuery.data?.total) || 0;
   const dslError = listQuery.error ? String(listQuery.error.message ?? listQuery.error) : "";
-  const listReadFresh = useFreshRead(listKey);
-  const listFresh = settled && listReadFresh && !listQuery.isPlaceholderData;
+  const listReadFresh = useFreshRead(listKey, { silent: true });
+  const listFresh = settled && listReadFresh && !listQuery.isPlaceholderData && !listQuery.isFetching;
   const loading = tab !== "company" && (!settled || listQuery.isFetching);
   const loaded = requested.tab === tab && !listQuery.isPending;
   const listError = requested.tab === tab && listQuery.isError ? listQuery.error : null;
@@ -300,6 +303,7 @@ export default function AssetsPage() {
           <CompanyDialog onSaved={refresh} />
         </div>
       </div>
+      {companiesNotice}
 
       <Tabs
         value={tab}
@@ -361,7 +365,8 @@ export default function AssetsPage() {
                         <div className="flex items-center justify-end gap-1.5">
                           <EditScopeDialog
                             company={c}
-                            ready={companiesFresh && !companiesQuery.isFetching}
+                            ready={companiesReady}
+                            notice={companiesNotice}
                             onSaved={refresh}
                           />
                           <AppendScopeDialog company={c} onSaved={refresh} />
@@ -369,7 +374,7 @@ export default function AssetsPage() {
                             variant="ghost"
                             size="icon"
                             className="size-7 text-muted-foreground hover:text-destructive"
-                            disabled={!companiesRead.seen}
+                            disabled={!companiesReady}
                             onClick={() => {
                               dispatch({ type: "companyDeleteRequested", company: c });
                             }}
@@ -381,14 +386,10 @@ export default function AssetsPage() {
                       </TableCell>
                     </TableRow>
                   ))}
-                  {!companiesQuery.data && (
+                  {companiesQuery.isPending && (
                     <TableRow>
                       <TableCell colSpan={4} className="py-10 text-center text-sm text-muted-foreground">
-                        {companiesQuery.isError ? (
-                          <ReadErrorNotice error={companiesQuery.error} onRetry={() => void companiesQuery.refetch()} />
-                        ) : (
-                          t("Loading…")
-                        )}
+                        {t("Loading…")}
                       </TableCell>
                     </TableRow>
                   )}
@@ -836,6 +837,7 @@ export default function AssetsPage() {
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {companiesNotice}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={companyDeleting}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
@@ -844,7 +846,7 @@ export default function AssetsPage() {
                 if (companyDeleteTarget)
                   companyDeletion.mutate({ company: companyDeleteTarget, deleteAssets: companyDeleteAssets });
               }}
-              disabled={companyDeleting}
+              disabled={companyDeleting || !companiesReady}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {companyDeleting ? t("Deleting…") : t("Confirm delete")}
@@ -1111,7 +1113,17 @@ function CompanyDialog({ onSaved }: { onSaved: () => void }) {
 }
 
 // Edit (overwrite) asset scope dialog
-function EditScopeDialog({ company, ready, onSaved }: { company: Company; ready: boolean; onSaved: () => void }) {
+function EditScopeDialog({
+  company,
+  ready,
+  notice,
+  onSaved,
+}: {
+  company: Company;
+  ready: boolean;
+  notice: React.ReactNode;
+  onSaved: () => void;
+}) {
   const [open, setOpen] = React.useState(false);
   const [scopeText, setScopeText] = React.useState("");
   const [reason, setReason] = React.useState("");
@@ -1141,6 +1153,7 @@ function EditScopeDialog({ company, ready, onSaved }: { company: Company; ready:
   };
 
   const submit = async () => {
+    if (!ready) return;
     if (parsedScope.errors.length > 0) {
       toast.error(t("Please fix the invalid asset scope"));
       return;
@@ -1194,11 +1207,12 @@ function EditScopeDialog({ company, ready, onSaved }: { company: Company; ready:
             />
           </Field>
         </FieldGroup>
+        {notice}
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)} disabled={busy}>
             {t("Cancel")}
           </Button>
-          <Button onClick={submit} disabled={busy || parsedScope.errors.length > 0}>
+          <Button onClick={submit} disabled={busy || !ready || parsedScope.errors.length > 0}>
             {busy ? t("Saving…") : t("Overwrite save")}
           </Button>
         </DialogFooter>

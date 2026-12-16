@@ -1753,6 +1753,8 @@
   "Planning stalled": "Planlama takıldı",
   "Please enter a company name": "Lütfen bir şirket adı girin",
   "Please enter a scope value": "Lütfen bir kapsam değeri girin",
+  "The saved MCP URL was changed elsewhere to {url}. Saving this form overwrites it.": "Kayıtlı MCP URL'si başka bir yerde {url} olarak değiştirildi. Bu formu kaydetmek onun üzerine yazar.",
+  "Use the saved URL": "Kayıtlı URL'yi kullan",
   "Please enter the MCP URL": "Lütfen MCP URL'sini girin",
   "Please enter the scopes to append": "Lütfen eklenecek kapsamları girin",
   "Please fill in a channel name": "Lütfen bir kanal adı girin",

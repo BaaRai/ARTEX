@@ -301,6 +301,7 @@ export default function WorkspacePage() {
                         size="icon"
                         className="text-destructive size-7"
                         title={t("Delete")}
+                        disabled={loading}
                         onClick={() => del(e)}
                       >
                         <Trash2Icon className="size-3.5" />

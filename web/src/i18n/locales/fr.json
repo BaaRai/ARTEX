@@ -1753,6 +1753,8 @@
   "Planning stalled": "Planification bloquée",
   "Please enter a company name": "Veuillez saisir un nom d'entreprise",
   "Please enter a scope value": "Veuillez saisir une valeur de scope",
+  "The saved MCP URL was changed elsewhere to {url}. Saving this form overwrites it.": "L'URL MCP enregistrée a été modifiée ailleurs : {url}. Enregistrer ce formulaire l'écrasera.",
+  "Use the saved URL": "Utiliser l'URL enregistrée",
   "Please enter the MCP URL": "Veuillez saisir l'URL du MCP",
   "Please enter the scopes to append": "Veuillez saisir les scopes à ajouter",
   "Please fill in a channel name": "Veuillez renseigner un nom de canal",

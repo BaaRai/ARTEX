@@ -1753,6 +1753,8 @@
   "Planning stalled": "Perencanaan terhenti",
   "Please enter a company name": "Masukkan nama perusahaan",
   "Please enter a scope value": "Masukkan nilai lingkup",
+  "The saved MCP URL was changed elsewhere to {url}. Saving this form overwrites it.": "URL MCP tersimpan telah diubah di tempat lain menjadi {url}. Menyimpan formulir ini akan menimpanya.",
+  "Use the saved URL": "Gunakan URL tersimpan",
   "Please enter the MCP URL": "Masukkan URL MCP",
   "Please enter the scopes to append": "Masukkan lingkup yang akan ditambahkan",
   "Please fill in a channel name": "Isi nama channel",

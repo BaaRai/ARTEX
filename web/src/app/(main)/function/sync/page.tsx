@@ -86,7 +86,7 @@ function ScopeSentryPanel() {
   return (
     <div className="space-y-4">
       <DataSourceCard
-        ready={statusFresh}
+        ready={statusFresh && !loadingStatus}
         status={status}
         loading={loadingStatus}
         error={statusQuery.isError && !status ? statusQuery.error : null}
@@ -98,7 +98,7 @@ function ScopeSentryPanel() {
         }}
       />
       {ready ? (
-        <SyncWorkbench key={source} source={source} confirmed={statusFresh && !statusQuery.isFetching} sync={sync} />
+        <SyncWorkbench key={source} source={source} confirmed={statusFresh && !loadingStatus} sync={sync} />
       ) : (
         <Card>
           <CardContent className="py-8 text-center text-muted-foreground text-sm">
@@ -131,16 +131,18 @@ function DataSourceCard({
   const [apiKey, setApiKey] = React.useState("");
 
   const savedUrl = React.useRef("");
-  const keyTyped = React.useRef(false);
-  keyTyped.current = apiKey !== "";
+  const form = React.useRef({ url, apiKey });
+  form.current = { url, apiKey };
+  const [changedUrl, setChangedUrl] = React.useState("");
   React.useEffect(() => {
     if (!status?.url) return;
-    const previous = savedUrl.current;
-    const next = status.url;
-    savedUrl.current = next;
-    if (keyTyped.current) return;
-    setUrl((current) => (current === previous ? next : current));
+    const { url, apiKey } = form.current;
+    const untouched = !apiKey && url === savedUrl.current;
+    savedUrl.current = status.url;
+    if (untouched) setUrl(status.url);
+    setChangedUrl(untouched || url === status.url ? "" : status.url);
   }, [status?.url]);
+  const urlConflict = changedUrl !== "" && changedUrl !== url;
 
   const createMutation = useMutation({
     mutationFn: () => api.ssDatasource({}),
@@ -155,6 +157,7 @@ function DataSourceCard({
     mutationFn: () => api.ssDatasource({ url: url.trim(), api_key: apiKey.trim() }),
     onSuccess: (r) => {
       savedUrl.current = url;
+      setChangedUrl("");
       toast.success(r.enabled ? t("Data source saved and enabled") : t("Saved (enable conditions not yet met)"));
       setApiKey("");
       onChanged();
@@ -233,9 +236,24 @@ function DataSourceCard({
                 />
               </div>
             </div>
+            {urlConflict && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-3 text-amber-600 text-sm dark:text-amber-500"
+              >
+                <span className="break-all">
+                  {t("The saved MCP URL was changed elsewhere to {url}. Saving this form overwrites it.", {
+                    url: changedUrl,
+                  })}
+                </span>
+                <Button variant="outline" size="sm" onClick={() => setUrl(changedUrl)} disabled={busy}>
+                  {t("Use the saved URL")}
+                </Button>
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <Button onClick={save} disabled={busy || !ready}>
-                {t("Save & enable")}
+                {urlConflict ? t("Overwrite save") : t("Save & enable")}
               </Button>
               {status.enabled && status.tools.length > 0 && (
                 <span className="text-muted-foreground text-xs">

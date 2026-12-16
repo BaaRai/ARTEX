@@ -104,6 +104,8 @@ function CopyButton({ text }: { text: string }) {
 
 const PAGE_SIZES = [25, 50, 100];
 
+const recordingToggles = { latest: 0 };
+
 export default function LLMRecordsPage() {
   const [state, dispatch] = React.useReducer(llmRecordsPageReducer, initialLLMRecordsPageState);
   const { filters } = state;
@@ -124,8 +126,8 @@ export default function LLMRecordsPage() {
     placeholderData: keepPreviousData,
   });
   useQueryErrorToast(listQuery, (message) => t("Load failed: {error}", { error: message }));
-  const records = listQuery.data?.records ?? [];
-  const total = listQuery.data?.total ?? 0;
+  const records = (!listQuery.isError && listQuery.data?.records) || [];
+  const total = (!listQuery.isError && listQuery.data?.total) || 0;
   const loading = listQuery.isFetching;
   const listReady = listQuery.isSuccess && !listQuery.isPlaceholderData && !listQuery.isFetching;
   const tasksQuery = useQuery({ queryKey: queryKeys.llmTasks(), queryFn: api.llmTasks, select: (r) => r.tasks ?? [] });
@@ -138,11 +140,10 @@ export default function LLMRecordsPage() {
   // claim "recording is off" while the answer is still in flight.
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
   const settingsFresh = useFreshRead(queryKeys.settings());
-  const latestRecording = React.useRef(0);
   const setRecording = useMutation({
     mutationFn: ({ on }: { on: boolean; seq: number }) => api.setSettings({ llm_record: on }),
     onSuccess: (s, { seq }) => {
-      if (seq === latestRecording.current) void writeQueryData(queryClient, queryKeys.settings(), s);
+      if (seq === recordingToggles.latest) void writeQueryData(queryClient, queryKeys.settings(), s);
     },
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
   });
@@ -341,7 +342,7 @@ export default function LLMRecordsPage() {
             id="llm-rec-toggle"
             size="sm"
             checked={recEnabled}
-            onCheckedChange={(on) => setRecording.mutate({ on, seq: ++latestRecording.current })}
+            onCheckedChange={(on) => setRecording.mutate({ on, seq: ++recordingToggles.latest })}
             disabled={recBusy || !settingsFresh}
           />
           <label
