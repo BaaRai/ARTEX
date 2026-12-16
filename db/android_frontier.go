@@ -219,3 +219,14 @@ ON CONFLICT (task_id, surface, risk_area, vector) DO NOTHING`,
 	}
 	return added, ledgerAdded, capped || omitted, nil
 }
+
+// MarkCoverageCandidatesOmitted records that a coverage task omitted eligible
+// candidate surfaces (such as truncated or oversized static URLs), so
+// completion summaries do not treat the retained subset as complete coverage.
+func (s *AssetStore) MarkCoverageCandidatesOmitted(taskID int64) error {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE tasks SET coverage_candidates_omitted=TRUE WHERE id=$1 AND task_mode=$2`, taskID, TaskModeCoverage)
+	return err
+}
