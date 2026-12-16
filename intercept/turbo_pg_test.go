@@ -616,6 +616,28 @@ func TestTurboLeavesHumanOnlyAsksToOperator(t *testing.T) {
 		t.Fatalf("persistence row = %+v audit=%+v; want the operator recorded", row.InterceptPending, row.Audit)
 	}
 
+	// Finding triage is the same operator-only boundary: Turbo must leave it
+	// pending until an operator decides it.
+	statusInput := []byte(`{"finding_ids":[7],"status":"confirmed"}`)
+	statusDec, ok := ic.MatchFindingStatusApproval(FindingStatusTool, statusInput)
+	if !ok || statusDec.Action != "ask" || !statusDec.HumanOnly {
+		t.Fatalf("finding-status decision = %+v, %v; want a human-only ask", statusDec, ok)
+	}
+	statusDec.TimeoutEnabled = false
+	statusAsked := handleAsk(ctx, ic, statusDec, FindingStatusTool, statusInput)
+	statusID := classicRow(t, d, scope.TaskID)
+	eventually(t, "the finding-status ask to wait", func() bool { return waiters(ic, statusID) == 1 })
+	askStillWaiting(t, statusAsked)
+	if err := ic.Decide(statusID, true, "ARTEX", "198.51.100.13"); err != nil {
+		t.Fatal(err)
+	}
+	if !boolResult(t, statusAsked, 20*time.Second) {
+		t.Fatal("the operator's approval of the finding-status ask was refused")
+	}
+	if row := detailOf(t, d, statusID); row.DecidedBy != "human" || !row.Audit.HumanOnly {
+		t.Fatalf("finding-status row = %+v audit=%+v; want the operator recorded", row.InterceptPending, row.Audit)
+	}
+
 	// A merged target row carrying a human-only ask, and a second call that
 	// attaches to it.
 	merged := askRule(t, d, false, 0, "deny")
