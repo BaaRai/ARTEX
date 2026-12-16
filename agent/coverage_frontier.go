@@ -159,8 +159,8 @@ func renderCoverageFrontierForDevice(rep *db.CoverageFrontierReport, wrapup bool
 			fmt.Fprintf(&b, "\n%d open cell(s) require a device and do not count toward the static-phase completion stop.", rep.DeviceOpenCount)
 		}
 	}
-	if rep.Capped {
-		fmt.Fprintf(&b, "\n(coverage frontier reached the %d-cell cap; scope-declared cells beyond the cap are not represented)", db.MaxFrontierCellsPerTask)
+	if rep.CandidatesOmitted {
+		fmt.Fprintf(&b, "\n(candidate enumeration stopped at the %d-cell cap; scope-declared candidates beyond the cap are not represented)", db.MaxFrontierCellsPerTask)
 	}
 	if len(rep.TopUncovered) == 0 {
 		return b.String()
@@ -191,6 +191,9 @@ func (t *ToolSet) coverageFrontierBlocker() (string, error) {
 	hasDevice := sandbox.ADBDeviceConfigured()
 	blocking := rep.BlockingOpenCountForDevice(hasDevice)
 	if blocking == 0 {
+		if rep.CandidatesOmitted {
+			return "coverage mode candidate enumeration was capped; candidates beyond the cap are not represented, so completion cannot be claimed from the open count alone", nil
+		}
 		return "", nil
 	}
 	preview := make([]string, 0, len(rep.TopUncovered))
@@ -218,4 +221,15 @@ func (t *ToolSet) coverageFrontierOpen() (int, error) {
 		return 0, err
 	}
 	return rep.BlockingOpenCountForDevice(sandbox.ADBDeviceConfigured()), nil
+}
+
+// coverageFrontierCandidatesOmitted reports whether a coverage-mode
+// ingestion stopped enumerating candidates at the cap, so stored rows do not
+// cover the whole candidate set.
+func (t *ToolSet) coverageFrontierCandidatesOmitted() (bool, error) {
+	rep, err := t.loadCoverageFrontier(1)
+	if err != nil || rep == nil || rep.TaskMode != db.TaskModeCoverage {
+		return false, err
+	}
+	return rep.CandidatesOmitted, nil
 }
