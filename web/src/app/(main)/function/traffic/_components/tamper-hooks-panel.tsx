@@ -421,7 +421,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                   <TableCell>
                     <Switch
                       checked={hook.enabled}
-                      disabled={togglingId === hook.id || !hooksFresh}
+                      disabled={togglingId === hook.id || (!hook.enabled && !hooksFresh)}
                       aria-label={t("Toggle hook {name}", { name: hook.name })}
                       onCheckedChange={(checked) => toggle.mutate({ hook, next: checked })}
                     />
@@ -927,7 +927,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                 e.preventDefault();
                 handleRollback();
               }}
-              disabled={rollback.isPending}
+              disabled={rollback.isPending || !hooksFresh}
             >
               {rollback.isPending && <Loader2Icon className="size-3.5 animate-spin" />}
               {t("Rollback")}

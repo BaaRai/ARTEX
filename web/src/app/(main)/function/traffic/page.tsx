@@ -49,7 +49,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
 import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
@@ -157,9 +157,13 @@ export default function TrafficPage() {
     void refreshQueries(queryClient, { queryKey: queryKeys.trafficHosts() });
   };
 
-  const [selected, selectExchange, evictExchanges] = useRecordHistory<TrafficExchange>("exchange", traffic?.exchanges ?? [], {
-    keepUrlSelection: true,
-  });
+  const [selected, selectExchange, evictExchanges] = useRecordHistory<TrafficExchange>(
+    "exchange",
+    traffic?.exchanges ?? [],
+    {
+      keepUrlSelection: true,
+    },
+  );
   const detailQuery = useQuery({
     queryKey: queryKeys.trafficExchange(selected?.id ?? ""),
     queryFn: () => api.trafficExchange(selected?.id ?? ""),
@@ -169,6 +173,10 @@ export default function TrafficPage() {
   const detail: TrafficDetail | null = detailQuery.data ?? null;
   const detailLoading = selected !== null && detailQuery.isPending;
   const detailFailed = detailQuery.isError && !detailQuery.data;
+  const exchangeGone = detailQuery.error instanceof ApiError && detailQuery.error.status === 404;
+  React.useEffect(() => {
+    if (exchangeGone && selected) evictExchanges((row) => row.id === selected.id);
+  }, [exchangeGone, selected, evictExchanges]);
   const detailError = (
     <div className="p-5">
       <ReadErrorNotice error={detailQuery.error} onRetry={() => void detailQuery.refetch()} />
@@ -244,11 +252,7 @@ export default function TrafficPage() {
     mutationFn: requestDelete,
     onSuccess: (r, mode) => {
       selectExchange(null);
-      evictExchanges(({ host }) => {
-        if (mode === "all") return true;
-        if (mode === "selected") return selectedHosts.includes(host);
-        return host.toLowerCase().includes(applied.host.toLowerCase());
-      });
+      evictExchanges();
       dispatch({ type: "deleteSucceeded", mode });
       queryClient.removeQueries({ queryKey: ["traffic"] });
       reload();
