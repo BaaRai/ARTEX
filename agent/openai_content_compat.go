@@ -13,7 +13,11 @@ import (
 // openAIMaxBufferedResponseBytes matches Norma's non-streaming response limit
 // (64 MiB). The adapter buffers JSON replies to normalize content chunks, so it
 // must enforce the same bound before reading the body.
-const openAIMaxBufferedResponseBytes int64 = 64 << 20
+const (
+	openAIMaxBufferedResponseBytes int64 = 64 << 20
+	openAIMaxSSELineBytes          int64 = 4 << 20
+	openAIMaxSSEEventBytes         int64 = 16 << 20
+)
 
 // openAIContentCompatTransport normalizes OpenAI-compatible reply content that
 // arrives as a list of typed chunks instead of a string. Mistral reasoning
@@ -41,7 +45,7 @@ func (t openAIContentCompatTransport) RoundTrip(req *http.Request) (*http.Respon
 	// stay incremental.
 	acceptSSE := strings.Contains(strings.ToLower(req.Header.Get("Accept")), "text/event-stream")
 	if acceptSSE {
-		resp.Body = &openAIContentSSEBody{rc: resp.Body, br: bufio.NewReader(resp.Body)}
+		resp.Body = newOpenAIContentSSEBody(resp.Body)
 		resp.ContentLength = -1
 		if resp.Header != nil {
 			resp.Header.Del("Content-Length")
@@ -230,15 +234,15 @@ func openAIContentArrayText(raw json.RawMessage) (string, bool) {
 	return b.String(), true
 }
 
-// transformOpenAISSEEvent normalizes one SSE event block. Multiple data: lines
-// in one event are joined with '\n' before normalization, matching how SSE
-// readers parse them; a changed event becomes one data: line while all other
-// fields stay in place.
-func transformOpenAISSEEvent(lines [][]byte) []byte {
+// transformOpenAISSEDataLines normalizes the data: lines of one SSE event.
+// Multiple data lines are joined with '\n' before normalization, matching how
+// SSE readers parse them; a changed event becomes one data: line while all
+// other fields are emitted separately by the caller.
+func transformOpenAISSEDataLines(lines [][]byte) []byte {
 	if len(lines) == 0 {
 		return nil
 	}
-	joinedLines := bytes.Join(lines, nil)
+	joined := bytes.Join(lines, nil)
 	var payloads []string
 	var eol []byte
 	for _, line := range lines {
@@ -263,44 +267,85 @@ func transformOpenAISSEEvent(lines [][]byte) []byte {
 		payloads = append(payloads, string(value))
 	}
 	if len(payloads) == 0 {
-		return joinedLines
+		return joined
 	}
 	trimmed := bytes.TrimSpace([]byte(strings.Join(payloads, "\n")))
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("[DONE]")) {
-		return joinedLines
+		return joined
 	}
 	normalized, changed := normalizeOpenAIContentJSON(trimmed, "delta")
 	if !changed {
-		return joinedLines
+		return joined
 	}
-	out := make([]byte, 0, len(joinedLines)+len(normalized))
-	emitted := false
-	for _, line := range lines {
-		body := bytes.TrimRight(line, "\r\n")
-		if bytes.HasPrefix(body, []byte("data:")) {
-			if !emitted {
-				out = append(out, "data: "...)
-				out = append(out, normalized...)
-				out = append(out, eol...)
-				emitted = true
-			}
-			continue
-		}
-		out = append(out, line...)
-	}
+	out := make([]byte, 0, len("data: ")+len(normalized)+len(eol))
+	out = append(out, "data: "...)
+	out = append(out, normalized...)
+	out = append(out, eol...)
 	return out
 }
 
 // openAIContentSSEBody transforms SSE events while keeping streaming
-// incremental: lines are read until the blank line that ends an event, the
-// event's data payloads are normalized together, and the event is emitted as
-// soon as it completes.
+// incremental and memory bounded. Non-data lines pass through immediately;
+// data lines of the current event are held up to maxEventBytes (each line up
+// to maxLineBytes), normalized together at the blank line, and emitted. An
+// incomplete final line without a newline is discarded like Norma's SSE
+// scanner.
 type openAIContentSSEBody struct {
-	rc      io.ReadCloser
-	br      *bufio.Reader
-	pending []byte
-	event   [][]byte
-	tailErr error
+	rc            io.ReadCloser
+	br            *bufio.Reader
+	pending       []byte
+	dataLines     [][]byte
+	dataBytes     int64
+	maxLineBytes  int64
+	maxEventBytes int64
+	tailErr       error
+}
+
+func newOpenAIContentSSEBody(rc io.ReadCloser) *openAIContentSSEBody {
+	return &openAIContentSSEBody{
+		rc:            rc,
+		br:            bufio.NewReaderSize(rc, 64*1024),
+		maxLineBytes:  openAIMaxSSELineBytes,
+		maxEventBytes: openAIMaxSSEEventBytes,
+	}
+}
+
+func (b *openAIContentSSEBody) readLine() ([]byte, error) {
+	maxLine := b.maxLineBytes
+	if maxLine <= 0 {
+		maxLine = openAIMaxSSELineBytes
+	}
+	var line []byte
+	for {
+		frag, err := b.br.ReadSlice('\n')
+		if len(frag) > 0 {
+			if int64(len(line))+int64(len(frag)) > maxLine {
+				return nil, fmt.Errorf("SSE line exceeds %d bytes", maxLine)
+			}
+			line = append(line, frag...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil {
+			if err == io.EOF {
+				// Norma's SSE scanner drops a final line without a newline.
+				return nil, io.EOF
+			}
+			return nil, err
+		}
+		return line, nil
+	}
+}
+
+func (b *openAIContentSSEBody) flushDataLines() []byte {
+	if len(b.dataLines) == 0 {
+		return nil
+	}
+	out := transformOpenAISSEDataLines(b.dataLines)
+	b.dataLines = nil
+	b.dataBytes = 0
+	return out
 }
 
 func (b *openAIContentSSEBody) Read(p []byte) (int, error) {
@@ -308,27 +353,37 @@ func (b *openAIContentSSEBody) Read(p []byte) (int, error) {
 		if b.tailErr != nil {
 			return 0, b.tailErr
 		}
-		line, err := b.br.ReadBytes('\n')
-		if len(line) > 0 {
-			if len(bytes.TrimRight(line, "\r\n")) == 0 {
-				b.pending = append(b.pending, transformOpenAISSEEvent(b.event)...)
-				b.pending = append(b.pending, line...)
-				b.event = nil
-			} else {
-				b.event = append(b.event, line)
-			}
-		}
+		line, err := b.readLine()
 		if err != nil {
-			if len(b.pending) == 0 && len(b.event) > 0 {
-				b.pending = transformOpenAISSEEvent(b.event)
-				b.event = nil
-			}
-			if len(b.pending) > 0 {
-				b.tailErr = err
-				break
+			if err == io.EOF {
+				if flushed := b.flushDataLines(); len(flushed) > 0 {
+					b.pending = flushed
+					b.tailErr = io.EOF
+					break
+				}
+				return 0, io.EOF
 			}
 			return 0, err
 		}
+		if len(bytes.TrimRight(line, "\r\n")) == 0 {
+			b.pending = append(b.flushDataLines(), line...)
+			break
+		}
+		if bytes.HasPrefix(line, []byte("data:")) {
+			maxEvent := b.maxEventBytes
+			if maxEvent <= 0 {
+				maxEvent = openAIMaxSSEEventBytes
+			}
+			if b.dataBytes+int64(len(line)) > maxEvent {
+				return 0, fmt.Errorf("SSE event exceeds %d bytes", maxEvent)
+			}
+			b.dataLines = append(b.dataLines, line)
+			b.dataBytes += int64(len(line))
+			continue
+		}
+		// Other fields and comments are ignored by the SSE consumer, so pass
+		// them through without retaining them in the event buffer.
+		b.pending = line
 	}
 	n := copy(p, b.pending)
 	b.pending = b.pending[n:]

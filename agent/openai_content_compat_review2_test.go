@@ -88,6 +88,49 @@ func TestOpenAIContentCompatMalformedChunksStayUnchanged(t *testing.T) {
 	}
 }
 
+func TestOpenAIContentCompatSSELimits(t *testing.T) {
+	t.Run("line limit", func(t *testing.T) {
+		body := newOpenAIContentSSEBody(io.NopCloser(strings.NewReader("data: " + strings.Repeat("x", 40) + "\n\n")))
+		body.maxLineBytes = 32
+		if _, err := io.ReadAll(body); err == nil || !strings.Contains(err.Error(), "SSE line exceeds 32") {
+			t.Fatalf("line overflow error = %v", err)
+		}
+	})
+	t.Run("event limit", func(t *testing.T) {
+		line := "data: " + strings.Repeat("x", 20) + "\n"
+		body := newOpenAIContentSSEBody(io.NopCloser(strings.NewReader(line + line + "\n")))
+		body.maxLineBytes = 64
+		body.maxEventBytes = 40
+		if _, err := io.ReadAll(body); err == nil || !strings.Contains(err.Error(), "SSE event exceeds 40") {
+			t.Fatalf("event overflow error = %v", err)
+		}
+	})
+	t.Run("comments pass through without event buffering", func(t *testing.T) {
+		input := strings.Repeat(": keep\n", 8) + "data: [DONE]\n\n"
+		body := newOpenAIContentSSEBody(io.NopCloser(strings.NewReader(input)))
+		body.maxLineBytes = 16
+		body.maxEventBytes = 16
+		got, err := io.ReadAll(body)
+		if err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+		if string(got) != input {
+			t.Fatalf("comments changed: got %q want %q", got, input)
+		}
+	})
+	t.Run("incomplete final line is discarded", func(t *testing.T) {
+		raw := `data: {"choices":[{"index":0,"delta":{"content":[{"type":"text","text":"x"}]}}]}`
+		body := newOpenAIContentSSEBody(io.NopCloser(strings.NewReader(raw)))
+		got, err := io.ReadAll(body)
+		if err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("incomplete final line emitted: %q", got)
+		}
+	})
+}
+
 func TestOpenAIContentCompatSplitSSEDataLines(t *testing.T) {
 	const body = "event: message\n" +
 		"data: {\"choices\":[{\"index\":0,\"delta\":\n" +
