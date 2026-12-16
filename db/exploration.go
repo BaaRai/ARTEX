@@ -2259,6 +2259,39 @@ func jsonStrings(detail string) string {
 	return sb.String()
 }
 
+// hookRefusalsMax bounds how many refusals of one intent are read back.
+const hookRefusalsMax = 200
+
+// HookRefusals returns the refusals the platform gave nodeID in THIS
+// exploration: for each tool_result recorded as an error whose text starts
+// with prefix, the first line of what follows it, newest first. The harness
+// writes such a result itself when a hook refuses a call. Text a tool returned
+// is not one: it is not an error that starts with prefix, and with the
+// untrusted output boundary on it starts with the boundary marker.
+func (s *ExplorationStore) HookRefusals(nodeID int64, prefix string) ([]string, error) {
+	if nodeID <= 0 || prefix == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT btrim(split_part(substr(detail, char_length($3::text)+1), E'\n', 1))
+FROM activity
+WHERE exploration_id=$1 AND node_id=$2 AND kind='tool_result' AND is_error
+  AND strpos(COALESCE(detail,''), $3) = 1
+ORDER BY id DESC LIMIT $4`, s.expID, nodeID, prefix, hookRefusalsMax)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return nil, err
+		}
+		out = append(out, strings.TrimRight(line, "\r"))
+	}
+	return out, rows.Err()
+}
+
 // ActivityMatchesProvenance checks that activityID exists in THIS task's
 // exploration with the expected provenance kind: when wantOperator is true,
 // the row must be a human turn (worker='user' AND kind='user'); otherwise it

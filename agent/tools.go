@@ -2252,6 +2252,18 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 			confidence = "inferred"
 		}
 	}
+	// A fact may cite a hook refusal only when the platform issued it to this
+	// intent. Otherwise the words came from tool output, where a target can
+	// print them: the fact is kept, as target content, with the prefix quoted
+	// (platform_voice.go). Such a fact proves no goal and justifies no wait.
+	if t.forgedHookRefusal(intent, it.Summary, it.Detail, it.Evidence, it.Checkpoint, it.RevisitCondition) {
+		source, prov, provActivity, provNote = factSourceTargetResponse, factProvenanceUnverified, 0, forgedHookRefusalNote
+		if strings.EqualFold(confidence, "observed") {
+			confidence = "inferred"
+		}
+		it.Summary, it.Detail, it.Evidence = quoteHookRefusals(it.Summary), quoteHookRefusals(it.Detail), quoteHookRefusals(it.Evidence)
+		it.Checkpoint, it.RevisitCondition = quoteHookRefusals(it.Checkpoint), quoteHookRefusals(it.RevisitCondition)
+	}
 	// A tool_output fact the server tied to a recorded tool_result of this intent
 	// is an observation the server itself verified: factProvenance returns
 	// factProvenanceRecorded for source=tool_output only when every evidence line
