@@ -20,7 +20,10 @@ import (
 type filterADBServer struct {
 	ln net.Listener
 
-	failTransport string
+	failTransport  string
+	failWaitFirst  string
+	failWaitSecond string
+	waitDelay      time.Duration
 
 	mu       sync.Mutex
 	reqs     []string
@@ -75,6 +78,22 @@ func (s *filterADBServer) serveConn(c net.Conn) {
 	switch {
 	case string(req) == "host:version":
 		_ = ADBWriteOK(c, []byte("0029"))
+		s.captureTrailing(c)
+	case strings.HasPrefix(string(req), "host-serial:") && strings.Contains(string(req), ":wait-for-"):
+		if s.failWaitFirst != "" {
+			_ = ADBWriteFail(c, s.failWaitFirst)
+			s.captureTrailing(c)
+			return
+		}
+		_, _ = c.Write([]byte("OKAY"))
+		if s.waitDelay > 0 {
+			time.Sleep(s.waitDelay)
+		}
+		if s.failWaitSecond != "" {
+			_ = ADBWriteFail(c, s.failWaitSecond)
+		} else {
+			_, _ = c.Write([]byte("OKAY"))
+		}
 		s.captureTrailing(c)
 	case string(req) == "host:features" || strings.HasPrefix(string(req), "host-serial:"):
 		_ = ADBWriteOK(c, []byte("shell_v2,cmd"))
@@ -526,4 +545,158 @@ func TestProxyRejectsHTTPConnectToADBEndpointInScopeCIDR(t *testing.T) {
 	if entry.Decision != "deny_adb" {
 		t.Fatalf("egress log decision = %q, want deny_adb", entry.Decision)
 	}
+}
+
+func TestADBFilterWaitForDevice(t *testing.T) {
+	// Allowed serial-pinned wait-for-* commands return two OKAY frames and do
+	// not forward pipelined trailing bytes upstream.
+	for _, cmd := range []string{
+		"host-serial:dev-1:wait-for-any-device",
+		"host-serial:dev-1:wait-for-device",
+		"host-serial:dev-1:wait-for-usb-device",
+		"host-serial:dev-1:wait-for-local-device",
+	} {
+		t.Run("allow/"+cmd, func(t *testing.T) {
+			srv, client, br := newFilterPair(t, "dev-1")
+			srv.waitDelay = 20 * time.Millisecond
+			var buf bytes.Buffer
+			_ = ADBWriteRequest(&buf, []byte(cmd))
+			_ = ADBWriteRequest(&buf, []byte("host:kill"))
+			if _, err := client.Write(buf.Bytes()); err != nil {
+				t.Fatal(err)
+			}
+			if st := readStatus(t, br); st != "OKAY" {
+				t.Fatalf("%s first status = %q, want OKAY", cmd, st)
+			}
+			if st := readStatus(t, br); st != "OKAY" {
+				t.Fatalf("%s second status = %q, want OKAY", cmd, st)
+			}
+			if _, err := br.ReadByte(); err == nil {
+				t.Fatalf("%s: expected EOF after second OKAY", cmd)
+			}
+			time.Sleep(250 * time.Millisecond)
+			if extra := srv.trailingSnapshot(); len(extra) != 0 {
+				t.Fatalf("%s: pipelined bytes reached upstream: %q", cmd, extra)
+			}
+			if got := srv.snapshot(); len(got) != 1 || got[0] != cmd {
+				t.Fatalf("upstream reqs = %v, want [%s]", got, cmd)
+			}
+		})
+	}
+
+	// Wildcard host:wait-for-*, wrong serial, and non-device wait targets must
+	// be denied by the egress filter without contacting upstream.
+	for _, denied := range []string{
+		"host:wait-for-any-device",
+		"host:wait-for-device",
+		"host:wait-for-usb-device",
+		"host:wait-for-local-device",
+		"host-serial:other:wait-for-any-device",
+		"host-serial:other:wait-for-device",
+		"host-serial:dev-1:wait-for-any-bootloader",
+		"host-serial:dev-1:wait-for-any-recovery",
+	} {
+		t.Run("deny/"+denied, func(t *testing.T) {
+			srv, client, br := newFilterPair(t, "dev-1")
+			sendADB(t, client, denied)
+			if st := readStatus(t, br); st != "FAIL" {
+				t.Fatalf("%s status = %q, want FAIL", denied, st)
+			}
+			_ = readFail(t, br)
+			if got := srv.snapshot(); len(got) != 0 {
+				t.Fatalf("%s reached upstream: %v", denied, got)
+			}
+		})
+	}
+
+	t.Run("upstream_fail_first_phase", func(t *testing.T) {
+		srv := startFilterADB(t)
+		srv.failWaitFirst = "unknown wait target"
+		up, err := net.Dial("tcp", srv.ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		accepted := make(chan net.Conn, 1)
+		go func() {
+			if c, err := ln.Accept(); err == nil {
+				accepted <- c
+			}
+		}()
+		client, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		serverSide := <-accepted
+		_ = ln.Close()
+		t.Cleanup(func() { _ = client.Close(); _ = serverSide.Close(); _ = up.Close() })
+		refusedCh := make(chan bool, 1)
+		go func() {
+			_, refused := relayADBFiltered(serverSide, bufio.NewReader(serverSide), up, "dev-1")
+			_ = serverSide.Close()
+			_ = up.Close()
+			refusedCh <- refused
+		}()
+		sendADB(t, client, "host-serial:dev-1:wait-for-any-device")
+		br := bufio.NewReader(client)
+		if st := readStatus(t, br); st != "FAIL" {
+			t.Fatalf("status = %q, want FAIL", st)
+		}
+		if msg := readFail(t, br); msg != "unknown wait target" {
+			t.Fatalf("msg = %q, want unknown wait target", msg)
+		}
+		if refused := <-refusedCh; !refused {
+			t.Fatal("expected refused=true on first-phase FAIL")
+		}
+	})
+
+	t.Run("upstream_fail_second_phase", func(t *testing.T) {
+		srv := startFilterADB(t)
+		srv.failWaitSecond = "device disconnected"
+		up, err := net.Dial("tcp", srv.ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		accepted := make(chan net.Conn, 1)
+		go func() {
+			if c, err := ln.Accept(); err == nil {
+				accepted <- c
+			}
+		}()
+		client, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		serverSide := <-accepted
+		_ = ln.Close()
+		t.Cleanup(func() { _ = client.Close(); _ = serverSide.Close(); _ = up.Close() })
+		refusedCh := make(chan bool, 1)
+		go func() {
+			_, refused := relayADBFiltered(serverSide, bufio.NewReader(serverSide), up, "dev-1")
+			_ = serverSide.Close()
+			_ = up.Close()
+			refusedCh <- refused
+		}()
+		sendADB(t, client, "host-serial:dev-1:wait-for-any-device")
+		br := bufio.NewReader(client)
+		if st := readStatus(t, br); st != "OKAY" {
+			t.Fatalf("first status = %q, want OKAY", st)
+		}
+		if st := readStatus(t, br); st != "FAIL" {
+			t.Fatalf("second status = %q, want FAIL", st)
+		}
+		if msg := readFail(t, br); msg != "device disconnected" {
+			t.Fatalf("msg = %q, want device disconnected", msg)
+		}
+		if refused := <-refusedCh; !refused {
+			t.Fatal("expected refused=true on second-phase FAIL")
+		}
+	})
 }

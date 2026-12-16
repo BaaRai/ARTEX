@@ -54,27 +54,27 @@ fails when a row drifts from the real file.
 
 | File | Lines | Domain |
 |------|-------|--------|
-| `server/server.go` | 2614 | routing, task lifecycle, orchestration core |
+| `server/server.go` | 2818 | routing, task lifecycle, orchestration core |
 | `server/server_mgmt.go` | 536 | task-delete flow + prompt template helpers (shared by all agent sections) |
 | `server/findings_api.go` | 613 | findings HTTP API |
 | `server/chat_api.go` | 305 | chat/sessions HTTP API |
-| `server/settings_api.go` | 484 | app settings + runtime toggles |
+| `server/settings_api.go` | 554 | app settings + runtime toggles |
 | `server/traffic_api.go` | 365 | traffic capture HTTP API |
 | `server/activity_api.go` | 521 | activity / worker-log HTTP API |
 | `server/llm_config.go` | 229 | LLM config handlers + profile load/save/apply internals + provider cache |
 | `server/agent_admin_api.go` | 855 | agent, tool & MCP admin handlers |
 | `server/skills_api.go` | 981 | skills filesystem API + visibility endpoints |
-| `server/profile_model_api.go` | 922 | LLM profile admin + SSRF-safe model URL guard |
-| `agent/tools.go` | 3120 | ToolSet + per-tool builder closures |
+| `server/profile_model_api.go` | 978 | LLM profile admin + SSRF-safe model URL guard |
+| `agent/tools.go` | 3188 | ToolSet + per-tool builder closures |
 
 **Documented exceptions** (intentionally not split):
 
-- `traffic/traffic.go` (~3088): one cohesive engine — proxy wiring, request
+- `traffic/traffic.go` (~3149): one cohesive engine — proxy wiring, request
   recording, blob spill and search/pagination SQL all interlock through shared
   receiver state; no self-contained domain cluster inside.
-- `db/exploration.go` (~2617): one cohesive store - the `ExplorationStore`
+- `db/exploration.go` (~2777): one cohesive store - the `ExplorationStore`
   method set is a single CRUD interface over one table family.
-- `agent/tools.go` (~3114 post-split): each tool is a self-contained builder
+- `agent/tools.go` (~3188 post-split): each tool is a self-contained builder
   closure over shared `needExploration`/`jsonResult` plumbing; tool "families"
   are 3–6 tiny tools each, so per-family files would fragment rather than
   clarify. Revisit only if one family grows past ~500 lines.

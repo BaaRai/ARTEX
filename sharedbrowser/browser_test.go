@@ -207,9 +207,15 @@ func TestSharedBrowserCDPIsolationAndAuth(t *testing.T) {
 			if json.Unmarshal(raw, &req) != nil {
 				continue
 			}
+			result := map[string]any{"echo": req.Method}
+			if req.Method == "Target.attachToBrowserTarget" {
+				// The hardened proxy attaches a dedicated browser target and
+				// scopes every later RPC/event to the returned session.
+				result["sessionId"] = "bt-main"
+			}
 			resp, _ := json.Marshal(map[string]any{
 				"id":     req.ID,
-				"result": map[string]any{"echo": req.Method},
+				"result": result,
 			})
 			if err := tr.WriteMessage(resp); err != nil {
 				return

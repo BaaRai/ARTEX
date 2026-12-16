@@ -2,9 +2,11 @@ package server
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 // isPreparedSharedBrowserMCP reports whether the row is the known Playwright
@@ -55,4 +57,19 @@ func sanitizeProfileScope(in string) string {
 		return "default"
 	}
 	return out
+}
+
+func blockedSharedBrowserTool(name string) bool {
+	if i := strings.LastIndex(name, "__"); i >= 0 {
+		name = name[i+2:]
+	}
+	switch name {
+	case "browser_run_code_unsafe", "browser_file_upload", "browser_drop":
+		return true
+	}
+	return false
+}
+
+func filterSharedBrowserTools(tools []actool.CoreTool) []actool.CoreTool {
+	return slices.DeleteFunc(tools, func(t actool.CoreTool) bool { return blockedSharedBrowserTool(t.Name()) })
 }

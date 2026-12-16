@@ -118,6 +118,9 @@ type sharedBrowserTool struct {
 }
 
 func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	if blockedSharedBrowserTool(t.Name()) {
+		return actool.Errorf("tool is disabled for the shared browser"), nil
+	}
 	if agent.SandboxRequired() {
 		if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
 			return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil

@@ -54,6 +54,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if _, marked := s.paced.Load(id); marked {
 		pace(f)
 	}
+	if s.t != nil {
+		s.t.rememberFlowStart(f)
+	}
 }
 
 // otherUpstream reports whether a plain-HTTP request names another host:port

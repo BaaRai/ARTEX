@@ -886,15 +886,26 @@ func (b *Browser) Status() Status {
 // While the operator holds control the agent's browser tools are refused.
 func (b *Browser) SetOperator(on bool) {
 	b.mu.Lock()
-	b.operator = on
 	if on {
-		b.operatorSince = b.now()
+		b.takeControlLocked(b.now())
 	} else {
+		b.operator = false
 		b.operatorSince = time.Time{}
 		b.pinned = false
 	}
 	b.mu.Unlock()
 	b.broadcastStatus()
+}
+
+// takeControlLocked marks the operator as driving the browser and drops the
+// playwright-mcp CDP sockets, which must not stream events while a human (or an
+// agent input/navigate) holds control. Callers hold b.mu.
+func (b *Browser) takeControlLocked(now time.Time) {
+	b.operator = true
+	b.operatorSince = now
+	if b.cdpProxy != nil {
+		b.cdpProxy.disconnectAll()
+	}
 }
 
 // SelectTab shows a tab in the live view.
@@ -956,8 +967,7 @@ func (b *Browser) Input(ctx context.Context, events []InputEvent) error {
 		b.mu.Unlock()
 		return nil
 	}
-	b.operator = true
-	b.operatorSince = now
+	b.takeControlLocked(now)
 	b.mu.Unlock()
 	if !wasOperator {
 		b.broadcastStatus()
@@ -1038,8 +1048,7 @@ func (b *Browser) Navigate(ctx context.Context, action, target string) error {
 	b.mu.Lock()
 	conn := b.conn
 	viewed := b.viewed
-	b.operator = true
-	b.operatorSince = b.now()
+	b.takeControlLocked(b.now())
 	b.mu.Unlock()
 	b.broadcastStatus()
 	if conn == nil {

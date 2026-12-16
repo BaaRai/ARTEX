@@ -18,7 +18,10 @@ import (
 type testADBServer struct {
 	ln net.Listener
 
-	failTransport string
+	failTransport  string
+	failWaitFirst  string
+	failWaitSecond string
+	waitDelay      time.Duration
 
 	mu       sync.Mutex
 	reqs     []string
@@ -83,6 +86,22 @@ func (s *testADBServer) serveConn(c net.Conn) {
 	switch {
 	case string(req) == "host:version":
 		_ = sandbox.ADBWriteOK(c, []byte("0029"))
+		s.captureTrailing(c)
+	case strings.HasPrefix(string(req), "host-serial:") && strings.Contains(string(req), ":wait-for-"):
+		if s.failWaitFirst != "" {
+			_ = sandbox.ADBWriteFail(c, s.failWaitFirst)
+			s.captureTrailing(c)
+			return
+		}
+		_, _ = c.Write([]byte("OKAY"))
+		if s.waitDelay > 0 {
+			time.Sleep(s.waitDelay)
+		}
+		if s.failWaitSecond != "" {
+			_ = sandbox.ADBWriteFail(c, s.failWaitSecond)
+		} else {
+			_, _ = c.Write([]byte("OKAY"))
+		}
 		s.captureTrailing(c)
 	case string(req) == "host:features" || strings.HasPrefix(string(req), "host-serial:"):
 		_ = sandbox.ADBWriteOK(c, []byte("shell_v2,cmd"))
@@ -685,5 +704,89 @@ func TestBrokerDeniesReverseService(t *testing.T) {
 		if strings.HasPrefix(req, "reverse:") {
 			t.Fatalf("reverse command reached upstream ADB server: %v", adb.snapshot())
 		}
+	}
+}
+
+func TestBrokerWaitForDevicePinsSerialAndBlocksPipelining(t *testing.T) {
+	adb, _, addr, _ := startTestBroker(t)
+	adb.waitDelay = 15 * time.Millisecond
+
+	cases := []struct {
+		clientReq string
+		wantUp    string
+	}{
+		{"host-serial:dev-1:wait-for-any-device", "host-serial:dev-1:wait-for-any-device"},
+		{"host-serial:dev-1:wait-for-device", "host-serial:dev-1:wait-for-device"},
+		{"host-serial:dev-1:wait-for-usb-device", "host-serial:dev-1:wait-for-usb-device"},
+		{"host-serial:dev-1:wait-for-local-device", "host-serial:dev-1:wait-for-local-device"},
+		{"host:wait-for-any-device", "host-serial:dev-1:wait-for-any-device"},
+		{"host:wait-for-device", "host-serial:dev-1:wait-for-device"},
+		{"host:wait-for-usb-device", "host-serial:dev-1:wait-for-usb-device"},
+		{"host:wait-for-local-device", "host-serial:dev-1:wait-for-local-device"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.clientReq, func(t *testing.T) {
+			before := len(adb.snapshot())
+			c := dialBroker(t, addr)
+			var buf bytes.Buffer
+			_ = sandbox.ADBWriteRequest(&buf, []byte(tc.clientReq))
+			_ = sandbox.ADBWriteRequest(&buf, []byte("host:kill"))
+			if _, err := c.Write(buf.Bytes()); err != nil {
+				t.Fatal(err)
+			}
+			if st := brokerReadStatus(t, c); st != "OKAY" {
+				t.Fatalf("first status = %q, want OKAY", st)
+			}
+			if st := brokerReadStatus(t, c); st != "OKAY" {
+				t.Fatalf("second status = %q, want OKAY", st)
+			}
+			var b [1]byte
+			if _, err := c.Read(b[:]); err == nil {
+				t.Fatal("expected broker to close after second OKAY")
+			}
+			reqs := adb.snapshot()[before:]
+			if len(reqs) != 1 || reqs[0] != tc.wantUp {
+				t.Fatalf("upstream reqs = %v, want [%s]", reqs, tc.wantUp)
+			}
+		})
+	}
+	time.Sleep(250 * time.Millisecond)
+	if extra := adb.trailingSnapshot(); len(extra) != 0 {
+		t.Fatalf("pipelined bytes after wait-for-device reached upstream: %q", extra)
+	}
+
+	// Wrong serial and unsupported wait-for targets must be denied without
+	// reaching upstream.
+	beforeDenied := len(adb.snapshot())
+	for _, bad := range []string{
+		"host-serial:other:wait-for-any-device",
+		"host-serial:other:wait-for-device",
+		"host:wait-for-any-bootloader",
+		"host-serial:dev-1:wait-for-any-recovery",
+	} {
+		c := dialBroker(t, addr)
+		brokerSend(t, c, bad)
+		if st := brokerReadStatus(t, c); st != "FAIL" {
+			t.Fatalf("%s status = %q, want FAIL", bad, st)
+		}
+		_ = brokerReadFail(t, c)
+	}
+	if got := adb.snapshot()[beforeDenied:]; len(got) != 0 {
+		t.Fatalf("denied wait-for requests reached upstream: %v", got)
+	}
+
+	// Upstream second-phase FAIL is relayed to client.
+	adb.failWaitSecond = "emulator offline"
+	c := dialBroker(t, addr)
+	brokerSend(t, c, "host:wait-for-any-device")
+	if st := brokerReadStatus(t, c); st != "OKAY" {
+		t.Fatalf("first status = %q, want OKAY", st)
+	}
+	if st := brokerReadStatus(t, c); st != "FAIL" {
+		t.Fatalf("second status = %q, want FAIL", st)
+	}
+	if msg := brokerReadFail(t, c); msg != "emulator offline" {
+		t.Fatalf("fail msg = %q, want emulator offline", msg)
 	}
 }

@@ -1,4 +1,4 @@
--- 0040: task_assessments — operator-provided F9 assessment guidance (onda 5.3).
+-- 0041: task_assessments — operator-provided F9 assessment guidance (onda 5.3).
 -- One row per task (upserted via PUT /api/tasks/{id}/assessment); feeds the
 -- planner's ASSESSMENT GUIDANCE block (Assessment.Brief()) and the per-task
 -- TAREFA.md brief. Operator content is binding context, not derived data:
