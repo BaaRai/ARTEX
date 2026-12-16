@@ -157,6 +157,10 @@ function DataSourceCard({
       onChanged();
     },
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+    onSettled: () => {
+      saveMutation.reset();
+    },
+    gcTime: 0,
   });
 
   const busy = createMutation.isPending || saveMutation.isPending;
