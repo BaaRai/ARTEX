@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"sort"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Bounds of the DEX reference pass. The pass reads the tables and the bytecode
@@ -16,12 +18,18 @@ const (
 	maxAnchorArgLen      = 96
 	maxAnchorMethodRefs  = 1 << 20
 	maxAnchorWork        = 400 << 20
+	maxAnchorSkipListed  = 64
+	maxAnchorStringCache = 4096
 	anchorStringWindow   = 6
+	anchorStringCost     = 16
 
-	dexHeaderSize     = 0x70
-	dexEndianConstant = 0x12345678
-	dexNoIndex        = 0xffffffff
-	dexMaxStringBytes = 1024
+	dexHeaderSize          = 0x70
+	dexContainerHeaderSize = 0x78
+	dexEndianConstant      = 0x12345678
+	dexNoIndex             = 0xffffffff
+	dexMaxStringBytes      = 1024
+	dexMaxDescriptorBytes  = 512
+	dexMaxParameters       = 255
 )
 
 // CodeAnchors reports where the package's bytecode calls the platform APIs
@@ -29,11 +37,18 @@ const (
 // the DEX tables and method bodies alone, without a decompiler, and it lists
 // call sites, not findings: a call is the place to look, not proof of a flaw.
 // MethodsScanned counts method definitions, with or without code.
+//
+// The totals cover what was read. ClassesUnread and MethodsUnread count the
+// class data and the method bodies the pass could not walk to their end
+// (damaged offsets or sizes, an instruction it cannot size); Truncated says a
+// limit stopped the pass; DexSkipped lists the files that were not read.
 type CodeAnchors struct {
 	DexFiles       int          `json:"dex_files"`
 	DexSkipped     []string     `json:"dex_skipped,omitempty"`
 	ClassesScanned int          `json:"classes_scanned"`
 	MethodsScanned int          `json:"methods_scanned"`
+	ClassesUnread  int          `json:"classes_unread,omitempty"`
+	MethodsUnread  int          `json:"methods_unread,omitempty"`
 	Truncated      bool         `json:"truncated,omitempty"`
 	Anchors        []CodeAnchor `json:"anchors"`
 }
@@ -44,23 +59,27 @@ type CodeAnchors struct {
 // StringArgs counts the string constants passed in the argument that is usually
 // a literal (an algorithm name, a file name, a URL): a constant is counted when
 // it was loaded into the register of that argument a few instructions before
-// the call. It is not data flow, and a value that looks like a credential is
-// never listed.
+// the call and nothing wrote that register in between. It is not data flow,
+// and a value that looks like a credential is never listed.
+// StringArgsTruncated says the list is a partial summary.
 type CodeAnchor struct {
-	RiskArea         string        `json:"risk_area"`
-	API              string        `json:"api"`
-	CallSites        int           `json:"call_sites"`
-	CallerMethods    int           `json:"caller_methods"`
-	Callers          []CodeCaller  `json:"callers"`
-	CallersTruncated bool          `json:"callers_truncated,omitempty"`
-	StringArgs       []StringCount `json:"string_args,omitempty"`
+	RiskArea            string        `json:"risk_area"`
+	API                 string        `json:"api"`
+	CallSites           int           `json:"call_sites"`
+	CallerMethods       int           `json:"caller_methods"`
+	Callers             []CodeCaller  `json:"callers"`
+	CallersTruncated    bool          `json:"callers_truncated,omitempty"`
+	StringArgs          []StringCount `json:"string_args,omitempty"`
+	StringArgsTruncated bool          `json:"string_args_truncated,omitempty"`
 }
 
-// CodeCaller is one method that calls an anchored API. Library marks a class
-// in a well-known library namespace.
+// CodeCaller is one method that calls an anchored API. Descriptor is its
+// prototype, "(Ljava/lang/String;)V", which tells overloads apart. Library
+// marks a class in a well-known library namespace.
 type CodeCaller struct {
 	Class      string `json:"class"`
 	Method     string `json:"method"`
+	Descriptor string `json:"descriptor,omitempty"`
 	SourceFile string `json:"source_file,omitempty"`
 	Dex        string `json:"dex"`
 	Library    bool   `json:"library,omitempty"`
@@ -211,15 +230,23 @@ type anchorAcc struct {
 	callers       []CodeCaller
 	truncated     bool
 	args          map[string]int
+	argsCut       bool
+}
+
+// anchorString is one string constant of the file being read, classified once.
+type anchorString struct {
+	value string
+	skip  bool
 }
 
 // codeAnchorScan is the state of one pass over the DEX files of a package.
 type codeAnchorScan struct {
-	res    CodeAnchors
-	acc    []anchorAcc
-	byName map[string][]int
-	work   int
-	seen   int
+	res     CodeAnchors
+	acc     []anchorAcc
+	byName  map[string][]int
+	strings map[uint32]anchorString
+	work    int
+	seen    int
 }
 
 func newCodeAnchorScan() *codeAnchorScan {
@@ -238,6 +265,7 @@ func newCodeAnchorScan() *codeAnchorScan {
 type dexFile struct {
 	data                                         []byte
 	stringOff, stringN, typeOff, typeN           uint32
+	protoOff, protoN                             uint32
 	methodOff, methodN, classDefsOff, classDefsN uint32
 }
 
@@ -272,9 +300,38 @@ func dexULEB128(data []byte, off uint64) (uint32, uint64, bool) {
 	return 0, off, false
 }
 
+// dexDecodeMUTF8 turns the modified UTF-8 of a DEX string into UTF-8: the
+// two-byte form of NUL, and a supplementary character written as a surrogate
+// pair of two three-byte sequences. A byte that fits neither encoding becomes
+// the replacement character.
+func dexDecodeMUTF8(b []byte) string {
+	if utf8.Valid(b) {
+		return string(b)
+	}
+	var sb strings.Builder
+	sb.Grow(len(b))
+	for i := 0; i < len(b); {
+		switch {
+		case b[i] == 0xc0 && i+1 < len(b) && b[i+1] == 0x80:
+			sb.WriteByte(0)
+			i += 2
+		case b[i] == 0xed && i+5 < len(b) && b[i+1]&0xf0 == 0xa0 && b[i+2]&0xc0 == 0x80 &&
+			b[i+3] == 0xed && b[i+4]&0xf0 == 0xb0 && b[i+5]&0xc0 == 0x80:
+			hi := 0xd000 | rune(b[i+1]&0x3f)<<6 | rune(b[i+2]&0x3f)
+			lo := 0xd000 | rune(b[i+4]&0x3f)<<6 | rune(b[i+5]&0x3f)
+			sb.WriteRune(utf16.DecodeRune(hi, lo))
+			i += 6
+		default:
+			r, size := utf8.DecodeRune(b[i:])
+			sb.WriteRune(r)
+			i += size
+		}
+	}
+	return sb.String()
+}
+
 // str returns string idx of the file, cut at dexMaxStringBytes, or "" when the
-// index or its data is out of range. DEX strings are modified UTF-8; bytes that
-// are not valid UTF-8 become the replacement character.
+// index or its data is out of range.
 func (d *dexFile) str(idx uint32) string {
 	if idx >= d.stringN {
 		return ""
@@ -291,7 +348,7 @@ func (d *dexFile) str(idx uint32) string {
 	for end < uint64(len(d.data)) && d.data[end] != 0 && end-p < dexMaxStringBytes {
 		end++
 	}
-	return strings.ToValidUTF8(string(d.data[p:end]), "\ufffd")
+	return dexDecodeMUTF8(d.data[p:end])
 }
 
 func (d *dexFile) typeDescriptor(idx uint32) string {
@@ -305,6 +362,43 @@ func (d *dexFile) typeDescriptor(idx uint32) string {
 	return d.str(sidx)
 }
 
+// methodDescriptor returns the prototype of method reference idx in descriptor
+// form, "(Ljava/lang/String;I)V", or "" when it cannot be read.
+func (d *dexFile) methodDescriptor(idx uint32) string {
+	if idx >= d.methodN {
+		return ""
+	}
+	protoIdx, ok := d.u16(uint64(d.methodOff) + uint64(idx)*8 + 2)
+	if !ok || uint32(protoIdx) >= d.protoN {
+		return ""
+	}
+	base := uint64(d.protoOff) + uint64(protoIdx)*12
+	ret, _ := d.u32(base + 4)
+	paramsOff, _ := d.u32(base + 8)
+	var sb strings.Builder
+	sb.WriteByte('(')
+	if paramsOff != 0 {
+		n, ok := d.u32(uint64(paramsOff))
+		if !ok {
+			return ""
+		}
+		for i := uint32(0); i < n && i < dexMaxParameters && sb.Len() <= dexMaxDescriptorBytes; i++ {
+			t, ok := d.u16(uint64(paramsOff) + 4 + uint64(i)*2)
+			if !ok {
+				return ""
+			}
+			sb.WriteString(d.typeDescriptor(uint32(t)))
+		}
+	}
+	sb.WriteByte(')')
+	sb.WriteString(d.typeDescriptor(ret))
+	out := sb.String()
+	if len(out) > dexMaxDescriptorBytes {
+		out = strings.ToValidUTF8(out[:dexMaxDescriptorBytes], "") + "..."
+	}
+	return out
+}
+
 // dexClassName turns a type descriptor ("Lcom/example/Foo;") into a class name
 // ("com.example.Foo"). Other descriptors are returned unchanged.
 func dexClassName(desc string) string {
@@ -314,8 +408,8 @@ func dexClassName(desc string) string {
 	return desc
 }
 
-// openDex checks the header and the four tables the pass reads. The reason is
-// empty on success.
+// openDex checks the header and the tables the pass reads. The reason is empty
+// on success.
 func openDex(data []byte) (*dexFile, string) {
 	if len(data) < dexHeaderSize || string(data[:4]) != "dex\n" || data[7] != 0 {
 		return nil, "not a DEX file"
@@ -324,13 +418,26 @@ func openDex(data []byte) (*dexFile, string) {
 	if tag, _ := d.u32(0x28); tag != dexEndianConstant {
 		return nil, "unsupported byte order"
 	}
-	if size, _ := d.u32(0x20); uint64(size) > uint64(len(data)) {
+	size, _ := d.u32(0x20)
+	if uint64(size) > uint64(len(data)) {
 		return nil, "larger than the read limit"
+	}
+	// From version 041 a file can be a container of several DEX files that
+	// share one data section. Only a container that holds a single file reads
+	// like a plain DEX file; any other is refused rather than read in part.
+	if string(data[4:7]) >= "041" {
+		headerSize, _ := d.u32(0x24)
+		containerSize, ok := d.u32(0x70)
+		if headerSize < dexContainerHeaderSize || !ok || containerSize != size {
+			return nil, "DEX container with several files is not supported"
+		}
 	}
 	d.stringN, _ = d.u32(0x38)
 	d.stringOff, _ = d.u32(0x3c)
 	d.typeN, _ = d.u32(0x40)
 	d.typeOff, _ = d.u32(0x44)
+	d.protoN, _ = d.u32(0x48)
+	d.protoOff, _ = d.u32(0x4c)
 	d.methodN, _ = d.u32(0x58)
 	d.methodOff, _ = d.u32(0x5c)
 	d.classDefsN, _ = d.u32(0x60)
@@ -338,7 +445,7 @@ func openDex(data []byte) (*dexFile, string) {
 	tables := []struct {
 		off, n, item uint32
 	}{
-		{d.stringOff, d.stringN, 4}, {d.typeOff, d.typeN, 4},
+		{d.stringOff, d.stringN, 4}, {d.typeOff, d.typeN, 4}, {d.protoOff, d.protoN, 12},
 		{d.methodOff, d.methodN, 8}, {d.classDefsOff, d.classDefsN, 32},
 	}
 	for _, t := range tables {
@@ -352,25 +459,48 @@ func openDex(data []byte) (*dexFile, string) {
 	return d, ""
 }
 
+// skip records a classes*.dex that is not read, with the reason. The list is
+// capped; past the cap only Truncated says that files were left out.
+func (st *codeAnchorScan) skip(name, reason string) {
+	if len(st.res.DexSkipped) >= maxAnchorSkipListed {
+		st.res.Truncated = true
+		return
+	}
+	st.res.DexSkipped = append(st.res.DexSkipped, name+": "+reason)
+}
+
+// unreadable records a classes*.dex whose bytes could not be read from the
+// package at all.
+func (st *codeAnchorScan) unreadable(name string) {
+	st.seen++
+	st.skip(name, "could not be read")
+}
+
 // scan reads one classes*.dex. Files must be offered in a stable order.
 func (st *codeAnchorScan) scan(name string, data []byte) {
 	st.seen++
-	if st.seen > maxAnchorDexFiles {
+	if st.res.DexFiles >= maxAnchorDexFiles {
 		st.res.Truncated = true
+		st.skip(name, "over the file limit")
 		return
 	}
 	d, reason := openDex(data)
 	if d == nil {
-		st.res.DexSkipped = append(st.res.DexSkipped, name+": "+reason)
+		st.skip(name, reason)
 		return
 	}
 	st.res.DexFiles++
+	st.strings = map[uint32]anchorString{}
 
 	// Resolve each method reference of this file to an API once.
 	targets := make([]int16, d.methodN)
 	hasTarget := false
 	for i := uint32(0); i < d.methodN; i++ {
 		targets[i] = -1
+		if st.work <= 0 {
+			continue
+		}
+		st.work--
 		base := uint64(d.methodOff) + uint64(i)*8
 		classIdx, _ := d.u16(base)
 		nameIdx, _ := d.u32(base + 4)
@@ -407,30 +537,33 @@ func (st *codeAnchorScan) scan(name string, data []byte) {
 		if classDataOff == 0 {
 			continue
 		}
-		st.scanClass(d, name, targets, hasTarget, classIdx, sourceIdx, uint64(classDataOff))
+		if !st.scanClass(d, name, targets, hasTarget, classIdx, sourceIdx, uint64(classDataOff)) && st.work > 0 {
+			st.res.ClassesUnread++
+		}
 	}
 }
 
 // scanClass walks the class_data_item at off: it skips the fields and visits
-// the code of every direct and virtual method.
-func (st *codeAnchorScan) scanClass(d *dexFile, dex string, targets []int16, hasTarget bool, classIdx, sourceIdx uint32, off uint64) {
+// the code of every direct and virtual method. It reports false when the class
+// data could not be read to its end.
+func (st *codeAnchorScan) scanClass(d *dexFile, dex string, targets []int16, hasTarget bool, classIdx, sourceIdx uint32, off uint64) bool {
 	var sizes [4]uint32
 	var ok bool
 	for k := range sizes {
 		if sizes[k], off, ok = dexULEB128(d.data, off); !ok {
-			return
+			return false
 		}
 	}
 	for f := uint64(0); f < uint64(sizes[0])+uint64(sizes[1]); f++ {
 		if st.work <= 0 {
-			return
+			return false
 		}
 		st.work--
 		if _, off, ok = dexULEB128(d.data, off); !ok {
-			return
+			return false
 		}
 		if _, off, ok = dexULEB128(d.data, off); !ok {
-			return
+			return false
 		}
 	}
 	var caller *CodeCaller
@@ -438,25 +571,28 @@ func (st *codeAnchorScan) scanClass(d *dexFile, dex string, targets []int16, has
 		methodIdx := uint32(0)
 		for m := uint32(0); m < sizes[list]; m++ {
 			if st.work <= 0 {
-				return
+				return false
 			}
 			st.work--
 			var diff, codeOff uint32
 			if diff, off, ok = dexULEB128(d.data, off); !ok {
-				return
+				return false
 			}
 			if _, off, ok = dexULEB128(d.data, off); !ok {
-				return
+				return false
 			}
 			if codeOff, off, ok = dexULEB128(d.data, off); !ok {
-				return
+				return false
 			}
 			methodIdx += diff
 			st.res.MethodsScanned++
 			if codeOff == 0 || !hasTarget {
 				continue
 			}
-			hits := st.scanCode(d, targets, uint64(codeOff))
+			hits, complete := st.scanCode(d, targets, uint64(codeOff))
+			if !complete && st.work > 0 {
+				st.res.MethodsUnread++
+			}
 			if len(hits) == 0 {
 				continue
 			}
@@ -471,12 +607,14 @@ func (st *codeAnchorScan) scanClass(d *dexFile, dex string, targets []int16, has
 			if methodIdx < d.methodN {
 				nameIdx, _ := d.u32(uint64(d.methodOff) + uint64(methodIdx)*8 + 4)
 				c.Method = d.str(nameIdx)
+				c.Descriptor = d.methodDescriptor(methodIdx)
 			}
 			for _, h := range hits {
 				st.record(d, h, c)
 			}
 		}
 	}
+	return true
 }
 
 // anchorHit is the calls of one method to one API.
@@ -487,12 +625,13 @@ type anchorHit struct {
 }
 
 // scanCode walks the instructions of the code_item at off and returns the
-// anchored calls it makes. It stops at the first instruction it cannot size.
-func (st *codeAnchorScan) scanCode(d *dexFile, targets []int16, off uint64) []anchorHit {
+// anchored calls it makes. It stops at the first instruction it cannot size and
+// reports false when it did not reach the end of the method.
+func (st *codeAnchorScan) scanCode(d *dexFile, targets []int16, off uint64) ([]anchorHit, bool) {
 	count, ok := d.u32(off + 12)
 	start := off + 16
 	if !ok || start+uint64(count)*2 > uint64(len(d.data)) {
-		return nil
+		return nil, false
 	}
 	insns := d.data[start : start+uint64(count)*2]
 	n := int(count)
@@ -500,7 +639,8 @@ func (st *codeAnchorScan) scanCode(d *dexFile, targets []int16, off uint64) []an
 
 	var hits []anchorHit
 	var loads []dexConstLoad
-	for pc, step := 0, 0; pc < n; step++ {
+	pc := 0
+	for step := 0; pc < n; step++ {
 		if st.work <= 0 {
 			break
 		}
@@ -565,10 +705,20 @@ func (st *codeAnchorScan) scanCode(d *dexFile, targets []int16, off uint64) []an
 					}
 				}
 			}
+		default:
+			// Any other instruction that writes a register ends the life of
+			// the string constant that register held.
+			var u1 uint16
+			if width >= 2 {
+				u1 = unit(pc + 1)
+			}
+			if reg, ok := dexDestRegister(op, u, u1); ok {
+				loads = dexForgetRegister(loads, reg)
+			}
 		}
 		pc += width
 	}
-	return hits
+	return hits, pc >= n
 }
 
 // dexConstLoad is one const-string instruction: where it is in the method, the
@@ -586,6 +736,48 @@ func dexNoteLoad(loads []dexConstLoad, l dexConstLoad) []dexConstLoad {
 		loads = append(loads[:0], loads[len(loads)-anchorStringWindow:]...)
 	}
 	return append(loads, l)
+}
+
+// dexForgetRegister drops the loads into reg: something else wrote it.
+func dexForgetRegister(loads []dexConstLoad, reg uint16) []dexConstLoad {
+	kept := loads[:0]
+	for _, l := range loads {
+		if l.reg != reg {
+			kept = append(kept, l)
+		}
+	}
+	return kept
+}
+
+// dexDestRegister returns the register an instruction writes, for the
+// instructions whose first operand is a destination. u0 and u1 are the first
+// two code units. The second register of a wide value is not reported: valid
+// bytecode cannot pass half of a wide value where an object is expected.
+func dexDestRegister(op byte, u0, u1 uint16) (uint16, bool) {
+	switch {
+	case op == 0x03 || op == 0x06 || op == 0x09: // move*/16 vAAAA, vBBBB
+		return u1, true
+	case op == 0x02 || op == 0x05 || op == 0x08, // move*/from16 vAA, vBBBB
+		op >= 0x0a && op <= 0x0d, // move-result*, move-exception vAA
+		op >= 0x13 && op <= 0x1c, // const* vAA
+		op == 0x22,               // new-instance vAA
+		op >= 0x2d && op <= 0x31, // cmp* vAA
+		op >= 0x44 && op <= 0x4a, // aget* vAA
+		op >= 0x60 && op <= 0x66, // sget* vAA
+		op >= 0x90 && op <= 0xaf, // binary operation vAA
+		op >= 0xd8 && op <= 0xe2, // binary operation with an 8-bit literal vAA
+		op == 0xfe || op == 0xff: // const-method-handle, const-method-type vAA
+		return u0 >> 8, true
+	case op == 0x01 || op == 0x04 || op == 0x07, // move* vA, vB
+		op == 0x12,                             // const/4 vA
+		op == 0x20 || op == 0x21 || op == 0x23, // instance-of, array-length, new-array vA
+		op >= 0x52 && op <= 0x58,               // iget* vA
+		op >= 0x7b && op <= 0x8f,               // unary operation vA
+		op >= 0xb0 && op <= 0xcf,               // binary operation, two-address form vA
+		op >= 0xd0 && op <= 0xd7:               // binary operation with a 16-bit literal vA
+		return (u0 >> 8) & 0xf, true
+	}
+	return 0, false
 }
 
 // dexInvokeRegister returns the register an invoke instruction passes in the
@@ -632,26 +824,50 @@ func looksLikeCredential(v string) bool {
 	return false
 }
 
+// argument returns string idx of the file as it would be listed, classified
+// once per file. Reading and classifying a string is charged to the work
+// budget, so repeated calls with many distinct constants stay bounded.
+func (st *codeAnchorScan) argument(d *dexFile, idx uint32) anchorString {
+	if s, ok := st.strings[idx]; ok {
+		return s
+	}
+	st.work -= anchorStringCost
+	v := d.str(idx)
+	s := anchorString{skip: looksLikeCredential(v)}
+	if !s.skip {
+		if len(v) > maxAnchorArgLen {
+			v = strings.ToValidUTF8(v[:maxAnchorArgLen], "")
+		}
+		s.value = v
+	}
+	if len(st.strings) < maxAnchorStringCache {
+		st.strings[idx] = s
+	}
+	return s
+}
+
 // record adds the calls of one method to the totals of the API.
 func (st *codeAnchorScan) record(d *dexFile, h anchorHit, caller CodeCaller) {
 	a := &st.acc[h.api]
 	a.callSites += h.count
 	a.callerMethods++
 	for _, sidx := range h.strings {
-		v := d.str(sidx)
-		if looksLikeCredential(v) {
-			continue
+		if st.work <= 0 {
+			a.argsCut = true
+			break
 		}
-		if len(v) > maxAnchorArgLen {
-			v = v[:maxAnchorArgLen]
+		s := st.argument(d, sidx)
+		if s.skip {
+			continue
 		}
 		if a.args == nil {
 			a.args = map[string]int{}
 		}
-		if _, known := a.args[v]; !known && len(a.args) >= maxAnchorArgsTracked {
+		if _, known := a.args[s.value]; !known && len(a.args) >= maxAnchorArgsTracked {
+			a.argsCut = true
 			continue
 		}
-		a.args[v]++
+		a.args[s.value]++
 	}
 	// Keep the first maxAnchorCallers callers in listing order, whatever the
 	// order the files and classes were read in.
@@ -673,7 +889,7 @@ func (st *codeAnchorScan) record(d *dexFile, h anchorHit, caller CodeCaller) {
 }
 
 // callerLess orders callers for listing: application code before library code,
-// then by class, method, file and source.
+// then by class, method, prototype, file and source.
 func callerLess(a, b CodeCaller) bool {
 	if a.Library != b.Library {
 		return !a.Library
@@ -683,6 +899,9 @@ func callerLess(a, b CodeCaller) bool {
 	}
 	if a.Method != b.Method {
 		return a.Method < b.Method
+	}
+	if a.Descriptor != b.Descriptor {
+		return a.Descriptor < b.Descriptor
 	}
 	if a.Dex != b.Dex {
 		return a.Dex < b.Dex
@@ -706,12 +925,13 @@ func (st *codeAnchorScan) result() *CodeAnchors {
 		}
 		api := riskyAPIs[i]
 		anchor := CodeAnchor{
-			RiskArea:         api.area,
-			API:              dexClassName(api.class) + "." + api.method,
-			CallSites:        a.callSites,
-			CallerMethods:    a.callerMethods,
-			Callers:          a.callers,
-			CallersTruncated: a.truncated,
+			RiskArea:            api.area,
+			API:                 dexClassName(api.class) + "." + api.method,
+			CallSites:           a.callSites,
+			CallerMethods:       a.callerMethods,
+			Callers:             a.callers,
+			CallersTruncated:    a.truncated,
+			StringArgsTruncated: a.argsCut,
 		}
 		for v, n := range a.args {
 			anchor.StringArgs = append(anchor.StringArgs, StringCount{Value: v, Count: n})
@@ -724,6 +944,7 @@ func (st *codeAnchorScan) result() *CodeAnchors {
 		})
 		if len(anchor.StringArgs) > maxAnchorStringArgs {
 			anchor.StringArgs = anchor.StringArgs[:maxAnchorStringArgs]
+			anchor.StringArgsTruncated = true
 		}
 		res.Anchors = append(res.Anchors, anchor)
 	}
