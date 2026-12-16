@@ -161,7 +161,7 @@ func TestServedModelMigrationBackfill(t *testing.T) {
 		(now(), 'm-req', $1, E'data: {"usage":{"input_tokens":5}}')`, taskID); err != nil {
 		t.Fatalf("seed legacy rows: %v", err)
 	}
-	mig, err := os.ReadFile(filepath.Join("migrations", "0041_llm_records_served_model.sql"))
+	mig, err := os.ReadFile(filepath.Join("migrations", "0042_llm_records_served_model.sql"))
 	if err != nil {
 		t.Fatalf("read migration: %v", err)
 	}
