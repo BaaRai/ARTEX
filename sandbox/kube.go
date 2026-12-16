@@ -225,6 +225,12 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	if cfg.AuditSubPath == "" {
 		cfg.AuditSubPath = "egress-audit"
 	}
+	if seLinuxLevel := cfg.SELinuxLevel; seLinuxLevel != "" {
+		m := kubeSELinuxLevelRE.FindStringSubmatch(seLinuxLevel)
+		if m == nil || m[1] == m[2] {
+			return nil, fmt.Errorf("Invalid seLinux level: %q (want s0:cN,cM with N != M in 0..1023)", seLinuxLevel)
+		}
+	}
 	// Workers mount <tasks>/<id>, proxies <audit>/<id>: the two trees must be
 	// distinct and not nested, or a task ID could name the other tree.
 	sub := []string{path.Clean(cfg.TasksSubPath), path.Clean(cfg.AuditSubPath)}
