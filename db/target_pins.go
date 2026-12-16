@@ -346,8 +346,13 @@ func (d *DB) TargetRequestKey(id int64) (string, error) {
 // approval returns ErrTargetGateDisabled after committing the denial. If the
 // pin cannot be written the row stays pending.
 func (d *DB) ResolveTargetRequest(id int64, allowed bool, approver, remoteAddr string) (pin *TargetPin, ok bool, err error) {
-	return d.ResolveTargetRequestWith(id, allowed, approver, remoteAddr, nil)
+	return d.ResolveTargetRequestWith(id, allowed, approver, remoteAddr, nil, nil)
 }
+
+// TargetScopeGrant runs inside the decision transaction after the pin is written
+// and before the request leaves pending. An error rolls the decision back, so a
+// worker polling the row never sees an approval whose egress grant is missing.
+type TargetScopeGrant func(tx *sql.Tx, taskID int64, target InterceptTarget) error
 
 // TargetAddresses are the addresses resolved for a target request that was
 // raised by name only, after a human approved it.
@@ -361,8 +366,8 @@ type TargetAddresses struct {
 // raised by name only (a name nothing approved is not resolved before a human
 // approves it): on approval, resolved gives the addresses to pin when the
 // request displays none. A request that displays addresses ignores resolved.
-func (d *DB) ResolveTargetRequestWith(id int64, allowed bool, approver, remoteAddr string, resolved *TargetAddresses) (pin *TargetPin, ok bool, err error) {
-	return d.resolveTargetRequest(id, allowed, decisionActor{class: "human", approver: approver, remoteAddr: remoteAddr}, resolved)
+func (d *DB) ResolveTargetRequestWith(id int64, allowed bool, approver, remoteAddr string, resolved *TargetAddresses, grant TargetScopeGrant) (pin *TargetPin, ok bool, err error) {
+	return d.resolveTargetRequest(id, allowed, decisionActor{class: "human", approver: approver, remoteAddr: remoteAddr}, resolved, grant)
 }
 
 // decisionActor is who settles a target request: a human, named by the subject
@@ -379,7 +384,7 @@ type decisionActor struct {
 // as a switch of the mode locks it, so a decision never commits after the
 // switch off did. A request Turbo may not decide is left as it was
 // (ErrTurboNotApplied).
-func (d *DB) resolveTargetRequest(id int64, allowed bool, by decisionActor, resolved *TargetAddresses) (pin *TargetPin, ok bool, err error) {
+func (d *DB) resolveTargetRequest(id int64, allowed bool, by decisionActor, resolved *TargetAddresses, grant TargetScopeGrant) (pin *TargetPin, ok bool, err error) {
 	turbo := by.class == DecidedByTurbo
 	tx, err := d.Begin()
 	if err != nil {
@@ -489,6 +494,11 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 		}
 		if pin, err = writeTargetPin(tx, scope, id, &audit.Targets[0], approver, by.remoteAddr); err != nil {
 			return nil, false, err
+		}
+		if grant != nil {
+			if err = grant(tx, scope.TaskID, audit.Targets[0]); err != nil {
+				return nil, false, err
+			}
 		}
 		if turbo && scope.TaskID > 0 {
 			if err = promoteTargetForTurboTx(tx, scope.TaskID, &audit.Targets[0]); err != nil {

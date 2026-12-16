@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -417,9 +418,13 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 	// Every human decision records who took it and from where.
 	var granted []string
 	var grantErr error
-	err := s.m.interceptor.DecideBeforeRelease(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies), func() error {
-		if req.AllowEgress && req.Decision == "allowed" {
-			granted, grantErr = s.grantApprovedTargetEgress(id)
+	err := s.m.interceptor.DecideBeforeRelease(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies), func(tx *sql.Tx, taskID int64, target db.InterceptTarget) error {
+		if !(req.AllowEgress && req.Decision == "allowed") {
+			return nil
+		}
+		granted, grantErr = s.grantPinnedTarget(tx, taskID, target)
+		if grantErr != nil {
+			return fmt.Errorf("%s", egressGrantErrorLabel)
 		}
 		return nil
 	})
@@ -461,10 +466,11 @@ type batchDecideResult struct {
 }
 
 // interceptBatchDecide applies one human decision to several pending requests.
-// Each id goes through the same Interceptor.Decide as the single decide route,
-// with the same approver and address: target pins, the decided_by=human audit
-// and the waiter wake-up are identical. One id failing (already decided, empty
-// target pin) is reported for that id and does not stop the others.
+// Each id goes through the same DecideBeforeRelease as the single decide route,
+// with the same approver and address: the pin, the egress grant, and the status
+// update commit together. One id failing (already decided, empty target pin, or
+// an egress grant that rolled the decision back) is reported for that id and
+// does not stop the others.
 func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IDs         []int64 `json:"ids"`
@@ -500,9 +506,15 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 	decided := 0
 	for _, id := range ids {
 		res := batchDecideResult{ID: id, OK: true}
-		err := s.m.interceptor.DecideBeforeRelease(id, req.Decision == "allowed", approver, addr, func() error {
-			if req.AllowEgress && req.Decision == "allowed" {
-				res.EgressGranted, res.EgressError = egressGrantFields(s.grantApprovedTargetEgress(id))
+		err := s.m.interceptor.DecideBeforeRelease(id, req.Decision == "allowed", approver, addr, func(tx *sql.Tx, taskID int64, target db.InterceptTarget) error {
+			if !(req.AllowEgress && req.Decision == "allowed") {
+				return nil
+			}
+			var err error
+			res.EgressGranted, err = s.grantPinnedTarget(tx, taskID, target)
+			if err != nil {
+				res.EgressGranted = nil
+				return fmt.Errorf("%s", egressGrantErrorLabel)
 			}
 			return nil
 		})

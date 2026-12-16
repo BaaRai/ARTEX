@@ -1,19 +1,20 @@
 package server
 
 import (
+	"database/sql"
 	"fmt"
 	"log"
 	"net"
 	"net/netip"
-	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
 )
 
 // egressGrantErrorLabel is what the decide response shows when the operator
-// asked to grant egress and the write failed. The raw error stays in the log.
-const egressGrantErrorLabel = "The target was approved, but its egress grant could not be written."
+// asked to grant egress and the write failed. The decision rolls back with
+// the grant, so the request stays pending. The raw error stays in the log.
+const egressGrantErrorLabel = "The approval was not saved because the egress grant could not be written."
 
 const egressGrantReason = "target-gate approval"
 
@@ -66,70 +67,40 @@ func egressScopeFromTarget(t db.InterceptTarget) []egressScopeEntry {
 	return out
 }
 
-// grantApprovedTargetEgress writes operator-approved task scope for a target
-// approval that already succeeded. It reads the stored request only: a host
-// in the decide body cannot widen the grant. A request that is not a target
-// approval writes nothing. The proxy allowlist itself is unchanged; the next
-// scope read picks these rows up the same way an operator scope row is picked up.
-func (s *Server) grantApprovedTargetEgress(pendingID int64) ([]string, error) {
-	pg := s.m.PG()
-	if pg == nil {
-		return nil, fmt.Errorf("egress grant %d: no database", pendingID)
-	}
-	detail, err := pg.GetInterceptDetail(pendingID)
-	if err != nil {
-		return nil, err
-	}
-	if detail == nil {
-		return nil, fmt.Errorf("egress grant %d: approval not found", pendingID)
-	}
-	if detail.DecisionSource != "target" {
-		return []string{}, nil
-	}
-	if detail.Status != "allowed" {
-		return nil, fmt.Errorf("egress grant %d: status %q", pendingID, detail.Status)
-	}
-	if detail.TaskID == nil || strings.TrimSpace(*detail.TaskID) == "" {
-		err := fmt.Errorf("egress grant %d: target approval is not tied to a task", pendingID)
-		log.Printf("[intercept %d] %v", pendingID, err)
-		return nil, err
-	}
-	taskID, err := strconv.ParseInt(strings.TrimSpace(*detail.TaskID), 10, 64)
-	if err != nil || taskID <= 0 {
-		err := fmt.Errorf("egress grant %d: task id %q", pendingID, strings.TrimSpace(*detail.TaskID))
-		log.Printf("[intercept %d] %v", pendingID, err)
+// grantPinnedTarget writes the egress rows for one pinned target on the same
+// transaction that settles the approval. The host is the one the pin stored,
+// never a host from the decide body. The status update commits only after this
+// returns, so a worker that polls the row cannot pass the gate first.
+func (s *Server) grantPinnedTarget(tx *sql.Tx, taskID int64, target db.InterceptTarget) ([]string, error) {
+	if taskID <= 0 {
+		err := fmt.Errorf("egress grant: target approval is not tied to a task")
+		log.Printf("%v", err)
 		return nil, err
 	}
 	as := s.m.Assets()
 	if as == nil {
-		err := fmt.Errorf("egress grant %d: asset store not enabled", pendingID)
-		log.Printf("[intercept %d] %v", pendingID, err)
+		err := fmt.Errorf("egress grant: asset store not enabled")
+		log.Printf("%v", err)
 		return nil, err
 	}
-	if detail.Audit == nil {
-		err := fmt.Errorf("egress grant %d: target approval has no audit", pendingID)
-		log.Printf("[intercept %d] %v", pendingID, err)
-		return nil, err
-	}
+	as = as.WithTx(tx)
 	var granted []string
 	seen := map[string]bool{}
-	for _, target := range detail.Audit.Targets {
-		for _, entry := range egressScopeFromTarget(target) {
-			key := entry.kind + "\x00" + entry.value
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			if _, err := as.AddOperatorScope(taskID, entry.kind, entry.value, egressGrantReason); err != nil {
-				log.Printf("[intercept %d] egress grant %s %s: %v", pendingID, entry.kind, entry.value, err)
-				return granted, err
-			}
-			granted = append(granted, entry.value)
+	for _, entry := range egressScopeFromTarget(target) {
+		key := entry.kind + "\x00" + entry.value
+		if seen[key] {
+			continue
 		}
+		seen[key] = true
+		if _, err := as.AddOperatorScope(taskID, entry.kind, entry.value, egressGrantReason); err != nil {
+			log.Printf("egress grant %s %s: %v", entry.kind, entry.value, err)
+			return nil, err
+		}
+		granted = append(granted, entry.value)
 	}
 	if len(granted) == 0 {
-		err := fmt.Errorf("egress grant %d: the approval pinned nothing that can be granted", pendingID)
-		log.Printf("[intercept %d] %v", pendingID, err)
+		err := fmt.Errorf("egress grant: the approval pinned nothing that can be granted")
+		log.Printf("%v", err)
 		return nil, err
 	}
 	return granted, nil

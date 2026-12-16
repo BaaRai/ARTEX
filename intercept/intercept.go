@@ -1350,11 +1350,12 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 	return i.decide(pendingID, allowed, false, approver, remoteAddr, nil)
 }
 
-// DecideBeforeRelease is Decide, and runs beforeRelease after the decision is
-// stored and before the waiting worker is released. An allow that also grants
-// egress uses it so the worker does not start against the previous scope.
-func (i *Interceptor) DecideBeforeRelease(pendingID int64, allowed bool, approver, remoteAddr string, beforeRelease func() error) error {
-	return i.decide(pendingID, allowed, false, approver, remoteAddr, beforeRelease)
+// DecideBeforeRelease is Decide, and runs grant inside the decision transaction
+// after the pin is written and before the request leaves pending. A polling
+// worker then observes the approval only once the egress rows are committed
+// with it. An error from grant rolls the decision back.
+func (i *Interceptor) DecideBeforeRelease(pendingID int64, allowed bool, approver, remoteAddr string, grant db.TargetScopeGrant) error {
+	return i.decide(pendingID, allowed, false, approver, remoteAddr, grant)
 }
 
 // turboAccept accepts one pending request of a task in Turbo mode. It takes
@@ -1382,7 +1383,7 @@ func (i *Interceptor) turboAccept(pendingID int64) error {
 
 // decide is Decide and turboAccept: one decision on one pending request, by a
 // human (approver, remoteAddr) or, with turbo set, by Turbo, which only allows.
-func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, remoteAddr string, beforeRelease func() error) error {
+func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, remoteAddr string, grant db.TargetScopeGrant) error {
 	status := "denied"
 	if allowed {
 		status = "allowed"
@@ -1406,7 +1407,7 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 		if turbo {
 			_, resolved, err = i.db.ResolveTargetRequestTurbo(pendingID, addrs)
 		} else {
-			_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs)
+			_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs, grant)
 		}
 	} else if turbo {
 		resolved, err = i.db.ResolveInterceptTurbo(pendingID)
@@ -1424,12 +1425,6 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 	}
 	if !resolved {
 		return ErrAlreadyDecided
-	}
-	if beforeRelease != nil {
-		if err := beforeRelease(); err != nil {
-			i.pending.resolve(pendingID, allowed)
-			return err
-		}
 	}
 	i.pending.resolve(pendingID, allowed)
 	return nil
