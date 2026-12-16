@@ -2,6 +2,7 @@ package db
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -213,13 +214,13 @@ func TestHostSubdomainScopeIsExactPG(t *testing.T) {
 	}
 }
 
-func TestAndroidOnlyRiskClassesNotSeededForNetworkAssetsPG(t *testing.T) {
+func TestAndroidProfileSeedsApiCellsNotApkCellsOnNetworkAssetsPG(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
 		SkipPGUnavailable(t, err)
 	}
 	defer d.Close()
-	task, err := d.CreateTaskWithOptions("android profile hosts", "no APK risk on hosts", TaskCreateOptions{
+	task, err := d.CreateTaskWithOptions("android profile hosts", "backend API risk on network assets", TaskCreateOptions{
 		TaskMode:        TaskModeCoverage,
 		CoverageProfile: "android_apk",
 	})
@@ -228,25 +229,61 @@ func TestAndroidOnlyRiskClassesNotSeededForNetworkAssetsPG(t *testing.T) {
 	}
 	defer d.DeleteTask(task.ID)
 	as := d.Assets()
-	if _, err := as.AddOperatorScope(task.ID, "root_domain", "example.test", "declared root"); err != nil {
+	rootDomain := fmt.Sprintf("android-api-%d.test", task.ID)
+	endpointURL := "https://api." + rootDomain + "/in"
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", rootDomain, "declared root"); err != nil {
 		t.Fatal(err)
 	}
-	assetID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://api.example.test/in", Method: "GET", TaskID: task.ID})
+	assetID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: endpointURL, Method: "GET", TaskID: task.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if added, _, err := as.RefreshFrontierFromTaskAssets(task.ID); err != nil || added != 0 {
-		t.Fatalf("RefreshFrontierFromTaskAssets added=%d err=%v; android-only classes must not seed network assets", added, err)
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM assets WHERE root_domain=$1`, rootDomain) })
+	if added, _, err := as.SeedFrontierAssetsInDeclaredScope(task.ID, []int64{assetID}); err != nil || added != 7 {
+		t.Fatalf("SeedFrontierAssetsInDeclaredScope added=%d err=%v; want 7 backend API cells on endpoint", added, err)
+	}
+	// UpsertEndpoint also links the parent root_domain and subdomain host assets,
+	// so RefreshFrontierFromTaskAssets seeds 7 API cells on each of those 2 hosts.
+	if added, _, err := as.RefreshFrontierFromTaskAssets(task.ID); err != nil || added != 14 {
+		t.Fatalf("RefreshFrontierFromTaskAssets added=%d err=%v; want 14 backend API cells on linked host assets", added, err)
 	}
 	if added, _, err := as.SeedFrontierAssetsInDeclaredScope(task.ID, []int64{assetID}); err != nil || added != 0 {
-		t.Fatalf("SeedFrontierAssetsInDeclaredScope added=%d err=%v; android-only classes must not seed network assets", added, err)
+		t.Fatalf("SeedFrontierAssetsInDeclaredScope repeat added=%d err=%v; want no duplicate cells", added, err)
 	}
-	rep, err := as.CoverageFrontierSummary(task.ID, 20)
+	rep, err := as.CoverageFrontierSummary(task.ID, 30)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.TotalCount != 0 {
-		t.Fatalf("network asset got APK cells: %+v", rep.TopUncovered)
+	if rep.TotalCount != 21 {
+		t.Fatalf("network asset frontier total=%d (%+v), want 21 API cells across root_domain, subdomain and endpoint", rep.TotalCount, rep.TopUncovered)
+	}
+	wantSurfaces := map[string]bool{
+		rootDomain:          true,
+		"api." + rootDomain: true,
+		endpointURL:         true,
+	}
+	seenBySurface := map[string]map[string]bool{}
+	for _, c := range rep.TopUncovered {
+		if !wantSurfaces[c.Surface] {
+			t.Fatalf("unexpected API cell surface: %+v", c)
+		}
+		if seenBySurface[c.Surface] == nil {
+			seenBySurface[c.Surface] = map[string]bool{}
+		}
+		seenBySurface[c.Surface][c.RiskArea] = true
+	}
+	for surf := range wantSurfaces {
+		seen := seenBySurface[surf]
+		for _, want := range []string{"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig"} {
+			if !seen[want] {
+				t.Fatalf("network asset %q missing API risk area %q: %+v", surf, want, rep.TopUncovered)
+			}
+		}
+		for _, apkOnly := range []string{AndroidRiskExportedComponent, AndroidRiskDeeplink, AndroidRiskProviderAccess, AndroidRiskInsecureConfig, AndroidRiskHardcodedSecret, AndroidRiskInsecureLogging, AndroidRiskInsecureStorage, AndroidRiskWeakCrypto, AndroidRiskWebview, AndroidRiskNativeCode} {
+			if seen[apkOnly] {
+				t.Fatalf("network asset %q got APK-only risk area %q: %+v", surf, apkOnly, rep.TopUncovered)
+			}
+		}
 	}
 }
 
