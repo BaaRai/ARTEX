@@ -855,7 +855,17 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 		},
 		{
 			name:      "python_debug_flag_get",
-			command:   `python3 -d -c 'import requests; requests.get("http://target.lab.local/")'`,
+			command:   `python3 -d -c 'import requests; requests.get("https://target.lab.local/api")'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "python_embedded_readonly_curl_pipe_tr",
+			command:   `python3 -c 'import os; os.system("curl -s https://target.lab.local/api | tr -d \r")'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "eval_readonly_curl_pipe_tr",
+			command:   `eval "curl https://target.lab.local/api | tr -d '\r'"`,
 			wantHosts: []string{"target.lab.local"},
 		},
 	}
@@ -900,7 +910,18 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 		{"readonly_then_curl_post", `curl -s http://target.lab.local/ | grep -F admin && curl -X POST http://target.lab.local/api`},
 		{"timeout_httpie_post", `timeout 10 http POST http://target.lab.local/api a=1`},
 		{"xargs_curl_post", `echo id | xargs -I{} curl -X POST -d 'x=1' http://target.lab.local/{}`},
+		{"xargs_replace_no_eq_curl_post", `printf '%s\n' id | xargs --replace curl -X POST https://target.lab.local/api/{}`},
+		{"xargs_replace_eq_curl_post", `printf '%s\n' id | xargs --replace={} curl -X POST https://target.lab.local/api/{}`},
+		{"xargs_eof_no_eq_curl_post", `printf '%s\n' id | xargs --eof curl -X POST https://target.lab.local/api`},
 		{"bash_c_curl_d", `bash -c 'curl -d x http://target.lab.local/api'`},
+		{"python_os_system_curl_post", `python3 -c 'import os; os.system("curl -X POST https://target.lab.local/api")'`},
+		{"python_subprocess_list_curl_post", `python3 -c 'import subprocess; subprocess.run(["curl", "-X", "POST", "https://target.lab.local/api"])'`},
+		{"python_heredoc_curl_post", "python3 -d <<'EOF'\nimport os\nos.system(\"curl -X POST https://target.lab.local/api\")\nEOF"},
+		{"node_execsync_wget_post", `node -e 'require("child_process").execSync("wget --post-data a=1 https://target.lab.local/api")'`},
+		{"exec_curl_post", `exec curl -X POST https://target.lab.local/api`},
+		{"exec_flags_curl_post", `exec -a fake -c -l curl -X POST https://target.lab.local/api`},
+		{"busybox_wget_post_data", `busybox wget --post-data 'a=1' https://target.lab.local/api`},
+		{"eval_curl_post", `eval "curl -X POST https://target.lab.local/api"`},
 	}
 	for _, tc := range mutatingCases {
 		t.Run("mutating/"+tc.name, func(t *testing.T) {

@@ -1047,10 +1047,75 @@ func TestTrafficSignalsPathSanitizationPreservesReadableRoutesAndMasksSecrets(t 
 		"/api/sk_live_1122334455667788path": "/api/{secret}",
 		"/api/9f8e7d6c5b4a3210XyZ":          "/api/{token}",
 		"/api/ALLCAPSOPAQUETOKENWITHOUTSEP": "/api/{token}",
+		"/download/SUPER_SECRET_COOKIE_VAL": "/download/{token}",
+		"/api/MY_API_KEY_VALUE":             "/api/{token}",
+		"/api/SuperSecretCookieVal":         "/api/{token}",
 	}
 	for in, want := range masked {
 		if got := sanitizeSignalPathSegments(in); got != want {
 			t.Errorf("sanitizeSignalPathSegments(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestTrafficSignalsMasksUpperSnakeSecretPathEndToEnd(t *testing.T) {
+	tr, _ := openTraffic(t)
+	fixtures := []ExternalExchange{
+		{
+			Method: "GET",
+			URL:    "https://upper.example.test/download/SUPER_SECRET_COOKIE_VAL",
+			Status: 200,
+			ResponseHeaders: map[string]string{
+				"Content-Type": "text/plain",
+				"Set-Cookie":   "session=stub",
+			},
+			ResponseBody: "ok",
+		},
+		{
+			Method: "GET",
+			URL:    "https://upper.example.test/api/USER_MANAGEMENT_API",
+			Status: 200,
+			ResponseHeaders: map[string]string{
+				"Content-Type": "application/json",
+				"Set-Cookie":   "session=stub",
+			},
+			ResponseBody: `{"ok":true}`,
+		},
+	}
+	for _, f := range fixtures {
+		if err := tr.RecordExternal(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rep, err := tr.Signals(context.Background(), "upper.example.test", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "SUPER_SECRET_COOKIE_VAL") {
+		t.Fatalf("serialized report leaked SUPER_SECRET_COOKIE_VAL: %s", string(raw))
+	}
+
+	var sawMaskedDownload, sawReadableUpperAPI bool
+	for _, sig := range rep.Signals {
+		if strings.Contains(sig.Template, "SUPER_SECRET_COOKIE_VAL") || strings.Contains(sig.Key, "SUPER_SECRET_COOKIE_VAL") {
+			t.Fatalf("signal leaked SUPER_SECRET_COOKIE_VAL in Template/Key: %+v", sig)
+		}
+		if sig.Kind == "cookie_flags" && sig.Template == "/download/{token}" && strings.Contains(sig.Key, "|/download/{token}|") {
+			sawMaskedDownload = true
+		}
+		if sig.Kind == "cookie_flags" && sig.Template == "/api/USER_MANAGEMENT_API" && strings.Contains(sig.Key, "|/api/USER_MANAGEMENT_API|") {
+			sawReadableUpperAPI = true
+		}
+	}
+	if !sawMaskedDownload {
+		t.Fatalf("expected masked /download/{token} cookie_flags signal, got %+v", rep.Signals)
+	}
+	if !sawReadableUpperAPI {
+		t.Fatalf("expected readable /api/USER_MANAGEMENT_API cookie_flags signal, got %+v", rep.Signals)
 	}
 }

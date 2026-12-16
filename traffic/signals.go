@@ -612,7 +612,79 @@ func looksLikeSecretKVSegment(s string) bool {
 	return false
 }
 
+var sensitiveRouteSegmentWords = map[string]bool{
+	"secret": true, "secrets": true,
+	"token": true, "tokens": true,
+	"cookie": true, "cookies": true,
+	"passwd": true, "password": true, "passwords": true,
+	"credential": true, "credentials": true, "cred": true, "creds": true,
+	"apikey": true, "apikeys": true,
+	"private": true,
+	"bearer":  true,
+	"jwt":     true,
+	"session": true, "sessions": true,
+	"sig": true, "signature": true, "signatures": true,
+	"nonce": true, "nonces": true,
+	"csrf": true, "xsrf": true,
+}
+
+var sensitiveKeyPairWords = map[string]bool{
+	"secret": true, "val": true, "value": true,
+	"token": true, "priv": true, "private": true,
+	"api": true, "access": true, "auth": true, "oauth": true,
+}
+
+func splitSegmentWords(s string) []string {
+	var words []string
+	for _, chunk := range strings.FieldsFunc(s, func(r rune) bool {
+		return r == '_' || r == '-'
+	}) {
+		if chunk == "" {
+			continue
+		}
+		start := 0
+		for i := 1; i < len(chunk); i++ {
+			prev := chunk[i-1]
+			cur := chunk[i]
+			prevLowerOrDigit := (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')
+			curUpper := cur >= 'A' && cur <= 'Z'
+			prevUpper := prev >= 'A' && prev <= 'Z'
+			nextLower := i+1 < len(chunk) && chunk[i+1] >= 'a' && chunk[i+1] <= 'z'
+			if (prevLowerOrDigit && curUpper) || (prevUpper && curUpper && nextLower) {
+				words = append(words, strings.ToLower(chunk[start:i]))
+				start = i
+			}
+		}
+		words = append(words, strings.ToLower(chunk[start:]))
+	}
+	return words
+}
+
+func segmentContainsSensitiveWord(s string) bool {
+	words := splitSegmentWords(s)
+	if len(words) == 0 {
+		return false
+	}
+	hasKey := false
+	hasKeyPair := false
+	for _, w := range words {
+		if sensitiveRouteSegmentWords[w] {
+			return true
+		}
+		if w == "key" || w == "keys" {
+			hasKey = true
+		}
+		if sensitiveKeyPairWords[w] {
+			hasKeyPair = true
+		}
+	}
+	return hasKey && hasKeyPair
+}
+
 func looksLikeReadableRouteSegment(s string) bool {
+	if segmentContainsSensitiveWord(s) {
+		return false
+	}
 	if reSigCamelIdentifier.MatchString(s) {
 		return true
 	}
