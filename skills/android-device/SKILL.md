@@ -122,6 +122,15 @@ adb shell getprop ro.product.cpu.abilist
   run `adb unroot` on a device that was root when you got it. On a `user`
   image `adb root` prints `adbd cannot run as root in production builds`:
   storage inspection is then limited to debuggable builds (`run-as`).
+- **Caller identity.** Check `adb shell id -u` before every device cell:
+  `2000` is the ordinary `shell` user the procedures below assume, and `0`
+  means adbd is already root. When it prints `0`, plain `adb shell` runs as
+  root and can launch a non-exported component or open a provider that an
+  external app cannot, so a success is a privileged observation, not the
+  seeded `app:external` actor. Run app-facing commands as `shell` with
+  `adb shell su 2000 <command>` only after `adb shell su 2000 id` prints
+  `uid=2000`; if that is unavailable, keep the seeded cell open and record
+  the privileged observation separately with actor `root`.
 - **Install and identity.** Install the analyzed file and prove the device
   runs the same build:
 
@@ -170,10 +179,13 @@ flow needs an account the task does not have, when storage needs root on a
 
 ## 4. Exported activities, services and receivers
 
-`adb shell` runs as uid 2000 (`shell`), which holds platform permissions a
-normal app does not have. A launch that succeeds against a component with no
-`permission` attribute is valid for the seeded `app:external` actor. When the
-component declares a permission, look at its level first:
+`adb shell` runs as uid 2000 (`shell`) only when `adb shell id -u` prints
+`2000`; check the caller identity first (section 2). The `shell` user holds
+platform permissions a normal app does not have. A launch by uid 2000 that
+succeeds against an exported component with no `permission` attribute is valid
+for the seeded `app:external` actor. A launch by root (`uid=0`) proves only
+root access: record it separately with actor `root` and keep the seeded cell
+open. When the component declares a permission, look at its level first:
 
 ```sh
 adb shell pm list permissions -f | grep -A5 'permission:<permission name>'
@@ -194,7 +206,9 @@ adb shell am broadcast -n "$PKG/<receiver name>" -a <action> --es <key> <value>
 ```
 
 - `Permission Denial: ... not exported from uid` is the expected answer for a
-  component that is not exported: quote it as evidence.
+  component that is not exported: quote it as evidence. Include `adb shell id
+  -u` (or the `su 2000 id` result) in the recorded evidence so the caller that
+  got the answer is known.
 - A started activity that shows account data, a settings screen or a debug
   menu without signing in is a finding. Record which extras it read.
 - After each launch look for a crash of the app
@@ -245,9 +259,10 @@ adb shell content read --uri content://<authority>/<file path>
   `content://` strings in the package; the authority alone is a valid first
   query.
 - `Permission Denial: opening provider ... that is not exported` or
-  `requires <permission>` is the expected refusal: quote it. The note on the
-  `shell` identity in section 4 applies to `read_permission` and
-  `write_permission` too.
+  `requires <permission>` is the expected refusal: quote it, with the caller
+  identity from section 2. The note on the `shell` identity in section 4
+  applies to `read_permission` and `write_permission` too: a provider read by
+  root (`uid=0`) is not the `app:external` actor and does not close the cell.
 - Returned rows are a finding when they hold another user's data, credentials
   or tokens. Rows of public data close the cell as clean.
 - Probe the query once for injection and the file path once for traversal,
