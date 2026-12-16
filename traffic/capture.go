@@ -339,15 +339,25 @@ func (t *Traffic) connClosed(c *mproxy.ClientConn) {
 // release ends the pin and closes the tunnels it still has on the leg; the
 // caller runs it before it closes the connection.
 func (t *Traffic) PinUpstream(ctx context.Context, local net.Addr, dial PinDial) (release func(), err error) {
+	return t.PinUpstreamForTask(ctx, local, "", dial)
+}
+
+// PinUpstreamForTask is PinUpstream with task attribution for exchanges
+// recorded on the pinned client connection. An empty taskID keeps the
+// unattributed panel-traffic behavior of PinUpstream.
+func (t *Traffic) PinUpstreamForTask(ctx context.Context, local net.Addr, taskID string, dial PinDial) (release func(), err error) {
 	if local == nil || dial == nil {
 		return nil, errors.New("pin upstream: no connection or no dialer")
+	}
+	if taskID != "" && !validCaptureTaskID(taskID) {
+		return nil, errors.New("pin upstream: invalid task id")
 	}
 	legAddr, err := t.pinLeg()
 	if err != nil {
 		return nil, err
 	}
 	ticket := rand.Text()
-	route := &upstreamRoute{leg: &url.URL{Scheme: "http", User: url.UserPassword(pinLegUser, ticket), Host: legAddr}}
+	route := &upstreamRoute{leg: &url.URL{Scheme: "http", User: url.UserPassword(pinLegUser, ticket), Host: legAddr}, taskID: taskID}
 	key := connKey(local.String())
 	pinCtx, cancel := context.WithCancel(context.Background())
 	t.pinTickets.Store(ticket, &upstreamPin{dial: dial, ctx: pinCtx})
@@ -495,6 +505,24 @@ func (t *Traffic) openUpstream(ctx context.Context, network, addr string) (net.C
 		var d net.Dialer
 		return d.DialContext(ctx, network, addr)
 	}
+	return dialUpstreamProxy(ctx, u, network, addr)
+}
+
+// ProxyDialer returns a dialer that opens only the address it receives through
+// raw. Callers resolve and approve the target first, then pass the resulting IP
+// address here; HTTP proxies therefore receive CONNECT for that pinned address
+// instead of resolving the target name themselves.
+func ProxyDialer(raw string) (DialFunc, error) {
+	u, err := ValidateProxyURL(raw)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return dialUpstreamProxy(ctx, u, network, addr)
+	}, nil
+}
+
+func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (net.Conn, error) {
 	if u.Scheme == "socks5" {
 		var auth *xproxy.Auth
 		if u.User != nil {
@@ -508,7 +536,11 @@ func (t *Traffic) openUpstream(ctx context.Context, network, addr string) (net.C
 		return d.(xproxy.ContextDialer).DialContext(ctx, network, addr)
 	}
 	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", u.Host)
+	return dialHTTPUpstreamProxy(ctx, u, addr, d.DialContext)
+}
+
+func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect DialFunc) (net.Conn, error) {
+	conn, err := connect(ctx, "tcp", u.Host)
 	if err != nil {
 		return nil, errors.New("global egress proxy: cannot connect")
 	}
