@@ -543,11 +543,16 @@ class TargetAndScopeTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "company scope rejected"):
                 run_bench.create_task(api, args, "http://127.0.0.1:13100", {})
 
-    def test_deploy_corpus_publishes_all_interfaces_for_non_loopback_target_host(self):
-        for target_host, expected_publish in (
-            ("127.0.0.1", "127.0.0.1:13100:3000"),
-            ("172.17.0.1", "13100:3000"),
-        ):
+    def test_deploy_corpus_binds_loopback_and_explicit_bridge_ips_only(self):
+        cases = (
+            ("127.0.0.1", ["127.0.0.1:13100:3000"]),
+            ("localhost", ["127.0.0.1:13100:3000"]),
+            ("::1", ["127.0.0.1:13100:3000", "[::1]:13100:3000"]),
+            ("[::1]", ["127.0.0.1:13100:3000", "[::1]:13100:3000"]),
+            ("172.17.0.1", ["127.0.0.1:13100:3000", "172.17.0.1:13100:3000"]),
+            ("fd00::1", ["127.0.0.1:13100:3000", "[fd00::1]:13100:3000"]),
+        )
+        for target_host, expected_specs in cases:
             with self.subTest(target_host=target_host):
                 args = types.SimpleNamespace(
                     corpus_type="image",
@@ -568,8 +573,35 @@ class TargetAndScopeTests(unittest.TestCase):
                         mock.patch("builtins.print"):
                     run_bench.deploy_corpus(args)
                 docker_run_args = run_cmd.call_args_list[1].args[0]
-                p_idx = docker_run_args.index("-p")
-                self.assertEqual(docker_run_args[p_idx + 1], expected_publish)
+                actual_specs = [
+                    docker_run_args[i + 1]
+                    for i, tok in enumerate(docker_run_args)
+                    if tok == "-p"
+                ]
+                self.assertEqual(actual_specs, expected_specs)
+                self.assertNotIn("13100:3000", actual_specs)
+
+    def test_deploy_corpus_refuses_wildcard_or_unbounded_hostname_publish(self):
+        for bad_target in ("0.0.0.0", "::", "bench.example"):
+            with self.subTest(bad_target=bad_target):
+                args = types.SimpleNamespace(
+                    corpus_type="image",
+                    corpus_url=None,
+                    corpus="juice-shop",
+                    run_id="r1",
+                    port=13100,
+                    container_port=3000,
+                    image="bkimminich/juice-shop:latest",
+                    target_host=bad_target,
+                )
+                with mock.patch.object(run_bench.subprocess, "run") as run_cmd, \
+                        mock.patch.object(run_bench.urllib.request, "urlopen", side_effect=OSError("no probe")), \
+                        mock.patch.object(run_bench.time, "sleep"), \
+                        mock.patch("builtins.print"):
+                    with self.assertRaises(SystemExit):
+                        run_bench.deploy_corpus(args)
+                # invalid target-host must fail before invoking docker rm or docker run
+                run_cmd.assert_not_called()
 
     def test_rewrite_target_host_handles_portless_https_paths_and_ipv6(self):
         self.assertEqual(

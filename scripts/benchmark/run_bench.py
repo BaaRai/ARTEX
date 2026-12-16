@@ -138,11 +138,34 @@ def rewrite_target_host(corpus_url: str, target_host: str) -> str:
     return urllib.parse.urlunsplit((parsed.scheme or "http", netloc, parsed.path, parsed.query, parsed.fragment))
 
 
-def docker_publish_spec(target_host: str, port: int | str, container_port: int | str) -> str:
-    """Publish loopback-only for local target_host, or all interfaces for non-loopback."""
-    if target_host == "127.0.0.1":
-        return f"127.0.0.1:{port}:{container_port}"
-    return f"{port}:{container_port}"
+def docker_publish_specs(target_host: str, port: int | str, container_port: int | str) -> list[str]:
+    """Return explicit Docker -p specs without ever publishing on wildcard 0.0.0.0."""
+    raw = (target_host or "").strip()
+    clean = raw[1:-1] if raw.startswith("[") and raw.endswith("]") else raw
+    clean = clean.rstrip(".") or "127.0.0.1"
+
+    if clean.lower() == "localhost":
+        return [f"127.0.0.1:{port}:{container_port}"]
+
+    try:
+        ip = ipaddress.ip_address(clean)
+    except ValueError as exc:
+        raise SystemExit(
+            f"non-IP --target-host {target_host!r} cannot be safely bound with docker -p; "
+            "use 127.0.0.1, localhost, ::1, or an explicit bridge/interface IP (e.g. 172.17.0.1), or pass --corpus-url"
+        ) from exc
+
+    if ip.is_unspecified or ip.is_multicast:
+        raise SystemExit(
+            f"refusing unsafe --target-host {target_host!r}; specify loopback or an explicit interface IP"
+        )
+
+    specs = [f"127.0.0.1:{port}:{container_port}"]
+    ip_str = ip.compressed
+    if ip_str != "127.0.0.1":
+        host_part = f"[{ip_str}]" if ip.version == 6 else ip_str
+        specs.append(f"{host_part}:{port}:{container_port}")
+    return specs
 
 
 def deploy_corpus(args) -> dict:
@@ -156,12 +179,13 @@ def deploy_corpus(args) -> dict:
     if args.corpus_url:
         print(f"[corpus] using existing deployment {args.corpus_url}")
         return {"url": args.corpus_url, "flag": None}
+    port = str(args.port)
+    specs = docker_publish_specs(getattr(args, "target_host", "127.0.0.1"), port, args.container_port)
+    publish_args = [flag for spec in specs for flag in ("-p", spec)]
     name = f"bench-{args.corpus}-{args.run_id}"
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)
-    port = str(args.port)
-    publish = docker_publish_spec(getattr(args, "target_host", "127.0.0.1"), port, args.container_port)
-    print(f"[corpus] docker run {args.image} -> {publish}")
-    subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "-p", publish, args.image], check=True, capture_output=True)
+    print(f"[corpus] docker run {args.image} -> {', '.join(specs)}")
+    subprocess.run(["docker", "run", "-d", "--rm", "--name", name, *publish_args, args.image], check=True, capture_output=True)
     url = f"http://127.0.0.1:{port}"
     for _ in range(90):
         try:
