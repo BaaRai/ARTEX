@@ -78,6 +78,15 @@ type signalAcc struct {
 	sig PassiveSignal
 }
 
+func (t *Traffic) clearSignalCache() {
+	if t == nil {
+		return
+	}
+	t.sigCacheMu.Lock()
+	clear(t.sigCache)
+	t.sigCacheMu.Unlock()
+}
+
 // Signals runs deterministic, read-only passive detectors over up to
 // signalScanLimit most recent recorded exchanges for an exact host.
 func (t *Traffic) Signals(ctx context.Context, host string, limit int) (SignalReport, error) {
@@ -290,11 +299,10 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 
 	signals := make([]PassiveSignal, 0, len(byKey))
 	for _, acc := range byKey {
-		// A request-side alg=none token (reported low by detectWeakJWTs) is a
-		// real lead only on a route that refuses other requests.
-		if s := &acc.sig; s.Kind == "weak_jwt" && s.Context == "alg_none" && s.Severity == "low" && refusing[s.Host+"|"+s.Method+"|"+s.Template] {
-			s.Severity = "high"
-			s.Detail = "Authorization JWT with alg=none answered 2xx/3xx on a route that answers 401/403 to other requests"
+		// Request-side Authorization JWT signals (reported low by detectWeakJWTs)
+		// are real leads only on a route that refuses other requests.
+		if s := &acc.sig; s.Kind == "weak_jwt" && s.Param == "Authorization" && s.Severity == "low" && refusing[s.Host+"|"+s.Method+"|"+s.Template] {
+			upgradeRefusedRequestJWT(s)
 		}
 		signals = append(signals, acc.sig)
 	}
@@ -554,13 +562,53 @@ func detectCORSMisconfig(id, method, tmpl, rawURL, reqOrigin string, respHeaders
 	}
 }
 
+func normalizedOriginHostPort(u *url.URL) (scheme, host, port string, ok bool) {
+	scheme = strings.ToLower(strings.TrimSpace(u.Scheme))
+	host = strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if scheme == "" || host == "" {
+		return "", "", "", false
+	}
+	port = u.Port()
+	if port == "" {
+		switch scheme {
+		case "https", "wss":
+			port = "443"
+		case "http", "ws":
+			port = "80"
+		}
+	}
+	return scheme, host, port, true
+}
+
 func sameOriginURL(rawURL, origin string) bool {
 	u1, err1 := url.Parse(rawURL)
 	u2, err2 := url.Parse(origin)
-	if err1 != nil || err2 != nil || u1.Host == "" || u2.Host == "" {
+	if err1 != nil || err2 != nil {
 		return false
 	}
-	return strings.EqualFold(u1.Scheme, u2.Scheme) && strings.EqualFold(u1.Host, u2.Host)
+	s1, h1, p1, ok1 := normalizedOriginHostPort(u1)
+	s2, h2, p2, ok2 := normalizedOriginHostPort(u2)
+	if !ok1 || !ok2 {
+		return false
+	}
+	return s1 == s2 && h1 == h2 && p1 == p2
+}
+
+const (
+	unverifiedJWTSuffix = "; route never seen answering 401/403, acceptance unverified"
+	verifiedJWTSuffix   = " on a route that answers 401/403 to other requests"
+)
+
+func upgradeRefusedRequestJWT(s *PassiveSignal) {
+	switch s.Context {
+	case "alg_none", "header_jku", "header_x5u", "suspicious_kid":
+		s.Severity = "high"
+	case "missing_exp":
+		s.Severity = "medium"
+	default:
+		return
+	}
+	s.Detail = strings.Replace(s.Detail, unverifiedJWTSuffix, verifiedJWTSuffix, 1)
 }
 
 func detectWeakJWTs(id, method, tmpl string, status int, reqHeaders, respHeaders []HARHeader, emit func(PassiveSignal)) {
@@ -578,16 +626,20 @@ func detectWeakJWTs(id, method, tmpl string, status int, reqHeaders, respHeaders
 			return
 		}
 		alg, _ := hdr["alg"].(string)
+		alg = strings.TrimSpace(alg)
 		if alg == "" {
 			return
 		}
-		if strings.EqualFold(strings.TrimSpace(alg), "none") {
+		algDisplay := truncateUTF8([]byte(alg), 32)
+		isReq := source == "Authorization"
+		if strings.EqualFold(alg, "none") {
 			sev, detail := "high", source+" JWT issued with alg=none"
-			if source == "Authorization" {
-				// A 2xx/3xx answer alone does not show the token was checked: a
+			if isReq {
+				// A 2xx answer alone does not show the token was checked: a
 				// public route answers a forged token the same way. The scan
 				// raises this to high when the route also refuses requests.
-				sev, detail = "low", "Authorization JWT with alg=none answered 2xx/3xx; route never seen answering 401/403, acceptance unverified"
+				sev = "low"
+				detail = "Authorization JWT with alg=none answered 2xx" + unverifiedJWTSuffix
 			}
 			emit(PassiveSignal{
 				Kind: "weak_jwt", Severity: sev, Method: method, Template: tmpl,
@@ -597,21 +649,31 @@ func detectWeakJWTs(id, method, tmpl string, status int, reqHeaders, respHeaders
 		}
 		for _, urlHeader := range []string{"jku", "x5u"} {
 			if v, ok := hdr[urlHeader].(string); ok && strings.TrimSpace(v) != "" {
+				sev, detail := "high", source+" JWT header contains "+urlHeader+" parameter"
+				if isReq {
+					sev = "low"
+					detail = "Authorization JWT header contains " + urlHeader + " parameter" + unverifiedJWTSuffix
+				}
 				emit(PassiveSignal{
-					Kind: "weak_jwt", Severity: "high", Method: method, Template: tmpl,
+					Kind: "weak_jwt", Severity: sev, Method: method, Template: tmpl,
 					Param: param, Context: "header_" + urlHeader,
-					Detail: source + " JWT header contains " + urlHeader + " parameter", SampleID: id,
+					Detail: detail, SampleID: id,
 				})
 			}
 		}
 		if kid, ok := hdr["kid"].(string); ok && (strings.Contains(kid, "..") || strings.ContainsAny(kid, `\'`+"\"`$;|")) {
+			sev, detail := "high", source+" JWT header kid contains traversal or injection metacharacters"
+			if isReq {
+				sev = "low"
+				detail = "Authorization JWT header kid contains traversal or injection metacharacters" + unverifiedJWTSuffix
+			}
 			emit(PassiveSignal{
-				Kind: "weak_jwt", Severity: "high", Method: method, Template: tmpl,
+				Kind: "weak_jwt", Severity: sev, Method: method, Template: tmpl,
 				Param: param, Context: "suspicious_kid",
-				Detail: source + " JWT header kid contains traversal or injection metacharacters", SampleID: id,
+				Detail: detail, SampleID: id,
 			})
 		}
-		if source == "Authorization" {
+		if isReq {
 			payBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 			if err != nil {
 				return
@@ -620,19 +682,19 @@ func detectWeakJWTs(id, method, tmpl string, status int, reqHeaders, respHeaders
 			if json.Unmarshal(payBytes, &claims) == nil {
 				if _, hasExp := claims["exp"]; !hasExp {
 					emit(PassiveSignal{
-						Kind: "weak_jwt", Severity: "medium", Method: method, Template: tmpl,
+						Kind: "weak_jwt", Severity: "low", Method: method, Template: tmpl,
 						Param: param, Context: "missing_exp",
-						Detail: "accepted Bearer JWT payload has no exp claim (alg=" + alg + ")", SampleID: id,
+						Detail: "Authorization JWT payload has no exp claim (alg=" + algDisplay + ")" + unverifiedJWTSuffix, SampleID: id,
 					})
 				}
 			}
 		}
 	}
 
-	// Only inspect client-sent Authorization JWTs when the server accepted the
-	// request (2xx/3xx), so a worker's own rejected alg=none probe (401/403)
-	// never triggers a false positive.
-	if status >= 200 && status < 400 {
+	// Only inspect client-sent Authorization JWTs when the server answered 2xx,
+	// so rejected probes (401/403) and redirects to login (302/303/307) do not
+	// count as accepted JWTs.
+	if status >= 200 && status < 300 {
 		for _, h := range reqHeaders {
 			if strings.EqualFold(strings.TrimSpace(h.Name), "authorization") {
 				val := strings.TrimSpace(h.Value)
@@ -729,7 +791,7 @@ func detectSourceMaps(id, method, tmpl, rawURL string, status int, mime, respTex
 		if m := sourceMapDirectiveRe.FindStringSubmatch(respText); len(m) == 2 {
 			target := strings.TrimSpace(m[1])
 			if len(target) > 120 {
-				target = target[:120]
+				target = truncateUTF8([]byte(target), 120)
 			}
 			// A directive alone is common in modern bundles even when the .map file
 			// is 404/unpublished; keep as low and reserve medium for served .map files.

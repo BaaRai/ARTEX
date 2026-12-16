@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // PassiveSignalSummary is one compact, zero-LLM vulnerability lead derived
@@ -108,8 +109,8 @@ func (p *Planner) markPassiveSignalsSeen(taskID int64, shown []PassiveSignalSumm
 
 func cleanPassiveLine(s string, maxLen int) string {
 	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
-	if maxLen > 0 && len(s) > maxLen {
-		s = s[:maxLen]
+	if maxLen > 0 && utf8.RuneCountInString(s) > maxLen {
+		s = string([]rune(s)[:maxLen])
 	}
 	return s
 }

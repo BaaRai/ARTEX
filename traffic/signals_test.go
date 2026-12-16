@@ -506,3 +506,191 @@ func TestTrafficSignalsAlgNoneNeedsARefusingRoute(t *testing.T) {
 		t.Fatalf("server-issued alg=none cookie = %+v, want high", s)
 	}
 }
+
+func TestTrafficSignalsCORSDefaultPortSameOrigin(t *testing.T) {
+	tr, _ := openTraffic(t)
+	for _, e := range []ExternalExchange{
+		{
+			Method:         "GET",
+			URL:            "https://app.example.test:443/api/https-default",
+			RequestHeaders: map[string]string{"Origin": "https://app.example.test"},
+			Status:         200,
+			ResponseHeaders: map[string]string{
+				"Content-Type":                     "application/json",
+				"Access-Control-Allow-Origin":      "https://app.example.test",
+				"Access-Control-Allow-Credentials": "true",
+			},
+			ResponseBody: `{"ok":true}`,
+		},
+		{
+			Method:         "GET",
+			URL:            "http://app.example.test:80/api/http-default",
+			RequestHeaders: map[string]string{"Origin": "http://app.example.test"},
+			Status:         200,
+			ResponseHeaders: map[string]string{
+				"Content-Type":                     "application/json",
+				"Access-Control-Allow-Origin":      "http://app.example.test",
+				"Access-Control-Allow-Credentials": "true",
+			},
+			ResponseBody: `{"ok":true}`,
+		},
+		{
+			// Explicit non-default port differs from default port: still cross-origin.
+			Method:         "GET",
+			URL:            "https://app.example.test:8443/api/non-default",
+			RequestHeaders: map[string]string{"Origin": "https://app.example.test"},
+			Status:         200,
+			ResponseHeaders: map[string]string{
+				"Content-Type":                     "application/json",
+				"Access-Control-Allow-Origin":      "https://app.example.test",
+				"Access-Control-Allow-Credentials": "true",
+			},
+			ResponseBody: `{"ok":true}`,
+		},
+	} {
+		if err := tr.RecordExternal(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := tr.Signals(context.Background(), "app.example.test", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var corsRoutes []string
+	for _, s := range rep.Signals {
+		if s.Kind == "cors_misconfig" {
+			corsRoutes = append(corsRoutes, s.Template)
+		}
+	}
+	if !slices.Equal(corsRoutes, []string{"/api/non-default"}) {
+		t.Fatalf("cors_misconfig routes = %v, want only [/api/non-default]", corsRoutes)
+	}
+}
+
+func TestTrafficSignalsWeakJWTRedirectAndPublicRouteGating(t *testing.T) {
+	tr, _ := openTraffic(t)
+	probeJWT := makeTestJWT(
+		map[string]any{"alg": "RS256", "jku": "https://evil.example/jwks.json", "x5u": "https://evil.example/cert.pem", "kid": "../../etc/passwd"},
+		map[string]any{"sub": "probe"},
+		"sig",
+	)
+	jsonCT := map[string]string{"Content-Type": "application/json"}
+	bearer := map[string]string{"Authorization": "Bearer " + probeJWT}
+
+	for _, e := range []ExternalExchange{
+		// 302/303/307 redirect to /login must NOT count as accepted JWT.
+		{
+			Method:          "GET",
+			URL:             "https://app.example.test/api/redirect-login",
+			Status:          302,
+			RequestHeaders:  bearer,
+			ResponseHeaders: map[string]string{"Location": "/login"},
+		},
+		// Public route ignoring Authorization: all request-side JWT checks stay low (unverified).
+		{
+			Method:          "GET",
+			URL:             "https://app.example.test/api/public-probe",
+			Status:          200,
+			RequestHeaders:  bearer,
+			ResponseHeaders: jsonCT,
+			ResponseBody:    `{"ok":true}`,
+		},
+		// Protected route that refuses another request with 401: request-side checks upgrade.
+		{
+			Method:          "GET",
+			URL:             "https://app.example.test/api/protected-probe",
+			Status:          401,
+			ResponseHeaders: jsonCT,
+			ResponseBody:    `{"error":"unauthorized"}`,
+		},
+		{
+			Method:          "GET",
+			URL:             "https://app.example.test/api/protected-probe",
+			Status:          200,
+			RequestHeaders:  bearer,
+			ResponseHeaders: jsonCT,
+			ResponseBody:    `{"ok":true}`,
+		},
+		// Response-side Set-Cookie JWT with jku/kid flags high immediately without a 401.
+		{
+			Method: "POST",
+			URL:    "https://app.example.test/api/issue-cookie",
+			Status: 200,
+			ResponseHeaders: map[string]string{
+				"Content-Type": "application/json",
+				"Set-Cookie":   "jwt=" + probeJWT + "; Path=/; HttpOnly; Secure",
+			},
+			ResponseBody: `{"ok":true}`,
+		},
+	} {
+		if err := tr.RecordExternal(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rep, err := tr.Signals(context.Background(), "app.example.test", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byRouteCtx := map[string]PassiveSignal{}
+	for _, s := range rep.Signals {
+		if s.Kind == "weak_jwt" {
+			if s.Template == "/api/redirect-login" {
+				t.Fatalf("302 login redirect must not trigger weak_jwt: %+v", s)
+			}
+			byRouteCtx[s.Template+"|"+s.Context] = s
+		}
+	}
+	for _, ctx := range []string{"header_jku", "header_x5u", "suspicious_kid", "missing_exp"} {
+		pub, ok := byRouteCtx["/api/public-probe|"+ctx]
+		if !ok || pub.Severity != "low" || !strings.Contains(pub.Detail, "acceptance unverified") {
+			t.Fatalf("public route %s = %+v (ok=%v), want low unverified", ctx, pub, ok)
+		}
+		wantProtSev := "high"
+		if ctx == "missing_exp" {
+			wantProtSev = "medium"
+		}
+		prot, ok := byRouteCtx["/api/protected-probe|"+ctx]
+		if !ok || prot.Severity != wantProtSev || !strings.Contains(prot.Detail, "answers 401/403 to other requests") {
+			t.Fatalf("protected route %s = %+v (ok=%v), want %s verified", ctx, prot, ok, wantProtSev)
+		}
+	}
+	for _, ctx := range []string{"header_jku", "header_x5u", "suspicious_kid"} {
+		respSig, ok := byRouteCtx["/api/issue-cookie|"+ctx]
+		if !ok || respSig.Severity != "high" || respSig.Param != "jwt" {
+			t.Fatalf("response-side Set-Cookie %s = %+v (ok=%v), want high", ctx, respSig, ok)
+		}
+	}
+}
+
+func TestTrafficSignalsDeleteHostClearsCache(t *testing.T) {
+	tr, _ := openTraffic(t)
+	if err := tr.RecordExternal(ExternalExchange{
+		Method:          "GET",
+		URL:             "https://cache.example.test/leak",
+		Status:          200,
+		ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+		ResponseBody:    "AKIAIOSFODNN7EXAMPLE",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := tr.Signals(context.Background(), "cache.example.test", 20)
+	if err != nil || len(rep.Signals) == 0 {
+		t.Fatalf("initial Signals = (%d, %v), want >=1", len(rep.Signals), err)
+	}
+	tr.sigCacheMu.Lock()
+	cachedBefore := len(tr.sigCache)
+	tr.sigCacheMu.Unlock()
+	if cachedBefore == 0 {
+		t.Fatal("expected signal cache entry after Signals scan")
+	}
+	if _, err := tr.DeleteHost("cache.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	tr.sigCacheMu.Lock()
+	cachedAfter := len(tr.sigCache)
+	tr.sigCacheMu.Unlock()
+	if cachedAfter != 0 {
+		t.Fatalf("expected DeleteHost to clear sigCache, got %d entries", cachedAfter)
+	}
+}

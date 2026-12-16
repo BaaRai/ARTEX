@@ -132,3 +132,11 @@ func TestPassiveSignalsBlockPagesThroughLeadsAfterCompletedRounds(t *testing.T) 
 		t.Fatalf("third round repeated leads: %s", third)
 	}
 }
+
+func TestCleanPassiveLineUTF8Safe(t *testing.T) {
+	in := "résumé-日本語-データ"
+	got := cleanPassiveLine(in, 9)
+	if got != "résumé-日本" {
+		t.Fatalf("cleanPassiveLine(%q, 9) = %q, want %q", in, got, "résumé-日本")
+	}
+}
