@@ -49,13 +49,8 @@ export function LayoutControls({
   readonly children: ReactNode;
 }) {
   const id = useId();
-  const version =
-    useQuery({
-      queryKey: queryKeys.health(),
-      queryFn: api.health,
-      enabled: open,
-      select: versionOf,
-    }).data ?? "";
+  const health = useQuery({ queryKey: queryKeys.health(), queryFn: api.health, enabled: open, select: versionOf });
+  const version = health.isSuccess && !health.isFetching ? health.data : "";
   const themeMode = usePreferencesStore((s) => s.themeMode);
   const resolvedThemeMode = usePreferencesStore((s) => s.resolvedThemeMode);
   const setThemeMode = usePreferencesStore((s) => s.setThemeMode);
