@@ -41,7 +41,11 @@ export function useReadState(
     const watch = watchFreshRead(queryClient, keyRef.current, {
       onChange: (_key, read) => {
         seen = read.seen;
-        setState({ key: keyHash, read });
+        setState((prev) =>
+          prev?.key === keyHash && prev.read.fresh === read.fresh && prev.read.seen === read.seen
+            ? prev
+            : { key: keyHash, read },
+        );
         if (read.fresh) toast.dismiss(keyHash);
       },
       onFailed: (_key, error, retry) => {

@@ -54,7 +54,6 @@ export function LayoutControls({
       queryKey: queryKeys.health(),
       queryFn: api.health,
       enabled: open,
-      staleTime: (query) => (versionOf(query.state.data) ? Number.POSITIVE_INFINITY : 0),
       select: versionOf,
     }).data ?? "";
   const themeMode = usePreferencesStore((s) => s.themeMode);

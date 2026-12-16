@@ -1167,9 +1167,9 @@ export default function ChatPage() {
     else removeLocalStorageValue(LAST_CONVERSATION_KEY);
   }, [selectedId]);
 
-  const [started, setStarted] = React.useState<Conversation | null>(null);
+  const [started, setStarted] = React.useState<Conversation[]>([]);
   const selected = React.useMemo(() => {
-    const items = conversationsQuery.data ?? (started ? [started] : []);
+    const items = conversationsQuery.data ?? started;
     return items.find((c) => c.id === selectedId) ?? null;
   }, [conversationsQuery.data, started, selectedId]);
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
@@ -1534,7 +1534,7 @@ export default function ChatPage() {
                   items ? withStartedConversation(items, c) : undefined,
                 );
                 dispatch({ type: "conversationStarted", conversation: c, pending });
-                setStarted(c);
+                setStarted((items) => [...items, c]);
                 setSelectedId(c.id);
                 reloadConvs();
               }}
