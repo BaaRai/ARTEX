@@ -29,13 +29,18 @@ type openAIContentCompatTransport struct {
 
 func (t openAIContentCompatTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.base.RoundTrip(req)
-	if err != nil || resp == nil || resp.Body == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	// Norma accepts only HTTP 200 for Chat Completions; leave failed responses
+	// untouched so its smaller diagnostic read limit still applies.
+	if err != nil || resp == nil || resp.Body == nil || resp.StatusCode != http.StatusOK {
 		return resp, err
 	}
 	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
+	// Follow the requested streaming mode, not the response media type. A
+	// non-streaming request whose response is mislabeled text/event-stream must
+	// not enter the SSE line reader, and a requested stream labeled JSON must
+	// stay incremental.
 	acceptSSE := strings.Contains(strings.ToLower(req.Header.Get("Accept")), "text/event-stream")
-	isSSE := acceptSSE || strings.Contains(contentType, "text/event-stream")
-	if isSSE {
+	if acceptSSE {
 		resp.Body = &openAIContentSSEBody{rc: resp.Body, br: bufio.NewReader(resp.Body)}
 		resp.ContentLength = -1
 		if resp.Header != nil {
@@ -171,7 +176,9 @@ func normalizeOpenAIContentJSON(raw []byte, container string) ([]byte, bool) {
 
 // openAIContentArrayText reports whether raw is a JSON array of content chunks
 // and returns the text of its text chunks. Thinking chunks (whose own text is
-// model reasoning, not reply text) and unknown chunk types are ignored.
+// model reasoning, not reply text) and unknown chunk types are ignored. A
+// malformed array or text/type field reports false so the original array is
+// left for Norma's decoder to reject clearly.
 func openAIContentArrayText(raw json.RawMessage) (string, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '[' {
@@ -189,18 +196,21 @@ func openAIContentArrayText(raw json.RawMessage) (string, bool) {
 		}
 		if chunkTrimmed[0] == '"' {
 			var s string
-			if json.Unmarshal(chunkTrimmed, &s) == nil {
-				b.WriteString(s)
+			if err := json.Unmarshal(chunkTrimmed, &s); err != nil {
+				return "", false
 			}
+			b.WriteString(s)
 			continue
 		}
 		var chunk map[string]json.RawMessage
 		if err := json.Unmarshal(chunkTrimmed, &chunk); err != nil {
-			continue
+			return "", false
 		}
 		var typ string
 		if rawType, ok := chunk["type"]; ok {
-			_ = json.Unmarshal(rawType, &typ)
+			if err := json.Unmarshal(rawType, &typ); err != nil {
+				return "", false
+			}
 		}
 		switch strings.ToLower(strings.TrimSpace(typ)) {
 		case "thinking", "reasoning", "redacted_thinking":
@@ -211,41 +221,85 @@ func openAIContentArrayText(raw json.RawMessage) (string, bool) {
 		}
 		var text string
 		if rawText, ok := chunk["text"]; ok {
-			_ = json.Unmarshal(rawText, &text)
+			if err := json.Unmarshal(rawText, &text); err != nil {
+				return "", false
+			}
 		}
 		b.WriteString(text)
 	}
 	return b.String(), true
 }
 
-func transformOpenAISSELine(line []byte) []byte {
-	if !bytes.HasPrefix(line, []byte("data:")) {
-		return line
+// transformOpenAISSEEvent normalizes one SSE event block. Multiple data: lines
+// in one event are joined with '\n' before normalization, matching how SSE
+// readers parse them; a changed event becomes one data: line while all other
+// fields stay in place.
+func transformOpenAISSEEvent(lines [][]byte) []byte {
+	if len(lines) == 0 {
+		return nil
 	}
-	body := bytes.TrimRight(line, "\r\n")
-	suffix := line[len(body):]
-	payload := bytes.TrimSpace(body[len("data:"):])
-	if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
-		return line
+	joinedLines := bytes.Join(lines, nil)
+	var payloads []string
+	var eol []byte
+	for _, line := range lines {
+		body := bytes.TrimRight(line, "\r\n")
+		if !bytes.HasPrefix(body, []byte("data:")) {
+			continue
+		}
+		if eol == nil {
+			switch {
+			case bytes.HasSuffix(line, []byte("\r\n")):
+				eol = []byte("\r\n")
+			case bytes.HasSuffix(line, []byte("\n")):
+				eol = []byte("\n")
+			default:
+				eol = []byte("\n")
+			}
+		}
+		value := body[len("data:"):]
+		if len(value) > 0 && value[0] == ' ' {
+			value = value[1:]
+		}
+		payloads = append(payloads, string(value))
 	}
-	normalized, changed := normalizeOpenAIContentJSON(payload, "delta")
+	if len(payloads) == 0 {
+		return joinedLines
+	}
+	trimmed := bytes.TrimSpace([]byte(strings.Join(payloads, "\n")))
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("[DONE]")) {
+		return joinedLines
+	}
+	normalized, changed := normalizeOpenAIContentJSON(trimmed, "delta")
 	if !changed {
-		return line
+		return joinedLines
 	}
-	out := make([]byte, 0, len("data: ")+len(normalized)+len(suffix))
-	out = append(out, "data: "...)
-	out = append(out, normalized...)
-	out = append(out, suffix...)
+	out := make([]byte, 0, len(joinedLines)+len(normalized))
+	emitted := false
+	for _, line := range lines {
+		body := bytes.TrimRight(line, "\r\n")
+		if bytes.HasPrefix(body, []byte("data:")) {
+			if !emitted {
+				out = append(out, "data: "...)
+				out = append(out, normalized...)
+				out = append(out, eol...)
+				emitted = true
+			}
+			continue
+		}
+		out = append(out, line...)
+	}
 	return out
 }
 
-// openAIContentSSEBody transforms SSE frames line by line so streaming stays
-// streaming: each line is emitted as soon as it is complete, and lines split
-// across network reads are buffered by bufio.Reader until their newline arrives.
+// openAIContentSSEBody transforms SSE events while keeping streaming
+// incremental: lines are read until the blank line that ends an event, the
+// event's data payloads are normalized together, and the event is emitted as
+// soon as it completes.
 type openAIContentSSEBody struct {
 	rc      io.ReadCloser
 	br      *bufio.Reader
 	pending []byte
+	event   [][]byte
 	tailErr error
 }
 
@@ -256,9 +310,19 @@ func (b *openAIContentSSEBody) Read(p []byte) (int, error) {
 		}
 		line, err := b.br.ReadBytes('\n')
 		if len(line) > 0 {
-			b.pending = transformOpenAISSELine(line)
+			if len(bytes.TrimRight(line, "\r\n")) == 0 {
+				b.pending = append(b.pending, transformOpenAISSEEvent(b.event)...)
+				b.pending = append(b.pending, line...)
+				b.event = nil
+			} else {
+				b.event = append(b.event, line)
+			}
 		}
 		if err != nil {
+			if len(b.pending) == 0 && len(b.event) > 0 {
+				b.pending = transformOpenAISSEEvent(b.event)
+				b.event = nil
+			}
 			if len(b.pending) > 0 {
 				b.tailErr = err
 				break
