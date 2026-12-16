@@ -1096,7 +1096,7 @@ export default function ChatPage() {
     ...POLL,
   });
   const convs = conversationsQuery.data ?? NO_CONVERSATIONS;
-  const convsLoaded = conversationsQuery.isFetchedAfterMount && conversationsQuery.isSuccess;
+  const convsLoaded = useReadState(queryKeys.conversations(), { silent: true }).fresh;
   const [conversationID] = useQueryState("c", "");
   const selectedId = /^[1-9]\d*$/.test(conversationID) ? Number(conversationID) : null;
   const setSelectedId = React.useCallback((next: React.SetStateAction<number | null>) => {
