@@ -38,13 +38,9 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 			e := raw.CoverageEntry
 			e.Outcome = strings.ToLower(strings.TrimSpace(e.Outcome))
 			e.Worker, e.IntentID = t.worker, t.ownerNode
-			if e.Outcome == db.OutcomeNoIssueFound {
-				if err := t.checkCitedTraffic(ctx, e.Evidence); err != nil {
-					return actool.Errorf(err.Error()), nil
-				}
-			}
 			exhaustClaim := isRouteDiscoveryRiskArea(e.RiskArea) && (e.Outcome == db.OutcomeNoIssueFound || e.Outcome == db.OutcomeRuledOut)
-			if raw.DiscoveryArtifact != nil || exhaustClaim {
+			needDiscoveryFact := raw.DiscoveryArtifact != nil || exhaustClaim
+			if needDiscoveryFact {
 				if raw.DiscoveryArtifact == nil {
 					return actool.Errorf(missingDiscoveryCoverageError(nil).Error()), nil
 				}
@@ -54,6 +50,16 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 				if strings.TrimSpace(e.Evidence) == "" {
 					e.Evidence = raw.DiscoveryArtifact.CompactSummary()
 				}
+			}
+			// Validate every distinct cited traffic id in the finalized evidence
+			// (including auto-constructed discovery summaries) BEFORE creating any
+			// exploration fact or writing to coverage_ledger/history/frontier.
+			if e.Outcome == db.OutcomeNoIssueFound {
+				if err := t.checkCitedTraffic(ctx, e.Evidence); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+			}
+			if needDiscoveryFact {
 				if _, ferr := recordDiscoveryCoverageFact(t.ts, t.ownerNode, e.Surface, *raw.DiscoveryArtifact); ferr != nil {
 					return actool.Errorf(ferr.Error()), nil
 				}
@@ -74,11 +80,35 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 var coverageTrafficIDRe = regexp.MustCompile(`\b[0-9]{10}-[0-9]{4}\b`)
 
 // checkCitedTraffic refuses a clean result whose evidence cites a traffic id
-// the live capture does not hold: that citation shows no test, and the entry
-// would close its coverage cell. Evidence citing no traffic id is left alone,
-// and so is a tool set with no capture wired. A failed lookup refuses.
+// the live capture does not hold for the current task: that citation shows no
+// test, and the entry would close its coverage cell. Evidence citing no traffic
+// id is left alone, and so is a tool set with no capture wired. A failed lookup
+// refuses.
 func (t *ToolSet) checkCitedTraffic(ctx context.Context, evidence string) error {
-	if t.trafficProofChecker == nil {
+	taskID := t.taskID
+	if taskID <= 0 {
+		if ri := RunInfoFrom(ctx); ri.TaskID > 0 {
+			taskID = ri.TaskID
+		}
+	}
+	var check func(ctx context.Context, id string) (bool, error)
+	switch {
+	case t.taskTrafficChecker != nil:
+		check = func(ctx context.Context, id string) (bool, error) {
+			return t.taskTrafficChecker(ctx, taskID, id)
+		}
+	case t.findingRecorder != nil:
+		if tc, ok := t.findingRecorder.(TaskTrafficCaptureChecker); ok {
+			check = func(ctx context.Context, id string) (bool, error) {
+				return tc.TrafficExistsForTask(ctx, taskID, id)
+			}
+		} else if t.trafficProofChecker != nil {
+			check = t.trafficProofChecker
+		}
+	case t.trafficProofChecker != nil:
+		check = t.trafficProofChecker
+	}
+	if check == nil {
 		return nil
 	}
 	seen := make(map[string]struct{})
@@ -87,12 +117,12 @@ func (t *ToolSet) checkCitedTraffic(ctx context.Context, evidence string) error 
 			continue
 		}
 		seen[id] = struct{}{}
-		ok, err := t.trafficProofChecker(ctx, id)
+		ok, err := check(ctx, id)
 		if err != nil {
 			return fmt.Errorf("cannot verify traffic id %s cited as evidence: %w", id, err)
 		}
 		if !ok {
-			return fmt.Errorf("evidence cites traffic id %s, which is not in the recorded traffic; cite the id of a recorded exchange that shows the test", id)
+			return fmt.Errorf("evidence cites traffic id %s, which is not in the recorded traffic for this task; cite the id of a recorded exchange captured for this task that shows the test", id)
 		}
 	}
 	return nil

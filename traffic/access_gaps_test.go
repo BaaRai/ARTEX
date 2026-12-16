@@ -441,3 +441,57 @@ func TestTrafficSignalsAccessGapsIgnoreClearedSetCookie(t *testing.T) {
 		t.Fatalf("cleared cookie tombstone values must not inherit alice's identity, got %v", got)
 	}
 }
+
+// Explicitly expiring a session cookie (Max-Age=0 or past Expires) while
+// repeating the original cookie value must actively invalidate the stored
+// cookie->account association so subsequent requests carrying that expired
+// cookie produce zero attributions.
+func TestTrafficSignalsAccessGapsInvalidateExpiredRepeatedCookie(t *testing.T) {
+	form := "application/x-www-form-urlencoded"
+	page := accessHeaders("Content-Type", accessHTML)
+
+	for _, tc := range []struct {
+		name      string
+		host      string
+		setCookie string
+	}{
+		{
+			name:      "max_age_zero_repeats_original_value",
+			host:      "expire-maxage.example.test",
+			setCookie: "session=alice-live-cookie; Path=/; Max-Age=0",
+		},
+		{
+			name:      "past_expires_repeats_original_value",
+			host:      "expire-date.example.test",
+			setCookie: "session=alice-live-cookie; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, _ := openTraffic(t)
+			base := "https://" + tc.host
+			recordAccessExchanges(t, tr,
+				ExternalExchange{
+					Method: "POST", URL: base + "/login", Status: 302,
+					RequestHeaders:  accessHeaders("Content-Type", form),
+					RequestBody:     "username=alice&password=expire-password-secret",
+					ResponseHeaders: accessHeaders("Location", "/home", "Set-Cookie", "session=alice-live-cookie; Path=/"),
+				},
+				ExternalExchange{
+					Method: "POST", URL: base + "/session/end", Status: 200,
+					RequestHeaders:  accessHeaders("Cookie", "session=alice-live-cookie"),
+					ResponseHeaders: accessHeaders("Content-Type", accessHTML, "Set-Cookie", tc.setCookie),
+					ResponseBody:    "<p>ended</p>",
+				},
+				ExternalExchange{
+					Method: "GET", URL: base + "/orders/44", Status: 200,
+					RequestHeaders:  accessHeaders("Cookie", "session=alice-live-cookie"),
+					ResponseHeaders: page,
+					ResponseBody:    "<p>order 44</p>",
+				},
+			)
+			if got := accessGaps(t, tr, tc.host); len(got) != 0 {
+				t.Fatalf("%s: expired repeated cookie still produced %d attribution(s), want 0: %v", tc.name, len(got), got)
+			}
+		})
+	}
+}

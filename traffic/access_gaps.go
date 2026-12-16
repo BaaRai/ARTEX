@@ -353,6 +353,8 @@ type accessExchange struct {
 	apiKeyTokens           []string // keys of X-API-Key tokens
 	cookies                []string // session cookies sent, as name=value
 	set                    []string // session cookies the answer sets
+	clearedNames           []string // session cookie names explicitly expired by Set-Cookie
+	clearedPairs           []string // session cookie name=value pairs explicitly expired by Set-Cookie
 	login                  string   // account a login request names, "" for any other request
 	handed                 []string // keys of the tokens the answer to a login request hands out
 	away                   bool     // the answer redirects to another page that is not a login form
@@ -427,10 +429,20 @@ func (o *accessObserver) observe(host, method, tmpl, id, rawURL string, status i
 	}
 	for _, h := range respHeaders {
 		if strings.EqualFold(strings.TrimSpace(h.Name), "set-cookie") {
+			pair, _, _ := strings.Cut(h.Value, ";")
 			if isClearedSetCookie(h.Value, respDate) {
+				name, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
+				name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+				if ok && isSessionCookieName(name) {
+					if !slices.Contains(x.clearedNames, name) {
+						x.clearedNames = append(x.clearedNames, name)
+					}
+					if value != "" {
+						x.clearedPairs = append(x.clearedPairs, name+"="+value)
+					}
+				}
 				continue
 			}
-			pair, _, _ := strings.Cut(h.Value, ";")
 			x.set = appendSessionCookie(x.set, pair)
 		}
 	}
@@ -481,11 +493,15 @@ func sessionOwner(owner map[string]string, host string, cookies []string) string
 	return ident
 }
 
-func (o *accessObserver) resolveTokenIdentity(host string, authTokens, apiKeyTokens []string) string {
+func (o *accessObserver) resolveTokenIdentity(host string, authTokens, apiKeyTokens []string, revoked map[string]bool) string {
 	// Resolve per-user Authorization / JWT cookie tokens independently of any
 	// shared app-level X-API-Key header.
 	for _, k := range authTokens {
-		if ident := o.issued[host+"\n"+k]; ident != "" {
+		key := host + "\n" + k
+		if revoked[key] {
+			continue
+		}
+		if ident := o.issued[key]; ident != "" {
 			return ident
 		}
 	}
@@ -493,7 +509,11 @@ func (o *accessObserver) resolveTokenIdentity(host string, authTokens, apiKeyTok
 		return "id-" + shortHash(strings.Join(authTokens, "\n"))
 	}
 	for _, k := range apiKeyTokens {
-		if ident := o.issued[host+"\n"+k]; ident != "" {
+		key := host + "\n" + k
+		if revoked[key] {
+			continue
+		}
+		if ident := o.issued[key]; ident != "" {
 			return ident
 		}
 	}
@@ -507,12 +527,13 @@ func (o *accessObserver) resolveTokenIdentity(host string, authTokens, apiKeyTok
 func (o *accessObserver) replay() {
 	for pass := range 2 {
 		owner := map[string]string{} // host and session cookie -> identity
+		revoked := map[string]bool{} // host and token key -> explicitly expired
 		for i := len(o.exchanges) - 1; i >= 0; i-- {
 			x := o.exchanges[i]
 			ident, byCookie := "anon", false
 			switch {
 			case len(x.authTokens) > 0 || len(x.apiKeyTokens) > 0:
-				ident = o.resolveTokenIdentity(x.host, x.authTokens, x.apiKeyTokens)
+				ident = o.resolveTokenIdentity(x.host, x.authTokens, x.apiKeyTokens, revoked)
 			case len(x.cookies) > 0:
 				ident, byCookie = sessionOwner(owner, x.host, x.cookies), true
 			}
@@ -520,18 +541,41 @@ func (o *accessObserver) replay() {
 			// away from a login form: an administrator who creates a user is
 			// not logging in.
 			login := x.login != "" && (!isAccountIdentity(ident) || x.loginPath)
-			if login && pass == 0 {
-				// The latest login keeps a token.
+			if login {
 				for _, k := range x.handed {
-					o.issued[x.host+"\n"+k] = x.login
+					delete(revoked, x.host+"\n"+k)
+					if pass == 0 {
+						// The latest login keeps a token.
+						o.issued[x.host+"\n"+k] = x.login
+					}
 				}
+			}
+			// Explicitly expired Set-Cookie headers invalidate obsolete
+			// cookie->account associations before applying any newly set cookie.
+			for _, pair := range x.clearedPairs {
+				delete(owner, x.host+"\n"+pair)
+			}
+			if len(x.clearedNames) > 0 {
+				var clearedReqCookies []string
+				for _, c := range x.cookies {
+					if name, _, ok := strings.Cut(c, "="); ok && slices.Contains(x.clearedNames, name) {
+						delete(owner, x.host+"\n"+c)
+						clearedReqCookies = append(clearedReqCookies, c)
+					}
+				}
+				for _, tok := range jwtCookies(clearedReqCookies) {
+					revoked[x.host+"\n"+singleTokenKey(tok)] = true
+				}
+			}
+			for _, tok := range jwtCookies(x.clearedPairs) {
+				revoked[x.host+"\n"+singleTokenKey(tok)] = true
 			}
 			switch {
 			case login && x.away:
 				// An accepted login: the session it sets, or the one it came
 				// with when it sets none, is the account from here on.
 				session := x.set
-				if len(session) == 0 {
+				if len(session) == 0 && len(x.clearedNames) == 0 && len(x.clearedPairs) == 0 {
 					session = x.cookies
 				}
 				for _, c := range session {
