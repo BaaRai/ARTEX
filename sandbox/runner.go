@@ -33,11 +33,15 @@ type RunnerServer struct {
 	mux     *http.ServeMux
 }
 
-// NewRunnerServer builds an authenticated RunnerServer. Empty token is refused.
+// NewRunnerServer builds an authenticated RunnerServer. Empty token is refused,
+// and so is one that nothing expanded (CheckRunnerToken).
 func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, errors.New("ARTEX_RUNNER_TOKEN is required")
+	}
+	if err := CheckRunnerToken(token); err != nil {
+		return nil, err
 	}
 	if version == "" {
 		version = "dev"
