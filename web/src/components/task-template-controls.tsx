@@ -17,6 +17,7 @@ import {
   taskTemplateManagerReducer,
 } from "@/components/_state/task-template-manager.reducer";
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -410,7 +411,7 @@ export function TaskTemplateControls({
   });
   const templates = templatesQuery.data ?? NO_TEMPLATES;
   const loading = templatesQuery.isPending;
-  const templatesFresh = useFreshRead(queryKeys.taskTemplates());
+  const templatesFresh = useFreshRead(queryKeys.taskTemplates(), { silent: true });
 
   const upsertTemplate = (template: TaskTemplate) =>
     void writeQueryData<TaskTemplate[]>(queryClient, queryKeys.taskTemplates(), (items = []) => [
@@ -535,6 +536,9 @@ export function TaskTemplateControls({
             </ComboboxList>
           </ComboboxContent>
         </Combobox>
+        {templatesQuery.isError && (
+          <ReadErrorNotice error={templatesQuery.error} onRetry={() => void templatesQuery.refetch()} />
+        )}
         <FieldDescription>
           {t(
             "Selecting copies the template's description, goal, category, and task-level rules; no link to the template is kept.",

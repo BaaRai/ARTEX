@@ -342,6 +342,9 @@ export default function TasksPage() {
   const tasksFailed = tasksQuery.isError && !tasksQuery.data;
   const categoriesQuery = useQuery({ queryKey: queryKeys.taskCategories(), queryFn: api.taskCategories });
   const categories = categoriesQuery.data ?? NO_CATEGORIES;
+  const categoriesError = categoriesQuery.isError && (
+    <ReadErrorNotice error={categoriesQuery.error} onRetry={() => void categoriesQuery.refetch()} />
+  );
   const [sortPreference, setSortPreference] = useStoredSortPreference(
     TASK_SORT_PREFERENCE_KEY,
     TASK_SORT_FIELDS,
@@ -902,6 +905,7 @@ export default function TasksPage() {
                   )}
                   <MoveTasksCategoryDialog
                     categories={categories}
+                    readError={categoriesError}
                     count={selectedTasks.length}
                     moving={movingCategory}
                     onMove={moveSelectedTasksCategory}
@@ -912,6 +916,7 @@ export default function TasksPage() {
               <ConcurrencySettingsDialog />
               <CategoryManagementSheet
                 categories={categories}
+                readError={categoriesError}
                 tasks={tasks}
                 onChanged={refreshCategoriesAndTasks}
                 onTaskMoved={applyTaskCategoryMove}
@@ -919,6 +924,7 @@ export default function TasksPage() {
               <CreateTaskSheet
                 tasks={tasks}
                 categories={categories}
+                categoriesError={categoriesError}
                 onCreated={refreshCategoriesAndTasks}
                 onCategoriesChanged={refreshCategoriesAndTasks}
               />
@@ -2317,11 +2323,13 @@ function DeleteTaskDialog({
 // in for "no category" because Select rejects an empty string value.
 function MoveTasksCategoryDialog({
   categories,
+  readError,
   count,
   moving,
   onMove,
 }: {
   categories: TaskCategory[];
+  readError: React.ReactNode;
   count: number;
   moving: boolean;
   onMove: (categoryID?: number) => Promise<void>;
@@ -2368,7 +2376,8 @@ function MoveTasksCategoryDialog({
               </SelectGroup>
             </SelectContent>
           </Select>
-          {categories.length === 0 && (
+          {readError}
+          {!readError && categories.length === 0 && (
             <FieldDescription>{t('No categories yet; create one in "Category management" first.')}</FieldDescription>
           )}
         </Field>
@@ -2859,11 +2868,13 @@ function CategoryTaskDragPreview({ task }: { task: Task }) {
 
 function CategoryManagementSheet({
   categories,
+  readError,
   tasks,
   onChanged,
   onTaskMoved,
 }: {
   categories: TaskCategory[];
+  readError: React.ReactNode;
   tasks: Task[];
   onChanged: () => void;
   onTaskMoved: (taskID: string, category: TaskCategory | null) => void;
@@ -2901,6 +2912,19 @@ function CategoryManagementSheet({
     [categories, selectedView],
   );
 
+  const savedName = React.useRef<{ view: typeof selectedView; name: string } | null>(null);
+  React.useEffect(() => {
+    if (!selectedCategory) return;
+    const previous = savedName.current;
+    savedName.current = { view: selectedCategory.id, name: selectedCategory.name };
+    if (
+      previous?.view === selectedCategory.id &&
+      previous.name !== selectedCategory.name &&
+      draftName === previous.name
+    )
+      dispatch({ type: "draftNameChanged", draftName: selectedCategory.name });
+  }, [selectedCategory, draftName]);
+
   const uncategorizedCount = React.useMemo(() => tasks.filter((task) => task.category_id == null).length, [tasks]);
 
   const visibleTasks = React.useMemo(() => {
@@ -2917,10 +2941,10 @@ function CategoryManagementSheet({
     onSuccess: (category, { view }) => {
       if (view === "new") {
         newCategoryDraft.current = null;
-        dispatch({ type: "viewSelected", view: category.id, draftName: category.name });
+        if (selectedView === "new") dispatch({ type: "viewSelected", view: category.id, draftName: category.name });
         toast.success(t("Category created"));
       } else {
-        dispatch({ type: "draftNameChanged", draftName: category.name });
+        if (selectedView === view) dispatch({ type: "draftNameChanged", draftName: category.name });
         toast.success(t("Category updated"));
       }
       onChanged();
@@ -3021,6 +3045,7 @@ function CategoryManagementSheet({
                 "Categories are used for task filtering and archiving; edits never affect task execution, and deletion moves tasks to Uncategorized.",
               )}
             </SheetDescription>
+            {readError}
           </SheetHeader>
           <DndContext
             sensors={sensors}
@@ -3073,6 +3098,7 @@ function CategoryManagementSheet({
                       <Input
                         id="task-category-name"
                         value={draftName}
+                        disabled={saving && saveMutation.variables.view === selectedView}
                         onChange={(event) => {
                           if (selectedView === "new")
                             newCategoryDraft.current = event.target.value.trim() ? event.target.value : null;
@@ -3200,11 +3226,13 @@ function CategoryManagementSheet({
 function CreateTaskSheet({
   tasks,
   categories,
+  categoriesError,
   onCreated,
   onCategoriesChanged,
 }: {
   tasks: Task[];
   categories: TaskCategory[];
+  categoriesError: React.ReactNode;
   onCreated: () => void;
   onCategoriesChanged: () => void;
 }) {
@@ -3238,10 +3266,12 @@ function CreateTaskSheet({
   // Template controls unmount with the sheet content; keep their drafts here.
   const templateDrafts = React.useRef<TaskTemplateDrafts>({ newDraft: null, seedDraft: null });
 
-  const profiles = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles }).data ?? NO_PROFILES;
-  const companies = useQuery({ queryKey: queryKeys.companies(), queryFn: api.companies }).data ?? NO_COMPANIES;
-  useReadState(queryKeys.llmProfiles(), { enabled: open });
-  useReadState(queryKeys.companies(), { enabled: open });
+  const profilesQuery = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles });
+  const profiles = profilesQuery.data ?? NO_PROFILES;
+  const companiesQuery = useQuery({ queryKey: queryKeys.companies(), queryFn: api.companies });
+  const companies = companiesQuery.data ?? NO_COMPANIES;
+  useReadState(queryKeys.llmProfiles(), { enabled: open, silent: true });
+  useReadState(queryKeys.companies(), { enabled: open, silent: true });
 
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
   const uploadMutation = useMutation({
@@ -3392,6 +3422,7 @@ function CreateTaskSheet({
                 onCategoryCreated={onCategoriesChanged}
                 portalContainer={sheetContentRef}
               />
+              {categoriesError}
               <FieldDescription>
                 {t(
                   "Optional, single category; used for task list filtering and archiving, never affecting agent execution.",
@@ -3475,6 +3506,9 @@ function CreateTaskSheet({
                 onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { companyIDs: ids } })}
                 portalContainer={sheetContentRef}
               />
+              {companiesQuery.isError && (
+                <ReadErrorNotice error={companiesQuery.error} onRetry={() => void companiesQuery.refetch()} />
+              )}
               <FieldDescription>
                 {t(
                   'On task creation, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
@@ -3506,6 +3540,9 @@ function CreateTaskSheet({
                 inputId="llm-profiles"
                 portalContainer={sheetContentRef}
               />
+              {profilesQuery.isError && (
+                <ReadErrorNotice error={profilesQuery.error} onRetry={() => void profilesQuery.refetch()} />
+              )}
               <FieldDescription>
                 {t(
                   "Reorder profiles to choose worker rotation order or failover priority. Saving the chain resets exhausted profiles.",
