@@ -88,6 +88,14 @@ func taskInfoFromCtx(ctx context.Context) (taskID, agentName string) {
 	return "", ""
 }
 
+// TaskIDFromContext returns the task ID bound by WithTaskContext ("" if none).
+// It lets server-side wiring (such as the judge policy resolver) identify the
+// engagement a tool call belongs to without importing task internals.
+func TaskIDFromContext(ctx context.Context) string {
+	id, _ := taskInfoFromCtx(ctx)
+	return id
+}
+
 func taskEmitFromCtx(ctx context.Context) func(db.Activity) {
 	f, _ := ctx.Value(taskEmitCtxKey).(func(db.Activity))
 	return f
@@ -387,6 +395,10 @@ type Interceptor struct {
 	pending      *pendingManager
 	reviewer     Reviewer  // nil = freeform LLM fallback judge not wired
 	completer    Completer // nil = closed-question judge not wired
+	// policyResolver picks the operator policy per call from its context (nil =
+	// the global judge prompt always binds). Injected by the server layer.
+	// See SetPolicyResolver.
+	policyResolver PolicyResolver
 	// upstreamProxy reports whether target traffic leaves through an upstream
 	// egress proxy (nil = no). Injected by the server layer.
 	upstreamProxy func() bool
@@ -443,6 +455,70 @@ func (i *Interceptor) SetCompleter(c Completer) {
 	i.mu.Lock()
 	i.completer = c
 	i.mu.Unlock()
+}
+
+// PolicyResolver resolves the operator policy for one call from its context.
+// scoped=true means the call belongs to an engagement that owns its policy:
+// the returned text binds the call even when empty (empty = no policy binds
+// it). scoped=false means no engagement owns the policy: the global judge
+// prompt keeps binding. A non-nil err means the call may belong to an
+// engagement whose policy could not be read: the judge then answers ask
+// rather than guess a policy (falling back to the global prompt would let
+// another engagement's policy bind the call). The resolver must be cheap and
+// must not block: it runs on every fallback judgement.
+type PolicyResolver func(ctx context.Context) (policy string, scoped bool, err error)
+
+// SetPolicyResolver installs the per-engagement operator policy resolver.
+// Passing nil restores the global-prompt-only behavior.
+func (i *Interceptor) SetPolicyResolver(r PolicyResolver) {
+	i.mu.Lock()
+	i.policyResolver = r
+	i.mu.Unlock()
+}
+
+// scopedJudgePolicy applies the engagement policy resolver to a resolved judge
+// configuration. A task-bound call (scoped=true) is judged against the task's
+// own policy — empty meaning no policy binds the call — and never the global
+// prompt: one engagement's policy must not leak into another's calls. An empty
+// task policy carries the built-in template: closed mode reads it as "no
+// policy" (operatorPolicy of the default is nil) and freeform mode keeps its
+// full built-in instructions instead of a degraded prompt.
+//
+// A resolver error is returned as is: the caller must not judge the call
+// against any policy, global or otherwise.
+func scopedJudgePolicy(cfg JudgeConfig, resolve PolicyResolver, ctx context.Context) (JudgeConfig, error) {
+	if resolve == nil {
+		return cfg, nil
+	}
+	p, scoped, err := resolve(ctx)
+	if err != nil {
+		return cfg, err
+	}
+	if scoped {
+		if strings.TrimSpace(p) == "" {
+			p = DefaultJudgePrompt
+		}
+		cfg.Prompt = p
+	}
+	return cfg, nil
+}
+
+// policyUnavailableDecision is the verdict for a call whose engagement policy
+// could not be read: a human decides, like every other judge failure in
+// closed mode.
+func policyUnavailableDecision(cfg JudgeConfig, err error) Decision {
+	out := Decision{
+		Action:        "ask",
+		ModelFallback: true,
+		ProfileID:     cfg.ProfileID,
+		Message:       JudgeReason("ask", "ask policy_unavailable: the task's judge policy could not be read: "+err.Error()),
+	}
+	configJSON, _ := json.Marshal(cfg)
+	out.ConfigDigest = digestInput(configJSON)
+	out.TimeoutEnabled = true
+	out.TimeoutSeconds = cfg.AskTimeoutSeconds
+	out.TimeoutAction = cfg.AskTimeoutAction
+	return out
 }
 
 // defaultEnabledTools is the hard-coded set of tools that enter the intercept
@@ -790,8 +866,17 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.RawMessage) (Decision, bool) {
 	cfg := i.judgeConfig()
 	i.mu.RLock()
-	rv, cp := i.reviewer, i.completer
+	rv, cp, resolve := i.reviewer, i.completer, i.policyResolver
 	i.mu.RUnlock()
+	// Engagement scoping: a task-bound call is judged against its own task's
+	// operator policy, never another engagement's global prompt.
+	cfg, err := scopedJudgePolicy(cfg, resolve, ctx)
+	if err != nil {
+		if !cfg.Enabled {
+			return Decision{}, false
+		}
+		return policyUnavailableDecision(cfg, err), true
+	}
 	return judgeWith(ctx, cfg, rv, cp, tool, arguments)
 }
 
