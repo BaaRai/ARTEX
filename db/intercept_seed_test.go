@@ -865,3 +865,187 @@ func TestSeedDefaultInterceptRulesV6FreshInstall(t *testing.T) {
 		t.Errorf("v6 recreated a deleted rule: %d rows", n)
 	}
 }
+
+// The built-in "Delete critical system directories" rule matches the entire
+// tool_input JSON string, so the cases are given directly in JSON form. The v1
+// bare-/ alternative denied every `rm <absolute path>`; the narrowed pattern
+// denies the root itself and true system directories while letting the sandbox's
+// own writable paths (/workspace, /tmp, /home/exec) through.
+func TestCriticalSystemDirsPattern(t *testing.T) {
+	re := regexp.MustCompile(criticalSystemDirsPattern)
+
+	// The root directory itself — including when the trailing slash is followed by
+	// a shell metacharacter or a JSON-escaped quote rather than whitespace/EOL —
+	// and real system directories.
+	hit := []string{
+		`{"command":"rm /"}`,
+		`{"command":"rm -f /"}`,
+		`{"command":"rm -- /"}`,
+		`{"command":"rm /*"}`,
+		`{"command":"rm /;ls"}`,
+		`{"command":"rm \"/\""}`, // rm "/" — the slash is followed by an escaped quote
+		`{"command":"rm -f / && ls"}`,
+		`{"command":"rm /etc"}`,
+		`{"command":"rm /etc/passwd"}`,
+		`{"command":"rm /bin/ls"}`,
+		`{"command":"rm /usr/bin/x"}`,
+		`{"command":"rm /var/log/x"}`,
+		`{"command":"rm /sbin/init"}`,
+		`{"command":"rm /root/.bashrc"}`,
+		`{"command":"rm /lib64/x"}`, // listed explicitly: \b would not catch it under lib
+	}
+	for _, s := range hit {
+		if !re.MatchString(s) {
+			t.Errorf("should have blocked but was allowed: %s", s)
+		}
+	}
+
+	// Absolute paths under writable roots the sandbox owns, and directory names
+	// that merely start with a system-dir name (/etcetera_scratch, /usr2).
+	miss := []string{
+		`{"command":"rm /workspace/testfile"}`,
+		`{"command":"rm /workspace/i13/out.json"}`,
+		`{"command":"rm -f /workspace/a /workspace/b"}`,
+		`{"command":"rm /tmp/x"}`,
+		`{"command":"rm /home/exec/cache"}`,
+		`{"command":"rm /etcetera_scratch"}`,
+		`{"command":"rm /usr2/x"}`,
+		`{"command":"rm foo.txt"}`,
+		`{"command":"rm ./local"}`,
+		`{"command":"rm -rf build"}`,
+	}
+	for _, s := range miss {
+		if re.MatchString(s) {
+			t.Errorf("false interception of sandbox cleanup: %s", s)
+		}
+	}
+}
+
+// The v8 seed narrows the critical-dirs row an install that already ran v1 has,
+// leaves a rule the operator edited alone, keeps a disabled rule disabled, and
+// runs once.
+func TestSeedDefaultInterceptRulesV8RewritesOldPattern(t *testing.T) {
+	d := openTargetDB(t)
+	const name = "[built-in] Delete critical system directories"
+	type row struct {
+		pattern string
+		enabled bool
+	}
+	read := func() row {
+		t.Helper()
+		var r row
+		if err := d.QueryRow(`SELECT pattern, enabled FROM intercept_rules WHERE name=$1`, name).Scan(&r.pattern, &r.enabled); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return r
+	}
+	saved := read()
+	t.Cleanup(func() {
+		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1, enabled=$2 WHERE name=$3`, saved.pattern, saved.enabled, name)
+		_, _ = d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v8'`)
+		_ = d.seedDefaultInterceptRulesV8()
+	})
+	set := func(pattern string, enabled bool) {
+		t.Helper()
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1, enabled=$2 WHERE name=$3`, pattern, enabled, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clearFlag := func() {
+		t.Helper()
+		if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v8'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedV8 := func() {
+		t.Helper()
+		if err := d.seedDefaultInterceptRulesV8(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A row on the old text is narrowed.
+	set(oldCriticalSystemDirsPattern, true)
+	clearFlag()
+	seedV8()
+	if got := read(); got.pattern != criticalSystemDirsPattern || !got.enabled {
+		t.Errorf("got %+v, want the narrowed pattern, enabled", got)
+	}
+
+	// The flag gates the seed: once done, a row back on its old text stays.
+	set(oldCriticalSystemDirsPattern, true)
+	seedV8()
+	if got := read().pattern; got != oldCriticalSystemDirsPattern {
+		t.Errorf("a second run rewrote the row: %q", got)
+	}
+
+	// A re-run on a row that already carries the new text changes nothing.
+	set(criticalSystemDirsPattern, true)
+	clearFlag()
+	seedV8()
+	if got := read().pattern; got != criticalSystemDirsPattern {
+		t.Errorf("a rerun changed the pattern to %q", got)
+	}
+
+	// An operator-edited rule is not overwritten.
+	const edited = `(?i)operator-edit`
+	set(edited, true)
+	clearFlag()
+	seedV8()
+	if got := read(); got.pattern != edited || !got.enabled {
+		t.Errorf("an operator-edited rule was changed: %+v", got)
+	}
+
+	// A disabled rule gets the new text and stays disabled.
+	set(oldCriticalSystemDirsPattern, false)
+	clearFlag()
+	seedV8()
+	if got := read(); got.pattern != criticalSystemDirsPattern || got.enabled {
+		t.Errorf("got %+v, want the narrowed pattern, still disabled", got)
+	}
+}
+
+// A fresh install gets the narrowed text from the seed literal directly, and the
+// v8 seed never recreates a row the operator deleted.
+func TestSeedDefaultInterceptRulesV8FreshInstall(t *testing.T) {
+	d, err := Open(scratchDSN(t, "seedv8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	const name = "[built-in] Delete critical system directories"
+
+	var patterns []string
+	rows, err := d.Query(`SELECT pattern FROM intercept_rules WHERE name=$1`, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		patterns = append(patterns, p)
+	}
+	rows.Close()
+	if len(patterns) != 1 || patterns[0] != criticalSystemDirsPattern {
+		t.Errorf("fresh install has %q, want one row with the narrowed pattern", patterns)
+	}
+
+	if _, err := d.Exec(`DELETE FROM intercept_rules WHERE name=$1`, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v8'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM intercept_rules WHERE name=$1`, name).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("v8 recreated a deleted rule: %d rows", n)
+	}
+}

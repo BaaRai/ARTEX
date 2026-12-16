@@ -387,6 +387,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV7(); err != nil {
 		return fmt.Errorf("seed intercept rules v7: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+		return fmt.Errorf("seed intercept rules v8: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -469,6 +472,22 @@ const recursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*(?:r[a-z]*f|f[a-
 // oldRecursiveForceDeletePattern is the v1 text before GHSA-2crf; the v4 seed
 // rewrites a row that still carries it.
 const oldRecursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|--recursive|--no-preserve-root)`
+
+// criticalSystemDirsPattern denies rm of the root directory itself or of a true
+// system directory (/etc, /bin, …) while allowing rm of an absolute path under a
+// writable root the sandbox owns (/workspace, /tmp, /home/exec). The rule matches
+// the raw tool_input JSON, so after the leading slash a system-dir name must end
+// on a word boundary, and the root itself is recognised when the slash is followed
+// by a shell metacharacter, a quote or a backslash (a JSON-escaped quote reaches
+// the rule as \"), or the end of input. lib64 is listed explicitly because a \b
+// boundary would not catch it under the lib prefix.
+const criticalSystemDirsPattern = `\brm\b[^"'\n]{0,60}["'\s]/(?:(?:etc|bin|usr|boot|var|lib|lib64|sys|proc|dev|sbin|root)\b|[*"'\\\s;&|)]|$)`
+
+// oldCriticalSystemDirsPattern is the v1 text whose bare-/ alternative matched
+// every `rm <absolute path>` — blocking legitimate cleanup of the sandbox's own
+// files — not only critical system paths; the v8 seed rewrites a row that still
+// carries it.
+const oldCriticalSystemDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`
 
 // killAllProcessesPattern matches kill sending SIGKILL to every process: the
 // signal given as -9, -KILL, -SIGKILL, -s or -n with 9, KILL or SIGKILL, or
@@ -579,7 +598,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Delete critical system directories",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`,
+			pattern:  criticalSystemDirsPattern,
 			action:   "deny",
 			message:  "Deleting critical system paths is forbidden",
 			priority: 100,
@@ -1018,4 +1037,24 @@ func (d *DB) seedDefaultInterceptRulesV6() error {
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v6", "done")
+}
+
+// seedDefaultInterceptRulesV8 narrows the "Delete critical system directories"
+// deny pattern in place. The v1 text's bare-/ alternative matched every
+// `rm <absolute path>`, so it blocked the agent's legitimate cleanup of the
+// sandbox's own files (/workspace, /tmp, /home/exec), and because the whole
+// tool call is denied it took any command bundled with such an rm down too.
+// As in v6, a row whose pattern no longer equals the old seed text was edited by
+// the operator and is left alone; the update keeps enabled as it is and never
+// recreates a deleted row.
+func (d *DB) seedDefaultInterceptRulesV8() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v8"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Delete critical system directories"
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		criticalSystemDirsPattern, name, oldCriticalSystemDirsPattern); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v8", "done")
 }
