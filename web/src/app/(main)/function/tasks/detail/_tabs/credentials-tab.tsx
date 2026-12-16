@@ -60,6 +60,10 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
       void refreshQueries(queryClient, { queryKey: queryKeys.taskCredentials(task) });
     },
     onError: (e) => dispatch({ type: "failed", error: e.message }),
+    onSettled: () => {
+      addCredential.reset();
+    },
+    gcTime: 0,
   });
   const adding = addCredential.isPending;
 

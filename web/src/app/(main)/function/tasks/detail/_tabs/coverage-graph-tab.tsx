@@ -492,7 +492,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
   const sig = React.useMemo(
     () =>
       `${renderNodes
-        .map((n) => `${n.key}:${n.fold ? "f" : n.node.tested ? "t" : "u"}`)
+        .map((n) => `${n.key}:${n.fold ? "f" : `${n.node.tested ? "t" : "u"}${n.node.in_scope ? "i" : "o"}`}`)
         .sort()
         .join(",")}|${renderEdges.length}`,
     [renderNodes, renderEdges],

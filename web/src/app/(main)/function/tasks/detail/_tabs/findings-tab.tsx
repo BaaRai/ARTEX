@@ -228,6 +228,9 @@ export function FindingsTab({ taskId }: { taskId: string }) {
         {items.map((f) => (
           <Row key={f.id} f={f} contextTaskId={taskId} onStatus={onStatus} />
         ))}
+        {findingsQuery.isPending && (
+          <p className="px-4 py-8 text-center text-sm text-muted-foreground">{t("Loading…")}</p>
+        )}
         {items.length === 0 && findingsQuery.isSuccess && (
           <p className="px-4 py-8 text-center text-sm text-muted-foreground">
             {t("No confirmed findings yet for this task or its directly linked tasks.")}
