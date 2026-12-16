@@ -55,13 +55,6 @@ const emptyForm: AgentEditorForm = {
   ttTurns: "0",
 };
 
-export const initialAgentEditorState: AgentEditorState = {
-  form: emptyForm,
-  base: emptyForm,
-  versionDialogs: { viewing: null, diffing: null },
-  preview: "",
-};
-
 function formOf(d: AgentDetail): AgentEditorForm {
   // biome-ignore-start lint/suspicious/noUnnecessaryConditions: the backend may send null for nil slices/strings despite the type.
   return {
@@ -77,6 +70,11 @@ function formOf(d: AgentDetail): AgentEditorForm {
     ttTurns: String(d.task_timeout_wrapup_max_turns ?? 0),
   };
   // biome-ignore-end lint/suspicious/noUnnecessaryConditions: see above.
+}
+
+export function createAgentEditorState(detail?: AgentDetail): AgentEditorState {
+  const form = detail ? formOf(detail) : emptyForm;
+  return { form, base: form, versionDialogs: { viewing: null, diffing: null }, preview: "" };
 }
 
 export function agentEditorReducer(state: AgentEditorState, action: AgentEditorAction): AgentEditorState {

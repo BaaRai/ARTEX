@@ -1,10 +1,10 @@
-import { agentTriggersTabReducer, createAgentTriggersTabState } from "./agent-triggers-tab.reducer.ts";
+import { agentTriggersTabReducer, initialAgentTriggersTabState } from "./agent-triggers-tab.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const reduce = (actions, state = createAgentTriggersTabState()) => actions.reduce(agentTriggersTabReducer, state);
+const reduce = (actions, state = initialAgentTriggersTabState) => actions.reduce(agentTriggersTabReducer, state);
 
-const _trigger = {
+const trigger = {
   id: 9,
   enabled: false,
   interval_sec: 0,
@@ -22,24 +22,16 @@ const _trigger = {
   tool_names: null,
 };
 
-test("behaviorSynced updates untouched values, keeps edits and is a no-op when unchanged", () => {
-  const s = createAgentTriggersTabState();
-  assert.equal(agentTriggersTabReducer(s, { type: "behaviorSynced", policy: {} }), s);
-  const synced = reduce(
-    [
-      { type: "behaviorChanged", patch: { maxParallel: "12" } },
-      { type: "behaviorSynced", policy: { trigger_run_mode: "parallel" } },
-    ],
-    s,
-  );
-  assert.equal(synced.behavior.maxParallel, "12");
-  assert.equal(synced.behavior.runMode, "parallel");
+test("editing a trigger fills the form and reset returns to create mode", () => {
+  const s = reduce([{ type: "editStarted", trigger }]);
+  assert.equal(s.editor.editingId, 9);
+  assert.deepEqual(s.editor.form.toolNames, []);
+  assert.equal(reduce([{ type: "formReset" }], s).editor.editingId, null);
 });
 
-test("a rejected policy goes back to the saved one unless it was changed again", () => {
-  const rejected = { type: "behaviorRejected", rejected: { mergeMode: "none" } };
-  const once = [{ type: "behaviorChanged", patch: { mergeMode: "none" } }];
-  assert.equal(reduce([...once, rejected]).behavior.mergeMode, "all");
-  const twice = [...once, { type: "behaviorChanged", patch: { mergeMode: "by_task" } }];
-  assert.equal(reduce([...twice, rejected]).behavior.mergeMode, "by_task");
+test("typed max concurrency is kept until cleared", () => {
+  const s = reduce([{ type: "maxParallelChanged", draft: "12" }]);
+  assert.equal(s.maxParallelDraft, "12");
+  assert.equal(agentTriggersTabReducer(s, { type: "maxParallelChanged", draft: "12" }), s);
+  assert.equal(reduce([{ type: "maxParallelChanged", draft: null }], s).maxParallelDraft, null);
 });

@@ -218,7 +218,7 @@ export default function AgentsPage() {
   const queryClient = useQueryClient();
   const agentsQuery = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents });
   const agents = agentsQuery.data ?? [];
-  const agentsSeen = useReadState(queryKeys.agents()).seen;
+  const agentsSeen = useReadState(queryKeys.agents(), { silent: true }).seen;
   const reload = React.useCallback(() => {
     void refreshQueries(queryClient, { queryKey: queryKeys.agents() });
   }, [queryClient]);
@@ -250,12 +250,13 @@ export default function AgentsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {agentsQuery.data === undefined ? (
-            agentsQuery.isError ? (
+          {agentsQuery.isError && (
+            <div className="pb-3">
               <ReadErrorNotice error={agentsQuery.error} onRetry={() => void agentsQuery.refetch()} />
-            ) : (
-              <p className="text-muted-foreground py-6 text-center text-sm">{t("Loading…")}</p>
-            )
+            </div>
+          )}
+          {agentsQuery.data === undefined ? (
+            !agentsQuery.isError && <p className="text-muted-foreground py-6 text-center text-sm">{t("Loading…")}</p>
           ) : agents.length === 0 ? (
             <p className="text-muted-foreground py-6 text-center text-sm">{t("(no agents)")}</p>
           ) : (

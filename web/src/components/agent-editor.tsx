@@ -9,13 +9,9 @@ import { toast } from "sonner";
 import {
   type AgentEditorForm,
   agentEditorReducer,
-  initialAgentEditorState,
+  createAgentEditorState,
 } from "@/components/_state/agent-editor.reducer";
-import {
-  agentTriggersTabReducer,
-  createAgentTriggersTabState,
-  type TriggerBehavior,
-} from "@/components/_state/agent-triggers-tab.reducer";
+import { agentTriggersTabReducer, initialAgentTriggersTabState } from "@/components/_state/agent-triggers-tab.reducer";
 import { Markdown } from "@/components/markdown";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
@@ -71,6 +67,7 @@ function agentDefaults(d: AgentDetail | undefined) {
 }
 // biome-ignore-end lint/suspicious/noUnnecessaryConditions: see above.
 
+type TriggerPolicy = Partial<Pick<Agent, "trigger_run_mode" | "trigger_merge_mode" | "trigger_max_parallel">>;
 type Toggle = { id: string | number; on: boolean };
 type VisibilityToggle = Toggle & { kind: "mcp" | "skill"; name: string };
 
@@ -86,8 +83,10 @@ export function AgentEditor(props: { agentKey: string; onSaved?: () => void }) {
 }
 
 function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: () => void }) {
-  const [state, dispatch] = React.useReducer(agentEditorReducer, initialAgentEditorState);
   const queryClient = useQueryClient();
+  const [state, dispatch] = React.useReducer(agentEditorReducer, undefined, () =>
+    createAgentEditorState(queryClient.getQueryData<AgentDetail>(queryKeys.getAgent(agentKey))),
+  );
   const agentQuery = useQuery({ queryKey: queryKeys.getAgent(agentKey), queryFn: () => api.getAgent(agentKey) });
   const detail = agentQuery.data ?? null;
   const agentFresh = useFreshRead(queryKeys.getAgent(agentKey), { silent: true });
@@ -127,12 +126,20 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
   const captureOn = !!settings?.traffic_capture;
   const webSearchGlobalOn = !!settings?.web_search_enabled;
 
+  const [writing, setWriting] = React.useState(false);
+  const canWrite = agentFresh && !writing && !agentQuery.isFetching;
   React.useEffect(() => {
-    if (agentQuery.data && agentQuery.dataUpdatedAt) dispatch({ type: "agentLoaded", detail: agentQuery.data });
-  }, [agentQuery.data, agentQuery.dataUpdatedAt]);
+    if (canWrite && agentQuery.data && agentQuery.dataUpdatedAt)
+      dispatch({ type: "agentLoaded", detail: agentQuery.data });
+  }, [canWrite, agentQuery.data, agentQuery.dataUpdatedAt]);
   const reload = (submitted: Partial<AgentEditorForm>) => {
     dispatch({ type: "formSubmitted", submitted });
-    void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) });
+    return refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) });
+  };
+  const write = (run: () => Promise<void>) => () => {
+    if (!canWrite) return;
+    setWriting(true);
+    void run().finally(() => setWriting(false));
   };
 
   async function doPreview() {
@@ -147,28 +154,25 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
     }
   }
   async function savePrompt() {
-    if (!agentFresh) return;
     try {
       const r = await api.saveAgentPrompt(agentKey, prompt);
       toast.success(t("Saved as version v{version}", { version: r.version }));
-      reload({ prompt });
       onSaved?.();
+      await reload({ prompt });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
   }
   async function resetPrompt() {
-    if (!agentFresh) return;
     try {
       const r = await api.resetAgentPrompt(agentKey);
       toast.success(t("Restored to built-in default (v{version})", { version: r.version }));
-      reload({ prompt });
+      await reload({ prompt });
     } catch (e) {
       toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
     }
   }
   async function saveWrapup() {
-    if (!agentFresh) return;
     try {
       const turns = Math.max(0, Math.floor(Number(wrapupTurns) || 0));
       await api.saveAgentWrapup(agentKey, wrapup, turns);
@@ -177,44 +181,40 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
           ? t("Wrap-up config saved (takes effect on the next run)")
           : t("Cleared; the built-in default will be used"),
       );
-      reload({ wrapup, wrapupTurns });
+      await reload({ wrapup, wrapupTurns });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
   }
   async function resetWrapup() {
-    if (!agentFresh) return;
     try {
       await api.resetAgentWrapup(agentKey);
       toast.success(t("Restored to built-in default"));
-      reload({ wrapup, wrapupTurns });
+      await reload({ wrapup, wrapupTurns });
     } catch (e) {
       toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
     }
   }
   async function saveTaskTimeoutWrapup() {
-    if (!agentFresh) return;
     try {
       const turns = Math.max(0, Math.floor(Number(ttTurns) || 0));
       await api.saveAgentTaskTimeoutWrapup(agentKey, ttWrapup, turns);
       toast.success(t("Task timeout wrap-up config saved (takes effect on the next run)"));
-      reload({ ttWrapup, ttTurns });
+      await reload({ ttWrapup, ttTurns });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
   }
   async function resetTaskTimeoutWrapup() {
-    if (!agentFresh) return;
     try {
       await api.resetAgentTaskTimeoutWrapup(agentKey);
       toast.success(t("Restored to built-in default"));
-      reload({ ttWrapup, ttTurns });
+      await reload({ ttWrapup, ttTurns });
     } catch (e) {
       toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
     }
   }
   async function saveConfig() {
-    if (!agentFresh) return;
     try {
       // Only submit the fields this agent actually displays, to avoid overwriting hidden items (such as max_turns for goals) with defaults.
       const patch: Parameters<typeof api.saveAgentConfig>[1] = {
@@ -228,7 +228,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
       if (showInteractiveShell) patch.interactive_shell = interactiveShell;
       await api.saveAgentConfig(agentKey, patch);
       toast.success(t("Run config saved (effective immediately)"));
-      reload({ llmProfileId, maxTurns, runSecs, webSearch, interactiveShell });
+      await reload({ llmProfileId, maxTurns, runSecs, webSearch, interactiveShell });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
@@ -425,7 +425,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                     </div>
                   </>
                 )}
-                <Button size="sm" variant="outline" onClick={saveConfig} disabled={!agentFresh}>
+                <Button size="sm" variant="outline" onClick={write(saveConfig)} disabled={!canWrite}>
                   <SaveIcon /> {t("Save config")}
                 </Button>
               </div>
@@ -535,10 +535,10 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                 </div>
               </DialogContent>
             </Dialog>
-            <Button size="sm" onClick={savePrompt} disabled={!agentFresh}>
+            <Button size="sm" onClick={write(savePrompt)} disabled={!canWrite}>
               <SaveIcon /> {t("Save as new version")}
             </Button>
-            <Button variant="outline" size="sm" onClick={resetPrompt} disabled={!agentFresh}>
+            <Button variant="outline" size="sm" onClick={write(resetPrompt)} disabled={!canWrite}>
               <RotateCcwIcon /> {t("Restore default")}
             </Button>
           </div>
@@ -738,10 +738,10 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
             />
           </div>
           <div className="flex gap-2">
-            <Button size="sm" onClick={saveWrapup} disabled={!agentFresh}>
+            <Button size="sm" onClick={write(saveWrapup)} disabled={!canWrite}>
               {t("Save")}
             </Button>
-            <Button size="sm" variant="outline" onClick={resetWrapup} disabled={!agentFresh}>
+            <Button size="sm" variant="outline" onClick={write(resetWrapup)} disabled={!canWrite}>
               {t("Restore default")}
             </Button>
           </div>
@@ -804,10 +804,10 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                 />
               </div>
               <div className="flex gap-2">
-                <Button size="sm" onClick={saveTaskTimeoutWrapup} disabled={!agentFresh}>
+                <Button size="sm" onClick={write(saveTaskTimeoutWrapup)} disabled={!canWrite}>
                   {t("Save")}
                 </Button>
-                <Button size="sm" variant="outline" onClick={resetTaskTimeoutWrapup} disabled={!agentFresh}>
+                <Button size="sm" variant="outline" onClick={write(resetTaskTimeoutWrapup)} disabled={!canWrite}>
                   {t("Restore default")}
                 </Button>
               </div>
@@ -993,7 +993,7 @@ function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
 // Each trigger fires (schedule/finding found/goal met/task timeout/tool call, multi-select) → a new conversation runs
 // in parallel with the base user message + auto context appended by the backend.
 function AgentTriggersTab({ agentKey, agent, agentReady }: { agentKey: string; agent: Agent; agentReady: boolean }) {
-  const [state, dispatch] = React.useReducer(agentTriggersTabReducer, agent, createAgentTriggersTabState);
+  const [state, dispatch] = React.useReducer(agentTriggersTabReducer, initialAgentTriggersTabState);
   const queryClient = useQueryClient();
   const triggersQuery = useQuery({
     queryKey: queryKeys.agentTriggers(agentKey),
@@ -1003,8 +1003,12 @@ function AgentTriggersTab({ agentKey, agent, agentReady }: { agentKey: string; a
   const triggersRead = useReadState(queryKeys.agentTriggers(agentKey), { silent: true });
   const triggersFresh = triggersRead.fresh;
   const tools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }).data ?? [];
-  // post-trigger handling policy (per agent); initial value comes from agent detail, saved on change.
-  const { runMode, mergeMode, maxParallel } = state.behavior;
+  // post-trigger handling policy (per agent), saved on change.
+  const policyKey = ["agentTriggerPolicy", agentKey];
+  const policy = usePendingVariables<TriggerPolicy>(policyKey).reduce((cur, patch) => ({ ...cur, ...patch }), agent);
+  const runMode = policy.trigger_run_mode ?? "serial";
+  const mergeMode = policy.trigger_merge_mode ?? "all";
+  const maxParallel = state.maxParallelDraft ?? String(policy.trigger_max_parallel ?? 5);
   const { editingId, form } = state.editor;
   const {
     onInterval,
@@ -1022,39 +1026,19 @@ function AgentTriggersTab({ agentKey, agent, agentReady }: { agentKey: string; a
     taskCreateMsg,
     toolNames,
   } = form;
-  React.useEffect(() => {
-    dispatch({
-      type: "behaviorSynced",
-      policy: {
-        trigger_run_mode: agent.trigger_run_mode,
-        trigger_merge_mode: agent.trigger_merge_mode,
-        trigger_max_parallel: agent.trigger_max_parallel,
-      },
-    });
-  }, [agent.trigger_run_mode, agent.trigger_merge_mode, agent.trigger_max_parallel]);
-
-  async function saveBehavior(patch: {
-    trigger_run_mode?: "serial" | "parallel";
-    trigger_merge_mode?: "by_task" | "all" | "none";
-    trigger_max_parallel?: number;
-  }) {
-    if (!agentReady) return;
-    try {
-      await api.saveAgentConfig(agentKey, patch);
-      void writeQueryData<AgentDetail>(
+  const savePolicy = useMutation({
+    mutationKey: policyKey,
+    scope: { id: `agent-trigger-policy-${agentKey}` },
+    mutationFn: (patch: TriggerPolicy) => api.saveAgentConfig(agentKey, patch),
+    onSuccess: (_, patch) =>
+      writeQueryData<AgentDetail>(
         queryClient,
         queryKeys.getAgent(agentKey),
         (d) => d && { ...d, agent: { ...d.agent, ...patch } },
-      );
-    } catch (e) {
-      const rejected: Partial<TriggerBehavior> = {};
-      if (patch.trigger_run_mode) rejected.runMode = patch.trigger_run_mode;
-      if (patch.trigger_merge_mode) rejected.mergeMode = patch.trigger_merge_mode;
-      if (patch.trigger_max_parallel !== undefined) rejected.maxParallel = String(patch.trigger_max_parallel);
-      dispatch({ type: "behaviorRejected", rejected });
-      toast.error(t("Failed to save policy: {error}", { error: (e as Error).message }));
-    }
-  }
+      ),
+    onError: (e) => toast.error(t("Failed to save policy: {error}", { error: e.message })),
+    onSettled: () => void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) }),
+  });
 
   const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.agentTriggers(agentKey) });
 
@@ -1182,9 +1166,7 @@ function AgentTriggersTab({ agentKey, agent, agentReady }: { agentKey: string; a
               value={runMode}
               disabled={!agentReady}
               onValueChange={(v) => {
-                const rm = v as "serial" | "parallel";
-                dispatch({ type: "behaviorChanged", patch: { runMode: rm } });
-                void saveBehavior({ trigger_run_mode: rm });
+                if (agentReady) savePolicy.mutate({ trigger_run_mode: v as "serial" | "parallel" });
               }}
             >
               <SelectTrigger size="sm" className="h-8 w-40">
@@ -1203,9 +1185,7 @@ function AgentTriggersTab({ agentKey, agent, agentReady }: { agentKey: string; a
               value={mergeMode}
               disabled={!agentReady || runMode === "parallel"}
               onValueChange={(v) => {
-                const mm = v as "by_task" | "all" | "none";
-                dispatch({ type: "behaviorChanged", patch: { mergeMode: mm } });
-                void saveBehavior({ trigger_merge_mode: mm });
+                if (agentReady) savePolicy.mutate({ trigger_merge_mode: v as "by_task" | "all" | "none" });
               }}
             >
               <SelectTrigger size="sm" className="h-8 w-44">
@@ -1231,11 +1211,11 @@ function AgentTriggersTab({ agentKey, agent, agentReady }: { agentKey: string; a
                 className="h-8 w-28"
                 value={maxParallel}
                 disabled={!agentReady}
-                onChange={(e) => dispatch({ type: "behaviorChanged", patch: { maxParallel: e.target.value } })}
+                onChange={(e) => dispatch({ type: "maxParallelChanged", draft: e.target.value })}
                 onBlur={() => {
-                  const n = Math.max(0, Math.floor(Number(maxParallel) || 0));
-                  dispatch({ type: "behaviorChanged", patch: { maxParallel: String(n) } });
-                  void saveBehavior({ trigger_max_parallel: n });
+                  if (state.maxParallelDraft === null || !agentReady) return;
+                  savePolicy.mutate({ trigger_max_parallel: Math.max(0, Math.floor(Number(maxParallel) || 0)) });
+                  dispatch({ type: "maxParallelChanged", draft: null });
                 }}
               />
             </div>

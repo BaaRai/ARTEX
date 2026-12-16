@@ -371,7 +371,7 @@ export default function ToolsPage() {
   const queryClient = useQueryClient();
   const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
   const tools = toolsQuery.data ?? [];
-  const toolsRead = useReadState(queryKeys.tools());
+  const toolsRead = useReadState(queryKeys.tools(), { silent: true });
   const toolsFresh = toolsRead.fresh;
   const agentsQuery = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents });
   const agents = agentsQuery.data ?? [];
@@ -406,7 +406,7 @@ export default function ToolsPage() {
   const toolsPending =
     toolsQuery.data === undefined &&
     (toolsQuery.isError ? (
-      <ReadErrorNotice error={toolsQuery.error} onRetry={() => void toolsQuery.refetch()} />
+      <React.Fragment />
     ) : (
       <p className="text-muted-foreground py-6 text-center text-sm">{t("Loading…")}</p>
     ));
@@ -430,6 +430,8 @@ export default function ToolsPage() {
           />
         </div>
       </div>
+
+      {toolsQuery.isError && <ReadErrorNotice error={toolsQuery.error} onRetry={() => void toolsQuery.refetch()} />}
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>

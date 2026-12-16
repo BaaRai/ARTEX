@@ -57,3 +57,26 @@ test("exec fields merge into the current exec; agents toggle on and off", () => 
   assert.equal(s.form.ex.method, "PUT");
   assert.deepEqual(s.form.bound, ["b"]);
 });
+
+test("a refresh never pairs an edited credential with another destination", () => {
+  const s = reduce([
+    { type: "editLoaded", edit: httpTool },
+    { type: "execFieldChanged", patch: { headers: '{"Authorization":"mine"}' } },
+    {
+      type: "toolRefreshed",
+      tool: { ...httpTool, description: "new", exec: { ...httpTool.exec, url: "https://other" } },
+    },
+  ]);
+  assert.equal(s.form.ex.headers, '{"Authorization":"mine"}');
+  assert.equal(s.form.ex.url, "https://x/{q}");
+  assert.equal(s.form.description, "new");
+});
+
+test("untouched execution settings follow a refresh", () => {
+  const exec = { ...httpTool.exec, url: "https://other" };
+  const s = reduce([
+    { type: "editLoaded", edit: httpTool },
+    { type: "toolRefreshed", tool: { ...httpTool, exec } },
+  ]);
+  assert.equal(s.form.ex.url, "https://other");
+});

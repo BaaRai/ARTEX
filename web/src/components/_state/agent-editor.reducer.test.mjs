@@ -1,8 +1,8 @@
-import { agentEditorReducer, initialAgentEditorState } from "./agent-editor.reducer.ts";
+import { agentEditorReducer, createAgentEditorState } from "./agent-editor.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const reduce = (actions, state = initialAgentEditorState) => actions.reduce(agentEditorReducer, state);
+const reduce = (actions, state = createAgentEditorState()) => actions.reduce(agentEditorReducer, state);
 
 const v1 = { version: 1, template_text: "old", note: "", ts: "" };
 const v2 = { version: 2, template_text: "new", note: "", ts: "" };
@@ -84,4 +84,10 @@ test("viewed version can be compared or loaded into the editor", () => {
   const loaded = reduce([{ type: "viewedVersionLoaded" }], viewing);
   assert.equal(loaded.form.prompt, "old");
   assert.deepEqual(loaded.versionDialogs, { viewing: null, diffing: v2 });
+});
+
+test("a form opened on cached data follows the first read", () => {
+  const s = createAgentEditorState(detail("cached", 3));
+  assert.equal(s.form.prompt, "cached");
+  assert.equal(reduce([{ type: "agentLoaded", detail: detail("new", 3) }], s).form.prompt, "new");
 });
