@@ -297,6 +297,7 @@ function resetViews(state: FindingsPageState): FindingsPageState {
     asset: { tree: EMPTY_ASSET_TREE, scope: null },
     grouped: { ...state.grouped, expanded: new Set(), findings: {} },
     groupPagination: toFirstPage(state.groupPagination),
+    selection: new Set(),
     expandedRow: { ...state.expandedRow, key: null },
   };
 }

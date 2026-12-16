@@ -526,6 +526,11 @@ export default function FindingsPage() {
     [loadAssetTree, loadFlat, loadGroup, refreshGroups, view],
   );
 
+  const refreshAfterMutationRef = React.useRef(refreshAfterMutation);
+  refreshAfterMutationRef.current = refreshAfterMutation;
+  const companyRef = React.useRef(company);
+  companyRef.current = company;
+
   // The asset tree is queried once on view entry / filter change (plus actively re-pulled by
   // refreshAfterMutation after this page mutates a finding); no polling.
   React.useEffect(() => {
@@ -782,30 +787,37 @@ export default function FindingsPage() {
   );
 
   // Removing one finding from the current view is shared by archive and restore.
+  // Only mutate the local snapshot when the operation's filter still matches the
+  // current view; otherwise the row may belong in the newly selected view. Refresh
+  // the current view through the latest callback instead of a stale one.
   const finishArchiveChange = React.useCallback(
-    (f: Finding) => {
-      setFindings((cur) => cur.filter((x) => !isSameFinding(x, f)));
-      const rowKey = findingRowKey(f);
-      dispatch({ type: "findingDeleted", findingId: f.finding_id as string, rowKey });
+    (f: Finding, operationFilter: string) => {
+      const stillMatches = activeFilterFingerprint.current === operationFilter;
+      if (stillMatches) {
+        setFindings((cur) => cur.filter((x) => !isSameFinding(x, f)));
+        const rowKey = findingRowKey(f);
+        dispatch({ type: "findingDeleted", findingId: f.finding_id as string, rowKey });
+      }
       api
-        .findingStats(company)
+        .findingStats(companyRef.current)
         .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
         .catch(() => {
           // The change remains valid even if the aggregate refresh fails.
         });
-      refreshAfterMutation(f, true);
+      refreshAfterMutationRef.current(f, stillMatches);
     },
-    [refreshAfterMutation, setFindings, company],
+    [setFindings],
   );
 
   // archiveFinding hides one vulnerability from the active list while keeping its evidence; restore brings it back.
   const archiveFinding = React.useCallback(
     async (f: Finding) => {
       if (!f.finding_id) return;
+      const operationFilter = activeFilterFingerprint.current;
       try {
         await api.archiveFinding(f.finding_id);
         toast.success(t("Vulnerability archived"));
-        finishArchiveChange(f);
+        finishArchiveChange(f, operationFilter);
       } catch (e) {
         toast.error(t("Archive failed: {error}", { error: (e as Error).message }));
       }
@@ -816,10 +828,11 @@ export default function FindingsPage() {
   const restoreFinding = React.useCallback(
     async (f: Finding) => {
       if (!f.finding_id) return;
+      const operationFilter = activeFilterFingerprint.current;
       try {
         await api.restoreFinding(f.finding_id);
         toast.success(t("Vulnerability restored"));
-        finishArchiveChange(f);
+        finishArchiveChange(f, operationFilter);
       } catch (e) {
         toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
       }

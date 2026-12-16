@@ -495,6 +495,9 @@ func findingDTOsForOwner(taskID, description string, in []*db.Node, meta map[int
 		d.TaskID = taskID
 		d.TaskDescription = description
 		if m, ok := meta[n.ID]; ok {
+			if m.Archived {
+				continue
+			}
 			d.FindingID = i64s(m.ID)
 			d.Status = m.Status
 			d.TrafficCount = m.TrafficCount

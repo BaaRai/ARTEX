@@ -248,6 +248,9 @@ type FindingFilter struct {
 	// ArchivedOnly flips the archive filter: false (default) shows active rows
 	// only, true shows archived rows only.
 	ArchivedOnly bool
+	// IncludeArchived removes the archive condition, returning both active and
+	// archived rows. Used by whole-table exports (scope=all).
+	IncludeArchived bool
 	// AssetScope is a node key of the asset tree (a:<id> / c:<id> / r:<domain> /
 	// __none__); selecting a node means selecting its whole subtree.
 	// Empty = do not filter by asset.
@@ -284,10 +287,12 @@ const FindingUnassignedTask = "__unassigned__"
 func (f FindingFilter) where() (string, []any) {
 	var conds []string
 	var args []any
-	if f.ArchivedOnly {
-		conds = append(conds, "f.archived_at IS NOT NULL")
-	} else {
-		conds = append(conds, "f.archived_at IS NULL")
+	if !f.IncludeArchived {
+		if f.ArchivedOnly {
+			conds = append(conds, "f.archived_at IS NOT NULL")
+		} else {
+			conds = append(conds, "f.archived_at IS NULL")
+		}
 	}
 	add := func(col, val string) {
 		if val == "" {
@@ -739,9 +744,14 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 		return nil, err
 	}
 	where, args := f.where()
-	and := " WHERE "
-	if where != "" {
-		and = where + " AND "
+	// Filter options cover active and archived live findings so archived-only
+	// tasks and classes stay selectable; the numeric cards stay active-only.
+	optionFilter := f
+	optionFilter.IncludeArchived = true
+	optionWhere, optionArgs := optionFilter.where()
+	optionAnd := " WHERE "
+	if optionWhere != "" {
+		optionAnd = optionWhere + " AND "
 	}
 	const from = ` FROM findings f LEFT JOIN tasks t ON f.task_id = t.id`
 	err = d.QueryRow(`SELECT
@@ -756,7 +766,7 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.Query(`SELECT DISTINCT f.vulnclass`+from+and+`f.vulnclass <> '' ORDER BY f.vulnclass`, args...)
+	rows, err := d.Query(`SELECT DISTINCT f.vulnclass`+from+optionAnd+`f.vulnclass <> '' ORDER BY f.vulnclass`, optionArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -775,9 +785,9 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 	// Task dropdown: tasks that have findings, with description (empty after the
 	// task is deleted; the frontend falls back to the id) and count, the most
 	// recently found first.
-	trows, err := d.Query(`SELECT f.task_id, COALESCE(t.name, ''), COALESCE(t.description, ''), COUNT(*)`+from+and+`f.task_id IS NOT NULL
+	trows, err := d.Query(`SELECT f.task_id, COALESCE(t.name, ''), COALESCE(t.description, ''), COUNT(*)`+from+optionAnd+`f.task_id IS NOT NULL
 		GROUP BY f.task_id, t.name, t.description
-		ORDER BY MAX(f.created_at) DESC`, args...)
+		ORDER BY MAX(f.created_at) DESC`, optionArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -1067,6 +1077,7 @@ func (d *DB) SetFindingVulnClass(id int64, vulnclass string) (int64, error) {
 // this query. The report path uses FindingQualityByNodeID instead.
 type FindingMeta struct {
 	TrafficCount int
+	Archived     bool
 
 	ID       int64
 	Status   string
@@ -1116,7 +1127,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, (archived_at IS NOT NULL)
 		FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
@@ -1127,7 +1138,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 		var nid int64
 		var m FindingMeta
 		var aidsJSON string
-		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount); err != nil {
+		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount, &m.Archived); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &m.AssetIDs)
@@ -1154,7 +1165,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`,
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, (archived_at IS NOT NULL),
 			COALESCE(poe_level,0), COALESCE(verification_status,'unverified'), COALESCE(verification_note,''), COALESCE(counterevidence,''), COALESCE(confidence_rationale,''),
 			evidence_version, report_evidence_version, COALESCE(report,'')
 		FROM findings
@@ -1167,7 +1178,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 		var nid int64
 		var q FindingQuality
 		var aidsJSON string
-		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount,
+		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount, &q.Archived,
 			&q.PoeLevel, &q.VerificationStatus, &q.VerificationNote, &q.Counterevidence, &q.ConfidenceRationale,
 			&q.EvidenceVersion, &q.ReportEvidenceVersion, &q.Report); err != nil {
 			return out, err

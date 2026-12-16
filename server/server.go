@@ -2915,7 +2915,8 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "all":
-		// empty filter = no conditions added.
+		// Export every finding, including archived rows; no archive filter.
+		filter.IncludeArchived = true
 	case "filtered", "":
 		filter = findingFilterFromQuery(q)
 	default:

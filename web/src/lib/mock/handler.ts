@@ -1724,7 +1724,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // ── stats ──
   if (path === "/stats") {
-    return D.stats(task, { tasks: mockTasks, findings: mockFindings, activeTask: mockActiveTask });
+    return D.stats(task, {
+      tasks: mockTasks,
+      findings: mockFindings.filter((f) => !f.archived),
+      activeTask: mockActiveTask,
+    });
   }
 
   // ── assets ──
@@ -1965,10 +1969,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/exploration/frontier") return D.frontier;
   if (path === "/exploration/findings/stats") {
     const activeFindings = mockFindings.filter((f) => !f.archived);
-    const vulnclasses = Array.from(new Set(activeFindings.map((f) => f.vulnclass))).sort();
+    // Filter options include archived findings; the numeric cards stay active-only.
+    const vulnclasses = Array.from(new Set(mockFindings.map((f) => f.vulnclass))).sort();
     // "By task" dropdown: tasks with findings + description + count (mock task ids are strings, used directly as ids).
     const taskMap = new Map<string, { name: string; description: string; count: number }>();
-    for (const f of activeFindings) {
+    for (const f of mockFindings) {
       if (!f.task_id) continue;
       const owner = mockTasks.find((candidate) => candidate.id === f.task_id);
       const cur = taskMap.get(f.task_id) ?? {

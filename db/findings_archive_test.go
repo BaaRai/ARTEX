@@ -21,6 +21,13 @@ func TestFindingFilterArchivedWhere(t *testing.T) {
 	if !strings.Contains(archived, "f.archived_at IS NOT NULL") {
 		t.Fatalf("archived filter where = %q", archived)
 	}
+	all, args := FindingFilter{IncludeArchived: true}.where()
+	if len(args) != 0 {
+		t.Fatalf("all filter unexpected args: %v", args)
+	}
+	if strings.Contains(all, "f.archived_at") {
+		t.Fatalf("all filter where = %q", all)
+	}
 }
 
 func TestFindingArchiveLifecycle(t *testing.T) {

@@ -173,3 +173,12 @@ test("switching to archived findings resets the views; repeated value keeps them
   assert.equal(s.expandedRow.key, null);
   assert.equal(reduce([{ type: "filterChanged", patch: { archived: true } }], s), s);
 });
+
+test("changing the archived view clears the selected rows", () => {
+  const s = reduce([
+    { type: "selectionToggled", ids: ["f1", "f2"], checked: true },
+    { type: "filterChanged", patch: { archived: true } },
+  ]);
+  assert.equal(s.filters.archived, true);
+  assert.equal(s.selection.size, 0);
+});
