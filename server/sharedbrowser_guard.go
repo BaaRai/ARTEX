@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Rhodawk-AI/platform/agent"
+	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Rhodawk-AI/platform/sandbox"
 	"github.com/google/uuid"
 )
 

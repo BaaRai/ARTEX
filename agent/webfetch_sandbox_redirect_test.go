@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Rhodawk-AI/platform/sandbox"
 )
 
 // offlineResolver answers sandbox policy lookups from answers, without the

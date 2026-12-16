@@ -18,7 +18,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Rhodawk-AI/platform/db"
 )
 
 // signJWT and signJWTVersion issue a legacy token: no jti, as releases before

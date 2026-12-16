@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/egress"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/traffic"
+	"github.com/Rhodawk-AI/platform/agent"
+	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Rhodawk-AI/platform/egress"
+	"github.com/Rhodawk-AI/platform/intercept"
+	"github.com/Rhodawk-AI/platform/traffic"
 )
 
 func newNativeReceiptTestServer(t *testing.T) *Server {

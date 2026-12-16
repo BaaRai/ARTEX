@@ -25,20 +25,20 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/archivestore"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/egress"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/llmpolicy"
-	"github.com/Autumn-27/artex/llmpool"
-	"github.com/Autumn-27/artex/llmrec"
-	"github.com/Autumn-27/artex/report"
-	"github.com/Autumn-27/artex/server/perm"
-	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"github.com/Rhodawk-AI/platform/agent"
+	"github.com/Rhodawk-AI/platform/archivestore"
+	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Rhodawk-AI/platform/egress"
+	"github.com/Rhodawk-AI/platform/intercept"
+	"github.com/Rhodawk-AI/platform/llmpolicy"
+	"github.com/Rhodawk-AI/platform/llmpool"
+	"github.com/Rhodawk-AI/platform/llmrec"
+	"github.com/Rhodawk-AI/platform/report"
+	"github.com/Rhodawk-AI/platform/server/perm"
+	"github.com/Rhodawk-AI/platform/traffic"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -885,6 +885,7 @@ func (s *Server) apiRoutes() *apiMux {
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
+	s.handle(mux, "GET /api/version/source", perm.Public, s.versionSource)
 	s.handle(mux, "GET /api/stats", perm.Authenticated, s.stats)
 	s.handle(mux, "GET /api/logs", perm.Authenticated, s.getLogs)
 	s.handle(mux, "GET /api/logs/history", perm.Authenticated, s.getLogsHistory)

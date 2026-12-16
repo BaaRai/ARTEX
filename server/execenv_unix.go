@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Autumn-27/artex/agent"
+	"github.com/Rhodawk-AI/platform/agent"
 )
 
 // Environment of the agent processes. When a process crosses from the server's

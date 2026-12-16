@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/guard"
-	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
+	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Rhodawk-AI/platform/guard"
+	"github.com/Rhodawk-AI/platform/intercept"
 )
 
 // Step 1.9: the WebFetch tool of every agent kind checks each redirect hop

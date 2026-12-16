@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Autumn-27/artex/internal/managementnet"
+	"github.com/Rhodawk-AI/platform/internal/managementnet"
 )
 
 // neverCIDRs are never reachable through a task's proxy, whatever its scope, in

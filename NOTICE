@@ -1,0 +1,32 @@
+ARTEX-RHODAWKAI — Combined Work Notice
+======================================
+
+This project is a combined work of the components listed below. The combined
+work as a whole is licensed under the GNU Affero General Public License
+v3.0 (see the root LICENSE file). The components keep their own licenses as
+described here.
+
+1. ARTEX
+   Repository: https://github.com/BaaRai/ARTEX
+   License: GNU Affero General Public License v3.0
+   Scope: the platform backend, CLI and console this fork builds on. The
+   full AGPL-3.0 license text is in the root LICENSE file.
+
+2. RhodawkAI (rhodawk-bounty-hunter)
+   Repository: https://github.com/Rhodawk-AI/rhodawk-bounty-hunter
+   License: MIT License
+   Full license text: licenses/rhodawk-MIT/LICENSE
+   Copyright (c) 2026 RhodawkAI
+   Copyright (c) 2026 Claude Bug Bounty Hunter Contributors
+   Scope: the network policy proxy (pep/rhodawk) vendored into this
+   repository, including its scope contracts, policy engine, DNS/SOCKS5
+   planes, and hash-chained audit log.
+
+3. Upstream notice carried verbatim from rhodawk-bounty-hunter's NOTICE:
+
+   RhodawkAI Bounty Hunter
+   Copyright (c) 2026 RhodawkAI
+
+   This product includes software developed by the Agentic-Bug-Hunter project
+   (https://github.com/awarexone/Agentic-Bug-Hunter), licensed under the MIT
+   License.

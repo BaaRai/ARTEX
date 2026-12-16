@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/archivestore"
-	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Rhodawk-AI/platform/archivestore"
+	pgdb "github.com/Rhodawk-AI/platform/db"
 )
 
 // An S3-compatible endpoint that answers CreateMultipartUpload with 200 and no

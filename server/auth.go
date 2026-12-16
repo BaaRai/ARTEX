@@ -27,8 +27,8 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/Autumn-27/artex/config"
-	"github.com/Autumn-27/artex/db"
+	"github.com/Rhodawk-AI/platform/config"
+	"github.com/Rhodawk-AI/platform/db"
 )
 
 const (
@@ -777,15 +777,16 @@ func isLoopbackHost(host string) bool {
 
 // requireAuth resolves the request's principal (authenticate) and puts it in
 // the request context for h; without a valid session it answers 401, and 503
-// when the session store cannot be read. /api/auth/*, /api/health and
-// /api/ready are exempt: they get no principal here (requirePerm resolves one
-// for an authenticated route under those paths). The session is only ever
-// the bearer token (extractToken), so a foreign page cannot act with the
-// operator's session through a cookie the browser attaches on its own.
+// when the session store cannot be read. /api/auth/*, /api/health,
+// /api/ready and /api/version/source are exempt: they get no principal here
+// (requirePerm resolves one for an authenticated route under those paths).
+// The session is only ever the bearer token (extractToken), so a foreign page
+// cannot act with the operator's session through a cookie the browser attaches
+// on its own.
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/ready" {
+		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" || p == "/api/ready" || p == "/api/version/source" {
 			h.ServeHTTP(w, r)
 			return
 		}

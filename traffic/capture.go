@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/egress"
+	"github.com/Rhodawk-AI/platform/egress"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	xproxy "golang.org/x/net/proxy"
 )
