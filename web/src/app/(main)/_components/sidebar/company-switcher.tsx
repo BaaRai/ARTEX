@@ -47,7 +47,7 @@ export function CompanySwitcher() {
   React.useEffect(() => {
     void open;
     void companyId;
-    void refetchCompanies({ cancelRefetch: false });
+    void refetchCompanies();
   }, [open, companyId, refetchCompanies]);
 
   const active = companyId === null ? null : (companies.find((c) => c.id === companyId) ?? null);

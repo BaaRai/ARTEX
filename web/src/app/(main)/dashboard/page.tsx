@@ -126,13 +126,15 @@ export default function DashboardPage() {
   const slow = { refetchInterval: 15000, ...POLL };
   const tasks =
     useQuery({ queryKey: queryKeys.tasks(), queryFn: () => api.tasks(), select: (r) => r.tasks, ...fast }).data ?? [];
-  const findings =
-    useQuery({
-      queryKey: queryKeys.findings(undefined, company),
-      queryFn: () => api.findings(undefined, company),
-      placeholderData: keepPreviousData,
-      ...fast,
-    }).data ?? [];
+  const findingsData = useQuery({
+    queryKey: queryKeys.findings(undefined, company),
+    queryFn: () => api.findings(undefined, company),
+    placeholderData: keepPreviousData,
+    ...fast,
+  }).data;
+  const lastFindings = React.useRef(findingsData);
+  if (findingsData) lastFindings.current = findingsData;
+  const findings = findingsData ?? lastFindings.current ?? [];
   const stats = useQuery({ queryKey: queryKeys.stats(), queryFn: () => api.stats(), ...fast }).data ?? null;
   const settings = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, ...fast }).data ?? null;
   const pending =

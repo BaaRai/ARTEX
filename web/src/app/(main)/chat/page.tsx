@@ -383,6 +383,7 @@ function DraftChat({
   }));
   const { agentKey, llmProfileId, input } = state.form;
   const sendFirst = useMutation({
+    gcTime: 0,
     mutationFn: async ({ agentKey, msg }: { agentKey: string; msg: string }) => {
       const c = await api.createConversation(agentKey, "", llmProfileId);
       await api.sendConversationMessage(c.id, msg);
@@ -734,6 +735,7 @@ function ChatView({
   }
 
   const sendMessage = useMutation({
+    gcTime: 0,
     mutationFn: ({ msg, atts }: { msg: string; atts: ChatAttachment[] }) =>
       api.sendConversationMessage(conv.id, msg, atts.length ? atts : undefined),
     // The live loop pulls the persisted human turn immediately. Sharing that
@@ -1165,7 +1167,11 @@ export default function ChatPage() {
     else removeLocalStorageValue(LAST_CONVERSATION_KEY);
   }, [selectedId]);
 
-  const selected = React.useMemo(() => convs.find((c) => c.id === selectedId) ?? null, [convs, selectedId]);
+  const [started, setStarted] = React.useState<Conversation | null>(null);
+  const selected = React.useMemo(() => {
+    const items = conversationsQuery.data ?? (started ? [started] : []);
+    return items.find((c) => c.id === selectedId) ?? null;
+  }, [conversationsQuery.data, started, selectedId]);
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
   const filteredConversations = React.useMemo(
     () => (agentFilter === null ? convs : convs.filter((conversation) => conversation.agent_key === agentFilter)),
@@ -1522,6 +1528,7 @@ export default function ChatPage() {
                   items ? withStartedConversation(items, c) : undefined,
                 );
                 dispatch({ type: "conversationStarted", conversation: c, pending });
+                setStarted(c);
                 setSelectedId(c.id);
                 reloadConvs();
               }}
