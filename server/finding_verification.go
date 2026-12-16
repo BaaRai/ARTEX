@@ -137,21 +137,43 @@ func readBoundResponse(store *evidence.Store, snap db.TrafficEvidenceSnapshot) (
 	return bb, nil
 }
 
-// assessFindingVerification computes the verification state of a finding from
-// its bound traffic and the quotes the agent supplied. poe is the declared POE
-// level (0 when absent). It never returns "verified" unless every rule passes.
-func (s *Server) assessFindingVerification(ctx context.Context, findingID int64, poe int, quotes []string) (status, note string) {
+// assessFindingVerification computes the verification state of a finding. When
+// structured assertions are attached (A1), they are the machine verdict: the
+// agent-declared poe/quotes stay as narrative and are not trusted to promote a
+// finding. When no assertions exist, the legacy S1 quote/POE gate is retained
+// so already-recorded findings keep their meaning after upgrade.
+func (s *Server) assessFindingVerification(ctx context.Context, findingID int64, poe int, quotes []string) (status, note string, effectivePOE int) {
 	finding, err := s.m.pg.GetFinding(findingID)
 	if err != nil {
-		return db.VerificationNotAssessed, "finding read error: " + err.Error()
+		return db.VerificationNotAssessed, "finding read error: " + err.Error(), poe
 	}
 	if finding == nil {
-		return db.VerificationNotAssessed, "finding not found"
+		return db.VerificationNotAssessed, "finding not found", poe
 	}
 	tr, err := s.m.pg.GetFindingTraffic(ctx, findingID)
 	if err != nil {
-		return db.VerificationNotAssessed, "binding read error: " + err.Error()
+		return db.VerificationNotAssessed, "binding read error: " + err.Error(), poe
 	}
+
+	assertions, err := s.m.pg.ListFindingAssertions(ctx, findingID)
+	if err != nil {
+		return db.VerificationNotAssessed, "assertion read error: " + err.Error(), poe
+	}
+	if len(assertions) > 0 {
+		ev, err := s.buildAssertionEvidence(ctx, finding, tr.Bindings)
+		if err != nil {
+			return db.VerificationNotAssessed, "assertion evidence error: " + err.Error(), poe
+		}
+		status, note, derivedPOE, outcomes := evaluateFindingAssertions(assertions, ev)
+		if err := s.m.pg.SetFindingAssertionResults(ctx, findingID, outcomes); err != nil {
+			return db.VerificationNotAssessed, "assertion result write error: " + err.Error(), poe
+		}
+		if status == db.VerificationVerified {
+			return status, note, derivedPOE
+		}
+		return status, note, poe
+	}
+
 	var proofs []db.FindingTrafficBinding
 	for _, b := range tr.Bindings {
 		if b.Role == "proof" || b.Role == "verification" {
@@ -159,20 +181,20 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 	}
 	if len(proofs) == 0 {
-		return db.VerificationUnverified, "no proof traffic bound"
+		return db.VerificationUnverified, "no proof traffic bound", poe
 	}
 	if db.IsCORSFinding(finding.VulnClass) {
 		for _, proof := range proofs {
 			if err := db.ValidateCORSProofHeads(proof.Snapshot.ReqHead, proof.Snapshot.RespHead); err != nil {
-				return db.VerificationUnverified, "CORS proof validation failed: " + err.Error()
+				return db.VerificationUnverified, "CORS proof validation failed: " + err.Error(), poe
 			}
 		}
 	}
 	if poe < verificationMinPOE {
-		return db.VerificationUnverified, fmt.Sprintf("POE L%d below L3", poe)
+		return db.VerificationUnverified, fmt.Sprintf("POE L%d below L3", poe), poe
 	}
 	if len(quotes) == 0 {
-		return db.VerificationUnverified, "no evidence quotes provided"
+		return db.VerificationUnverified, "no evidence quotes provided", poe
 	}
 	var checked []string
 	for _, q := range quotes {
@@ -181,7 +203,7 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 	}
 	if len(checked) == 0 {
-		return db.VerificationUnverified, "evidence quote too short"
+		return db.VerificationUnverified, "evidence quote too short", poe
 	}
 	store := s.evidenceStore()
 	bodies := make([]boundBody, 0, len(proofs))
@@ -189,7 +211,7 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		bb, err := readBoundResponse(store, b.Snapshot)
 		if err != nil {
 			// Fail closed: an unreadable body is never an "unverified" verdict.
-			return db.VerificationNotAssessed, "evidence body unreadable: " + err.Error()
+			return db.VerificationNotAssessed, "evidence body unreadable: " + err.Error(), poe
 		}
 		bodies = append(bodies, bb)
 	}
@@ -200,17 +222,63 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 		for _, bb := range bodies {
 			if bb.nonText {
-				return db.VerificationNotAssessed, "non-text evidence"
+				return db.VerificationNotAssessed, "non-text evidence", poe
 			}
 		}
 		for _, bb := range bodies {
 			if bb.truncated {
-				return db.VerificationNotAssessed, "quote not found within read cap of bound evidence"
+				return db.VerificationNotAssessed, "quote not found within read cap of bound evidence", poe
 			}
 		}
-		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q)
+		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q), poe
 	}
-	return db.VerificationVerified, ""
+	return db.VerificationVerified, "", poe
+}
+
+// recomputeAssertionVerification re-evaluates a finding that has structured
+// assertions. Findings without assertions keep their legacy verdict untouched:
+// a late traffic binding or retest must not silently downgrade an S1 finding
+// whose original evidence quotes are no longer available in the DB.
+func (s *Server) recomputeAssertionVerification(ctx context.Context, findingID int64) error {
+	assertions, err := s.m.pg.ListFindingAssertions(ctx, findingID)
+	if err != nil || len(assertions) == 0 {
+		return err
+	}
+	f, err := s.m.pg.GetFinding(findingID)
+	if err != nil {
+		return err
+	}
+	if f == nil {
+		return db.ErrFindingNotFound
+	}
+	status, note, poe := s.assessFindingVerification(ctx, findingID, f.PoELevel, nil)
+	return s.m.pg.SetFindingVerification(findingID, status, poe, note)
+}
+
+// recomputeAssertionVerificationAfterReplace handles the write path where the
+// assertion spec itself changed. Removing the last assertion must clear a
+// verified verdict: without qualifying assertions there is no machine proof to
+// support it, and the legacy quote gate cannot be resurrected from the original
+// agent report. Passive recomputes (traffic binds, retests) keep the old
+// behaviour so a legacy finding is not downgraded just because its quotes are
+// no longer available in the database.
+func (s *Server) recomputeAssertionVerificationAfterReplace(ctx context.Context, findingID int64) error {
+	assertions, err := s.m.pg.ListFindingAssertions(ctx, findingID)
+	if err != nil {
+		return err
+	}
+	if len(assertions) > 0 {
+		return s.recomputeAssertionVerification(ctx, findingID)
+	}
+	f, err := s.m.pg.GetFinding(findingID)
+	if err != nil {
+		return err
+	}
+	if f == nil {
+		return db.ErrFindingNotFound
+	}
+	return s.m.pg.SetFindingVerification(findingID, db.VerificationUnverified, f.PoELevel,
+		"assertion spec removed; verification must be re-established")
 }
 
 func quoteInBodies(nq string, bodies []boundBody) bool {

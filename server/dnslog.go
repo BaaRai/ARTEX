@@ -20,6 +20,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	actool "github.com/Autumn-27/norma/tool"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -673,6 +674,13 @@ func (s *Server) dnslogTool() actool.CoreTool {
 		case "poll":
 			var events []json.RawMessage
 			events, err = s.dnslogService.Poll(ctx, owner, req.ID, cfg)
+			if err == nil {
+				// Persist receipts before summarizing so later A1 verification runs
+				// can check dnslog_hit assertions without another provider call.
+				if saveErr := s.m.pg.RecordDNSLogHits(ctx, owner, req.ID, events); saveErr != nil {
+					log.Printf("[dnslog] persist receipts for %s: %v", req.ID, saveErr)
+				}
+			}
 			result = dnslogPollSummary(events)
 		case "close":
 			err = s.dnslogService.Close(ctx, owner, req.ID, cfg)

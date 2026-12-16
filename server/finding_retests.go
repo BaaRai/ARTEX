@@ -260,10 +260,14 @@ func (s *Server) seedFindingRetester() error {
 	return tx.Commit()
 }
 
-func (s *Server) finishRetest(id int64, status, reason string) {
+func (s *Server) finishRetest(id, findingID int64, status, reason string) {
 	if err := s.m.pg.FinishFindingRetest(id, status, reason); err != nil {
 		// Surface failure to the conversation runner rather than inventing a result.
 		log.Printf("[retest %d] finish: %v", id, err)
+		return
+	}
+	if err := s.recomputeAssertionVerification(context.Background(), findingID); err != nil {
+		log.Printf("[retest %d] verification recompute: %v", id, err)
 	}
 }
 

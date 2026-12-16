@@ -12,9 +12,6 @@ import (
 
 const FindingRetestAgentKey = "retester"
 
-// retestNoteSummaryRunes caps the retest summary copied into verification_note.
-const retestNoteSummaryRunes = 200
-
 // truncateRunes returns s trimmed to at most n runes, with an ellipsis when cut.
 func truncateRunes(s string, n int) string {
 	s = strings.TrimSpace(s)
@@ -241,29 +238,22 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 	if err != nil {
 		return err
 	}
-	var finalStatus, verdict, summary string
+	var finalStatus, verdict string
 	err = tx.QueryRow(`UPDATE finding_retests SET
 	status=CASE WHEN $2='completed' AND verdict='' THEN 'failed' ELSE $2 END,
 	error=CASE WHEN $2='completed' AND verdict='' THEN 'Agent did not save the retest conclusion; please review the conversation and retest again' ELSE $3 END,
-	finished_at=now() WHERE id=$1 AND status IN ('pending','running') RETURNING status,verdict,summary`, id, status, reason).Scan(&finalStatus, &verdict, &summary)
+	finished_at=now() WHERE id=$1 AND status IN ('pending','running') RETURNING status,verdict`, id, status, reason).Scan(&finalStatus, &verdict)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // A replay must not overwrite a later manual triage decision.
 	}
 	if err != nil {
 		return err
 	}
-	// A completed reproduced/fixed retest is an independent proof: it upgrades the
-	// machine verification state, but only from unverified / not_assessed / blocked.
-	// A verified finding keeps its POE level and note. An inconclusive, failed or
-	// stopped retest never downgrades anything; its verdict stays in finding_retests.
-	// The human disposition (status) is not touched here.
-	if finalStatus == "completed" && (verdict == "reproduced" || verdict == "fixed") {
-		note := fmt.Sprintf("retest #%d: %s — %s", id, verdict, truncateRunes(summary, retestNoteSummaryRunes))
-		if _, err := tx.Exec(`UPDATE findings SET verification_status='verified', verification_note=$2
-			WHERE id=$1 AND verification_status IN ('unverified','not_assessed','blocked')`, findingID, note); err != nil {
-			return err
-		}
-	}
+	// A retest conclusion is evidence for the operator, not a machine proof by
+	// itself. Verification is recomputed by the server from bound assertions
+	// after the retest finishes; this layer deliberately no longer promotes a
+	// finding to verified just because the retest agent said "reproduced".
+	// "fixed" still moves the human disposition via SetFindingStatusTx below.
 	if finalStatus == "completed" && verdict == "fixed" {
 		// Go through the notifying version, sharing the same semantics as a
 		// manual status change on the details page.

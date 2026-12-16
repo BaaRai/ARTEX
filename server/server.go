@@ -2922,6 +2922,20 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Recompute assertion verdicts at export time so a report can never carry a
+	// stale machine verdict after a binding or assertion-spec change.
+	for _, f := range fs {
+		if err := s.recomputeAssertionVerification(r.Context(), f.ID); err != nil {
+			writeErr(w, 500, fmt.Sprintf("finding %d verification recompute: %v", f.ID, err))
+			return
+		}
+	}
+	fs, err = s.m.pg.ListFindingsForExport(filter, ids)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+
 	stage, err := os.MkdirTemp("", "artex-finding-export-")
 	if err != nil {
 		writeErr(w, 500, err.Error())
