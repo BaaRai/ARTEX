@@ -83,7 +83,7 @@ jobs:
     runs-on: ubuntu-latest
     services: &go-services
       postgres:
-        image: postgres:16-alpine
+        image: public.ecr.aws/docker/library/postgres:16-alpine
         env:
           POSTGRES_USER: artex
           POSTGRES_PASSWORD: testpass
