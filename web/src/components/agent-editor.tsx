@@ -126,6 +126,8 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
   const captureOn = !!settings?.traffic_capture;
   const webSearchGlobalOn = !!settings?.web_search_enabled;
 
+  const [acceptedPolicy, setAcceptedPolicy] = React.useState<TriggerPolicy | null>(null);
+  if (acceptedPolicy && agentFresh) setAcceptedPolicy(null);
   const formKey = ["agentForm", agentKey];
   const formWrite = useMutation({ mutationKey: formKey, mutationFn: (run: () => Promise<void>) => run() });
   const writing = useIsMutating({ mutationKey: formKey, exact: true }) > 0;
@@ -234,7 +236,9 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
     }
   }
   const visibilityKey = ["agentVisibility", agentKey];
-  const visibilityToggles = usePendingVariables<VisibilityToggle>(visibilityKey);
+  const visibilityToggles = usePendingVariables<VisibilityToggle & { agentId: string }>(visibilityKey).filter(
+    (v) => v.agentId === detail?.agent.id,
+  );
   const isVisible = (kind: VisibilityToggle["kind"], id: string | number) =>
     visibilityToggles.filter((v) => v.kind === kind && v.id === id).at(-1)?.on ??
     (agentQuery.data?.visibility[kind] as (string | number)[] | null | undefined)?.includes(id) ??
@@ -246,9 +250,9 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
       kind === "mcp"
         ? api.toggleVisibility(agentId, "mcp", Number(id), on)
         : api.toggleSkillVisibility(agentId, String(id), on),
-    onSuccess: async (_, { kind, id, name, on }) => {
+    onSuccess: async (_, { agentId, kind, id, name, on }) => {
       await writeQueryData<AgentDetail>(queryClient, queryKeys.getAgent(agentKey), (d) => {
-        if (!d) return d;
+        if (d?.agent.id !== agentId) return d;
         const { mcp: mcpIds, skill: skillNames } = d.visibility;
         // biome-ignore-start lint/suspicious/noUnnecessaryConditions: the backend may send null for nil slices despite the type.
         const visibility =
@@ -268,10 +272,8 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
         );
       onSaved?.(); // refresh the list so the card's MCP/Skill counts stay in sync
     },
-    onError: (e) => {
-      toast.error(t("Save failed: {error}", { error: e.message }));
-      void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) });
-    },
+    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
+    onSettled: () => void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) }),
   });
   function toggleVisibility(kind: VisibilityToggle["kind"], id: string | number, name: string) {
     if (agentFresh && detail)
@@ -930,7 +932,8 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
           <AgentTriggersTab
             agentKey={agentKey}
             agent={detail.agent}
-            agentReadAt={agentQuery.dataUpdatedAt}
+            acceptedPolicy={acceptedPolicy}
+            onPolicyUnconfirmed={(patch) => setAcceptedPolicy((cur) => ({ ...cur, ...patch }))}
             agentReady={agentFresh}
           />
         </TabsContent>
@@ -999,12 +1002,14 @@ function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
 function AgentTriggersTab({
   agentKey,
   agent,
-  agentReadAt,
+  acceptedPolicy,
+  onPolicyUnconfirmed,
   agentReady,
 }: {
   agentKey: string;
   agent: Agent;
-  agentReadAt: number;
+  acceptedPolicy: TriggerPolicy | null;
+  onPolicyUnconfirmed: (patch: TriggerPolicy) => void;
   agentReady: boolean;
 }) {
   const [state, dispatch] = React.useReducer(agentTriggersTabReducer, initialAgentTriggersTabState);
@@ -1020,11 +1025,9 @@ function AgentTriggersTab({
   const tools = toolsQuery.data ?? [];
   // post-trigger handling policy (per agent), saved on change.
   const policyKey = ["agentTriggerPolicy", agentKey];
-  const [accepted, setAccepted] = React.useState<{ patch: TriggerPolicy; at: number }>({ patch: {}, at: 0 });
-  const unconfirmed = accepted.at > agentReadAt ? accepted.patch : {};
   const policy = usePendingVariables<TriggerPolicy>(policyKey).reduce<Agent>((cur, patch) => ({ ...cur, ...patch }), {
     ...agent,
-    ...unconfirmed,
+    ...acceptedPolicy,
   });
   const runMode = policy.trigger_run_mode ?? "serial";
   const mergeMode = policy.trigger_merge_mode ?? "all";
@@ -1046,13 +1049,19 @@ function AgentTriggersTab({
     taskCreateMsg,
     toolNames,
   } = form;
+  const readAgent = async () => {
+    await refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) });
+    return queryClient.getQueryState(queryKeys.getAgent(agentKey))?.status === "error";
+  };
   const savePolicy = useMutation({
     mutationKey: policyKey,
     scope: { id: `agent-trigger-policy-${agentKey}` },
     mutationFn: (patch: TriggerPolicy) => api.saveAgentConfig(agentKey, patch),
-    onSuccess: (_, patch) => setAccepted({ patch: { ...unconfirmed, ...patch }, at: Date.now() }),
-    onError: (e) => toast.error(t("Failed to save policy: {error}", { error: e.message })),
-    onSettled: () => refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) }),
+    onSuccess: (_, patch) => readAgent().then((failed) => failed && onPolicyUnconfirmed(patch)),
+    onError: (e) => {
+      toast.error(t("Failed to save policy: {error}", { error: e.message }));
+      return readAgent();
+    },
   });
 
   const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.agentTriggers(agentKey) });
