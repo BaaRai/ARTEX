@@ -26,3 +26,12 @@ test("an absent or blank report stays empty even when traffic is linked", () => 
     assert.equal(findingReportMarkdown({ report, traffic_count: 1 }), "");
   }
 });
+
+test("the stale-evidence notice leads copied and displayed reports without changing the author's Markdown", () => {
+  const stale = findingReportMarkdown({ report, report_stale: true, traffic_count: 2 });
+  assert.match(stale, /^> Traffic evidence has changed/);
+  assert.match(stale, /Traffic evidence: 2/);
+  assert.ok(stale.endsWith(report));
+  assert.doesNotMatch(findingReportMarkdown({ report }), /pending an update/);
+  assert.equal(findingReportMarkdown({ report: " ", report_stale: true }), "");
+});
