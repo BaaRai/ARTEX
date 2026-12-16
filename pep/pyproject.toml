@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rhodawk-pep"
+version = "2.3.4"
+description = "RhodawkAI 3-plane policy enforcement proxy (PEP) vendored into ARTEX-RHODAWKAI"
+requires-python = ">=3.10"
+# Runtime dependencies of the vendored proxy slice ONLY — the wider
+# rhodawk-bounty-hunter dependency set (agent/CLI/scanner stack) is
+# deliberately NOT pulled in: pep/ vendors the minimal PEP surface.
+dependencies = [
+    "requests>=2.34.2",
+    "mitmproxy>=10.0.0",
+    "dnspython>=2.6.0",
+]
+license = { text = "AGPL-3.0" }
+# NOTE: only the four vendored subpackages are packaged. rhodawk._compat and
+# rhodawk.tools.credentials are intentionally absent — proxy modules carry
+# guarded ImportError fallbacks for exactly this reduced layout (see
+# pep/rhodawk/proxy/config.py, pep/rhodawk/proxy/addon.py).
+
+[tool.setuptools]
+packages = ["rhodawk", "rhodawk.contracts", "rhodawk.tools", "rhodawk.proxy"]
