@@ -6,7 +6,7 @@ import (
 )
 
 // scanCommand reads the targets a command line declares. A simple curl or wget
-// command skips request body data and non-routing header values: those words
+// command skips the values of options that carry request body data: those words
 // are sent to the target and do not name a connection. Any other command line,
 // and every word not proven to be such a value, keeps the conservative
 // command-string scan.
@@ -22,14 +22,12 @@ func (l *targetList) scanCommand(command string) {
 // in the scanned text: a header, proxy, URL option and similar value can name
 // an address the call reaches. Data values are blanked.
 type commandOptionSet struct {
-	shortFlags  map[byte]bool
-	shortArgs   map[byte]bool
-	shortData   map[byte]bool
-	shortHeader byte
-	shortRefer  byte
-	longFlags   map[string]bool
-	longArgs    map[string]bool
-	longData    map[string]bool
+	shortFlags map[byte]bool
+	shortArgs  map[byte]bool
+	shortData  map[byte]bool
+	longFlags  map[string]bool
+	longArgs   map[string]bool
+	longData   map[string]bool
 }
 
 func byteSet(chars string) map[byte]bool {
@@ -56,10 +54,8 @@ var curlOptions = commandOptionSet{
 	// Short options that take no value. Clusters are read left to right.
 	shortFlags: byteSet("0 1 2 3 4 6 # a B f g G i I j J k l L n N O p q s S v V Z"),
 	// Short options whose value is not request body data.
-	shortArgs:   byteSet("A b c C D E K m o P Q r t T u U w x X y Y z"),
-	shortHeader: 'H',
-	shortRefer:  'e',
-	shortData:   byteSet("d F"),
+	shortArgs: byteSet("A b c C D e E H K m o P Q r t T u U w x X y Y z"),
+	shortData: byteSet("d F"),
 	longFlags: nameSet("silent show-error location insecure include head verbose fail fail-with-body " +
 		"globoff compressed http1.0 http1.1 http2 http2-prior-knowledge http3 http3-only " +
 		"ipv4 ipv6 no-buffer remote-name remote-header-name remote-name-all create-dirs path-as-is " +
@@ -132,33 +128,11 @@ func (l *targetList) scanCurlOrWget(command string) bool {
 	}
 	skipData := false   // next word is the value of a data option: blank it
 	consumeArg := false // next word is the value of a non-data option: scan it
-	headerArg := false
-	refererArg := false
 	optionsDone := false
 	for _, w := range words[1:] {
 		if skipData {
 			blank(w)
 			skipData = false
-			continue
-		}
-		if headerArg {
-			if !w.Literal {
-				return false
-			}
-			if nonRoutingHeaderValue(w.Value) {
-				blank(w)
-			}
-			headerArg = false
-			continue
-		}
-		if refererArg {
-			if !w.Literal {
-				return false
-			}
-			if !strings.ContainsAny(w.Value, "\r\n") {
-				blank(w)
-			}
-			refererArg = false
 			continue
 		}
 		if consumeArg {
@@ -182,24 +156,8 @@ func (l *targetList) scanCurlOrWget(command string) bool {
 			continue
 		}
 		if strings.HasPrefix(w.Value, "--") {
-			name, value, hasValue := strings.Cut(w.Value[2:], "=")
+			name, _, hasValue := strings.Cut(w.Value[2:], "=")
 			switch {
-			case name == "header":
-				if hasValue {
-					if nonRoutingHeaderValue(value) {
-						blank(w)
-					}
-				} else {
-					headerArg = true
-				}
-			case name == "referer":
-				if hasValue {
-					if !strings.ContainsAny(value, "\r\n") {
-						blank(w)
-					}
-				} else {
-					refererArg = true
-				}
 			case opts.longData[name]:
 				blank(w)
 				if !hasValue {
@@ -227,24 +185,6 @@ func (l *targetList) scanCurlOrWget(command string) bool {
 		for i := 0; i < len(cluster); i++ {
 			c := cluster[i]
 			switch {
-			case opts.shortHeader != 0 && c == opts.shortHeader:
-				if i < len(cluster)-1 {
-					if nonRoutingHeaderValue(cluster[i+1:]) {
-						blank(w)
-					}
-				} else {
-					headerArg = true
-				}
-				i = len(cluster)
-			case opts.shortRefer != 0 && c == opts.shortRefer:
-				if i < len(cluster)-1 {
-					if !strings.ContainsAny(cluster[i+1:], "\r\n") {
-						blank(w)
-					}
-				} else {
-					refererArg = true
-				}
-				i = len(cluster)
 			case opts.shortData[c]:
 				blank(w)
 				if i == len(cluster)-1 {
@@ -263,7 +203,7 @@ func (l *targetList) scanCurlOrWget(command string) bool {
 			}
 		}
 	}
-	if skipData || consumeArg || headerArg || refererArg {
+	if skipData || consumeArg {
 		// An option is missing its required value; let the raw scan handle it.
 		return false
 	}
