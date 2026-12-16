@@ -3002,4 +3002,7 @@
   "View the full value in Raw.": "Lihat nilai lengkap dalam tampilan mentah.",
   "PoE L{level}": "PoE L{level}",
   "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.": "Browser bersama ini berjalan dalam mode headless. Login interaktif yang memerlukan browser nyata (MFA, SSO, WebAuthn, pemeriksaan anti-otomatisasi) dapat gagal. Mulai ARTEX dengan -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) dan server DISPLAY/X untuk memakai mode headed."
+  "Refresh failed. Showing the previous report.": "Gagal memuat ulang. Laporan sebelumnya tetap ditampilkan.",
+  "Removes the reasoning_content field from assistant messages replayed in chat history (openai format). Enable it for gateways that reject the field on input with 422 extra_forbidden (Mistral, including behind a proxy under a different host); leave it off for DeepSeek-style endpoints, which require the field echoed back verbatim.": "Menghapus kolom reasoning_content dari pesan assistant yang diputar ulang dalam riwayat chat (format openai). Aktifkan untuk gateway yang menolak kolom ini pada input dengan 422 extra_forbidden (Mistral, termasuk di balik proxy dengan host lain); biarkan nonaktif untuk endpoint bergaya DeepSeek, yang mengharuskan kolom dikirim kembali apa adanya.",
+  "Strip reasoning on output · reasoning_content": "Hapus reasoning dari output · reasoning_content"
 }
