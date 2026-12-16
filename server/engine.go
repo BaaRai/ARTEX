@@ -174,6 +174,7 @@ type Engine struct {
 	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
 
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md):
+	timeoutMu    sync.Map // taskID -> *sync.Mutex, serializes settle entry with timeout mutations and deadline cache updates
 	settling     sync.Map // taskID -> bool, the task has entered the settlement sequence (stop dispatching/claiming intents)
 	deadline     sync.Map // taskID -> int64 unix, absolute deadline (stamped on first run; 0/missing = no limit)
 	stamped      sync.Map // taskID -> bool, whether first_run_at has been stamped (once per process)
@@ -474,6 +475,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.inflight.Delete(taskID)
 	e.coordStarted.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.timeoutMu.Delete(taskID)
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)
 	e.deleteMu.Unlock()
@@ -1255,8 +1257,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// they do not accumulate and let the heartbeat supervise; the next edge
 		// after a goal opens or closes, or once the frontier drains and all
 		// workers are idle, plans for real.
-		if src == "edge" && t.PlanQuietMode && e.quietSkipEdge(t) {
-			t.drainTriggers()
+		if src == "edge" && t.PlanQuietMode && e.quietSkipEdge(t) && t.drainTriggersIfNoOOB() {
 			log.Printf("[planner] task %s quiet: work in flight, goals unchanged, edge round skipped", t.ID)
 			return
 		}
@@ -1604,6 +1605,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	label := fmt.Sprintf("%s · #%d", name, iid)
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	workCtx = intercept.WithTargetScope(workCtx, t.targetScope(intercept.DefaultTargetWaitBound))
+	workCtx = e.m.withJepaAdvisor(workCtx, t.ID)
 	workCtx = e.withTaskSandbox(workCtx, t.ID)
 	if sg := e.statefulGuardForTask(); sg != nil {
 		workCtx = intercept.WithStatefulGuard(workCtx, sg)
@@ -1620,7 +1622,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 				t.Notify()
 			})
 		})
-		if capDur := agent.SeedIntentBudget(t.TimeoutSeconds, worker.RunTimeout()); capDur > 0 {
+		if capDur := agent.SeedIntentBudget(t.lifecycleSnapshot().TimeoutSeconds, worker.RunTimeout()); capDur > 0 {
 			workCtx = agent.WithSeedBudgetCap(workCtx, capDur)
 		}
 	}

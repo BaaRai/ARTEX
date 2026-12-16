@@ -154,6 +154,28 @@ test("French browser tags, fallback languages and blocked storage", () => {
   assert.equal(load({ languages: [], language: "fr-FR" }).api.locale, "en");
 });
 
+test("saved Spanish preference wins and sets the document and Intl locale", () => {
+  const { api, document } = load({ saved: "es", languages: ["tr-TR"] });
+  assert.equal(api.locale, "es");
+  assert.equal(api.intlLocale, "es-ES");
+  assert.equal(document.documentElement.lang, "es");
+  assert.equal(api.t("Language"), "Idioma");
+  assert.equal(api.t("{count} tasks", { count: 3 }), "3 tareas");
+  assert.equal(api.t("Task #{id}", { id: 7 }), "Tarea #7");
+  assert.equal(api.t("constructor"), "constructor");
+  assert.equal(api.t("__proto__"), "__proto__");
+});
+
+test("Spanish browser tags, fallback languages and blocked storage", () => {
+  for (const tag of ["es", "es-ES", "es-AR", "es-MX", "es-419", "ES-co"]) {
+    assert.equal(load({ languages: [tag] }).api.locale, "es");
+  }
+  assert.equal(load({ saved: "invalid", languages: ["de-DE", "es-AR"] }).api.locale, "es");
+  assert.equal(load({ blocked: true, languages: ["es-MX"] }).api.locale, "es");
+  assert.equal(load({ languages: null, language: "es-ES" }).api.locale, "es");
+  assert.equal(load({ languages: [], language: "es-ES" }).api.locale, "en");
+});
+
 test("existing English and Turkish preferences and formatting are preserved", () => {
   const english = load({ saved: "en", languages: ["zh-CN"] }).api;
   const turkish = load({ saved: "tr", languages: ["zh-CN"] }).api;
@@ -163,6 +185,13 @@ test("existing English and Turkish preferences and formatting are preserved", ()
   assert.equal(turkish.intlLocale, "tr-TR");
   assert.equal(turkish.t("Language"), "Dil");
   assert.equal(load({ languages: ["tr-TR"] }).api.locale, "tr");
+});
+
+test("switching to Spanish persists the locale and reloads once", () => {
+  const state = load();
+  state.api.setLocale("es");
+  assert.deepEqual(state.writes, [["artex.locale", "es"]]);
+  assert.equal(state.reloads(), 1);
 });
 
 test("switching persists the existing storage key and reloads once", () => {

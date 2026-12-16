@@ -53,6 +53,17 @@ type AppInfo struct {
 	UsesCleartext      *bool  `json:"uses_cleartext_traffic,omitempty"`
 	TestOnly           *bool  `json:"test_only,omitempty"`
 	NetworkSecurityRef string `json:"network_security_config_ref,omitempty"`
+
+	// Identity, task and backup attributes. TaskAffinity is set, possibly to an
+	// empty string, only when the manifest declares it. FullBackupContent and
+	// DataExtractionRules hold the raw attribute: a boolean, or a resource
+	// reference this package does not resolve.
+	SharedUserID        string  `json:"shared_user_id,omitempty"`
+	TaskAffinity        *string `json:"task_affinity,omitempty"`
+	FullBackupContent   string  `json:"full_backup_content,omitempty"`
+	DataExtractionRules string  `json:"data_extraction_rules,omitempty"`
+	FullBackupOnly      *bool   `json:"full_backup_only,omitempty"`
+	BackupAgent         string  `json:"backup_agent,omitempty"`
 }
 
 // DataSpec is one <data> element of an intent filter.
@@ -71,6 +82,12 @@ type IntentFilter struct {
 	Actions    []string   `json:"actions,omitempty"`
 	Categories []string   `json:"categories,omitempty"`
 	Data       []DataSpec `json:"data,omitempty"`
+
+	// AutoVerify is the filter's request for App Link verification. WebLink is
+	// true for a VIEW and BROWSABLE filter on http or https: such a filter is a
+	// verified App Link only when AutoVerify is true.
+	AutoVerify *bool `json:"auto_verify,omitempty"`
+	WebLink    bool  `json:"web_link,omitempty"`
 }
 
 // Component is an exported or internal Android component declared in the
@@ -88,6 +105,16 @@ type Component struct {
 	WritePermission   string         `json:"write_permission,omitempty"`
 	Authorities       []string       `json:"authorities,omitempty"`
 	IntentFilters     []IntentFilter `json:"intent_filters,omitempty"`
+
+	// Task attributes of activities, URI grant settings of providers, and the
+	// relevant meta-data of the component.
+	TaskAffinity        *string          `json:"task_affinity,omitempty"`
+	LaunchMode          string           `json:"launch_mode,omitempty"`
+	GrantURIPermissions *bool            `json:"grant_uri_permissions,omitempty"`
+	URIGrantPaths       []PathSpec       `json:"uri_grant_paths,omitempty"`
+	PathPermissions     []PathPermission `json:"path_permissions,omitempty"`
+	MetaData            []MetaData       `json:"meta_data,omitempty"`
+	FactsTruncated      bool             `json:"facts_truncated,omitempty"`
 }
 
 // DomainConfig is one <domain-config> in a network security configuration.
@@ -136,12 +163,21 @@ type Surface struct {
 	App             AppInfo                 `json:"app"`
 	Permissions     []string                `json:"permissions"`
 	Components      []Component             `json:"components"`
+	CustomPerms     []CustomPermission      `json:"custom_permissions,omitempty"`
+	ProviderPaths   []ProviderPathsFile     `json:"provider_paths,omitempty"`
+	BackupRules     []BackupRulesFile       `json:"backup_rules,omitempty"`
+	MetaData        []MetaData              `json:"meta_data,omitempty"`
+	Signing         *SigningInfo            `json:"signing,omitempty"`
+	Frameworks      []Framework             `json:"frameworks,omitempty"`
+	Splits          *SplitSet               `json:"splits,omitempty"`
+	Truncated       []string                `json:"truncated,omitempty"`
 	NetworkSecurity []NetworkSecurityConfig `json:"network_security_config,omitempty"`
 	URLs            []string                `json:"urls"`
 	Hosts           []HostRef               `json:"hosts"`
 	Secrets         []SecretRef             `json:"secrets"`
 	NativeLibs      []FileRef               `json:"native_libs"`
 	Assets          []string                `json:"assets,omitempty"`
+	CodeAnchors     *CodeAnchors            `json:"code_anchors,omitempty"`
 }
 
 var (
@@ -162,8 +198,15 @@ var (
 
 // ParseAPK reads the APK at apkPath and returns its static surface. It only
 // reads the file and opens its zip directory; it never runs code from it and
-// makes no network calls.
+// makes no network calls. An archive of split APKs (no manifest of its own,
+// .apk entries inside) is read member by member and merged into one surface.
 func ParseAPK(apkPath string) (*Surface, error) {
+	return parseAPKFile(apkPath, true)
+}
+
+// parseAPKFile is ParseAPK with the split archive handling made optional, so a
+// member of an archive is never searched for archives of its own.
+func parseAPKFile(apkPath string, allowArchive bool) (*Surface, error) {
 	stat, err := os.Stat(apkPath)
 	if err != nil {
 		return nil, fmt.Errorf("stat apk: %w", err)
@@ -179,11 +222,18 @@ func ParseAPK(apkPath string) (*Surface, error) {
 	defer zr.Close()
 
 	files := make(map[string]*zip.File, len(zr.File))
+	duplicateDex := map[string]int{}
 	for _, zf := range zr.File {
+		if _, seen := files[zf.Name]; seen && isDexName(zf.Name) {
+			duplicateDex[zf.Name]++
+		}
 		files[zf.Name] = zf
 	}
 	manifestFile, ok := files["AndroidManifest.xml"]
 	if !ok {
+		if members := nestedAPKNames(files); allowArchive && len(members) > 0 {
+			return parseSplitArchive(apkPath, stat.Size(), sum, files, members)
+		}
 		return nil, fmt.Errorf("apk has no AndroidManifest.xml")
 	}
 	manifestData, err := readZipFile(manifestFile, maxManifestBytes)
@@ -209,6 +259,19 @@ func ParseAPK(apkPath string) (*Surface, error) {
 		NativeLibs:  []FileRef{},
 	}
 	s.applyManifest(root)
+	anchors := newCodeAnchorScan()
+	if len(duplicateDex) > 0 {
+		names := make([]string, 0, len(duplicateDex))
+		for name := range duplicateDex {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			for i := 0; i < duplicateDex[name]; i++ {
+				anchors.skip(name, "duplicate entry in the archive; only the last entry is scanned")
+			}
+		}
+	}
 
 	var assetNames []string
 	hostSources := map[string]map[string]struct{}{}
@@ -249,6 +312,8 @@ func ParseAPK(apkPath string) (*Surface, error) {
 		fileNames = append(fileNames, name)
 	}
 	sort.Strings(fileNames)
+	s.Signing = inspectSigning(apkPath, files)
+	s.Frameworks = detectFrameworks(files, fileNames)
 
 	var totalAssetScanBytes int64
 	for _, name := range fileNames {
@@ -265,13 +330,28 @@ func ParseAPK(apkPath string) (*Surface, error) {
 				for _, dc := range nsc.Domains {
 					noteHost(dc.Domain, name)
 				}
+			} else {
+				s.applyResourceXML(name, data)
 			}
 		case isDexName(name):
-			data, err := readZipFile(zf, maxDexBytes)
+			over := zf.UncompressedSize64 > uint64(maxDexBytes)
+			data, err := readZipFile(zf, maxDexBytes+1)
+			if over || int64(len(data)) > maxDexBytes {
+				if int64(len(data)) > maxDexBytes {
+					data = data[:maxDexBytes]
+				}
+				if len(data) > 0 {
+					scanText(data, name, noteURL, secretSets, secretPreviews)
+				}
+				anchors.overLimit(name)
+				continue
+			}
 			if err != nil {
+				anchors.unreadable(name)
 				continue
 			}
 			scanText(data, name, noteURL, secretSets, secretPreviews)
+			anchors.scan(name, data)
 		case name == "resources.arsc":
 			data, err := readZipFile(zf, maxArscBytes)
 			if err != nil {
@@ -307,6 +387,7 @@ func ParseAPK(apkPath string) (*Surface, error) {
 		}
 	}
 
+	s.sortStaticFacts()
 	sort.Strings(s.Permissions)
 	sort.Slice(s.Components, func(i, j int) bool {
 		if s.Components[i].Type != s.Components[j].Type {
@@ -319,6 +400,7 @@ func ParseAPK(apkPath string) (*Surface, error) {
 	sort.Strings(assetNames)
 	if len(assetNames) > maxAssetsListed {
 		assetNames = assetNames[:maxAssetsListed]
+		s.noteTruncated("assets")
 	}
 	s.Assets = assetNames
 
@@ -328,6 +410,7 @@ func ParseAPK(apkPath string) (*Surface, error) {
 	sort.Strings(s.URLs)
 	if len(s.URLs) > maxScanEntry {
 		s.URLs = s.URLs[:maxScanEntry]
+		s.noteTruncated("urls")
 	}
 	for host, srcs := range hostSources {
 		s.Hosts = append(s.Hosts, HostRef{
@@ -353,6 +436,7 @@ func ParseAPK(apkPath string) (*Surface, error) {
 		}
 		return s.Secrets[i].SHA256 < s.Secrets[j].SHA256
 	})
+	s.CodeAnchors = anchors.result()
 	return s, nil
 }
 
@@ -361,7 +445,9 @@ func (s *Surface) applyManifest(root *xmlNode) {
 	app.Package = attrString(root, "package")
 	app.VersionCode = attrString(root, "versionCode")
 	app.VersionName = attrString(root, "versionName")
+	s.applyManifestFacts(root)
 	perms := map[string]struct{}{}
+	metaBudget := newMetaDataBudget()
 	for _, kid := range root.Kids {
 		switch strings.ToLower(kid.Tag) {
 		case "uses-sdk":
@@ -372,7 +458,7 @@ func (s *Surface) applyManifest(root *xmlNode) {
 				perms[name] = struct{}{}
 			}
 		case "application":
-			s.applyApplication(kid)
+			s.applyApplication(kid, metaBudget)
 		}
 	}
 	for name := range perms {
@@ -380,7 +466,7 @@ func (s *Surface) applyManifest(root *xmlNode) {
 	}
 }
 
-func (s *Surface) applyApplication(appNode *xmlNode) {
+func (s *Surface) applyApplication(appNode *xmlNode, metaBudget *metaDataBudget) {
 	app := &s.App
 	app.Label = attrString(appNode, "label")
 	app.Debuggable = attrBool(appNode, "debuggable")
@@ -388,11 +474,17 @@ func (s *Surface) applyApplication(appNode *xmlNode) {
 	app.UsesCleartext = attrBool(appNode, "usesCleartextTraffic")
 	app.TestOnly = attrBool(appNode, "testOnly")
 	app.NetworkSecurityRef = attrString(appNode, "networkSecurityConfig")
+	s.applyApplicationFacts(appNode, metaBudget)
+	var budget componentBudget
 	for _, kid := range appNode.Kids {
 		tag := strings.ToLower(kid.Tag)
 		switch tag {
 		case "activity", "activity-alias", "service", "receiver", "provider":
-			s.Components = append(s.Components, buildComponent(tag, kid, app.Package))
+			c := buildComponent(tag, kid, app.Package)
+			if applyComponentFacts(&c, tag, kid, &budget, metaBudget) {
+				s.noteTruncated("component_facts")
+			}
+			s.Components = append(s.Components, c)
 		}
 	}
 }
@@ -456,6 +548,7 @@ func buildIntentFilter(node *xmlNode) IntentFilter {
 			}
 		}
 	}
+	applyIntentFilterFacts(&f, node)
 	return f
 }
 
@@ -611,6 +704,12 @@ var thirdPartySDKSuffixes = []string{
 	"schemas.android.com",
 	"w3.org",
 	"xmlpull.org",
+}
+
+// IsThirdPartySDKHost reports whether host belongs to a known third-party SDK
+// or telemetry domain that should be kept as intel rather than an owned asset.
+func IsThirdPartySDKHost(host string) bool {
+	return isThirdPartySDKHost(host)
 }
 
 func isThirdPartySDKHost(host string) bool {

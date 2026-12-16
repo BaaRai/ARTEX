@@ -794,7 +794,7 @@ CREATE TABLE IF NOT EXISTS task_scope (
     domain      TEXT,          -- root_domain / subdomain
     net         CIDR,          -- ip / cidr
     value       TEXT,          -- icp / keyword
-    source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual')),
+    source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual','turbo')),
     reason      TEXT,
     expanded    BOOLEAN NOT NULL DEFAULT FALSE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -806,6 +806,19 @@ ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;
 ALTER TABLE task_scope ADD CONSTRAINT task_scope_kind_check
     CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword','app'));
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='task_scope'::regclass
+          AND conname='task_scope_source_check'
+          AND pg_get_constraintdef(oid) LIKE '%''turbo''%'
+    ) THEN
+        ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_source_check;
+        ALTER TABLE task_scope ADD CONSTRAINT task_scope_source_check
+            CHECK (source IN ('auto','agent','manual','turbo'));
+    END IF;
+END $$;
 -- Dedup: the same scope entry is stored only once per task (auto-fill bulk inserts rely on it for idempotence).
 DROP INDEX IF EXISTS uq_task_scope;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v2 ON task_scope(
@@ -1041,6 +1054,8 @@ CREATE TABLE IF NOT EXISTS conversations (
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
 -- Approval gate for asset targets, opt-in per conversation (a chat has no task). false (default) = no gate.
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS target_gate BOOLEAN NOT NULL DEFAULT false;
+-- Turbo mode per conversation (on by default): accepts approval requests automatically.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS turbo BOOLEAN NOT NULL DEFAULT true;
 CREATE INDEX IF NOT EXISTS idx_conversations_llm_profile ON conversations(llm_profile_id) WHERE llm_profile_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_conversations_pinned ON conversations(pinned_at DESC) WHERE pinned_at IS NOT NULL;
 DROP TRIGGER IF EXISTS trg_conversations_upd ON conversations;
@@ -1088,6 +1103,13 @@ CREATE TABLE IF NOT EXISTS agent_triggers (
     task_create_message         TEXT NOT NULL DEFAULT '',
     tool_names                  TEXT NOT NULL DEFAULT '',
     last_fire                   TIMESTAMPTZ,
+    -- Per-condition activation stamps (see db/triggers.go). NULL means the
+    -- condition is inactive, or was already active before stamps existed.
+    finding_enabled_at          TIMESTAMPTZ,
+    goal_enabled_at             TIMESTAMPTZ,
+    task_timeout_enabled_at     TIMESTAMPTZ,
+    tool_call_enabled_at        TIMESTAMPTZ,
+    task_create_enabled_at      TIMESTAMPTZ,
     created_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at                  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -1099,6 +1121,11 @@ ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS tool_call_message   TEXT    
 ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS tool_names          TEXT    NOT NULL DEFAULT '';
 ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS on_task_create      BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS task_create_message TEXT    NOT NULL DEFAULT '';
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS finding_enabled_at      TIMESTAMPTZ;
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS goal_enabled_at         TIMESTAMPTZ;
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS task_timeout_enabled_at TIMESTAMPTZ;
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS tool_call_enabled_at    TIMESTAMPTZ;
+ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS task_create_enabled_at  TIMESTAMPTZ;
 DROP TRIGGER IF EXISTS trg_agent_triggers_upd ON agent_triggers;
 CREATE TRIGGER trg_agent_triggers_upd BEFORE UPDATE ON agent_triggers
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -1668,6 +1695,7 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS end_reason TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS task_mode TEXT NOT NULL DEFAULT 'goal';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_profile TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_risk_classes JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_candidates_omitted BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT '';
 ALTER TABLE coverage_ledger_history ADD COLUMN IF NOT EXISTS actor TEXT NOT NULL DEFAULT '';
 ALTER TABLE coverage_ledger ADD COLUMN IF NOT EXISTS vector TEXT NOT NULL DEFAULT '';

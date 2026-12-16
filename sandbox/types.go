@@ -191,11 +191,27 @@ type DeleteResponse struct {
 
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
+	// Configured mode only. An empty value means the backend did not report it.
+	LandlockMode string `json:"landlock_mode"`
+
 	OK      bool     `json:"ok"`
 	Docker  bool     `json:"docker"`
 	Workers int      `json:"workers"`
 	TaskIDs []string `json:"task_ids,omitempty"`
 	Version string   `json:"version"`
+	// LandlockABI is the ABI visible to this runner. A worker may run on
+	// a different node or under a different runtime.
+	LandlockABI int `json:"landlock_abi"`
+	// LandlockPaths lists base grants including inherited policy rights.
+	// Neither this table nor the ABI probe confirms per-worker enforcement.
+	LandlockPaths []PolicyPath `json:"landlock_paths,omitempty"`
+}
+
+// PolicyPath is one row of the admin-visible filesystem manifest.
+type PolicyPath struct {
+	Path      string `json:"path"`
+	Explicit  string `json:"explicit"`
+	Effective string `json:"effective"`
 }
 
 // PanelConfig holds panel-side sandbox configuration parsed from env.
@@ -218,6 +234,17 @@ func ModeFromEnv() (string, error) {
 	}
 }
 
+// CheckRunnerToken refuses a runner token that nothing expanded. A file that
+// runs no command, such as a Compose .env, hands over $(openssl rand -hex 32)
+// as written: those characters would be the token of every installation that
+// copied the line. The error never holds the token.
+func CheckRunnerToken(token string) error {
+	if strings.Contains(token, "$(") || strings.Contains(token, "${") {
+		return errors.New(EnvRunnerToken + " holds an unexpanded $( or ${: set it to what the command prints, not to the command")
+	}
+	return nil
+}
+
 // PanelConfigFromEnv parses panel sandbox env vars (ARTEX_SANDBOX, ARTEX_RUNNER_URL, ARTEX_RUNNER_TOKEN).
 func PanelConfigFromEnv() (PanelConfig, error) {
 	mode, err := ModeFromEnv()
@@ -228,10 +255,14 @@ func PanelConfigFromEnv() (PanelConfig, error) {
 	if u == "" {
 		u = DefaultRunnerURL
 	}
+	token := strings.TrimSpace(os.Getenv(EnvRunnerToken))
+	if err := CheckRunnerToken(token); err != nil {
+		return PanelConfig{}, err
+	}
 	return PanelConfig{
 		Mode:        mode,
 		RunnerURL:   strings.TrimRight(u, "/"),
-		RunnerToken: strings.TrimSpace(os.Getenv(EnvRunnerToken)),
+		RunnerToken: token,
 	}, nil
 }
 

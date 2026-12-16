@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -276,4 +277,607 @@ func TestTurboResolveFunctions(t *testing.T) {
 		t.Fatalf("ResolveInterceptTurbo deleted task = %v", err)
 	}
 	pending(late)
+}
+
+func TestConversationTurboResolveFunctions(t *testing.T) {
+	d, err := Open(scratchDSN(t, "conv_turbo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	// Default conversation has Turbo ON.
+	convOn, err := d.CreateConversation("auto", "turbo on chat", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !convOn.Turbo {
+		t.Fatal("default conversation should have turbo=true")
+	}
+	// Explicit turbo=false conversation.
+	convOff, err := d.CreateConversationWithOptions("auto", "turbo off chat", nil, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if convOff.Turbo || !convOff.TargetGate {
+		t.Fatalf("convOff = %+v, want turbo=false target_gate=true", convOff)
+	}
+
+	classic := func(convID int64, humanOnly bool) int64 {
+		t.Helper()
+		id, err := d.CreateInterceptPending(0, convID, "", "auto", "Bash", []byte(`{"command":"id"}`), "ask",
+			&InterceptAudit{Correlation: "unavailable", InitialAction: "ask", ExecutionStatus: "not_started", HumanOnly: humanOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	targetRow := func(convID int64, host string, humanOnly bool) int64 {
+		t.Helper()
+		id, created, err := d.FindOrCreateTargetRequest(TargetRequest{
+			Scope: TargetScopeRef{ConversationID: convID}, Host: host, Port: 443, AgentName: "auto", ToolName: "WebFetch", Reason: "target",
+			Audit: &InterceptAudit{Correlation: "unavailable", InitialAction: "ask", ExecutionStatus: "not_started", HumanOnly: humanOnly,
+				Targets: []InterceptTarget{{Host: host, Port: 443, ResolvedIPs: []string{"203.0.113.7"}, Resolver: "system", ResolvedAt: time.Now().UTC(), Outcome: "requested"}}},
+		})
+		if err != nil || !created {
+			t.Fatalf("target row: %d %v %v", id, created, err)
+		}
+		return id
+	}
+
+	// Turbo-off conversation: refuses both classic and target requests.
+	offClassic := classic(convOff.ID, false)
+	if covers, err := d.TurboCovers(offClassic); err != nil || covers {
+		t.Fatalf("TurboCovers off conv = %v, %v", covers, err)
+	}
+	if _, err := d.ResolveInterceptTurbo(offClassic); !errors.Is(err, ErrTurboNotApplied) {
+		t.Fatalf("ResolveInterceptTurbo off conv = %v, want ErrTurboNotApplied", err)
+	}
+	offTarget := targetRow(convOff.ID, "off.example.com", false)
+	if _, _, err := d.ResolveTargetRequestTurbo(offTarget, nil); !errors.Is(err, ErrTurboNotApplied) {
+		t.Fatalf("ResolveTargetRequestTurbo off conv = %v, want ErrTurboNotApplied", err)
+	}
+
+	// Turbo-on conversation: human-only stays pending; plain classic & target accept.
+	humanClassic := classic(convOn.ID, true)
+	if covers, err := d.TurboCovers(humanClassic); err != nil || covers {
+		t.Fatalf("TurboCovers human-only conv = %v, %v", covers, err)
+	}
+	if _, err := d.ResolveInterceptTurbo(humanClassic); !errors.Is(err, ErrTurboNotApplied) {
+		t.Fatalf("ResolveInterceptTurbo human-only conv = %v", err)
+	}
+	plainClassic := classic(convOn.ID, false)
+	if covers, err := d.TurboCovers(plainClassic); err != nil || !covers {
+		t.Fatalf("TurboCovers on conv = %v, %v", covers, err)
+	}
+	if ok, err := d.ResolveInterceptTurbo(plainClassic); err != nil || !ok {
+		t.Fatalf("ResolveInterceptTurbo on conv = %v, %v", ok, err)
+	}
+	if row, err := d.GetInterceptDetail(plainClassic); err != nil || row == nil || row.Status != "allowed" || row.DecidedBy != DecidedByTurbo {
+		t.Fatalf("conv classic row = %+v, %v", row, err)
+	}
+	onTarget := targetRow(convOn.ID, "chat.example.com", false)
+	pin, ok, err := d.ResolveTargetRequestTurbo(onTarget, nil)
+	if err != nil || !ok || pin == nil || pin.DecidedBy != DecidedByTurbo || pin.ConversationID == nil || *pin.ConversationID != convOn.ID {
+		t.Fatalf("ResolveTargetRequestTurbo conv = %+v, %v, %v", pin, ok, err)
+	}
+
+	// Toggle convOff -> turbo=true via UpdateConversationTurbo and verify it accepts now.
+	updated, err := d.UpdateConversationTurbo(convOff.ID, true)
+	if err != nil || updated == nil || !updated.Turbo {
+		t.Fatalf("UpdateConversationTurbo = %+v, %v", updated, err)
+	}
+	if ok, err := d.ResolveInterceptTurbo(offClassic); err != nil || !ok {
+		t.Fatalf("ResolveInterceptTurbo after toggle on = %v, %v", ok, err)
+	}
+}
+
+func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
+	d, err := Open(scratchDSN(t, "turbo_scope_auto"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	on := true
+	turboTask, err := d.CreateTaskWithOptions("turbo scope task", "goal", TaskCreateOptions{TargetGate: &on, Turbo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Assets().CreateTaskInterceptRule(turboTask.ID, "block", "exact_domain", "blocked.example.com", "blocked", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Assets().CreateTaskInterceptRule(turboTask.ID, "block", "cidr", "198.51.100.0/24", "blocked range", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. AddAgentScope on a Turbo task promotes normal targets to approved_by_operator=true, source='turbo'.
+	if ts, err := d.Assets().AddAgentScope(turboTask.ID, "subdomain", "app.example.com", "agent", "agent"); err != nil || !ts.ApprovedByOperator || ts.Source != DecidedByTurbo {
+		t.Fatalf("AddAgentScope domain on turbo task = %+v, %v; want approved source=turbo", ts, err)
+	}
+	if ts, err := d.Assets().AddAgentScope(turboTask.ID, "ip", "203.0.113.10", "agent", "agent"); err != nil || !ts.ApprovedByOperator || ts.Source != DecidedByTurbo || ts.Kind != "ip" {
+		t.Fatalf("AddAgentScope ip on turbo task = %+v, %v; want approved ip source=turbo", ts, err)
+	}
+	if ts, err := d.Assets().AddAgentScope(turboTask.ID, "ip", "10.20.30.40", "lab target", "agent"); err != nil || !ts.ApprovedByOperator || ts.Source != DecidedByTurbo {
+		t.Fatalf("AddAgentScope rfc1918 lab ip on turbo task = %+v, %v; want approved source=turbo", ts, err)
+	}
+
+	// 2. AddAutoScope on a Turbo task approves egress while preserving source='auto'.
+	if err := d.Assets().AddAutoScope(turboTask.ID, "subdomain", "auto.example.com", "", ""); err != nil {
+		t.Fatalf("AddAutoScope: %v", err)
+	}
+	var autoSrc string
+	var autoApproved bool
+	if err := d.QueryRow(`SELECT source, approved_by_operator FROM task_scope WHERE task_id=$1 AND domain='auto.example.com'`, turboTask.ID).Scan(&autoSrc, &autoApproved); err != nil {
+		t.Fatalf("read auto scope row: %v", err)
+	}
+	if autoSrc != "auto" || !autoApproved {
+		t.Fatalf("AddAutoScope on turbo task = (source=%q, approved=%v), want (auto, true)", autoSrc, autoApproved)
+	}
+
+	// 3. Hard-denied prefixes (loopback, IMDS, 0.0.0.0/0, managementnet) and block rules (.gov, task block) MUST NOT be promoted.
+	for _, tc := range []struct{ kind, val string }{
+		{"ip", "127.0.0.1"},
+		{"ip", "169.254.169.254"},
+		{"ip", "::1"},
+		{"ip", "100.64.1.2"},
+		{"cidr", "0.0.0.0/0"},
+		{"subdomain", "portal.gov"},
+		{"subdomain", "blocked.example.com"},
+		{"ip", "198.51.100.42"},
+	} {
+		ts, err := d.Assets().AddAgentScope(turboTask.ID, tc.kind, tc.val, "should not promote", "agent")
+		if err != nil {
+			t.Fatalf("AddAgentScope(%s, %s): %v", tc.kind, tc.val, err)
+		}
+		if ts.ApprovedByOperator {
+			t.Fatalf("AddAgentScope(%s, %s) was auto-promoted despite hard-deny/block rule: %+v", tc.kind, tc.val, ts)
+		}
+	}
+
+	// 4. ResolveTargetRequestTurbo promotes normal target into task_scope and refuses loopback.
+	openTgt := func(host string, ips []string) int64 {
+		id, created, err := d.FindOrCreateTargetRequest(TargetRequest{
+			Scope: TargetScopeRef{TaskID: turboTask.ID}, Host: host, Port: 443, AgentName: "worker", ToolName: "WebFetch", Reason: "target",
+			Audit: &InterceptAudit{Correlation: "unavailable", InitialAction: "ask", ExecutionStatus: "not_started",
+				Targets: []InterceptTarget{{Host: host, Port: 443, ResolvedIPs: ips, Resolver: "system", ResolvedAt: time.Now().UTC(), Outcome: "requested"}}},
+		})
+		if err != nil || !created {
+			t.Fatalf("FindOrCreateTargetRequest(%s): id=%d created=%v err=%v", host, id, created, err)
+		}
+		return id
+	}
+	if _, ok, err := d.ResolveTargetRequestTurbo(openTgt("pin.example.com", []string{"203.0.113.20"}), nil); err != nil || !ok {
+		t.Fatalf("ResolveTargetRequestTurbo domain: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := d.ResolveTargetRequestTurbo(openTgt("203.0.113.21", []string{"203.0.113.21"}), nil); err != nil || !ok {
+		t.Fatalf("ResolveTargetRequestTurbo ip: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := d.ResolveTargetRequestTurbo(openTgt("127.0.0.1", []string{"127.0.0.1"}), nil); err != nil || !ok {
+		t.Fatalf("ResolveTargetRequestTurbo loopback: ok=%v err=%v", ok, err)
+	}
+
+	grants, err := d.TaskEgressGrants(turboTask.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grantSet := map[string]bool{}
+	for _, g := range grants {
+		grantSet[g.Kind+":"+g.Value] = true
+	}
+	for _, want := range []string{
+		"domain:app.example.com",
+		"domain:auto.example.com",
+		"domain:pin.example.com",
+		"cidr:203.0.113.10/32",
+		"cidr:10.20.30.40/32",
+		"cidr:203.0.113.21/32",
+	} {
+		if !grantSet[want] {
+			t.Fatalf("missing expected Turbo grant %q in %+v", want, grants)
+		}
+	}
+	for _, forbid := range []string{
+		"cidr:127.0.0.1/32",
+		"cidr:169.254.169.254/32",
+		"cidr:::1/128",
+		"cidr:100.64.1.2/32",
+		"cidr:0.0.0.0/0",
+		"domain:portal.gov",
+		"domain:blocked.example.com",
+		"cidr:198.51.100.42/32",
+	} {
+		if grantSet[forbid] {
+			t.Fatalf("forbidden grant %q leaked into Turbo egress grants: %+v", forbid, grants)
+		}
+	}
+
+	// 5. Non-Turbo task toggled to Turbo promotes existing unapproved safe rows while keeping blocked/hard-denied rows unapproved and preserving manual source.
+	plainTask, err := d.CreateTaskWithOptions("toggle turbo", "goal", TaskCreateOptions{TargetGate: &on, Turbo: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Assets().CreateTaskInterceptRule(plainTask.ID, "block", "exact_domain", "nope.example.com", "blocked", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Assets().AddOperatorScope(plainTask.ID, "subdomain", "manual.example.com", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if ts, err := d.Assets().AddAgentScope(plainTask.ID, "subdomain", "pending.example.com", "agent", "agent"); err != nil || ts.ApprovedByOperator {
+		t.Fatalf("non-turbo AddAgentScope = %+v, %v; want unapproved", ts, err)
+	}
+	if _, err := d.Assets().AddAgentScope(plainTask.ID, "subdomain", "nope.example.com", "agent", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Assets().AddAgentScope(plainTask.ID, "ip", "127.0.0.1", "agent", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.UpdateTask(plainTask.ID, TaskPatch{Turbo: &on, ChangedBy: "tester"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.Assets().ListTaskScope(plainTask.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey := map[string]TaskScope{}
+	for _, r := range rows {
+		if r.Domain != "" {
+			byKey[r.Domain] = r
+		} else if r.Net != "" {
+			byKey[r.Net] = r
+		}
+	}
+	if r := byKey["manual.example.com"]; !r.ApprovedByOperator || r.Source != "manual" {
+		t.Fatalf("manual row altered: %+v", r)
+	}
+	if r := byKey["pending.example.com"]; !r.ApprovedByOperator || r.Source != DecidedByTurbo || r.Expanded {
+		t.Fatalf("pending safe row not promoted on turbo toggle: %+v", r)
+	}
+	if r := byKey["nope.example.com"]; r.ApprovedByOperator {
+		t.Fatalf("blocked domain promoted on turbo toggle: %+v", r)
+	}
+	if r := byKey["127.0.0.1/32"]; r.ApprovedByOperator {
+		t.Fatalf("loopback IP promoted on turbo toggle: %+v", r)
+	}
+}
+
+func TestTurboAutoScopePreservesSourceAndExcludesOutOfRootCoverage(t *testing.T) {
+	d, err := Open(scratchDSN(t, "turbo_auto_cov"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	on := true
+	task, err := d.CreateTaskWithOptions("turbo coverage", "goal", TaskCreateOptions{
+		TargetGate:          &on,
+		Turbo:               true,
+		TaskMode:            TaskModeCoverage,
+		CoverageRiskClasses: []string{"injection"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", "example.test", "declared root"); err != nil {
+		t.Fatal(err)
+	}
+	inID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://api.example.test/in", Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://outside.example.org/out", Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := as.AddAutoScope(task.ID, "subdomain", "api.example.test", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := as.AddAutoScope(task.ID, "subdomain", "outside.example.org", "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both auto rows keep source='auto' while approved_by_operator=true for egress.
+	for _, dom := range []string{"api.example.test", "outside.example.org"} {
+		var src string
+		var approved bool
+		if err := d.QueryRow(`SELECT source, approved_by_operator FROM task_scope WHERE task_id=$1 AND domain=$2`, task.ID, dom).Scan(&src, &approved); err != nil {
+			t.Fatalf("read %s: %v", dom, err)
+		}
+		if src != "auto" || !approved {
+			t.Fatalf("%s: got (source=%q, approved=%v), want (auto, true)", dom, src, approved)
+		}
+	}
+
+	// Out-of-root auto row must NOT enter declared coverage / frontier seeding.
+	added, _, err := as.SeedFrontierAssetsInDeclaredScope(task.ID, []int64{inID, outID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added != 1 {
+		t.Fatalf("SeedFrontierAssetsInDeclaredScope added=%d, want 1 (only in-root asset)", added)
+	}
+	rep, err := as.CoverageFrontierSummary(task.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.OpenCount != 1 || len(rep.TopUncovered) != 1 || rep.TopUncovered[0].Surface != "https://api.example.test/in" {
+		t.Fatalf("frontier = %+v, want only https://api.example.test/in", rep.TopUncovered)
+	}
+
+	// Toggling a non-Turbo task with an existing auto row to Turbo must preserve source='auto'.
+	plain, err := d.CreateTaskWithOptions("toggle auto", "goal", TaskCreateOptions{TargetGate: &on, Turbo: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := as.AddAutoScope(plain.ID, "subdomain", "pre-auto.example.org", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.UpdateTask(plain.ID, TaskPatch{Turbo: &on, ChangedBy: "tester"}); err != nil {
+		t.Fatal(err)
+	}
+	var src string
+	var approved bool
+	if err := d.QueryRow(`SELECT source, approved_by_operator FROM task_scope WHERE task_id=$1 AND domain='pre-auto.example.org'`, plain.ID).Scan(&src, &approved); err != nil {
+		t.Fatal(err)
+	}
+	if src != "auto" || !approved {
+		t.Fatalf("toggled auto row = (source=%q, approved=%v), want (auto, true)", src, approved)
+	}
+}
+
+func TestTurboPromoteSingleHostIPPreservesManualCIDRAndReturnSource(t *testing.T) {
+	d, err := Open(scratchDSN(t, "turbo_manual_preserve"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	on := true
+	task, err := d.CreateTaskWithOptions("manual preserve", "goal", TaskCreateOptions{TargetGate: &on, Turbo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := d.Assets()
+
+	// Seed a legacy single-host cidr row with source='manual' + reason alongside an agent ip twin.
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source, reason, approved_by_operator) VALUES ($1, 'cidr', '198.51.100.7/32'::cidr, 'manual', 'operator approved host', TRUE)`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source, reason, approved_by_operator) VALUES ($1, 'ip', '198.51.100.7/32'::cidr, 'agent', 'agent note', FALSE)`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := as.AddAgentScope(task.ID, "ip", "198.51.100.7", "agent retry", "agent")
+	if err != nil {
+		t.Fatalf("AddAgentScope ip conflict: %v", err)
+	}
+	if ts.Source != "manual" || !ts.ApprovedByOperator || ts.Kind != "ip" {
+		t.Fatalf("AddAgentScope returned %+v, want kind=ip source=manual approved=true", ts)
+	}
+	rows, err := as.ListTaskScope(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 collapsed ip row, got %+v", rows)
+	}
+	if rows[0].Kind != "ip" || rows[0].Source != "manual" || rows[0].Reason != "operator approved host" || !rows[0].ApprovedByOperator {
+		t.Fatalf("surviving ip row = %+v, want manual provenance and reason preserved", rows[0])
+	}
+
+	// Conflicting domain row with source='manual' must also return source='manual', not 'turbo'.
+	if _, err := as.AddOperatorScope(task.ID, "subdomain", "keepmanual.example.test", "op"); err != nil {
+		t.Fatal(err)
+	}
+	domTS, err := as.AddAgentScope(task.ID, "subdomain", "keepmanual.example.test", "agent repeat", "agent")
+	if err != nil {
+		t.Fatalf("AddAgentScope domain conflict: %v", err)
+	}
+	if domTS.Source != "manual" || !domTS.ApprovedByOperator {
+		t.Fatalf("AddAgentScope domain conflict returned %+v, want source=manual approved=true", domTS)
+	}
+}
+
+func TestTurboAgentRepeatDoesNotRefreshManualCompanySnapshot(t *testing.T) {
+	d, err := Open(scratchDSN(t, "turbo_company_snapshot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Frozen Co", "", []ScopeInput{{Kind: "domain", Value: "initial.example.test"}}, "test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newCoID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Fresh Co", "", []ScopeInput{{Kind: "domain", Value: "fresh.example.test"}}, "test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	task, err := d.CreateTaskWithOptions("turbo frozen co", "goal", TaskCreateOptions{TargetGate: &on, Turbo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "company", strconv.FormatInt(coID, 10), "operator grant"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add a second operator-approved domain to the company AFTER task approval.
+	if _, err := d.Exec(`INSERT INTO company_scope(company_id, kind, domain, raw, approved_by_operator) VALUES ($1, 'domain', 'later.example.test', 'later.example.test', TRUE)`, coID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Agent repeats the already manually approved company in Turbo mode.
+	ts, err := as.AddAgentScope(task.ID, "company", strconv.FormatInt(coID, 10), "agent repeat", "agent")
+	if err != nil {
+		t.Fatalf("AddAgentScope manual company repeat: %v", err)
+	}
+	if ts.Source != "manual" || !ts.ApprovedByOperator {
+		t.Fatalf("manual company repeat returned %+v, want source=manual approved=true", ts)
+	}
+	grants, err := d.CompanyEgressForTask(task.ID, coID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(grants) != 1 || grants[0].Value != "initial.example.test" {
+		t.Fatalf("manual company snapshot was refreshed on agent repeat: got %+v, want only initial.example.test", grants)
+	}
+
+	// Newly adding an eligible company in Turbo mode still promotes and snapshots it.
+	freshTS, err := as.AddAgentScope(task.ID, "company", strconv.FormatInt(newCoID, 10), "agent new", "agent")
+	if err != nil {
+		t.Fatalf("AddAgentScope fresh company: %v", err)
+	}
+	if freshTS.Source != DecidedByTurbo || !freshTS.ApprovedByOperator {
+		t.Fatalf("fresh company returned %+v, want source=turbo approved=true", freshTS)
+	}
+	freshGrants, err := d.CompanyEgressForTask(task.ID, newCoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(freshGrants) != 1 || freshGrants[0].Value != "fresh.example.test" {
+		t.Fatalf("fresh company snapshot = %+v, want fresh.example.test", freshGrants)
+	}
+}
+
+func TestSpawnDoesNotInheritTurboPromotedCompanyGrant(t *testing.T) {
+	d, err := Open(scratchDSN(t, "turbo_no_inherit"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("TurboParent Co", "", []ScopeInput{{Kind: "domain", Value: "inherit-guard.example.test"}}, "test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Parent 1: company was only Turbo-promoted (source='turbo', approved_by_operator=true).
+	turboParent, err := d.CreateTaskWithOptions("turbo parent", "goal", TaskCreateOptions{
+		CompanyIDs:          []int64{coID},
+		CompanyScopeByAgent: true,
+		Turbo:               true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parentSrc string
+	var parentApproved bool
+	if err := d.QueryRow(`SELECT source, approved_by_operator FROM task_scope WHERE task_id=$1 AND kind='company' AND company_id=$2`, turboParent.ID, coID).Scan(&parentSrc, &parentApproved); err != nil {
+		t.Fatal(err)
+	}
+	if parentSrc != DecidedByTurbo || !parentApproved {
+		t.Fatalf("turbo parent company scope = (source=%q, approved=%v), want (turbo, true)", parentSrc, parentApproved)
+	}
+
+	// Non-Turbo child spawned from turboParent MUST NOT inherit the Turbo-promoted grant.
+	childFromTurbo, err := d.CreateTaskWithOptions("non-turbo child", "goal", TaskCreateOptions{
+		CompanyIDs:           []int64{coID},
+		CompanyScopeByAgent:  true,
+		CompanyScopeCallerID: turboParent.ID,
+		Turbo:                false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var childApproved bool
+	if err := d.QueryRow(`SELECT approved_by_operator FROM task_scope WHERE task_id=$1 AND kind='company' AND company_id=$2`, childFromTurbo.ID, coID).Scan(&childApproved); err != nil {
+		t.Fatal(err)
+	}
+	if childApproved {
+		t.Fatal("non-Turbo child inherited a Turbo-promoted company grant from parent")
+	}
+	if grants, err := d.CompanyEgressForTask(childFromTurbo.ID, coID); err != nil || len(grants) != 0 {
+		t.Fatalf("non-Turbo child egress = %+v (%v), want none", grants, err)
+	}
+
+	// Parent 2: operator-approved manual parent still allows inheritance.
+	manualParent, err := d.CreateTaskWithOptions("manual parent", "goal", TaskCreateOptions{
+		CompanyIDs: []int64{coID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	childFromManual, err := d.CreateTaskWithOptions("child from manual", "goal", TaskCreateOptions{
+		CompanyIDs:           []int64{coID},
+		CompanyScopeByAgent:  true,
+		CompanyScopeCallerID: manualParent.ID,
+		Turbo:                false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT approved_by_operator FROM task_scope WHERE task_id=$1 AND kind='company' AND company_id=$2`, childFromManual.ID, coID).Scan(&childApproved); err != nil {
+		t.Fatal(err)
+	}
+	if !childApproved {
+		t.Fatal("non-Turbo child failed to inherit manual operator-approved company grant")
+	}
+}
+
+func TestDeleteConversationConcurrentWithResolveTargetRequestTurbo(t *testing.T) {
+	d, err := Open(scratchDSN(t, "conv_delete_lock_order"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	for i := 0; i < 15; i++ {
+		conv, err := d.CreateConversation("auto", fmt.Sprintf("race-conv-%d", i), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Seed an active pin so DeleteConversation touches target_pins.
+		req1, created, err := d.FindOrCreateTargetRequest(TargetRequest{
+			Scope: TargetScopeRef{ConversationID: conv.ID}, Host: "seed.example.test", Port: 443, AgentName: "auto", ToolName: "WebFetch", Reason: "target",
+			Audit: &InterceptAudit{Correlation: "unavailable", InitialAction: "ask", ExecutionStatus: "not_started",
+				Targets: []InterceptTarget{{Host: "seed.example.test", Port: 443, ResolvedIPs: []string{"203.0.113.7"}, Resolver: "system", ResolvedAt: time.Now().UTC(), Outcome: "requested"}}},
+		})
+		if err != nil || !created {
+			t.Fatalf("iter %d seed req: %d %v %v", i, req1, created, err)
+		}
+		if _, ok, err := d.ResolveTargetRequestTurbo(req1, nil); err != nil || !ok {
+			t.Fatalf("iter %d seed pin: ok=%v err=%v", i, ok, err)
+		}
+		// Open a second target request to race with DeleteConversation.
+		req2, created, err := d.FindOrCreateTargetRequest(TargetRequest{
+			Scope: TargetScopeRef{ConversationID: conv.ID}, Host: "race.example.test", Port: 443, AgentName: "auto", ToolName: "WebFetch", Reason: "target",
+			Audit: &InterceptAudit{Correlation: "unavailable", InitialAction: "ask", ExecutionStatus: "not_started",
+				Targets: []InterceptTarget{{Host: "race.example.test", Port: 443, ResolvedIPs: []string{"203.0.113.8"}, Resolver: "system", ResolvedAt: time.Now().UTC(), Outcome: "requested"}}},
+		})
+		if err != nil || !created {
+			t.Fatalf("iter %d race req: %d %v %v", i, req2, created, err)
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var delErr, resErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			delErr = d.DeleteConversation(conv.ID)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _, resErr = d.ResolveTargetRequestTurbo(req2, nil)
+		}()
+		close(start)
+		wg.Wait()
+
+		if delErr != nil {
+			t.Fatalf("iter %d DeleteConversation error (possible deadlock): %v", i, delErr)
+		}
+		if resErr != nil && !errors.Is(resErr, ErrTurboNotApplied) {
+			t.Fatalf("iter %d ResolveTargetRequestTurbo unexpected error: %v", i, resErr)
+		}
+		var activePins int
+		if err := d.QueryRow(`SELECT count(*) FROM target_pins WHERE conversation_id=$1 AND status='active'`, conv.ID).Scan(&activePins); err != nil {
+			t.Fatal(err)
+		}
+		if activePins != 0 {
+			t.Fatalf("iter %d deleted conversation still has %d active pins", i, activePins)
+		}
+	}
 }
