@@ -193,6 +193,7 @@ func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64
 			Outcome       string          `json:"outcome"`
 			Revisit       string          `json:"revisit_condition"`
 			Evidence      string          `json:"evidence"`
+			Source        string          `json:"source"`
 		}
 		if err = json.Unmarshal(raw, &p); err != nil {
 			return time.Time{}, fmt.Errorf("invalid prerequisite metadata for %d", id)
@@ -214,6 +215,10 @@ func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64
 			if d := time.Unix(sec, 0); d.Before(next) {
 				next = d
 			}
+		case kind == KindFact && strings.EqualFold(strings.TrimSpace(p.Source), "target_response"):
+			// What the target says does not suspend the task any more than
+			// it proves a goal: the target could have planted it.
+			return time.Time{}, fmt.Errorf("fact %d has source \"target_response\": its content comes from the target, which could have planted it, so it cannot justify waiting. Dispatch other authorized work, schedule the retry as an intent with not_before, or ask the operator", id)
 		case kind == KindFact && state == "confirmed" && p.Outcome == "blocked" && strings.TrimSpace(p.Revisit) != "" && strings.TrimSpace(p.Evidence) != "":
 		default:
 			return time.Time{}, fmt.Errorf("node %d is not a scheduled, paused, or evidenced blocked prerequisite", id)

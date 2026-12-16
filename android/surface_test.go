@@ -310,6 +310,8 @@ const (
 	axmlString axmlAttrKind = iota
 	axmlBool
 	axmlInt
+	axmlHex
+	axmlRef
 )
 
 type axmlAttr struct {
@@ -421,6 +423,12 @@ func encodeAXML(root *axmlElem) []byte {
 				writeU32(&body, a.ival)
 			case axmlInt:
 				body.WriteByte(0x10)
+				writeU32(&body, a.ival)
+			case axmlHex:
+				body.WriteByte(0x11)
+				writeU32(&body, a.ival)
+			case axmlRef:
+				body.WriteByte(0x01)
 				writeU32(&body, a.ival)
 			}
 		}

@@ -20,13 +20,62 @@ jq '{app, permissions, components, network_security_config, hosts}' \
 The JSON contains:
 
 - `app`: package, versionName/versionCode, min/target SDK, debuggable,
-  allowBackup, usesCleartextTraffic, testOnly, network security config ref.
+  allowBackup, usesCleartextTraffic, testOnly, network security config ref,
+  `shared_user_id`, `task_affinity` (present, possibly empty, only when the
+  manifest declares it) and the backup attributes `full_backup_content`,
+  `data_extraction_rules`, `full_backup_only`, `backup_agent`. The two rule
+  attributes hold the raw value: a boolean, or a resource reference that is
+  not resolved (`@0x7f...` in a compiled manifest).
 - `permissions`: uses-permission entries.
+- `custom_permissions`: the `<permission>` declarations of the package with
+  their `protection_level` as the base level and its flags, for example
+  `signature|privileged`; a declaration without the attribute is `normal`. A
+  component guarded by a `normal` permission is reachable by any app, and by a
+  `dangerous` one after a user grant.
 - `components`: activity, activity-alias, service, receiver and provider with
   `exported` (explicit declaration), `exported_effective` (legacy default:
   an intent filter makes it exported), `has_intent_filter`, `permission`,
   provider `authorities`/`read_permission`/`write_permission`, and
   `intent_filters` (`actions`, `categories`, `data` schemes/hosts/ports/paths).
+  Also `task_affinity` and `launch_mode` (task hijacking review),
+  provider `grant_uri_permissions`, `uri_grant_paths` and `path_permissions`,
+  the relevant `meta_data` of the component, and on each intent filter
+  `auto_verify` and `web_link`: `web_link` marks a VIEW and BROWSABLE filter on
+  http or https; `auto_verify` is the manifest's request for App Link
+  verification, not proof that Android verified the domain association. Check
+  the actual state on a device with `pm get-app-links <pkg>`.
+- `provider_paths`: every `res/xml` file whose root is `<paths>` (FileProvider
+  paths), with each entry's `type`, `name`, `path` and `broad`: true for a
+  `root-path`, or a path that is empty, `.` or `/`.
+- `backup_rules`: every `res/xml` file whose root is `<full-backup-content>` or
+  `<data-extraction-rules>`, with its include and exclude rules by section.
+- `meta_data`: the `<meta-data>` entries of the application whose name looks
+  like a key, an identifier, an endpoint or a security switch. A value that
+  looks like a credential, or a URL that carries a user name or a password, is
+  replaced by a redacted preview with `redacted` and `value_sha256`, never
+  emitted in clear.
+- `signing`: the signature `schemes` present (`v1`, `v2`, `v3`, `v3.1`), the
+  signer `certificates` (subject, issuer, SHA-256, validity) and
+  `debug_certificate` when one of them is the Android debug certificate. This
+  is presence only: no signature is verified. `certificates_truncated` says a
+  limit left a certificate out of the list.
+- `frameworks`: application frameworks recognized from bundled files
+  (`flutter`, `react_native`, `cordova`, `capacitor`, `xamarin`, `unity`) with
+  the files that prove them, and `hermes_bytecode` for a React Native bundle.
+  Use it to choose the artifact to review: the JavaScript bundle or
+  `assets/www` rather than the DEX files, or `libapp.so` for Flutter.
+- `splits`: the split attributes of a split APK. The tool also accepts an
+  archive of split APKs (`.apks`, `.xapk`, `.apkm`): it merges the members of
+  the base package into one document, lists them under `splits.members`,
+  counts the rest in `members_skipped`, and prefixes every path taken from a
+  member with `<member>!/`.
+- `truncated`: the names of the top-level lists that reached their cap
+  (`assets`, `urls`, `custom_permissions`, `meta_data`, `provider_paths`,
+  `backup_rules`), and `component_facts` when the cap shared by the
+  per-component lists was reached. A component with `facts_truncated`, or a
+  file with `paths_truncated` or `rules_truncated`, had one of its own lists
+  cut. A string copied from the package is cut at 512 bytes and then ends in
+  `...`.
 - `network_security_config`: parsed `res/xml/*` configs with base and
   per-domain cleartext flags, `trust_user_certs` (user-installed CA trust in
   base/domain config), `debug_trust_user_certs` (user CA trust under
@@ -39,6 +88,11 @@ The JSON contains:
   values, alongside their source files), `native_libs` (paths, sizes, SHA-256),
   `assets`.
 - `apk`: path, SHA-256, size.
+
+Resource files are recognized by their root element under `res/xml/`, like the
+network security config: a package whose resource paths were shortened by a
+resource shrinker keeps its manifest facts but loses `provider_paths` and
+`backup_rules`.
 
 ## Workflow
 
@@ -88,8 +142,12 @@ The JSON contains:
 5. This surface is static only. `deeplink` and `provider_access` cells require a
    device: do not mark them tested without device evidence. Anything that needs
    a live device or emulator (runtime intent delivery, provider access, WebView
-   behavior, storage/crypto, root or emulator detection, TLS pinning bypass) is
-   a device-required direction.
+   behavior, logging, storage) is a device-required direction: follow the
+   `android-device` skill for the procedures and the evidence each cell needs.
+   If that skill is not available to you, ask the operator to enable it for
+   your agent (`ask_operator`) and leave the device cells open. TLS pinning
+   and root or emulator detection are recorded as observed controls, not
+   bypassed.
 
 ## Safety and evidence
 
@@ -99,3 +157,54 @@ The JSON contains:
 - The JSON file stays in your current working directory; read the fields you
   need with `jq` instead of printing the whole document into context.
 - Run the tool only on APKs from the authorized engagement scope.
+
+## Code anchors
+
+`code_anchors` tells you where to look in the code for the four app-level
+review cells, without a decompiler. The tool reads the tables and the method
+bodies of the `classes*.dex` files and lists the methods that call the
+platform APIs behind `webview`, `weak_crypto`, `insecure_logging` and
+`insecure_storage`. A package without `classes*.dex` has no `code_anchors`.
+
+```sh
+jq '.code_anchors | {dex_files, classes_scanned, methods_scanned, classes_unread, methods_unread, truncated, dex_skipped}' android_surface.json
+jq -r '.code_anchors.anchors[]? | [.risk_area, .api, .call_sites, .caller_methods] | @tsv' android_surface.json
+jq '.code_anchors.anchors[]? | select(.risk_area == "weak_crypto")' android_surface.json
+```
+
+- The totals cover what was read. `dex_skipped` lists the files that were not
+  read, each with its reason (not a DEX file, larger than the read limit, a
+  DEX container with several files, past the limit of 32 files, unreadable in
+  the package); `truncated` says a limit stopped the pass before the end;
+  `classes_unread` and `methods_unread` count class data and method bodies
+  that could not be walked to their end. When any of these is set, a missing
+  anchor means less.
+- Each anchor has `risk_area`, `api`, `call_sites` (invoke instructions),
+  `caller_methods` (the method definitions that hold them), and `callers`: at
+  most 25 of those methods with `class`, `method`, `descriptor` (the
+  prototype, which tells overloads apart), `source_file` and `dex`,
+  application code before classes in well-known library namespaces
+  (`library: true`). `callers_truncated` says the list was cut; the two totals
+  are never cut. `methods_scanned` counts method definitions, with or without
+  code.
+- `string_args` counts the string constants passed in the argument that is
+  usually a literal: the transformation of `Cipher.getInstance`, the algorithm
+  of `MessageDigest.getInstance`, the name of a preferences file, the URL of
+  `WebView.loadUrl`. A constant is counted when it was loaded into the register
+  of that argument within a few instructions before the call and nothing wrote
+  that register in between. It is not data flow: a value built at run time or
+  passed through a variable is not listed, so confirm in the decompiled
+  method. A value that looks like a credential is never listed, nor is a
+  constant longer than 1024 bytes, which cannot be checked whole;
+  `string_args_truncated` marks a partial list.
+- An anchor is a place to look, not a finding. `Cipher.getInstance` with
+  `AES/ECB/PKCS5Padding`, `WebSettings.setJavaScriptEnabled` next to
+  `WebView.addJavascriptInterface`, `SslErrorHandler.proceed`, or `Log.d` in a
+  class that handles credentials tell you which classes to decompile with the
+  `rea` skill and what to exercise first on a device.
+- Methods of `Context` and `WebView` are matched by name on any class, because
+  code calls them through its own subclasses; a method of an unrelated class
+  with the same name can therefore appear.
+- A risk area without anchors does not close its cell. Calls made by
+  reflection, from native code, from the JavaScript or Dart bundle of a hybrid
+  app, or through a wrapper library are not seen.
