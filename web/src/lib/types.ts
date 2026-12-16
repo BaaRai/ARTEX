@@ -4,7 +4,7 @@
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export type TaskMode = "goal" | "coverage";
-export type CoverageProfile = "web_api" | "auth_access" | "recon_surface";
+export type CoverageProfile = "web_api" | "auth_access" | "recon_surface" | "android_apk";
 
 export interface Task {
   id: string;
@@ -354,10 +354,12 @@ export type FrontierCellState = "untested" | "running" | "verified_clean" | "vul
 export interface FrontierKey {
   surface: string;
   risk_area: string;
+  vector?: string;
   actor?: string;
 }
 
 export interface FrontierCell extends FrontierKey {
+  requires_device?: boolean;
   state: FrontierCellState | string;
   asset_id?: number;
   intent_id?: number;
@@ -373,6 +375,8 @@ export interface CoverageFrontierReport {
   coverage_risk_classes: string[];
   counts_by_state: Record<string, number>;
   open_count: number;
+  static_open_count?: number;
+  device_open_count?: number;
   total_count: number;
   capped?: boolean;
   top_uncovered: FrontierCell[];
@@ -1250,6 +1254,11 @@ export type LLMPolicyInput = Pick<
   "session_header_key" | "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode"
 > & { provider: string; base_url: string };
 
+export interface LLMModelLimits {
+  context_window?: number;
+  max_output_tokens?: number;
+}
+
 export interface LLMProfile {
   id: string;
   name: string;
@@ -1283,6 +1292,8 @@ export interface LLMProfile {
   // Which request field name carries the cap; only meaningful for format="openai":
   // ""=max_tokens (default) | "max_completion_tokens" (OpenAI reasoning models only accept it)
   max_tokens_field?: string;
+  // JSON object merged into top-level OpenAI Responses requests.
+  extra_body?: string;
   // Custom routing header name; session_header_mode controls whether it is used.
   session_header_key?: string;
   // Custom User-Agent: when non-empty, every outbound LLM request overrides its User-Agent header with this value. "" = do not override (keep the default UA).
