@@ -1,3 +1,4 @@
+import { rebaseDraft } from "@/lib/reducers/draft";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
 import type { Agent, AgentTrigger } from "@/lib/types";
 
@@ -38,13 +39,17 @@ export type TriggerPolicy = Pick<Agent, "trigger_run_mode" | "trigger_merge_mode
 
 export type AgentTriggersTabState = {
   behavior: TriggerBehavior;
+  /** Last policy confirmed by the server. */
+  savedBehavior: TriggerBehavior;
   editor: TriggerEditor;
 };
 
 export type AgentTriggersTabAction =
-  /** The agent's saved policy changed (new agent or reload); replaces the local values. */
+  /** The agent's saved policy changed; replaces the local values the user has not changed. */
   | { type: "behaviorSynced"; policy: TriggerPolicy }
   | { type: "behaviorChanged"; patch: Partial<TriggerBehavior> }
+  /** Saving these values failed; the ones still shown go back to the saved policy. */
+  | { type: "behaviorRejected"; rejected: Partial<TriggerBehavior> }
   | { type: "formFieldChanged"; patch: Partial<TriggerForm> }
   | { type: "toolNameToggled"; key: string }
   | { type: "formReset" }
@@ -76,8 +81,10 @@ function behaviorOf(agent?: TriggerPolicy): TriggerBehavior {
 }
 
 export function createAgentTriggersTabState(agent?: TriggerPolicy): AgentTriggersTabState {
+  const behavior = behaviorOf(agent);
   return {
-    behavior: behaviorOf(agent),
+    behavior,
+    savedBehavior: behavior,
     editor: { editingId: null, form: emptyTriggerForm },
   };
 }
@@ -111,8 +118,17 @@ export function agentTriggersTabReducer(
   action: AgentTriggersTabAction,
 ): AgentTriggersTabState {
   switch (action.type) {
-    case "behaviorSynced":
-      return setSlice(state, "behavior", mergePatch(state.behavior, behaviorOf(action.policy)));
+    case "behaviorSynced": {
+      const saved = mergePatch(state.savedBehavior, behaviorOf(action.policy));
+      const behavior = rebaseDraft(state.behavior, state.savedBehavior, saved);
+      return setSlice(setSlice(state, "behavior", behavior), "savedBehavior", saved);
+    }
+    case "behaviorRejected":
+      return setSlice(
+        state,
+        "behavior",
+        rebaseDraft(state.behavior, { ...state.savedBehavior, ...action.rejected }, state.savedBehavior),
+      );
     case "behaviorChanged":
       return setSlice(state, "behavior", mergePatch(state.behavior, action.patch));
     case "formFieldChanged":

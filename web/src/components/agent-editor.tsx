@@ -2,12 +2,20 @@
 
 import * as React from "react";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { EyeIcon, GitCompareIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { agentEditorReducer, initialAgentEditorState } from "@/components/_state/agent-editor.reducer";
-import { agentTriggersTabReducer, createAgentTriggersTabState } from "@/components/_state/agent-triggers-tab.reducer";
+import {
+  type AgentEditorForm,
+  agentEditorReducer,
+  initialAgentEditorState,
+} from "@/components/_state/agent-editor.reducer";
+import {
+  agentTriggersTabReducer,
+  createAgentTriggersTabState,
+  type TriggerBehavior,
+} from "@/components/_state/agent-triggers-tab.reducer";
 import { Markdown } from "@/components/markdown";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
@@ -62,15 +70,33 @@ function agentDefaults(d: AgentDetail | undefined) {
 }
 // biome-ignore-end lint/suspicious/noUnnecessaryConditions: see above.
 
+type Toggle = { id: string | number; on: boolean };
+type VisibilityToggle = Toggle & { kind: "mcp" | "skill"; name: string };
+
+function toggled<T>(list: T[], item: T, on: boolean): T[] {
+  return on ? [...list.filter((x) => x !== item), item] : list.filter((x) => x !== item);
+}
+
+function usePendingToggles<T extends Toggle>(mutationKey: readonly unknown[]) {
+  return useMutationState({
+    filters: { mutationKey, exact: true, status: "pending" },
+    select: (m) => m.state.variables as T,
+  });
+}
+
 // AgentEditor is the tabbed editor for one agent, used inside the agents-page
 // drawer (and reused full-page for deep links). Tabs: Config & Prompt / MCP / Skill /
 // Tools. Config + prompt save as before; visibility + tool bindings toggle live.
-export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?: () => void }) {
+export function AgentEditor(props: { agentKey: string; onSaved?: () => void }) {
+  return <AgentEditorTabs key={props.agentKey} {...props} />;
+}
+
+function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: () => void }) {
   const [state, dispatch] = React.useReducer(agentEditorReducer, initialAgentEditorState);
   const queryClient = useQueryClient();
   const agentQuery = useQuery({ queryKey: queryKeys.getAgent(agentKey), queryFn: () => api.getAgent(agentKey) });
   const detail = agentQuery.data ?? null;
-  const agentFresh = useFreshRead(queryKeys.getAgent(agentKey));
+  const agentFresh = useFreshRead(queryKeys.getAgent(agentKey), { silent: true });
   const { versions, variables, llmProfiles } = agentLists(agentQuery.data);
   const {
     wrapup: wrapupDefault,
@@ -91,18 +117,14 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     ttWrapup,
     ttTurns,
   } = state.form;
-  const { mcp: mcpVisible, skill: skillVisible } = state.visibility;
   const { viewing: viewVer, diffing: diffVer } = state.versionDialogs;
   const { preview } = state;
 
   const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers });
   const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
   const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
-  const toolsFresh = useFreshRead(queryKeys.tools());
+  const toolsFresh = useFreshRead(queryKeys.tools(), { silent: true });
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
-  useReadState(queryKeys.mcpServers());
-  useReadState(queryKeys.skills());
-  useReadState(queryKeys.settings());
   const mcp = mcpQuery.data ?? [];
   const skills = skillsQuery.data ?? [];
   const tools = toolsQuery.data ?? [];
@@ -111,18 +133,11 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const captureOn = !!settings?.traffic_capture;
   const webSearchGlobalOn = !!settings?.web_search_enabled;
 
-  const seededFor = React.useRef<string | null>(null);
-  const reseed = React.useRef(false);
-  const formReady = agentFresh && seededFor.current === agentKey;
   React.useEffect(() => {
-    if (!agentFresh || !agentQuery.data || !agentQuery.dataUpdatedAt) return;
-    if (seededFor.current === agentKey && !reseed.current) return;
-    seededFor.current = agentKey;
-    reseed.current = false;
-    dispatch({ type: "agentLoaded", detail: agentQuery.data });
-  }, [agentFresh, agentKey, agentQuery.data, agentQuery.dataUpdatedAt]);
-  const reload = () => {
-    reseed.current = true;
+    if (agentQuery.data && agentQuery.dataUpdatedAt) dispatch({ type: "agentLoaded", detail: agentQuery.data });
+  }, [agentQuery.data, agentQuery.dataUpdatedAt]);
+  const reload = (submitted: Partial<AgentEditorForm>) => {
+    dispatch({ type: "formSubmitted", submitted });
     void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) });
   };
 
@@ -138,28 +153,28 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
     }
   }
   async function savePrompt() {
-    if (!formReady) return;
+    if (!agentFresh) return;
     try {
       const r = await api.saveAgentPrompt(agentKey, prompt);
       toast.success(t("Saved as version v{version}", { version: r.version }));
-      reload();
+      reload({ prompt });
       onSaved?.();
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
   }
   async function resetPrompt() {
-    if (!formReady) return;
+    if (!agentFresh) return;
     try {
       const r = await api.resetAgentPrompt(agentKey);
       toast.success(t("Restored to built-in default (v{version})", { version: r.version }));
-      reload();
+      reload({ prompt });
     } catch (e) {
       toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
     }
   }
   async function saveWrapup() {
-    if (!formReady) return;
+    if (!agentFresh) return;
     try {
       const turns = Math.max(0, Math.floor(Number(wrapupTurns) || 0));
       await api.saveAgentWrapup(agentKey, wrapup, turns);
@@ -168,44 +183,44 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
           ? t("Wrap-up config saved (takes effect on the next run)")
           : t("Cleared; the built-in default will be used"),
       );
-      reload();
+      reload({ wrapup, wrapupTurns });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
   }
   async function resetWrapup() {
-    if (!formReady) return;
+    if (!agentFresh) return;
     try {
       await api.resetAgentWrapup(agentKey);
       toast.success(t("Restored to built-in default"));
-      reload();
+      reload({ wrapup, wrapupTurns });
     } catch (e) {
       toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
     }
   }
   async function saveTaskTimeoutWrapup() {
-    if (!formReady) return;
+    if (!agentFresh) return;
     try {
       const turns = Math.max(0, Math.floor(Number(ttTurns) || 0));
       await api.saveAgentTaskTimeoutWrapup(agentKey, ttWrapup, turns);
       toast.success(t("Task timeout wrap-up config saved (takes effect on the next run)"));
-      reload();
+      reload({ ttWrapup, ttTurns });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
   }
   async function resetTaskTimeoutWrapup() {
-    if (!formReady) return;
+    if (!agentFresh) return;
     try {
       await api.resetAgentTaskTimeoutWrapup(agentKey);
       toast.success(t("Restored to built-in default"));
-      reload();
+      reload({ ttWrapup, ttTurns });
     } catch (e) {
       toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
     }
   }
   async function saveConfig() {
-    if (!formReady) return;
+    if (!agentFresh) return;
     try {
       // Only submit the fields this agent actually displays, to avoid overwriting hidden items (such as max_turns for goals) with defaults.
       const patch: Parameters<typeof api.saveAgentConfig>[1] = {
@@ -219,72 +234,88 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       if (showInteractiveShell) patch.interactive_shell = interactiveShell;
       await api.saveAgentConfig(agentKey, patch);
       toast.success(t("Run config saved (effective immediately)"));
-      reload();
+      reload({ llmProfileId, maxTurns, runSecs, webSearch, interactiveShell });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
   }
-  // applyVis optimistically updates, persists, and toasts success/failure. On
-  // failure it reverts to the prior selection so the UI never lies about state.
-  async function applyVis(nextMcp: number[], nextSkill: string[], okMsg: string) {
-    const prevMcp = mcpVisible;
-    const prevSkill = skillVisible;
-    dispatch({ type: "visibilityChanged", patch: { mcp: nextMcp, skill: nextSkill } });
-    try {
-      await api.setAgentVisibility(agentKey, nextMcp, nextSkill);
-      void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey), refetchType: "none" });
-      toast.success(okMsg);
+  const visibilityKey = ["agentVisibility", agentKey];
+  const visibilityToggles = usePendingToggles<VisibilityToggle>(visibilityKey);
+  const isVisible = (kind: VisibilityToggle["kind"], id: string | number) =>
+    visibilityToggles.filter((v) => v.kind === kind && v.id === id).at(-1)?.on ??
+    (agentQuery.data?.visibility[kind] as (string | number)[] | null | undefined)?.includes(id) ??
+    false;
+  const setVisibility = useMutation({
+    mutationKey: visibilityKey,
+    scope: { id: `agent-visibility-${agentKey}` },
+    mutationFn: async ({ kind, id, on }: VisibilityToggle) => {
+      const { visibility } = await queryClient.ensureQueryData({
+        queryKey: queryKeys.getAgent(agentKey),
+        queryFn: () => api.getAgent(agentKey),
+      });
+      // biome-ignore-start lint/suspicious/noUnnecessaryConditions: the backend may send null for nil slices despite the type.
+      const mcpIds = visibility?.mcp ?? [];
+      const skillNames = visibility?.skill ?? [];
+      // biome-ignore-end lint/suspicious/noUnnecessaryConditions: see above.
+      const next = {
+        mcp: kind === "mcp" ? toggled(mcpIds, Number(id), on) : mcpIds,
+        skill: kind === "skill" ? toggled(skillNames, String(id), on) : skillNames,
+      };
+      await api.setAgentVisibility(agentKey, next.mcp, next.skill);
+      return next;
+    },
+    onSuccess: async (visibility, { kind, name, on }) => {
+      await writeQueryData<AgentDetail>(queryClient, queryKeys.getAgent(agentKey), (d) => d && { ...d, visibility });
+      if (kind === "mcp")
+        toast.success(
+          on ? t('Granted MCP "{name}" visibility', { name }) : t('Revoked MCP "{name}" visibility', { name }),
+        );
+      else
+        toast.success(
+          on ? t('Granted Skill "{name}" visibility', { name }) : t('Revoked Skill "{name}" visibility', { name }),
+        );
       onSaved?.(); // refresh the list so the card's MCP/Skill counts stay in sync
-    } catch (e) {
-      dispatch({ type: "visibilityChanged", patch: { mcp: prevMcp, skill: prevSkill } });
-      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
-    }
+    },
+    onError: (e) => {
+      toast.error(t("Save failed: {error}", { error: e.message }));
+      void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) });
+    },
+  });
+  function toggleVisibility(kind: VisibilityToggle["kind"], id: string | number, name: string) {
+    if (agentFresh) setVisibility.mutate({ kind, id, name, on: !isVisible(kind, id) });
   }
-  function toggleMcp(id: number) {
-    if (!agentFresh) return;
-    const on = mcpVisible.includes(id);
-    const name = mcp.find((m) => m.id === id)?.name ?? String(id);
-    void applyVis(
-      on ? mcpVisible.filter((x) => x !== id) : [...mcpVisible, id],
-      skillVisible,
-      on ? t('Revoked MCP "{name}" visibility', { name }) : t('Granted MCP "{name}" visibility', { name }),
-    );
-  }
-  function toggleSkill(name: string) {
-    if (!agentFresh) return;
-    const on = skillVisible.includes(name);
-    void applyVis(
-      mcpVisible,
-      on ? skillVisible.filter((x) => x !== name) : [...skillVisible, name],
-      on ? t('Revoked Skill "{name}" visibility', { name }) : t('Granted Skill "{name}" visibility', { name }),
-    );
-  }
-  async function toggleTool(tool: Tool) {
-    if (!toolsFresh) return;
-    const on = tool.agents.includes(agentKey);
-    const nextAgents = on ? tool.agents.filter((k) => k !== agentKey) : [...tool.agents, agentKey];
-    // optimistic update
-    void writeQueryData<Tool[]>(
-      queryClient,
-      queryKeys.tools(),
-      (cur) => cur?.map((x) => (x.key === tool.key ? { ...x, agents: nextAgents } : x)),
-      { restart: false },
-    );
-    try {
+
+  const bindingKey = ["toolBinding"];
+  const bindingToggles = usePendingToggles<Toggle & { agent: string }>(bindingKey);
+  const isBound = (tool: Tool) =>
+    bindingToggles.filter((v) => v.id === tool.key && v.agent === agentKey).at(-1)?.on ??
+    tool.agents.includes(agentKey);
+  const setBinding = useMutation({
+    mutationKey: bindingKey,
+    scope: { id: "tool-binding" },
+    mutationFn: async ({ id, agent, on }: Toggle & { agent: string }) => {
+      const all = await queryClient.ensureQueryData({ queryKey: queryKeys.tools(), queryFn: api.tools });
+      const tool = all.find((x) => x.key === id);
+      if (!tool) throw new Error(String(id));
+      const agents = toggled(tool.agents, agent, on);
       await api.saveTool(tool.key, {
         description: tool.description,
         schema: tool.schema,
-        agents: nextAgents,
+        agents,
         enabled: tool.enabled,
       });
-      toast.success(on ? t('Unbound tool "{key}"', { key: tool.key }) : t('Bound tool "{key}"', { key: tool.key }));
+      return agents;
+    },
+    onSuccess: async (agents, { id, on }) => {
+      await writeQueryData<Tool[]>(queryClient, queryKeys.tools(), (cur) =>
+        cur?.map((x) => (x.key === id ? { ...x, agents } : x)),
+      );
+      toast.success(on ? t('Bound tool "{key}"', { key: id }) : t('Unbound tool "{key}"', { key: id }));
       onSaved?.(); // refresh the list so the card's tool count stays in sync
-    } catch (e) {
-      toast.error(t("Failed to save tool bindings: {error}", { error: (e as Error).message }));
-    } finally {
-      void refreshQueries(queryClient, { queryKey: queryKeys.tools() });
-    }
-  }
+    },
+    onError: (e) => toast.error(t("Failed to save tool bindings: {error}", { error: e.message })),
+    onSettled: () => void refreshQueries(queryClient, { queryKey: queryKeys.tools() }),
+  });
 
   if (!detail && agentQuery.error instanceof ApiError && agentQuery.error.status === 404) {
     return (
@@ -300,6 +331,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       </div>
     );
   }
+  if (!detail) return <div className="text-muted-foreground p-6 text-center text-sm">{t("Loading…")}</div>;
   // config is meaningless for the conversational main agent and the fixed-budget
   // goals decomposer; every other agent (workers, custom assistants) honors it.
   const showConfig = agentKey !== "mainagent" && agentKey !== "goals";
@@ -311,10 +343,15 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   // Every agent (including goals/mainagent) runs on some LLM, so the "default model" binding is open to all agents.
   const showLLM = true;
   // triggers (P3) only attach to custom agents.
-  const isCustom = !!detail && !detail.agent?.builtin;
+  const isCustom = !detail.agent?.builtin;
 
   return (
     <Tabs defaultValue="prompt" className="flex min-h-0 flex-1 flex-col">
+      {agentQuery.isError && (
+        <div className="px-4 pt-2">
+          <ReadErrorNotice error={agentQuery.error} onRetry={() => void agentQuery.refetch()} />
+        </div>
+      )}
       <TabsList className="mx-4 mt-2 w-fit">
         <TabsTrigger value="prompt">{t("Config & Prompt")}</TabsTrigger>
         <TabsTrigger value="wrapup">{t("Wrap-up Prompt")}</TabsTrigger>
@@ -394,7 +431,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                     </div>
                   </>
                 )}
-                <Button size="sm" variant="outline" onClick={saveConfig} disabled={!formReady}>
+                <Button size="sm" variant="outline" onClick={saveConfig} disabled={!agentFresh}>
                   <SaveIcon /> {t("Save config")}
                 </Button>
               </div>
@@ -410,7 +447,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                     <Label htmlFor="web-search" className="text-sm">
                       {t("Web search")}
                     </Label>
-                    {settingsQuery.isError && !settings ? (
+                    {settingsQuery.isError ? (
                       <ReadErrorNotice error={settingsQuery.error} onRetry={() => void settingsQuery.refetch()} />
                     ) : (
                       <span className="text-muted-foreground text-xs">
@@ -504,10 +541,10 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 </div>
               </DialogContent>
             </Dialog>
-            <Button size="sm" onClick={savePrompt} disabled={!formReady}>
+            <Button size="sm" onClick={savePrompt} disabled={!agentFresh}>
               <SaveIcon /> {t("Save as new version")}
             </Button>
-            <Button variant="outline" size="sm" onClick={resetPrompt} disabled={!formReady}>
+            <Button variant="outline" size="sm" onClick={resetPrompt} disabled={!agentFresh}>
               <RotateCcwIcon /> {t("Restore default")}
             </Button>
           </div>
@@ -707,10 +744,10 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             />
           </div>
           <div className="flex gap-2">
-            <Button size="sm" onClick={saveWrapup} disabled={!formReady}>
+            <Button size="sm" onClick={saveWrapup} disabled={!agentFresh}>
               {t("Save")}
             </Button>
-            <Button size="sm" variant="outline" onClick={resetWrapup} disabled={!formReady}>
+            <Button size="sm" variant="outline" onClick={resetWrapup} disabled={!agentFresh}>
               {t("Restore default")}
             </Button>
           </div>
@@ -773,10 +810,10 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
                 />
               </div>
               <div className="flex gap-2">
-                <Button size="sm" onClick={saveTaskTimeoutWrapup} disabled={!formReady}>
+                <Button size="sm" onClick={saveTaskTimeoutWrapup} disabled={!agentFresh}>
                   {t("Save")}
                 </Button>
-                <Button size="sm" variant="outline" onClick={resetTaskTimeoutWrapup} disabled={!formReady}>
+                <Button size="sm" variant="outline" onClick={resetTaskTimeoutWrapup} disabled={!agentFresh}>
                   {t("Restore default")}
                 </Button>
               </div>
@@ -803,22 +840,18 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             <div key={m.id} className="flex items-center gap-2 rounded-md border p-2 text-sm">
               <Checkbox
                 aria-label={m.name}
-                checked={mcpVisible.includes(m.id)}
+                checked={isVisible("mcp", m.id)}
                 disabled={!agentFresh}
-                onCheckedChange={() => toggleMcp(m.id)}
+                onCheckedChange={() => toggleVisibility("mcp", m.id, m.name)}
               />
               {m.name}
               <span className="text-muted-foreground ml-auto text-xs">{m.transport}</span>
             </div>
           ))}
-          {mcpQuery.data === undefined ? (
-            mcpQuery.isError ? (
-              <ReadErrorNotice error={mcpQuery.error} onRetry={() => void mcpQuery.refetch()} />
-            ) : (
-              <span className="text-muted-foreground text-xs">{t("Loading…")}</span>
-            )
-          ) : (
-            mcp.length === 0 && <span className="text-muted-foreground text-xs">{t("(no MCP servers)")}</span>
+          {mcpQuery.isError && <ReadErrorNotice error={mcpQuery.error} onRetry={() => void mcpQuery.refetch()} />}
+          {mcpQuery.isPending && <span className="text-muted-foreground text-xs">{t("Loading…")}</span>}
+          {mcpQuery.isSuccess && mcp.length === 0 && (
+            <span className="text-muted-foreground text-xs">{t("(no MCP servers)")}</span>
           )}
         </div>
       </TabsContent>
@@ -831,22 +864,20 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
             <div key={s.name} className="flex items-center gap-2 rounded-md border p-2 text-sm">
               <Checkbox
                 aria-label={s.name}
-                checked={skillVisible.includes(s.name)}
+                checked={isVisible("skill", s.name)}
                 disabled={!agentFresh}
-                onCheckedChange={() => toggleSkill(s.name)}
+                onCheckedChange={() => toggleVisibility("skill", s.name, s.name)}
               />
               <span className="font-mono text-xs">{s.name}</span>
               {s.description && <span className="text-muted-foreground ml-auto truncate text-xs">{s.description}</span>}
             </div>
           ))}
-          {skillsQuery.data === undefined ? (
-            skillsQuery.isError ? (
-              <ReadErrorNotice error={skillsQuery.error} onRetry={() => void skillsQuery.refetch()} />
-            ) : (
-              <span className="text-muted-foreground text-xs">{t("Loading…")}</span>
-            )
-          ) : (
-            skills.length === 0 && <span className="text-muted-foreground text-xs">{t("(no Skills)")}</span>
+          {skillsQuery.isError && (
+            <ReadErrorNotice error={skillsQuery.error} onRetry={() => void skillsQuery.refetch()} />
+          )}
+          {skillsQuery.isPending && <span className="text-muted-foreground text-xs">{t("Loading…")}</span>}
+          {skillsQuery.isSuccess && skills.length === 0 && (
+            <span className="text-muted-foreground text-xs">{t("(no Skills)")}</span>
           )}
         </div>
       </TabsContent>
@@ -865,9 +896,9 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
               >
                 <Checkbox
                   aria-label={tool.key}
-                  checked={tool.agents.includes(agentKey)}
+                  checked={isBound(tool)}
                   disabled={gated || !toolsFresh}
-                  onCheckedChange={() => toggleTool(tool)}
+                  onCheckedChange={() => setBinding.mutate({ id: tool.key, agent: agentKey, on: !isBound(tool) })}
                 />
                 <span className="font-mono text-xs">{tool.key}</span>
                 {isTraffic && (
@@ -892,14 +923,18 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
               </div>
             );
           })}
-          {tools.length === 0 && <span className="text-muted-foreground text-xs">{t("(no tools)")}</span>}
+          {toolsQuery.isError && <ReadErrorNotice error={toolsQuery.error} onRetry={() => void toolsQuery.refetch()} />}
+          {toolsQuery.isPending && <span className="text-muted-foreground text-xs">{t("Loading…")}</span>}
+          {toolsQuery.isSuccess && tools.length === 0 && (
+            <span className="text-muted-foreground text-xs">{t("(no tools)")}</span>
+          )}
         </div>
       </TabsContent>
 
       {/* Triggers (P3, custom agents only) */}
       {isCustom && (
         <TabsContent value="triggers" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
-          <AgentTriggersTab agentKey={agentKey} agent={formReady ? detail?.agent : undefined} />
+          <AgentTriggersTab agentKey={agentKey} agent={detail.agent} agentReady={agentFresh} />
         </TabsContent>
       )}
     </Tabs>
@@ -963,7 +998,7 @@ function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
 // AgentTriggersTab manages a custom agent's P3 triggers: list + add + delete.
 // Each trigger fires (schedule/finding found/goal met/task timeout/tool call, multi-select) → a new conversation runs
 // in parallel with the base user message + auto context appended by the backend.
-function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent }) {
+function AgentTriggersTab({ agentKey, agent, agentReady }: { agentKey: string; agent: Agent; agentReady: boolean }) {
   const [state, dispatch] = React.useReducer(agentTriggersTabReducer, agent, createAgentTriggersTabState);
   const queryClient = useQueryClient();
   const triggersQuery = useQuery({
@@ -971,7 +1006,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     queryFn: () => api.agentTriggers(agentKey),
   });
   const triggers = triggersQuery.data ?? [];
-  const triggersRead = useReadState(queryKeys.agentTriggers(agentKey));
+  const triggersRead = useReadState(queryKeys.agentTriggers(agentKey), { silent: true });
   const triggersFresh = triggersRead.fresh;
   const tools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }).data ?? [];
   // post-trigger handling policy (per agent); initial value comes from agent detail, saved on change.
@@ -997,22 +1032,32 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
     dispatch({
       type: "behaviorSynced",
       policy: {
-        trigger_run_mode: agent?.trigger_run_mode,
-        trigger_merge_mode: agent?.trigger_merge_mode,
-        trigger_max_parallel: agent?.trigger_max_parallel,
+        trigger_run_mode: agent.trigger_run_mode,
+        trigger_merge_mode: agent.trigger_merge_mode,
+        trigger_max_parallel: agent.trigger_max_parallel,
       },
     });
-  }, [agent?.trigger_run_mode, agent?.trigger_merge_mode, agent?.trigger_max_parallel]);
+  }, [agent.trigger_run_mode, agent.trigger_merge_mode, agent.trigger_max_parallel]);
 
   async function saveBehavior(patch: {
     trigger_run_mode?: "serial" | "parallel";
     trigger_merge_mode?: "by_task" | "all" | "none";
     trigger_max_parallel?: number;
   }) {
-    if (!agent) return;
+    if (!agentReady) return;
     try {
       await api.saveAgentConfig(agentKey, patch);
+      void writeQueryData<AgentDetail>(
+        queryClient,
+        queryKeys.getAgent(agentKey),
+        (d) => d && { ...d, agent: { ...d.agent, ...patch } },
+      );
     } catch (e) {
+      const rejected: Partial<TriggerBehavior> = {};
+      if (patch.trigger_run_mode) rejected.runMode = patch.trigger_run_mode;
+      if (patch.trigger_merge_mode) rejected.mergeMode = patch.trigger_merge_mode;
+      if (patch.trigger_max_parallel !== undefined) rejected.maxParallel = String(patch.trigger_max_parallel);
+      dispatch({ type: "behaviorRejected", rejected });
       toast.error(t("Failed to save policy: {error}", { error: (e as Error).message }));
     }
   }
@@ -1141,7 +1186,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Label className="text-xs">{t("Run mode")}</Label>
             <Select
               value={runMode}
-              disabled={!agent}
+              disabled={!agentReady}
               onValueChange={(v) => {
                 const rm = v as "serial" | "parallel";
                 dispatch({ type: "behaviorChanged", patch: { runMode: rm } });
@@ -1162,7 +1207,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
             <Label className="text-xs">{t("Merge mode")}</Label>
             <Select
               value={mergeMode}
-              disabled={!agent || runMode === "parallel"}
+              disabled={!agentReady || runMode === "parallel"}
               onValueChange={(v) => {
                 const mm = v as "by_task" | "all" | "none";
                 dispatch({ type: "behaviorChanged", patch: { mergeMode: mm } });
@@ -1191,7 +1236,7 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
                 min={0}
                 className="h-8 w-28"
                 value={maxParallel}
-                disabled={!agent}
+                disabled={!agentReady}
                 onChange={(e) => dispatch({ type: "behaviorChanged", patch: { maxParallel: e.target.value } })}
                 onBlur={() => {
                   const n = Math.max(0, Math.floor(Number(maxParallel) || 0));
@@ -1425,14 +1470,12 @@ function AgentTriggersTab({ agentKey, agent }: { agentKey: string; agent?: Agent
       {/* existing triggers */}
       <div className="grid gap-2">
         <Label className="text-muted-foreground text-xs">{t("Existing triggers")}</Label>
-        {triggersQuery.data === undefined ? (
-          triggersQuery.isError ? (
-            <ReadErrorNotice error={triggersQuery.error} onRetry={() => void triggersQuery.refetch()} />
-          ) : (
-            <span className="text-muted-foreground text-xs">{t("Loading…")}</span>
-          )
-        ) : (
-          triggers.length === 0 && <span className="text-muted-foreground text-xs">{t("(none)")}</span>
+        {triggersQuery.isError && (
+          <ReadErrorNotice error={triggersQuery.error} onRetry={() => void triggersQuery.refetch()} />
+        )}
+        {triggersQuery.isPending && <span className="text-muted-foreground text-xs">{t("Loading…")}</span>}
+        {triggersQuery.isSuccess && triggers.length === 0 && (
+          <span className="text-muted-foreground text-xs">{t("(none)")}</span>
         )}
         {triggers.map((trg) => (
           <div

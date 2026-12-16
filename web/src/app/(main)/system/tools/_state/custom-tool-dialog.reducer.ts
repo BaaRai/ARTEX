@@ -1,3 +1,4 @@
+import { rebaseDraft } from "@/lib/reducers/draft";
 import type { Tool } from "@/lib/types";
 
 export type CustomToolKind = "shell" | "command" | "script" | "http";
@@ -34,11 +35,15 @@ export type CustomToolTest = {
 
 export type CustomToolDialogState = {
   form: CustomToolForm;
+  /** Server values the form was last filled from; fields that differ are unsaved edits. */
+  base: CustomToolForm;
   test: CustomToolTest;
 };
 
 export type CustomToolDialogAction =
   | { type: "editLoaded"; edit: Tool | "new" }
+  /** The open tool was read again: unsaved edits stay, the rest is updated. */
+  | { type: "toolRefreshed"; tool: Tool }
   | { type: "formFieldChanged"; patch: Partial<Omit<CustomToolForm, "ex">> }
   | { type: "execFieldChanged"; patch: Partial<ExecState> }
   | { type: "agentToggled"; agent: string }
@@ -69,6 +74,7 @@ const EMPTY_FORM: CustomToolForm = {
 
 export const initialCustomToolDialogState: CustomToolDialogState = {
   form: EMPTY_FORM,
+  base: EMPTY_FORM,
   test: { paramsText: "", result: null },
 };
 
@@ -103,12 +109,15 @@ export function customToolDialogReducer(
   action: CustomToolDialogAction,
 ): CustomToolDialogState {
   switch (action.type) {
-    case "editLoaded":
-      return {
-        ...state,
-        form: action.edit === "new" ? EMPTY_FORM : formFromTool(action.edit),
-        test: { paramsText: "", result: null },
-      };
+    case "editLoaded": {
+      const form = action.edit === "new" ? EMPTY_FORM : formFromTool(action.edit);
+      return { ...state, form, base: form, test: { paramsText: "", result: null } };
+    }
+    case "toolRefreshed": {
+      const base = formFromTool(action.tool);
+      const ex = rebaseDraft(state.form.ex, state.base.ex, base.ex);
+      return { ...state, form: { ...rebaseDraft(state.form, state.base, base), ex }, base };
+    }
     case "formFieldChanged":
       return { ...state, form: { ...state.form, ...action.patch } };
     case "execFieldChanged":

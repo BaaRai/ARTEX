@@ -7,9 +7,10 @@ const reduce = (actions, state = initialAgentEditorState) => actions.reduce(agen
 const v1 = { version: 1, template_text: "old", note: "", ts: "" };
 const v2 = { version: 2, template_text: "new", note: "", ts: "" };
 
-test("agentLoaded fills form and visibility, falling back on missing fields", () => {
+const detail = (prompt, max_turns, wrapup_prompt = "") => ({ prompt, agent: { max_turns }, wrapup_prompt });
+
+test("agentLoaded fills the form, falling back on missing fields", () => {
   const s = reduce([
-    { type: "formFieldChanged", patch: { prompt: "unsaved" } },
     {
       type: "agentLoaded",
       detail: {
@@ -31,7 +32,46 @@ test("agentLoaded fills form and visibility, falling back on missing fields", ()
   assert.equal(s.form.interactiveShell, false);
   assert.equal(s.form.wrapupTurns, "2");
   assert.equal(s.form.ttTurns, "0");
-  assert.deepEqual(s.visibility, { mcp: [1], skill: [] });
+});
+
+test("a later response keeps the draft and refreshes the untouched fields", () => {
+  const s = reduce([
+    { type: "agentLoaded", detail: detail("v1", 1) },
+    { type: "formFieldChanged", patch: { prompt: "draft" } },
+    { type: "agentLoaded", detail: detail("v3", 3) },
+  ]);
+  assert.equal(s.form.prompt, "draft");
+  assert.equal(s.form.maxTurns, "3");
+});
+
+test("an untouched form follows every newer revision", () => {
+  const s = reduce([
+    { type: "agentLoaded", detail: detail("v1", 1) },
+    { type: "agentLoaded", detail: detail("v3", 3) },
+  ]);
+  assert.equal(s.form.prompt, "v3");
+  assert.equal(reduce([{ type: "agentLoaded", detail: detail("v3", 3) }], s), s);
+});
+
+test("saving one section keeps unsaved edits in another and takes the server's version of the saved one", () => {
+  const s = reduce([
+    { type: "agentLoaded", detail: detail("v1", 1) },
+    { type: "formFieldChanged", patch: { prompt: "draft", maxTurns: "5.0" } },
+    { type: "formSubmitted", submitted: { maxTurns: "5.0" } },
+    { type: "agentLoaded", detail: detail("v1", 5) },
+  ]);
+  assert.equal(s.form.maxTurns, "5");
+  assert.equal(s.form.prompt, "draft");
+});
+
+test("text typed while a save is running survives the read-back", () => {
+  const s = reduce([
+    { type: "agentLoaded", detail: detail("v1", 1) },
+    { type: "formFieldChanged", patch: { prompt: "v2 and more" } },
+    { type: "formSubmitted", submitted: { prompt: "v2" } },
+    { type: "agentLoaded", detail: detail("v2", 1) },
+  ]);
+  assert.equal(s.form.prompt, "v2 and more");
 });
 
 test("viewed version can be compared or loaded into the editor", () => {

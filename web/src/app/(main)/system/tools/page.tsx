@@ -133,6 +133,7 @@ function ToolEditor({
   agents,
   captureOn,
   ready,
+  readErrors,
   onSaved,
   onClose,
 }: {
@@ -140,6 +141,7 @@ function ToolEditor({
   agents: Agent[];
   captureOn: boolean;
   ready: boolean;
+  readErrors: React.ReactNode;
   onSaved: () => void;
   onClose: () => void;
 }) {
@@ -149,6 +151,9 @@ function ToolEditor({
     createToolEditorState(initial, toRows(initial.schema)),
   );
   const { description, bound, enabled, rows } = state.form;
+  React.useEffect(() => {
+    dispatch({ type: "toolLoaded", tool, rows: toRows(tool.schema) });
+  }, [tool]);
 
   const save = useMutation({
     mutationFn: () =>
@@ -179,6 +184,7 @@ function ToolEditor({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4">
+        {readErrors}
         {trafficGated && (
           <div className="border-amber-500/40 bg-amber-500/10 text-muted-foreground rounded-md border px-3 py-2 text-xs">
             {(() => {
@@ -367,10 +373,17 @@ export default function ToolsPage() {
   const tools = toolsQuery.data ?? [];
   const toolsRead = useReadState(queryKeys.tools());
   const toolsFresh = toolsRead.fresh;
-  const agents = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents }).data ?? [];
-  const captureOn =
-    useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, select: (s) => !!s.traffic_capture }).data ??
-    false;
+  const agentsQuery = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents });
+  const agents = agentsQuery.data ?? [];
+  const captureQuery = useQuery({
+    queryKey: queryKeys.settings(),
+    queryFn: api.settings,
+    select: (s) => !!s.traffic_capture,
+  });
+  const captureOn = captureQuery.data ?? false;
+  const editorReadErrors = [toolsQuery, agentsQuery, captureQuery].map(
+    (q, i) => q.isError && <ReadErrorNotice key={i} error={q.error} onRetry={() => void q.refetch()} />,
+  );
   const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.tools() });
 
   const selected = tools.find((t) => t.key === selectedKey) ?? null;
@@ -525,6 +538,7 @@ export default function ToolsPage() {
                 agents={agents}
                 captureOn={captureOn}
                 ready={toolsFresh}
+                readErrors={editorReadErrors}
                 onSaved={reload}
                 onClose={() => dispatch({ type: "toolEditorClosed" })}
               />
@@ -535,8 +549,10 @@ export default function ToolsPage() {
 
       <CustomToolDialog
         edit={customEdit}
+        latest={tools.find((x) => customEdit !== "new" && x.key === customEdit?.key)}
         agents={agents}
         ready={toolsFresh}
+        readErrors={editorReadErrors}
         canDelete={toolsRead.seen}
         onClose={() => dispatch({ type: "customEditorClosed" })}
         onSaved={() => {
@@ -552,15 +568,19 @@ export default function ToolsPage() {
 
 function CustomToolDialog({
   edit,
+  latest,
   agents,
   ready,
+  readErrors,
   canDelete,
   onClose,
   onSaved,
 }: {
   edit: Tool | "new" | null;
+  latest: Tool | undefined;
   agents: Agent[];
   ready: boolean;
+  readErrors: React.ReactNode;
   canDelete: boolean;
   onClose: () => void;
   onSaved: () => void;
@@ -582,6 +602,9 @@ function CustomToolDialog({
       dispatch({ type: "execFieldChanged", patch: ex });
     }
   }, [edit]);
+  React.useEffect(() => {
+    if (latest) dispatch({ type: "toolRefreshed", tool: latest });
+  }, [latest]);
 
   function buildExec(): Record<string, unknown> {
     if (kind === "shell") return {};
@@ -732,6 +755,7 @@ function CustomToolDialog({
         </SheetHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
+          {readErrors}
           <div className="grid gap-1.5">
             <Label className="text-xs">{t("Key")}</Label>
             <Input
