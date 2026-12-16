@@ -49,12 +49,11 @@ const FINDING_STATUSES: FindingStatus[] = [
 const STATUS_KEY = ["taskFindingStatus"] as const;
 type StatusChange = { task: string; finding: Finding; next: FindingStatus };
 
-function Row({ f, contextTaskId }: { f: Finding; contextTaskId: string }) {
+function Row({ f, contextTaskId, saving }: { f: Finding; contextTaskId: string; saving: boolean }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = React.useState(false);
   const setStatus = useMutation({
     mutationKey: STATUS_KEY,
-    scope: { id: `finding-status:${f.finding_id}` },
     mutationFn: ({ finding, next }: StatusChange) => api.setFindingStatus(finding.finding_id as string, next),
     onSuccess: async (_, { task, finding, next }) => {
       await writeQueryData<Finding[]>(queryClient, queryKeys.findings(task), (cur) =>
@@ -66,7 +65,7 @@ function Row({ f, contextTaskId }: { f: Finding; contextTaskId: string }) {
     onSettled: (_data, _error, { task }) => void refreshQueries(queryClient, { queryKey: queryKeys.findings(task) }),
   });
   const onStatus = (next: FindingStatus) => {
-    if (f.inherited || !f.finding_id || next === f.status) return;
+    if (saving || f.inherited || !f.finding_id || next === f.status) return;
     setStatus.mutate({ task: contextTaskId, finding: f, next });
   };
   return (
@@ -109,7 +108,7 @@ function Row({ f, contextTaskId }: { f: Finding; contextTaskId: string }) {
           </div>
         )}
         {f.finding_id && !f.inherited ? (
-          <Select value={f.status} onValueChange={(v) => onStatus(v as FindingStatus)}>
+          <Select value={f.status} disabled={saving} onValueChange={(v) => onStatus(v as FindingStatus)}>
             <SelectTrigger size="sm" className="h-7 w-28 shrink-0 border-none px-1 shadow-none focus-visible:ring-0">
               <StatusBadge domain="finding" value={f.status} dot />
             </SelectTrigger>
@@ -164,10 +163,8 @@ export function FindingsTab({ taskId }: { taskId: string }) {
     refetchInterval: 3000,
     ...POLL,
   });
-  const findings = (findingsQuery.data ?? []).map((f) => {
-    const pending = pendingStatus.filter((c) => c.task === taskId && c.finding.id === f.id).at(-1);
-    return pending ? { ...f, status: pending.next } : f;
-  });
+  const pendingChange = (f: Finding) => pendingStatus.find((c) => c.finding.finding_id === f.finding_id);
+  const findings = (findingsQuery.data ?? []).map((f) => ({ ...f, status: pendingChange(f)?.next ?? f.status }));
   const [sortPreference, setSortPreference] = useStoredSortPreference(
     FINDING_SORT_PREFERENCE_KEY,
     FINDING_SORT_FIELDS,
@@ -217,7 +214,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
           </div>
         )}
         {items.map((f) => (
-          <Row key={f.id} f={f} contextTaskId={taskId} />
+          <Row key={f.id} f={f} contextTaskId={taskId} saving={pendingChange(f) !== undefined} />
         ))}
         {findingsQuery.isPending && (
           <p className="px-4 py-8 text-center text-sm text-muted-foreground">{t("Loading…")}</p>
