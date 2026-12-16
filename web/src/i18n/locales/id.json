@@ -2987,5 +2987,11 @@
   "Asset {id}": "Aset {id}",
   "Score {score}": "Skor {score}",
   "Hint written": "Petunjuk ditulis",
-  "In shadow mode nothing acts on these.": "Dalam mode bayangan, tidak ada tindakan yang diambil terhadap ini."
+  "In shadow mode nothing acts on these.": "Dalam mode bayangan, tidak ada tindakan yang diambil terhadap ini.",
+  "Automated verification": "Verifikasi otomatis",
+  "Copy report": "Salin laporan",
+  "Table of contents": "Daftar isi",
+  "Back to top": "Kembali ke atas",
+  "Could not load the report.": "Laporan gagal dimuat.",
+  "Refresh failed. Showing the previous report.": "Gagal memuat ulang. Laporan sebelumnya tetap ditampilkan."
 }
