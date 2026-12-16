@@ -301,8 +301,9 @@ type Traffic struct {
 	verifyFingerprintTLS func(*x509.Certificate, x509.VerifyOptions) error
 	// flowTasks keeps the task id captured at request time, so a response
 	// recorded after the client connection closed still carries it.
-	flowTasks  sync.Map // flowKey -> string
-	flowStarts sync.Map // flowKey -> time.Time
+	flowTasks        sync.Map // flowKey -> string
+	flowStarts       sync.Map // flowKey -> time.Time
+	fingerprintFlows sync.Map // flowKey -> *upstreamRoute
 	// captureToken authenticates the capture marker of a sandbox egress
 	// proxy (CaptureToken).
 	captureToken string
@@ -821,22 +822,19 @@ type sink struct {
 // go-mitmproxy will turn into its own 502. The fingerprint caller can then
 // distinguish that synthetic response from a real 502 returned by the origin.
 // Client cancellation and deadline errors are not origin failures.
-func (t *Traffic) reportFingerprintOriginFailure(f *mproxy.Flow, err error) {
-	if t == nil || err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return
+func (t *Traffic) reportFingerprintOriginFailure(f *mproxy.Flow, err error) bool {
+	if t == nil || f == nil {
+		return false
 	}
-	c := flowClientConn(f)
-	if c == nil {
-		return
-	}
-	v, ok := t.routes.Load(c.Id)
+	v, ok := t.fingerprintFlows.Load(keyOf(f))
 	if !ok {
-		return
+		return false
 	}
 	route := v.(*upstreamRoute)
-	if route.reportOriginFailure != nil {
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && route.reportOriginFailure != nil {
 		route.reportOriginFailure(err)
 	}
+	return true
 }
 
 // TlsEstablishedServer authenticates the origin for fingerprint pins after

@@ -363,6 +363,18 @@ func (t *Traffic) rememberFlowTask(f *mproxy.Flow) {
 	}
 }
 
+// rememberFingerprintFlow captures the route while the connection is live, so
+// a later body error remains a fingerprint failure after ClientDisconnected.
+func (t *Traffic) rememberFingerprintFlow(f *mproxy.Flow) {
+	c := flowClientConn(f)
+	if c == nil {
+		return
+	}
+	if v, ok := t.routes.Load(c.Id); ok && v.(*upstreamRoute).bypassRewrites {
+		t.fingerprintFlows.Store(keyOf(f), v)
+	}
+}
+
 // rememberFlowStart starts the clock of a flow. It is called once the request
 // is about to leave for the target, after the pacing wait: time the request
 // spent queued by ARTEX itself must not read as a slow target.
@@ -404,6 +416,7 @@ func (t *Traffic) takeFlowDurationMs(f *mproxy.Flow) int64 {
 // falling back to the live route when it was not captured.
 func (t *Traffic) takeFlowTaskID(f *mproxy.Flow) string {
 	if f != nil {
+		t.fingerprintFlows.Delete(keyOf(f))
 		if v, ok := t.flowTasks.LoadAndDelete(keyOf(f)); ok {
 			return v.(string)
 		}
@@ -417,6 +430,7 @@ func (t *Traffic) forgetFlowTask(f *mproxy.Flow) {
 	if f != nil {
 		t.flowTasks.Delete(keyOf(f))
 		t.flowStarts.Delete(keyOf(f))
+		t.fingerprintFlows.Delete(keyOf(f))
 	}
 }
 
@@ -437,6 +451,11 @@ func (t *Traffic) taskIDForConn(c *mproxy.ClientConn) string {
 // The recorder still stores the exchange, but must not turn a read-only probe
 // into another method or change the evidence returned to the caller.
 func (t *Traffic) bypassRewritesForFlow(f *mproxy.Flow) bool {
+	if f != nil {
+		if _, ok := t.fingerprintFlows.Load(keyOf(f)); ok {
+			return true
+		}
+	}
 	c := flowClientConn(f)
 	if c == nil {
 		return false
@@ -688,7 +707,8 @@ func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect
 	if err != nil {
 		return nil, errors.New("global egress proxy: cannot connect")
 	}
-	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
+	rawConn := conn
+	defer context.AfterFunc(ctx, func() { _ = rawConn.Close() })()
 	if u.Scheme == "https" {
 		// Keep the proxy hop consistent with the recorder, WebFetch and Bash.
 		// Supporting private proxy CAs is a separate, shared egress setting.

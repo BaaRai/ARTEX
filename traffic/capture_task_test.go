@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"testing"
 
@@ -47,8 +48,9 @@ func TestFingerprintPinReportsRecorderOriginFailure(t *testing.T) {
 			got := make(chan error, 1)
 			id := uuid.New()
 			tr := &Traffic{}
-			tr.routes.Store(id, &upstreamRoute{reportOriginFailure: func(err error) { got <- err }})
+			tr.routes.Store(id, &upstreamRoute{bypassRewrites: true, reportOriginFailure: func(err error) { got <- err }})
 			f := &mproxy.Flow{ConnContext: &mproxy.ConnContext{ClientConn: &mproxy.ClientConn{Id: id}}}
+			tr.rememberFingerprintFlow(f)
 
 			(&sink{t: tr}).RequestError(f, tc.err)
 			select {
@@ -65,5 +67,37 @@ func TestFingerprintPinReportsRecorderOriginFailure(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFingerprintStreamFailureClosesDownstream(t *testing.T) {
+	want := errors.New("origin body failed")
+	reported := make(chan error, 1)
+	downstream, client := net.Pipe()
+	defer client.Close()
+
+	f := &mproxy.Flow{
+		Id: uuid.New(),
+		ConnContext: &mproxy.ConnContext{ClientConn: &mproxy.ClientConn{
+			Conn: downstream,
+		}},
+	}
+	tr := &Traffic{}
+	tr.fingerprintFlows.Store(keyOf(f), &upstreamRoute{reportOriginFailure: func(err error) {
+		reported <- err
+	}})
+	r := &fingerprintResponseReader{s: &sink{t: tr}, f: f}
+	r.fail(want)
+
+	select {
+	case got := <-reported:
+		if !errors.Is(got, want) {
+			t.Fatalf("reported origin failure = %v, want %v", got, want)
+		}
+	default:
+		t.Fatal("stream failure was not reported")
+	}
+	if _, err := client.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("downstream remained open after stream failure: %v", err)
 	}
 }

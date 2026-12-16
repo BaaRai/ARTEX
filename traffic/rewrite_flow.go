@@ -1,7 +1,9 @@
 package traffic
 
 import (
+	"bytes"
 	"database/sql"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -500,6 +502,15 @@ func (s *sink) Request(f *mproxy.Flow) {
 	}
 }
 
+// Responseheaders makes fingerprint responses available to their bounded
+// reader immediately. go-mitmproxy otherwise buffers until EOF or 5 MiB before
+// returning the headers to the client.
+func (s *sink) Responseheaders(f *mproxy.Flow) {
+	if s != nil && s.t != nil && s.t.bypassRewritesForFlow(f) {
+		f.Stream = true
+	}
+}
+
 // Response records the exchange and runs the response phase: the exchange
 // keeps the client's request and the target's response, the client gets the
 // rewritten response. Without a slot and without response rules/hooks this is
@@ -649,10 +660,11 @@ func (s *sink) applyStreamResponse(f *mproxy.Flow, res rewrite.Result) {
 // not the interception, may be at fault. Its log names the host, the error class
 // and the rules, never the URL or the error text.
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
+	fingerprint := false
 	if f != nil {
 		s.bypass.Delete(keyOf(f))
 		if s.t != nil {
-			s.t.reportFingerprintOriginFailure(f, err)
+			fingerprint = s.t.reportFingerprintOriginFailure(f, err)
 			s.t.forgetFlowTask(f)
 		}
 		if snap := s.t.snaps.take(keyOf(f)); snap != nil && snap.requestRewritten() {
@@ -664,12 +676,15 @@ func (s *sink) RequestError(f *mproxy.Flow, err error) {
 			return
 		}
 	}
+	if fingerprint {
+		return
+	}
 	s.t.maybePassthrough(f, err)
 }
 
-// StreamResponseModifier passes every body through as received, nil included,
-// without wrapping it. A response that reached the library's stream threshold
-// is never recorded: the slot of its flow, if any, is released here.
+// StreamResponseModifier passes ordinary bodies through as received, nil
+// included, without wrapping them. A response that reached the library's stream
+// threshold is never recorded; fingerprint streams use the bounded recorder.
 func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Reader) {
 	out = in
 	defer func() {
@@ -680,6 +695,20 @@ func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Read
 	if s == nil || s.t == nil || f == nil || !f.Stream || f.SSE != nil {
 		return in
 	}
+	if s.t.bypassRewritesForFlow(f) {
+		r := &fingerprintResponseReader{in: in, s: s, f: f}
+		if in == nil {
+			r.record()
+			return nil
+		}
+		if done := f.Done(); done != nil {
+			go func() {
+				<-done
+				r.discard()
+			}()
+		}
+		return r
+	}
 	s.bypass.Delete(keyOf(f))
 	s.t.forgetFlowTask(f)
 	snap := s.t.snaps.take(keyOf(f))
@@ -689,6 +718,73 @@ func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Read
 	s.t.snaps.largeResponses.Add(1)
 	slog.Warn("[traffic] large response passed through, not recorded", "host", snap.host, "rules", snap.appliedRuleIDs(), "size_mib", libraryStreamBody>>20)
 	return in
+}
+
+const fingerprintRecordBodyLimit = 256 << 10
+
+// fingerprintResponseReader keeps a complete or body-capped fingerprint
+// exchange while allowing the caller to stop at its existing bound. It does
+// not read ahead or change forwarded bytes; a terminal Read may synchronously
+// write the record. The origin Content-Length remains evidence of what the
+// origin declared; resp_len is the stored prefix length. Exchanges have no
+// generic truncated-response marker.
+type fingerprintResponseReader struct {
+	in   io.Reader
+	s    *sink
+	f    *mproxy.Flow
+	body []byte
+	once sync.Once
+}
+
+func (r *fingerprintResponseReader) Read(p []byte) (int, error) {
+	n, err := r.in.Read(p)
+	if n > 0 && len(r.body) < fingerprintRecordBodyLimit {
+		keep := n
+		if keep > fingerprintRecordBodyLimit-len(r.body) {
+			keep = fingerprintRecordBodyLimit - len(r.body)
+		}
+		r.body = append(r.body, p[:keep]...)
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		r.fail(err)
+	} else if len(r.body) == fingerprintRecordBodyLimit || errors.Is(err, io.EOF) {
+		r.record()
+	}
+	return n, err
+}
+
+func (r *fingerprintResponseReader) cleanup() {
+	r.s.bypass.Delete(keyOf(r.f))
+	r.s.t.snaps.take(keyOf(r.f))
+	r.s.t.forgetFlowTask(r.f)
+}
+
+func (r *fingerprintResponseReader) discard() {
+	r.once.Do(r.cleanup)
+}
+
+func (r *fingerprintResponseReader) fail(err error) {
+	r.once.Do(func() {
+		r.s.t.reportFingerprintOriginFailure(r.f, err)
+		r.cleanup()
+		// go-mitmproxy only logs an error returned by a streaming response
+		// reader, then returns normally from its HTTP handler. Without closing
+		// the downstream connection, net/http writes a clean chunked terminator
+		// and the fingerprint caller mistakes the truncated body for EOF.
+		if c := flowClientConn(r.f); c != nil && c.Conn != nil {
+			_ = c.Conn.Close()
+		}
+	})
+}
+
+func (r *fingerprintResponseReader) record() {
+	r.once.Do(func() {
+		r.s.bypass.Delete(keyOf(r.f))
+		r.s.t.snaps.take(keyOf(r.f))
+		rs := flowResponseView(r.f.Response)
+		rs.body = bytes.Clone(r.body)
+		r.s.t.recordViews(flowRequestView(r.f.Request), rs, nil, r.s.t.takeFlowTaskID(r.f), r.s.t.takeFlowDurationMs(r.f))
+	})
 }
 
 // spillTrace stores the values of the trace lines as record stores bodies.

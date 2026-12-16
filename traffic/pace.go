@@ -55,6 +55,7 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 				return
 			}
 		}
+		s.t.rememberFingerprintFlow(f)
 		s.t.rememberFlowTask(f)
 	}
 	if otherUpstream(f) {

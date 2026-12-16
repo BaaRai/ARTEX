@@ -198,8 +198,11 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	if err != nil {
 		return nil, 0, err
 	}
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 	resp.Body.Close()
+	if readErr != nil {
+		return nil, 0, fmt.Errorf("target fingerprint response body: %w", readErr)
+	}
 
 	ct := resp.Header.Get("Content-Type")
 	bodyStr := string(bodyBytes)

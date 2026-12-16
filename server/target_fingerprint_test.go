@@ -204,6 +204,67 @@ func TestUntrustedOriginDoesNotStoreFingerprintFactWithCapture(t *testing.T) {
 	}
 }
 
+func TestMidBodyOriginFailureDoesNotStoreFingerprintFactWithCapture(t *testing.T) {
+	skipWithoutDSN(t)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(make([]byte, 40<<10))
+		w.(http.Flusher).Flush()
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer target.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyAddr := ln.Addr().String()
+	_ = ln.Close()
+	m, err := NewManager(t.TempDir(), proxyAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	m.trafficOn = true
+	waitUntil(t, "local recording proxy", func() bool {
+		conn, err := net.DialTimeout("tcp", proxyAddr, 100*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	task, err := m.CreateTaskWithOptions("mid-body-fingerprint", target.URL, db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+
+	fp, factID, err := s.FingerprintTarget(ctx, task, target.URL)
+	if err == nil || fp != nil || factID != 0 {
+		t.Fatalf("mid-body failure: fp=%+v factID=%d err=%v", fp, factID, err)
+	}
+	facts, err := task.Store.ListByKind(db.KindFact, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fact := range facts {
+		if strings.Contains(string(fact.Payload), `"`+db.FactSubtypeTargetFingerprint+`"`) {
+			t.Fatalf("mid-body origin failure stored fingerprint fact %d", fact.ID)
+		}
+	}
+}
+
 func TestTargetFingerprintFactAndWarningsTableDriven(t *testing.T) {
 	skipWithoutDSN(t)
 
