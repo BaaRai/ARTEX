@@ -47,7 +47,11 @@ var coverageProfiles = map[string][]string{
 	"web_api":       {"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig"},
 	"auth_access":   {"authn_bypass", "session_mgmt", "idor_bola", "privilege_escalation", "csrf_cors"},
 	"recon_surface": {"subdomain_asset", "port_service", "route_discovery", "js_static_secrets", "misconfig"},
-	"android_apk":   {"exported_component", "deeplink", "provider_access", "insecure_config", "hardcoded_secret", "insecure_logging", "insecure_storage", "weak_crypto", "webview", "native_code"},
+	"android_apk": {
+		"exported_component", "deeplink", "provider_access", "insecure_config", "hardcoded_secret",
+		"insecure_logging", "insecure_storage", "weak_crypto", "webview", "native_code",
+		"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig",
+	},
 }
 
 // CoverageProfileNames returns the sorted list of built-in coverage profile names.
@@ -583,11 +587,12 @@ func (s *AssetStore) seedFrontierMatrix(taskID int64, surfaces []frontierSurface
 	return totalAdded, capped, nil
 }
 
-// withoutAndroidOnlyRiskAreas drops risk classes belonging to the built-in
+// withoutAndroidOnlyRiskAreas drops the APK-only risk classes of the built-in
 // android_apk profile so generic HTTP/IP asset seeding does not materialize APK
-// component or app-level mobile checks onto web endpoints. Non-Android tasks
-// that explicitly configure custom classes (such as weak_crypto or
-// insecure_logging) keep their requested classes intact.
+// component or app-level mobile checks onto web endpoints. The backend API
+// risk areas of that profile remain and seed on in-scope host and endpoint
+// assets. Non-Android tasks that explicitly configure custom classes (such as
+// weak_crypto or insecure_logging) keep their requested classes intact.
 func withoutAndroidOnlyRiskAreas(riskAreas []string) []string {
 	out := make([]string, 0, len(riskAreas))
 	for _, ra := range riskAreas {

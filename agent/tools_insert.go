@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -376,11 +377,19 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					}
 
 				case "endpoint":
+					epIP := strings.TrimSpace(item.ServiceIP)
+					if epIP == "" {
+						if u, uErr := url.Parse(strings.TrimSpace(item.URL)); uErr == nil {
+							if h := strings.TrimSpace(u.Hostname()); net.ParseIP(h) != nil {
+								epIP = h
+							}
+						}
+					}
 					id, err = t.as.UpsertEndpoint(db.UpsertEndpointReq{
 						URL:    item.URL,
 						Method: item.Method,
 						Params: item.Params,
-						IP:     item.ServiceIP,
+						IP:     epIP,
 						TaskID: taskID,
 					})
 
@@ -436,17 +445,24 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					}
 				}
 			}
+			var frontierSeedErr string
 			if len(frontierAssetIDs) > 0 {
-				_, _, _ = t.as.SeedFrontierAssetsInDeclaredScope(taskID, frontierAssetIDs)
+				if _, _, seedErr := t.as.SeedFrontierAssetsInDeclaredScope(taskID, frontierAssetIDs); seedErr != nil {
+					frontierSeedErr = seedErr.Error()
+				}
 			}
 
 			if len(results) > 0 && t.notify != nil {
 				t.notify()
 			}
-			return jsonResult(map[string]any{
+			resp := map[string]any{
 				"results": results,
 				"errors":  errs,
-			})
+			}
+			if frontierSeedErr != "" {
+				resp["frontier_seed_error"] = frontierSeedErr
+			}
+			return jsonResult(resp)
 		},
 	)
 }
