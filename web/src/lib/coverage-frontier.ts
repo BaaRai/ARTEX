@@ -10,6 +10,20 @@ export const COVERAGE_PROFILES: Record<CoverageProfile, { riskClasses: readonly 
   recon_surface: {
     riskClasses: ["subdomain_asset", "port_service", "route_discovery", "js_static_secrets", "misconfig"],
   },
+  android_apk: {
+    riskClasses: [
+      "exported_component",
+      "deeplink",
+      "provider_access",
+      "insecure_config",
+      "hardcoded_secret",
+      "insecure_logging",
+      "insecure_storage",
+      "weak_crypto",
+      "webview",
+      "native_code",
+    ],
+  },
 };
 
 export const MAX_WAIVER_REASON_LEN = 500;
