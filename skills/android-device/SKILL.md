@@ -18,7 +18,8 @@ start of every command line if your shell does not keep state between calls:
 ```sh
 PKG=$(jq -r .app.package android_surface.json)
 APK_SHA=$(jq -r .apk.sha256 android_surface.json)
-mask() { sed -E 's#([A-Za-z0-9_-]{4})[A-Za-z0-9_+=-]{12,}#\1...#g'; }
+mask() { sed -E -e 's#[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+#[email]#g' \
+  -e 's#([A-Za-z0-9_-]{4})[A-Za-z0-9_+=-]{12,}#\1...#g' -e 's#[0-9]{9,}#[digits]#g'; }
 ```
 
 Each intent has its own working directory, so the files of the ingest intent
@@ -29,12 +30,16 @@ ingest: do not call `ingest_android_surface` again.
 ```sh
 ls ../*/android_surface.json ../*/*.apk ../main/uploads/*.apk 2>/dev/null
 cp ../<run directory>/<file>.apk ./app.apk
+sha256sum ./app.apk
 artex-android-surface -o android_surface.json ./app.apk
 ```
 
-If the APK is nowhere in the task, take the package from the seeded cells
-(`android:<package>`) and the APK SHA-256 from the ingest fact, and ask the
-operator for the file before any step that installs it.
+A task can hold more than one build of the same package. Before you rebuild
+the document or install the file, compare its SHA-256 with the one in the
+ingest fact (`apk_sha256`): the seeded cells describe that build and no other.
+If no file in the task has that hash, or the APK is nowhere in the task, take
+the package from the seeded cells (`android:<package>`) and ask the operator
+for the file before any step that installs it.
 
 ## 1. Rules for every step
 
@@ -56,9 +61,12 @@ operator for the file before any step that installs it.
   command itself (`... | mask`), then quote the masked line and say which file
   or log line holds the value. Do not edit a quote by hand: a quote that
   differs from the recorded command output is stored as an unverified,
-  inferred fact. `mask` keeps the first four characters of any run of sixteen
-  or more letters, digits, `_`, `-`, `+` or `=`, so host names and paths stay
-  readable; check the masked line before you quote it.
+  inferred fact. `mask` replaces e-mail addresses, keeps the first four
+  characters of any run of sixteen or more letters, digits, `_`, `-`, `+` or
+  `=`, and replaces runs of nine or more digits; host names and paths stay
+  readable. It does not know a name, an address or a short secret: read the
+  masked output before you quote it, and print key names instead of values
+  where that is enough.
 - **State changes only on your own test data.** `content insert`, `update`,
   `delete` and `call`, and any intent that changes account state, are used
   only on objects created for this test.
@@ -109,13 +117,19 @@ adb shell getprop ro.product.cpu.abilist
   adb shell dumpsys package "$PKG" | grep -E 'versionName|versionCode|pkgFlags'
   ```
 
-  For a split delivery use `adb install-multiple` with every split and
-  compare the installed `base.apk` with the base split you installed
-  (`sha256sum` of both). If the installed build is not the analyzed one (the
-  install failed and an older build stayed, or the app came from another
-  file), stop: the seeded cells describe another build. Record
-  `needs_follow_up` on the device cells with both hashes and close none of
-  them from this device.
+  For a split delivery use `adb install-multiple` with every split, then
+  hash every path `pm path` prints and compare each with the split you
+  installed: a matching `base.apk` says nothing about a feature split that
+  carries code. The static surface must cover the same set (the archive, or
+  every split). If the installed build is not the analyzed one (the install
+  failed and an older build stayed, the app came from another file, or one
+  split differs or was not analyzed), stop: the seeded cells describe another
+  build. Record `needs_follow_up` on the device cells with the hashes and close
+  none of them from this device.
+
+  ```sh
+  for f in $(adb shell pm path "$PKG" | sed -n 's/^package://p' | tr -d '\r'); do adb shell sha256sum "$f"; done
+  ```
 - **Debuggable.** `app.debuggable` in the surface JSON, confirmed by
   `adb shell run-as "$PKG" id`. A non-debuggable build answers
   `run-as: package not debuggable`.
@@ -252,6 +266,10 @@ grep -n -i -E 'passw|token|secret|authorization|bearer|cookie|session|api[_-]?ke
 - An empty `logcat-app.txt`, or a `logcat-all.txt` whose first line is later
   than `$start` because the buffer wrapped, is an incomplete capture: record
   `needs_follow_up`, not a clean result.
+- The keyword search is where to start, not the proof. Personal data rarely
+  sits next to one of these words, and `head` cuts the list. Before you record
+  a clean result, read the whole capture through the filter
+  (`mask < logcat-app.txt`), in parts if it is long.
 - A credential, a session token or personal data in the log of a release
   build is a finding. Quote the masked line.
 - Verbose logging without sensitive values closes the cell as clean; cite the
@@ -266,7 +284,8 @@ Run the flows of section 7 first, so the app has written its state.
 ```sh
 # debuggable build
 adb shell run-as "$PKG" ls -laR . | head -200
-adb shell run-as "$PKG" cat shared_prefs/<file>.xml | mask
+adb shell run-as "$PKG" cat shared_prefs/<file>.xml | sed -E 's#>[^<]+<#>...<#g'   # names only
+adb shell run-as "$PKG" cat shared_prefs/<file>.xml | mask                          # values, masked
 adb exec-out run-as "$PKG" cat databases/<name>.db > app.db
 
 # non-debuggable build on a userdebug or eng image (see Root in section 2)
