@@ -510,6 +510,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			"evidence_version": map[string]any{"type": "integer", "description": "evidence version returned by get_finding_traffic; prevents the report from overwriting newer evidence changes"},
 			"poe_level":        map[string]any{"type": "integer", "description": "proof-of-exploitation level 0-4: 1 error/timing/response variation, 2 structural manipulation, 3 actual data extracted, 4 critical impact. L3 is the minimum for verified. Omit or 0 when not proven."},
 			"evidence_quotes":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "exact lines copied from a bound proof/verification response body (get_finding_traffic). Never from memory; the server checks each one verbatim after whitespace normalization."},
+			"affected_urls":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "optional: replace the finding's structured affected URLs with this list (full URLs with scheme and host, one per entry). Omit to keep the current list; pass [] to clear it."},
 		}, "finding_id", "report"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -518,8 +519,17 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				Report          string          `json:"report"`
 				PoELevel        *int            `json:"poe_level"`
 				EvidenceQuotes  []string        `json:"evidence_quotes"`
+				AffectedURLs    *[]string       `json:"affected_urls"`
 			}
 			_ = json.Unmarshal(in, &a)
+			var affectedURLs []string
+			if a.AffectedURLs != nil {
+				var uerr error
+				affectedURLs, uerr = db.NormalizeAffectedURLs(*a.AffectedURLs)
+				if uerr != nil {
+					return actool.Errorf(uerr.Error()), nil
+				}
+			}
 			nodeID := parseProfileID(a.FindingID) // reuses the "number or numeric string" parser
 			if nodeID <= 0 {
 				return actool.Errorf("invalid finding_id"), nil
@@ -559,6 +569,11 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			if n == 0 {
 				return notFound, nil
+			}
+			if a.AffectedURLs != nil {
+				if _, err := s.m.pg.SetFindingAffectedURLs(findingID, affectedURLs); err != nil {
+					return actool.Errorf("report saved, but affected_urls not recorded: " + err.Error()), nil
+				}
 			}
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.
@@ -641,6 +656,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedFindingWorkflowTools()
 	s.seedFindingVerificationSchema()  // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
 	s.seedFindingEvidenceSchema()      // optional counterevidence / confidence_rationale on report_finding, added once per DB
+	s.seedFindingAffectedURLsSchema()  // optional affected_urls on report_finding and update_finding_report, added once per DB
 	s.seedFactInputSchema()            // restore record_fact single/batch contracts
 	s.seedFactSourceSchema()           // source enum on record_fact, added once per DB
 	s.refreshRecordFactContract()      // record_fact publishes the current contract texts (one-time per flag)
