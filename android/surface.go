@@ -53,6 +53,17 @@ type AppInfo struct {
 	UsesCleartext      *bool  `json:"uses_cleartext_traffic,omitempty"`
 	TestOnly           *bool  `json:"test_only,omitempty"`
 	NetworkSecurityRef string `json:"network_security_config_ref,omitempty"`
+
+	// Identity, task and backup attributes. TaskAffinity is set, possibly to an
+	// empty string, only when the manifest declares it. FullBackupContent and
+	// DataExtractionRules hold the raw attribute: a boolean, or a resource
+	// reference this package does not resolve.
+	SharedUserID        string  `json:"shared_user_id,omitempty"`
+	TaskAffinity        *string `json:"task_affinity,omitempty"`
+	FullBackupContent   string  `json:"full_backup_content,omitempty"`
+	DataExtractionRules string  `json:"data_extraction_rules,omitempty"`
+	FullBackupOnly      *bool   `json:"full_backup_only,omitempty"`
+	BackupAgent         string  `json:"backup_agent,omitempty"`
 }
 
 // DataSpec is one <data> element of an intent filter.
@@ -71,6 +82,12 @@ type IntentFilter struct {
 	Actions    []string   `json:"actions,omitempty"`
 	Categories []string   `json:"categories,omitempty"`
 	Data       []DataSpec `json:"data,omitempty"`
+
+	// AutoVerify is the filter's request for App Link verification. WebLink is
+	// true for a VIEW and BROWSABLE filter on http or https: such a filter is a
+	// verified App Link only when AutoVerify is true.
+	AutoVerify *bool `json:"auto_verify,omitempty"`
+	WebLink    bool  `json:"web_link,omitempty"`
 }
 
 // Component is an exported or internal Android component declared in the
@@ -88,6 +105,16 @@ type Component struct {
 	WritePermission   string         `json:"write_permission,omitempty"`
 	Authorities       []string       `json:"authorities,omitempty"`
 	IntentFilters     []IntentFilter `json:"intent_filters,omitempty"`
+
+	// Task attributes of activities, URI grant settings of providers, and the
+	// relevant meta-data of the component.
+	TaskAffinity        *string          `json:"task_affinity,omitempty"`
+	LaunchMode          string           `json:"launch_mode,omitempty"`
+	GrantURIPermissions *bool            `json:"grant_uri_permissions,omitempty"`
+	URIGrantPaths       []PathSpec       `json:"uri_grant_paths,omitempty"`
+	PathPermissions     []PathPermission `json:"path_permissions,omitempty"`
+	MetaData            []MetaData       `json:"meta_data,omitempty"`
+	FactsTruncated      bool             `json:"facts_truncated,omitempty"`
 }
 
 // DomainConfig is one <domain-config> in a network security configuration.
@@ -136,6 +163,14 @@ type Surface struct {
 	App             AppInfo                 `json:"app"`
 	Permissions     []string                `json:"permissions"`
 	Components      []Component             `json:"components"`
+	CustomPerms     []CustomPermission      `json:"custom_permissions,omitempty"`
+	ProviderPaths   []ProviderPathsFile     `json:"provider_paths,omitempty"`
+	BackupRules     []BackupRulesFile       `json:"backup_rules,omitempty"`
+	MetaData        []MetaData              `json:"meta_data,omitempty"`
+	Signing         *SigningInfo            `json:"signing,omitempty"`
+	Frameworks      []Framework             `json:"frameworks,omitempty"`
+	Splits          *SplitSet               `json:"splits,omitempty"`
+	Truncated       []string                `json:"truncated,omitempty"`
 	NetworkSecurity []NetworkSecurityConfig `json:"network_security_config,omitempty"`
 	URLs            []string                `json:"urls"`
 	Hosts           []HostRef               `json:"hosts"`
@@ -162,8 +197,15 @@ var (
 
 // ParseAPK reads the APK at apkPath and returns its static surface. It only
 // reads the file and opens its zip directory; it never runs code from it and
-// makes no network calls.
+// makes no network calls. An archive of split APKs (no manifest of its own,
+// .apk entries inside) is read member by member and merged into one surface.
 func ParseAPK(apkPath string) (*Surface, error) {
+	return parseAPKFile(apkPath, true)
+}
+
+// parseAPKFile is ParseAPK with the split archive handling made optional, so a
+// member of an archive is never searched for archives of its own.
+func parseAPKFile(apkPath string, allowArchive bool) (*Surface, error) {
 	stat, err := os.Stat(apkPath)
 	if err != nil {
 		return nil, fmt.Errorf("stat apk: %w", err)
@@ -184,6 +226,9 @@ func ParseAPK(apkPath string) (*Surface, error) {
 	}
 	manifestFile, ok := files["AndroidManifest.xml"]
 	if !ok {
+		if members := nestedAPKNames(files); allowArchive && len(members) > 0 {
+			return parseSplitArchive(apkPath, stat.Size(), sum, files, members)
+		}
 		return nil, fmt.Errorf("apk has no AndroidManifest.xml")
 	}
 	manifestData, err := readZipFile(manifestFile, maxManifestBytes)
@@ -249,6 +294,8 @@ func ParseAPK(apkPath string) (*Surface, error) {
 		fileNames = append(fileNames, name)
 	}
 	sort.Strings(fileNames)
+	s.Signing = inspectSigning(apkPath, files)
+	s.Frameworks = detectFrameworks(files, fileNames)
 
 	var totalAssetScanBytes int64
 	for _, name := range fileNames {
@@ -265,6 +312,8 @@ func ParseAPK(apkPath string) (*Surface, error) {
 				for _, dc := range nsc.Domains {
 					noteHost(dc.Domain, name)
 				}
+			} else {
+				s.applyResourceXML(name, data)
 			}
 		case isDexName(name):
 			data, err := readZipFile(zf, maxDexBytes)
@@ -307,6 +356,7 @@ func ParseAPK(apkPath string) (*Surface, error) {
 		}
 	}
 
+	s.sortStaticFacts()
 	sort.Strings(s.Permissions)
 	sort.Slice(s.Components, func(i, j int) bool {
 		if s.Components[i].Type != s.Components[j].Type {
@@ -361,6 +411,7 @@ func (s *Surface) applyManifest(root *xmlNode) {
 	app.Package = attrString(root, "package")
 	app.VersionCode = attrString(root, "versionCode")
 	app.VersionName = attrString(root, "versionName")
+	s.applyManifestFacts(root)
 	perms := map[string]struct{}{}
 	for _, kid := range root.Kids {
 		switch strings.ToLower(kid.Tag) {
@@ -388,6 +439,7 @@ func (s *Surface) applyApplication(appNode *xmlNode) {
 	app.UsesCleartext = attrBool(appNode, "usesCleartextTraffic")
 	app.TestOnly = attrBool(appNode, "testOnly")
 	app.NetworkSecurityRef = attrString(appNode, "networkSecurityConfig")
+	s.applyApplicationFacts(appNode)
 	for _, kid := range appNode.Kids {
 		tag := strings.ToLower(kid.Tag)
 		switch tag {
@@ -421,6 +473,7 @@ func buildComponent(kind string, node *xmlNode, pkg string) Component {
 		}
 	}
 	c.HasIntentFilter = len(c.IntentFilters) > 0
+	applyComponentFacts(&c, kind, node)
 	if c.Exported != nil {
 		c.ExportedEffective = *c.Exported
 	} else if c.HasIntentFilter {
@@ -456,6 +509,7 @@ func buildIntentFilter(node *xmlNode) IntentFilter {
 			}
 		}
 	}
+	applyIntentFilterFacts(&f, node)
 	return f
 }
 
