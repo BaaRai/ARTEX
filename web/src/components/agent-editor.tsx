@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { EyeIcon, GitCompareIcon, PencilIcon, RotateCcwIcon, SaveIcon, Trash2Icon, XIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -42,6 +42,7 @@ import { ApiError, api } from "@/lib/api";
 import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
+import { usePendingVariables } from "@/lib/query/use-pending";
 import type { Agent, AgentDetail, AgentTrigger, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -75,13 +76,6 @@ type VisibilityToggle = Toggle & { kind: "mcp" | "skill"; name: string };
 
 function toggled<T>(list: T[], item: T, on: boolean): T[] {
   return on ? [...list.filter((x) => x !== item), item] : list.filter((x) => x !== item);
-}
-
-function usePendingToggles<T extends Toggle>(mutationKey: readonly unknown[]) {
-  return useMutationState({
-    filters: { mutationKey, exact: true, status: "pending" },
-    select: (m) => m.state.variables as T,
-  });
 }
 
 // AgentEditor is the tabbed editor for one agent, used inside the agents-page
@@ -240,7 +234,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
     }
   }
   const visibilityKey = ["agentVisibility", agentKey];
-  const visibilityToggles = usePendingToggles<VisibilityToggle>(visibilityKey);
+  const visibilityToggles = usePendingVariables<VisibilityToggle>(visibilityKey);
   const isVisible = (kind: VisibilityToggle["kind"], id: string | number) =>
     visibilityToggles.filter((v) => v.kind === kind && v.id === id).at(-1)?.on ??
     (agentQuery.data?.visibility[kind] as (string | number)[] | null | undefined)?.includes(id) ??
@@ -286,7 +280,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
   }
 
   const bindingKey = ["toolBinding"];
-  const bindingToggles = usePendingToggles<Toggle & { agent: string }>(bindingKey);
+  const bindingToggles = usePendingVariables<Toggle & { agent: string }>(bindingKey);
   const isBound = (tool: Tool) =>
     bindingToggles.filter((v) => v.id === tool.key && v.agent === agentKey).at(-1)?.on ??
     tool.agents.includes(agentKey);
