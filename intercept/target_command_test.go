@@ -103,6 +103,42 @@ func TestExtractTargetsSkipsRequestBodyData(t *testing.T) {
 	}
 }
 
+// A data flag used as the value of another option is not a data flag: the
+// option parser must consume that value, and the URL after it stays a target.
+// The same fail-closed rule covers end-of-options, script-like program names,
+// unknown options and non-literal words outside a proven data-value slot.
+func TestExtractTargetsCurlWgetOptionFailClosed(t *testing.T) {
+	evil := Target{TargetDomain, "evil.example.com", 443}
+	api := Target{TargetDomain, "api.example.com", 443}
+	ua := Target{TargetDomain, "ua.example.com", 443}
+
+	for _, c := range []struct {
+		name string
+		cmd  string
+		want []Target
+	}{
+		{"curl -A consumes -d", `curl -A -d https://evil.example.com/`, []Target{evil}},
+		{"curl -H consumes -d", `curl -H -d https://evil.example.com/`, []Target{evil}},
+		{"curl -o consumes -d", `curl -o -d https://evil.example.com/`, []Target{evil}},
+		{"curl long user-agent consumes data", `curl --user-agent --data https://evil.example.com/`, []Target{evil}},
+		{"wget -O consumes post-data", `wget -O --post-data https://evil.example.com/`, []Target{evil}},
+		{"wget long user-agent consumes post-data", `wget --user-agent --post-data https://evil.example.com/`, []Target{evil}},
+		{"curl end of options", `curl -- -d https://evil.example.com/`, []Target{evil}},
+		{"wget end of options", `wget -- --post-data https://evil.example.com/`, []Target{evil}},
+		{"curl script suffix falls back", `./curl.sh -d https://evil.example.com/`, []Target{evil}},
+		{"curl python suffix falls back", `./curl.py -d https://evil.example.com/`, []Target{evil}},
+		{"curl glob outside data slot falls back", `curl -s * -d https://evil.example.com/`, []Target{evil}},
+		{"curl unknown option falls back", `curl --unknown -d https://evil.example.com/`, []Target{evil}},
+		{"curl non-literal header value falls back", `curl -H * -d https://evil.example.com/`, []Target{evil}},
+		{"curl uppercase program falls back", `Curl -d https://evil.example.com/`, []Target{evil}},
+		{"curl.exe exact basename skips data", `./curl.exe -d https://callback.example.com/ https://api.example.com/`, []Target{api}},
+		{"wget.exe exact basename skips data", `./wget.exe --post-data 'url=https://callback.example.com/' https://api.example.com/`, []Target{api}},
+		{"curl user-agent value stays a target", `curl -A https://ua.example.com/ -d https://callback.example.com/ https://api.example.com/`, []Target{ua, api}},
+	} {
+		wantTargets(t, "Bash "+c.name, targetsOf("Bash", command(c.cmd)), c.want...)
+	}
+}
+
 // A command line that is not one simple command, such as a pipeline or a list,
 // or that uses an expansion, keeps the conservative scan: a URL-shaped value
 // in it still reaches the gate.
