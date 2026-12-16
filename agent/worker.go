@@ -585,10 +585,13 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	// worker view. data is a fresh map dedicated to this worker, so deleting the key
 	// doesn't affect the planner.
 	delete(data, "coverage")
-	// Continuation candidates belong to planning; a worker receives the evidence
-	// directly referenced by its own intent below, independently of graph windows.
+	// Continuation candidates and planner-only stagnation/chain directives belong
+	// to planning; a worker receives the evidence directly referenced by its own
+	// intent below, independently of graph windows.
 	delete(data, "planning_continuations")
 	delete(data, "planning_continuations_error")
+	delete(data, "stagnation_warning")
+	delete(data, "unlocked_chains")
 	if digests, ok := data["cold_digests"].([]map[string]any); ok {
 		for _, digest := range digests {
 			if body, ok := digest["body"].(string); ok && len([]rune(body)) > 300 {

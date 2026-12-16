@@ -40,7 +40,7 @@ var plannerControlOverviewKeys = []string{
 	"open_intents", "running_intents",
 	"paused_intents", "paused_intents_total", "paused_intents_error", "paused_work_instruction",
 	"frontier_open", "done_intents_total",
-	"findings_total", "finding_list", "facts", "stagnation_warning", "coverage",
+	"findings_total", "finding_list", "facts", "stagnation_warning", "unlocked_chains", "coverage",
 	"capabilities_held", "capabilities_required", "capabilities_closed",
 	"gate_constants", "open_hypotheses", "closed_hypotheses", "mutation_leases",
 }

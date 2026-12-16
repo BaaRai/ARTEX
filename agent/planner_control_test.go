@@ -199,3 +199,40 @@ func TestCompactPlannerPromptAndToolConsistency(t *testing.T) {
 		t.Fatalf("custom compact system prompt missing code-owned compact note: %q", customCompact)
 	}
 }
+
+func TestCompactPlannerControlOverviewPreservesUnlockedChainsAndStagnation(t *testing.T) {
+	full := map[string]any{
+		"task": map[string]any{"goal": "test"},
+		"stagnation_warning": map[string]any{
+			"directions":  []map[string]any{{"host": "app.test", "action": "pivot_surface"}},
+			"instruction": "pivot to an unlocked chain",
+		},
+		"unlocked_chains": []UnlockedChain{{
+			RuleID:        "lfi_to_secret_or_rce",
+			Priority:      90,
+			Host:          "app.test",
+			Preconditions: []string{"vuln_confirmed(file_read, app.test)"},
+			NextAction:    "inspect .env and signing secrets",
+		}},
+		"recent_facts":        []any{map[string]any{"id": 10}},
+		"recent_done_intents": []any{map[string]any{"id": 11}},
+	}
+
+	out := compactPlannerControlOverview(full)
+	if _, ok := out["stagnation_warning"]; !ok {
+		t.Fatal("compact overview dropped stagnation_warning")
+	}
+	if _, ok := out["unlocked_chains"]; !ok {
+		t.Fatal("compact overview dropped unlocked_chains")
+	}
+	if _, ok := out["recent_facts"]; ok {
+		t.Fatal("compact overview kept historical recent_facts")
+	}
+	rendered := renderGraphOverviewWithMode(out, newDataEnvelope(), true)
+	if !strings.Contains(rendered, "field=stagnation_warning") {
+		t.Fatalf("rendered compact overview missing stagnation_warning frame: %q", rendered)
+	}
+	if !strings.Contains(rendered, "field=unlocked_chains") || !strings.Contains(rendered, "lfi_to_secret_or_rce") {
+		t.Fatalf("rendered compact overview missing unlocked_chains frame: %q", rendered)
+	}
+}

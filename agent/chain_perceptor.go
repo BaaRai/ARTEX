@@ -3,7 +3,9 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -13,9 +15,46 @@ import (
 
 const (
 	maxUnlockedChains    = 6
-	hostZeroGainMinRuns  = 5
+	hostZeroGainMinRuns  = 8
 	stagnationMaxEntries = 5
 )
+
+var nonConfirmedRCERe = regexp.MustCompile(
+	`\b(?:no|not|without|unable\s+to(?:\s+achieve|\s+get|\s+confirm)?|did\s+not(?:\s+achieve|\s+confirm)?|cannot(?:\s+achieve)?|can't(?:\s+achieve)?|could\s+lead\s+to|may\s+lead\s+to|might\s+lead\s+to|can\s+lead\s+to|potential|possible|rather\s+than|instead\s+of)\s+(?:remote\s+|arbitrary\s+|os\s+|direct\s+|confirmed\s+)?(?:rce|code\s+execution|command\s+injection|command\s+execution)\b`,
+)
+
+var genericVulnClasses = map[string]bool{
+	"other":            true,
+	"general":          true,
+	"misc":             true,
+	"unknown":          true,
+	"web":              true,
+	"app":              true,
+	"vulnerability":    true,
+	"vuln":             true,
+	"security":         true,
+	"finding":          true,
+	"injection":        true,
+	"misconfiguration": true,
+	"business_logic":   true,
+	"business-logic":   true,
+	"logic":            true,
+}
+
+var nonHostFileExtensions = map[string]bool{
+	"py": true, "go": true, "js": true, "ts": true, "tsx": true, "jsx": true,
+	"rb": true, "php": true, "jsp": true, "asp": true, "aspx": true,
+	"html": true, "htm": true, "css": true, "scss": true,
+	"json": true, "yaml": true, "yml": true, "xml": true, "toml": true,
+	"ini": true, "cfg": true, "conf": true, "env": true,
+	"txt": true, "md": true, "log": true, "csv": true, "sql": true, "db": true, "sqlite": true,
+	"sh": true, "bash": true, "zsh": true, "ps1": true, "bat": true,
+	"exe": true, "dll": true, "so": true, "bin": true, "jar": true, "war": true, "apk": true,
+	"zip": true, "tar": true, "gz": true, "tgz": true, "rar": true, "7z": true,
+	"png": true, "jpg": true, "jpeg": true, "gif": true, "svg": true, "ico": true, "pdf": true,
+	"pem": true, "key": true, "crt": true, "cer": true, "p12": true,
+	"bak": true, "old": true, "tmp": true, "swp": true, "lock": true,
+}
 
 // UnlockedChain represents a deterministic multi-step exploitation lead inferred
 // from observed facts, findings, verified capabilities, and credential metadata
@@ -29,6 +68,96 @@ type UnlockedChain struct {
 	Preconditions   []string `json:"preconditions"`
 	NextAction      string   `json:"next_action"`
 	EvidenceNodeIDs []int64  `json:"evidence_node_ids,omitempty"`
+}
+
+func isInactiveChainNode(n *db.Node) bool {
+	if n == nil {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(n.State)) {
+	case "superseded", "dismissed", "deleted":
+		return true
+	}
+	return false
+}
+
+func isNonObservationFact(f *db.Node, p map[string]any) bool {
+	if _, ok := isHypothesisNode(f); ok {
+		return true
+	}
+	if _, ok := isGateConstantNode(f); ok {
+		return true
+	}
+	if subtype, _ := p["subtype"].(string); strings.TrimSpace(subtype) != "" {
+		return true
+	}
+	return false
+}
+
+func isNonPositiveFactOutcome(outcome string) bool {
+	switch strings.ToLower(strings.TrimSpace(outcome)) {
+	case "negative", "blocked", "incomplete":
+		return true
+	}
+	return false
+}
+
+func isUntrustedSurfaceFact(f *db.Node, p map[string]any) bool {
+	if src, _ := p["source"].(string); strings.EqualFold(strings.TrimSpace(src), factSourceTargetResponse) {
+		return true
+	}
+	if f != nil && strings.EqualFold(strings.TrimSpace(f.Origin), "dnslog") {
+		return true
+	}
+	if orig, _ := p["origin"].(string); strings.EqualFold(strings.TrimSpace(orig), "dnslog") {
+		return true
+	}
+	return false
+}
+
+func chainHostLabel(host string) string {
+	if host == "" {
+		return "unknown_host"
+	}
+	return host
+}
+
+func stripNonConfirmedRCEMentions(low string) string {
+	return nonConfirmedRCERe.ReplaceAllString(low, " ")
+}
+
+func classifyVulnText(low string) string {
+	switch {
+	case containsWord(low, "rce", "cmdi") || containsAny(low, "command injection", "command_injection", "code execution", "code_execution"):
+		return "rce"
+	case containsWord(low, "lfi") || containsAny(low, "path traversal", "path_traversal", "arbitrary file read", "file_read", "file read", "directory traversal", "directory_traversal"):
+		return "file_read"
+	case containsWord(low, "ssrf") || containsAny(low, "server-side request forgery", "server_side_request_forgery"):
+		return "ssrf"
+	case containsWord(low, "sqli") || containsAny(low, "sql injection", "sql_injection"):
+		return "sqli"
+	case containsWord(low, "xss") || containsAny(low, "cross-site scripting", "cross_site_scripting"):
+		return "xss"
+	case containsWord(low, "bola", "idor") || containsAny(low, "broken object", "broken_object"):
+		return "bola"
+	case containsAny(low, "upload", "unrestricted file", "unrestricted_file"):
+		return "upload"
+	default:
+		return ""
+	}
+}
+
+func classifyFindingVulnClass(vulnClass, summary string) string {
+	vc := strings.ToLower(strings.TrimSpace(vulnClass))
+	if vc != "" {
+		if cls := classifyVulnText(stripNonConfirmedRCEMentions(vc)); cls != "" {
+			return cls
+		}
+		if !genericVulnClasses[vc] {
+			return ""
+		}
+	}
+	return classifyVulnText(stripNonConfirmedRCEMentions(strings.ToLower(summary)))
 }
 
 // perceiveUnlockedChains deterministically evaluates precondition -> unlocked
@@ -63,11 +192,8 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		cap capabilityPayload
 	}
 	var heldCaps, reqCaps []capRef
-	surfaceHosts := map[string]map[string][]int64{} // surfaceKind -> host -> factIDs
+	surfaceHosts := map[string]map[string][]int64{} // surfaceKind -> host ("" when hostless) -> factIDs
 	addSurface := func(kind, host string, id int64) {
-		if host == "" {
-			host = "*"
-		}
 		if surfaceHosts[kind] == nil {
 			surfaceHosts[kind] = map[string][]int64{}
 		}
@@ -77,7 +203,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 	}
 
 	for _, f := range facts {
-		if f == nil {
+		if isInactiveChainNode(f) {
 			continue
 		}
 		if capP, ok := isCapabilityNode(f); ok {
@@ -95,15 +221,26 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		if json.Unmarshal(f.Payload, &p) != nil {
 			continue
 		}
-		// Skip negative/refuted facts so dead ends never trigger false chains.
-		if outcome, _ := p["outcome"].(string); strings.EqualFold(strings.TrimSpace(outcome), "negative") {
+		if isNonObservationFact(f, p) {
+			continue
+		}
+		// Skip negative, blocked, incomplete, or inferred facts so dead ends and
+		// speculation never unlock false chains.
+		if outcome, _ := p["outcome"].(string); isNonPositiveFactOutcome(outcome) {
+			continue
+		}
+		if conf, _ := p["confidence"].(string); strings.EqualFold(strings.TrimSpace(conf), "inferred") {
+			continue
+		}
+		// Avoid unverified target-planted text (target_response / dnslog) triggering surface chains.
+		if isUntrustedSurfaceFact(f, p) {
 			continue
 		}
 		summ, _ := p["summary"].(string)
 		if strings.TrimSpace(summ) == "" {
 			continue
 		}
-		host := extractFirstHost(summ)
+		host := extractFactHost(p, summ)
 		low := strings.ToLower(summ)
 		if containsAny(low, "/api/", "order_id", "user_id", "account_id", "invoice", "object id", "graphql", "/v1/", "/v2/") {
 			addSurface("api_objects", host, f.ID)
@@ -120,10 +257,12 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 	}
 
 	// 3. Confirmed actionable findings indexed by normalized vuln class + host.
-	vulnHosts := map[string]map[string][]int64{} // class -> host -> findingIDs
+	// Keep hostless findings under "" instead of collapsing into "*" so an RCE
+	// with no host never suppresses chains on unrelated hosts.
+	vulnHosts := map[string]map[string][]int64{} // class -> host ("" when hostless) -> findingIDs
 	addVuln := func(cls, host string, id int64) {
-		if host == "" {
-			host = "*"
+		if cls == "" {
+			return
 		}
 		if vulnHosts[cls] == nil {
 			vulnHosts[cls] = map[string][]int64{}
@@ -133,7 +272,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		}
 	}
 	for _, fd := range findings {
-		if fd == nil {
+		if isInactiveChainNode(fd) {
 			continue
 		}
 		var p map[string]any
@@ -145,30 +284,20 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		}
 		summ, _ := p["summary"].(string)
 		vc, _ := p["vulnclass"].(string)
-		host := extractFirstHost(summ)
-		low := strings.ToLower(vc + " " + summ)
-		switch {
-		case containsWord(low, "rce") || containsAny(low, "command injection", "code execution"):
-			addVuln("rce", host, fd.ID)
-		case containsWord(low, "lfi") || containsAny(low, "path traversal", "arbitrary file read", "file_read", "directory traversal"):
-			addVuln("file_read", host, fd.ID)
-		case containsWord(low, "ssrf") || containsAny(low, "server-side request forgery"):
-			addVuln("ssrf", host, fd.ID)
-		case containsWord(low, "sqli") || containsAny(low, "sql injection"):
-			addVuln("sqli", host, fd.ID)
-		case containsWord(low, "xss") || containsAny(low, "cross-site scripting"):
-			addVuln("xss", host, fd.ID)
-		case containsWord(low, "bola", "idor") || containsAny(low, "broken object"):
-			addVuln("bola", host, fd.ID)
-		case containsAny(low, "upload", "unrestricted file"):
-			addVuln("upload", host, fd.ID)
+		host := extractFindingHost(p, summ)
+		addVuln(classifyFindingVulnClass(vc, summ), host, fd.ID)
+	}
+	hasRCEOnHost := func(host string) bool {
+		if host == "" {
+			return false
 		}
+		return len(vulnHosts["rce"][host]) > 0
 	}
 
 	// Build normalized open-intent text list to suppress already-queued chains.
 	openTexts := make([]string, 0, len(openIntents))
 	for _, in := range openIntents {
-		if in == nil {
+		if isInactiveChainNode(in) {
 			continue
 		}
 		var p map[string]any
@@ -184,6 +313,16 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 				continue
 			}
 			for _, kw := range keywords {
+				kw = strings.ToLower(strings.TrimSpace(kw))
+				if kw == "" {
+					continue
+				}
+				if isAlphaNumWord(kw) {
+					if containsWord(txt, kw) {
+						return true
+					}
+					continue
+				}
 				if strings.Contains(txt, kw) {
 					return true
 				}
@@ -194,34 +333,63 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 
 	var chains []UnlockedChain
 
-	// Rule 1: Capability bridge (verified held capability + open required capability).
+	// Rule 1: Capability bridge (verified held capability + open required capabilities).
 	if len(heldCaps) > 0 && len(reqCaps) > 0 {
-		h := heldCaps[0]
-		r := reqCaps[0]
-		if !isAlreadyOpen("", strings.ToLower(r.cap.Verb), strings.ToLower(r.cap.Object)) {
-			chains = append(chains, UnlockedChain{
-				RuleID:   "capability_bridge",
-				Priority: 95,
-				Preconditions: []string{
-					fmt.Sprintf("held_verified(%s:%s:%s)", h.cap.Holder, h.cap.Verb, h.cap.Object),
-					fmt.Sprintf("required(%s:%s:%s)", r.cap.Holder, r.cap.Verb, r.cap.Object),
-				},
-				NextAction:      fmt.Sprintf("chain held capability %q on %q toward required capability %q on %q", h.cap.Verb, h.cap.Object, r.cap.Verb, r.cap.Object),
-				EvidenceNodeIDs: []int64{h.id, r.id},
-			})
+		var held capRef
+		hasHeld := false
+		for _, cand := range heldCaps {
+			if strings.TrimSpace(cand.cap.Verb) != "" || strings.TrimSpace(cand.cap.Object) != "" {
+				held = cand
+				hasHeld = true
+				break
+			}
+		}
+		if hasHeld {
+			for _, r := range reqCaps {
+				verb := strings.TrimSpace(r.cap.Verb)
+				obj := strings.TrimSpace(r.cap.Object)
+				if verb == "" && obj == "" {
+					continue
+				}
+				var kws []string
+				if verb != "" {
+					kws = append(kws, strings.ToLower(verb))
+				}
+				if obj != "" {
+					kws = append(kws, strings.ToLower(obj))
+				}
+				if isAlreadyOpen("", kws...) {
+					continue
+				}
+				capHost := extractFirstHost(r.cap.Object + " " + r.cap.Evidence)
+				if capHost == "" {
+					capHost = extractFirstHost(held.cap.Object + " " + held.cap.Evidence)
+				}
+				chains = append(chains, UnlockedChain{
+					RuleID:   "capability_bridge",
+					Priority: 95,
+					Host:     capHost,
+					Preconditions: []string{
+						fmt.Sprintf("held_verified(%s:%s:%s)", held.cap.Holder, held.cap.Verb, held.cap.Object),
+						fmt.Sprintf("required(%s:%s:%s)", r.cap.Holder, r.cap.Verb, r.cap.Object),
+					},
+					NextAction:      fmt.Sprintf("chain held capability %q on %q toward required capability %q on %q", held.cap.Verb, held.cap.Object, r.cap.Verb, r.cap.Object),
+					EvidenceNodeIDs: []int64{held.id, r.id},
+				})
+			}
 		}
 	}
 
 	// Rule 2: LFI / arbitrary file read -> config/secret extraction -> session forge or RCE.
 	for host, ids := range vulnHosts["file_read"] {
-		if len(vulnHosts["rce"][host]) > 0 || isAlreadyOpen(host, ".env", "secret_key", "environ", "session forge") {
+		if hasRCEOnHost(host) || isAlreadyOpen(host, ".env", "secret_key", "environ", "session forge") {
 			continue
 		}
 		chains = append(chains, UnlockedChain{
 			RuleID:          "lfi_to_secret_or_rce",
 			Priority:        90,
 			Host:            host,
-			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(file_read, %s)", host)},
+			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(file_read, %s)", chainHostLabel(host))},
 			NextAction:      "chain file read to inspect app config, signing secrets (.env, framework SECRET_KEY, /proc/self/environ) and test session forgery or RCE",
 			EvidenceNodeIDs: ids,
 		})
@@ -229,14 +397,14 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 
 	// Rule 3: SSRF -> internal service / metadata pivot within declared scope.
 	for host, ids := range vulnHosts["ssrf"] {
-		if len(vulnHosts["rce"][host]) > 0 || isAlreadyOpen(host, "metadata", "internal port", "ssrf pivot") {
+		if hasRCEOnHost(host) || isAlreadyOpen(host, "metadata", "internal port", "ssrf pivot") {
 			continue
 		}
 		chains = append(chains, UnlockedChain{
 			RuleID:          "ssrf_to_internal_pivot",
 			Priority:        88,
 			Host:            host,
-			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(ssrf, %s)", host)},
+			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(ssrf, %s)", chainHostLabel(host))},
 			NextAction:      "chain SSRF to enumerate authorized internal services, local admin APIs, or cloud metadata endpoints reachable from the target",
 			EvidenceNodeIDs: ids,
 		})
@@ -244,14 +412,14 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 
 	// Rule 4: SQLi -> credential extraction, auth bypass, or file/RCE escalation.
 	for host, ids := range vulnHosts["sqli"] {
-		if len(vulnHosts["rce"][host]) > 0 || isAlreadyOpen(host, "sqli escalate", "dump credential", "auth bypass") {
+		if hasRCEOnHost(host) || isAlreadyOpen(host, "sqli escalate", "dump credential", "auth bypass") {
 			continue
 		}
 		chains = append(chains, UnlockedChain{
 			RuleID:          "sqli_to_auth_or_exec",
 			Priority:        86,
 			Host:            host,
-			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(sqli, %s)", host)},
+			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(sqli, %s)", chainHostLabel(host))},
 			NextAction:      "chain confirmed SQLi to test authentication bypass, privileged token/hash extraction, or database file read/write escalation",
 			EvidenceNodeIDs: ids,
 		})
@@ -264,7 +432,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		}
 		ids := surfaceHosts["api_objects"][host]
 		if len(ids) == 0 {
-			ids = surfaceHosts["api_objects"]["*"]
+			ids = surfaceHosts["api_objects"][""]
 		}
 		if len(ids) == 0 {
 			continue
@@ -284,29 +452,33 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		if isAlreadyOpen(host, "account takeover", "session hijack", "csrf chain") {
 			continue
 		}
-		if len(surfaceHosts["auth_admin"][host]) == 0 && len(surfaceHosts["auth_admin"]["*"]) == 0 {
+		hasAuthSurface := len(surfaceHosts["auth_admin"][""]) > 0
+		if host != "" && len(surfaceHosts["auth_admin"][host]) > 0 {
+			hasAuthSurface = true
+		}
+		if !hasAuthSurface {
 			continue
 		}
 		chains = append(chains, UnlockedChain{
 			RuleID:          "xss_to_privileged_action",
 			Priority:        80,
 			Host:            host,
-			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(xss, %s)", host), fmt.Sprintf("surface(auth_admin, %s)", host)},
+			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(xss, %s)", chainHostLabel(host)), fmt.Sprintf("surface(auth_admin, %s)", chainHostLabel(host))},
 			NextAction:      "chain XSS with authenticated/admin actions (CSRF token read, email/password change, or admin state mutation) to prove account takeover impact",
 			EvidenceNodeIDs: ids,
 		})
 	}
 
-	// Rule 7: Upload vulnerability or upload surface -> execution / polyglot / stored XSS.
+	// Rule 7: Upload vulnerability -> execution / polyglot / stored XSS.
 	for host, ids := range vulnHosts["upload"] {
-		if len(vulnHosts["rce"][host]) > 0 || isAlreadyOpen(host, "polyglot", "webshell", "stored xss") {
+		if hasRCEOnHost(host) || isAlreadyOpen(host, "polyglot", "webshell", "stored xss") {
 			continue
 		}
 		chains = append(chains, UnlockedChain{
 			RuleID:          "upload_to_exec_or_xss",
 			Priority:        78,
 			Host:            host,
-			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(upload, %s)", host)},
+			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(upload, %s)", chainHostLabel(host))},
 			NextAction:      "chain file upload to test extension/MIME bypass, path traversal in filename, SVG/HTML stored XSS, or server-side execution",
 			EvidenceNodeIDs: ids,
 		})
@@ -321,7 +493,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			RuleID:          "ai_surface_oob_chain",
 			Priority:        75,
 			Host:            host,
-			Preconditions:   []string{fmt.Sprintf("surface(ai_llm_mcp, %s)", host)},
+			Preconditions:   []string{fmt.Sprintf("surface(ai_llm_mcp, %s)", chainHostLabel(host))},
 			NextAction:      "test AI/RAG/MCP surface for indirect prompt injection, cross-tenant RAG isolation, MCP tool authorization, and deterministic OOB exfil via dnslog",
 			EvidenceNodeIDs: ids,
 		})
@@ -334,12 +506,105 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		if chains[i].RuleID != chains[j].RuleID {
 			return chains[i].RuleID < chains[j].RuleID
 		}
-		return chains[i].Host < chains[j].Host
+		if chains[i].Host != chains[j].Host {
+			return chains[i].Host < chains[j].Host
+		}
+		return chains[i].NextAction < chains[j].NextAction
 	})
 	if len(chains) > maxUnlockedChains {
 		chains = chains[:maxUnlockedChains]
 	}
 	return chains
+}
+
+// openBlindspotHosts collects hosts that still carry unresolved observation
+// blindspots (non-empty observation_scope.untested_dimensions or an unscoped
+// negative warning). It operates only on active observation facts.
+func openBlindspotHosts(facts []*db.Node) (map[string]bool, bool) {
+	hosts := map[string]bool{}
+	hasHostless := false
+	if len(facts) == 0 {
+		return hosts, false
+	}
+
+	activeObs := make([]*db.Node, 0, len(facts))
+	factPayloadByID := make(map[int64]map[string]any, len(facts))
+	for _, f := range facts {
+		if isInactiveChainNode(f) {
+			continue
+		}
+		if _, ok := isCapabilityNode(f); ok {
+			continue
+		}
+		var p map[string]any
+		if json.Unmarshal(f.Payload, &p) != nil {
+			continue
+		}
+		if isNonObservationFact(f, p) {
+			continue
+		}
+		activeObs = append(activeObs, f)
+		factPayloadByID[f.ID] = p
+	}
+	if len(activeObs) == 0 {
+		return hosts, false
+	}
+
+	// Ensure newest-first order for collectObservationBlindspotsFromNodes so
+	// newer verified scopes supersede older untested dimensions reliably.
+	sort.Slice(activeObs, func(i, j int) bool { return activeObs[i].ID > activeObs[j].ID })
+
+	recordHost := func(h string) {
+		if h != "" {
+			hosts[h] = true
+		} else {
+			hasHostless = true
+		}
+	}
+
+	items, _ := collectObservationBlindspotsFromNodes(activeObs, len(activeObs))
+	for _, b := range items {
+		h := normalizeChainHost(b.Host)
+		if h == "" {
+			if p := factPayloadByID[b.FactID]; p != nil {
+				summ, _ := p["summary"].(string)
+				h = extractFactHost(p, summ)
+			}
+		}
+		recordHost(h)
+	}
+
+	// Track verified host+path observations so a later verified check on the
+	// same endpoint supersedes an older unscoped negative on that endpoint.
+	verifiedHostPaths := map[string]bool{}
+	for _, f := range activeObs {
+		p := factPayloadByID[f.ID]
+		outcome, scope := decodePayloadScope(f.Payload)
+		validOut := validFactOutcome(outcome)
+		summ, _ := p["summary"].(string)
+		h := ""
+		if scope != nil && scope.Host != "" {
+			h = normalizeChainHost(scope.Host)
+		}
+		if h == "" {
+			h = extractFactHost(p, summ)
+		}
+		if validOut == "verified" && scope != nil && h != "" && strings.TrimSpace(scope.Path) != "" {
+			verifiedHostPaths[h+"\x00"+strings.TrimSpace(scope.Path)] = true
+			continue
+		}
+		scopeWarn, _ := p["scope_warning"].(string)
+		explicitUnscoped := strings.HasPrefix(strings.ToLower(strings.TrimSpace(scopeWarn)), "unscoped_negative")
+		computedUnscoped := strings.HasPrefix(factScopeWarning(validOut, scope), "unscoped_negative")
+		if !explicitUnscoped && !computedUnscoped {
+			continue
+		}
+		if scope != nil && h != "" && strings.TrimSpace(scope.Path) != "" && verifiedHostPaths[h+"\x00"+strings.TrimSpace(scope.Path)] {
+			continue
+		}
+		recordHost(h)
+	}
+	return hosts, hasHostless
 }
 
 // detectInfoGainStagnation extends text-repeat stagnation (detectStagnation):
@@ -350,14 +615,21 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 //     intent, and counting them would silence the warning detectStagnation
 //     gives. A multi-step blind probe keeps going by recording its confirmed
 //     steps as "verified" with the URL it probes.
-//  2. A host whose last >=5 finished intents brought nothing at all (no
-//     finding, no verified held capability, no observed non-negative fact)
-//     emits action="verify_or_close".
+//  2. A host whose last >=8 finished intents brought nothing at all (no
+//     finding, no verified held capability, no observed positive fact about
+//     that host) emits action="pivot_surface" when unlocked chains or open
+//     observation blindspots remain on that host, skips if open/running intents
+//     remain on that host, and emits action="verify_or_close" only when none of
+//     those remain.
 //
 // MAPTA (arXiv:2508.20816) is the reason to stop early at all: it reports that
 // failed attempts cost several times more than successful ones. Its own stop
 // rule is a budget (about 40 tool calls per challenge), not this one.
 func detectInfoGainStagnation(done, facts, findings []*db.Node) []map[string]any {
+	return detectInfoGainStagnationWithContext(done, facts, findings, nil, nil)
+}
+
+func detectInfoGainStagnationWithContext(done, facts, findings []*db.Node, unlockedChains []UnlockedChain, activeIntents []*db.Node) []map[string]any {
 	// Identify all positive information-gain node IDs and their target host (if any).
 	type gainPoint struct {
 		id       int64
@@ -367,7 +639,7 @@ func detectInfoGainStagnation(done, facts, findings []*db.Node) []map[string]any
 	}
 	var gains []gainPoint
 	for _, fd := range findings {
-		if fd == nil {
+		if isInactiveChainNode(fd) {
 			continue
 		}
 		var p map[string]any
@@ -376,10 +648,10 @@ func detectInfoGainStagnation(done, facts, findings []*db.Node) []map[string]any
 			continue
 		}
 		summ, _ := p["summary"].(string)
-		gains = append(gains, gainPoint{id: fd.ID, host: extractFirstHost(summ)})
+		gains = append(gains, gainPoint{id: fd.ID, host: extractFindingHost(p, summ)})
 	}
 	for _, f := range facts {
-		if f == nil {
+		if isInactiveChainNode(f) {
 			continue
 		}
 		if capP, ok := isCapabilityNode(f); ok {
@@ -392,9 +664,12 @@ func detectInfoGainStagnation(done, facts, findings []*db.Node) []map[string]any
 		if json.Unmarshal(f.Payload, &p) != nil {
 			continue
 		}
+		if isNonObservationFact(f, p) {
+			continue
+		}
 		outcome, _ := p["outcome"].(string)
 		outcome = strings.TrimSpace(outcome)
-		if strings.EqualFold(outcome, "negative") {
+		if isNonPositiveFactOutcome(outcome) {
 			continue
 		}
 		// Only count observed/confirmed positive facts (not speculative inferences).
@@ -402,23 +677,27 @@ func detectInfoGainStagnation(done, facts, findings []*db.Node) []map[string]any
 			continue
 		}
 		summ, _ := p["summary"].(string)
-		gains = append(gains, gainPoint{id: f.ID, host: extractFirstHost(summ), fact: true, verified: strings.EqualFold(outcome, "verified")})
+		gains = append(gains, gainPoint{id: f.ID, host: extractFactHost(p, summ), fact: true, verified: strings.EqualFold(outcome, "verified")})
 	}
 
 	// hasGainAfter reports a gain recorded after sinceID. A finding or a
 	// verified capability with no host in its text counts for every host, as
-	// any finding does for detectStagnation. With strict set, a fact counts
-	// only when it is verified and names the same host.
+	// any finding does for detectStagnation. A plain fact must name the same
+	// host so hostless observations cannot silently disarm host stagnation;
+	// with strict set, it must also carry outcome "verified".
 	hasGainAfter := func(sinceID int64, host string, strict bool) bool {
 		for _, g := range gains {
 			if g.id <= sinceID {
 				continue
 			}
-			if g.fact && strict {
-				if g.verified && host != "" && g.host == host {
-					return true
+			if g.fact {
+				if host == "" || g.host != host {
+					continue
 				}
-				continue
+				if strict && !g.verified {
+					continue
+				}
+				return true
 			}
 			if host == "" || g.host == "" || g.host == host {
 				return true
@@ -444,7 +723,7 @@ func detectInfoGainStagnation(done, facts, findings []*db.Node) []map[string]any
 	}
 	doneChrono := make([]doneEntry, 0, len(done))
 	for _, n := range done {
-		if n == nil {
+		if isInactiveChainNode(n) {
 			continue
 		}
 		var p map[string]any
@@ -453,7 +732,7 @@ func detectInfoGainStagnation(done, facts, findings []*db.Node) []map[string]any
 		if strings.TrimSpace(summ) == "" {
 			continue
 		}
-		h := extractFirstHost(summ)
+		h := extractIntentHost(p, summ)
 		doneChrono = append(doneChrono, doneEntry{id: n.ID, summary: summ, host: h})
 		fp := normalizeDirection(summ)
 		if fp == "" {
@@ -496,6 +775,34 @@ func detectInfoGainStagnation(done, facts, findings []*db.Node) []map[string]any
 		}
 	}
 
+	// Collect per-host context that blocks premature verify_or_close.
+	blindspotHosts, hasHostlessBlindspot := openBlindspotHosts(facts)
+	chainHosts := map[string]bool{}
+	hasHostlessChain := false
+	for _, c := range unlockedChains {
+		h := ""
+		if c.Host != "*" {
+			h = normalizeChainHost(c.Host)
+		}
+		if h != "" {
+			chainHosts[h] = true
+		} else {
+			hasHostlessChain = true
+		}
+	}
+	activeIntentHosts := map[string]bool{}
+	for _, in := range activeIntents {
+		if isInactiveChainNode(in) {
+			continue
+		}
+		var p map[string]any
+		_ = json.Unmarshal(in.Payload, &p)
+		summ, _ := p["summary"].(string)
+		if h := extractIntentHost(p, summ); h != "" {
+			activeIntentHosts[h] = true
+		}
+	}
+
 	// 2. Host-level consecutive zero-gain budget check (oldest -> newest).
 	sort.Slice(doneChrono, func(i, j int) bool { return doneChrono[i].id < doneChrono[j].id })
 	byHost := map[string][]doneEntry{}
@@ -528,7 +835,23 @@ func detectInfoGainStagnation(done, facts, findings []*db.Node) []map[string]any
 			streak++
 			sinceID = entries[i].id
 		}
-		if streak >= hostZeroGainMinRuns {
+		if streak < hostZeroGainMinRuns {
+			continue
+		}
+		hasChains := chainHosts[h] || hasHostlessChain
+		hasBlindspots := blindspotHosts[h] || hasHostlessBlindspot
+		switch {
+		case hasChains || hasBlindspots:
+			out = append(out, map[string]any{
+				"host":                  h,
+				"consecutive_zero_gain": streak,
+				"since":                 sinceID,
+				"action":                "pivot_surface",
+			})
+		case activeIntentHosts[h]:
+			// Open or running intents remain on this host; wait for them instead of closing.
+			continue
+		default:
 			out = append(out, map[string]any{
 				"host":                  h,
 				"consecutive_zero_gain": streak,
@@ -541,9 +864,23 @@ func detectInfoGainStagnation(done, facts, findings []*db.Node) []map[string]any
 	return out
 }
 
+func stagnationWarningInstruction(entries []map[string]any) string {
+	hasVerifyOrClose := false
+	for _, e := range entries {
+		if act, _ := e["action"].(string); act == "verify_or_close" {
+			hasVerifyOrClose = true
+			break
+		}
+	}
+	if hasVerifyOrClose {
+		return "for action=pivot or action=pivot_surface, do NOT re-dispatch the same approach: pivot to an unlocked chain, an untested observation blindspot (role/method/surface), or a materially different vulnerability class; only for action=verify_or_close (where no unlocked chains, open observation blindspots, or active intents remain on that host) consider judging or closing the goal on existing evidence"
+	}
+	return "these repeated directions or host streaks brought no qualifying information gain: do NOT re-dispatch the same approach; pivot to an unlocked chain, an untested observation blindspot (role/method/surface), or a materially different vulnerability class"
+}
+
 func normalizeChainHost(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
 		return ""
 	}
 	if strings.Contains(raw, "://") {
@@ -554,19 +891,262 @@ func normalizeChainHost(raw string) string {
 	if u, err := url.Parse("http://" + raw); err == nil && u.Hostname() != "" {
 		return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	}
+	if ip := net.ParseIP(raw); ip != nil {
+		return strings.ToLower(ip.String())
+	}
 	return strings.ToLower(strings.TrimSuffix(raw, "."))
 }
 
+func extractFactHost(p map[string]any, summ string) string {
+	if h := extractFirstHost(summ); h != "" {
+		return h
+	}
+	if p == nil {
+		return ""
+	}
+	if scopeMap, ok := p["observation_scope"].(map[string]any); ok {
+		if raw, _ := scopeMap["host"].(string); raw != "" {
+			if h := normalizeChainHost(raw); h != "" {
+				return h
+			}
+		}
+	}
+	for _, key := range []string{"host", "domain", "url"} {
+		if raw, _ := p[key].(string); raw != "" {
+			if h := normalizeChainHost(raw); h != "" {
+				return h
+			}
+		}
+	}
+	return ""
+}
+
+func extractFindingHost(p map[string]any, summ string) string {
+	if h := extractFirstHost(summ); h != "" {
+		return h
+	}
+	if p == nil {
+		return ""
+	}
+	for _, key := range []string{"host", "asset_host", "target_host", "domain", "url"} {
+		if raw, _ := p[key].(string); raw != "" {
+			if h := normalizeChainHost(raw); h != "" {
+				return h
+			}
+		}
+	}
+	if scopeMap, ok := p["observation_scope"].(map[string]any); ok {
+		if raw, _ := scopeMap["host"].(string); raw != "" {
+			if h := normalizeChainHost(raw); h != "" {
+				return h
+			}
+		}
+	}
+	if assetMap, ok := p["asset"].(map[string]any); ok {
+		if h := extractHostFromAssetMap(assetMap); h != "" {
+			return h
+		}
+	}
+	if assets, ok := p["assets"].([]any); ok {
+		for _, item := range assets {
+			switch v := item.(type) {
+			case string:
+				if h := normalizeChainHost(v); h != "" {
+					return h
+				}
+			case map[string]any:
+				if h := extractHostFromAssetMap(v); h != "" {
+					return h
+				}
+			}
+		}
+	}
+	if name, _ := p["name"].(string); name != "" {
+		if h := extractFirstHost(name); h != "" {
+			return h
+		}
+	}
+	return ""
+}
+
+func extractHostFromAssetMap(m map[string]any) string {
+	for _, key := range []string{"host", "domain", "url", "ip"} {
+		if raw, _ := m[key].(string); raw != "" {
+			if h := normalizeChainHost(raw); h != "" {
+				return h
+			}
+		}
+	}
+	return ""
+}
+
+func extractIntentHost(p map[string]any, summ string) string {
+	if h := extractFirstHost(summ); h != "" {
+		return h
+	}
+	return extractFactHost(p, "")
+}
+
+func trimHostToken(tok string) string {
+	tok = strings.Trim(tok, ".,;:'\"(){}")
+	if strings.HasPrefix(tok, "[") {
+		if closeIdx := strings.IndexByte(tok, ']'); closeIdx > 1 && net.ParseIP(tok[1:closeIdx]) != nil {
+			return tok
+		}
+		tok = strings.Trim(tok, "[]")
+	} else {
+		tok = strings.TrimRight(tok, "]")
+	}
+	return tok
+}
+
+func parseSchemelessHostToken(tok string) string {
+	if tok == "" || strings.HasPrefix(tok, "/") || strings.HasPrefix(tok, ".") || strings.Contains(tok, "://") {
+		return ""
+	}
+	authority := tok
+	hasPath := false
+	if cut := strings.IndexAny(tok, "/?#"); cut >= 0 {
+		authority = tok[:cut]
+		hasPath = tok[cut] == '/'
+	}
+	if authority == "" || strings.Contains(authority, "@") || strings.ContainsAny(authority, " \t\r\n\\=;'\"") {
+		return ""
+	}
+
+	// Bracketed IPv6 literal with optional :port.
+	if strings.HasPrefix(authority, "[") {
+		if host, port, err := net.SplitHostPort(authority); err == nil {
+			if net.ParseIP(host) != nil && isValidScopePort(port) {
+				return strings.ToLower(host)
+			}
+			return ""
+		}
+		if strings.HasSuffix(authority, "]") {
+			inner := authority[1 : len(authority)-1]
+			if net.ParseIP(inner) != nil {
+				return strings.ToLower(inner)
+			}
+		}
+		return ""
+	}
+
+	host := authority
+	hasPort := false
+	if colons := strings.Count(authority, ":"); colons == 1 {
+		h, port, err := net.SplitHostPort(authority)
+		if err != nil || !isValidScopePort(port) {
+			return ""
+		}
+		host = h
+		hasPort = true
+	} else if colons > 1 {
+		// Bare IPv6 address.
+		if net.ParseIP(authority) != nil {
+			return strings.ToLower(authority)
+		}
+		return ""
+	}
+
+	low := strings.ToLower(strings.TrimSuffix(host, "."))
+	if low == "" {
+		return ""
+	}
+	if low == "localhost" {
+		return "localhost"
+	}
+	if strings.Count(low, ".") == 3 && net.ParseIP(low) != nil {
+		return low
+	}
+	if !strings.Contains(low, ".") {
+		// Allow single-label container/service hostnames only when anchored by both
+		// an explicit port and a path (e.g. target:3000/login), avoiding key:value
+		// pairs like status:200 or port:8080.
+		if hasPort && hasPath && isValidDNSLabel(low) {
+			return low
+		}
+		return ""
+	}
+
+	labels := strings.Split(low, ".")
+	if len(labels) < 2 {
+		return ""
+	}
+	hasAlpha := false
+	for _, lbl := range labels {
+		if !isValidDNSLabel(lbl) {
+			return ""
+		}
+		for i := 0; i < len(lbl); i++ {
+			if lbl[i] >= 'a' && lbl[i] <= 'z' {
+				hasAlpha = true
+				break
+			}
+		}
+	}
+	if !hasAlpha {
+		return ""
+	}
+	tld := labels[len(labels)-1]
+	if len(tld) < 2 {
+		return ""
+	}
+	for i := 0; i < len(tld); i++ {
+		if tld[i] < 'a' || tld[i] > 'z' {
+			return ""
+		}
+	}
+	if nonHostFileExtensions[tld] {
+		return ""
+	}
+	return low
+}
+
+func isValidDNSLabel(lbl string) bool {
+	if lbl == "" || len(lbl) > 63 || lbl[0] == '-' || lbl[len(lbl)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(lbl); i++ {
+		c := lbl[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func extractFirstHost(text string) string {
-	for _, tok := range strings.Fields(text) {
-		tok = strings.Trim(tok, ".,;:'\"()[]{}")
+	fields := strings.Fields(text)
+	// First pass: prefer explicit URLs with a scheme.
+	for _, raw := range fields {
+		tok := trimHostToken(raw)
 		if strings.Contains(tok, "://") {
 			if u, err := url.Parse(tok); err == nil && u.Hostname() != "" {
 				return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 			}
 		}
 	}
+	// Second pass: fall back to scheme-less hostnames/IPs (e.g. api.example.test/v1 or 10.0.0.5:8080).
+	for _, raw := range fields {
+		tok := trimHostToken(raw)
+		if h := parseSchemelessHostToken(tok); h != "" {
+			return h
+		}
+	}
 	return ""
+}
+
+func isAlphaNumWord(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')) {
+			return false
+		}
+	}
+	return true
 }
 
 // containsWord reports whether one of words stands in haystack as a whole
@@ -576,6 +1156,9 @@ func extractFirstHost(text string) string {
 func containsWord(haystack string, words ...string) bool {
 	alnum := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' }
 	for _, w := range words {
+		if w == "" {
+			continue
+		}
 		for from := 0; ; {
 			i := strings.Index(haystack[from:], w)
 			if i < 0 {
@@ -596,7 +1179,7 @@ func containsWord(haystack string, words ...string) bool {
 
 func containsAny(haystack string, needles ...string) bool {
 	for _, n := range needles {
-		if strings.Contains(haystack, n) {
+		if n != "" && strings.Contains(haystack, n) {
 			return true
 		}
 	}

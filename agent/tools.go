@@ -670,22 +670,42 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// finding_list still shows those rows, with status, so the planner can see them.
 	out["findings_total"] = countActionableFindings(vulnNodes)
 	out["facts"] = len(factNodes) // number of exploration facts/conclusions (including negative conclusions)
-	// Stagnation & early-stopping surfacing (#99): repeated directions with no
-	// finding, verified capability or verified fact since their first attempt,
-	// and host streaks that brought nothing (see detectInfoGainStagnation).
-	// Self-describing payload framed inside dataEnvelope.
-	if stale := detectInfoGainStagnation(recentDone, factNodes, vulnNodes); len(stale) > 0 {
-		out["stagnation_warning"] = map[string]any{
-			"directions":  stale,
-			"instruction": "these repeated directions brought no finding, verified capability or verified fact about their host since their first attempt, and these host streaks brought nothing at all: do NOT re-dispatch the same approach; pivot to an unlocked chain or materially different vulnerability class, or judge/close the goal on existing evidence",
+	// Planner-only directives (stagnation_warning and unlocked_chains): gated
+	// behind planning=true so workers never receive pivot/close directives in
+	// renderWorkerGraphOverview.
+	if planning {
+		activeIntents := make([]*db.Node, 0, len(fr)+len(running))
+		seenActive := make(map[int64]bool, len(fr)+len(running))
+		for _, in := range fr {
+			if in != nil && !seenActive[in.ID] {
+				seenActive[in.ID] = true
+				activeIntents = append(activeIntents, in)
+			}
 		}
-	}
-	// Attack-chain rules (see UnlockedChain):
-	// deterministic precondition -> next-hop leads derived from verified capabilities,
-	// confirmed findings, observed surfaces, and credential metadata (no passwords).
-	credsMeta, _ := out["task_credentials"].([]map[string]any)
-	if chains := perceiveUnlockedChains(factNodes, vulnNodes, fr, credsMeta); len(chains) > 0 {
-		out["unlocked_chains"] = chains
+		for _, in := range all {
+			if in != nil && (in.State == "open" || in.State == "running") && !seenActive[in.ID] {
+				seenActive[in.ID] = true
+				activeIntents = append(activeIntents, in)
+			}
+		}
+		// Attack-chain rules (see UnlockedChain):
+		// deterministic precondition -> next-hop leads derived from verified capabilities,
+		// confirmed findings, observed surfaces, and credential metadata (no passwords).
+		credsMeta, _ := out["task_credentials"].([]map[string]any)
+		chains := perceiveUnlockedChains(factNodes, vulnNodes, activeIntents, credsMeta)
+		if len(chains) > 0 {
+			out["unlocked_chains"] = chains
+		}
+		// Stagnation & early-stopping surfacing (#99): repeated directions with no
+		// finding, verified capability or verified fact since their first attempt,
+		// and host streaks that brought nothing (see detectInfoGainStagnation).
+		// Self-describing payload framed inside dataEnvelope.
+		if stale := detectInfoGainStagnationWithContext(recentDone, factNodes, vulnNodes, chains, activeIntents); len(stale) > 0 {
+			out["stagnation_warning"] = map[string]any{
+				"directions":  stale,
+				"instruction": stagnationWarningInstruction(stale),
+			}
+		}
 	}
 	// findings are the task's highest-value output → the overview carries the latest
 	// window (≤10 entries; vulnNodes is id-DESC, i.e. newest first) so the planner sees
