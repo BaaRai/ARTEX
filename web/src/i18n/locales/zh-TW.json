@@ -2994,6 +2994,13 @@
   "Back to top": "回到頂端",
   "Could not load the report.": "無法載入報告。",
   "Refresh failed. Showing the previous report.": "重新整理失敗。目前顯示的是先前載入的報告。",
+  "Formatted": "格式化",
+  "Recorded by {name}": "記錄者：{name}",
+  "Steps": "步驟",
+  "Traffic IDs": "流量 ID",
+  "Fact IDs": "事實 ID",
+  "View the full value in Raw.": "切換至原始檢視以查看完整內容。",
+  "PoE L{level}": "PoE 等級 {level}",
   "Also allow this target for the task's egress": "同時允許此目標用於此任務的對外連線",
   "The target was approved, but its egress grant could not be written.": "目標已核准，但對外授權未能寫入。",
   "Approved, but {count} egress grant(s) could not be written.": "已核准，但有 {count} 筆對外授權未能寫入。"

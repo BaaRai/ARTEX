@@ -2994,6 +2994,13 @@
   "Back to top": "Başa dön",
   "Could not load the report.": "Rapor yüklenemedi.",
   "Refresh failed. Showing the previous report.": "Yenileme başarısız oldu. Önceki rapor gösteriliyor.",
+  "Formatted": "Biçimlendirilmiş",
+  "Recorded by {name}": "Kaydeden: {name}",
+  "Steps": "Adımlar",
+  "Traffic IDs": "Trafik kimlikleri",
+  "Fact IDs": "Olgu kimlikleri",
+  "View the full value in Raw.": "Değerin tamamını ham görünümde inceleyin.",
+  "PoE L{level}": "PoE düzeyi {level}",
   "Also allow this target for the task's egress": "Bu hedefe görevin çıkışı için de izin ver",
   "The target was approved, but its egress grant could not be written.": "Hedef onaylandı, ancak çıkış izni yazılamadı.",
   "Approved, but {count} egress grant(s) could not be written.": "Onaylandı, ancak {count} çıkış izni yazılamadı."

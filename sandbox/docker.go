@@ -219,13 +219,11 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		cfg.CaptureNet = DefaultCaptureNet
 	}
 	sock := cfg.SocketPath
-	tr := &http.Transport{
-		Proxy: nil,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", sock)
-		},
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", sock)
 	}
+	tr := &http.Transport{Proxy: nil, DialContext: dial}
 	return &DockerBackend{
 		cfg:   cfg,
 		http:  &http.Client{Transport: tr},
@@ -254,6 +252,65 @@ func (b *DockerBackend) dockerDo(ctx context.Context, method, path string, body 
 		return nil, fmt.Errorf("%w: %v", ErrDockerUnavailable, err)
 	}
 	return resp, nil
+}
+
+// dockerExecStart starts an exec on a dedicated, never pooled connection.
+// The daemon hijacks this connection and writes raw worker output on it, so
+// it must not share transport state with pooled Docker API calls or with
+// other execs. Asking for the upgrade makes the daemon answer 101 and hand
+// the raw stream over explicitly; engines that ignore the upgrade answer
+// 200 with the same raw stream, which callers also accept. The caller owns
+// resp.Body and must close it; closing it closes the connection.
+func (b *DockerBackend) dockerExecStart(ctx context.Context, execID string) (*http.Response, error) {
+	raw, err := json.Marshal(map[string]any{"Detach": false, "Tty": false})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		"http://docker/exec/"+url.PathEscape(execID)+"/start", bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "tcp")
+	req.Close = true
+	// Clone the pooled transport with keep-alives off, so this connection is
+	// dialed fresh, never pooled, and never handed to another call.
+	client := b.http
+	if tr, ok := b.http.Transport.(*http.Transport); ok {
+		clone := tr.Clone()
+		clone.DisableKeepAlives = true
+		client = &http.Client{Transport: clone}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrDockerUnavailable, err)
+	}
+	// After a 101 upgrade the transport no longer watches ctx for us, and a
+	// stalled stream must still die with the exec deadline or caller cancel.
+	body := &stopOnCloseBody{ReadCloser: resp.Body}
+	body.stop = context.AfterFunc(ctx, func() { _ = body.ReadCloser.Close() })
+	resp.Body = body
+	return resp, nil
+}
+
+type stopOnCloseBody struct {
+	io.ReadCloser
+	stop func() bool
+}
+
+func (s *stopOnCloseBody) Close() error {
+	s.stop()
+	return s.ReadCloser.Close()
+}
+
+// drainClose reads a bounded remainder and closes resp.Body, so a pooled
+// connection returns clean instead of being held open until the caller
+// returns. Exec create and inspect bodies are small JSON documents.
+func drainClose(resp *http.Response) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
 }
 
 // Ping verifies the Docker daemon is reachable.
@@ -1655,12 +1712,13 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	}
 	tc.cleanupMu.Lock()
 	workerID := tc.workerID
+	workerCapture := tc.workerCapture
 	proxyHosts := []string{ProxyName(taskID)}
 	if tc.proxyAddr != "" {
 		proxyHosts = append(proxyHosts, tc.proxyAddr)
 	}
 	tc.cleanupMu.Unlock()
-	req.Env = captureExecEnv(req.Env, capture, chained, tc.workerCapture)
+	req.Env = captureExecEnv(req.Env, capture, chained, workerCapture)
 	if workerID == "" {
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
 	}
@@ -1722,16 +1780,18 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	if err != nil {
 		return ExecResponse{}, err
 	}
-	defer createResp.Body.Close()
 	if createResp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(createResp.Body, 4096))
+		drainClose(createResp)
 		return ExecResponse{}, fmt.Errorf("create exec: HTTP %d: %s", createResp.StatusCode, string(raw))
 	}
 	var created struct {
 		ID string `json:"Id"`
 	}
-	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
-		return ExecResponse{}, err
+	decodeErr := json.NewDecoder(createResp.Body).Decode(&created)
+	drainClose(createResp)
+	if decodeErr != nil {
+		return ExecResponse{}, decodeErr
 	}
 
 	// Give the HTTP start stream a small buffer over timeout_ms (5s SIGKILL grace + 5s slack).
@@ -1752,19 +1812,17 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	}
 
 	execStart := time.Now()
-	startResp, err := b.dockerDo(execCtx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
-		"Detach": false,
-		"Tty":    false,
-	})
+	startResp, err := b.dockerExecStart(execCtx, created.ID)
 	if err != nil {
 		return interrupted(err, ExecResponse{})
 	}
-	defer startResp.Body.Close()
-	if startResp.StatusCode >= 300 {
+	if startResp.StatusCode != http.StatusOK && startResp.StatusCode != http.StatusSwitchingProtocols {
+		_ = startResp.Body.Close()
 		return ExecResponse{}, errors.Join(fmt.Errorf("start exec: HTTP %d", startResp.StatusCode), cleanup(ctx))
 	}
 
 	stdout, stderr, truncated, streamErr := demuxDockerStream(startResp.Body, MaxOutputBytes)
+	_ = startResp.Body.Close()
 	if err := errors.Join(streamErr, execCtx.Err()); err != nil {
 		return interrupted(err, ExecResponse{Stdout: stdout, Stderr: stderr, Truncated: truncated})
 	}
@@ -1775,12 +1833,12 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	if err != nil {
 		return ExecResponse{}, errors.Join(err, cleanup(ctx))
 	}
-	defer inspectResp.Body.Close()
 	var ins struct {
 		ExitCode *int  `json:"ExitCode"`
 		Running  *bool `json:"Running"`
 	}
-	decodeErr := json.NewDecoder(inspectResp.Body).Decode(&ins)
+	decodeErr = json.NewDecoder(inspectResp.Body).Decode(&ins)
+	drainClose(inspectResp)
 	completed := ins.ExitCode != nil && ins.Running != nil && !*ins.Running
 	if decodeErr != nil || inspectResp.StatusCode != http.StatusOK || !completed {
 		return ExecResponse{}, errors.Join(fmt.Errorf("cannot prove exec completed (HTTP %d): %v", inspectResp.StatusCode, decodeErr), cleanup(ctx))
@@ -1906,54 +1964,58 @@ func (b *DockerBackend) killWorkerByProcScan(ctx context.Context, workerID strin
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
+		drainClose(resp)
 		return fmt.Errorf("%w: worker %s gone", ErrNotFound, workerID)
 	}
 	if resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		drainClose(resp)
 		return fmt.Errorf("kill exec create: HTTP %d: %s", resp.StatusCode, string(raw))
 	}
 	var created struct {
 		ID string `json:"Id"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
-		return err
+	decodeErr := json.NewDecoder(resp.Body).Decode(&created)
+	drainClose(resp)
+	if decodeErr != nil {
+		return decodeErr
 	}
 	if created.ID == "" {
 		return fmt.Errorf("kill exec create returned an empty ID")
 	}
 	kctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	sresp, err := b.dockerDo(kctx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
-		"Detach": false,
-		"Tty":    false,
-	})
+	sresp, err := b.dockerExecStart(kctx, created.ID)
 	if err != nil {
 		return err
 	}
-	defer sresp.Body.Close()
-	if sresp.StatusCode != http.StatusOK {
+	if sresp.StatusCode != http.StatusOK && sresp.StatusCode != http.StatusSwitchingProtocols {
+		_ = sresp.Body.Close()
 		return fmt.Errorf("start kill exec: HTTP %d", sresp.StatusCode)
 	}
-	if _, err := io.Copy(io.Discard, sresp.Body); err != nil {
-		return fmt.Errorf("read kill exec output: %w", err)
+	_, copyErr := io.Copy(io.Discard, sresp.Body)
+	_ = sresp.Body.Close()
+	if copyErr != nil {
+		return fmt.Errorf("read kill exec output: %w", copyErr)
 	}
 
 	insResp, err := b.dockerDo(kctx, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
 	if err != nil {
 		return err
 	}
-	defer insResp.Body.Close()
 	if insResp.StatusCode != http.StatusOK {
+		drainClose(insResp)
 		return fmt.Errorf("inspect kill exec: HTTP %d", insResp.StatusCode)
 	}
 	var ins struct {
 		Running  *bool
 		ExitCode *int `json:"ExitCode"`
 	}
-	if err := json.NewDecoder(insResp.Body).Decode(&ins); err != nil {
-		return err
+	decodeErr = json.NewDecoder(insResp.Body).Decode(&ins)
+	drainClose(insResp)
+	if decodeErr != nil {
+		return decodeErr
 	}
 	if ins.Running == nil || *ins.Running || ins.ExitCode == nil {
 		return fmt.Errorf("cannot prove kill-uid completed")

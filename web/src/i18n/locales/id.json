@@ -2994,6 +2994,13 @@
   "Back to top": "Kembali ke atas",
   "Could not load the report.": "Laporan gagal dimuat.",
   "Refresh failed. Showing the previous report.": "Gagal memuat ulang. Laporan sebelumnya tetap ditampilkan.",
+  "Formatted": "Terformat",
+  "Recorded by {name}": "Dicatat oleh {name}",
+  "Steps": "Langkah",
+  "Traffic IDs": "ID lalu lintas",
+  "Fact IDs": "ID fakta",
+  "View the full value in Raw.": "Lihat nilai lengkap dalam tampilan mentah.",
+  "PoE L{level}": "PoE L{level}",
   "Also allow this target for the task's egress": "Izinkan juga target ini untuk keluarnya tugas",
   "The target was approved, but its egress grant could not be written.": "Target disetujui, tetapi izin keluar tidak dapat disimpan.",
   "Approved, but {count} egress grant(s) could not be written.": "Disetujui, tetapi {count} izin keluar tidak dapat disimpan."

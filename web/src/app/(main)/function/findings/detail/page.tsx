@@ -9,7 +9,9 @@ import { ArrowLeftIcon, ArrowUpRightIcon, BookOpenIcon, CodeIcon, InfoIcon, Tria
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
+import { FindingEvidenceView } from "@/components/finding-evidence-view";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
+import { FindingSummary } from "@/components/finding-summary";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
 import { ScrollToEndArea } from "@/components/scroll-to-bottom-button";
@@ -41,10 +43,6 @@ import { FindingLineageView } from "./lineage";
 function fmtTime(ts: string) {
   const date = new Date(ts);
   return Number.isNaN(date.getTime()) ? t("Not recorded") : date.toLocaleString(intlLocale);
-}
-
-function hasText(value?: string) {
-  return Boolean(value?.trim());
 }
 
 function ReviewField<T extends string>({
@@ -92,103 +90,6 @@ function ReviewField<T extends string>({
         )}
       </dd>
     </div>
-  );
-}
-
-function FindingSummary({ finding }: { finding: Finding }) {
-  const assets = finding.assets ?? [];
-  const hasSummary = hasText(finding.summary);
-  return (
-    <Card className="gap-0 py-0">
-      <div className="grid @3xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)] @3xl:divide-x divide-y @3xl:divide-y-0">
-        <section className="min-w-0 p-4">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-semibold">{t("Summary")}</h2>
-            {hasSummary && (
-              <CopyButton
-                text={finding.summary}
-                size="xs"
-                variant="ghost"
-                label={
-                  <>
-                    {t("Copy")}
-                    <span className="sr-only"> {t("Summary")}</span>
-                  </>
-                }
-              />
-            )}
-          </div>
-          {hasSummary ? (
-            <p className="whitespace-pre-wrap leading-6">{finding.summary}</p>
-          ) : (
-            <p className="text-muted-foreground">{t("(no digest)")}</p>
-          )}
-        </section>
-        <section className="min-w-0 p-4">
-          <h2 className="mb-2 font-semibold">{t("Assets involved · {count}", { count: assets.length })}</h2>
-          {assets.length ? (
-            <ul className="max-h-48 divide-y overflow-auto">
-              {assets.map((asset) => (
-                <li key={asset.id} className="flex items-baseline gap-2 py-1.5 text-xs">
-                  <span className="max-w-1/3 text-muted-foreground">{asset.type}</span>
-                  <code className="min-w-0">{asset.label}</code>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-muted-foreground">{t("Not recorded")}</p>
-          )}
-        </section>
-      </div>
-    </Card>
-  );
-}
-
-function FindingEvidence({ finding }: { finding: Finding }) {
-  const hasEvidence = hasText(finding.evidence);
-  return (
-    <Card className="gap-3">
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">{t("Evidence / PoC")}</h2>
-        {hasEvidence && (
-          <CopyButton
-            text={finding.evidence}
-            size="xs"
-            variant="ghost"
-            label={
-              <>
-                {t("Copy")}
-                <span className="sr-only"> {t("Evidence")}</span>
-              </>
-            }
-          />
-        )}
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {hasEvidence ? (
-          <ScrollToEndArea
-            contentKey={finding.evidence}
-            viewportClassName="max-h-[46vh] rounded-lg border bg-muted/50 p-3"
-          >
-            <pre className="whitespace-pre-wrap font-mono text-xs leading-5">{finding.evidence}</pre>
-          </ScrollToEndArea>
-        ) : (
-          <p className="text-muted-foreground">{t("(no evidence)")}</p>
-        )}
-        {finding.counterevidence?.trim() && (
-          <section className="border-amber-500/60 border-l-2 pl-3">
-            <h3 className="mb-1 font-medium">{t("Counterevidence")}</h3>
-            <p className="whitespace-pre-wrap leading-relaxed">{finding.counterevidence}</p>
-          </section>
-        )}
-        {finding.confidence_rationale?.trim() && (
-          <section className="border-l-2 pl-3">
-            <h3 className="mb-1 font-medium">{t("Confidence rationale")}</h3>
-            <p className="whitespace-pre-wrap leading-relaxed">{finding.confidence_rationale}</p>
-          </section>
-        )}
-      </CardContent>
-    </Card>
   );
 }
 
@@ -459,7 +360,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
 
       <TabsContent value="overview" className="wrap-anywhere min-w-0 space-y-4">
         <FindingSummary finding={finding} />
-        <FindingEvidence finding={finding} />
+        <FindingEvidenceView finding={finding} />
         <FindingTrafficPanel
           findingId={id}
           contextTask={contextTaskId || undefined}

@@ -2994,6 +2994,13 @@
   "Back to top": "Retour en haut",
   "Could not load the report.": "Impossible de charger le rapport.",
   "Refresh failed. Showing the previous report.": "Échec de l’actualisation. Le rapport précédent reste affiché.",
+  "Formatted": "Formaté",
+  "Recorded by {name}": "Consigné par {name}",
+  "Steps": "Étapes",
+  "Traffic IDs": "Identifiants de trafic",
+  "Fact IDs": "Identifiants des faits",
+  "View the full value in Raw.": "Passez en vue brute pour lire la valeur complète.",
+  "PoE L{level}": "PoE niv. {level}",
   "Also allow this target for the task's egress": "Autoriser aussi cette cible pour la sortie de la tâche",
   "The target was approved, but its egress grant could not be written.": "La cible a été approuvée, mais son autorisation de sortie n'a pas été enregistrée.",
   "Approved, but {count} egress grant(s) could not be written.": "Approuvé, mais {count} autorisation(s) de sortie n'ont pas été enregistrées."

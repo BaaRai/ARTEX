@@ -2994,6 +2994,13 @@
   "Back to top": "Volver arriba",
   "Could not load the report.": "No se pudo cargar el informe.",
   "Refresh failed. Showing the previous report.": "Error al actualizar. Se muestra el informe anterior.",
+  "Formatted": "Con formato",
+  "Recorded by {name}": "Registrado por {name}",
+  "Steps": "Pasos",
+  "Traffic IDs": "ID de tráfico",
+  "Fact IDs": "ID de hechos",
+  "View the full value in Raw.": "Consulta el valor completo en la vista sin formato.",
+  "PoE L{level}": "PoE N{level}",
   "Also allow this target for the task's egress": "Permitir también este objetivo en la salida de la tarea",
   "The target was approved, but its egress grant could not be written.": "El objetivo se aprobó, pero no se pudo guardar el permiso de salida.",
   "Approved, but {count} egress grant(s) could not be written.": "Aprobado, pero no se pudieron guardar {count} permiso(s) de salida."

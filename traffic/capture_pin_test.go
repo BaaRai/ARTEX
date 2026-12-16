@@ -2,7 +2,9 @@ package traffic
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +15,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/traffic/rewrite"
 )
 
 // releasingConn ends a pin when the pinned connection closes, as the sandbox
@@ -54,6 +60,24 @@ func pinnedClient(t *testing.T, tr *Traffic, proxyURL string, pin *pinRoutes) *h
 }
 
 func pinnedClientForTask(t *testing.T, tr *Traffic, proxyURL, taskID string, pin *pinRoutes) *http.Client {
+	return pinnedClientForTaskContext(t, tr, proxyURL, taskID, pin, func(ctx context.Context) context.Context { return ctx })
+}
+
+func pinnedFingerprintClient(t *testing.T, tr *Traffic, proxyURL, taskID string, pin *pinRoutes) *http.Client {
+	return pinnedFingerprintClientWithTLSFailure(t, tr, proxyURL, taskID, pin, nil)
+}
+
+func pinnedFingerprintClientWithTLSFailure(t *testing.T, tr *Traffic, proxyURL, taskID string, pin *pinRoutes, reportTLSFailure func(error)) *http.Client {
+	return pinnedFingerprintClientWithFailures(t, tr, proxyURL, taskID, pin, reportTLSFailure, nil)
+}
+
+func pinnedFingerprintClientWithFailures(t *testing.T, tr *Traffic, proxyURL, taskID string, pin *pinRoutes, reportTLSFailure, reportOriginFailure func(error)) *http.Client {
+	return pinnedClientForTaskContext(t, tr, proxyURL, taskID, pin, func(ctx context.Context) context.Context {
+		return WithFingerprintPin(ctx, reportTLSFailure, reportOriginFailure)
+	})
+}
+
+func pinnedClientForTaskContext(t *testing.T, tr *Traffic, proxyURL, taskID string, pin *pinRoutes, pinContext func(context.Context) context.Context) *http.Client {
 	t.Helper()
 	client := proxyClient(t, tr, proxyURL)
 	client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -61,7 +85,7 @@ func pinnedClientForTask(t *testing.T, tr *Traffic, proxyURL, taskID string, pin
 		if err != nil {
 			return nil, err
 		}
-		release, err := tr.PinUpstream(ctx, conn.LocalAddr(), taskID, pin.dial)
+		release, err := tr.PinUpstream(pinContext(ctx), conn.LocalAddr(), taskID, pin.dial)
 		if err != nil {
 			conn.Close()
 			return nil, err
@@ -133,6 +157,277 @@ func TestPinUpstreamOpensEveryUpstreamConnection(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !slices.Equal(pin.seen(), want) {
 		t.Fatalf("unpinned connection: status %d, pin dialled %q", resp.StatusCode, pin.seen())
+	}
+}
+
+func TestPinUpstreamReleaseCancelsPendingLegDial(t *testing.T) {
+	tr := &Traffic{}
+	pinCtx, release := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	tr.pinTickets.Store("ticket", &upstreamPin{
+		ctx: pinCtx,
+		dial: func(ctx context.Context, _, _ string, _ DialFunc) (net.Conn, error) {
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	})
+
+	leg := httptest.NewServer(http.HandlerFunc(tr.servePinLeg))
+	defer leg.Close()
+	pu, _ := url.Parse(leg.URL)
+	pu.User = url.UserPassword(pinLegUser, "ticket")
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
+	done := make(chan error, 1)
+	go func() {
+		resp, err := client.Get("http://target.example/")
+		if resp != nil {
+			resp.Body.Close()
+		}
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("pinned leg dial did not start")
+	}
+	release()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("releasing the pin did not cancel its pending dial")
+	}
+}
+
+func TestPinnedFingerprintAuthenticatesTargetCertificate(t *testing.T) {
+	var originHits atomic.Int32
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		originHits.Add(1)
+		_, _ = io.WriteString(w, "untrusted origin")
+	}))
+	defer secure.Close()
+
+	tr, _, proxyURL := startProxy(t)
+	pin := &pinRoutes{routes: map[string]string{
+		"example.com:443": strings.TrimPrefix(secure.URL, "https://"),
+	}}
+	tlsFailures := make(chan error, 1)
+	resp, err := pinnedFingerprintClientWithTLSFailure(t, tr, proxyURL, "42", pin, func(err error) {
+		select {
+		case tlsFailures <- err:
+		default:
+		}
+	}).Get("https://example.com/")
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if err == nil && (resp == nil || resp.StatusCode < http.StatusBadRequest) {
+		t.Fatalf("pinned fingerprint request succeeded with response %+v", resp)
+	}
+	if hits := originHits.Load(); hits != 0 {
+		t.Fatalf("untrusted origin handler was called %d times", hits)
+	}
+	select {
+	case verificationErr := <-tlsFailures:
+		var unknownAuthority x509.UnknownAuthorityError
+		if !errors.As(verificationErr, &unknownAuthority) {
+			t.Fatalf("TLS failure = %T %v, want x509.UnknownAuthorityError", verificationErr, verificationErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("fingerprint route did not report its certificate verification failure")
+	}
+}
+
+func TestPinnedHTTPSFingerprintIsRecorded(t *testing.T) {
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "recorded origin")
+	}))
+	defer secure.Close()
+
+	tr, _, proxyURL := startProxy(t)
+	tr.verifyFingerprintTLS = func(*x509.Certificate, x509.VerifyOptions) error { return nil }
+	pin := &pinRoutes{routes: map[string]string{
+		"target.example:443": strings.TrimPrefix(secure.URL, "https://"),
+	}}
+	resp, err := pinnedFingerprintClient(t, tr, proxyURL, "42", pin).Get("https://target.example/fingerprint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "recorded origin" {
+		t.Fatalf("fingerprint response = %d %q", resp.StatusCode, body)
+	}
+	waitFor(t, "recorded HTTPS fingerprint", func() bool {
+		var count int
+		err := tr.DB().QueryRow(`SELECT count(*) FROM exchanges WHERE host=? AND task_id=?`, "target.example", "42").Scan(&count)
+		return err == nil && count == 1
+	})
+}
+
+func TestPinnedFingerprintStreamsAndRecordsBoundedBody(t *testing.T) {
+	body := bytes.Repeat([]byte("x"), fingerprintRecordBodyLimit)
+	release := make(chan struct{})
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Content-Length", fmt.Sprint(1<<20))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() {
+		close(release)
+		secure.Close()
+	}()
+
+	tr, _, proxyURL := startProxy(t)
+	tr.verifyFingerprintTLS = func(*x509.Certificate, x509.VerifyOptions) error { return nil }
+	pin := &pinRoutes{routes: map[string]string{
+		"target.example:443": strings.TrimPrefix(secure.URL, "https://"),
+	}}
+	client := pinnedFingerprintClient(t, tr, proxyURL, "42", pin)
+	client.Timeout = 2 * time.Second
+	resp, err := client.Get("https://target.example/fingerprint")
+	if err != nil {
+		t.Fatalf("fingerprint waited for the stalled response body: %v", err)
+	}
+	got, err := io.ReadAll(io.LimitReader(resp.Body, fingerprintRecordBodyLimit))
+	resp.Body.Close()
+	if err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("bounded fingerprint body = %d bytes, err %v", len(got), err)
+	}
+	waitFor(t, "recorded bounded fingerprint stream", func() bool {
+		var count int
+		err := tr.DB().QueryRow(`SELECT count(*) FROM exchanges WHERE host=? AND task_id=? AND status=? AND resp_len=?`,
+			"target.example", "42", http.StatusOK, fingerprintRecordBodyLimit).Scan(&count)
+		return err == nil && count == 1
+	})
+}
+
+func TestPinnedFingerprintMidBodyFailureIsNotRecorded(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(bytes.Repeat([]byte("x"), 40<<10))
+		w.(http.Flusher).Flush()
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer origin.Close()
+
+	tr, _, proxyURL := startProxy(t)
+	pin := &pinRoutes{routes: map[string]string{"target.example:80": strings.TrimPrefix(origin.URL, "http://")}}
+	originFailures := make(chan error, 1)
+	client := pinnedFingerprintClientWithFailures(t, tr, proxyURL, "42", pin, nil, func(err error) {
+		originFailures <- err
+	})
+	resp, err := client.Get("http://target.example/fingerprint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, readErr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if readErr == nil {
+		t.Fatal("abrupt origin close returned a complete fingerprint body")
+	}
+	select {
+	case got := <-originFailures:
+		if !errors.Is(got, readErr) {
+			t.Fatalf("reported origin failure = %v, want %v", got, readErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("mid-body origin failure was not reported")
+	}
+	var count int
+	if err := tr.DB().QueryRow(`SELECT count(*) FROM exchanges WHERE host=?`, "target.example").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("mid-body origin failure recorded %d complete exchanges", count)
+	}
+}
+
+func TestPinnedFingerprintClientDisconnectReleasesFlowState(t *testing.T) {
+	release := make(chan struct{})
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chunk := bytes.Repeat([]byte("x"), 32<<10)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(chunk)
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write(chunk)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer origin.Close()
+
+	tr, s, proxyURL := startProxy(t)
+	pin := &pinRoutes{routes: map[string]string{"target.example:80": strings.TrimPrefix(origin.URL, "http://")}}
+	resp, err := pinnedFingerprintClient(t, tr, proxyURL, "42", pin).Get("http://target.example/fingerprint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := make([]byte, 1)
+	if _, err := io.ReadFull(resp.Body, one); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+
+	empty := func(m *sync.Map) bool {
+		empty := true
+		m.Range(func(_, _ any) bool {
+			empty = false
+			return false
+		})
+		return empty
+	}
+	waitFor(t, "fingerprint flow cleanup after client disconnect", func() bool {
+		return empty(&tr.flowTasks) && empty(&tr.flowStarts) && empty(&tr.fingerprintFlows) && empty(&s.bypass)
+	})
+	var count int
+	if err := tr.DB().QueryRow(`SELECT count(*) FROM exchanges WHERE host=?`, "target.example").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("client-disconnected fingerprint recorded %d complete exchanges", count)
+	}
+}
+
+func TestPinnedFingerprintBypassesRecorderRewrites(t *testing.T) {
+	gotMethod := make(chan string, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod <- r.Method
+		_, _ = io.WriteString(w, "origin")
+	}))
+	defer target.Close()
+
+	tr, _, proxyURL := startProxy(t)
+	tr.SetRewriteRules(rules(t, nil, nil,
+		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{{Type: rewrite.ActionSetMethod, Value: http.MethodPost}}},
+		rewrite.Rule{ID: 2, Phase: rewrite.PhaseResponse, Actions: []rewrite.Action{{Type: rewrite.ActionReplaceBody, Regex: "origin", Value: "rewritten"}}},
+	))
+	pin := &pinRoutes{routes: map[string]string{"target.example:80": strings.TrimPrefix(target.URL, "http://")}}
+	resp, err := pinnedFingerprintClient(t, tr, proxyURL, "42", pin).Get("http://target.example/fingerprint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	method := <-gotMethod
+	if method != http.MethodGet || string(body) != "origin" {
+		t.Fatalf("pinned fingerprint became method=%q body=%q", method, body)
 	}
 }
 

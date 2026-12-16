@@ -4,8 +4,8 @@
 #
 # Triggers (see bot.yml):
 #   - issue opened: exactly one triage comment per issue
-#   - comment containing @artex-bot: answers that comment (works in PR
-#     threads too, since issue_comment fires there)
+#   - comment that mentions @artex-bot outside quoted text and code: answers
+#     that comment (works in PR threads too, since issue_comment fires there)
 #   - pull request opened: one first-look review comment
 # The bot never posts an approving review and never replies to itself,
 # to the maintainer, or to other bots (enforced in bot.yml).
@@ -116,6 +116,35 @@ already_triaged() { # $1 = issue number
     | grep -q 'automated reply from the repo bot'
 }
 
+# mentions_bot succeeds when the comment on stdin mentions the bot in the
+# commenter's own words: outside quoted lines, fenced code blocks and code
+# spans. Every bot reply ends with a footer that names the mention, and a reply
+# by email or a quote reply carries that footer back in quoted lines, so
+# matching the string anywhere in the body made the bot answer people who had
+# not asked it anything.
+mentions_bot() {
+  awk '
+    {
+      line = tolower($0)
+      sub(/\r$/, "", line)
+      sub(/^[ \t]+/, "", line)
+      if (fence_len) { # inside a fenced code block, up to a closing fence at least as long
+        if (match(line, "^" fence_char "+") && RLENGTH >= fence_len && substr(line, RLENGTH + 1) ~ /^[ \t]*$/) fence_len = 0
+        next
+      }
+      if (match(line, /^(```+|~~~+)/)) {
+        fence_char = substr(line, 1, 1)
+        # A backtick fence has no backtick after its opening run; a line that
+        # has one is a paragraph starting with a code span.
+        if (fence_char == "~" || !index(substr(line, RLENGTH + 1), "`")) { fence_len = RLENGTH; next }
+      }
+      if (line ~ /^>/) next               # quoted text
+      gsub(/`+[^`]*`+/, "", line)         # code spans
+      if (index(line, "@artex-bot")) found = 1
+    }
+    END { exit !found }'
+}
+
 answer=""
 
 case "$event_name" in
@@ -158,13 +187,15 @@ $(repo_context)" json)
   issue_comment)
     number=$(jq -r '.issue.number' <<<"$ev")
     body=$(jq -r '.comment.body' <<<"$ev")
-    question="${body#*@artex-bot}"            # strip up to the mention
-    echo "$body" | grep -qi '@artex-bot' || { log "no mention; skipping"; exit 0; }
+    mentions_bot <<<"$body" || { log "no mention outside quoted text and code; skipping"; exit 0; }
     eyes "$number"
+    # The whole comment is the question. Cutting it at the mention dropped
+    # everything written before it, which is the question itself when the
+    # mention comes last ("..., cc @artex-bot").
     answer=$(ask_model \
       'You are the helper bot of an open-source Go + Next.js repository (an autonomous penetration testing agent system; AGPL-3.0). Someone pinged you with a question about this repository. Answer it concisely from the repository summary, saying plainly when you are not sure and suggesting a proper issue. Never state that a file, directory or feature does not exist because it is missing from that summary: it lists directories, not every file. Maximum 180 words, plain markdown, reply in the language of the question.' \
       "Question:
-$question
+$body
 
 Repository file list:
 $(repo_context)")

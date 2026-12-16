@@ -2994,6 +2994,13 @@
   "Back to top": "Về đầu trang",
   "Could not load the report.": "Không thể tải báo cáo.",
   "Refresh failed. Showing the previous report.": "Không thể làm mới. Báo cáo trước đó vẫn đang được hiển thị.",
+  "Formatted": "Đã định dạng",
+  "Recorded by {name}": "Người ghi nhận: {name}",
+  "Steps": "Các bước",
+  "Traffic IDs": "ID lưu lượng",
+  "Fact IDs": "ID dữ kiện",
+  "View the full value in Raw.": "Xem giá trị đầy đủ ở chế độ thô.",
+  "PoE L{level}": "PoE cấp {level}",
   "Also allow this target for the task's egress": "Đồng thời cho phép mục tiêu này trong egress của tác vụ",
   "The target was approved, but its egress grant could not be written.": "Mục tiêu đã được duyệt, nhưng quyền egress không được ghi.",
   "Approved, but {count} egress grant(s) could not be written.": "Đã duyệt, nhưng {count} quyền egress không được ghi."
