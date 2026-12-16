@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -36,6 +37,8 @@ var (
 	loginNameFields     = []string{"username", "email", "login", "user", "uname", "user_name", "userid", "account", "identifier", "name"}
 	loginPasswordFields = []string{"password", "passwd", "pass", "pwd"}
 	plainLoginNameRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9._@+-]{0,63}$`)
+	digestUsernameRe    = regexp.MustCompile(`(?i)(?:^|[,\s])username\*?\s*=\s*(?:"([^"]*)"|([^,\s]+))`)
+	digestRealmRe       = regexp.MustCompile(`(?i)(?:^|[,\s])realm\s*=\s*(?:"([^"]*)"|([^,\s]+))`)
 )
 
 // An identity names who sent a recorded request without exposing a credential:
@@ -69,16 +72,61 @@ func hasAccessWord(s string, words []string) bool {
 	return false
 }
 
-// tokenKey keys the tokens a request sends. A JWT is keyed by its subject, so
+// singleTokenKey keys one credential token. A JWT is keyed by its subject, so
 // a renewed token is the same identity; any other token is keyed by value.
-func tokenKey(values []string) string {
-	sort.Strings(values)
-	for _, v := range values {
-		if sub := jwtSubject(v); sub != "" {
-			return "jwt:" + sub
-		}
+func singleTokenKey(v string) string {
+	if sub := jwtSubject(v); sub != "" {
+		return "jwt:" + sub
 	}
-	return "raw:" + strings.Join(values, "\n")
+	return "raw:" + v
+}
+
+func uniqueTokenKeys(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(raw))
+	for _, v := range raw {
+		keys = append(keys, singleTokenKey(v))
+	}
+	sort.Strings(keys)
+	return slices.Compact(keys)
+}
+
+// extractAuthToken extracts a stable credential key from an Authorization
+// header. For HTTP Digest it extracts realm and username so per-request
+// nonces, nc, and response hashes do not mint phantom accounts.
+func extractAuthToken(val string) string {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return ""
+	}
+	if idx := strings.IndexAny(val, " \t"); idx > 0 && strings.EqualFold(val[:idx], "digest") {
+		rest := val[idx+1:]
+		if m := digestUsernameRe.FindStringSubmatch(rest); len(m) == 3 {
+			user := m[1]
+			if user == "" {
+				user = m[2]
+			}
+			user = strings.TrimSpace(user)
+			if user != "" {
+				realm := ""
+				if rm := digestRealmRe.FindStringSubmatch(rest); len(rm) == 3 {
+					realm = rm[1]
+					if realm == "" {
+						realm = rm[2]
+					}
+					realm = strings.TrimSpace(realm)
+				}
+				return "digest:" + realm + ":" + user
+			}
+		}
+		return ""
+	}
+	if f := strings.Fields(val); len(f) > 0 {
+		return f[len(f)-1]
+	}
+	return ""
 }
 
 // jwtSubject returns the subject claim of a JWT, "" for anything else. It is
@@ -219,6 +267,73 @@ func issuedTokens(body string) []string {
 	return out
 }
 
+var cookieTimeLayouts = []string{
+	time.RFC1123,
+	time.RFC1123Z,
+	"Mon, 02-Jan-2006 15:04:05 MST",
+	"Mon, 02-Jan-2006 15:04:05 -0700",
+	time.RFC850,
+	time.ANSIC,
+	"Mon, 2 Jan 2006 15:04:05 MST",
+	"Mon, 2-Jan-2006 15:04:05 MST",
+}
+
+func parseCookieTime(v string) (time.Time, bool) {
+	if v == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range cookieTimeLayouts {
+		if t, err := time.Parse(layout, v); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// isClearedSetCookie reports whether a Set-Cookie header clears/expires the
+// cookie via Max-Age<=0 or an expired Expires timestamp.
+func isClearedSetCookie(raw string, respDate time.Time) bool {
+	_, attrs, hasAttrs := strings.Cut(raw, ";")
+	if !hasAttrs {
+		return false
+	}
+	hasMaxAge := false
+	maxAgeCleared := false
+	var expires time.Time
+	hasExpires := false
+	for _, part := range strings.Split(attrs, ";") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		k = strings.ToLower(strings.TrimSpace(k))
+		v = strings.Trim(strings.TrimSpace(v), `"`)
+		switch k {
+		case "max-age":
+			if n, err := strconv.Atoi(v); err == nil {
+				hasMaxAge = true
+				maxAgeCleared = n <= 0
+			}
+		case "expires":
+			if t, ok := parseCookieTime(v); ok {
+				expires = t
+				hasExpires = true
+			}
+		}
+	}
+	if hasMaxAge {
+		return maxAgeCleared
+	}
+	if hasExpires {
+		ref := respDate
+		if ref.IsZero() {
+			ref = time.Now()
+		}
+		return !expires.After(ref)
+	}
+	return false
+}
+
 func appendSessionCookie(dst []string, pair string) []string {
 	name, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
 	name, value = strings.TrimSpace(name), strings.TrimSpace(value)
@@ -234,7 +349,8 @@ type accessExchange struct {
 	status                 int
 	static                 bool     // the answer is a static asset
 	refused                bool     // 401, 403 or a redirect to a login form
-	token                  string   // key of the tokens sent, "" without any
+	authTokens             []string // keys of Authorization and JWT session cookie tokens
+	apiKeyTokens           []string // keys of X-API-Key tokens
 	cookies                []string // session cookies sent, as name=value
 	set                    []string // session cookies the answer sets
 	login                  string   // account a login request names, "" for any other request
@@ -276,13 +392,16 @@ func newAccessObserver() *accessObserver {
 func (o *accessObserver) observe(host, method, tmpl, id, rawURL string, status int, mime, reqCT string, reqHeaders, respHeaders []HARHeader, reqBody []byte, respText string) {
 	x := accessExchange{host: host, method: method, tmpl: tmpl, id: id, status: status}
 	x.static = isBinarySignalMIME(mime) || mime == "text/css" || strings.Contains(mime, "javascript")
-	var tokens []string
+	var authRaw, apiKeyRaw []string
 	for _, h := range reqHeaders {
 		switch strings.ToLower(strings.TrimSpace(h.Name)) {
-		case "authorization", "x-api-key":
-			// Without its scheme a token reads the same in either header.
+		case "authorization":
+			if tok := extractAuthToken(h.Value); tok != "" {
+				authRaw = append(authRaw, tok)
+			}
+		case "x-api-key":
 			if f := strings.Fields(h.Value); len(f) > 0 {
-				tokens = append(tokens, f[len(f)-1])
+				apiKeyRaw = append(apiKeyRaw, f[len(f)-1])
 			}
 		case "cookie":
 			for _, pair := range strings.Split(h.Value, ";") {
@@ -291,17 +410,28 @@ func (o *accessObserver) observe(host, method, tmpl, id, rawURL string, status i
 		}
 	}
 	sort.Strings(x.cookies)
-	if tokens = append(tokens, jwtCookies(x.cookies)...); len(tokens) > 0 {
-		x.token = tokenKey(tokens)
-	}
+	authRaw = append(authRaw, jwtCookies(x.cookies)...)
+	x.authTokens = uniqueTokenKeys(authRaw)
+	x.apiKeyTokens = uniqueTokenKeys(apiKeyRaw)
 	location := ""
+	var respDate time.Time
 	for _, h := range respHeaders {
 		switch strings.ToLower(strings.TrimSpace(h.Name)) {
-		case "set-cookie":
-			pair, _, _ := strings.Cut(h.Value, ";")
-			x.set = appendSessionCookie(x.set, pair)
+		case "date":
+			if t, ok := parseCookieTime(strings.TrimSpace(h.Value)); ok {
+				respDate = t
+			}
 		case "location":
 			location = strings.TrimSpace(h.Value)
+		}
+	}
+	for _, h := range respHeaders {
+		if strings.EqualFold(strings.TrimSpace(h.Name), "set-cookie") {
+			if isClearedSetCookie(h.Value, respDate) {
+				continue
+			}
+			pair, _, _ := strings.Cut(h.Value, ";")
+			x.set = appendSessionCookie(x.set, pair)
 		}
 	}
 	toLogin := false
@@ -324,7 +454,7 @@ func (o *accessObserver) observe(host, method, tmpl, id, rawURL string, status i
 		// A token is only handed out by a login the server accepted. One the
 		// request came with is renewed, not handed out.
 		for _, token := range append(issuedTokens(respText), jwtCookies(x.set)...) {
-			if k := tokenKey([]string{token}); k != x.token {
+			if k := singleTokenKey(token); !slices.Contains(x.authTokens, k) && !slices.Contains(x.apiKeyTokens, k) {
 				x.handed = append(x.handed, k)
 			}
 		}
@@ -351,6 +481,25 @@ func sessionOwner(owner map[string]string, host string, cookies []string) string
 	return ident
 }
 
+func (o *accessObserver) resolveTokenIdentity(host string, authTokens, apiKeyTokens []string) string {
+	// Resolve per-user Authorization / JWT cookie tokens independently of any
+	// shared app-level X-API-Key header.
+	for _, k := range authTokens {
+		if ident := o.issued[host+"\n"+k]; ident != "" {
+			return ident
+		}
+	}
+	if len(authTokens) > 0 {
+		return "id-" + shortHash(strings.Join(authTokens, "\n"))
+	}
+	for _, k := range apiKeyTokens {
+		if ident := o.issued[host+"\n"+k]; ident != "" {
+			return ident
+		}
+	}
+	return "id-" + shortHash(strings.Join(apiKeyTokens, "\n"))
+}
+
 // replay walks the scanned exchanges oldest first, works out who sent each
 // request and files how its route answered. It walks them twice, the first
 // time only to learn which login handed out each token: a token whose subject
@@ -362,10 +511,8 @@ func (o *accessObserver) replay() {
 			x := o.exchanges[i]
 			ident, byCookie := "anon", false
 			switch {
-			case x.token != "":
-				if ident = o.issued[x.host+"\n"+x.token]; ident == "" {
-					ident = "id-" + shortHash(x.token)
-				}
+			case len(x.authTokens) > 0 || len(x.apiKeyTokens) > 0:
+				ident = o.resolveTokenIdentity(x.host, x.authTokens, x.apiKeyTokens)
 			case len(x.cookies) > 0:
 				ident, byCookie = sessionOwner(owner, x.host, x.cookies), true
 			}

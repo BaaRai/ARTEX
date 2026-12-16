@@ -341,3 +341,103 @@ func TestTrafficSignalsAccessGapsKeepTheSessionThatCreatesAUser(t *testing.T) {
 	}
 	assertNoAccessSecret(t, got, "password-secret", "session-one", "session-two", "mallory")
 }
+
+// A shared app-level X-API-Key combined with a per-user Bearer token must still
+// resolve the user's issued login identity rather than breaking lookup.
+func TestTrafficSignalsAccessGapsAPIKeyWithBearerToken(t *testing.T) {
+	tr, _ := openTraffic(t)
+	const host = "https://gateway.example.test"
+	jsonCT := accessHeaders("Content-Type", "application/json")
+	aliceOpaque := "opaque-alice-session-token-0001"
+	recordAccessExchanges(t, tr,
+		ExternalExchange{
+			Method: "POST", URL: host + "/api/login", Status: 200,
+			RequestHeaders:  accessHeaders("Content-Type", "application/json", "X-API-Key", "shared-app-key-999"),
+			RequestBody:     `{"email":"alice@example.test","password":"gateway-password-secret"}`,
+			ResponseHeaders: jsonCT,
+			ResponseBody:    `{"token":"` + aliceOpaque + `"}`,
+		},
+		ExternalExchange{
+			Method: "GET", URL: host + "/api/orders/11", Status: 200,
+			RequestHeaders:  accessHeaders("X-API-Key", "shared-app-key-999", "Authorization", "Bearer "+aliceOpaque),
+			ResponseHeaders: jsonCT, ResponseBody: `{"id":11}`,
+		},
+		ExternalExchange{
+			Method: "GET", URL: host + "/api/orders/12", Status: 200,
+			RequestHeaders:  accessHeaders("Authorization", "Bearer "+aliceOpaque),
+			ResponseHeaders: jsonCT, ResponseBody: `{"id":12}`,
+		},
+	)
+	got := accessGaps(t, tr, "gateway.example.test")
+	if s := got["single_identity GET /api/orders/{id}"]; len(got) != 1 || s.Count != 2 || !strings.Contains(s.Detail, "to alice@example.test only") {
+		t.Fatalf("access gaps = %v, want single lead naming alice@example.test across both requests", got)
+	}
+	assertNoAccessSecret(t, got, "shared-app-key", aliceOpaque, "password-secret")
+}
+
+// HTTP Digest auth changes nc/cnonce/response on every request; it must map to
+// one stable identity per username instead of minting phantom accounts.
+func TestTrafficSignalsAccessGapsDigestAuthStability(t *testing.T) {
+	tr, _ := openTraffic(t)
+	const host = "https://digest.example.test"
+	jsonCT := accessHeaders("Content-Type", "application/json")
+	digest1 := `Digest username="alice", realm="api", nonce="n1", uri="/api/orders/1", qop=auth, nc=00000001, cnonce="aaa", response="11111111"`
+	digest2 := `Digest username="alice", realm="api", nonce="n2", uri="/api/orders/2", qop=auth, nc=00000002, cnonce="bbb", response="22222222"`
+	digestBob := `Digest username="bob", realm="api", nonce="n3", uri="/api/items/1", qop=auth, nc=00000001, cnonce="ccc", response="33333333"`
+	recordAccessExchanges(t, tr,
+		ExternalExchange{Method: "GET", URL: host + "/api/orders/1", Status: 200, RequestHeaders: accessHeaders("Authorization", digest1), ResponseHeaders: jsonCT, ResponseBody: `{"id":1}`},
+		ExternalExchange{Method: "GET", URL: host + "/api/orders/2", Status: 200, RequestHeaders: accessHeaders("Authorization", digest2), ResponseHeaders: jsonCT, ResponseBody: `{"id":2}`},
+		ExternalExchange{Method: "GET", URL: host + "/api/items/1", Status: 200, RequestHeaders: accessHeaders("Authorization", digest1), ResponseHeaders: jsonCT, ResponseBody: `{"id":1}`},
+		ExternalExchange{Method: "GET", URL: host + "/api/items/1", Status: 200, RequestHeaders: accessHeaders("Authorization", digestBob), ResponseHeaders: jsonCT, ResponseBody: `{"id":1}`},
+	)
+	got := accessGaps(t, tr, "digest.example.test")
+	if len(got) != 1 {
+		t.Fatalf("access gaps = %v, want only orders route (items already tested by alice and bob)", got)
+	}
+	if s := got["single_identity GET /api/orders/{id}"]; s.Count != 2 || !strings.Contains(s.Detail, "to id-") {
+		t.Fatalf("orders route = %+v, want one stable digest identity across count=2", s)
+	}
+}
+
+// Clearing a session cookie via Max-Age=0 or an expired Expires attribute must
+// not bind the tombstone value (e.g. "deleted") to the previous user account.
+func TestTrafficSignalsAccessGapsIgnoreClearedSetCookie(t *testing.T) {
+	tr, _ := openTraffic(t)
+	const host = "https://clear.example.test"
+	form := "application/x-www-form-urlencoded"
+	page := accessHeaders("Content-Type", accessHTML)
+	recordAccessExchanges(t, tr,
+		ExternalExchange{
+			Method: "POST", URL: host + "/login", Status: 302,
+			RequestHeaders:  accessHeaders("Content-Type", form),
+			RequestBody:     "username=alice&password=clear-password-secret",
+			ResponseHeaders: accessHeaders("Location", "/home", "Set-Cookie", "session=alice-live-cookie; Path=/"),
+		},
+		// Non-logout endpoint clears the session via Max-Age=0 with value "deleted".
+		ExternalExchange{
+			Method: "POST", URL: host + "/session/end", Status: 200,
+			RequestHeaders:  accessHeaders("Cookie", "session=alice-live-cookie"),
+			ResponseHeaders: accessHeaders("Content-Type", accessHTML, "Set-Cookie", "session=deleted; Path=/; Max-Age=0"),
+			ResponseBody:    "<p>ended</p>",
+		},
+		// Another non-logout endpoint clears a cookie via expired Expires timestamp.
+		ExternalExchange{
+			Method: "POST", URL: host + "/session/expire", Status: 200,
+			RequestHeaders:  accessHeaders("Cookie", "session=alice-live-cookie"),
+			ResponseHeaders: accessHeaders("Content-Type", accessHTML, "Set-Cookie", "session=expired-val; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT"),
+			ResponseBody:    "<p>expired</p>",
+		},
+		// Subsequent requests carrying the cleared tombstone values must not be mapped to alice.
+		ExternalExchange{
+			Method: "GET", URL: host + "/orders/44", Status: 200,
+			RequestHeaders: accessHeaders("Cookie", "session=deleted"), ResponseHeaders: page, ResponseBody: "<p>order 44</p>",
+		},
+		ExternalExchange{
+			Method: "GET", URL: host + "/orders/45", Status: 200,
+			RequestHeaders: accessHeaders("Cookie", "session=expired-val"), ResponseHeaders: page, ResponseBody: "<p>order 45</p>",
+		},
+	)
+	if got := accessGaps(t, tr, "clear.example.test"); len(got) != 0 {
+		t.Fatalf("cleared cookie tombstone values must not inherit alice's identity, got %v", got)
+	}
+}

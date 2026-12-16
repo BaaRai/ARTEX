@@ -257,7 +257,11 @@ func TestRecordCoverageChecksCitedTrafficIDs(t *testing.T) {
 	ts := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
 	ts.SetTaskID(task.ID)
 	ts.SetAssetStore(d.Assets(), d.Companies())
-	ts.SetTrafficProofChecker(func(_ context.Context, id string) (bool, error) { return id == "1700000000-0001", nil })
+	checkCalls := map[string]int{}
+	ts.SetTrafficProofChecker(func(_ context.Context, id string) (bool, error) {
+		checkCalls[id]++
+		return id == "1700000000-0001", nil
+	})
 	record := func(surface, outcome, evidence string) (bool, string) {
 		res := callGuardTool(t, ts.recordCoverage(), fmt.Sprintf(`{"surface":%q,"risk_area":"sqli","outcome":%q,"evidence":%q}`, surface, outcome, evidence))
 		return res.IsError, res.Flatten()
@@ -269,12 +273,15 @@ func TestRecordCoverageChecksCitedTrafficIDs(t *testing.T) {
 		t.Fatalf("the refused entry was stored: n=%d err=%v", n, err)
 	}
 	for surface, evidence := range map[string]string{
-		"/held":  "traffic 1700000000-0001 shows the probe",
+		"/held":  "traffic 1700000000-0001 and retry 1700000000-0001 show the probe",
 		"/prose": "fact 12: no error and no delay on 40 payloads",
 	} {
 		if isErr, out := record(surface, "no_issue_found", evidence); isErr {
 			t.Fatalf("evidence %q refused: %q", evidence, out)
 		}
+	}
+	if checkCalls["1700000000-0001"] != 1 {
+		t.Fatalf("repeated traffic id queried checker %d times, want 1", checkCalls["1700000000-0001"])
 	}
 	// Only a clean result closes a cell: other outcomes are not checked.
 	if isErr, out := record("/later", "needs_follow_up", "1700000000-0002 was inconclusive"); isErr {

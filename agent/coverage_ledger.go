@@ -81,7 +81,12 @@ func (t *ToolSet) checkCitedTraffic(ctx context.Context, evidence string) error 
 	if t.trafficProofChecker == nil {
 		return nil
 	}
+	seen := make(map[string]struct{})
 	for _, id := range coverageTrafficIDRe.FindAllString(evidence, -1) {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
 		ok, err := t.trafficProofChecker(ctx, id)
 		if err != nil {
 			return fmt.Errorf("cannot verify traffic id %s cited as evidence: %w", id, err)
