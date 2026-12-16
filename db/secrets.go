@@ -358,8 +358,13 @@ func loadSecretKey(ctx context.Context, conn *sql.Conn, keyDir string) ([]byte, 
 	if data, err := os.ReadFile(path); err == nil {
 		// A key file restored from a backup or copied by hand may still be
 		// group- or world-readable: tighten it to 0600 before using it.
-		if err := os.Chmod(path, 0o600); err != nil {
-			return nil, fmt.Errorf("chmod secret key: %w", err)
+		// Skip chmod when already 0600 so read-only secret mounts do not fail with EROFS.
+		if fi, statErr := os.Stat(path); statErr != nil {
+			return nil, fmt.Errorf("stat secret key: %w", statErr)
+		} else if fi.Mode().Perm() != 0o600 {
+			if err := os.Chmod(path, 0o600); err != nil {
+				return nil, fmt.Errorf("chmod secret key: %w", err)
+			}
 		}
 		k, err := parseSecretKey(string(data))
 		if err != nil {

@@ -303,11 +303,9 @@ func TestSecretsBackfillLegacyAndKeyChecks(t *testing.T) {
 	if err := d.QueryRow(`INSERT INTO llm_profiles(name,format,model,api_key) VALUES ('t-sec-mixed','openai','m',$1) RETURNING id`, mixed).Scan(&mixedID); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM llm_profiles WHERE id=$1`, mixedID) })
 	if err := d.InitSecrets(t.TempDir()); err == nil || !strings.Contains(err.Error(), "llm_profiles.api_key") {
 		t.Fatalf("want a key-check failure on llm_profiles.api_key, got %v", err)
-	}
-	if _, err := d.Exec(`DELETE FROM llm_profiles WHERE id=$1`, mixedID); err != nil {
-		t.Fatal(err)
 	}
 }
 
