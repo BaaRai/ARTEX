@@ -20,8 +20,8 @@ PKG=$(jq -r .app.package android_surface.json)
 APK_SHA=$(jq -r .apk.sha256 android_surface.json)
 # the number rule is there twice: one pass skips every second number of a list
 mask() { sed -E -e 's#[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+#[email]#g' \
-  -e 's#(^|[^A-Za-z0-9_+=-])([A-Za-z_]{1,15}=)?[0-9]{9,}($|[^A-Za-z0-9_+=-])#\1\2[digits]\3#g' \
-  -e 's#(^|[^A-Za-z0-9_+=-])([A-Za-z_]{1,15}=)?[0-9]{9,}($|[^A-Za-z0-9_+=-])#\1\2[digits]\3#g' \
+  -e 's#(^|[^A-Za-z0-9_+=-])((card|pin|phone|tel|mobile|msisdn|account|acct|user|username|id|num|number|iban|ssn|cvv|cvc|otp|email|pass|password|token|secret|key)=)?[0-9]{9,}($|[^A-Za-z0-9_+=-])#\1\2[digits]\4#g' \
+  -e 's#(^|[^A-Za-z0-9_+=-])((card|pin|phone|tel|mobile|msisdn|account|acct|user|username|id|num|number|iban|ssn|cvv|cvc|otp|email|pass|password|token|secret|key)=)?[0-9]{9,}($|[^A-Za-z0-9_+=-])#\1\2[digits]\4#g' \
   -e 's#([A-Za-z0-9_-]{4})[A-Za-z0-9_+=-]{12,}#\1...#g' -e 's#[0-9]{9,}#[digits]#g'; }
 ```
 
@@ -65,17 +65,18 @@ for the file before any step that installs it.
   or log line holds the value. Do not edit a quote by hand: a quote that
   differs from the recorded command output is stored as an unverified,
   inferred fact. `mask` replaces e-mail addresses by `[email]`. A number of
-  nine or more digits that stands alone, or follows a short `name=` made of
-  letters and `_`, becomes `[digits]`. Then the filter keeps the first four
-  characters of any run of sixteen or more letters, digits, `_`, `-`, `+` or
-  `=`, and last replaces the runs of nine or more digits that are left; host
-  names and paths stay readable. The number rule comes first, so a card
-  number alone or after `card=` shows as `[digits]` and is not taken for a
-  token, while a number glued to other token characters
-  (`xoxb-123456789012-...`) is masked with that token. The filter does not
-  know a name, an address, a short secret or a number written in groups
-  (`4111 1111 1111 1111`): read the masked output before you quote it, and
-  print key names instead of values where that is enough.
+  nine or more digits that stands alone, or follows a known lower-case field
+  name and `=` (such as `card=`, `pin=`, `phone=`, `account=`, `token=`),
+  becomes `[digits]`. Then the filter keeps the first four characters of any
+  run of sixteen or more letters, digits, `_`, `-`, `+` or `=`, and last
+  replaces the runs of nine or more digits that are left; host names and paths
+  stay readable. The number rule comes first, so a card number alone or after
+  `card=` shows as `[digits]` and is not taken for a token, while a token that
+  contains `=` (`AbCdEfGhIjKlM=1234567890`) is masked as one token and not split
+  at the `=`. The filter does not know a name, an address, a short secret or a
+  number written in groups (`4111 1111 1111 1111`): read the masked output
+  before you quote it, and print key names instead of values where that is
+  enough.
 - **A marker is a hidden value.** `[digits]`, `[email]` and `abcd...` each
   stand for a value the filter hid. Count it as sensitive unless the line
   itself shows what it is (a timestamp, a size, a build number). When you
