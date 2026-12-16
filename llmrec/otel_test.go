@@ -50,6 +50,10 @@ func captureSpans(t *testing.T) *tracetest.InMemoryExporter {
 	t.Helper()
 	t.Setenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT", "")
 	t.Setenv("ARTEX_OTEL_CAPTURE_REASONING", "")
+	// Attribute-count limits from the shell would drop the attributes the
+	// tests check.
+	t.Setenv("OTEL_ATTRIBUTE_COUNT_LIMIT", "")
+	t.Setenv("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT", "")
 	exporter := tracetest.NewInMemoryExporter()
 	// AlwaysSample: an OTEL_TRACES_SAMPLER in the developer's shell must not
 	// drop the spans these tests look for.
