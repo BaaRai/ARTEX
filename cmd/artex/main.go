@@ -29,6 +29,7 @@ import (
 	"github.com/Autumn-27/artex/internal/vedascatalog"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server"
+	"github.com/Autumn-27/artex/telemetry"
 )
 
 // configSnapshot is the single startup log line describing the effective
@@ -288,6 +289,15 @@ func run() int {
 	ctx, shutdown := shutdownContext(sigCtx)
 	defer shutdown(agent.AbortShutdown)
 
+	// Trace export is opt-in through the standard OTEL_* variables; a broken
+	// telemetry setup must never stop the panel from starting.
+	shutdownTelemetry, err := telemetry.Init(ctx, version)
+	if err != nil {
+		slog.Error("[telemetry] init failed, continuing without trace export", "err", err)
+	} else if telemetry.Enabled() {
+		slog.Info("[telemetry] OpenTelemetry trace export enabled")
+	}
+
 	mgr, err := server.NewManager(*dataDir, *proxy)
 	if err != nil {
 		log.Fatalf("open stores: %v", err)
@@ -369,6 +379,13 @@ func run() int {
 	// The health writer flushes on ctx.Done(). Wait for it before the deferred
 	// store close, so the last cooling window is not written at a closed database.
 	srv.FlushLLMHealth()
+	// Flush spans after the drain, so calls made by tasks that finished during
+	// it are exported too.
+	telemetryCtx, telemetryCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := shutdownTelemetry(telemetryCtx); err != nil {
+		slog.Error("[telemetry] flush failed", "err", err)
+	}
+	telemetryCancel()
 	if httpErr != nil || drainErr != nil {
 		return 1
 	}
