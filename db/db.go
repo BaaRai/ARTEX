@@ -387,6 +387,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV7(); err != nil {
 		return fmt.Errorf("seed intercept rules v7: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+		return fmt.Errorf("seed intercept rules v8: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -548,6 +551,19 @@ const jsDeleteMethodPattern = `(?i)axios\.delete\s*\(|method\\?['"]?\s*[:=]\s*\\
 // row that still carries it.
 const oldJSDeleteMethodPattern = `(?i)axios\.delete\s*\(|method\s*[:=]\s*['"]DELETE['"]`
 
+// oldDeleteCriticalSystemDirsPattern is the v1 text whose bare "/" alternative
+// matched the leading slash of any absolute path. The v8 seed rewrites a row
+// that still carries it; fresh installs get deleteCriticalSystemDirsPattern.
+const oldDeleteCriticalSystemDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`
+
+// deleteCriticalSystemDirsPattern blocks rm against root or a critical system
+// directory while allowing other absolute paths (such as /workspace or /tmp)
+// and names that merely start with a critical directory name (/etcetera,
+// /usr2). A separator or end must follow the slash or directory name, so a
+// normal path component does not match. Quotes in the raw tool_input JSON
+// and plain text both count as separators.
+const deleteCriticalSystemDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](?:/(?:[^A-Za-z0-9_.-]|$)|/(?:etc|bin|usr|boot|var|lib|sys|proc|dev|sbin|root)(?:[^A-Za-z0-9_.-]|$))`
+
 // seedDefaultInterceptRules inserts built-in safety intercept rules once on
 // first startup. The seed is gated by a settings flag so user edits (disable,
 // delete, re-order) are never overwritten on subsequent restarts.
@@ -579,7 +595,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Delete critical system directories",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`,
+			pattern:  deleteCriticalSystemDirsPattern,
 			action:   "deny",
 			message:  "Deleting critical system paths is forbidden",
 			priority: 100,
@@ -1018,4 +1034,22 @@ func (d *DB) seedDefaultInterceptRulesV6() error {
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v6", "done")
+}
+
+// seedDefaultInterceptRulesV8 narrows the v1 "Delete critical system
+// directories" pattern in place. Its bare "/" alternative matched every
+// absolute path, so `rm /workspace/testfile` and `rm /tmp/x` were denied; the
+// directory names also lacked a boundary, so `/etcetera_scratch` matched /etc.
+// The fresh seed uses the narrowed pattern; this version rewrites a row an
+// older install has only while it still equals the old seed text, keeping
+// operator edits, disabled state and deleted rows as they are.
+func (d *DB) seedDefaultInterceptRulesV8() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v8"); v == "done" {
+		return nil
+	}
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		deleteCriticalSystemDirsPattern, "[built-in] Delete critical system directories", oldDeleteCriticalSystemDirsPattern); err != nil {
+		return fmt.Errorf("rule %q: %w", "[built-in] Delete critical system directories", err)
+	}
+	return d.SetSetting("intercept_default_rules_v8", "done")
 }
