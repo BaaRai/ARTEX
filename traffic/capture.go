@@ -69,6 +69,28 @@ type DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error
 // recording proxy does, through the global egress proxy when one is set.
 type PinDial = func(ctx context.Context, network, target string, open DialFunc) (net.Conn, error)
 
+type fingerprintPinKey struct{}
+
+type fingerprintPin struct {
+	reportTLSFailure    func(error)
+	reportOriginFailure func(error)
+}
+
+// WithFingerprintPin marks one PinUpstream call as the read-only fingerprint
+// route. Only that route bypasses recorder transformations and authenticates
+// target TLS with system roots inside the recorder. reportTLSFailure returns a
+// verification failure to the caller so the proxy's 502 cannot become a fact.
+// The optional origin-failure callback does the same for a transport failure
+// that the recorder must represent as a synthetic response; it is separate so
+// an actual origin response (including an actual 502) remains a response.
+func WithFingerprintPin(ctx context.Context, reportTLSFailure func(error), reportOriginFailure ...func(error)) context.Context {
+	pin := fingerprintPin{reportTLSFailure: reportTLSFailure}
+	if len(reportOriginFailure) > 0 {
+		pin.reportOriginFailure = reportOriginFailure[0]
+	}
+	return context.WithValue(ctx, fingerprintPinKey{}, pin)
+}
+
 // upstreamPin is one PinUpstream call: its dial, and a context that ends when
 // the pin is released.
 type upstreamPin struct {
@@ -90,6 +112,32 @@ type upstreamRoute struct {
 	// taskID is the sandbox task a chained connection records for; "" for
 	// panel traffic and for markers without attribution.
 	taskID string
+	// Fingerprint pins preserve the read-only request and response the caller
+	// sent and authenticate origin TLS before the recorder sends HTTP bytes.
+	bypassRewrites      bool
+	verifyTargetTLS     bool
+	reportTLSFailure    func(error)
+	reportOriginFailure func(error)
+	tlsMu               sync.Mutex
+	tlsErr              error
+}
+
+func (r *upstreamRoute) setTLSVerificationError(err error) {
+	if r == nil || err == nil {
+		return
+	}
+	r.tlsMu.Lock()
+	r.tlsErr = err
+	r.tlsMu.Unlock()
+}
+
+func (r *upstreamRoute) tlsVerificationError() error {
+	if r == nil {
+		return nil
+	}
+	r.tlsMu.Lock()
+	defer r.tlsMu.Unlock()
+	return r.tlsErr
 }
 
 // connKey is the form of a client address shared by the proxy's view of a
@@ -315,6 +363,18 @@ func (t *Traffic) rememberFlowTask(f *mproxy.Flow) {
 	}
 }
 
+// rememberFingerprintFlow captures the route while the connection is live, so
+// a later body error remains a fingerprint failure after ClientDisconnected.
+func (t *Traffic) rememberFingerprintFlow(f *mproxy.Flow) {
+	c := flowClientConn(f)
+	if c == nil {
+		return
+	}
+	if v, ok := t.routes.Load(c.Id); ok && v.(*upstreamRoute).bypassRewrites {
+		t.fingerprintFlows.Store(keyOf(f), v)
+	}
+}
+
 // rememberFlowStart starts the clock of a flow. It is called once the request
 // is about to leave for the target, after the pacing wait: time the request
 // spent queued by ARTEX itself must not read as a slow target.
@@ -356,6 +416,7 @@ func (t *Traffic) takeFlowDurationMs(f *mproxy.Flow) int64 {
 // falling back to the live route when it was not captured.
 func (t *Traffic) takeFlowTaskID(f *mproxy.Flow) string {
 	if f != nil {
+		t.fingerprintFlows.Delete(keyOf(f))
 		if v, ok := t.flowTasks.LoadAndDelete(keyOf(f)); ok {
 			return v.(string)
 		}
@@ -369,6 +430,7 @@ func (t *Traffic) forgetFlowTask(f *mproxy.Flow) {
 	if f != nil {
 		t.flowTasks.Delete(keyOf(f))
 		t.flowStarts.Delete(keyOf(f))
+		t.fingerprintFlows.Delete(keyOf(f))
 	}
 }
 
@@ -383,6 +445,23 @@ func (t *Traffic) taskIDForConn(c *mproxy.ClientConn) string {
 		return ""
 	}
 	return r.(*upstreamRoute).taskID
+}
+
+// bypassRewritesForFlow reports a flow on a pinned fingerprint connection.
+// The recorder still stores the exchange, but must not turn a read-only probe
+// into another method or change the evidence returned to the caller.
+func (t *Traffic) bypassRewritesForFlow(f *mproxy.Flow) bool {
+	if f != nil {
+		if _, ok := t.fingerprintFlows.Load(keyOf(f)); ok {
+			return true
+		}
+	}
+	c := flowClientConn(f)
+	if c == nil {
+		return false
+	}
+	r, ok := t.routes.Load(c.Id)
+	return ok && r.(*upstreamRoute).bypassRewrites
 }
 
 // connOpened and connClosed keep the live client connections by address.
@@ -429,9 +508,14 @@ func (t *Traffic) PinUpstream(ctx context.Context, local net.Addr, taskID string
 		taskID = ""
 	}
 	ticket := rand.Text()
+	fingerprint, isFingerprint := ctx.Value(fingerprintPinKey{}).(fingerprintPin)
 	route := &upstreamRoute{
-		leg:    &url.URL{Scheme: "http", User: url.UserPassword(pinLegUser, ticket), Host: legAddr},
-		taskID: taskID,
+		leg:                 &url.URL{Scheme: "http", User: url.UserPassword(pinLegUser, ticket), Host: legAddr},
+		taskID:              taskID,
+		bypassRewrites:      isFingerprint,
+		verifyTargetTLS:     isFingerprint,
+		reportTLSFailure:    fingerprint.reportTLSFailure,
+		reportOriginFailure: fingerprint.reportOriginFailure,
 	}
 	key := connKey(local.String())
 	pinCtx, cancel := context.WithCancel(context.Background())
@@ -494,7 +578,11 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dial := func(ctx context.Context, network, target string) (net.Conn, error) {
-		return pin.dial(ctx, network, target, t.openUpstream)
+		pinCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(pin.ctx, cancel)
+		defer stop()
+		return pin.dial(pinCtx, network, target, t.openUpstream)
 	}
 	if r.Method != http.MethodConnect {
 		pinForward(w, r, dial)
@@ -580,6 +668,24 @@ func (t *Traffic) openUpstream(ctx context.Context, network, addr string) (net.C
 		var d net.Dialer
 		return d.DialContext(ctx, network, addr)
 	}
+	return dialUpstreamProxy(ctx, u, network, addr)
+}
+
+// ProxyDialer returns a dialer that opens only the address it receives through
+// raw. Callers resolve and approve the target first, then pass the resulting IP
+// address here; HTTP proxies therefore receive CONNECT for that pinned address
+// instead of resolving the target name themselves.
+func ProxyDialer(raw string) (DialFunc, error) {
+	u, err := ValidateProxyURL(raw)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return dialUpstreamProxy(ctx, u, network, addr)
+	}, nil
+}
+
+func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (net.Conn, error) {
 	if u.Scheme == "socks5" {
 		var auth *xproxy.Auth
 		if u.User != nil {
@@ -593,14 +699,19 @@ func (t *Traffic) openUpstream(ctx context.Context, network, addr string) (net.C
 		return d.(xproxy.ContextDialer).DialContext(ctx, network, addr)
 	}
 	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", u.Host)
+	return dialHTTPUpstreamProxy(ctx, u, addr, d.DialContext)
+}
+
+func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect DialFunc) (net.Conn, error) {
+	conn, err := connect(ctx, "tcp", u.Host)
 	if err != nil {
 		return nil, errors.New("global egress proxy: cannot connect")
 	}
-	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
+	rawConn := conn
+	defer context.AfterFunc(ctx, func() { _ = rawConn.Close() })()
 	if u.Scheme == "https" {
-		// Unverified, as every other connection the recording proxy opens to
-		// this proxy (SslInsecure in Open).
+		// Keep the proxy hop consistent with the recorder, WebFetch and Bash.
+		// Supporting private proxy CAs is a separate, shared egress setting.
 		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: true})
 		if err := tc.HandshakeContext(ctx); err != nil {
 			conn.Close()
