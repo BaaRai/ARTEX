@@ -177,6 +177,7 @@ type Surface struct {
 	Secrets         []SecretRef             `json:"secrets"`
 	NativeLibs      []FileRef               `json:"native_libs"`
 	Assets          []string                `json:"assets,omitempty"`
+	CodeAnchors     *CodeAnchors            `json:"code_anchors,omitempty"`
 }
 
 var (
@@ -221,7 +222,11 @@ func parseAPKFile(apkPath string, allowArchive bool) (*Surface, error) {
 	defer zr.Close()
 
 	files := make(map[string]*zip.File, len(zr.File))
+	duplicateDex := map[string]int{}
 	for _, zf := range zr.File {
+		if _, seen := files[zf.Name]; seen && isDexName(zf.Name) {
+			duplicateDex[zf.Name]++
+		}
 		files[zf.Name] = zf
 	}
 	manifestFile, ok := files["AndroidManifest.xml"]
@@ -254,6 +259,19 @@ func parseAPKFile(apkPath string, allowArchive bool) (*Surface, error) {
 		NativeLibs:  []FileRef{},
 	}
 	s.applyManifest(root)
+	anchors := newCodeAnchorScan()
+	if len(duplicateDex) > 0 {
+		names := make([]string, 0, len(duplicateDex))
+		for name := range duplicateDex {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			for i := 0; i < duplicateDex[name]; i++ {
+				anchors.skip(name, "duplicate entry in the archive; only the last entry is scanned")
+			}
+		}
+	}
 
 	var assetNames []string
 	hostSources := map[string]map[string]struct{}{}
@@ -316,11 +334,24 @@ func parseAPKFile(apkPath string, allowArchive bool) (*Surface, error) {
 				s.applyResourceXML(name, data)
 			}
 		case isDexName(name):
-			data, err := readZipFile(zf, maxDexBytes)
+			over := zf.UncompressedSize64 > uint64(maxDexBytes)
+			data, err := readZipFile(zf, maxDexBytes+1)
+			if over || int64(len(data)) > maxDexBytes {
+				if int64(len(data)) > maxDexBytes {
+					data = data[:maxDexBytes]
+				}
+				if len(data) > 0 {
+					scanText(data, name, noteURL, secretSets, secretPreviews)
+				}
+				anchors.overLimit(name)
+				continue
+			}
 			if err != nil {
+				anchors.unreadable(name)
 				continue
 			}
 			scanText(data, name, noteURL, secretSets, secretPreviews)
+			anchors.scan(name, data)
 		case name == "resources.arsc":
 			data, err := readZipFile(zf, maxArscBytes)
 			if err != nil {
@@ -405,6 +436,7 @@ func parseAPKFile(apkPath string, allowArchive bool) (*Surface, error) {
 		}
 		return s.Secrets[i].SHA256 < s.Secrets[j].SHA256
 	})
+	s.CodeAnchors = anchors.result()
 	return s, nil
 }
 

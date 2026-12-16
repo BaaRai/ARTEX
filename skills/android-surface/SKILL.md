@@ -157,3 +157,54 @@ resource shrinker keeps its manifest facts but loses `provider_paths` and
 - The JSON file stays in your current working directory; read the fields you
   need with `jq` instead of printing the whole document into context.
 - Run the tool only on APKs from the authorized engagement scope.
+
+## Code anchors
+
+`code_anchors` tells you where to look in the code for the four app-level
+review cells, without a decompiler. The tool reads the tables and the method
+bodies of the `classes*.dex` files and lists the methods that call the
+platform APIs behind `webview`, `weak_crypto`, `insecure_logging` and
+`insecure_storage`. A package without `classes*.dex` has no `code_anchors`.
+
+```sh
+jq '.code_anchors | {dex_files, classes_scanned, methods_scanned, classes_unread, methods_unread, truncated, dex_skipped}' android_surface.json
+jq -r '.code_anchors.anchors[]? | [.risk_area, .api, .call_sites, .caller_methods] | @tsv' android_surface.json
+jq '.code_anchors.anchors[]? | select(.risk_area == "weak_crypto")' android_surface.json
+```
+
+- The totals cover what was read. `dex_skipped` lists the files that were not
+  read, each with its reason (not a DEX file, larger than the read limit, a
+  DEX container with several files, past the limit of 32 files, unreadable in
+  the package); `truncated` says a limit stopped the pass before the end;
+  `classes_unread` and `methods_unread` count class data and method bodies
+  that could not be walked to their end. When any of these is set, a missing
+  anchor means less.
+- Each anchor has `risk_area`, `api`, `call_sites` (invoke instructions),
+  `caller_methods` (the method definitions that hold them), and `callers`: at
+  most 25 of those methods with `class`, `method`, `descriptor` (the
+  prototype, which tells overloads apart), `source_file` and `dex`,
+  application code before classes in well-known library namespaces
+  (`library: true`). `callers_truncated` says the list was cut; the two totals
+  are never cut. `methods_scanned` counts method definitions, with or without
+  code.
+- `string_args` counts the string constants passed in the argument that is
+  usually a literal: the transformation of `Cipher.getInstance`, the algorithm
+  of `MessageDigest.getInstance`, the name of a preferences file, the URL of
+  `WebView.loadUrl`. A constant is counted when it was loaded into the register
+  of that argument within a few instructions before the call and nothing wrote
+  that register in between. It is not data flow: a value built at run time or
+  passed through a variable is not listed, so confirm in the decompiled
+  method. A value that looks like a credential is never listed, nor is a
+  constant longer than 1024 bytes, which cannot be checked whole;
+  `string_args_truncated` marks a partial list.
+- An anchor is a place to look, not a finding. `Cipher.getInstance` with
+  `AES/ECB/PKCS5Padding`, `WebSettings.setJavaScriptEnabled` next to
+  `WebView.addJavascriptInterface`, `SslErrorHandler.proceed`, or `Log.d` in a
+  class that handles credentials tell you which classes to decompile with the
+  `rea` skill and what to exercise first on a device.
+- Methods of `Context` and `WebView` are matched by name on any class, because
+  code calls them through its own subclasses; a method of an unrelated class
+  with the same name can therefore appear.
+- A risk area without anchors does not close its cell. Calls made by
+  reflection, from native code, from the JavaScript or Dart bundle of a hybrid
+  app, or through a wrapper library are not seen.
