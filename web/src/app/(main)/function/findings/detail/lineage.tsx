@@ -24,13 +24,13 @@ export function FindingLineageView({ findingId }: { findingId: string }) {
   const edges = lineageQuery.data?.edges ?? NO_EDGES;
   const loaded = !lineageQuery.isPending;
 
-  if (lineageQuery.isError && !lineageQuery.data) {
-    return (
-      <div className="p-6">
-        <ReadErrorNotice error={lineageQuery.error} onRetry={() => void lineageQuery.refetch()} />
-      </div>
-    );
-  }
+  const readError = lineageQuery.isError && (
+    <div className="p-6">
+      <ReadErrorNotice error={lineageQuery.error} onRetry={() => void lineageQuery.refetch()} />
+    </div>
+  );
+
+  if (readError && nodes.length === 0) return readError;
 
   if (loaded && nodes.length === 0) {
     return (
@@ -43,11 +43,14 @@ export function FindingLineageView({ findingId }: { findingId: string }) {
   }
 
   return (
-    <ExplorationGraph
-      nodes={nodes}
-      edges={edges}
-      className="h-[68vh]"
-      emptyHint={loaded ? t("No lineage") : t("Loading…")}
-    />
+    <>
+      {readError}
+      <ExplorationGraph
+        nodes={nodes}
+        edges={edges}
+        className="h-[68vh]"
+        emptyHint={loaded ? t("No lineage") : t("Loading…")}
+      />
+    </>
   );
 }

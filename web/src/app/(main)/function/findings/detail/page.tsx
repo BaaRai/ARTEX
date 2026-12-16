@@ -29,7 +29,7 @@ import { intlLocale, t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
 import { findingReportMarkdown } from "@/lib/finding-report";
 import { findingReturnHref } from "@/lib/navigation";
-import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { OPENED_RECORD, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { usePendingVariables } from "@/lib/query/use-pending";
 import { statusMeta } from "@/lib/status";
@@ -86,6 +86,7 @@ function FindingDetailInner() {
     queryKey: findingKey,
     queryFn: () => api.getFinding(id, contextTaskId || undefined),
     enabled: !!id,
+    ...OPENED_RECORD,
   });
   const missing = findingQuery.error instanceof ApiError && findingQuery.error.status === 404;
   const pendingPatches = usePendingVariables<{ finding: Finding; patch: FindingPatch }>(FINDING_PATCH_KEY);
@@ -128,12 +129,14 @@ function FindingDetailInner() {
   const changeReportState = (next: FindingReportState) =>
     next !== (finding?.report_state ?? "none") && change({ report_state: next });
 
+  const readError = findingQuery.isError && (
+    <ReadErrorNotice error={findingQuery.error} onRetry={() => void findingQuery.refetch()} />
+  );
+
   if (!finding) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        {findingQuery.isError && !missing ? (
-          <ReadErrorNotice error={findingQuery.error} onRetry={() => void findingQuery.refetch()} />
-        ) : (
+        {(!missing && readError) || (
           <p className="text-muted-foreground">{loaded ? t("Finding {id} not found", { id }) : t("Loading…")}</p>
         )}
         {loaded && (
@@ -183,6 +186,7 @@ function FindingDetailInner() {
 
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">
+        {readError && <div className="mb-4">{readError}</div>}
         {/* Overview: left (digest + evidence) / right (status panel) */}
         <TabsContent value="overview" className="mt-0">
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -248,6 +252,7 @@ function FindingDetailInner() {
                   {report && <CopyButton text={report} successMessage={t("Detailed report copied")} />}
                 </CardHeader>
                 <CardContent>
+                  {readError && <div className="mb-4">{readError}</div>}
                   {finding.report_stale ? (
                     <Alert>
                       <AlertDescription>

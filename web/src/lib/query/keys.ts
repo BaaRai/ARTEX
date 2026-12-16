@@ -11,6 +11,7 @@ export const queryKeys = {
   activeFindingRetests: () => ["activeFindingRetests"] as const,
   findingAssetTreeAll: () => ["findingAssetTree"] as const,
   findingAssetTree: (q: Partial<FindingQuery>) => ["findingAssetTree", q] as const,
+  findingGroupsAll: () => ["findingGroups"] as const,
   findingGroups: (q: Partial<FindingQuery>) => ["findingGroups", q] as const,
   findingLineage: (id: string) => ["findingLineage", id] as const,
   findingRetests: (id: string) => ["findingRetests", id] as const,

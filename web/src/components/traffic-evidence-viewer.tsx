@@ -11,7 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { writeQueryData } from "@/lib/query/client";
+import { OPENED_RECORD, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { FindingTrafficDetail } from "@/lib/types";
 
@@ -32,6 +32,7 @@ export function TrafficEvidenceViewer({
     queryFn: () => api.findingTrafficDetail(findingId, bindingId as string, contextTask),
     enabled: bindingId !== null,
     placeholderData: (previous) => (bindingId ? undefined : previous),
+    ...OPENED_RECORD,
   });
   const detail = detailQuery.data ?? null;
   const readFailed = detailQuery.isError && !detailQuery.isFetching;
@@ -136,6 +137,7 @@ export function CapturedTrafficViewer({ id, onClose }: { id: string | null; onCl
     queryFn: () => api.trafficExchange(id as string),
     enabled: id !== null,
     placeholderData: (previous) => (id ? undefined : previous),
+    ...OPENED_RECORD,
   });
   const detail = detailQuery.data ?? null;
   const readFailed = detailQuery.isError && !detailQuery.isFetching;

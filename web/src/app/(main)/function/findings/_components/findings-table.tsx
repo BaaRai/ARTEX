@@ -180,6 +180,7 @@ interface FindingsTableProps {
   expandedKey: string | null;
   onToggleRow: (finding: Finding) => void;
   reports: Record<string, FindingReport>;
+  onRetryReport: () => void;
   edit: FindingEdit | null;
   onEditChange: React.Dispatch<React.SetStateAction<FindingEdit | null>>;
   saving: boolean;
@@ -204,6 +205,7 @@ export function FindingsTable({
   expandedKey,
   onToggleRow,
   reports,
+  onRetryReport,
   edit,
   onEditChange,
   saving,
@@ -549,7 +551,14 @@ export function FindingsTable({
                             if (!rep || rep.status === "loading")
                               return <p className="text-xs text-muted-foreground">{t("Loading…")}</p>;
                             if (rep.status === "error")
-                              return <p className="text-xs text-muted-foreground">{t("Failed to load the report.")}</p>;
+                              return (
+                                <div className="flex items-center justify-between gap-3 text-destructive text-xs">
+                                  {t("Failed to load the report.")}
+                                  <Button variant="outline" size="sm" onClick={onRetryReport}>
+                                    {t("Retry")}
+                                  </Button>
+                                </div>
+                              );
                             if (!report)
                               return <p className="text-xs text-muted-foreground">{t("No detailed report yet.")}</p>;
                             return (

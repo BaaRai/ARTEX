@@ -60,7 +60,7 @@ export function FindingTrafficPanel({
   const trafficKey = queryKeys.findingTraffic(findingId, contextTask);
   const trafficQuery = useQuery({ queryKey: trafficKey, queryFn: () => api.findingTraffic(findingId, contextTask) });
   const data = trafficQuery.data ?? null;
-  const error = trafficQuery.isError && !trafficQuery.isFetching ? trafficQuery.error.message : "";
+  const error = trafficQuery.isError ? trafficQuery.error.message : "";
   const reload = () => void refreshQueries(queryClient, { queryKey: trafficKey });
 
   const change = useMutation({
@@ -124,7 +124,7 @@ export function FindingTrafficPanel({
               </AlertDescription>
             </Alert>
           ) : null}
-          {!data ? (
+          {error && !data?.bindings.length ? null : !data ? (
             <Skeleton className="h-28 w-full" />
           ) : data.bindings.length === 0 ? (
             <Empty>
