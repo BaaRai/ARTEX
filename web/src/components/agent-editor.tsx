@@ -87,7 +87,15 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
   const [state, dispatch] = React.useReducer(agentEditorReducer, undefined, () =>
     createAgentEditorState(queryClient.getQueryData<AgentDetail>(queryKeys.getAgent(agentKey))),
   );
-  const agentQuery = useQuery({ queryKey: queryKeys.getAgent(agentKey), queryFn: () => api.getAgent(agentKey) });
+  const [acceptedPolicy, setAcceptedPolicy] = React.useState<TriggerPolicy | null>(null);
+  const agentQuery = useQuery({
+    queryKey: queryKeys.getAgent(agentKey),
+    queryFn: async ({ signal }) => {
+      const read = await api.getAgent(agentKey);
+      if (!signal.aborted) setAcceptedPolicy(null);
+      return read;
+    },
+  });
   const detail = agentQuery.data ?? null;
   const agentFresh = useFreshRead(queryKeys.getAgent(agentKey), { silent: true });
   const { versions, variables, llmProfiles } = agentLists(agentQuery.data);
@@ -126,8 +134,6 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
   const captureOn = !!settings?.traffic_capture;
   const webSearchGlobalOn = !!settings?.web_search_enabled;
 
-  const [acceptedPolicy, setAcceptedPolicy] = React.useState<TriggerPolicy | null>(null);
-  if (acceptedPolicy && agentFresh) setAcceptedPolicy(null);
   const formKey = ["agentForm", agentKey];
   const formWrite = useMutation({ mutationKey: formKey, mutationFn: (run: () => Promise<void>) => run() });
   const writing = useIsMutating({ mutationKey: formKey, exact: true }) > 0;
@@ -930,10 +936,11 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
       {isCustom && (
         <TabsContent value="triggers" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
           <AgentTriggersTab
+            key={detail.agent.id}
             agentKey={agentKey}
             agent={detail.agent}
             acceptedPolicy={acceptedPolicy}
-            onPolicyUnconfirmed={(patch) => setAcceptedPolicy((cur) => ({ ...cur, ...patch }))}
+            onPolicyAccepted={(patch) => setAcceptedPolicy((cur) => ({ ...cur, ...patch }))}
             agentReady={agentFresh}
           />
         </TabsContent>
@@ -1003,13 +1010,13 @@ function AgentTriggersTab({
   agentKey,
   agent,
   acceptedPolicy,
-  onPolicyUnconfirmed,
+  onPolicyAccepted,
   agentReady,
 }: {
   agentKey: string;
   agent: Agent;
   acceptedPolicy: TriggerPolicy | null;
-  onPolicyUnconfirmed: (patch: TriggerPolicy) => void;
+  onPolicyAccepted: (patch: TriggerPolicy) => void;
   agentReady: boolean;
 }) {
   const [state, dispatch] = React.useReducer(agentTriggersTabReducer, initialAgentTriggersTabState);
@@ -1049,19 +1056,13 @@ function AgentTriggersTab({
     taskCreateMsg,
     toolNames,
   } = form;
-  const readAgent = async () => {
-    await refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) });
-    return queryClient.getQueryState(queryKeys.getAgent(agentKey))?.status === "error";
-  };
   const savePolicy = useMutation({
     mutationKey: policyKey,
     scope: { id: `agent-trigger-policy-${agentKey}` },
     mutationFn: (patch: TriggerPolicy) => api.saveAgentConfig(agentKey, patch),
-    onSuccess: (_, patch) => readAgent().then((failed) => failed && onPolicyUnconfirmed(patch)),
-    onError: (e) => {
-      toast.error(t("Failed to save policy: {error}", { error: e.message }));
-      return readAgent();
-    },
+    onSuccess: (_, patch) => onPolicyAccepted(patch),
+    onError: (e) => toast.error(t("Failed to save policy: {error}", { error: e.message })),
+    onSettled: () => refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) }),
   });
 
   const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.agentTriggers(agentKey) });

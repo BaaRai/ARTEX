@@ -24,6 +24,7 @@ export type AgentEditorVersionDialogs = {
 };
 
 export type AgentEditorState = {
+  agentId?: string;
   form: AgentEditorForm;
   /** Last values accepted from the server; a form field that differs from it is an unsaved edit. */
   base: AgentEditorForm;
@@ -74,14 +75,17 @@ function formOf(d: AgentDetail): AgentEditorForm {
 
 export function createAgentEditorState(detail?: AgentDetail): AgentEditorState {
   const form = detail ? formOf(detail) : emptyForm;
-  return { form, base: form, versionDialogs: { viewing: null, diffing: null }, preview: "" };
+  return { agentId: detail?.agent.id, form, base: form, versionDialogs: { viewing: null, diffing: null }, preview: "" };
 }
 
 export function agentEditorReducer(state: AgentEditorState, action: AgentEditorAction): AgentEditorState {
   switch (action.type) {
     case "agentLoaded": {
+      const agentId = action.detail.agent.id;
+      if (state.agentId && agentId !== state.agentId) return createAgentEditorState(action.detail);
       const base = mergePatch(state.base, formOf(action.detail));
-      return setSlice(setSlice(state, "form", rebaseDraft(state.form, state.base, base)), "base", base);
+      const next = setSlice(setSlice(state, "form", rebaseDraft(state.form, state.base, base)), "base", base);
+      return next.agentId === agentId ? next : { ...next, agentId };
     }
     case "formSubmitted":
       return setSlice(state, "base", mergePatch(state.base, action.submitted));

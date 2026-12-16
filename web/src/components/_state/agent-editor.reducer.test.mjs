@@ -91,3 +91,13 @@ test("a form opened on cached data follows the first read", () => {
   assert.equal(s.form.prompt, "cached");
   assert.equal(reduce([{ type: "agentLoaded", detail: detail("new", 3) }], s).form.prompt, "new");
 });
+
+test("an agent re-created under the same key starts without the old draft", () => {
+  const agent = (id) => ({ prompt: "v1", agent: { id, interactive_shell: false } });
+  const edit = { type: "formFieldChanged", patch: { prompt: "draft", interactiveShell: true } };
+  const draft = reduce([{ type: "agentLoaded", detail: agent("1") }, edit]);
+  assert.equal(reduce([{ type: "agentLoaded", detail: agent("1") }], draft).form.prompt, "draft");
+  const replaced = reduce([{ type: "agentLoaded", detail: agent("2") }], draft);
+  assert.equal(replaced.form.prompt, "v1");
+  assert.equal(replaced.form.interactiveShell, false);
+});
