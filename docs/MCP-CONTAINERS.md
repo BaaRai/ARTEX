@@ -86,6 +86,8 @@ Use the shared browser for web browsing in required mode. Follow these steps:
 
 1. Set `ARTEX_SHARED_BROWSER=true` in `.env`.
 2. Recreate the panel.
+3. On the MCP page, enable the `browser` row.
+4. Make the `browser` row visible to the agent that browses.
 
 The panel attaches the shared browser to a worker only when the Target Gate is on for the task.
 It also attaches when an explicit egress proxy is configured.
