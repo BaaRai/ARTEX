@@ -68,9 +68,11 @@ func ipToHostCIDR(ip string) string {
 // 'subdomain' scope row must sit under at least one root_domain already
 // declared by the same task (case-insensitive suffix match, or equal to the
 // root itself). A task without any root yet accepts anything — bootstrap.
-// Roots bypass this check entirely (a task may declare several roots). This
-// is where bet065.bet re-surfaced three times inside task 24 now dies, at the
-// write, instead of in a prompt argument afterwards.
+// Roots bypass this check entirely (a task may declare several roots), and so
+// do auto-scopes: a host seen in the task's own traffic is real egress even
+// off-root, and the turbo coverage seeding keeps it out of the frontier rather
+// than blocking the write. This is where bet065.bet re-surfaced three times
+// inside task 24 now dies, at the write, instead of in a prompt argument.
 func (s *AssetStore) subdomainUnderExistingRoot(taskID int64, domain string) (bool, error) {
 	const q = `SELECT lower(domain) FROM task_scope WHERE task_id=$1 AND kind='root_domain' AND COALESCE(domain,'') <> '' ORDER BY domain`
 	var (
@@ -132,7 +134,7 @@ func (s *AssetStore) upsertTaskScopeResult(ts TaskScope) (bool, error) {
 		return false, nil
 	}
 	ts.Kind = hostPrefixKind(ts.Kind, ts.Net)
-	if ts.Kind == "subdomain" && ts.Domain != "" {
+	if ts.Kind == "subdomain" && ts.Domain != "" && ts.Source != "auto" {
 		ok, err := s.subdomainUnderExistingRoot(ts.TaskID, ts.Domain)
 		if err != nil {
 			return false, err

@@ -7,7 +7,7 @@ import (
 
 // TestSubdomainRootGuard pins the onda-21 ghost-host guard: 'subdomain' scope
 // writes must sit under a root_domain already declared by the task. Bootstrap
-// tasks (no roots yet) accept anything; roots themselves and non-domain kinds
+// tasks (no roots yet) accept anything; roots, non-domain kinds and auto-scopes
 // bypass the check. bet065.bet resurfaced three times inside task 24 — after
 // this guard it dies at the write instead of in the operator's scope card.
 func TestSubdomainRootGuard(t *testing.T) {
@@ -58,12 +58,18 @@ func TestSubdomainRootGuard(t *testing.T) {
 	}{
 		{func() error { _, err := as.AddOperatorScope(taskID, "subdomain", "bet065.bet", "ghost"); return err }, "bet065.bet"},
 		{func() error { _, err := as.AddAgentScope(taskID, "subdomain", "https", "", "agent"); return err }, "https"},
-		{func() error { return as.AddAutoScope(taskID, "subdomain", "ghost-of-nexo.example", "", "") }, "auto-derived"},
 	}
 	for _, c := range badCases {
 		err := c.add()
 		if err == nil || !strings.Contains(err.Error(), "not under any root domain") {
 			t.Errorf("%s: want 'not under any root domain' error, got %v", c.value, err)
 		}
+	}
+
+	// Auto-scopes bypass the guard: a host discovered in the task's own traffic
+	// is real egress even off-root; the turbo coverage seeding keeps it out of
+	// the frontier instead of blocking the write.
+	if err := as.AddAutoScope(taskID, "subdomain", "ghost-of-nexo.example", "", ""); err != nil {
+		t.Errorf("auto off-root subdomain rejected: %v", err)
 	}
 }
