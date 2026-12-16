@@ -4,7 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownIcon, ArrowUpIcon, ArrowUpRightIcon, ChevronRightIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -16,6 +16,7 @@ import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { usePendingVariables } from "@/lib/query/use-pending";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingStatus } from "@/lib/types";
@@ -141,15 +142,23 @@ function Row({
   );
 }
 
+const STATUS_KEY = ["taskFindingStatus"] as const;
+type StatusChange = { task: string; finding: Finding; next: FindingStatus };
+
 export function FindingsTab({ taskId }: { taskId: string }) {
   const queryClient = useQueryClient();
-  const findings =
+  const pendingStatus = usePendingVariables<StatusChange>(STATUS_KEY);
+  const findings = (
     useQuery({
       queryKey: queryKeys.findings(taskId),
       queryFn: () => api.findings(taskId),
       refetchInterval: 3000,
       ...POLL,
-    }).data ?? [];
+    }).data ?? []
+  ).map((f) => {
+    const pending = pendingStatus.filter((c) => c.task === taskId && c.finding.id === f.id).at(-1);
+    return pending ? { ...f, status: pending.next } : f;
+  });
   const [sortPreference, setSortPreference] = useStoredSortPreference(
     FINDING_SORT_PREFERENCE_KEY,
     FINDING_SORT_FIELDS,
@@ -157,30 +166,23 @@ export function FindingsTab({ taskId }: { taskId: string }) {
     "desc",
   );
 
-  const onStatus = React.useCallback(
-    async (f: Finding, next: FindingStatus) => {
-      if (f.inherited || !f.finding_id || next === f.status) return;
-      const prev = f.status;
-      const setStatus = (status: FindingStatus) =>
-        void writeQueryData<Finding[]>(
-          queryClient,
-          queryKeys.findings(taskId),
-          (cur) => cur?.map((x) => (x.id === f.id ? { ...x, status } : x)),
-          { restart: false },
-        );
-      setStatus(next);
-      try {
-        await api.setFindingStatus(f.finding_id, next);
-        toast.success(t('Marked as "{status}"', { status: statusMeta("finding", next).label }));
-      } catch (e) {
-        setStatus(prev);
-        toast.error(t("Update failed: {error}", { error: (e as Error).message }));
-      } finally {
-        void refreshQueries(queryClient, { queryKey: queryKeys.findings(taskId) });
-      }
+  const setStatus = useMutation({
+    mutationKey: STATUS_KEY,
+    scope: { id: "finding-status" },
+    mutationFn: ({ finding, next }: StatusChange) => api.setFindingStatus(finding.finding_id as string, next),
+    onSuccess: async (_, { task, finding, next }) => {
+      await writeQueryData<Finding[]>(queryClient, queryKeys.findings(task), (cur) =>
+        cur?.map((x) => (x.id === finding.id ? { ...x, status: next } : x)),
+      );
+      toast.success(t('Marked as "{status}"', { status: statusMeta("finding", next).label }));
     },
-    [queryClient, taskId],
-  );
+    onError: (e) => toast.error(t("Update failed: {error}", { error: e.message })),
+    onSettled: (_data, _error, { task }) => void refreshQueries(queryClient, { queryKey: queryKeys.findings(task) }),
+  });
+  const onStatus = (finding: Finding, next: FindingStatus) => {
+    if (finding.inherited || !finding.finding_id || next === finding.status) return;
+    setStatus.mutate({ task: taskId, finding, next });
+  };
 
   const items = findings
     .filter((f) => f.task_id === taskId || f.inherited)

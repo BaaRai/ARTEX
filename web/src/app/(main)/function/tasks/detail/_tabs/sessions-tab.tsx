@@ -1964,7 +1964,7 @@ export function SessionsTab({
         <AlertDialog
           open={cancelIntent !== null}
           onOpenChange={(open) => {
-            if (!open) {
+            if (!open && !controllingIntent) {
               dispatch({ type: "cancelDialogClosed" });
             }
           }}
@@ -2028,7 +2028,7 @@ export function SessionsTab({
               </div>
             </div>
             <AlertDialogFooter>
-              <AlertDialogCancel>{t("Back")}</AlertDialogCancel>
+              <AlertDialogCancel disabled={controllingIntent !== null}>{t("Back")}</AlertDialogCancel>
               <AlertDialogAction
                 variant="destructive"
                 disabled={!cancelIntent || controllingIntent !== null || !cancelReason.trim()}

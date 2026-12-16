@@ -20,6 +20,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { StatusBadge } from "@/components/status-badge";
@@ -44,6 +45,7 @@ import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
+import { usePendingVariables } from "@/lib/query/use-pending";
 import { scopeAddTarget } from "@/lib/scope-approval";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
@@ -134,6 +136,14 @@ function StatCard({
   );
 }
 
+const REMOVAL_KEY = ["removeTaskItem"] as const;
+type Removal = { task: string } & ({ list: "goals" | "constraints"; id: string } | { list: "scope"; id: number });
+
+function removalQueryKey(task: string, list: Removal["list"]) {
+  if (list === "goals") return queryKeys.taskGoals(task);
+  return list === "constraints" ? queryKeys.taskConstraints(task) : queryKeys.taskScope(task);
+}
+
 export function OverviewTab({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(overviewTabReducer, initialOverviewTabState);
   const { rerunning } = state;
@@ -190,26 +200,31 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       select: (resp) => resp.models,
       ...poll,
     }).data ?? [];
+  const pendingRemovals = usePendingVariables<Removal>(REMOVAL_KEY);
+  const withoutPending = <T extends { id: string | number }>(list: Removal["list"], rows: T[]) =>
+    pendingRemovals.length === 0
+      ? rows
+      : rows.filter((row) => !pendingRemovals.some((r) => r.task === taskId && r.list === list && r.id === row.id));
   const scopeQuery = useQuery({
     queryKey: queryKeys.taskScope(taskId),
     queryFn: () => api.taskScope(taskId),
     select: (resp) => resp.scope,
   });
-  const scope = scopeQuery.data ?? [];
+  const scope = withoutPending("scope", scopeQuery.data ?? []);
   const goalsQuery = useQuery({
     queryKey: queryKeys.taskGoals(taskId),
     queryFn: () => api.taskGoals(taskId),
     select: (resp) => resp.goals,
     ...poll,
   });
-  const goals = goalsQuery.data ?? [];
+  const goals = withoutPending("goals", goalsQuery.data ?? []);
   const constraintsQuery = useQuery({
     queryKey: queryKeys.taskConstraints(taskId),
     queryFn: () => api.taskConstraints(taskId),
     select: (resp) => resp.constraints,
     ...poll,
   });
-  const constraints = constraintsQuery.data ?? [];
+  const constraints = withoutPending("constraints", constraintsQuery.data ?? []);
 
   const goalsRead = useReadState(queryKeys.taskGoals(taskId));
   const goalsFresh = goalsRead.fresh;
@@ -241,19 +256,26 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     goalSave.mutate({ task: taskId, goal: g });
   };
 
-  const removeGoal = async (g: TaskGoal) => {
-    if (!goalsRead.seen) return;
-    void writeQueryData<{ goals: TaskGoal[] }>(
-      queryClient,
-      queryKeys.taskGoals(taskId),
-      (cur) => cur && { goals: cur.goals.filter((x) => x.id !== g.id) },
-      { restart: false },
-    );
-    try {
-      await api.deleteGoal(taskId, g.id);
-    } finally {
-      await refreshQueries(queryClient, { queryKey: queryKeys.taskGoals(taskId) });
-    }
+  const removal = useMutation({
+    mutationKey: REMOVAL_KEY,
+    mutationFn: async (v: Removal) => {
+      if (v.list === "scope") await api.deleteTaskScope(v.task, v.id);
+      else if (v.list === "goals") await api.deleteGoal(v.task, v.id);
+      else await api.deleteConstraint(v.task, v.id);
+    },
+    onSuccess: (_, { task, list, id }) =>
+      writeQueryData<Partial<Record<Removal["list"], { id: string | number }[]>>>(
+        queryClient,
+        removalQueryKey(task, list),
+        (cur) => cur && { ...cur, [list]: cur[list]?.filter((x) => x.id !== id) },
+      ),
+    onError: (e) => toast.error(t("Delete failed: {error}", { error: e.message })),
+    onSettled: (_data, _error, { task, list }) =>
+      refreshQueries(queryClient, { queryKey: removalQueryKey(task, list) }),
+  });
+
+  const removeGoal = (g: TaskGoal) => {
+    if (goalsRead.seen) removal.mutate({ task: taskId, list: "goals", id: g.id });
   };
 
   // Operator waiver of a single goal. Kept in local state: it is a transient
@@ -301,19 +323,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     constraintSave.mutate({ task: taskId, constraint: c });
   };
 
-  const removeConstraint = async (c: TaskConstraint) => {
-    if (!constraintsRead.seen) return;
-    void writeQueryData<{ constraints: TaskConstraint[] }>(
-      queryClient,
-      queryKeys.taskConstraints(taskId),
-      (cur) => cur && { constraints: cur.constraints.filter((x) => x.id !== c.id) },
-      { restart: false },
-    );
-    try {
-      await api.deleteConstraint(taskId, c.id);
-    } finally {
-      await refreshQueries(queryClient, { queryKey: queryKeys.taskConstraints(taskId) });
-    }
+  const removeConstraint = (c: TaskConstraint) => {
+    if (constraintsRead.seen) removal.mutate({ task: taskId, list: "constraints", id: c.id });
   };
 
   const scopeAdd = useMutation({
@@ -339,19 +350,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     scopeAdd.mutate({ task: taskId, kind: scopeKind, value });
   };
 
-  const removeScope = async (row: TaskScopeRow) => {
-    void writeQueryData<{ scope: TaskScopeRow[] }>(
-      queryClient,
-      queryKeys.taskScope(taskId),
-      (cur) => cur && { scope: cur.scope.filter((s) => s.id !== row.id) },
-      { restart: false },
-    );
-    try {
-      await api.deleteTaskScope(taskId, row.id);
-    } finally {
-      await refreshQueries(queryClient, { queryKey: queryKeys.taskScope(taskId) });
-    }
-  };
+  const removeScope = (row: TaskScopeRow) => removal.mutate({ task: taskId, list: "scope", id: row.id });
 
   const reopenIntents = (reopen: (intent: TaskNode) => boolean) =>
     void writeQueryData<TaskNode[]>(queryClient, queryKeys.intents(taskId), (cur) =>
@@ -617,7 +616,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={goalBusy || !goalsRead.seen}
-                      onClick={() => void removeGoal(g)}
+                      onClick={() => removeGoal(g)}
                     >
                       <Trash2Icon className="size-3.5 text-red-500" />
                     </Button>
@@ -754,7 +753,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                       variant="ghost"
                       className="h-6 shrink-0 px-1.5"
                       disabled={conBusy || !constraintsRead.seen}
-                      onClick={() => void removeConstraint(c)}
+                      onClick={() => removeConstraint(c)}
                     >
                       <Trash2Icon className="size-3.5 text-red-500" />
                     </Button>
@@ -1109,12 +1108,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row)}</span>
                   <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
                   {row.task_id.toString() === taskId ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 shrink-0 px-1.5"
-                      onClick={() => void removeScope(row)}
-                    >
+                    <Button size="sm" variant="ghost" className="h-6 shrink-0 px-1.5" onClick={() => removeScope(row)}>
                       <Trash2Icon className="size-3.5 text-red-500" />
                     </Button>
                   ) : (
@@ -1134,6 +1128,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       </Card>
       {/* Egress: what the per-task proxy enforces and its recent decisions */}
       <TaskEgressCard taskId={taskId} />
+      {/* World model: renders nothing while the optional feature is off and has recorded nothing */}
+      <TaskJepaCard taskId={taskId} />
       {/* Heartbeat */}
       <Card>
         <CardHeader>
@@ -1416,6 +1412,188 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
   );
 }
 
+const JEPA_MODE_LABELS: Record<string, string> = {
+  off: t("Off"),
+  shadow: t("Shadow"),
+  active: t("Active"),
+};
+
+// Operator wording of the world model service state the backend reports.
+const JEPA_SERVICE_LABELS: Record<string, string> = {
+  off: t("Not used"),
+  closed: t("Reachable"),
+  open: t("Unreachable"),
+  half_open: t("Retrying"),
+};
+
+const JEPA_SURPRISE_LABELS: Record<string, string> = {
+  structural_shift: t("Structure changed"),
+  status_shift: t("Status changed"),
+  new_route: t("New route"),
+};
+
+const jepaSurprisesShown = 5;
+
+function jepaServiceVariant(service: string) {
+  if (service === "open") return "destructive" as const;
+  if (service === "half_open") return "secondary" as const;
+  if (service === "off") return "outline" as const;
+  return "default" as const;
+}
+
+// jepaRate is hit / (hit + other) as a whole percentage, or a dash when nothing was counted.
+function jepaRate(hit: number, other: number): string {
+  if (hit + other <= 0) return "-";
+  return Math.round((hit / (hit + other)) * 100) + "%";
+}
+
+// TaskJepaCard shows the optional world model for this task: the service state, what it read and
+// scored, how its predictions held up and the latest surprises. Read-only; no polling, refresh re-reads
+// on demand. It renders nothing until the first answer arrives, and nothing while the feature is off
+// and has recorded nothing for this task, so a default install keeps the tab unchanged.
+function TaskJepaCard({ taskId }: { taskId: string }) {
+  const jepa = useQuery({ queryKey: queryKeys.taskJepa(taskId), queryFn: () => api.taskJepa(taskId) });
+
+  const view = jepa.data;
+  if (!view) return null;
+  const { status, counters, calibration, surprises } = view;
+  if (status.mode === "off" && !status.recording && counters.observed === 0 && surprises.length === 0) return null;
+
+  const cells: [string, number][] = [
+    [t("Exchanges read"), counters.observed],
+    [t("Calls scored"), counters.advised],
+    [t("Held back, no change expected"), counters.pruned_noop],
+    [t("Held back, refusal expected"), counters.pruned_block],
+    [t("Surprises"), counters.surprises],
+    [t("Surprises filtered out"), counters.suppressed],
+  ];
+  if (status.recording) cells.push([t("Transitions written (all tasks)"), status.transitions_written]);
+  const dropping = status.recording && (status.transitions_dropped > 0 || status.exchanges_dropped > 0);
+
+  const compared = calibration.compared;
+  const calibrationCells: [string, string | number][] =
+    compared > 0
+      ? [
+          [t("Transitions compared"), compared],
+          [t("Mean uncertainty"), (calibration.uncertainty_sum / compared).toFixed(2)],
+          [t("Mean surprise"), (calibration.surprise_sum / compared).toFixed(2)],
+          [t("No-change precision"), jepaRate(calibration.noop_hit, calibration.noop_false)],
+          [t("No-change recall"), jepaRate(calibration.noop_hit, calibration.noop_miss)],
+          [t("Refusal precision"), jepaRate(calibration.block_hit, calibration.block_false)],
+          [t("Refusal recall"), jepaRate(calibration.block_hit, calibration.block_miss)],
+        ]
+      : [];
+
+  const shown = surprises.slice(0, jepaSurprisesShown);
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <ActivityIcon className="size-4 text-violet-500" /> {t("World model")}
+          <Badge variant="secondary">{JEPA_MODE_LABELS[status.mode] ?? status.mode}</Badge>
+          <Badge variant={jepaServiceVariant(status.service)}>
+            {JEPA_SERVICE_LABELS[status.service] ?? status.service}
+          </Badge>
+        </CardTitle>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={t("Refresh")}
+          disabled={jepa.isFetching}
+          onClick={() => void jepa.refetch()}
+        >
+          <RefreshCwIcon className={jepa.isFetching ? "animate-spin" : undefined} />
+        </Button>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        {jepa.error ? <p className="text-xs text-red-500">{jepa.error.message}</p> : null}
+
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-muted-foreground">{t("Model")}</span>
+            {status.model ? <span className="font-mono">{status.model}</span> : null}
+            <span>{status.trained ? t("Trained") : t("Not trained yet")}</span>
+          </div>
+          {status.mode !== "off" && !status.trained ? (
+            <p className="text-muted-foreground text-xs">{t("An untrained model is never acted on.")}</p>
+          ) : null}
+          {status.last_error && status.service !== "closed" ? (
+            <p className="text-xs text-amber-600 dark:text-amber-400">
+              {t("Last service error: {error}", { error: status.last_error })}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {cells.map(([label, value]) => (
+            <div key={label}>
+              <div className="text-xs text-muted-foreground">{label}</div>
+              <div className="mt-1 text-lg font-semibold tabular-nums">{value}</div>
+            </div>
+          ))}
+        </div>
+        {dropping ? (
+          <p className="text-xs text-amber-600 dark:text-amber-400">
+            {t("Recording is dropping under load: {transitions} transitions and {exchanges} exchanges dropped.", {
+              transitions: status.transitions_dropped,
+              exchanges: status.exchanges_dropped,
+            })}
+          </p>
+        ) : null}
+
+        {calibrationCells.length > 0 ? (
+          <div className="flex flex-col gap-1.5">
+            <div className="text-muted-foreground text-xs">{t("Calibration")}</div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {calibrationCells.map(([label, value]) => (
+                <div key={label}>
+                  <div className="text-xs text-muted-foreground">{label}</div>
+                  <div className="mt-1 text-sm font-semibold tabular-nums">{value}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {shown.length > 0 ? (
+          <div className="flex flex-col gap-1">
+            <div className="text-muted-foreground text-xs">{t("Latest surprises")}</div>
+            {shown.map((s) => (
+              <div key={s.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2 py-1 text-xs">
+                <span className="text-muted-foreground shrink-0">{formatShortDateTime(s.created_at)}</span>
+                <Badge variant="secondary">{JEPA_SURPRISE_LABELS[s.code] ?? s.code}</Badge>
+                {s.asset_id != null ? <span>{t("Asset {id}", { id: s.asset_id })}</span> : null}
+                <span className="min-w-0 truncate font-mono">{s.actor}</span>
+                <span className="text-muted-foreground min-w-0 truncate font-mono">{s.exchange_id}</span>
+                <span className="tabular-nums">{t("Score {score}", { score: s.surprise.toFixed(2) })}</span>
+                {s.node_id != null ? <Badge variant="outline">{t("Hint written")}</Badge> : null}
+              </div>
+            ))}
+            {surprises.length > shown.length ? (
+              <p className="text-muted-foreground text-xs">
+                {t("{count} more", { count: surprises.length - shown.length })}
+              </p>
+            ) : null}
+            {status.mode === "shadow" ? (
+              <p className="text-muted-foreground text-xs">{t("In shadow mode nothing acts on these.")}</p>
+            ) : null}
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+const RULE_CHANGE_KEY = ["taskInterceptRuleChange"] as const;
+type RuleChange = { task: string; id: number; change: "remove" | { enabled: boolean } };
+
+function applyRuleChange(rules: AssetInterceptRule[], { id, change }: RuleChange): AssetInterceptRule[] {
+  return change === "remove"
+    ? rules.filter((r) => r.id !== id)
+    : rules.map((r) => (r.id === id ? { ...r, ...change } : r));
+}
+
 const TASK_RULE_KIND_OPTIONS: { value: AssetInterceptKind; label: string; placeholder: string }[] = [
   { value: "exact_domain", label: t("Domain (exact)"), placeholder: "example.gov.cn" },
   { value: "exact_ip", label: t("IP (exact)"), placeholder: "203.0.113.10" },
@@ -1462,7 +1640,30 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     queryKey: queryKeys.taskInterceptRules(taskId),
     queryFn: () => api.taskInterceptRules(taskId),
   });
-  const rules = rulesQuery.data ?? [];
+  const pendingRules = usePendingVariables<RuleChange>(RULE_CHANGE_KEY).filter((c) => c.task === taskId);
+  const rules = pendingRules.reduce(applyRuleChange, rulesQuery.data ?? []);
+  const changeRule = useMutation({
+    mutationKey: RULE_CHANGE_KEY,
+    scope: { id: "task-intercept-rule" },
+    mutationFn: async ({ task, id, change }: RuleChange) => {
+      if (change === "remove") await api.deleteTaskInterceptRule(task, id);
+      else await api.toggleTaskInterceptRule(task, id, change.enabled);
+    },
+    onSuccess: (_, v) =>
+      writeQueryData<AssetInterceptRule[]>(
+        queryClient,
+        queryKeys.taskInterceptRules(v.task),
+        (cur) => cur && applyRuleChange(cur, v),
+      ),
+    onError: (e, { change }) =>
+      toast.error(
+        change === "remove"
+          ? t("Delete failed: {error}", { error: e.message })
+          : t("Update failed: {error}", { error: e.message }),
+      ),
+    onSettled: (_data, _error, { task }) =>
+      void refreshQueries(queryClient, { queryKey: queryKeys.taskInterceptRules(task) }),
+  });
   const rulesRead = useReadState(queryKeys.taskInterceptRules(taskId));
   const rulesFresh = rulesRead.fresh;
   const reloadRules = () => refreshQueries(queryClient, { queryKey: queryKeys.taskInterceptRules(taskId) });
@@ -1578,34 +1779,12 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     dispatch({ type: "editStarted", rule: r });
   }
 
-  async function remove(r: AssetInterceptRule) {
-    if (!rulesRead.seen) return;
-    void writeQueryData<AssetInterceptRule[]>(
-      queryClient,
-      queryKeys.taskInterceptRules(taskId),
-      (cur) => cur?.filter((x) => x.id !== r.id),
-      { restart: false },
-    );
-    try {
-      await api.deleteTaskInterceptRule(taskId, r.id);
-    } finally {
-      await reloadRules();
-    }
+  function remove(r: AssetInterceptRule) {
+    if (rulesRead.seen) changeRule.mutate({ task: taskId, id: r.id, change: "remove" });
   }
 
-  async function toggle(r: AssetInterceptRule) {
-    if (!rulesRead.seen) return;
-    void writeQueryData<AssetInterceptRule[]>(
-      queryClient,
-      queryKeys.taskInterceptRules(taskId),
-      (cur) => cur?.map((x) => (x.id === r.id ? { ...x, enabled: !x.enabled } : x)),
-      { restart: false },
-    );
-    try {
-      await api.toggleTaskInterceptRule(taskId, r.id, !r.enabled);
-    } finally {
-      await reloadRules();
-    }
+  function toggle(r: AssetInterceptRule) {
+    if (rulesRead.seen) changeRule.mutate({ task: taskId, id: r.id, change: { enabled: !r.enabled } });
   }
 
   // Only an enabled block rule is affected by the gate; an allow rule or a switched-off rule is not, so the
@@ -1838,7 +2017,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                   {r.note && (
                     <span className="text-muted-foreground max-w-[120px] shrink-0 truncate text-xs">{r.note}</span>
                   )}
-                  <Switch checked={r.enabled} disabled={!rulesRead.seen} onCheckedChange={() => void toggle(r)} />
+                  <Switch checked={r.enabled} disabled={!rulesRead.seen} onCheckedChange={() => toggle(r)} />
                   <Button
                     size="sm"
                     variant="ghost"
@@ -1853,7 +2032,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                     variant="ghost"
                     className="h-6 shrink-0 px-1.5"
                     disabled={busy || !rulesRead.seen}
-                    onClick={() => void remove(r)}
+                    onClick={() => remove(r)}
                   >
                     <Trash2Icon className="size-3.5 text-red-500" />
                   </Button>

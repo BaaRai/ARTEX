@@ -250,6 +250,59 @@ func TestAndroidOnlyRiskClassesNotSeededForNetworkAssetsPG(t *testing.T) {
 	}
 }
 
+func TestCustomRiskClassPreservedOnNonAndroidTaskPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("custom web crypto", "custom class must not be dropped", TaskCreateOptions{
+		TaskMode:            TaskModeCoverage,
+		CoverageRiskClasses: []string{AndroidRiskWeakCrypto},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", "example.test", "declared root"); err != nil {
+		t.Fatal(err)
+	}
+	assetID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://api.example.test/tls", Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added, _, err := as.SeedFrontierAssetsInDeclaredScope(task.ID, []int64{assetID}); err != nil || added != 1 {
+		t.Fatalf("SeedFrontierAssetsInDeclaredScope added=%d err=%v, want 1", added, err)
+	}
+	assetID2, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://api.example.test/jwt", Method: "GET", TaskID: task.ID})
+	if err != nil || assetID2 <= 0 {
+		t.Fatalf("UpsertEndpoint 2: id=%d err=%v", assetID2, err)
+	}
+	if added, _, err := as.RefreshFrontierFromTaskAssets(task.ID); err != nil || added < 1 {
+		t.Fatalf("RefreshFrontierFromTaskAssets added=%d err=%v, want >= 1", added, err)
+	}
+	rep, err := as.CoverageFrontierSummary(task.ID, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seenTLS, seenJWT := false, false
+	for _, c := range rep.TopUncovered {
+		if c.RiskArea != AndroidRiskWeakCrypto {
+			t.Fatalf("unexpected risk_area %q on custom weak_crypto task: %+v", c.RiskArea, c)
+		}
+		if c.Surface == "https://api.example.test/tls" {
+			seenTLS = true
+		}
+		if c.Surface == "https://api.example.test/jwt" {
+			seenJWT = true
+		}
+	}
+	if !seenTLS || !seenJWT {
+		t.Fatalf("expected custom weak_crypto cells for both endpoints, got %+v", rep.TopUncovered)
+	}
+}
+
 func TestAndroidFrontierCapDoesNotOrphanLedgerPG(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

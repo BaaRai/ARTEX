@@ -132,17 +132,20 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
           <Input
             placeholder={t("domain (e.g. target.example.com)")}
             value={domain}
+            disabled={adding}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { domain: e.target.value } })}
           />
           <Input
             placeholder={t("email or username")}
             value={username}
+            disabled={adding}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { username: e.target.value } })}
           />
           <Input
             placeholder={t("password (empty = agent generates)")}
             type="text"
             value={password}
+            disabled={adding}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { password: e.target.value } })}
           />
           <Button variant="outline" disabled={adding || !domain.trim() || !username.trim()} onClick={add}>
@@ -152,6 +155,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
             className="sm:col-span-4"
             placeholder={t("note (optional, e.g. program alias account)")}
             value={note}
+            disabled={adding}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { note: e.target.value } })}
           />
         </div>

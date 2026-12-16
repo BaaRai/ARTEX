@@ -1,3 +1,5 @@
+import { rebaseDraft } from "@/lib/reducers/draft";
+
 /** Editable copy of the task's LLM profile chain, reset from the task whenever the popover opens. */
 export type TaskLLMDraft = {
   profileIDs: string[];
@@ -13,6 +15,8 @@ export type TaskLLMControlState = {
 export type TaskLLMControlAction =
   | { type: "openChanged"; open: boolean }
   | { type: "draftReset"; draft: TaskLLMDraft }
+  /** The task changed while the editor is open: unsaved edits stay, the rest is updated. */
+  | { type: "draftRebased"; base: TaskLLMDraft; next: TaskLLMDraft }
   | { type: "profileIDsChanged"; profileIDs: string[] }
   | { type: "rotateChanged"; rotate: boolean }
   | { type: "activeProfileChanged"; activeProfileID: string };
@@ -27,6 +31,14 @@ export function taskLLMControlReducer(state: TaskLLMControlState, action: TaskLL
       return { ...state, open: action.open };
     case "draftReset":
       return { ...state, draft: action.draft };
+    case "draftRebased": {
+      const draft = rebaseDraft(state.draft, action.base, action.next);
+      if (draft === state.draft) return state;
+      const activeProfileID = draft.profileIDs.includes(draft.activeProfileID)
+        ? draft.activeProfileID
+        : (draft.profileIDs[0] ?? "");
+      return { ...state, draft: { ...draft, activeProfileID } };
+    }
     case "profileIDsChanged": {
       // Keep the active profile while it is still in the chain; otherwise fall back to the first one.
       const { profileIDs } = action;

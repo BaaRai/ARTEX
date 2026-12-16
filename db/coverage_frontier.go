@@ -47,7 +47,7 @@ var coverageProfiles = map[string][]string{
 	"web_api":       {"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig"},
 	"auth_access":   {"authn_bypass", "session_mgmt", "idor_bola", "privilege_escalation", "csrf_cors"},
 	"recon_surface": {"subdomain_asset", "port_service", "route_discovery", "js_static_secrets", "misconfig"},
-	"android_apk":   {"exported_component", "deeplink", "provider_access", "insecure_config", "hardcoded_secret"},
+	"android_apk":   {"exported_component", "deeplink", "provider_access", "insecure_config", "hardcoded_secret", "insecure_logging", "insecure_storage", "weak_crypto", "webview", "native_code"},
 }
 
 // CoverageProfileNames returns the sorted list of built-in coverage profile names.
@@ -92,14 +92,15 @@ func NormalizeTaskModeAndCoverage(mode, profile string, classes []string) (strin
 		merged = append(merged, preset...)
 	}
 	for _, raw := range classes {
-		c := normRiskArea(raw)
-		if c == "" {
-			continue
+		for _, c := range CanonicalCoverageRiskAreas(raw) {
+			if c == "" {
+				continue
+			}
+			if utf8.RuneCountInString(c) > MaxCoverageRiskArea {
+				return "", "", nil, fmt.Errorf("coverage risk class %q exceeds max length %d", c, MaxCoverageRiskArea)
+			}
+			merged = append(merged, c)
 		}
-		if utf8.RuneCountInString(c) > MaxCoverageRiskArea {
-			return "", "", nil, fmt.Errorf("coverage risk class %q exceeds max length %d", c, MaxCoverageRiskArea)
-		}
-		merged = append(merged, c)
 	}
 	if m == TaskModeCoverage && len(merged) == 0 {
 		p = "web_api"
@@ -185,8 +186,19 @@ type CoverageFrontierReport struct {
 // still tracked and reported in DeviceOpenCount, but they do not block a static
 // run from closing.
 func (r *CoverageFrontierReport) BlockingOpenCount() int {
+	return r.BlockingOpenCountForDevice(false)
+}
+
+// BlockingOpenCountForDevice returns the number of open cells that gate
+// completion given whether a live device is available. When hasDevice is true,
+// both static and device-required open cells block completion; when false, only
+// static open cells block completion.
+func (r *CoverageFrontierReport) BlockingOpenCountForDevice(hasDevice bool) int {
 	if r == nil {
 		return 0
+	}
+	if hasDevice {
+		return r.OpenCount
 	}
 	return r.StaticOpenCount
 }
@@ -223,7 +235,8 @@ func frontierRiskPriority(riskArea string) int {
 	case "authn_authz", "authn_bypass", "session_mgmt", "idor_bola", "privilege_escalation", "csrf_cors",
 		"exported_component", "deeplink", "provider_access":
 		return 1
-	case "injection", "sqli", "xss", "ssrf", "business_logic", "misconfig", "insecure_config", "hardcoded_secret":
+	case "injection", "sqli", "xss", "ssrf", "business_logic", "misconfig", "insecure_config", "hardcoded_secret",
+		"insecure_logging", "insecure_storage", "weak_crypto", "webview", "native_code":
 		return 2
 	default:
 		return 3
@@ -382,15 +395,16 @@ func normalizeFrontierSeedInputs(surfaces []frontierSurface, riskAreas []string)
 	validRiskAreas := make([]string, 0, len(riskAreas))
 	seenRiskAreas := make(map[string]struct{}, len(riskAreas))
 	for _, ra := range riskAreas {
-		risk := normRiskArea(ra)
-		if risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
-			continue
+		for _, risk := range CanonicalCoverageRiskAreas(ra) {
+			if risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
+				continue
+			}
+			if _, ok := seenRiskAreas[risk]; ok {
+				continue
+			}
+			seenRiskAreas[risk] = struct{}{}
+			validRiskAreas = append(validRiskAreas, risk)
 		}
-		if _, ok := seenRiskAreas[risk]; ok {
-			continue
-		}
-		seenRiskAreas[risk] = struct{}{}
-		validRiskAreas = append(validRiskAreas, risk)
 	}
 	return validSurfaces, validRiskAreas
 }
@@ -476,23 +490,24 @@ ON CONFLICT (task_id, surface, risk_area, actor, vector) DO NOTHING`,
 }
 
 // effectiveCoverageRiskAreas returns the task's normalized risk classes
-// (configured classes union goal vulnclass) when the task is in coverage mode.
-func (s *AssetStore) effectiveCoverageRiskAreas(taskID int64) ([]string, bool, error) {
-	mode, _, configured, err := s.TaskCoverageConfig(taskID)
+// (configured classes union goal vulnclass) and its configured coverage profile
+// when the task is in coverage mode.
+func (s *AssetStore) effectiveCoverageRiskAreas(taskID int64) ([]string, string, bool, error) {
+	mode, profile, configured, err := s.TaskCoverageConfig(taskID)
 	if err != nil || mode != TaskModeCoverage {
-		return nil, false, err
+		return nil, "", false, err
 	}
 	var goalClasses []string
 	if err := s.scanStrings(&goalClasses, `SELECT DISTINCT lower(btrim(n.payload->>'vulnclass')) FROM exploration_nodes n
 JOIN tasks t ON t.exploration_id=n.exploration_id
 WHERE t.id=$1 AND n.kind='goal' AND COALESCE(btrim(n.payload->>'vulnclass'),'')<>'' ORDER BY 1`, taskID); err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
 	_, _, riskAreas, err := NormalizeTaskModeAndCoverage(TaskModeCoverage, "", append(append([]string(nil), configured...), goalClasses...))
 	if err != nil || len(riskAreas) == 0 {
-		return nil, false, err
+		return nil, "", false, err
 	}
-	return riskAreas, true, nil
+	return riskAreas, profile, true, nil
 }
 
 // taskFrontierActors returns the actor identities to materialize for
@@ -562,14 +577,17 @@ func (s *AssetStore) seedFrontierMatrix(taskID int64, surfaces []frontierSurface
 	return totalAdded, capped, nil
 }
 
-// withoutAndroidOnlyRiskAreas drops risk classes seeded only from APK surface
-// analysis. An HTTP host or IP asset is not an Android component surface, so
-// the generic asset matrix must never materialize these classes for it.
+// withoutAndroidOnlyRiskAreas drops risk classes belonging to the built-in
+// android_apk profile so generic HTTP/IP asset seeding does not materialize APK
+// component or app-level mobile checks onto web endpoints. Non-Android tasks
+// that explicitly configure custom classes (such as weak_crypto or
+// insecure_logging) keep their requested classes intact.
 func withoutAndroidOnlyRiskAreas(riskAreas []string) []string {
 	out := make([]string, 0, len(riskAreas))
 	for _, ra := range riskAreas {
 		switch normRiskArea(ra) {
-		case AndroidRiskExportedComponent, AndroidRiskDeeplink, AndroidRiskProviderAccess, AndroidRiskInsecureConfig, AndroidRiskHardcodedSecret:
+		case AndroidRiskExportedComponent, AndroidRiskDeeplink, AndroidRiskProviderAccess, AndroidRiskInsecureConfig, AndroidRiskHardcodedSecret,
+			AndroidRiskInsecureLogging, AndroidRiskInsecureStorage, AndroidRiskWeakCrypto, AndroidRiskWebview, AndroidRiskNativeCode:
 			continue
 		}
 		out = append(out, ra)
@@ -584,11 +602,13 @@ func (s *AssetStore) RefreshFrontierFromTaskAssets(taskID int64) (int, bool, err
 	if s == nil || s.db == nil || taskID <= 0 {
 		return 0, false, nil
 	}
-	riskAreas, active, err := s.effectiveCoverageRiskAreas(taskID)
+	riskAreas, profile, active, err := s.effectiveCoverageRiskAreas(taskID)
 	if err != nil || !active {
 		return 0, false, err
 	}
-	riskAreas = withoutAndroidOnlyRiskAreas(riskAreas)
+	if profile == "android_apk" {
+		riskAreas = withoutAndroidOnlyRiskAreas(riskAreas)
+	}
 	if len(riskAreas) == 0 {
 		return 0, false, nil
 	}
@@ -623,11 +643,13 @@ func (s *AssetStore) SeedFrontierAssetsInDeclaredScope(taskID int64, assetIDs []
 	if s == nil || s.db == nil || taskID <= 0 || len(assetIDs) == 0 {
 		return 0, false, nil
 	}
-	riskAreas, active, err := s.effectiveCoverageRiskAreas(taskID)
+	riskAreas, profile, active, err := s.effectiveCoverageRiskAreas(taskID)
 	if err != nil || !active {
 		return 0, false, err
 	}
-	riskAreas = withoutAndroidOnlyRiskAreas(riskAreas)
+	if profile == "android_apk" {
+		riskAreas = withoutAndroidOnlyRiskAreas(riskAreas)
+	}
 	if len(riskAreas) == 0 {
 		return 0, false, nil
 	}

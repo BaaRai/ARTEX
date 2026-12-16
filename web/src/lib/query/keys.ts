@@ -65,4 +65,5 @@ export const queryKeys = {
   tokensByModel: (task: string) => ["tokensByModel", task] as const,
   tokenStats: (task?: string) => ["tokenStats", task] as const,
   workspaceList: (path = "") => ["workspaceList", path] as const,
+  taskJepa: (taskId: string) => ["taskJepa", taskId] as const,
 };

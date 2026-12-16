@@ -802,6 +802,13 @@ Chat, goal decomposition, and side questions are stored on the same task and are
 The per-worker average is not restored (usage rows have no run boundary), so the estimate starts
 from the defaults until a worker finishes in this process.
 
+**World model sidecar (off by default)**: `ARTEX_JEPA_MODE` (`off | shadow | active`) lets the
+panel ask the optional `artex-jepa` sidecar to score the traffic a task's recording proxy captured,
+from secret-free structural descriptions. It never widens scope or forbids a request, and a slow or
+dead sidecar never blocks a task. The model starts untrained: record transitions with
+`ARTEX_JEPA_RECORD=true` and train it first, or download a published checkpoint. Start it with
+the `docker-compose.jepa.yml` overlay (or `jepa.enabled` in Helm); see [docs/jepa.md](docs/jepa.md).
+
 **Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` frontend/API, `-proxy` traffic
 recording proxy).
 
@@ -1305,11 +1312,17 @@ build the three images:
 Manual, from a source checkout:
 
 ```bash
-# Put ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32) in .env once.
+# Set ARTEX_RUNNER_TOKEN in .env once: paste after ARTEX_RUNNER_TOKEN= what the
+# next command prints. Compose runs no command it finds in .env.
+openssl rand -hex 32
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
 ```
+
+A `.env` line such as `ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32)` would make those
+very characters the token, the same on every installation. The panel and
+`artex-runner` refuse to start with a token that holds `$(` or `${`.
 
 From the published images:
 

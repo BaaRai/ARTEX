@@ -125,11 +125,13 @@ function withActiveTask(task: Task, stats: Stats | undefined): Task {
 function TaskLLMControl({
   task,
   profiles,
+  readError,
   ready,
   onUpdated,
 }: {
   task: Task;
   profiles: LLMProfile[];
+  readError: React.ReactNode;
   ready: boolean;
   onUpdated: (taskId: string) => void;
 }) {
@@ -193,17 +195,17 @@ function TaskLLMControl({
   if (exhausted) saveLabel = t("Save and reset");
   if (saving) saveLabel = t("Saving");
 
-  const openedWith = React.useRef("");
-  const syncDraft = React.useCallback(() => {
-    const draft = taskLLMDraft(task);
-    openedWith.current = JSON.stringify(draft);
-    dispatch({ type: "draftReset", draft });
+  const draftBase = React.useRef(state.draft);
+  React.useEffect(() => {
+    const next = taskLLMDraft(task);
+    dispatch({ type: "draftRebased", base: draftBase.current, next });
+    draftBase.current = next;
   }, [task]);
 
   const handleOpenChange = (next: boolean) => {
     if (next && !ready) return;
     dispatch({ type: "openChanged", open: next });
-    if (next) syncDraft();
+    if (next) dispatch({ type: "draftReset", draft: taskLLMDraft(task) });
   };
 
   return (
@@ -241,6 +243,7 @@ function TaskLLMControl({
           </Alert>
         )}
 
+        {readError}
         <TaskLLMProfileChain
           profiles={profiles}
           value={profileIDs}
@@ -266,18 +269,14 @@ function TaskLLMControl({
           <Button
             type="button"
             size="sm"
-            onClick={() => {
-              if (JSON.stringify(taskLLMDraft(task)) !== openedWith.current) {
-                syncDraft();
-                return;
-              }
+            onClick={() =>
               save.mutate({
                 taskId: task.id,
                 profileIDs: profileIDs.map(Number),
                 activeProfileID: activeProfileID ? Number(activeProfileID) : undefined,
                 rotate: llmRotate,
-              });
-            }}
+              })
+            }
             disabled={saving || !ready}
           >
             {saving && <Spinner data-icon="inline-start" />}
@@ -301,7 +300,8 @@ function TaskDetailInner() {
   const queryClient = useQueryClient();
   const poll = { refetchInterval: 5000, ...POLL };
 
-  const profiles = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles }).data ?? [];
+  const profilesQuery = useQuery({ queryKey: queryKeys.llmProfiles(), queryFn: api.llmProfiles });
+  const profiles = profilesQuery.data ?? [];
   const pendingSummary =
     useQuery({
       queryKey: queryKeys.interceptTaskPendingSummary(id),
@@ -470,7 +470,18 @@ function TaskDetailInner() {
             {task.id}
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
-          <TaskLLMControl key={task.id} task={task} profiles={profiles} ready={taskFresh} onUpdated={reloadTask} />
+          <TaskLLMControl
+            key={task.id}
+            task={task}
+            profiles={profiles}
+            readError={
+              profilesQuery.isError && (
+                <ReadErrorNotice error={profilesQuery.error} onRetry={() => void profilesQuery.refetch()} />
+              )
+            }
+            ready={taskFresh}
+            onUpdated={reloadTask}
+          />
           <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
           {planning && (
             <>

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 const (
@@ -106,6 +107,10 @@ func (t *ToolSet) coverageFrontierBlock(wrapup bool, env dataEnvelope) string {
 }
 
 func renderCoverageFrontier(rep *db.CoverageFrontierReport, wrapup bool, env dataEnvelope) string {
+	return renderCoverageFrontierForDevice(rep, wrapup, env, sandbox.ADBDeviceConfigured())
+}
+
+func renderCoverageFrontierForDevice(rep *db.CoverageFrontierReport, wrapup bool, env dataEnvelope, hasDevice bool) string {
 	if rep == nil || rep.TaskMode != db.TaskModeCoverage {
 		return ""
 	}
@@ -128,13 +133,17 @@ func renderCoverageFrontier(rep *db.CoverageFrontierReport, wrapup bool, env dat
 	}
 	var b strings.Builder
 	if wrapup {
-		if rep.DeviceOpenCount > 0 {
+		if rep.DeviceOpenCount > 0 && hasDevice {
+			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode, wrap-up): open %d (static %d, device %d) / total %d (%s).]\n", rep.OpenCount, rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount, stateSummary)
+		} else if rep.DeviceOpenCount > 0 {
 			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode, wrap-up): static open %d (device %d) / total %d (%s).]\n", rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount, stateSummary)
 		} else {
 			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode, wrap-up): %d uncovered blind spot(s) remaining out of %d total (%s).]\n", rep.OpenCount, rep.TotalCount, stateSummary)
 		}
 	} else {
-		if rep.DeviceOpenCount > 0 {
+		if rep.DeviceOpenCount > 0 && hasDevice {
+			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode): open %d (static %d, device %d) / total %d (%s); task completion requires 0 uncovered cells (ADB device configured) or operator waiver]", rep.OpenCount, rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount, stateSummary)
+		} else if rep.DeviceOpenCount > 0 {
 			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode): static open %d (device %d) / total %d (%s); static-phase completion requires 0 static open cells or operator waiver]", rep.StaticOpenCount, rep.DeviceOpenCount, rep.TotalCount, stateSummary)
 		} else {
 			fmt.Fprintf(&b, "\n\n[Coverage frontier (coverage mode): open %d / total %d (%s); task completion requires 0 uncovered cells or operator waiver]", rep.OpenCount, rep.TotalCount, stateSummary)
@@ -144,7 +153,11 @@ func renderCoverageFrontier(rep *db.CoverageFrontierReport, wrapup bool, env dat
 		}
 	}
 	if rep.DeviceOpenCount > 0 {
-		fmt.Fprintf(&b, "\n%d open cell(s) require a device and do not count toward the static-phase completion stop.", rep.DeviceOpenCount)
+		if hasDevice {
+			fmt.Fprintf(&b, "\n%d open cell(s) require a device and count toward task completion because an ADB device is configured; if the device is unavailable, have an operator waive them.", rep.DeviceOpenCount)
+		} else {
+			fmt.Fprintf(&b, "\n%d open cell(s) require a device and do not count toward the static-phase completion stop.", rep.DeviceOpenCount)
+		}
 	}
 	if rep.Capped {
 		fmt.Fprintf(&b, "\n(coverage frontier reached the %d-cell cap; scope-declared cells beyond the cap are not represented)", db.MaxFrontierCellsPerTask)
@@ -175,13 +188,14 @@ func (t *ToolSet) coverageFrontierBlocker() (string, error) {
 	if rep == nil || rep.TaskMode != db.TaskModeCoverage {
 		return "", nil
 	}
-	blocking := rep.BlockingOpenCount()
+	hasDevice := sandbox.ADBDeviceConfigured()
+	blocking := rep.BlockingOpenCountForDevice(hasDevice)
 	if blocking == 0 {
 		return "", nil
 	}
 	preview := make([]string, 0, len(rep.TopUncovered))
 	for _, c := range rep.TopUncovered {
-		if c.RequiresDevice {
+		if c.RequiresDevice && !hasDevice {
 			continue
 		}
 		preview = append(preview, c.String())
@@ -203,5 +217,5 @@ func (t *ToolSet) coverageFrontierOpen() (int, error) {
 	if err != nil || rep == nil || rep.TaskMode != db.TaskModeCoverage {
 		return 0, err
 	}
-	return rep.BlockingOpenCount(), nil
+	return rep.BlockingOpenCountForDevice(sandbox.ADBDeviceConfigured()), nil
 }

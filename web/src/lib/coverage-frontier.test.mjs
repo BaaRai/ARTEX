@@ -110,10 +110,22 @@ test("canSubmitWaiver enforces non-empty trimmed reason up to 500 chars", () => 
 });
 
 test("COVERAGE_PROFILES matches backend built-in profiles", () => {
-  assert.deepEqual(Object.keys(COVERAGE_PROFILES).sort(), ["auth_access", "recon_surface", "web_api"]);
+  assert.deepEqual(Object.keys(COVERAGE_PROFILES).sort(), ["android_apk", "auth_access", "recon_surface", "web_api"]);
   assert.ok(COVERAGE_PROFILES.web_api.riskClasses.includes("idor_bola"));
   assert.ok(COVERAGE_PROFILES.auth_access.riskClasses.includes("authn_bypass"));
   assert.ok(COVERAGE_PROFILES.recon_surface.riskClasses.includes("subdomain_asset"));
+  assert.deepEqual(COVERAGE_PROFILES.android_apk.riskClasses, [
+    "exported_component",
+    "deeplink",
+    "provider_access",
+    "insecure_config",
+    "hardcoded_secret",
+    "insecure_logging",
+    "insecure_storage",
+    "weak_crypto",
+    "webview",
+    "native_code",
+  ]);
 });
 
 test("frontierCellKey, isSameFrontierKey, and frontierWaiveKey distinguish vectors on the same surface", () => {
