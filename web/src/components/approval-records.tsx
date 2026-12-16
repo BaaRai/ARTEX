@@ -363,8 +363,22 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
 
 type Decide = (id: number, decision: "allowed" | "denied", allowEgress?: boolean) => Promise<void>;
 
-function DecisionActions({ row, busy, decide }: { row: InterceptApprovalRow; busy: boolean; decide: Decide }) {
-  const [allowEgress, setAllowEgress] = React.useState(false);
+function DecisionActions({
+  row,
+  busy,
+  decide,
+  allowEgress: allowEgressProp,
+  onAllowEgressChange,
+}: {
+  row: InterceptApprovalRow;
+  busy: boolean;
+  decide: Decide;
+  allowEgress?: boolean;
+  onAllowEgressChange?: (value: boolean) => void;
+}) {
+  const [ownEgress, setOwnEgress] = React.useState(false);
+  const allowEgress = onAllowEgressChange ? allowEgressProp === true : ownEgress;
+  const setAllowEgress = onAllowEgressChange ?? setOwnEgress;
   const egressID = React.useId();
   if (row.status !== "pending") return null;
   const canGrantEgress = row.decision_source === "target" && Boolean(row.task_id);
@@ -436,6 +450,8 @@ export function ApprovalDetail({
   readOnly = false,
   defaultExpanded = false,
   onResolved,
+  allowEgress,
+  onAllowEgressChange,
 }: {
   row: InterceptApprovalRow;
   busy: boolean;
@@ -444,6 +460,8 @@ export function ApprovalDetail({
   readOnly?: boolean;
   defaultExpanded?: boolean;
   onResolved?: (status: "allowed" | "denied" | "timeout") => void;
+  allowEgress?: boolean;
+  onAllowEgressChange?: (value: boolean) => void;
 }) {
   const [detail, setDetail] = React.useState<InterceptDetail | null>(null);
   const [error, setError] = React.useState("");
@@ -569,7 +587,15 @@ export function ApprovalDetail({
               </>
             ) : null}
           </dl>
-          {!readOnly ? <DecisionActions row={current} busy={busy} decide={decide} /> : null}
+          {!readOnly ? (
+            <DecisionActions
+              row={current}
+              busy={busy}
+              decide={decide}
+              allowEgress={allowEgress}
+              onAllowEgressChange={onAllowEgressChange}
+            />
+          ) : null}
           {!readOnly && current.status === "pending" && row.tool_name === "Bash" ? (
             <AlwaysAllowAction id={row.id} prefix={detail?.always_allow_prefix} />
           ) : null}

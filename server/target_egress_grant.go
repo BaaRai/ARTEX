@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -43,16 +44,24 @@ func egressScopeFromTarget(t db.InterceptTarget) []egressScopeEntry {
 		seen[key] = true
 		out = append(out, egressScopeEntry{kind: kind, value: value})
 	}
-	host := strings.TrimSpace(t.Host)
-	if ip := net.ParseIP(host); ip != nil {
-		add("ip", ip.String())
-	} else if host != "" {
-		add("exact_host", host)
-	}
-	for _, raw := range t.PinnedIPs {
-		if ip := net.ParseIP(strings.TrimSpace(raw)); ip != nil {
-			add("ip", ip.String())
+	addTarget := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
 		}
+		if pfx, err := netip.ParsePrefix(raw); err == nil {
+			add("cidr", pfx.Masked().String())
+			return
+		}
+		if ip := net.ParseIP(raw); ip != nil {
+			add("ip", ip.String())
+			return
+		}
+		add("exact_host", raw)
+	}
+	addTarget(t.Host)
+	for _, raw := range t.PinnedIPs {
+		addTarget(raw)
 	}
 	return out
 }

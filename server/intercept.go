@@ -415,7 +415,15 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	// On a target request "allowed" pins the addresses the request displayed.
 	// Every human decision records who took it and from where.
-	if err := s.m.interceptor.Decide(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies)); err != nil {
+	var granted []string
+	var grantErr error
+	err := s.m.interceptor.DecideBeforeRelease(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies), func() error {
+		if req.AllowEgress && req.Decision == "allowed" {
+			granted, grantErr = s.grantApprovedTargetEgress(id)
+		}
+		return nil
+	})
+	if err != nil {
 		if errors.Is(err, intercept.ErrAlreadyDecided) {
 			writeErr(w, 409, err.Error())
 			return
@@ -433,8 +441,7 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 		resp["sandbox_egress_note"] = sandboxGateApprovalNote
 	}
 	if req.AllowEgress && req.Decision == "allowed" {
-		granted, err := s.grantApprovedTargetEgress(id)
-		applyEgressGrant(resp, granted, err)
+		applyEgressGrant(resp, granted, grantErr)
 	}
 	writeJSON(w, 200, resp)
 }
@@ -493,13 +500,16 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 	decided := 0
 	for _, id := range ids {
 		res := batchDecideResult{ID: id, OK: true}
-		if err := s.m.interceptor.Decide(id, req.Decision == "allowed", approver, addr); err != nil {
-			res.OK, res.Error = false, err.Error()
-		} else {
-			decided++
+		err := s.m.interceptor.DecideBeforeRelease(id, req.Decision == "allowed", approver, addr, func() error {
 			if req.AllowEgress && req.Decision == "allowed" {
 				res.EgressGranted, res.EgressError = egressGrantFields(s.grantApprovedTargetEgress(id))
 			}
+			return nil
+		})
+		if err != nil {
+			res.OK, res.Error = false, err.Error()
+		} else {
+			decided++
 		}
 		results = append(results, res)
 	}

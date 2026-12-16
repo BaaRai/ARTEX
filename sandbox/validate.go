@@ -280,7 +280,9 @@ func canonScopeDomain(d string) (string, bool) {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c >= 0x80 {
-			return d, scopeDomainRE.MatchString(d)
+			// s has no "=" marker. The regex rejects the marker, so the check
+			// uses the hostname and the returned value keeps the marker.
+			return d, scopeDomainRE.MatchString(s)
 		}
 		if c == '.' {
 			if labelLen == 0 {

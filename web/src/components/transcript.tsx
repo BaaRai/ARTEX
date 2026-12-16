@@ -251,11 +251,12 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
     };
   }, [pendingId, retry]);
 
-  async function decide(decision: "allowed" | "denied") {
+  async function decide(decision: "allowed" | "denied", egress?: boolean) {
     if (step.inherited || !pendingId || deciding) return;
     dispatch({ type: "request/started", key: "decide" });
     try {
-      const res = await api.interceptDecide(pendingId, decision, decision === "allowed" && allowEgress);
+      const grant = egress ?? allowEgress;
+      const res = await api.interceptDecide(pendingId, decision, decision === "allowed" && grant);
       dispatch({ type: "decided", decision });
       if (res.egress_error) toast.error(t("The target was approved, but its egress grant could not be written."));
       else toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
@@ -363,7 +364,9 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
               <ApprovalDetail
                 row={row}
                 busy={deciding}
-                decide={(_id, decision) => decide(decision)}
+                decide={(_id, decision, detailEgress) => decide(decision, detailEgress)}
+                allowEgress={allowEgress}
+                onAllowEgressChange={setAllowEgress}
                 revision={retry}
                 readOnly={Boolean(step.inherited)}
                 defaultExpanded

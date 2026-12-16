@@ -38,4 +38,8 @@ func TestApprovingExactHostDoesNotWidenEgress(t *testing.T) {
 	if len(bad.ScopeDomains) != 0 {
 		t.Fatalf("a marker that is not one host was kept: %v", bad.ScopeDomains)
 	}
+	marked, ok := canonScopeDomain("=bücher.example")
+	if !ok || marked != "=bücher.example" {
+		t.Fatalf("unicode exact host = %q %v", marked, ok)
+	}
 }
