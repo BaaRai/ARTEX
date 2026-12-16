@@ -71,7 +71,7 @@ func TestAgentFillsEmptyOperatorCredential(t *testing.T) {
 	}
 	filled, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
 		Domain: "target.example", Username: "placeholder", Password: "observed-test-password",
-		Source: TaskCredentialSourceAgent,
+		Source: TaskCredentialSourceAgent, Note: "agent note",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -88,6 +88,18 @@ func TestAgentFillsEmptyOperatorCredential(t *testing.T) {
 	}
 	if replaced.Source != TaskCredentialSourceUser || replaced.Password != filled.Password || replaced.Note != "register this" {
 		t.Fatalf("target observation replaced the filled operator credential: %+v", replaced)
+	}
+}
+
+func TestCredentialStoredNoteStaysOperator(t *testing.T) {
+	if got := credentialStoredNote(TaskCredentialSourceUser, "register this", "agent note"); got != "register this" {
+		t.Fatalf("agent fill replaced the operator note with %q", got)
+	}
+	if got := credentialStoredNote(TaskCredentialSourceAgent, "old", "new"); got != "new" {
+		t.Fatalf("agent note = %q", got)
+	}
+	if got := credentialStoredNote(TaskCredentialSourceAgent, "old", ""); got != "old" {
+		t.Fatalf("empty incoming note dropped the stored note, got %q", got)
 	}
 }
 

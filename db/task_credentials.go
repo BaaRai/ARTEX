@@ -101,6 +101,19 @@ func credentialStoredSource(stored, incoming string) string {
 	return incoming
 }
 
+// credentialStoredNote is the note written when an update is allowed.
+// Filling an operator placeholder records the password only. The operator's
+// note stays, so an agent note is not later shown as something the operator wrote.
+func credentialStoredNote(storedSource, storedNote, incomingNote string) string {
+	if storedSource == TaskCredentialSourceUser {
+		return storedNote
+	}
+	if incomingNote == "" {
+		return storedNote
+	}
+	return incomingNote
+}
+
 // UpsertTaskCredential inserts or updates the (task, domain, username) entry: an
 // agent re-registering the same account overwrites the password in place instead
 // of piling up a second row.
@@ -149,10 +162,7 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 		c.Password = plain
 		return c, tx.Commit()
 	}
-	note := in.Note
-	if note == "" {
-		note = c.Note
-	}
+	note := credentialStoredNote(c.Source, c.Note, in.Note)
 	source := credentialStoredSource(c.Source, in.Source)
 	err = tx.QueryRow(`UPDATE task_credentials
 		SET password=$2, source=$3, note=$4, updated_at=now()
