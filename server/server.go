@@ -3271,7 +3271,7 @@ func (s *Server) setFindingArchived(w http.ResponseWriter, r *http.Request, arch
 	}
 	found, err := s.m.pg.SetFindingArchived(id, archived)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeArchiveError(w, err)
 		return
 	}
 	if !found {

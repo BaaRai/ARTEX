@@ -904,12 +904,36 @@ func (d *DB) DeleteFindingsByTask(taskID int64) (int64, error) {
 // report or exploration node. It is idempotent and returns false when no row has
 // that id.
 func (d *DB) SetFindingArchived(id int64, archived bool) (bool, error) {
-	res, err := d.Exec(`UPDATE findings SET archived_at = CASE WHEN $2::boolean THEN COALESCE(archived_at, now()) ELSE NULL END WHERE id = $1`, id, archived)
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var taskID sql.NullInt64
+	if err := tx.QueryRow(`SELECT task_id FROM findings WHERE id=$1`, id).Scan(&taskID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	// Serialize with task archive admission/finalization: once a task archive
+	// is queued or running (or the task row is gone), the snapshot owns the
+	// finding state until restoration.
+	if err := LockTaskEvidenceTx(tx, taskID.Int64); err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`UPDATE findings SET archived_at = CASE WHEN $2::boolean THEN COALESCE(archived_at, now()) ELSE NULL END WHERE id = $1`, id, archived)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // SetFindingStatus updates one finding's triage state and mirrors it onto the
