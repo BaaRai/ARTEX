@@ -51,7 +51,7 @@ func ArgvPrefixOf(tokens []string) []string { return tokens[:argvPrefixLen(token
 type argvWord struct {
 	Value   string
 	Literal bool
-	Start   int // byte offset of the word in the command line
+	Start   int // byte offset in the command line
 	End     int // byte offset just past the word
 }
 
