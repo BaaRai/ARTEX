@@ -201,6 +201,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 		)
 		spanCtx, span := r.startSpan(ctx, session, taskID, worker)
 		captureText := recordBodies || captureContent(span)
+		captureThinking := recordBodies || captureReasoning(span)
 
 		finished := false
 		finish := func(err error) {
@@ -248,7 +249,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 					textBuf.WriteString(ev.Text)
 				}
 			case llm.SEThinkingDelta:
-				if captureText {
+				if captureThinking {
 					thinkingBuf.WriteString(ev.Text)
 				}
 			case llm.SEMessageStart:
@@ -314,7 +315,7 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 
 	spanCtx, span := r.startSpan(ctx, session, taskID, worker)
 	msg, stopReason, usage, err := r.inner.Complete(spanCtx, req)
-	r.endSpan(span, usage, stopReason, msg.Text(), thinkingText(msg), err)
+	r.endCompleteSpan(span, msg, stopReason, usage, err)
 	status := "ok"
 	if err != nil {
 		status = "error"

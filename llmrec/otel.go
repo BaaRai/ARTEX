@@ -9,7 +9,11 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
+
+// offSpan is what startSpan returns while telemetry is off: ending it is free.
+var offSpan trace.Span = noop.Span{}
 
 // WithFormat sets the wire format of the wrapped provider, which names
 // gen_ai.provider.name on the recorder's spans. It returns r.
@@ -20,8 +24,12 @@ func (r *Recorder) WithFormat(f llm.Format) *Recorder {
 
 // startSpan opens the GenAI "chat {model}" client span for one LLM call. The
 // returned ctx carries the span, so a provider that traces its own work nests
-// under it. With no tracer provider installed the span is a no-op.
+// under it. While telemetry is off it returns ctx and a no-op span without
+// building anything.
 func (r *Recorder) startSpan(ctx context.Context, session, taskID, worker string) (context.Context, trace.Span) {
+	if !telemetry.Enabled() {
+		return ctx, offSpan
+	}
 	name := telemetry.OperationChat
 	if r.model != "" {
 		name += " " + r.model
@@ -50,6 +58,26 @@ func captureContent(span trace.Span) bool {
 	return span.IsRecording() && telemetry.ContentModeFromEnv() == telemetry.ContentSpan
 }
 
+// captureReasoning reports whether span will carry the model's reasoning as
+// well as its reply: that needs ARTEX_OTEL_CAPTURE_REASONING on top of content
+// capture.
+func captureReasoning(span trace.Span) bool {
+	return captureContent(span) && telemetry.CaptureReasoning()
+}
+
+// endCompleteSpan ends the span of a Complete call, reading the reply out of
+// msg only when the span will carry it.
+func (r *Recorder) endCompleteSpan(span trace.Span, msg llm.Message, stopReason string, usage llm.Usage, err error) {
+	var text, thinking string
+	if captureContent(span) {
+		text = msg.Text()
+		if telemetry.CaptureReasoning() {
+			thinking = thinkingText(msg)
+		}
+	}
+	r.endSpan(span, usage, stopReason, text, thinking, err)
+}
+
 // endSpan sets the call's outcome on span and ends it. Input and output token
 // counts are always set; cache counts only when non-zero. The reply goes on
 // the span only in ContentSpan mode. Prompts are never exported: every call
@@ -72,6 +100,9 @@ func (r *Recorder) endSpan(span trace.Span, usage llm.Usage, stopReason, text, t
 	}
 	if stopReason != "" {
 		attrs = append(attrs, attribute.StringSlice(telemetry.AttrResponseFinishReasons, []string{stopReason}))
+	}
+	if !telemetry.CaptureReasoning() {
+		thinking = ""
 	}
 	if (text != "" || thinking != "") && captureContent(span) {
 		attrs = append(attrs, telemetry.OutputMessages(text, thinking, stopReason))

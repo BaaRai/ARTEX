@@ -5,13 +5,14 @@ import (
 	"errors"
 	"iter"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/telemetry"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -43,17 +44,19 @@ func (spanProvider) Complete(context.Context, llm.CompletionRequest) (llm.Messag
 		"end_turn", llm.Usage{InputTokens: 100, OutputTokens: 20, CacheReadTokens: 40}, nil
 }
 
-// captureSpans makes an in-memory exporter the global tracer provider for
-// the test and turns content capture off unless the test turns it on.
+// captureSpans makes an in-memory exporter ARTEX's tracer provider for the
+// test and turns content capture off unless the test turns it on.
 func captureSpans(t *testing.T) *tracetest.InMemoryExporter {
 	t.Helper()
 	t.Setenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT", "")
+	t.Setenv("ARTEX_OTEL_CAPTURE_REASONING", "")
 	exporter := tracetest.NewInMemoryExporter()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
-	prev := otel.GetTracerProvider()
-	otel.SetTracerProvider(tp)
+	// AlwaysSample: an OTEL_TRACES_SAMPLER in the developer's shell must not
+	// drop the spans these tests look for.
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter), sdktrace.WithSampler(sdktrace.AlwaysSample()))
+	restore := telemetry.SetTracerProvider(tp)
 	t.Cleanup(func() {
-		otel.SetTracerProvider(prev)
+		restore()
 		_ = tp.Shutdown(context.Background())
 	})
 	return exporter
@@ -298,5 +301,73 @@ func TestErrorSpanCarriesNoResponseBody(t *testing.T) {
 		if strings.Contains(kv.Value.Emit(), "SECRET-PROMPT") {
 			t.Errorf("attribute %s carries the response body", kv.Key)
 		}
+	}
+}
+
+// reasoningProvider streams a thought before the answer.
+type reasoningProvider struct{ completeProvider }
+
+func (reasoningProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		for _, ev := range []llm.StreamEvent{
+			{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 10}},
+			{Type: llm.SEThinkingDelta, Text: "thought"},
+			{Type: llm.SETextDelta, Text: "hi"},
+			{Type: llm.SEMessageDelta, StopReason: "end_turn", Usage: llm.Usage{OutputTokens: 5}},
+			{Type: llm.SEMessageStop},
+		} {
+			if !yield(ev, nil) {
+				return
+			}
+		}
+	}
+}
+
+// partTypes lists the part types of the span's single output message.
+func partTypes(t *testing.T, s tracetest.SpanStub) []string {
+	t.Helper()
+	msgs := attrsOf(s)["gen_ai.output.messages"].AsSlice()
+	if len(msgs) != 1 {
+		t.Fatalf("got %d output messages, want 1", len(msgs))
+	}
+	var types []string
+	for _, p := range field(msgs[0].AsMap(), "parts").AsSlice() {
+		types = append(types, field(p.AsMap(), "type").AsString())
+	}
+	return types
+}
+
+func TestReasoningNeedsItsOwnOptIn(t *testing.T) {
+	exporter := captureSpans(t)
+	t.Setenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT", "SPAN_ONLY")
+	drain(t, recorderFor(reasoningProvider{}, nil, false).Stream(spanCtx(t), llm.CompletionRequest{}))
+	if got := partTypes(t, onlySpan(t, exporter)); !slices.Equal(got, []string{"text"}) {
+		t.Fatalf("parts = %v without ARTEX_OTEL_CAPTURE_REASONING, want only the text", got)
+	}
+
+	exporter.Reset()
+	t.Setenv("ARTEX_OTEL_CAPTURE_REASONING", "true")
+	drain(t, recorderFor(reasoningProvider{}, nil, false).Stream(spanCtx(t), llm.CompletionRequest{}))
+	if got := partTypes(t, onlySpan(t, exporter)); !slices.Equal(got, []string{"text", "reasoning"}) {
+		t.Fatalf("parts = %v with ARTEX_OTEL_CAPTURE_REASONING=true, want text then reasoning", got)
+	}
+}
+
+// With telemetry off, the span hooks cost nothing: no attributes are built and
+// the reply is not read out of the message, even with content capture set.
+func TestSpanWorkAllocatesNothingWhenTelemetryOff(t *testing.T) {
+	t.Setenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT", "SPAN_ONLY")
+	r := spanRecorder(nil, false)
+	ctx := spanCtx(t)
+	msg := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
+		llm.TextBlock("a"), llm.TextBlock("b"), {Type: llm.BlockThinking, Thinking: "t"},
+	}}
+	usage := llm.Usage{InputTokens: 100, OutputTokens: 20, CacheReadTokens: 40}
+	allocs := testing.AllocsPerRun(100, func() {
+		_, span := r.startSpan(ctx, "exp7-worker-i3", "7", "worker")
+		r.endCompleteSpan(span, msg, "end_turn", usage, nil)
+	})
+	if allocs != 0 {
+		t.Fatalf("span work with telemetry off allocates %v times per call, want 0", allocs)
 	}
 }

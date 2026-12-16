@@ -13,28 +13,27 @@ import (
 	"github.com/Autumn-27/norma/llm"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace/noop"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
 )
 
 // clearOTelEnv unsets every variable Init reads, so a test starts from "not
-// configured" whatever the developer's shell exports, and restores the global
-// provider afterwards so tests do not leak an SDK provider into each other.
+// configured" whatever the developer's shell exports, and turns ARTEX's spans
+// off afterwards so tests do not leak an SDK provider into each other.
 func clearOTelEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
 		"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
 		"OTEL_SDK_DISABLED", "OTEL_SERVICE_NAME", "OTEL_RESOURCE_ATTRIBUTES",
 		"OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT", "OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT",
-		"OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT",
+		"OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT", "ARTEX_OTEL_CAPTURE_REASONING",
+		"OTEL_TRACES_SAMPLER", "OTEL_TRACES_SAMPLER_ARG",
 	} {
 		t.Setenv(k, "")
 	}
-	t.Cleanup(func() {
-		otel.SetTracerProvider(noop.NewTracerProvider())
-		enabled.Store(false)
-	})
+	t.Cleanup(func() { SetTracerProvider(nil) })
 }
 
 // otlpSink is an OTLP/HTTP trace endpoint that keeps every request it receives.
@@ -180,8 +179,10 @@ func TestContentModeFromEnv(t *testing.T) {
 	}
 }
 
-func TestContentAttributeTruncatedByDefaultLimit(t *testing.T) {
-	clearOTelEnv(t)
+// exportedBigAttributeLength exports one span carrying a 20000-character
+// attribute through Init and returns the length the collector received.
+func exportedBigAttributeLength(t *testing.T) int {
+	t.Helper()
 	sink, srv := newOTLPSink(t)
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", srv.URL+"/v1/traces")
 	shutdown, err := Init(context.Background(), "v1.2.3")
@@ -203,13 +204,56 @@ func TestContentAttributeTruncatedByDefaultLimit(t *testing.T) {
 	spans := sink.requests[0].GetResourceSpans()[0].GetScopeSpans()[0].GetSpans()
 	for _, kv := range spans[0].GetAttributes() {
 		if kv.GetKey() == "big" {
-			if n := len(kv.GetValue().GetStringValue()); n != 16384 {
-				t.Fatalf("exported attribute length = %d, want 16384", n)
-			}
-			return
+			return len(kv.GetValue().GetStringValue())
 		}
 	}
 	t.Fatal("attribute \"big\" missing from the exported span")
+	return 0
+}
+
+func TestContentAttributeTruncatedByDefaultLimit(t *testing.T) {
+	clearOTelEnv(t)
+	if n := exportedBigAttributeLength(t); n != 16384 {
+		t.Fatalf("exported attribute length = %d, want 16384", n)
+	}
+}
+
+func TestInvalidLengthLimitKeepsDefaultCap(t *testing.T) {
+	clearOTelEnv(t)
+	t.Setenv("OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT", "16k")
+	if n := exportedBigAttributeLength(t); n != 16384 {
+		t.Fatalf("with an invalid limit the exported attribute length = %d, want the 16384 default", n)
+	}
+}
+
+func TestValidLengthLimitIsHonoured(t *testing.T) {
+	clearOTelEnv(t)
+	t.Setenv("OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT", "100")
+	if n := exportedBigAttributeLength(t); n != 100 {
+		t.Fatalf("exported attribute length = %d, want the configured 100", n)
+	}
+}
+
+// A provider that something else in the process installed as the OTel global
+// must not turn ARTEX's spans on.
+func TestTracerIgnoresGlobalProviderWhenDisabled(t *testing.T) {
+	clearOTelEnv(t)
+	exporter := tracetest.NewInMemoryExporter()
+	global := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(global)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prev)
+		_ = global.Shutdown(context.Background())
+	})
+	if _, err := Init(context.Background(), "v1.2.3"); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	_, span := Tracer().Start(context.Background(), "probe")
+	span.End()
+	if n := len(exporter.GetSpans()); n != 0 {
+		t.Fatalf("telemetry is off, but %d span(s) reached a provider installed by someone else", n)
+	}
 }
 
 func TestProviderName(t *testing.T) {

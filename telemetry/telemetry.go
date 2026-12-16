@@ -12,32 +12,39 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // instrumentationName is the tracer name every ARTEX span is created under.
 const instrumentationName = "github.com/Autumn-27/artex"
 
-// defaultAttributeValueLengthLimit caps attribute values when the operator has
-// not set OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT, so a captured tool output or model
-// reply cannot produce an arbitrarily large span.
+// defaultAttributeValueLengthLimit caps attribute values unless the operator
+// sets a valid OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT, so a captured tool output or
+// model reply cannot produce an arbitrarily large span.
 const defaultAttributeValueLengthLimit = 16384
 
-var enabled atomic.Bool
+// active holds the tracer of the provider ARTEX exports through; nil while
+// export is off. ARTEX never reads or sets the OpenTelemetry global, so a
+// provider installed by anything else in the process cannot turn its spans on.
+var active atomic.Pointer[activeTracer]
+
+type activeTracer struct{ tracer trace.Tracer }
+
+var noopTracer = noop.NewTracerProvider().Tracer(instrumentationName)
 
 // Init configures trace export from the standard OTEL_* environment variables.
-// When no OTLP endpoint is set, or OTEL_SDK_DISABLED is true, it leaves the
-// global no-op provider in place and returns a no-op shutdown. The returned
-// shutdown flushes buffered spans; bound it with a context deadline.
+// When no OTLP endpoint is set, or OTEL_SDK_DISABLED is true, export stays off
+// and it returns a no-op shutdown. The returned shutdown flushes buffered
+// spans; bound it with a context deadline.
 func Init(ctx context.Context, serviceVersion string) (shutdown func(context.Context) error, err error) {
 	noopShutdown := func(context.Context) error { return nil }
 	if !configured() {
-		enabled.Store(false)
+		SetTracerProvider(nil)
 		return noopShutdown, nil
 	}
 
@@ -57,8 +64,10 @@ func Init(ctx context.Context, serviceVersion string) (shutdown func(context.Con
 	if err != nil {
 		return noopShutdown, err
 	}
+	// The SDK reports "no limit" (-1) both when the variables are unset and
+	// when they do not parse, so either way the default cap applies.
 	limits := sdktrace.NewSpanLimits()
-	if os.Getenv("OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT") == "" && os.Getenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT") == "" {
+	if limits.AttributeValueLengthLimit < 0 {
 		limits.AttributeValueLengthLimit = defaultAttributeValueLengthLimit
 	}
 	tp := sdktrace.NewTracerProvider(
@@ -66,8 +75,7 @@ func Init(ctx context.Context, serviceVersion string) (shutdown func(context.Con
 		sdktrace.WithResource(res),
 		sdktrace.WithRawSpanLimits(limits),
 	)
-	otel.SetTracerProvider(tp)
-	enabled.Store(true)
+	SetTracerProvider(tp)
 	return tp.Shutdown, nil
 }
 
@@ -80,12 +88,30 @@ func configured() bool {
 		strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")) != ""
 }
 
-// Enabled reports whether Init configured trace export.
-func Enabled() bool { return enabled.Load() }
+// SetTracerProvider makes tp the provider ARTEX's spans are created with, which
+// turns them on, and returns a function that restores the previous provider.
+// A nil tp turns them off. Init calls it; tests use it to record spans in
+// memory.
+func SetTracerProvider(tp trace.TracerProvider) (restore func()) {
+	var next *activeTracer
+	if tp != nil {
+		next = &activeTracer{tracer: tp.Tracer(instrumentationName)}
+	}
+	prev := active.Swap(next)
+	return func() { active.Store(prev) }
+}
 
-// Tracer returns the tracer ARTEX spans are created with. It follows the
-// global provider, so it is a no-op until Init enables export.
-func Tracer() trace.Tracer { return otel.Tracer(instrumentationName) }
+// Enabled reports whether ARTEX's spans are on.
+func Enabled() bool { return active.Load() != nil }
+
+// Tracer returns the tracer ARTEX's spans are created with: a no-op tracer
+// while export is off.
+func Tracer() trace.Tracer {
+	if a := active.Load(); a != nil {
+		return a.tracer
+	}
+	return noopTracer
+}
 
 // ContentMode says which signals may carry message and tool content.
 type ContentMode int
@@ -108,4 +134,12 @@ func ContentModeFromEnv() ContentMode {
 	default:
 		return ContentNone
 	}
+}
+
+// CaptureReasoning reports whether ARTEX_OTEL_CAPTURE_REASONING is true: model
+// reasoning (thinking) is exported only with this separate opt-in, on top of a
+// content mode that exports the reply. It reads the variable on every call.
+func CaptureReasoning() bool {
+	on, err := strconv.ParseBool(strings.TrimSpace(os.Getenv("ARTEX_OTEL_CAPTURE_REASONING")))
+	return err == nil && on
 }
