@@ -65,7 +65,7 @@ fails when a row drifts from the real file.
 | `server/agent_admin_api.go` | 855 | agent, tool & MCP admin handlers |
 | `server/skills_api.go` | 981 | skills filesystem API + visibility endpoints |
 | `server/profile_model_api.go` | 978 | LLM profile admin + SSRF-safe model URL guard |
-| `agent/tools.go` | 3201 | ToolSet + per-tool builder closures |
+| `agent/tools.go` | 3212 | ToolSet + per-tool builder closures |
 
 **Documented exceptions** (intentionally not split):
 
@@ -74,7 +74,7 @@ fails when a row drifts from the real file.
   receiver state; no self-contained domain cluster inside.
 - `db/exploration.go` (~2845): one cohesive store - the `ExplorationStore`
   method set is a single CRUD interface over one table family.
-- `agent/tools.go` (~3201 post-split): each tool is a self-contained builder
+- `agent/tools.go` (~3212 post-split): each tool is a self-contained builder
   closure over shared `needExploration`/`jsonResult` plumbing; tool "families"
   are 3–6 tiny tools each, so per-family files would fragment rather than
   clarify. Revisit only if one family grows past ~500 lines.
