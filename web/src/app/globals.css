@@ -293,3 +293,18 @@ html {
 :root:not(.dark) .react-flow {
   color-scheme: light;
 }
+
+/*
+ * Arabic (ar-EG): keep the Latin UI font first, then fall back to good system Arabic fonts (no downloads).
+ * Unlayered on purpose: it must beat the `tracking-*` utilities, because any non-zero letter-spacing breaks
+ * the letter joining of Arabic text.
+ */
+:lang(ar) body {
+  font-family:
+    var(--font-sans), "Noto Sans Arabic", "Segoe UI", Tahoma, "Geeza Pro", "SF Arabic", system-ui, sans-serif;
+}
+
+:lang(ar),
+:lang(ar) * {
+  letter-spacing: 0;
+}
