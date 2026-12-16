@@ -2413,7 +2413,7 @@
   "The task is directly inherited by unarchived task #{id}; archive the dependent task first": "Tugas ini secara langsung diwariskan oleh tugas #{id} yang belum diarsipkan; arsipkan tugas turunannya terlebih dahulu",
   "The two new passwords do not match": "Dua kata sandi baru tidak cocok",
   "The two passwords do not match": "Kedua kata sandi tidak cocok",
-  "The username is fixed as {username}. Enter the current password to verify; login tokens issued before the change stay valid until they expire.": "Nama pengguna ditetapkan sebagai {username}. Masukkan kata sandi saat ini untuk verifikasi; token login yang diterbitkan sebelum perubahan tetap valid sampai kedaluwarsa.",
+  "The username is fixed as {username}. Enter the current password to verify. Changing the password signs out other active sessions immediately; this session is refreshed automatically.": "Nama pengguna ditetapkan sebagai {username}. Masukkan kata sandi saat ini untuk verifikasi. Mengganti kata sandi langsung memutuskan sesi aktif lainnya; sesi ini disegarkan secara otomatis.",
   "Theme Mode": "Mode Tema",
   "Theme Preset": "Preset Tema",
   "These task-level rules are prefilled when the template is applied (intercept/allow, effective only for new tasks, never global).": "Aturan tingkat tugas ini diisi terlebih dahulu saat templat diterapkan (intercept/allow, hanya berlaku untuk tugas baru, tidak pernah global).",
