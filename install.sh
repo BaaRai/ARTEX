@@ -57,8 +57,17 @@ normalize_env(){
 # ensure_runner_token fills ARTEX_RUNNER_TOKEN in .env once. The panel and the
 # runner authenticate the internal execution API with it; an empty value makes
 # the panel fail closed, so the token is generated with the rest of the setup.
+# A token that nothing expands is replaced too: Compose hands over as written a
+# value that holds $( and a single-quoted one that holds ${, and the panel and
+# the runner refuse to start with either. A ${VAR} outside single quotes stays:
+# Compose expands it. Neither the old value nor the new one is printed.
 ensure_runner_token(){
   [ -f .env ] || return 0
+  if grep -Eq "^ARTEX_RUNNER_TOKEN=([^#]*[$][(]|'[^']*[$][{])" .env; then
+    set_env ARTEX_RUNNER_TOKEN "$(rand)"
+    warn "ARTEX_RUNNER_TOKEN in .env held an unexpanded command or variable: it was regenerated in .env. A runner deployed elsewhere needs the new value."
+    return 0
+  fi
   grep -q '^ARTEX_RUNNER_TOKEN=[^[:space:]]' .env && return 0
   set_env ARTEX_RUNNER_TOKEN "$(rand)"
   ok "ARTEX_RUNNER_TOKEN generated"
@@ -332,6 +341,11 @@ install_docker(){
 
 # ── 2) Local build & run ──────────────────────────────
 install_local(){
+  # The binary refuses to start (fail-closed isolation self-test) unless it can run
+  # agent processes as the unprivileged executor, which needs Linux and root.
+  if [ "$(id -u)" != "0" ]; then
+    warn "not running as root: ./artex will stop at start-up with 'agent isolation self-test failed'; rerun with sudo (see INSTALL.md, Troubleshooting)"
+  fi
   echo "Database setup:"
   echo "  1) Connect to an existing PostgreSQL"
   echo "  2) Start a PostgreSQL with Docker (requires docker)"
