@@ -46,16 +46,29 @@ const FINDING_STATUSES: FindingStatus[] = [
   "risk_accepted",
 ];
 
-function Row({
-  f,
-  contextTaskId,
-  onStatus,
-}: {
-  f: Finding;
-  contextTaskId: string;
-  onStatus: (f: Finding, next: FindingStatus) => void;
-}) {
+const STATUS_KEY = ["taskFindingStatus"] as const;
+type StatusChange = { task: string; finding: Finding; next: FindingStatus };
+
+function Row({ f, contextTaskId }: { f: Finding; contextTaskId: string }) {
+  const queryClient = useQueryClient();
   const [open, setOpen] = React.useState(false);
+  const setStatus = useMutation({
+    mutationKey: STATUS_KEY,
+    scope: { id: `finding-status:${f.finding_id}` },
+    mutationFn: ({ finding, next }: StatusChange) => api.setFindingStatus(finding.finding_id as string, next),
+    onSuccess: async (_, { task, finding, next }) => {
+      await writeQueryData<Finding[]>(queryClient, queryKeys.findings(task), (cur) =>
+        cur?.map((x) => (x.id === finding.id ? { ...x, status: next } : x)),
+      );
+      toast.success(t('Marked as "{status}"', { status: statusMeta("finding", next).label }));
+    },
+    onError: (e) => toast.error(t("Update failed: {error}", { error: e.message })),
+    onSettled: (_data, _error, { task }) => void refreshQueries(queryClient, { queryKey: queryKeys.findings(task) }),
+  });
+  const onStatus = (next: FindingStatus) => {
+    if (f.inherited || !f.finding_id || next === f.status) return;
+    setStatus.mutate({ task: contextTaskId, finding: f, next });
+  };
   return (
     <div className="border-b last:border-b-0">
       <div className="flex w-full items-center gap-3 px-4 py-3 text-sm hover:bg-accent/40">
@@ -96,7 +109,7 @@ function Row({
           </div>
         )}
         {f.finding_id && !f.inherited ? (
-          <Select value={f.status} onValueChange={(v) => onStatus(f, v as FindingStatus)}>
+          <Select value={f.status} onValueChange={(v) => onStatus(v as FindingStatus)}>
             <SelectTrigger size="sm" className="h-7 w-28 shrink-0 border-none px-1 shadow-none focus-visible:ring-0">
               <StatusBadge domain="finding" value={f.status} dot />
             </SelectTrigger>
@@ -143,11 +156,7 @@ function Row({
   );
 }
 
-const STATUS_KEY = ["taskFindingStatus"] as const;
-type StatusChange = { task: string; finding: Finding; next: FindingStatus };
-
 export function FindingsTab({ taskId }: { taskId: string }) {
-  const queryClient = useQueryClient();
   const pendingStatus = usePendingVariables<StatusChange>(STATUS_KEY);
   const findingsQuery = useQuery({
     queryKey: queryKeys.findings(taskId),
@@ -165,24 +174,6 @@ export function FindingsTab({ taskId }: { taskId: string }) {
     "time",
     "desc",
   );
-
-  const setStatus = useMutation({
-    mutationKey: STATUS_KEY,
-    scope: { id: "finding-status" },
-    mutationFn: ({ finding, next }: StatusChange) => api.setFindingStatus(finding.finding_id as string, next),
-    onSuccess: async (_, { task, finding, next }) => {
-      await writeQueryData<Finding[]>(queryClient, queryKeys.findings(task), (cur) =>
-        cur?.map((x) => (x.id === finding.id ? { ...x, status: next } : x)),
-      );
-      toast.success(t('Marked as "{status}"', { status: statusMeta("finding", next).label }));
-    },
-    onError: (e) => toast.error(t("Update failed: {error}", { error: e.message })),
-    onSettled: (_data, _error, { task }) => void refreshQueries(queryClient, { queryKey: queryKeys.findings(task) }),
-  });
-  const onStatus = (finding: Finding, next: FindingStatus) => {
-    if (finding.inherited || !finding.finding_id || next === finding.status) return;
-    setStatus.mutate({ task: taskId, finding, next });
-  };
 
   const items = findings
     .filter((f) => f.task_id === taskId || f.inherited)
@@ -226,7 +217,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
           </div>
         )}
         {items.map((f) => (
-          <Row key={f.id} f={f} contextTaskId={taskId} onStatus={onStatus} />
+          <Row key={f.id} f={f} contextTaskId={taskId} />
         ))}
         {findingsQuery.isPending && (
           <p className="px-4 py-8 text-center text-sm text-muted-foreground">{t("Loading…")}</p>

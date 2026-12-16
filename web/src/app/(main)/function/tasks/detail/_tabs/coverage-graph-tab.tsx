@@ -488,21 +488,25 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
     [data, expanded],
   );
 
-  // Structure signature: rebuild the graph and re-run layout only when the visible node/edge set changes, to avoid needless jitter.
+  const graphData = React.useMemo(
+    () => ({
+      nodes: toG6Nodes(renderNodes),
+      edges: renderEdges.map((e) => ({ source: e.src, target: e.dst })),
+    }),
+    [renderNodes, renderEdges],
+  );
+  // Signature of everything the graph draws: re-run layout only when it changes, to avoid needless jitter.
   const sig = React.useMemo(
     () =>
-      `${renderNodes
-        .map((n) => `${n.key}:${n.fold ? "f" : `${n.node.tested ? "t" : "u"}${n.node.in_scope ? "i" : "o"}`}`)
+      [...graphData.nodes, ...graphData.edges]
+        .map((item) => JSON.stringify(item))
         .sort()
-        .join(",")}|${renderEdges.length}`,
-    [renderNodes, renderEdges],
+        .join(),
+    [graphData],
   );
 
   // Maintain gDataRef + renderMapRef (read by events and graph data application).
-  gDataRef.current = {
-    nodes: toG6Nodes(renderNodes),
-    edges: renderEdges.map((e) => ({ source: e.src, target: e.dst })),
-  };
+  gDataRef.current = graphData;
   const rmap = new Map<string, RenderNode>();
   for (const rn of renderNodes) rmap.set(rn.key, rn);
   renderMapRef.current = rmap;
