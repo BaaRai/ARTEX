@@ -415,6 +415,7 @@ func (s *Surface) applyManifest(root *xmlNode) {
 	app.VersionName = attrString(root, "versionName")
 	s.applyManifestFacts(root)
 	perms := map[string]struct{}{}
+	metaBudget := newMetaDataBudget()
 	for _, kid := range root.Kids {
 		switch strings.ToLower(kid.Tag) {
 		case "uses-sdk":
@@ -425,7 +426,7 @@ func (s *Surface) applyManifest(root *xmlNode) {
 				perms[name] = struct{}{}
 			}
 		case "application":
-			s.applyApplication(kid)
+			s.applyApplication(kid, metaBudget)
 		}
 	}
 	for name := range perms {
@@ -433,7 +434,7 @@ func (s *Surface) applyManifest(root *xmlNode) {
 	}
 }
 
-func (s *Surface) applyApplication(appNode *xmlNode) {
+func (s *Surface) applyApplication(appNode *xmlNode, metaBudget *metaDataBudget) {
 	app := &s.App
 	app.Label = attrString(appNode, "label")
 	app.Debuggable = attrBool(appNode, "debuggable")
@@ -441,7 +442,6 @@ func (s *Surface) applyApplication(appNode *xmlNode) {
 	app.UsesCleartext = attrBool(appNode, "usesCleartextTraffic")
 	app.TestOnly = attrBool(appNode, "testOnly")
 	app.NetworkSecurityRef = attrString(appNode, "networkSecurityConfig")
-	metaBudget := newMetaDataBudget()
 	s.applyApplicationFacts(appNode, metaBudget)
 	var budget componentBudget
 	for _, kid := range appNode.Kids {
