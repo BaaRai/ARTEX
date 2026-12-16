@@ -48,6 +48,16 @@ func factString(v string) string {
 // factAttr is attrString bounded by factString.
 func factAttr(n *xmlNode, name string) string { return factString(attrString(n, name)) }
 
+// factPresent is attrPresent bounded by factString.
+func factPresent(n *xmlNode, name string) *string {
+	v := attrPresent(n, name)
+	if v == nil {
+		return nil
+	}
+	cut := factString(*v)
+	return &cut
+}
+
 // componentBudget counts the per-component entries kept so far for one package.
 type componentBudget struct {
 	pathSpecs int
@@ -177,7 +187,7 @@ func (s *Surface) applyManifestFacts(root *xmlNode) {
 // the base extraction leaves out.
 func (s *Surface) applyApplicationFacts(appNode *xmlNode) {
 	app := &s.App
-	app.TaskAffinity = attrPresent(appNode, "taskAffinity")
+	app.TaskAffinity = factPresent(appNode, "taskAffinity")
 	app.FullBackupContent = factAttr(appNode, "fullBackupContent")
 	app.DataExtractionRules = factAttr(appNode, "dataExtractionRules")
 	app.FullBackupOnly = attrBool(appNode, "fullBackupOnly")
@@ -205,10 +215,7 @@ func (s *Surface) noteTruncated(list string) {
 // cap or the cap shared by all components; in the second case the result is
 // true, and the caller records "component_facts" as truncated.
 func applyComponentFacts(c *Component, kind string, node *xmlNode, budget *componentBudget) (shared bool) {
-	if v := attrPresent(node, "taskAffinity"); v != nil {
-		cut := factString(*v)
-		c.TaskAffinity = &cut
-	}
+	c.TaskAffinity = factPresent(node, "taskAffinity")
 	c.LaunchMode = factString(launchModeName(attrString(node, "launchMode")))
 	keepSpec := func(have int) bool {
 		switch {

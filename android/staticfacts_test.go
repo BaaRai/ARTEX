@@ -533,7 +533,10 @@ func TestStaticFactsBoundCopiedStrings(t *testing.T) {
 				{name: "name", kind: axmlString, sval: long},
 				{name: "protectionLevel", kind: axmlString, sval: long},
 			}},
-			{tag: "application", attrs: []axmlAttr{{name: "backupAgent", kind: axmlString, sval: long}}, kids: []*axmlElem{
+			{tag: "application", attrs: []axmlAttr{
+				{name: "backupAgent", kind: axmlString, sval: long},
+				{name: "taskAffinity", kind: axmlString, sval: long},
+			}, kids: []*axmlElem{
 				provider,
 				{tag: "meta-data", attrs: []axmlAttr{
 					{name: "name", kind: axmlString, sval: "com.example.endpoint." + long},
@@ -560,6 +563,13 @@ func TestStaticFactsBoundCopiedStrings(t *testing.T) {
 	}
 	check("shared_user_id", s.App.SharedUserID)
 	check("backup_agent", s.App.BackupAgent)
+	if s.App.TaskAffinity == nil {
+		t.Fatal("application task affinity missing")
+	}
+	check("application task affinity", *s.App.TaskAffinity)
+	if *s.App.TaskAffinity != strings.Repeat("a", maxFactStringLen)+"..." {
+		t.Errorf("the cut application task affinity does not end in the cut marker: %d bytes", len(*s.App.TaskAffinity))
+	}
 	if len(s.CustomPerms) != 1 || len(s.ProviderPaths) != 1 || len(s.BackupRules) != 1 || len(s.MetaData) != 1 {
 		t.Fatalf("facts = %d permissions, %d paths files, %d rules files, %d meta-data",
 			len(s.CustomPerms), len(s.ProviderPaths), len(s.BackupRules), len(s.MetaData))
@@ -1058,6 +1068,24 @@ func TestSplitAPKAttributes(t *testing.T) {
 	}
 	if s.Splits == nil || s.Splits.Split != "" || !isTrue(s.Splits.SplitRequired) {
 		t.Errorf("splits of a base that requires splits = %+v", s.Splits)
+	}
+}
+
+// The names of a signer certificate come from the package too.
+func TestSigningBoundsCertificateNames(t *testing.T) {
+	cert := testCertificate(t, pkix.Name{CommonName: strings.Repeat("n", 3000)})
+	plain := zipBytes(t, map[string][]byte{"AndroidManifest.xml": []byte(minimalManifest)})
+	s, err := ParseAPK(writeAPK(t, withSigningBlock(t, plain, sigBlockEntry{apkSigSchemeV2, testSchemeValue(cert)})))
+	if err != nil {
+		t.Fatalf("ParseAPK: %v", err)
+	}
+	if s.Signing == nil || len(s.Signing.Certificates) != 1 {
+		t.Fatalf("signing = %+v", s.Signing)
+	}
+	c := s.Signing.Certificates[0]
+	limit := maxFactStringLen + len("...")
+	if c.Unparsed || len(c.Subject) != limit || len(c.Issuer) != limit || !strings.HasSuffix(c.Subject, "...") {
+		t.Errorf("certificate names are not cut: unparsed = %v, subject %d bytes, issuer %d bytes", c.Unparsed, len(c.Subject), len(c.Issuer))
 	}
 }
 

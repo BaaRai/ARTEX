@@ -131,8 +131,8 @@ func inspectSigning(apkPath string, files map[string]*zip.File) *SigningInfo {
 		if err != nil {
 			entry.Unparsed = true
 		} else {
-			entry.Subject = cert.Subject.String()
-			entry.Issuer = cert.Issuer.String()
+			entry.Subject = factString(cert.Subject.String())
+			entry.Issuer = factString(cert.Issuer.String())
 			entry.NotBefore = cert.NotBefore.UTC().Format(time.RFC3339)
 			entry.NotAfter = cert.NotAfter.UTC().Format(time.RFC3339)
 			entry.Debug = strings.EqualFold(strings.TrimSpace(cert.Subject.CommonName), "Android Debug")
