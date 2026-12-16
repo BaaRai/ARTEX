@@ -394,3 +394,49 @@ func TestRetestRecordsEquivalentNegativeControl(t *testing.T) {
 		t.Fatalf("negative control missing from stored evidence: %q", rows[0].Evidence)
 	}
 }
+
+// A retest conversation runs on behalf of the finding's task: the task context
+// is bound so the judge policy resolver and approval tagging see the
+// engagement (a retest must not be judged against another engagement's policy,
+// nor fall back to a global one by missing its task identity).
+func TestRetestConversationBindsSourceTask(t *testing.T) {
+	s, _ := newRetestServer(t)
+	tk, err := s.m.CreateTaskWithOptions("retest task binding", "goal", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskNum, _ := strconv.ParseInt(tk.ID, 10, 64)
+	fid2, err := s.m.pg.AddFinding(taskNum, 0, "retest-taskctx", "task-bound retest", "high", "summary", "original proof", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.m.pg.Exec(`DELETE FROM conversations WHERE id IN (SELECT conversation_id FROM finding_retests WHERE finding_id=$1)`, fid2)
+		_, _ = s.m.pg.DeleteFinding(fid2)
+		_, _ = s.m.pg.Exec(`DELETE FROM tasks WHERE id=$1`, taskNum)
+		_, _ = s.m.pg.Exec(`DELETE FROM explorations WHERE id=$1`, tk.ExpID)
+	})
+
+	var seenTask string
+	var calls atomic.Int32
+	setRetestProvider(s, retestProvider{complete: func(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		if calls.Add(1) == 1 {
+			seenTask = intercept.TaskIDFromContext(ctx)
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{
+				Type:  llm.BlockToolUse,
+				ID:    "rec-1",
+				Name:  "record_finding_retest_result",
+				Input: json.RawMessage(`{"verdict":"inconclusive","summary":"no operator test account","evidence":"checked the original evidence; login state unavailable"}`),
+			}}}, "tool_use", llm.Usage{}, nil
+		}
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("done")}}, "end_turn", llm.Usage{}, nil
+	}})
+	w := retestRequest(s.startFindingRetest, "POST", fid2, `{"notes":"verify only"}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	waitRetestIdle(t, s)
+	if seenTask != tk.ID {
+		t.Fatalf("retest conversation task = %q, want %q", seenTask, tk.ID)
+	}
+}

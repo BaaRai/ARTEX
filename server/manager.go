@@ -69,20 +69,23 @@ type Task struct {
 	CompanyIDs        []int64 `json:"company_ids,omitempty"`
 	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
-	TimeoutSeconds       int                    `json:"timeout_seconds"`
-	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
-	PlanQuietMode        bool                   `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
-	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
-	TaskMode             string                 `json:"task_mode"`              // "goal" (default) or "coverage" (Active-SLAM frontier)
-	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
-	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
-	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
-	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
-	Store                *pgdb.ExplorationStore `json:"-"`
-	Guard                *guard.Guard           `json:"-"`
-	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
-	notify               chan struct{}
-	lifecycleMu          sync.RWMutex
+	TimeoutSeconds       int      `json:"timeout_seconds"`
+	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
+	PlanQuietMode        bool     `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
+	CoverageEnabled      bool     `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
+	TaskMode             string   `json:"task_mode"`              // "goal" (default) or "coverage" (Active-SLAM frontier)
+	CoverageProfile      string   `json:"coverage_profile,omitempty"`
+	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
+	FirstRunAt           int64    `json:"first_run_at,omitempty"`
+	DeadlineAt           int64    `json:"deadline_at,omitempty"`
+	// JudgePolicy is the per-task intercept-judge operator policy; empty = no
+	// policy binds the task's judge calls. Mirrors tasks.judge_policy.
+	JudgePolicy string
+	Store       *pgdb.ExplorationStore `json:"-"`
+	Guard       *guard.Guard           `json:"-"`
+	TargetGuard *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
+	notify      chan struct{}
+	lifecycleMu sync.RWMutex
 	// Protected by Server.concMu until a local pause finishes cleanup and persistence.
 	localPauseIncomplete bool
 	llmMu                sync.RWMutex
@@ -1253,7 +1256,8 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		CoverageProfile:     pt.CoverageProfile,
 		CoverageRiskClasses: append([]string(nil), pt.CoverageRiskClasses...),
 		FirstRunAt:          unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
-		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
+		JudgePolicy: pt.JudgePolicy,
+		Store:       store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,
 	}
 	t.targetGate.Store(pt.TargetGate)
@@ -1341,6 +1345,9 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	// Live switch (#86): runRound reads the flag per round, so the next
 	// planning round (edge or heartbeat) already respects the new value.
 	task.PlanQuietMode = updated.PlanQuietMode
+	// The judge policy resolver reads tasks.judge_policy fresh from the db per
+	// verdict; this mirror keeps the task API response current after a patch.
+	task.JudgePolicy = updated.JudgePolicy
 	// Turbo: the committed flag is what a decision is checked against, so a
 	// switch off holds from the commit above even before this store.
 	task.turbo.Store(updated.Turbo)

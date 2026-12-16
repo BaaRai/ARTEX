@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -63,6 +64,55 @@ func (s *Server) wireInterceptReviewer() {
 		text, err := streamCollectText(ctx, prov, system, user, closedJudgeMaxTokens)
 		return text, profileID, err
 	})
+	// Engagement scoping: a task-bound call is judged against its own task's
+	// operator policy (tasks.judge_policy), never the global prompt — one
+	// engagement's whitelist must not deny another engagement's calls. The
+	// policy is read fresh per verdict, like judgeConfig itself, so an
+	// engagement switch takes effect on the next call; a deleted or unknown
+	// task never binds a policy (unscoped fallback). A failed read is an
+	// error, never the unscoped fallback: that would let the global prompt
+	// bind a task-bound call, the leak this scoping exists to prevent.
+	s.m.interceptor.SetPolicyResolver(func(ctx context.Context) (string, bool, error) {
+		id := intercept.TaskIDFromContext(ctx)
+		if id == "" {
+			return "", false, nil
+		}
+		taskID, err := strconv.ParseInt(id, 10, 64)
+		if err != nil || taskID <= 0 {
+			return "", false, nil
+		}
+		policy, found, err := s.m.PG().TaskJudgePolicy(taskID)
+		if err != nil {
+			return "", false, err
+		}
+		if !found {
+			return "", false, nil
+		}
+		return policy, true, nil
+	})
+	s.warnGlobalJudgePromptUnscoped()
+}
+
+// warnGlobalJudgePromptUnscoped logs once at startup when a custom global judge
+// prompt is saved while unfinished tasks have no judge_policy of their own.
+// Since migration 0040 the global prompt no longer binds task-bound calls, so
+// those tasks run with no operator policy until one is set on the task.
+func (s *Server) warnGlobalJudgePromptUnscoped() {
+	cfg := s.m.interceptor.GetJudgeConfig()
+	if !cfg.Enabled || cfg.Prompt == intercept.DefaultJudgePrompt {
+		return
+	}
+	n, err := s.m.PG().CountUnfinishedTasksWithoutJudgePolicy()
+	if err != nil {
+		log.Printf("[intercept] judge policy scoping check failed: %v", err)
+		return
+	}
+	if n == 0 {
+		return
+	}
+	log.Printf("[intercept] WARNING: a custom global judge prompt is saved, but it no longer binds task-bound calls. "+
+		"%d unfinished task(s) have no judge_policy and are judged with no operator policy. "+
+		"Set each task's policy with PATCH /api/tasks/{id} {\"judge_policy\": ...}.", n)
 }
 
 // closedJudgeMaxTokens bounds the closed-question reply: eight short answers

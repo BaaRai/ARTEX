@@ -571,6 +571,13 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			if !started {
 				return
 			}
+			// The retest acts on behalf of the finding's task: bind the task
+			// context so the judge policy resolver and approval-record tagging
+			// see the engagement. The target-gate scope below stays
+			// conversation-scoped; this carries task identity only.
+			if f, err := s.m.pg.GetFinding(r.FindingID); err == nil && f != nil && f.TaskID != nil {
+				ctx = intercept.WithTaskContext(ctx, strconv.FormatInt(*f.TaskID, 10), "retester", nil)
+			}
 			sandboxCtx, cleanup, err := s.retestSandboxContext(ctx, r)
 			if err != nil {
 				finishReason = err.Error()

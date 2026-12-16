@@ -8,11 +8,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 const (
-	maxTaskNameRunes           = 200
-	maxTaskMetadataRequestSize = 16 << 10
+	maxTaskNameRunes = 200
+	// judge_policy allows intercept.PolicyRuneLimit runes; a rune is up to 4
+	// UTF-8 bytes and JSON escaping can grow a policy further, so the body
+	// limit leaves room for the largest valid policy plus the other fields.
+	maxTaskMetadataRequestSize = 64 << 10
 )
 
 // updateTaskMetadata changes list-only task metadata. It intentionally does not
@@ -30,6 +34,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		PlanQuietMode *bool   `json:"plan_quiet_mode"`
 		TargetGate    *bool   `json:"target_gate"`
 		Turbo         *bool   `json:"turbo"`
+		JudgePolicy   *string `json:"judge_policy"`
 	}
 	if err := decode(w, r, &request); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -40,8 +45,8 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if request.Name == nil && request.Pinned == nil && request.PlanQuietMode == nil && request.TargetGate == nil && request.Turbo == nil {
-		writeErr(w, http.StatusBadRequest, "at least one of name, pinned, plan_quiet_mode, target_gate or turbo must be provided")
+	if request.Name == nil && request.Pinned == nil && request.PlanQuietMode == nil && request.TargetGate == nil && request.Turbo == nil && request.JudgePolicy == nil {
+		writeErr(w, http.StatusBadRequest, "at least one of name, pinned, plan_quiet_mode, target_gate, turbo or judge_policy must be provided")
 		return
 	}
 	if request.Name != nil {
@@ -56,7 +61,15 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		request.Name = &name
 	}
-	patch := db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate, Turbo: request.Turbo}
+	if request.JudgePolicy != nil {
+		policy := strings.TrimSpace(*request.JudgePolicy)
+		if utf8.RuneCountInString(policy) > intercept.PolicyRuneLimit {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("judge_policy must be at most %d characters", intercept.PolicyRuneLimit))
+			return
+		}
+		request.JudgePolicy = &policy
+	}
+	patch := db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate, Turbo: request.Turbo, JudgePolicy: request.JudgePolicy}
 	if patch.TargetGate != nil || patch.Turbo != nil {
 		patch.ChangedBy = s.approver(r)
 		patch.ClientIP = clientIP(r, s.trustedProxies)

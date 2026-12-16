@@ -2007,9 +2007,14 @@ type createTaskReq struct {
 	Turbo                *bool    `json:"turbo,omitempty"`             // Turbo mode: approval requests of the task are accepted automatically and recorded as decided by turbo; omitted/null/true = on, false = off. It does not change target_gate, block rules or sandbox egress.
 	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // issue one seed intent at creation (content = description + goal) so a worker can start right away without waiting for the first planner round; omitted/null = default off, the standard plan-then-execute flow. Pass true explicitly to enable (for CTF tasks often solved in one work, this skips the pre-start planner round).
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // asset coverage feature; omitted/null = default on (true). false = disables coverage calculation/display/auto-accumulated scope + hides add_task_scope/list_untested_assets. company links are unaffected.
-	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default) or "coverage" (Active-SLAM frontier mode)
-	CoverageProfile      string   `json:"coverage_profile,omitempty"`  // built-in profile: web_api, auth_access, recon_surface
-	CoverageRiskClasses  []string `json:"coverage_risk_classes,omitempty"`
+	// JudgePolicy is the per-task intercept-judge operator policy: when set,
+	// the closed-mode judge adjudicates this task's tool calls against this
+	// text only (a whitelist that does not cover an action denies it). Empty
+	// = no policy binds the task's judge calls. At most 8000 runes.
+	JudgePolicy         string   `json:"judge_policy,omitempty"`
+	TaskMode            string   `json:"task_mode,omitempty"`        // "goal" (default) or "coverage" (Active-SLAM frontier mode)
+	CoverageProfile     string   `json:"coverage_profile,omitempty"` // built-in profile: web_api, auth_access, recon_surface
+	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	// Credentials: test accounts declared at creation (#3). An empty password means
@@ -2077,6 +2082,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
 		return
 	}
+	req.JudgePolicy = strings.TrimSpace(req.JudgePolicy)
+	if utf8.RuneCountInString(req.JudgePolicy) > intercept.PolicyRuneLimit {
+		writeErr(w, 400, fmt.Sprintf("judge_policy must be at most %d characters", intercept.PolicyRuneLimit))
+		return
+	}
 	if err := s.checkSandboxReady(r.Context()); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -2094,6 +2104,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
+		JudgePolicy: req.JudgePolicy,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
