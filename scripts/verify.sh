@@ -201,7 +201,8 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
       wordlists/fetch-seclists.sh \
       reset-password.sh scripts/extract-changelog-section.sh \
       scripts/test-extract-changelog-section.sh .github/scripts/bot.sh \
-      scripts/test-bot-context.sh scripts/test-docker-sock.sh scripts/test-verify.sh \
+      scripts/test-bot-context.sh scripts/test-bot-mention.sh \
+      scripts/test-docker-sock.sh scripts/test-verify.sh \
       scripts/test-build-packaging.sh scripts/test-runner-token.sh
   else
     printf 'note: shellcheck is not installed; skipping the shellcheck step\n'
@@ -211,6 +212,7 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   run_step "submission review tests" python3 -m unittest discover -s scripts/submission_review -p 'test_*.py' -v
   run_step "changelog section tests" bash scripts/test-extract-changelog-section.sh
   run_step "bot context tests" bash scripts/test-bot-context.sh
+  run_step "bot mention tests" bash scripts/test-bot-mention.sh
   run_step "docker socket tests" bash scripts/test-docker-sock.sh
   run_step "runner token tests" bash scripts/test-runner-token.sh
   run_step "build packaging tests" bash scripts/test-build-packaging.sh
