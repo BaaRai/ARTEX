@@ -4,7 +4,25 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- **Optional world model sidecar (`artex-jepa`).** A new control-plane sidecar holds a small predictive model of a task's HTTP exchanges. The panel sends it secret-free structural descriptions of what its recording proxy captured for a task (no URL, header value, cookie, token, password or body text) and gets scores back. `ARTEX_JEPA_MODE` is `off` by default, so nothing changes; `shadow` compares the predictions with what happened and stores the calibration per task without acting on it; `active` also turns verified surprises into advisory hint nodes, which `prove_goal` refuses as evidence, and can hold a `WebFetch` call back once, which the worker can repeat to send. The model never names a host, widens scope or approves a rule, and a call is fail-open (25 ms deadline, a circuit breaker after the first failure). `ARTEX_JEPA_RECORD=true` keeps the transition archive the trainer reads, in every mode. The model starts untrained. `Dockerfile.jepa` and the `docker-compose.jepa.yml` overlay run it on an internal network only the panel joins, on a bridge isolated like a task's (Docker Engine 28 or later), with no host port and no egress, and a one-off `jepa-train` job with no network; the Helm chart adds it with `jepa.enabled`, behind a NetworkPolicy that admits only the panel. Checkpoints are safetensors files and nothing is ever unpickled, so weights from someone else cannot run code. A published checkpoint can be downloaded by a separate one-off command (`jepa-fetch` in Compose, `jepa.weights` in Helm, as a Job whose own NetworkPolicy opens TCP 443 on public addresses only): HTTPS only, at most 512 MiB, installed only once its SHA-256 matches, while the service itself keeps no egress. Releases publish the image as `ghcr.io/baarai/artex-jepa`, built from a hash-pinned lock with the CPU build of PyTorch, and `ARTEX_JEPA_IMAGE` makes the overlay pull it instead of building it. Status is read from `GET /api/jepa/status` and `GET /api/tasks/{id}/jepa`; migration `0039_jepa_world_model.sql` adds two per-task tables. See [docs/jepa.md](docs/jepa.md).
+
 ### Security
+
+- **The panel and `artex-runner` refuse to start with a runner token that nothing expanded.** The README and the installation video script showed `ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32)` as a line of `.env`. Compose runs no command it finds in that file, so those 23 characters became the token, the same on every installation that copied the line, and that token is all that authenticates the runner's execution API. Both now refuse to start with a token that holds `$(` or `${` (the panel whatever `ARTEX_SANDBOX` says), and they name the variable without printing its value. The documentation runs the command in a shell and pastes what it prints. An installation that copied the line does not start until `ARTEX_RUNNER_TOKEN` is replaced, and `./update.sh` and `./install.sh` now do it: they replace in `.env` a token that Compose would hand over as written (any `$(`, and `${` between single quotes) with a generated one, and say so in one line that prints neither value. A runner deployed apart from that `.env` needs the new token too. By hand, paste the output of `openssl rand -hex 32`.
+
+### Fixed
+
+- **Seed intents get a 10-minute budget floor, capped at half the worker run timeout and at the task budget (#1497).** `SeedIntentBudget` was 20% of the task or worker run budget and fell back to 180 s when nothing was configured, so the default `run_seconds=1200` capped a seed intent at 240 s and `run_seconds=0` gave it 180 s; on a slow local model one streamed completion can take longer than that, so a normal seed run was killed by its own cap. The cap now stays at 20% of the task or run budget but never drops below `SeedIntentBudgetFloor` (10 min), never exceeds half of the worker's run timeout, so a short run is not all seed, and is clamped to the task budget when one is set. A task deadline still clamps the run at execution time.
+
+- **A sandbox runner transport timeout stays a runner outage and keeps the `sandbox_unavailable` pause cause (#1497).** A wrapped `context.DeadlineExceeded` from the sandbox runner while the task context is alive is a transport timeout, not the task's deadline: the task pauses with `sandbox_unavailable` and the sandbox log now names it a runner transport timeout instead of a generic runner outage. An expired run deadline returns the context error and does not pause the task.
+
+## [0.7.2] - 2026-12-14
+
+### Security
+
+- **Android application URIs no longer trigger false network target approvals, and configured ADB endpoints use a worker-only platform exemption (#1475).** `content://`, `package:`, custom dot-less deep-link schemes without a port (`myapp://callback`), and non-network `intent://` URIs are skipped by target extraction, while real network hosts (`http`/`https`, standard network schemes, explicit `host:port`, IP literals, and `intent://` carrying `http(s)` or `S.browser_fallback_url`) remain fail-closed. Configured `ARTEX_ADB_ENDPOINTS` (`host:port`, rejecting metadata/link-local/multicast/bare hosts) are exempted strictly in worker command checks alongside the task egress proxy (never for direct panel dials, never written to `task_scope`, and block rules still win first).
 
 - **Loading a target-supplied object, or installing from the target, asks the operator** (#767). Four built-in ask rules, priority 70, time out to deny. They match the `command` value of a tool call, so a note that merely contains the words does not match, and they do not read a script file. Unsafe deserialization covers `pickle` (including `import pickle`, `pickle.load` / `loads`, `Unpickler`, `python -m pickle`), `joblib` / `dill` / `cloudpickle` `.load` / `.loads`, `shelve.open`, `dbm.open`, `marshal.loads`, `torch.load`, `yaml.unsafe_load` / `full_load`, `yaml.load` with an `Unsafe` or `Full` loader, `allow_pickle=True` and `read_pickle`. `yaml.load` with no loader or with `SafeLoader` stays allowed. Python startup covers `sitecustomize`, `usercustomize`, `PYTHONPATH=` and `site.addsitedir(`. Install covers `pip install` of a local path, a `git+` URL, or `--index-url` / `--extra-index-url` / `--find-links` / `-i`, `npm ci`, and `npm install --registry`. `-I` (`--ignore-installed`) does not count as `-i`. A command helper covers `credential_process`, `ProxyCommand`, `KUBECONFIG=`, `kubectl --kubeconfig`, and `git config` of an `alias.`. Piping a script into a shell stays the existing ask rule and is not duplicated. A fresh database and one that already ran v1–v6 both gain the rules (`intercept_default_rules_v7`); a row the operator already created under the same name is left in place. Still open: a loader renamed after import (`p.loads`), `yaml.load` whose `Loader` is a name other than `Unsafe` or `Full`, `pip install` of a path that contains no `/`, `.` or `git+`, `npm install` with no `--registry`, and code that lives only in a file the command names.
 
@@ -162,6 +180,14 @@ All notable changes to this project are documented in this file. The format is b
 ### Removed
 
 - **The experimental `php2shell` research skill is removed.** It was export-ignored and never part of the release archives, and its vendored exploit PoCs were not shipped in the Docker image, so the skill was not usable there. The three PoC files are exploit code: they triggered Windows Defender and repeated reports that the repository is a trojan on every checkout, while the skill's analysis stays in the git history and the upstream PoC remains available at `ikow/php2shell-poc` for a lab.
+
+### Dependencies
+
+- **Runtime and dependency updates.** Bumped `BaaRai/Norma` to `v0.4.14` (#1457), `projectdiscovery/dnsx` to `v1.3.1` (#1176), `mvdan.cc/sh/v3` to `v3.15.0` (#1179), `modernc.org/sqlite` to `v1.64.0` (#1178), `go-mitmproxy` to `v1.9.5` (#1159), `golang.org/x/net` to `v0.64.0` (#1257), Go toolchain to `1.26.12` (#1430), AWS SDK v2 (`transfermanager`, #1267), `puppeteer-core` 26 (#1207), `bbot` 3.1.0 (#1208), and GitHub Actions.
+
+### Contributors
+
+Thanks to @00xcyd, @AdrianSantamariaR, @Aether-0, @AetherAi4, @Alavi1412, @aloneangel45, @Amirhosseing, @amshivang, @askmorse, @Beehtrix, @BrianCMaloney, @c4nc, @ccuuy, @ch4xer, @chaitanya0305, @chronoloq, @Coff0xc, @divya0795, @Dukotah, @ege-arhan, @eljouan, @extimsu, @Farhan-25, @fiestorra, @firebitsbr, @Firpo7, @GabrielMorais99, @garrettsutula, @GeneralTony007, @ghozzza, @Givemeboga, @goul4rt, @guofeng201507, @hakarrr, @HalxDocs, @Haniubub, @Henglie, @Hop89, @IamLugus, @IhateStomachProblems, @jamesKhor, @jedrzejsieracki, @johnnsonxx, @kalt2212, @Karamazov06, @kernelstub, @kezyandrew, @kobadaidesu, @leninworld, @LoniKarmon, @lukavtz, @lulzkiller666, @MajestyChibuikem, @MEsfits, @MirzaHasnat, @NeuraMax, @NeuronAddict, @nh4ttruong, @nirlep1204, @njagan04, @oliemansm, @P0LESTAR, @P4wnda, @patsevanton, @pld, @poliakarmai, @rajpreetcodes, @renaesop, @rsteach, @rtfernandes, @rudycelekli, @sajdakabir, @sarankumar1325, @simonhaskelly, @Sinfinal, @sisantaChhatoi, @skjoldar, @sresarehumantoo, @stella-h-choi, @superhelten, @thecorporatetractor, @tonamson, @UknownPerson, @Varshith-Kali, @Vasco0x4, @WinePaster, @wl102, @Xana3x, @Xeonacid, @Xyra77, @xz-dev, @ykzird, @YunzhouLi-hub for the code in this release.
 
 ## [0.7.1] - 2026-12-01
 
@@ -1497,7 +1523,8 @@ First release of this fork. The engine underneath is still upstream's, but this 
 - [@Autumn-27](https://github.com/Autumn-27)
 - [@neouks](https://github.com/neouks)
 
-[Unreleased]: https://github.com/BaaRai/ARTEX/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/BaaRai/ARTEX/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/BaaRai/ARTEX/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/BaaRai/ARTEX/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/BaaRai/ARTEX/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/BaaRai/ARTEX/compare/v0.5.1...v0.6.0
