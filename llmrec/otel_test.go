@@ -1,0 +1,238 @@
+package llmrec
+
+import (
+	"context"
+	"encoding/json"
+	"iter"
+	"os"
+	"testing"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/transcript"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// spanProvider answers "hi" with 100 input tokens (40 of them read from the
+// cache), 20 output tokens and stop reason end_turn, through both paths.
+type spanProvider struct{}
+
+func (spanProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		if !yield(llm.StreamEvent{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 100, CacheReadTokens: 40}}, nil) {
+			return
+		}
+		if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "hi"}, nil) {
+			return
+		}
+		if !yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "end_turn", Usage: llm.Usage{OutputTokens: 20}}, nil) {
+			return
+		}
+		yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
+	}
+}
+
+func (spanProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("hi")}},
+		"end_turn", llm.Usage{InputTokens: 100, OutputTokens: 20, CacheReadTokens: 40}, nil
+}
+
+// captureSpans makes an in-memory exporter the global tracer provider for
+// the test and turns content capture off unless the test turns it on.
+func captureSpans(t *testing.T) *tracetest.InMemoryExporter {
+	t.Helper()
+	t.Setenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT", "")
+	exporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prev)
+		_ = tp.Shutdown(context.Background())
+	})
+	return exporter
+}
+
+func spanCtx(t *testing.T) context.Context {
+	return transcript.WithSessionID(t.Context(), "exp7-worker-i3")
+}
+
+func spanRecorder(pg *db.DB, enabled bool) *Recorder {
+	return Wrap(spanProvider{}, pg, "glm-5.3", "default", "", "", func() bool { return enabled }).
+		WithFormat(llm.FormatOpenAI)
+}
+
+func drain(t *testing.T, seq iter.Seq2[llm.StreamEvent, error]) {
+	t.Helper()
+	for _, err := range seq {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func onlySpan(t *testing.T, exporter *tracetest.InMemoryExporter) tracetest.SpanStub {
+	t.Helper()
+	spans := exporter.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("got %d spans, want exactly 1: %+v", len(spans), spans)
+	}
+	return spans[0]
+}
+
+func attrsOf(s tracetest.SpanStub) map[attribute.Key]attribute.Value {
+	out := make(map[attribute.Key]attribute.Value, len(s.Attributes))
+	for _, kv := range s.Attributes {
+		out[kv.Key] = kv.Value
+	}
+	return out
+}
+
+func assertChatSpan(t *testing.T, s tracetest.SpanStub) {
+	t.Helper()
+	if s.Name != "chat glm-5.3" {
+		t.Errorf("span name = %q, want %q", s.Name, "chat glm-5.3")
+	}
+	if s.SpanKind != trace.SpanKindClient {
+		t.Errorf("span kind = %v, want client", s.SpanKind)
+	}
+	attrs := attrsOf(s)
+	wantStr := map[attribute.Key]string{
+		"gen_ai.operation.name":  "chat",
+		"gen_ai.provider.name":   "openai",
+		"gen_ai.request.model":   "glm-5.3",
+		"gen_ai.conversation.id": "exp7-worker-i3",
+		"gen_ai.agent.name":      "worker",
+		"artex.task.id":          "7",
+		"artex.llm.profile":      "default",
+	}
+	for k, want := range wantStr {
+		if got := attrs[k].AsString(); got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+	wantInt := map[attribute.Key]int64{
+		"gen_ai.usage.input_tokens":            100,
+		"gen_ai.usage.output_tokens":           20,
+		"gen_ai.usage.cache_read.input_tokens": 40,
+	}
+	for k, want := range wantInt {
+		if got := attrs[k].AsInt64(); got != want {
+			t.Errorf("%s = %d, want %d", k, got, want)
+		}
+	}
+	if got := attrs["gen_ai.response.finish_reasons"].AsStringSlice(); len(got) != 1 || got[0] != "end_turn" {
+		t.Errorf("gen_ai.response.finish_reasons = %v, want [end_turn]", got)
+	}
+	if _, ok := attrs["gen_ai.usage.cache_creation.input_tokens"]; ok {
+		t.Error("gen_ai.usage.cache_creation.input_tokens is set although it is zero")
+	}
+	if s.Status.Code == codes.Error {
+		t.Errorf("status = error (%q), want unset", s.Status.Description)
+	}
+}
+
+func TestStreamSpanCarriesGenAIAttributes(t *testing.T) {
+	exporter := captureSpans(t)
+	drain(t, spanRecorder(nil, false).Stream(spanCtx(t), llm.CompletionRequest{}))
+	assertChatSpan(t, onlySpan(t, exporter))
+}
+
+func TestStreamSpanHasNoContentByDefault(t *testing.T) {
+	// Body recording is on, so the recorder holds the reply text; it must
+	// still stay out of the span. Recording bodies needs a database.
+	dsn := os.Getenv("ARTEX_PG_DSN")
+	if dsn == "" {
+		t.Skip("requires isolated ARTEX_PG_DSN")
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pg.Close()
+	exporter := captureSpans(t)
+	drain(t, spanRecorder(pg, true).Stream(spanCtx(t), llm.CompletionRequest{}))
+	if _, ok := attrsOf(onlySpan(t, exporter))["gen_ai.output.messages"]; ok {
+		t.Fatal("gen_ai.output.messages exported without OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT")
+	}
+}
+
+func TestStreamSpanContentOnlyWhenOptedIn(t *testing.T) {
+	exporter := captureSpans(t)
+	t.Setenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT", "SPAN_ONLY")
+	drain(t, spanRecorder(nil, false).Stream(spanCtx(t), llm.CompletionRequest{}))
+	raw := attrsOf(onlySpan(t, exporter))["gen_ai.output.messages"].AsString()
+	var msgs []struct {
+		Role  string `json:"role"`
+		Parts []struct {
+			Type    string `json:"type"`
+			Content string `json:"content"`
+		} `json:"parts"`
+	}
+	if err := json.Unmarshal([]byte(raw), &msgs); err != nil {
+		t.Fatalf("gen_ai.output.messages %q does not parse: %v", raw, err)
+	}
+	if len(msgs) != 1 || msgs[0].Role != "assistant" || len(msgs[0].Parts) != 1 ||
+		msgs[0].Parts[0].Type != "text" || msgs[0].Parts[0].Content != "hi" {
+		t.Fatalf("gen_ai.output.messages = %s, want one assistant message with text part \"hi\"", raw)
+	}
+}
+
+func assertErrorSpan(t *testing.T, s tracetest.SpanStub, wantType string) {
+	t.Helper()
+	if s.Status.Code != codes.Error {
+		t.Errorf("status = %v, want error", s.Status.Code)
+	}
+	if got := attrsOf(s)["error.type"].AsString(); got != wantType {
+		t.Errorf("error.type = %q, want %q", got, wantType)
+	}
+}
+
+func TestStreamAbandonedEndsSpanOnceWithError(t *testing.T) {
+	exporter := captureSpans(t)
+	for _, err := range spanRecorder(nil, false).Stream(spanCtx(t), llm.CompletionRequest{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		break
+	}
+	assertErrorSpan(t, onlySpan(t, exporter), "stream_abandoned")
+}
+
+func TestStreamCancelledEndsSpanOnce(t *testing.T) {
+	exporter := captureSpans(t)
+	ctx, cancel := context.WithCancel(spanCtx(t))
+	defer cancel()
+	for _, err := range spanRecorder(nil, false).Stream(ctx, llm.CompletionRequest{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		break
+	}
+	assertErrorSpan(t, onlySpan(t, exporter), "canceled")
+}
+
+func TestCompleteSpanCarriesGenAIAttributes(t *testing.T) {
+	exporter := captureSpans(t)
+	if _, _, _, err := spanRecorder(nil, false).Complete(spanCtx(t), llm.CompletionRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	assertChatSpan(t, onlySpan(t, exporter))
+}
+
+func TestSpanIndependentOfLLMRecord(t *testing.T) {
+	// llm_record off and no database: nothing is written anywhere, but the
+	// span is still exported with its usage.
+	exporter := captureSpans(t)
+	drain(t, spanRecorder(nil, false).Stream(spanCtx(t), llm.CompletionRequest{}))
+	s := onlySpan(t, exporter)
+	if got := attrsOf(s)["gen_ai.usage.input_tokens"].AsInt64(); got != 100 {
+		t.Fatalf("gen_ai.usage.input_tokens = %d, want 100", got)
+	}
+}
