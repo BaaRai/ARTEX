@@ -1065,7 +1065,7 @@ export default function FindingsPage() {
             </SelectContent>
           </Select>
 
-          <div className="ml-auto flex items-center gap-3">
+          <div className="ms-auto flex items-center gap-3">
             {selectedIds.size > 0 && (
               <div className="flex items-center gap-2">
                 <span className="text-xs text-muted-foreground tabular-nums">
@@ -1168,7 +1168,7 @@ export default function FindingsPage() {
                     </button>
                   </React.Fragment>
                 ))}
-                <span className="ml-auto shrink-0 text-xs tabular-nums">
+                <span className="ms-auto shrink-0 text-xs tabular-nums">
                   {t("{count} in total", { count: flat.total })}
                 </span>
               </div>
@@ -1196,7 +1196,7 @@ export default function FindingsPage() {
                     <div className="flex min-w-0 flex-wrap items-center gap-3">
                       <button
                         type="button"
-                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                        className="flex min-w-0 flex-1 items-center gap-3 text-start"
                         aria-expanded={groupOpen}
                         onClick={() => toggleGroup(key)}
                       >

@@ -58,7 +58,7 @@ function Row({
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          className="flex min-w-0 flex-1 items-center gap-3 text-start"
         >
           <ChevronRightIcon
             className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
@@ -128,7 +128,7 @@ function Row({
         )}
       </div>
       {open && (
-        <div className="bg-muted/30 px-4 pb-4 pl-11">
+        <div className="bg-muted/30 px-4 pb-4 ps-11">
           <div className="mb-1 text-xs font-medium text-muted-foreground">{t("Evidence / PoC")}</div>
           <pre className="overflow-auto rounded-md border bg-background p-3 font-mono text-xs whitespace-pre-wrap">
             {f.evidence}

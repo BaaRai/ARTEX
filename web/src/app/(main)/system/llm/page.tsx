@@ -291,7 +291,7 @@ function PoolSheet({
                           </Badge>
                         )}
                         {excluded && <Badge variant="outline">{t("Excluded from pool")}</Badge>}
-                        <div className="ml-auto flex items-center gap-2">
+                        <div className="ms-auto flex items-center gap-2">
                           {m.state === "tripped" && m.cooldown_secs > 0 && (
                             <span className="text-muted-foreground text-xs">
                               {t("Cooldown {time}", { time: cooldownText(m.cooldown_secs) })}
@@ -316,12 +316,12 @@ function PoolSheet({
                           )}
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-3 pl-7 text-muted-foreground text-xs">
+                      <div className="flex flex-wrap items-center gap-x-3 ps-7 text-muted-foreground text-xs">
                         <code className="truncate font-mono">{m.model}</code>
                         {!m.active && <span>{t("Priority {priority}", { priority: m.priority })}</span>}
                       </div>
                       {m.last_error && (
-                        <p className="truncate pl-7 font-mono text-muted-foreground text-xs" title={m.last_error}>
+                        <p className="truncate ps-7 font-mono text-muted-foreground text-xs" title={m.last_error}>
                           {m.last_error}
                         </p>
                       )}
@@ -1207,12 +1207,12 @@ function ProfileSheet({
                           <button
                             key={m}
                             type="button"
-                            className="w-full shrink-0 rounded-md px-2 py-1.5 text-left font-mono text-xs hover:bg-accent hover:text-accent-foreground"
+                            className="w-full shrink-0 rounded-md px-2 py-1.5 text-start font-mono text-xs hover:bg-accent hover:text-accent-foreground"
                             onClick={() => dispatch({ type: "modelPicked", model: m })}
                           >
                             {m}
                             {state.models.limits?.[m]?.context_window && (
-                              <span className="ml-2 text-muted-foreground">
+                              <span className="ms-2 text-muted-foreground">
                                 {t("Context: {size}", { size: state.models.limits[m].context_window })}
                               </span>
                             )}
@@ -1245,7 +1245,7 @@ function ProfileSheet({
                     type="button"
                     variant="link"
                     size="xs"
-                    className="h-auto max-w-full whitespace-normal break-all p-0 text-left font-mono text-xs"
+                    className="h-auto max-w-full whitespace-normal break-all p-0 text-start font-mono text-xs"
                     onClick={() => dispatch({ type: "formFieldChanged", patch: { baseUrl: suggestedUrl } })}
                   >
                     {t("Use {url}", { url: suggestedUrl })}
@@ -1380,7 +1380,7 @@ export default function LLMPage() {
           <Button size="sm" variant="outline" onClick={() => setPoolOpen(true)}>
             <ZapIcon /> {t("Pool settings")}
             {poolOn && (
-              <Badge variant="outline" className="ml-1 border-emerald-500/50 text-emerald-600 dark:text-emerald-400">
+              <Badge variant="outline" className="ms-1 border-emerald-500/50 text-emerald-600 dark:text-emerald-400">
                 {t("On")}
               </Badge>
             )}
@@ -1433,7 +1433,7 @@ export default function LLMPage() {
                           <Badge variant="outline" className="uppercase" lang="en">
                             {p.format}
                           </Badge>
-                          <Badge variant="outline" className={cn("ml-auto", h.cls)} title={h.hint}>
+                          <Badge variant="outline" className={cn("ms-auto", h.cls)} title={h.hint}>
                             {h.label}
                           </Badge>
                         </div>
@@ -1441,7 +1441,7 @@ export default function LLMPage() {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 pl-6 text-muted-foreground text-xs">
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 ps-6 text-muted-foreground text-xs">
                       {p.api_key_hint && <span>{p.api_key_hint}</span>}
                       <span>{t("{rps}/s · {rpm}/min", { rps: p.rate_per_second, rpm: p.rate_per_minute })}</span>
                       {p.proxy && <span className="truncate">{t("Proxy {proxy}", { proxy: p.proxy })}</span>}
