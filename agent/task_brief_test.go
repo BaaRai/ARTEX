@@ -53,6 +53,10 @@ func TestTaskBriefAndCompetingMutatingIntentRejection(t *testing.T) {
 	if ok, _ := sg.AcquireMutationLease(taskStr, "edge.lab.local", runningID); !ok {
 		t.Fatal("failed to acquire initial lease")
 	}
+	holderCtx := intercept.WithStatefulActorSummary(context.Background(), taskStr, runningID, "Upload enrolment cert to edge.lab.local")
+	if acq := sg.WaitForMutationLease(holderCtx, taskStr, "edge.lab.local", runningID, time.Second, 5*time.Millisecond); !acq.Acquired || acq.HolderIntentSummary != "Upload enrolment cert to edge.lab.local" {
+		t.Fatalf("failed to refresh lease holder summary: %+v", acq)
+	}
 
 	// 1. task_brief tool & prompt section render compact state (goals, intents+holder, leases, last 5 facts/findings).
 	workerTS := NewToolSet(store, "work#2")
@@ -105,8 +109,8 @@ func TestTaskBriefAndCompetingMutatingIntentRejection(t *testing.T) {
 
 	competing := json.RawMessage(`{"summary":"POST new certificate payload to https://edge.lab.local/api/v1/deploy"}`)
 	res, err = plannerTS.addIntent().Call(t.Context(), competing, nil)
-	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "active mutation lease") {
-		t.Fatalf("expected competing mutating intent rejected, got err=%v res=%s", err, res.Flatten())
+	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "active mutation lease") || !strings.Contains(res.Flatten(), "Upload enrolment cert") {
+		t.Fatalf("expected competing mutating intent rejected with holder summary, got err=%v res=%s", err, res.Flatten())
 	}
 
 	// Read-only intent on the same host is allowed.

@@ -1591,7 +1591,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	workCtx = e.withTaskSandbox(workCtx, t.ID)
 	if sg := e.statefulGuardForTask(); sg != nil {
 		workCtx = intercept.WithStatefulGuard(workCtx, sg)
-		workCtx = intercept.WithStatefulActor(workCtx, t.ID, iid)
+		workCtx = intercept.WithStatefulActorSummary(workCtx, t.ID, iid, intentSummaryOf(intent))
 		defer sg.ReleaseIntent(t.ID, iid)
 	}
 	// Run budget (off by default): meter this run's calls; its effective budget is
