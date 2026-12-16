@@ -2,92 +2,62 @@
 
 <img src="web/public/logo.svg" width="84" alt="ARTEX logo" />
 
-# ARTEX · Claude Subscription Bridge
+# ARTEX (claude-oauth fork)
 
-**Run [ARTEX](https://github.com/BaaRai/ARTEX) agents on your Claude subscription via the Claude Agent SDK instead of a pay-per-token API key.**
+Run [ARTEX](https://github.com/BaaRai/ARTEX) on a personal Claude subscription instead of a pay-per-token API key.
 
-[简体中文](README.zh.md) · [Bridge Guide](docs/claude-oauth.md) · [Sidecar Protocol](sidecar/claude-bridge/PROTOCOL.md) · [Install Guide](INSTALL.md) · [Upstream ARTEX](https://github.com/BaaRai/ARTEX)
+[简体中文](README.zh.md) · [Bridge Docs](docs/claude-oauth.md) · [Sidecar Protocol](sidecar/claude-bridge/PROTOCOL.md) · [Install Guide](INSTALL.md) · [Upstream](https://github.com/BaaRai/ARTEX)
 
 </div>
 
 ---
 
-## Overview
+Upstream [ARTEX](https://github.com/BaaRai/ARTEX) is a self-hosted multi-agent pentest platform where every LLM call goes through an API key. This fork adds a `claude-oauth` format so the planner, workers, main agent, and chat can run on a `claude setup-token` credential instead, billing usage against your Claude subscription's 5-hour and weekly windows. Tools, container sandboxes, approvals, and traffic capture work the same as upstream.
 
-[ARTEX](https://github.com/BaaRai/ARTEX) is a self-hosted, multi-agent security testing platform. A planner breaks an assessment goal into smaller tasks, isolated worker containers run tools against the target, and every finding stays linked to the captured traffic that proves it. Upstream connects to Anthropic or OpenAI-compatible APIs (or a local Ollama), so long autonomous runs consume a large volume of billed tokens.
-
-This fork adds a `claude-oauth` LLM provider so ARTEX's planner, workers, main agent, and chat can run on a personal Claude subscription instead. Each role maintains a stateful session in the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview), which drives the stock Claude Code CLI with a `claude setup-token` credential. Model usage counts against your subscription's five-hour and weekly windows rather than an API bill.
-
-Outside of the bridge layer, this repository is upstream ARTEX. Tools, container sandboxes, scope rules, approval gates, budgets, context compaction, and evidence tracking work unchanged. The diff stays small so upstream releases merge cleanly, and upstream's documentation ([Architecture](docs/ARCHITECTURE.md), [Sandbox](docs/SANDBOX.md), [Operations](docs/OPS.md)) applies directly.
+Subscription tokens only work through the Claude Code binary, while ARTEX is written in Go. To bridge the two, Go talks over stdio JSON Lines to a Node.js sidecar running the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) and the stock `claude` CLI:
 
 ![Bridge deployment view](docs/diagrams/bridge-deployment.svg)
 
-## How the Bridge Works
+Claude Code's built-in tools are disabled; ARTEX exposes its own tools over an in-process MCP server and executes every command inside its normal sandbox. Because ARTEX resends the full chat history on each call while CLI sessions keep state, the Go provider hashes seen messages and forwards only new turns so the prompt cache stays intact. When any usage window hits 90%, runs out, or enters paid overage, tasks pause after the active turn, freeze their timeout clock, and resume once the window resets without failing over to paid API profiles. Window usage is shown on the dashboard.
 
-- **Go provider + Node.js sidecar**: `agent/claude_bridge*.go` spawns `sidecar/claude-bridge` and talks to it over stdio JSON Lines ([protocol v4](sidecar/claude-bridge/PROTOCOL.md)). One sidecar serves all active sessions; each live session runs one Claude Code CLI process.
-- **Session reuse and prompt caching**: ARTEX sends the full conversation history on every call, whereas SDK sessions are stateful. The provider tracks what each session has already processed and forwards only the new user message or tool result, keeping the prompt cache warm. After compaction, a tool-set change, a resumed task, or a desync, it opens a fresh session and replays prior history as a transcript.
-- **ARTEX tools only**: Host tools are exposed to the CLI through an in-process MCP server (`mcp__artex__<name>`), while all built-in CLI tools are removed and blocklisted by name. Tool calls stay parked until ARTEX runs them through its own sandbox and approval pipeline.
-- **Quota hold without paid failover**: Rate-limit events from the CLI trigger a hold on the credential when the active window reaches 90%, runs out, or begins drawing from paid extra usage. Workers stop cleanly between turns, the planner and task timeout pause, and execution resumes automatically after the window resets. Subscription profiles never fail over to pay-per-token profiles.
-- **Refusal fallback**: When model safeguards refuse a turn, that conversation rebuilds on `claude-opus-5` under the same subscription using ARTEX's history without the refused reply.
-- **Usage panel**: The dashboard displays five-hour, weekly, and model-specific usage windows from the rate-limit metadata attached to normal Claude responses, making no extra polling calls.
+See [docs/claude-oauth.md](docs/claude-oauth.md) for full details (session rebuilds, safeguard refusal fallback, credential isolation, and limitations).
 
-![One tool-use turn and its continuation](docs/diagrams/claude-bridge-sequence.svg)
+> Check Anthropic's [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) and your plan's terms before using subscription login this way. Standard API-key profiles still work as usual.
 
-> Review Anthropic's [legal and compliance documentation](https://code.claude.com/docs/en/legal-and-compliance) and your plan's terms before using subscription login this way. If in doubt, configure a standard API-key profile—everything else in ARTEX works identically with any provider.
+## Quick start
 
-## Quick Start (Docker)
-
-Requires Docker (Compose v2 and Buildx) plus the Claude Code CLI (to generate a token).
+Requires Docker (Compose v2 and Buildx), plus the Claude Code CLI on any machine with a browser to generate a token.
 
 ```bash
 git clone https://github.com/cos7/ARTEX-claude-bughunter.git
 cd ARTEX-claude-bughunter
 cp .env.example .env
-# Edit .env: set POSTGRES_PASSWORD=<password> and ARTEX_RUNNER_TOKEN=<output of: openssl rand -hex 32>
+# Edit .env and set POSTGRES_PASSWORD and ARTEX_RUNNER_TOKEN (e.g. openssl rand -hex 32)
 
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
-docker compose logs artex | grep -i "setup token"
 ```
 
-On **Docker Desktop (Windows or macOS)**, layer `docker-compose.desktop.yml` when starting the stack and include both `-f` flags on subsequent `docker compose` commands:
+On Docker Desktop (Windows / macOS), include `docker-compose.desktop.yml` on `up` and subsequent compose commands so runtime directories use named volumes (otherwise `artex` fails its startup ownership check):
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-Note: `docker-compose.ghcr.yml` pulls upstream images that do not include the bridge; build locally as shown above.
 
-1. Open `http://localhost:8787`, paste the setup token, and set a console password.
-2. Run `claude setup-token` on a machine with a browser and copy the token.
-3. Go to **System → LLM Profiles → New**, select **Claude OAuth**, and paste the token into `CLAUDE_CODE_OAUTH_TOKEN`.
-4. Click **Test connection**, bind the profile to your roles, and start a task.
+Once running:
 
-For source builds, compile the sidecar once (`cd sidecar/claude-bridge && npm ci && npm run build`, Node.js 22+) and follow [INSTALL.md](INSTALL.md). Full bridge documentation is in [docs/claude-oauth.md](docs/claude-oauth.md).
+1. Run `docker compose logs artex | grep -i "setup token"`, open `http://localhost:8787`, and set your password.
+2. Run `claude setup-token` on a machine with a browser and copy the `sk-ant-oat01-...` token.
+3. Go to **LLM → Model profiles → Create**, select **Claude OAuth**, paste the token, run **Test connection**, and click **Set as active** on the profile card.
 
-## What This Fork Changes
+Profiles default to `opus` (`high` effort). If parallel workers drain your window too quickly, create a second `claude-oauth` profile with the same token set to `sonnet` and bind workers to it. For source builds, compile the sidecar once with Node.js 22+ (`cd sidecar/claude-bridge && npm ci && npm run build`) and follow [INSTALL.md](INSTALL.md).
 
-```text
-sidecar/claude-bridge/       Node.js sidecar driving the Claude Agent SDK
-agent/claude_bridge*.go      claude-oauth provider: sessions, history diffing, quota hold, refusal fallback
-server/task_llm_wait.go      Task checkpoint waits on a held subscription, auto-resume after reset
-server/claude_usage.go       Dashboard subscription usage endpoint
-db/migrations_fork/          Fork-specific schema migrations applied after upstream's track
-docs/claude-oauth*.md        Bridge guide plus Chinese architecture and implementation notes
-docs/diagrams/               Architecture and state diagrams (generated by gen_bridge_diagrams.py)
-```
+## Code layout
 
-Fork database changes live in `db/migrations_fork/` with their own numbering and tracking table (`fork_schema_migrations`), avoiding migration conflicts when merging upstream.
-
-## Syncing with Upstream
-
-```bash
-git remote add upstream https://github.com/BaaRai/ARTEX.git
-git fetch upstream
-git merge upstream/main
-```
+Bridge changes live in `agent/claude_bridge*.go`, `sidecar/claude-bridge/` (wire protocol in [PROTOCOL.md](sidecar/claude-bridge/PROTOCOL.md)), `server/task_llm_wait.go`, and `server/claude_usage.go`. Fork database migrations sit in `db/migrations_fork/` under their own tracking table so upstream merges do not collide on migration numbers. For ARTEX itself, see [Architecture](docs/ARCHITECTURE.md), [Sandbox](docs/SANDBOX.md), and [Operations](docs/OPS.md).
 
 ## License
 
-AGPL-3.0, same as upstream. See [LICENSE](LICENSE).
+AGPL-3.0 ([LICENSE](LICENSE)). Test only systems you own or have explicit authorization to test.

@@ -2,92 +2,62 @@
 
 <img src="web/public/logo.svg" width="84" alt="ARTEX logo" />
 
-# ARTEX · Claude 订阅桥接层
+# ARTEX (claude-oauth fork)
 
-**通过 Claude Agent SDK 让 [ARTEX](https://github.com/BaaRai/ARTEX) 运行在你的 Claude 订阅额度上，无需按 Token 计费的 API Key。**
+让 [ARTEX](https://github.com/BaaRai/ARTEX) 直接跑在 Claude 个人订阅上，替代按量计费的 API Key。
 
-[English](README.md) · [桥接指南](docs/claude-oauth.md) · [Sidecar 协议](sidecar/claude-bridge/PROTOCOL.md) · [安装指南](INSTALL.md) · [上游 ARTEX](https://github.com/BaaRai/ARTEX)
+[English](README.md) · [详细说明](docs/claude-oauth.md) · [架构设计](docs/claude-oauth-design.zh.md) · [安装指南](INSTALL.md) · [上游仓库](https://github.com/BaaRai/ARTEX)
 
 </div>
 
 ---
 
-## 项目简介
+上游 [ARTEX](https://github.com/BaaRai/ARTEX) 是自托管的多 Agent 渗透测试平台，所有模型调用默认走 API Key。本分支加了一种 `claude-oauth` 模型格式，让 planner、worker、主 agent 和 chat 都能用 `claude setup-token` 拿到的订阅凭据运行，推理消耗算进订阅自带的 5 小时和每周额度窗口。模型层之上的工具、容器沙箱、审批和流量取证保持上游原样。
 
-[ARTEX](https://github.com/BaaRai/ARTEX) 是一个自托管的多智能体安全测试平台：Planner 负责把测试目标拆解为具体子任务，沙箱容器中的 Worker 调用工具执行验证，所有发现都与实际抓取的网络流量证据绑定。上游默认通过 Anthropic / OpenAI 兼容接口（或本地 Ollama）调用模型，长时间自动化运行会消耗大量按 Token 计费的 API 额度。
+因为订阅令牌只能通过原版 Claude Code 二进制使用，而 ARTEX 是 Go 写的，这里挂了一个 Node.js sidecar 去跑 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) 和 CLI：
 
-本分支为 ARTEX 增加了一个 `claude-oauth` 模型接入层，让 Planner、Worker、主 Agent 和聊天会话可以直接使用个人 Claude 订阅运行。每个角色在 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) 中维护独立会话，底层通过 `claude setup-token` 生成的凭据驱动原版 Claude Code CLI，推理消耗计入订阅计划的 5 小时与每周额度窗口，不产生额外的 API 账单。
+![部署视图](docs/diagrams/bridge-deployment.svg)
 
-除这一层桥接外，其余部分均保持上游 ARTEX 原貌：工具调用、容器沙箱、范围约束、人工审批、预算控制、上下文压缩与证据链完全一致。代码改动尽量收敛以便随时合并上游更新，上游文档（[架构](docs/ARCHITECTURE.md)、[沙箱](docs/SANDBOX.md)、[运维](docs/OPS.md)）同样直接适用。
+Claude Code 自带的内置工具被全部禁用，只通过进程内 MCP 暴露 ARTEX 的工具，命令照旧在 ARTEX 沙箱里跑。Go 侧按消息哈希做增量续接来保留 Prompt Cache；任一额度窗口用到 90%、耗尽或触发付费超额时，任务在当前轮次结束后自动挂起并冻结超时计时，等窗口重置后自行恢复，不会切到其它付费 API 配置。仪表盘可查看各窗口余量。
 
-![桥接层部署视图](docs/diagrams/bridge-deployment.svg)
+完整机制与边界条件（拒答回退、会话重建、凭据隔离等）见 [docs/claude-oauth.md](docs/claude-oauth.md) 和 [docs/claude-oauth-design.zh.md](docs/claude-oauth-design.zh.md)。
 
-## 工作机制
+> 使用前请自行阅读 Anthropic [法律与合规条款](https://code.claude.com/docs/en/legal-and-compliance)及所属订阅协议；有顾虑可在面板中改配常规 API Key。
 
-- **Go Provider + Node.js Sidecar**：`agent/claude_bridge*.go` 拉起 `sidecar/claude-bridge`，通过 stdio JSON Lines 通信（[协议 v4](sidecar/claude-bridge/PROTOCOL.md)）。单个 Sidecar 进程管理全部会话，每个活跃会话对应一个 Claude Code CLI 进程。
-- **会话复用与缓存保持**：ARTEX 每次调用都会重发完整对话历史，而 SDK 会话是有状态的。Provider 会记录每个会话已消费的消息摘要，常规轮次只增量转发新增的用户消息或工具结果，从而保住 Prompt Cache。当发生上下文压缩、工具集变更、任务恢复或会话失步时，自动新建会话并将历史以转录文本形式重放。
-- **仅暴露 ARTEX 工具**：宿主工具通过进程内 MCP Server（`mcp__artex__<name>`）注册给 CLI，CLI 自带的内置工具会被清空并按名称拉黑。模型发起工具调用后请求保持挂起，交由 ARTEX 按原有沙箱和审批流程执行完毕后再回填结果。
-- **额度挂起与自动续跑**：CLI 上报的限流事件会在当前限制窗口达到 90%、额度耗尽或开始计入付费额外用量时挂起该订阅凭据。正在进行的轮次跑完后，Worker 在干净的轮次边界暂停，Planner 与任务超时计时同步冻结；待窗口重置后任务自动恢复，不会切到按量计费的 API 配置。
-- **拒答回退**：当某一轮输出因模型安全限制以 `refusal` 结束时，该对话会在同一订阅下切换至 `claude-opus-5`，基于 ARTEX 保存的干净历史（不含被拒回复）重建会话继续执行。
-- **订阅用量面板**：控制台仪表盘直接利用每次 Claude 响应附带的限流报告，展示各订阅凭据的 5 小时、每周及分模型窗口使用率与重置时间，不额外发请求消耗额度。
+## 快速开始
 
-![单轮工具调用与续接流程](docs/diagrams/claude-bridge-sequence.svg)
-
-> 使用订阅凭据运行前，请先阅读 Anthropic 的[法律与合规页面](https://code.claude.com/docs/en/legal-and-compliance)以及你所属订阅计划的服务条款。如有顾虑，可改用常规 API Key 配置，ARTEX 其余功能在任意 Provider 下行为一致。
-
-## 快速开始（Docker）
-
-需要安装 Docker（含 Compose v2 与 Buildx）以及用于获取令牌的 Claude Code CLI。
+需要 Docker（含 Compose v2、Buildx），并在任意有浏览器的机器上装好 Claude Code CLI 用于生成令牌。
 
 ```bash
 git clone https://github.com/cos7/ARTEX-claude-bughunter.git
 cd ARTEX-claude-bughunter
 cp .env.example .env
-# 编辑 .env：填写 POSTGRES_PASSWORD=<密码> 与 ARTEX_RUNNER_TOKEN=<openssl rand -hex 32 的输出>
+# 编辑 .env，填入 POSTGRES_PASSWORD 和 ARTEX_RUNNER_TOKEN（可用 openssl rand -hex 32 生成）
 
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
-docker compose logs artex | grep -i "setup token"
 ```
 
-在 **Docker Desktop（Windows 或 macOS）** 上运行时，启动及后续执行 `docker compose` 命令需叠加 `docker-compose.desktop.yml`：
+如果在 Windows 或 macOS 的 Docker Desktop 上跑，启动和后续 compose 命令需要叠加 `docker-compose.desktop.yml`（否则数据目录权限通不过启动自检）：
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-注：`docker-compose.ghcr.yml` 拉取的是不含桥接层的上游预构建镜像，请按上述命令在本地构建。
 
-1. 打开 `http://localhost:8787`，输入日志中的 Setup Token 并设置控制台密码。
-2. 在有浏览器的机器上运行 `claude setup-token`，复制输出的令牌。
-3. 进入 **System → LLM Profiles → New**，格式选择 **Claude OAuth**，将令牌粘贴至 `CLAUDE_CODE_OAUTH_TOKEN`。
-4. 点击 **Test connection** 测试连通性，将配置激活或绑定到对应角色后即可开始任务。
+启动后：
 
-若从源码直接运行，需先编译一次 Sidecar（`cd sidecar/claude-bridge && npm ci && npm run build`，需 Node.js 22+），其余步骤见 [INSTALL.md](INSTALL.md)。桥接层详细说明见 [docs/claude-oauth.md](docs/claude-oauth.md)。
+1. `docker compose logs artex | grep -i "setup token"` 查看初始化口令，打开 `http://localhost:8787` 设好密码。
+2. 在有浏览器的机器上运行 `claude setup-token`，复制 `sk-ant-oat01-...` 令牌。
+3. 进入 **LLM → Model profiles → Create**，Format 选 **Claude OAuth**，填入令牌，点 **Test connection** 测试后在卡片上点 **Set as active**。
 
-## 分支改动范围
+默认模型是 `opus`（`high` effort），多 worker 并发时额度掉得快，可以用同一令牌再建一个 `sonnet` 配置绑给 worker。源码编译运行需先在 `sidecar/claude-bridge` 下执行 `npm ci && npm run build`（Node 22+），其余见 [INSTALL.md](INSTALL.md)。
 
-```text
-sidecar/claude-bridge/       驱动 Claude Agent SDK 的 Node.js Sidecar
-agent/claude_bridge*.go      claude-oauth Provider：会话管理、历史差分、额度挂起、拒答回退
-server/task_llm_wait.go      订阅挂起时的任务断点等待与重置后自动恢复
-server/claude_usage.go       仪表盘订阅用量面板后端接口
-db/migrations_fork/          独立于上游的分支数据库迁移脚本
-docs/claude-oauth*.md        桥接层使用指南及中文架构设计、实现笔记
-docs/diagrams/               架构图与状态机图（由 gen_bridge_diagrams.py 生成）
-```
+## 代码位置
 
-分支专属的数据库结构变更存放在 `db/migrations_fork/` 下，使用独立的编号和记录表（`fork_schema_migrations`），在上游迁移完成后执行，不会与上游迁移冲突。
-
-## 同步上游更新
-
-```bash
-git remote add upstream https://github.com/BaaRai/ARTEX.git
-git fetch upstream
-git merge upstream/main
-```
+桥接相关代码集中在 `agent/claude_bridge*.go`、`sidecar/claude-bridge/`（协议见 [PROTOCOL.md](sidecar/claude-bridge/PROTOCOL.md)）、`server/task_llm_wait.go`、`server/claude_usage.go`，分支专属迁移放在独立的 `db/migrations_fork/` 下以避免合并上游时撞号。ARTEX 本身的用法见上游文档（[架构](docs/ARCHITECTURE.md)、[沙箱](docs/SANDBOX.md)、[运维](docs/OPS.md)）。
 
 ## 许可证
 
-遵循与上游一致的 AGPL-3.0 协议，详见 [LICENSE](LICENSE)。
+AGPL-3.0（[LICENSE](LICENSE)）。仅限对自有或已获明确授权的目标做测试。
