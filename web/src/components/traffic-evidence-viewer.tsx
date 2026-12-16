@@ -32,6 +32,7 @@ export function TrafficEvidenceViewer({
     queryFn: () => api.findingTrafficDetail(findingId, bindingId as string, contextTask),
     enabled: bindingId !== null,
     placeholderData: (previous) => (bindingId ? undefined : previous),
+    gcTime: 0,
     ...OPENED_RECORD,
   });
   const detail = detailQuery.data ?? null;
@@ -136,6 +137,7 @@ export function CapturedTrafficViewer({ id, onClose }: { id: string | null; onCl
     queryFn: () => api.trafficExchange(id as string),
     enabled: id !== null,
     placeholderData: (previous) => (id ? undefined : previous),
+    gcTime: 0,
     ...OPENED_RECORD,
   });
   const detail = detailQuery.data ?? null;
