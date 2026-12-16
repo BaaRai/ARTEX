@@ -290,3 +290,32 @@ func TestUpdateFindingReportScopedToOwningTask(t *testing.T) {
 		t.Fatalf("triggered foreign update not refused: err=%v %q", isErr, msg)
 	}
 }
+
+func TestVerificationProofPOE3BrotliQuoteVerified(t *testing.T) {
+	s, f, req := trafficEvidenceServer(t)
+	compressed := brotliBody(t, []byte(verificationBody))
+	if _, err := s.m.traffic.DB().Exec(
+		`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES('br1',1,'evidence.local','GET','/','http://evidence.local/',200,'text/plain',0,?,'')`,
+		len(compressed),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.m.traffic.DB().Exec(
+		`INSERT INTO exchange_bodies(id,req_head,resp_head,req_body,resp_body) VALUES('br1','GET / HTTP/1.1','HTTP/1.1 200 OK' || char(10) || 'Content-Encoding: br' || char(10),?,?)`,
+		[]byte{}, compressed,
+	); err != nil {
+		t.Fatal(err)
+	}
+	base := fmt.Sprintf("/api/exploration/findings/%d/traffic", f.FindingID)
+	if w := req("POST", base, `{"traffic_refs":[{"traffic_id":"br1","role":"proof"}]}`); w.Code != 200 {
+		t.Fatalf("bind br1: %d %s", w.Code, w.Body)
+	}
+	msg, isErr := updateReport(t, s, f.NodeID, `,"poe_level":3,"evidence_quotes":["user admin: x7 end of dump"]`)
+	if isErr || !strings.Contains(msg, "verification: verified") {
+		t.Fatalf("unexpected brotli verification result: err=%v %q", isErr, msg)
+	}
+	status, poe, _, _ := storedVerification(t, s, f.FindingID)
+	if status != db.VerificationVerified || poe != 3 {
+		t.Fatalf("stored: status=%s poe=%d, want verified/3", status, poe)
+	}
+}

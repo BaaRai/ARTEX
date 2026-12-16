@@ -92,14 +92,15 @@ func NormalizeTaskModeAndCoverage(mode, profile string, classes []string) (strin
 		merged = append(merged, preset...)
 	}
 	for _, raw := range classes {
-		c := normRiskArea(raw)
-		if c == "" {
-			continue
+		for _, c := range CanonicalCoverageRiskAreas(raw) {
+			if c == "" {
+				continue
+			}
+			if utf8.RuneCountInString(c) > MaxCoverageRiskArea {
+				return "", "", nil, fmt.Errorf("coverage risk class %q exceeds max length %d", c, MaxCoverageRiskArea)
+			}
+			merged = append(merged, c)
 		}
-		if utf8.RuneCountInString(c) > MaxCoverageRiskArea {
-			return "", "", nil, fmt.Errorf("coverage risk class %q exceeds max length %d", c, MaxCoverageRiskArea)
-		}
-		merged = append(merged, c)
 	}
 	if m == TaskModeCoverage && len(merged) == 0 {
 		p = "web_api"
@@ -394,15 +395,16 @@ func normalizeFrontierSeedInputs(surfaces []frontierSurface, riskAreas []string)
 	validRiskAreas := make([]string, 0, len(riskAreas))
 	seenRiskAreas := make(map[string]struct{}, len(riskAreas))
 	for _, ra := range riskAreas {
-		risk := normRiskArea(ra)
-		if risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
-			continue
+		for _, risk := range CanonicalCoverageRiskAreas(ra) {
+			if risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
+				continue
+			}
+			if _, ok := seenRiskAreas[risk]; ok {
+				continue
+			}
+			seenRiskAreas[risk] = struct{}{}
+			validRiskAreas = append(validRiskAreas, risk)
 		}
-		if _, ok := seenRiskAreas[risk]; ok {
-			continue
-		}
-		seenRiskAreas[risk] = struct{}{}
-		validRiskAreas = append(validRiskAreas, risk)
 	}
 	return validSurfaces, validRiskAreas
 }
