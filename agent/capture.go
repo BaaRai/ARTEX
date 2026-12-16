@@ -136,8 +136,12 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
 			toolName := toolNames[ev.ToolResult.ToolUseID]
 			var meta json.RawMessage
-			if ev.ToolResult.IsError && hookRefusals.consume(toolName, out) {
-				meta = json.RawMessage(`{"hook_refused":true}`)
+			if ev.ToolResult.IsError {
+				if hookRefusals.consume(toolName, out) {
+					meta = json.RawMessage(`{"hook_refused":true}`)
+				} else if refusal, ok := hookRefusals.consumePlatformRefusal(toolName, out); ok {
+					meta, _ = json.Marshal(map[string]any{"platform_refused": true, "platform_refusal": refusal})
+				}
 			}
 			rec(db.Activity{Kind: "tool_result", Tool: toolName, ToolUseID: ev.ToolResult.ToolUseID,
 				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out, Metadata: meta})

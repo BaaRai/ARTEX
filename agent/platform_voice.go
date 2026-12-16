@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"net"
+	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -175,28 +177,32 @@ func hookRefusalClaims(s string) []string {
 	return claims
 }
 
-// standaloneBannerClaims extracts claims starting at bannerRe on lines that do
-// not already carry a hook refusal prefix before the match (those are checked
-// by hookRefusalClaims). Each returned claim starts with the matched banner
-// followed by the bounded rest of its line.
+// isHorizontalSpace reports whether s contains only ASCII or Unicode horizontal
+// spaces (no newlines and no non-space runes). It stops on the first non-space
+// rune so checking the gap between a hook prefix and a banner is O(1).
+func isHorizontalSpace(s string) bool {
+	for _, r := range s {
+		if r != ' ' && r != '\t' && !unicode.Is(unicode.Zs, r) {
+			return false
+		}
+	}
+	return true
+}
+
+// standaloneBannerClaims extracts claims starting at bannerRe unless the banner
+// immediately follows a hook refusal prefix (with only horizontal spaces
+// between them, in which case hookRefusalClaims already checks that refusal).
+// Any subsequent banner placed later on the same line after a hook refusal is
+// extracted and checked independently.
 func standaloneBannerClaims(s string, bannerRe *regexp.Regexp) []string {
 	var claims []string
-	// Track hook prefix positions per line segment without rescanning huge lines.
 	hookLocs := hookRefusalRe.FindAllStringIndex(s, -1)
 	hIdx := 0
 	for _, loc := range bannerRe.FindAllStringIndex(s, -1) {
-		// Advance hookLocs to the latest hook refusal ending at or before loc[0].
 		for hIdx < len(hookLocs) && hookLocs[hIdx][1] <= loc[0] {
 			hIdx++
 		}
-		precededByHookOnLine := false
-		if hIdx > 0 {
-			prevEnd := hookLocs[hIdx-1][1]
-			if strings.IndexAny(s[prevEnd:loc[0]], "\r\n") < 0 {
-				precededByHookOnLine = true
-			}
-		}
-		if precededByHookOnLine {
+		if hIdx > 0 && isHorizontalSpace(s[hookLocs[hIdx-1][1]:loc[0]]) {
 			continue
 		}
 		raw := boundedLineSlice(s[loc[0]:], hookClaimScanRunes)
@@ -306,17 +312,22 @@ type hookRefusalKey struct {
 	detail string
 }
 
-// hookRefusalTracker correlates genuine PreToolUse hook blocks with the
-// resulting KindToolResult activity emitted by captureRunSession so the DB row
-// carries harness-owned metadata ({"hook_refused":true}) that tool output can
-// never forge, even when ARTEX_UNTRUSTED_BOUNDARY=0 disables output framing.
+// hookRefusalTracker correlates genuine PreToolUse hook blocks and genuine
+// WebFetch dial/redirect platform-control blocks with the resulting
+// KindToolResult activity emitted by captureRunSession so the DB row carries
+// harness-owned metadata that tool output or malformed HTTP headers can never
+// forge, even when ARTEX_UNTRUSTED_BOUNDARY=0 disables output framing.
 type hookRefusalTracker struct {
-	mu      sync.Mutex
-	pending map[hookRefusalKey]int
+	mu       sync.Mutex
+	pending  map[hookRefusalKey]int
+	platform map[hookRefusalKey]int
 }
 
 func newHookRefusalTracker() *hookRefusalTracker {
-	return &hookRefusalTracker{pending: map[hookRefusalKey]int{}}
+	return &hookRefusalTracker{
+		pending:  map[hookRefusalKey]int{},
+		platform: map[hookRefusalKey]int{},
+	}
 }
 
 func (tr *hookRefusalTracker) record(toolName, detail string) {
@@ -345,6 +356,76 @@ func (tr *hookRefusalTracker) consume(toolName, detail string) bool {
 		tr.pending[k] = n - 1
 	}
 	return true
+}
+
+func (tr *hookRefusalTracker) recordPlatformRefusal(toolName, msg string) {
+	if tr == nil || msg == "" {
+		return
+	}
+	line := strings.TrimSpace(strings.SplitN(strings.ReplaceAll(msg, "\r\n", "\n"), "\n", 2)[0])
+	if !strings.HasPrefix(line, platformControlBanner) {
+		return
+	}
+	tr.mu.Lock()
+	tr.platform[hookRefusalKey{tool: toolName, detail: line}]++
+	tr.mu.Unlock()
+}
+
+func (tr *hookRefusalTracker) consumePlatformRefusal(toolName, out string) (string, bool) {
+	if tr == nil {
+		return "", false
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	for k, n := range tr.platform {
+		if k.tool != toolName || n <= 0 {
+			continue
+		}
+		if strings.Contains(out, k.detail) {
+			if n == 1 {
+				delete(tr.platform, k)
+			} else {
+				tr.platform[k] = n - 1
+			}
+			return k.detail, true
+		}
+	}
+	return "", false
+}
+
+// trackWebFetchDialRefusal records genuine platform-control refusals returned
+// by WebFetch's dialer (PinnedDialer) in the active session's refusal tracker.
+func trackWebFetchDialRefusal(dialer func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+	if dialer == nil {
+		return nil
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialer(ctx, network, addr)
+		if err != nil && strings.HasPrefix(err.Error(), platformControlBanner) {
+			if tr := hookRefusalTrackerFromContext(ctx); tr != nil {
+				tr.recordPlatformRefusal("WebFetch", err.Error())
+			}
+		}
+		return conn, err
+	}
+}
+
+// trackWebFetchRedirectRefusal records genuine platform-control refusals
+// returned by WebFetch's redirect policy (RedirectCheck) in the active
+// session's refusal tracker.
+func trackWebFetchRedirectRefusal(check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	if check == nil {
+		return nil
+	}
+	return func(req *http.Request, via []*http.Request) error {
+		err := check(req, via)
+		if err != nil && strings.HasPrefix(err.Error(), platformControlBanner) {
+			if tr := hookRefusalTrackerFromContext(req.Context()); tr != nil {
+				tr.recordPlatformRefusal("WebFetch", err.Error())
+			}
+		}
+		return err
+	}
 }
 
 type hookRefusalTrackerCtxKey struct{}
