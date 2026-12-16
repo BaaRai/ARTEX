@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { type QueryClient, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { NetworkIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -33,12 +33,19 @@ import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
-import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { ProxyCheckResult, ProxyPoolEntry, Settings } from "@/lib/types";
 
 import { canActivate, canDisableOrDelete, editPatch, failedApplySteps, isMasked, lastCheck } from "./_state/proxy-pool";
-import { globalProxyMutationKey, withActiveFromSettings } from "./_state/proxy-views";
+import {
+  beginProxyWrite,
+  globalProxyMutationKey,
+  proxyRoute,
+  refreshProxyViews,
+  retryProxyViews,
+  useProxyRoute,
+  withActiveFromSettings,
+} from "./_state/proxy-views";
 
 const stepLabels = {
   recorder: t("recording proxy upstream"),
@@ -90,18 +97,6 @@ function appliedToast(e: ProxyPoolEntry) {
   );
 }
 
-/**
- * Reads the settings and the pool list again after a write. refreshQueries
- * cancels a read in flight before it reads again, so a response from before
- * the write can't overwrite the state after it.
- */
-export function refreshProxyViews(client: QueryClient) {
-  return Promise.all([
-    refreshQueries(client, { queryKey: queryKeys.settings(), exact: true }),
-    refreshQueries(client, { queryKey: queryKeys.proxyPool(), exact: true }),
-  ]);
-}
-
 type EntryForm = { label: string; address: string };
 type Editing = { entry: ProxyPoolEntry | null; form: EntryForm } | null;
 
@@ -112,14 +107,23 @@ type Editing = { entry: ProxyPoolEntry | null; form: EntryForm } | null;
  * proxy card shows, so the two cards can't disagree. Every write here and the
  * manual save in the Global proxy card share one mutation key, so only one
  * runs at a time, and each ends by reading the settings and the list again.
+ * When those reads fail, which entry is active is unknown: no row is shown as
+ * active, and the actions that depend on it are paused until Refresh succeeds.
  */
 export function ProxyPoolCard() {
   const queryClient = useQueryClient();
   const pool = useQuery({ queryKey: queryKeys.proxyPool(), queryFn: api.proxyPool });
   const settings = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings }).data;
   const checkURLSet = !!settings?.proxy_check_url_set;
-  // Shown once both are known: the active badge depends on the settings.
-  const entries = pool.data && settings ? withActiveFromSettings(pool.data, settings) : null;
+  const routeKnown = useProxyRoute() === "known";
+  // Shown once both are known: the active badge depends on the settings, and
+  // none is shown while the route is unknown.
+  const entries =
+    pool.data && settings
+      ? routeKnown
+        ? withActiveFromSettings(pool.data, settings)
+        : pool.data.map((e) => (e.active ? { ...e, active: false } : e))
+      : null;
   const loading = pool.isFetching;
   const loadError = pool.isError ? errMsg(pool.error) : "";
   const mutating = useIsMutating({ mutationKey: globalProxyMutationKey }) > 0;
@@ -127,7 +131,7 @@ export function ProxyPoolCard() {
   const [deleting, setDeleting] = React.useState<ProxyPoolEntry | null>(null);
   const [checkURL, setCheckURL] = React.useState("");
 
-  const refresh = () => refreshProxyViews(queryClient);
+  const refresh = () => retryProxyViews(queryClient);
 
   // A write: one at a time across both cards. The mutation stays pending until
   // the settings and the list have been read again, so the next write starts
@@ -135,12 +139,22 @@ export function ProxyPoolCard() {
   const writes = useMutation({
     mutationKey: globalProxyMutationKey,
     mutationFn: (run: () => Promise<void>) => run(),
+    onMutate: () => beginProxyWrite(queryClient),
     onSettled: () => refreshProxyViews(queryClient),
   });
   const mutate = (run: () => Promise<void>, onError: (e: Error) => void = (e) => toast.error(errMsg(e))) => {
     // isMutating is synchronous, so a double click can't start two writes.
     if (queryClient.isMutating({ mutationKey: globalProxyMutationKey }) > 0) return;
     writes.mutate(run, { onError });
+  };
+  // A write that depends on which entry is active: refused while that is
+  // unknown. Read from the cache, so a dialog opened before can't get past it.
+  const mutateOnRoute: typeof mutate = (run, onError) => {
+    if (proxyRoute(queryClient) !== "known") {
+      toast.error(t("Which proxy pool entry is active is unknown. Press Refresh first."));
+      return;
+    }
+    mutate(run, onError);
   };
 
   // The entry as last listed, with active from the settings: a dialog may have
@@ -152,7 +166,7 @@ export function ProxyPoolCard() {
   };
 
   const activate = (e: ProxyPoolEntry) =>
-    mutate(async () => {
+    mutateOnRoute(async () => {
       appliedToast(await api.proxyPoolActivate(e.id));
     });
 
@@ -163,12 +177,12 @@ export function ProxyPoolCard() {
     });
 
   const setEnabled = (e: ProxyPoolEntry, enabled: boolean) =>
-    mutate(async () => {
+    mutateOnRoute(async () => {
       await api.proxyPoolUpdate(e.id, { enabled });
     });
 
   const remove = (id: number) =>
-    mutate(async () => {
+    mutateOnRoute(async () => {
       const e = current(id);
       if (!e) return; // already gone
       await api.proxyPoolDelete(e.id);
@@ -192,7 +206,9 @@ export function ProxyPoolCard() {
       setEditing(null);
       return;
     }
-    mutate(
+    // Adding doesn't touch the route; editing an entry may (the active one's
+    // address becomes the global proxy).
+    (base ? mutateOnRoute : mutate)(
       async () => {
         const out = base
           ? await api.proxyPoolUpdate(base.id, body ?? {})
@@ -265,6 +281,13 @@ export function ProxyPoolCard() {
             {t("Failed to load the proxy pool: {error}", { error: loadError })}
           </p>
         )}
+        {!routeKnown && (
+          <p className="text-destructive text-xs" role="alert">
+            {t(
+              "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.",
+            )}
+          </p>
+        )}
         {entries?.length ? (
           <ul aria-label={t("Proxy pool entries")} className="flex flex-col divide-y rounded-md border">
             {entries.map((e) => {
@@ -282,7 +305,7 @@ export function ProxyPoolCard() {
                     <Switch
                       aria-label={t("Enable {label}", { label: e.label })}
                       checked={e.enabled}
-                      disabled={isBusy || (e.enabled && !canDisableOrDelete(e))}
+                      disabled={isBusy || !routeKnown || (e.enabled && !canDisableOrDelete(e))}
                       onCheckedChange={(v) => setEnabled(e, v)}
                     />
                   </div>
@@ -304,7 +327,7 @@ export function ProxyPoolCard() {
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={isBusy || !canActivate(e)}
+                      disabled={isBusy || !routeKnown || !canActivate(e)}
                       onClick={() => activate(e)}
                     >
                       {t("Activate")}
@@ -312,7 +335,7 @@ export function ProxyPoolCard() {
                     <Button
                       variant="ghost"
                       size="sm"
-                      disabled={isBusy}
+                      disabled={isBusy || !routeKnown}
                       onClick={() => setEditing({ entry: e, form: { label: e.label, address: "" } })}
                     >
                       {t("Edit")}
@@ -320,7 +343,7 @@ export function ProxyPoolCard() {
                     <Button
                       variant="ghost"
                       size="sm"
-                      disabled={isBusy || !canDisableOrDelete(e)}
+                      disabled={isBusy || !routeKnown || !canDisableOrDelete(e)}
                       onClick={() => setDeleting(e)}
                     >
                       {t("Delete")}
@@ -412,7 +435,7 @@ export function ProxyPoolCard() {
             <Button variant="outline" disabled={mutating} onClick={() => setEditing(null)}>
               {t("Cancel")}
             </Button>
-            <Button disabled={mutating || !formValid} onClick={saveEdit}>
+            <Button disabled={mutating || !formValid || (!!editing?.entry && !routeKnown)} onClick={saveEdit}>
               {t("Save")}
             </Button>
           </DialogFooter>
@@ -427,7 +450,9 @@ export function ProxyPoolCard() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => deleting && remove(deleting.id)}>{t("Delete")}</AlertDialogAction>
+            <AlertDialogAction disabled={!routeKnown} onClick={() => deleting && remove(deleting.id)}>
+              {t("Delete")}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

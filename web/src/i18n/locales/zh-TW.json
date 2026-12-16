@@ -3046,5 +3046,8 @@
   "socks5://user:pass@host:1080 or http://host:port": "socks5://user:pass@host:1080 或 http://host:port",
   "Delete {label}?": "刪除 {label}？",
   "This entry no longer exists.": "此條目已不存在。",
-  "Type the new URL: the stored one is never shown.": "請輸入新 URL：已儲存的 URL 不會顯示。"
+  "Type the new URL: the stored one is never shown.": "請輸入新 URL：已儲存的 URL 不會顯示。",
+  "Routing unknown: the settings could not be read again after the last proxy change.": "路由狀態未知：上次更改代理後無法重新讀取設定。",
+  "Which proxy pool entry is active is unknown. Press Refresh first.": "無法確定哪個代理池條目處於使用中狀態。請先點選重新整理。",
+  "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "無法確定哪個條目處於使用中狀態：上次更改後無法重新讀取代理狀態。在重新整理成功之前，啟用、開關、編輯和刪除均已暫停。"
 }

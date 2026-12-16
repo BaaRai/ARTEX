@@ -3046,5 +3046,8 @@
   "socks5://user:pass@host:1080 or http://host:port": "socks5://user:pass@host:1080 hoặc http://host:port",
   "Delete {label}?": "Xóa {label}?",
   "This entry no longer exists.": "Mục này không còn tồn tại.",
-  "Type the new URL: the stored one is never shown.": "Nhập URL mới: URL đã lưu không bao giờ được hiển thị."
+  "Type the new URL: the stored one is never shown.": "Nhập URL mới: URL đã lưu không bao giờ được hiển thị.",
+  "Routing unknown: the settings could not be read again after the last proxy change.": "Không rõ định tuyến: không đọc lại được cài đặt sau lần thay đổi proxy gần nhất.",
+  "Which proxy pool entry is active is unknown. Press Refresh first.": "Không rõ mục nào trong nhóm proxy đang hoạt động. Hãy nhấn Làm mới trước.",
+  "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "Không rõ mục nào đang hoạt động: không đọc lại được trạng thái proxy sau lần thay đổi gần nhất. Kích hoạt, bật/tắt, sửa và xóa tạm dừng cho đến khi Làm mới thành công."
 }
