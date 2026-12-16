@@ -1002,7 +1002,8 @@ function AgentTriggersTab({ agentKey, agent, agentReady }: { agentKey: string; a
   const triggers = triggersQuery.data ?? [];
   const triggersRead = useReadState(queryKeys.agentTriggers(agentKey), { silent: true });
   const triggersFresh = triggersRead.fresh;
-  const tools = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools }).data ?? [];
+  const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
+  const tools = toolsQuery.data ?? [];
   // post-trigger handling policy (per agent), saved on change.
   const policyKey = ["agentTriggerPolicy", agentKey];
   const policy = usePendingVariables<TriggerPolicy>(policyKey).reduce((cur, patch) => ({ ...cur, ...patch }), agent);
@@ -1030,14 +1031,8 @@ function AgentTriggersTab({ agentKey, agent, agentReady }: { agentKey: string; a
     mutationKey: policyKey,
     scope: { id: `agent-trigger-policy-${agentKey}` },
     mutationFn: (patch: TriggerPolicy) => api.saveAgentConfig(agentKey, patch),
-    onSuccess: (_, patch) =>
-      writeQueryData<AgentDetail>(
-        queryClient,
-        queryKeys.getAgent(agentKey),
-        (d) => d && { ...d, agent: { ...d.agent, ...patch } },
-      ),
     onError: (e) => toast.error(t("Failed to save policy: {error}", { error: e.message })),
-    onSettled: () => void refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) }),
+    onSettled: () => refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) }),
   });
 
   const reload = () => void refreshQueries(queryClient, { queryKey: queryKeys.agentTriggers(agentKey) });
@@ -1370,8 +1365,12 @@ function AgentTriggersTab({ agentKey, agent, agentReady }: { agentKey: string; a
                   ),
                 )}
               </div>
+              {toolsQuery.isError && (
+                <ReadErrorNotice error={toolsQuery.error} onRetry={() => void toolsQuery.refetch()} />
+              )}
               <div className="max-h-40 overflow-y-auto rounded-md border p-2">
-                {tools.length === 0 && (
+                {toolsQuery.isPending && <span className="text-muted-foreground text-xs">{t("Loading…")}</span>}
+                {toolsQuery.data?.length === 0 && (
                   <span className="text-muted-foreground text-xs">{t("(tool list is empty)")}</span>
                 )}
                 <div className="grid gap-1">

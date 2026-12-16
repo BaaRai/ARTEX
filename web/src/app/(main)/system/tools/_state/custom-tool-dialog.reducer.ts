@@ -42,7 +42,7 @@ export type CustomToolDialogState = {
 
 export type CustomToolDialogAction =
   | { type: "editLoaded"; edit: Tool | "new" }
-  /** The open tool was read again: unsaved edits stay, the rest is updated; kind and exec move as one unit. */
+  /** The open tool was read again: unsaved edits stay, the rest is updated; what it runs and who may run it move as one unit. */
   | { type: "toolRefreshed"; tool: Tool }
   | { type: "formFieldChanged"; patch: Partial<Omit<CustomToolForm, "ex">> }
   | { type: "execFieldChanged"; patch: Partial<ExecState> }
@@ -104,8 +104,8 @@ function formFromTool(tool: Tool): CustomToolForm {
   };
 }
 
-function execOf({ kind, ex }: CustomToolForm) {
-  return { exec: { kind, ex } };
+function behaviorOf({ kind, ex, schemaText, bound, enabled }: CustomToolForm) {
+  return { behavior: { kind, ex, schemaText, bound, enabled } };
 }
 
 export function customToolDialogReducer(
@@ -119,8 +119,8 @@ export function customToolDialogReducer(
     }
     case "toolRefreshed": {
       const base = formFromTool(action.tool);
-      const { exec } = rebaseDraft(execOf(state.form), execOf(state.base), execOf(base));
-      return { ...state, form: { ...rebaseDraft(state.form, state.base, base), ...exec }, base };
+      const { behavior } = rebaseDraft(behaviorOf(state.form), behaviorOf(state.base), behaviorOf(base));
+      return { ...state, form: { ...rebaseDraft(state.form, state.base, base), ...behavior }, base };
     }
     case "formFieldChanged":
       return { ...state, form: { ...state.form, ...action.patch } };

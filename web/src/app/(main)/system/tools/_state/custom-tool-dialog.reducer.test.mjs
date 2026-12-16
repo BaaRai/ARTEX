@@ -80,3 +80,13 @@ test("untouched execution settings follow a refresh", () => {
   ]);
   assert.equal(s.form.ex.url, "https://other");
 });
+
+test("a refresh never grants an edited binding to a command the user has not seen", () => {
+  const s = reduce([
+    { type: "editLoaded", edit: httpTool },
+    { type: "agentToggled", agent: "new-agent" },
+    { type: "toolRefreshed", tool: { ...httpTool, exec: { ...httpTool.exec, url: "https://other" } } },
+  ]);
+  assert.ok(s.form.bound.includes("new-agent"));
+  assert.equal(s.form.ex.url, "https://x/{q}");
+});
