@@ -1012,3 +1012,45 @@ func TestTrafficSignalsDeleteHostConcurrentOverlapNoReintroduction(t *testing.T)
 		t.Fatalf("warm (%+v) != cold (%+v)", after, cold)
 	}
 }
+
+func TestTrafficSignalsPathSanitizationPreservesReadableRoutesAndMasksSecrets(t *testing.T) {
+	preserved := []string{
+		"/records/export",
+		"/records/search",
+		"/password/forgot",
+		"/callback/google",
+		"/invite/accept",
+		"/api/GetUserProfileInfo",
+		"/api/DownloadBackupFile",
+		"/api/oauth2-configuration",
+		"/api/web3-authentication",
+		"/api/sha256-verification",
+		"/api/USER_MANAGEMENT_API",
+	}
+	for _, p := range preserved {
+		if got := sanitizeSignalPathSegments(p); got != p {
+			t.Errorf("sanitizeSignalPathSegments(%q) = %q, want preserved %q", p, got, p)
+		}
+	}
+
+	masked := map[string]string{
+		"/reset/reset-secret-marker":        "/reset/{token}",
+		"/record/record-secret-marker":      "/record/{token}",
+		"/reset/password/rstpwmarker":       "/reset/password/{token}",
+		"/verify/verify-secret-marker":      "/verify/{token}",
+		"/invite/invite-secret-marker":      "/invite/{token}",
+		"/callback/callback-secret-marker":  "/callback/{token}",
+		"/api/aBcDeFgHiJkLmNoPqRsTuVwX":     "/api/{token}",
+		"/api/tok-9a8f7b6c5d4e3f2a":         "/api/{token}",
+		"/api/deadbeef0123456789abcdef":     "/api/{hex}",
+		"/api/AKIAIOSFODNN7PATHKEY":         "/api/{secret}",
+		"/api/sk_live_1122334455667788path": "/api/{secret}",
+		"/api/9f8e7d6c5b4a3210XyZ":          "/api/{token}",
+		"/api/ALLCAPSOPAQUETOKENWITHOUTSEP": "/api/{token}",
+	}
+	for in, want := range masked {
+		if got := sanitizeSignalPathSegments(in); got != want {
+			t.Errorf("sanitizeSignalPathSegments(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -620,7 +620,79 @@ var (
 		"python", "python2", "python3", "node", "perl", "ruby", "php",
 		"nc", "ncat", "socat", "openssl", "fetch", "lwp-request",
 	)
+	// httpClientProgs are CLI programs whose HTTP method/body flags (-d, -F,
+	// --json, --data*, --form*, --upload-file, --post-data, -X POST, etc.)
+	// indicate a mutating HTTP request. Non-HTTP CLI utilities (tr, cut,
+	// base64, grep, awk, nmap, nuclei, httpx, test/[) use those same flag
+	// letters for non-HTTP semantics (delete chars, delimiter, decode, fixed
+	// strings, field separator, fast scan, JSON output, directory test).
+	httpClientProgs = strSet(
+		"curl", "wget", "http", "https", "xh", "httpie", "curlie",
+		"grpcurl", "hurl", "fetch", "lwp-request",
+		"ffuf", "wfuzz", "sqlmap",
+	)
+	httpieClientProgs = strSet("http", "https", "xh", "httpie")
+	// scriptInterpreterProgs execute inline scripts or heredocs that can issue
+	// mutating HTTP calls (requests.post, http.Post, fetch method:POST, etc.).
+	scriptInterpreterProgs = strSet(
+		"python", "python2", "python3",
+		"node", "nodejs", "deno", "bun",
+		"perl", "ruby", "php", "go", "pwsh", "powershell",
+	)
 )
+
+func isScriptInterpreter(prog string) bool {
+	if scriptInterpreterProgs[prog] {
+		return true
+	}
+	for _, prefix := range []string{"python", "php", "ruby", "perl"} {
+		if strings.HasPrefix(prog, prefix) && len(prog) > len(prefix) {
+			c := prog[len(prefix)]
+			if c >= '0' && c <= '9' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func httpieArgsMutating(rest []callWord) bool {
+	for _, w := range rest {
+		if !w.Literal {
+			continue
+		}
+		tok := w.Value
+		if strings.HasPrefix(tok, "-") {
+			continue
+		}
+		return isMutatingHTTPMethod(tok)
+	}
+	return false
+}
+
+// commandMatchesMutatingHTTP evaluates whether one parsed shell simple command
+// (after unwrapping wrappers such as env/timeout/sudo/xargs) issues a mutating
+// HTTP request. Method/body CLI flags are only applied to HTTP client programs;
+// script interpreters are checked for mutating HTTP API calls.
+func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string) bool {
+	p := strings.ToLower(strings.TrimSpace(prog))
+	if p == "" {
+		return textMatchesMutatingHTTP(shallow)
+	}
+	if httpClientProgs[p] {
+		if httpieClientProgs[p] && httpieArgsMutating(rest) {
+			return true
+		}
+		return mutatingMethodFlagRe.MatchString(shallow) ||
+			mutatingBodyFlagRe.MatchString(shallow) ||
+			curlAttachedBodyRe.MatchString(shallow) ||
+			httpieMutatingRe.MatchString(shallow)
+	}
+	if isScriptInterpreter(p) {
+		return mutatingScriptCallRe.MatchString(shallow) || curlAttachedBodyRe.MatchString(shallow)
+	}
+	return false
+}
 
 func textMatchesMutatingHTTP(text string) bool {
 	return mutatingMethodFlagRe.MatchString(text) ||
@@ -676,6 +748,11 @@ func extractShellCommandText(toolName string, input json.RawMessage, renderedTex
 func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 	for len(words) > 0 {
 		if !words[0].Literal {
+			if words[0].word != nil && len(words[0].word.Parts) == 1 {
+				if lit, ok := words[0].word.Parts[0].(*syntax.Lit); ok && path.Base(lit.Value) == "[" {
+					return "[", words[1:]
+				}
+			}
 			base, ok := programBase(words[0].word)
 			if !ok {
 				return "", words
@@ -791,6 +868,32 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 					continue
 				}
 				break
+			}
+			words = rest[i:]
+		case "xargs":
+			i := 0
+			for i < len(rest) && rest[i].Literal {
+				tok := rest[i].Value
+				if tok == "--" {
+					i++
+					break
+				}
+				switch tok {
+				case "-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
+					"--arg-file", "--delimiter", "--eof", "--replace",
+					"--max-lines", "--max-args", "--max-procs", "--max-chars",
+					"--process-slot-var":
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") {
+					i++
+					continue
+				}
+				break
+			}
+			if i >= len(rest) {
+				return prog, rest
 			}
 			words = rest[i:]
 		default:
@@ -1038,7 +1141,7 @@ func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, muta
 		if adbRemoteHTTPClients[prog] {
 			rendered := renderStmtShallow(stmt)
 			extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
-			if textMatchesMutatingHTTP(rendered) {
+			if commandMatchesMutatingHTTP(prog, rest, rendered) {
 				mutating = true
 			}
 		}
@@ -1159,7 +1262,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 
 		shallow := renderStmtShallow(stmt)
 		nonSkippedTexts = append(nonSkippedTexts, shallow)
-		if textMatchesMutatingHTTP(shallow) {
+		if commandMatchesMutatingHTTP(prog, rest, shallow) {
 			mutating = true
 		}
 		return true
