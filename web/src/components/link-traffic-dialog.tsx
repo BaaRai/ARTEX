@@ -26,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
+import { useLastData } from "@/lib/query/use-last-data";
 
 export function LinkTrafficDialog({
   trafficIds,
@@ -73,8 +74,9 @@ export function LinkTrafficDialog({
     enabled: requested !== undefined,
     placeholderData: keepPreviousData,
   });
-  const items = findings.data?.items ?? [];
-  const total = findings.data?.total ?? 0;
+  const shown = useLastData(findings.data);
+  const items = shown?.items ?? [];
+  const total = shown?.total ?? 0;
   const loading = findings.isFetching || requested?.page !== page || requested.query !== query;
   const readFailed = !loading && findings.isError;
   const error = busy ? "" : save.error?.message || "";

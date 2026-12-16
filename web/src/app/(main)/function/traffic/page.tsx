@@ -53,6 +53,7 @@ import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
 import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useLastData } from "@/lib/query/use-last-data";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { httpStatusTone } from "@/lib/status";
 import type { TrafficDetail, TrafficExchange } from "@/lib/types";
@@ -143,20 +144,22 @@ export default function TrafficPage() {
     placeholderData: keepPreviousData,
     ...poll,
   });
-  const traffic = trafficQuery.data ?? null;
-  const hosts =
-    useQuery({
-      queryKey: queryKeys.trafficHosts(),
-      queryFn: api.trafficHosts,
-      select: (r) => r.hosts ?? [],
-      ...poll,
-    }).data ?? [];
+  const traffic = useLastData(trafficQuery.data) ?? null;
+  const hostsQuery = useQuery({
+    queryKey: queryKeys.trafficHosts(),
+    queryFn: api.trafficHosts,
+    select: (r) => r.hosts ?? [],
+    ...poll,
+  });
+  const hosts = hostsQuery.data ?? [];
   const reload = () => {
     void refreshQueries(queryClient, { queryKey: ["traffic"] });
     void refreshQueries(queryClient, { queryKey: queryKeys.trafficHosts() });
   };
 
-  const [selected, selectExchange] = useRecordHistory<TrafficExchange>("exchange", traffic?.exchanges ?? []);
+  const [selected, selectExchange] = useRecordHistory<TrafficExchange>("exchange", traffic?.exchanges ?? [], {
+    keepUrlSelection: true,
+  });
   const detailQuery = useQuery({
     queryKey: queryKeys.trafficExchange(selected?.id ?? ""),
     queryFn: () => api.trafficExchange(selected?.id ?? ""),
@@ -242,6 +245,7 @@ export default function TrafficPage() {
     onSuccess: (r, mode) => {
       selectExchange(null);
       dispatch({ type: "deleteSucceeded", mode });
+      queryClient.removeQueries({ queryKey: ["traffic"] });
       reload();
       if (mode === "all") {
         // Reclaimed space is the whole point of compacting an emptied index, so say so.
@@ -267,15 +271,15 @@ export default function TrafficPage() {
     if (deleteMode) deleteTraffic.mutate(deleteMode);
   };
 
+  const autoTabFor = React.useRef<string | null>(null);
   // A new selection opens on Request; a WebSocket/SSE exchange then opens on Stream.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new selection resets the tab.
   React.useEffect(() => {
+    autoTabFor.current = null;
     dispatch({ type: "inspectorChanged", patch: { tab: "request" } });
   }, [selected?.id]);
-  const autoTabFor = React.useRef<string | null>(null);
   React.useEffect(() => {
     const id = selected?.id ?? null;
-    if (!id) autoTabFor.current = null;
     if (!id || !detailQuery.data || autoTabFor.current === id) return;
     autoTabFor.current = id;
     dispatch({ type: "detailLoaded", streamKind: detailQuery.data.stream_kind });
@@ -563,25 +567,31 @@ export default function TrafficPage() {
                   </div>
                 </div>
                 <div className="max-h-64 overflow-y-auto">
-                  {hosts.length === 0 ? (
-                    <div className="px-3 py-6 text-center text-xs text-muted-foreground">{t("No traffic records")}</div>
-                  ) : (
-                    sortedHosts.map((h, index) => (
-                      <label
-                        key={h.host}
-                        htmlFor={`traffic-host-${index}`}
-                        className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs hover:bg-accent"
-                      >
-                        <Checkbox
-                          id={`traffic-host-${index}`}
-                          checked={selectedHosts.includes(h.host)}
-                          onCheckedChange={() => dispatch({ type: "hostToggled", host: h.host })}
-                        />
-                        <span className="truncate font-mono">{h.host}</span>
-                        <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
-                      </label>
-                    ))
+                  {hostsQuery.isError && (
+                    <div className="px-3 py-2">
+                      <ReadErrorNotice error={hostsQuery.error} onRetry={() => void hostsQuery.refetch()} />
+                    </div>
                   )}
+                  {hosts.length === 0 && !hostsQuery.isError && (
+                    <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+                      {hostsQuery.isPending ? t("Loading…") : t("No traffic records")}
+                    </div>
+                  )}
+                  {sortedHosts.map((h, index) => (
+                    <label
+                      key={h.host}
+                      htmlFor={`traffic-host-${index}`}
+                      className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs hover:bg-accent"
+                    >
+                      <Checkbox
+                        id={`traffic-host-${index}`}
+                        checked={selectedHosts.includes(h.host)}
+                        onCheckedChange={() => dispatch({ type: "hostToggled", host: h.host })}
+                      />
+                      <span className="truncate font-mono">{h.host}</span>
+                      <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
+                    </label>
+                  ))}
                 </div>
                 <div className="border-t p-2">
                   <Button
@@ -829,6 +839,11 @@ export default function TrafficPage() {
           {/* History table */}
           <div className="flex h-[calc(100vh-15rem)] min-h-0 flex-col">
             <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
+              {trafficQuery.isError && (
+                <div className="border-b px-4 py-2">
+                  <ReadErrorNotice error={trafficQuery.error} onRetry={() => void trafficQuery.refetch()} />
+                </div>
+              )}
               <div className="min-h-0 flex-1 overflow-auto">
                 <Table>
                   <TableHeader className="sticky top-0 z-10 bg-card">
@@ -925,16 +940,10 @@ export default function TrafficPage() {
                         <TableCell className="text-right text-xs tabular-nums">{formatBytes(e.resp_len)}</TableCell>
                       </TableRow>
                     ))}
-                    {exchanges.length === 0 && (
+                    {exchanges.length === 0 && !trafficQuery.isError && (
                       <TableRow>
                         <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
-                          {trafficQuery.isError && !trafficQuery.data ? (
-                            <ReadErrorNotice error={trafficQuery.error} onRetry={() => void trafficQuery.refetch()} />
-                          ) : traffic === null ? (
-                            t("Loading…")
-                          ) : (
-                            t("No matching traffic.")
-                          )}
+                          {traffic === null ? t("Loading…") : t("No matching traffic.")}
                         </TableCell>
                       </TableRow>
                     )}
