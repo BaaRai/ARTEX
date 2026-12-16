@@ -142,6 +142,7 @@ type Surface struct {
 	Secrets         []SecretRef             `json:"secrets"`
 	NativeLibs      []FileRef               `json:"native_libs"`
 	Assets          []string                `json:"assets,omitempty"`
+	CodeAnchors     *CodeAnchors            `json:"code_anchors,omitempty"`
 }
 
 var (
@@ -209,6 +210,7 @@ func ParseAPK(apkPath string) (*Surface, error) {
 		NativeLibs:  []FileRef{},
 	}
 	s.applyManifest(root)
+	anchors := newCodeAnchorScan()
 
 	var assetNames []string
 	hostSources := map[string]map[string]struct{}{}
@@ -272,6 +274,7 @@ func ParseAPK(apkPath string) (*Surface, error) {
 				continue
 			}
 			scanText(data, name, noteURL, secretSets, secretPreviews)
+			anchors.scan(name, data)
 		case name == "resources.arsc":
 			data, err := readZipFile(zf, maxArscBytes)
 			if err != nil {
@@ -353,6 +356,7 @@ func ParseAPK(apkPath string) (*Surface, error) {
 		}
 		return s.Secrets[i].SHA256 < s.Secrets[j].SHA256
 	})
+	s.CodeAnchors = anchors.result()
 	return s, nil
 }
 
