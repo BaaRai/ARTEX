@@ -1,4 +1,4 @@
--- 0046: findings CVSS v3.1 columns (onda 5.1). Additive scoring metadata for
+-- 0047: findings CVSS v3.1 columns (onda 5.1). Additive scoring metadata for
 -- VDP-grade reports: the ordinal severity column stays authoritative for
 -- ordering and filters; cvss_score is the FIRST-computed base score and
 -- cvss_confirmed marks operator ratification (last-write-wins via the PATCH
