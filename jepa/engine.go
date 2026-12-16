@@ -373,12 +373,19 @@ func (e *Engine) Advise(ctx context.Context, c Call) (adv Advice, ok bool) {
 	adv = Advice{Score: scores[0], Utility: Utility(scores[0]), Asset: key.asset, Actor: key.actor}
 	adv.Hold = adv.Score.Uncertainty <= e.cfg.TauUncertain && adv.Utility <= pruneBelow
 
+	now = e.now()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	st := e.task(c.Task, now)
 	st.unsaved.Counters.Advised++
 	e.total.Advised++
 	if !adv.Hold {
+		return adv, true
+	}
+	if until, again := e.held[repeat]; again && now.Before(until) {
+		// Another call for the same request claimed the one-time hold while
+		// this one was being scored: let this call run.
+		adv.Hold = false
 		return adv, true
 	}
 	if len(e.held) >= maxHeld {

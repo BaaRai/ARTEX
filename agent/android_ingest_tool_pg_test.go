@@ -291,7 +291,7 @@ func TestIngestAndroidSurfaceReconcilesLegacyPriorPG(t *testing.T) {
 		{Surface: "android:com.example.lab", Vector: "manifest", RiskArea: db.AndroidRiskInsecureConfig, AssetID: appAssetID},
 		{Surface: "android:com.example.lab", Vector: "secret:google_api_key", RiskArea: db.AndroidRiskHardcodedSecret, AssetID: appAssetID},
 	}
-	if added, ledgerAdded, _, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", legacyCells, "android_surface.json sha256=unknown"); err != nil || added != 6 || ledgerAdded != 6 {
+	if added, ledgerAdded, _, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", legacyCells, "android_surface.json sha256=unknown", false); err != nil || added != 6 || ledgerAdded != 6 {
 		t.Fatalf("seed legacy cells: added=%d ledger=%d err=%v", added, ledgerAdded, err)
 	}
 	// Mark one legacy cell verified_clean to ensure reconciliation never overwrites existing outcomes.
@@ -436,6 +436,13 @@ SELECT $1, 'prefill:' || g, 'prefill', '', 'v', false, 'untested' FROM generate_
 	}
 	if _, ok := detail["frontier_hash"]; ok {
 		t.Fatalf("capped ingest recorded frontier_hash on an incomplete frontier: %v", detail)
+	}
+	rep, err := as.CoverageFrontierSummary(task.ID, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.CandidatesOmitted || !rep.Capped {
+		t.Fatalf("capped ingest did not persist candidate omission: %+v", rep)
 	}
 	second, res := call()
 	if res.IsError || second["already_ingested"] == true || second["frontier_capped"] != true {
