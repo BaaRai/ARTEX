@@ -38,7 +38,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
-import { refreshQueries, writeQueriesData } from "@/lib/query/client";
+import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
@@ -143,7 +143,7 @@ export default function LLMRecordsPage() {
     onSuccess: () => refreshQueries(queryClient, { queryKey: queryKeys.settings() }),
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
   });
-  const recKnown = settingsQuery.data !== undefined;
+  const recKnown = settingsQuery.isSuccess;
   // Optimistic: show the new value while the request is in flight.
   const recEnabled = setRecording.isPending ? setRecording.variables : !!settingsQuery.data?.llm_record;
   const recBusy = setRecording.isPending;
@@ -191,14 +191,7 @@ export default function LLMRecordsPage() {
       selectRecord(null);
       queryClient.removeQueries({ queryKey: queryKeys.llmRecordDetailAll() });
       dispatch({ type: "taskRecordsDeleted" });
-      void writeQueriesData<{ records: LLMRecordItem[]; total: number }>(
-        queryClient,
-        { queryKey: queryKeys.llmRecordsAll() },
-        (cur) => {
-          if (!cur) return cur;
-          return { ...cur, records: cur.records.filter((r) => r.task_id !== task) };
-        },
-      );
+      queryClient.removeQueries({ queryKey: queryKeys.llmRecordsAll(), type: "inactive" });
       void refreshQueries(queryClient, { queryKey: queryKeys.llmRecordsAll() });
       void refreshQueries(queryClient, { queryKey: queryKeys.llmTasks() });
     },
@@ -337,7 +330,7 @@ export default function LLMRecordsPage() {
           <Switch
             id="llm-rec-toggle"
             size="sm"
-            checked={recEnabled}
+            checked={recKnown && recEnabled}
             onCheckedChange={(on) => setRecording.mutate(on)}
             disabled={recBusy || !settingsFresh}
           />
@@ -348,7 +341,7 @@ export default function LLMRecordsPage() {
               recEnabled ? "text-foreground" : "text-muted-foreground",
             )}
           >
-            {recEnabled ? t("Recording") : t("Off")}
+            {recKnown ? (recEnabled ? t("Recording") : t("Off")) : "—"}
           </label>
         </div>
 

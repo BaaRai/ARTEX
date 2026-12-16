@@ -62,6 +62,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryState } from "@/hooks/use-query-state";
+import { useSyncedText } from "@/hooks/use-synced-text";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
@@ -1126,28 +1127,24 @@ function EditScopeDialog({
   onSaved: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
-  const [scopeText, setScopeText] = React.useState("");
   const [reason, setReason] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const preservedScopeRules = React.useMemo(() => savedScopeRules(company), [company]);
+  const {
+    text: scopeText,
+    setText: setScopeText,
+    conflict: scopeConflict,
+    reset: resetScopeText,
+  } = useSyncedText(savedScopeText(company), { version: JSON.stringify(preservedScopeRules) });
   const parsedScope = React.useMemo(
     () => parseCompanyScopeText(scopeText, { preservedRules: preservedScopeRules }),
     [preservedScopeRules, scopeText],
   );
 
-  const savedText = savedScopeText(company);
-  const [baseText, setBaseText] = React.useState(savedText);
-  if (savedText !== baseText && (scopeText === baseText || scopeText === savedText)) {
-    setBaseText(savedText);
-    setScopeText(savedText);
-  }
-  const scopeConflict = savedText !== baseText;
-
   const changeOpen = (next: boolean) => {
     if (busy || (next && !ready)) return;
     if (next) {
-      setBaseText(savedText);
-      setScopeText(savedText);
+      resetScopeText();
       setReason("");
     }
     setOpen(next);
@@ -1212,7 +1209,7 @@ function EditScopeDialog({
           <ChangedElsewhereNotice
             message={t("The saved scope was changed elsewhere. Saving this draft overwrites it.")}
             action={t("Use the saved scope")}
-            onAction={() => setScopeText(savedText)}
+            onAction={resetScopeText}
             disabled={busy}
           />
         )}

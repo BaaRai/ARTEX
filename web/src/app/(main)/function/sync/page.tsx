@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useSyncedText } from "@/hooks/use-synced-text";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { refreshQueries } from "@/lib/query/client";
@@ -128,17 +129,11 @@ function DataSourceCard({
   onChanged: () => void;
   onRefresh: () => void;
 }) {
-  const [url, setUrl] = React.useState("");
   const [apiKey, setApiKey] = React.useState("");
 
   const savedUrl = status?.url ?? "";
-  const [baseUrl, setBaseUrl] = React.useState("");
-  const untouched = !apiKey && url === baseUrl;
-  if (savedUrl && savedUrl !== baseUrl && (untouched || url === savedUrl)) {
-    setBaseUrl(savedUrl);
-    setUrl(savedUrl);
-  }
-  const urlConflict = savedUrl !== "" && savedUrl !== baseUrl;
+  const { text: url, setText: setUrl, conflict, reset: resetUrl } = useSyncedText(savedUrl, { locked: apiKey !== "" });
+  const urlConflict = conflict && savedUrl !== "";
 
   const createMutation = useMutation({
     mutationFn: () => api.ssDatasource({}),
@@ -241,7 +236,7 @@ function DataSourceCard({
                   url: savedUrl,
                 })}
                 action={t("Use the saved URL")}
-                onAction={() => setUrl(savedUrl)}
+                onAction={resetUrl}
                 disabled={busy}
               />
             )}
