@@ -2954,5 +2954,7 @@
   "Use {size} ({source})": "{size} kullan ({source})",
   "Base URL (required)": "Temel URL (zorunlu)",
   "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "Sağlayıcınızın veya ağ geçidinizin genellikle /v1 ile biten OpenAI uyumlu temel URL’sini girin.",
-  "Use {url}": "{url} kullan"
+  "Use {url}": "{url} kullan",
+  "Delete {count} selected findings?": "Seçili {count} bulgu silinsin mi?",
+  "The selected findings will be permanently deleted and removed from the findings list, task findings tabs, and exploration graphs. This action cannot be undone.": "Seçili bulgular kalıcı olarak silinecek ve bulgular listesinden, görev bulguları sekmelerinden ve keşif grafiklerinden kaldırılacaktır. Bu işlem geri alınamaz."
 }

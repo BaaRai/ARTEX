@@ -2954,5 +2954,7 @@
   "Use {size} ({source})": "Dùng {size} ({source})",
   "Base URL (required)": "URL cơ sở (bắt buộc)",
   "Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.": "Nhập URL cơ sở tương thích OpenAI của nhà cung cấp hoặc cổng kết nối, thường kết thúc bằng /v1.",
-  "Use {url}": "Dùng {url}"
+  "Use {url}": "Dùng {url}",
+  "Delete {count} selected findings?": "Xóa {count} phát hiện đã chọn?",
+  "The selected findings will be permanently deleted and removed from the findings list, task findings tabs, and exploration graphs. This action cannot be undone.": "Các phát hiện đã chọn sẽ bị xóa vĩnh viễn và bị loại khỏi danh sách phát hiện, các tab phát hiện của tác vụ và biểu đồ khám phá. Không thể hoàn tác hành động này."
 }
