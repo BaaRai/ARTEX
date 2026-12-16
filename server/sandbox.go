@@ -180,9 +180,10 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		d = strings.TrimPrefix(d, "*.")
 		d = strings.TrimPrefix(d, ".")
 		// The "=" marker is produced only for an exact_host row. A suffix
-		// value that already carries it is dropped, so it cannot be read as
-		// an exact grant.
-		if d == "" || strings.Contains(d, "=") {
+		// value that starts with it is dropped, so it cannot be read as an
+		// exact grant. A suffix that merely contains "=" stays here: the
+		// overlay still rejects it when it is not a hostname.
+		if d == "" || strings.HasPrefix(d, "=") {
 			return
 		}
 		if !seenDom[d] {

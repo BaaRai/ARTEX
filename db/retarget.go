@@ -2,11 +2,13 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -212,8 +214,54 @@ DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE`,
 	}
 	res.ScopesUpdated++
 
+	// An approval left open for the old host survives the scope delete. A later
+	// allow would pin that host again and, with the egress flag, write its
+	// scope back. Close those requests in this transaction so the approval
+	// cannot restore the retired host.
+	if err := closeRetiredTargetRequests(tx, taskID, oldH); err != nil {
+		return nil, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return res, nil
+}
+
+// closeRetiredTargetRequests system-denies pending target approvals whose host
+// is the one this retarget retires. A request for another host stays open.
+func closeRetiredTargetRequests(tx *sql.Tx, taskID int64, oldHost string) error {
+	rows, err := tx.Query(`SELECT id FROM intercept_pending
+WHERE COALESCE(task_id,'')=$1 AND status='pending' AND target_key IS NOT NULL
+  AND (
+    lower(COALESCE(audit->'targets'->0->>'host','')) = $2
+    OR lower(regexp_replace(COALESCE(target_key,''), ':[0-9]+$', '')) = $2
+  )
+ORDER BY id FOR UPDATE`, strconv.FormatInt(taskID, 10), oldHost)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	const reason = "the task was retargeted away from this host; the request was closed"
+	for _, id := range ids {
+		if err := systemDenyTargetRequest(tx, id, reason); err != nil {
+			return err
+		}
+	}
+	return nil
 }

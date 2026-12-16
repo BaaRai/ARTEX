@@ -3003,5 +3003,8 @@
   "PoE L{level}": "PoE niv. {level}",
   "Also allow this target for the task's egress": "Autoriser aussi cette cible pour la sortie de la tâche",
   "The target was approved, but its egress grant could not be written.": "La cible a été approuvée, mais son autorisation de sortie n'a pas été enregistrée.",
-  "Approved, but {count} egress grant(s) could not be written.": "Approuvé, mais {count} autorisation(s) de sortie n'ont pas été enregistrées."
+  "Approved, but {count} egress grant(s) could not be written.": "Approuvé, mais {count} autorisation(s) de sortie n'ont pas été enregistrées.",
+  "{host}: no address was shown": "{host} : aucune adresse n'était affichée",
+  "{host}: {addresses}": "{host} : {addresses}",
+  "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Cocher ceci enregistre l'hôte exact et les adresses déjà affichées. Ces lignes restent jusqu'à ce que vous les retiriez. Le proxy peut ensuite se connecter à une nouvelle adresse de ce nom. L'autorisation n'est pas limitée au port de l'épingle, et une adresse résolue après le clic n'est pas incluse."
 }

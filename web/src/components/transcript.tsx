@@ -23,11 +23,10 @@ import {
   initialInterceptCardState,
   interceptCardReducer,
 } from "@/components/_state/intercept-card.reducer";
-import { ApprovalDetail } from "@/components/approval-records";
+import { ApprovalDetail, EgressOptIn } from "@/components/approval-records";
 import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { intlLocale, t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
@@ -205,7 +204,6 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
   const { pending, decided, statusError, retry } = state.approval;
   const deciding = state.requests.decide.pending;
   const [allowEgress, setAllowEgress] = React.useState(false);
-  const egressID = React.useId();
   // Stable: ApprovalDetail reloads whenever onResolved changes.
   const onResolved = React.useCallback((decision: InterceptDecision) => dispatch({ type: "decided", decision }), []);
 
@@ -333,14 +331,13 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
         )}
       </div>
       {!step.inherited && !decided && pending?.decision_source === "target" && pending.task_id ? (
-        <div className="mt-2 flex items-start gap-2 text-muted-foreground">
-          <Checkbox
-            id={egressID}
+        <div className="mt-2">
+          <EgressOptIn
             checked={allowEgress}
             disabled={deciding || !pendingId}
-            onCheckedChange={(value) => setAllowEgress(value === true)}
+            onCheckedChange={setAllowEgress}
+            lines={pending.reason ? [pending.reason] : []}
           />
-          <label htmlFor={egressID}>{t("Also allow this target for the task's egress")}</label>
         </div>
       ) : null}
       {pendingId ? (

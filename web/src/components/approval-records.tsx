@@ -363,25 +363,75 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
 
 type Decide = (id: number, decision: "allowed" | "denied", allowEgress?: boolean) => Promise<void>;
 
+export function egressGrantLines(targets: { host: string; resolved_ips?: string[] | null }[] | undefined): string[] {
+  if (!targets?.length) return [];
+  return targets.map((target) => {
+    const addresses = (target.resolved_ips ?? []).map((ip) => ip.trim()).filter(Boolean);
+    if (!addresses.length) return t("{host}: no address was shown", { host: target.host });
+    return t("{host}: {addresses}", { host: target.host, addresses: addresses.join(", ") });
+  });
+}
+
+export function EgressOptIn({
+  checked,
+  disabled,
+  onCheckedChange,
+  lines,
+}: {
+  checked: boolean;
+  disabled: boolean;
+  onCheckedChange: (value: boolean) => void;
+  lines: string[];
+}) {
+  const id = React.useId();
+  const noteID = React.useId();
+  return (
+    <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+      <div className="flex items-start gap-2">
+        <Checkbox
+          id={id}
+          aria-describedby={noteID}
+          checked={checked}
+          disabled={disabled}
+          onCheckedChange={(value) => onCheckedChange(value === true)}
+        />
+        <label htmlFor={id}>{t("Also allow this target for the task's egress")}</label>
+      </div>
+      {lines.map((line, index) => (
+        <p key={`${index}-${line}`} className="pl-6">
+          {line}
+        </p>
+      ))}
+      <p id={noteID} className="pl-6">
+        {t(
+          "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.",
+        )}
+      </p>
+    </div>
+  );
+}
+
 function DecisionActions({
   row,
   busy,
   decide,
   allowEgress: allowEgressProp,
   onAllowEgressChange,
+  grantTargets,
 }: {
   row: InterceptApprovalRow;
   busy: boolean;
   decide: Decide;
   allowEgress?: boolean;
   onAllowEgressChange?: (value: boolean) => void;
+  grantTargets?: { host: string; resolved_ips?: string[] | null }[];
 }) {
   const [ownEgress, setOwnEgress] = React.useState(false);
   const allowEgress = onAllowEgressChange ? allowEgressProp === true : ownEgress;
   const setAllowEgress = onAllowEgressChange ?? setOwnEgress;
-  const egressID = React.useId();
   if (row.status !== "pending") return null;
   const canGrantEgress = row.decision_source === "target" && Boolean(row.task_id);
+  const grantLines = egressGrantLines(grantTargets);
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap gap-2">
@@ -395,15 +445,12 @@ function DecisionActions({
         </Button>
       </div>
       {canGrantEgress ? (
-        <div className="flex items-start gap-2 text-muted-foreground text-xs">
-          <Checkbox
-            id={egressID}
-            checked={allowEgress}
-            disabled={busy}
-            onCheckedChange={(value) => setAllowEgress(value === true)}
-          />
-          <label htmlFor={egressID}>{t("Also allow this target for the task's egress")}</label>
-        </div>
+        <EgressOptIn
+          checked={allowEgress}
+          disabled={busy}
+          onCheckedChange={setAllowEgress}
+          lines={grantLines.length ? grantLines : row.reason ? [row.reason] : []}
+        />
       ) : null}
     </div>
   );
@@ -594,6 +641,9 @@ export function ApprovalDetail({
               decide={decide}
               allowEgress={allowEgress}
               onAllowEgressChange={onAllowEgressChange}
+              grantTargets={
+                (audit as { targets?: { host: string; resolved_ips?: string[] | null }[] } | null | undefined)?.targets
+              }
             />
           ) : null}
           {!readOnly && current.status === "pending" && row.tool_name === "Bash" ? (
@@ -945,7 +995,6 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const decisionLock = React.useRef(false);
   const filterID = React.useId();
   const [allowEgress, setAllowEgress] = React.useState(false);
-  const egressID = React.useId();
   const filtered = Boolean(filter.status || filter.decision_source || filter.decided_by);
 
   // A task can stay mounted while the user switches between task details.
@@ -1312,15 +1361,14 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           </AlertDialogHeader>
           {batchDecision === "allowed" &&
           selectedRows.some((row) => row.decision_source === "target" && row.task_id) ? (
-            <div className="flex items-start gap-2 text-sm">
-              <Checkbox
-                id={egressID}
-                checked={allowEgress}
-                disabled={deciding}
-                onCheckedChange={(value) => setAllowEgress(value === true)}
-              />
-              <label htmlFor={egressID}>{t("Also allow this target for the task's egress")}</label>
-            </div>
+            <EgressOptIn
+              checked={allowEgress}
+              disabled={deciding}
+              onCheckedChange={setAllowEgress}
+              lines={selectedRows
+                .filter((row) => row.decision_source === "target" && row.task_id && row.reason)
+                .map((row) => row.reason)}
+            />
           ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deciding}>{t("Cancel")}</AlertDialogCancel>
