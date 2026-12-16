@@ -29,10 +29,17 @@ import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
 import type { Settings } from "@/lib/types";
 
-import { globalProxyMutationKey, keepProxyFields } from "./_state/proxy-views";
+import {
+  beginProxyWrite,
+  globalProxyMutationKey,
+  keepProxyFields,
+  refreshProxyViews,
+  retryProxyViews,
+  useProxyRoute,
+} from "./_state/proxy-views";
 import { initialSystemSettingsPageState, systemSettingsPageReducer } from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
-import { ProxyPoolCard, refreshProxyViews } from "./proxy-pool-card";
+import { ProxyPoolCard } from "./proxy-pool-card";
 import { SSRFVerificationCard } from "./ssrf-verification-card";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
@@ -292,6 +299,7 @@ export default function SystemSettingsPage() {
   const globalProxySave = useMutation({
     mutationKey: globalProxyMutationKey,
     mutationFn: () => api.setSettings({ global_proxy: globalProxyInput.trim() }),
+    onMutate: () => beginProxyWrite(queryClient),
     // The settings cache is refreshed below, with the pool list.
     onSuccess: (s) => {
       dispatch({ type: "globalProxySaved", value: s.global_proxy ?? "" });
@@ -305,6 +313,8 @@ export default function SystemSettingsPage() {
     onSettled: () => refreshProxyViews(queryClient),
   });
   const globalProxyBusy = useIsMutating({ mutationKey: globalProxyMutationKey }) > 0;
+  // Unknown after a proxy write whose follow-up reads failed: the cached route may be stale.
+  const proxyRouteKnown = useProxyRoute() === "known";
   const saveGlobalProxy = () => {
     if (queryClient.isMutating({ mutationKey: globalProxyMutationKey }) > 0) return;
     globalProxySave.mutate();
@@ -552,14 +562,28 @@ export default function SystemSettingsPage() {
                 {t("Save")}
               </Button>
             </div>
-            {settingsQuery.data && (
+            {settingsQuery.data && !proxyRouteKnown && (
+              <p className="flex flex-wrap items-center gap-2 text-destructive text-xs" role="alert">
+                {t("Routing unknown: the settings could not be read again after the last proxy change.")}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={globalProxyBusy}
+                  onClick={() => void retryProxyViews(queryClient)}
+                >
+                  {t("Retry")}
+                </Button>
+              </p>
+            )}
+            {settingsQuery.data && proxyRouteKnown && (
               <p className="text-muted-foreground text-xs">
                 {cachedProxy
                   ? t("Configured · all target traffic egresses through this proxy")
                   : t("Not configured · target traffic egresses directly")}
               </p>
             )}
-            {globalProxyPoolEntry && (
+            {proxyRouteKnown && globalProxyPoolEntry && (
               <p className="text-muted-foreground text-xs">
                 {t("Activated from the proxy pool entry {label}. Saving an address here deactivates the pool.", {
                   label: globalProxyPoolEntry.label,
