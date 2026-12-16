@@ -180,7 +180,11 @@ func ParseAPK(apkPath string) (*Surface, error) {
 	defer zr.Close()
 
 	files := make(map[string]*zip.File, len(zr.File))
+	duplicateDex := map[string]int{}
 	for _, zf := range zr.File {
+		if _, seen := files[zf.Name]; seen && isDexName(zf.Name) {
+			duplicateDex[zf.Name]++
+		}
 		files[zf.Name] = zf
 	}
 	manifestFile, ok := files["AndroidManifest.xml"]
@@ -211,6 +215,18 @@ func ParseAPK(apkPath string) (*Surface, error) {
 	}
 	s.applyManifest(root)
 	anchors := newCodeAnchorScan()
+	if len(duplicateDex) > 0 {
+		names := make([]string, 0, len(duplicateDex))
+		for name := range duplicateDex {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			for i := 0; i < duplicateDex[name]; i++ {
+				anchors.skip(name, "duplicate entry in the archive; only the last entry is scanned")
+			}
+		}
+	}
 
 	var assetNames []string
 	hostSources := map[string]map[string]struct{}{}

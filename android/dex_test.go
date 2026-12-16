@@ -1072,6 +1072,41 @@ func TestCodeAnchorsUnreadableEntry(t *testing.T) {
 	}
 }
 
+// A duplicate classes.dex is not silently dropped: the entry that the ZIP map
+// did not keep is reported as skipped, so the missing callers are visible.
+func TestCodeAnchorsDuplicateDexEntryReported(t *testing.T) {
+	_, valid := dexTSample()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("AndroidManifest.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write([]byte(dexTManifest))
+	for i := 0; i < 2; i++ {
+		w, err = zw.Create("classes.dex")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Write(valid)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := ParseAPK(dexTWriteFile(t, buf.Bytes()))
+	if err != nil {
+		t.Fatalf("ParseAPK: %v", err)
+	}
+	res := s.CodeAnchors
+	if res == nil || res.DexFiles != 1 || len(res.Anchors) == 0 {
+		t.Fatalf("code_anchors = %+v", res)
+	}
+	want := []string{"classes.dex: duplicate entry in the archive; only the last entry is scanned"}
+	if !reflect.DeepEqual(res.DexSkipped, want) {
+		t.Errorf("dex_skipped = %v, want %v", res.DexSkipped, want)
+	}
+}
+
 func TestCodeAnchorsInTheDocument(t *testing.T) {
 	without := buildZip(t, map[string][]byte{"AndroidManifest.xml": []byte(dexTManifest)})
 	s, err := ParseAPK(without)
