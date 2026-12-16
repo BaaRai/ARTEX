@@ -20,13 +20,62 @@ jq '{app, permissions, components, network_security_config, hosts}' \
 The JSON contains:
 
 - `app`: package, versionName/versionCode, min/target SDK, debuggable,
-  allowBackup, usesCleartextTraffic, testOnly, network security config ref.
+  allowBackup, usesCleartextTraffic, testOnly, network security config ref,
+  `shared_user_id`, `task_affinity` (present, possibly empty, only when the
+  manifest declares it) and the backup attributes `full_backup_content`,
+  `data_extraction_rules`, `full_backup_only`, `backup_agent`. The two rule
+  attributes hold the raw value: a boolean, or a resource reference that is
+  not resolved (`@0x7f...` in a compiled manifest).
 - `permissions`: uses-permission entries.
+- `custom_permissions`: the `<permission>` declarations of the package with
+  their `protection_level` as the base level and its flags, for example
+  `signature|privileged`; a declaration without the attribute is `normal`. A
+  component guarded by a `normal` permission is reachable by any app, and by a
+  `dangerous` one after a user grant.
 - `components`: activity, activity-alias, service, receiver and provider with
   `exported` (explicit declaration), `exported_effective` (legacy default:
   an intent filter makes it exported), `has_intent_filter`, `permission`,
   provider `authorities`/`read_permission`/`write_permission`, and
   `intent_filters` (`actions`, `categories`, `data` schemes/hosts/ports/paths).
+  Also `task_affinity` and `launch_mode` (task hijacking review),
+  provider `grant_uri_permissions`, `uri_grant_paths` and `path_permissions`,
+  the relevant `meta_data` of the component, and on each intent filter
+  `auto_verify` and `web_link`: `web_link` marks a VIEW and BROWSABLE filter on
+  http or https; `auto_verify` is the manifest's request for App Link
+  verification, not proof that Android verified the domain association. Check
+  the actual state on a device with `pm get-app-links <pkg>`.
+- `provider_paths`: every `res/xml` file whose root is `<paths>` (FileProvider
+  paths), with each entry's `type`, `name`, `path` and `broad`: true for a
+  `root-path`, or a path that is empty, `.` or `/`.
+- `backup_rules`: every `res/xml` file whose root is `<full-backup-content>` or
+  `<data-extraction-rules>`, with its include and exclude rules by section.
+- `meta_data`: the `<meta-data>` entries of the application whose name looks
+  like a key, an identifier, an endpoint or a security switch. A value that
+  looks like a credential, or a URL that carries a user name or a password, is
+  replaced by a redacted preview with `redacted` and `value_sha256`, never
+  emitted in clear.
+- `signing`: the signature `schemes` present (`v1`, `v2`, `v3`, `v3.1`), the
+  signer `certificates` (subject, issuer, SHA-256, validity) and
+  `debug_certificate` when one of them is the Android debug certificate. This
+  is presence only: no signature is verified. `certificates_truncated` says a
+  limit left a certificate out of the list.
+- `frameworks`: application frameworks recognized from bundled files
+  (`flutter`, `react_native`, `cordova`, `capacitor`, `xamarin`, `unity`) with
+  the files that prove them, and `hermes_bytecode` for a React Native bundle.
+  Use it to choose the artifact to review: the JavaScript bundle or
+  `assets/www` rather than the DEX files, or `libapp.so` for Flutter.
+- `splits`: the split attributes of a split APK. The tool also accepts an
+  archive of split APKs (`.apks`, `.xapk`, `.apkm`): it merges the members of
+  the base package into one document, lists them under `splits.members`,
+  counts the rest in `members_skipped`, and prefixes every path taken from a
+  member with `<member>!/`.
+- `truncated`: the names of the top-level lists that reached their cap
+  (`assets`, `urls`, `custom_permissions`, `meta_data`, `provider_paths`,
+  `backup_rules`), and `component_facts` when the cap shared by the
+  per-component lists was reached. A component with `facts_truncated`, or a
+  file with `paths_truncated` or `rules_truncated`, had one of its own lists
+  cut. A string copied from the package is cut at 512 bytes and then ends in
+  `...`.
 - `network_security_config`: parsed `res/xml/*` configs with base and
   per-domain cleartext flags, `trust_user_certs` (user-installed CA trust in
   base/domain config), `debug_trust_user_certs` (user CA trust under
@@ -39,6 +88,11 @@ The JSON contains:
   values, alongside their source files), `native_libs` (paths, sizes, SHA-256),
   `assets`.
 - `apk`: path, SHA-256, size.
+
+Resource files are recognized by their root element under `res/xml/`, like the
+network security config: a package whose resource paths were shortened by a
+resource shrinker keeps its manifest facts but loses `provider_paths` and
+`backup_rules`.
 
 ## Workflow
 
