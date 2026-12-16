@@ -55,6 +55,8 @@ export type ProfileForm = {
   prices: { input: string; output: string; cacheRead: string; cacheWrite: string };
   thinkingType: string;
   effort: string;
+  /** Strip reasoning_content from outgoing chat history; "on"=strip, "off"=keep (default). */
+  stripReasoning: string;
   /** Pool order; higher = tried earlier. */
   priority: string;
   poolExclude: boolean;

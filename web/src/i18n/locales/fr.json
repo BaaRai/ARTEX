@@ -2896,7 +2896,7 @@
   "Confirm waive": "Confirmer la levee",
   "Unscoped negative": "Negatif sans portee",
   "Turbo mode (accept approvals automatically)": "Mode Turbo (accepter les approbations automatiquement)",
-  "On by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.": "Activé par défaut. Lorsqu'il est activé, les demandes d'approbation de cette tâche sont acceptées automatiquement et enregistrées comme décisions Turbo au lieu d'attendre un opérateur. Les règles de blocage, le contrôle des cibles, la sortie de la sandbox et les autres contrôles réseau s'appliquent toujours. Les approbations de modifications persistantes (outils personnalisés, serveurs MCP, skills) et des commandes qu'une règle de refus peut cibler attendent toujours un opérateur. Modifiable en cours d'exécution depuis la vue d'ensemble de la tâche.",
+  "Off by default. While on, approval requests of this task are accepted automatically and recorded as Turbo decisions instead of waiting for an operator. Block rules, the target gate, sandbox egress and other network controls still apply. Approvals of persistent changes (custom tools, MCP servers, skills) and of commands a deny rule may match still wait for an operator. Editable mid-run from the task overview.": "Désactivé par défaut. Lorsqu'il est activé, les demandes d'approbation de cette tâche sont acceptées automatiquement et enregistrées comme décisions Turbo au lieu d'attendre un opérateur. Les règles de blocage, le contrôle des cibles, la sortie de la sandbox et les autres contrôles réseau s'appliquent toujours. Les approbations de modifications persistantes (outils personnalisés, serveurs MCP, skills) et des commandes qu'une règle de refus peut cibler attendent toujours un opérateur. Modifiable en cours d'exécution depuis la vue d'ensemble de la tâche.",
   "Turbo on": "Turbo activé",
   "The Turbo state could not be read.": "L'état du mode Turbo n'a pas pu être lu.",
   "Reading the Turbo state...": "Lecture de l'état du mode Turbo…",
@@ -3019,5 +3019,7 @@
   "Exact host": "Hôte exact",
   "Session": "Session",
   "View session logs": "Voir les journaux de session",
-  "This session is unavailable.": "Cette session n'est pas disponible."
+  "This session is unavailable.": "Cette session n'est pas disponible.",
+  "Strip reasoning on output": "Supprimer le reasoning · reasoning_content",
+  "Removes the reasoning_content field from assistant messages replayed in chat history (openai format). Enable it for gateways that reject the field on input with 422 extra_forbidden (Mistral, including behind a proxy under a different host); leave it off for DeepSeek-style endpoints, which require the field echoed back verbatim.": "Supprime le champ reasoning_content des messages assistant rejoués dans l'historique de chat (format openai). Activez-le pour les passerelles qui refusent le champ en entrée avec un 422 extra_forbidden (Mistral, y compris derrière un proxy sous un autre hôte) ; laissez-le désactivé pour les API de type DeepSeek, qui exigent que le champ soit renvoyé tel quel."
 }

@@ -2364,6 +2364,18 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
 	}
+	// reasoning_content strip: "on" strips it, anything else (""/"off") keeps it; normalize synonyms, reject the rest.
+	switch v := strings.ToLower(strings.TrimSpace(p.StripReasoningContent)); v {
+	case "", "on", "off":
+		p.StripReasoningContent = v
+	case "true", "1", "yes":
+		p.StripReasoningContent = "on"
+	case "false", "0", "no":
+		p.StripReasoningContent = "off"
+	default:
+		writeErr(w, 400, `strip_reasoning_content must be "", "on" or "off"`)
+		return
+	}
 	// Custom User-Agent: trim and reject control characters / over-long values so a
 	// bad value can never inject a header or bloat every request. "" = no override.
 	ua, err := agent.ValidateUserAgent(p.UserAgent)

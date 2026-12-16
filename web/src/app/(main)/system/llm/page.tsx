@@ -104,6 +104,14 @@ const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: "xhigh", label: "xhigh" },
   { value: "max", label: "max" },
 ];
+// Stripping reasoning_content from outgoing chat history is a per-profile on/off setting; Radix Select rejects an
+// empty value, so the UI stores "off" explicitly (the backend treats "" and "off" alike).
+const fromStripStore = (v?: string) => (v === "on" ? "on" : "off");
+const toStripStore = (v: string) => v;
+const STRIP_REASONING_OPTIONS: { value: string; label: string }[] = [
+  { value: "off", label: t("Disabled") },
+  { value: "on", label: t("Enabled") },
+];
 
 function cooldownText(secs: number) {
   if (secs <= 0) return "";
@@ -384,6 +392,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     },
     thinkingType: fromStore(profile?.thinking_type),
     effort: fromStore(profile?.reasoning_effort),
+    stripReasoning: fromStripStore(profile?.strip_reasoning_content),
     priority: String(profile?.priority ?? 0),
     poolExclude: profile?.pool_exclude ?? false,
     streaming: profile?.streaming ?? true,
@@ -448,6 +457,7 @@ function ProfileSheet({
     prices,
     thinkingType,
     effort,
+    stripReasoning,
     priority,
     poolExclude,
     streaming,
@@ -709,6 +719,7 @@ function ProfileSheet({
       price_cache_write_per_m: Math.max(0, Number(prices.cacheWrite) || 0),
       thinking_type: toStore(thinkingType),
       reasoning_effort: toStore(effort),
+      strip_reasoning_content: toStripStore(stripReasoning),
       priority: Number(priority) || 0,
       pool_exclude: poolExclude,
       streaming,
@@ -1158,6 +1169,31 @@ function ProfileSheet({
                 </SelectTrigger>
                 <SelectContent>
                   {EFFORT_LEVELS.map((o) => (
+                    <SelectItem key={o.value} value={o.value}>
+                      {o.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center justify-between gap-4 border-t pt-3">
+              <div className="grid gap-0.5">
+                <Label className="text-sm">{t("Strip reasoning on output")}</Label>
+                <p className="text-muted-foreground text-xs">
+                  {t(
+                    "Removes the reasoning_content field from assistant messages replayed in chat history (openai format). Enable it for gateways that reject the field on input with 422 extra_forbidden (Mistral, including behind a proxy under a different host); leave it off for DeepSeek-style endpoints, which require the field echoed back verbatim.",
+                  )}
+                </p>
+              </div>
+              <Select
+                value={stripReasoning}
+                onValueChange={(v) => dispatch({ type: "formFieldChanged", patch: { stripReasoning: v } })}
+              >
+                <SelectTrigger className="w-32 shrink-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {STRIP_REASONING_OPTIONS.map((o) => (
                     <SelectItem key={o.value} value={o.value}>
                       {o.label}
                     </SelectItem>
