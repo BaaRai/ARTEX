@@ -37,20 +37,23 @@ func verificationOf(t *testing.T, d *DB, fid int64) (status string, poe int, not
 	return
 }
 
-func TestRetestReproducedVerifiesUnverifiedFinding(t *testing.T) {
+// A retest verdict is an operator-facing conclusion, not a machine proof. The
+// db layer must never promote verification; the server recomputes it from A1
+// assertions after FinishFindingRetest returns.
+func TestRetestReproducedLeavesVerificationUnchanged(t *testing.T) {
 	d, fid := retestDB(t)
 	runRetest(t, d, fid, "reproduced", "still exploitable with the original PoC", "completed")
 	status, _, note := verificationOf(t, d, fid)
-	if status != VerificationVerified || !strings.Contains(note, "retest") || !strings.Contains(note, "reproduced") {
+	if status != VerificationUnverified || strings.Contains(note, "retest #") {
 		t.Fatalf("verification after reproduced: status=%s note=%q", status, note)
 	}
 }
 
-func TestRetestFixedVerifiesAndKeepsFixedStatus(t *testing.T) {
+func TestRetestFixedKeepsHumanStatusWithoutVerifying(t *testing.T) {
 	d, fid := retestDB(t)
 	runRetest(t, d, fid, "fixed", "payload now rejected, control still works", "completed")
 	status, _, note := verificationOf(t, d, fid)
-	if status != VerificationVerified || !strings.Contains(note, "retest") || !strings.Contains(note, "fixed") {
+	if status != VerificationUnverified || strings.Contains(note, "retest #") {
 		t.Fatalf("verification after fixed: status=%s note=%q", status, note)
 	}
 	f, err := d.GetFinding(fid)
@@ -91,7 +94,7 @@ func TestRetestFailedOrStoppedLeavesVerificationUnchanged(t *testing.T) {
 	}
 }
 
-func TestRetestUpgradesFromNotAssessedAndBlocked(t *testing.T) {
+func TestRetestNeverPromotesFromNotAssessedOrBlocked(t *testing.T) {
 	for _, from := range []string{VerificationNotAssessed, VerificationBlocked} {
 		t.Run(from, func(t *testing.T) {
 			d, fid := retestDB(t)
@@ -99,7 +102,7 @@ func TestRetestUpgradesFromNotAssessedAndBlocked(t *testing.T) {
 				t.Fatal(err)
 			}
 			runRetest(t, d, fid, "reproduced", "reproduced on retest", "completed")
-			if status, _, _ := verificationOf(t, d, fid); status != VerificationVerified {
+			if status, _, _ := verificationOf(t, d, fid); status != from {
 				t.Fatalf("from %s after reproduced: status=%s", from, status)
 			}
 		})

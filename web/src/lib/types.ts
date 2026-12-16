@@ -480,7 +480,7 @@ export type GoalState = "open" | "met" | "abandoned";
 export type IntentState = "open" | "running" | "paused" | "done" | "blocked" | "exhausted" | "stopped";
 export type FindingState = "confirmed" | "dismissed";
 export type HintState = "active" | "consumed";
-export type ExploreRel = "spawns" | "derived_from" | "yields" | "proves" | "covers";
+export type ExploreRel = "spawns" | "derived_from" | "yields" | "proves" | "covers" | "validates";
 
 export interface TaskNode {
   id: string;

@@ -36,7 +36,8 @@ const (
 	RelDerivedFrom = "derived_from"
 	RelYields      = "yields"
 	RelProves      = "proves"
-	RelCovers      = "covers" // digest --covers--> member (cold-digest-spec §1); source of truth for "which digest folds node X"
+	RelCovers      = "covers"    // digest --covers--> member (cold-digest-spec §1); source of truth for "which digest folds node X"
+	RelValidates   = "validates" // validator fact --validates--> finding (A2); structural proof link, not a causal parent
 )
 
 // FactSubtypeHypothesis tags kind=fact nodes that represent planner hypotheses

@@ -112,6 +112,7 @@ const REL_LABEL: Record<string, string> = {
   yields: t("Yields"),
   proves: t("Proves"),
   covers: t("Compresses"),
+  validates: t("Validates"),
 };
 
 // State semantics for goal / intent come from the global status table (StatusBadge); the other kinds' states only

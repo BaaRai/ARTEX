@@ -89,6 +89,7 @@ func (s *Server) registerFindingTraffic(mux *apiMux) {
 	s.handle(mux, "PUT "+base+"/order", perm.Authenticated, s.editFindingTraffic)
 	s.handle(mux, "GET "+base+"/{binding_id}", perm.Authenticated, s.getFindingTrafficDetail)
 	s.handle(mux, "GET "+base+"/{binding_id}/body", perm.Authenticated, s.getFindingTrafficBody)
+	registerFindingAssertionRoutes(mux, s)
 }
 
 func evidenceError(w http.ResponseWriter, err error) {
@@ -180,6 +181,12 @@ func (s *Server) bindFindingTraffic(w http.ResponseWriter, r *http.Request) {
 		evidenceError(w, err)
 		return
 	}
+	if err := s.recomputeAssertionVerification(r.Context(), id); err != nil {
+		// The binding is durable; a failed recompute must be visible in the
+		// response rather than leaving a stale machine verdict behind.
+		writeErr(w, 500, "traffic bound, but verification recompute failed: "+err.Error())
+		return
+	}
 	writeJSON(w, 200, trafficSummary(out))
 }
 
@@ -225,6 +232,10 @@ func (s *Server) editFindingTraffic(w http.ResponseWriter, r *http.Request) {
 	err := s.m.pg.EditFindingTraffic(r.Context(), id, bindingID, *body.Version, body.Role, body.Note, r.Method == http.MethodDelete, order)
 	if err != nil {
 		evidenceError(w, err)
+		return
+	}
+	if err := s.recomputeAssertionVerification(r.Context(), id); err != nil {
+		writeErr(w, 500, "traffic edited, but verification recompute failed: "+err.Error())
 		return
 	}
 	s.getFindingTraffic(w, r)
