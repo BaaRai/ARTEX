@@ -1754,6 +1754,8 @@
   "Please enter a company name": "Insira o nome da empresa",
   "Please enter a scope value": "Insira um valor de escopo",
   "The saved MCP URL was changed elsewhere to {url}. Saving this form overwrites it.": "A URL do MCP salva foi alterada em outro lugar para {url}. Salvar este formulário a substituirá.",
+  "The saved scope was changed elsewhere. Saving this draft overwrites it.": "O escopo salvo foi alterado em outro lugar. Salvar este rascunho o substituirá.",
+  "Use the saved scope": "Usar o escopo salvo",
   "Use the saved URL": "Usar a URL salva",
   "Please enter the MCP URL": "Insira a URL do MCP",
   "Please enter the scopes to append": "Insira os escopos a acrescentar",

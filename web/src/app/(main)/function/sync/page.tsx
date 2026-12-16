@@ -6,6 +6,7 @@ import { type UseMutationResult, useMutation, useQuery, useQueryClient } from "@
 import { AlertCircleIcon, CheckCircle2Icon, DownloadIcon, PlugZapIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ChangedElsewhereNotice } from "@/components/changed-elsewhere-notice";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -130,19 +131,14 @@ function DataSourceCard({
   const [url, setUrl] = React.useState("");
   const [apiKey, setApiKey] = React.useState("");
 
-  const savedUrl = React.useRef("");
-  const form = React.useRef({ url, apiKey });
-  form.current = { url, apiKey };
-  const [changedUrl, setChangedUrl] = React.useState("");
-  React.useEffect(() => {
-    if (!status?.url) return;
-    const { url, apiKey } = form.current;
-    const untouched = !apiKey && url === savedUrl.current;
-    savedUrl.current = status.url;
-    if (untouched) setUrl(status.url);
-    setChangedUrl(untouched || url === status.url ? "" : status.url);
-  }, [status?.url]);
-  const urlConflict = changedUrl !== "" && changedUrl !== url;
+  const savedUrl = status?.url ?? "";
+  const [baseUrl, setBaseUrl] = React.useState("");
+  const untouched = !apiKey && url === baseUrl;
+  if (savedUrl && savedUrl !== baseUrl && (untouched || url === savedUrl)) {
+    setBaseUrl(savedUrl);
+    setUrl(savedUrl);
+  }
+  const urlConflict = savedUrl !== "" && savedUrl !== baseUrl;
 
   const createMutation = useMutation({
     mutationFn: () => api.ssDatasource({}),
@@ -156,8 +152,6 @@ function DataSourceCard({
   const saveMutation = useMutation({
     mutationFn: () => api.ssDatasource({ url: url.trim(), api_key: apiKey.trim() }),
     onSuccess: (r) => {
-      savedUrl.current = url;
-      setChangedUrl("");
       toast.success(r.enabled ? t("Data source saved and enabled") : t("Saved (enable conditions not yet met)"));
       setApiKey("");
       onChanged();
@@ -173,6 +167,7 @@ function DataSourceCard({
   const save = () => {
     if (!ready) return;
     if (!url.trim()) return toast.error(t("Please enter the MCP URL"));
+    setUrl(url.trim());
     saveMutation.mutate();
   };
 
@@ -237,19 +232,14 @@ function DataSourceCard({
               </div>
             </div>
             {urlConflict && (
-              <div
-                role="alert"
-                className="flex items-center justify-between gap-3 text-amber-600 text-sm dark:text-amber-500"
-              >
-                <span className="break-all">
-                  {t("The saved MCP URL was changed elsewhere to {url}. Saving this form overwrites it.", {
-                    url: changedUrl,
-                  })}
-                </span>
-                <Button variant="outline" size="sm" onClick={() => setUrl(changedUrl)} disabled={busy}>
-                  {t("Use the saved URL")}
-                </Button>
-              </div>
+              <ChangedElsewhereNotice
+                message={t("The saved MCP URL was changed elsewhere to {url}. Saving this form overwrites it.", {
+                  url: savedUrl,
+                })}
+                action={t("Use the saved URL")}
+                onAction={() => setUrl(savedUrl)}
+                disabled={busy}
+              />
             )}
             <div className="flex items-center gap-2">
               <Button onClick={save} disabled={busy || !ready}>

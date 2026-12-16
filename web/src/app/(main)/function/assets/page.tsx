@@ -20,6 +20,7 @@ import {
 import { toast } from "sonner";
 
 import { AssetDslSearch } from "@/components/asset-dsl-search";
+import { ChangedElsewhereNotice } from "@/components/changed-elsewhere-notice";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { ScopeTextEditor } from "@/components/scope-text-editor";
 import {
@@ -1135,17 +1136,17 @@ function EditScopeDialog({
   );
 
   const savedText = savedScopeText(company);
-  const openedWith = React.useRef(savedText);
-  React.useEffect(() => {
-    const previous = openedWith.current;
-    openedWith.current = savedText;
-    setScopeText((text) => (text === previous ? savedText : text));
-  }, [savedText]);
+  const [baseText, setBaseText] = React.useState(savedText);
+  if (savedText !== baseText && (scopeText === baseText || scopeText === savedText)) {
+    setBaseText(savedText);
+    setScopeText(savedText);
+  }
+  const scopeConflict = savedText !== baseText;
 
   const changeOpen = (next: boolean) => {
     if (busy || (next && !ready)) return;
     if (next) {
-      openedWith.current = savedText;
+      setBaseText(savedText);
       setScopeText(savedText);
       setReason("");
     }
@@ -1207,6 +1208,14 @@ function EditScopeDialog({
             />
           </Field>
         </FieldGroup>
+        {scopeConflict && (
+          <ChangedElsewhereNotice
+            message={t("The saved scope was changed elsewhere. Saving this draft overwrites it.")}
+            action={t("Use the saved scope")}
+            onAction={() => setScopeText(savedText)}
+            disabled={busy}
+          />
+        )}
         {notice}
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)} disabled={busy}>

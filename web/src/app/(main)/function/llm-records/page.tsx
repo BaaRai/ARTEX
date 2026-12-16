@@ -38,7 +38,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime, formatTokens } from "@/lib/format";
-import { refreshQueries, writeQueriesData, writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueriesData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
@@ -104,8 +104,6 @@ function CopyButton({ text }: { text: string }) {
 
 const PAGE_SIZES = [25, 50, 100];
 
-const recordingToggles = { latest: 0 };
-
 export default function LLMRecordsPage() {
   const [state, dispatch] = React.useReducer(llmRecordsPageReducer, initialLLMRecordsPageState);
   const { filters } = state;
@@ -141,15 +139,13 @@ export default function LLMRecordsPage() {
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
   const settingsFresh = useFreshRead(queryKeys.settings());
   const setRecording = useMutation({
-    mutationFn: ({ on }: { on: boolean; seq: number }) => api.setSettings({ llm_record: on }),
-    onSuccess: (s, { seq }) => {
-      if (seq === recordingToggles.latest) void writeQueryData(queryClient, queryKeys.settings(), s);
-    },
+    mutationFn: (on: boolean) => api.setSettings({ llm_record: on }),
+    onSuccess: () => refreshQueries(queryClient, { queryKey: queryKeys.settings() }),
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
   });
   const recKnown = settingsQuery.data !== undefined;
   // Optimistic: show the new value while the request is in flight.
-  const recEnabled = setRecording.isPending ? setRecording.variables.on : !!settingsQuery.data?.llm_record;
+  const recEnabled = setRecording.isPending ? setRecording.variables : !!settingsQuery.data?.llm_record;
   const recBusy = setRecording.isPending;
 
   // Inline detail panel (Burp-style split, not a dialog), tracked in the URL.
@@ -342,7 +338,7 @@ export default function LLMRecordsPage() {
             id="llm-rec-toggle"
             size="sm"
             checked={recEnabled}
-            onCheckedChange={(on) => setRecording.mutate({ on, seq: ++recordingToggles.latest })}
+            onCheckedChange={(on) => setRecording.mutate(on)}
             disabled={recBusy || !settingsFresh}
           />
           <label
