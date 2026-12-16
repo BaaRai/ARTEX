@@ -116,22 +116,49 @@ already_triaged() { # $1 = issue number
     | grep -q 'automated reply from the repo bot'
 }
 
-# mentions_bot succeeds when the comment on stdin mentions the bot in the
-# commenter's own words: outside quoted lines, fenced code blocks and code
-# spans. Every bot reply ends with a footer that names the mention, and a reply
-# by email or a quote reply carries that footer back in quoted lines, so
-# matching the string anywhere in the body made the bot answer people who had
-# not asked it anything.
-mentions_bot() {
+# mention_question prints what a comment asks the bot: the text after the first
+# mention in the commenter's own words, outside quoted lines, fenced code
+# blocks and code spans. It fails when the comment has no such mention. Every
+# bot reply ends with a footer that names the mention, and a reply by email or
+# a quote reply carries that footer back in quoted lines, so matching the
+# string anywhere in the body made the bot answer people who had not asked it
+# anything. It reads line by line and is not a Markdown parser: a code span
+# ends on the line it starts on, and an indented code block is plain text.
+mention_question() {
   awk '
+    # blank(s) is s with every code span replaced by spaces, so a position in
+    # the result is the same position in s. A run of backticks opens a span
+    # that ends at the next run of the same length; without one it is literal.
+    function blank(s,    rest, off, n, pos, len, last, i, j, out, done) {
+      rest = s
+      while (match(rest, /`+/)) { # every run: where it starts, how long it is
+        n++
+        pos[n] = off + RSTART
+        len[n] = RLENGTH
+        last[RLENGTH] = n         # the last run of a length has none to close it
+        off += RSTART + RLENGTH - 1
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      for (i = 1; i <= n; i++) {
+        if (last[len[i]] == i) continue
+        j = i + 1
+        while (len[j] != len[i]) j++
+        out = out substr(s, done + 1, pos[i] - done - 1) sprintf("%" (pos[j] + len[j] - pos[i]) "s", "")
+        done = pos[j] + len[j] - 1 # characters of s dealt with so far
+        i = j
+      }
+      return out substr(s, done + 1)
+    }
+    asked { print; next }                 # the rest of the comment, as written
     {
-      line = tolower($0)
+      line = $0
       sub(/\r$/, "", line)
       sub(/^[ \t]+/, "", line)
       if (fence_len) { # inside a fenced code block, up to a closing fence at least as long
         if (match(line, "^" fence_char "+") && RLENGTH >= fence_len && substr(line, RLENGTH + 1) ~ /^[ \t]*$/) fence_len = 0
         next
       }
+      sub(/^(([-*+]|[0-9]+[.)])[ \t]+)+/, "", line) # list markers: an item can open with a fence or a quote
       if (match(line, /^(```+|~~~+)/)) {
         fence_char = substr(line, 1, 1)
         # A backtick fence has no backtick after its opening run; a line that
@@ -139,10 +166,12 @@ mentions_bot() {
         if (fence_char == "~" || !index(substr(line, RLENGTH + 1), "`")) { fence_len = RLENGTH; next }
       }
       if (line ~ /^>/) next               # quoted text
-      gsub(/`+[^`]*`+/, "", line)         # code spans
-      if (index(line, "@artex-bot")) found = 1
+      if (match(blank($0), /@[Aa][Rr][Tt][Ee][Xx]-[Bb][Oo][Tt]/)) {
+        asked = 1
+        print substr($0, RSTART + RLENGTH)
+      }
     }
-    END { exit !found }'
+    END { exit !asked }'
 }
 
 answer=""
@@ -187,15 +216,12 @@ $(repo_context)" json)
   issue_comment)
     number=$(jq -r '.issue.number' <<<"$ev")
     body=$(jq -r '.comment.body' <<<"$ev")
-    mentions_bot <<<"$body" || { log "no mention outside quoted text and code; skipping"; exit 0; }
+    question=$(mention_question <<<"$body") || { log "no mention outside quoted text and code; skipping"; exit 0; }
     eyes "$number"
-    # The whole comment is the question. Cutting it at the mention dropped
-    # everything written before it, which is the question itself when the
-    # mention comes last ("..., cc @artex-bot").
     answer=$(ask_model \
       'You are the helper bot of an open-source Go + Next.js repository (an autonomous penetration testing agent system; AGPL-3.0). Someone pinged you with a question about this repository. Answer it concisely from the repository summary, saying plainly when you are not sure and suggesting a proper issue. Never state that a file, directory or feature does not exist because it is missing from that summary: it lists directories, not every file. Maximum 180 words, plain markdown, reply in the language of the question.' \
       "Question:
-$body
+$question
 
 Repository file list:
 $(repo_context)")
