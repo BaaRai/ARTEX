@@ -540,6 +540,7 @@ func TestStaticFactsBoundCopiedStrings(t *testing.T) {
 				provider,
 				{tag: "meta-data", attrs: []axmlAttr{
 					{name: "name", kind: axmlString, sval: "com.example.endpoint." + long},
+					{name: "value", kind: axmlString, sval: long},
 					{name: "resource", kind: axmlString, sval: long},
 				}},
 			}},
@@ -578,6 +579,9 @@ func TestStaticFactsBoundCopiedStrings(t *testing.T) {
 	check("protection level", s.CustomPerms[0].ProtectionLevel)
 	check("meta-data name", s.MetaData[0].Name)
 	check("meta-data resource", s.MetaData[0].Resource)
+	if md := s.MetaData[0]; md.Redacted || md.Value != strings.Repeat("a", maxFactStringLen)+"..." {
+		t.Errorf("a long clear meta-data value is not cut with the cut marker: redacted = %v, %d bytes", md.Redacted, len(md.Value))
+	}
 	if got := s.ProviderPaths[0].Paths[0].Path; got != strings.Repeat("a", maxFactStringLen)+"..." {
 		t.Errorf("a cut value does not end in the cut marker: %d bytes", len(got))
 	}

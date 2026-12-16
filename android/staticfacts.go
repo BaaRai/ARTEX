@@ -18,7 +18,6 @@ import (
 const (
 	maxCustomPermissions  = 500
 	maxMetaDataListed     = 100
-	maxMetaDataValueLen   = 256
 	maxComponentPathSpecs = 50
 	maxProviderPathFiles  = 50
 	maxProviderPathItems  = 200
@@ -527,10 +526,7 @@ func collectMetaData(node *xmlNode, limit int) ([]MetaData, bool) {
 				md.Redacted = true
 				md.ValueSHA256 = hex.EncodeToString(sum[:])
 			} else {
-				if len(value) > maxMetaDataValueLen {
-					value = value[:maxMetaDataValueLen]
-				}
-				md.Value = value
+				md.Value = factString(value)
 			}
 		}
 		out = append(out, md)
