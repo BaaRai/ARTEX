@@ -28,7 +28,10 @@ func TestAndroidSurfaceCellsVectorsAndDeviceFlag(t *testing.T) {
 			{Kind: "jwt"},
 		},
 	}
-	cells := androidSurfaceCells(surf, "com.example.lab", 42, "")
+	cells, capped := androidSurfaceCells(surf, "com.example.lab", 42, "")
+	if capped {
+		t.Fatal("small surface hit the candidate cap")
+	}
 	type key struct{ surface, vector, risk, actor string }
 	got := map[key]db.AndroidFrontierCell{}
 	for _, c := range cells {
@@ -67,7 +70,7 @@ func TestAndroidSurfaceCellsVectorsAndDeviceFlag(t *testing.T) {
 	}
 
 	// No risky flags and no secrets -> only the generic app-level review cells.
-	clean := androidSurfaceCells(&android.Surface{App: android.AppInfo{Package: "com.example.lab"}}, "com.example.lab", 1, "shell")
+	clean, _ := androidSurfaceCells(&android.Surface{App: android.AppInfo{Package: "com.example.lab"}}, "com.example.lab", 1, "shell")
 	if len(clean) != 5 {
 		t.Fatalf("clean app produced %d cells, want 5 generic review cells: %+v", len(clean), clean)
 	}
@@ -85,7 +88,7 @@ func TestAndroidSurfaceCellsVectorsAndDeviceFlag(t *testing.T) {
 	}
 
 	// Native libraries add static:native (native_code), and TrustUserCerts triggers manifest (insecure_config).
-	withNativeAndUserCA := androidSurfaceCells(&android.Surface{
+	withNativeAndUserCA, _ := androidSurfaceCells(&android.Surface{
 		App:             android.AppInfo{Package: "com.example.native"},
 		NetworkSecurity: []android.NetworkSecurityConfig{{File: "res/xml/nsc.xml", TrustUserCerts: true}},
 		NativeLibs:      []android.FileRef{{Path: "lib/arm64-v8a/libcrypto.so", Size: 1024}},
@@ -101,6 +104,28 @@ func TestAndroidSurfaceCellsVectorsAndDeviceFlag(t *testing.T) {
 	}
 	if !foundNative || !foundManifest {
 		t.Fatalf("expected static:native and manifest cells for native+userCA app, got %+v", withNativeAndUserCA)
+	}
+}
+
+func TestAndroidEndpointURL(t *testing.T) {
+	cases := []struct {
+		raw      string
+		endpoint string
+		host     string
+		ok       bool
+	}{
+		{"https://user:pass@API.Example.test:443/v1/orders?token=secret#frag", "https://api.example.test/v1/orders", "api.example.test", true},
+		{"http://api.example.test:80", "http://api.example.test/", "api.example.test", true},
+		{"https://api.example.test:8443/v1/login?next=/x", "https://api.example.test:8443/v1/login", "api.example.test", true},
+		{"https://[2001:db8::1]:8443/a/b", "https://[2001:db8::1]:8443/a/b", "2001:db8::1", true},
+		{"ftp://api.example.test/x", "", "", false},
+		{"not a url", "", "", false},
+	}
+	for _, tc := range cases {
+		endpoint, host, ok := androidEndpointURL(tc.raw)
+		if endpoint != tc.endpoint || host != tc.host || ok != tc.ok {
+			t.Errorf("androidEndpointURL(%q) = (%q, %q, %v), want (%q, %q, %v)", tc.raw, endpoint, host, ok, tc.endpoint, tc.host, tc.ok)
+		}
 	}
 }
 
@@ -158,7 +183,7 @@ func TestAndroidSurfaceCellsClampAndCap(t *testing.T) {
 			{Type: "provider", Name: pkg + ".P", ExportedEffective: true, Authorities: []string{strings.Repeat("authority", 60)}},
 		},
 	}
-	cells := androidSurfaceCells(surf, pkg, 1, "app:"+strings.Repeat("x", 400))
+	cells, _ := androidSurfaceCells(surf, pkg, 1, "app:"+strings.Repeat("x", 400))
 	if len(cells) < 3 {
 		t.Fatalf("cells = %d, want at least 3", len(cells))
 	}
@@ -184,13 +209,13 @@ func TestAndroidSurfaceCellsClampAndCap(t *testing.T) {
 			Type: "activity", Name: fmt.Sprintf("com.example.many.C%d", i), ExportedEffective: true,
 		})
 	}
-	capped := androidSurfaceCells(many, "com.example.many", 1, "")
-	if len(capped) != db.MaxFrontierCellsPerTask {
-		t.Fatalf("cell cap = %d, want %d", len(capped), db.MaxFrontierCellsPerTask)
+	cappedCells, hitCap := androidSurfaceCells(many, "com.example.many", 1, "")
+	if len(cappedCells) != db.MaxFrontierCellsPerTask || !hitCap {
+		t.Fatalf("cell cap = %d, hitCap = %v, want %d and true", len(cappedCells), hitCap, db.MaxFrontierCellsPerTask)
 	}
 	// App-level config, native and generic review cells must survive component capping.
 	seenAppVectors := map[string]bool{}
-	for _, c := range capped {
+	for _, c := range cappedCells {
 		if c.Surface == "android:com.example.many" {
 			seenAppVectors[c.RiskArea+"|"+c.Vector] = true
 		}
@@ -227,8 +252,16 @@ func TestAndroidSurfaceIngestShortCircuitRules(t *testing.T) {
 	shaB := strings.Repeat("b", 64)
 	hashV1 := strings.Repeat("1", 64)
 	hashV2 := strings.Repeat("2", 64)
+	epHashA := strings.Repeat("e", 64)
+	epHashB := strings.Repeat("f", 64)
 
 	seededNode := makeAndroidIngestFactNode(t, 10, map[string]any{
+		"package": "com.example.lab", "apk_sha256": shaA, "actor": androidExternalActor,
+		"app_asset_id": 42, "frontier_seeded": true, "frontier_hash": hashV2, "frontier_candidates": 11,
+		"endpoints_synced": true, "endpoints_hash": epHashA,
+		"hosts_in_scope": 1, "hosts_third_party_intel": 2, "hosts_out_of_scope_intel": 1,
+	})
+	unsyncedEndpointsNode := makeAndroidIngestFactNode(t, 13, map[string]any{
 		"package": "com.example.lab", "apk_sha256": shaA, "actor": androidExternalActor,
 		"app_asset_id": 42, "frontier_seeded": true, "frontier_hash": hashV2, "frontier_candidates": 11,
 		"hosts_in_scope": 1, "hosts_third_party_intel": 2, "hosts_out_of_scope_intel": 1,
@@ -249,33 +282,49 @@ func TestAndroidSurfaceIngestShortCircuitRules(t *testing.T) {
 		"hosts_in_scope": 1, "hosts_third_party_intel": 2, "hosts_out_of_scope_intel": 1,
 	})
 
-	// 1. Identical (package, apk_sha256, actor, frontier_hash) already seeded -> short-circuit.
-	prior, ok := matchPriorAndroidSurfaceIngest([]*db.Node{seededNode}, "com.example.lab", shaA, androidExternalActor, hashV2)
+	// 1. Identical (package, apk_sha256, actor, frontier_hash, endpoints_hash) already seeded -> short-circuit.
+	prior, ok := matchPriorAndroidSurfaceIngest([]*db.Node{seededNode}, "com.example.lab", shaA, androidExternalActor, hashV2, epHashA)
 	if !ok || prior.AppAssetID != 42 || prior.HostsThirdPartyIntel != 2 {
 		t.Fatalf("expected prior match, got ok=%v meta=%+v", ok, prior)
 	}
-	if !shouldShortCircuitAndroidIngest(prior, ok, true, true, 11, hashV2) {
-		t.Fatal("expected short-circuit for identical seeded APK with matching frontier_hash")
+	if !shouldShortCircuitAndroidIngest(prior, ok, true, true, 11, hashV2, false, epHashA) {
+		t.Fatal("expected short-circuit for identical seeded APK with matching frontier_hash and endpoints_hash")
+	}
+	if shouldShortCircuitAndroidIngest(prior, ok, true, true, 11, hashV2, false, epHashB) {
+		t.Fatal("changed eligible endpoint set (different endpoints_hash) must not short-circuit")
+	}
+	if shouldShortCircuitAndroidIngest(prior, ok, true, true, 11, hashV2, true, epHashA) {
+		t.Fatal("capped candidate enumeration must not short-circuit")
+	}
+	// Pre-endpoint or failed-endpoint fact with matching frontier_hash must not
+	// short-circuit when in-scope endpoints are present, but still short-circuits
+	// when the APK has no in-scope endpoints.
+	priorUnsynced, ok := matchPriorAndroidSurfaceIngest([]*db.Node{unsyncedEndpointsNode}, "com.example.lab", shaA, androidExternalActor, hashV2, epHashA)
+	if !ok || shouldShortCircuitAndroidIngest(priorUnsynced, ok, true, true, 11, hashV2, false, epHashA) {
+		t.Fatalf("unsynced endpoints must not short-circuit when in-scope URLs exist: ok=%v meta=%+v", ok, priorUnsynced)
+	}
+	if !shouldShortCircuitAndroidIngest(priorUnsynced, ok, true, true, 11, hashV2, false, "") {
+		t.Fatal("fact with no in-scope URLs should still short-circuit")
 	}
 
 	// 2. Legacy pre-upgrade fact (no frontier_hash) or stale frontier_hash must NOT short-circuit
 	// so newly introduced frontier cells are reconciled.
-	priorLegacy, ok := matchPriorAndroidSurfaceIngest([]*db.Node{legacySeededNode}, "com.example.lab", shaA, androidExternalActor, hashV2)
-	if !ok || shouldShortCircuitAndroidIngest(priorLegacy, ok, true, true, 11, hashV2) {
+	priorLegacy, ok := matchPriorAndroidSurfaceIngest([]*db.Node{legacySeededNode}, "com.example.lab", shaA, androidExternalActor, hashV2, "")
+	if !ok || shouldShortCircuitAndroidIngest(priorLegacy, ok, true, true, 11, hashV2, false, "") {
 		t.Fatalf("legacy pre-upgrade ingest fact must trigger reconciliation, ok=%v meta=%+v", ok, priorLegacy)
 	}
-	priorOldHash, ok := matchPriorAndroidSurfaceIngest([]*db.Node{olderHashNode}, "com.example.lab", shaA, androidExternalActor, hashV2)
-	if !ok || shouldShortCircuitAndroidIngest(priorOldHash, ok, true, true, 11, hashV2) {
+	priorOldHash, ok := matchPriorAndroidSurfaceIngest([]*db.Node{olderHashNode}, "com.example.lab", shaA, androidExternalActor, hashV2, "")
+	if !ok || shouldShortCircuitAndroidIngest(priorOldHash, ok, true, true, 11, hashV2, false, "") {
 		t.Fatalf("stale frontier_hash must trigger reconciliation, ok=%v meta=%+v", ok, priorOldHash)
 	}
 
 	// 3. Different APK SHA-256 -> must NOT short-circuit.
-	if _, ok := matchPriorAndroidSurfaceIngest([]*db.Node{seededNode}, "com.example.lab", shaB, androidExternalActor, hashV2); ok {
+	if _, ok := matchPriorAndroidSurfaceIngest([]*db.Node{seededNode}, "com.example.lab", shaB, androidExternalActor, hashV2, epHashA); ok {
 		t.Fatal("different APK SHA-256 must not match prior ingestion")
 	}
 
 	// 4. Different actor -> must NOT short-circuit.
-	if _, ok := matchPriorAndroidSurfaceIngest([]*db.Node{seededNode}, "com.example.lab", shaA, "app:com.other", hashV2); ok {
+	if _, ok := matchPriorAndroidSurfaceIngest([]*db.Node{seededNode}, "com.example.lab", shaA, "app:com.other", hashV2, epHashA); ok {
 		t.Fatal("different actor must not match prior ingestion")
 	}
 
@@ -283,23 +332,23 @@ func TestAndroidSurfaceIngestShortCircuitRules(t *testing.T) {
 	//    - Still short-circuits while app scope is not declared or in goal mode.
 	//    - Does NOT short-circuit once app scope is declared in coverage mode,
 	//      allowing first-time frontier seeding!
-	priorUnseeded, ok := matchPriorAndroidSurfaceIngest([]*db.Node{unseededNode}, "com.example.lab", shaA, androidExternalActor, hashV2)
+	priorUnseeded, ok := matchPriorAndroidSurfaceIngest([]*db.Node{unseededNode}, "com.example.lab", shaA, androidExternalActor, hashV2, "")
 	if !ok {
 		t.Fatal("expected match on unseeded prior node")
 	}
-	if !shouldShortCircuitAndroidIngest(priorUnseeded, ok, true, false, 11, hashV2) {
+	if !shouldShortCircuitAndroidIngest(priorUnseeded, ok, true, false, 11, hashV2, false, "") {
 		t.Fatal("expected short-circuit when app scope is still undeclared")
 	}
-	if !shouldShortCircuitAndroidIngest(priorUnseeded, ok, false, true, 11, hashV2) {
+	if !shouldShortCircuitAndroidIngest(priorUnseeded, ok, false, true, 11, hashV2, false, "") {
 		t.Fatal("expected short-circuit in goal mode")
 	}
-	if shouldShortCircuitAndroidIngest(priorUnseeded, ok, true, true, 11, hashV2) {
+	if shouldShortCircuitAndroidIngest(priorUnseeded, ok, true, true, 11, hashV2, false, "") {
 		t.Fatal("must not short-circuit when app scope was just added after frontier_skipped")
 	}
 
-	// 6. When legacy, unseeded and reconciled facts all exist, matchPrior prefers the matching reconciled one.
-	priorAll, ok := matchPriorAndroidSurfaceIngest([]*db.Node{unseededNode, legacySeededNode, seededNode}, "com.example.lab", shaA, androidExternalActor, hashV2)
-	if !ok || !shouldShortCircuitAndroidIngest(priorAll, ok, true, true, 11, hashV2) {
-		t.Fatalf("expected reconciled fact to win over earlier unseeded/legacy facts: ok=%v meta=%+v", ok, priorAll)
+	// 6. When legacy, unseeded, unsynced and reconciled facts all exist, matchPrior prefers the reconciled synced one.
+	priorAll, ok := matchPriorAndroidSurfaceIngest([]*db.Node{unseededNode, legacySeededNode, unsyncedEndpointsNode, seededNode}, "com.example.lab", shaA, androidExternalActor, hashV2, epHashA)
+	if !ok || !shouldShortCircuitAndroidIngest(priorAll, ok, true, true, 11, hashV2, false, epHashA) {
+		t.Fatalf("expected reconciled synced fact to win over earlier facts: ok=%v meta=%+v", ok, priorAll)
 	}
 }

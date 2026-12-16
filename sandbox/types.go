@@ -234,6 +234,17 @@ func ModeFromEnv() (string, error) {
 	}
 }
 
+// CheckRunnerToken refuses a runner token that nothing expanded. A file that
+// runs no command, such as a Compose .env, hands over $(openssl rand -hex 32)
+// as written: those characters would be the token of every installation that
+// copied the line. The error never holds the token.
+func CheckRunnerToken(token string) error {
+	if strings.Contains(token, "$(") || strings.Contains(token, "${") {
+		return errors.New(EnvRunnerToken + " holds an unexpanded $( or ${: set it to what the command prints, not to the command")
+	}
+	return nil
+}
+
 // PanelConfigFromEnv parses panel sandbox env vars (ARTEX_SANDBOX, ARTEX_RUNNER_URL, ARTEX_RUNNER_TOKEN).
 func PanelConfigFromEnv() (PanelConfig, error) {
 	mode, err := ModeFromEnv()
@@ -244,10 +255,14 @@ func PanelConfigFromEnv() (PanelConfig, error) {
 	if u == "" {
 		u = DefaultRunnerURL
 	}
+	token := strings.TrimSpace(os.Getenv(EnvRunnerToken))
+	if err := CheckRunnerToken(token); err != nil {
+		return PanelConfig{}, err
+	}
 	return PanelConfig{
 		Mode:        mode,
 		RunnerURL:   strings.TrimRight(u, "/"),
-		RunnerToken: strings.TrimSpace(os.Getenv(EnvRunnerToken)),
+		RunnerToken: token,
 	}, nil
 }
 

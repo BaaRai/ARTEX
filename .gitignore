@@ -8,6 +8,8 @@ scheduler_state.json
 __pycache__/
 *.pyc
 *.pyo
+jepa_service/.venv/
+jepa_service/.pytest_cache/
 
 # frontend
 web/node_modules/

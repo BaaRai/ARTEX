@@ -2794,6 +2794,7 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 		dialCtx = s.modelDialContext
 	}
 	transport.DialContext = dialCtx
+	agent.ApplyLLMTransportTimeouts(transport)
 	return transport
 }
 

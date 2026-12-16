@@ -50,6 +50,10 @@ func (p *pinRoutes) dial(ctx context.Context, network, addr string, open DialFun
 
 // pinnedClient is proxyClient with every connection to the proxy pinned to pin.
 func pinnedClient(t *testing.T, tr *Traffic, proxyURL string, pin *pinRoutes) *http.Client {
+	return pinnedClientForTask(t, tr, proxyURL, "", pin)
+}
+
+func pinnedClientForTask(t *testing.T, tr *Traffic, proxyURL, taskID string, pin *pinRoutes) *http.Client {
 	t.Helper()
 	client := proxyClient(t, tr, proxyURL)
 	client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -57,7 +61,7 @@ func pinnedClient(t *testing.T, tr *Traffic, proxyURL string, pin *pinRoutes) *h
 		if err != nil {
 			return nil, err
 		}
-		release, err := tr.PinUpstream(ctx, conn.LocalAddr(), pin.dial)
+		release, err := tr.PinUpstream(ctx, conn.LocalAddr(), taskID, pin.dial)
 		if err != nil {
 			conn.Close()
 			return nil, err
@@ -224,7 +228,7 @@ func TestPinUpstreamReleasedPinOpensNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	release, err := tr.PinUpstream(context.Background(), c.LocalAddr(), pin.dial)
+	release, err := tr.PinUpstream(context.Background(), c.LocalAddr(), "", pin.dial)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,17 +265,195 @@ func TestPinUpstreamUnknownConnection(t *testing.T) {
 	dial := func(context.Context, string, string, DialFunc) (net.Conn, error) { return nil, errors.New("unused") }
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := tr.PinUpstream(ctx, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}, dial); err == nil {
+	if _, err := tr.PinUpstream(ctx, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}, "", dial); err == nil {
 		t.Fatal("pinned a connection the recording proxy never accepted")
 	}
-	if _, err := tr.PinUpstream(context.Background(), nil, dial); err == nil {
+	if _, err := tr.PinUpstream(context.Background(), nil, "", dial); err == nil {
 		t.Fatal("pinned without a connection")
 	}
-	if _, err := tr.PinUpstream(context.Background(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}, nil); err == nil {
+	if _, err := tr.PinUpstream(context.Background(), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}, "", nil); err == nil {
 		t.Fatal("pinned without a dialer")
 	}
 	// Nothing is left behind for a later connection from that address.
 	if _, ok := tr.pinned.Load("127.0.0.1:9"); ok {
 		t.Fatal("a failed pin stayed registered")
+	}
+}
+
+// PinUpstream with a taskID stamps exchanges.task_id so ExchangeExistsForTask
+// accepts the task's own citations while still rejecting foreign tasks and
+// unowned exchanges.
+func TestPinUpstreamAttributesTaskAndPassesExchangeExistsForTask(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok "+r.URL.Path)
+	}))
+	defer plain.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "tls "+r.URL.Path)
+	}))
+	defer secure.Close()
+
+	pin := &pinRoutes{routes: map[string]string{
+		"pinned-task.example:80":  strings.TrimPrefix(plain.URL, "http://"),
+		"pinned-task.example:443": strings.TrimPrefix(secure.URL, "https://"),
+	}}
+	tr, _, proxyURL := startProxy(t)
+
+	client := pinnedClientForTask(t, tr, proxyURL, "42", pin)
+	for _, target := range []string{"http://pinned-task.example/plain", "https://pinned-task.example/tls"} {
+		resp, err := client.Get(target)
+		if err != nil {
+			t.Fatalf("%s: %v", target, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d", target, resp.StatusCode)
+		}
+	}
+
+	var plainID, tlsID string
+	waitFor(t, "pinned task exchanges", func() bool {
+		var pTask, tTask string
+		err1 := tr.DB().QueryRow(`SELECT id, task_id FROM exchanges WHERE url='http://pinned-task.example/plain'`).Scan(&plainID, &pTask)
+		err2 := tr.DB().QueryRow(`SELECT id, task_id FROM exchanges WHERE url='https://pinned-task.example/tls'`).Scan(&tlsID, &tTask)
+		return err1 == nil && err2 == nil && pTask == "42" && tTask == "42"
+	})
+
+	ctx := context.Background()
+	for name, id := range map[string]string{"plain": plainID, "tls": tlsID} {
+		ok, err := tr.ExchangeExistsForTask(ctx, 42, id)
+		if err != nil || !ok {
+			t.Fatalf("%s: ExchangeExistsForTask(42, %s) = (%v, %v), want (true, nil)", name, id, ok, err)
+		}
+		okOther, err := tr.ExchangeExistsForTask(ctx, 99, id)
+		if err != nil || okOther {
+			t.Fatalf("%s: ExchangeExistsForTask(99, %s) = (%v, %v), want (false, nil)", name, id, okOther, err)
+		}
+	}
+
+	// Unattributed PinUpstream (taskID="") records task_id="" and is still rejected.
+	unownedClient := pinnedClientForTask(t, tr, proxyURL, "", pin)
+	resp, err := unownedClient.Get("http://pinned-task.example/unowned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	var unownedID, unownedTask string
+	waitFor(t, "unowned pinned exchange", func() bool {
+		err := tr.DB().QueryRow(`SELECT id, task_id FROM exchanges WHERE url='http://pinned-task.example/unowned'`).Scan(&unownedID, &unownedTask)
+		return err == nil
+	})
+	if unownedTask != "" {
+		t.Fatalf("unowned pinned exchange task_id = %q, want empty", unownedTask)
+	}
+	if ok, err := tr.ExchangeExistsForTask(ctx, 42, unownedID); err != nil || ok {
+		t.Fatalf("ExchangeExistsForTask(42, unowned %s) = (%v, %v), want (false, nil)", unownedID, ok, err)
+	}
+}
+
+// Local non-sandbox connections carrying TaskProxyURL credentials attribute
+// exchanges to the signed task_id, never forward Proxy-Authorization to the
+// target, and reject forged or unsigned credentials as unowned.
+func TestTaskProxyURLAttributesLocalRequestsAndRejectsForgery(t *testing.T) {
+	var seenAuthMu sync.Mutex
+	var seenAuth []string
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuthMu.Lock()
+		seenAuth = append(seenAuth, r.Header.Get("Proxy-Authorization"))
+		seenAuthMu.Unlock()
+		_, _ = io.WriteString(w, "ok "+r.URL.Path)
+	}))
+	defer plain.Close()
+
+	tr, _, proxyURL := startProxy(t)
+	ctx := context.Background()
+
+	// Paced local Bash URL (artex-pace) and unpaced local WebFetch URL (artex-task).
+	for _, tc := range []struct {
+		name  string
+		paced bool
+		path  string
+	}{
+		{"paced_bash", true, "/local-bash"},
+		{"unpaced_webfetch", false, "/local-webfetch"},
+	} {
+		marked := tr.TaskProxyURL(proxyURL, "77", tc.paced)
+		if marked == proxyURL {
+			t.Fatalf("%s: TaskProxyURL did not mark %q", tc.name, proxyURL)
+		}
+		client := proxyClient(t, tr, marked)
+		client.Transport.(*http.Transport).DisableKeepAlives = true
+		resp, err := client.Get(plain.URL + tc.path)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+
+		var id, gotTask string
+		waitFor(t, tc.name+" exchange", func() bool {
+			err := tr.DB().QueryRow(`SELECT id, task_id FROM exchanges WHERE url=?`, plain.URL+tc.path).Scan(&id, &gotTask)
+			return err == nil
+		})
+		if gotTask != "77" {
+			t.Fatalf("%s: task_id = %q, want 77", tc.name, gotTask)
+		}
+		if ok, err := tr.ExchangeExistsForTask(ctx, 77, id); err != nil || !ok {
+			t.Fatalf("%s: ExchangeExistsForTask(77, %s) = (%v, %v), want true", tc.name, id, ok, err)
+		}
+		if ok, err := tr.ExchangeExistsForTask(ctx, 88, id); err != nil || ok {
+			t.Fatalf("%s: ExchangeExistsForTask(88, %s) = (%v, %v), want false", tc.name, id, ok, err)
+		}
+	}
+
+	// Forged task credentials must NOT attribute exchanges to task 77.
+	u, err := url.Parse(proxyURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		user string
+		pass string
+		path string
+	}{
+		{"forged_task_sig", TaskMarkerUser, "77.00000000000000000000000000000000", "/forged-task"},
+		{"forged_pace_sig", "artex-pace", "77.deadbeef", "/forged-pace"},
+		{"plain_pace_marker", "artex-pace", "artex-pace", "/plain-pace"},
+	} {
+		fu := *u
+		fu.User = url.UserPassword(tc.user, tc.pass)
+		client := proxyClient(t, tr, fu.String())
+		client.Transport.(*http.Transport).DisableKeepAlives = true
+		resp, err := client.Get(plain.URL + tc.path)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+
+		var id, gotTask string
+		waitFor(t, tc.name+" exchange", func() bool {
+			err := tr.DB().QueryRow(`SELECT id, task_id FROM exchanges WHERE url=?`, plain.URL+tc.path).Scan(&id, &gotTask)
+			return err == nil
+		})
+		if gotTask != "" {
+			t.Fatalf("%s: task_id = %q, want empty (unowned)", tc.name, gotTask)
+		}
+		if ok, err := tr.ExchangeExistsForTask(ctx, 77, id); err != nil || ok {
+			t.Fatalf("%s: forged exchange accepted for task 77: (%v, %v)", tc.name, ok, err)
+		}
+	}
+
+	// Proxy-Authorization must never leak to the target.
+	seenAuthMu.Lock()
+	defer seenAuthMu.Unlock()
+	for i, hdr := range seenAuth {
+		if hdr != "" {
+			t.Fatalf("request %d leaked Proxy-Authorization %q to target", i, hdr)
+		}
 	}
 }
