@@ -480,6 +480,13 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		}
 		client.Transport = extraBodyTransport{base: client.Transport, extraBody: extraBody}
 	}
+	// Mistral's Chat Completions endpoint rejects a reasoning_content field on
+	// input assistant messages with 422 extra_forbidden, while reasoning models
+	// emit it on output and the SDK replays it in history. Strip it from the
+	// wire body for those gateways only; DeepSeek-style providers keep it.
+	if wireFormat == llm.FormatOpenAI && baseURLRejectsReasoningContent(baseURL) {
+		client.Transport = reasoningStripTransport{base: client.Transport}
+	}
 	lc := llm.Config{
 		Format:     wireFormat,
 		BaseURL:    baseURL,
@@ -521,6 +528,66 @@ func (c Config) NewProvider() (llm.Provider, error) {
 
 // IsQuotaExhaustedMessage reports explicit balance, billing, credit, or
 // quota-exhaustion signals; see llmpolicy.IsQuotaExhaustedMessage.
+// IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
+// billing, credit, or quota-exhaustion signals. Generic 429/rate-limit text,
+// authentication failures, network errors, and server failures are excluded.
+var nonFailoverHTTPStatus = regexp.MustCompile(`(?:status(?:\s+code)?|http(?:\s+status)?)\s*[=:]?\s*(?:401|403|5\d\d)\b`)
+var transientQuotaLimit = regexp.MustCompile(`(?i)(?:\b(?:rpm|tpm|rpd|qps)\b|quota[_\s-]*metric|rate[_\s-]*limit|too many requests|(?:requests?|tokens?)\s+(?:per|/)\s*(?:second|minute)|(?:per|/)\s*(?:second|minute)\s+(?:requests?|tokens?)|generate[_\s-]*requests[_\s-]*per[_\s-]*(?:minute|second)|tokens?[_\s-]*per[_\s-]*(?:minute|second))`)
+
+// reasoningStripTransport removes reasoning_content from assistant messages in
+// Chat Completions request bodies before they hit the wire. Norma's unified
+// model carries thinking blocks, and its OpenAI adapter serializes them as
+// reasoning_content on replay; gateways like Mistral reject that field on input
+// (422 extra_forbidden). The body is rewritten generically so every other
+// field — including tool_calls and the thinking-mode placeholder — survives
+// untouched. Installed only for base URLs that reject the field.
+type reasoningStripTransport struct{ base http.RoundTripper }
+
+func (t reasoningStripTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil && req.Body != http.NoBody && strings.Contains(req.URL.Path, "/chat/completions") {
+		body, err := io.ReadAll(req.Body)
+		req.Body.Close()
+		if err == nil {
+			var payload map[string]any
+			if json.Unmarshal(body, &payload) == nil {
+				changed := false
+				if msgs, ok := payload["messages"].([]any); ok {
+					for _, m := range msgs {
+						if msg, ok := m.(map[string]any); ok {
+							if _, present := msg["reasoning_content"]; present {
+								delete(msg, "reasoning_content")
+								changed = true
+							}
+						}
+					}
+				}
+				if changed {
+					if nb, merr := json.Marshal(payload); merr == nil {
+						body = nb
+					}
+				}
+			}
+			req.Body = io.NopCloser(bytes.NewReader(body))
+			req.ContentLength = int64(len(body))
+			req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+		}
+	}
+	return t.base.RoundTrip(req)
+}
+
+// baseURLRejectsReasoningContent reports whether the gateway at baseURL rejects
+// a reasoning_content field on input assistant messages (Mistral's API answers
+// 422 extra_forbidden). DeepSeek-style endpoints are not listed: they require
+// the field echoed back verbatim.
+func baseURLRejectsReasoningContent(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "api.mistral.ai" || strings.HasSuffix(host, ".mistral.ai")
+}
+
 func IsQuotaExhaustedMessage(message string) bool {
 	return llmpolicy.IsQuotaExhaustedMessage(message)
 }
