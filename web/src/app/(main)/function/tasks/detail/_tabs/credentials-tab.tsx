@@ -15,6 +15,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useReadState } from "@/lib/query/use-fresh-read";
 
 import { credentialsTabReducer, initialCredentialsTabState } from "../_state/credentials-tab.reducer";
 
@@ -35,6 +36,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
     ...POLL,
   });
   const items = credentials.data ?? null;
+  const credentialsSeen = useReadState(queryKeys.taskCredentials(taskId), { silent: true }).seen;
   React.useEffect(() => {
     if (credentials.dataUpdatedAt) dispatch({ type: "errorCleared" });
   }, [credentials.dataUpdatedAt]);
@@ -89,7 +91,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
         {error ? <p className="text-destructive text-sm">{error}</p> : null}
         {items === null ? (
           <Skeleton className="h-24 w-full" />
-        ) : items.length === 0 ? (
+        ) : items.length === 0 && credentials.isError ? null : items.length === 0 ? (
           <Empty>
             <EmptyHeader>
               <EmptyTitle>{t("No test accounts")}</EmptyTitle>
@@ -118,6 +120,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
                     variant="ghost"
                     className="size-7"
                     aria-label={t("Delete credential")}
+                    disabled={!credentialsSeen}
                     onClick={() => remove(c.id)}
                   >
                     <TrashIcon />

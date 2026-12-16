@@ -631,6 +631,10 @@ export function SessionsTab({
       dispatch({ type: "messageSendFailed", input: v.text, attachments: v.atts }); // restore so the user doesn't lose their text / attachments
       toast.error(t("Send failed: {error}", { error: e.message || t("please retry later") }));
     },
+    onSettled: () => {
+      sendRequest.reset();
+    },
+    gcTime: 0,
   });
   const sending = sendRequest.isPending;
 
@@ -645,6 +649,10 @@ export function SessionsTab({
       toast.success(t("Message sent to Worker #{id}; execution resumed immediately", { id: v.intentId }));
     },
     onError: (error) => toast.error(t("Send failed: {error}", { error: error.message || t("please retry later") })),
+    onSettled: () => {
+      workerSendRequest.reset();
+    },
+    gcTime: 0,
   });
   const workerMessageSending = workerSendRequest.isPending;
 

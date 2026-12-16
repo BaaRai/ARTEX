@@ -42,15 +42,13 @@ export function ReportTab({ taskId }: { taskId: string }) {
         {t("Loading…")}
       </div>
     );
-  } else if (reportQuery.isError && !reportQuery.data) {
-    content = <ReadErrorNotice error={reportQuery.error} onRetry={() => void reportQuery.refetch()} />;
   } else if (report) {
     content = (
       <ScrollToEndArea contentKey={report} viewportClassName="max-h-[60vh] rounded-md border bg-muted/20 p-4">
         <Markdown text={report} />
       </ScrollToEndArea>
     );
-  } else {
+  } else if (reportQuery.isSuccess) {
     content = (
       <div className="flex flex-col items-center justify-center gap-2 rounded-md border border-dashed py-16 text-muted-foreground text-sm">
         <FileTextIcon className="size-8 opacity-40" />
@@ -73,7 +71,12 @@ export function ReportTab({ taskId }: { taskId: string }) {
           )}
         </div>
       </CardHeader>
-      <CardContent>{content}</CardContent>
+      <CardContent className="flex flex-col gap-3">
+        {reportQuery.isError && (
+          <ReadErrorNotice error={reportQuery.error} onRetry={() => void reportQuery.refetch()} />
+        )}
+        {content}
+      </CardContent>
     </Card>
   );
 }

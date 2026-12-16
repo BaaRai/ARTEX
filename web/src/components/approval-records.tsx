@@ -922,6 +922,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       taskId ? api.interceptTaskPage(taskId, page, pageSize, filter) : api.interceptHistoryPage(page, pageSize, filter),
     placeholderData: (previous, previousQuery) =>
       previousQuery && JSON.stringify(previousQuery.queryKey.at(-1)) === JSON.stringify(filter) ? previous : undefined,
+    gcTime: 0,
     refetchInterval: 5000,
     ...POLL,
   });
@@ -931,6 +932,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const pendingQuery = useQuery({
     queryKey: queryKeys.interceptPending(),
     queryFn: api.interceptPending,
+    gcTime: 0,
     refetchInterval: 5000,
     ...POLL,
   });
@@ -1184,6 +1186,9 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
         <Alert variant="destructive">
           <AlertDescription>
             {t("Failed to load pending approvals: {error}. Click Refresh to retry.", { error: pendingError })}
+            <Button variant="outline" size="sm" onClick={() => void pendingQuery.refetch()}>
+              {t("Retry")}
+            </Button>
           </AlertDescription>
         </Alert>
       ) : null}

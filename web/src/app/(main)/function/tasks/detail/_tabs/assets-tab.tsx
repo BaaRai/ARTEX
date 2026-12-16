@@ -46,7 +46,7 @@ import { parseCompanyScopeText } from "@/lib/company-scope";
 import { formatBytes } from "@/lib/format";
 import { POLL, refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
-import { retryToast } from "@/lib/query/use-fresh-read";
+import { retryToast, useReadState } from "@/lib/query/use-fresh-read";
 import { httpStatusTone } from "@/lib/status";
 import { taskAssetSourceLabel } from "@/lib/task-assets";
 import type { Asset, NewAssetType } from "@/lib/types";
@@ -383,16 +383,18 @@ export function AssetsTab({ taskId }: { taskId: string }) {
 
   // The search always stays within this task's assets: taskAssets and
   // searchTaskAssets both pin task_id server-side.
+  const listKey = dsl
+    ? queryKeys.searchTaskAssets(taskId, dsl, tab, size, page * size)
+    : queryKeys.taskAssets(taskId, tab, size, page * size);
   const listQuery = useQuery({
-    queryKey: dsl
-      ? queryKeys.searchTaskAssets(taskId, dsl, tab, size, page * size)
-      : queryKeys.taskAssets(taskId, tab, size, page * size),
+    queryKey: listKey,
     queryFn: () =>
       dsl ? api.searchTaskAssets(taskId, dsl, tab, size, page * size) : api.taskAssets(taskId, tab, size, page * size),
     placeholderData: keepPreviousData,
     refetchInterval: 10_000,
     ...POLL,
   });
+  const listSeen = useReadState(listKey, { silent: true }).seen;
   const countsQuery = useQuery({
     queryKey: queryKeys.assetCounts(taskId),
     queryFn: () => api.assetCounts(taskId),
@@ -420,7 +422,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   }, [loadError, retryAssets]);
   React.useEffect(() => () => void toast.dismiss(ASSETS_TOAST), []);
   const listFailure =
-    !dsl && listQuery.isError && !listQuery.data ? (
+    !dsl && listQuery.isError && rows.length === 0 ? (
       <ReadErrorNotice error={listQuery.error} onRetry={() => void retryAssets()} />
     ) : null;
 
@@ -466,6 +468,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
     <Button
       variant="ghost"
       size="icon-sm"
+      disabled={!listSeen}
       onClick={() => dispatch({ type: "dialogsChanged", patch: { removeTarget: asset } })}
       aria-label={t("Remove asset {label} from the task", { label: assetLabel(asset) })}
       title={t("Remove from task")}

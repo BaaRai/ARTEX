@@ -316,7 +316,7 @@ function TaskDetailInner() {
   const loaded = !taskQuery.isPending;
   const taskMissing = taskQuery.error instanceof ApiError && taskQuery.error.status === 404;
   const stats = statsQuery.isError ? undefined : statsQuery.data;
-  const task = taskQuery.data ? withActiveTask(taskQuery.data, stats) : null;
+  const task = taskQuery.data && !taskMissing ? withActiveTask(taskQuery.data, stats) : null;
   const paused = taskQuery.data ? taskQuery.data.status === "paused" || !!taskQuery.data.paused : false;
 
   const reloadTask = (taskId = id) => {

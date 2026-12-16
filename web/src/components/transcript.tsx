@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckIcon,
   ChevronDown,
@@ -33,8 +33,9 @@ import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { reportsBashExit127 } from "@/lib/bash-exit-status";
 import { formatBytes } from "@/lib/format";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
-import type { Activity } from "@/lib/types";
+import type { Activity, InterceptPending } from "@/lib/types";
 
 // ---- per-agent lane color (planner + work#1/#2/#3 …) ---------------------------
 const workerColors = ["bg-sky-600", "bg-violet-600", "bg-teal-600", "bg-pink-600", "bg-orange-600"];
@@ -228,10 +229,12 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
     };
   }, [step.seq, getDetail]);
 
+  const queryClient = useQueryClient();
   const approvalQuery = useQuery({
     queryKey: queryKeys.interceptGetOne(pendingId ?? 0),
     queryFn: () => api.interceptGetOne(pendingId ?? 0),
     enabled: !!pendingId,
+    gcTime: 0,
   });
   const pending = approvalQuery.isError ? null : (approvalQuery.data ?? null);
   const statusError = approvalQuery.error ? approvalQuery.error.message || t("Failed to load approval details") : "";
@@ -241,21 +244,26 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
   }, [approvalQuery.data, approvalQuery.dataUpdatedAt]);
 
   const decideRequest = useMutation({
-    mutationFn: (decision: "allowed" | "denied") => api.interceptDecide(pendingId ?? 0, decision),
-    onSuccess: (_r, decision) => {
+    mutationFn: ({ id, decision }: { id: number; decision: "allowed" | "denied" }) => api.interceptDecide(id, decision),
+    onSuccess: (_r, { id, decision }) => {
+      void writeQueryData<InterceptPending>(
+        queryClient,
+        queryKeys.interceptGetOne(id),
+        (cur) => cur && { ...cur, status: decision },
+      );
       dispatch({ type: "decided", decision });
       toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
     },
-    onError: (e) => {
+    onError: (e, { id }) => {
       toast.error(e.message);
-      void approvalQuery.refetch();
+      void refreshQueries(queryClient, { queryKey: queryKeys.interceptGetOne(id) });
     },
   });
   const deciding = decideRequest.isPending;
 
   async function decide(decision: "allowed" | "denied") {
     if (step.inherited || !pendingId || deciding) return;
-    await decideRequest.mutateAsync(decision).catch(() => undefined);
+    await decideRequest.mutateAsync({ id: pendingId, decision }).catch(() => undefined);
   }
 
   const inputStr = detail?.input ? JSON.stringify(detail.input).slice(0, 200) : null;

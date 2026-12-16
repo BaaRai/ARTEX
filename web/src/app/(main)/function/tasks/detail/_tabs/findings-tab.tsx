@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownIcon, ArrowUpIcon, ArrowUpRightIcon, ChevronRightIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -148,14 +149,13 @@ type StatusChange = { task: string; finding: Finding; next: FindingStatus };
 export function FindingsTab({ taskId }: { taskId: string }) {
   const queryClient = useQueryClient();
   const pendingStatus = usePendingVariables<StatusChange>(STATUS_KEY);
-  const findings = (
-    useQuery({
-      queryKey: queryKeys.findings(taskId),
-      queryFn: () => api.findings(taskId),
-      refetchInterval: 3000,
-      ...POLL,
-    }).data ?? []
-  ).map((f) => {
+  const findingsQuery = useQuery({
+    queryKey: queryKeys.findings(taskId),
+    queryFn: () => api.findings(taskId),
+    refetchInterval: 3000,
+    ...POLL,
+  });
+  const findings = (findingsQuery.data ?? []).map((f) => {
     const pending = pendingStatus.filter((c) => c.task === taskId && c.finding.id === f.id).at(-1);
     return pending ? { ...f, status: pending.next } : f;
   });
@@ -220,10 +220,15 @@ export function FindingsTab({ taskId }: { taskId: string }) {
             )}
           </button>
         </div>
+        {findingsQuery.isError && (
+          <div className="px-4 py-3">
+            <ReadErrorNotice error={findingsQuery.error} onRetry={() => void findingsQuery.refetch()} />
+          </div>
+        )}
         {items.map((f) => (
           <Row key={f.id} f={f} contextTaskId={taskId} onStatus={onStatus} />
         ))}
-        {items.length === 0 && (
+        {items.length === 0 && findingsQuery.isSuccess && (
           <p className="px-4 py-8 text-center text-sm text-muted-foreground">
             {t("No confirmed findings yet for this task or its directly linked tasks.")}
           </p>

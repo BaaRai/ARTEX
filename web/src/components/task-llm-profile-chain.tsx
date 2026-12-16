@@ -64,7 +64,10 @@ export function TaskLLMProfileChain({
 }: TaskLLMProfileChainProps) {
   const rotationID = React.useId();
   const agentsQuery = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents });
-  const workerBinding = agentsQuery.data?.find((a) => a.key === "worker")?.llm_profile_id ?? null;
+  const bindingChecked = agentsQuery.isSuccess && agentsQuery.isFetchedAfterMount;
+  const workerBinding = bindingChecked
+    ? (agentsQuery.data.find((a) => a.key === "worker")?.llm_profile_id ?? null)
+    : null;
   const bindingCheckFailed = agentsQuery.isError;
   const profilesByID = React.useMemo(() => new Map(profiles.map((profile) => [profile.id, profile])), [profiles]);
   const itemIDs = React.useMemo(() => profiles.map((profile) => profile.id), [profiles]);

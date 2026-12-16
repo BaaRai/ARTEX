@@ -6,6 +6,7 @@ import type { Graph as G6Graph } from "@antv/g6";
 import { useQuery } from "@tanstack/react-query";
 import { AppWindow, Building2, Globe, Link2, type LucideIcon, Radio, RefreshCw, Server, Waypoints } from "lucide-react";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -638,7 +639,8 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
             </span>
           ) : (
             <span className="text-muted-foreground">
-              {loading ? t("Loading…") : t("No in-scope assets yet (anchor the task scope first)")}
+              {loading && t("Loading…")}
+              {!loading && graphQuery.isSuccess && t("No in-scope assets yet (anchor the task scope first)")}
             </span>
           )}
           <Button
@@ -651,6 +653,7 @@ function GraphInner({ taskId, coverageEnabled = true }: { taskId: string; covera
             <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
           </Button>
         </div>
+        {graphQuery.isError && <ReadErrorNotice error={graphQuery.error} onRetry={() => void graphQuery.refetch()} />}
         <div className="flex flex-wrap gap-x-3 gap-y-1.5">
           {(Object.keys(kindMeta) as Kind[]).map((k) => {
             const m = kindMeta[k];

@@ -226,10 +226,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   });
   const constraints = withoutPending("constraints", constraintsQuery.data ?? []);
 
-  const goalsRead = useReadState(queryKeys.taskGoals(taskId));
+  const goalsRead = useReadState(queryKeys.taskGoals(taskId), { silent: true });
   const goalsFresh = goalsRead.fresh;
-  const constraintsRead = useReadState(queryKeys.taskConstraints(taskId));
+  const constraintsRead = useReadState(queryKeys.taskConstraints(taskId), { silent: true });
   const constraintsFresh = constraintsRead.fresh;
+  const scopeSeen = useReadState(queryKeys.taskScope(taskId), { silent: true }).seen;
 
   const goalSave = useMutation({
     mutationFn: ({ task, goal }: { task: string; goal: TaskGoal | null }) =>
@@ -350,7 +351,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     scopeAdd.mutate({ task: taskId, kind: scopeKind, value });
   };
 
-  const removeScope = (row: TaskScopeRow) => removal.mutate({ task: taskId, list: "scope", id: row.id });
+  const removeScope = (row: TaskScopeRow) => {
+    if (scopeSeen) removal.mutate({ task: taskId, list: "scope", id: row.id });
+  };
 
   const reopenIntents = (reopen: (intent: TaskNode) => boolean) =>
     void writeQueryData<TaskNode[]>(queryClient, queryKeys.intents(taskId), (cur) =>
@@ -485,6 +488,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             {goalErr && <span className="text-xs text-red-500">{goalErr}</span>}
           </div>
           {/* Goal list */}
+          {goalsQuery.isError && <ReadErrorNotice error={goalsQuery.error} onRetry={() => void goalsQuery.refetch()} />}
           {goals.length > 0 ? (
             <div className="flex flex-col gap-1.5">
               {goals.map((g) =>
@@ -624,15 +628,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 ),
               )}
             </div>
-          ) : goalsQuery.isError && !goalsQuery.data ? (
-            <ReadErrorNotice error={goalsQuery.error} onRetry={() => void goalsQuery.refetch()} />
-          ) : (
+          ) : goalsQuery.isSuccess ? (
             <p className="text-muted-foreground text-sm">
               {t(
                 "No goals yet. Once added, the planner dispatches exploration intents from them and judges completion.",
               )}
             </p>
-          )}
+          ) : null}
         </CardContent>
       </Card>
       {/* Operation constraints: allow / deny. Constraints are injected into the planner/worker system prompt at the next
@@ -679,6 +681,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             {conErr && <span className="text-xs text-red-500">{conErr}</span>}
           </div>
           {/* Constraint list */}
+          {constraintsQuery.isError && (
+            <ReadErrorNotice error={constraintsQuery.error} onRetry={() => void constraintsQuery.refetch()} />
+          )}
           {constraints.length > 0 ? (
             <div className="flex flex-col gap-1.5">
               {constraints.map((c) =>
@@ -761,15 +766,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 ),
               )}
             </div>
-          ) : constraintsQuery.isError && !constraintsQuery.data ? (
-            <ReadErrorNotice error={constraintsQuery.error} onRetry={() => void constraintsQuery.refetch()} />
-          ) : (
+          ) : constraintsQuery.isSuccess ? (
             <p className="text-muted-foreground text-sm">
               {t(
                 "No operation constraints yet. They are extracted automatically from the description/goal at task creation; you can also add, edit, or delete them here to bound which operations are allowed/denied.",
               )}
             </p>
-          )}
+          ) : null}
         </CardContent>
       </Card>
       <TaskInterceptRulesCard taskId={taskId} />
@@ -1098,6 +1101,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             {scopeErr && <span className="text-xs text-red-500">{scopeErr}</span>}
           </div>
           {/* Scope list */}
+          {scopeQuery.isError && <ReadErrorNotice error={scopeQuery.error} onRetry={() => void scopeQuery.refetch()} />}
           {scope.length > 0 ? (
             <div className="flex flex-col gap-1.5">
               {scope.map((row) => (
@@ -1108,7 +1112,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row)}</span>
                   <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
                   {row.task_id.toString() === taskId ? (
-                    <Button size="sm" variant="ghost" className="h-6 shrink-0 px-1.5" onClick={() => removeScope(row)}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 shrink-0 px-1.5"
+                      disabled={!scopeSeen}
+                      onClick={() => removeScope(row)}
+                    >
                       <Trash2Icon className="size-3.5 text-red-500" />
                     </Button>
                   ) : (
@@ -1117,13 +1127,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                 </div>
               ))}
             </div>
-          ) : scopeQuery.isError && !scopeQuery.data ? (
-            <ReadErrorNotice error={scopeQuery.error} onRetry={() => void scopeQuery.refetch()} />
-          ) : (
+          ) : scopeQuery.isSuccess ? (
             <p className="text-muted-foreground text-sm">
               {t("No test scope yet; once added it serves as the asset coverage denominator.")}
             </p>
-          )}
+          ) : null}
         </CardContent>
       </Card>
       {/* Egress: what the per-task proxy enforces and its recent decisions */}
@@ -1346,7 +1354,9 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         {err ? <p className="text-xs text-red-500">{err}</p> : null}
-        {view?.scope_error ? <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p> : null}
+        {view?.scope_error && !egress.isError ? (
+          <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p>
+        ) : null}
         {view ? (
           <>
             <div className="flex flex-col gap-1.5">
@@ -1359,6 +1369,8 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
                     </Badge>
                   ))}
                 </div>
+              ) : egress.isError ? (
+                <p className="text-muted-foreground text-xs">—</p>
               ) : (
                 <p className="text-xs text-amber-600 dark:text-amber-400">
                   {t(
@@ -1380,7 +1392,7 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
                   {view.audit_mtime ? new Date(view.audit_mtime).toLocaleString(intlLocale) : "—"} ·{" "}
                   {t("decisions from egress.jsonl")}
                 </span>
-              ) : (
+              ) : egress.isError ? null : (
                 <span>{t("The per-task audit file is not being written yet.")}</span>
               )}
             </div>
@@ -1664,7 +1676,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     onSettled: (_data, _error, { task }) =>
       void refreshQueries(queryClient, { queryKey: queryKeys.taskInterceptRules(task) }),
   });
-  const rulesRead = useReadState(queryKeys.taskInterceptRules(taskId));
+  const rulesRead = useReadState(queryKeys.taskInterceptRules(taskId), { silent: true });
   const rulesFresh = rulesRead.fresh;
   const reloadRules = () => refreshQueries(queryClient, { queryKey: queryKeys.taskInterceptRules(taskId) });
 
@@ -1790,7 +1802,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   // Only an enabled block rule is affected by the gate; an allow rule or a switched-off rule is not, so the
   // amber warning below must not fire for them.
   const blockRuleCount = rules.filter((r) => r.enabled && r.action !== "allow").length;
-  const mayHaveBlockRules = blockRuleCount > 0 || !rulesQuery.data;
+  const mayHaveBlockRules = blockRuleCount > 0 || !rulesQuery.isSuccess;
   const placeholder = TASK_RULE_KIND_OPTIONS.find((o) => o.value === newKind)?.placeholder ?? "";
 
   return (
@@ -1936,6 +1948,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
           {err && <span className="text-xs text-red-500">{err}</span>}
         </div>
         {/* Rule list */}
+        {rulesQuery.isError && <ReadErrorNotice error={rulesQuery.error} onRetry={() => void rulesQuery.refetch()} />}
         {rules.length > 0 ? (
           <div className="flex flex-col gap-1.5">
             {rules.map((r) =>
@@ -2040,15 +2053,13 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
               ),
             )}
           </div>
-        ) : rulesQuery.isError && !rulesQuery.data ? (
-          <ReadErrorNotice error={rulesQuery.error} onRetry={() => void rulesQuery.refetch()} />
-        ) : (
+        ) : rulesQuery.isSuccess ? (
           <p className="text-muted-foreground text-sm">
             {t(
               'No task-level rules. A "Block" hit forbids testing; "Allow" is a whitelist — once configured, this task only permits assets that match an allow rule (no whitelist when unconfigured).',
             )}
           </p>
-        )}
+        ) : null}
       </CardContent>
     </Card>
   );
