@@ -32,6 +32,17 @@ run_case() (
   cp "$repo/build.sh" "$repo/start.sh" "$repo/start.bat" "$repo/config.example.json" "$fixture/"
   printf 'fixture\n' > "$fixture/skills/fixture.txt"
   printf 'fixture\n' > "$fixture/wordlists/fixture.txt"
+  # Check the real repository's skills and wordlists for php2shell files
+  for dir in skills wordlists; do
+    if [ -d "$repo/$dir" ]; then
+      for f in "$repo/$dir"/*php2shell*; do
+        if [ -e "$f" ]; then
+          echo "Error: php2shell files found in real repository $repo/$dir: $f" >&2
+          return 1
+        fi
+      done
+    fi
+  done
   cd "$fixture"
   export PATH="$tmp/bin:$PATH"
   export ARTEX_SKIP_FRONTEND=1 ARTEX_PACKAGE=1 ARTEX_COMPRESS=off
