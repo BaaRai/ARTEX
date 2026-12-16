@@ -1,5 +1,3 @@
-import { rebaseDraft } from "@/lib/reducers/draft";
-
 export type ConcurrencySettingsForm = {
   enabled: boolean;
   /** Raw input value; parsed and clamped on save. */
@@ -8,23 +6,15 @@ export type ConcurrencySettingsForm = {
 
 export type ConcurrencySettingsDialogState = {
   open: boolean;
-  form: ConcurrencySettingsForm;
-  /** Server values the form was last filled from; fields that differ are unsaved edits. */
-  base: ConcurrencySettingsForm;
+  /** Only the fields the user changed since the dialog opened. */
+  edits: Partial<ConcurrencySettingsForm>;
 };
 
 export type ConcurrencySettingsDialogAction =
   | { type: "openChanged"; open: boolean }
-  | { type: "formChanged"; patch: Partial<ConcurrencySettingsForm> }
-  | { type: "settingsLoaded"; form: ConcurrencySettingsForm };
+  | { type: "formChanged"; patch: Partial<ConcurrencySettingsForm> };
 
-const DEFAULT_FORM: ConcurrencySettingsForm = { enabled: false, limit: "5" };
-
-export const initialConcurrencySettingsDialogState: ConcurrencySettingsDialogState = {
-  open: false,
-  form: DEFAULT_FORM,
-  base: DEFAULT_FORM,
-};
+export const initialConcurrencySettingsDialogState: ConcurrencySettingsDialogState = { open: false, edits: {} };
 
 export function concurrencySettingsDialogReducer(
   state: ConcurrencySettingsDialogState,
@@ -33,10 +23,8 @@ export function concurrencySettingsDialogReducer(
   switch (action.type) {
     case "openChanged":
       if (action.open === state.open) return state;
-      return { ...initialConcurrencySettingsDialogState, open: action.open };
+      return { open: action.open, edits: {} };
     case "formChanged":
-      return { ...state, form: { ...state.form, ...action.patch } };
-    case "settingsLoaded":
-      return { ...state, form: rebaseDraft(state.form, state.base, action.form), base: action.form };
+      return { ...state, edits: { ...state.edits, ...action.patch } };
   }
 }

@@ -66,6 +66,8 @@ interface TaskTemplateManagerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   templates: TaskTemplate[];
+  fresh: boolean;
+  notice: React.ReactNode;
   seed: TemplateSeed | null;
   onCreated: (template: TaskTemplate) => void;
   onUpdated: (template: TaskTemplate) => void;
@@ -77,6 +79,8 @@ function TaskTemplateManager({
   open,
   onOpenChange,
   templates,
+  fresh,
+  notice,
   seed,
   onCreated,
   onUpdated,
@@ -184,6 +188,7 @@ function TaskTemplateManager({
   const deleting = removeMutation.isPending;
 
   function save() {
+    if (!fresh) return;
     const input = {
       name: draft.name.trim(),
       description: draft.description.trim(),
@@ -204,7 +209,7 @@ function TaskTemplateManager({
   }
 
   function remove() {
-    if (selectedID == null) return;
+    if (selectedID == null || !fresh) return;
     removeMutation.mutate(selectedID);
   }
 
@@ -229,6 +234,7 @@ function TaskTemplateManager({
                 <PlusIcon data-icon="inline-start" />
                 {t("Create template")}
               </Button>
+              {notice && <div className="mt-2">{notice}</div>}
               <ScrollArea className="mt-2 max-h-44 lg:max-h-none lg:flex-1">
                 <div className="flex flex-col gap-1 pr-2">
                   {templates.length === 0 && (
@@ -328,6 +334,7 @@ function TaskTemplateManager({
                 type="button"
                 variant="destructive"
                 className="sm:mr-auto"
+                disabled={!fresh}
                 onClick={() => dispatch({ type: "deleteOpenChanged", open: true })}
               >
                 <Trash2Icon data-icon="inline-start" />
@@ -337,7 +344,7 @@ function TaskTemplateManager({
             <Button type="button" variant="outline" onClick={() => changeOpen(false)}>
               {t("Close")}
             </Button>
-            <Button type="button" disabled={saving} onClick={save}>
+            <Button type="button" disabled={saving || !fresh} onClick={save}>
               {saving ? <Spinner data-icon="inline-start" /> : <SaveIcon data-icon="inline-start" />}
               {saveLabel}
             </Button>
@@ -357,11 +364,12 @@ function TaskTemplateManager({
               {t("Tasks already created from this template are not affected.")}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {notice}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
-              disabled={deleting}
+              disabled={deleting || !fresh}
               onClick={(event) => {
                 event.preventDefault();
                 remove();
@@ -465,6 +473,10 @@ export function TaskTemplateControls({
   }
   if (!loading && templates.length > 0) pickerPlaceholder = t("Search and select a task template");
 
+  const readError = templatesQuery.isError && (
+    <ReadErrorNotice error={templatesQuery.error} onRetry={() => void templatesQuery.refetch()} />
+  );
+
   return (
     <>
       <Field>
@@ -536,9 +548,7 @@ export function TaskTemplateControls({
             </ComboboxList>
           </ComboboxContent>
         </Combobox>
-        {templatesQuery.isError && (
-          <ReadErrorNotice error={templatesQuery.error} onRetry={() => void templatesQuery.refetch()} />
-        )}
+        {readError}
         <FieldDescription>
           {t(
             "Selecting copies the template's description, goal, category, and task-level rules; no link to the template is kept.",
@@ -574,6 +584,8 @@ export function TaskTemplateControls({
         open={managerOpen}
         onOpenChange={(open) => dispatch({ type: "managerOpenChanged", open })}
         templates={templates}
+        fresh={templatesFresh}
+        notice={readError}
         seed={managerSeed}
         onCreated={upsertTemplate}
         onUpdated={upsertTemplate}

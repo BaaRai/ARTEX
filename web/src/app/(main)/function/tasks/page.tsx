@@ -1098,22 +1098,15 @@ function SortableTaskHead({
 
 function ConcurrencySettingsDialog() {
   const [state, dispatch] = React.useReducer(concurrencySettingsDialogReducer, initialConcurrencySettingsDialogState);
-  const { open } = state;
-  const { enabled, limit } = state.form;
+  const { open, edits } = state;
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, enabled: open });
   const settingsFresh = useFreshRead(queryKeys.settings(), { enabled: open, silent: true });
   const loading = settingsQuery.isFetching && !settingsFresh;
   const loadFailed = open && settingsQuery.isError && !settingsFresh;
 
-  React.useEffect(() => {
-    const settings = settingsQuery.data;
-    if (!open || !settings || !settingsQuery.dataUpdatedAt) return;
-    dispatch({
-      type: "settingsLoaded",
-      form: { enabled: !!settings.task_concurrency_enabled, limit: String(settings.task_concurrency_limit ?? 5) },
-    });
-  }, [open, settingsQuery.data, settingsQuery.dataUpdatedAt]);
+  const enabled = edits.enabled ?? !!settingsQuery.data?.task_concurrency_enabled;
+  const limit = edits.limit ?? String(settingsQuery.data?.task_concurrency_limit ?? 5);
 
   const saveMutation = useMutation({
     mutationFn: (input: { enabled: boolean; limit: number }) =>
