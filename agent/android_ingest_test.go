@@ -107,6 +107,28 @@ func TestAndroidSurfaceCellsVectorsAndDeviceFlag(t *testing.T) {
 	}
 }
 
+func TestAndroidEndpointURL(t *testing.T) {
+	cases := []struct {
+		raw      string
+		endpoint string
+		host     string
+		ok       bool
+	}{
+		{"https://user:pass@API.Example.test:443/v1/orders?token=secret#frag", "https://api.example.test/v1/orders", "api.example.test", true},
+		{"http://api.example.test:80", "http://api.example.test/", "api.example.test", true},
+		{"https://api.example.test:8443/v1/login?next=/x", "https://api.example.test:8443/v1/login", "api.example.test", true},
+		{"https://[2001:db8::1]:8443/a/b", "https://[2001:db8::1]:8443/a/b", "2001:db8::1", true},
+		{"ftp://api.example.test/x", "", "", false},
+		{"not a url", "", "", false},
+	}
+	for _, tc := range cases {
+		endpoint, host, ok := androidEndpointURL(tc.raw)
+		if endpoint != tc.endpoint || host != tc.host || ok != tc.ok {
+			t.Errorf("androidEndpointURL(%q) = (%q, %q, %v), want (%q, %q, %v)", tc.raw, endpoint, host, ok, tc.endpoint, tc.host, tc.ok)
+		}
+	}
+}
+
 func TestAndroidFrontierHashForFact(t *testing.T) {
 	if got := androidFrontierHashForFact(true, false, "abc"); got != "abc" {
 		t.Fatalf("seeded uncapped hash = %q, want abc", got)

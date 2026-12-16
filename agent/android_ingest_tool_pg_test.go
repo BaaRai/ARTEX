@@ -44,6 +44,12 @@ func androidTestSurface() android.Surface {
 			{Host: "firebaseio.com", ThirdParty: true, Sources: append([]string{"classes.dex", "classes.dex"}, manyAndroidSources()...)},
 			{Host: "outside.example.org", Sources: []string{"classes.dex"}},
 		},
+		URLs: []string{
+			"https://api.example.test/v1/orders?token=secret#frag",
+			"https://api.example.test/v1/login",
+			"https://firebaseio.com/collect",
+			"https://outside.example.org/api",
+		},
 		Secrets: []android.SecretRef{
 			{Kind: "google_api_key", Preview: "AIza...abcd", SHA256: "aa", Sources: []string{"res/values.xml"}},
 		},
@@ -113,14 +119,20 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 	if first["exported_components"] != 2.0 || first["frontier_candidates"] != 11.0 || first["frontier_cells_added"] != 11.0 || first["ledger_entries_added"] != 11.0 || first["frontier_capped"] != false {
 		t.Fatalf("frontier counters = %s", res.Flatten())
 	}
-	if first["hosts_in_scope"] != 1.0 || first["hosts_third_party_intel"] != 1.0 || first["hosts_out_of_scope_intel"] != 1.0 || first["assets_written"] != 1.0 {
-		t.Fatalf("host counters = %s", res.Flatten())
+	if first["hosts_in_scope"] != 1.0 || first["endpoints_in_scope"] != 2.0 || first["hosts_third_party_intel"] != 1.0 || first["hosts_out_of_scope_intel"] != 1.0 || first["assets_written"] != 3.0 {
+		t.Fatalf("host/endpoint counters = %s", res.Flatten())
 	}
 	if n := count(`SELECT count(*) FROM assets WHERE type='app' AND bundle_id='com.example.lab' AND $1 = ANY(task_ids)`, task.ID); n != 1 {
 		t.Fatalf("app asset count = %d", n)
 	}
 	if n := count(`SELECT count(*) FROM assets WHERE type='subdomain' AND domain='api.example.test'`); n != 1 {
 		t.Fatalf("in-scope host asset count = %d", n)
+	}
+	if n := count(`SELECT count(*) FROM assets WHERE type='endpoint' AND method='UNKNOWN' AND url IN ('https://api.example.test/v1/orders','https://api.example.test/v1/login')`); n != 2 {
+		t.Fatalf("in-scope endpoint asset count = %d", n)
+	}
+	if n := count(`SELECT count(*) FROM assets WHERE type='endpoint' AND (url LIKE '%firebaseio%' OR url LIKE '%outside.example.org%')`); n != 0 {
+		t.Fatalf("out-of-scope/third-party endpoints became assets: %d", n)
 	}
 	if n := count(`SELECT count(*) FROM assets WHERE domain IN ('firebaseio.com','outside.example.org')`); n != 0 {
 		t.Fatalf("out-of-scope hosts became assets: %d", n)
@@ -163,19 +175,28 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Only Android surface cells: android-only risk classes must not be seeded
-	// onto the in-scope host asset by the generic asset matrix.
-	if rep.TotalCount != 11 || rep.StaticOpenCount != 6 || rep.DeviceOpenCount != 5 || rep.BlockingOpenCount() != 6 {
+	// 11 APK cells plus 7 backend API risk areas on each of the 3 in-scope
+	// network assets (host + 2 endpoints). APK-only risk classes must not be
+	// seeded onto network assets.
+	if rep.TotalCount != 32 || rep.StaticOpenCount != 27 || rep.DeviceOpenCount != 5 || rep.BlockingOpenCount() != 27 {
 		t.Fatalf("android frontier summary = %+v", rep)
 	}
 	vectors := map[string]int{}
+	hostRisks := map[string]bool{}
+	endpointRisks := map[string]bool{}
 	for _, c := range rep.TopUncovered {
-		if c.Surface == "api.example.test" {
-			t.Fatalf("APK-only cells seeded on network host: %+v", c)
-		}
 		vectors[c.Vector]++
 		if strings.Contains(c.Surface, "firebaseio") || strings.Contains(c.Surface, "outside.example.org") {
 			t.Fatalf("out-of-scope host cell leaked into frontier: %+v", c)
+		}
+		if c.Surface == "api.example.test" {
+			hostRisks[c.RiskArea] = true
+		}
+		if c.Surface == "https://api.example.test/v1/orders" || c.Surface == "https://api.example.test/v1/login" {
+			if c.RequiresDevice {
+				t.Fatalf("endpoint API cell must not require a device: %+v", c)
+			}
+			endpointRisks[c.RiskArea] = true
 		}
 		if c.Surface == "content://com.example.lab.data" && !c.RequiresDevice {
 			t.Fatalf("provider authority cell must require a device: %+v", c)
@@ -184,6 +205,16 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 	for _, v := range []string{"activity", "deeplink", "provider", "manifest", "secret:google_api_key", "runtime:logging", "runtime:storage", "static:crypto", "runtime:webview", "static:secrets"} {
 		if vectors[v] == 0 {
 			t.Fatalf("missing vector %q in %+v", v, vectors)
+		}
+	}
+	for _, risk := range []string{"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig"} {
+		if !hostRisks[risk] || !endpointRisks[risk] {
+			t.Fatalf("missing API risk %q on host/endpoints: host=%v endpoints=%v", risk, hostRisks, endpointRisks)
+		}
+	}
+	for _, apkOnly := range []string{db.AndroidRiskExportedComponent, db.AndroidRiskDeeplink, db.AndroidRiskProviderAccess, db.AndroidRiskInsecureConfig, db.AndroidRiskHardcodedSecret, db.AndroidRiskInsecureLogging, db.AndroidRiskInsecureStorage, db.AndroidRiskWeakCrypto, db.AndroidRiskWebview, db.AndroidRiskNativeCode} {
+		if hostRisks[apkOnly] || endpointRisks[apkOnly] {
+			t.Fatalf("APK-only risk %q seeded on network assets: host=%v endpoints=%v", apkOnly, hostRisks, endpointRisks)
 		}
 	}
 
@@ -211,7 +242,7 @@ func TestIngestAndroidSurfacePG(t *testing.T) {
 	if tsx.Writes().Assets != writesBefore.Assets {
 		t.Fatalf("re-ingestion should not increment asset writes: before=%+v after=%+v", writesBefore, tsx.Writes())
 	}
-	if n := count(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1`, task.ID); n != 11 {
+	if n := count(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1`, task.ID); n != 32 {
 		t.Fatalf("frontier rows after re-ingestion = %d", n)
 	}
 	if n := count(`SELECT count(*) FROM coverage_ledger WHERE task_id=$1`, task.ID); n != 11 {

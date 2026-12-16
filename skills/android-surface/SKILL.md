@@ -102,18 +102,23 @@ resource shrinker keeps its manifest facts but loses `provider_paths` and
    the working directory per intent and the ingest tool refuses absolute paths
    or `..` outside it.
 2. Call `ingest_android_surface` with `path: "android_surface.json"`. It is the preferred path:
-   it registers the app asset, registers non-third-party hosts only when they
-   fall inside a declared domain/IP root, records every third-party SDK and
-   out-of-scope host as a `third_party_intel` fact, and seeds frontier
-   candidates with their entry vector (`activity`, `provider`, `deeplink`,
-   `manifest`, `secret:<kind>`, `static:native` when `native_libs` is non-empty,
-   `runtime:logging`, `runtime:storage`, `static:crypto`, `runtime:webview`,
-   `static:secrets`) and `requires_device` flag. The generic app-level cells
-   ensure `insecure_logging`, `insecure_storage`, `weak_crypto`, `webview`,
-   `native_code` (when `.so` libraries exist) and DEX/native hardcoded-secret
-   review are covered even when the static surface found no manifest artifact
-   for them; a clean `secrets` list never closes `static:secrets` by itself.
-   It never adds `task_scope` rows.
+   it registers the app asset, registers non-third-party hosts and in-scope
+   embedded `urls` (as `endpoint` assets with method `UNKNOWN`; userinfo, query
+   and fragment are stripped) only when they fall inside a declared domain/IP
+   root, records every third-party SDK and out-of-scope host as a
+   `third_party_intel` fact, and seeds frontier candidates with their entry
+   vector (`activity`, `provider`, `deeplink`, `manifest`, `secret:<kind>`,
+   `static:native` when `native_libs` is non-empty, `runtime:logging`,
+   `runtime:storage`, `static:crypto`, `runtime:webview`, `static:secrets`)
+   and `requires_device` flag. The `android_apk` profile also carries the
+   backend API risk areas (`route_discovery`, `authn_authz`, `idor_bola`,
+   `injection`, `ssrf`, `business_logic`, `misconfig`) on those in-scope host
+   and endpoint assets. The generic app-level cells ensure `insecure_logging`,
+   `insecure_storage`, `weak_crypto`, `webview`, `native_code` (when `.so`
+   libraries exist) and DEX/native hardcoded-secret review are covered even
+   when the static surface found no manifest artifact for them; a clean
+   `secrets` list never closes `static:secrets` by itself. It never adds
+   `task_scope` rows.
    - `ingest_android_surface` only needs to be run once per APK on a task. If
      the task's facts or seeded frontier cells already show this APK was
      ingested (or `ingest_android_surface` returns `already_ingested: true`),
@@ -133,9 +138,14 @@ resource shrinker keeps its manifest facts but loses `provider_paths` and
    `record_coverage`, reusing the exact seeded `surface`, `risk_area`, `vector`,
    and `actor` from the seeded coverage frontier block verbatim rather than
    inventing custom surface or actor variants (exported component/deep
-   link/provider cells use `app:external` by default).
+   link/provider cells use `app:external` by default; backend API cells use the
+   host or endpoint URL as `surface` with an empty `vector`).
    Intent filters whose `exported_effective` is true without an explicit
    `exported` flag are especially worth checking on Android 12+ builds.
+   Backend API cells require traffic or replay evidence; every new in-scope
+   endpoint seen in app traffic must be registered with `insert_assets`
+   (`type: "endpoint"`, `url`, `method`) so its risk cells appear, then closed
+   with `record_coverage` after the matching API test.
 4. Use the `rea` skill (or other available static tools) to decompile the
    classes behind an interesting component; use this JSON to choose what to
    decompile instead of reading the whole APK.

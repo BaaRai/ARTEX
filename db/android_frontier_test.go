@@ -213,13 +213,13 @@ func TestHostSubdomainScopeIsExactPG(t *testing.T) {
 	}
 }
 
-func TestAndroidOnlyRiskClassesNotSeededForNetworkAssetsPG(t *testing.T) {
+func TestAndroidProfileSeedsApiCellsNotApkCellsOnNetworkAssetsPG(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
 		SkipPGUnavailable(t, err)
 	}
 	defer d.Close()
-	task, err := d.CreateTaskWithOptions("android profile hosts", "no APK risk on hosts", TaskCreateOptions{
+	task, err := d.CreateTaskWithOptions("android profile hosts", "backend API risk on network assets", TaskCreateOptions{
 		TaskMode:        TaskModeCoverage,
 		CoverageProfile: "android_apk",
 	})
@@ -235,18 +235,35 @@ func TestAndroidOnlyRiskClassesNotSeededForNetworkAssetsPG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if added, _, err := as.RefreshFrontierFromTaskAssets(task.ID); err != nil || added != 0 {
-		t.Fatalf("RefreshFrontierFromTaskAssets added=%d err=%v; android-only classes must not seed network assets", added, err)
+	if added, _, err := as.RefreshFrontierFromTaskAssets(task.ID); err != nil || added != 7 {
+		t.Fatalf("RefreshFrontierFromTaskAssets added=%d err=%v; want 7 backend API cells", added, err)
 	}
 	if added, _, err := as.SeedFrontierAssetsInDeclaredScope(task.ID, []int64{assetID}); err != nil || added != 0 {
-		t.Fatalf("SeedFrontierAssetsInDeclaredScope added=%d err=%v; android-only classes must not seed network assets", added, err)
+		t.Fatalf("SeedFrontierAssetsInDeclaredScope added=%d err=%v; want no duplicate cells", added, err)
 	}
 	rep, err := as.CoverageFrontierSummary(task.ID, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.TotalCount != 0 {
-		t.Fatalf("network asset got APK cells: %+v", rep.TopUncovered)
+	if rep.TotalCount != 7 {
+		t.Fatalf("network asset frontier = %+v, want 7 API cells", rep.TopUncovered)
+	}
+	seen := map[string]bool{}
+	for _, c := range rep.TopUncovered {
+		seen[c.RiskArea] = true
+		if c.Surface != "https://api.example.test/in" {
+			t.Fatalf("unexpected API cell surface: %+v", c)
+		}
+	}
+	for _, want := range []string{"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig"} {
+		if !seen[want] {
+			t.Fatalf("network asset missing API risk area %q: %+v", want, rep.TopUncovered)
+		}
+	}
+	for _, apkOnly := range []string{AndroidRiskExportedComponent, AndroidRiskDeeplink, AndroidRiskProviderAccess, AndroidRiskInsecureConfig, AndroidRiskHardcodedSecret, AndroidRiskInsecureLogging, AndroidRiskInsecureStorage, AndroidRiskWeakCrypto, AndroidRiskWebview, AndroidRiskNativeCode} {
+		if seen[apkOnly] {
+			t.Fatalf("network asset got APK-only risk area %q: %+v", apkOnly, rep.TopUncovered)
+		}
 	}
 }
 

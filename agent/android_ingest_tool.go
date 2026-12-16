@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,8 @@ const (
 	androidIngestMaxHosts       = 500
 	androidIngestMaxHostSources = 20
 	androidIngestMaxSourceLen   = 200
+	androidIngestMaxEndpoints   = 200
+	androidStaticEndpointMethod = "UNKNOWN"
 	androidExternalActor        = "app:external"
 )
 
@@ -63,6 +66,38 @@ func androidIntentFilterHasData(f android.IntentFilter) bool {
 		}
 	}
 	return false
+}
+
+// androidEndpointURL normalizes one embedded http(s) URL into a backend
+// endpoint asset label: scheme, host, port and path only. Userinfo, query and
+// fragment are dropped so credentials and one-off query values never become
+// asset labels or leak into the graph, and the static method is left UNKNOWN
+// because a string in an APK does not establish the HTTP verb.
+func androidEndpointURL(raw string) (endpoint, host string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host = scanHost(u.Hostname())
+	if host == "" {
+		return "", "", false
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	hostport := host
+	if port != "" {
+		hostport = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		hostport = "[" + host + "]"
+	}
+	path := u.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	return scheme + "://" + hostport + path, host, true
 }
 
 func androidNetworkConfigRisky(configs []android.NetworkSecurityConfig, debuggable bool) bool {
@@ -257,6 +292,7 @@ type androidSurfaceIngestMeta struct {
 	FrontierHash         string `json:"frontier_hash,omitempty"`
 	ExportedComponents   int    `json:"exported_components"`
 	FrontierCandidates   int    `json:"frontier_candidates"`
+	EndpointsInScope     int    `json:"endpoints_in_scope,omitempty"`
 	HostsInScope         int    `json:"hosts_in_scope"`
 	HostsThirdPartyIntel int    `json:"hosts_third_party_intel"`
 	HostsOutOfScopeIntel int    `json:"hosts_out_of_scope_intel"`
@@ -395,12 +431,12 @@ func (t *ToolSet) ingestAndroidSurface() actool.CoreTool {
 		Name: name,
 		Description: "Ingest the JSON output of artex-android-surface (-o android_surface.json) by path.\n" +
 			"path is relative to your working directory; a path outside it, a symlink or a non-regular file is refused.\n" +
-			"Registers the app asset, registers embedded hosts only when they are not third_party and fall inside a declared domain/IP root through insert_assets, and records every SDK/third-party or out-of-scope host as a third_party_intel fact (never an asset and never task_scope). " +
+			"Registers the app asset, registers embedded hosts and in-scope embedded URLs (as endpoint assets with method UNKNOWN; userinfo, query and fragment stripped) only when they are not third_party and fall inside a declared domain/IP root through insert_assets, and records every SDK/third-party or out-of-scope host as a third_party_intel fact (never an asset and never task_scope). " +
 			"Seeds frontier candidates with their entry vector and requires_device flag (exported components, deep links, provider authorities, risky app config, hardcoded-secret kinds, native libraries when present, plus app-level review cells for logging, storage, crypto, WebView and DEX/native secrets) only when the app package is a declared app scope root and the task is in coverage mode; otherwise it returns frontier_skipped and adds no blocking cell. " +
-			"Use the android_apk coverage profile for the matching risk areas (exported_component, deeplink, provider_access, insecure_config, hardcoded_secret, insecure_logging, insecure_storage, weak_crypto, webview, native_code). " +
+			"Use the android_apk coverage profile for the matching risk areas (exported_component, deeplink, provider_access, insecure_config, hardcoded_secret, insecure_logging, insecure_storage, weak_crypto, webview, native_code, plus the backend API risk areas route_discovery, authn_authz, idor_bola, injection, ssrf, business_logic, misconfig seeded on in-scope host and endpoint assets). " +
 			"Never paste secret values into notes: the surface document only carries redacted previews/hashes. " +
 			"Only needs to run once per APK on a task: re-ingesting an identical (package, apk_sha256) surface short-circuits cleanly with already_ingested=true without re-running insert_assets or duplicating facts.\n" +
-			"Returns: {package, app_asset_id, already_ingested, exported_components, frontier_candidates, frontier_cells_added, ledger_entries_added, frontier_capped, frontier_skipped, app_in_declared_scope, coverage_mode, assets_written, asset_errors, hosts_in_scope, hosts_third_party_intel, hosts_out_of_scope_intel, intel_facts_written, intel_facts_existing, fact_errors}",
+			"Returns: {package, app_asset_id, already_ingested, exported_components, frontier_candidates, frontier_cells_added, ledger_entries_added, frontier_capped, frontier_skipped, app_in_declared_scope, coverage_mode, assets_written, asset_errors, hosts_in_scope, endpoints_in_scope, hosts_third_party_intel, hosts_out_of_scope_intel, intel_facts_written, intel_facts_existing, fact_errors}",
 		Schema: obj(map[string]any{
 			"path": str("path of the artex-android-surface JSON file, relative to your working directory"),
 			"actor": map[string]any{
@@ -505,6 +541,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 			"coverage_mode":            coverageMode,
 			"assets_written":           0,
 			"hosts_in_scope":           prior.HostsInScope,
+			"endpoints_in_scope":       prior.EndpointsInScope,
 			"hosts_third_party_intel":  prior.HostsThirdPartyIntel,
 			"hosts_out_of_scope_intel": prior.HostsOutOfScopeIntel,
 			"intel_facts_written":      0,
@@ -544,6 +581,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 			"coverage_mode":            coverageMode,
 			"assets_written":           0,
 			"hosts_in_scope":           prior.HostsInScope,
+			"endpoints_in_scope":       prior.EndpointsInScope,
 			"hosts_third_party_intel":  prior.HostsThirdPartyIntel,
 			"hosts_out_of_scope_intel": prior.HostsOutOfScopeIntel,
 		}
@@ -574,7 +612,8 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 					"frontier_hash":       factHash,
 					"exported_components": exportedComponents,
 					"frontier_candidates": len(cells),
-					"hosts_in_scope":      prior.HostsInScope, "hosts_third_party_intel": prior.HostsThirdPartyIntel,
+					"hosts_in_scope":      prior.HostsInScope, "endpoints_in_scope": prior.EndpointsInScope,
+					"hosts_third_party_intel":  prior.HostsThirdPartyIntel,
 					"hosts_out_of_scope_intel": prior.HostsOutOfScopeIntel,
 				}),
 				Source: factSourceToolOutput,
@@ -666,6 +705,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	var assets []assetInputItem
 	var facts []factItem
 	inScopeHosts, thirdPartyHosts, outOfScopeHosts := 0, 0, 0
+	hostInScope := map[string]bool{}
 	for _, h := range hosts {
 		detail := androidQuotedJSON(map[string]any{
 			"package": pkg, "host": h.host, "third_party": h.thirdParty, "sources": h.sources,
@@ -683,6 +723,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		if err != nil {
 			return actool.Errorf("host scope check: " + err.Error()), nil
 		}
+		hostInScope[h.host] = inScope
 		if !inScope {
 			outOfScopeHosts++
 			facts = append(facts, factItem{
@@ -700,6 +741,46 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		}
 	}
 
+	// Embedded http(s) URLs become endpoint assets on in-scope, non-third-party
+	// backends. That makes the backend API part of the tested surface instead of
+	// leaving the host as intel only.
+	endpointSet := map[string]struct{}{}
+	for _, raw := range surf.URLs {
+		endpoint, host, ok := androidEndpointURL(raw)
+		if !ok {
+			continue
+		}
+		if info := hostMap[host]; info != nil && info.thirdParty {
+			continue
+		}
+		inScope, seen := hostInScope[host]
+		if !seen {
+			scope, scopeErr := t.as.HostInDeclaredScope(t.taskID, host)
+			if scopeErr != nil {
+				return actool.Errorf("host scope check: " + scopeErr.Error()), nil
+			}
+			inScope = scope
+			hostInScope[host] = inScope
+		}
+		if !inScope {
+			continue
+		}
+		endpointSet[endpoint] = struct{}{}
+	}
+	endpointURLs := make([]string, 0, len(endpointSet))
+	for endpoint := range endpointSet {
+		endpointURLs = append(endpointURLs, endpoint)
+	}
+	sort.Strings(endpointURLs)
+	endpointsTotal := len(endpointURLs)
+	if len(endpointURLs) > androidIngestMaxEndpoints {
+		endpointURLs = endpointURLs[:androidIngestMaxEndpoints]
+	}
+	endpointsInScope := len(endpointURLs)
+	for _, endpoint := range endpointURLs {
+		assets = append(assets, assetInputItem{Type: "endpoint", URL: endpoint, Method: androidStaticEndpointMethod})
+	}
+
 	cells := candidateCells
 	for i := range cells {
 		cells[i].AssetID = appAssetID
@@ -714,8 +795,12 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		"app_in_declared_scope":    declared,
 		"coverage_mode":            coverageMode,
 		"hosts_in_scope":           inScopeHosts,
+		"endpoints_in_scope":       endpointsInScope,
 		"hosts_third_party_intel":  thirdPartyHosts,
 		"hosts_out_of_scope_intel": outOfScopeHosts,
+	}
+	if endpointsTotal > endpointsInScope {
+		out["endpoints_truncated"] = true
 	}
 	frontierAdded, ledgerAdded, frontierCapped, frontierSeeded := 0, 0, false, false
 	switch {
@@ -772,7 +857,8 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		"app_asset_id": appAssetID, "frontier_seeded": frontierSeeded,
 		"exported_components": exportedComponents,
 		"frontier_candidates": len(cells),
-		"hosts_in_scope":      inScopeHosts, "hosts_third_party_intel": thirdPartyHosts,
+		"hosts_in_scope":      inScopeHosts, "endpoints_in_scope": endpointsInScope,
+		"hosts_third_party_intel":  thirdPartyHosts,
 		"hosts_out_of_scope_intel": outOfScopeHosts,
 	}
 	if factHash := androidFrontierHashForFact(frontierSeeded, frontierCapped, candidateHash); factHash != "" {
