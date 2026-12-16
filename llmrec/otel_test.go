@@ -2,9 +2,10 @@ package llmrec
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"iter"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -63,8 +64,39 @@ func spanCtx(t *testing.T) context.Context {
 }
 
 func spanRecorder(pg *db.DB, enabled bool) *Recorder {
-	return Wrap(spanProvider{}, pg, "glm-5.3", "default", "", "", func() bool { return enabled }).
+	return recorderFor(spanProvider{}, pg, enabled)
+}
+
+func recorderFor(p llm.Provider, pg *db.DB, enabled bool) *Recorder {
+	return Wrap(p, pg, "glm-5.3", "default", "", "", func() bool { return enabled }).
 		WithFormat(llm.FormatOpenAI)
+}
+
+// cacheWriteProvider reports tokens written to the prompt cache.
+type cacheWriteProvider struct{ completeProvider }
+
+func (cacheWriteProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("hi")}},
+		"end_turn", llm.Usage{InputTokens: 100, OutputTokens: 20, CacheWriteTokens: 12}, nil
+}
+
+// errorProvider fails the way norma does on an HTTP error: the response body,
+// which may echo the prompt, is part of the error text.
+type errorProvider struct{ completeProvider }
+
+func (errorProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return llm.Message{}, "", llm.Usage{},
+		errors.New(`openai: status 422: {"error":"invalid request","input":"SECRET-PROMPT"}`)
+}
+
+// field returns the value of key in a structured (map) attribute value.
+func field(m []attribute.KeyValue, key string) attribute.Value {
+	for _, kv := range m {
+		if string(kv.Key) == key {
+			return kv.Value
+		}
+	}
+	return attribute.Value{}
 }
 
 func drain(t *testing.T, seq iter.Seq2[llm.StreamEvent, error]) {
@@ -129,8 +161,8 @@ func assertChatSpan(t *testing.T, s tracetest.SpanStub) {
 	if got := attrs["gen_ai.response.finish_reasons"].AsStringSlice(); len(got) != 1 || got[0] != "end_turn" {
 		t.Errorf("gen_ai.response.finish_reasons = %v, want [end_turn]", got)
 	}
-	if _, ok := attrs["gen_ai.usage.cache_creation.input_tokens"]; ok {
-		t.Error("gen_ai.usage.cache_creation.input_tokens is set although it is zero")
+	if _, ok := attrs["gen_ai.usage.cache_write.input_tokens"]; ok {
+		t.Error("gen_ai.usage.cache_write.input_tokens is set although it is zero")
 	}
 	if s.Status.Code == codes.Error {
 		t.Errorf("status = error (%q), want unset", s.Status.Description)
@@ -166,20 +198,23 @@ func TestStreamSpanContentOnlyWhenOptedIn(t *testing.T) {
 	exporter := captureSpans(t)
 	t.Setenv("OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT", "SPAN_ONLY")
 	drain(t, spanRecorder(nil, false).Stream(spanCtx(t), llm.CompletionRequest{}))
-	raw := attrsOf(onlySpan(t, exporter))["gen_ai.output.messages"].AsString()
-	var msgs []struct {
-		Role  string `json:"role"`
-		Parts []struct {
-			Type    string `json:"type"`
-			Content string `json:"content"`
-		} `json:"parts"`
+	v := attrsOf(onlySpan(t, exporter))["gen_ai.output.messages"]
+	// Semantic conventions: a structured AnyValue, never a JSON string.
+	if v.Type() != attribute.SLICE {
+		t.Fatalf("gen_ai.output.messages has type %v, want a structured slice", v.Type())
 	}
-	if err := json.Unmarshal([]byte(raw), &msgs); err != nil {
-		t.Fatalf("gen_ai.output.messages %q does not parse: %v", raw, err)
+	msgs := v.AsSlice()
+	if len(msgs) != 1 {
+		t.Fatalf("got %d output messages, want 1", len(msgs))
 	}
-	if len(msgs) != 1 || msgs[0].Role != "assistant" || len(msgs[0].Parts) != 1 ||
-		msgs[0].Parts[0].Type != "text" || msgs[0].Parts[0].Content != "hi" {
-		t.Fatalf("gen_ai.output.messages = %s, want one assistant message with text part \"hi\"", raw)
+	msg := msgs[0].AsMap()
+	if role := field(msg, "role").AsString(); role != "assistant" {
+		t.Errorf("role = %q, want assistant", role)
+	}
+	parts := field(msg, "parts").AsSlice()
+	if len(parts) != 1 || field(parts[0].AsMap(), "type").AsString() != "text" ||
+		field(parts[0].AsMap(), "content").AsString() != "hi" {
+		t.Fatalf("parts = %v, want one text part \"hi\"", field(msg, "parts").Emit())
 	}
 }
 
@@ -234,5 +269,34 @@ func TestSpanIndependentOfLLMRecord(t *testing.T) {
 	s := onlySpan(t, exporter)
 	if got := attrsOf(s)["gen_ai.usage.input_tokens"].AsInt64(); got != 100 {
 		t.Fatalf("gen_ai.usage.input_tokens = %d, want 100", got)
+	}
+}
+
+func TestSpanCarriesCacheWriteTokens(t *testing.T) {
+	exporter := captureSpans(t)
+	if _, _, _, err := recorderFor(cacheWriteProvider{}, nil, false).Complete(spanCtx(t), llm.CompletionRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := attrsOf(onlySpan(t, exporter))["gen_ai.usage.cache_write.input_tokens"].AsInt64(); got != 12 {
+		t.Fatalf("gen_ai.usage.cache_write.input_tokens = %d, want 12", got)
+	}
+}
+
+func TestErrorSpanCarriesNoResponseBody(t *testing.T) {
+	// Content capture is off, so nothing from the provider's response body
+	// may reach the span: not in an attribute, not in the status.
+	exporter := captureSpans(t)
+	if _, _, _, err := recorderFor(errorProvider{}, nil, false).Complete(spanCtx(t), llm.CompletionRequest{}); err == nil {
+		t.Fatal("Complete returned no error, want the provider's")
+	}
+	s := onlySpan(t, exporter)
+	assertErrorSpan(t, s, "_OTHER")
+	if strings.Contains(s.Status.Description, "SECRET-PROMPT") {
+		t.Errorf("status description %q carries the response body", s.Status.Description)
+	}
+	for _, kv := range s.Attributes {
+		if strings.Contains(kv.Value.Emit(), "SECRET-PROMPT") {
+			t.Errorf("attribute %s carries the response body", kv.Key)
+		}
 	}
 }

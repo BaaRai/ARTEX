@@ -68,18 +68,20 @@ func (r *Recorder) endSpan(span trace.Span, usage llm.Usage, stopReason, text, t
 		attrs = append(attrs, attribute.Int(telemetry.AttrCacheReadInputTokens, usage.CacheReadTokens))
 	}
 	if usage.CacheWriteTokens > 0 {
-		attrs = append(attrs, attribute.Int(telemetry.AttrCacheCreationInputTokens, usage.CacheWriteTokens))
+		attrs = append(attrs, attribute.Int(telemetry.AttrCacheWriteInputTokens, usage.CacheWriteTokens))
 	}
 	if stopReason != "" {
 		attrs = append(attrs, attribute.StringSlice(telemetry.AttrResponseFinishReasons, []string{stopReason}))
 	}
 	if (text != "" || thinking != "") && captureContent(span) {
-		attrs = append(attrs, attribute.String(telemetry.AttrOutputMessages,
-			telemetry.OutputMessagesJSON(text, thinking, stopReason)))
+		attrs = append(attrs, telemetry.OutputMessages(text, thinking, stopReason))
 	}
 	if err != nil {
-		attrs = append(attrs, attribute.String(telemetry.AttrErrorType, errorType(err)))
-		span.SetStatus(codes.Error, err.Error())
+		// The status carries the error type, not err.Error(): provider errors
+		// include the HTTP response body, which can echo the prompt.
+		kind := errorType(err)
+		attrs = append(attrs, attribute.String(telemetry.AttrErrorType, kind))
+		span.SetStatus(codes.Error, kind)
 	}
 	span.SetAttributes(attrs...)
 	span.End()

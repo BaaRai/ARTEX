@@ -2,7 +2,6 @@ package telemetry
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -228,32 +227,90 @@ func TestProviderName(t *testing.T) {
 	}
 }
 
-func TestOutputMessagesJSON(t *testing.T) {
-	var msgs []struct {
-		Role  string `json:"role"`
-		Parts []struct {
-			Type    string `json:"type"`
-			Content string `json:"content"`
-		} `json:"parts"`
-		FinishReason string `json:"finish_reason"`
+// field returns the value of key in a structured (map) attribute value.
+func field(m []attribute.KeyValue, key string) attribute.Value {
+	for _, kv := range m {
+		if string(kv.Key) == key {
+			return kv.Value
+		}
 	}
-	if err := json.Unmarshal([]byte(OutputMessagesJSON("hi", "", "end_turn")), &msgs); err != nil {
-		t.Fatalf("output is not JSON: %v", err)
+	return attribute.Value{}
+}
+
+func TestOutputMessages(t *testing.T) {
+	kv := OutputMessages("hi", "", "end_turn")
+	if kv.Key != AttrOutputMessages {
+		t.Fatalf("key = %q, want %q", kv.Key, AttrOutputMessages)
 	}
-	if len(msgs) != 1 || msgs[0].Role != "assistant" {
-		t.Fatalf("messages = %+v, want one assistant message", msgs)
+	if kv.Value.Type() != attribute.SLICE {
+		t.Fatalf("value type = %v, want a structured slice, not a JSON string", kv.Value.Type())
 	}
-	if len(msgs[0].Parts) != 1 || msgs[0].Parts[0].Type != "text" || msgs[0].Parts[0].Content != "hi" {
-		t.Fatalf("parts = %+v, want only a text part \"hi\" (empty reasoning left out)", msgs[0].Parts)
+	msgs := kv.Value.AsSlice()
+	if len(msgs) != 1 || field(msgs[0].AsMap(), "role").AsString() != "assistant" {
+		t.Fatalf("messages = %s, want one assistant message", kv.Value.Emit())
 	}
-	if msgs[0].FinishReason != "end_turn" {
-		t.Fatalf("finish_reason = %q, want end_turn", msgs[0].FinishReason)
+	msg := msgs[0].AsMap()
+	parts := field(msg, "parts").AsSlice()
+	if len(parts) != 1 || field(parts[0].AsMap(), "type").AsString() != "text" ||
+		field(parts[0].AsMap(), "content").AsString() != "hi" {
+		t.Fatalf("parts = %s, want only a text part \"hi\" (empty reasoning left out)", field(msg, "parts").Emit())
+	}
+	if got := field(msg, "finish_reason").AsString(); got != "end_turn" {
+		t.Fatalf("finish_reason = %q, want end_turn", got)
 	}
 
-	if err := json.Unmarshal([]byte(OutputMessagesJSON("hi", "thought", "end_turn")), &msgs); err != nil {
-		t.Fatalf("output is not JSON: %v", err)
+	parts = field(OutputMessages("hi", "thought", "end_turn").Value.AsSlice()[0].AsMap(), "parts").AsSlice()
+	if len(parts) != 2 || field(parts[1].AsMap(), "type").AsString() != "reasoning" ||
+		field(parts[1].AsMap(), "content").AsString() != "thought" {
+		t.Fatalf("parts = %v, want a reasoning part after the text", parts)
 	}
-	if len(msgs[0].Parts) != 2 || msgs[0].Parts[1].Type != "reasoning" || msgs[0].Parts[1].Content != "thought" {
-		t.Fatalf("parts = %+v, want a reasoning part after the text", msgs[0].Parts)
+}
+
+// A long reply is cut inside the structure, so what reaches the collector
+// still has its shape: the default limit applies to each string.
+func TestOutputMessagesTruncatedPerString(t *testing.T) {
+	clearOTelEnv(t)
+	sink, srv := newOTLPSink(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", srv.URL+"/v1/traces")
+	shutdown, err := Init(context.Background(), "v1.2.3")
+	if err != nil {
+		t.Fatalf("Init: %v", err)
 	}
+	_, span := Tracer().Start(context.Background(), "probe")
+	span.SetAttributes(OutputMessages(strings.Repeat("x", 20000), "", "end_turn"))
+	span.End()
+	if err := shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.requests) == 0 {
+		t.Fatal("endpoint received no export")
+	}
+	spans := sink.requests[0].GetResourceSpans()[0].GetScopeSpans()[0].GetSpans()
+	for _, kv := range spans[0].GetAttributes() {
+		if kv.GetKey() != AttrOutputMessages {
+			continue
+		}
+		msgs := kv.GetValue().GetArrayValue().GetValues()
+		if len(msgs) != 1 {
+			t.Fatalf("exported %d messages, want 1 (value %v)", len(msgs), kv.GetValue())
+		}
+		var content string
+		for _, f := range msgs[0].GetKvlistValue().GetValues() {
+			if f.GetKey() == "parts" {
+				for _, pf := range f.GetValue().GetArrayValue().GetValues()[0].GetKvlistValue().GetValues() {
+					if pf.GetKey() == "content" {
+						content = pf.GetValue().GetStringValue()
+					}
+				}
+			}
+		}
+		if len(content) != 16384 {
+			t.Fatalf("exported text part length = %d, want 16384", len(content))
+		}
+		return
+	}
+	t.Fatal("gen_ai.output.messages missing from the exported span")
 }
