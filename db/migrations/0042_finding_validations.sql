@@ -1,4 +1,4 @@
--- 0041: finding_validations — append-only ledger of deterministic validator
+-- 0042: finding_validations — append-only ledger of deterministic validator
 -- verdicts over captured MITM evidence (onda 2.4). The confirmed-gate treats
 -- any row with outcome <> 'refuted' (i.e. confirmed OR inconclusive) as a
 -- passing validation; only a refuted-only history blocks marking a top-5-class

@@ -13,7 +13,7 @@ import (
 // task's own planted token (strong evidence); "absent" means the captured
 // evidence never quoted it.
 
-var canaryFoundAtLine = "- **Found at**: " + time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC).Format("2006-01-02 15:04:05")
+var canaryFoundAtLine = "- **Found at**: " + reportTime(time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC))
 
 // assertCanaryLineAfterFoundAt checks the markdown line immediately after the
 // Finding's "Found at" bullet is the expected Canary bullet.
