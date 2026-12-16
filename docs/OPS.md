@@ -49,6 +49,8 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | Trusted proxies for login rate limit | `ARTEX_TRUSTED_PROXIES` (comma-separated IPs/CIDRs; empty trusts none) | `server.ParseTrustedProxies` |
 | Target user agent | `ARTEX_TARGET_USER_AGENT` (applied by non-`off` noise profiles) | `egress.ProfileByName` |
 | Budgets | `ARTEX_TASK_BUDGET_TOKENS` / `_TURNS`, `ARTEX_INTENT_BUDGET_TOKENS` / `_TURNS` | `agent/budget.go` |
+| World model sidecar | `ARTEX_JEPA_MODE` (`off` default; `shadow`, `active`; any other value is a startup error), `ARTEX_JEPA_URL` and `ARTEX_JEPA_TOKEN` (required unless `off`; a token holding `$(` or `${` is a startup error), `ARTEX_JEPA_TIMEOUT` (`25ms`, `1ms` to `1s`), `ARTEX_JEPA_TAU_SURPRISE` (`1`) / `ARTEX_JEPA_TAU_UNCERTAIN` (`0.5`); see `docs/jepa.md` | `jepa.FromEnv` |
+| World model transition archive | `ARTEX_JEPA_RECORD` (`false` default; `true` appends to `<data dir>/jepa/transitions-YYYYMMDD.jsonl`, in every mode) | `jepa.FromEnv` |
 | Live model judge test | `ARTEX_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_live_test.go` |
 
 Agent profiles, providers, notifications and other runtime settings live in the database

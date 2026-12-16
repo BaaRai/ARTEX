@@ -10,6 +10,8 @@ import (
 	"log"
 	"net/http"
 	"strings"
+
+	"github.com/Autumn-27/artex/landlock"
 )
 
 // Backend is the container lifecycle backend used by RunnerServer (DockerBackend in production,
@@ -31,11 +33,15 @@ type RunnerServer struct {
 	mux     *http.ServeMux
 }
 
-// NewRunnerServer builds an authenticated RunnerServer. Empty token is refused.
+// NewRunnerServer builds an authenticated RunnerServer. Empty token is refused,
+// and so is one that nothing expanded (CheckRunnerToken).
 func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, errors.New("ARTEX_RUNNER_TOKEN is required")
+	}
+	if err := CheckRunnerToken(token); err != nil {
+		return nil, err
 	}
 	if version == "" {
 		version = "dev"
@@ -77,6 +83,17 @@ type taskIDLister interface {
 	TaskIDs() []string
 }
 
+// landlockManifest describes the base policy in this build. It contains no
+// task data and remains available when the backend reports no policy mode.
+func landlockManifest() []PolicyPath {
+	entries := landlock.WorkerPolicy().Manifest()
+	out := make([]PolicyPath, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, PolicyPath{Path: e.Path, Explicit: e.Explicit.String(), Effective: e.Effective.String()})
+	}
+	return out
+}
+
 func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	dockerOK := rs.backend != nil && rs.backend.Ping(r.Context()) == nil
 	workers := 0
@@ -88,11 +105,19 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	resp := HealthResponse{
-		OK:      dockerOK,
-		Docker:  dockerOK,
-		Workers: workers,
-		TaskIDs: taskIDs,
-		Version: rs.version,
+		OK:          dockerOK,
+		Docker:      dockerOK,
+		Workers:     workers,
+		TaskIDs:     taskIDs,
+		Version:     rs.version,
+		LandlockABI: landlock.ABI(),
+	}
+	// Older panels render the full 409 body as a task error.
+	if dockerOK || r.URL.Query().Get("details") == "1" {
+		resp.LandlockPaths = landlockManifest()
+	}
+	if reporter, ok := rs.backend.(interface{ LandlockMode() string }); ok {
+		resp.LandlockMode = reporter.LandlockMode()
 	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)

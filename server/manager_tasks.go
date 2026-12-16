@@ -162,6 +162,19 @@ func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, erro
 	if err != nil {
 		return 0, 0, err
 	}
+	m.mu.RLock()
+	t := m.tasks[id]
+	m.mu.RUnlock()
+	if t == nil {
+		return 0, 0, pgdb.ErrTaskNotFound
+	}
+	snap := t.lifecycleSnapshot()
+	if isTerminalStatus(snap.Status) {
+		return 0, 0, pgdb.ErrTaskTerminal
+	}
+	if snap.TimeoutSeconds <= 0 {
+		return 0, 0, pgdb.ErrTaskTimeoutUnbounded
+	}
 	newTimeout, dl, err := m.pg.ExtendTaskTimeout(n, addSeconds)
 	if err != nil {
 		return 0, 0, err
@@ -172,8 +185,8 @@ func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, erro
 	}
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
-		t.TimeoutSeconds = newTimeout
 		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.TimeoutSeconds = newTimeout
 			if dlUnix > 0 {
 				state.DeadlineAt = dlUnix
 			}
@@ -181,4 +194,38 @@ func (m *Manager) ExtendTaskTimeout(id string, addSeconds int) (int, int64, erro
 	}
 	m.mu.Unlock()
 	return newTimeout, dlUnix, nil
+}
+
+// ClearTaskTimeout removes the task's timeout and absolute deadline for a
+// non-terminal task and mirrors both on the live handle. It returns
+// changed=true only when the task transitioned from bounded to unlimited.
+func (m *Manager) ClearTaskTimeout(id string) (bool, error) {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	m.mu.RLock()
+	t := m.tasks[id]
+	m.mu.RUnlock()
+	if t == nil {
+		return false, pgdb.ErrTaskNotFound
+	}
+	if isTerminalStatus(t.lifecycleSnapshot().Status) {
+		return false, pgdb.ErrTaskTerminal
+	}
+	changed, err := m.pg.ClearTaskTimeout(n)
+	if err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	if t := m.tasks[id]; t != nil {
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.TimeoutSeconds = 0
+			state.DeadlineAt = 0
+		})
+	}
+	m.mu.Unlock()
+	return changed, nil
 }

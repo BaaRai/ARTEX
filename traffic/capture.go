@@ -239,6 +239,43 @@ func (t *Traffic) rememberFlowTask(f *mproxy.Flow) {
 	}
 }
 
+// rememberFlowStart starts the clock of a flow. It is called once the request
+// is about to leave for the target, after the pacing wait: time the request
+// spent queued by ARTEX itself must not read as a slow target.
+func (t *Traffic) rememberFlowStart(f *mproxy.Flow) {
+	if f != nil {
+		t.flowStarts.Store(keyOf(f), time.Now())
+	}
+}
+
+// forgetFlowStart drops the clock of a flow that is not timed, a stream.
+func (t *Traffic) forgetFlowStart(f *mproxy.Flow) {
+	if f != nil {
+		t.flowStarts.Delete(keyOf(f))
+	}
+}
+
+// takeFlowDurationMs returns the milliseconds since rememberFlowStart and
+// removes the start timestamp. Returns 0 when unknown.
+func (t *Traffic) takeFlowDurationMs(f *mproxy.Flow) int64 {
+	if f == nil {
+		return 0
+	}
+	v, ok := t.flowStarts.LoadAndDelete(keyOf(f))
+	if !ok {
+		return 0
+	}
+	start, ok := v.(time.Time)
+	if !ok {
+		return 0
+	}
+	ms := time.Since(start).Milliseconds()
+	if ms < 0 {
+		return 0
+	}
+	return ms
+}
+
 // takeFlowTaskID returns and forgets the task id captured at request time,
 // falling back to the live route when it was not captured.
 func (t *Traffic) takeFlowTaskID(f *mproxy.Flow) string {
@@ -255,6 +292,7 @@ func (t *Traffic) takeFlowTaskID(f *mproxy.Flow) string {
 func (t *Traffic) forgetFlowTask(f *mproxy.Flow) {
 	if f != nil {
 		t.flowTasks.Delete(keyOf(f))
+		t.flowStarts.Delete(keyOf(f))
 	}
 }
 

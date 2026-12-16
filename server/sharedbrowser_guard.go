@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -158,6 +159,21 @@ func sanitizeProfileScope(in string) string {
 	return out
 }
 
+func blockedSharedBrowserTool(name string) bool {
+	if i := strings.LastIndex(name, "__"); i >= 0 {
+		name = name[i+2:]
+	}
+	switch name {
+	case "browser_run_code_unsafe", "browser_file_upload", "browser_drop":
+		return true
+	}
+	return false
+}
+
+func filterSharedBrowserTools(tools []actool.CoreTool) []actool.CoreTool {
+	return slices.DeleteFunc(tools, func(t actool.CoreTool) bool { return blockedSharedBrowserTool(t.Name()) })
+}
+
 // sharedBrowserTool wraps one browser MCP tool with the shared-browser gate:
 // operator control, the one-run-at-a-time lease, and the CAPTCHA handoff.
 type sharedBrowserTool struct {
@@ -168,6 +184,9 @@ type sharedBrowserTool struct {
 }
 
 func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	if blockedSharedBrowserTool(t.Name()) {
+		return actool.Errorf("tool is disabled for the shared browser"), nil
+	}
 	if agent.SandboxRequired() {
 		if err := sandboxCheckBrowserInput(ctx, t.Name(), in); err != nil {
 			return actool.Errorf(fmt.Sprintf("sandbox browser navigation blocked: %v", err)), nil
