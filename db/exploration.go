@@ -1417,7 +1417,13 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'`, id, s.e
 // touches the row only while token is the running intent's current unclaim
 // token; otherwise it returns ErrIntentClaimLost and writes nothing.
 func (s *ExplorationStore) HeartbeatIntentClaim(id int64, token string) error {
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET last_heartbeat_at=now()
+	return s.HeartbeatIntentClaimContext(context.Background(), id, token)
+}
+
+// HeartbeatIntentClaimContext is HeartbeatIntentClaim bounded by ctx, so a
+// hung statement cannot stall the caller past its deadline.
+func (s *ExplorationStore) HeartbeatIntentClaimContext(ctx context.Context, id int64, token string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE exploration_nodes SET last_heartbeat_at=now()
 WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='running' AND unclaim_token=$3`, id, s.expID, token)
 	if err != nil {
 		return err
