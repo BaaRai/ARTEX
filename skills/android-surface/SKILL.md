@@ -88,8 +88,12 @@ The JSON contains:
 5. This surface is static only. `deeplink` and `provider_access` cells require a
    device: do not mark them tested without device evidence. Anything that needs
    a live device or emulator (runtime intent delivery, provider access, WebView
-   behavior, storage/crypto, root or emulator detection, TLS pinning bypass) is
-   a device-required direction.
+   behavior, logging, storage) is a device-required direction: follow the
+   `android-device` skill for the procedures and the evidence each cell needs.
+   If that skill is not available to you, ask the operator to enable it for
+   your agent (`ask_operator`) and leave the device cells open. TLS pinning
+   and root or emulator detection are recorded as observed controls, not
+   bypassed.
 
 ## Safety and evidence
 
