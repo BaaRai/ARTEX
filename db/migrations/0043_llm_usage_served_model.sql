@@ -1,4 +1,4 @@
--- 0042: llm_usage.served_model — which model ACTUALLY answered (onda 7 T3).
+-- 0043: llm_usage.served_model — which model ACTUALLY answered (onda 7 T3).
 -- The ladder pin/promotion can serve a different model than the one requested
 -- (IPI data: attacks succeed on the fallback model, not the requested one);
 -- requested-vs-served attribution is the floor-confidence signal. NULL on
