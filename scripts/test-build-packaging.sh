@@ -57,6 +57,8 @@ launcher = "start.bat" if goos == "windows" else "start.sh"
 with zipfile.ZipFile(fixture / "packages" / f"{name}.zip") as archive:
     assert f"{name}/{binary}" in archive.namelist(), f"missing launcher executable: {binary}"
     assert f"{name}/{launcher}" in archive.namelist(), f"missing launcher: {launcher}"
+    assert not any("php2shell" in entry.filename for entry in archive.infolist()), \
+        f"php2shell files should not be in release archive"
     archive.extractall(fixture / "unpacked")
     # ZipFile.extractall does not apply the Unix permissions stored by zip.
     for entry in archive.infolist():
