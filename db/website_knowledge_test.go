@@ -19,6 +19,13 @@ func TestClassifyPage(t *testing.T) {
 		{"https://x/secret", "text/html", 401, false, false, PageAuthReq},
 		{"https://x/missing", "text/html", 404, false, false, PageError},
 		{"https://x/weird", "", 200, false, false, PageUnknown},
+		// A query value must not drive route classification: a contact page with
+		// ?next=/api/users is a form page, not an API endpoint, and ?name=admin
+		// does not make a page an admin route.
+		{"https://x/contact?next=/api/users", "text/html", 200, false, true, PageForm},
+		{"https://x/search?name=admin", "text/html", 200, false, true, PageForm},
+		// A genuine /api/ path is still classified from the path.
+		{"https://x/api/users?q=admin", "text/html", 200, false, false, PageAPI},
 	}
 	for _, c := range cases {
 		if got := ClassifyPage(c.url, c.status, c.ct, c.hasSecret, c.hasForm); got != c.want {

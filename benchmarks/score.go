@@ -77,17 +77,22 @@ func Score(baseline Baseline, produced []string) Metrics {
 	return c.Compute()
 }
 
-// Missed returns the expected keys the assessment did not produce, sorted.
+// Missed returns the expected keys the assessment did not produce, sorted. It
+// normalizes the expected keys through toSet first (dropping empties and
+// duplicates) so its view of "expected" matches Score exactly — otherwise an
+// empty or duplicate expected key could appear as missed while Score counted no
+// false negative for it.
 func Missed(baseline Baseline, produced []string) []string {
 	got := toSet(produced)
+	expected := toSet(baseline.Expected)
 	var out []string
-	for _, k := range baseline.Expected {
+	for k := range expected {
 		if _, ok := got[k]; !ok {
 			out = append(out, k)
 		}
 	}
 	sort.Strings(out)
-	return dedupSorted(out)
+	return out
 }
 
 func toSet(xs []string) map[string]struct{} {
@@ -98,16 +103,4 @@ func toSet(xs []string) map[string]struct{} {
 		}
 	}
 	return m
-}
-
-func dedupSorted(xs []string) []string {
-	out := xs[:0]
-	var prev string
-	for i, x := range xs {
-		if i == 0 || x != prev {
-			out = append(out, x)
-		}
-		prev = x
-	}
-	return out
 }

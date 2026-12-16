@@ -190,8 +190,32 @@ func normalizeOllamaBaseURL(raw string) string {
 }
 
 // NeedsAPIKey reports whether this provider format requires an API key to be
-// usable. Ollama (local server) is keyless; every cloud format needs one.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+// usable. Ollama (local server) is keyless; a cloud/hosted format needs a key,
+// but an OpenAI-compatible profile whose base URL points at a service on this
+// host (OpenCode, the subscription router, LM Studio, …) is also keyless, so a
+// keyless local profile validates and runs. Hosted providers still require a key.
+func (c Config) NeedsAPIKey() bool {
+	if c.Format == FormatOllama {
+		return false
+	}
+	return !isLocalProviderBaseURL(c.BaseURL)
+}
+
+// isLocalProviderBaseURL reports whether a provider base URL points at a service
+// running on this host: localhost, a loopback literal, the Docker host bridge,
+// or a *.localhost name. Such a local OpenAI-compatible server needs no API key.
+func isLocalProviderBaseURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	switch host := u.Hostname(); host {
+	case "localhost", "127.0.0.1", "::1", "host.docker.internal":
+		return true
+	default:
+		return strings.HasSuffix(host, ".localhost")
+	}
+}
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →

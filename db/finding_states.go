@@ -68,13 +68,20 @@ var verifiablePredecessors = map[string]bool{
 // `to`. The model is deliberately permissive for non-verified states (operators
 // and agents reclassify freely as evidence changes), but promotion to
 // "verified" is gated: it requires an independent reviewer AND a predecessor
-// state that already carries evidence. Same-state is always allowed.
+// state that already carries evidence. Same-state is allowed as a no-op for
+// every state except "verified": re-stamping an already-verified finding (which
+// replaces its reviewer provenance) still requires an independent reviewer, so a
+// non-independent writer cannot overwrite who verified it through the same-state
+// path.
 func CanTransition(from, to string, independentReviewer bool) (bool, string) {
 	cf, ct := canonicalState(from), canonicalState(to)
 	if !canonicalStates[ct] {
 		return false, fmt.Sprintf("unknown target state %q", to)
 	}
 	if cf == ct {
+		if ct == StateVerified && !independentReviewer {
+			return false, "re-verifying an already-verified finding requires an independent reviewer"
+		}
 		return true, ""
 	}
 	if ct == StateVerified {

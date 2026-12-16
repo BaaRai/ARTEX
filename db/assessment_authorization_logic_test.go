@@ -122,4 +122,13 @@ func TestValidateAuthorization(t *testing.T) {
 	if err := neg.Validate(); err == nil {
 		t.Fatal("expected error for negative traffic limit")
 	}
+
+	// Nonzero traffic limits are rejected because nothing enforces them yet, so
+	// storing one would advertise a guarantee the system does not keep.
+	if err := (&AssessmentAuthorization{TaskID: 1, MaxRequestsPerMinute: 60}).Validate(); err == nil {
+		t.Fatal("expected error for unenforced max_requests_per_minute")
+	}
+	if err := (&AssessmentAuthorization{TaskID: 1, MaxConcurrency: 4}).Validate(); err == nil {
+		t.Fatal("expected error for unenforced max_concurrency")
+	}
 }

@@ -3,8 +3,8 @@ package intercept
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -54,16 +54,48 @@ func (i *Interceptor) AuthorizationGate(ctx context.Context, tool string, input 
 	}
 	auth, err := i.db.GetAssessmentAuthorization(taskID)
 	if err != nil {
-		if errors.Is(err, db.ErrAuthorizationNotFound) {
-			return Decision{}, false // unrestricted
-		}
-		// A DB error must not wedge a running task; defer to the other gates.
+		// Not found → unrestricted by this feature; a DB error must not wedge a
+		// running task. Either way this gate has no opinion and defers to the
+		// other gates.
 		return Decision{}, false
 	}
-	risk := ScoreRisk(tool, json.RawMessage(input))
-	class := db.ActivityClassFor(tool, risk.Level)
-	if deny, msg := evaluateAuthorization(auth, class, assessmentNow()); deny {
-		return Decision{Action: "deny", Message: msg, RuleName: "assessment_authorization"}, true
+	now := assessmentNow()
+	// Classify the outer call and — for an ExecuteExtraTool wrapper — the inner
+	// call it dispatches, each by its own name and input. An allowed wrapper must
+	// not be able to carry a prohibited inner tool past the gate, so every
+	// resulting activity class is checked and the call is denied if ANY is
+	// outside the window or prohibited/unpermitted.
+	classes := activityClassesFor(tool, input)
+	if inner, innerInput, ok := UnwrapExtraTool(tool, input); ok {
+		classes = append(classes, activityClassesFor(inner, innerInput)...)
+	}
+	for _, class := range classes {
+		if deny, msg := evaluateAuthorization(auth, class, now); deny {
+			return Decision{Action: "deny", Message: msg, RuleName: "assessment_authorization"}, true
+		}
 	}
 	return Decision{}, false
+}
+
+// activityClassesFor returns every activity class a single tool call should be
+// checked against: its name/risk-based class, plus — for command-running shell
+// tools — the class implied by the effective command text, so an intrusive
+// binary invoked through Bash/shell_open/shell_send/Monitor is classed intrusive
+// rather than inheriting the shell wrapper's benign name.
+func activityClassesFor(tool string, input []byte) []string {
+	risk := ScoreRisk(tool, json.RawMessage(input))
+	out := []string{db.ActivityClassFor(tool, risk.Level)}
+	switch strings.ToLower(strings.TrimSpace(tool)) {
+	case "bash", "shell_open", "shell_send", "monitor":
+		f := declaredFields(input)
+		for _, cmd := range []string{f.Command, f.Text, f.Paste} {
+			if cmd == "" {
+				continue
+			}
+			if cls := db.ActivityClassForCommandText(cmd); cls != "" {
+				out = append(out, cls)
+			}
+		}
+	}
+	return out
 }

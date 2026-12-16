@@ -115,9 +115,21 @@ type BuiltinDefault struct {
 	Capabilities  []string
 }
 
-// BuiltinDefaults returns shipped metadata for the tools already installed in
-// ARTEX's images. Intrusive tools (sqlmap, dalfox, ffuf) are operator-only so
-// they are never auto-chained; passive/observation tools are integrated.
+// BuiltinDefaults returns shipped metadata for the scanner binaries installed in
+// ARTEX's images. It is applied by SeedBuiltinDefaults, which matches a Key
+// against a tools-table row of the SAME key.
+//
+// IMPORTANT: these are scanner BINARY names (httpx, sqlmap, …). ARTEX's catalog
+// tools are domain-tool names (agent/toolcatalog.go), and the scanners are run
+// through shell tools rather than registered as catalog tools, so most of these
+// keys have no matching row and SeedBuiltinDefaults skips them. Their metadata
+// therefore takes effect only where a catalog/MCP tool of that exact key exists
+// (e.g. an MCP server that exposes a "sqlmap" tool). The operator-only guarantee
+// for shell-invoked intrusive binaries does NOT come from this seed: it is
+// enforced by the assessment activity gate (intercept.AuthorizationGate +
+// db.ActivityClassForCommandText classifying sqlmap/dalfox/ffuf/… as intrusive)
+// and the intercept argv rules. The OperatorOnly flag here is a secondary layer
+// for any such binary that is also surfaced as a first-class tool.
 func BuiltinDefaults() []BuiltinDefault {
 	return []BuiltinDefault{
 		{"httpx", "MIT", false, db.ActivityPassive, []string{"http-probe", "fingerprint"}},
@@ -135,9 +147,11 @@ func BuiltinDefaults() []BuiltinDefault {
 
 // SeedBuiltinDefaults applies BuiltinDefaults to any matching tool rows that
 // still carry defaults, so a fresh install ships with correct licensing and
-// operator gating. It never overrides values an operator has already set
-// (non-empty license or already operator_only), and silently skips tools whose
-// catalog row does not exist.
+// operator gating for tools that ARE in the catalog under the same key. It never
+// overrides values an operator has already set (non-empty license or already
+// operator_only), and skips any key with no catalog row — which, as BuiltinDefaults
+// documents, is most scanner-binary keys. This seed is not what gates
+// shell-invoked intrusive binaries; the assessment activity gate and argv rules do.
 func (r *Registry) SeedBuiltinDefaults() error {
 	if r == nil || r.db == nil {
 		return nil

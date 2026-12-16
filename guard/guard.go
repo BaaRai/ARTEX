@@ -255,6 +255,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 		}
 		ask = &dec
 	}
+	waited := false
 	if len(unpinned) > 0 {
 		res, merged := g.requestTargets(ctx, scope, ev, unpinned, ask)
 		if res.Code != "" {
@@ -264,11 +265,23 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 			// The approval of the target request answered the ask as well.
 			ask = nil
 		}
+		waited = true
 	}
 	if ask != nil {
 		convID := intercept.ConvIDFromContext(ctx)
 		if !g.interceptor.HandleAsk(ctx, convID, dec, d.tool, d.input) {
 			return g.block(ev.ToolName, systemBlockMessage("manual approval not granted (user rejected or approval timed out)"), cmd)
+		}
+		waited = true
+	}
+	// An approval wait can be long enough to carry the call past the end of the
+	// assessment's permitted testing window (spec P0.1). Re-run the authorization
+	// gate after the wait, before returning a pass, so a call approved just after
+	// the window closed is blocked and logged rather than executed.
+	if waited && g.interceptor != nil {
+		if postDec, ok := g.interceptor.AuthorizationGate(ctx, ev.ToolName, ev.Input); ok {
+			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), postDec, ev.ToolName, ev.Input, "denied")
+			return g.block(ev.ToolName, systemBlockMessage(postDec.Message), cmd)
 		}
 	}
 	return hook.Result{}

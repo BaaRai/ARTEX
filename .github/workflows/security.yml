@@ -47,8 +47,12 @@ jobs:
             -o /tmp/gitleaks.tgz
           mkdir -p /tmp/gitleaks && tar -xzf /tmp/gitleaks.tgz -C /tmp/gitleaks
           # gitleaks performs no external credential verification; it only
-          # pattern-matches locally. --redact keeps any match out of the log.
-          /tmp/gitleaks/gitleaks detect --source . --no-banner --redact --exit-code 1
+          # pattern-matches locally. --redact keeps the matched secret bytes out
+          # of the log; --verbose still prints each finding's file/line/rule/
+          # fingerprint so a failing job is actionable. --config points at the
+          # repo allowlist that exempts the synthetic secrets in test fixtures.
+          /tmp/gitleaks/gitleaks detect --source . --config .gitleaks.toml \
+            --no-banner --redact --verbose --exit-code 1
 
   semgrep:
     name: Static analysis (offline rules, metrics off)

@@ -45,8 +45,10 @@ func TestCanTransition(t *testing.T) {
 		{StateSuspected, StateVerified, true, true},
 		{StateVerified, StateRemediated, false, true},
 		{StateRemediated, StateRegression, false, true},
-		{StateRegression, StateVerified, true, true}, // re-confirm regression
-		{StateVerified, StateVerified, false, true},  // same-state no-op
+		{StateRegression, StateVerified, true, true},  // re-confirm regression
+		{StateVerified, StateVerified, true, true},    // re-verify: allowed only with an independent reviewer
+		{StateVerified, StateVerified, false, false},  // re-verify without independence must not overwrite provenance
+		{StateObservation, StateObservation, false, true}, // ordinary same-state no-op still allowed
 		{StateSuspected, "bogus", false, false},
 		// legacy aliases participate
 		{VerificationUnverified, StateVerified, true, true},

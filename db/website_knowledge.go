@@ -3,6 +3,7 @@ package db
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -82,10 +83,16 @@ func AssessSecurityHeaders(headers map[string]string) map[string]string {
 
 // ClassifyPage derives a page class from observable signals. It is pure and
 // conservative. hasSecretField marks a password/secret input; contentType is
-// the response Content-Type (any case).
-func ClassifyPage(url string, statusCode int, contentType string, hasSecretField, hasForm bool) string {
-	u := strings.ToLower(url)
+// the response Content-Type (any case). Route checks match the URL *path* only,
+// never the query string, so a value like ?next=/api/users on a contact page
+// cannot misclassify it as an API endpoint.
+func ClassifyPage(rawURL string, statusCode int, contentType string, hasSecretField, hasForm bool) string {
 	ct := strings.ToLower(contentType)
+	routePath := rawURL
+	if u, err := url.Parse(rawURL); err == nil && u.Path != "" {
+		routePath = u.Path
+	}
+	p := strings.ToLower(routePath)
 	switch {
 	case statusCode == 401 || statusCode == 403:
 		return PageAuthReq
@@ -93,9 +100,9 @@ func ClassifyPage(url string, statusCode int, contentType string, hasSecretField
 		return PageError
 	case hasSecretField:
 		return PageLogin
-	case strings.Contains(u, "/api/") || strings.Contains(u, "/v1/") || strings.Contains(ct, "application/json"):
+	case strings.Contains(p, "/api/") || strings.Contains(p, "/v1/") || strings.Contains(ct, "application/json"):
 		return PageAPI
-	case strings.Contains(u, "admin") || strings.Contains(u, "/wp-admin"):
+	case strings.Contains(p, "admin") || strings.Contains(p, "/wp-admin"):
 		return PageAdmin
 	case hasForm:
 		return PageForm

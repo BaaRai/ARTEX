@@ -20,6 +20,11 @@ type AssessmentAuthorization struct {
 	WindowEnd             *time.Time `json:"window_end,omitempty"`
 	PermittedActivities   []string   `json:"permitted_activities"`
 	ProhibitedActivities  []string   `json:"prohibited_activities"`
+	// MaxRequestsPerMinute / MaxConcurrency: the declared traffic envelope. These
+	// are NOT yet enforced at any traffic boundary, so to avoid advertising a
+	// guarantee the system does not keep (spec: no fake/placeholder guarantees),
+	// Validate rejects a nonzero value. Zero means unset. When per-task traffic
+	// enforcement lands in the egress governor, these open up again.
 	MaxRequestsPerMinute  int        `json:"max_requests_per_minute"`
 	MaxConcurrency        int        `json:"max_concurrency"`
 	AuthorizedBy          string     `json:"authorized_by"`
@@ -136,6 +141,40 @@ func containsAny(s string, subs ...string) bool {
 	return false
 }
 
+// intrusiveCommandBinaries are tool binaries that make a shell command intrusive
+// no matter which wrapper tool runs it, so `Bash`/`shell_open` running `sqlmap`
+// is classed the same as a direct sqlmap call. This mirrors the operator-only
+// intrusive set in the tool registry; non-destructive scanners (nuclei, httpx,
+// nmap) are deliberately excluded.
+var intrusiveCommandBinaries = map[string]bool{
+	"sqlmap": true, "dalfox": true, "ffuf": true, "wfuzz": true, "feroxbuster": true,
+	"gobuster": true, "metasploit": true, "msfconsole": true, "msfvenom": true,
+	"hydra": true, "medusa": true, "patator": true, "commix": true, "xsstrike": true,
+	"sqlninja": true, "wpscan": true,
+}
+
+// ActivityClassForCommandText returns ActivityIntrusive when a shell command's
+// tokens name an intrusive binary (by whole token or its path basename), and ""
+// otherwise. Classification is by effective command text so an intrusive tool
+// invoked through a shell cannot evade the activity gate by riding a benign
+// wrapper tool name. It errs toward intrusive, matching ActivityClassFor's
+// fail-safe stance.
+func ActivityClassForCommandText(cmd string) string {
+	tokens := strings.FieldsFunc(strings.ToLower(cmd), func(r rune) bool {
+		return !(r == '/' || r == '.' || r == '-' || r == '_' ||
+			(r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+	})
+	for _, tok := range tokens {
+		if i := strings.LastIndexByte(tok, '/'); i >= 0 {
+			tok = tok[i+1:]
+		}
+		if intrusiveCommandBinaries[tok] {
+			return ActivityIntrusive
+		}
+	}
+	return ""
+}
+
 // normalizeActivityList validates and de-duplicates an activity-class list.
 func normalizeActivityList(in []string) ([]string, error) {
 	seen := map[string]bool{}
@@ -166,6 +205,12 @@ func (a *AssessmentAuthorization) Validate() error {
 	}
 	if a.MaxRequestsPerMinute < 0 || a.MaxConcurrency < 0 {
 		return errors.New("traffic limits must be >= 0")
+	}
+	// Per-task traffic limits are not yet enforced anywhere, so accepting a
+	// nonzero value here would store an envelope the system silently ignores.
+	// Reject it rather than imply a limit that does not hold; zero stays unset.
+	if a.MaxRequestsPerMinute > 0 || a.MaxConcurrency > 0 {
+		return errors.New("per-task traffic limits (max_requests_per_minute, max_concurrency) are not yet enforced and cannot be set; leave them at 0")
 	}
 	var err error
 	if a.PermittedActivities, err = normalizeActivityList(a.PermittedActivities); err != nil {

@@ -45,3 +45,57 @@ func TestEvaluateAuthorization(t *testing.T) {
 		})
 	}
 }
+
+// hasClass reports whether the classification slice contains c.
+func hasClass(classes []string, c string) bool {
+	for _, x := range classes {
+		if x == c {
+			return true
+		}
+	}
+	return false
+}
+
+// denied reports whether an authorization denies any of the classes.
+func denied(auth *db.AssessmentAuthorization, classes []string, now time.Time) bool {
+	for _, c := range classes {
+		if deny, _ := evaluateAuthorization(auth, c, now); deny {
+			return true
+		}
+	}
+	return false
+}
+
+// A shell tool running an intrusive binary must be classed intrusive and be
+// denied when intrusive_verification is prohibited — a benign wrapper tool name
+// (Bash) must not let an intrusive command (sqlmap) slip past the activity gate.
+func TestShellCommandIntrusiveClassificationAndDenial(t *testing.T) {
+	now := time.Now()
+	prohibitIntrusive := &db.AssessmentAuthorization{ProhibitedActivities: []string{db.ActivityIntrusive}}
+
+	direct := activityClassesFor("Bash", []byte(`{"command":"sqlmap -u https://x.local/login --batch"}`))
+	if !hasClass(direct, db.ActivityIntrusive) {
+		t.Fatalf("Bash running sqlmap should classify intrusive, got %v", direct)
+	}
+	if !denied(prohibitIntrusive, direct, now) {
+		t.Fatal("sqlmap in a Bash command must be denied when intrusive_verification is prohibited")
+	}
+
+	// The same through an ExecuteExtraTool wrapper: the inner Bash+sqlmap must be
+	// unwrapped and classified on its own, not hidden behind the wrapper name.
+	inner, innerInput, ok := UnwrapExtraTool("ExecuteExtraTool",
+		[]byte(`{"tool_name":"Bash","params":{"command":"sqlmap -u https://x.local/ --batch"}}`))
+	if !ok {
+		t.Fatal("ExecuteExtraTool wrapping Bash should unwrap")
+	}
+	wrapped := activityClassesFor(inner, innerInput)
+	if !hasClass(wrapped, db.ActivityIntrusive) || !denied(prohibitIntrusive, wrapped, now) {
+		t.Fatalf("wrapped sqlmap must be intrusive and denied, got %v", wrapped)
+	}
+
+	// A benign shell command stays non-intrusive (no false positive).
+	benign := activityClassesFor("Bash", []byte(`{"command":"curl -sI https://x.local/"}`))
+	if hasClass(benign, db.ActivityIntrusive) {
+		t.Fatalf("a plain curl must not be classed intrusive, got %v", benign)
+	}
+}
