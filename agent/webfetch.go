@@ -49,6 +49,8 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 			proxy = RecordingProxyTaskURLFor(proxy, taskID, false)
 		}
 	}
+	dialer = trackWebFetchDialRefusal(dialer)
+	checkRedirect = trackWebFetchRedirectRefusal(checkRedirect)
 	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: checkRedirect,
 		DialContext: dialer, DisableDirectRetry: disableDirect})
 	var wrapped actool.CoreTool = governedFetch{webFetch}

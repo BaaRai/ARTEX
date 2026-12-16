@@ -117,13 +117,13 @@ func TestSeedAndroidFrontierCellsPG(t *testing.T) {
 		{Surface: "content://com.example.lab.data", Vector: "provider", RiskArea: AndroidRiskProviderAccess, Actor: "app:external", RequiresDevice: true},
 		{Surface: "android:com.example.lab", Vector: "manifest", RiskArea: AndroidRiskInsecureConfig},
 	}
-	if _, _, _, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "surface sha256=abc"); !errors.Is(err, ErrAndroidAppNotInDeclaredScope) {
+	if _, _, _, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "surface sha256=abc", false); !errors.Is(err, ErrAndroidAppNotInDeclaredScope) {
 		t.Fatalf("undeclared app seed err = %v, want ErrAndroidAppNotInDeclaredScope", err)
 	}
 	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.lab", "authorized APK package"); err != nil {
 		t.Fatal(err)
 	}
-	added, ledgerAdded, capped, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "surface sha256=abc")
+	added, ledgerAdded, capped, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "surface sha256=abc", false)
 	if err != nil || added != 4 || ledgerAdded != 4 || capped {
 		t.Fatalf("ingest added=%d ledger=%d capped=%v err=%v", added, ledgerAdded, capped, err)
 	}
@@ -137,7 +137,7 @@ func TestSeedAndroidFrontierCellsPG(t *testing.T) {
 	if rep.TotalCount != 4 || rep.OpenCount != 4 || rep.StaticOpenCount != 2 || rep.DeviceOpenCount != 2 || rep.BlockingOpenCount() != 2 {
 		t.Fatalf("android frontier summary = %+v", rep)
 	}
-	added, ledgerAdded, capped, err = as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "surface sha256=abc")
+	added, ledgerAdded, capped, err = as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "surface sha256=abc", false)
 	if err != nil || added != 0 || ledgerAdded != 0 || capped {
 		t.Fatalf("re-ingest added=%d ledger=%d capped=%v err=%v", added, ledgerAdded, capped, err)
 	}
@@ -151,7 +151,7 @@ func TestSeedAndroidFrontierCellsPG(t *testing.T) {
 	if _, err := as.AddOperatorScope(goalTask.ID, "app", "com.example.lab", "authorized APK package"); err != nil {
 		t.Fatal(err)
 	}
-	added, ledgerAdded, capped, err = as.IngestAndroidSurfaceCells(goalTask.ID, "com.example.lab", cells, "surface sha256=abc")
+	added, ledgerAdded, capped, err = as.IngestAndroidSurfaceCells(goalTask.ID, "com.example.lab", cells, "surface sha256=abc", false)
 	if err != nil || added != 0 || ledgerAdded != 0 || capped {
 		t.Fatalf("goal-mode ingest added=%d ledger=%d capped=%v err=%v", added, ledgerAdded, capped, err)
 	}
@@ -328,7 +328,7 @@ FROM generate_series(1, $2::int) g`, task.ID, MaxFrontierCellsPerTask); err != n
 	}
 	added, ledgerAdded, capped, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", []AndroidFrontierCell{{
 		Surface: "android:com.example.lab/.New", Vector: "activity", RiskArea: AndroidRiskExportedComponent, Actor: "app:external",
-	}}, "evidence")
+	}}, "evidence", false)
 	if err != nil || added != 0 || ledgerAdded != 0 || !capped {
 		t.Fatalf("capped ingest added=%d ledger=%d capped=%v err=%v", added, ledgerAdded, capped, err)
 	}
@@ -338,5 +338,45 @@ FROM generate_series(1, $2::int) g`, task.ID, MaxFrontierCellsPerTask); err != n
 	}
 	if ledger != 0 {
 		t.Fatalf("capped ingest left %d orphan ledger rows", ledger)
+	}
+}
+
+// A capped candidate batch keeps its omission marker even when deduplication
+// stores far fewer rows than the cap.
+func TestAndroidFrontierCandidatesOmittedPersistsAcrossDedupPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("android omitted", "dedup must keep the omission marker", TaskCreateOptions{
+		TaskMode:        TaskModeCoverage,
+		CoverageProfile: "android_apk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.lab", "authorized APK package"); err != nil {
+		t.Fatal(err)
+	}
+	cells := make([]AndroidFrontierCell, MaxFrontierCellsPerTask+1)
+	for i := range cells {
+		cells[i] = AndroidFrontierCell{
+			Surface: "content://com.example.lab.data", Vector: "provider",
+			RiskArea: AndroidRiskProviderAccess, Actor: "app:external", RequiresDevice: true,
+		}
+	}
+	added, ledgerAdded, capped, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "evidence", true)
+	if err != nil || added != 1 || ledgerAdded != 1 || !capped {
+		t.Fatalf("omitted ingest added=%d ledger=%d capped=%v err=%v", added, ledgerAdded, capped, err)
+	}
+	rep, err := as.CoverageFrontierSummary(task.ID, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.TotalCount != 1 || !rep.CandidatesOmitted || !rep.Capped {
+		t.Fatalf("summary lost the omission state: %+v", rep)
 	}
 }
