@@ -179,6 +179,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	}
 	// Routes seen answering 401/403: the evidence that a route checks credentials.
 	refusing := make(map[string]bool)
+	access := newAccessObserver()
 
 	scanned := 0
 	scanTruncated := false
@@ -284,6 +285,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			respText = string(decodedResp)
 		}
 
+		access.observe(sigHost, method, tmpl, id, rawURL, status, mime, reqCT, reqHeaders, respHeaders, reqBody, respText)
 		detectSourceMaps(id, method, tmpl, rawURL, status, mime, respText, emit)
 		if respText != "" {
 			detectSecretLeaks(id, method, tmpl, respText, emit)
@@ -313,6 +315,10 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			upgradeRefusedRequestJWT(s)
 		}
 		signals = append(signals, acc.sig)
+	}
+	if !timedOut {
+		// "Never requested" cannot be read from a scan the deadline cut short.
+		signals = append(signals, access.gaps()...)
 	}
 	sort.Slice(signals, func(i, j int) bool {
 		ri, rj := severityRank(signals[i].Severity), severityRank(signals[j].Severity)
@@ -1368,7 +1374,8 @@ func (t *Traffic) signalsTool() actool.CoreTool {
 		Description: "Run deterministic passive vulnerability detectors over already-recorded HTTP traffic for a host. " +
 			"Surfaces deduplicated high-signal leads (reflected parameters and context, SQL/template/stack-trace error disclosures, " +
 			"served JS source maps, CORS with credentials misconfigurations, accepted/issued weak JWTs, missing session cookie flags, " +
-			"and redacted secret leaks) with sample exchange IDs for direct inspection via traffic_get. " +
+			"redacted secret leaks, and access gaps: routes refused to one identity that other recorded identities never requested, " +
+			"object routes answered to a single identity) with sample exchange IDs for direct inspection via traffic_get. " +
 			"Read-only: sends no network requests and never exposes cookie, JWT, or secret values.",
 		Schema: map[string]any{
 			"type": "object",

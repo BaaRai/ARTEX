@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -38,6 +39,27 @@ func (t *Traffic) ExchangeExists(ctx context.Context, id string) (bool, error) {
 	}
 	var one int
 	err := t.db.QueryRowContext(ctx, `SELECT 1 FROM exchanges WHERE id=?`, id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ExchangeExistsForTask reports whether id is an exchange in this capture store
+// owned by taskID. Zero or negative taskIDs fail closed, and unowned exchanges
+// (empty or zero task_id) are rejected.
+func (t *Traffic) ExchangeExistsForTask(ctx context.Context, taskID int64, id string) (bool, error) {
+	if t == nil || t.db == nil {
+		return false, errors.New("traffic recording store unavailable")
+	}
+	if taskID <= 0 {
+		return false, nil
+	}
+	var one int
+	err := t.db.QueryRowContext(ctx, `SELECT 1 FROM exchanges WHERE id=? AND task_id=?`, id, strconv.FormatInt(taskID, 10)).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
