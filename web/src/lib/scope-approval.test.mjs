@@ -419,7 +419,7 @@ test("an approved root domain does not hide a pending subdomain", () => {
   );
 });
 
-test("default-denied overlap prevents a grant from covering other rows", () => {
+test("approved private and broad IPv4 CIDRs do not ask for another approval", () => {
   const cgnatOverlap = pendingScopeApprovals(
     [
       row({ id: 1, kind: "cidr", net: "100.0.0.0/8", approved_by_operator: true }),
@@ -436,13 +436,10 @@ test("default-denied overlap prevents a grant from covering other rows", () => {
     ],
     "7",
   );
-  assert.deepEqual(
-    cgnatOverlap.map((p) => p.key),
-    ["ip:100.1.2.3"],
-  );
+  assert.deepEqual(cgnatOverlap, []);
   assert.deepEqual(
     catchAlls.map((p) => p.key),
-    ["ip:198.51.100.7", "ip:2a00:1450::7"],
+    ["ip:2a00:1450::7"],
   );
 });
 
@@ -458,7 +455,7 @@ test("a grant overlapping the NAT64 prefix does not cover other rows", () => {
   assert.equal(pending.length, 2);
 });
 
-test("an IPv6 /32 network is not a host mask and denied coverage does not alias kinds", () => {
+test("an approved IPv6 /32 network covers the same pending scope", () => {
   assert.deepEqual(scopeApprovalTarget(row({ kind: "ip", net: "2001:db8::/32" })), {
     kind: "ip",
     value: "2001:db8::/32",
@@ -470,10 +467,7 @@ test("an IPv6 /32 network is not a host mask and denied coverage does not alias 
     ],
     "7",
   );
-  assert.deepEqual(
-    pending.map((p) => p.value),
-    ["2001:db8::/32"],
-  );
+  assert.deepEqual(pending, []);
 });
 
 test("a cidr host prefix is approved as a bare ip", () => {

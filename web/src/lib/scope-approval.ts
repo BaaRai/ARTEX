@@ -299,42 +299,14 @@ function networkOverlaps(a: ScopeNetwork, b: ScopeNetwork): boolean {
   return a.family === b.family && (networkContains(a, b) || networkContains(b, a));
 }
 
-// Keep this list in sync with sandbox/policy.go defaultDeniedPrefixes. Without
-// ARTEX_KUBE_CLUSTER_CIDRS, the Kubernetes backend drops a scope network that
-// overlaps any of these prefixes, so such a grant cannot safely cover another row.
-const defaultDeniedPrefixes = [
-  "0.0.0.0/8",
-  "10.0.0.0/8",
-  "100.64.0.0/10",
-  "100.100.100.200/32",
-  "127.0.0.0/8",
-  "168.63.129.16/32",
-  "169.254.0.0/16",
-  "172.16.0.0/12",
-  "192.168.0.0/16",
-  "224.0.0.0/4",
-  "240.0.0.0/4",
-  "::/128",
-  "::1/128",
-  "fc00::/7",
-  "fe80::/10",
-  "fd00:ec2::254/128",
-  "ff00::/8",
-  "2001::/23",
-  "2001:db8::/32",
-  "3fff::/20",
-  "2002::/16",
-].map((value) => parseScopeNetwork(value) as ScopeNetwork);
-
-// Both sandbox backends refuse the NAT64 form (sandbox/never.go nat64Prefix,
-// policy.go ipInScopeCIDR) of any denied IPv4 address, and configured Never
-// ranges are not known here, so a grant overlapping the NAT64 well-known
-// prefix cannot safely cover another row.
-const coverageUnsafePrefixes = [...defaultDeniedPrefixes, parseScopeNetwork("64:ff9b::/96") as ScopeNetwork];
+// A Kubernetes runner may drop CIDRs overlapping reserved ranges, but another
+// operator approval cannot make a dropped range effective. This banner tracks
+// missing approvals; the runner still decides whether a granted target is reachable.
+// NAT64 can translate to forbidden IPv4 addresses, so keep those grants pending.
+const coverageUnsafePrefixes = [parseScopeNetwork("64:ff9b::/96") as ScopeNetwork];
 
 // enforceableGrant returns the CIDR a grant opens for ip/cidr coverage, or null
-// when the sandbox cannot enforce it: a mapped prefix, or one overlapping a
-// range both backends refuse to allow.
+// when the sandbox cannot enforce it: a mapped prefix or NAT64 overlap.
 function enforceableGrant(value: string): ScopeNetwork | null {
   const grant = parseScopeNetwork(value);
   if (grant === null || grant.mapped) return null;
