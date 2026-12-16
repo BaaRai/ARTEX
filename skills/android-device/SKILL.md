@@ -18,7 +18,10 @@ start of every command line if your shell does not keep state between calls:
 ```sh
 PKG=$(jq -r .app.package android_surface.json)
 APK_SHA=$(jq -r .apk.sha256 android_surface.json)
+# the number rule is there twice: one pass skips every second number of a list
 mask() { sed -E -e 's#[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+#[email]#g' \
+  -e 's#(^|[^A-Za-z0-9_+=-])([A-Za-z_]{1,15}=)?[0-9]{9,}($|[^A-Za-z0-9_+=-])#\1\2[digits]\3#g' \
+  -e 's#(^|[^A-Za-z0-9_+=-])([A-Za-z_]{1,15}=)?[0-9]{9,}($|[^A-Za-z0-9_+=-])#\1\2[digits]\3#g' \
   -e 's#([A-Za-z0-9_-]{4})[A-Za-z0-9_+=-]{12,}#\1...#g' -e 's#[0-9]{9,}#[digits]#g'; }
 ```
 
@@ -61,12 +64,23 @@ for the file before any step that installs it.
   command itself (`... | mask`), then quote the masked line and say which file
   or log line holds the value. Do not edit a quote by hand: a quote that
   differs from the recorded command output is stored as an unverified,
-  inferred fact. `mask` replaces e-mail addresses, keeps the first four
+  inferred fact. `mask` replaces e-mail addresses by `[email]`. A number of
+  nine or more digits that stands alone, or follows a short `name=` made of
+  letters and `_`, becomes `[digits]`. Then the filter keeps the first four
   characters of any run of sixteen or more letters, digits, `_`, `-`, `+` or
-  `=`, and replaces runs of nine or more digits; host names and paths stay
-  readable. It does not know a name, an address or a short secret: read the
-  masked output before you quote it, and print key names instead of values
-  where that is enough.
+  `=`, and last replaces the runs of nine or more digits that are left; host
+  names and paths stay readable. The number rule comes first, so a card
+  number alone or after `card=` shows as `[digits]` and is not taken for a
+  token, while a number glued to other token characters
+  (`xoxb-123456789012-...`) is masked with that token. The filter does not
+  know a name, an address, a short secret or a number written in groups
+  (`4111 1111 1111 1111`): read the masked output before you quote it, and
+  print key names instead of values where that is enough.
+- **A marker is a hidden value.** `[digits]`, `[email]` and `abcd...` each
+  stand for a value the filter hid. Count it as sensitive unless the line
+  itself shows what it is (a timestamp, a size, a build number). When you
+  cannot tell, record `needs_follow_up`; do not print the raw value to find
+  out.
 - **State changes only on your own test data.** `content insert`, `update`,
   `delete` and `call`, and any intent that changes account state, are used
   only on objects created for this test.
@@ -273,7 +287,9 @@ grep -n -i -E 'passw|token|secret|authorization|bearer|cookie|session|api[_-]?ke
 - A credential, a session token or personal data in the log of a release
   build is a finding. Quote the masked line.
 - Verbose logging without sensitive values closes the cell as clean; cite the
-  fact that holds the command, the flows exercised and the line count.
+  fact that holds the command, the flows exercised and the line count. A line
+  with a marker of the filter is not clean until you know what the marker
+  hides (see the rules above).
 - `adb bugreport` is not needed and collects data of the whole device: do
   not use it.
 
@@ -284,8 +300,8 @@ Run the flows of section 7 first, so the app has written its state.
 ```sh
 # debuggable build
 adb shell run-as "$PKG" ls -laR . | head -200
-adb shell run-as "$PKG" cat shared_prefs/<file>.xml | sed -E 's#>[^<]+<#>...<#g'   # names only
-adb shell run-as "$PKG" cat shared_prefs/<file>.xml | mask                          # values, masked
+adb shell run-as "$PKG" cat shared_prefs/<file>.xml | grep -o -E '<[a-z]+ name="[^"]*"'   # key names and types, never a value
+adb shell run-as "$PKG" cat shared_prefs/<file>.xml | mask                                # values, masked
 adb exec-out run-as "$PKG" cat databases/<name>.db > app.db
 
 # non-debuggable build on a userdebug or eng image (see Root in section 2)
