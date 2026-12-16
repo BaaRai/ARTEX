@@ -1060,7 +1060,10 @@ function AgentTriggersTab({
     mutationKey: policyKey,
     scope: { id: `agent-trigger-policy-${agentKey}` },
     mutationFn: (patch: TriggerPolicy) => api.saveAgentConfig(agentKey, patch),
-    onSuccess: (_, patch) => onPolicyAccepted(patch),
+    onSuccess: (_, patch) => {
+      onPolicyAccepted(patch);
+      return queryClient.cancelQueries({ queryKey: queryKeys.getAgent(agentKey) });
+    },
     onError: (e) => toast.error(t("Failed to save policy: {error}", { error: e.message })),
     onSettled: () => refreshQueries(queryClient, { queryKey: queryKeys.getAgent(agentKey) }),
   });
