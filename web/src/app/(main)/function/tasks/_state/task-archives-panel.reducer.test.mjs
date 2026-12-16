@@ -21,5 +21,7 @@ test("a filter change returns to the first page; an unchanged filter keeps the s
   assert.equal(searched.pagination.page, initial.pagination.page);
   assert.equal(reduce([{ type: "queryChanged", query: "acme" }], searched), searched);
   const filtered = reduce([{ type: "stateFilterChanged", state: "ready" }], paged);
+  assert.equal(filtered.filters.state, "ready");
   assert.equal(filtered.pagination.page, initial.pagination.page);
+  assert.equal(reduce([{ type: "stateFilterChanged", state: "ready" }], filtered), filtered);
 });

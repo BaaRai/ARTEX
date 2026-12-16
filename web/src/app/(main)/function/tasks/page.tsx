@@ -930,7 +930,7 @@ export default function TasksPage() {
               />
             </div>
 
-            {tasksFailed && (
+            {tasksQuery.isError && (
               <div className="mx-4 rounded-lg border border-dashed p-6 lg:mx-6">
                 <ReadErrorNotice error={tasksQuery.error} onRetry={() => void tasksQuery.refetch()} />
               </div>
@@ -1102,8 +1102,8 @@ function ConcurrencySettingsDialog() {
   const { enabled, limit } = state.form;
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, enabled: open });
-  const settingsFresh = useFreshRead(queryKeys.settings(), { enabled: open });
-  const loading = settingsQuery.isFetching;
+  const settingsFresh = useFreshRead(queryKeys.settings(), { enabled: open, silent: true });
+  const loading = settingsQuery.isFetching && !settingsFresh;
   const loadFailed = open && settingsQuery.isError && !settingsFresh;
 
   React.useEffect(() => {
@@ -1760,24 +1760,21 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
   const loading = archivesQuery.isPending;
   const archivesFailed = archivesQuery.isError && !archivesQuery.data;
 
-  useReadState(queryKeys.taskArchives(archivesInput));
-
   React.useEffect(() => {
     if (!archivesQuery.dataUpdatedAt) return;
     const pending = [...pendingRestoreIDs.current].filter((id) => !checkingRestoreIDs.current.has(id));
     if (pending.length === 0) return;
     for (const id of pending) checkingRestoreIDs.current.add(id);
-    void Promise.allSettled(pending.map((id) => api.taskArchive(id))).then((states) => {
-      let restored = false;
-      states.forEach((state, index) => {
-        checkingRestoreIDs.current.delete(pending[index]);
-        if (state.status !== "rejected" || !(state.reason instanceof Error)) return;
-        if (!state.reason.message.includes("archive not found")) return;
-        pendingRestoreIDs.current.delete(pending[index]);
-        restored = true;
-      });
-      if (restored) onChanged();
-    });
+    for (const id of pending) {
+      void api
+        .taskArchive(id)
+        .catch((error: Error) => {
+          if (!error.message.includes("archive not found")) return;
+          pendingRestoreIDs.current.delete(id);
+          onChanged();
+        })
+        .finally(() => checkingRestoreIDs.current.delete(id));
+    }
   }, [archivesQuery.dataUpdatedAt, onChanged]);
 
   const selectable = React.useMemo(
@@ -1923,11 +1920,12 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
             </>
           )}
         </div>
-        {archivesFailed ? (
+        {archivesQuery.isError && (
           <div className="mx-4 rounded-lg border border-dashed p-6 lg:mx-6">
             <ReadErrorNotice error={archivesQuery.error} onRetry={() => void archivesQuery.refetch()} />
           </div>
-        ) : loading ? (
+        )}
+        {archivesFailed ? null : loading ? (
           <div className="flex justify-center py-20">
             <Spinner />
           </div>

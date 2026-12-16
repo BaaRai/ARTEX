@@ -46,7 +46,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { writeQueryData } from "@/lib/query/client";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead } from "@/lib/query/use-fresh-read";
 import type { AssetInterceptRuleInput, TaskTemplate } from "@/lib/types";
@@ -413,11 +413,13 @@ export function TaskTemplateControls({
   const loading = templatesQuery.isPending;
   const templatesFresh = useFreshRead(queryKeys.taskTemplates(), { silent: true });
 
+  const writeTemplates = (update: (items: TaskTemplate[]) => TaskTemplate[]) =>
+    void writeQueryData<TaskTemplate[]>(queryClient, queryKeys.taskTemplates(), (items) => items && update(items)).then(
+      () => refreshQueries(queryClient, { queryKey: queryKeys.taskTemplates() }),
+    );
+
   const upsertTemplate = (template: TaskTemplate) =>
-    void writeQueryData<TaskTemplate[]>(queryClient, queryKeys.taskTemplates(), (items = []) => [
-      template,
-      ...items.filter((item) => item.id !== template.id),
-    ]);
+    writeTemplates((items) => [template, ...items.filter((item) => item.id !== template.id)]);
 
   const selectedTemplate = React.useMemo(
     () => templates.find((template) => template.id === selectedTemplateID) ?? null,
@@ -453,9 +455,7 @@ export function TaskTemplateControls({
   };
 
   const deleteTemplate = (id: number) => {
-    void writeQueryData<TaskTemplate[]>(queryClient, queryKeys.taskTemplates(), (items) =>
-      items?.filter((template) => template.id !== id),
-    );
+    writeTemplates((items) => items.filter((template) => template.id !== id));
     if (selectedTemplateID === id) onSelectedTemplateIDChange(null);
   };
 
