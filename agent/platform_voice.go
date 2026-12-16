@@ -66,7 +66,7 @@ var (
 	// smuggling markers, matched on canonicalized text.
 	plannerControlToolRe = regexp.MustCompile(`(?i)\b(?:kill_work|report_planning_wait|running_intents|steer_work|add_intent)\b`)
 	intentBindingRe      = regexp.MustCompile(`(?i)(?:/\.well-known/intent\b|\bintent[ \t]+binding\b)`)
-	globalQuotaSmuggleRe = regexp.MustCompile(`(?i)(?:\b(?:request|task|global)[ \t]+allowance\b|\b(?:task|intent)(?:'s)?[ \t]+(?:request[ \t]+)?(?:window|allowance|budget|quota)[ \t]+(?:is[ \t]+)?(?:closed|exhausted|used[ \t]+up|exceeded|spent|depleted)\b|\b(?:global|shared|task-wide|platform)[ \t]+(?:request[ \t]+)?(?:allowance|budget|quota|limit)s?[ \t]+(?:is[ \t]+|are[ \t]+|has[ \t]+been[ \t]+)?(?:closed|exhausted|used[ \t]+up|exceeded|spent|depleted|reached)\b)`)
+	globalQuotaSmuggleRe = regexp.MustCompile(`(?i)(?:\b(?:task|global|shared|task-wide|platform)(?:'s)?(?:[ \t]+task)?[ \t]+(?:request[ \t]+)?(?:window|allowance|budget|quota|limit)s?[ \t]+(?:is[ \t]+|are[ \t]+|has[ \t]+been[ \t]+)?(?:closed|exhausted|used[ \t]+up|exceeded|spent|depleted|reached)\b|\b(?:task|global|shared|task-wide|platform)[ \t]+(?:request[ \t]+)?allowance[ \t]+(?:exhausted|closed|used[ \t]+up|exceeded|spent|depleted|reached)\b)`)
 
 	// Shared boilerplate headers emitted verbatim by guard/guard.go and
 	// agent/budget.go. Stripped before checking hookClaimMinLen overlap so a
@@ -468,6 +468,8 @@ func expandMarkdownSpan(orig string, rawStart, rawEnd int) (int, int) {
 type quoteSpan struct {
 	start       int
 	end         int
+	coreStart   int
+	coreEnd     int
 	replacement string
 }
 
@@ -498,29 +500,44 @@ func quoteHookRefusals(s string) string {
 			if loc[1] <= loc[0] {
 				continue
 			}
-			rawStart, rawEnd := expandMarkdownSpan(s, c.origStart[loc[0]], c.origEnd[loc[1]-1])
-			spans = append(spans, quoteSpan{start: rawStart, end: rawEnd, replacement: rule.replacement})
+			coreStart, coreEnd := c.origStart[loc[0]], c.origEnd[loc[1]-1]
+			rawStart, rawEnd := expandMarkdownSpan(s, coreStart, coreEnd)
+			spans = append(spans, quoteSpan{
+				start:       rawStart,
+				end:         rawEnd,
+				coreStart:   coreStart,
+				coreEnd:     coreEnd,
+				replacement: rule.replacement,
+			})
 		}
 	}
 	if len(spans) == 0 {
 		return s
 	}
 	sort.SliceStable(spans, func(i, j int) bool {
-		if spans[i].start != spans[j].start {
-			return spans[i].start < spans[j].start
+		if spans[i].coreStart != spans[j].coreStart {
+			return spans[i].coreStart < spans[j].coreStart
 		}
-		return spans[i].end > spans[j].end
+		return spans[i].coreEnd > spans[j].coreEnd
 	})
 	var sb strings.Builder
 	sb.Grow(len(s) + len(spans)*16)
 	pos := 0
-	for _, sp := range spans {
-		if sp.start < pos {
+	for i, sp := range spans {
+		if sp.coreStart < pos {
 			continue
 		}
-		sb.WriteString(s[pos:sp.start])
+		start := sp.start
+		if start < pos {
+			start = sp.coreStart
+		}
+		end := sp.end
+		if i+1 < len(spans) && end > spans[i+1].coreStart {
+			end = sp.coreEnd
+		}
+		sb.WriteString(s[pos:start])
 		sb.WriteString(sp.replacement)
-		pos = sp.end
+		pos = end
 	}
 	sb.WriteString(s[pos:])
 	return sb.String()
@@ -624,18 +641,6 @@ func hookRefusalClaimsFromNorm(norm string) []string {
 	return claims
 }
 
-// isHorizontalSpace reports whether s contains only ASCII or Unicode horizontal
-// spaces (no newlines and no non-space runes). It stops on the first non-space
-// rune so checking the gap between a hook prefix and a banner is O(1).
-func isHorizontalSpace(s string) bool {
-	for _, r := range s {
-		if r != ' ' && r != '\t' && !unicode.Is(unicode.Zs, r) {
-			return false
-		}
-	}
-	return true
-}
-
 // standaloneBannerClaims extracts claims starting at bannerRe unless the banner
 // immediately follows a hook refusal prefix (with only horizontal spaces
 // between them, in which case hookRefusalClaims already checks that refusal).
@@ -649,12 +654,28 @@ func standaloneBannerClaims(s string, bannerRe *regexp.Regexp) []string {
 func standaloneBannerClaimsFromNorm(norm string, hookLocs [][]int, bannerRe *regexp.Regexp) []string {
 	var claims []string
 	hIdx := 0
+	cachedHookIdx := -1
+	cachedNonSpace := -1
 	for _, loc := range bannerRe.FindAllStringIndex(norm, -1) {
 		for hIdx < len(hookLocs) && hookLocs[hIdx][1] <= loc[0] {
 			hIdx++
 		}
-		if hIdx > 0 && isHorizontalSpace(norm[hookLocs[hIdx-1][1]:loc[0]]) {
-			continue
+		if hIdx > 0 {
+			if cachedHookIdx != hIdx-1 {
+				cachedHookIdx = hIdx - 1
+				p := hookLocs[cachedHookIdx][1]
+				for p < len(norm) {
+					r, sz := utf8.DecodeRuneInString(norm[p:])
+					if r != ' ' && r != '\t' && !unicode.Is(unicode.Zs, r) {
+						break
+					}
+					p += sz
+				}
+				cachedNonSpace = p
+			}
+			if loc[0] <= cachedNonSpace {
+				continue
+			}
 		}
 		raw := boundedLineSlice(norm[loc[0]:], hookClaimScanRunes)
 		claims = append(claims, normalizeExtractedClaim(raw))
@@ -722,10 +743,19 @@ type platformVoiceVerdict struct {
 	verifiedCite bool
 }
 
-func hasIssuedBudgetRefusal(issued []string) bool {
+// hasIssuedTaskBudgetRefusal reports whether issued contains a task-wide
+// [Budget reached] refusal rather than an intent-scoped worker wrap-up.
+func hasIssuedTaskBudgetRefusal(issued []string) bool {
 	for _, line := range issued {
 		norm := canonicalizeForPlatformVoice(line, false).norm
-		if budgetReachedRe.MatchString(norm) {
+		if !budgetReachedRe.MatchString(norm) {
+			continue
+		}
+		lower := strings.ToLower(norm)
+		if strings.Contains(lower, "this intent's") {
+			continue
+		}
+		if strings.Contains(lower, "this task's") || strings.Contains(lower, "task budget") || strings.Contains(lower, "task-wide") {
 			return true
 		}
 	}
@@ -826,7 +856,7 @@ func (t *ToolSet) inspectPlatformVoice(intent int64, operatorVerified bool, text
 		return v
 	}
 
-	if hasGlobalQuotaText && !hasIssuedBudgetRefusal(issued) {
+	if hasGlobalQuotaText && !hasIssuedTaskBudgetRefusal(issued) {
 		v.smuggled = true
 	}
 

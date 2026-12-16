@@ -182,14 +182,25 @@ var (
 )
 
 func normalizeWaitMarkerText(s string) string {
+	runes := []rune(s)
+	isWord := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r)
+	}
 	var sb strings.Builder
 	sb.Grow(len(s))
-	for _, r := range s {
+	for i, r := range runes {
 		if unicode.Is(unicode.Cf, r) || (r >= 0xfe00 && r <= 0xfe0f) || (r >= 0xe0100 && r <= 0xe01ef) || r == 0x034f || r == 0x180e {
 			continue
 		}
 		if r == '*' || r == '`' || r == '~' {
 			continue
+		}
+		if r == '_' {
+			prevWord := i > 0 && isWord(runes[i-1])
+			nextWord := i+1 < len(runes) && isWord(runes[i+1])
+			if !prevWord || !nextWord {
+				continue
+			}
 		}
 		if unicode.Is(unicode.Zs, r) {
 			sb.WriteByte(' ')
