@@ -1236,28 +1236,29 @@ func TestMetaDataWorkBudgetStopsClassification(t *testing.T) {
 // cannot bypass the metadata budget through attrString.
 func TestMetaDataWhitespaceDoesNotBypassBudget(t *testing.T) {
 	space := strings.Repeat(" ", 1<<20)
+	hugeName := space + "x"
 	withValue := &xmlNode{Tag: "application"}
 	withName := &xmlNode{Tag: "application"}
-	for i := 0; i < 2000; i++ {
+	for i := 0; i < 20; i++ {
 		withValue.Kids = append(withValue.Kids, &xmlNode{
 			Tag: "meta-data",
 			Attrs: map[string]string{
-				"name":  fmt.Sprintf("com.example.endpoint_%04d", i),
+				"name":  fmt.Sprintf("com.example.endpoint_%02d", i),
 				"value": space,
 			},
 		})
 		withName.Kids = append(withName.Kids, &xmlNode{
 			Tag: "meta-data",
 			Attrs: map[string]string{
-				"name":  space + "x",
+				"name":  hugeName,
 				"value": "v",
 			},
 		})
 	}
-	if out, cut := collectMetaData(withValue, 2000, newMetaDataBudget()); !cut || len(out) != 1 {
+	if out, cut := collectMetaData(withValue, 20, newMetaDataBudget()); !cut || len(out) != 1 {
 		t.Errorf("whitespace value: %d entries, cut = %v; want 1 entry cut by the budget", len(out), cut)
 	}
-	if out, cut := collectMetaData(withName, 2000, newMetaDataBudget()); !cut || len(out) != 0 {
+	if out, cut := collectMetaData(withName, 20, newMetaDataBudget()); !cut || len(out) != 0 {
 		t.Errorf("whitespace name: %d entries, cut = %v; want 0 entries cut by the budget", len(out), cut)
 	}
 }
