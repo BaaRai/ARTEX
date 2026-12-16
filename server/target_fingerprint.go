@@ -354,17 +354,19 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 // pinned target address before a tunnel to that address is opened through the
 // global proxy, so the external proxy never resolves the target name. Without
 // either proxy, the same pinned direct transport is retained.
-func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolicy) *http.Transport {
+func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolicy) *fingerprintProxyTransport {
 	if s != nil && s.m != nil {
 		if recorder := s.m.Traffic(); recorder != nil && s.m.TrafficEnabled() {
 			proxy := httpToolProxy{url: proxyURLString(recorder.ProxyAddr()), caFile: recorder.CACertPath()}
 			if tr, ok := s.httpProxyTransport(proxy); tr != nil && ok {
+				transport := &fingerprintProxyTransport{Transport: tr}
 				baseDial := (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 				tr.DialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
 					conn, err := baseDial(dialCtx, network, addr)
 					if err != nil {
 						return nil, err
 					}
+					errorState, _ := dialCtx.Value(fingerprintUpstreamErrorKey{}).(*fingerprintUpstreamError)
 					values := context.WithoutCancel(dialCtx)
 					release, err := recorder.PinUpstreamForTask(dialCtx, conn.LocalAddr(), taskID,
 						func(legCtx context.Context, network, target string, open func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
@@ -375,7 +377,11 @@ func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolic
 							if policy != nil {
 								dial = agent.SandboxScopeDialContext("target_fingerprint", policy, dial)
 							}
-							return dial(pinCtx, network, target)
+							conn, err := dial(pinCtx, network, target)
+							if errorState != nil {
+								errorState.record(err)
+							}
+							return conn, err
 						})
 					if err != nil {
 						_ = conn.Close()
@@ -383,7 +389,7 @@ func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolic
 					}
 					return &fingerprintPinnedConn{Conn: conn, release: release}, nil
 				}
-				return tr
+				return transport
 			}
 		}
 		if proxy := proxyURLString(s.m.GlobalProxy()); proxy != "" {
@@ -393,10 +399,58 @@ func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolic
 					return nil, errors.New("target fingerprint: configured global proxy is invalid")
 				}
 			}
-			return fingerprintTransportVia(policy, open)
+			return &fingerprintProxyTransport{Transport: fingerprintTransportVia(policy, open)}
 		}
 	}
-	return directFingerprintTransport(policy)
+	return &fingerprintProxyTransport{Transport: directFingerprintTransport(policy)}
+}
+
+// fingerprintProxyTransport restores an error that the recording proxy had to
+// turn into an HTTP proxy failure. Only errors from this transport's pinned
+// upstream leg are restored: an actual 502 response from a reachable target is
+// left untouched.
+//
+// Each request carries its own synchronized error slot into DialContext. This
+// keeps concurrent requests independent and associates the asynchronous pinned
+// upstream dial with the RoundTrip that caused it.
+type fingerprintProxyTransport struct {
+	*http.Transport
+}
+
+type fingerprintUpstreamErrorKey struct{}
+
+type fingerprintUpstreamError struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (s *fingerprintUpstreamError) record(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	s.err = err
+	s.mu.Unlock()
+}
+
+func (s *fingerprintUpstreamError) load() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
+func (t *fingerprintProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	errorState := &fingerprintUpstreamError{}
+	req = req.Clone(context.WithValue(req.Context(), fingerprintUpstreamErrorKey{}, errorState))
+	resp, err := t.Transport.RoundTrip(req)
+	upstreamErr := errorState.load()
+	if upstreamErr != nil && (err != nil || resp == nil || resp.StatusCode == http.StatusBadGateway) {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, upstreamErr
+	}
+	return resp, err
 }
 
 type fingerprintPinnedConn struct {

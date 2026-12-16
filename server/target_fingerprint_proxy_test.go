@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
@@ -36,6 +37,44 @@ func TestFingerprintTransportUsesConfiguredProxy(t *testing.T) {
 		tr := (&Server{m: m}).fingerprintTransport("42", nil)
 		assertFingerprintProxy(t, tr, recorder.ProxyAddr())
 	})
+}
+
+func TestFingerprintTransportReturnsPinnedUpstreamDialError(t *testing.T) {
+	addr := recordingProxyTestAddr(t)
+	recorder, err := traffic.Open(t.TempDir(), addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = recorder.Close() })
+	started := make(chan error, 1)
+	go func() { started <- recorder.Start() }()
+	waitUntil(t, "local recording proxy", func() bool {
+		select {
+		case err := <-started:
+			t.Fatalf("recording proxy exited: %v", err)
+		default:
+		}
+		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	})
+
+	tr := (&Server{m: &Manager{traffic: recorder, trafficOn: true}}).fingerprintTransport("42", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://target.example/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := tr.RoundTrip(req)
+	if resp != nil {
+		resp.Body.Close()
+		t.Fatalf("pinned upstream refusal: status=%d err=%v, want no response", resp.StatusCode, err)
+	}
+	if err == nil || !strings.Contains(err.Error(), intercept.TargetGateUnavailable) {
+		t.Fatalf("pinned upstream refusal: resp=%v err=%v, want the dial error", resp, err)
+	}
 }
 
 func TestFingerprintGlobalProxyOpensSandboxPinnedAddress(t *testing.T) {
@@ -77,7 +116,7 @@ func TestFingerprintGlobalProxyOpensSandboxPinnedAddress(t *testing.T) {
 	}
 }
 
-func assertFingerprintProxy(t *testing.T, tr *http.Transport, want string) {
+func assertFingerprintProxy(t *testing.T, tr *fingerprintProxyTransport, want string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, "http://target.example/", nil)
 	if err != nil {
