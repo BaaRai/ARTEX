@@ -651,7 +651,11 @@ export default function SkillsPage() {
   // Defined as a plain function returning JSX so React never sees a new component type.
   function inlineInputJSX(indent: number) {
     return (
-      <div key="__inline_create__" className="flex items-center gap-1 py-0.5 pr-2" style={{ paddingInlineStart: indent }}>
+      <div
+        key="__inline_create__"
+        className="flex items-center gap-1 py-0.5 pr-2"
+        style={{ paddingInlineStart: indent }}
+      >
         {creating?.kind === "dir" ? (
           <FolderIcon className="size-3.5 shrink-0 text-amber-500" />
         ) : (
