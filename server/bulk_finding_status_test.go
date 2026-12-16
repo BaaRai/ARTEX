@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/server/perm"
 )
 
 // The bulk endpoint validates the whole request before touching the database, so
@@ -60,6 +62,32 @@ func TestBulkFindingReportStateValidation(t *testing.T) {
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, "/api/exploration/findings/bulk-report-state", strings.NewReader(tc.body))
 			s.bulkPatchFindingReportState(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestBulkFindingDeleteValidation(t *testing.T) {
+	s := &Server{m: &Manager{}}
+	if got := s.apiRoutes().perms["POST /api/exploration/findings/bulk-delete"]; got != perm.Authenticated {
+		t.Fatalf("route permission = %v, want authenticated", got)
+	}
+	cases := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"bad json", `{`, http.StatusBadRequest},
+		{"empty ids", `{"ids":[]}`, http.StatusBadRequest},
+		{"non-positive ids", `{"ids":[0,-3]}`, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/exploration/findings/bulk-delete", strings.NewReader(tc.body))
+			s.bulkDeleteFindings(rec, req)
 			if rec.Code != tc.want {
 				t.Fatalf("status %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
 			}

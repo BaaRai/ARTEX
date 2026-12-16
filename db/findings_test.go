@@ -78,6 +78,58 @@ func TestDeleteFinding(t *testing.T) {
 	}
 }
 
+func TestDeleteFindings(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	tk, err := d.CreateTask("bulk delete findings test", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(tk.ID)
+
+	es := d.Exploration(tk.ExplorationID)
+	ids := make([]int64, 0, 2)
+	nodeIDs := make([]int64, 0, 2)
+	for i := 0; i < 2; i++ {
+		nodeID, err := es.AddNode(KindFinding, map[string]any{"summary": "x", "severity": "high"}, 5, "confirmed", "worker", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fid, err := d.AddFinding(tk.ID, nodeID, "XSS", "reflected XSS", "high", "summary", "poc", "worker", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, fid)
+		nodeIDs = append(nodeIDs, nodeID)
+	}
+
+	missingID := ids[1] + 1_000_000
+	results, err := d.DeleteFindings(context.Background(), []int64{ids[0], missingID, ids[1]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []FindingDeleteBatchResult{{ID: ids[0], Found: true}, {ID: missingID}, {ID: ids[1], Found: true}}
+	if !slices.Equal(results, want) {
+		t.Fatalf("results = %+v, want %+v", results, want)
+	}
+	for i, fid := range ids {
+		if f, err := d.GetFinding(fid); err != nil || f != nil {
+			t.Fatalf("finding %d after delete: finding=%+v err=%v", fid, f, err)
+		}
+		var count int
+		if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE id=$1`, nodeIDs[i]).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("originating node %d still exists", nodeIDs[i])
+		}
+	}
+}
+
 func TestSetFindingStatusMirrorsNodePayload(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

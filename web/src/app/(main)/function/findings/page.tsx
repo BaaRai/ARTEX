@@ -15,6 +15,7 @@ import {
   InfoIcon,
   SearchIcon,
   ShieldAlertIcon,
+  Trash2Icon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -22,6 +23,17 @@ import { toast } from "sonner";
 import { FindingRetestDialog } from "@/components/finding-retest-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -690,6 +702,38 @@ export default function FindingsPage() {
     [bulkBusy, loadAssetTree, loadFlat, selectedIds, view, company],
   );
 
+  const deleteSelectedFindings = React.useCallback(async () => {
+    if (selectedIds.size === 0 || bulkBusy) return;
+    const ids = [...selectedIds];
+    dispatch({ type: "request/started", key: "bulkUpdate" });
+    try {
+      const r = await api.bulkDeleteFindings(ids);
+      dispatch({ type: "selection/cleared" });
+      toast.success(t("Deleted {count} findings", { count: r.deleted }));
+      if (view === "asset") {
+        void loadFlat();
+        void loadAssetTree();
+      } else if (view === "flat") {
+        void loadFlat();
+      } else {
+        void refreshGroups();
+        for (const [key, group] of Object.entries(groupFindingsRef.current)) {
+          if (group.loaded) void loadGroup(key, group.page, group.pageSize);
+        }
+      }
+      api
+        .findingStats(company)
+        .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
+        .catch(() => {
+          // The deletion remains valid even if the aggregate refresh fails.
+        });
+    } catch (e) {
+      toast.error(t("Bulk delete failed: {error}", { error: (e as Error).message }));
+    } finally {
+      dispatch({ type: "request/finished", key: "bulkUpdate" });
+    }
+  }, [bulkBusy, company, loadAssetTree, loadFlat, loadGroup, refreshGroups, selectedIds, view]);
+
   // The inline expanded detailed-report cache is keyed by the globally stable row key. report is long-form
   // Markdown the list query doesn't include, so it is fetched once by finding_id on expand; done with empty text = no report yet.
   // Inline editable buffer: the expanded row's name/category/severity, initialized from the row on expand and cleared on collapse.
@@ -1111,6 +1155,29 @@ export default function FindingsPage() {
                     ))}
                   </SelectContent>
                 </Select>
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button size="sm" variant="destructive" disabled={bulkBusy}>
+                      <Trash2Icon /> {t("Delete")}
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>
+                        {t("Delete {count} selected findings?", { count: selectedIds.size })}
+                      </AlertDialogTitle>
+                      <AlertDialogDescription>
+                        {t(
+                          "The selected findings will be permanently deleted and removed from the findings list, task findings tabs, and exploration graphs. This action cannot be undone.",
+                        )}
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
+                      <AlertDialogAction onClick={() => void deleteSelectedFindings()}>{t("Delete")}</AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
               </div>
             )}
             <Button size="sm" variant="outline" onClick={() => dispatch({ type: "exportOpened" })}>
