@@ -52,6 +52,8 @@ var BuildVersion = "dev"
 type Server struct {
 	dreamer       *dreamerService
 	dnslogService dnslogService
+	dnslogWG      sync.WaitGroup
+	dnslogCfgFn   func() (dnslogConfigValue, error) // optional test seam; nil reads DB setting
 	m             *Manager
 	engine        *Engine
 	ctx           context.Context
@@ -383,6 +385,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
 	s.startDreamer()
+	s.startDNSLogWatcher()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
 	return s
 }
@@ -446,6 +449,7 @@ func (s *Server) Wait(ctx context.Context) error {
 		if s.dreamer != nil {
 			s.dreamer.wg.Wait()
 		}
+		s.dnslogWG.Wait()
 		close(done)
 	}()
 	select {
