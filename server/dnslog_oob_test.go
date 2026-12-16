@@ -432,6 +432,22 @@ func TestDNSLogOOBRecordsFactAndWakesPlannerPG(t *testing.T) {
 	if !foundFact {
 		t.Fatal("expected server-recorded dnslog OOB fact")
 	}
+	acts, _, err := task.Store.ActivityList(nil, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundOOBAct := false
+	for _, a := range acts {
+		if a.Worker == "dnslog" {
+			if a.Kind != "oob_callback" {
+				t.Fatalf("dnslog OOB activity kind = %q, want %q", a.Kind, "oob_callback")
+			}
+			foundOOBAct = true
+		}
+	}
+	if !foundOOBAct {
+		t.Fatal("expected server-recorded dnslog oob_callback activity")
+	}
 	trigs := task.drainTriggers()
 	if len(trigs) == 0 || trigs[len(trigs)-1].Kind != "oob_callback" || trigs[len(trigs)-1].IntentID != intentID {
 		t.Fatalf("expected oob_callback trigger for intent %d, got %+v", intentID, trigs)
@@ -931,5 +947,401 @@ func TestDNSLogUTF8SafeTruncation(t *testing.T) {
 	}
 	if len(ev.RawRequest) != 510 {
 		t.Fatalf("RawRequest len = %d, want 510 (2 + 127*4)", len(ev.RawRequest))
+	}
+}
+
+func TestDNSLogOOBPauseAndDeleteAfterAdmissionBlockAllWritesPG(t *testing.T) {
+	_, cfg := newEncryptedDNSLogStub(t)
+	s, _, _ := trafficEvidenceServer(t)
+	s.dnslogCfgFn = func() (dnslogConfigValue, error) { return cfg, nil }
+
+	for _, mode := range []string{"pause", "pause_sql_only", "delete"} {
+		t.Run(mode, func(t *testing.T) {
+			task, err := s.m.CreateTask("oob post-admission "+mode, "verify post-admission pause/delete blocks all writes", nil, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tid, _ := strconv.ParseInt(task.ID, 10, 64)
+			t.Cleanup(func() {
+				s.engine.StopTask(task.ID)
+				_ = s.m.pg.DeleteTask(tid)
+			})
+			intentID, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "probe"}, 1, "open", "planner", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			handle := dnslogSessionHandle{
+				ID:     "alloc-" + mode,
+				Owner:  "task:" + task.ID,
+				Domain: "probe" + mode + ".callbacks.example",
+				Attr: dnslogAttribution{
+					TaskID:       tid,
+					IntentID:     intentID,
+					PayloadClass: "ssrf",
+				},
+			}
+			rawEv, _ := json.Marshal(map[string]any{
+				"protocol":       "http",
+				"unique-id":      "probe" + mode,
+				"remote-address": "198.51.100.91",
+				"raw-request":    "GET /post-admission HTTP/1.1",
+			})
+
+			// Hold an EXCLUSIVE table lock on activity so recordDNSLogOOBHits
+			// passes admission (beginTaskOperation + dnslogTaskActive) and then
+			// stalls on the PostgreSQL INSERT INTO activity statement.
+			lockTx, err := s.m.pg.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lockReleased := false
+			defer func() {
+				if !lockReleased {
+					_ = lockTx.Rollback()
+				}
+			}()
+			if _, err := lockTx.ExecContext(t.Context(), `LOCK TABLE activity IN EXCLUSIVE MODE`); err != nil {
+				t.Fatalf("LOCK TABLE activity failed: %v", err)
+			}
+
+			done := make(chan bool, 1)
+			go func() {
+				done <- s.recordDNSLogOOBHits(t.Context(), task, handle, []json.RawMessage{rawEv})
+			}()
+
+			// Wait deterministically until PostgreSQL reports the activity INSERT
+			// waiting on the table lock (confirming admission already succeeded).
+			deadline := time.Now().Add(5 * time.Second)
+			blocked := false
+			for time.Now().Before(deadline) {
+				var waiting int
+				qErr := s.m.pg.QueryRow(`SELECT COUNT(*) FROM pg_locks WHERE NOT granted AND relation = 'activity'::regclass`).Scan(&waiting)
+				if qErr == nil && waiting > 0 && s.engine.inflightCount(task.ID) > 0 {
+					blocked = true
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			if !blocked {
+				_ = lockTx.Rollback()
+				lockReleased = true
+				t.Fatal("timed out waiting for admitted OOB write to block on activity lock")
+			}
+
+			// Transition task state AFTER admission while the SQL write is blocked.
+			switch mode {
+			case "pause":
+				if _, err := s.applyTaskControl(task, "pause"); err != nil {
+					_ = lockTx.Rollback()
+					lockReleased = true
+					t.Fatalf("applyTaskControl(pause) failed: %v", err)
+				}
+			case "pause_sql_only":
+				// Pause directly in PostgreSQL without cancelling execCtx to prove
+				// the transaction's pre-commit FOR SHARE guard also blocks commit.
+				if err := s.m.ApplyTaskPause(task.ID); err != nil {
+					_ = lockTx.Rollback()
+					lockReleased = true
+					t.Fatalf("ApplyTaskPause failed: %v", err)
+				}
+			case "delete":
+				if !s.beginTaskDelete(task.ID) {
+					_ = lockTx.Rollback()
+					lockReleased = true
+					t.Fatal("beginTaskDelete returned false")
+				}
+			}
+
+			// Release the SQL lock and verify the admitted OOB operation committed
+			// zero activities, zero facts, and zero notifications.
+			if err := lockTx.Rollback(); err != nil {
+				t.Fatalf("unlock activity table failed: %v", err)
+			}
+			lockReleased = true
+
+			select {
+			case recorded := <-done:
+				if recorded {
+					t.Fatalf("mode=%s: recordDNSLogOOBHits returned true, want false", mode)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("mode=%s: timed out waiting for recordDNSLogOOBHits to exit", mode)
+			}
+
+			if got := s.engine.inflightCount(task.ID); got != 0 {
+				t.Fatalf("mode=%s: inflight = %d, want 0", mode, got)
+			}
+			acts, _, err := task.Store.ActivityList(nil, 0, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, a := range acts {
+				if a.Worker == "dnslog" {
+					t.Fatalf("mode=%s: unexpected dnslog activity committed after lock release: %+v", mode, a)
+				}
+			}
+			facts, err := task.Store.ListByKind(db.KindFact, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range facts {
+				if f.Origin == "dnslog" {
+					t.Fatalf("mode=%s: unexpected dnslog fact committed after lock release: %+v", mode, f)
+				}
+			}
+			if trigs := task.drainTriggers(); len(trigs) != 0 {
+				t.Fatalf("mode=%s: unexpected triggers after lock release: %+v", mode, trigs)
+			}
+			select {
+			case <-task.notify:
+				t.Fatalf("mode=%s: planner notify channel should not be signaled", mode)
+			default:
+			}
+		})
+	}
+}
+
+func TestDNSLogOOBActivityRejectedByAuthoritativeProvenanceChecksPG(t *testing.T) {
+	stub, cfg := newEncryptedDNSLogStub(t)
+	s, _, _ := trafficEvidenceServer(t)
+	s.dnslogCfgFn = func() (dnslogConfigValue, error) { return cfg, nil }
+
+	task, err := s.m.CreateTask("oob provenance server test", "verify oob receipt cannot pass tool_result provenance", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid, _ := strconv.ParseInt(task.ID, 10, 64)
+	t.Cleanup(func() {
+		s.engine.StopTask(task.ID)
+		_ = s.m.pg.DeleteTask(tid)
+	})
+	intentID, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "test oob callback provenance"}, 1, "open", "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	alloc, err := s.dnslogService.CreateWithAttribution(t.Context(), "task:"+task.ID, cfg, dnslogAttribution{
+		TaskID:       tid,
+		IntentID:     intentID,
+		Target:       "https://app.example.com/hook",
+		Param:        "callback",
+		PayloadClass: "ssrf",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid := strings.SplitN(alloc.Domain, ".", 2)[0]
+	planted := "FLAG{planted_by_external_oob_callback_1479}"
+	stub.enqueue(alloc.ID, map[string]any{
+		"protocol":       "http",
+		"unique-id":      uid,
+		"remote-address": "198.51.100.201",
+		"raw-request":    "GET / HTTP/1.1\r\nX-Planted: " + planted,
+	})
+
+	if woke := s.pollDNSLogOnce(t.Context()); woke != 1 {
+		t.Fatalf("pollDNSLogOnce woke = %d, want 1", woke)
+	}
+
+	acts, _, err := task.Store.ActivityList(nil, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oobAct db.Activity
+	for _, a := range acts {
+		if a.Worker == "dnslog" {
+			oobAct = a
+			break
+		}
+	}
+	if oobAct.ID == 0 {
+		t.Fatal("expected dnslog OOB activity row")
+	}
+	if oobAct.Kind != "oob_callback" {
+		t.Fatalf("dnslog OOB activity kind = %q, want oob_callback", oobAct.Kind)
+	}
+
+	checkThree := func(label string, actID int64, line string, want bool) {
+		t.Helper()
+		_, _, lookupOK, _, _, err := task.Store.ToolResultActivityContainingEvidence(intentID, []string{line}, []string{line})
+		if err != nil {
+			t.Fatalf("%s: ToolResultActivityContainingEvidence err: %v", label, err)
+		}
+		provOK, err := task.Store.ActivityMatchesProvenance(actID, false)
+		if err != nil {
+			t.Fatalf("%s: ActivityMatchesProvenance err: %v", label, err)
+		}
+		citeOK, err := task.Store.ToolResultContainsQuotedLines(actID, []string{line})
+		if err != nil {
+			t.Fatalf("%s: ToolResultContainsQuotedLines err: %v", label, err)
+		}
+		if lookupOK != want || provOK != want || citeOK != want {
+			t.Fatalf("%s: provenance triple = (%v, %v, %v), want (%v, %v, %v)",
+				label, lookupOK, provOK, citeOK, want, want, want)
+		}
+	}
+
+	// Newly emitted OOB callback activity fails all 3 authoritative checks.
+	checkThree("new_oob_callback", oobAct.ID, planted, false)
+
+	// Legacy tool_result row from DNSLog OOB callback also fails all 3 checks.
+	legacyLine := "dnslog_oob protocol=http remote=198.51.100.202 unique_id=legacy202"
+	legacyID, err := task.Store.AppendActivity(db.Activity{
+		NodeID:  &intentID,
+		Worker:  "dnslog",
+		Kind:    "tool_result",
+		Tool:    "dnslog",
+		Summary: "OOB DNSLog callback (http, 1 hit(s)) on legacy202.callbacks.example",
+		Detail:  "OOB DNSLog callback (http, 1 hit(s))\n" + legacyLine,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkThree("legacy_oob_tool_result", legacyID, legacyLine, false)
+
+	// Normal worker tool_result still passes all 3 checks.
+	workerLine := "200 OK server=internal-admin-panel-verified"
+	workerActID, err := task.Store.AppendActivity(db.Activity{
+		NodeID:  &intentID,
+		Worker:  "worker-1",
+		Kind:    "tool_result",
+		Tool:    "Bash",
+		Summary: "curl",
+		Detail:  workerLine,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkThree("normal_worker_tool_result", workerActID, workerLine, true)
+}
+
+func TestDNSLogOOBOwnerAttributionMismatchRefusesAllWritesPG(t *testing.T) {
+	stub, cfg := newEncryptedDNSLogStub(t)
+	s, _, _ := trafficEvidenceServer(t)
+	s.dnslogCfgFn = func() (dnslogConfigValue, error) { return cfg, nil }
+
+	taskA, err := s.m.CreateTask("oob owner mismatch A", "task A", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskB, err := s.m.CreateTask("oob owner mismatch B", "task B", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tidA, _ := strconv.ParseInt(taskA.ID, 10, 64)
+	tidB, _ := strconv.ParseInt(taskB.ID, 10, 64)
+	t.Cleanup(func() {
+		s.engine.StopTask(taskA.ID)
+		s.engine.StopTask(taskB.ID)
+		_ = s.m.pg.DeleteTask(tidA)
+		_ = s.m.pg.DeleteTask(tidB)
+	})
+
+	// CreateWithAttribution itself must reject mismatched owner/TaskID.
+	if _, err := s.dnslogService.CreateWithAttribution(t.Context(), "task:"+taskB.ID, cfg, dnslogAttribution{TaskID: tidA}); err == nil {
+		t.Fatal("CreateWithAttribution accepted mismatched owner and TaskID")
+	}
+
+	// Construct an in-memory mismatched session directly (owner="task:B", attr.TaskID=A)
+	// to verify ActiveTaskSessions, PollBackground, pollDNSLogOnce, and recordDNSLogOOBHits
+	// each independently refuse to persist anything.
+	mismatchedID := "mismatchalloc0000001"
+	mismatchedDomain := mismatchedID + "abcdefghijklm.callbacks.example"
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.dnslogService.mu.Lock()
+	if s.dnslogService.sessions == nil {
+		s.dnslogService.sessions = map[string]*dnslogSession{}
+	}
+	s.dnslogService.sessions[mismatchedID] = &dnslogSession{
+		gate:     make(chan struct{}, 1),
+		owner:    "task:" + taskB.ID,
+		id:       mismatchedID,
+		secret:   "secret00000000000000000000000001",
+		domain:   mismatchedDomain,
+		config:   cfg,
+		key:      key,
+		attr:     dnslogAttribution{TaskID: tidA},
+		notified: map[string]bool{},
+		expires:  time.Now().Add(time.Hour),
+	}
+	s.dnslogService.mu.Unlock()
+	t.Cleanup(func() {
+		s.dnslogService.mu.Lock()
+		delete(s.dnslogService.sessions, mismatchedID)
+		s.dnslogService.mu.Unlock()
+	})
+
+	stub.mu.Lock()
+	stub.pubKeys[mismatchedID] = &key.PublicKey
+	stub.mu.Unlock()
+	uid := strings.SplitN(mismatchedDomain, ".", 2)[0]
+	rawEv, _ := json.Marshal(map[string]any{
+		"protocol":       "dns",
+		"unique-id":      uid,
+		"remote-address": "198.51.100.250",
+	})
+	stub.enqueue(mismatchedID, map[string]any{
+		"protocol":       "dns",
+		"unique-id":      uid,
+		"remote-address": "198.51.100.250",
+	})
+
+	if active := s.dnslogService.ActiveTaskSessions(); len(active) != 0 {
+		t.Fatalf("ActiveTaskSessions returned mismatched session: %+v", active)
+	}
+	if _, _, err := s.dnslogService.PollBackground(t.Context(), "task:"+taskB.ID, mismatchedID, cfg); err == nil {
+		t.Fatal("PollBackground accepted mismatched owner and TaskID")
+	}
+	if woke := s.pollDNSLogOnce(t.Context()); woke != 0 {
+		t.Fatalf("pollDNSLogOnce woke = %d, want 0 for mismatched session", woke)
+	}
+	if polls := stub.polls.Load(); polls != 0 {
+		t.Fatalf("stub polls = %d, want 0 for mismatched session", polls)
+	}
+
+	mismatchedHandle := dnslogSessionHandle{
+		ID:     mismatchedID,
+		Owner:  "task:" + taskB.ID,
+		Domain: mismatchedDomain,
+		Attr:   dnslogAttribution{TaskID: tidA},
+	}
+	if s.recordDNSLogOOBHits(t.Context(), taskA, mismatchedHandle, []json.RawMessage{rawEv}) {
+		t.Fatal("recordDNSLogOOBHits accepted owner=task:B with TaskID=A for taskA")
+	}
+	if s.recordDNSLogOOBHits(t.Context(), taskB, mismatchedHandle, []json.RawMessage{rawEv}) {
+		t.Fatal("recordDNSLogOOBHits accepted owner=task:B with TaskID=A for taskB")
+	}
+
+	for label, task := range map[string]*Task{"taskA": taskA, "taskB": taskB} {
+		acts, _, err := task.Store.ActivityList(nil, 0, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range acts {
+			if a.Worker == "dnslog" {
+				t.Fatalf("%s: unexpected dnslog activity on owner/attribution mismatch: %+v", label, a)
+			}
+		}
+		facts, err := task.Store.ListByKind(db.KindFact, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range facts {
+			if f.Origin == "dnslog" {
+				t.Fatalf("%s: unexpected dnslog fact on owner/attribution mismatch: %+v", label, f)
+			}
+		}
+		if trigs := task.drainTriggers(); len(trigs) != 0 {
+			t.Fatalf("%s: unexpected triggers on owner/attribution mismatch: %+v", label, trigs)
+		}
+		select {
+		case <-task.notify:
+			t.Fatalf("%s: unexpected planner notify on owner/attribution mismatch", label)
+		default:
+		}
 	}
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -80,13 +81,27 @@ func (s *Server) dnslogTaskActive(t *Task) bool {
 		}
 	}
 	state := t.lifecycleSnapshot()
-	if state.Paused || state.Queued || isTerminalStatus(state.Status) {
+	if state.Paused || state.Queued || state.Status == "paused" || isTerminalStatus(state.Status) {
 		return false
 	}
 	if s.engine != nil && (s.engine.IsPaused(t.ID) || s.engine.IsDeleting(t.ID)) {
 		return false
 	}
 	return true
+}
+
+func dnslogHandleMatchesTask(task *Task, handle dnslogSessionHandle) (int64, bool) {
+	if task == nil || handle.Attr.TaskID <= 0 {
+		return 0, false
+	}
+	taskID, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil || taskID <= 0 || strconv.FormatInt(taskID, 10) != task.ID {
+		return 0, false
+	}
+	if taskID != handle.Attr.TaskID || !dnslogTaskOwnerMatches(handle.Owner, taskID) {
+		return 0, false
+	}
+	return taskID, true
 }
 
 // pollDNSLogOnce checks all live task-owned DNSLog allocations for active tasks.
@@ -109,6 +124,9 @@ func (s *Server) pollDNSLogOnce(ctx context.Context) int {
 		taskIDStr := strconv.FormatInt(sess.Attr.TaskID, 10)
 		task, ok := s.m.Task(taskIDStr)
 		if !ok || !s.dnslogTaskActive(task) {
+			continue
+		}
+		if _, ok := dnslogHandleMatchesTask(task, sess); !ok {
 			continue
 		}
 		targets = append(targets, pollTarget{sess: sess, task: task})
@@ -138,7 +156,7 @@ func (s *Server) pollDNSLogOnce(ctx context.Context) int {
 		if err != nil || len(novel) == 0 {
 			continue
 		}
-		if s.recordDNSLogOOBHits(target.task, handle, novel) {
+		if s.recordDNSLogOOBHits(ctx, target.task, handle, novel) {
 			woke++
 		}
 	}
@@ -213,8 +231,12 @@ func formatDNSLogAttribution(handle dnslogSessionHandle) string {
 	return strings.Join(parts, " ")
 }
 
-func (s *Server) recordDNSLogOOBHits(task *Task, handle dnslogSessionHandle, events []json.RawMessage) bool {
+func (s *Server) recordDNSLogOOBHits(ctx context.Context, task *Task, handle dnslogSessionHandle, events []json.RawMessage) bool {
 	if task == nil || len(events) == 0 {
+		return false
+	}
+	taskID, ok := dnslogHandleMatchesTask(task, handle)
+	if !ok {
 		return false
 	}
 	if s.engine != nil {
@@ -223,7 +245,25 @@ func (s *Server) recordDNSLogOOBHits(task *Task, handle dnslogSessionHandle, eve
 		}
 		defer s.engine.decInflight(task.ID)
 	}
-	if !s.dnslogTaskActive(task) {
+	opCtx := ctx
+	if opCtx == nil {
+		opCtx = context.Background()
+	}
+	if s.engine != nil {
+		base := context.Background()
+		if s.ctx != nil && s.ctx.Err() == nil {
+			base = s.ctx
+		}
+		execCtx := s.engine.execContextFor(base, task.ID)
+		var cancelOp context.CancelFunc
+		opCtx, cancelOp = context.WithCancel(execCtx)
+		defer cancelOp()
+		if ctx != nil {
+			stop := context.AfterFunc(ctx, cancelOp)
+			defer stop()
+		}
+	}
+	if opCtx.Err() != nil || !s.dnslogTaskActive(task) {
 		return false
 	}
 	parsed := make([]dnslogParsedEvent, 0, len(events))
@@ -270,28 +310,19 @@ func (s *Server) recordDNSLogOOBHits(task *Task, handle dnslogSessionHandle, eve
 		detail += fmt.Sprintf("\n[dnslog buffer/dedupe cap reached: unread_dropped=%d notified_capped=%v]", handle.UnreadDropped, handle.NotifiedCapped)
 	}
 
-	var actID int64
 	act := db.Activity{
-		Worker:  "dnslog",
-		Kind:    "tool_result",
-		Tool:    "dnslog",
-		Summary: summary,
-		Detail:  detail,
+		Worker:   "dnslog",
+		Kind:     "oob_callback",
+		Tool:     "dnslog",
+		Summary:  summary,
+		Detail:   detail,
+		Metadata: json.RawMessage(`{"source":"target_response","oob_callback":true}`),
 	}
 	if handle.Attr.IntentID > 0 {
 		iid := handle.Attr.IntentID
 		act.NodeID = &iid
 	}
-	if s.engine != nil {
-		recorded := s.engine.emitActivity(task, act)
-		actID = recorded.ID
-	} else if task.Store != nil {
-		if id, err := task.Store.AppendActivity(act); err == nil {
-			actID = id
-		}
-	}
 
-	var factID int64
 	if task.Store != nil {
 		payload := map[string]any{
 			"summary":       summary,
@@ -301,10 +332,6 @@ func (s *Server) recordDNSLogOOBHits(task *Task, handle dnslogSessionHandle, eve
 			"allocation_id": handle.ID,
 			"domain":        handle.Domain,
 			"interactions":  parsed,
-		}
-		if actID > 0 {
-			payload["provenance"] = "recorded_activity"
-			payload["provenance_activity_id"] = actID
 		}
 		if handle.Attr.IntentID > 0 {
 			payload["intent_id"] = handle.Attr.IntentID
@@ -321,21 +348,53 @@ func (s *Server) recordDNSLogOOBHits(task *Task, handle dnslogSessionHandle, eve
 		if handle.Attr.Note != "" {
 			payload["note"] = handle.Attr.Note
 		}
-		id, err := task.Store.AddNode(db.KindFact, payload, 0, "confirmed", "dnslog", nil)
-		if err != nil {
-			log.Printf("[dnslog] task %s record OOB fact failed: %v", task.ID, err)
-		} else {
-			factID = id
-			if handle.Attr.IntentID > 0 {
-				_ = task.Store.Link(handle.Attr.IntentID, db.RelYields, factID)
+		commitFn := func(actID, factID int64, txCommit func() error) (bool, error) {
+			if s.engine != nil {
+				s.engine.deleteMu.RLock()
+				defer s.engine.deleteMu.RUnlock()
+				s.engine.execMu.Lock()
+				defer s.engine.execMu.Unlock()
 			}
+			if opCtx.Err() != nil || !s.dnslogTaskActive(task) {
+				return false, nil
+			}
+			if err := txCommit(); err != nil {
+				return false, err
+			}
+			if s.engine != nil {
+				recorded := act
+				recorded.ID = actID
+				if recorded.CreatedAt.IsZero() {
+					recorded.CreatedAt = time.Now()
+				}
+				if s.engine.bc != nil {
+					s.engine.bc.Publish(task.ID, recorded)
+				}
+				s.engine.touch(task.ID)
+			}
+			triggerDetail := detail
+			if factID > 0 {
+				triggerDetail = fmt.Sprintf("fact #%d: %s", factID, detail)
+			}
+			task.NotifyOOB(handle.Attr.IntentID, triggerDetail)
+			return true, nil
 		}
+		_, _, committed, err := task.Store.RecordDNSLogOOBTx(opCtx, taskID, act, payload, handle.Attr.IntentID, commitFn)
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			log.Printf("[dnslog] task %s record OOB hit failed: %v", task.ID, err)
+		}
+		return committed
 	}
 
-	triggerDetail := detail
-	if factID > 0 {
-		triggerDetail = fmt.Sprintf("fact #%d: %s", factID, detail)
+	if s.engine != nil {
+		s.engine.deleteMu.RLock()
+		defer s.engine.deleteMu.RUnlock()
+		s.engine.execMu.Lock()
+		defer s.engine.execMu.Unlock()
 	}
-	task.NotifyOOB(handle.Attr.IntentID, triggerDetail)
+	if opCtx.Err() != nil || !s.dnslogTaskActive(task) {
+		return false
+	}
+	task.NotifyOOB(handle.Attr.IntentID, detail)
 	return true
 }

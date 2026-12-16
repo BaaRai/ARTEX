@@ -217,6 +217,9 @@ func (s *dnslogService) CreateWithAttribution(ctx context.Context, owner string,
 	if owner == "" {
 		return dnslogAllocation{}, errors.New("DNSLog requires task or conversation context")
 	}
+	if attr.TaskID > 0 && !dnslogTaskOwnerMatches(owner, attr.TaskID) {
+		return dnslogAllocation{}, errors.New("DNSLog owner does not match task attribution")
+	}
 	now := time.Now()
 	attr = normalizeDNSLogAttribution(attr)
 	attr.CreatedAt = now.UTC()
@@ -421,6 +424,12 @@ type dnslogSessionHandle struct {
 	NotifiedCapped bool
 }
 
+// dnslogTaskOwnerMatches reports whether owner is the exact canonical task
+// owner string ("task:<taskID>") for a positive taskID.
+func dnslogTaskOwnerMatches(owner string, taskID int64) bool {
+	return taskID > 0 && owner == fmt.Sprintf("task:%d", taskID)
+}
+
 // ActiveTaskSessions snapshots live, non-expired task-owned allocations.
 func (s *dnslogService) ActiveTaskSessions() []dnslogSessionHandle {
 	now := time.Now()
@@ -432,7 +441,7 @@ func (s *dnslogService) ActiveTaskSessions() []dnslogSessionHandle {
 			delete(s.sessions, id)
 			continue
 		}
-		if x.attr.TaskID <= 0 || !strings.HasPrefix(x.owner, "task:") {
+		if !dnslogTaskOwnerMatches(x.owner, x.attr.TaskID) {
 			continue
 		}
 		out = append(out, dnslogSessionHandle{ID: x.id, Owner: x.owner, Domain: x.domain, Attr: x.attr})
@@ -453,6 +462,9 @@ func (s *dnslogService) PollBackground(ctx context.Context, owner, id string, cf
 		return dnslogSessionHandle{}, nil, err
 	}
 	defer func() { <-x.gate }()
+	if !dnslogTaskOwnerMatches(x.owner, x.attr.TaskID) {
+		return dnslogSessionHandle{}, nil, errors.New("DNSLog owner does not match task attribution")
+	}
 	remote, err := s.pollRemote(ctx, x, cfg)
 	if err != nil {
 		return dnslogSessionHandle{}, nil, err
