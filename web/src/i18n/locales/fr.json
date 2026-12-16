@@ -2823,6 +2823,7 @@
   "Agent driving: {agent}": "Agent aux commandes : {agent}",
   "Reconnecting…": "Reconnexion…",
   "The shared browser is turned off on this server (-shared-browser=false). Each agent run uses a private headless browser instead.": "Le navigateur partagé est désactivé sur ce serveur (-shared-browser=false). Chaque exécution d'agent utilise à la place un navigateur headless privé.",
+  "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.": "Ce navigateur partagé s'exécute en mode headless. Les connexions interactives qui nécessitent un vrai navigateur (MFA, SSO, WebAuthn, contrôles anti-automatisation) peuvent échouer. Démarrez ARTEX avec -shared-browser-headed (variable ARTEX_BROWSER_HEADED=true) et un serveur DISPLAY/X pour utiliser le mode avec fenêtre.",
   "Human check on this page: {kind}. The agent's page actions wait until you deal with it.": "Vérification humaine sur cette page : {kind}. Les actions de l'agent sur la page attendent que vous la traitiez.",
   "Take over": "Prendre la main",
   "Forward": "Suivant",
