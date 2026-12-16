@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS exchanges (
   req_len      INTEGER,
   resp_len     INTEGER,
   path         TEXT,
-  task_id      TEXT NOT NULL DEFAULT ''
+  task_id      TEXT NOT NULL DEFAULT '',
+  duration_ms  INTEGER NOT NULL DEFAULT 0
 );
 -- Replaces idx_ex_host(host): host lists skip the ts sort and Hosts() reads only the index.
 CREATE INDEX IF NOT EXISTS idx_ex_host_ts ON exchanges(host, ts);
@@ -241,12 +242,16 @@ const TrafficGetDescription = "Fetch the raw request/response of one captured tr
 
 // Traffic runs the recording proxy and owns the file tree + index.
 type Traffic struct {
-	dir   string
-	addr  string
-	db    *sql.DB
-	wmu   sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
-	seq   atomic.Int64
-	proxy *mproxy.Proxy
+	dir                string
+	addr               string
+	db                 *sql.DB
+	wmu                sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
+	sigCacheMu         sync.Mutex
+	sigCacheGen        uint64
+	sigCache           map[string]signalCacheEntry
+	sigScanBeforeCache func() // test-only hook invoked after SQLite scan, before caching
+	seq                atomic.Int64
+	proxy              *mproxy.Proxy
 	// fts reports whether the full-text index is available. False on a driver
 	// build without FTS5: recording and metadata search still work, body search
 	// degrades to unsupported rather than erroring.
@@ -292,7 +297,8 @@ type Traffic struct {
 	pinTickets sync.Map
 	// flowTasks keeps the task id captured at request time, so a response
 	// recorded after the client connection closed still carries it.
-	flowTasks sync.Map // flowKey -> string
+	flowTasks  sync.Map // flowKey -> string
+	flowStarts sync.Map // flowKey -> time.Time
 	// captureToken authenticates the capture marker of a sandbox egress
 	// proxy (CaptureToken).
 	captureToken string
@@ -495,6 +501,9 @@ func (t *Traffic) initIndex() error {
 	if err := ensureExchangesTaskIDColumn(ctx, conn); err != nil {
 		return err
 	}
+	if err := ensureExchangesDurationColumn(ctx, conn); err != nil {
+		return err
+	}
 	if err := ensureExchangeRewritesHookColumns(ctx, conn); err != nil {
 		return err
 	}
@@ -598,6 +607,40 @@ func ensureExchangesTaskIDColumn(ctx context.Context, conn *sql.Conn) error {
 	}
 	if _, err := conn.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ex_task_ts ON exchanges(task_id, ts)`); err != nil {
 		return err
+	}
+	return nil
+}
+
+// ensureExchangesDurationColumn adds the duration_ms column to indexes created
+// before HTTP round-trip latency was recorded. Existing rows keep 0.
+func ensureExchangesDurationColumn(ctx context.Context, conn *sql.Conn) error {
+	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(exchanges)`)
+	if err != nil {
+		return err
+	}
+	has := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt any
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "duration_ms" {
+			has = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !has {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE exchanges ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -793,7 +836,7 @@ func proxyCausedErr(err error) bool {
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
-	t.recordViews(flowRequestView(f.Request), flowResponseView(f.Response), nil, t.takeFlowTaskID(f))
+	t.recordViews(flowRequestView(f.Request), flowResponseView(f.Response), nil, t.takeFlowTaskID(f), t.takeFlowDurationMs(f))
 }
 
 // flowClientConn is the client connection of a flow, nil when unknown.
@@ -847,13 +890,13 @@ const unavailableMarker = "[original request unavailable]\n"
 // and the full-text text of the views only, which waits in ex_fts_pending for
 // the background indexer (fts_queue.go). A failure rolls everything back, so
 // there is never a rewritten exchange without its trace.
-func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID string) {
-	if job := t.writeViews(rq, rs, lines, taskID); job != nil {
+func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID string, durationMs int64) {
+	if job := t.writeViews(rq, rs, lines, taskID, durationMs); job != nil {
 		t.ftsq.add(*job)
 	}
 }
 
-func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID string) *ftsJob {
+func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID string, durationMs int64) *ftsJob {
 	// Decoding a compressed body is CPU work on up to maxIndexBody bytes each;
 	// it runs before the write lock so concurrent records do not wait on it.
 	reqIdx, reqDecoded := indexBody(rq.header, rq.body)
@@ -914,10 +957,13 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
-VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`,
+	if durationMs < 0 {
+		durationMs = 0
+	}
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?)`,
 		id, now.Unix(), host, method, tmpl, url, rs.status, ct,
-		len(rq.body), len(rs.body), taskID)
+		len(rq.body), len(rs.body), taskID, durationMs)
 	if err != nil {
 		fail("writing index", err)
 		return nil
@@ -1839,6 +1885,7 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
+	t.clearSignalCache()
 	t.reapStage(stageDir)
 	if n > 0 {
 		t.reclaim()
@@ -1881,6 +1928,7 @@ func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, errors.Join(fmt.Errorf("commit traffic retention deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
+	t.clearSignalCache()
 	t.reapStage(stageDir)
 	if n > 0 {
 		t.reclaim()
@@ -1930,6 +1978,7 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	if err := tx.Commit(); err != nil {
 		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
+	t.clearSignalCache()
 	t.reapStage(stageDir)
 	if err := t.gcBlobs(); err != nil {
 		return deleted, 0, err
@@ -2453,7 +2502,11 @@ func (t *Traffic) deleteArchivedHosts(hosts []string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	t.clearSignalCache()
+	return nil
 }
 
 // Rollback discards the staged deletion, leaving the traffic store untouched.
@@ -2499,6 +2552,7 @@ func (s *HostDeleteStage) Commit() error {
 	// Unlinking the staged trees is what used to hold the write lock for hours;
 	// it now runs in the background, while collection below only needs them to be
 	// out of the live tree — which the staging rename already guaranteed.
+	s.traffic.clearSignalCache()
 	s.traffic.reapStage(s.stageDir)
 	s.traffic.reclaim()
 	var errs []error
@@ -3053,7 +3107,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(), t.surfaceTool()}
+	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(), t.surfaceTool(), t.objectFlowTool(), t.blindDiffTool(), t.aiSurfaceTool(), t.signalsTool()}
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the

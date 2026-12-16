@@ -4,6 +4,8 @@ The sandbox overlay separates the privileged **panel** (`artex`, holding
 PostgreSQL credentials, `jwt.key`, `secret.key`, `config.json`, and LLM keys)
 from disposable per-task **worker** containers (`artex-worker:local`).
 
+See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its scope.
+
 ## Components
 
 1. **`artex` (panel)**: API, UI, DB-only tools (`report_finding`, `insert_assets`,
@@ -24,6 +26,12 @@ from disposable per-task **worker** containers (`artex-worker:local`).
    a root-owned prefix on the read-only rootfs outside `/workspace`, when
    `ARTEX_WORKER_EXTRA_BINDS` and `ARTEX_WORKER_EXTRA_BIND_ROOTS` are configured), and
    attached **only** to the per-task `internal: true` network `artex-task-<id>`.
+   Task bridges require Docker Engine 28 or later. The runner requests isolated
+   IPv4 and IPv6 gateway modes and inhibits the bridge IPv4 address. A daemon
+   rejection or a legacy task bridge with missing isolation stops setup. Before
+   upgrading, stop existing tasks and detach their containers, then remove the
+   old per-task bridges so the runner can recreate them. Workspaces are separate
+   from these networks. [Docker Engine 28 release notes](https://docs.docker.com/engine/release-notes/28/)
 4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
    `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR
    allowlists (deny by default, blocking RFC1918, loopback, link-local, metadata
@@ -67,7 +75,9 @@ The runner, worker and proxy are part of `docker-compose.yml` and
 ./update.sh    # existing checkout
 ```
 
-Manual, from a source checkout (put `ARTEX_RUNNER_TOKEN` in `.env` once):
+Manual, from a source checkout. Put `ARTEX_RUNNER_TOKEN` in `.env` once by pasting what
+`openssl rand -hex 32` prints: Compose runs no command it finds in `.env`, and the panel
+and the runner refuse to start with a token that holds `$(` or `${`. Then build and start:
 
 ```bash
 docker compose build artex artex-runner
@@ -125,6 +135,14 @@ server endpoint; the worker has no direct route and no host subnet enters
   format, for example `emulator-5554`). It is required for the ADB path and is
   enforced by the egress proxy's ADB protocol filter and by the task broker; no
   other device serial on that ADB server is visible or reachable.
+
+When the panel process has both `ARTEX_ADB_ENDPOINTS` and `ARTEX_ADB_SERIAL`
+(the compose files pass both to the panel and runner), device-required coverage
+cells count toward coverage-mode completion instead of being skipped as
+static-only. Keep these variables consistent across the panel, runner and task
+environments. This is a configuration check, not a live reachability probe: if
+the configured device is unreachable, close the device cells with recorded
+outcomes or have an operator waive them.
 
 The worker and REA MCP images install a pinned platform-tools `adb` shim
 (`/usr/local/bin/adb`, Linux/amd64) and `artex-adb-broker`. On first use the
@@ -237,6 +255,7 @@ ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetac
 ```
 
 - **Tamper-proof egress audit log**: `artex-egress-<id>` writes JSONL connection logs to a proxy-only bind mount (`/app/data/egress-audit/<id>/egress.jsonl`, mounted at `/audit:rw` inside the proxy) and stdout. The worker container only mounts `/app/data/tasks/<id>:/workspace:rw` and cannot read, truncate, or forge the egress audit log.
+- **Worker filesystem policy (Linux Landlock)**. In releases with [#1394](https://github.com/BaaRai/ARTEX/pull/1394), the [worker policy](LANDLOCK.md#what-is-enforced) can restrict filesystem access for commands and their descendants. Mount options and file permissions can further limit access. Keep sensitive data out of worker mounts. [Runner health](LANDLOCK.md#runner-health) cannot confirm isolation for an individual worker. See [policy modes](LANDLOCK.md#modes) for behavior when enforcement is unavailable.
 - **Kernel-backed kill-switch (no agent-writable state)**: `artex-worker-<id>` runs `/usr/local/bin/artex-exec-wrap --init` as PID 1 (reaping all orphaned children). On `POST /v1/tasks/{id}/kill`, `artex-runner` executes `/usr/local/bin/artex-exec-wrap --kill-uid 10001` as uid `10001` (preserving `--cap-drop ALL`) scanning `/proc` directly (defeating `setsid`, `nohup`, nested double-forked daemons, `trap '' TERM`, and `/tmp` tampering), verifies zero non-PID-1 uid-10001 processes remain, and falls back to force-removing the worker container if any check fails.
 - **Browser & `WebFetch` containment**: In `ARTEX_SANDBOX=required` mode, local stdio MCP servers (including the default private browser MCP) are skipped on the panel; `WebFetch` enforces the task's `sandbox.EgressPolicy` on every URL, redirect hop, and pinned dial (with direct retry disabled); and the opt-in panel-hosted shared browser MCP is only attached when `target_gate` is enabled or an explicit egress proxy is configured, with every browser navigation URL gated against the task's `sandbox.EgressPolicy` (execution containment + scope-gated panel fetch/browser; full subresource browser network isolation requires running the shared browser behind `egress-guard` in `EGRESS_MODE=enforce`).
 

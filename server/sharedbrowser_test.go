@@ -294,9 +294,13 @@ func TestSharedBrowserCDPIsolationAndAuth(t *testing.T) {
 			if json.Unmarshal(raw, &req) != nil {
 				continue
 			}
+			result := map[string]any{"echo": req.Method}
+			if req.Method == "Target.attachToBrowserTarget" {
+				result["sessionId"] = "browser"
+			}
 			resp, _ := json.Marshal(map[string]any{
 				"id":     req.ID,
-				"result": map[string]any{"echo": req.Method},
+				"result": result,
 			})
 			if err := tr.WriteMessage(resp); err != nil {
 				return

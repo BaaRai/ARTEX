@@ -448,14 +448,15 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // target classes). Prompt cost when all five ride together is ~30KB (~8k tokens);
 // the manual toggle keeps winning — seeding is insert-if-absent.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon":     {"pentest", "worker"},
-	"sso-idp":       {"pentest", "worker"},
-	"crypto-ws":     {"pentest", "worker"},
-	"payment-logic": {"pentest", "worker"},
-	"role-baseline": {"pentest", "worker"},
-	"waf-bypass":    {"pentest", "worker"},
-	"api-security":  {"pentest", "worker"},
-	"web-auth":      {"pentest", "worker"},
+	"api-recon":       {"pentest", "worker"},
+	"android-surface": {"pentest", "worker"},
+	"sso-idp":         {"pentest", "worker"},
+	"crypto-ws":       {"pentest", "worker"},
+	"payment-logic":   {"pentest", "worker"},
+	"role-baseline":   {"pentest", "worker"},
+	"waf-bypass":      {"pentest", "worker"},
+	"api-security":    {"pentest", "worker"},
+	"web-auth":        {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
