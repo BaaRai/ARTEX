@@ -419,11 +419,12 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 	var granted []string
 	var grantErr error
 	err := s.m.interceptor.DecideBeforeRelease(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies), func(tx *sql.Tx, taskID int64, target db.InterceptTarget) error {
-		if !(req.AllowEgress && req.Decision == "allowed") {
+		if !(req.AllowEgress && req.Decision == "allowed") || taskID <= 0 {
 			return nil
 		}
 		granted, grantErr = s.grantPinnedTarget(tx, taskID, target)
 		if grantErr != nil {
+			granted = nil
 			return fmt.Errorf("%s", egressGrantErrorLabel)
 		}
 		return nil
@@ -506,14 +507,15 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 	decided := 0
 	for _, id := range ids {
 		res := batchDecideResult{ID: id, OK: true}
+		var granted []string
 		err := s.m.interceptor.DecideBeforeRelease(id, req.Decision == "allowed", approver, addr, func(tx *sql.Tx, taskID int64, target db.InterceptTarget) error {
-			if !(req.AllowEgress && req.Decision == "allowed") {
+			if !(req.AllowEgress && req.Decision == "allowed") || taskID <= 0 {
 				return nil
 			}
 			var err error
-			res.EgressGranted, err = s.grantPinnedTarget(tx, taskID, target)
+			granted, err = s.grantPinnedTarget(tx, taskID, target)
 			if err != nil {
-				res.EgressGranted = nil
+				granted = nil
 				return fmt.Errorf("%s", egressGrantErrorLabel)
 			}
 			return nil
@@ -522,6 +524,7 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 			res.OK, res.Error = false, err.Error()
 		} else {
 			decided++
+			res.EgressGranted = granted
 		}
 		results = append(results, res)
 	}

@@ -317,6 +317,9 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		ts.CompanyID = &comp.ID
 	case "root_domain":
 		d := DomainKey(stripHostPort(value))
+		if strings.Contains(d, "=") {
+			return ts, fmt.Errorf("invalid root domain: %s", value)
+		}
 		root, _ := RootDomain(d)
 		if root == "" {
 			root = d
@@ -327,7 +330,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		ts.Domain = root
 	case "subdomain":
 		d := DomainKey(stripHostPort(value))
-		if d == "" {
+		if d == "" || strings.Contains(d, "=") {
 			return ts, fmt.Errorf("invalid subdomain: %s", value)
 		}
 		ts.Domain = d

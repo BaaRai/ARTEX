@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -124,6 +125,66 @@ func TestAllowEgressOnNonTargetWritesNothing(t *testing.T) {
 	if len(info.ScopeDomains) != 0 || len(info.ScopeCIDRs) != 0 {
 		t.Fatalf("runner scope = domains %v cidrs %v, want empty", info.ScopeDomains, info.ScopeCIDRs)
 	}
+}
+
+func TestBatchAllowEgressKeepsConversationApproval(t *testing.T) {
+	g := newGateServer(t)
+	on := true
+	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
+	taskID, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskReq := openTargetRow(t, g.m.pg, taskRef(t, task), "app.example.com", "203.0.113.7")
+	conv, err := g.m.pg.CreateConversation("auto", "conversation target", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	convReq := openTargetRow(t, g.m.pg, db.TargetScopeRef{ConversationID: conv.ID}, "chat.example.com", "203.0.113.8")
+
+	code, body := g.do(t, "POST", "/api/intercept/pending/batch-decide",
+		fmt.Sprintf(`{"ids":[%d,%d],"decision":"allowed","allow_egress":true}`, taskReq, convReq))
+	if code != 200 {
+		t.Fatalf("batch decide: %d %v", code, body)
+	}
+	taskResult := batchResult(t, body, taskReq)
+	if taskResult["ok"] != true || taskResult["error"] != nil {
+		t.Fatalf("task result = %v", taskResult)
+	}
+	if granted := stringList(t, taskResult["egress_granted"]); !scopeHas(granted, "app.example.com") {
+		t.Fatalf("task grant = %v", granted)
+	}
+	convResult := batchResult(t, body, convReq)
+	if convResult["ok"] != true || convResult["error"] != nil || convResult["egress_granted"] != nil {
+		t.Fatalf("conversation result = %v", convResult)
+	}
+	detail, err := g.m.pg.GetInterceptDetail(convReq)
+	if err != nil || detail == nil || detail.Status != "allowed" {
+		t.Fatalf("conversation approval = %+v %v", detail, err)
+	}
+	if _, err := g.m.Assets().AddOperatorScope(taskID, "subdomain", "=a.example.test", "marker"); err == nil {
+		t.Fatal("a suffix scope accepted an exact-host marker")
+	}
+}
+
+func batchResult(t *testing.T, body map[string]any, id int64) map[string]any {
+	t.Helper()
+	raw, ok := body["results"].([]any)
+	if !ok {
+		t.Fatalf("results = %T %v", body["results"], body["results"])
+	}
+	for _, item := range raw {
+		row, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("result = %T %v", item, item)
+		}
+		got, ok := row["id"].(float64)
+		if ok && int64(got) == id {
+			return row
+		}
+	}
+	t.Fatalf("no result for %d in %v", id, body)
+	return nil
 }
 
 func stringList(t *testing.T, v any) []string {
