@@ -238,3 +238,83 @@ func TestSeedFindingAffectedURLsSchema(t *testing.T) {
 		}
 	}
 }
+
+// PG: update_finding_report replaces affected_urls on the stored finding and on
+// the exploration node payload, keeps the list when the field is omitted, and
+// clears both when it is passed as [].
+func TestUpdateFindingReportAffectedURLs(t *testing.T) {
+	s, f, _ := trafficEvidenceServer(t)
+	storedURLs := func() []string {
+		t.Helper()
+		got, err := s.m.pg.GetFinding(f.FindingID)
+		if err != nil || got == nil {
+			t.Fatalf("GetFinding: %v %+v", err, got)
+		}
+		return got.AffectedURLs
+	}
+	payloadURLs := func() ([]string, bool) {
+		t.Helper()
+		var raw []byte
+		if err := s.m.pg.QueryRow(`SELECT payload FROM exploration_nodes WHERE id=$1`, f.NodeID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var node map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &node); err != nil {
+			t.Fatal(err)
+		}
+		v, ok := node["affected_urls"]
+		if !ok {
+			return nil, false
+		}
+		var urls []string
+		if err := json.Unmarshal(v, &urls); err != nil {
+			t.Fatal(err)
+		}
+		return urls, true
+	}
+
+	want := []string{"https://app.example.test/api/orders/42", "https://app.example.test/admin"}
+	msg, isErr := updateReport(t, s, f.NodeID, `,"affected_urls":["https://app.example.test/api/orders/42","https://app.example.test/admin"]`)
+	if isErr {
+		t.Fatalf("update with affected_urls failed: %s", msg)
+	}
+	if got := storedURLs(); !slices.Equal(got, want) {
+		t.Fatalf("stored affected_urls = %#v, want %#v", got, want)
+	}
+	if got, ok := payloadURLs(); !ok || !slices.Equal(got, want) {
+		t.Fatalf("node payload affected_urls = %#v ok=%v, want %#v", got, ok, want)
+	}
+
+	// Omitting affected_urls keeps the stored list and the node payload.
+	if msg, isErr := updateReport(t, s, f.NodeID, ""); isErr {
+		t.Fatalf("update without affected_urls failed: %s", msg)
+	}
+	if got := storedURLs(); !slices.Equal(got, want) {
+		t.Fatalf("omitted affected_urls changed stored list: %#v", got)
+	}
+	if got, ok := payloadURLs(); !ok || !slices.Equal(got, want) {
+		t.Fatalf("omitted affected_urls changed node payload: %#v ok=%v", got, ok)
+	}
+
+	// An invalid list is rejected and changes neither the stored list nor the node payload.
+	if msg, isErr := updateReport(t, s, f.NodeID, `,"affected_urls":["not-a-url"]`); !isErr {
+		t.Fatalf("invalid affected_urls accepted: %s", msg)
+	}
+	if got := storedURLs(); !slices.Equal(got, want) {
+		t.Fatalf("invalid affected_urls changed stored list: %#v", got)
+	}
+	if got, ok := payloadURLs(); !ok || !slices.Equal(got, want) {
+		t.Fatalf("invalid affected_urls changed node payload: %#v ok=%v", got, ok)
+	}
+
+	// Passing [] clears the stored list and leaves an empty array on the node payload.
+	if msg, isErr := updateReport(t, s, f.NodeID, `,"affected_urls":[]`); isErr {
+		t.Fatalf("clear affected_urls failed: %s", msg)
+	}
+	if got := storedURLs(); len(got) != 0 {
+		t.Fatalf("cleared stored affected_urls = %#v", got)
+	}
+	if got, ok := payloadURLs(); !ok || len(got) != 0 {
+		t.Fatalf("cleared node payload affected_urls = %#v ok=%v, want present empty array", got, ok)
+	}
+}
