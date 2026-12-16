@@ -719,3 +719,266 @@ func TestGraphOverviewOmitsPlannerDirectivesForWorkers(t *testing.T) {
 		t.Fatalf("renderWorkerGraphOverview leaked planner directives into worker message:\n%s", rendered)
 	}
 }
+
+func overviewHasVerifyOrClose(overview map[string]any, host string) bool {
+	warn, ok := overview["stagnation_warning"].(map[string]any)
+	if !ok {
+		return false
+	}
+	dirs, ok := warn["directions"].([]map[string]any)
+	if !ok {
+		return false
+	}
+	for _, d := range dirs {
+		act, _ := d["action"].(string)
+		h, _ := d["host"].(string)
+		if act == "verify_or_close" && (host == "" || h == host) {
+			return true
+		}
+	}
+	return false
+}
+
+func distinctHostIntentTag(i int) string {
+	return string([]byte{byte('a' + (i/26)%26), byte('a' + i%26)})
+}
+
+func TestStagnationConsistencyWithAuthoritativePGState(t *testing.T) {
+	const host = "target.example.test"
+	seedDoneStreak := func(t *testing.T, ts *db.ExplorationStore, count int) {
+		t.Helper()
+		for i := 0; i < count; i++ {
+			tag := distinctHostIntentTag(i)
+			if _, err := ts.AddNode(db.KindIntent, map[string]any{
+				"summary": fmt.Sprintf("Inspect route %s on https://%s/ep/%s", tag, host, tag),
+			}, 1, "done", "planner", nil); err != nil {
+				t.Fatalf("add done intent %d: %v", i, err)
+			}
+		}
+	}
+
+	t.Run("control_zero_active_work_emits_verify_or_close", func(t *testing.T) {
+		ts := guardTaskStore(t)
+		seedDoneStreak(t, ts, hostZeroGainMinRuns)
+
+		overview := NewToolSet(ts, "planner").graphOverviewDataFor(context.Background(), true)
+		if !overviewHasVerifyOrClose(overview, host) {
+			t.Fatalf("expected verify_or_close for clean control with 0 active work, got %+v", overview["stagnation_warning"])
+		}
+	})
+
+	t.Run("recent_open_intent_with_explicit_host_blocks_verify_or_close", func(t *testing.T) {
+		ts := guardTaskStore(t)
+		seedDoneStreak(t, ts, hostZeroGainMinRuns)
+		if _, err := ts.AddNode(db.KindIntent, map[string]any{
+			"summary": fmt.Sprintf("Check GraphQL auth on https://%s/graphql", host),
+		}, 1, "open", "planner", nil); err != nil {
+			t.Fatalf("add open intent: %v", err)
+		}
+
+		overview := NewToolSet(ts, "planner").graphOverviewDataFor(context.Background(), true)
+		if overviewHasVerifyOrClose(overview, host) {
+			t.Fatalf("recent open intent with explicit host must block verify_or_close: %+v", overview["stagnation_warning"])
+		}
+	})
+
+	t.Run("open_intent_with_no_explicit_host_blocks_verify_or_close", func(t *testing.T) {
+		ts := guardTaskStore(t)
+		seedDoneStreak(t, ts, hostZeroGainMinRuns)
+		if _, err := ts.AddNode(db.KindIntent, map[string]any{
+			"summary": "Review cross-service authorization logic",
+		}, 1, "open", "planner", nil); err != nil {
+			t.Fatalf("add hostless open intent: %v", err)
+		}
+
+		overview := NewToolSet(ts, "planner").graphOverviewDataFor(context.Background(), true)
+		if overviewHasVerifyOrClose(overview, host) {
+			t.Fatalf("open intent with empty/ambiguous host must block verify_or_close: %+v", overview["stagnation_warning"])
+		}
+	})
+
+	t.Run("running_intent_predating_301_finished_intents_blocks_verify_or_close", func(t *testing.T) {
+		ts := guardTaskStore(t)
+		// Insert the running intent FIRST so it falls outside the 300-node ListByKind window.
+		if _, err := ts.AddNode(db.KindIntent, map[string]any{
+			"summary": fmt.Sprintf("Long-running audit on https://%s/deep", host),
+		}, 1, "running", "planner", nil); err != nil {
+			t.Fatalf("add running intent: %v", err)
+		}
+		seedDoneStreak(t, ts, 301)
+
+		overview := NewToolSet(ts, "planner").graphOverviewDataFor(context.Background(), true)
+		if overviewHasVerifyOrClose(overview, host) {
+			t.Fatalf("running intent predating 301 finished intents must block verify_or_close: %+v", overview["stagnation_warning"])
+		}
+		runningList, _ := overview["running_intents"].([]map[string]any)
+		if len(runningList) != 1 {
+			t.Fatalf("expected authoritative running_intents to retain 1 active intent past 301 done intents, got %+v", overview["running_intents"])
+		}
+	})
+
+	t.Run("explicit_blindspot_on_host_blocks_verify_or_close", func(t *testing.T) {
+		ts := guardTaskStore(t)
+		seedDoneStreak(t, ts, hostZeroGainMinRuns)
+		if _, err := ts.AddNode(db.KindFact, map[string]any{
+			"summary":    "GET /admin denied as anon",
+			"outcome":    "negative",
+			"confidence": "observed",
+			"observation_scope": map[string]any{
+				"host":                host,
+				"path":                "/admin",
+				"method":              "GET",
+				"actor":               "anon",
+				"status_code":         403,
+				"untested_dimensions": []string{"admin_role", "POST_method"},
+			},
+		}, 0, "confirmed", "worker", nil); err != nil {
+			t.Fatalf("add blindspot fact: %v", err)
+		}
+
+		overview := NewToolSet(ts, "planner").graphOverviewDataFor(context.Background(), true)
+		if overviewHasVerifyOrClose(overview, host) {
+			t.Fatalf("open observation blindspot must block verify_or_close: %+v", overview["stagnation_warning"])
+		}
+		warn, _ := overview["stagnation_warning"].(map[string]any)
+		dirs, _ := warn["directions"].([]map[string]any)
+		if len(dirs) != 1 || dirs[0]["action"] != "pivot_surface" {
+			t.Fatalf("expected pivot_surface for open blindspot, got %+v", warn)
+		}
+	})
+
+	t.Run("incomplete_overview_and_paused_intent_block_verify_or_close", func(t *testing.T) {
+		done := makeHostDoneIntents(t, 100, "https://"+host, hostZeroGainMinRuns)
+		if got := detectInfoGainStagnationWithOptions(done, nil, nil, stagnationOverviewContext{ViewIncomplete: true}); len(got) != 0 {
+			t.Fatalf("ViewIncomplete must suppress verify_or_close, got %+v", got)
+		}
+		pausedHostless := []*db.Node{
+			makeTestNode(t, 200, db.KindIntent, "paused", map[string]any{"summary": "Waiting on operator approval"}),
+		}
+		if got := detectInfoGainStagnationWithContext(done, nil, nil, nil, pausedHostless); len(got) != 0 {
+			t.Fatalf("paused hostless intent must suppress verify_or_close, got %+v", got)
+		}
+	})
+}
+
+func TestDetectInfoGainStagnationIgnoresUntrustedProvenance(t *testing.T) {
+	const hostURL = "https://provenance.example.test"
+	doneHost := makeHostDoneIntents(t, 100, hostURL, hostZeroGainMinRuns)
+	doneRepeat := []*db.Node{
+		makeTestNode(t, 1, db.KindIntent, "done", map[string]any{"summary": "Fuzz login SQLi on " + hostURL + "/login"}),
+		makeTestNode(t, 2, db.KindIntent, "done", map[string]any{"summary": "Fuzz login SQLi on " + hostURL + "/login"}),
+		makeTestNode(t, 3, db.KindIntent, "done", map[string]any{"summary": "Fuzz login SQLi on " + hostURL + "/login"}),
+	}
+
+	makeCaseNode := func(id int64, source, nodeOrigin, payloadOrigin string) *db.Node {
+		payload := map[string]any{
+			"summary":    "Observed callback or response on " + hostURL + "/login",
+			"outcome":    "verified",
+			"confidence": "observed",
+		}
+		if source != "" {
+			payload["source"] = source
+		}
+		if payloadOrigin != "" {
+			payload["origin"] = payloadOrigin
+		}
+		n := makeTestNode(t, id, db.KindFact, "confirmed", payload)
+		n.Origin = nodeOrigin
+		return n
+	}
+
+	cases := []struct {
+		name          string
+		source        string
+		nodeOrigin    string
+		payloadOrigin string
+	}{
+		{"source_target_response", factSourceTargetResponse, "worker", ""},
+		{"node_origin_dnslog", "", "dnslog", ""},
+		{"payload_origin_dnslog", "", "worker", "dnslog"},
+		{"target_response_and_dnslog", factSourceTargetResponse, "dnslog", "dnslog"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hostFacts := []*db.Node{makeCaseNode(105, tc.source, tc.nodeOrigin, tc.payloadOrigin)}
+			gotHost := detectInfoGainStagnation(doneHost, hostFacts, nil)
+			if len(gotHost) != 1 || gotHost[0]["action"] != "verify_or_close" {
+				t.Fatalf("untrusted fact (%s) reset host stagnation warning: got %+v", tc.name, gotHost)
+			}
+
+			repFacts := []*db.Node{makeCaseNode(2, tc.source, tc.nodeOrigin, tc.payloadOrigin)}
+			gotRep := detectInfoGainStagnation(doneRepeat, repFacts, nil)
+			if len(gotRep) != 1 || gotRep[0]["action"] != "pivot" {
+				t.Fatalf("untrusted fact (%s) reset repeat stagnation warning: got %+v", tc.name, gotRep)
+			}
+		})
+	}
+
+	// Positive control: corroborated tool_output observation on the same host resets stagnation.
+	trustedFact := []*db.Node{makeCaseNode(105, factSourceToolOutput, "worker", "")}
+	if got := detectInfoGainStagnation(doneHost, trustedFact, nil); len(got) != 0 {
+		t.Fatalf("trusted tool_output fact should reset host stagnation, got %+v", got)
+	}
+	trustedRep := []*db.Node{makeCaseNode(2, factSourceToolOutput, "worker", "")}
+	if got := detectInfoGainStagnation(doneRepeat, trustedRep, nil); len(got) != 0 {
+		t.Fatalf("trusted verified tool_output fact should reset repeat stagnation, got %+v", got)
+	}
+}
+
+func TestClassifyFindingVulnClassRejectsNegatedAndUnconfirmedRCE(t *testing.T) {
+	negatedSummaries := []string{
+		"No evidence of remote code execution.",
+		"RCE was ruled out.",
+		"RCE not reproduced.",
+		"Remote code execution could not be confirmed.",
+		"Command injection not exploitable behind WAF.",
+		"Code execution is a false positive.",
+		"Failed to achieve RCE via template injection.",
+		"Unable to reproduce command execution.",
+		"Did not achieve remote code execution.",
+		"Does not allow remote code execution.",
+		"No sign of command execution on https://app.test/run.",
+		"RCE unlikely due to read-only filesystem.",
+		"Potential RCE on https://app.test/exec.",
+		"Unconfirmed RCE on https://app.test/exec.",
+		"Not vulnerable to remote code execution.",
+		"RCE: not reproduced",
+		"RCE (unconfirmed)",
+		"No RCE achieved.",
+		"Non-RCE issue on https://app.test/api.",
+	}
+	for _, vc := range []string{"", "other", "general", "finding"} {
+		for _, summ := range negatedSummaries {
+			if got := classifyFindingVulnClass(vc, summ); got == "rce" {
+				t.Errorf("classifyFindingVulnClass(%q, %q) = %q, must not classify negated/unconfirmed text as rce", vc, summ, got)
+			}
+		}
+	}
+
+	// Negated RCE alongside a genuine non-RCE vuln class should classify as the real class.
+	if got := classifyFindingVulnClass("", "SQLi on https://app.test/search; RCE was ruled out."); got != "sqli" {
+		t.Errorf("expected sqli when RCE was ruled out, got %q", got)
+	}
+	if got := classifyFindingVulnClass("other", "No evidence of remote code execution on https://app.test/dl, only LFI."); got != "file_read" {
+		t.Errorf("expected file_read when RCE has no evidence, got %q", got)
+	}
+
+	// Positive controls must still classify as rce.
+	positiveCases := []struct {
+		vulnClass string
+		summary   string
+	}{
+		{"", "Confirmed remote code execution via eval"},
+		{"rce", "Command execution on https://rce.test/exec"},
+		{"other", "Pre-auth RCE via deserialization on https://rce.test/api"},
+		{"", "No authentication required for remote code execution on https://rce.test/exec"},
+		{"", "Authenticated RCE via file upload; no WAF blocked the shell"},
+		{"", "OS command injection in /ping parameter host"},
+	}
+	for _, tc := range positiveCases {
+		if got := classifyFindingVulnClass(tc.vulnClass, tc.summary); got != "rce" {
+			t.Errorf("classifyFindingVulnClass(%q, %q) = %q, want %q", tc.vulnClass, tc.summary, got, "rce")
+		}
+	}
+}

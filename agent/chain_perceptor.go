@@ -19,8 +19,36 @@ const (
 	stagnationMaxEntries = 5
 )
 
-var nonConfirmedRCERe = regexp.MustCompile(
-	`\b(?:no|not|without|unable\s+to(?:\s+achieve|\s+get|\s+confirm)?|did\s+not(?:\s+achieve|\s+confirm)?|cannot(?:\s+achieve)?|can't(?:\s+achieve)?|could\s+lead\s+to|may\s+lead\s+to|might\s+lead\s+to|can\s+lead\s+to|potential|possible|rather\s+than|instead\s+of)\s+(?:remote\s+|arbitrary\s+|os\s+|direct\s+|confirmed\s+)?(?:rce|code\s+execution|command\s+injection|command\s+execution)\b`,
+const rceMentionTermPattern = `(?:(?:remote|arbitrary|os|system|server[- ]side|direct|confirmed)\s+)*(?:rce|rces|cmdi|cmdis|command[\s_-]+injection|command[\s_-]+execution|code[\s_-]+execution)`
+
+var nonConfirmedRCEPrefixRe = regexp.MustCompile(
+	`\b(?:` +
+		`no(?:\s+(?:evidence|proof|sign|signs|indication|indications|confirmation|path|vector|vectors|finding|findings|impact|possibility|chance)\s+(?:of|for|to|showing|indicating))?` +
+		`|absence\s+of` +
+		`|lack(?:\s+of|s|ing)?` +
+		`|non` +
+		`|not(?:\s+(?:vulnerable\s+to|confirmed(?:\s+as)?|reproduced(?:\s+as)?|exploitable(?:\s+as)?|a|an|any|achieving|yielding|allowing|causing))?` +
+		`|without(?:\s+(?:any|confirmed|achieving|obtaining|getting|triggering|proving|demonstrating|evidence\s+of))?` +
+		`|(?:unable|failed|failing)\s+to(?:\s+(?:achieve|get|confirm|reproduce|exploit|trigger|obtain|demonstrate|prove|verify|execute|reach|escalate\s+to))?` +
+		`|(?:did\s+not|didn't|does\s+not|doesn't|do\s+not|don't|cannot|can't|could\s+not|couldn't|will\s+not|won't|would\s+not|wouldn't|never)(?:\s+(?:achieve|achieved|get|got|confirm|confirmed|reproduce|reproduced|exploit|exploited|trigger|triggered|obtain|obtained|demonstrate|demonstrated|prove|proved|proven|verify|verified|execute|executed|allow|enable|permit|provide|yield|result\s+in|lead\s+to|escalate\s+to|reach|reached|observe|observed|find|found|show|indicate))?` +
+		`|(?:could|may|might|can|would)\s+(?:lead\s+to|result\s+in|allow|enable|escalate\s+to|cause|yield|potentially\s+lead\s+to|possibly\s+lead\s+to)` +
+		`|ruled\s+out|rules\s+out|ruling\s+out|refuted|disproven|dismissed|false\s+positive(?:\s+(?:for|of|on))?` +
+		`|unconfirmed|unverified|unreproduced|unproven|unexploitable|unlikely|impossible|potential|potentially|possible|possibly|suspected|speculative|theoretical|theoretically|hypothetical|hypothetically|alleged|claimed` +
+		`|rather\s+than|instead\s+of|short\s+of|prevents|prevented|preventing|mitigates|mitigated|excludes|excluded|blocks|blocked` +
+		`)(?:\s+|\s*[:\-]\s*)(?:(?:any|a|an|the|further|actual|real)\s+)?` + rceMentionTermPattern + `\b`,
+)
+
+var nonConfirmedRCESuffixRe = regexp.MustCompile(
+	`\b` + rceMentionTermPattern +
+		`(?:\s*[:\-(]\s*|\s+)` +
+		`(?:(?:is|was|were|remains|remained|appears|appeared|seems|seemed|has\s+been|have\s+been|had\s+been|to\s+be|still|also|apparently|probably|a|an|the)\s+){0,4}` +
+		`(?:` +
+		`ruled\s+out` +
+		`|not\s+(?:reproduced|reproducible|confirmed|confirmable|exploitable|vulnerable|achieved|achievable|observed|verified|verifiable|proven|demonstrated|triggered|possible|feasible|found|detected|present|applicable|supported|allowed|permitted|working|valid|evident|established)` +
+		`|never\s+(?:reproduced|confirmed|exploited|achieved|observed|verified|proven|demonstrated|triggered|found|detected|reached|succeeded)` +
+		`|(?:cannot|can't|could\s+not|couldn't|did\s+not|didn't|does\s+not|doesn't|do\s+not|don't|will\s+not|won't|would\s+not|wouldn't|unable\s+to|failed\s+to|fails\s+to|failing\s+to)\s+(?:be\s+)?(?:reproduced|reproduce|confirmed|confirm|exploited|exploit|achieved|achieve|verified|verify|proven|prove|demonstrated|demonstrate|triggered|trigger|executed|execute|obtained|obtain|worked|work|succeeded|succeed|reached|reach|occur|happen|allowed|allow)` +
+		`|failed|failing|unconfirmed|unverified|unreproduced|unreproducible|unproven|unexploitable|unlikely|impossible|improbable|false\s+positive|refuted|disproven|dismissed|denied|rejected|blocked|prevented|mitigated|excluded|absent|none|n/a|negative(?:\s+result)?` +
+		`)\b`,
 )
 
 var genericVulnClasses = map[string]bool{
@@ -102,7 +130,7 @@ func isNonPositiveFactOutcome(outcome string) bool {
 	return false
 }
 
-func isUntrustedSurfaceFact(f *db.Node, p map[string]any) bool {
+func isUntrustedFactProvenance(f *db.Node, p map[string]any) bool {
 	if src, _ := p["source"].(string); strings.EqualFold(strings.TrimSpace(src), factSourceTargetResponse) {
 		return true
 	}
@@ -123,7 +151,9 @@ func chainHostLabel(host string) string {
 }
 
 func stripNonConfirmedRCEMentions(low string) string {
-	return nonConfirmedRCERe.ReplaceAllString(low, " ")
+	low = nonConfirmedRCEPrefixRe.ReplaceAllString(low, " ")
+	low = nonConfirmedRCESuffixRe.ReplaceAllString(low, " ")
+	return low
 }
 
 func classifyVulnText(low string) string {
@@ -233,7 +263,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			continue
 		}
 		// Avoid unverified target-planted text (target_response / dnslog) triggering surface chains.
-		if isUntrustedSurfaceFact(f, p) {
+		if isUntrustedFactProvenance(f, p) {
 			continue
 		}
 		summ, _ := p["summary"].(string)
@@ -625,11 +655,26 @@ func openBlindspotHosts(facts []*db.Node) (map[string]bool, bool) {
 // MAPTA (arXiv:2508.20816) is the reason to stop early at all: it reports that
 // failed attempts cost several times more than successful ones. Its own stop
 // rule is a budget (about 40 tool calls per challenge), not this one.
+type stagnationOverviewContext struct {
+	UnlockedChains []UnlockedChain
+	ActiveIntents  []*db.Node
+	// ViewIncomplete is true when authoritative active-intent or graph queries
+	// failed or were truncated, so verify_or_close must never be emitted.
+	ViewIncomplete bool
+}
+
 func detectInfoGainStagnation(done, facts, findings []*db.Node) []map[string]any {
-	return detectInfoGainStagnationWithContext(done, facts, findings, nil, nil)
+	return detectInfoGainStagnationWithOptions(done, facts, findings, stagnationOverviewContext{})
 }
 
 func detectInfoGainStagnationWithContext(done, facts, findings []*db.Node, unlockedChains []UnlockedChain, activeIntents []*db.Node) []map[string]any {
+	return detectInfoGainStagnationWithOptions(done, facts, findings, stagnationOverviewContext{
+		UnlockedChains: unlockedChains,
+		ActiveIntents:  activeIntents,
+	})
+}
+
+func detectInfoGainStagnationWithOptions(done, facts, findings []*db.Node, ctx stagnationOverviewContext) []map[string]any {
 	// Identify all positive information-gain node IDs and their target host (if any).
 	type gainPoint struct {
 		id       int64
@@ -674,6 +719,11 @@ func detectInfoGainStagnationWithContext(done, facts, findings []*db.Node, unloc
 		}
 		// Only count observed/confirmed positive facts (not speculative inferences).
 		if conf, _ := p["confidence"].(string); strings.EqualFold(strings.TrimSpace(conf), "inferred") {
+			continue
+		}
+		// Skip uncorroborated target_response and dnslog receipts so external
+		// target-controlled payloads never reset stagnation warnings.
+		if isUntrustedFactProvenance(f, p) {
 			continue
 		}
 		summ, _ := p["summary"].(string)
@@ -779,7 +829,7 @@ func detectInfoGainStagnationWithContext(done, facts, findings []*db.Node, unloc
 	blindspotHosts, hasHostlessBlindspot := openBlindspotHosts(facts)
 	chainHosts := map[string]bool{}
 	hasHostlessChain := false
-	for _, c := range unlockedChains {
+	for _, c := range ctx.UnlockedChains {
 		h := ""
 		if c.Host != "*" {
 			h = normalizeChainHost(c.Host)
@@ -791,8 +841,14 @@ func detectInfoGainStagnationWithContext(done, facts, findings []*db.Node, unloc
 		}
 	}
 	activeIntentHosts := map[string]bool{}
-	for _, in := range activeIntents {
+	hasHostlessActiveIntent := false
+	for _, in := range ctx.ActiveIntents {
 		if isInactiveChainNode(in) {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(in.State)) {
+		case "open", "running", "paused":
+		default:
 			continue
 		}
 		var p map[string]any
@@ -800,6 +856,8 @@ func detectInfoGainStagnationWithContext(done, facts, findings []*db.Node, unloc
 		summ, _ := p["summary"].(string)
 		if h := extractIntentHost(p, summ); h != "" {
 			activeIntentHosts[h] = true
+		} else {
+			hasHostlessActiveIntent = true
 		}
 	}
 
@@ -848,8 +906,10 @@ func detectInfoGainStagnationWithContext(done, facts, findings []*db.Node, unloc
 				"since":                 sinceID,
 				"action":                "pivot_surface",
 			})
-		case activeIntentHosts[h]:
-			// Open or running intents remain on this host; wait for them instead of closing.
+		case activeIntentHosts[h] || hasHostlessActiveIntent || ctx.ViewIncomplete:
+			// Active (open/running/paused) intents remain on this host or with an
+			// ambiguous host, or the authoritative overview state is incomplete or
+			// truncated; never emit verify_or_close.
 			continue
 		default:
 			out = append(out, map[string]any{
