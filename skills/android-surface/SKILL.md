@@ -121,10 +121,13 @@ resource shrinker keeps its manifest facts but loses `provider_paths` and
    `task_scope` rows.
    - `ingest_android_surface` only needs to be run once per APK on a task. If
      the task's facts or seeded frontier cells already show this APK was
-     ingested (or `ingest_android_surface` returns `already_ingested: true`),
-     do not re-run `artex-android-surface` or re-ingest the same APK unless a
-     new APK build (different SHA-256) appears or an app scope root was just
-     added after a `frontier_skipped` result.
+     ingested (or `ingest_android_surface` returns `already_ingested: true`)
+     and endpoint synchronization is complete, do not re-run
+     `artex-android-surface` or re-ingest the same APK unless a new APK build
+     (different SHA-256) appears, an app scope root was just added after a
+     `frontier_skipped` result, a new backend scope root was added, or endpoint
+     synchronization was incomplete (the tool reconciles missing endpoints
+     without discarding existing verdicts).
    - Frontier candidates are seeded only when the app package is a declared app
      scope root (`task_scope kind=app`, for example `com.example.app`; the app
      scope is coverage-only and grants no network egress) and the task is in
@@ -145,9 +148,12 @@ resource shrinker keeps its manifest facts but loses `provider_paths` and
    Backend API cells require traffic or replay evidence; every new in-scope
    endpoint seen in app traffic must be registered with `insert_assets`
    (`type: "endpoint"`, `url` with userinfo, query string and fragment stripped,
-   `method`) so its risk cells appear, then closed with `record_coverage` after
-   the matching API test (with a complete `discovery_artifact` for
-   `route_discovery` closures).
+   `method`, and `service_ip` set to the URL's IP literal when the host is an
+   IP address) so its risk cells appear, then closed with `record_coverage`
+   after testing every observed HTTP method for that URL (with a complete
+   `discovery_artifact` for `route_discovery` closures; multiple methods on the
+   same URL share one frontier cell, so if a new method appears after closure,
+   record `needs_follow_up` and retest it).
 4. Use the `rea` skill (or other available static tools) to decompile the
    classes behind an interesting component; use this JSON to choose what to
    decompile instead of reading the whole APK.

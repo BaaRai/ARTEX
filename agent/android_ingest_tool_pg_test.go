@@ -555,7 +555,7 @@ func TestIngestAndroidSurfaceIPLiteralEndpointReceivesAPICellsPG(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
 	t.Cleanup(func() {
-		_, _ = d.Exec(`DELETE FROM assets WHERE ip='10.20.0.7' OR url='http://10.20.0.7:8080/v1/orders'`)
+		_, _ = d.Exec(`DELETE FROM assets WHERE ip='10.20.0.7' OR url IN ('http://10.20.0.7:8080/v1/orders','http://10.20.0.7:8080/v1/traffic')`)
 	})
 	as := d.Assets()
 	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.ipapi", "authorized APK package"); err != nil {
@@ -607,6 +607,32 @@ func TestIngestAndroidSurfaceIPLiteralEndpointReceivesAPICellsPG(t *testing.T) {
 		if !epRisks[want] {
 			t.Fatalf("IP-literal endpoint missing API risk %q: %+v", want, rep.TopUncovered)
 		}
+	}
+
+	// Direct insert_assets for a traffic-observed IP-literal endpoint without
+	// explicit service_ip must also populate assets.ip and seed API cells.
+	rawTraffic, _ := json.Marshal(map[string]any{
+		"assets": []map[string]any{
+			{"type": "endpoint", "url": "http://10.20.0.7:8080/v1/traffic", "method": "POST"},
+		},
+	})
+	trRes, err := tsx.insertAssets().Call(context.Background(), rawTraffic, nil)
+	if err != nil || trRes.IsError {
+		t.Fatalf("insert_assets traffic IP endpoint failed: err=%v res=%s", err, trRes.Flatten())
+	}
+	var trafficIP string
+	if err := d.QueryRow(`SELECT COALESCE(ip::text, '') FROM assets WHERE type='endpoint' AND url='http://10.20.0.7:8080/v1/traffic'`).Scan(&trafficIP); err != nil {
+		t.Fatal(err)
+	}
+	if trafficIP != "10.20.0.7" {
+		t.Fatalf("traffic IP-literal endpoint stored ip=%q, want 10.20.0.7", trafficIP)
+	}
+	var trafficCells int
+	if err := d.QueryRow(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1 AND surface='http://10.20.0.7:8080/v1/traffic'`, task.ID).Scan(&trafficCells); err != nil {
+		t.Fatal(err)
+	}
+	if trafficCells != 7 {
+		t.Fatalf("traffic IP-literal endpoint cells = %d, want 7", trafficCells)
 	}
 }
 
@@ -773,5 +799,33 @@ func TestIngestAndroidSurfaceReconcilesEndpointsOnPriorMatchingHashPG(t *testing
 	second, res := call()
 	if res.IsError || second["already_ingested"] != true || second["assets_written"] != 0.0 {
 		t.Fatalf("post-reconcile short-circuit = %s", res.Flatten())
+	}
+
+	// Adding a second backend domain later invalidates endpoints_hash and reconciles
+	// the newly eligible endpoint without duplicating the first one.
+	rootDomain2 := fmt.Sprintf("reconcile2-%d.test", task.ID)
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM assets WHERE root_domain=$1`, rootDomain2) })
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", rootDomain2, "second backend added later"); err != nil {
+		t.Fatal(err)
+	}
+	surf.URLs = append(surf.URLs, "https://api."+rootDomain2+"/v2/profile")
+	raw2, _ := json.Marshal(surf)
+	if err := os.WriteFile(filepath.Join(dir, "android_surface.json"), raw2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	third, res := call()
+	if res.IsError || third["already_ingested"] != false || third["endpoints_in_scope"] != 2.0 {
+		t.Fatalf("post-scope-addition reconcile = %s", res.Flatten())
+	}
+	var ep2Cells int
+	if err := d.QueryRow(`SELECT count(*) FROM coverage_frontier WHERE task_id=$1 AND surface=$2`, task.ID, "https://api."+rootDomain2+"/v2/profile").Scan(&ep2Cells); err != nil {
+		t.Fatal(err)
+	}
+	if ep2Cells != 7 {
+		t.Fatalf("newly authorized endpoint cells = %d, want 7", ep2Cells)
+	}
+	fourth, res := call()
+	if res.IsError || fourth["already_ingested"] != true || fourth["assets_written"] != 0.0 {
+		t.Fatalf("post-second-reconcile short-circuit = %s", res.Flatten())
 	}
 }

@@ -294,11 +294,42 @@ type androidSurfaceIngestMeta struct {
 	FrontierCandidates   int    `json:"frontier_candidates"`
 	EndpointsInScope     int    `json:"endpoints_in_scope,omitempty"`
 	EndpointsSynced      bool   `json:"endpoints_synced,omitempty"`
+	EndpointsHash        string `json:"endpoints_hash,omitempty"`
 	EndpointsTruncated   bool   `json:"endpoints_truncated,omitempty"`
 	EndpointsOversized   int    `json:"endpoints_oversized,omitempty"`
 	HostsInScope         int    `json:"hosts_in_scope"`
 	HostsThirdPartyIntel int    `json:"hosts_third_party_intel"`
 	HostsOutOfScopeIntel int    `json:"hosts_out_of_scope_intel"`
+}
+
+func androidEndpointAssetsHash(items []assetInputItem) string {
+	if len(items) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	for _, it := range items {
+		fmt.Fprintf(h, "%s\x00%s\x00%s\n", it.URL, it.Method, it.ServiceIP)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func androidTaskHasNetworkRiskClasses(profile string, classes []string) bool {
+	if profile != "android_apk" {
+		return len(classes) > 0
+	}
+	for _, ra := range classes {
+		switch strings.ToLower(strings.TrimSpace(ra)) {
+		case db.AndroidRiskExportedComponent, db.AndroidRiskDeeplink, db.AndroidRiskProviderAccess,
+			db.AndroidRiskInsecureConfig, db.AndroidRiskHardcodedSecret, db.AndroidRiskInsecureLogging,
+			db.AndroidRiskInsecureStorage, db.AndroidRiskWeakCrypto, db.AndroidRiskWebview, db.AndroidRiskNativeCode:
+			continue
+		case "":
+			continue
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func androidFrontierCellsHash(cells []db.AndroidFrontierCell) string {
@@ -320,7 +351,7 @@ func androidFrontierHashForFact(frontierSeeded, frontierCapped bool, hash string
 	return ""
 }
 
-func priorAndroidIngestBetter(candidate, current androidSurfaceIngestMeta, wantedHash string) bool {
+func priorAndroidIngestBetter(candidate, current androidSurfaceIngestMeta, wantedHash, wantedEndpointsHash string) bool {
 	candSeeded := candidate.FrontierSeeded != nil && *candidate.FrontierSeeded
 	curSeeded := current.FrontierSeeded != nil && *current.FrontierSeeded
 	candMatches := candSeeded && wantedHash != "" && candidate.FrontierHash == wantedHash
@@ -331,13 +362,20 @@ func priorAndroidIngestBetter(candidate, current androidSurfaceIngestMeta, wante
 	if candSeeded != curSeeded {
 		return candSeeded
 	}
+	if wantedEndpointsHash != "" {
+		candEP := candidate.EndpointsSynced && candidate.EndpointsHash == wantedEndpointsHash
+		curEP := current.EndpointsSynced && current.EndpointsHash == wantedEndpointsHash
+		if candEP != curEP {
+			return candEP
+		}
+	}
 	if candidate.EndpointsSynced != current.EndpointsSynced {
 		return candidate.EndpointsSynced
 	}
 	return candidate.FrontierCandidates > current.FrontierCandidates
 }
 
-func matchPriorAndroidSurfaceIngest(nodes []*db.Node, pkg, apkSHA, actor, wantedHash string) (androidSurfaceIngestMeta, bool) {
+func matchPriorAndroidSurfaceIngest(nodes []*db.Node, pkg, apkSHA, actor, wantedHash, wantedEndpointsHash string) (androidSurfaceIngestMeta, bool) {
 	var best androidSurfaceIngestMeta
 	found := false
 	for _, n := range nodes {
@@ -372,7 +410,7 @@ func matchPriorAndroidSurfaceIngest(nodes []*db.Node, pkg, apkSHA, actor, wanted
 		if metaActor != actor {
 			continue
 		}
-		if !found || priorAndroidIngestBetter(meta, best, wantedHash) {
+		if !found || priorAndroidIngestBetter(meta, best, wantedHash, wantedEndpointsHash) {
 			best = meta
 			found = true
 		}
@@ -380,13 +418,14 @@ func matchPriorAndroidSurfaceIngest(nodes []*db.Node, pkg, apkSHA, actor, wanted
 	return best, found
 }
 
-func shouldShortCircuitAndroidIngest(prior androidSurfaceIngestMeta, matched, coverageMode, declared bool, candidateCells int, candidateHash string, candidatesCapped, hasInScopeEndpoints bool) bool {
+func shouldShortCircuitAndroidIngest(prior androidSurfaceIngestMeta, matched, coverageMode, declared bool, candidateCells int, candidateHash string, candidatesCapped bool, endpointsHash string) bool {
 	if !matched {
 		return false
 	}
-	if hasInScopeEndpoints && !prior.EndpointsSynced {
-		// Older pre-endpoint ingest facts or runs that hit partial insert_assets
-		// errors must reconcile endpoint registration before short-circuiting.
+	if endpointsHash != "" && (!prior.EndpointsSynced || prior.EndpointsHash != endpointsHash) {
+		// Older pre-endpoint ingest facts, runs that hit partial insert/seed
+		// errors, or newly authorized backend scopes must reconcile endpoint
+		// registration before short-circuiting.
 		return false
 	}
 	if coverageMode && declared && candidateCells > 0 {
@@ -460,7 +499,7 @@ func collectAndroidEndpointAssets(urls []string, thirdPartyHosts map[string]bool
 	return items, total, oversized, nil
 }
 
-func (t *ToolSet) findPriorAndroidSurfaceIngest(pkg, apkSHA, actor, wantedHash string) (androidSurfaceIngestMeta, bool, error) {
+func (t *ToolSet) findPriorAndroidSurfaceIngest(pkg, apkSHA, actor, wantedHash, wantedEndpointsHash string) (androidSurfaceIngestMeta, bool, error) {
 	if t.ts == nil {
 		return androidSurfaceIngestMeta{}, false, nil
 	}
@@ -471,8 +510,8 @@ func (t *ToolSet) findPriorAndroidSurfaceIngest(pkg, apkSHA, actor, wantedHash s
 		if err != nil {
 			return androidSurfaceIngestMeta{}, false, err
 		}
-		if m, ok := matchPriorAndroidSurfaceIngest(nodes, pkg, apkSHA, actor, wantedHash); ok {
-			if !found || priorAndroidIngestBetter(m, best, wantedHash) {
+		if m, ok := matchPriorAndroidSurfaceIngest(nodes, pkg, apkSHA, actor, wantedHash, wantedEndpointsHash); ok {
+			if !found || priorAndroidIngestBetter(m, best, wantedHash, wantedEndpointsHash) {
 				best = m
 				found = true
 			}
@@ -585,11 +624,12 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	if err != nil {
 		return actool.Errorf("app scope check: " + err.Error()), nil
 	}
-	mode, _, _, err := t.as.TaskCoverageConfig(t.taskID)
+	mode, profile, configuredClasses, err := t.as.TaskCoverageConfig(t.taskID)
 	if err != nil {
 		return actool.Errorf("coverage config: " + err.Error()), nil
 	}
 	coverageMode := mode == db.TaskModeCoverage
+	hasNetworkRiskClasses := coverageMode && androidTaskHasNetworkRiskClasses(profile, configuredClasses)
 
 	thirdPartyHostMap := map[string]bool{}
 	for _, h := range surf.Hosts {
@@ -613,11 +653,12 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		return actool.Errorf("host scope check: " + err.Error()), nil
 	}
 	endpointsInScope := len(endpointAssets)
+	endpointsHash := androidEndpointAssetsHash(endpointAssets)
 	endpointsTruncated := endpointsTotal > endpointsInScope
 	endpointsOmitted := endpointsTruncated || endpointsOversized > 0
 
-	prior, matched, findErr := t.findPriorAndroidSurfaceIngest(pkg, apkSHA, actor, candidateHash)
-	if findErr == nil && shouldShortCircuitAndroidIngest(prior, matched, coverageMode, declared, len(candidateCells), candidateHash, candidateCellsCapped, endpointsInScope > 0) {
+	prior, matched, findErr := t.findPriorAndroidSurfaceIngest(pkg, apkSHA, actor, candidateHash, endpointsHash)
+	if findErr == nil && shouldShortCircuitAndroidIngest(prior, matched, coverageMode, declared, len(candidateCells), candidateHash, candidateCellsCapped, endpointsHash) {
 		out := map[string]any{
 			"package":                  pkg,
 			"app_asset_id":             prior.AppAssetID,
@@ -664,7 +705,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	priorFrontierSeeded := prior.FrontierSeeded != nil && *prior.FrontierSeeded
 	frontierNeedsReconcile := coverageMode && declared && len(candidateCells) > 0 && priorFrontierSeeded &&
 		(candidateCellsCapped || (candidateHash != "" && prior.FrontierHash != candidateHash) || (candidateHash == "" && prior.FrontierCandidates < len(candidateCells)))
-	endpointsNeedSync := endpointsInScope > 0 && !prior.EndpointsSynced
+	endpointsNeedSync := endpointsHash != "" && (!prior.EndpointsSynced || prior.EndpointsHash != endpointsHash)
 	if findErr == nil && matched && prior.AppAssetID > 0 && (frontierNeedsReconcile || endpointsNeedSync) &&
 		(!coverageMode || !declared || len(candidateCells) == 0 || priorFrontierSeeded) {
 		out := map[string]any{
@@ -721,6 +762,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		out["frontier_capped"] = frontierCapped
 
 		assetErrCount := 0
+		frontierSeedErr := ""
 		if endpointsNeedSync {
 			rawAssets, _ := json.Marshal(map[string]any{"assets": endpointAssets})
 			r, callErr := t.insertAssets().Call(ctx, rawAssets, nil)
@@ -732,10 +774,12 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 				Errors  []struct {
 					Error string `json:"error"`
 				} `json:"errors"`
+				FrontierSeedError string `json:"frontier_seed_error"`
 			}
 			_ = json.Unmarshal([]byte(r.Flatten()), &res)
 			out["assets_written"] = len(res.Results)
 			assetErrCount = len(res.Errors)
+			frontierSeedErr = res.FrontierSeedError
 			if assetErrCount > 0 {
 				var errs []string
 				for _, e := range res.Errors[:min(assetErrCount, scanNotableMax)] {
@@ -743,14 +787,17 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 				}
 				out["asset_errors"] = map[string]any{"count": assetErrCount, "first": errs}
 			}
+			if frontierSeedErr != "" {
+				out["frontier_seed_error"] = frontierSeedErr
+			}
 		}
-		if coverageMode && endpointsOmitted {
+		if hasNetworkRiskClasses && endpointsOmitted {
 			if err := t.as.MarkCoverageCandidatesOmitted(t.taskID); err != nil {
 				return actool.Errorf("mark coverage candidates omitted: " + err.Error()), nil
 			}
 		}
 
-		endpointsSynced := prior.EndpointsSynced || (endpointsNeedSync && assetErrCount == 0) || endpointsInScope == 0
+		endpointsSynced := (endpointsHash == "" && prior.EndpointsSynced) || (endpointsNeedSync && assetErrCount == 0 && frontierSeedErr == "") || (endpointsHash != "" && prior.EndpointsSynced && prior.EndpointsHash == endpointsHash)
 		factHash := prior.FrontierHash
 		if frontierNeedsReconcile {
 			factHash = androidFrontierHashForFact(frontierSeeded, frontierCapped, candidateHash)
@@ -766,6 +813,9 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 				"endpoints_synced":         endpointsSynced,
 				"hosts_third_party_intel":  prior.HostsThirdPartyIntel,
 				"hosts_out_of_scope_intel": prior.HostsOutOfScopeIntel,
+			}
+			if endpointsSynced && endpointsHash != "" {
+				reconcileDetail["endpoints_hash"] = endpointsHash
 			}
 			if factHash != "" {
 				reconcileDetail["frontier_hash"] = factHash
@@ -966,6 +1016,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	out["frontier_capped"] = frontierCapped
 
 	assetErrCount := 0
+	frontierSeedErr := ""
 	if len(assets) > 0 {
 		rawAssets, _ := json.Marshal(map[string]any{"assets": assets})
 		r, err := t.insertAssets().Call(ctx, rawAssets, nil)
@@ -977,10 +1028,12 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 			Errors  []struct {
 				Error string `json:"error"`
 			} `json:"errors"`
+			FrontierSeedError string `json:"frontier_seed_error"`
 		}
 		_ = json.Unmarshal([]byte(r.Flatten()), &res)
 		out["assets_written"] = len(res.Results)
 		assetErrCount = len(res.Errors)
+		frontierSeedErr = res.FrontierSeedError
 		if assetErrCount > 0 {
 			var errs []string
 			for _, e := range res.Errors[:min(assetErrCount, scanNotableMax)] {
@@ -988,13 +1041,16 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 			}
 			out["asset_errors"] = map[string]any{"count": assetErrCount, "first": errs}
 		}
+		if frontierSeedErr != "" {
+			out["frontier_seed_error"] = frontierSeedErr
+		}
 	}
-	if coverageMode && endpointsOmitted {
+	if hasNetworkRiskClasses && endpointsOmitted {
 		if err := t.as.MarkCoverageCandidatesOmitted(t.taskID); err != nil {
 			return actool.Errorf("mark coverage candidates omitted: " + err.Error()), nil
 		}
 	}
-	endpointsSynced := assetErrCount == 0
+	endpointsSynced := assetErrCount == 0 && frontierSeedErr == ""
 	factDetail := map[string]any{
 		"package": pkg, "apk_sha256": apkSHA, "actor": actor,
 		"app_asset_id": appAssetID, "frontier_seeded": frontierSeeded,
@@ -1004,6 +1060,9 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		"endpoints_synced":         endpointsSynced,
 		"hosts_third_party_intel":  thirdPartyHosts,
 		"hosts_out_of_scope_intel": outOfScopeHosts,
+	}
+	if endpointsSynced && endpointsHash != "" {
+		factDetail["endpoints_hash"] = endpointsHash
 	}
 	if endpointsTruncated {
 		factDetail["endpoints_truncated"] = true
