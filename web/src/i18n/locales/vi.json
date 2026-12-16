@@ -2987,5 +2987,11 @@
   "Asset {id}": "Tài sản {id}",
   "Score {score}": "Điểm {score}",
   "Hint written": "Đã ghi gợi ý",
-  "In shadow mode nothing acts on these.": "Ở chế độ chỉ quan sát, không có gì hành động dựa trên các tín hiệu này."
+  "In shadow mode nothing acts on these.": "Ở chế độ chỉ quan sát, không có gì hành động dựa trên các tín hiệu này.",
+  "Automated verification": "Xác minh tự động",
+  "Copy report": "Sao chép báo cáo",
+  "Table of contents": "Mục lục",
+  "Back to top": "Về đầu trang",
+  "Could not load the report.": "Không thể tải báo cáo.",
+  "Refresh failed. Showing the previous report.": "Không thể làm mới. Báo cáo trước đó vẫn đang được hiển thị."
 }
