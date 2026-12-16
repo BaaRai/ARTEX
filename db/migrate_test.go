@@ -520,3 +520,70 @@ func TestLessonWithdrawnMigrationKeepsExistingEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrate0040ConversationTurbo(t *testing.T) {
+	dsn := scratchDSN(t, "conv_turbo_0040")
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("initial Open: %v", err)
+	}
+	// Roll back to pre-0040 state: drop conversations.turbo, restore old
+	// task_scope_source_check, remove version 40 from schema_migrations, and
+	// seed a pre-existing conversation row.
+	for _, q := range []string{
+		`ALTER TABLE conversations DROP COLUMN turbo`,
+		`ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_source_check`,
+		`ALTER TABLE task_scope ADD CONSTRAINT task_scope_source_check CHECK (source IN ('auto','agent','manual'))`,
+		`DELETE FROM schema_migrations WHERE version >= 40`,
+		`INSERT INTO conversations(agent_key, title) VALUES ('auto', 'legacy pre-0040 chat')`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	d.Close()
+
+	// Re-open runs 0040_conversation_turbo.sql on the pre-0040 database.
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatalf("Open upgrading 0039->0040: %v", err)
+	}
+	var legacyTurbo bool
+	if err := d.QueryRow(`SELECT turbo FROM conversations WHERE title='legacy pre-0040 chat'`).Scan(&legacyTurbo); err != nil {
+		t.Fatalf("read legacy conversation turbo: %v", err)
+	}
+	if !legacyTurbo {
+		t.Fatal("legacy conversation did not receive turbo=true default after 0040 migration")
+	}
+	// Verify task_scope now accepts source='turbo'.
+	task, err := d.CreateTaskWithOptions("mig40", "goal", TaskCreateOptions{Turbo: true})
+	if err != nil {
+		t.Fatalf("create task after 0040: %v", err)
+	}
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, domain, source, approved_by_operator) VALUES ($1, 'subdomain', 'mig40.example.com', 'turbo', true)`, task.ID); err != nil {
+		t.Fatalf("insert source='turbo' after 0040: %v", err)
+	}
+	before := readApplied(t, d)
+	has40 := false
+	for _, m := range before {
+		if m.version == 40 && m.name == "0040_conversation_turbo.sql" {
+			has40 = true
+			break
+		}
+	}
+	if !has40 {
+		t.Fatalf("applied migrations missing 0040_conversation_turbo.sql: %+v", before)
+	}
+	d.Close()
+
+	// Second Open must be idempotent.
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatalf("second Open after 0040: %v", err)
+	}
+	defer d.Close()
+	after := readApplied(t, d)
+	if len(after) != len(before) {
+		t.Fatalf("second Open changed schema_migrations count: %d vs %d", len(after), len(before))
+	}
+}

@@ -344,6 +344,11 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	if err := insertTaskInterceptRules(tx, t.ID, opts.InterceptRules); err != nil {
 		return nil, err
 	}
+	if t.Turbo {
+		if err := promoteTaskScopeForTurboTx(tx, t.ID); err != nil {
+			return nil, err
+		}
+	}
 	if len(opts.LLMProfileIDs) == 0 {
 		t.LLMFailoverState = "default"
 	} else {
@@ -645,6 +650,11 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 	}
 	if turboBefore != task.Turbo {
 		if err := recordTurboChange(d, tx, task.ExplorationID, id, turboBefore, task.Turbo, patch.ChangedBy, patch.ClientIP); err != nil {
+			return nil, err
+		}
+	}
+	if patch.Turbo != nil && *patch.Turbo {
+		if err := promoteTaskScopeForTurboTx(tx, id); err != nil {
 			return nil, err
 		}
 	}
