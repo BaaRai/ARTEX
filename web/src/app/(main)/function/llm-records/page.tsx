@@ -315,6 +315,7 @@ export default function LLMRecordsPage() {
     }
     return (
       <pre
+        dir={text.length > 0 ? "ltr" : undefined}
         className={cn(
           "p-3 font-mono text-xs break-all whitespace-pre-wrap",
           highlightError && "text-red-600 dark:text-red-400",
