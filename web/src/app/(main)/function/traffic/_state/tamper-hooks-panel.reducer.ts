@@ -26,6 +26,8 @@ export interface EditorState {
   respHeaders: string;
   respBodyRegex: string;
   source: string;
+  /** Phase, matchers or source were changed since the dialog opened. */
+  definitionEdited?: boolean;
 }
 
 export interface DryRunTarget {
@@ -144,9 +146,8 @@ const HOOK_DEFINITION = [
 
 /** What a hook does and which traffic it matches stay together: one edited field keeps the whole definition. */
 function rebaseEditor(draft: EditorState, base: EditorState, next: EditorState): EditorState {
-  const edited = HOOK_DEFINITION.some((key) => draft[key] !== base[key]);
   const definition = Object.fromEntries(HOOK_DEFINITION.map((key) => [key, draft[key]]));
-  return { ...rebaseDraft(draft, base, next), ...(edited && definition) };
+  return { ...rebaseDraft(draft, base, next), ...(draft.definitionEdited && definition) };
 }
 
 export function tamperHooksPanelReducer(
@@ -158,7 +159,14 @@ export function tamperHooksPanelReducer(
       return { ...state, editor: action.form };
     case "editorFieldsChanged":
       if (!state.editor) return state;
-      return { ...state, editor: { ...state.editor, ...action.patch } };
+      return {
+        ...state,
+        editor: {
+          ...state.editor,
+          ...action.patch,
+          definitionEdited: state.editor.definitionEdited || HOOK_DEFINITION.some((key) => key in action.patch),
+        },
+      };
     case "editorRebased":
       if (!state.editor) return state;
       return setSlice(state, "editor", rebaseEditor(state.editor, action.base, action.next));
