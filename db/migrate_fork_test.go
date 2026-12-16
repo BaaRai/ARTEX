@@ -1,6 +1,7 @@
 package db
 
 import (
+	"io/fs"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -93,16 +94,32 @@ func TestForkMigrationsApplyOnFreshDatabase(t *testing.T) {
 
 // A database that applied the fork's migrations inside upstream's number space
 // (0030, 0031) is adopted: the rows move to the fork track with their checksum
-// and applied_at, the migrations are not run again, and the pending fork
-// migrations after them are applied.
+// and applied_at, the migrations are not run again, the pending fork
+// migrations after them are applied, and upstream's own 0030 and 0031 run.
 func TestForkMigrationsAdoptLegacyRows(t *testing.T) {
 	dsn := scratchDSN(t, "forklegacy")
 	ms, err := loadMigrations(forkMigrationsFS())
 	if err != nil {
 		t.Fatal(err)
 	}
-	// State of the old binary: upstream's migrations plus the two legacy rows.
-	d, err := openWithTracks(dsn, migrationsFS(), fstest.MapFS{})
+	upstream, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// State of the old binary: upstream's migrations below the legacy numbers
+	// plus the two legacy rows.
+	firstLegacy := legacyForkMigrations[0].oldVersion
+	oldUpstream := fstest.MapFS{}
+	for _, m := range upstream {
+		if m.version < firstLegacy {
+			content, err := fs.ReadFile(migrationsFS(), m.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldUpstream[m.name] = &fstest.MapFile{Data: content}
+		}
+	}
+	d, err := openWithTracks(dsn, oldUpstream, fstest.MapFS{})
 	if err != nil {
 		t.Fatalf("Open without the fork track: %v", err)
 	}
@@ -116,7 +133,6 @@ func TestForkMigrationsAdoptLegacyRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	upstreamBefore := len(readApplied(t, d)) - len(legacyForkMigrations)
 	d.Close()
 
 	for pass := 1; pass <= 2; pass++ {
@@ -124,8 +140,14 @@ func TestForkMigrationsAdoptLegacyRows(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pass %d: Open after the move: %v", pass, err)
 		}
-		if got := readApplied(t, d); len(got) != upstreamBefore {
-			t.Fatalf("pass %d: schema_migrations has %d rows, want %d (the legacy rows must be gone)", pass, len(got), upstreamBefore)
+		applied := readApplied(t, d)
+		if len(applied) != len(upstream) {
+			t.Fatalf("pass %d: schema_migrations has %d rows, want %d (upstream's track only)", pass, len(applied), len(upstream))
+		}
+		for i, m := range upstream {
+			if applied[i].version != m.version || applied[i].name != m.name {
+				t.Errorf("pass %d: schema_migrations row %d = %+v, want %s", pass, i, applied[i], m.name)
+			}
 		}
 		got := readForkApplied(t, d)
 		if len(got) != len(ms) {

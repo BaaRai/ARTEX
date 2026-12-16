@@ -1,12 +1,6 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
-import { setSlice } from "@/lib/reducers/slice";
-import type { LLMModelInfo, LLMProfile, LLMRetryOverride } from "@/lib/types";
+import type { LLMModelInfo, LLMModelLimits, LLMProfile, LLMRetryOverride } from "@/lib/types";
+
+import { type ModelPreset, modelLimitsFor } from "./model-catalog";
 
 export function profileAffinityModes(
   profile?: Partial<LLMProfile> | null,
@@ -37,6 +31,10 @@ export type ProfileForm = {
   rpm: string;
   /** Context window (K tokens); 0 = default 200K. */
   cw: string;
+  /** Existing or manually edited context values always win until explicitly changed. */
+  contextMode: "manual" | "detect" | "catalog";
+  limits?: LLMModelLimits;
+  catalogFormat?: ModelPreset["format"];
   /** EUR per 1M tokens; "0" = unset. */
   prices: { input: string; output: string; cacheRead: string; cacheWrite: string };
   thinkingType: string;
@@ -50,6 +48,8 @@ export type ProfileForm = {
   maxTokens: string;
   /** Which field name carries the cap; the "none" sentinel = max_tokens. */
   maxTokensField: string;
+  /** Additional top-level OpenAI Responses arguments as a JSON object. */
+  extraBody: string;
   sessionHeaderMode: NonNullable<LLMProfile["session_header_mode"]>;
   sessionRecoveryMode: NonNullable<LLMProfile["session_recovery_mode"]>;
   promptCacheKeyMode: NonNullable<LLMProfile["prompt_cache_key_mode"]>;
@@ -65,6 +65,7 @@ export type ProfileForm = {
 
 export type ModelPicker = {
   items: string[];
+  limits?: Record<string, LLMModelLimits>;
   open: boolean;
   /** Filter text for the loaded list; reset on open/close. */
   query: string;
@@ -72,17 +73,13 @@ export type ModelPicker = {
   error: string;
 };
 
-type ProfileSheetRequest = "test" | "save" | "models";
-
 export type ProfileSheetState = {
   form: ProfileForm;
   keyHint: string;
   models: ModelPicker;
-  requests: Requests<ProfileSheetRequest>;
 };
 
 export type ProfileSheetAction =
-  | RequestAction<ProfileSheetRequest>
   | { type: "opened"; form: ProfileForm; keyHint: string }
   | {
       type: "formFieldChanged";
@@ -94,8 +91,16 @@ export type ProfileSheetAction =
   /** Ticking "clear saved headers" empties the typed headers. */
   | { type: "clearCustomHeadersChanged"; clear: boolean }
   | { type: "modelsLoadStarted" }
-  | { type: "modelsLoaded"; models: string[]; info?: LLMModelInfo[]; open?: boolean }
+  | {
+      type: "modelsLoaded";
+      models: string[];
+      info?: LLMModelInfo[];
+      limits?: Record<string, LLMModelLimits>;
+      silent?: boolean;
+    }
   | { type: "modelsLoadFailed"; error: string }
+  | { type: "catalogPicked"; preset: ModelPreset; isNew: boolean }
+  | { type: "useSuggestedContext" }
   | { type: "modelsOpenChanged"; open: boolean }
   | { type: "modelQueryChanged"; query: string }
   | { type: "modelPicked"; model: string };
@@ -103,19 +108,30 @@ export type ProfileSheetAction =
 const CLOSED_PICKER: ModelPicker = { items: [], open: false, query: "", info: {}, error: "" };
 
 export function createProfileSheetState(form: ProfileForm, keyHint: string): ProfileSheetState {
-  return { form, keyHint, models: CLOSED_PICKER, requests: createRequests(["test", "save", "models"]) };
+  return { form, keyHint, models: CLOSED_PICKER };
 }
 
 export function profileSheetReducer(state: ProfileSheetState, action: ProfileSheetAction): ProfileSheetState {
-  if (isRequestAction<ProfileSheetRequest>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
     case "opened":
-      // Busy flags are left alone: they belong to requests that may still be in flight.
       return { ...state, form: action.form, keyHint: action.keyHint, models: CLOSED_PICKER };
-    case "formFieldChanged":
-      return { ...state, form: { ...state.form, ...action.patch } };
+    case "formFieldChanged": {
+      const { patch } = action;
+      const form = { ...state.form, ...patch };
+      if (patch.cw !== undefined) form.contextMode = "manual";
+      if (form.model !== state.form.model) form.catalogFormat = undefined;
+      if (form.contextMode === "catalog" && (form.model !== state.form.model || form.format !== state.form.format)) {
+        form.contextMode = "detect";
+      }
+      const routeChanged =
+        form.format !== state.form.format ||
+        form.baseUrl !== state.form.baseUrl ||
+        form.proxy !== state.form.proxy ||
+        form.apiKey !== state.form.apiKey;
+      const models = routeChanged ? CLOSED_PICKER : state.models;
+      if (routeChanged || form.model !== state.form.model) form.limits = modelLimitsFor(models.limits, form.model);
+      return { ...state, form, models };
+    }
     case "customHeadersChanged":
       return { ...state, form: { ...state.form, customHeaders: action.customHeaders, clearCustomHeaders: false } };
     case "clearCustomHeadersChanged": {
@@ -123,19 +139,24 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
       return { ...state, form: { ...state.form, clearCustomHeaders: action.clear, customHeaders } };
     }
     case "tokenChanged":
+      // Unlike formFieldChanged, a typed token keeps the loaded model list.
       return { ...state, form: { ...state.form, apiKey: action.apiKey } };
     case "modelsLoadStarted":
-      return {
-        ...state,
-        models: { ...state.models, items: [], query: "", info: {}, error: "" },
-        requests: requestReducer<ProfileSheetRequest>(state.requests, { type: "request/started", key: "models" }),
-      };
+      return { ...state, models: { ...CLOSED_PICKER, open: state.models.open } };
     case "modelsLoaded": {
       const info: Record<string, LLMModelInfo> = {};
       for (const m of action.info ?? []) if (m?.value) info[m.value] = m;
       return {
         ...state,
-        models: { ...state.models, items: action.models, info, error: "", open: action.open ?? true },
+        form: { ...state.form, limits: modelLimitsFor(action.limits, state.form.model) },
+        models: {
+          items: action.models,
+          ...(action.limits && { limits: action.limits }),
+          query: state.models.query,
+          open: !action.silent,
+          info,
+          error: "",
+        },
       };
     }
     case "modelsLoadFailed":
@@ -147,7 +168,45 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
       };
     case "modelQueryChanged":
       return { ...state, models: { ...state.models, query: action.query } };
-    case "modelPicked":
-      return { ...state, form: { ...state.form, model: action.model }, models: { ...state.models, open: false } };
+    case "useSuggestedContext":
+      return { ...state, form: { ...state.form, contextMode: "catalog", cw: "0" } };
+    case "catalogPicked": {
+      const { form } = state;
+      const { id, format } = action.preset;
+      // Never reroute a configured endpoint or a credential when choosing a model.
+      const separateDeployment = form.format === "ollama" || form.format === "bedrock-gateway";
+      const setFormat =
+        action.isNew && !form.baseUrl.trim() && !form.apiKey && !form.customHeaders && !separateDeployment;
+      const compatible = format === "compatible";
+      const defaultMode = separateDeployment ? "detect" : "catalog";
+      const models = setFormat ? CLOSED_PICKER : state.models;
+      return {
+        ...state,
+        form: {
+          ...form,
+          model: id,
+          catalogFormat: format,
+          ...(setFormat && { format: compatible ? "openai" : format, compatPreset: compatible }),
+          contextMode: form.contextMode === "manual" ? "manual" : defaultMode,
+          limits: modelLimitsFor(models.limits, id),
+        },
+        models,
+      };
+    }
+    case "modelPicked": {
+      const changed = state.form.model !== action.model;
+      const contextMode = changed && state.form.contextMode === "catalog" ? "detect" : state.form.contextMode;
+      return {
+        ...state,
+        form: {
+          ...state.form,
+          model: action.model,
+          contextMode,
+          catalogFormat: changed ? undefined : state.form.catalogFormat,
+          limits: modelLimitsFor(state.models.limits, action.model),
+        },
+        models: { ...state.models, open: false },
+      };
+    }
   }
 }

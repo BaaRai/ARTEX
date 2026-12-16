@@ -383,6 +383,15 @@ func TestClassifyHTTPActionCommandFlags(t *testing.T) {
 		{`curl --data-ascii a=1 https://target.lab.local/api`, true},
 		{`wget --post-data 'a=1' https://target.lab.local/api`, true},
 		{`wget --method=DELETE https://target.lab.local/api/1`, true},
+		// -X at the end of a short-option cluster: curl parses -sSX POST as
+		// -s -S -X POST, so these are mutating requests.
+		{`curl -sSX POST https://target.lab.local/api/promote`, true},
+		{`curl -4X PUT https://target.lab.local/api/config`, true},
+		{`curl -sSXPATCH https://target.lab.local/api/state`, true},
+		{`curl -fsSLX DELETE https://target.lab.local/api/1`, true},
+		// -o takes a value, so in -oX the X is the output file name, not a
+		// method flag; the no-argument short-option class keeps this read-only.
+		{`curl -oX POST https://target.lab.local/`, false},
 	}
 	for _, c := range cases {
 		input, _ := json.Marshal(map[string]string{"command": c.command})
@@ -462,5 +471,313 @@ func TestStatefulGuardRefusesAttachedValueUploadWithoutBaseline(t *testing.T) {
 	RecordStatefulReadOnly(ctx, "Bash", input, "", "")
 	if g.HasBaseline("task-1", "target.lab.local") {
 		t.Fatal("a mutating upload was recorded as the read-only baseline")
+	}
+}
+
+// A mutating -X verb inside a short-option cluster (curl -sSX POST) is refused
+// for a missing baseline instead of being recorded as the read-only baseline
+// for the host, the same double fail-open the attached-body-flag case guards.
+func TestStatefulGuardRefusesClusteredMethodFlagWithoutBaseline(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+	input := json.RawMessage(`{"command":"curl -sSX POST https://target.lab.local/api/promote"}`)
+	if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil {
+		t.Fatal("a clustered -sSX POST was allowed with no baseline")
+	}
+	RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+	if g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("a clustered mutation was recorded as the read-only baseline")
+	}
+}
+
+// A multi-host mutating command blocked on a later host must not leak leases
+// for earlier free hosts, while preserving any lease the caller already held.
+func TestCheckStatefulToolMultiHostLeaseAcquisitionIsAtomic(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	g.RecordBaseline("task-1", "a.lab.local")
+	g.RecordBaseline("task-1", "b.lab.local")
+	g.RecordBaseline("task-1", "c.lab.local")
+	if ok, _ := g.AcquireMutationLease("task-1", "b.lab.local", 10); !ok {
+		t.Fatal("setup lease on b.lab.local failed")
+	}
+	if ok, _ := g.AcquireMutationLease("task-1", "c.lab.local", 20); !ok {
+		t.Fatal("setup lease on c.lab.local failed")
+	}
+
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 20)
+	input := json.RawMessage(`{"command":"curl -X POST https://a.lab.local/api && curl -X POST https://c.lab.local/api && curl -X POST https://b.lab.local/api"}`)
+	err := CheckStatefulTool(ctx, "Bash", input, "", "")
+	if err == nil || !strings.Contains(err.Error(), "b.lab.local") || !strings.Contains(err.Error(), "intent #10") {
+		t.Fatalf("expected conflict on b.lab.local held by #10, got %v", err)
+	}
+	if sts := g.LeaseStatuses("task-1", "a.lab.local"); len(sts) != 0 {
+		t.Fatalf("blocked multi-host call leaked lease on a.lab.local: %+v", sts)
+	}
+	if sts := g.LeaseStatuses("task-1", "c.lab.local"); len(sts) != 1 || sts[0].HolderIntentID != 20 {
+		t.Fatalf("existing lease on c.lab.local must stay held by #20, got %+v", sts)
+	}
+}
+
+// Canceling WaitForMutationLease must not acquire the lease even if the host is
+// already free or becomes free as the context cancels.
+func TestWaitForMutationLeaseCancelledDoesNotAcquire(t *testing.T) {
+	t.Run("already_cancelled_free_host", func(t *testing.T) {
+		g := NewStatefulTargetGuard()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		res := g.WaitForMutationLease(ctx, "task-1", "api.lab.local", 2, time.Second, 5*time.Millisecond)
+		if res.Acquired {
+			t.Fatalf("cancelled wait acquired lease: %+v", res)
+		}
+		if sts := g.LeaseStatuses("task-1", "api.lab.local"); len(sts) != 0 {
+			t.Fatalf("cancelled wait left lease behind: %+v", sts)
+		}
+	})
+
+	t.Run("cancelled_after_holder_releases", func(t *testing.T) {
+		g := NewStatefulTargetGuard()
+		if ok, _ := g.AcquireMutationLease("task-1", "api.lab.local", 1); !ok {
+			t.Fatal("setup lease failed")
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(15 * time.Millisecond)
+			g.ReleaseIntent("task-1", 1)
+			cancel()
+		}()
+		// Long poll interval guarantees the select wakes on ctx.Done() after the
+		// holder has released the lease.
+		res := g.WaitForMutationLease(ctx, "task-1", "api.lab.local", 2, 2*time.Second, time.Second)
+		if res.Acquired {
+			t.Fatalf("cancelled wait acquired lease on ctx.Done(): %+v", res)
+		}
+		if sts := g.LeaseStatuses("task-1", "api.lab.local"); len(sts) != 0 {
+			t.Fatalf("cancelled wait left lease behind after release: %+v", sts)
+		}
+	})
+
+	t.Run("cancelled_while_waiting_on_mutex", func(t *testing.T) {
+		g := NewStatefulTargetGuard()
+		ctx, cancel := context.WithCancel(context.Background())
+
+		g.mu.Lock()
+		done := make(chan WaitLeaseResult, 1)
+		go func() {
+			done <- g.WaitForMutationLease(ctx, "task-1", "api.lab.local", 12, time.Second, 5*time.Millisecond)
+		}()
+		// Allow WaitForMutationLease to pass the initial ctx.Err() check and block on g.mu.Lock().
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+		g.mu.Unlock()
+
+		res := <-done
+		if res.Acquired {
+			t.Fatalf("cancelled wait acquired lease under mutex contention: %+v", res)
+		}
+		if sts := g.LeaseStatuses("task-1", "api.lab.local"); len(sts) != 0 {
+			t.Fatalf("cancelled wait left lease behind under mutex contention: %+v", sts)
+		}
+	})
+}
+
+func TestClassifyHTTPActionADBCommandsAndCompoundMutations(t *testing.T) {
+	cases := []struct {
+		name      string
+		tool      string
+		command   string
+		rendered  string
+		wantMut   bool
+		wantHosts []string
+	}{
+		{
+			name:    "adb_am_start_https_deeplink",
+			tool:    "Bash",
+			command: `adb shell am start -a android.intent.action.VIEW -d "https://example.com/path?a=1&b=2"`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_serial_am_start_custom_scheme_with_http_query",
+			tool:    "Bash",
+			command: `adb -s emulator-5554 shell am start -d "oversecured://ovaa/webview?url=http://example.com/"`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_usb_flag_am_start",
+			tool:    "Bash",
+			command: `adb -d shell am start -n oversecured.ovaa/.activities.WebViewActivity -d https://example.com/`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_quoted_shell_am_start",
+			tool:    "Bash",
+			command: `adb shell "am start -a android.intent.action.VIEW -d 'https://example.com/deep'"`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_am_broadcast",
+			tool:    "Bash",
+			command: `adb shell am broadcast -a com.example.ACTION -d https://example.com/notify`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_am_startservice",
+			tool:    "Bash",
+			command: `adb shell am startservice -d https://example.com/svc`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_am_start_foreground_service",
+			tool:    "Bash",
+			command: `adb shell am start-foreground-service -d https://example.com/fsvc`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_content_query",
+			tool:    "Bash",
+			command: `adb shell content query --uri content://oversecured.ovaa.provider/items`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_content_insert_with_url",
+			tool:    "Bash",
+			command: `adb shell content insert --uri content://oversecured.ovaa.provider/items --bind url:s:https://example.com/x`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_content_update_delete",
+			tool:    "Bash",
+			command: `adb shell content update --uri content://oversecured.ovaa.provider/items --bind url:s:https://example.com/x && adb shell content delete --uri content://oversecured.ovaa.provider/items --where "url='https://example.com/x'"`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_logcat_dump_piped_grep",
+			tool:    "Bash",
+			command: `adb logcat -d | grep https://example.com`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_wrapped_env_timeout",
+			tool:    "Bash",
+			command: `env ANDROID_SERIAL=emulator-5554 timeout 15 adb shell am start -d https://example.com/x`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_in_cmdsubst_assignment",
+			tool:    "Bash",
+			command: `OUT=$(adb shell am start -d "https://example.com/foo")`,
+			wantMut: false,
+		},
+		{
+			name:    "direct_am_start_in_shell_send",
+			tool:    "shell_send",
+			command: `am start -a android.intent.action.VIEW -d https://example.com/direct`,
+			wantMut: false,
+		},
+		{
+			name:     "rendered_text_adb_am_start",
+			tool:     "custom_shell",
+			rendered: `adb shell am start -a android.intent.action.VIEW -d https://example.com/foo`,
+			wantMut:  false,
+		},
+		{
+			name:      "compound_adb_and_curl_body",
+			tool:      "Bash",
+			command:   `adb shell am start -d https://example.com/open && curl -d x https://example.com/api`,
+			wantMut:   true,
+			wantHosts: []string{"example.com"},
+		},
+		{
+			name:      "compound_adb_and_curl_post_different_host",
+			tool:      "Bash",
+			command:   `adb -s emulator-5554 shell am start -d https://deeplink.example.com/x && curl -X POST https://api.example.com/items`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+		{
+			name:      "adb_with_nested_curl_cmdsubst",
+			tool:      "Bash",
+			command:   `adb shell am start -d "https://deeplink.example.com/$(curl -d x https://api.example.com/v1)"`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+		{
+			name:      "adb_shell_running_curl_post",
+			tool:      "Bash",
+			command:   `adb shell "curl -X POST https://example.com/api -d a=1"`,
+			wantMut:   true,
+			wantHosts: []string{"example.com"},
+		},
+		{
+			name:      "httpie_post_mutation",
+			tool:      "Bash",
+			command:   `http POST https://api.example.com/items name=test`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+		{
+			name:      "python_requests_post_mutation",
+			tool:      "Bash",
+			command:   `python3 -c 'import requests; requests.post("https://api.example.com/items", json={"a":1})'`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+		{
+			name:      "wget_post_data_mutation",
+			tool:      "Bash",
+			command:   `wget --post-data 'a=1' https://api.example.com/items`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var input json.RawMessage
+			if tc.command != "" {
+				if tc.tool == "shell_send" {
+					input, _ = json.Marshal(map[string]string{"text": tc.command})
+				} else {
+					input, _ = json.Marshal(map[string]string{"command": tc.command})
+				}
+			}
+			hosts, mut := ClassifyHTTPAction(tc.tool, input, tc.rendered, "")
+			if mut != tc.wantMut {
+				t.Fatalf("ClassifyHTTPAction(%q): mutating = %v, want %v (hosts=%v)", tc.command+tc.rendered, mut, tc.wantMut, hosts)
+			}
+			if len(tc.wantHosts) > 0 {
+				if len(hosts) != len(tc.wantHosts) {
+					t.Fatalf("ClassifyHTTPAction(%q): hosts = %v, want %v", tc.command+tc.rendered, hosts, tc.wantHosts)
+				}
+				for i, wh := range tc.wantHosts {
+					if hosts[i] != wh {
+						t.Fatalf("ClassifyHTTPAction(%q): hosts[%d] = %q, want %q (all=%v)", tc.command+tc.rendered, i, hosts[i], wh, hosts)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestStatefulGuardAllowsADBDeeplinkWithoutPoisoningBaseline(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+
+	adbInput, _ := json.Marshal(map[string]string{
+		"command": `adb -s emulator-5554 shell am start -a android.intent.action.VIEW -d "https://target.lab.local/open?x=1"`,
+	})
+	if err := CheckStatefulTool(ctx, "Bash", adbInput, "", ""); err != nil {
+		t.Fatalf("adb deeplink unexpectedly refused: %v", err)
+	}
+	RecordStatefulReadOnly(ctx, "Bash", adbInput, "", "")
+	if g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("adb deeplink must not record an HTTP read-only baseline for target.lab.local")
+	}
+
+	// A subsequent HTTP mutation to target.lab.local still requires a real GET baseline.
+	curlInput, _ := json.Marshal(map[string]string{
+		"command": `curl -d "x=1" https://target.lab.local/api`,
+	})
+	if err := CheckStatefulTool(ctx, "Bash", curlInput, "", ""); err == nil {
+		t.Fatal("curl mutation after adb deeplink must still require a read-only HTTP baseline")
 	}
 }

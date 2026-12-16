@@ -68,6 +68,9 @@ spec:
         # self-test refuses to start otherwise (#620). Owner is root, so chown
         # needs CAP_CHOWN and chmod nothing more. The skills from the image are
         # copied to a writable volume, root-owned as the self-test requires.
+        # That volume keeps what the panel wrote when the pod restarts: cp
+        # replaces a link there instead of writing through it, and chown -h
+        # changes links, not what they point to.
         - name: volume-permissions
           image: {{ include "artex.image" (list . .Values.images.artex) | quote }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
@@ -76,12 +79,12 @@ spec:
             - -c
             - |
               set -eu
-              chown 0:0 /app/data /app/keys
+              chown -h 0:0 /app/data /app/keys
               chmod 0755 /app/data
               chmod 0700 /app/keys
               chmod 1777 /tmp
-              cp -Rp /app/skills/. /skills/
-              chown -R 0:0 /skills
+              cp -Rp --remove-destination /app/skills/. /skills/
+              chown -hR 0:0 /skills
               chmod 0755 /skills
           securityContext:
             runAsUser: 0

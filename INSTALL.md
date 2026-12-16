@@ -8,7 +8,7 @@ ARTEX is self-hosted. The primary deployment method is Docker Compose, which bui
 | --- | --- | --- |
 | **Docker Compose (Manual)** | Docker Engine 24+ or Docker Desktop, Compose v2, Buildx | Linux, Windows, and macOS deployments with full control over overlays |
 | **Interactive Script (`./install.sh`)** | Native Linux with Docker + Compose v2 | Quick guided setup on a Linux host |
-| **Source Build** | Go 1.26+, Node.js 22+, PostgreSQL 16 (the sidecar's `npm ci` installs the Claude Code binary for `claude-oauth`) | Development or environments where the control panel runs outside Docker |
+| **Source Build** | Go 1.26+, Node.js 22+, PostgreSQL 16, Linux started as root (the sidecar's `npm ci` installs the Claude Code binary for `claude-oauth`) | Development or environments where the control panel runs outside Docker |
 
 ---
 
@@ -126,7 +126,7 @@ Running the `artex` binary directly on the host requires **Go 1.26+**, **Node.js
    CGO_ENABLED=0 go build -tags embedui -trimpath -o artex ./cmd/artex
    ```
 
-3. **Configure and run**: copy `config.example.json` to `config.json` (or set `ARTEX_PG_DSN`), then start `./artex`. A standalone binary defaults to `ARTEX_SANDBOX=required` and refuses to run tasks unless it can reach an `artex-runner` (`ARTEX_RUNNER_URL`, `ARTEX_RUNNER_TOKEN`); `ARTEX_SANDBOX=off` runs without a sandbox in degraded mode.
+3. **Configure and run**: copy `config.example.json` to `config.json` (or set `ARTEX_PG_DSN`), then start `./artex` as root (for example `sudo ./start.sh`): agent processes run as an unprivileged executor (uid 10001), and startup stops when that isolation cannot be checked. A standalone binary defaults to `ARTEX_SANDBOX=required` and refuses to run tasks unless it can reach an `artex-runner` (`ARTEX_RUNNER_URL`, `ARTEX_RUNNER_TOKEN`); `ARTEX_SANDBOX=off` runs without a sandbox in degraded mode.
 
    For config.json details, degraded mode, systemd service units and production host configuration, see [docs/local-systemd-deployment.md](docs/local-systemd-deployment.md).
 
@@ -225,6 +225,13 @@ Install the Buildx plugin for your platform:
 - Debian / Ubuntu: `sudo apt-get install docker-buildx-plugin`
 - Fedora: `sudo dnf install docker-buildx-plugin`
 - macOS (Colima / Homebrew): `brew install docker-buildx`
+
+### A local build stops with `agent isolation self-test failed`
+
+A binary started outside Docker (`./install.sh` option 2, `./start.sh`, `./artex`) runs agent processes as an unprivileged executor (uid 10001), and startup is fail-closed when that isolation cannot be checked:
+
+- `the server is not root` or `the privilege drop is off`: start ARTEX as root, for example `sudo ./start.sh`.
+- `the probe did not run through the Bash shim: exit status 126 ... Permission denied`: the key directory is the directory of the `artex` binary, which the server makes 0700, so the executor cannot run the binary. Current builds default to `keys/` next to the binary. With an older build, start it with `ARTEX_JWT_KEY_DIR="$PWD/keys"`, after moving any existing `jwt.key` and `secret.key` into `keys/` (without `secret.key` the stored secrets cannot be decrypted), and `chmod 755` the binary's directory once.
 
 ### `fork/exec /usr/bin/bash: no such file or directory`
 

@@ -508,3 +508,47 @@ func TestBedrockGatewayRejectsUnsafeConfig(t *testing.T) {
 		t.Fatal("accepted control characters")
 	}
 }
+
+// OpenAI-style streams send usage in a last chunk with no choices, after the
+// finish_reason chunk. That usage must reach the converted message_delta.
+func TestBedrockGatewayChatChunkStreamTrailingUsage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+		enc := eventstream.NewEncoder()
+		for _, payload := range []string{
+			`{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":null}]}`,
+			`{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			`{"object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":1234,"completion_tokens":56}}`,
+		} {
+			if err := enc.Encode(w, eventstream.Message{Headers: eventstream.Headers{{Name: ":message-type", Value: eventstream.StringValue("event")}, {Name: ":event-type", Value: eventstream.StringValue("chunk")}}, Payload: []byte(payload)}); err != nil {
+				t.Error(err)
+			}
+		}
+	}))
+	defer server.Close()
+	cfg := ConfigFrom("bedrock-gateway", "test.model", server.URL, "synthetic-token", "")
+	p, err := cfg.NewProvider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var streamed, stop string
+	var usage llm.Usage
+	stops := 0
+	for ev, err := range p.Stream(context.Background(), llm.CompletionRequest{Messages: []llm.Message{llm.UserText("hello")}}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch ev.Type {
+		case llm.SETextDelta:
+			streamed += ev.Text
+		case llm.SEMessageDelta:
+			stop = ev.StopReason
+			usage = ev.Usage
+		case llm.SEMessageStop:
+			stops++
+		}
+	}
+	if streamed != "OK" || stop != "end_turn" || stops != 1 || usage.InputTokens != 1234 || usage.OutputTokens != 56 {
+		t.Fatalf("text=%q stop=%q stops=%d usage=%+v", streamed, stop, stops, usage)
+	}
+}

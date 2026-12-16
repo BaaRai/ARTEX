@@ -141,3 +141,85 @@ func TestSkillVisibilityOffIsNotResurrectedBySeed(t *testing.T) {
 		t.Fatalf("a deleted-then-seeded %s should be visible again, got %v", skill, names)
 	}
 }
+
+func TestBuiltinSkillVisibilityIncludesAndroidSurface(t *testing.T) {
+	agents, ok := builtinSkillVisibility["android-surface"]
+	if !ok {
+		t.Fatalf("builtinSkillVisibility missing android-surface: %v", builtinSkillVisibility)
+	}
+	for _, want := range []string{"pentest", "worker"} {
+		if !slices.Contains(agents, want) {
+			t.Fatalf("builtinSkillVisibility[android-surface] = %v, want %q", agents, want)
+		}
+	}
+}
+
+func TestAndroidSurfaceSkillVisibilitySeedAndToggleOff(t *testing.T) {
+	const skill = "android-surface"
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	type agentState struct {
+		id    int64
+		names []string
+	}
+	var states []agentState
+	for _, key := range []string{"pentest", "worker"} {
+		ag, err := d.GetAgentByKey(key)
+		if err != nil || ag == nil {
+			t.Fatalf("agent %q missing: %v", key, err)
+		}
+		orig, err := d.AgentSkillNames(ag.ID)
+		if err != nil {
+			t.Fatalf("read original visibility for %q: %v", key, err)
+		}
+		states = append(states, agentState{id: ag.ID, names: orig})
+	}
+	t.Cleanup(func() {
+		for _, st := range states {
+			if err := d.SetAgentSkillVisibility(st.id, st.names); err != nil {
+				t.Errorf("restore skill visibility for agent %d: %v", st.id, err)
+			}
+		}
+		d.Close()
+	})
+
+	// Simulate an existing DB upgraded to a release that ships android-surface
+	// as visible by default: deleting rows leaves "never seeded", and startup
+	// seeding must bind both pentest and worker.
+	if err := d.DeleteSkillVisibility(skill); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedBuiltinSkillVisibility(); err != nil {
+		t.Fatalf("seedBuiltinSkillVisibility: %v", err)
+	}
+	for _, key := range []string{"pentest", "worker"} {
+		ag, err := d.GetAgentByKey(key)
+		if err != nil || ag == nil {
+			t.Fatalf("agent %q missing: %v", key, err)
+		}
+		names, err := d.AgentSkillNames(ag.ID)
+		if err != nil {
+			t.Fatalf("AgentSkillNames(%q): %v", key, err)
+		}
+		if !slices.Contains(names, skill) {
+			t.Fatalf("agent %q missing %s after seed: %v", key, skill, names)
+		}
+	}
+
+	// Explicit toggle-off must still be respected across restarts.
+	worker, err := d.GetAgentByKey("worker")
+	if err != nil || worker == nil {
+		t.Fatalf("worker agent missing: %v", err)
+	}
+	if err := d.ToggleSkillVisibility(worker.ID, skill, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedBuiltinSkillVisibility(); err != nil {
+		t.Fatalf("seed after toggle-off: %v", err)
+	}
+	if names, _ := d.AgentSkillNames(worker.ID); slices.Contains(names, skill) {
+		t.Fatalf("seed resurrected %s for worker after toggle-off: %v", skill, names)
+	}
+}

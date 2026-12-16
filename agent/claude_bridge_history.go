@@ -160,15 +160,6 @@ func textBlocks(blocks []llm.ContentBlock) []bridgeText {
 	return out
 }
 
-func hasToolResult(m llm.Message) bool {
-	for _, b := range m.Content {
-		if b.Type == llm.BlockToolResult {
-			return true
-		}
-	}
-	return false
-}
-
 // bridgeDelta splits the newest user message into the tool results for the
 // pending calls and the extra text that came with them. ok is false when the
 // message does not answer exactly the pending calls.

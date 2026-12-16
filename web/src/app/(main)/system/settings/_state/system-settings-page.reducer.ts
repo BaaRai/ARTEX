@@ -1,10 +1,3 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
 import type { Settings } from "@/lib/types";
 
@@ -37,45 +30,30 @@ export type RuntimeSettings = {
   workers: string;
 };
 
-/**
- * "save" covers the shared busy flag (traffic switches, web search, Python interpreter);
- * the rest each guard their own input.
- */
-export type SettingsRequest =
-  | "save"
-  | "braveKey"
-  | "tavilyKey"
-  | "keenableKey"
-  | "proxy"
-  | "globalProxy"
-  | "globalProxyTest"
-  | "workers"
-  | "test";
-
 export type SystemSettingsPageState = {
-  /** True once the first settings fetch settled (success or not). */
-  loaded: boolean;
   switches: SettingsSwitches;
   webSearch: WebSearchSettings;
   apiKeys: Record<ApiKeyProvider, ApiKeyField>;
   globalProxy: string;
   runtime: RuntimeSettings;
-  requests: Requests<SettingsRequest>;
+  /** Traffic retention in days, as typed; "0" keeps traffic forever. */
+  trafficRetention: string;
+  /** True while the retention input holds an edit not yet saved. */
+  retentionDirty: boolean;
 };
 
 export type SystemSettingsPageAction =
-  | RequestAction<SettingsRequest>
   | { type: "settingsLoaded"; settings: Settings }
-  | { type: "loadFinished" }
   | { type: "switchChanged"; key: SettingsSwitch; value: boolean }
   | { type: "webSearchChanged"; patch: Partial<WebSearchSettings> }
   | { type: "apiKeyInputChanged"; provider: ApiKeyProvider; input: string }
   | { type: "apiKeySaved"; provider: ApiKeyProvider; settings: Settings }
   | { type: "globalProxyChanged"; value: string }
+  | { type: "retentionChanged"; value: string }
+  | { type: "retentionSaved"; days: number }
   | { type: "runtimeChanged"; patch: Partial<RuntimeSettings> };
 
 export const initialSystemSettingsPageState: SystemSettingsPageState = {
-  loaded: false,
   switches: {
     trafficCapture: false,
     agentTrafficBinding: false,
@@ -91,17 +69,8 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
   },
   globalProxy: "",
   runtime: { pythonInterpreter: "", workers: "3" },
-  requests: createRequests<SettingsRequest>([
-    "save",
-    "braveKey",
-    "tavilyKey",
-    "keenableKey",
-    "proxy",
-    "globalProxy",
-    "globalProxyTest",
-    "workers",
-    "test",
-  ]),
+  trafficRetention: "0",
+  retentionDirty: false,
 };
 
 function setApiKey(state: SystemSettingsPageState, provider: ApiKeyProvider, patch: Partial<ApiKeyField>) {
@@ -135,6 +104,9 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
   next = setApiKey(next, "tavily", { set: !!s.tavily_key_set });
   next = setApiKey(next, "keenable", { set: !!s.keenable_key_set });
   next = setSlice(next, "globalProxy", s.global_proxy ?? "");
+  if (!state.retentionDirty) {
+    next = setSlice(next, "trafficRetention", String(s.traffic_retention_days ?? 0));
+  }
   return setSlice(
     next,
     "runtime",
@@ -146,18 +118,21 @@ export function systemSettingsPageReducer(
   state: SystemSettingsPageState,
   action: SystemSettingsPageAction,
 ): SystemSettingsPageState {
-  if (isRequestAction<SettingsRequest>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
     case "settingsLoaded":
       return applySettings(state, action.settings);
-    case "loadFinished":
-      return setSlice(state, "loaded", true);
     case "switchChanged":
       return setSlice(state, "switches", mergePatch(state.switches, { [action.key]: action.value }));
     case "webSearchChanged":
       return setSlice(state, "webSearch", mergePatch(state.webSearch, action.patch));
+    case "retentionChanged": {
+      const next = setSlice(state, "trafficRetention", action.value);
+      return setSlice(next, "retentionDirty", true);
+    }
+    case "retentionSaved": {
+      const next = setSlice(state, "trafficRetention", String(action.days));
+      return setSlice(next, "retentionDirty", false);
+    }
     case "apiKeyInputChanged":
       return setApiKey(state, action.provider, { input: action.input });
     case "apiKeySaved":

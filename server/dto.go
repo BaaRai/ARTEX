@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -62,14 +63,18 @@ type TaskDTO struct {
 	LLMFailoverReason  string             `json:"llm_failover_reason,omitempty"`
 	// Set while the task waits for a Claude subscription window to reset
 	// (RFC3339; absent when not waiting), with the refusal that started it.
-	LLMWaitUntil     string   `json:"llm_wait_until,omitempty"`
-	LLMWaitReason    string   `json:"llm_wait_reason,omitempty"`
-	SourceTaskIDs    []string `json:"source_task_ids"`
-	ArchiveBlockedBy string   `json:"archive_blocked_by_task_id,omitempty"`
-	CompanyIDs       []int64  `json:"company_ids"`
-	CoverageEnabled  bool     `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
-	PlanQuietMode    bool     `json:"plan_quiet_mode"`  // planner quiet-mode switch (#86), editable mid-run
-	TargetGate       bool     `json:"target_gate"`      // approval gate for asset targets, opt-in, editable mid-run
+	LLMWaitUntil        string   `json:"llm_wait_until,omitempty"`
+	LLMWaitReason       string   `json:"llm_wait_reason,omitempty"`
+	SourceTaskIDs       []string `json:"source_task_ids"`
+	ArchiveBlockedBy    string   `json:"archive_blocked_by_task_id,omitempty"`
+	CompanyIDs          []int64  `json:"company_ids"`
+	CoverageEnabled     bool     `json:"coverage_enabled"` // asset coverage feature switch (fixed at creation)
+	TaskMode            string   `json:"task_mode"`
+	CoverageProfile     string   `json:"coverage_profile,omitempty"`
+	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
+	PlanQuietMode       bool     `json:"plan_quiet_mode"` // planner quiet-mode switch (#86), editable mid-run
+	TargetGate          bool     `json:"target_gate"`     // approval gate for asset targets, opt-in, editable mid-run
+	Turbo               bool     `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; off by default, editable mid-run
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 }
@@ -150,35 +155,39 @@ func taskDTO(t *Task, status string) TaskDTO {
 	}
 	profileIDs := append(make([]int64, 0, len(llmState.ProfileIDs)), llmState.ProfileIDs...)
 	return TaskDTO{
-		ID:                 t.ID,
-		ExplorationID:      t.ExpID,
-		Name:               lifecycle.Name,
-		CategoryID:         lifecycle.CategoryID,
-		CategoryName:       lifecycle.CategoryName,
-		Pinned:             lifecycle.PinnedAt > 0,
-		PinnedAt:           completedRFC(lifecycle.PinnedAt),
-		Description:        t.Description,
-		Goal:               t.Goal,
-		Status:             status,
-		CreatedAt:          rfc3339(time.Unix(t.CreatedAt, 0)),
-		CreatedUnix:        t.CreatedAt,
-		CompletedAt:        completedRFC(lifecycle.CompletedAt),
-		CompletedUnix:      lifecycle.CompletedAt,
-		Paused:             lifecycle.Paused,
-		Queued:             lifecycle.Queued,
-		LLMProfileID:       llmState.ProfileID,
-		LLMProfileIDs:      profileIDs,
-		ActiveLLMProfileID: llmState.ActiveID,
-		LLMRotate:          llmState.Rotate,
-		LLMFailoverState:   llmState.FailoverState,
-		LLMFailoverReason:  llmState.FailoverReason,
-		LLMWaitUntil:       timeRFCOrEmpty(llmState.WaitUntil),
-		LLMWaitReason:      llmState.WaitReason,
-		SourceTaskIDs:      sourceIDs,
-		CompanyIDs:         lifecycle.CompanyIDs,
-		CoverageEnabled:    t.CoverageEnabled,
-		PlanQuietMode:      t.PlanQuietMode,
-		TargetGate:         t.targetGate.Load(),
+		ID:                  t.ID,
+		ExplorationID:       t.ExpID,
+		Name:                lifecycle.Name,
+		CategoryID:          lifecycle.CategoryID,
+		CategoryName:        lifecycle.CategoryName,
+		Pinned:              lifecycle.PinnedAt > 0,
+		PinnedAt:            completedRFC(lifecycle.PinnedAt),
+		Description:         t.Description,
+		Goal:                t.Goal,
+		Status:              status,
+		CreatedAt:           rfc3339(time.Unix(t.CreatedAt, 0)),
+		CreatedUnix:         t.CreatedAt,
+		CompletedAt:         completedRFC(lifecycle.CompletedAt),
+		CompletedUnix:       lifecycle.CompletedAt,
+		Paused:              lifecycle.Paused,
+		Queued:              lifecycle.Queued,
+		LLMProfileID:        llmState.ProfileID,
+		LLMProfileIDs:       profileIDs,
+		ActiveLLMProfileID:  llmState.ActiveID,
+		LLMRotate:           llmState.Rotate,
+		LLMFailoverState:    llmState.FailoverState,
+		LLMFailoverReason:   llmState.FailoverReason,
+		LLMWaitUntil:        timeRFCOrEmpty(llmState.WaitUntil),
+		LLMWaitReason:       llmState.WaitReason,
+		SourceTaskIDs:       sourceIDs,
+		CompanyIDs:          lifecycle.CompanyIDs,
+		CoverageEnabled:     t.CoverageEnabled,
+		TaskMode:            t.TaskMode,
+		CoverageProfile:     t.CoverageProfile,
+		CoverageRiskClasses: t.CoverageRiskClasses,
+		PlanQuietMode:       t.PlanQuietMode,
+		TargetGate:          t.targetGate.Load(),
+		Turbo:               t.turbo.Load(),
 	}
 }
 
@@ -200,7 +209,10 @@ type TrafficExchangeDTO struct {
 	Status      int    `json:"status"`
 	ContentType string `json:"content_type"`
 	RespLen     int    `json:"resp_len"`
-	Rewritten   bool   `json:"rewritten"`
+	// TaskID is the sandbox task the capture chain recorded the exchange for;
+	// empty for panel traffic.
+	TaskID    string `json:"task_id,omitempty"`
+	Rewritten bool   `json:"rewritten"`
 }
 
 func trafficDTOs(ex []traffic.ExchangeMeta) []TrafficExchangeDTO {
@@ -215,6 +227,7 @@ func trafficDTOs(ex []traffic.ExchangeMeta) []TrafficExchangeDTO {
 			Status:      e.Status,
 			ContentType: e.ContentType,
 			RespLen:     e.RespLen,
+			TaskID:      e.TaskID,
 			Rewritten:   e.Rewritten,
 		})
 	}
@@ -263,21 +276,35 @@ type GoalDTO struct {
 	State     string `json:"state"`
 	Origin    string `json:"origin,omitempty"`
 	TS        string `json:"ts"`
+	// Operator waiver sign-off, present only on a waived goal: who settled it,
+	// when, and why. Without these the audit trail was invisible through the API.
+	WaivedByOperator bool   `json:"waived_by_operator,omitempty"`
+	WaiverReason     string `json:"waiver_reason,omitempty"`
+	WaivedBy         string `json:"waived_by,omitempty"`
+	WaivedAt         string `json:"waived_at,omitempty"`
 }
 
 func goalDTO(n *db.Node) GoalDTO {
 	var p struct {
-		Text      string `json:"text"`
-		VulnClass string `json:"vulnclass"`
+		Text             string `json:"text"`
+		VulnClass        string `json:"vulnclass"`
+		WaivedByOperator bool   `json:"waived_by_operator"`
+		WaiverReason     string `json:"waiver_reason"`
+		WaivedBy         string `json:"waived_by"`
+		WaivedAt         string `json:"waived_at"`
 	}
 	_ = json.Unmarshal(n.Payload, &p)
 	return GoalDTO{
-		ID:        i64s(n.ID),
-		Text:      p.Text,
-		VulnClass: p.VulnClass,
-		State:     n.State,
-		Origin:    n.Origin,
-		TS:        rfc3339(n.CreatedAt),
+		ID:               i64s(n.ID),
+		Text:             p.Text,
+		VulnClass:        p.VulnClass,
+		State:            n.State,
+		Origin:           n.Origin,
+		TS:               rfc3339(n.CreatedAt),
+		WaivedByOperator: p.WaivedByOperator,
+		WaiverReason:     p.WaiverReason,
+		WaivedBy:         p.WaivedBy,
+		WaivedAt:         p.WaivedAt,
 	}
 }
 
@@ -364,10 +391,10 @@ type FindingDTO struct {
 	ID          string `json:"id"`
 	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
 	VulnClass   string `json:"vulnclass"`
-	Name        string `json:"name,omitempty"` // vulnerability name; the frontend falls back to displaying vulnclass when empty
-	Severity    string `json:"severity"`       // critical | high | medium | low
-	Status      string `json:"status"`         // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
-	ReportState string `json:"report_state"`   // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
+	Name        string `json:"name"`         // vulnerability name; auto-derived from summary or vulnclass when blank
+	Severity    string `json:"severity"`     // critical | high | medium | low
+	Status      string `json:"status"`       // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
+	ReportState string `json:"report_state"` // none | submitted | accepted | rejected | duplicate; workflow stage, not a triage verdict
 	Summary     string `json:"summary"`
 	Evidence    string `json:"evidence"`
 	Report      string `json:"report,omitempty"` // detailed report (Markdown); returned only by the detail endpoint, empty in lists
@@ -425,6 +452,7 @@ func assetLabel(a *db.Asset) string {
 type findingPayload struct {
 	VulnClass string          `json:"vulnclass"`
 	Name      string          `json:"name"`
+	Title     string          `json:"title"`
 	Severity  string          `json:"severity"`
 	Summary   string          `json:"summary"`
 	Evidence  json.RawMessage `json:"evidence"`
@@ -433,10 +461,15 @@ type findingPayload struct {
 func findingDTO(n *db.Node) FindingDTO {
 	var p findingPayload
 	_ = json.Unmarshal(n.Payload, &p)
+	name := strings.TrimSpace(p.Name)
+	if name == "" {
+		name = strings.TrimSpace(p.Title)
+	}
+	name = db.ResolveFindingName(name, p.Summary, p.VulnClass)
 	d := FindingDTO{
 		ID:        i64s(n.ID),
 		VulnClass: p.VulnClass,
-		Name:      p.Name,
+		Name:      name,
 		Severity:  p.Severity,
 		Status:    db.FindingPending,
 		Summary:   p.Summary,
@@ -508,7 +541,7 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
 		VulnClass:   f.VulnClass,
-		Name:        f.Name,
+		Name:        db.ResolveFindingName(f.Name, f.Summary, f.VulnClass),
 		Severity:    f.Severity,
 		Status:      status,
 		ReportState: reportState,
@@ -672,6 +705,7 @@ type LLMProfileDTO struct {
 	// request field name it uses (''=max_tokens | 'max_completion_tokens', only meaningful for the openai format).
 	MaxTokens      int    `json:"max_tokens"`
 	MaxTokensField string `json:"max_tokens_field"`
+	ExtraBody      string `json:"extra_body"`
 	// Custom session header name: when non-empty, every request carries this HTTP header,
 	// its value = the current session/intent's session id. '' = do not send. For gateways that key prompt caching/sticky routing off a session-id header.
 	SessionHeaderKey string `json:"session_header_key"`
@@ -711,6 +745,7 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		Streaming:        p.Streaming,
 		MaxTokens:        p.MaxTokens,
 		MaxTokensField:   p.MaxTokensField,
+		ExtraBody:        p.ExtraBody,
 		SessionHeaderKey: p.SessionHeaderKey,
 		UserAgent:        p.UserAgent,
 		CustomHeadersSet: p.CustomHeaders != "",

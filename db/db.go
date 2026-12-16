@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/artex/config"
@@ -118,7 +119,8 @@ func DSN() (dsn, source string, err error) {
 // database: parallel package processes then cannot contend on the same tables
 // (the under-load deadlock family, #80). No-op when ARTEX_PG_DSN is unset —
 // config-file and production paths are untouched. Open creates the suffixed
-// database automatically (ensureDatabase).
+// database automatically (ensureDatabase) and builds its schema only on the
+// first Open of the process.
 func SuffixTestDatabase(suffix string) {
 	v := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
 	if v == "" {
@@ -129,8 +131,14 @@ func SuffixTestDatabase(suffix string) {
 		return
 	}
 	u.Path = "/" + strings.TrimPrefix(u.Path, "/") + "_" + suffix
-	_ = os.Setenv("ARTEX_PG_DSN", u.String())
+	suffixedTestDSN = u.String()
+	_ = os.Setenv("ARTEX_PG_DSN", suffixedTestDSN)
 }
+
+var (
+	suffixedTestDSN string
+	testSchemaReady atomic.Bool
+)
 
 // DB wraps the shared *sql.DB. PG handles its own connection pool + concurrency
 // (MVCC), so unlike the old SQLite store there is no process-wide write mutex.
@@ -216,6 +224,9 @@ func openWithTracks(dsn string, migrations, forkMigrations fs.FS) (*DB, error) {
 		return nil, fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), err)
 	}
 	d := &DB{sqlDB}
+	if dsn == suffixedTestDSN && testSchemaReady.Load() {
+		return d, nil
+	}
 	// pgx runs multi-statement Exec via the simple protocol when there are no args.
 	// Keep the dedicated lock connection checked out until both DDL and seeding
 	// finish so concurrent application instances cannot initialize out of order.
@@ -244,6 +255,9 @@ func openWithTracks(dsn string, migrations, forkMigrations fs.FS) (*DB, error) {
 	if err != nil {
 		sqlDB.Close()
 		return nil, err
+	}
+	if dsn == suffixedTestDSN {
+		testSchemaReady.Store(true)
 	}
 	return d, nil
 }
@@ -387,6 +401,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV6(); err != nil {
 		return fmt.Errorf("seed intercept rules v6: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV7(); err != nil {
+		return fmt.Errorf("seed intercept rules v7: %w", err)
+	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
 	}
@@ -433,7 +450,8 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"pentest", "worker"},
+	"api-recon":       {"pentest", "worker"},
+	"android-surface": {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
