@@ -307,6 +307,20 @@ func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) bool {
 }
 
 func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (bool, error) {
+	// Before deleting a legacy single-host cidr twin when an ip row already exists,
+	// preserve manual provenance (and its reason) on the surviving ip row.
+	if _, err := ex.Exec(`UPDATE task_scope i
+		SET source = 'manual',
+		    reason = CASE
+		        WHEN i.source = 'manual' THEN COALESCE(NULLIF(i.reason, ''), c.reason)
+		        ELSE COALESCE(NULLIF(c.reason, ''), i.reason)
+		    END
+		FROM task_scope c
+		WHERE i.task_id=$1 AND i.net=$2::cidr AND i.kind='ip'
+		  AND c.task_id=$1 AND c.net=$2::cidr AND c.kind='cidr'
+		  AND c.source = 'manual'`, taskID, netStr); err != nil {
+		return false, err
+	}
 	if _, err := ex.Exec(`DELETE FROM task_scope c
 		WHERE c.task_id=$1 AND c.net=$2::cidr AND c.kind='cidr'
 		  AND EXISTS (SELECT 1 FROM task_scope i
@@ -321,7 +335,7 @@ func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (boo
 		res, err = ex.Exec(`UPDATE task_scope
 			SET kind = 'ip',
 			    approved_by_operator = TRUE,
-			    source = CASE WHEN source = 'manual' THEN 'manual' ELSE 'turbo' END,
+			    source = CASE WHEN source IN ('manual', 'auto') THEN source ELSE 'turbo' END,
 			    expanded = FALSE
 			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, netStr)
 	} else {
@@ -403,9 +417,9 @@ func promoteTargetForTurboTx(tx *sql.Tx, taskID int64, t *InterceptTarget) error
 }
 
 // promoteTaskScopeForTurboTx promotes existing unapproved or expanded
-// task_scope rows on a Turbo task to approved_by_operator=true (source='turbo',
-// preserving 'manual' rows), skipping any row covered by hard-deny ranges or
-// active asset block rules.
+// task_scope rows on a Turbo task to approved_by_operator=true (preserving
+// 'manual' and 'auto' provenance and setting 'turbo' on agent rows), skipping
+// any row covered by hard-deny ranges or active asset block rules.
 func promoteTaskScopeForTurboTx(tx *sql.Tx, taskID int64) error {
 	if taskID <= 0 {
 		return nil
@@ -414,7 +428,7 @@ func promoteTaskScopeForTurboTx(tx *sql.Tx, taskID int64) error {
 	if err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT id, kind, COALESCE(company_id, 0), COALESCE(domain, ''), COALESCE(net::text, ''), COALESCE(value, '')
+	rows, err := tx.Query(`SELECT id, kind, COALESCE(company_id, 0), COALESCE(domain, ''), COALESCE(net::text, ''), COALESCE(value, ''), COALESCE(approved_by_operator, false)
 FROM task_scope
 WHERE task_id=$1 AND (NOT approved_by_operator OR COALESCE(expanded, false))
 ORDER BY id FOR UPDATE`, taskID)
@@ -422,17 +436,18 @@ ORDER BY id FOR UPDATE`, taskID)
 		return err
 	}
 	type pendingRow struct {
-		id        int64
-		kind      string
-		companyID int64
-		domain    string
-		netStr    string
-		value     string
+		id                 int64
+		kind               string
+		companyID          int64
+		domain             string
+		netStr             string
+		value              string
+		approvedByOperator bool
 	}
 	var list []pendingRow
 	for rows.Next() {
 		var r pendingRow
-		if err := rows.Scan(&r.id, &r.kind, &r.companyID, &r.domain, &r.netStr, &r.value); err != nil {
+		if err := rows.Scan(&r.id, &r.kind, &r.companyID, &r.domain, &r.netStr, &r.value, &r.approvedByOperator); err != nil {
 			rows.Close()
 			return err
 		}
@@ -459,12 +474,12 @@ ORDER BY id FOR UPDATE`, taskID)
 		}
 		if _, err := tx.Exec(`UPDATE task_scope
 			SET approved_by_operator = TRUE,
-			    source = CASE WHEN source = 'manual' THEN 'manual' ELSE 'turbo' END,
+			    source = CASE WHEN source IN ('manual', 'auto') THEN source ELSE 'turbo' END,
 			    expanded = FALSE
 			WHERE id=$1`, r.id); err != nil {
 			return err
 		}
-		if r.kind == "company" && r.companyID > 0 && !seenCompany[r.companyID] {
+		if !r.approvedByOperator && r.kind == "company" && r.companyID > 0 && !seenCompany[r.companyID] {
 			seenCompany[r.companyID] = true
 			promotedCompanies = append(promotedCompanies, r.companyID)
 		}

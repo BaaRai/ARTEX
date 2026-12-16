@@ -110,25 +110,25 @@ VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),$9,$10)
 ON CONFLICT DO NOTHING`
 	if ts.ApprovedByOperator {
 		// Operator or Turbo path may promote an existing unapproved coverage row to
-		// approved_by_operator=true (and clear expanded). Agent/auto paths never
-		// enter this branch and always use ON CONFLICT DO NOTHING with false.
-		if src == DecidedByTurbo {
-			query = `
-INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator)
-VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true)
-ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
-DO UPDATE SET
-	approved_by_operator = TRUE,
-	source = CASE WHEN task_scope.source = 'manual' THEN 'manual' ELSE 'turbo' END,
-	expanded = FALSE
-WHERE NOT task_scope.approved_by_operator OR task_scope.expanded`
-		} else {
+		// approved_by_operator=true (and clear expanded). Non-Turbo agent/auto paths
+		// never enter this branch and always use ON CONFLICT DO NOTHING with false.
+		if src == "manual" {
 			query = `
 INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator)
 VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true)
 ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
 DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE
 WHERE NOT task_scope.approved_by_operator OR task_scope.source <> 'manual' OR task_scope.expanded`
+		} else {
+			query = `
+INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator)
+VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true)
+ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
+DO UPDATE SET
+	approved_by_operator = TRUE,
+	source = CASE WHEN task_scope.source IN ('manual', 'auto') THEN task_scope.source ELSE 'turbo' END,
+	expanded = FALSE
+WHERE NOT task_scope.approved_by_operator OR task_scope.expanded`
 		}
 	}
 	var (
@@ -198,9 +198,9 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 	if ts.Kind == "" {
 		return nil
 	}
+	ts.Source = "auto"
 	if s.shouldTurboPromote(taskID, ts) {
 		ts.ApprovedByOperator = true
-		ts.Source = DecidedByTurbo
 		ts.Expanded = false
 		if ts.Kind == "ip" {
 			if promoted, err := promoteSingleHostIP(s.execer(), taskID, ts.Net, DecidedByTurbo); err != nil {
@@ -242,7 +242,7 @@ func (s *AssetStore) AddOperatorScope(taskID int64, kind, value, reason string) 
 // egress 403s. Call AddOperatorScope from operator API/UI handlers when
 // granting operator-approved scope.
 func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source string) (TaskScope, error) {
-	if taskID > 0 && taskTurboEnabled(s.scopeQuerier(), taskID) && s.tx == nil && kind == "company" {
+	if taskID > 0 && s.tx == nil && kind == "company" {
 		tx, err := s.db.Begin()
 		if err != nil {
 			return TaskScope{TaskID: taskID, Kind: kind, Source: source, Reason: reason}, err
@@ -256,6 +256,32 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 		return ts, tx.Commit()
 	}
 	return s.addScopeInternal(taskID, kind, value, reason, source, false, true)
+}
+
+func (s *AssetStore) lookupTaskScope(ts TaskScope, forUpdate bool) (found bool, source string, approved, expanded bool, err error) {
+	var companyID int64
+	if ts.CompanyID != nil {
+		companyID = *ts.CompanyID
+	}
+	q := `SELECT source, approved_by_operator, COALESCE(expanded, false)
+FROM task_scope
+WHERE task_id=$1
+  AND kind=$2
+  AND COALESCE(domain,'')=$3
+  AND COALESCE(net::text,'')=COALESCE(NULLIF($4,'')::cidr::text,'')
+  AND COALESCE(company_id,0)=$5
+  AND COALESCE(value,'')=$6`
+	if forUpdate && s.tx != nil {
+		q += ` FOR UPDATE`
+	}
+	err = s.scopeQuerier().QueryRow(q, ts.TaskID, ts.Kind, ts.Domain, ts.Net, companyID, ts.Value).Scan(&source, &approved, &expanded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "", false, false, nil
+	}
+	if err != nil {
+		return false, "", false, false, err
+	}
+	return true, source, approved, expanded, nil
 }
 
 func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source string, approvedByOperator, allowTurbo bool) (TaskScope, error) {
@@ -345,8 +371,11 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	default:
 		return ts, fmt.Errorf("unsupported kind: %s (company/root_domain/subdomain/ip/cidr/icp/keyword/app)", kind)
 	}
+	operatorApproved := approvedByOperator
+	turboPromoted := false
 	if !approvedByOperator && allowTurbo && s.shouldTurboPromote(taskID, ts) {
 		approvedByOperator = true
+		turboPromoted = true
 		ts.ApprovedByOperator = true
 		ts.Source = DecidedByTurbo
 		ts.Expanded = false
@@ -374,16 +403,44 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		}
 		if promoted {
 			ts.Kind = "ip"
+			if turboPromoted {
+				if found, persistedSrc, persistedApproved, persistedExpanded, err := s.lookupTaskScope(ts, false); err != nil {
+					return ts, err
+				} else if found {
+					ts.Source = persistedSrc
+					ts.ApprovedByOperator = persistedApproved
+					ts.Expanded = persistedExpanded
+				}
+			}
 			return ts, nil
 		}
+	}
+	shouldSnapshotCompany := operatorApproved && ts.Kind == "company" && ts.CompanyID != nil
+	if turboPromoted && ts.Kind == "company" && ts.CompanyID != nil {
+		found, _, existingApproved, _, err := s.lookupTaskScope(ts, true)
+		if err != nil {
+			return ts, err
+		}
+		// Only snapshot when creating or newly promoting an eligible company link;
+		// do not refresh/expand an already-approved grant when the agent repeats it.
+		shouldSnapshotCompany = !found || !existingApproved
 	}
 	if err := s.upsertTaskScope(ts); err != nil {
 		return ts, err
 	}
-	if approvedByOperator && ts.Kind == "company" && ts.CompanyID != nil {
+	if turboPromoted {
+		if found, persistedSrc, persistedApproved, persistedExpanded, err := s.lookupTaskScope(ts, false); err != nil {
+			return ts, err
+		} else if found {
+			ts.Source = persistedSrc
+			ts.ApprovedByOperator = persistedApproved
+			ts.Expanded = persistedExpanded
+		}
+	}
+	if shouldSnapshotCompany {
 		// Freeze the inventory this approval covers. The sandbox proxy reads the
 		// snapshot, so a later agent write to company_scope cannot widen it.
-		// Re-approving the same company refreshes the snapshot.
+		// Re-approving the same company via operator action refreshes the snapshot.
 		var ex egressExecer = s.db
 		if s.tx != nil {
 			ex = s.tx

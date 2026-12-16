@@ -806,9 +806,19 @@ ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;
 ALTER TABLE task_scope ADD CONSTRAINT task_scope_kind_check
     CHECK (kind IN ('company','root_domain','subdomain','ip','cidr','icp','keyword','app'));
-ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_source_check;
-ALTER TABLE task_scope ADD CONSTRAINT task_scope_source_check
-    CHECK (source IN ('auto','agent','manual','turbo'));
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid='task_scope'::regclass
+          AND conname='task_scope_source_check'
+          AND pg_get_constraintdef(oid) LIKE '%''turbo''%'
+    ) THEN
+        ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_source_check;
+        ALTER TABLE task_scope ADD CONSTRAINT task_scope_source_check
+            CHECK (source IN ('auto','agent','manual','turbo'));
+    END IF;
+END $$;
 -- Dedup: the same scope entry is stored only once per task (auto-fill bulk inserts rely on it for idempotence).
 DROP INDEX IF EXISTS uq_task_scope;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v2 ON task_scope(

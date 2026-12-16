@@ -886,6 +886,12 @@ func TestDeleteCriticalDirsPattern(t *testing.T) {
 		`{"command":"rm -f /root/.ssh/authorized_keys"}`,
 		`{"command":"rm /dev/sda"}`,
 		`{"command":"rm -f /sbin/init"}`,
+		`rm -f /./etc/passwd`,
+		`rm -f //etc/passwd`,
+		`{"command":"rm -f /./etc/passwd"}`,
+		`{"command":"rm -f //etc/passwd"}`,
+		`{"command":"rm -rf //"}`,
+		`{"command":"rm -rf /./*"}`,
 	}
 	for _, s := range hit {
 		if !re.MatchString(s) {
@@ -903,6 +909,8 @@ func TestDeleteCriticalDirsPattern(t *testing.T) {
 		`{"command":"rm -f /var_backup/file"}`,
 		`{"command":"rm -f /rootfs/tmp/a"}`,
 		`{"command":"rm -f /etcetera/notes.txt"}`,
+		`{"command":"rm -f //tmp/foo"}`,
+		`{"command":"rm -f /./tmp/foo"}`,
 	}
 	for _, s := range miss {
 		if re.MatchString(s) {

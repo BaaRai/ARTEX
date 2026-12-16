@@ -486,7 +486,8 @@ WHERE EXISTS (SELECT 1 FROM company_scope cs WHERE cs.company_id = ids.id)
               WHERE ts.task_id = $2
                 AND ts.kind = 'company'
                 AND ts.company_id = ids.id
-                AND ts.approved_by_operator IS TRUE)
+                AND ts.approved_by_operator IS TRUE
+                AND ts.source = 'manual')
 ORDER BY ids.id`, companyIDs, callerTaskID)
 	if err != nil {
 		return nil, err

@@ -554,9 +554,10 @@ const oldDeleteCriticalDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr
 
 // deleteCriticalDirsPattern blocks removing the root directory (`/`, `/*`) or
 // critical system trees (`/etc`, `/bin`, `/usr`, `/boot`, `/var`, `/lib`,
-// `/sys`, `/proc`, `/dev`, `/sbin`, `/root`) while allowing ordinary absolute
-// paths such as `/tmp/foo`, `/workspace/poc.py`, and `/data/local/tmp/...`.
-const deleteCriticalDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](?:/(?:\*(?:[\s"';|&\\]|$)|[\s"';|&\\]|$)|/(?:etc|bin|usr|boot|var|lib|sys|proc|dev|sbin|root)(?:[/\s"';|&\\]|$))`
+// `/sys`, `/proc`, `/dev`, `/sbin`, `/root`), including repeated slashes or
+// `/./` segments, while allowing ordinary absolute paths such as `/tmp/foo`,
+// `/workspace/poc.py`, and `/data/local/tmp/...`.
+const deleteCriticalDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](?:/(?:/|\./)*(?:\*(?:[\s"';|&\\]|$)|[\s"';|&\\]|$)|/(?:/|\./)*(?:etc|bin|usr|boot|var|lib|sys|proc|dev|sbin|root)(?:[/\s"';|&\\]|$))`
 
 // oldJSDeleteMethodPattern is the v1 text that took the verb in single quotes
 // only, since a double quote reaches the rule as \"; the v6 seed rewrites a

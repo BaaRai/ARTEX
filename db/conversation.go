@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -246,13 +247,18 @@ func (d *DB) TouchConversation(id int64) error {
 
 // DeleteConversation removes a thread; its activities cascade via FK. Its
 // target pins are not rows of the thread: they are revoked in the same
-// transaction and stay as history.
+// transaction and stay as history. Locks conversations before target_pins to
+// match ResolveTargetRequestTurbo's lock order and prevent deadlocks.
 func (d *DB) DeleteConversation(id int64) error {
 	tx, err := d.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var lockedID int64
+	if err := tx.QueryRow(`SELECT id FROM conversations WHERE id=$1 FOR UPDATE`, id).Scan(&lockedID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	if err := revokeConversationPins(tx, []int64{id}); err != nil {
 		return err
 	}
