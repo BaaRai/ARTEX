@@ -421,7 +421,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                   <TableCell>
                     <Switch
                       checked={hook.enabled}
-                      disabled={togglingId === hook.id}
+                      disabled={togglingId === hook.id || !hooksFresh}
                       aria-label={t("Toggle hook {name}", { name: hook.name })}
                       onCheckedChange={(checked) => toggle.mutate({ hook, next: checked })}
                     />

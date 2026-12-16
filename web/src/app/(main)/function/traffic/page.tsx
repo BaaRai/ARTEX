@@ -157,7 +157,7 @@ export default function TrafficPage() {
     void refreshQueries(queryClient, { queryKey: queryKeys.trafficHosts() });
   };
 
-  const [selected, selectExchange] = useRecordHistory<TrafficExchange>("exchange", traffic?.exchanges ?? [], {
+  const [selected, selectExchange, evictExchanges] = useRecordHistory<TrafficExchange>("exchange", traffic?.exchanges ?? [], {
     keepUrlSelection: true,
   });
   const detailQuery = useQuery({
@@ -244,6 +244,11 @@ export default function TrafficPage() {
     mutationFn: requestDelete,
     onSuccess: (r, mode) => {
       selectExchange(null);
+      evictExchanges(({ host }) => {
+        if (mode === "all") return true;
+        if (mode === "selected") return selectedHosts.includes(host);
+        return host.toLowerCase().includes(applied.host.toLowerCase());
+      });
       dispatch({ type: "deleteSucceeded", mode });
       queryClient.removeQueries({ queryKey: ["traffic"] });
       reload();
