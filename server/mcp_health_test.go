@@ -186,3 +186,23 @@ func TestUnconfiguredStdioMCPHandlingAndStatus(t *testing.T) {
 		t.Fatalf("unconfigured stdio MCPs must not be reported as DOWN:\n%s", out)
 	}
 }
+
+// TestUnconfiguredStdioMCPStatusNamesRunnerSetting proves that the health text
+// of a stdio MCP without a runner profile names the setting and the doc,
+// because the MCP page shows this text and an operator reads it to find the fix.
+func TestUnconfiguredStdioMCPStatusNamesRunnerSetting(t *testing.T) {
+	m := &db.MCPServer{ID: 7, Name: "browser", Transport: "stdio", Enabled: true}
+	var stored string
+	updateHealth := func(_ int64, _ bool, errMsg string) error {
+		stored = errMsg
+		return nil
+	}
+	noProfileErr := fmt.Errorf("%w: stdio MCP %q has no administrator runtime profile", sandbox.ErrBadRequest, m.Name)
+
+	handleMCPToolsListError(m, noProfileErr, updateHealth, nil, nil)
+	for _, want := range []string{mcpUnconfiguredProfilePrefix, "ARTEX_MCP_PROFILES_FILE", "docs/MCP-CONTAINERS.md"} {
+		if !strings.Contains(stored, want) {
+			t.Fatalf("health text does not contain %q: %q", want, stored)
+		}
+	}
+}

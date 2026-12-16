@@ -12,6 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -463,15 +464,25 @@ export default function MCPPage() {
                   {s.transport}
                 </Badge>
                 {s.last_connect_ok === false ? (
-                  <Badge
-                    variant="destructive"
-                    className="max-w-full truncate font-normal"
-                    title={s.last_connect_err ?? t("connect failed")}
-                  >
-                    {t("down: {error}", {
-                      error: s.last_connect_err ? s.last_connect_err.slice(0, 60) : t("connect failed"),
-                    })}
-                  </Badge>
+                  // The badge truncates the error. The popover shows all of it to keyboard and touch users.
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Badge asChild variant="destructive" className="max-w-full truncate font-normal">
+                        <button type="button" data-card-click-ignore title={s.last_connect_err ?? t("connect failed")}>
+                          {t("down: {error}", {
+                            error: s.last_connect_err ? s.last_connect_err.slice(0, 60) : t("connect failed"),
+                          })}
+                        </button>
+                      </Badge>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="start"
+                      className="max-h-(--radix-popover-content-available-height) overflow-y-auto text-xs break-words"
+                      data-card-click-ignore
+                    >
+                      {s.last_connect_err ?? t("connect failed")}
+                    </PopoverContent>
+                  </Popover>
                 ) : s.last_connect_ok === true ? (
                   <Badge variant="secondary" className="font-normal">
                     {t("ok {time}", {

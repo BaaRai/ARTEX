@@ -65,6 +65,24 @@ func TestMCPRouteRejectsRuntimeOverrides(t *testing.T) {
 	}
 }
 
+// TestMCPMissingProfileNamesRunnerSetting proves that a stdio MCP without a
+// runner profile fails before any engine request. The error names the setting
+// and the doc, because an operator reads it to find the fix. It also keeps
+// the phrase that the panel keys on to mark the server unconfigured.
+func TestMCPMissingProfileNamesRunnerSetting(t *testing.T) {
+	b := newFakeDockerBackend(t, http.NotFoundHandler())
+
+	_, err := b.MCP(context.Background(), "t1", MCPRequest{Server: "browser", Method: "list", TimeoutMS: 1000})
+	if !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("missing profile: %v", err)
+	}
+	for _, want := range []string{`"browser"`, "has no administrator runtime profile", "ARTEX_MCP_PROFILES_FILE", "docs/MCP-CONTAINERS.md"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error does not contain %q: %v", want, err)
+		}
+	}
+}
+
 func mcpFrame(t *testing.T, v any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(v)

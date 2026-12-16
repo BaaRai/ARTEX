@@ -18,7 +18,10 @@ import (
 
 const (
 	mcpUnconfiguredProfilePrefix = "unconfigured: "
-	mcpUnconfiguredProfileMsg    = "no administrator runtime profile configured on runner"
+	// mcpUnconfiguredProfileMsg is the health text of a stdio MCP that has no
+	// runner profile. The MCP page and mcp_status show it, so it names the
+	// setting that an operator must change.
+	mcpUnconfiguredProfileMsg = "no administrator runtime profile configured on runner: set ARTEX_MCP_PROFILES_FILE, see docs/MCP-CONTAINERS.md"
 )
 
 func isMCPNoRuntimeProfileErr(err error) bool {

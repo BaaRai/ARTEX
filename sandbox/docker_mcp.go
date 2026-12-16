@@ -20,7 +20,10 @@ type mcpContainer struct {
 func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) (out MCPResponse, err error) {
 	profile, ok := b.cfg.MCPProfiles[req.Server]
 	if !ok {
-		return out, fmt.Errorf("%w: stdio MCP %q has no administrator runtime profile", ErrBadRequest, req.Server)
+		// An operator can read this text in a task error or a log, so it names
+		// the setting to change. The panel keys on "has no administrator
+		// runtime profile" to mark the server unconfigured.
+		return out, fmt.Errorf("%w: stdio MCP %q has no administrator runtime profile: set ARTEX_MCP_PROFILES_FILE on the runner (see docs/MCP-CONTAINERS.md)", ErrBadRequest, req.Server)
 	}
 	// Bound setup and queueing as well as execution. A queued timeout must not
 	// reset the session currently owned by another request.
