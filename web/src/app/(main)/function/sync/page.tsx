@@ -134,6 +134,7 @@ function DataSourceCard({
   const savedUrl = status?.url ?? "";
   const { text: url, setText: setUrl, conflict, reset: resetUrl } = useSyncedText(savedUrl, { locked: apiKey !== "" });
   const urlConflict = conflict && savedUrl !== "";
+  const keyMissing = urlConflict && !apiKey.trim();
 
   const createMutation = useMutation({
     mutationFn: () => api.ssDatasource({}),
@@ -164,7 +165,7 @@ function DataSourceCard({
     createMutation.mutate();
   };
   const save = () => {
-    if (!ready) return;
+    if (!ready || keyMissing) return;
     if (!url.trim()) return toast.error(t("Please enter the MCP URL"));
     if (url !== url.trim()) setUrl(url.trim());
     saveMutation.mutate();
@@ -232,9 +233,12 @@ function DataSourceCard({
             </div>
             {urlConflict && (
               <ChangedElsewhereNotice
-                message={t("The saved MCP URL was changed elsewhere to {url}. Saving this form overwrites it.", {
-                  url: savedUrl,
-                })}
+                message={t(
+                  "The saved MCP URL was changed elsewhere to {url}. To overwrite it, enter the API key again.",
+                  {
+                    url: savedUrl,
+                  },
+                )}
                 action={t("Use the saved URL")}
                 onAction={() => {
                   resetUrl();
@@ -244,7 +248,7 @@ function DataSourceCard({
               />
             )}
             <div className="flex items-center gap-2">
-              <Button onClick={save} disabled={busy || !ready}>
+              <Button onClick={save} disabled={busy || !ready || keyMissing}>
                 {urlConflict ? t("Overwrite save") : t("Save & enable")}
               </Button>
               {status.enabled && status.tools.length > 0 && (
