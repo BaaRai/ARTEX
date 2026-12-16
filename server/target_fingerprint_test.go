@@ -3,14 +3,267 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
+
+func TestAsyncFingerprintParticipatesInTaskDeleteBarrier(t *testing.T) {
+	skipWithoutDSN(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	canceled := make(chan struct{})
+	var startedOnce sync.Once
+	var canceledOnce sync.Once
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startedOnce.Do(func() { close(started) })
+		select {
+		case <-release:
+			_, _ = w.Write([]byte("fingerprinted"))
+		case <-r.Context().Done():
+			canceledOnce.Do(func() { close(canceled) })
+		}
+	}))
+	defer target.Close()
+
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	task, err := m.CreateTaskWithOptions("fingerprint-delete-barrier", target.URL, db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+
+	s.fingerprintTaskAsync(task, target.URL)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("fingerprint request did not start")
+	}
+	if got := s.engine.inflightCount(task.ID); got != 1 {
+		t.Fatalf("fingerprint inflight count = %d, want 1", got)
+	}
+	if !s.beginTaskDelete(task.ID) {
+		t.Fatal("could not install task delete barrier")
+	}
+	waitDone := make(chan error, 1)
+	go func() {
+		waitCtx, stopWait := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stopWait()
+		waitDone <- s.waitTaskQuiescent(waitCtx, task.ID)
+	}()
+	select {
+	case err := <-waitDone:
+		t.Fatalf("delete barrier stopped waiting for the in-flight fingerprint: %v", err)
+	case <-canceled:
+		t.Fatal("task delete canceled the in-flight fingerprint")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-waitDone; err != nil {
+		t.Fatalf("delete barrier did not drain the completed fingerprint: %v", err)
+	}
+	if got := s.engine.inflightCount(task.ID); got != 0 {
+		t.Fatalf("fingerprint inflight count after completion = %d", got)
+	}
+	s.abortTaskDelete(task.ID)
+}
+
+func TestAsyncFingerprintContinuesWhileTaskPaused(t *testing.T) {
+	skipWithoutDSN(t)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	canceled := make(chan struct{})
+	var startedOnce sync.Once
+	var canceledOnce sync.Once
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startedOnce.Do(func() { close(started) })
+		select {
+		case <-release:
+			_, _ = w.Write([]byte("fingerprinted"))
+		case <-r.Context().Done():
+			canceledOnce.Do(func() { close(canceled) })
+		}
+	}))
+	defer target.Close()
+
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	task, err := m.CreateTaskWithOptions("fingerprint-pause", target.URL, db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+
+	s.fingerprintTaskAsync(task, target.URL)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("fingerprint request did not start")
+	}
+	s.engine.Pause(task.ID, context.Canceled)
+	select {
+	case <-canceled:
+		t.Fatal("task pause canceled the in-flight fingerprint")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	waitCtx, stopWait := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stopWait()
+	if err := s.waitTaskQuiescent(waitCtx, task.ID); err != nil {
+		t.Fatalf("paused fingerprint did not finish: %v", err)
+	}
+	facts, err := task.Store.ListByKind(db.KindFact, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fact := range facts {
+		if strings.Contains(string(fact.Payload), `"`+db.FactSubtypeTargetFingerprint+`"`) {
+			return
+		}
+	}
+	t.Fatal("paused task did not receive its target_fingerprint fact")
+}
+
+func TestUntrustedOriginDoesNotStoreFingerprintFactWithCapture(t *testing.T) {
+	skipWithoutDSN(t)
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("untrusted origin"))
+	}))
+	defer target.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyAddr := ln.Addr().String()
+	_ = ln.Close()
+	m, err := NewManager(t.TempDir(), proxyAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	m.trafficOn = true
+	waitUntil(t, "local recording proxy", func() bool {
+		conn, err := net.DialTimeout("tcp", proxyAddr, 100*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	task, err := m.CreateTaskWithOptions("untrusted-fingerprint", target.URL, db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+
+	fp, factID, err := s.FingerprintTarget(ctx, task, target.URL)
+	if err == nil || fp != nil || factID != 0 {
+		t.Fatalf("untrusted origin: fp=%+v factID=%d err=%v", fp, factID, err)
+	}
+	facts, err := task.Store.ListByKind(db.KindFact, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fact := range facts {
+		if strings.Contains(string(fact.Payload), `"`+db.FactSubtypeTargetFingerprint+`"`) {
+			t.Fatalf("untrusted origin stored fingerprint fact %d", fact.ID)
+		}
+	}
+}
+
+func TestMidBodyOriginFailureDoesNotStoreFingerprintFactWithCapture(t *testing.T) {
+	skipWithoutDSN(t)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(make([]byte, 40<<10))
+		w.(http.Flusher).Flush()
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer target.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyAddr := ln.Addr().String()
+	_ = ln.Close()
+	m, err := NewManager(t.TempDir(), proxyAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	m.trafficOn = true
+	waitUntil(t, "local recording proxy", func() bool {
+		conn, err := net.DialTimeout("tcp", proxyAddr, 100*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	task, err := m.CreateTaskWithOptions("mid-body-fingerprint", target.URL, db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+
+	fp, factID, err := s.FingerprintTarget(ctx, task, target.URL)
+	if err == nil || fp != nil || factID != 0 {
+		t.Fatalf("mid-body failure: fp=%+v factID=%d err=%v", fp, factID, err)
+	}
+	facts, err := task.Store.ListByKind(db.KindFact, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fact := range facts {
+		if strings.Contains(string(fact.Payload), `"`+db.FactSubtypeTargetFingerprint+`"`) {
+			t.Fatalf("mid-body origin failure stored fingerprint fact %d", fact.ID)
+		}
+	}
+}
 
 func TestTargetFingerprintFactAndWarningsTableDriven(t *testing.T) {
 	skipWithoutDSN(t)
