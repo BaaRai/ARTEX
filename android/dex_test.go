@@ -607,6 +607,56 @@ func TestCodeAnchorsStringArgRegister(t *testing.T) {
 	}
 }
 
+// The credential check runs on the whole constant. A token longer than the
+// string read limit would lose the part its pattern needs, so a constant that
+// was cut is never listed, whatever it holds.
+func TestCodeAnchorsLongStringArg(t *testing.T) {
+	// The second period of this token lies past the read limit.
+	jwt := "eyJhbGciOiJIUzI1NiJ9." + strings.Repeat("QUJD", 400) + ".c2lnbmF0dXJlMDEyMw"
+	if !looksLikeCredential(jwt) || looksLikeCredential(jwt[:dexMaxStringBytes]) {
+		t.Fatal("the token must match whole and stop matching once cut at the read limit")
+	}
+	atLimit := "file:///" + strings.Repeat("a", dexMaxStringBytes-len("file:///"))
+	b := newDexT()
+	prefs := b.method("Lcom/example/app/Main;", "getSharedPreferences")
+	load := b.method("Landroid/webkit/WebView;", "loadUrl")
+	c := b.class("Lcom/example/app/Main;", "")
+	c.add(b, "run",
+		dexTConstString(1, b.str(jwt)),
+		dexTInvoke(0x6e, prefs, 0, 1, 2),
+		dexTConstString(1, b.str("settings")),
+		dexTInvoke(0x6e, prefs, 0, 1, 2),
+		// One byte over the limit: cut, so not listed.
+		dexTConstString(1, b.str(atLimit+"b")),
+		dexTInvoke(0x6e, load, 0, 1),
+		// Exactly at the limit: read whole, listed by its first bytes.
+		dexTConstString(1, b.str(atLimit)),
+		dexTInvoke(0x6e, load, 0, 1),
+		dexTReturnVoid)
+	res := dexTScan(b.build())
+	if res == nil {
+		t.Fatal("no result")
+	}
+	got := map[string][]StringCount{}
+	for _, a := range res.Anchors {
+		got[a.API] = a.StringArgs
+	}
+	want := map[string][]StringCount{
+		"android.content.Context.getSharedPreferences": {{Value: "settings", Count: 1}},
+		"android.webkit.WebView.loadUrl":               {{Value: atLimit[:maxAnchorArgLen], Count: 1}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("string_args = %+v, want %+v", got, want)
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "eyJ") {
+		t.Errorf("a part of the long token reached the document: %s", raw)
+	}
+}
+
 func TestDexInvokeRegister(t *testing.T) {
 	list := dexTInvoke(0x6e, 0, 1, 2, 3, 4, 5)
 	rng := dexTInvokeRange(0x74, 0, 20, 3)

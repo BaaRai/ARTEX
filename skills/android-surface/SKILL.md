@@ -136,7 +136,8 @@ jq '.code_anchors.anchors[]? | select(.risk_area == "weak_crypto")' android_surf
   of that argument within a few instructions before the call and nothing wrote
   that register in between. It is not data flow: a value built at run time or
   passed through a variable is not listed, so confirm in the decompiled
-  method. A value that looks like a credential is never listed, and
+  method. A value that looks like a credential is never listed, nor is a
+  constant longer than 1024 bytes, which cannot be checked whole;
   `string_args_truncated` marks a partial list.
 - An anchor is a place to look, not a finding. `Cipher.getInstance` with
   `AES/ECB/PKCS5Padding`, `WebSettings.setJavaScriptEnabled` next to

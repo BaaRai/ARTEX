@@ -333,22 +333,31 @@ func dexDecodeMUTF8(b []byte) string {
 // str returns string idx of the file, cut at dexMaxStringBytes, or "" when the
 // index or its data is out of range.
 func (d *dexFile) str(idx uint32) string {
+	s, _ := d.strWhole(idx)
+	return s
+}
+
+// strWhole is str, and whether the string was read up to its terminator. A
+// string cut at dexMaxStringBytes, or one whose data is out of range, is not
+// whole.
+func (d *dexFile) strWhole(idx uint32) (string, bool) {
 	if idx >= d.stringN {
-		return ""
+		return "", false
 	}
 	off, ok := d.u32(uint64(d.stringOff) + uint64(idx)*4)
 	if !ok {
-		return ""
+		return "", false
 	}
 	_, p, ok := dexULEB128(d.data, uint64(off))
 	if !ok {
-		return ""
+		return "", false
 	}
 	end := p
 	for end < uint64(len(d.data)) && d.data[end] != 0 && end-p < dexMaxStringBytes {
 		end++
 	}
-	return dexDecodeMUTF8(d.data[p:end])
+	whole := end < uint64(len(d.data)) && d.data[end] == 0
+	return dexDecodeMUTF8(d.data[p:end]), whole
 }
 
 func (d *dexFile) typeDescriptor(idx uint32) string {
@@ -832,8 +841,11 @@ func (st *codeAnchorScan) argument(d *dexFile, idx uint32) anchorString {
 		return s
 	}
 	st.work -= anchorStringCost
-	v := d.str(idx)
-	s := anchorString{skip: looksLikeCredential(v)}
+	// The credential check needs the whole string: a long token that was cut
+	// loses the part its pattern looks for. A string that was not read whole
+	// is never listed.
+	v, whole := d.strWhole(idx)
+	s := anchorString{skip: !whole || looksLikeCredential(v)}
 	if !s.skip {
 		if len(v) > maxAnchorArgLen {
 			v = strings.ToValidUTF8(v[:maxAnchorArgLen], "")
