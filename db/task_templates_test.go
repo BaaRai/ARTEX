@@ -1,6 +1,7 @@
 package db
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -81,6 +82,115 @@ func TestTaskTemplateCRUDAndNormalizedUniqueness(t *testing.T) {
 	deleted, err = d.DeleteTaskTemplate(created.ID)
 	if err != nil || deleted {
 		t.Fatalf("second DeleteTaskTemplate = %v, %v", deleted, err)
+	}
+}
+
+func TestTaskTemplateGoals(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	created, err := d.CreateTaskTemplate(TaskTemplateInput{
+		Name:        fmt.Sprintf("Goals template %d", time.Now().UnixNano()),
+		Description: "description",
+		Goal:        "goal",
+		Goals: []TemplateGoal{
+			{Text: "  Enumerate login endpoints  ", VulnClass: "  auth  "},
+			{Text: "Test access control", VulnClass: ""},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, err := d.DeleteTaskTemplate(created.ID)
+		cleanupErr(t, "template", err)
+	})
+	if created.Goals == nil || len(created.Goals) != 2 {
+		t.Fatalf("created goals = %#v, want 2 ordered goals", created.Goals)
+	}
+	if created.Goals[0].Text != "Enumerate login endpoints" || created.Goals[0].VulnClass != "auth" || created.Goals[1].Text != "Test access control" {
+		t.Fatalf("goals were not normalized in order: %#v", created.Goals)
+	}
+
+	empty, err := d.CreateTaskTemplate(TaskTemplateInput{
+		Name: fmt.Sprintf("Empty goals template %d", time.Now().UnixNano()), Description: "description", Goal: "goal",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, err := d.DeleteTaskTemplate(empty.ID)
+		cleanupErr(t, "template", err)
+	})
+	if empty.Goals == nil || len(empty.Goals) != 0 {
+		t.Fatalf("default goals = %#v, want non-nil empty slice", empty.Goals)
+	}
+	raw, err := json.Marshal(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"goals":[]`) {
+		t.Fatalf("JSON goals missing empty array: %s", raw)
+	}
+
+	got, err := d.GetTaskTemplate(created.ID)
+	if err != nil || got == nil || len(got.Goals) != 2 || got.Goals[1].Text != "Test access control" {
+		t.Fatalf("GetTaskTemplate goals = %#v, err=%v", got, err)
+	}
+
+	replacement := []TemplateGoal{{Text: "Check IDOR", VulnClass: "idor"}}
+	updated, err := d.PatchTaskTemplate(created.ID, TaskTemplatePatch{Goals: replacement, SetGoals: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Goals) != 1 || updated.Goals[0].Text != "Check IDOR" || updated.Goals[0].VulnClass != "idor" {
+		t.Fatalf("replaced goals = %#v", updated.Goals)
+	}
+
+	description := "patched description"
+	kept, err := d.PatchTaskTemplate(created.ID, TaskTemplatePatch{Description: &description})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kept.Goals) != 1 || kept.Goals[0].Text != "Check IDOR" {
+		t.Fatalf("omitted goals patch changed goals: %#v", kept.Goals)
+	}
+
+	cleared, err := d.PatchTaskTemplate(created.ID, TaskTemplatePatch{Goals: []TemplateGoal{}, SetGoals: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.Goals == nil || len(cleared.Goals) != 0 {
+		t.Fatalf("cleared goals = %#v, want non-nil empty slice", cleared.Goals)
+	}
+
+	bad := []struct {
+		name  string
+		goals []TemplateGoal
+	}{
+		{"empty text", []TemplateGoal{{Text: "   "}}},
+		{"too many", func() []TemplateGoal {
+			out := make([]TemplateGoal, MaxTaskTemplateGoals+1)
+			for i := range out {
+				out[i] = TemplateGoal{Text: fmt.Sprintf("goal %d", i)}
+			}
+			return out
+		}()},
+		{"long text", []TemplateGoal{{Text: strings.Repeat("x", MaxTaskTemplateGoalTextRunes+1)}}},
+		{"long class", []TemplateGoal{{Text: "ok", VulnClass: strings.Repeat("x", MaxTaskTemplateGoalClassRunes+1)}}},
+	}
+	for _, tc := range bad {
+		if _, err := d.CreateTaskTemplate(TaskTemplateInput{
+			Name: fmt.Sprintf("Bad goals %s %d", tc.name, time.Now().UnixNano()), Description: "description", Goal: "goal", Goals: tc.goals,
+		}); !errors.Is(err, ErrTaskTemplateInvalid) {
+			t.Errorf("%s: err=%v, want ErrTaskTemplateInvalid", tc.name, err)
+		}
+		if _, err := d.PatchTaskTemplate(created.ID, TaskTemplatePatch{Goals: tc.goals, SetGoals: true}); !errors.Is(err, ErrTaskTemplateInvalid) {
+			t.Errorf("%s patch: err=%v, want ErrTaskTemplateInvalid", tc.name, err)
+		}
 	}
 }
 

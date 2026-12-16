@@ -199,6 +199,11 @@ export const taskTemplates: TaskTemplate[] = [
     description:
       "Black-box penetration testing of the target's internet-facing exposure, covering sites, APIs and common admin entry points.",
     goal: "Identify and verify security issues that could lead to unauthorized access, sensitive data exposure or server compromise.",
+    goals: [
+      { text: "Map the external attack surface and identify reachable services" },
+      { text: "Verify authentication and authorization boundaries on exposed applications", vulnclass: "auth" },
+      { text: "Confirm and document exploitable injection or data-exposure issues", vulnclass: "injection" },
+    ],
     created_at: T("2026-11-08T08:00:00Z"),
     updated_at: T("2026-11-13T08:00:00Z"),
   },

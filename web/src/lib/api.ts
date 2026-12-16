@@ -115,6 +115,7 @@ import type {
   TaskNode,
   TaskScopeRow,
   TaskTemplate,
+  TemplateGoal,
   TokenTotal,
   TokenUsage,
   Tool,
@@ -432,6 +433,8 @@ export const api = {
     categoryId?: number;
     description: string;
     goal: string;
+    templateId?: number;
+    goals?: TemplateGoal[];
     llmProfileIds?: number[];
     llmRotate?: boolean;
     sourceTaskIds?: string[];
@@ -452,6 +455,8 @@ export const api = {
       category_id: input.categoryId ?? null,
       description: input.description,
       goal: input.goal,
+      template_id: input.templateId,
+      goals: input.goals,
       llm_profile_ids: input.llmProfileIds ?? [],
       llm_rotate: input.llmRotate ?? false,
       source_task_ids: input.sourceTaskIds ?? [],
@@ -490,11 +495,11 @@ export const api = {
     }),
   taskTemplates: () => get<{ templates: TaskTemplate[] }>("/task-templates").then((r) => arr(r.templates)),
   createTaskTemplate: (
-    input: Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules">,
+    input: Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules" | "goals">,
   ) => post<TaskTemplate>("/task-templates", input),
   updateTaskTemplate: (
     id: number,
-    input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules">>,
+    input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules" | "goals">>,
   ) => patch<TaskTemplate>(`/task-templates/${id}`, input),
   deleteTaskTemplate: (id: number) => del<{ deleted: number }>(`/task-templates/${id}`),
   updateTaskLLMProfiles: (id: string, llmProfileIds: number[], activeLLMProfileId?: number, llmRotate?: boolean) =>

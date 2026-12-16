@@ -2,7 +2,15 @@ import { initialTaskTemplateManagerState, taskTemplateManagerReducer } from "./t
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const tpl = (id) => ({ id, name: `t${id}`, description: "d", goal: "g", category_id: 2, intercept_rules: [] });
+const tpl = (id, goals = []) => ({
+  id,
+  name: `t${id}`,
+  description: "d",
+  goal: "g",
+  category_id: 2,
+  intercept_rules: [],
+  goals,
+});
 const reduce = (actions, state = initialTaskTemplateManagerState) => actions.reduce(taskTemplateManagerReducer, state);
 
 test("opening without a seed edits the first template, or a blank one", () => {
@@ -50,4 +58,24 @@ test("successful creation selects the saved template if its draft is still curre
   const before = reduce([{ type: "newStarted" }, { type: "draftChanged", patch: { name: "t3" } }]);
   const after = reduce([{ type: "templateCreated", template: tpl(3), submitted: before.editor }], before);
   assert.equal(after.editor.selectedID, 3);
+});
+
+test("template goals load in order and a seed draft carries them", () => {
+  const goals = [{ text: "first", vulnclass: "auth" }, { text: "second" }];
+  const selected = reduce([{ type: "templateSelected", template: tpl(5, goals) }]);
+  assert.deepEqual(selected.editor.draft.goals, goals);
+
+  const seeded = reduce([
+    {
+      type: "managerOpened",
+      seed: { description: "d", goal: "g", categoryID: null, interceptRules: [], goals },
+      templates: [],
+    },
+  ]);
+  assert.deepEqual(seeded.editor.draft.goals, goals);
+});
+
+test("a template without goals starts with an empty goal list", () => {
+  const s = reduce([{ type: "templateSelected", template: tpl(6) }]);
+  assert.deepEqual(s.editor.draft.goals, []);
 });

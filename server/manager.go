@@ -45,10 +45,14 @@ type Task struct {
 	PinnedAt     int64  `json:"pinned_at,omitempty"`
 	Description  string `json:"description"`
 	Goal         string `json:"goal"`
-	CreatedAt    int64  `json:"created_at"`
-	CompletedAt  int64  `json:"completed_at,omitempty"` // unix seconds when a terminal state was reached; 0 = not finished
-	Paused       bool   `json:"paused"`
-	Queued       bool   `json:"queued"` // parked by the concurrency cap, waiting for a free slot to auto-start; true = not started yet
+	// SeedGoals is the ordered template goal list to materialize instead of
+	// running LLM goal decomposition on the first bootstrap. It is consumed by
+	// startTaskEngine and never serialized.
+	SeedGoals   []pgdb.TemplateGoal `json:"-"`
+	CreatedAt   int64               `json:"created_at"`
+	CompletedAt int64               `json:"completed_at,omitempty"` // unix seconds when a terminal state was reached; 0 = not finished
+	Paused      bool                `json:"paused"`
+	Queued      bool                `json:"queued"` // parked by the concurrency cap, waiting for a free slot to auto-start; true = not started yet
 	// QueuedAt is an internal Unix-nanosecond ordering key. It is deliberately
 	// finer than CreatedAt so several tasks enqueued in the same second retain
 	// their real FIFO order.

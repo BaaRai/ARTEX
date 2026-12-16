@@ -6,7 +6,7 @@ import {
   requestReducer,
 } from "@/lib/reducers/request";
 import { setSlice } from "@/lib/reducers/slice";
-import type { AssetInterceptRuleInput, TaskCategory, TaskTemplate } from "@/lib/types";
+import type { AssetInterceptRuleInput, TaskCategory, TaskTemplate, TemplateGoal } from "@/lib/types";
 
 export type TemplateDraft = {
   name: string;
@@ -14,10 +14,11 @@ export type TemplateDraft = {
   goal: string;
   categoryID: number | null;
   interceptRules: AssetInterceptRuleInput[];
+  goals: TemplateGoal[];
 };
 
 // TemplateSeed holds the initial values carried over from the creation form when using "Save as template".
-export type TemplateSeed = Pick<TemplateDraft, "description" | "goal" | "categoryID" | "interceptRules">;
+export type TemplateSeed = Pick<TemplateDraft, "description" | "goal" | "categoryID" | "interceptRules" | "goals">;
 
 type TemplateRequest = "save" | "delete";
 
@@ -54,6 +55,7 @@ export const emptyDraft = (): TemplateDraft => ({
   goal: "",
   categoryID: null,
   interceptRules: [],
+  goals: [],
 });
 
 export function templateDraft(template: TaskTemplate): TemplateDraft {
@@ -63,6 +65,7 @@ export function templateDraft(template: TaskTemplate): TemplateDraft {
     goal: template.goal,
     categoryID: template.category_id ?? null,
     interceptRules: template.intercept_rules ?? [],
+    goals: template.goals ?? [],
   };
 }
 
@@ -93,10 +96,10 @@ export function taskTemplateManagerReducer(
     case "managerOpened":
       // Opening with a seed ("Save as template") starts a new template from it; otherwise edit the first template.
       if (action.seed) {
-        const { description, goal, categoryID, interceptRules } = action.seed;
+        const { description, goal, categoryID, interceptRules, goals } = action.seed;
         return {
           ...state,
-          editor: { selectedID: null, draft: { name: "", description, goal, categoryID, interceptRules } },
+          editor: { selectedID: null, draft: { name: "", description, goal, categoryID, interceptRules, goals } },
         };
       }
       return edit(state, action.templates[0] ?? null);

@@ -3001,5 +3001,20 @@
   "Traffic IDs": "ID de tráfico",
   "Fact IDs": "ID de hechos",
   "View the full value in Raw.": "Consulta el valor completo en la vista sin formato.",
-  "PoE L{level}": "PoE N{level}"
+  "PoE L{level}": "PoE N{level}",
+  "Ordered goals": "Objetivos ordenados",
+  "Add goal": "Añadir objetivo",
+  "No stored goals; the LLM goal decomposer runs when this template is used.": "No hay objetivos guardados; el descompositor de objetivos LLM se ejecuta cuando se usa esta plantilla.",
+  "Goal text": "Texto del objetivo",
+  "A final, verifiable goal": "Un objetivo final y verificable",
+  "Vuln class (optional)": "Clase de vuln. (opcional)",
+  "Move goal up": "Subir objetivo",
+  "Move goal down": "Bajar objetivo",
+  "Remove goal": "Quitar objetivo",
+  "These goals are seeded directly into new tasks in this order; no LLM goal decomposition runs. Leave empty to use the decomposer.": "Estos objetivos se siembran directamente en las nuevas tareas en este orden; no se ejecuta la descomposición de objetivos LLM. Déjalo vacío para usar el descompositor.",
+  "Templates store the description, goal, ordered goals, category, and task-level intercept/allow rules; edits do not affect already-created tasks.": "Las plantillas guardan la descripción, el objetivo, los objetivos ordenados, la categoría y las reglas de interceptación/permiso a nivel de tarea; las ediciones no afectan a las tareas ya creadas.",
+  "Selecting copies the template's description, goal, ordered goals, category, and task-level rules; no link to the template is kept.": "Al seleccionar se copian la descripción, el objetivo, los objetivos ordenados, la categoría y las reglas a nivel de tarea de la plantilla; no se guarda ningún vínculo con la plantilla.",
+  "Add at least one template goal or clear the template selection": "Añade al menos un objetivo de plantilla o borra la selección de plantilla",
+  "Every template goal needs text": "Cada objetivo de plantilla necesita texto",
+  "These goals are seeded directly into new tasks in this order; no LLM goal decomposition runs.": "Estos objetivos se siembran directamente en las nuevas tareas en este orden; no se ejecuta la descomposición de objetivos LLM."
 }
