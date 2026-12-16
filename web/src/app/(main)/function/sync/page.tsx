@@ -131,11 +131,14 @@ function DataSourceCard({
   const [apiKey, setApiKey] = React.useState("");
 
   const savedUrl = React.useRef("");
+  const keyTyped = React.useRef(false);
+  keyTyped.current = apiKey !== "";
   React.useEffect(() => {
     if (!status?.url) return;
     const previous = savedUrl.current;
     const next = status.url;
     savedUrl.current = next;
+    if (keyTyped.current) return;
     setUrl((current) => (current === previous ? next : current));
   }, [status?.url]);
 
