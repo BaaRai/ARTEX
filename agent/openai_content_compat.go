@@ -4,10 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 )
+
+// openAIMaxBufferedResponseBytes matches Norma's non-streaming response limit
+// (64 MiB). The adapter buffers JSON replies to normalize content chunks, so it
+// must enforce the same bound before reading the body.
+const openAIMaxBufferedResponseBytes int64 = 64 << 20
 
 // openAIContentCompatTransport normalizes OpenAI-compatible reply content that
 // arrives as a list of typed chunks instead of a string. Mistral reasoning
@@ -28,7 +34,7 @@ func (t openAIContentCompatTransport) RoundTrip(req *http.Request) (*http.Respon
 	}
 	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
 	acceptSSE := strings.Contains(strings.ToLower(req.Header.Get("Accept")), "text/event-stream")
-	isSSE := strings.Contains(contentType, "text/event-stream") || (acceptSSE && !strings.Contains(contentType, "json"))
+	isSSE := acceptSSE || strings.Contains(contentType, "text/event-stream")
 	if isSSE {
 		resp.Body = &openAIContentSSEBody{rc: resp.Body, br: bufio.NewReader(resp.Body)}
 		resp.ContentLength = -1
@@ -41,22 +47,63 @@ func (t openAIContentCompatTransport) RoundTrip(req *http.Request) (*http.Respon
 		return resp, nil
 	}
 
-	raw, readErr := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if readErr != nil {
-		return nil, readErr
-	}
-	normalized, changed := normalizeOpenAIContentJSON(raw, "message")
-	if !changed {
-		resp.Body = io.NopCloser(bytes.NewReader(raw))
-		return resp, nil
-	}
-	resp.Body = io.NopCloser(bytes.NewReader(normalized))
+	// Buffer lazily on the response body, not inside RoundTrip: a body read
+	// error must surface to the caller's response reader without looking like a
+	// failed connection and causing Norma to retry the completion POST.
+	resp.Body = &openAIContentJSONBody{rc: resp.Body, limit: openAIMaxBufferedResponseBytes}
 	resp.ContentLength = -1
 	if resp.Header != nil {
 		resp.Header.Del("Content-Length")
 	}
 	return resp, nil
+}
+
+// openAIContentJSONBody reads and normalizes a non-streaming JSON response on
+// first Read, bounded to limit bytes. Errors are returned from Read, keeping
+// them after the transport handoff so Norma does not retry a response it already
+// received.
+type openAIContentJSONBody struct {
+	rc     io.ReadCloser
+	limit  int64
+	reader io.Reader
+	err    error
+	loaded bool
+}
+
+func (b *openAIContentJSONBody) load() {
+	b.loaded = true
+	limit := b.limit
+	if limit <= 0 {
+		limit = openAIMaxBufferedResponseBytes
+	}
+	raw, err := io.ReadAll(io.LimitReader(b.rc, limit+1))
+	if err != nil {
+		b.err = err
+		return
+	}
+	if int64(len(raw)) > limit {
+		b.err = fmt.Errorf("response body exceeds %d bytes", limit)
+		return
+	}
+	normalized, changed := normalizeOpenAIContentJSON(raw, "message")
+	if changed {
+		raw = normalized
+	}
+	b.reader = bytes.NewReader(raw)
+}
+
+func (b *openAIContentJSONBody) Read(p []byte) (int, error) {
+	if !b.loaded {
+		b.load()
+	}
+	if b.err != nil {
+		return 0, b.err
+	}
+	return b.reader.Read(p)
+}
+
+func (b *openAIContentJSONBody) Close() error {
+	return b.rc.Close()
 }
 
 // normalizeOpenAIContentJSON rewrites `choices[].<container>.content` arrays of
