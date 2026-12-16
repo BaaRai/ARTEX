@@ -44,6 +44,10 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 		dialer = sandboxScopeDialContextDynamic("WebFetch", policyFn, SandboxProxyHop(proxy), dialer)
 		checkRedirect = sandboxRedirectCheckDynamic(policyFn, checkRedirect)
 		disableDirect = true
+	} else if caCert != "" {
+		if taskID := recordingProxyTaskID(ctx, nil); taskID != "" {
+			proxy = RecordingProxyTaskURLFor(proxy, taskID, false)
+		}
 	}
 	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: checkRedirect,
 		DialContext: dialer, DisableDirectRetry: disableDirect})

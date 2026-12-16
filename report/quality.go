@@ -96,11 +96,22 @@ func qualityFromDBFinding(f *db.DBFinding) Quality {
 	}
 }
 
+// Keep the explanation alongside the verification result, ahead of any long
+// evidence block. The traffic section, when present, supplies its own count.
+func writeAssessment(b *strings.Builder, q Quality, evidence, level string, showCount bool) {
+	fmt.Fprintf(b, "%s Verification and confidence\n\n", level)
+	b.WriteString(qualityBullets(q, showCount))
+	b.WriteString(qualityNarrative(q))
+	if strings.TrimSpace(evidence) != "" {
+		fmt.Fprintf(b, "%s Evidence\n\n%s\n", level, fencedBlock(evidence))
+	}
+}
+
 // qualityBullets renders the proof-strength bullets (record id, PoE level,
-// verification state, bound evidence count, verification note). It always emits
-// a verification line and always accounts for bound traffic, including the
-// honest "nothing bound" case, and ends with a blank line when non-empty.
-func qualityBullets(q Quality, alwaysProof bool) string {
+// verification state, bound evidence count, verification note). A separate
+// traffic section can supply the count. Missing and unreadable records have
+// no known proof level or traffic count.
+func qualityBullets(q Quality, showCount bool) string {
 	var b strings.Builder
 	// A failed lookup is not an absence: say the fields could not be read, and say
 	// nothing else. A DB error must never turn into a claim about the finding.
@@ -115,15 +126,9 @@ func qualityBullets(q Quality, alwaysProof bool) string {
 	if q.RecordID > 0 {
 		fmt.Fprintf(&b, "- **Finding record**: #%d\n", q.RecordID)
 	}
-	fmt.Fprintf(&b, "- **PoE level**: %d\n", q.PoE)
 	fmt.Fprintf(&b, "- **Verification**: %s\n", verificationLabel(q.Verification))
-	// alwaysProof is true for the task report, which has no traffic section of its own.
-	// The findings export passes false: when anything is bound its traffic section
-	// already states the count ("bindings: N"), so a bullet would be the same number
-	// twice in one document. The empty case is kept either way — that section renders
-	// nothing when nothing is bound, and "no evidence was bound" is a finding about
-	// the finding, not a duplicate of a count.
-	if alwaysProof || q.TrafficCount == 0 {
+	fmt.Fprintf(&b, "- **PoE level**: %d\n", q.PoE)
+	if showCount {
 		if q.TrafficCount > 0 {
 			fmt.Fprintf(&b, "- **Proof**: %d bound traffic exchange(s)\n", q.TrafficCount)
 		} else {
@@ -145,11 +150,11 @@ func qualityNarrative(q Quality) string {
 		return ""
 	}
 	var b strings.Builder
-	if s := strings.TrimSpace(q.ConfidenceRationale); s != "" {
-		fmt.Fprintf(&b, "**Confidence rationale**:\n\n%s\n\n", s)
+	if strings.TrimSpace(q.ConfidenceRationale) != "" {
+		fmt.Fprintf(&b, "**Confidence rationale**:\n\n%s\n\n", q.ConfidenceRationale)
 	}
-	if s := strings.TrimSpace(q.Counterevidence); s != "" {
-		fmt.Fprintf(&b, "**Counterevidence**:\n\n%s\n\n", s)
+	if strings.TrimSpace(q.Counterevidence) != "" {
+		fmt.Fprintf(&b, "**Counterevidence**:\n\n%s\n\n", q.Counterevidence)
 	}
 	return b.String()
 }
@@ -162,7 +167,18 @@ func staleReportNotice(stale bool) string {
 	if !stale {
 		return ""
 	}
-	return "The evidence has changed; the detailed report needs updating.\n\n"
+	return "> **Outdated report** — The evidence has changed; the detailed report needs updating.\n\n"
+}
+
+// Only fold a redundant opening title. A different heading, internal headings,
+// code samples, and the rest of the author's Markdown pass through unchanged.
+func reportBody(body, name, severity string) string {
+	first, rest, _ := strings.Cut(strings.TrimLeft(body, "\r\n"), "\n")
+	title := strings.TrimSuffix(first, "\r")
+	if title == "# "+name || title == "# "+findingHeading(severity, name) {
+		return strings.TrimLeft(rest, "\r\n")
+	}
+	return body
 }
 
 // reportMaxReportBytes caps the detailed report inlined into the task report, so
@@ -186,16 +202,16 @@ func detailedReportFull(body, heading string) string {
 }
 
 func detailedReportLimit(body, heading string, limit int) string {
-	s := strings.TrimSpace(body)
-	if s == "" {
+	if strings.TrimSpace(body) == "" {
 		return ""
 	}
+	s := strings.Trim(body, "\r\n")
 	if limit > 0 && len(s) > limit {
 		cut := s[:limit]
 		for len(cut) > 0 && !utf8.ValidString(cut) {
 			cut = cut[:len(cut)-1] // never split a rune
 		}
-		cut = strings.TrimSpace(cut)
+		cut = strings.TrimRight(cut, " \t\r\n")
 		// Rune safety is not enough: a cut inside an open ``` fence would swallow the
 		// truncation note — and every section after it, other findings included — into
 		// the stale code block. Close the fence before the note so the rest of the
