@@ -91,7 +91,9 @@ Use the shared browser for web browsing in required mode. Follow these steps:
 
 The panel attaches the shared browser to a worker only when the Target Gate is on for the task.
 It also attaches when an explicit egress proxy is configured.
-The panel checks every navigation URL against the task scope.
+Before a browser tool runs, the panel checks each URL in the tool input against the task scope.
+The panel does not check redirect targets or the pages that a click opens.
+Only an enforcing egress proxy controls those targets.
 See [docs/SANDBOX.md](SANDBOX.md) for the details and the limit on subresource isolation.
 
 ### A private browser profile
@@ -107,6 +109,8 @@ The profile must respect these rules:
 - The container has 256 PIDs, 2 CPUs, the memory limit of the profile and no added capability.
 - The container does not hold the capture certificate authority (CA). The runner mounts it into the worker only.
 - While traffic capture is on, HTTPS passes through the recording proxy. The browser cannot validate those certificates.
+- An MCP call does not send the capture state to the runner. Only an execution request in the task sends it.
+  Until the first execution request with capture on, the runner does not record the browser traffic of the task.
 - Do not turn off certificate validation. Use the shared browser when browser traffic must be captured.
 
 ## Other MCP images and files
