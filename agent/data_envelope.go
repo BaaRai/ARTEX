@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -119,7 +120,9 @@ func splitMutationLeaseSummaries(v any) (plain, framed []map[string]any, ok bool
 		if err != nil {
 			return nil, nil, false
 		}
-		if err := json.Unmarshal(raw, &entries); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&entries); err != nil {
 			return nil, nil, false
 		}
 	}
