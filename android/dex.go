@@ -20,6 +20,7 @@ const (
 	maxAnchorWork        = 400 << 20
 	maxAnchorSkipListed  = 64
 	maxAnchorStringCache = 4096
+	maxAnchorProtoCache  = 4096
 	anchorStringWindow   = 6
 	anchorStringCost     = 16
 
@@ -267,6 +268,7 @@ type dexFile struct {
 	stringOff, stringN, typeOff, typeN           uint32
 	protoOff, protoN                             uint32
 	methodOff, methodN, classDefsOff, classDefsN uint32
+	protoCache                                   map[uint16]string
 }
 
 func (d *dexFile) u16(off uint64) (uint16, bool) {
@@ -372,8 +374,10 @@ func (d *dexFile) typeDescriptor(idx uint32) string {
 }
 
 // methodDescriptor returns the prototype of method reference idx in descriptor
-// form, "(Ljava/lang/String;I)V", or "" when it cannot be read.
-func (d *dexFile) methodDescriptor(idx uint32) string {
+// form, "(Ljava/lang/String;I)V", or "" when it cannot be read. Prototypes are
+// cached per file by prototype index, and a cache miss is charged to st.work
+// for its parameter descriptors before it decodes them.
+func (st *codeAnchorScan) methodDescriptor(d *dexFile, idx uint32) string {
 	if idx >= d.methodN {
 		return ""
 	}
@@ -381,17 +385,36 @@ func (d *dexFile) methodDescriptor(idx uint32) string {
 	if !ok || uint32(protoIdx) >= d.protoN {
 		return ""
 	}
+	if d.protoCache == nil {
+		d.protoCache = map[uint16]string{}
+	}
+	if desc, ok := d.protoCache[protoIdx]; ok {
+		return desc
+	}
+	if st.work <= 0 {
+		return ""
+	}
 	base := uint64(d.protoOff) + uint64(protoIdx)*12
 	ret, _ := d.u32(base + 4)
 	paramsOff, _ := d.u32(base + 8)
+	var n uint32
+	if paramsOff != 0 {
+		readN, ok := d.u32(uint64(paramsOff))
+		if !ok {
+			st.work--
+			return ""
+		}
+		n = readN
+	}
+	params := n
+	if params > dexMaxParameters {
+		params = dexMaxParameters
+	}
+	st.work -= 1 + int(params)*anchorStringCost
 	var sb strings.Builder
 	sb.WriteByte('(')
 	if paramsOff != 0 {
-		n, ok := d.u32(uint64(paramsOff))
-		if !ok {
-			return ""
-		}
-		for i := uint32(0); i < n && i < dexMaxParameters && sb.Len() <= dexMaxDescriptorBytes; i++ {
+		for i := uint32(0); i < params && sb.Len() <= dexMaxDescriptorBytes; i++ {
 			t, ok := d.u16(uint64(paramsOff) + 4 + uint64(i)*2)
 			if !ok {
 				return ""
@@ -404,6 +427,9 @@ func (d *dexFile) methodDescriptor(idx uint32) string {
 	out := sb.String()
 	if len(out) > dexMaxDescriptorBytes {
 		out = strings.ToValidUTF8(out[:dexMaxDescriptorBytes], "") + "..."
+	}
+	if len(d.protoCache) < maxAnchorProtoCache {
+		d.protoCache[protoIdx] = out
 	}
 	return out
 }
@@ -616,7 +642,7 @@ func (st *codeAnchorScan) scanClass(d *dexFile, dex string, targets []int16, has
 			if methodIdx < d.methodN {
 				nameIdx, _ := d.u32(uint64(d.methodOff) + uint64(methodIdx)*8 + 4)
 				c.Method = d.str(nameIdx)
-				c.Descriptor = d.methodDescriptor(methodIdx)
+				c.Descriptor = st.methodDescriptor(d, methodIdx)
 			}
 			for _, h := range hits {
 				st.record(d, h, c)

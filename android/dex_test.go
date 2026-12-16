@@ -858,6 +858,43 @@ func TestCodeAnchorsBudgetsAndLimits(t *testing.T) {
 	}
 }
 
+// A prototype descriptor is decoded once per file and its parameters are
+// charged to the work budget when the cache misses.
+func TestCodeAnchorsPrototypeCacheAndBudget(t *testing.T) {
+	b := newDexT()
+	proto := b.proto("V", "Ljava/lang/String;", "I")
+	cipher := b.methodP("Ljavax/crypto/Cipher;", "getInstance", proto)
+	data := b.build()
+	d, reason := openDex(data)
+	if d == nil {
+		t.Fatalf("openDex: %s", reason)
+	}
+	st := newCodeAnchorScan()
+	before := st.work
+	first := st.methodDescriptor(d, uint32(cipher))
+	afterFirst := st.work
+	second := st.methodDescriptor(d, uint32(cipher))
+	afterSecond := st.work
+	if first != "(Ljava/lang/String;I)V" || second != first {
+		t.Fatalf("descriptors = %q, %q", first, second)
+	}
+	if want := 1 + 2*anchorStringCost; before-afterFirst != want {
+		t.Errorf("a cache miss charged %d, want %d", before-afterFirst, want)
+	}
+	if afterSecond != afterFirst {
+		t.Errorf("a cache hit charged %d", afterFirst-afterSecond)
+	}
+
+	other, reason := openDex(data)
+	if other == nil {
+		t.Fatalf("openDex again: %s", reason)
+	}
+	st.work = 0
+	if got := st.methodDescriptor(other, uint32(cipher)); got != "" {
+		t.Errorf("a cache miss with no work budget decoded %q", got)
+	}
+}
+
 // A literal is not reported once another instruction wrote its register.
 func TestCodeAnchorsRegisterOverwritten(t *testing.T) {
 	b := newDexT()
