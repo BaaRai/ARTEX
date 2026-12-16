@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -692,5 +693,322 @@ func TestTrafficSignalsDeleteHostClearsCache(t *testing.T) {
 	tr.sigCacheMu.Unlock()
 	if cachedAfter != 0 {
 		t.Fatalf("expected DeleteHost to clear sigCache, got %d entries", cachedAfter)
+	}
+}
+
+func TestTrafficSignalsNoSecretLeakInErrorsSourceMapsAndPaths(t *testing.T) {
+	tr, _ := openTraffic(t)
+
+	errAWS := "AKIAIOSFODNN7LEAKERR"
+	errMarker := "ERR_SNIPPET_SECRET_9911"
+	sqlMarker := "SQL_NEAR_SECRET_8822"
+	nodeMarker := "NODE_ERR_SECRET_7733"
+	mapQuerySecret := "SOURCEMAP_QUERY_SECRET_6644"
+	mapFragSecret := "SOURCEMAP_FRAG_SECRET_5555"
+	mapUserPass := "MAP_USERINFO_PASS_4466"
+	mapPathStripe := "sk_live_9876543210mapsecret"
+	pathAWS := "AKIAIOSFODNN7PATHKEY"
+	pathGH := "ghp_1234567890abcdefghijklmnopqrstuvwx99"
+	pathStripe := "sk_live_1122334455667788path"
+	pathJWT := makeTestJWT(map[string]any{"alg": "HS256", "typ": "JWT"}, map[string]any{"sub": "path-user"}, "PATH_JWT_SIG_3377")
+	pathKV := "PATH_KV_TOKEN_2288"
+	pathBearer := "PATH_BEARER_SECRET_1199"
+	pathMixed := "aBcDeFgHiJkLmNoPqRsTuVwX"
+	pathHex := "deadbeef0123456789abcdef"
+	resetMarker := "reset-secret-marker"
+	recordMarker := "record-secret-marker"
+	resetPwMarker := "rstpwmarker"
+	verifyMarker := "verify-secret-marker"
+	confirmMarker := "confirm-secret-marker"
+	inviteMarker := "invite-secret-marker"
+	callbackMarker := "callback-secret-marker"
+	magicMarker := "magic-secret-marker"
+	recoveryMarker := "recovery-secret-marker"
+
+	fixtures := []ExternalExchange{
+		{
+			Method:          "GET",
+			URL:             "https://redact.example.test/api/panic",
+			Status:          500,
+			ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+			ResponseBody:    "panic: leaked " + errAWS + " " + errMarker + "\ngoroutine 1 [running]:\nmain.main()",
+		},
+		{
+			Method:          "GET",
+			URL:             "https://redact.example.test/api/sqlite",
+			Status:          500,
+			ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+			ResponseBody:    `SQLITE_ERROR: near "` + sqlMarker + `": syntax error`,
+		},
+		{
+			Method:          "GET",
+			URL:             "https://redact.example.test/api/node",
+			Status:          500,
+			ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+			ResponseBody:    "Error: " + nodeMarker + "\n    at Object.run (/srv/app.js:42:13)",
+		},
+		{
+			Method:          "GET",
+			URL:             "https://redact.example.test/static/bundle.js",
+			Status:          200,
+			ResponseHeaders: map[string]string{"Content-Type": "application/javascript"},
+			ResponseBody:    "console.log(1);\n//# sourceMappingURL=bundle.js.map?token=" + mapQuerySecret + "#" + mapFragSecret + "\n",
+		},
+		{
+			Method:          "GET",
+			URL:             "https://redact.example.test/static/cdn.js",
+			Status:          200,
+			ResponseHeaders: map[string]string{"Content-Type": "application/javascript"},
+			ResponseBody:    "console.log(2);\n//# sourceMappingURL=https://u:" + mapUserPass + "@cdn.example.test/" + mapPathStripe + "/cdn.js.map?sig=" + mapQuerySecret + "\n",
+		},
+		{
+			Method:          "GET",
+			URL:             "https://redact.example.test/users/" + pathAWS + "/keys/" + pathStripe + "/git/" + pathGH,
+			Status:          500,
+			ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+			ResponseBody:    "Traceback (most recent call last):\nValueError: boom",
+		},
+		{
+			Method:          "GET",
+			URL:             "https://redact.example.test/cb/" + pathJWT + "/token=" + pathKV + "/Bearer%20" + pathBearer + "/" + pathMixed + "/" + pathHex,
+			Status:          500,
+			ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+			ResponseBody:    "Traceback (most recent call last):\nValueError: boom",
+		},
+		{
+			Method:          "GET",
+			URL:             "https://redact.example.test/reset/" + resetMarker,
+			Status:          500,
+			ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+			ResponseBody:    "Traceback (most recent call last):\nValueError: boom",
+		},
+		{
+			Method:          "GET",
+			URL:             "https://redact.example.test/record/" + recordMarker,
+			Status:          500,
+			ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+			ResponseBody:    "Traceback (most recent call last):\nValueError: boom",
+		},
+		{
+			Method:          "GET",
+			URL:             "https://redact.example.test/reset/password/" + resetPwMarker,
+			Status:          500,
+			ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+			ResponseBody:    "Traceback (most recent call last):\nValueError: boom",
+		},
+		{
+			Method:          "GET",
+			URL:             "https://redact.example.test/verify/" + verifyMarker + "/confirm/" + confirmMarker + "/invite/" + inviteMarker,
+			Status:          500,
+			ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+			ResponseBody:    "Traceback (most recent call last):\nValueError: boom",
+		},
+		{
+			Method:          "GET",
+			URL:             "https://redact.example.test/callback/" + callbackMarker + "/magic/" + magicMarker + "/recovery/" + recoveryMarker,
+			Status:          500,
+			ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+			ResponseBody:    "Traceback (most recent call last):\nValueError: boom",
+		},
+		{
+			Method:          "GET",
+			URL:             "https://redact.example.test/record/list",
+			Status:          500,
+			ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+			ResponseBody:    "Traceback (most recent call last):\nValueError: boom",
+		},
+	}
+	for _, f := range fixtures {
+		if err := tr.RecordExternal(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Also clear url_template on one row to exercise the rawURL fallback path directly.
+	if _, err := tr.db.Exec(`UPDATE exchanges SET url_template = '' WHERE url LIKE '%` + pathAWS + `%'`); err != nil {
+		t.Fatal(err)
+	}
+
+	forbidden := []string{
+		errAWS, errMarker, sqlMarker, nodeMarker,
+		mapQuerySecret, mapFragSecret, mapUserPass, mapPathStripe,
+		pathAWS, pathGH, pathStripe, pathJWT, "PATH_JWT_SIG_3377",
+		pathKV, pathBearer, pathMixed, pathHex,
+		resetMarker, recordMarker, resetPwMarker,
+		verifyMarker, confirmMarker, inviteMarker,
+		callbackMarker, magicMarker, recoveryMarker,
+	}
+
+	checkReport := func(label string, rep SignalReport) {
+		t.Helper()
+		raw, err := json.Marshal(rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		for _, secret := range forbidden {
+			if strings.Contains(text, secret) {
+				t.Fatalf("%s report leaked sensitive marker %q: %s", label, secret, text)
+			}
+		}
+		var sawPanic, sawSQLite, sawNode, sawBundleMap, sawCDNMap bool
+		var sawReset, sawRecord, sawResetPw, sawRecordList bool
+		for _, sig := range rep.Signals {
+			if sig.Kind == "error_disclosure" && sig.Param == "go_panic" {
+				sawPanic = true
+				if sig.Detail != "HTTP 500 stack_trace (go_panic)" {
+					t.Fatalf("%s go_panic detail = %q, want fixed safe label", label, sig.Detail)
+				}
+			}
+			if sig.Kind == "error_disclosure" && sig.Param == "sqlite_error" {
+				sawSQLite = true
+				if sig.Detail != "HTTP 500 sql_error (sqlite_error)" {
+					t.Fatalf("%s sqlite_error detail = %q, want fixed safe label", label, sig.Detail)
+				}
+			}
+			if sig.Kind == "error_disclosure" && sig.Param == "node_stack" {
+				sawNode = true
+				if sig.Detail != "HTTP 500 stack_trace (node_stack)" {
+					t.Fatalf("%s node_stack detail = %q, want fixed safe label", label, sig.Detail)
+				}
+			}
+			if sig.Kind == "sourcemap_exposed" && sig.Template == "/static/bundle.js" {
+				sawBundleMap = true
+				if sig.Detail != "sourceMappingURL reference: bundle.js.map" {
+					t.Fatalf("%s bundle sourcemap detail = %q, want query/fragment stripped", label, sig.Detail)
+				}
+			}
+			if sig.Kind == "sourcemap_exposed" && sig.Template == "/static/cdn.js" {
+				sawCDNMap = true
+				if sig.Detail != "sourceMappingURL reference: https://cdn.example.test/{secret}/cdn.js.map" {
+					t.Fatalf("%s cdn sourcemap detail = %q", label, sig.Detail)
+				}
+			}
+			if sig.Template == "/reset/{token}" && strings.Contains(sig.Key, "|/reset/{token}|") {
+				sawReset = true
+			}
+			if sig.Template == "/record/{token}" && strings.Contains(sig.Key, "|/record/{token}|") {
+				sawRecord = true
+			}
+			if sig.Template == "/reset/password/{token}" && strings.Contains(sig.Key, "|/reset/password/{token}|") {
+				sawResetPw = true
+			}
+			if sig.Template == "/record/list" {
+				sawRecordList = true
+			}
+		}
+		if !sawPanic || !sawSQLite || !sawNode || !sawBundleMap || !sawCDNMap || !sawReset || !sawRecord || !sawResetPw || !sawRecordList {
+			t.Fatalf("%s missing expected signals: panic=%v sqlite=%v node=%v bundleMap=%v cdnMap=%v reset=%v record=%v resetPw=%v recordList=%v; got %+v",
+				label, sawPanic, sawSQLite, sawNode, sawBundleMap, sawCDNMap, sawReset, sawRecord, sawResetPw, sawRecordList, rep.Signals)
+		}
+	}
+
+	// Cold cache scan.
+	cold, err := tr.Signals(context.Background(), "redact.example.test", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkReport("cold", cold)
+
+	// Warm cache scan.
+	warm, err := tr.Signals(context.Background(), "redact.example.test", 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkReport("warm", warm)
+
+	// Verify cached entries themselves hold zero sensitive markers.
+	tr.sigCacheMu.Lock()
+	var cacheDump strings.Builder
+	for k, v := range tr.sigCache {
+		cacheDump.WriteString(k)
+		b, _ := json.Marshal(v.signals)
+		cacheDump.Write(b)
+	}
+	tr.sigCacheMu.Unlock()
+	for _, secret := range forbidden {
+		if strings.Contains(cacheDump.String(), secret) {
+			t.Fatalf("sigCache retained sensitive marker %q", secret)
+		}
+	}
+}
+
+func TestTrafficSignalsDeleteHostConcurrentOverlapNoReintroduction(t *testing.T) {
+	tr, _ := openTraffic(t)
+	if err := tr.RecordExternal(ExternalExchange{
+		Method:          "GET",
+		URL:             "https://overlap.example.test/leak",
+		Status:          200,
+		ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+		ResponseBody:    "AKIAIOSFODNN7EXAMPLE",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inScan := make(chan struct{})
+	resume := make(chan struct{})
+	var once sync.Once
+	tr.sigScanBeforeCache = func() {
+		once.Do(func() {
+			close(inScan)
+			<-resume
+		})
+	}
+
+	scanDone := make(chan SignalReport, 1)
+	scanErr := make(chan error, 1)
+	go func() {
+		rep, err := tr.Signals(context.Background(), "overlap.example.test", 20)
+		if err != nil {
+			scanErr <- err
+			return
+		}
+		scanDone <- rep
+	}()
+
+	// Wait until the first scan has read rowid=1 and is paused right before caching.
+	<-inScan
+
+	// Delete the host while the first scan is still in flight.
+	deleted, err := tr.DeleteHost("overlap.example.test")
+	if err != nil || deleted != 1 {
+		t.Fatalf("DeleteHost = (%d, %v), want (1, nil)", deleted, err)
+	}
+
+	// Let the pre-delete scan finish and attempt to publish into sigCache.
+	close(resume)
+	select {
+	case err := <-scanErr:
+		t.Fatalf("in-flight scan failed: %v", err)
+	case <-scanDone:
+	}
+
+	// Insert one neutral exchange, which reuses SQLite rowid=1 (same MAX(rowid), COUNT(*)).
+	if err := tr.RecordExternal(ExternalExchange{
+		Method:          "GET",
+		URL:             "https://overlap.example.test/ok",
+		Status:          200,
+		ResponseHeaders: map[string]string{"Content-Type": "text/plain"},
+		ResponseBody:    "ok",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Post-delete scan must return 0 signals, not the deleted signal from stale cache.
+	after, err := tr.Signals(context.Background(), "overlap.example.test", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Signals) != 0 {
+		t.Fatalf("post-delete Signals returned %d stale signal(s), want 0: %+v", len(after.Signals), after.Signals)
+	}
+
+	// Confirm it matches a fresh cold scan.
+	tr.clearSignalCache()
+	cold, err := tr.Signals(context.Background(), "overlap.example.test", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cold.Signals) != 0 || after.Scanned != cold.Scanned {
+		t.Fatalf("warm (%+v) != cold (%+v)", after, cold)
 	}
 }

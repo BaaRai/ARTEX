@@ -140,3 +140,60 @@ func TestCleanPassiveLineUTF8Safe(t *testing.T) {
 		t.Fatalf("cleanPassiveLine(%q, 9) = %q, want %q", in, got, "résumé-日本")
 	}
 }
+
+func TestCleanPassiveLineLargeInputBoundedAlloc(t *testing.T) {
+	const size = 8 << 20 // 8 MiB
+	plain := strings.Repeat("a", size)
+	withNL := "first\nsecond\r" + strings.Repeat("b", size)
+
+	if got := cleanPassiveLine(plain, 160); len(got) != 160 {
+		t.Fatalf("plain len = %d, want 160", len(got))
+	}
+	if got := cleanPassiveLine(withNL, 160); len(got) != 160 || strings.ContainsAny(got, "\r\n") {
+		t.Fatalf("withNL len=%d hasCRNL=%v", len(got), strings.ContainsAny(got, "\r\n"))
+	}
+
+	for _, tc := range []struct {
+		name string
+		in   string
+	}{
+		{"plain_8MiB", plain},
+		{"newline_prefix_8MiB", withNL},
+	} {
+		res := testing.Benchmark(func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				_ = cleanPassiveLine(tc.in, 160)
+			}
+		})
+		if got := res.AllocedBytesPerOp(); got >= 4096 {
+			t.Fatalf("%s: cleanPassiveLine allocated %d B/op, want < 4096 B/op", tc.name, got)
+		}
+	}
+}
+
+func TestRenderPassiveSignalsRedactsSensitiveValues(t *testing.T) {
+	env := newDataEnvelope()
+	signals := []PassiveSignalSummary{
+		{
+			Host: "app.example.test", Severity: "high", Kind: "error_disclosure",
+			Method: "GET", Template: "/users/AKIAIOSFODNN7EXAMPLE/token=SECRET_PATH_99",
+			Param: "go_panic", Context: "stack_trace",
+			Detail: "leaked ghp_1234567890abcdefghijklmnopqrstuvwxyz sk_live_9876543210abcdefgh Bearer MY_BEARER_SECRET_123 password=MY_PASS_456",
+			Count:  1, SampleID: "ex-redact",
+		},
+	}
+	got := renderPassiveSignals(signals, env)
+	for _, secret := range []string{
+		"AKIAIOSFODNN7EXAMPLE",
+		"SECRET_PATH_99",
+		"ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+		"sk_live_9876543210abcdefgh",
+		"MY_BEARER_SECRET_123",
+		"MY_PASS_456",
+	} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("renderPassiveSignals leaked sensitive value %q: %s", secret, got)
+		}
+	}
+}

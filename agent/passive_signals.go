@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -108,11 +109,78 @@ func (p *Planner) markPassiveSignalsSeen(taskID int64, shown []PassiveSignalSumm
 }
 
 func cleanPassiveLine(s string, maxLen int) string {
-	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
-	if maxLen > 0 && utf8.RuneCountInString(s) > maxLen {
-		s = string([]rune(s)[:maxLen])
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
 	}
+	if maxLen <= 0 {
+		if !strings.ContainsAny(s, "\r\n") {
+			return s
+		}
+		return strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " ")
+	}
+	i := 0
+	runes := 0
+	hasCRNL := false
+	for i < len(s) && runes < maxLen {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			if b == '\r' || b == '\n' {
+				hasCRNL = true
+			}
+			i++
+		} else {
+			_, size := utf8.DecodeRuneInString(s[i:])
+			i += size
+		}
+		runes++
+	}
+	prefix := s[:i]
+	if !hasCRNL {
+		return prefix
+	}
+	var out strings.Builder
+	out.Grow(len(prefix))
+	for j := 0; j < len(prefix); j++ {
+		if prefix[j] == '\r' || prefix[j] == '\n' {
+			out.WriteByte(' ')
+		} else {
+			out.WriteByte(prefix[j])
+		}
+	}
+	return out.String()
+}
+
+var (
+	passiveRedactTokenRes = []*regexp.Regexp{
+		regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
+		regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b`),
+		regexp.MustCompile(`\b(?:sk|pk|rk)_(?:live|test)_[0-9A-Za-z_-]{12,}\b|\bsk-[A-Za-z0-9_-]{16,}\b`),
+		regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`),
+		regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`),
+		regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{12,}\b`),
+		regexp.MustCompile(`\bya29\.[A-Za-z0-9._-]{12,}\b`),
+		regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b`),
+		regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`),
+	}
+	passiveRedactKVRe = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential)=([^\s&;|,"')]+)`)
+)
+
+func redactPassiveText(s string) string {
+	if s == "" {
+		return ""
+	}
+	for _, re := range passiveRedactTokenRes {
+		s = re.ReplaceAllString(s, "[REDACTED]")
+	}
+	s = passiveRedactKVRe.ReplaceAllString(s, "$1=[REDACTED]")
 	return s
+}
+
+// RenderPassiveSignals formats high- and medium-severity passive traffic leads
+// inside a fresh untrusted data envelope, matching the planner prompt block.
+func RenderPassiveSignals(signals []PassiveSignalSummary) string {
+	return renderPassiveSignals(signals, newDataEnvelope())
 }
 
 // renderPassiveSignals formats high- and medium-severity passive traffic leads
@@ -162,7 +230,7 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) stri
 		if sample != "" {
 			parts = append(parts, "exchange="+sample)
 		}
-		lines = append(lines, "- "+strings.Join(parts, " | "))
+		lines = append(lines, redactPassiveText("- "+strings.Join(parts, " | ")))
 	}
 	if len(lines) == 0 {
 		return ""

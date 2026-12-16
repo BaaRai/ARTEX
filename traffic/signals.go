@@ -83,6 +83,7 @@ func (t *Traffic) clearSignalCache() {
 		return
 	}
 	t.sigCacheMu.Lock()
+	t.sigCacheGen++
 	clear(t.sigCache)
 	t.sigCacheMu.Unlock()
 }
@@ -128,12 +129,17 @@ func (t *Traffic) SignalsWithOptions(ctx context.Context, opts SignalOptions) (S
 	}
 	cacheKey := displayHost + "|" + fmt.Sprintf("%v", includeSub)
 
+	t.sigCacheMu.Lock()
+	cacheGen := t.sigCacheGen
+	t.sigCacheMu.Unlock()
+
 	var maxRowID, rowCount int64
 	if err := t.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(e.rowid), 0), COUNT(*) FROM exchanges e WHERE `+whereSQL, whereArgs...).Scan(&maxRowID, &rowCount); err == nil {
 		t.sigCacheMu.Lock()
 		cached, hit := t.sigCache[cacheKey]
+		sameGen := t.sigCacheGen == cacheGen
 		t.sigCacheMu.Unlock()
-		if hit && cached.maxRowID == maxRowID && cached.rowCount == rowCount {
+		if sameGen && hit && cached.maxRowID == maxRowID && cached.rowCount == rowCount {
 			return sliceSignalReport(displayHost, cached.scanned, cached.scanTruncated, cached.signals, limit), nil
 		}
 	}
@@ -156,7 +162,8 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 
 	byKey := make(map[string]*signalAcc)
 	record := func(sig PassiveSignal) {
-		sig.Detail = cleanSignalDetail(sig.Detail)
+		sig.Template = sanitizeSignalTemplate(sig.Template)
+		sig.Detail = redactSignalText(cleanSignalDetail(sig.Detail))
 		sig.Key = sig.Kind + "|" + sig.Host + "|" + sig.Method + "|" + sig.Template + "|" + sig.Param + "|" + sig.Context
 		if acc := byKey[sig.Key]; acc != nil {
 			acc.sig.Count++
@@ -219,6 +226,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 				tmpl = "/"
 			}
 		}
+		tmpl = sanitizeSignalTemplate(tmpl)
 
 		var reqHeaders, respHeaders []HARHeader
 		if reqHead != "" {
@@ -332,20 +340,26 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		return signals[i].Method < signals[j].Method
 	})
 
+	if hook := t.sigScanBeforeCache; hook != nil {
+		hook()
+	}
+
 	if !timedOut {
 		t.sigCacheMu.Lock()
-		if t.sigCache == nil {
-			t.sigCache = make(map[string]signalCacheEntry)
-		}
-		if len(t.sigCache) >= signalCacheMaxEntries {
-			clear(t.sigCache)
-		}
-		t.sigCache[cacheKey] = signalCacheEntry{
-			maxRowID:      maxRowID,
-			rowCount:      rowCount,
-			scanned:       scanned,
-			scanTruncated: scanTruncated,
-			signals:       signals,
+		if t.sigCacheGen == cacheGen {
+			if t.sigCache == nil {
+				t.sigCache = make(map[string]signalCacheEntry)
+			}
+			if len(t.sigCache) >= signalCacheMaxEntries {
+				clear(t.sigCache)
+			}
+			t.sigCache[cacheKey] = signalCacheEntry{
+				maxRowID:      maxRowID,
+				rowCount:      rowCount,
+				scanned:       scanned,
+				scanTruncated: scanTruncated,
+				signals:       signals,
+			}
 		}
 		t.sigCacheMu.Unlock()
 	}
@@ -457,6 +471,284 @@ func cleanSignalDetail(s string) string {
 	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
 	if len(s) > signalMaxDetailLen {
 		s = truncateUTF8([]byte(s), signalMaxDetailLen)
+	}
+	return s
+}
+
+var (
+	reSigNumeric   = regexp.MustCompile(`^\d+$`)
+	reSigUUID      = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	reSigHex       = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
+	reSigBase64URL = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	reSigExtraKeys = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\b(?:sk|pk|rk)_(?:live|test)_[0-9A-Za-z_-]{8,}\b`),
+		regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`),
+		regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{12,}\b`),
+		regexp.MustCompile(`\bya29\.[A-Za-z0-9._-]{12,}\b`),
+		regexp.MustCompile(`\bnpm_[A-Za-z0-9]{16,}\b`),
+		regexp.MustCompile(`\bhf_[A-Za-z0-9]{16,}\b`),
+		regexp.MustCompile(`(?i)\b(?:bearer|basic)[\s+:_-]+[A-Za-z0-9._~+/=-]{6,}`),
+	}
+	reSigJWTInline = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b`)
+	reSigKVRedact  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential)=([^\s&;|,"')]+)`)
+)
+
+var sensitiveSegmentKeywords = []string{
+	"key", "token", "secret", "pass", "pwd", "auth", "sig", "signature",
+	"session", "sess", "sid", "jwt", "cred", "cookie", "bearer", "oauth", "nonce",
+}
+
+var sensitiveParentSegments = map[string]bool{
+	"token": true, "tokens": true, "secret": true, "secrets": true,
+	"apikey": true, "accesskey": true, "jwt": true, "bearer": true,
+	"sessionid": true, "accesstoken": true, "refreshtoken": true,
+	"reset": true, "resettoken": true, "passwordreset": true, "resetpassword": true,
+	"record": true, "records": true, "verify": true, "confirm": true,
+	"activate": true, "invite": true, "invites": true, "invitation": true, "invitations": true,
+	"unsubscribe": true, "callback": true, "magic": true, "magiclink": true,
+	"recovery": true, "recover": true, "password": true,
+	"authcode": true, "credential": true, "credentials": true,
+}
+
+var benignSubRouteActions = map[string]bool{
+	"list": true, "create": true, "new": true, "delete": true, "revoke": true,
+	"refresh": true, "verify": true, "validate": true, "status": true,
+	"info": true, "rotate": true, "issue": true, "exchange": true,
+	"introspect": true, "check": true, "confirm": true, "password": true,
+	"request": true, "complete": true, "submit": true, "cancel": true,
+}
+
+func normalizeSegmentLabel(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, "-", "")
+	s = strings.ReplaceAll(s, "_", "")
+	return s
+}
+
+func matchesSecretValue(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, pat := range passiveSecretPatterns {
+		if hasAnyNeedle(s, pat.needles, false) && pat.re.MatchString(s) {
+			return true
+		}
+	}
+	for _, re := range reSigExtraKeys {
+		if re.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeJWTSegment(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 || len(parts[0]) < 4 || len(parts[1]) < 4 {
+		return false
+	}
+	if !reSigBase64URL.MatchString(parts[0]) || !reSigBase64URL.MatchString(parts[1]) {
+		return false
+	}
+	if parts[2] != "" && !reSigBase64URL.MatchString(parts[2]) {
+		return false
+	}
+	if strings.HasPrefix(parts[0], "eyJ") {
+		return true
+	}
+	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return false
+	}
+	var hdr map[string]any
+	return json.Unmarshal(hdrBytes, &hdr) == nil
+}
+
+func hasSensitiveKeyName(k string) bool {
+	lk := strings.ToLower(strings.TrimSpace(k))
+	if lk == "" {
+		return false
+	}
+	for _, kw := range sensitiveSegmentKeywords {
+		if strings.Contains(lk, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeSecretKVSegment(s string) bool {
+	// Check matrix parameters (e.g. "page;jsessionid=SECRET") as well as direct k=v.
+	for _, part := range strings.Split(s, ";") {
+		if k, v, ok := strings.Cut(part, "="); ok && strings.TrimSpace(v) != "" && hasSensitiveKeyName(k) {
+			return true
+		}
+		if k, v, ok := strings.Cut(part, ":"); ok && strings.TrimSpace(v) != "" && hasSensitiveKeyName(k) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeOpaqueTokenSegment(s string) bool {
+	if len(s) < 16 {
+		return false
+	}
+	var hasLower, hasUpper, hasDigit, hasBase64Mark bool
+	caseSwitches := 0
+	prevCase := 0 // 1=lower, 2=upper
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			hasLower = true
+			if prevCase == 2 {
+				caseSwitches++
+			}
+			prevCase = 1
+		case c >= 'A' && c <= 'Z':
+			hasUpper = true
+			if prevCase == 1 {
+				caseSwitches++
+			}
+			prevCase = 2
+		case c >= '0' && c <= '9':
+			hasDigit = true
+		case c == '=' || c == '+':
+			hasBase64Mark = true
+		case c == '-' || c == '_' || c == '.' || c == '~':
+		default:
+			return false
+		}
+	}
+	if hasDigit && (hasLower || hasUpper) {
+		return true
+	}
+	if hasBase64Mark {
+		return true
+	}
+	if hasUpper && !hasLower {
+		return true
+	}
+	if hasUpper && hasLower && (len(s) >= 20 || caseSwitches >= 3) {
+		return true
+	}
+	return false
+}
+
+func sanitizeSignalPathSegment(rawSeg, decoded, prevLabel string) string {
+	if matchesSecretValue(rawSeg) || matchesSecretValue(decoded) {
+		return "{secret}"
+	}
+	if looksLikeJWTSegment(rawSeg) || looksLikeJWTSegment(decoded) {
+		return "{token}"
+	}
+	if looksLikeSecretKVSegment(rawSeg) || looksLikeSecretKVSegment(decoded) {
+		return "{secret}"
+	}
+	if reSigNumeric.MatchString(decoded) {
+		return "{id}"
+	}
+	if reSigUUID.MatchString(decoded) {
+		return "{uuid}"
+	}
+	if reSigHex.MatchString(decoded) {
+		return "{hex}"
+	}
+	if looksLikeOpaqueTokenSegment(rawSeg) || looksLikeOpaqueTokenSegment(decoded) {
+		return "{token}"
+	}
+	if prevLabel != "" && sensitiveParentSegments[prevLabel] && len(decoded) >= 6 && !benignSubRouteActions[strings.ToLower(decoded)] {
+		return "{token}"
+	}
+	return ""
+}
+
+func sanitizeSignalPathSegments(path string) string {
+	segs := strings.Split(path, "/")
+	prevLabel := ""
+	for i, seg := range segs {
+		if seg == "" || (strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}")) {
+			prevLabel = ""
+			continue
+		}
+		decoded := seg
+		if u, err := url.PathUnescape(seg); err == nil {
+			decoded = u
+		}
+		if ph := sanitizeSignalPathSegment(seg, decoded, prevLabel); ph != "" {
+			segs[i] = ph
+			prevLabel = ""
+			continue
+		}
+		prevLabel = normalizeSegmentLabel(decoded)
+	}
+	return strings.Join(segs, "/")
+}
+
+func sanitizeSignalTemplate(tmpl string) string {
+	tmpl = strings.TrimSpace(tmpl)
+	if idx := strings.IndexAny(tmpl, "?#"); idx >= 0 {
+		tmpl = tmpl[:idx]
+	}
+	if tmpl == "" {
+		return "/"
+	}
+	return sanitizeSignalPathSegments(tmpl)
+}
+
+func sanitizeSourceMapTarget(raw string) string {
+	target := strings.TrimSpace(raw)
+	if target == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(target), "data:") {
+		return "data:inline"
+	}
+	if idx := strings.IndexAny(target, "?#"); idx >= 0 {
+		target = target[:idx]
+	}
+	if u, err := url.Parse(target); err == nil && (u.Scheme != "" || u.Host != "" || u.User != nil) {
+		cleanPath := sanitizeSignalPathSegments(u.Path)
+		switch {
+		case u.Scheme != "" && u.Host != "":
+			target = u.Scheme + "://" + u.Host + cleanPath
+		case u.Host != "":
+			target = "//" + u.Host + cleanPath
+		case u.Scheme != "":
+			target = u.Scheme + ":" + cleanPath
+		default:
+			target = cleanPath
+		}
+	} else {
+		target = sanitizeSignalPathSegments(target)
+	}
+	if len(target) > 120 {
+		target = truncateUTF8([]byte(target), 120)
+	}
+	return target
+}
+
+func redactSignalText(s string) string {
+	if s == "" {
+		return ""
+	}
+	for _, pat := range passiveSecretPatterns {
+		if pat.name == "private_key_pem" {
+			continue
+		}
+		if hasAnyNeedle(s, pat.needles, false) {
+			s = pat.re.ReplaceAllString(s, "[REDACTED]")
+		}
+	}
+	for _, re := range reSigExtraKeys {
+		s = re.ReplaceAllString(s, "[REDACTED]")
+	}
+	if strings.Contains(s, "eyJ") {
+		s = reSigJWTInline.ReplaceAllString(s, "[REDACTED]")
+	}
+	if strings.Contains(s, "=") {
+		s = reSigKVRedact.ReplaceAllString(s, "$1=[REDACTED]")
 	}
 	return s
 }
@@ -789,10 +1081,7 @@ func detectSourceMaps(id, method, tmpl, rawURL string, status int, mime, respTex
 			return
 		}
 		if m := sourceMapDirectiveRe.FindStringSubmatch(respText); len(m) == 2 {
-			target := strings.TrimSpace(m[1])
-			if len(target) > 120 {
-				target = truncateUTF8([]byte(target), 120)
-			}
+			target := sanitizeSourceMapTarget(m[1])
 			// A directive alone is common in modern bundles even when the .map file
 			// is 404/unpublished; keep as low and reserve medium for served .map files.
 			emit(PassiveSignal{
@@ -900,7 +1189,7 @@ func detectErrorDisclosure(id, method, tmpl string, status int, respText string,
 			emit(PassiveSignal{
 				Kind: "error_disclosure", Severity: sev, Method: method, Template: tmpl,
 				Param: pat.name, Context: pat.ctx,
-				Detail: fmt.Sprintf("HTTP %d %s: %s", status, pat.name, cleanSignalDetail(m)), SampleID: id,
+				Detail: fmt.Sprintf("HTTP %d %s (%s)", status, pat.ctx, pat.name), SampleID: id,
 			})
 		}
 	}

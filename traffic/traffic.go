@@ -242,14 +242,16 @@ const TrafficGetDescription = "Fetch the raw request/response of one captured tr
 
 // Traffic runs the recording proxy and owns the file tree + index.
 type Traffic struct {
-	dir        string
-	addr       string
-	db         *sql.DB
-	wmu        sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
-	sigCacheMu sync.Mutex
-	sigCache   map[string]signalCacheEntry
-	seq        atomic.Int64
-	proxy      *mproxy.Proxy
+	dir                string
+	addr               string
+	db                 *sql.DB
+	wmu                sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
+	sigCacheMu         sync.Mutex
+	sigCacheGen        uint64
+	sigCache           map[string]signalCacheEntry
+	sigScanBeforeCache func() // test-only hook invoked after SQLite scan, before caching
+	seq                atomic.Int64
+	proxy              *mproxy.Proxy
 	// fts reports whether the full-text index is available. False on a driver
 	// build without FTS5: recording and metadata search still work, body search
 	// degrades to unsupported rather than erroring.
@@ -2500,7 +2502,11 @@ func (t *Traffic) deleteArchivedHosts(hosts []string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	t.clearSignalCache()
+	return nil
 }
 
 // Rollback discards the staged deletion, leaving the traffic store untouched.
