@@ -530,6 +530,53 @@ func storeUnreadableDecision() Decision {
 	return Decision{Action: "deny", Message: "the intercept rules could not be loaded, so the call cannot be checked; it is blocked until the rule store is readable again"}
 }
 
+// unparseableBashMessage explains the fail-closed decision for a Bash command
+// that does not parse.
+const unparseableBashMessage = "this Bash command could not be parsed for the argv/decoded-text safety checks, yet bash -c would still run its complete earlier lines before the syntax error; it requires manual approval before it runs"
+
+// unparseableBashAsk is the fail-closed answer, in the full matcher, for a Bash
+// command whose whole-command parse fails (CWE-636). The argv and decoded-text
+// rules then see no match and would silently let the command through, even
+// though bash -c runs every complete earlier line before hitting the later
+// syntax error. It requires operator approval (HumanOnly, so Turbo can never
+// auto-accept) and denies on timeout.
+func unparseableBashAsk() Decision {
+	return Decision{
+		Action:        "ask",
+		TimeoutAction: "deny",
+		HumanOnly:     true,
+		Message:       unparseableBashMessage,
+	}
+}
+
+// unparseableBash reports whether this call is a Bash command with a non-empty
+// command string that fails to parse, so the argv/decoded-text rules cannot
+// analyse it. Only a Bash tool input is ever parsed. An empty, absent or
+// non-JSON command runs nothing, so it is never treated as unparseable here;
+// only a real command that fails to parse is failed closed.
+func unparseableBash(ms *matchState) bool {
+	if ms.toolName != "Bash" {
+		return false
+	}
+	if strings.TrimSpace(bashCommandField(ms.input)) == "" {
+		return false
+	}
+	_, ok := ms.bashAST()
+	return !ok
+}
+
+// bashCommandField extracts the "command" string from a Bash tool input, or ""
+// when the input is not the expected JSON shape.
+func bashCommandField(input []byte) string {
+	var in struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(input, &in) != nil {
+		return ""
+	}
+	return in.Command
+}
+
 // enabledToolsFromSetting maps the stored intercept_enabled_tools value to the
 // gate's set. A malformed value must not silently disable the gate, so it falls
 // back to the same defaults as an unset setting.
@@ -1019,6 +1066,12 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 		possible.HumanOnly = possibleDeny
 		return *possible, true
 	}
+	// No rule decided. A Bash command that does not parse was never checked by
+	// the argv or decoded-text rules (both report no match on a parse failure),
+	// so fail closed and require approval rather than let it through (CWE-636).
+	if unparseableBash(&ms) {
+		return unparseableBashAsk(), true
+	}
 	return Decision{}, false
 }
 
@@ -1103,6 +1156,13 @@ func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, boo
 		d := persistenceDecision(r)
 		d.TimeoutEnabled, d.TimeoutSeconds, d.TimeoutAction = false, 0, ""
 		return d, true
+	}
+	// Built-in path (planner / main agent): a Bash command that does not parse
+	// escaped the argv/decoded-text deny rules, so deny it rather than pass it
+	// through on a silent no-match (CWE-636). The target-only guard turns any
+	// decision here into a block.
+	if unparseableBash(&ms) {
+		return Decision{Action: "deny", Message: unparseableBashMessage}, true
 	}
 	return Decision{}, false
 }

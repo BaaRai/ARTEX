@@ -120,6 +120,44 @@ func TestArgvDenyAskRulesFailClosed(t *testing.T) {
 	}
 }
 
+// A Bash command whose whole-command parse fails is never checked by the argv
+// or decoded-text rules (both report no match on a parse failure), yet bash -c
+// still runs its complete earlier lines before the later syntax error. The
+// matchers must fail closed (CWE-636): Match asks and the ask is operator-only,
+// the built-in matcher denies. A command that parses and matches nothing stays
+// a clean no-match, so valid commands are not over-blocked.
+func TestUnparseableBashFailsClosed(t *testing.T) {
+	unparseable := []string{
+		"nmap x.htb\n(",   // valid first line, then an unclosed subshell
+		"touch /tmp/x ;;", // valid command, then a stray ;;
+		"id && for",       // valid command, then an incomplete compound
+		"echo hi | ",      // valid command, then a dangling pipe
+	}
+	for _, cmd := range unparseable {
+		if _, _, ok := parseBashCommand(bashInput(cmd)); ok {
+			t.Fatalf("test setup: expected %q to fail Bash parsing", cmd)
+		}
+		ic := New(nil)
+		ic.SetRulesForTest(nil)
+		if dec, ok := ic.Match("Bash", bashInput(cmd)); !ok || dec.Action != "ask" || !dec.HumanOnly {
+			t.Errorf("Match unparseable %q: got (%s, human=%v, %v), want operator-only ask", cmd, dec.Action, dec.HumanOnly, ok)
+		}
+		if dec, ok := ic.MatchBuiltin("Bash", bashInput(cmd)); !ok || dec.Action != "deny" {
+			t.Errorf("MatchBuiltin unparseable %q: got (%s, %v), want deny", cmd, dec.Action, ok)
+		}
+	}
+	// A parseable command that matches no rule is a clean no-match, not blocked.
+	ic := New(nil)
+	ic.SetRulesForTest(nil)
+	if dec, ok := ic.Match("Bash", bashInput("echo hello")); ok {
+		t.Errorf("Match parseable no-rule command: got (%s, %v), want no match", dec.Action, ok)
+	}
+	// A non-Bash tool is never treated as unparseable Bash.
+	if _, ok := ic.Match("Write", []byte(`{"command":"("}`)); ok {
+		t.Errorf("Match non-Bash tool: got blocked, want no match")
+	}
+}
+
 // Unknown options on a known wrapper are walked once per position, so the
 // walk stays linear; nested wrappers stay within the step bound.
 func TestArgvWrapperWalkIsBounded(t *testing.T) {
