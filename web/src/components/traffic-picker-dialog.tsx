@@ -97,7 +97,7 @@ export function TrafficPickerDialog({
     requested.host !== host ||
     requested.method !== method ||
     requested.query !== query;
-  const readFailed = !loading && trafficQuery.isError && !trafficQuery.data;
+  const readFailed = !loading && trafficQuery.isError;
   const error = busy ? "" : save.error?.message || "";
 
   const selectable = rows.filter((e) => !alreadyBound.has(e.id));
@@ -162,6 +162,7 @@ export function TrafficPickerDialog({
               <AlertDescription>{error}</AlertDescription>
             </Alert>
           ) : null}
+          {readFailed && <ReadErrorNotice error={trafficQuery.error} onRetry={() => void trafficQuery.refetch()} />}
           <div className="max-h-[45vh] overflow-auto rounded-md border" aria-busy={loading}>
             <Table>
               <TableHeader>
@@ -216,16 +217,10 @@ export function TrafficPickerDialog({
                     </TableCell>
                   </TableRow>
                 ))}
-                {!rows.length ? (
+                {!rows.length && !readFailed ? (
                   <TableRow>
                     <TableCell colSpan={5} className="py-8 text-center">
-                      {readFailed ? (
-                        <ReadErrorNotice error={trafficQuery.error} onRetry={() => void trafficQuery.refetch()} />
-                      ) : loading ? (
-                        t("Loading…")
-                      ) : (
-                        t("No matching traffic")
-                      )}
+                      {loading ? t("Loading…") : t("No matching traffic")}
                     </TableCell>
                   </TableRow>
                 ) : null}

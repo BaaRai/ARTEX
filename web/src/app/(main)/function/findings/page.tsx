@@ -70,9 +70,11 @@ import { useActiveCompany } from "@/stores/company/company-store";
 
 import { AssetTree, assetPathOf } from "./_components/asset-tree";
 import {
+  FINDING_PATCH_KEY,
   FINDING_REPORT_STATES,
   FINDING_STATUSES,
   type FindingEdit,
+  type FindingPatch,
   type FindingReport,
   FindingsTable,
   findingRowKey,
@@ -385,7 +387,7 @@ export default function FindingsPage() {
 
   // setFindings rewrites the same finding in every cached page of both views at once, so switching views never shows stale state.
   const setFindings = (finding: Finding, update: (current: Finding[]) => Finding[]) => {
-    void writeQueriesData<FindingsPageData>(
+    return writeQueriesData<FindingsPageData>(
       queryClient,
       {
         queryKey: queryKeys.findingsPageAll(),
@@ -516,42 +518,39 @@ export default function FindingsPage() {
     }
   }, [stats, statsLoaded, task, vulnclass]);
 
-  // updateStatus optimistically flips one finding's triage state, reverting on error.
-  const updateStatus = async (f: Finding, next: FindingStatus) => {
-    if (!f.finding_id || next === f.status) return;
-    const prev = f.status;
-    setFindings(f, (cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, status: next } : x)));
-    try {
-      await api.setFindingStatus(f.finding_id, next);
-      toast.success(t('Marked as "{label}"', { label: statusMeta("finding", next).label }));
-      // refresh stat cards (pending count) and drop the row if it no longer matches the status filter
+  const patchFinding = useMutation({
+    mutationKey: FINDING_PATCH_KEY,
+    scope: { id: "patch-finding" },
+    mutationFn: async ({ finding, patch }: { finding: Finding; patch: FindingPatch }) => {
+      const id = finding.finding_id as string;
+      if ("status" in patch) await api.setFindingStatus(id, patch.status);
+      else if ("report_state" in patch) await api.setFindingReportState(id, patch.report_state);
+    },
+    onSuccess: async (_, { finding, patch }) => {
+      await setFindings(finding, (cur) => cur.map((x) => (isSameFinding(x, finding) ? { ...x, ...patch } : x)));
       refreshStats();
-      removeWhereFiltered({ ...f, status: next }, "status");
-      if (status !== "all" && next !== status) decrementFindingTotals();
-      refreshAfterMutation(f);
-    } catch (e) {
-      setFindings(f, (cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, status: prev } : x)));
-      refreshAfterMutation(f);
-      toast.error(t("Update failed: {error}", { error: (e as Error).message }));
-    }
+      if ("status" in patch) {
+        toast.success(t('Marked as "{label}"', { label: statusMeta("finding", patch.status).label }));
+        // drop the row if it no longer matches the status filter
+        removeWhereFiltered({ ...finding, ...patch }, "status");
+        if (status !== "all" && patch.status !== status) decrementFindingTotals();
+      } else if ("report_state" in patch) {
+        toast.success(t('Report stage set to "{label}"', { label: REPORT_STATE_META[patch.report_state].label }));
+        removeWhereFiltered({ ...finding, ...patch }, "report_state");
+        if (reportState !== "all" && patch.report_state !== reportState) decrementFindingTotals();
+      }
+    },
+    onError: (e) => toast.error(t("Update failed: {error}", { error: e.message })),
+    onSettled: (_data, _error, { finding }) => refreshAfterMutation(finding),
+  });
+
+  const updateStatus = (f: Finding, next: FindingStatus) => {
+    if (f.finding_id && next !== f.status) patchFinding.mutate({ finding: f, patch: { status: next } });
   };
 
-  const updateReportState = async (f: Finding, next: FindingReportState) => {
-    if (!f.finding_id || next === (f.report_state ?? "none")) return;
-    const prev = f.report_state ?? "none";
-    setFindings(f, (cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, report_state: next } : x)));
-    try {
-      await api.setFindingReportState(f.finding_id, next);
-      toast.success(t('Report stage set to "{label}"', { label: REPORT_STATE_META[next].label }));
-      refreshStats();
-      removeWhereFiltered({ ...f, report_state: next }, "report_state");
-      if (reportState !== "all" && next !== reportState) decrementFindingTotals();
-      refreshAfterMutation(f);
-    } catch (e) {
-      setFindings(f, (cur) => cur.map((x) => (isSameFinding(x, f) ? { ...x, report_state: prev } : x)));
-      refreshAfterMutation(f);
-      toast.error(t("Update failed: {error}", { error: (e as Error).message }));
-    }
+  const updateReportState = (f: Finding, next: FindingReportState) => {
+    if (f.finding_id && next !== (f.report_state ?? "none"))
+      patchFinding.mutate({ finding: f, patch: { report_state: next } });
   };
 
   // bulkUpdate sets the same triage status or report stage on every selected finding, then
@@ -610,7 +609,7 @@ export default function FindingsPage() {
     mutationFn: ({ finding, fields }: { finding: Finding; fields: Partial<FindingEdit> }) =>
       api.updateFinding(finding.finding_id as string, fields),
     onSuccess: (updated, { finding: f }) => {
-      setFindings(f, (cur) =>
+      void setFindings(f, (cur) =>
         cur.map((x) =>
           isSameFinding(x, f)
             ? { ...x, name: updated.name, vulnclass: updated.vulnclass, severity: updated.severity }
