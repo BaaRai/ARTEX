@@ -326,6 +326,46 @@ func ADBIsFeaturesRequest(req, serial string) bool {
 	return false
 }
 
+func isADBWaitForSubcmd(sub string) bool {
+	switch sub {
+	case "wait-for-any-device", "wait-for-device", "wait-for-usb-device", "wait-for-local-device":
+		return true
+	default:
+		return false
+	}
+}
+
+// ADBIsWaitForDeviceRequest reports whether req is a serial-pinned
+// wait-for-*-device host command matching the task's exact pinned serial.
+// Wildcard host:wait-for-* requests and other serials are always rejected.
+func ADBIsWaitForDeviceRequest(req, serial string) bool {
+	if !ValidADBSerial(serial) {
+		return false
+	}
+	rest, ok := strings.CutPrefix(req, "host-serial:"+serial+":")
+	if !ok {
+		return false
+	}
+	return isADBWaitForSubcmd(rest)
+}
+
+// ADBPinnedWaitForDeviceRequest accepts either a serial-pinned wait-for-*-device
+// request for serial or an unpinned host:wait-for-*-device request and returns
+// the canonical serial-pinned upstream request (host-serial:<serial>:wait-for-*).
+// Requests naming a different serial or an unsupported wait target are rejected.
+func ADBPinnedWaitForDeviceRequest(req, serial string) (string, bool) {
+	if !ValidADBSerial(serial) {
+		return "", false
+	}
+	if ADBIsWaitForDeviceRequest(req, serial) {
+		return req, true
+	}
+	if rest, ok := strings.CutPrefix(req, "host:"); ok && isADBWaitForSubcmd(rest) {
+		return "host-serial:" + serial + ":" + rest, true
+	}
+	return "", false
+}
+
 // ADBAllowedDeviceService reports whether a service request sent after a
 // selected transport is allowed. It permits the device operations an Android
 // assessment needs (shell, exec, sync, package install, root) and refuses

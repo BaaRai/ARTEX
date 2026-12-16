@@ -1,0 +1,194 @@
+package jepa
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"testing"
+)
+
+func archiveName(c *fakeClock) string {
+	return "transitions-" + c.Now().UTC().Format("20060102") + ".jsonl"
+}
+
+// leakyExchange holds a secret everywhere an exchange can hold one.
+func leakyExchange(id string) Exchange {
+	return Exchange{
+		ID: id, Task: 3, Host: "shop.example.test", Template: "/account/{id}",
+		Request: Request{
+			Method: "POST", URL: "http://shop.example.test/account/41?apikey=URLSECRET5566",
+			Headers: hdr("Authorization", "Bearer TOKENSECRET123456", "Cookie", "sid=COOKIESECRET998877",
+				"Content-Type", "application/x-www-form-urlencoded"),
+			Body: []byte("user=alice%40example.test&password=PASSWORDSECRET42&csrf=FORMSECRET7788"),
+		},
+		Status: 200, MIME: "text/html",
+		Headers: hdr("Set-Cookie", "sid=SETCOOKIESECRET4455; HttpOnly", "Content-Type", "text/html", "X-Trace", "TRACESECRET"),
+		Body: []byte(`<html><head><title>Account of alice@example.test</title></head><body><h1>Welcome alice@example.test</h1>
+<form><input type="hidden" name="csrf" value="FORMSECRET7788"></form><p>recovery token BODYSECRET112233</p></body></html>`),
+	}
+}
+
+// The archive holds the shape of an exchange and nothing of its content: no
+// URL, header value, cookie, token, password or body text. Its file is
+// readable by its owner only.
+func TestArchiveIsScrubbedAndPrivate(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	clock := newClock()
+	e, err := newEngine(Config{Mode: ModeOff, Record: true}, root, newRecorder(7).hooks(), clock.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Observe(leakyExchange("400-0001"))
+	e.Observe(leakyExchange("400-0002"))
+	e.Close()
+
+	path := filepath.Join(dir, archiveName(clock))
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"SECRET", "alice", "apikey", "csrf", "password", "elcome", "ecovery", "account"} {
+		if bytes.Contains(raw, []byte(secret)) {
+			t.Fatalf("%q reached the archive:\n%s", secret, raw)
+		}
+	}
+	// Besides the host, every string of a line is a fixed word, a hash or an
+	// identifier the panel made.
+	word := regexp.MustCompile(`^[A-Za-z0-9_.:#-]*$`)
+	var lines []Transition
+	sc := bufio.NewScanner(bytes.NewReader(raw))
+	for sc.Scan() {
+		var tr Transition
+		if err := json.Unmarshal(sc.Bytes(), &tr); err != nil {
+			t.Fatalf("line %q: %v", sc.Text(), err)
+		}
+		lines = append(lines, tr)
+		var loose any
+		if err := json.Unmarshal(sc.Bytes(), &loose); err != nil {
+			t.Fatal(err)
+		}
+		var walk func(v any)
+		walk = func(v any) {
+			switch x := v.(type) {
+			case map[string]any:
+				for _, child := range x {
+					walk(child)
+				}
+			case []any:
+				for _, child := range x {
+					walk(child)
+				}
+			case string:
+				if !word.MatchString(x) || len(x) > 64 {
+					t.Fatalf("free text in the archive: %q", x)
+				}
+			}
+		}
+		walk(loose)
+	}
+	if len(lines) != 2 {
+		t.Fatalf("%d lines in the archive, want 2", len(lines))
+	}
+	first, second := lines[0], lines[1]
+	if first.V != WireVersion || first.Task != 3 || first.Host != "shop.example.test" || first.Exchange != "400-0001" ||
+		first.Obs.Visits != 0 || first.Next.Visits != 1 || first.Next.Asset != 7 || first.Next.Status != 200 ||
+		first.Act.Payload != "credential" || first.Act.ParamLoc != "mixed" || !first.Creds.Authorization || !first.Creds.SetCookie ||
+		first.Noop || first.Blocked || len(first.Next.Sketch) != SketchDim {
+		t.Fatalf("first line: %+v", first)
+	}
+	if !second.Noop || second.Obs.Skeleton != first.Next.Skeleton || second.Next.Visits != 2 || second.Obs.Actor != first.Obs.Actor {
+		t.Fatalf("second line: %+v", second)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("archive mode = %v (%v), want 0600", info.Mode().Perm(), err)
+		}
+	}
+	if s := e.Status(t.Context()); !s.Recording || s.Written != 2 || s.Dropped != 0 || s.Service != "off" {
+		t.Fatalf("status = %+v", s)
+	}
+}
+
+// An archive left readable by others is closed again before it is appended to.
+func TestArchiveTightensAnExistingFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no file modes on windows")
+	}
+	dir := t.TempDir()
+	clock := newClock()
+	path := filepath.Join(dir, archiveName(clock))
+	if err := os.WriteFile(path, []byte("{\"v\":1}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	s := newSink(root, clock.Now)
+	s.offer(Transition{V: WireVersion, Task: 1})
+	s.close()
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v (%v), want 0600", info.Mode().Perm(), err)
+	}
+	if raw, _ := os.ReadFile(path); bytes.Count(raw, []byte("\n")) != 2 || s.written.Load() != 1 {
+		t.Fatalf("archive after an append: %q", raw)
+	}
+}
+
+// A link planted under the name of the archive is refused, not followed.
+func TestArchiveRefusesLinks(t *testing.T) {
+	clock := newClock()
+	for name, target := range map[string]func(dir string) string{
+		"outside the directory": func(string) string { return filepath.Join(t.TempDir(), "victim.txt") },
+		"inside the directory":  func(dir string) string { return filepath.Join(dir, "victim.txt") },
+	} {
+		dir := t.TempDir()
+		victim := target(dir)
+		if err := os.WriteFile(victim, []byte("keep\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, filepath.Join(dir, archiveName(clock))); err != nil {
+			t.Skipf("no symlink here: %v", err)
+		}
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := newSink(root, clock.Now)
+		s.offer(Transition{V: WireVersion, Task: 1})
+		s.close()
+		root.Close()
+		if raw, _ := os.ReadFile(victim); string(raw) != "keep\n" || s.written.Load() != 0 || s.dropped.Load() != 1 {
+			t.Fatalf("%s: victim=%q written=%d dropped=%d", name, raw, s.written.Load(), s.dropped.Load())
+		}
+	}
+}
+
+// The capture path never waits for the disk: with a full queue a transition
+// is dropped and counted.
+func TestSinkDropsInsteadOfWaiting(t *testing.T) {
+	s := &sink{ch: make(chan Transition)} // nobody reads
+	s.offer(Transition{})
+	s.offer(Transition{})
+	if s.dropped.Load() != 2 || s.written.Load() != 0 {
+		t.Fatalf("dropped=%d written=%d", s.dropped.Load(), s.written.Load())
+	}
+}
+
+func TestRecordingNeedsADirectory(t *testing.T) {
+	if _, err := newEngine(Config{Mode: ModeOff, Record: true}, nil, Hooks{}, newClock().Now); err == nil {
+		t.Fatal("an engine that records was built without a directory")
+	}
+}

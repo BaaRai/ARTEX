@@ -273,18 +273,25 @@ export function FindingsTable({
                 </TableCell>
                 <TableCell className="max-w-md">
                   <div className="flex min-w-0 flex-col gap-0.5">
-                    {f.finding_id ? (
-                      <Link
-                        href={`/function/findings/detail?id=${f.finding_id}`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="truncate font-medium hover:text-primary hover:underline"
-                        title={t("View finding details")}
-                      >
-                        {f.name || f.vulnclass || t("Uncategorized")}
-                      </Link>
-                    ) : (
-                      <span className="truncate font-medium">{f.name || f.vulnclass || t("Uncategorized")}</span>
-                    )}
+                    <div className="flex min-w-0 items-center gap-2">
+                      {f.finding_id && (
+                        <Badge variant="outline" className="shrink-0 font-mono">
+                          #{f.finding_id}
+                        </Badge>
+                      )}
+                      {f.finding_id ? (
+                        <Link
+                          href={`/function/findings/detail?id=${f.finding_id}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="truncate font-medium hover:text-primary hover:underline"
+                          title={t("View finding details")}
+                        >
+                          {f.name || f.vulnclass || t("Uncategorized")}
+                        </Link>
+                      ) : (
+                        <span className="truncate font-medium">{f.name || f.vulnclass || t("Uncategorized")}</span>
+                      )}
+                    </div>
                     <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
                     <div className="flex flex-wrap items-center gap-1">
                       <Badge variant="outline">{t("Traffic evidence: {count}", { count: f.traffic_count ?? 0 })}</Badge>

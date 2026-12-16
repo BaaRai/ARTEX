@@ -167,6 +167,10 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
 	var out HealthResponse
 	err := c.doJSON(ctx, http.MethodGet, "/v1/health", nil, &out)
+	// Older runners may return a full health report on 409. Keep it out of user-facing errors.
+	if errors.Is(err, ErrDockerUnavailable) {
+		return out, ErrDockerUnavailable
+	}
 	return out, err
 }
 
