@@ -270,32 +270,41 @@ func (s *Server) toolUpdateCustomTool() actool.CoreTool {
 // catalog is cached but the server is unreachable.
 func (s *Server) toolMCPStatus() actool.CoreTool {
 	return wrTool("mcp_status",
-		"Report the health of every configured MCP server: name, transport, enabled, cached tool count, and the outcome of the last connect attempt (time, ok/error). Use this when tools you expect are missing or before relying on a skill-gated server.",
+		"Report the health of every configured MCP server: name, transport, enabled, cached tool count, and the outcome of the last connect attempt (time, ok/unconfigured/error). Use this when tools you expect are missing or before relying on a skill-gated server.",
 		map[string]any{"type": "object", "properties": map[string]any{}},
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			servers, err := s.m.pg.ListMCP()
 			if err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
-			var b strings.Builder
-			fmt.Fprintf(&b, "%d MCP server(s):\n", len(servers))
-			for _, m := range servers {
-				status := "never connected"
-				switch {
-				case m.LastConnectOK != nil && *m.LastConnectOK:
-					status = "connected ok"
-				case m.LastConnectOK != nil && !*m.LastConnectOK:
-					status = "DOWN: " + strings.TrimSpace(coalesceStr(m.LastConnectErr, "connect failed"))
-				}
-				fmt.Fprintf(&b, "- %s [%s, %s, %d cached tools]: %s", m.Name, m.Transport, enabledWord(m.Enabled), len(m.Tools), status)
-				if m.LastConnectAt != nil {
-					fmt.Fprintf(&b, " (last attempt %s)", m.LastConnectAt.UTC().Format(time.RFC3339))
-				}
-				b.WriteByte('\n')
-			}
-			b.WriteString("If a server you need is DOWN, tell the operator in your final report instead of working around it.")
-			return actool.Text(b.String()), nil
+			return actool.Text(formatMCPStatus(servers)), nil
 		})
+}
+
+func formatMCPStatus(servers []*db.MCPServer) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d MCP server(s):\n", len(servers))
+	for _, m := range servers {
+		status := "never connected"
+		switch {
+		case m.LastConnectOK != nil && *m.LastConnectOK:
+			status = "connected ok"
+		case m.LastConnectOK != nil && !*m.LastConnectOK:
+			errMsg := strings.TrimSpace(coalesceStr(m.LastConnectErr, "connect failed"))
+			if isMCPUnconfiguredErr(errMsg) {
+				status = "unconfigured/skipped (" + mcpUnconfiguredProfileMsg + ")"
+			} else {
+				status = "DOWN: " + errMsg
+			}
+		}
+		fmt.Fprintf(&b, "- %s [%s, %s, %d cached tools]: %s", m.Name, m.Transport, enabledWord(m.Enabled), len(m.Tools), status)
+		if m.LastConnectAt != nil {
+			fmt.Fprintf(&b, " (last attempt %s)", m.LastConnectAt.UTC().Format(time.RFC3339))
+		}
+		b.WriteByte('\n')
+	}
+	b.WriteString("If a server you need is DOWN, tell the operator in your final report instead of working around it.")
+	return b.String()
 }
 
 func coalesceStr(p *string, fallback string) string {

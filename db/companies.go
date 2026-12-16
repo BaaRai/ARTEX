@@ -532,7 +532,7 @@ WHERE company_source = 'scope'`); err != nil {
 WITH matched AS (
     SELECT DISTINCT ON (a.id) a.id AS asset_id, cs.company_id
     FROM assets a
-    JOIN company_scope cs ON cs.kind = 'domain' AND a.root_domain = cs.domain
+    JOIN company_scope cs ON cs.approved_by_operator AND cs.kind = 'domain' AND a.root_domain = cs.domain
     WHERE a.company_id IS NULL
       AND a.type IN ('root_domain','subdomain','service','endpoint')
       AND a.root_domain IS NOT NULL
@@ -550,7 +550,7 @@ WHERE a.id = matched.asset_id`); err != nil {
 WITH matched AS (
     SELECT DISTINCT ON (a.id) a.id AS asset_id, cs.company_id
     FROM assets a
-    JOIN company_scope cs ON cs.kind IN ('ip','cidr') AND cs.net >>= try_inet(a.ip)
+    JOIN company_scope cs ON cs.approved_by_operator AND cs.kind IN ('ip','cidr') AND cs.net >>= try_inet(a.ip)
     WHERE a.company_id IS NULL
       AND a.type IN ('ip','subdomain','service','endpoint')
       AND a.ip IS NOT NULL
@@ -568,7 +568,7 @@ WHERE a.id = matched.asset_id`); err != nil {
 WITH matched AS (
     SELECT DISTINCT ON (a.id) a.id AS asset_id, cs.company_id
     FROM assets a
-    JOIN company_scope cs ON cs.kind = 'icp'
+    JOIN company_scope cs ON cs.approved_by_operator AND cs.kind = 'icp'
       AND (
         lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = cs.value
         OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = cs.value
@@ -749,7 +749,7 @@ func resolveCompanyWithICP(q companyScopeQueryer, rootDomain, ipStr, icp string)
 		var cid int64
 		err := q.QueryRow(`
 SELECT company_id FROM company_scope
-WHERE kind = 'domain'
+WHERE approved_by_operator AND kind = 'domain'
   AND domain = $1
 ORDER BY length(domain) DESC, company_id
 LIMIT 1`, rootDomain).Scan(&cid)
@@ -765,7 +765,7 @@ LIMIT 1`, rootDomain).Scan(&cid)
 			var cid int64
 			err := q.QueryRow(`
 SELECT company_id FROM company_scope
-WHERE kind IN ('ip','cidr')
+WHERE approved_by_operator AND kind IN ('ip','cidr')
   AND net >>= $1::inet
 ORDER BY masklen(net) DESC, company_id
 LIMIT 1`, ipStr).Scan(&cid)
@@ -781,7 +781,7 @@ LIMIT 1`, ipStr).Scan(&cid)
 		var cid int64
 		err := q.QueryRow(`
 SELECT company_id FROM company_scope
-WHERE kind = 'icp' AND value = $1
+WHERE approved_by_operator AND kind = 'icp' AND value = $1
 ORDER BY company_id
 LIMIT 1`, normalized).Scan(&cid)
 		if err == nil {

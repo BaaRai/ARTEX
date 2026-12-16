@@ -39,6 +39,12 @@ func TestADBEndpointAllowedOverSOCKS5Only(t *testing.T) {
 	}
 	ctx := context.Background()
 
+	// Without a valid pinned ADBSerial, the ADB endpoint must be refused before dialing.
+	if _, err := pol.Check(ctx, "172.22.0.3", 5037, "socks5"); err == nil {
+		t.Fatal("socks5 ADB endpoint without ADBSerial must be denied before dialing")
+	}
+	pol.ADBSerial = "emulator-5554"
+
 	addr, err := pol.Check(ctx, "172.22.0.3", 5037, "socks5")
 	if err != nil || addr.String() != "172.22.0.3" {
 		t.Fatalf("socks5 exact endpoint: addr=%v err=%v", addr, err)
@@ -81,6 +87,7 @@ func TestADBEndpointPreservedAcrossReloadAndBlocksManagementNet(t *testing.T) {
 	}
 	ep := netip.MustParseAddrPort("172.22.0.3:5037")
 	pol.ADBEndpoints = []netip.AddrPort{ep}
+	pol.ADBSerial = "emulator-5554"
 	pol.Reload = func(context.Context) (*EgressPolicy, error) {
 		return NewEgressPolicy("t1", nil, nil, nil)
 	}
@@ -95,7 +102,34 @@ func TestADBEndpointPreservedAcrossReloadAndBlocksManagementNet(t *testing.T) {
 		t.Fatal(err)
 	}
 	pol2.ADBEndpoints = []netip.AddrPort{netip.MustParseAddrPort("100.64.0.1:5037")}
+	pol2.ADBSerial = "emulator-5554"
 	if _, err := pol2.Check(ctx, "100.64.0.1", 5037, "socks5"); err == nil {
 		t.Fatal("management-network ADB endpoint must stay denied")
+	}
+}
+
+func TestADBDeviceConfigured(t *testing.T) {
+	cases := []struct {
+		name      string
+		endpoints string
+		serial    string
+		want      bool
+	}{
+		{"empty", "", "", false},
+		{"endpoint_only", "172.22.0.3:5037", "", false},
+		{"serial_only", "", "emulator-5554", false},
+		{"invalid_endpoint", "emulator.local:5037", "emulator-5554", false},
+		{"invalid_serial", "172.22.0.3:5037", "bad serial with spaces", false},
+		{"both_valid", "172.22.0.3:5037", "emulator-5554", true},
+		{"tcp_prefix_and_valid_serial", "tcp:127.0.0.1:5037", "127.0.0.1:5555", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ARTEX_ADB_ENDPOINTS", tc.endpoints)
+			t.Setenv("ARTEX_ADB_SERIAL", tc.serial)
+			if got := ADBDeviceConfigured(); got != tc.want {
+				t.Fatalf("ADBDeviceConfigured() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

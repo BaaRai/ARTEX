@@ -26,7 +26,11 @@ func clientProxyFn(t *testing.T, cli *http.Client) func(*http.Request) (*url.URL
 	if !ok {
 		t.Fatalf("unexpected transport type %T", cli.Transport)
 	}
-	tr, ok := rt.base.(*http.Transport)
+	underlying := rt.base
+	if lt, isTimeout := underlying.(*llmTimeoutTransport); isTimeout {
+		underlying = lt.base
+	}
+	tr, ok := underlying.(*http.Transport)
 	if !ok {
 		t.Fatalf("unexpected base transport type %T", rt.base)
 	}

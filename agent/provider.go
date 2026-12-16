@@ -446,7 +446,7 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	}
 	if c.HTTPTransport != nil {
 		qt := client.Transport.(quotaAwareTransport)
-		qt.base = c.HTTPTransport
+		qt.base = newLLMTimeoutTransport(c.HTTPTransport, LLMResponseHeaderTimeout(), LLMStreamIdleTimeout())
 		client.Transport = qt
 	}
 	if c.RedirectPolicy != nil {
@@ -744,6 +744,7 @@ func requestBodySnapshot(req *http.Request) string {
 
 func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	ApplyLLMTransportTimeouts(transport)
 	proxy = strings.TrimSpace(proxy)
 	if proxy == "" {
 		// No profile proxy configured: follow the process environment
@@ -777,7 +778,8 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Clie
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}
-	return &http.Client{Transport: quotaAwareTransport{base: transport, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey), userAgent: strings.TrimSpace(userAgent)}}, nil
+	base := newLLMTimeoutTransport(transport, LLMResponseHeaderTimeout(), LLMStreamIdleTimeout())
+	return &http.Client{Transport: quotaAwareTransport{base: base, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey), userAgent: strings.TrimSpace(userAgent)}}, nil
 }
 
 // MaxUserAgentLen bounds a custom User-Agent value. Generous for real UA strings

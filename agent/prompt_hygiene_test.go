@@ -66,7 +66,7 @@ func TestPromptHygieneNoReasoningExtraction(t *testing.T) {
 // change, the test prints the new digest — update only with a conscious edit.
 const (
 	workerTmplSHA256  = "d6d692303a8e80a96e272244eb84caa54621d43c0b5b9ddd8c1d78af3565d59f"
-	plannerTmplSHA256 = "609792604beaae16aff4472a84c96df98ea2935a4666940029945ab82c56648f"
+	plannerTmplSHA256 = "b6fa3731adf7d4df2aa12b4ed69b03f049373ab90ceb9c57e11dab91b6cc23e4"
 )
 
 func TestPromptHygieneHashGuard(t *testing.T) {

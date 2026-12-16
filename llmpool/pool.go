@@ -253,10 +253,11 @@ func statusOf(err error) int {
 // while another serves the same request fine) and isContentPolicyRefusal (a
 // non-refusing model may well accept the same request).
 
-// isContextErr reports whether the call was aborted by context cancellation or
-// deadline expiration rather than a provider response.
-func isContextErr(ctx context.Context, err error) bool {
-	return (ctx != nil && ctx.Err() != nil) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+// isContextErr reports whether the caller's context was canceled or reached its
+// deadline. Transport or provider timeouts that wrap context.DeadlineExceeded
+// while ctx is still live are treated as provider failures so failover runs.
+func isContextErr(ctx context.Context, _ error) bool {
+	return ctx != nil && ctx.Err() != nil
 }
 
 func shouldFailover(ctx context.Context, err error) bool {
