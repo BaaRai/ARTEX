@@ -174,10 +174,11 @@ export default function CommandsPage() {
             variant="outline"
             size="icon"
             className="size-8"
+            aria-label={t("Previous page")}
             disabled={page <= 0}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: page - 1 })}
           >
-            <ChevronLeftIcon />
+            <ChevronLeftIcon className="rtl:-scale-x-100" />
           </Button>
           <span className="tabular-nums">
             {page + 1} / {totalPages}
@@ -186,10 +187,11 @@ export default function CommandsPage() {
             variant="outline"
             size="icon"
             className="size-8"
+            aria-label={t("Next page")}
             disabled={page + 1 >= totalPages}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: Math.min(totalPages - 1, page + 1) })}
           >
-            <ChevronRightIcon />
+            <ChevronRightIcon className="rtl:-scale-x-100" />
           </Button>
         </div>
       </div>
