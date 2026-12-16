@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Security
+
+- **The panel and `artex-runner` refuse to start with a runner token that nothing expanded.** The README and the installation video script showed `ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32)` as a line of `.env`. Compose runs no command it finds in that file, so those 23 characters became the token, the same on every installation that copied the line, and that token is all that authenticates the runner's execution API. Both now refuse to start with a token that holds `$(` or `${` (the panel whatever `ARTEX_SANDBOX` says), and they name the variable without printing its value. The documentation runs the command in a shell and pastes what it prints. An installation that copied the line does not start until `ARTEX_RUNNER_TOKEN` is replaced, and `./update.sh` and `./install.sh` now do it: they replace in `.env` a token that Compose would hand over as written (any `$(`, and `${` between single quotes) with a generated one, and say so in one line that prints neither value. A runner deployed apart from that `.env` needs the new token too. By hand, paste the output of `openssl rand -hex 32`.
+
 ### Fixed
 
 - **Seed intents get a 10-minute budget floor, capped at half the worker run timeout and at the task budget (#1497).** `SeedIntentBudget` was 20% of the task or worker run budget and fell back to 180 s when nothing was configured, so the default `run_seconds=1200` capped a seed intent at 240 s and `run_seconds=0` gave it 180 s; on a slow local model one streamed completion can take longer than that, so a normal seed run was killed by its own cap. The cap now stays at 20% of the task or run budget but never drops below `SeedIntentBudgetFloor` (10 min), never exceeds half of the worker's run timeout, so a short run is not all seed, and is clamped to the task budget when one is set. A task deadline still clamps the run at execution time.
