@@ -175,8 +175,10 @@ export default function TrafficPage() {
   const detailFailed = detailQuery.isError && !detailQuery.data;
   const exchangeGone = detailQuery.error instanceof ApiError && detailQuery.error.status === 404;
   React.useEffect(() => {
-    if (exchangeGone && selected) evictExchanges((row) => row.id === selected.id);
-  }, [exchangeGone, selected, evictExchanges]);
+    if (!exchangeGone || !selected) return;
+    evictExchanges((row) => row.id === selected.id);
+    if (!traffic?.exchanges?.some((row) => row.id === selected.id)) selectExchange(null);
+  }, [exchangeGone, selected, traffic, evictExchanges, selectExchange]);
   const detailError = (
     <div className="p-5">
       <ReadErrorNotice error={detailQuery.error} onRetry={() => void detailQuery.refetch()} />

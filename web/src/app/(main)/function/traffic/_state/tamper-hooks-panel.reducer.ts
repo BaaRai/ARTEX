@@ -129,6 +129,26 @@ export const initialTamperHooksPanelState: TamperHooksPanelState = {
   },
 };
 
+const HOOK_DEFINITION = [
+  "phase",
+  "methods",
+  "host",
+  "urlRegex",
+  "headers",
+  "bodyRegex",
+  "status",
+  "respHeaders",
+  "respBodyRegex",
+  "source",
+] as const;
+
+/** What a hook does and which traffic it matches stay together: one edited field keeps the whole definition. */
+function rebaseEditor(draft: EditorState, base: EditorState, next: EditorState): EditorState {
+  const edited = HOOK_DEFINITION.some((key) => draft[key] !== base[key]);
+  const definition = Object.fromEntries(HOOK_DEFINITION.map((key) => [key, draft[key]]));
+  return { ...rebaseDraft(draft, base, next), ...(edited && definition) };
+}
+
 export function tamperHooksPanelReducer(
   state: TamperHooksPanelState,
   action: TamperHooksPanelAction,
@@ -141,7 +161,7 @@ export function tamperHooksPanelReducer(
       return { ...state, editor: { ...state.editor, ...action.patch } };
     case "editorRebased":
       if (!state.editor) return state;
-      return setSlice(state, "editor", rebaseDraft(state.editor, action.base, action.next));
+      return setSlice(state, "editor", rebaseEditor(state.editor, action.base, action.next));
     case "editorClosed":
       return { ...state, editor: null };
     case "deleteRequested":
