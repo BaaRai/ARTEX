@@ -63,7 +63,7 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
-      nmap openssh-client perl python3 procps tmux; \
+      nmap openssh-client perl python3 procps snmp tmux; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd -g 10001 exec; \
     useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
@@ -118,7 +118,8 @@ RUN set -eux; \
     fi
 
 COPY --from=wrap-build /out/artex-exec-wrap /usr/local/bin/artex-exec-wrap
-RUN chmod 0755 /usr/local/bin/artex-exec-wrap
+RUN chmod 0755 /usr/local/bin/artex-exec-wrap \
+    && ln -s artex-exec-wrap /usr/local/bin/artex-udp-bridge
 
 # nmap on the worker PATH is the task-proxy TCP connect scan (cmd/artex-nmap):
 # /usr/local/bin comes before /usr/bin, and the stock /usr/bin/nmap has no route.

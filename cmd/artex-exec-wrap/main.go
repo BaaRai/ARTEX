@@ -77,6 +77,19 @@ func main() {
 }
 
 func run() int {
+	// UDP bridge: invoked as `artex-udp-bridge <local> <target>` (via the symlink
+	// in the worker image) or `artex-exec-wrap --udp-bridge <local> <target>`.
+	if filepath.Base(os.Args[0]) == "artex-udp-bridge" || (len(os.Args) >= 2 && os.Args[1] == "--udp-bridge") {
+		args := os.Args[1:]
+		if len(args) >= 1 && args[0] == "--udp-bridge" {
+			args = args[1:]
+		}
+		if len(args) != 2 {
+			fmt.Fprintln(os.Stderr, "usage: artex-udp-bridge <local_bind> <target_host:port>")
+			return 2
+		}
+		return runUDPBridge(args[0], args[1])
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--init" {
 		return runInit()
 	}
