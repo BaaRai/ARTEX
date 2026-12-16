@@ -198,3 +198,47 @@ func TestRecordCoverageToolWritesEntry(t *testing.T) {
 		t.Fatalf("planner line=%q", s)
 	}
 }
+
+func TestRecordCoverageDescriptionNamesCanonicalClasses(t *testing.T) {
+	tool := NewToolSet(nil, "worker").recordCoverage()
+	desc := tool.Description()
+	if strings.Contains(strings.ToLower(desc), "goal's vulnclass") {
+		t.Fatalf("record_coverage description must not tell agents to use the goal's vulnclass: %q", desc)
+	}
+	for _, want := range []string{"canonical", "idor_bola", "authn_authz"} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("record_coverage description missing %q: %q", want, desc)
+		}
+	}
+	props := tool.InputSchema()["properties"].(map[string]any)
+	raDesc, _ := props["risk_area"].(map[string]any)["description"].(string)
+	if !strings.Contains(raDesc, "idor_bola") {
+		t.Fatalf("risk_area schema description should name canonical classes: %q", raDesc)
+	}
+
+	// Upgrading an existing DB whose stored tools row still holds the legacy
+	// default description/parameter text must surface the canonical-class text,
+	// while custom operator overrides stay intact.
+	legacyStored := map[string]any{"type": "object", "properties": map[string]any{
+		"risk_area": map[string]any{"type": "string", "description": legacyRecordCoverageRiskAreaDesc},
+	}}
+	upgraded := DecorateTool(tool, legacyRecordCoverageDescription, legacyStored)
+	if strings.Contains(strings.ToLower(upgraded.Description()), "goal's vulnclass") {
+		t.Fatalf("legacy stored description was not upgraded: %q", upgraded.Description())
+	}
+	upRA, _ := upgraded.InputSchema()["properties"].(map[string]any)["risk_area"].(map[string]any)["description"].(string)
+	if !strings.Contains(upRA, "idor_bola") {
+		t.Fatalf("legacy stored risk_area description was not upgraded: %q", upRA)
+	}
+	customStored := map[string]any{"type": "object", "properties": map[string]any{
+		"risk_area": map[string]any{"type": "string", "description": "Operator custom risk_area guidance"},
+	}}
+	custom := DecorateTool(tool, "Operator custom tool desc", customStored)
+	if custom.Description() != "Operator custom tool desc" {
+		t.Fatalf("custom operator tool description lost: %q", custom.Description())
+	}
+	custRA, _ := custom.InputSchema()["properties"].(map[string]any)["risk_area"].(map[string]any)["description"].(string)
+	if custRA != "Operator custom risk_area guidance" {
+		t.Fatalf("custom operator risk_area description lost: %q", custRA)
+	}
+}
