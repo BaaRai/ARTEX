@@ -97,6 +97,14 @@ keep their receipts after the raw capture is gone.
   admitted and the task context is cancelled once existing writers drain.
 - **Quiet mode:** an unchanged open-goal fingerprint suppresses redundant planning
   rounds while work is still in flight.
+- **Judge policy scoping:** the closed-mode LLM fallback judge resolves its operator
+  policy per engagement. A task-bound call is judged against `tasks.judge_policy`
+  (empty = no policy binds the call); the global custom judge prompt binds only calls
+  with no task context. One engagement's whitelist never denies another engagement's
+  calls, and a retest session resolves the policy of the finding's task. A failed policy
+  read answers ask rather than falling back to the global prompt. Within its own
+  task the whitelist semantics are unchanged: an action the policy does not cover is
+  denied.
 
 ## 5. Trust boundaries
 
