@@ -237,6 +237,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	// Let the engine cancel a task's main-agent chat turn when it stops a task
+	// (emergency stop, target-health auto-suspend); chat runs are Server-owned.
+	s.engine.cancelChat = s.cancelTaskChat
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:          s.sandboxMode,
@@ -1130,7 +1133,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/settings/python/detect", perm.Authenticated, s.pgDetectPython)
 	s.handle(mux, "POST /api/tools/{key}/reset", perm.Authenticated, s.pgResetTool)
 	s.handle(mux, "GET /api/tools/registry", perm.Authenticated, s.listToolRegistry)
-	s.handle(mux, "PUT /api/tools/{key}/registry", perm.Authenticated, s.updateToolRegistry)
+	s.handle(mux, "PUT /api/tools/registry/{key}", perm.Authenticated, s.updateToolRegistry)
 	// MCP CRUD
 	s.handle(mux, "GET /api/mcp", perm.Authenticated, s.pgListMCP)
 	s.handle(mux, "POST /api/mcp", perm.Authenticated, s.pgSaveMCP)

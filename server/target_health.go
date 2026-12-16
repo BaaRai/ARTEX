@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log"
 	"sync/atomic"
 
 	"github.com/Autumn-27/artex/agent"
@@ -80,6 +81,11 @@ func (e *Engine) ReportTargetOutcome(ctx context.Context, status int, transportE
 	o := classifyOutcome(status, transportErr)
 	v, _ := e.healthStreak.LoadOrStore(taskID, new(int64))
 	if recordHealth(v.(*int64), o, e.healthThreshold()) {
-		e.emergencyStopTask(taskID, agent.AbortTargetUnhealthy)
+		if err := e.emergencyStopTask(taskID, agent.AbortTargetUnhealthy); err != nil {
+			// The task is stopped in memory; a persistence failure would let it
+			// resume on restart. Log it — the streak counter has reset, so the
+			// next sustained bad streak will suspend (and attempt to persist) again.
+			log.Printf("[target-health] task %s auto-suspended but pause did not persist: %v", taskID, err)
+		}
 	}
 }

@@ -8,38 +8,63 @@ import (
 )
 
 // EmergencyStop engages the global operator kill switch (spec P0.2): it latches
-// the engine so no task plans or resumes, then cancels every in-flight run and
-// tears down every sandbox worker, leaving all affected tasks paused. It returns
-// the task ids it acted on. Reusing e.pause gives the same cancel + sandbox-kill
-// path as a user pause, with AbortEmergencyStop attached to the cancellation so
-// the activity trace names the initiating control path.
-func (e *Engine) EmergencyStop() []string {
+// the engine so no task plans, admits work, or resumes, then stops every task.
+// It returns the task ids it acted on and, separately, the ids whose pause could
+// NOT be persisted (keyed to the error): those were stopped in memory but a
+// restart could revive them, so the caller must surface them and the operator
+// must retry. Reusing the named AbortEmergencyStop cause lets the activity trace
+// identify the initiating control path.
+//
+// The work is done in two passes on purpose: pass one quiesces EVERY task up
+// front (pause barrier + cancel the in-flight run + cancel the main-agent chat
+// turn), and only then does pass two spend time on per-task sandbox teardown and
+// pause persistence — so a later task cannot keep executing while an earlier
+// task's sandbox is still being torn down.
+func (e *Engine) EmergencyStop() (stopped []string, persistFailed map[string]string) {
 	e.emergencyStop.Store(true)
 	if e.m == nil {
-		return nil
+		return nil, nil
 	}
 	ids := e.m.AllTaskIDs()
-	for _, id := range ids {
-		e.pause(id, agent.AbortEmergencyStop) // cancel exec + kill sandbox container
-		_ = e.m.ApplyTaskPause(id)            // persist the pause (no-op if terminal/already paused)
+	persistFailed = map[string]string{}
+	for _, id := range ids { // pass 1: quiesce everything first
+		e.pauseBarrier(id, agent.AbortEmergencyStop)
+		if e.cancelChat != nil {
+			e.cancelChat(id, agent.AbortEmergencyStop)
+		}
 	}
-	return ids
+	for _, id := range ids { // pass 2: teardown + persist
+		e.killTaskExecEnv(id)
+		if err := e.m.ApplyTaskPause(id); err != nil {
+			persistFailed[id] = err.Error()
+		}
+	}
+	return ids, persistFailed
 }
 
-// EmergencyStopTask forces a single task to stop immediately (cancel + sandbox
-// teardown) and persists the pause, without engaging the global latch. Used for
-// a per-assessment emergency stop.
-func (e *Engine) EmergencyStopTask(id string) {
-	e.emergencyStopTask(id, agent.AbortEmergencyStop)
+// EmergencyStopTask forces a single task to stop immediately (cancel run + chat +
+// sandbox teardown) and persists the pause, without engaging the global latch.
+// It returns a non-nil error when the in-memory stop succeeded but the pause
+// could not be persisted — the stop is then not durable and must be retried.
+func (e *Engine) EmergencyStopTask(id string) error {
+	return e.emergencyStopTask(id, agent.AbortEmergencyStop)
 }
 
 // emergencyStopTask stops one task with a specific cancellation cause (operator
-// emergency stop, or target-health auto-suspend).
-func (e *Engine) emergencyStopTask(id string, cause error) {
-	e.pause(id, cause)
-	if e.m != nil {
-		_ = e.m.ApplyTaskPause(id)
+// emergency stop, or target-health auto-suspend). It cancels the in-flight run
+// and the main-agent chat turn, tears down the execution environment, and
+// persists the pause, returning any persistence error so the caller can tell a
+// durable stop from an in-memory-only one.
+func (e *Engine) emergencyStopTask(id string, cause error) error {
+	e.pauseBarrier(id, cause)
+	if e.cancelChat != nil {
+		e.cancelChat(id, cause)
 	}
+	e.killTaskExecEnv(id)
+	if e.m != nil {
+		return e.m.ApplyTaskPause(id)
+	}
+	return nil
 }
 
 // ClearEmergencyStop releases the global latch. Affected tasks stay paused; the
@@ -70,8 +95,16 @@ func (s *Server) emergencyStopGlobal(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"engaged": s.engine.EmergencyStopEngaged()})
 		return
 	}
-	ids := s.engine.EmergencyStop()
-	writeJSON(w, 200, map[string]any{"engaged": true, "stopped_tasks": ids, "count": len(ids)})
+	ids, persistFailed := s.engine.EmergencyStop()
+	resp := map[string]any{"engaged": true, "stopped_tasks": ids, "count": len(ids)}
+	if len(persistFailed) > 0 {
+		// Honest reporting: the latch is engaged and these tasks are stopped in
+		// memory, but their pause did not persist, so a restart could resume
+		// them. Surface them so the operator retries rather than assuming durable.
+		resp["persist_failed"] = persistFailed
+		resp["warning"] = "stopped in memory but the pause could not be persisted for some tasks; a restart may resume them — retry the stop"
+	}
+	writeJSON(w, 200, resp)
 }
 
 // emergencyStopClear serves POST /api/estop/clear.
@@ -99,6 +132,12 @@ func (s *Server) taskEmergencyStop(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "task not found")
 		return
 	}
-	s.engine.EmergencyStopTask(i64s(id))
-	writeJSON(w, 200, map[string]any{"task_id": id, "stopped": true})
+	if err := s.engine.EmergencyStopTask(i64s(id)); err != nil {
+		// Stopped in memory, but the pause did not persist: not durable. Report it
+		// as such so the caller retries instead of trusting the stop.
+		writeJSON(w, 500, map[string]any{"task_id": id, "stopped": true, "persisted": false,
+			"error": "task stopped in memory but the pause could not be persisted — retry to make it durable: " + err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"task_id": id, "stopped": true, "persisted": true})
 }

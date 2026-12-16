@@ -25,11 +25,11 @@ type ModelProviderPreset struct {
 var modelProviderPresets = []ModelProviderPreset{
 	{"opencode", "OpenCode (local, Go)", "openai", "http://host.docker.internal:8799/v1", "auto", "local",
 		"https://opencode.ai", "Local OpenCode / subscription router; no API key — base URL points at the local service."},
-	{"deepseek", "DeepSeek", "openai", "https://api.deepseek.com/v1", "deepseek-chat", "api_key",
+	{"deepseek", "DeepSeek", "openai", "https://api.deepseek.com/v1", "deepseek-flash", "api_key",
 		"https://api-docs.deepseek.com", "OpenAI-compatible; set your DeepSeek API key."},
 	{"glm", "Zhipu GLM", "openai", "https://open.bigmodel.cn/api/paas/v4", "glm-4.6", "api_key",
 		"https://open.bigmodel.cn", "Zhipu BigModel OpenAI-compatible endpoint."},
-	{"kimi", "Moonshot Kimi", "openai", "https://api.moonshot.cn/v1", "moonshot-v1-128k", "api_key",
+	{"kimi", "Moonshot Kimi", "openai", "https://api.moonshot.cn/v1", "kimi-k3.1-pro", "api_key",
 		"https://platform.moonshot.cn", "Moonshot (Kimi) OpenAI-compatible endpoint."},
 	{"minimax", "MiniMax", "openai", "https://api.minimax.chat/v1", "abab6.5s-chat", "api_key",
 		"https://www.minimax.io", "MiniMax OpenAI-compatible endpoint."},

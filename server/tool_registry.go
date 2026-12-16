@@ -24,9 +24,12 @@ func (s *Server) listToolRegistry(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, 200, map[string]any{"tools": metas})
 }
 
-// updateToolRegistry serves PUT /api/tools/{key}/registry: set the
+// updateToolRegistry serves PUT /api/tools/registry/{key}: set the
 // operator-editable registry fields (license, capabilities, operator_only,
 // activity_class, resource_limits). Telemetry and health are not settable here.
+// The {key} is the last segment (not /api/tools/{key}/registry) so it does not
+// collide with the existing PUT /api/tools/custom/{key} route under Go 1.22's
+// pattern-conflict detection.
 func (s *Server) updateToolRegistry(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if key == "" {

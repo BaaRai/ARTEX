@@ -129,6 +129,14 @@ type Engine struct {
 	killDataDir  string
 	killExecPriv ExecPrivilege
 	localCleanup func(string, ExecPrivilege) error
+	// cancelChat cancels a task's in-flight main-agent chat turn, if any. The
+	// Server owns chat runs (chatCancel map), so it installs this hook at wiring
+	// time; the emergency-stop and target-health paths call it so a stopped task
+	// is fully quiescent — otherwise a chat turn (and the next admitted turn)
+	// could keep running after the planner/worker are stopped. An ordinary user
+	// pause already cancels chat at the Server layer. nil in tests not exercising
+	// chat, in which case the stop simply skips chat cancellation.
+	cancelChat func(taskID string, cause error) bool
 	dropCnt      sync.Map // taskID -> *int64, running count of dropped (unpersistable) activity records
 
 	// deleteMu makes installing the delete barrier atomic with registering a new
@@ -269,13 +277,31 @@ func (e *Engine) Pause(taskID string, cause error) {
 }
 
 func (e *Engine) pause(taskID string, cause error) error {
-	e.paused.Store(taskID, true)
-	e.cancelExec(taskID, cause)
+	e.pauseBarrier(taskID, cause)
 	if e.sandboxMode == sandbox.ModeRequired {
 		e.killSandboxTask(taskID)
 		return nil
 	}
 	return e.killLocalTask(taskID)
+}
+
+// pauseBarrier installs the pause barrier and cancels the in-flight planner/
+// worker run, WITHOUT tearing down the execution environment. A batch stop
+// (EmergencyStop) uses it to quiesce every task up front, so a later task cannot
+// keep running while an earlier task's sandbox teardown is still in progress.
+func (e *Engine) pauseBarrier(taskID string, cause error) {
+	e.paused.Store(taskID, true)
+	e.cancelExec(taskID, cause)
+}
+
+// killTaskExecEnv tears down a task's execution environment (sandbox container or
+// local process group): the teardown half of pause, run after the barrier.
+func (e *Engine) killTaskExecEnv(taskID string) {
+	if e.sandboxMode == sandbox.ModeRequired {
+		e.killSandboxTask(taskID)
+		return
+	}
+	_ = e.killLocalTask(taskID)
 }
 
 // BeginDelete installs an execution barrier before task data/files are removed.
@@ -481,6 +507,12 @@ func (e *Engine) Resume(t *Task) {
 	if e.IsDeleting(t.ID) {
 		return
 	}
+	// The global emergency stop outranks an ordinary resume: while it is engaged
+	// a resume must not clear the task's pause and let the planner/worker re-enter.
+	// The operator clears the stop (ClearEmergencyStop) before resuming.
+	if e.emergencyStop.Load() {
+		return
+	}
 	e.paused.Delete(t.ID)
 	t.Notify()
 }
@@ -511,6 +543,14 @@ func (e *Engine) ResumePlanning(t *Task) {
 func (e *Engine) execContextFor(parent context.Context, taskID string) context.Context {
 	e.execMu.Lock()
 	defer e.execMu.Unlock()
+	if e.emergencyStop.Load() {
+		// The global kill switch gates execution-context creation too, not just
+		// planning rounds: a worker that is about to claim already-open work, or
+		// any run that asks for a fresh context, is refused while the stop holds.
+		c, cancel := context.WithCancelCause(parent)
+		cancel(agent.AbortEmergencyStop)
+		return c
+	}
 	if e.IsPaused(taskID) {
 		// never hand out a live context while paused (guards the claim→Execute race)
 		c, cancel := context.WithCancelCause(parent)
