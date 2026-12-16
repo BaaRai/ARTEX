@@ -1178,7 +1178,7 @@ function ProfileSheet({
             </div>
             <div className="flex items-center justify-between gap-4 border-t pt-3">
               <div className="grid gap-0.5">
-                <Label className="text-sm">{t("Strip reasoning on output")}</Label>
+                <Label className="text-sm">{t("Strip reasoning on output · reasoning_content")}</Label>
                 <p className="text-muted-foreground text-xs">
                   {t(
                     "Removes the reasoning_content field from assistant messages replayed in chat history (openai format). Enable it for gateways that reject the field on input with 422 extra_forbidden (Mistral, including behind a proxy under a different host); leave it off for DeepSeek-style endpoints, which require the field echoed back verbatim.",

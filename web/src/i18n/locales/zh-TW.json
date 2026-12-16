@@ -3019,5 +3019,7 @@
   "Exact host": "精確主機",
   "Session": "會話",
   "View session logs": "查看會話日誌",
-  "This session is unavailable.": "此會話無法使用。"
+  "This session is unavailable.": "此會話無法使用。",
+  "Removes the reasoning_content field from assistant messages replayed in chat history (openai format). Enable it for gateways that reject the field on input with 422 extra_forbidden (Mistral, including behind a proxy under a different host); leave it off for DeepSeek-style endpoints, which require the field echoed back verbatim.": "從聊天歷史中重播的助手訊息中移除 reasoning_content 欄位（openai 格式）。對於在輸入時以 422 extra_forbidden 拒絕該欄位的閘道請啟用（包括 Mistral，也包括位於其他主機的代理之後的情況）；對於要求原樣回傳該欄位的 DeepSeek 類介面請保持關閉。",
+  "Strip reasoning on output · reasoning_content": "從輸出中移除思考內容 · reasoning_content"
 }

@@ -3019,5 +3019,7 @@
   "Exact host": "Host exato",
   "Session": "Sessão",
   "View session logs": "Ver registros da sessão",
-  "This session is unavailable.": "Esta sessão não está disponível."
+  "This session is unavailable.": "Esta sessão não está disponível.",
+  "Removes the reasoning_content field from assistant messages replayed in chat history (openai format). Enable it for gateways that reject the field on input with 422 extra_forbidden (Mistral, including behind a proxy under a different host); leave it off for DeepSeek-style endpoints, which require the field echoed back verbatim.": "Remove o campo reasoning_content das mensagens do assistente reproduzidas no histórico de chat (formato openai). Ative para gateways que rejeitam o campo na entrada com 422 extra_forbidden (Mistral, inclusive atrás de um proxy com outro host); deixe desativado para endpoints estilo DeepSeek, que exigem o campo devolvido literalmente.",
+  "Strip reasoning on output · reasoning_content": "Remover reasoning da saída · reasoning_content"
 }
