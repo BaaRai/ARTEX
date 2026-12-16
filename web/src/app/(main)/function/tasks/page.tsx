@@ -1754,7 +1754,11 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
     ...POLL,
   });
   const archives = archivesQuery.data?.items ?? NO_ARCHIVES;
-  const total = useLastData(archivesQuery.data?.total) ?? 0;
+  const total =
+    useLastData(
+      archivesQuery.isPlaceholderData ? undefined : archivesQuery.data?.total,
+      JSON.stringify({ ...archivesInput, page: 1 }),
+    ) ?? 0;
   const loading = archivesQuery.isPending;
   const archivesFailed = archivesQuery.isError && !archivesQuery.data;
 
