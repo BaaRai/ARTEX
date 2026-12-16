@@ -1110,13 +1110,20 @@ function ConcurrencySettingsDialog() {
   const limit = edits.limit ?? String(settingsQuery.data?.task_concurrency_limit ?? 5);
 
   const saveMutation = useMutation({
-    mutationFn: (input: { enabled: boolean; limit: number }) =>
-      api.setSettings({ task_concurrency_enabled: input.enabled, task_concurrency_limit: input.limit }),
-    onSuccess: (_, input) => {
+    mutationFn: (changed: typeof edits) =>
+      api.setSettings({
+        ...(changed.enabled !== undefined && { task_concurrency_enabled: changed.enabled }),
+        ...(changed.limit !== undefined && {
+          task_concurrency_limit: Math.max(1, Math.floor(Number(changed.limit) || 5)),
+        }),
+      }),
+    onSuccess: (saved) => {
       void refreshQueries(queryClient, { queryKey: queryKeys.settings() });
       toast.success(
-        input.enabled
-          ? t("Concurrency limit enabled: at most {count} tasks can run simultaneously", { count: input.limit })
+        saved.task_concurrency_enabled
+          ? t("Concurrency limit enabled: at most {count} tasks can run simultaneously", {
+              count: saved.task_concurrency_limit ?? 5,
+            })
           : t("Task concurrency limit disabled"),
       );
       dispatch({ type: "openChanged", open: false });
@@ -1181,10 +1188,7 @@ function ConcurrencySettingsDialog() {
           <DialogClose asChild>
             <Button variant="outline">{t("Cancel")}</Button>
           </DialogClose>
-          <Button
-            onClick={() => saveMutation.mutate({ enabled, limit: Math.max(1, Math.floor(Number(limit) || 5)) })}
-            disabled={loading || saving || !settingsFresh}
-          >
+          <Button onClick={() => saveMutation.mutate(edits)} disabled={loading || saving || !settingsFresh}>
             {saving && <Loader2Icon className="animate-spin" />} {t("Save")}
           </Button>
         </DialogFooter>
