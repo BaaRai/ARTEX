@@ -96,6 +96,10 @@ The panel does not check redirect targets or the pages that a click opens.
 Only an enforcing egress proxy controls those targets.
 See [docs/SANDBOX.md](SANDBOX.md) for the details and the limit on subresource isolation.
 
+With traffic capture on, the panel routes the shared browser through the recording proxy.
+If the panel cannot save that route on the `browser` row, the panel log shows an `[mcp] browser proxy sync` error.
+The panel does not record the shared browser until a save succeeds.
+
 ### A private browser profile
 
 An administrator can build a private browser profile with the recipe in [Other MCP images and files](#other-mcp-images-and-files).
