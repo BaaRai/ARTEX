@@ -20,6 +20,7 @@ jobs:
       python: ${{ steps.filter.outputs.python }}
       shell: ${{ steps.filter.outputs.shell }}
       helm: ${{ steps.filter.outputs.helm }}
+      jepa: ${{ steps.filter.outputs.jepa }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'push'
@@ -55,6 +56,12 @@ jobs:
               - 'cmd/artex-runner/**'
               - 'go.mod'
               - 'go.sum'
+              - '.github/**'
+            # The world model sidecar, and the wire fixtures it shares with the Go client.
+            jepa:
+              - 'jepa_service/**'
+              - 'jepa/testdata/wire/**'
+              - 'Dockerfile.jepa'
               - '.github/**'
             # Added files too: a new top-level directory must appear in the bot summary.
             shell:
@@ -116,7 +123,7 @@ jobs:
           trap 'sudo rm -rf "$root_test_dir"' EXIT
           go test -race -c -o "$root_test_dir/server.test" ./server
           sudo env -u ARTEX_PG_DSN "$root_test_dir/server.test" -test.v \
-            -test.run 'Test(PermissionMigration|RunDir|ShareTask|ShareRun|ShareWith|TaskArchiveRestoreRunDirOwnership|PrepareExecPrivilege|IsolationSelf|LockDown)'
+            -test.run 'Test(PermissionMigration|RunDir|ShareTask|ShareRun|ShareWith|TaskArchiveRestoreRunDirOwnership|PrepareExecPrivilege|IsolationSelf|LockDown|OpenJepaDir)'
       - name: online index scripts
         # Apply and roll back scripts/sql on a database built here from
         # db/schema.sql and db/migrations. The job-level artextest database
@@ -277,6 +284,54 @@ jobs:
             !${{ runner.temp }}/helm-check/chartcheck
             !${{ runner.temp }}/helm-check/kc-cache
           retention-days: 7
+
+  # The world model sidecar (jepa_service, docs/jepa.md): its lock files, then
+  # its tests in the locked environment, with the CPU build of PyTorch that
+  # Dockerfile.jepa installs.
+  jepa:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.jepa == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: jepa_service
+    env:
+      # Checked against a digest pinned here, as for helm above. The version
+      # that wrote uv.lock: another one may write the lock differently.
+      UV_VERSION: 0.13.6
+      UV_SHA256: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+      # The Python of setup-python below, the one of the image.
+      UV_PYTHON_DOWNLOADS: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install uv
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/uv.tgz" "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${UV_SHA256}  $RUNNER_TEMP/uv.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/uv.tgz" -C "$RUNNER_TEMP" uv-x86_64-unknown-linux-gnu/uv
+          install -m 0755 "$RUNNER_TEMP/uv-x86_64-unknown-linux-gnu/uv" "$bin/uv"
+          echo "$bin" >> "$GITHUB_PATH"
+      - run: uv --version
+      # uv.lock follows pyproject.toml, and requirements.lock, which the image
+      # installs with --require-hashes, is the export of uv.lock.
+      - name: lock files are up to date
+        run: |
+          uv lock --check
+          uv export --quiet --frozen --no-dev --extra model --no-emit-project --no-header --format requirements-txt -o "$RUNNER_TEMP/requirements.lock"
+          diff -u requirements.lock "$RUNNER_TEMP/requirements.lock"
+      # Only what uv.lock pins, with its hashes. The tests read the package from
+      # src/ (pyproject.toml), so it is not installed: installing it would fetch
+      # a build backend that no lock pins.
+      - run: uv sync --frozen --extra model --no-install-project
+      - run: uv run --no-sync pytest
 
   web:
     needs: changes

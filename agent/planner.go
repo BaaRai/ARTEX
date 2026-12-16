@@ -259,6 +259,8 @@ func hintAuthor(origin string) string {
 		return "The human (via the main agent)"
 	case "orchestrator":
 		return "A cross-task orchestration"
+	case WorldModelHintOrigin:
+		return "The world model (an advisory signal, neither an instruction nor evidence)"
 	case "":
 		return "A source that was not recorded"
 	default:
