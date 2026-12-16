@@ -618,20 +618,25 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	}
 	hidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
 	const openIntentsCap = 30
-	fr, _ := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC — the top N by priority; the real total is in frontier_open
+	fr, frErr := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC: top N by priority; real total is in frontier_open
 	out["open_intents"] = compactIntents(fr, parentsOf, yieldsOf)
-	all, _ := t.ts.ListByKind(db.KindIntent, 300)
-	var running, recentDone []*db.Node
+	all, allErr := t.ts.ListByKind(db.KindIntent, 300)
+	var runningFallback, recentDone []*db.Node
 	for _, n := range all {
 		switch n.State {
 		case "running":
-			running = append(running, n)
+			runningFallback = append(runningFallback, n)
 		case "done", "blocked", "exhausted":
 			if hidden(n.ID) {
 				continue // in a cold_digest and still cold — shown via cold_digests (§6.2)
 			}
 			recentDone = append(recentDone, n) // newest first (all is id-DESC); folded ones are dropped, output truncated to the latest N
 		}
+	}
+	// Filter running intents in SQL so an older active worker is never hidden by >300 newer terminal intents.
+	running, runningTotal, runningErr := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"running"}}, 1, 200)
+	if runningErr != nil {
+		running = runningFallback
 	}
 	out["running_intents"] = compactIntents(running, parentsOf, yieldsOf)
 	// Paused work used to disappear from open/running/recent_done altogether,
@@ -654,7 +659,8 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		out["done_intents_total"] = dt
 	}
 	// frontier_open: the real total of open intents (open_intents is just the top-N-by-priority truncated view).
-	if fo, err := t.ts.CountOpenIntents(); err == nil {
+	fo, foErr := t.ts.CountOpenIntents()
+	if foErr == nil {
 		out["frontier_open"] = fo
 	} else {
 		out["frontier_open"] = len(fr)
@@ -663,20 +669,67 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	// now distinct node kinds. recent_facts surfaces fact summaries (esp.
 	// negative results) so the planner sees them in one call; full content
 	// via node_detail(id).
-	vulnNodes, _ := t.ts.ListByKind(db.KindFinding, 1000)
-	factNodes, _ := t.ts.ListByKind(db.KindFact, 1000) // newest first
+	vulnNodes, vulnTruncated, vulnErr := t.ts.ListByKindPage(db.KindFinding, 0, 1000)
+	factNodes, factTruncated, factErr := t.ts.ListByKindPage(db.KindFact, 0, 1000) // newest first
 	// findings_total is what goal judgment reads. A false_positive, duplicate,
 	// or ignored triage label is not an open finding, so it does not count.
 	// finding_list still shows those rows, with status, so the planner can see them.
 	out["findings_total"] = countActionableFindings(vulnNodes)
 	out["facts"] = len(factNodes) // number of exploration facts/conclusions (including negative conclusions)
-	// Stagnation surfacing (#99): repeated finished directions with no findings
-	// since their first attempt. Self-describing payload — the instruction ships
-	// with the data so no prompt-template change is needed on deployed installs.
-	if stale := detectStagnation(recentDone, vulnNodes); len(stale) > 0 {
-		out["stagnation_warning"] = map[string]any{
-			"directions":  stale,
-			"instruction": "these directions were dispatched repeatedly with zero findings produced since their first attempt — do NOT re-dispatch the same approach again; open a materially different direction, or judge the goal on the existing evidence instead of grinding",
+	// Planner-only directives (stagnation_warning and unlocked_chains): gated
+	// behind planning=true so workers never receive pivot/close directives in
+	// renderWorkerGraphOverview.
+	if planning {
+		// Fetch authoritative open intents in SQL so active work is never masked by
+		// openIntentsCap (30) or by >300 finished intents in ListByKind.
+		openAll, openTotal, openErr := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"open"}}, 1, 200)
+		activeIntents := make([]*db.Node, 0, len(openAll)+len(running)+len(paused))
+		seenActive := make(map[int64]bool, len(openAll)+len(running)+len(paused))
+		addActive := func(nodes []*db.Node) {
+			for _, in := range nodes {
+				if in != nil && !seenActive[in.ID] {
+					seenActive[in.ID] = true
+					activeIntents = append(activeIntents, in)
+				}
+			}
+		}
+		if openErr == nil {
+			addActive(openAll)
+		} else {
+			addActive(fr)
+		}
+		addActive(running)
+		if pausedErr == nil {
+			addActive(paused)
+		}
+		overviewIncomplete := frErr != nil || allErr != nil || foErr != nil ||
+			openErr != nil || runningErr != nil || pausedErr != nil ||
+			vulnErr != nil || factErr != nil ||
+			vulnTruncated || factTruncated ||
+			len(openAll) < openTotal || len(running) < runningTotal || len(paused) < pausedTotal ||
+			(foErr == nil && fo > len(openAll))
+		// Attack-chain rules (see UnlockedChain):
+		// deterministic precondition -> next-hop leads derived from verified capabilities,
+		// confirmed findings, observed surfaces, and credential metadata (no passwords).
+		credsMeta, _ := out["task_credentials"].([]map[string]any)
+		chains := perceiveUnlockedChains(factNodes, vulnNodes, activeIntents, credsMeta)
+		if len(chains) > 0 {
+			out["unlocked_chains"] = chains
+		}
+		// Stagnation & early-stopping surfacing (#99): repeated directions with no
+		// finding, verified capability or verified fact since their first attempt,
+		// and host streaks that brought nothing (see detectInfoGainStagnation).
+		// Self-describing payload framed inside dataEnvelope.
+		stale := detectInfoGainStagnationWithOptions(recentDone, factNodes, vulnNodes, stagnationOverviewContext{
+			UnlockedChains: chains,
+			ActiveIntents:  activeIntents,
+			ViewIncomplete: overviewIncomplete,
+		})
+		if len(stale) > 0 {
+			out["stagnation_warning"] = map[string]any{
+				"directions":  stale,
+				"instruction": stagnationWarningInstruction(stale),
+			}
 		}
 	}
 	// findings are the task's highest-value output → the overview carries the latest

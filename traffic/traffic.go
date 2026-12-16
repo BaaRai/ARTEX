@@ -242,12 +242,16 @@ const TrafficGetDescription = "Fetch the raw request/response of one captured tr
 
 // Traffic runs the recording proxy and owns the file tree + index.
 type Traffic struct {
-	dir   string
-	addr  string
-	db    *sql.DB
-	wmu   sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
-	seq   atomic.Int64
-	proxy *mproxy.Proxy
+	dir                string
+	addr               string
+	db                 *sql.DB
+	wmu                sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
+	sigCacheMu         sync.Mutex
+	sigCacheGen        uint64
+	sigCache           map[string]signalCacheEntry
+	sigScanBeforeCache func() // test-only hook invoked after SQLite scan, before caching
+	seq                atomic.Int64
+	proxy              *mproxy.Proxy
 	// fts reports whether the full-text index is available. False on a driver
 	// build without FTS5: recording and metadata search still work, body search
 	// degrades to unsupported rather than erroring.
@@ -1881,6 +1885,7 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
+	t.clearSignalCache()
 	t.reapStage(stageDir)
 	if n > 0 {
 		t.reclaim()
@@ -1923,6 +1928,7 @@ func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, errors.Join(fmt.Errorf("commit traffic retention deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
+	t.clearSignalCache()
 	t.reapStage(stageDir)
 	if n > 0 {
 		t.reclaim()
@@ -1972,6 +1978,7 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	if err := tx.Commit(); err != nil {
 		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
+	t.clearSignalCache()
 	t.reapStage(stageDir)
 	if err := t.gcBlobs(); err != nil {
 		return deleted, 0, err
@@ -2495,7 +2502,11 @@ func (t *Traffic) deleteArchivedHosts(hosts []string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	t.clearSignalCache()
+	return nil
 }
 
 // Rollback discards the staged deletion, leaving the traffic store untouched.
@@ -2541,6 +2552,7 @@ func (s *HostDeleteStage) Commit() error {
 	// Unlinking the staged trees is what used to hold the write lock for hours;
 	// it now runs in the background, while collection below only needs them to be
 	// out of the live tree — which the staging rename already guaranteed.
+	s.traffic.clearSignalCache()
 	s.traffic.reapStage(s.stageDir)
 	s.traffic.reclaim()
 	var errs []error
@@ -3095,7 +3107,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(), t.surfaceTool(), t.objectFlowTool(), t.blindDiffTool(), t.aiSurfaceTool()}
+	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(), t.surfaceTool(), t.objectFlowTool(), t.blindDiffTool(), t.aiSurfaceTool(), t.signalsTool()}
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the

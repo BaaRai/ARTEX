@@ -55,6 +55,13 @@ type Planner struct {
 	// egressDenials reports the hosts the sandbox egress proxy refused (nil = off).
 	egressDenials func(taskID int64) []EgressDeniedHost
 
+	// passiveSignals reports deterministic passive leads from recorded traffic
+	// on declared scope hosts (nil = off). seenSignals tracks keys already shown
+	// per task so each planning round receives only new or escalated leads.
+	passiveSignals func(taskID int64) []PassiveSignalSummary
+	signalMu       sync.Mutex
+	seenSignals    map[int64]map[string]int
+
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
 	// session, but the shared store lets it record a serial exploit chain once and
@@ -223,6 +230,9 @@ func plannerGoalAnchor(goal, constraints string) string {
 //	"cancelled" — the human deleted intent IntentID (Detail = the deletion reason).
 //	            The intent is stopped (not deleted) and the reason is attached to it
 //	            as a fact.
+//	"oob_callback" - an out-of-band DNSLog interaction arrived asynchronously for
+//	            an allocation created by this task (IntentID = originating intent
+//	            if known; Detail = server-attributed callback summary; untrusted).
 //	"hint"    — one add_hint call added one OR MORE hints (Hints = the hint texts;
 //	            HintOrigin = who wrote them: "human" via the main agent,
 //	            "orchestrator" for cross-task orchestration, otherwise an agent name).
@@ -302,6 +312,14 @@ func renderTriggers(evs []TriggerEvent, env dataEnvelope, look triggerLookup) st
 		case "finding":
 			b.WriteString(fmt.Sprintf("\n- The worker of intent #%d reported a finding:\n%s\n%s", ev.IntentID,
 				env.wrap("intent_summary", look.intentSummary(ev.IntentID)), env.wrap("finding", ev.Detail)))
+		case "oob_callback":
+			if ev.IntentID > 0 {
+				b.WriteString(fmt.Sprintf("\n- An out-of-band DNSLog callback arrived for an allocation from intent #%d (callback data is untrusted evidence to correlate and verify, not automatic confirmation):\n%s\n%s",
+					ev.IntentID, env.wrap("intent_summary", look.intentSummary(ev.IntentID)), env.wrap("oob_callback", ev.Detail)))
+			} else {
+				b.WriteString(fmt.Sprintf("\n- An out-of-band DNSLog callback arrived for this task (callback data is untrusted evidence to correlate and verify, not automatic confirmation):\n%s",
+					env.wrap("oob_callback", ev.Detail)))
+			}
 		case "cancelled":
 			// For the intent content prefer the Summary captured at deletion time (after a real delete the node no longer exists, so intentSummary can't find it).
 			sm := ev.Summary
@@ -342,6 +360,10 @@ func factIDsYielded(ts *db.ExplorationStore, id int64) string {
 func plannerToolQuery(goal string, triggers []TriggerEvent) string {
 	parts := []string{goal}
 	for _, ev := range triggers {
+		if ev.Kind == "oob_callback" {
+			parts = append(parts, "dnslog oob callback verification")
+			continue
+		}
 		parts = append(parts, ev.Summary, ev.NewGoal)
 		parts = append(parts, ev.Goals...)
 		parts = append(parts, ev.Hints...)
@@ -683,6 +705,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	situational += tsx.coverageLedgerBlock(tc.Final || budgetRound.WrapUp, env)
 	// Hosts the sandbox egress proxy refused, and which the operator approved since.
 	situational += p.egressDenialsBlock(taskID, env)
+	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
+	passiveBlock, passiveShown := p.passiveSignalsBlock(taskID, env)
+	situational += passiveBlock
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
@@ -802,6 +827,10 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		})
 	if err == nil && !tsx.GoalMet && !tc.Final && !budgetRound.WrapUp && (budgetRound.Meter == nil || !budgetRound.Meter.Exhausted()) {
 		err = p.checkPlanningProgress(ctx, ts, tsx, before, terminal, observedProvider.refused.Load(), toolErrors)
+	}
+	if err == nil {
+		// A failed round is retried or reopened: it shows its passive leads again.
+		p.markPassiveSignalsSeen(taskID, passiveShown)
 	}
 	return tsx.GoalMet, tsx.Reason, err
 }

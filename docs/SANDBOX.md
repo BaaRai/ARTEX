@@ -75,7 +75,9 @@ The runner, worker and proxy are part of `docker-compose.yml` and
 ./update.sh    # existing checkout
 ```
 
-Manual, from a source checkout (put `ARTEX_RUNNER_TOKEN` in `.env` once):
+Manual, from a source checkout. Put `ARTEX_RUNNER_TOKEN` in `.env` once by pasting what
+`openssl rand -hex 32` prints: Compose runs no command it finds in `.env`, and the panel
+and the runner refuse to start with a token that holds `$(` or `${`. Then build and start:
 
 ```bash
 docker compose build artex artex-runner
