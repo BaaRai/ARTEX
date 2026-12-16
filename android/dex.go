@@ -511,6 +511,14 @@ func (st *codeAnchorScan) unreadable(name string) {
 	st.skip(name, "could not be read")
 }
 
+// overLimit records a classes*.dex whose archive member is larger than the
+// read limit. The member is not offered to the DEX parser, so a valid prefix
+// cannot be mistaken for a complete scan.
+func (st *codeAnchorScan) overLimit(name string) {
+	st.seen++
+	st.skip(name, "over the 48 MiB read limit")
+}
+
 // scan reads one classes*.dex. Files must be offered in a stable order.
 func (st *codeAnchorScan) scan(name string, data []byte) {
 	st.seen++

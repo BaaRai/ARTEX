@@ -285,7 +285,18 @@ func ParseAPK(apkPath string) (*Surface, error) {
 				}
 			}
 		case isDexName(name):
-			data, err := readZipFile(zf, maxDexBytes)
+			over := zf.UncompressedSize64 > uint64(maxDexBytes)
+			data, err := readZipFile(zf, maxDexBytes+1)
+			if over || int64(len(data)) > maxDexBytes {
+				if int64(len(data)) > maxDexBytes {
+					data = data[:maxDexBytes]
+				}
+				if len(data) > 0 {
+					scanText(data, name, noteURL, secretSets, secretPreviews)
+				}
+				anchors.overLimit(name)
+				continue
+			}
 			if err != nil {
 				anchors.unreadable(name)
 				continue

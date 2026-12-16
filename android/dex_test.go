@@ -1072,6 +1072,49 @@ func TestCodeAnchorsUnreadableEntry(t *testing.T) {
 	}
 }
 
+// A DEX member over the archive read limit is reported as skipped even when
+// its prefix would parse as a valid DEX file.
+func TestCodeAnchorsDexOverReadLimit(t *testing.T) {
+	_, valid := dexTSample()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("AndroidManifest.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write([]byte(dexTManifest))
+	w, err = zw.Create("classes.dex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write(valid)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	nameAt := bytes.LastIndex(raw, []byte("classes.dex"))
+	if nameAt < 46 {
+		t.Fatal("classes.dex central directory entry not found")
+	}
+	cd := nameAt - 46
+	if !bytes.Equal(raw[cd:cd+4], []byte{0x50, 0x4b, 0x01, 0x02}) {
+		t.Fatal("classes.dex central directory signature not found")
+	}
+	binary.LittleEndian.PutUint32(raw[cd+24:], uint32(maxDexBytes+1))
+	s, err := ParseAPK(dexTWriteFile(t, raw))
+	if err != nil {
+		t.Fatalf("ParseAPK: %v", err)
+	}
+	res := s.CodeAnchors
+	if res == nil || res.DexFiles != 0 {
+		t.Fatalf("code_anchors = %+v", res)
+	}
+	want := []string{"classes.dex: over the 48 MiB read limit"}
+	if !reflect.DeepEqual(res.DexSkipped, want) {
+		t.Errorf("dex_skipped = %v, want %v", res.DexSkipped, want)
+	}
+}
+
 // A duplicate classes.dex is not silently dropped: the entry that the ZIP map
 // did not keep is reported as skipped, so the missing callers are visible.
 func TestCodeAnchorsDuplicateDexEntryReported(t *testing.T) {
