@@ -76,7 +76,7 @@ export function LinkTrafficDialog({
   const items = findings.data?.items ?? [];
   const total = findings.data?.total ?? 0;
   const loading = findings.isFetching || requested?.page !== page || requested.query !== query;
-  const readFailed = !loading && findings.isError && !findings.data;
+  const readFailed = !loading && findings.isError;
   const error = busy ? "" : save.error?.message || "";
   return (
     <Dialog
@@ -111,6 +111,7 @@ export function LinkTrafficDialog({
           </Alert>
         ) : null}
         <div className="flex max-h-[40vh] flex-col gap-2 overflow-auto" aria-busy={loading}>
+          {readFailed && <ReadErrorNotice error={findings.error} onRetry={() => void findings.refetch()} />}
           {items.map((f) => (
             <Button
               key={f.finding_id ?? f.id}
@@ -128,11 +129,7 @@ export function LinkTrafficDialog({
               </span>
             </Button>
           ))}
-          {readFailed ? (
-            <div className="py-6">
-              <ReadErrorNotice error={findings.error} onRetry={() => void findings.refetch()} />
-            </div>
-          ) : !items.length ? (
+          {!items.length && !readFailed ? (
             <p className="py-6 text-center text-sm text-muted-foreground">
               {loading ? t("Loading…") : t("No matching vulnerabilities; register one first")}
             </p>

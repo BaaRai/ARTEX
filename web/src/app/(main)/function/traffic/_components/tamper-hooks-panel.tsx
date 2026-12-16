@@ -163,6 +163,15 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
   });
   const togglingId = toggle.isPending ? toggle.variables.hook.id : null;
 
+  const editorBase = React.useRef<EditorState | null>(null);
+  React.useEffect(() => {
+    const row = hooksQuery.data?.hooks?.find((h) => h.id === editorBase.current?.id);
+    if (!row || !editorBase.current) return;
+    dispatch({ type: "editorRebased", base: editorBase.current, next: editorFromHook(row) });
+    editorBase.current = editorFromHook(row);
+  }, [hooksQuery.data]);
+  const editReady = hooksFresh && !loading && !toggle.isPending;
+
   const save = useMutation({
     mutationFn: async (editor: EditorState) => {
       const priority = Number.parseInt(editor.priority, 10);
@@ -189,15 +198,17 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
 
   const openEditor = (form: EditorState) => {
     if (!save.isPending) save.reset();
+    editorBase.current = form.mode === "edit" ? form : null;
     dispatch({ type: "editorOpened", form });
   };
   const closeEditor = () => {
     if (!save.isPending) save.reset();
+    editorBase.current = null;
     dispatch({ type: "editorClosed" });
   };
 
   const handleSave = () => {
-    if (!editor || (editor.mode !== "create" && !hooksFresh)) return;
+    if (!editor || (editor.mode !== "create" && !editReady)) return;
     save.mutate(editor);
   };
 
@@ -476,7 +487,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                         title={t("Edit")}
                         aria-label={t("Edit")}
                         onClick={() => openEditor(editorFromHook(hook))}
-                        disabled={!hooksFresh}
+                        disabled={!editReady}
                       >
                         <PencilIcon className="size-3.5" />
                       </Button>
@@ -504,7 +515,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
       <Dialog
         open={editor !== null}
         onOpenChange={(open) => {
-          if (!open) closeEditor();
+          if (!open && !save.isPending) closeEditor();
         }}
       >
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
@@ -519,6 +530,9 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
 
           {editor && (
             <div className="space-y-4 py-2">
+              {editor.mode === "edit" && hooksQuery.isError && (
+                <ReadErrorNotice error={hooksQuery.error} onRetry={() => void hooksQuery.refetch()} />
+              )}
               {save.error && (
                 <Alert variant="destructive">
                   <AlertTriangleIcon className="size-4" />
@@ -760,7 +774,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
               <Button
                 type="button"
                 onClick={handleSave}
-                disabled={save.isPending || (editor?.mode !== "create" && !hooksFresh)}
+                disabled={save.isPending || (editor?.mode !== "create" && !editReady)}
               >
                 {save.isPending && <Loader2Icon className="size-3.5 animate-spin" />}
                 {editor?.mode === "edit" ? t("Save changes") : t("Create hook")}
@@ -815,17 +829,18 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
           </SheetHeader>
 
           <div className="mt-4 space-y-3">
+            {versionsQuery.isError && (
+              <ReadErrorNotice error={versionsQuery.error} onRetry={() => void versionsQuery.refetch()} />
+            )}
             {versionsQuery.isPending ? (
               <div className="py-10 text-center text-sm text-muted-foreground">
                 <Loader2Icon className="mx-auto mb-2 size-5 animate-spin" />
                 {t("Loading versions…")}
               </div>
-            ) : versionsQuery.isError && !versionsQuery.data ? (
-              <div className="py-8">
-                <ReadErrorNotice error={versionsQuery.error} onRetry={() => void versionsQuery.refetch()} />
-              </div>
             ) : versions.length === 0 ? (
-              <div className="py-8 text-center text-sm text-muted-foreground">{t("No stored versions.")}</div>
+              versionsQuery.isSuccess && (
+                <div className="py-8 text-center text-sm text-muted-foreground">{t("No stored versions.")}</div>
+              )
             ) : (
               versions.map((v) => {
                 const isCurrent = versionsHook?.version === v.version;

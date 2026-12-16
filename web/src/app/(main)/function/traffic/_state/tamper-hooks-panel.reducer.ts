@@ -1,3 +1,4 @@
+import { rebaseDraft } from "@/lib/reducers/draft";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
 import type {
   TamperDryRunResult,
@@ -83,6 +84,8 @@ export type TamperHooksPanelState = {
 export type TamperHooksPanelAction =
   | { type: "editorOpened"; form: EditorState }
   | { type: "editorFieldsChanged"; patch: Partial<EditorState> }
+  /** The edited hook was read again: unsaved edits stay, the rest is updated. */
+  | { type: "editorRebased"; base: EditorState; next: EditorState }
   | { type: "editorClosed" }
   | { type: "deleteRequested"; hook: TamperHook }
   | { type: "deleteDialogClosed" }
@@ -136,6 +139,9 @@ export function tamperHooksPanelReducer(
     case "editorFieldsChanged":
       if (!state.editor) return state;
       return { ...state, editor: { ...state.editor, ...action.patch } };
+    case "editorRebased":
+      if (!state.editor) return state;
+      return setSlice(state, "editor", rebaseDraft(state.editor, action.base, action.next));
     case "editorClosed":
       return { ...state, editor: null };
     case "deleteRequested":

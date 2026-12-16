@@ -12,6 +12,9 @@ export function useRecordHistory<T extends { id: string | number }>(key: string,
   const [id, setID] = useQueryState(key, "");
   const prefix = `${pathname}:${key}:`;
   const selected = recordHistoryCache.get<T>(prefix + id) ?? rows.find((row) => String(row.id) === id) ?? null;
+  React.useEffect(() => {
+    if (selected) recordHistoryCache.remember(prefix + String(selected.id), selected);
+  }, [prefix, selected]);
   const select = React.useCallback(
     (row: T | null) => {
       if (row) {
