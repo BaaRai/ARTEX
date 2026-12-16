@@ -2993,5 +2993,12 @@
   "Table of contents": "目录",
   "Back to top": "返回顶部",
   "Could not load the report.": "无法加载报告。",
-  "Refresh failed. Showing the previous report.": "刷新失败。当前显示的是上一次加载的报告。"
+  "Refresh failed. Showing the previous report.": "刷新失败。当前显示的是上一次加载的报告。",
+  "Formatted": "格式化",
+  "Recorded by {name}": "记录者：{name}",
+  "Steps": "步骤",
+  "Traffic IDs": "流量 ID",
+  "Fact IDs": "事实 ID",
+  "View the full value in Raw.": "切换到原始视图以查看完整内容。",
+  "PoE L{level}": "PoE 等级 {level}"
 }

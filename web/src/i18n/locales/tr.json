@@ -2993,5 +2993,12 @@
   "Table of contents": "İçindekiler",
   "Back to top": "Başa dön",
   "Could not load the report.": "Rapor yüklenemedi.",
-  "Refresh failed. Showing the previous report.": "Yenileme başarısız oldu. Önceki rapor gösteriliyor."
+  "Refresh failed. Showing the previous report.": "Yenileme başarısız oldu. Önceki rapor gösteriliyor.",
+  "Formatted": "Biçimlendirilmiş",
+  "Recorded by {name}": "Kaydeden: {name}",
+  "Steps": "Adımlar",
+  "Traffic IDs": "Trafik kimlikleri",
+  "Fact IDs": "Olgu kimlikleri",
+  "View the full value in Raw.": "Değerin tamamını ham görünümde inceleyin.",
+  "PoE L{level}": "PoE düzeyi {level}"
 }

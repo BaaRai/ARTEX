@@ -2993,5 +2993,12 @@
   "Table of contents": "目錄",
   "Back to top": "回到頂端",
   "Could not load the report.": "無法載入報告。",
-  "Refresh failed. Showing the previous report.": "重新整理失敗。目前顯示的是先前載入的報告。"
+  "Refresh failed. Showing the previous report.": "重新整理失敗。目前顯示的是先前載入的報告。",
+  "Formatted": "格式化",
+  "Recorded by {name}": "記錄者：{name}",
+  "Steps": "步驟",
+  "Traffic IDs": "流量 ID",
+  "Fact IDs": "事實 ID",
+  "View the full value in Raw.": "切換至原始檢視以查看完整內容。",
+  "PoE L{level}": "PoE 等級 {level}"
 }
