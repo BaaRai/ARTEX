@@ -108,13 +108,13 @@ func extractDeclared(toolName string, input []byte) targetList {
 			out.urls = append(out.urls, strings.TrimSpace(u))
 		}
 	case "Bash", "shell_open", "Monitor":
-		out.scan(declaredFields(input).Command)
+		out.scanCommand(declaredFields(input).Command)
 	case "shell_send":
 		f := declaredFields(input)
-		out.scan(f.Text)
-		out.scan(f.Paste)
+		out.scanCommand(f.Text)
+		out.scanCommand(f.Paste)
 		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
-			out.scan(decoded)
+			out.scanCommand(decoded)
 		}
 	default:
 		out.scanStrings(input)
