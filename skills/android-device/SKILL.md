@@ -172,6 +172,7 @@ Reuse the seeded `surface`, `risk_area`, `vector` and `actor` verbatim in
 | `insecure_logging`, `runtime:logging` | Sign-in, the main feature and one error path exercised while the app log is captured and searched. | 7 |
 | `insecure_storage`, `runtime:storage` | After the same flows: listing and content review of preferences, files, databases and the external directory. | 8 |
 | `webview`, `runtime:webview` | Whether a WebView exists in the exercised flows, what it loads, and whether outside input reaches it. | 9 |
+| `route_discovery`, `authn_authz`, `idor_bola`, `injection`, `ssrf`, `business_logic`, `misconfig` on an in-scope host or endpoint asset (vector empty) | Exercise the backend through app traffic or worker replay; register every in-scope endpoint seen with `insert_assets` (`type: "endpoint"`, URL, method), then record each risk area with the exchange/fact evidence and actor. | 11 |
 
 A cell stays open with `needs_follow_up` when the device is missing, when the
 flow needs an account the task does not have, when storage needs root on a
@@ -441,6 +442,30 @@ app log: `Trust anchor for certification path not found` means the build
 does not trust the certificate (condition 1 is not met);
 `Certificate pinning failure` means the app pins. Both end the attempt:
 record the control (section 12) and fall back to replay from the worker.
+
+- Static ingest seeds backend API cells for each in-scope host and embedded URL
+  on tasks that carry the API risk classes (the static endpoint method is
+  `UNKNOWN`; confirm the real methods in traffic). Existing `android_apk` tasks
+  created before this update retain their stored risk classes and will not seed
+  API cells unless those API classes are added or a new task is created with the
+  updated profile. For every new in-scope endpoint you see in the app's traffic,
+  register it with `insert_assets` (`type: "endpoint"`, `url` normalized to
+  `scheme://host[:port]/path` with userinfo, query string and fragment stripped
+  so query credentials never reach `assets.url`, `method`, `params` when
+  visible) before recording coverage, so its `route_discovery`, `authn_authz`,
+  `idor_bola`, `injection`, `ssrf`, `business_logic` and `misconfig` cells
+  exist. Note that multiple HTTP methods (`GET`, `POST`, etc.) for the same URL
+  share the URL-based frontier key: test every observed method before closing a
+  cell as `no_issue_found` or `ruled_out`, and record `needs_follow_up` /
+  re-test if a new method is observed after closure.
+- Close those API cells with `record_coverage` using the seeded host or
+  endpoint URL as `surface`, the risk area as `risk_area`, empty `vector`, and
+  the seeded `actor` (authn/IDOR cells are actor-scoped when the task has test
+  accounts: test `anon` and each account). `route_discovery` cells require a
+  complete `discovery_artifact` to close as `no_issue_found` or `ruled_out`;
+  when discovery is incomplete, record `needs_follow_up` instead. Cite the
+  exchange id or fact id; third-party SDK hosts and hosts outside declared scope
+  stay intel only.
 
 ## 12. Observed controls
 
