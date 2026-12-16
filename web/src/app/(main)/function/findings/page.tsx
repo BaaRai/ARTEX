@@ -267,7 +267,7 @@ export default function FindingsPage() {
     ...POLL,
   });
   const groups = groupsQuery.data?.items ?? [];
-  const groupTotal = useLastData(groupsQuery.data?.total) ?? 0;
+  const groupTotal = useLastData(groupsQuery.data?.total, JSON.stringify(filterQuery)) ?? 0;
   const groupsSettled = groupsQuery.isSuccess && !groupsQuery.isPlaceholderData && !groupsQuery.isFetching;
 
   // Whole-table aggregates (stat cards + vuln-class options) — independent of the

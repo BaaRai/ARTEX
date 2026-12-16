@@ -107,7 +107,7 @@ function FindingDetailInner() {
       return api.setFindingReportState(findingId, patch.report_state);
     },
     onSuccess: async (updated, { patch, key }) => {
-      await writeQueryData<Finding>(queryClient, key, updated);
+      await writeQueryData<Finding>(queryClient, key, (current) => current && updated);
       for (const queryKey of [
         queryKeys.findingsPageAll(),
         queryKeys.findingGroupsAll(),
