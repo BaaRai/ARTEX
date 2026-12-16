@@ -3139,19 +3139,21 @@ var blobPointerRe = regexp.MustCompile(`\n…\[truncated\] @blob sha256:[0-9a-f]
 // the pointer is kept after the clipped preview instead of being cut off.
 func clipRaw(s string, max int) string {
 	loc := blobPointerRe.FindStringIndex(s)
-	if loc == nil || len(s) <= max {
+	if loc == nil {
 		return clip(s, max)
 	}
 	preview, ptr := s[:loc[0]], s[loc[0]:]
-	if len(preview) > max {
-		preview = preview[:max] + "\n... [preview truncated; read the full body with traffic_blob] ..."
+	preview = strings.ToValidUTF8(preview, "\uFFFD")
+	if len(preview) <= max {
+		return preview + ptr
 	}
-	return preview + ptr
+	return truncateUTF8([]byte(preview), max) + "\n... [preview truncated; read the full body with traffic_blob] ..." + ptr
 }
 
 func clip(s string, max int) string {
-	if len(s) <= max {
-		return s
+	display := strings.ToValidUTF8(s, "\uFFFD")
+	if len(display) <= max {
+		return display
 	}
-	return s[:max] + fmt.Sprintf("\n... [truncated, %d bytes total; full content in the traffic file tree] ...", len(s))
+	return truncateUTF8([]byte(display), max) + fmt.Sprintf("\n... [truncated, %d bytes total; full content in the traffic file tree] ...", len(s))
 }
