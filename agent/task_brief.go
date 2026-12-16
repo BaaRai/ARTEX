@@ -277,9 +277,13 @@ func (t *ToolSet) checkActiveLeaseForNewIntent(it intentItem) error {
 			if ls.Stale {
 				continue
 			}
+			summaryNote := ""
+			if ls.HolderIntentSummary != "" {
+				summaryNote = fmt.Sprintf(" (%q)", ls.HolderIntentSummary)
+			}
 			return fmt.Errorf(
-				"host %s has an active mutation lease held by intent #%d (held %ds, last heartbeat %ds ago): pick a read-only direction, wait for intent #%d to finish, or set wait_for_lease: true on add_intent",
-				ls.Host, ls.HolderIntentID, ls.AgeSeconds, ls.LastHeartbeatAgeSeconds, ls.HolderIntentID,
+				"host %s has an active mutation lease held by intent #%d%s (held %ds, last heartbeat %ds ago): pick a read-only direction, wait for intent #%d to finish, or set wait_for_lease: true on add_intent",
+				ls.Host, ls.HolderIntentID, summaryNote, ls.AgeSeconds, ls.LastHeartbeatAgeSeconds, ls.HolderIntentID,
 			)
 		}
 	}

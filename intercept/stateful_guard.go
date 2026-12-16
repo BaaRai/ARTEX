@@ -36,8 +36,9 @@ const (
 	DefaultStatefulLeaseTTL    = 900 * time.Second
 	maxStatefulLeaseTTLSeconds = 86400 // 24h cap to prevent time.Duration overflow
 
-	DefaultLeaseWait = 120 * time.Second
-	MaxLeaseWait     = 300 * time.Second
+	DefaultLeaseWait     = 120 * time.Second
+	MaxLeaseWait         = 300 * time.Second
+	leaseSummaryMaxRunes = 160
 )
 
 // StatefulGuardEnabled reports whether the stateful target guard is enabled
@@ -72,6 +73,7 @@ func StatefulLeaseTTL() time.Duration {
 type LeaseStatus struct {
 	Host                    string    `json:"host"`
 	HolderIntentID          int64     `json:"holder_intent_id"`
+	HolderIntentSummary     string    `json:"holder_intent_summary,omitempty"`
 	AcquiredAt              time.Time `json:"acquired_at"`
 	AgeSeconds              int64     `json:"age_seconds"`
 	LastHeartbeat           time.Time `json:"last_heartbeat"`
@@ -85,6 +87,7 @@ type WaitLeaseResult struct {
 	Acquired                bool   `json:"acquired"`
 	Host                    string `json:"host"`
 	HolderIntentID          int64  `json:"holder_intent_id"`
+	HolderIntentSummary     string `json:"holder_intent_summary,omitempty"`
 	WaitedSeconds           int64  `json:"waited_s"`
 	LastHeartbeatAgeSeconds int64  `json:"last_heartbeat_age_s"`
 	TTLSeconds              int64  `json:"ttl_s"`
@@ -93,6 +96,7 @@ type WaitLeaseResult struct {
 
 type mutationLease struct {
 	intentID   int64
+	summary    string
 	acquiredAt time.Time
 	lastBeat   time.Time
 }
@@ -155,8 +159,9 @@ type statefulActorKey struct{}
 
 // StatefulActor identifies the task and intent executing a tool call.
 type StatefulActor struct {
-	TaskID   string
-	IntentID int64
+	TaskID        string
+	IntentID      int64
+	IntentSummary string
 }
 
 func WithStatefulGuard(ctx context.Context, g *StatefulTargetGuard) context.Context {
@@ -172,7 +177,17 @@ func StatefulGuardFromContext(ctx context.Context) *StatefulTargetGuard {
 }
 
 func WithStatefulActor(ctx context.Context, taskID string, intentID int64) context.Context {
-	return context.WithValue(ctx, statefulActorKey{}, StatefulActor{TaskID: taskID, IntentID: intentID})
+	return WithStatefulActorSummary(ctx, taskID, intentID, "")
+}
+
+// WithStatefulActorSummary is WithStatefulActor plus the intent's one-line
+// summary, which mutation-lease diagnostics show to blocked workers.
+func WithStatefulActorSummary(ctx context.Context, taskID string, intentID int64, summary string) context.Context {
+	return context.WithValue(ctx, statefulActorKey{}, StatefulActor{
+		TaskID:        taskID,
+		IntentID:      intentID,
+		IntentSummary: summary,
+	})
 }
 
 func StatefulActorFromContext(ctx context.Context) (StatefulActor, bool) {
@@ -196,12 +211,38 @@ func nonNegDuration(d time.Duration) time.Duration {
 	return d
 }
 
+// compactLeaseSummary collapses whitespace and caps the holder summary so lease
+// diagnostics stay one short line.
+func compactLeaseSummary(summary string) string {
+	s := strings.Join(strings.Fields(summary), " ")
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= leaseSummaryMaxRunes {
+		return s
+	}
+	return string(runes[:leaseSummaryMaxRunes]) + "…"
+}
+
+func actorIntentSummary(ctx context.Context, taskID string, intentID int64) string {
+	if ctx == nil || intentID <= 0 {
+		return ""
+	}
+	actor, ok := StatefulActorFromContext(ctx)
+	if !ok || actor.TaskID != taskID || actor.IntentID != intentID {
+		return ""
+	}
+	return compactLeaseSummary(actor.IntentSummary)
+}
+
 func buildLeaseStatus(host string, entry mutationLease, now time.Time, ttl time.Duration) LeaseStatus {
 	heldAge := nonNegDuration(now.Sub(entry.acquiredAt))
 	beatAge := nonNegDuration(now.Sub(entry.lastBeat))
 	return LeaseStatus{
 		Host:                    canonicalHost(host),
 		HolderIntentID:          entry.intentID,
+		HolderIntentSummary:     entry.summary,
 		AcquiredAt:              entry.acquiredAt.UTC(),
 		AgeSeconds:              int64(heldAge / time.Second),
 		LastHeartbeat:           entry.lastBeat.UTC(),
@@ -245,13 +286,14 @@ func (g *StatefulTargetGuard) AcquireMutationLease(taskID, host string, intentID
 // AcquireMutationLeaseStatus behaves like AcquireMutationLease and also returns
 // the full LeaseStatus for diagnostics and conflict reporting.
 func (g *StatefulTargetGuard) AcquireMutationLeaseStatus(taskID, host string, intentID int64) (bool, LeaseStatus) {
-	return g.acquireMutationLeaseStatusCtx(context.Background(), taskID, host, intentID)
+	return g.acquireMutationLeaseStatusCtx(context.Background(), taskID, host, intentID, "")
 }
 
-func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context, taskID, host string, intentID int64) (bool, LeaseStatus) {
+func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context, taskID, host string, intentID int64, summary string) (bool, LeaseStatus) {
 	if g == nil || taskID == "" || strings.TrimSpace(host) == "" || intentID <= 0 {
 		return true, LeaseStatus{}
 	}
+	summary = compactLeaseSummary(summary)
 	chost := canonicalHost(host)
 	key := taskID + "\x00" + chost
 	g.mu.Lock()
@@ -272,6 +314,9 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 	if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
 		if entry.intentID == intentID {
 			entry.lastBeat = now
+			if summary != "" {
+				entry.summary = summary
+			}
 			g.leases[key] = entry
 			return true, buildLeaseStatus(chost, entry, now, ttl)
 		}
@@ -293,6 +338,7 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 
 	entry := mutationLease{
 		intentID:   intentID,
+		summary:    summary,
 		acquiredAt: now,
 		lastBeat:   now,
 	}
@@ -306,9 +352,14 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 // and its LeaseStatus are returned. Already-held leases for intentID are left
 // intact.
 func (g *StatefulTargetGuard) AcquireMutationLeasesStatus(taskID string, hosts []string, intentID int64) (bool, string, LeaseStatus) {
+	return g.acquireMutationLeasesStatus(taskID, hosts, intentID, "")
+}
+
+func (g *StatefulTargetGuard) acquireMutationLeasesStatus(taskID string, hosts []string, intentID int64, summary string) (bool, string, LeaseStatus) {
 	if g == nil || taskID == "" || intentID <= 0 || len(hosts) == 0 {
 		return true, "", LeaseStatus{}
 	}
+	summary = compactLeaseSummary(summary)
 	chosts := make([]string, 0, len(hosts))
 	seen := make(map[string]bool, len(hosts))
 	for _, h := range hosts {
@@ -346,6 +397,9 @@ func (g *StatefulTargetGuard) AcquireMutationLeasesStatus(taskID string, hosts [
 		if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
 			if entry.intentID == intentID {
 				entry.lastBeat = now
+				if summary != "" {
+					entry.summary = summary
+				}
 				g.leases[key] = entry
 				last = buildLeaseStatus(chost, entry, now, ttl)
 				continue
@@ -364,6 +418,7 @@ func (g *StatefulTargetGuard) AcquireMutationLeasesStatus(taskID string, hosts [
 		}
 		entry := mutationLease{
 			intentID:   intentID,
+			summary:    summary,
 			acquiredAt: now,
 			lastBeat:   now,
 		}
@@ -386,16 +441,18 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 	if pollInterval <= 0 {
 		pollInterval = 250 * time.Millisecond
 	}
+	selfSummary := actorIntentSummary(ctx, taskID, intentID)
 	if !StatefulGuardEnabled() || g == nil || taskID == "" || chost == "" {
 		ttlS := int64(StatefulLeaseTTL() / time.Second)
 		if g != nil {
 			ttlS = int64(g.EffectiveTTL() / time.Second)
 		}
 		return WaitLeaseResult{
-			Acquired:       true,
-			Host:           chost,
-			HolderIntentID: intentID,
-			TTLSeconds:     ttlS,
+			Acquired:            true,
+			Host:                chost,
+			HolderIntentID:      intentID,
+			HolderIntentSummary: selfSummary,
+			TTLSeconds:          ttlS,
 		}
 	}
 
@@ -426,6 +483,7 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 			Acquired:                false,
 			Host:                    chost,
 			HolderIntentID:          st.HolderIntentID,
+			HolderIntentSummary:     st.HolderIntentSummary,
 			WaitedSeconds:           elapsedSeconds(),
 			LastHeartbeatAgeSeconds: st.LastHeartbeatAgeSeconds,
 			TTLSeconds:              st.TTLSeconds,
@@ -435,11 +493,12 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 
 	tryOnce := func() (WaitLeaseResult, bool) {
 		if intentID > 0 {
-			ok, st := g.acquireMutationLeaseStatusCtx(ctx, taskID, chost, intentID)
+			ok, st := g.acquireMutationLeaseStatusCtx(ctx, taskID, chost, intentID, selfSummary)
 			return WaitLeaseResult{
 				Acquired:                ok,
 				Host:                    chost,
 				HolderIntentID:          st.HolderIntentID,
+				HolderIntentSummary:     st.HolderIntentSummary,
 				WaitedSeconds:           elapsedSeconds(),
 				LastHeartbeatAgeSeconds: st.LastHeartbeatAgeSeconds,
 				TTLSeconds:              st.TTLSeconds,
@@ -461,6 +520,7 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 			Acquired:                st.Stale,
 			Host:                    chost,
 			HolderIntentID:          st.HolderIntentID,
+			HolderIntentSummary:     st.HolderIntentSummary,
 			WaitedSeconds:           elapsedSeconds(),
 			LastHeartbeatAgeSeconds: st.LastHeartbeatAgeSeconds,
 			TTLSeconds:              st.TTLSeconds,
@@ -3484,11 +3544,15 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 	if len(mutationHosts) == 0 {
 		return nil
 	}
-	if acquired, conflictHost, st := g.AcquireMutationLeasesStatus(actor.TaskID, mutationHosts, actor.IntentID); !acquired {
+	if acquired, conflictHost, st := g.acquireMutationLeasesStatus(actor.TaskID, mutationHosts, actor.IntentID, actor.IntentSummary); !acquired {
+		summaryNote := ""
+		if st.HolderIntentSummary != "" {
+			summaryNote = fmt.Sprintf(" (%q)", st.HolderIntentSummary)
+		}
 		return fmt.Errorf(
-			"mutation lease for host %s is held by intent #%d (held %ds, last heartbeat %ds ago, ttl %ds); "+
+			"mutation lease for host %s is held by intent #%d%s (held %ds, last heartbeat %ds ago, ttl %ds); "+
 				"call lease_status or wait_for_lease (never sleep in Bash), do read-only work on this host, or report blocked if it remains stuck",
-			conflictHost, st.HolderIntentID, st.AgeSeconds, st.LastHeartbeatAgeSeconds, st.TTLSeconds,
+			conflictHost, st.HolderIntentID, summaryNote, st.AgeSeconds, st.LastHeartbeatAgeSeconds, st.TTLSeconds,
 		)
 	}
 	return nil
