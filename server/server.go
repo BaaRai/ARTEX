@@ -2738,7 +2738,7 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, []any{})
 		return
 	}
-	f, err := t.Store.ListByKind(db.KindFinding, 200)
+	f, err := t.Store.ListActiveFindings(200)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -2763,7 +2763,7 @@ func (s *Server) findings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, source := range sources {
-		nodes, listErr := source.Store.ListByKind(db.KindFinding, 200)
+		nodes, listErr := source.Store.ListActiveFindings(200)
 		if listErr != nil {
 			writeErr(w, 500, listErr.Error())
 			return

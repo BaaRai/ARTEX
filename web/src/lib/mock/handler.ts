@@ -2231,9 +2231,17 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   ) {
     const index = mockFindings.findIndex((x) => x.id === seg[2]);
     if (index < 0) throw new ApiError("finding not found", 404);
+    const finding = mockFindings[index];
+    const taskArchive = finding.task_id
+      ? mockTaskArchives.find(
+          (item) => item.task_id === mockArchiveTaskID(String(finding.task_id)) && item.state !== "archive_failed",
+        )
+      : undefined;
+    if (taskArchive) throw new ApiError("task archive state does not allow this operation", 409);
     const archived = seg[3] === "archive";
-    mockFindings[index].archived = archived;
-    return { archived, id: index + 1 };
+    finding.archived = archived;
+    const seedIndex = D.findings.findIndex((item) => item.id === finding.id);
+    return { archived, id: seedIndex >= 0 ? seedIndex + 1 : 0 };
   }
   // Single finding: GET detail / PATCH status/severity/name/class (the demo mutates the in-memory object directly).
   if (seg[0] === "exploration" && seg[1] === "findings" && seg.length === 3 && seg[2] !== "stats") {
@@ -2281,7 +2289,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
         }));
     }
     // Global: with page/limit → a pagination object; otherwise a bare array (dashboard).
-    if (!q.has("page") && !q.has("limit")) return mockFindings.filter((f) => !f.archived).map(withFid);
+    if (!q.has("page") && !q.has("limit")) {
+      const archived = q.get("archived") === "1";
+      return mockFindings.filter((f) => Boolean(f.archived) === archived).map(withFid);
+    }
     const sev = { critical: 4, high: 3, medium: 2, low: 1 } as const;
     const list = mockApplyAssetScope(mockFilterFindings(q), q.get("asset_scope"));
     list.sort((a, b) =>

@@ -798,9 +798,12 @@ export default function FindingsPage() {
         const rowKey = findingRowKey(f);
         dispatch({ type: "findingDeleted", findingId: f.finding_id as string, rowKey });
       }
+      const statsCompany = companyRef.current;
       api
-        .findingStats(companyRef.current)
-        .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
+        .findingStats(statsCompany)
+        .then((s) => {
+          if (companyRef.current === statsCompany) dispatch({ type: "statsRefreshed", stats: s });
+        })
         .catch(() => {
           // The change remains valid even if the aggregate refresh fails.
         });
