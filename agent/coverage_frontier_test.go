@@ -78,6 +78,22 @@ func TestCoverageModeGatesGoalMetAndProveGoal(t *testing.T) {
 	}
 }
 
+func TestCoverageFrontierCapBlocksGoalMet(t *testing.T) {
+	ts := guardTaskStore(t)
+	tools := NewToolSet(ts, "planner")
+	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return &db.CoverageFrontierReport{
+			TaskMode:   db.TaskModeCoverage,
+			TotalCount: db.MaxFrontierCellsPerTask,
+			Capped:     true,
+		}, nil
+	}
+	gm := callGuardTool(t, tools.goalMet(), `{"reason":"done"}`)
+	if !gm.IsError || tools.GoalMet || !strings.Contains(gm.Flatten(), "cell cap") {
+		t.Fatalf("goal_met must refuse a capped frontier even with 0 open cells: isErr=%v goalMet=%v out=%s", gm.IsError, tools.GoalMet, gm.Flatten())
+	}
+}
+
 func TestGoalModeUnchangedWithFrontierHook(t *testing.T) {
 	ts := guardTaskStore(t)
 	tools := NewToolSet(ts, "planner")
@@ -128,6 +144,17 @@ func TestCoverageModeOpenFrontierFailsIdleRound(t *testing.T) {
 	frontier(db.TaskModeCoverage, db.FrontierStateVerifiedClean)
 	if err := check(); err != nil {
 		t.Fatalf("covered frontier and no open goal must pass, got %v", err)
+	}
+	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return &db.CoverageFrontierReport{
+			TaskMode:   db.TaskModeCoverage,
+			TotalCount: db.MaxFrontierCellsPerTask,
+			Capped:     true,
+		}, nil
+	}
+	var cappedIdle *PlanningNoProgressError
+	if err := check(); !errors.As(err, &cappedIdle) || !cappedIdle.Retryable || !strings.Contains(cappedIdle.Detail, "frontier_capped=true") {
+		t.Fatalf("capped frontier must fail the idle round with frontier_capped=true, got %v", err)
 	}
 	frontier(db.TaskModeGoal, db.FrontierStateUntested)
 	if err := check(); err != nil {

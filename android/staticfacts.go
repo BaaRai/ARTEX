@@ -540,7 +540,9 @@ func metaDataSecret(name, value string) bool {
 }
 
 // collectMetaData returns the relevant <meta-data> children of node, sorted and
-// capped at limit, and whether the cap or the work budget cut the list.
+// capped at limit, and whether the cap or the work budget cut the list. Raw
+// attribute lengths are charged before trimming, so a huge whitespace-only
+// name or value cannot bypass the budget through attrString.
 func collectMetaData(node *xmlNode, limit int, budget *metaDataBudget) ([]MetaData, bool) {
 	var out []MetaData
 	cut := false
@@ -548,33 +550,31 @@ func collectMetaData(node *xmlNode, limit int, budget *metaDataBudget) ([]MetaDa
 		if !strings.EqualFold(kid.Tag, "meta-data") {
 			continue
 		}
-		name := attrString(kid, "name")
-		if name == "" {
-			continue
-		}
-		// Relevance only needs the part of the name that factString can keep.
-		checkName := name
-		if len(checkName) > maxFactStringLen {
-			checkName = checkName[:maxFactStringLen]
-		}
-		if !metaDataRelevant(checkName) {
-			continue
-		}
-		if limit <= 0 {
-			return nil, true
-		}
-		value := attrString(kid, "value")
-		work := len(name) + 1
-		if value != "" {
+		rawName := kid.Attrs["name"]
+		rawValue := kid.Attrs["value"]
+		rawResource := kid.Attrs["resource"]
+		work := len(rawName) + len(rawResource) + 1
+		if rawValue != "" {
 			// Classification scans the value and a redacted value is hashed
 			// and copied for its preview, so charge twice its length.
-			work += 2 * len(value)
+			work += 2 * len(rawValue)
 		}
 		if !budget.take(work) {
 			cut = true
 			break
 		}
-		md := MetaData{Name: factString(name), Resource: factAttr(kid, "resource")}
+		name := strings.TrimSpace(rawName)
+		if name == "" || !metaDataRelevant(name) {
+			continue
+		}
+		if limit <= 0 {
+			return nil, true
+		}
+		value := strings.TrimSpace(rawValue)
+		md := MetaData{
+			Name:     factString(name),
+			Resource: factString(strings.TrimSpace(rawResource)),
+		}
 		if value != "" {
 			if metaDataSecret(name, value) {
 				sum := sha256.Sum256([]byte(value))

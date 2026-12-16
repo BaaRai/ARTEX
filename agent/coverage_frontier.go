@@ -191,6 +191,9 @@ func (t *ToolSet) coverageFrontierBlocker() (string, error) {
 	hasDevice := sandbox.ADBDeviceConfigured()
 	blocking := rep.BlockingOpenCountForDevice(hasDevice)
 	if blocking == 0 {
+		if rep.Capped {
+			return fmt.Sprintf("coverage mode frontier reached the %d-cell cap; cells beyond the cap are not represented, so completion cannot be claimed from the open count alone", db.MaxFrontierCellsPerTask), nil
+		}
 		return "", nil
 	}
 	preview := make([]string, 0, len(rep.TopUncovered))
@@ -218,4 +221,14 @@ func (t *ToolSet) coverageFrontierOpen() (int, error) {
 		return 0, err
 	}
 	return rep.BlockingOpenCountForDevice(sandbox.ADBDeviceConfigured()), nil
+}
+
+// coverageFrontierCapped reports whether a coverage-mode frontier reached the
+// stored cell cap, so candidates may have been left out of the open count.
+func (t *ToolSet) coverageFrontierCapped() (bool, error) {
+	rep, err := t.loadCoverageFrontier(1)
+	if err != nil || rep == nil || rep.TaskMode != db.TaskModeCoverage {
+		return false, err
+	}
+	return rep.Capped, nil
 }

@@ -1232,6 +1232,36 @@ func TestMetaDataWorkBudgetStopsClassification(t *testing.T) {
 	}
 }
 
+// A huge whitespace-only value or name is charged before trimming, so it
+// cannot bypass the metadata budget through attrString.
+func TestMetaDataWhitespaceDoesNotBypassBudget(t *testing.T) {
+	space := strings.Repeat(" ", 1<<20)
+	withValue := &xmlNode{Tag: "application"}
+	withName := &xmlNode{Tag: "application"}
+	for i := 0; i < 2000; i++ {
+		withValue.Kids = append(withValue.Kids, &xmlNode{
+			Tag: "meta-data",
+			Attrs: map[string]string{
+				"name":  fmt.Sprintf("com.example.endpoint_%04d", i),
+				"value": space,
+			},
+		})
+		withName.Kids = append(withName.Kids, &xmlNode{
+			Tag: "meta-data",
+			Attrs: map[string]string{
+				"name":  space + "x",
+				"value": "v",
+			},
+		})
+	}
+	if out, cut := collectMetaData(withValue, 2000, newMetaDataBudget()); !cut || len(out) != 1 {
+		t.Errorf("whitespace value: %d entries, cut = %v; want 1 entry cut by the budget", len(out), cut)
+	}
+	if out, cut := collectMetaData(withName, 2000, newMetaDataBudget()); !cut || len(out) != 0 {
+		t.Errorf("whitespace name: %d entries, cut = %v; want 0 entries cut by the budget", len(out), cut)
+	}
+}
+
 // Lists that grow past their cap only once the members are merged say so, and
 // the combined component limits hold across members.
 func TestSplitMergeEnforcesDocumentCaps(t *testing.T) {
