@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,6 +27,7 @@ func (s *Server) platformTools() []actool.CoreTool {
 		s.toolUpdateCustomTool(),
 		s.toolCreateMCP(),
 		s.toolUpdateMCP(),
+		s.toolSetFindingStatus(),
 		s.toolDeleteAssetsByHost(),
 	}
 }
@@ -35,7 +37,81 @@ var platformToolKeys = []string{
 	"create_skill", "update_skill_file",
 	"create_custom_tool", "update_custom_tool",
 	"create_mcp", "update_mcp",
+	"set_finding_status",
 	"delete_assets_by_host",
+}
+
+// ---- findings ----
+
+func parseFindingStatusToolInput(in json.RawMessage) ([]int64, string, error) {
+	var body struct {
+		FindingID  json.RawMessage   `json:"finding_id"`
+		FindingIDs []json.RawMessage `json:"finding_ids"`
+		Status     string            `json:"status"`
+	}
+	if err := json.Unmarshal(in, &body); err != nil {
+		return nil, "", err
+	}
+	if !db.ValidFindingStatus(body.Status) {
+		return nil, "", fmt.Errorf("invalid finding status %q", body.Status)
+	}
+	ids := make([]int64, 0, len(body.FindingIDs)+1)
+	if id := parseProfileID(body.FindingID); id > 0 {
+		ids = append(ids, id)
+	}
+	for _, raw := range body.FindingIDs {
+		if id := parseProfileID(raw); id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	ids = normalizeFindingIDs(ids, maxBulkFindingStatus)
+	if len(ids) == 0 {
+		return nil, "", errors.New("provide a positive finding_id or at least one positive finding_ids entry")
+	}
+	return ids, body.Status, nil
+}
+
+func (s *Server) toolSetFindingStatus() actool.CoreTool {
+	statuses := []string{
+		db.FindingPending, db.FindingInProgress, db.FindingConfirmed,
+		db.FindingResolved, db.FindingFixed, db.FindingFalsePositive,
+		db.FindingIgnored, db.FindingDuplicate, db.FindingRiskAccepted,
+	}
+	return wrTool("set_finding_status",
+		"Set the triage status of one or more findings. Use the standalone finding_id returned by report_finding or list_findings, not the exploration-node id. This write is subject to the operator's intercept approval rules.",
+		objSchema(map[string]any{
+			"finding_id": map[string]any{"type": "integer", "description": "one standalone finding id; omit when finding_ids is provided"},
+			"finding_ids": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "integer"},
+				"maxItems":    maxBulkFindingStatus,
+				"description": "standalone finding ids to update; use a one-item array for a single finding",
+			},
+			"status": map[string]any{"type": "string", "enum": statuses, "description": "new triage status"},
+		}, "status"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			ids, status, err := parseFindingStatusToolInput(in)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if s.m == nil || s.m.pg == nil {
+				return actool.Errorf("finding store unavailable"), nil
+			}
+			results, err := s.m.pg.SetFindingStatusesWithNotify(ctx, ids, status)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			updated, missing := 0, 0
+			for _, result := range results {
+				if result.Changed {
+					updated++
+				}
+				if !result.Found {
+					missing++
+				}
+			}
+			return jsonResult(map[string]any{"status": status, "updated": updated, "missing": missing, "results": results})
+		})
 }
 
 // ---- assets ----
