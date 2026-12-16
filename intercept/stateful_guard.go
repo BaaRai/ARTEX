@@ -620,7 +620,374 @@ var (
 		"python", "python2", "python3", "node", "perl", "ruby", "php",
 		"nc", "ncat", "socat", "openssl", "fetch", "lwp-request",
 	)
+	// httpClientProgs are CLI programs whose HTTP method/body flags (-d, -F,
+	// --json, --data*, --form*, --upload-file, --post-data, -X POST, etc.)
+	// indicate a mutating HTTP request. Non-HTTP CLI utilities (tr, cut,
+	// base64, grep, awk, nmap, nuclei, httpx, test/[) use those same flag
+	// letters for non-HTTP semantics (delete chars, delimiter, decode, fixed
+	// strings, field separator, fast scan, JSON output, directory test).
+	httpClientProgs = strSet(
+		"curl", "wget", "http", "https", "xh", "httpie", "curlie",
+		"grpcurl", "hurl", "fetch", "lwp-request",
+		"ffuf", "wfuzz", "sqlmap",
+	)
+	httpieClientProgs = strSet("http", "https", "xh", "httpie")
+	// scriptInterpreterProgs execute inline scripts or heredocs that can issue
+	// mutating HTTP calls (requests.post, http.Post, fetch method:POST, etc.).
+	scriptInterpreterProgs = strSet(
+		"python", "python2", "python3",
+		"node", "nodejs", "deno", "bun",
+		"perl", "ruby", "php", "go", "pwsh", "powershell",
+	)
 )
+
+func isScriptInterpreter(prog string) bool {
+	if scriptInterpreterProgs[prog] {
+		return true
+	}
+	for _, prefix := range []string{"python", "php", "ruby", "perl"} {
+		if strings.HasPrefix(prog, prefix) && len(prog) > len(prefix) {
+			c := prog[len(prefix)]
+			if c >= '0' && c <= '9' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func httpieArgsMutating(rest []callWord) bool {
+	for _, w := range rest {
+		if !w.Literal {
+			continue
+		}
+		tok := w.Value
+		if strings.HasPrefix(tok, "-") {
+			continue
+		}
+		return isMutatingHTTPMethod(tok)
+	}
+	return false
+}
+
+// commandMatchesMutatingHTTP evaluates whether one parsed shell simple command
+// (after unwrapping wrappers such as env/timeout/sudo/xargs/exec/busybox) issues
+// a mutating HTTP request. Method/body CLI flags are only applied to HTTP client
+// programs; script interpreters are checked for mutating HTTP API calls and
+// embedded HTTP client invocations inside script payload arguments only.
+func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, stmt *syntax.Stmt, depth int) bool {
+	p := strings.ToLower(strings.TrimSpace(prog))
+	if p == "" {
+		return textMatchesMutatingHTTP(shallow)
+	}
+	if httpClientProgs[p] {
+		if httpieClientProgs[p] && httpieArgsMutating(rest) {
+			return true
+		}
+		return mutatingMethodFlagRe.MatchString(shallow) ||
+			mutatingBodyFlagRe.MatchString(shallow) ||
+			curlAttachedBodyRe.MatchString(shallow) ||
+			httpieMutatingRe.MatchString(shallow)
+	}
+	if isScriptInterpreter(p) {
+		for _, payload := range extractScriptPayloads(p, rest, stmt) {
+			if scriptPayloadMatchesMutatingHTTP(p, payload, depth) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []string {
+	var payloads []string
+	isPHP := prog == "php" || strings.HasPrefix(prog, "php")
+	isPS := prog == "pwsh" || prog == "powershell"
+	isPy := prog == "python" || strings.HasPrefix(prog, "python")
+
+	addWord := func(w callWord) {
+		var val string
+		if w.Literal {
+			val = w.Value
+		} else if w.word != nil {
+			val = renderWordUnquotedShallow(w.word)
+		}
+		if strings.TrimSpace(val) != "" {
+			payloads = append(payloads, val)
+		}
+	}
+
+	endOfFlags := false
+	for i := 0; i < len(rest); i++ {
+		w := rest[i]
+		if endOfFlags || !w.Literal {
+			addWord(w)
+			continue
+		}
+		tok := w.Value
+		if tok == "--" {
+			endOfFlags = true
+			continue
+		}
+		if !strings.HasPrefix(tok, "-") || tok == "-" {
+			addWord(w)
+			continue
+		}
+		lower := strings.ToLower(tok)
+		if strings.HasPrefix(lower, "--eval=") {
+			if orig := tok[len("--eval="):]; strings.TrimSpace(orig) != "" {
+				payloads = append(payloads, orig)
+			}
+			continue
+		}
+		if strings.HasPrefix(lower, "--print=") {
+			if orig := tok[len("--print="):]; strings.TrimSpace(orig) != "" {
+				payloads = append(payloads, orig)
+			}
+			continue
+		}
+		if isPS {
+			if strings.HasPrefix(lower, "-command=") {
+				if orig := tok[len("-command="):]; strings.TrimSpace(orig) != "" {
+					payloads = append(payloads, orig)
+				}
+				continue
+			}
+			if strings.HasPrefix(lower, "--command=") {
+				if orig := tok[len("--command="):]; strings.TrimSpace(orig) != "" {
+					payloads = append(payloads, orig)
+				}
+				continue
+			}
+			if lower == "-c" || lower == "-command" || lower == "--command" {
+				if i+1 < len(rest) {
+					addWord(rest[i+1])
+					i++
+				}
+				continue
+			}
+		}
+		switch tok {
+		case "-c", "-e", "-E", "-p", "--eval", "--print":
+			if i+1 < len(rest) {
+				addWord(rest[i+1])
+				i++
+			}
+			continue
+		case "-r", "-R", "-B", "-F":
+			if isPHP {
+				if i+1 < len(rest) {
+					addWord(rest[i+1])
+					i++
+				}
+				continue
+			}
+		}
+		// Attached inline-code forms like python3 -c'code', perl -e'code', php -r'code'.
+		if !strings.HasPrefix(tok, "--") && len(tok) > 2 {
+			if isPy && strings.HasPrefix(tok, "-c") {
+				payloads = append(payloads, tok[2:])
+				continue
+			}
+			if !isPy && !isPS && (strings.HasPrefix(tok, "-e") || strings.HasPrefix(tok, "-E")) {
+				payloads = append(payloads, tok[2:])
+				continue
+			}
+			if isPHP && strings.HasPrefix(tok, "-r") {
+				payloads = append(payloads, tok[2:])
+				continue
+			}
+			// Combined short flags ending with an inline-code option, e.g.
+			// python3 -dc '...' or perl -ne '...' or ruby -pe '...'.
+			last := tok[len(tok)-1]
+			if (isPy && last == 'c') || (!isPy && !isPS && (last == 'e' || last == 'E')) || (isPHP && last == 'r') {
+				if i+1 < len(rest) {
+					addWord(rest[i+1])
+					i++
+				}
+				continue
+			}
+		}
+		// Known non-code interpreter flags that consume a separate argument.
+		switch tok {
+		case "-W", "-X", "-m", "--require", "--check-hash-based-pycs":
+			if i+1 < len(rest) {
+				i++
+			}
+			continue
+		case "-r":
+			if !isPHP && i+1 < len(rest) {
+				i++
+			}
+			continue
+		}
+		// Other interpreter flags (such as python3 -d, -u, -v) are skipped.
+	}
+
+	if stmt != nil {
+		for _, r := range stmt.Redirs {
+			if r.Hdoc != nil {
+				if h := strings.TrimSpace(renderWordShallow(r.Hdoc)); h != "" {
+					payloads = append(payloads, h)
+				}
+			}
+		}
+	}
+	return payloads
+}
+
+type scriptLiteralSpan struct {
+	value string
+	start int
+	end   int
+}
+
+func extractScriptLiterals(s string) []scriptLiteralSpan {
+	var out []scriptLiteralSpan
+	n := len(s)
+	for i := 0; i < n; {
+		c := s[i]
+		if c != '"' && c != '\'' && c != '`' {
+			i++
+			continue
+		}
+		start := i
+		// Triple-quoted strings (Python/Groovy/etc.).
+		if (c == '"' || c == '\'') && i+2 < n && s[i+1] == c && s[i+2] == c {
+			quote := s[i : i+3]
+			i += 3
+			contentStart := i
+			endIdx := strings.Index(s[i:], quote)
+			if endIdx >= 0 {
+				out = append(out, scriptLiteralSpan{
+					value: s[contentStart : i+endIdx],
+					start: start,
+					end:   i + endIdx + 3,
+				})
+				i += endIdx + 3
+				continue
+			}
+			break
+		}
+		i++
+		var sb strings.Builder
+		closed := false
+		for i < n {
+			ch := s[i]
+			if ch == '\\' && i+1 < n && c != '`' {
+				next := s[i+1]
+				switch next {
+				case '"', '\'', '\\':
+					sb.WriteByte(next)
+				default:
+					sb.WriteByte(ch)
+					sb.WriteByte(next)
+				}
+				i += 2
+				continue
+			}
+			if ch == c {
+				i++
+				closed = true
+				break
+			}
+			sb.WriteByte(ch)
+			i++
+		}
+		if closed {
+			out = append(out, scriptLiteralSpan{
+				value: sb.String(),
+				start: start,
+				end:   i,
+			})
+		}
+	}
+	return out
+}
+
+func isCommandWrapperName(prog string) bool {
+	switch prog {
+	case "env", "timeout", "command", "nohup", "time", "nice", "sudo", "stdbuf", "xargs", "exec", "busybox":
+		return true
+	default:
+		return false
+	}
+}
+
+func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
+	if mutatingScriptCallRe.MatchString(payload) || curlAttachedBodyRe.MatchString(payload) {
+		return true
+	}
+	if depth >= 3 {
+		return false
+	}
+	if prog == "pwsh" || prog == "powershell" {
+		if _, subMut, _, subOK := classifyShellCommand(payload, depth+1); subOK && subMut {
+			return true
+		}
+	}
+	spans := extractScriptLiterals(payload)
+	for _, sp := range spans {
+		lit := strings.TrimSpace(sp.value)
+		if lit == "" {
+			continue
+		}
+		if _, subMut, _, subOK := classifyShellCommand(lit, depth+1); subOK {
+			if subMut {
+				return true
+			}
+			continue
+		}
+		// Fallback for partial shell strings inside script concatenation that fail bash parsing.
+		fields := strings.Fields(lit)
+		if len(fields) > 0 {
+			words := make([]callWord, len(fields))
+			for i, f := range fields {
+				words[i] = callWord{Value: f, Literal: true}
+			}
+			uProg, uRest := unwrapSimpleCommand(words)
+			if httpClientProgs[strings.ToLower(uProg)] && commandMatchesMutatingHTTP(uProg, uRest, lit, nil, depth+1) {
+				return true
+			}
+		}
+	}
+	// Inspect argv-style literal sequences such as subprocess.run(["curl", "-X", "POST", url])
+	// or concatenated shell strings like "curl " + "-X POST ".
+	for i := 0; i < len(spans); i++ {
+		first := strings.TrimSpace(spans[i].value)
+		if first == "" {
+			continue
+		}
+		firstTok := strings.ToLower(path.Base(first))
+		if !httpClientProgs[firstTok] && !isCommandWrapperName(firstTok) {
+			continue
+		}
+		group := []callWord{{Value: first, Literal: true}}
+		rawParts := []string{first}
+		for j := i + 1; j < len(spans); j++ {
+			between := payload[spans[j-1].end:spans[j].start]
+			if strings.ContainsAny(between, ";\n|&") {
+				break
+			}
+			val := strings.TrimSpace(spans[j].value)
+			if val == "" {
+				continue
+			}
+			group = append(group, callWord{Value: val, Literal: true})
+			rawParts = append(rawParts, val)
+		}
+		if len(group) < 2 {
+			continue
+		}
+		uProg, uRest := unwrapSimpleCommand(group)
+		joined := strings.Join(rawParts, " ")
+		if httpClientProgs[strings.ToLower(uProg)] && commandMatchesMutatingHTTP(uProg, uRest, joined, nil, depth+1) {
+			return true
+		}
+	}
+	return false
+}
 
 func textMatchesMutatingHTTP(text string) bool {
 	return mutatingMethodFlagRe.MatchString(text) ||
@@ -676,6 +1043,11 @@ func extractShellCommandText(toolName string, input json.RawMessage, renderedTex
 func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 	for len(words) > 0 {
 		if !words[0].Literal {
+			if words[0].word != nil && len(words[0].word.Parts) == 1 {
+				if lit, ok := words[0].word.Parts[0].(*syntax.Lit); ok && path.Base(lit.Value) == "[" {
+					return "[", words[1:]
+				}
+			}
 			base, ok := programBase(words[0].word)
 			if !ok {
 				return "", words
@@ -793,6 +1165,59 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 				break
 			}
 			words = rest[i:]
+		case "exec":
+			i := 0
+			for i < len(rest) && rest[i].Literal {
+				tok := rest[i].Value
+				if tok == "--" {
+					i++
+					break
+				}
+				if tok == "-a" {
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") {
+					i++
+					continue
+				}
+				break
+			}
+			if i >= len(rest) {
+				return prog, rest
+			}
+			words = rest[i:]
+		case "busybox":
+			if len(rest) == 0 || (rest[0].Literal && strings.HasPrefix(rest[0].Value, "-")) {
+				return prog, rest
+			}
+			words = rest
+		case "xargs":
+			i := 0
+			for i < len(rest) && rest[i].Literal {
+				tok := rest[i].Value
+				if tok == "--" {
+					i++
+					break
+				}
+				switch tok {
+				case "-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
+					"--arg-file", "--delimiter",
+					"--max-lines", "--max-args", "--max-procs", "--max-chars",
+					"--process-slot-var":
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") {
+					i++
+					continue
+				}
+				break
+			}
+			if i >= len(rest) {
+				return prog, rest
+			}
+			words = rest[i:]
 		default:
 			return prog, rest
 		}
@@ -906,6 +1331,81 @@ func extractShellDashCPayload(prog string, args []callWord) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func extractEvalPayload(prog string, args []callWord) (string, bool) {
+	if prog != "eval" || len(args) == 0 {
+		return "", false
+	}
+	if args[0].Literal && args[0].Value == "--" {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return "", false
+	}
+	parts := make([]string, 0, len(args))
+	for _, w := range args {
+		if w.Literal {
+			parts = append(parts, w.Value)
+		} else if w.word != nil {
+			parts = append(parts, renderWordUnquotedShallow(w.word))
+		}
+	}
+	payload := strings.TrimSpace(strings.Join(parts, " "))
+	if payload == "" {
+		return "", false
+	}
+	return payload, true
+}
+
+func unescapeBashDblQuoteLit(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			switch s[i+1] {
+			case '"', '\\', '$', '`':
+				sb.WriteByte(s[i+1])
+				i++
+				continue
+			}
+		}
+		sb.WriteByte(s[i])
+	}
+	return sb.String()
+}
+
+func renderWordUnquotedShallow(w *syntax.Word) string {
+	if w == nil {
+		return ""
+	}
+	printer := syntax.NewPrinter()
+	var sb strings.Builder
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			continue
+		case *syntax.DblQuoted:
+			for _, qp := range p.Parts {
+				switch q := qp.(type) {
+				case *syntax.CmdSubst, *syntax.ProcSubst:
+					continue
+				case *syntax.Lit:
+					sb.WriteString(unescapeBashDblQuoteLit(q.Value))
+				default:
+					_ = printer.Print(&sb, qp)
+				}
+			}
+		case *syntax.SglQuoted:
+			sb.WriteString(p.Value)
+		default:
+			_ = printer.Print(&sb, part)
+		}
+	}
+	return sb.String()
 }
 
 func renderWordShallow(w *syntax.Word) string {
@@ -1035,10 +1535,18 @@ func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, muta
 			}
 			return true
 		}
+		if payload, ok := extractEvalPayload(prog, rest); ok {
+			subHosts, subMut := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1)
+			outHosts = append(outHosts, subHosts...)
+			if subMut {
+				mutating = true
+			}
+			return true
+		}
 		if adbRemoteHTTPClients[prog] {
 			rendered := renderStmtShallow(stmt)
 			extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
-			if textMatchesMutatingHTTP(rendered) {
+			if commandMatchesMutatingHTTP(prog, rest, rendered, stmt, depth) {
 				mutating = true
 			}
 		}
@@ -1151,15 +1659,36 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 				}
 				if subSkipped {
 					skippedNonHTTP = true
+					extraHosts = append(extraHosts, subHosts...)
+				} else if shallow := renderStmtShallow(stmt); shallow != "" {
+					nonSkippedTexts = append(nonSkippedTexts, shallow)
 				}
-				extraHosts = append(extraHosts, subHosts...)
 				return true
+			}
+		}
+
+		if payload, hasPayload := extractEvalPayload(prog, rest); hasPayload {
+			subHosts, subMut, subSkipped, subOK := classifyShellCommand(payload, depth+1)
+			if subOK {
+				if subMut {
+					mutating = true
+				}
+				if subSkipped {
+					skippedNonHTTP = true
+					extraHosts = append(extraHosts, subHosts...)
+				} else if shallow := renderStmtShallow(stmt); shallow != "" {
+					nonSkippedTexts = append(nonSkippedTexts, shallow)
+				}
+				return true
+			}
+			if textMatchesMutatingHTTP(payload) {
+				mutating = true
 			}
 		}
 
 		shallow := renderStmtShallow(stmt)
 		nonSkippedTexts = append(nonSkippedTexts, shallow)
-		if textMatchesMutatingHTTP(shallow) {
+		if commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth) {
 			mutating = true
 		}
 		return true

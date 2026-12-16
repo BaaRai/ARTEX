@@ -53,6 +53,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { useQueryState } from "@/hooks/use-query-state";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
@@ -508,7 +509,22 @@ function ChatView({
   const loadingMoreRef = React.useRef(false); // guard: one scroll-up load at a time
   const agent = agents.find((a) => a.key === conv.agent_key);
   const currentProfileId = conv.llm_profile_id ?? null;
+  const turboOn = conv.turbo ?? true;
+  const [turboBusy, setTurboBusy] = React.useState(false);
   const side = useSideQuestions(`/api/conversations/${conv.id}`);
+
+  async function toggleTurbo(next: boolean) {
+    if (turboBusy) return;
+    setTurboBusy(true);
+    try {
+      await api.setConversationTurbo(conv.id, next);
+      onConvUpdated();
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setTurboBusy(false);
+    }
+  }
 
   async function changeProfile(id: number | null) {
     try {
@@ -768,6 +784,27 @@ function ChatView({
         )}
         {running && <LiveBadge />}
         <SideQuestionButton side={side} />
+        <label
+          htmlFor={`conv-turbo-${conv.id}`}
+          title={t("Turbo mode (accept approvals automatically)")}
+          className={cn(
+            "flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-colors",
+            turboOn
+              ? "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+              : "text-muted-foreground",
+          )}
+        >
+          <ZapIcon className="size-3 shrink-0" />
+          <span>{t("Turbo")}</span>
+          <Switch
+            id={`conv-turbo-${conv.id}`}
+            aria-label={t("Turbo mode (accept approvals automatically)")}
+            checked={turboOn}
+            disabled={turboBusy}
+            onCheckedChange={(checked) => void toggleTurbo(checked)}
+            className="scale-75"
+          />
+        </label>
         <div className="text-muted-foreground ml-auto flex min-w-0 max-w-full items-center justify-end gap-x-3 gap-y-1 text-xs max-sm:w-full max-sm:flex-wrap">
           {tokenTotal.turns > 0 && (
             <span title={t("Agent loop turns (model calls)")} className="tabular-nums">

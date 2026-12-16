@@ -137,7 +137,9 @@ export interface FindingEdit {
   severity: Severity;
 }
 
-export type FindingReport = { status: "loading" | "done" | "error"; text: string };
+export type FindingReport =
+  | { status: "loading" | "error" }
+  | ({ status: "done" } & Pick<Finding, "report" | "traffic_count" | "report_stale">);
 
 // Exploration node ids are only unique inside a task. Prefer the persisted
 // finding id and otherwise namespace the node id by task so editing one group
@@ -235,10 +237,7 @@ export function FindingsTable({
           const rowKey = findingRowKey(f);
           const open = expandedKey === rowKey;
           const rep = reports[rowKey];
-          const report =
-            open && rep?.status === "done"
-              ? findingReportMarkdown({ report: rep.text, traffic_count: f.traffic_count })
-              : "";
+          const report = open && rep?.status === "done" ? findingReportMarkdown(rep) : "";
           const retest = f.finding_id ? activeRetests[f.finding_id] : undefined;
           return (
             <React.Fragment key={rowKey}>
@@ -512,10 +511,14 @@ export function FindingsTable({
                       {f.finding_id && (
                         <div className="flex flex-col gap-1.5">
                           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                            <span className="flex items-center gap-2">
+                            <Link
+                              className="inline-flex items-center gap-2 text-foreground hover:underline"
+                              href={`/function/findings/detail?id=${encodeURIComponent(f.finding_id)}&tab=report`}
+                            >
                               <FileTextIcon className="size-3.5" />
                               {t("Detailed report")}
-                            </span>
+                              <ArrowUpRightIcon className="size-3.5" />
+                            </Link>
                             {report && (
                               <CopyButton
                                 text={report}
