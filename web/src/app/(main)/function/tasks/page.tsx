@@ -3282,7 +3282,7 @@ function CreateTaskSheet({
         categoryId: categoryID,
         description: description.trim(),
         goal: goal.trim(),
-        templateId: selectedTemplateID ?? undefined,
+        templateId: selectedTemplateID != null && templateGoals.length > 0 ? selectedTemplateID : undefined,
         goals:
           selectedTemplateID != null && templateGoals.length > 0
             ? templateGoals.map((templateGoal) => ({

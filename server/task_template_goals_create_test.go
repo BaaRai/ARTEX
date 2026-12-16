@@ -45,6 +45,30 @@ func templateGoalsCreateServer(t *testing.T) (*Server, *db.DB, func(string, stri
 	return s, m.pg, do
 }
 
+func templateGoalSpawnsLinked(task *Task, goals []*db.Node) bool {
+	origin, err := task.Store.OriginFactID()
+	if err != nil || origin <= 0 {
+		return false
+	}
+	edges, err := task.Store.Edges(200)
+	if err != nil {
+		return false
+	}
+	for _, goal := range goals {
+		linked := false
+		for _, edge := range edges {
+			if edge.From == origin && edge.Rel == db.RelSpawns && edge.To == goal.ID {
+				linked = true
+				break
+			}
+		}
+		if !linked {
+			return false
+		}
+	}
+	return true
+}
+
 func waitForTemplateGoals(t *testing.T, task *Task, want int) []*db.Node {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -55,12 +79,12 @@ func waitForTemplateGoals(t *testing.T, task *Task, want int) []*db.Node {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(goals) >= want {
+		if len(goals) >= want && templateGoalSpawnsLinked(task, goals) {
 			return goals
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for %d template goals; got %d", want, len(goals))
+	t.Fatalf("timed out waiting for %d linked template goals; got %d goals", want, len(goals))
 	return nil
 }
 

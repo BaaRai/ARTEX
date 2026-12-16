@@ -543,6 +543,16 @@ export function TaskTemplateControls({
     dispatch({ type: "confirmClosed" });
   };
 
+  const goalsMatchTemplate = (template: TaskTemplate) => {
+    const local = goals ?? [];
+    const stored = template.goals ?? [];
+    if (local.length !== stored.length) return false;
+    return local.every((goal, index) => {
+      const other = stored[index];
+      return goal.text === other.text && (goal.vulnclass ?? "") === (other.vulnclass ?? "");
+    });
+  };
+
   const chooseTemplate = (template: TaskTemplate | null) => {
     if (!template) {
       dispatch({ type: "inputValueChanged", value: "" });
@@ -550,8 +560,9 @@ export function TaskTemplateControls({
       return;
     }
     dispatch({ type: "inputValueChanged", value: template.name });
-    const hasContent = description.trim() !== "" || goal.trim() !== "";
-    const changesContent = description !== template.description || goal !== template.goal;
+    const hasContent = description.trim() !== "" || goal.trim() !== "" || (goals?.length ?? 0) > 0;
+    const changesContent =
+      description !== template.description || goal !== template.goal || !goalsMatchTemplate(template);
     if (hasContent && changesContent) {
       dispatch({ type: "confirmRequested", template });
       return;
