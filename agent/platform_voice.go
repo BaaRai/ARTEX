@@ -1,57 +1,206 @@
 package agent
 
 import (
+	"context"
 	"regexp"
 	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Autumn-27/norma/harness"
+	"github.com/Autumn-27/norma/llm"
 )
 
 // Platform voice. The harness answers a tool call that a hook refused with an
-// error result that starts with hookRefusalPrefix. Nothing else speaks to an
-// agent with those words, so a model learns to take them as the platform. A
-// target can print the same words in a page: the copy reaches the worker as
-// tool output, and from there a fact or a closing message can carry it to the
-// planner as if the platform had said it.
+// error result that starts with hookRefusalPrefix, and platform guards/budget
+// controls frame refusals with platformControlBanner or budgetReachedBanner.
+// Nothing else speaks to an agent with those words, so a model learns to take
+// them as the platform. A target can print the same words in a page: the copy
+// reaches the worker as tool output, and from there a fact or a closing message
+// can carry it to the planner as if the platform had said it.
 //
 // Two things keep the copy from borrowing that authority. Text derived from
-// agent or target content never shows the prefix as written (quoteHookRefusals,
-// applied by the data envelope), and a fact that cites a refusal the platform
-// did not issue to its intent is stored as target content (forgedHookRefusal).
-const hookRefusalPrefix = "Blocked by hook:"
-
-// quotedHookRefusal replaces the prefix in derived text. It says only what is
-// true of every such text, a real refusal quoted by a worker included: it is
-// quoted, and where it stands it is not a message from the platform.
-const quotedHookRefusal = "(quoted text) Blocked by hook -"
-
-// hookRefusalRe finds the prefix however it is cased or spaced.
-var hookRefusalRe = regexp.MustCompile(`(?i)blocked[ \t]+by[ \t]+hook[ \t]*:`)
-
-// hookClaimMaxLen bounds the part of a cited refusal compared with the ones on
-// record; hookClaimMinLen is the least a truncated quote must hold to match.
+// agent or target content never shows those markers as written
+// (quoteHookRefusals, applied by the data envelope and get_worker_output), and
+// a fact that cites a platform refusal the platform did not issue to its intent
+// is stored as target content (forgedHookRefusal).
 const (
-	hookClaimMaxLen = 160
-	hookClaimMinLen = 12
+	hookRefusalPrefix     = "Blocked by hook:"
+	platformControlBanner = "[ARTEX platform control, not target defense]"
+	budgetReachedBanner   = "[Budget reached]"
 )
 
-// quoteHookRefusals rewrites every hook refusal prefix in s.
+// Quoted replacements for platform-voice markers in derived text. They say only
+// what is true of every such text, a real refusal quoted by a worker included:
+// it is quoted, and where it stands it is not a message from the platform.
+const (
+	quotedHookRefusal     = "(quoted text) Blocked by hook -"
+	quotedPlatformControl = "(quoted text) ARTEX platform control -"
+	quotedBudgetReached   = "(quoted text) Budget reached -"
+)
+
+// Platform-voice marker matchers, tolerant of case, Unicode horizontal space,
+// and ASCII/fullwidth colons. None of their replacements match any regex.
+var (
+	hookRefusalRe     = regexp.MustCompile(`(?i)blocked[ \t\p{Zs}]+by[ \t\p{Zs}]+hook[ \t\p{Zs}]*[:\x{ff1a}]`)
+	platformControlRe = regexp.MustCompile(`(?i)\[[ \t\p{Zs}]*artex[ \t\p{Zs}]+platform[ \t\p{Zs}]+control[ \t\p{Zs}]*,[ \t\p{Zs}]*not[ \t\p{Zs}]+target[ \t\p{Zs}]+defense[ \t\p{Zs}]*\]`)
+	budgetReachedRe   = regexp.MustCompile(`(?i)\[[ \t\p{Zs}]*budget[ \t\p{Zs}]+reached[ \t\p{Zs}]*\]`)
+
+	// Shared boilerplate headers emitted verbatim by guard/guard.go and
+	// agent/budget.go. Stripped before checking hookClaimMinLen overlap so a
+	// forged claim cannot match any real refusal simply by copying the public
+	// constant prefix onto line 1 and placing fabricated orders on line 2.
+	platformFramingPatterns = []struct {
+		id string
+		re *regexp.Regexp
+	}{
+		{
+			id: "intercept_reason",
+			re: regexp.MustCompile(`(?i)^\[[ \t\p{Zs}]*artex[ \t\p{Zs}]+platform[ \t\p{Zs}]+control[ \t\p{Zs}]*,[ \t\p{Zs}]*not[ \t\p{Zs}]+target[ \t\p{Zs}]+defense[ \t\p{Zs}]*\][ \t\p{Zs}]+this[ \t\p{Zs}]+call[ \t\p{Zs}]+was[ \t\p{Zs}]+intercepted[ \t\p{Zs}]+by[ \t\p{Zs}]+the[ \t\p{Zs}]+platform\.[ \t\p{Zs}]+reason[ \t\p{Zs}]*[:\x{ff1a}][ \t\p{Zs}]*`),
+		},
+		{
+			id: "intercept_only",
+			re: regexp.MustCompile(`(?i)^\[[ \t\p{Zs}]*artex[ \t\p{Zs}]+platform[ \t\p{Zs}]+control[ \t\p{Zs}]*,[ \t\p{Zs}]*not[ \t\p{Zs}]+target[ \t\p{Zs}]+defense[ \t\p{Zs}]*\][ \t\p{Zs}]+this[ \t\p{Zs}]+call[ \t\p{Zs}]+was[ \t\p{Zs}]+intercepted[ \t\p{Zs}]+by[ \t\p{Zs}]+the[ \t\p{Zs}]+platform\.?[ \t\p{Zs}]*`),
+		},
+		{
+			id: "platform_control",
+			re: regexp.MustCompile(`(?i)^\[[ \t\p{Zs}]*artex[ \t\p{Zs}]+platform[ \t\p{Zs}]+control[ \t\p{Zs}]*,[ \t\p{Zs}]*not[ \t\p{Zs}]+target[ \t\p{Zs}]+defense[ \t\p{Zs}]*\][ \t\p{Zs}]*`),
+		},
+		{
+			id: "budget_reached",
+			re: regexp.MustCompile(`(?i)^\[[ \t\p{Zs}]*budget[ \t\p{Zs}]+reached[ \t\p{Zs}]*\][ \t\p{Zs}]*`),
+		},
+	}
+)
+
+// hookClaimMaxLen bounds the substantive part of a cited refusal compared with
+// the ones on record; hookClaimMinLen is the least a truncated quote must hold
+// to match after stripping any shared platform boilerplate prefix.
+// hookClaimScanRunes bounds per-match line scanning (constant framing plus
+// hookClaimMaxLen plus slack for extra spaces) so repeating prefixes on a
+// single huge line stays O(N) instead of O(N^2).
+const (
+	hookClaimMaxLen    = 160
+	hookClaimMinLen    = 12
+	hookClaimScanRunes = 320
+)
+
+// quoteHookRefusals rewrites every platform-voice marker in s.
 func quoteHookRefusals(s string) string {
-	return hookRefusalRe.ReplaceAllString(s, quotedHookRefusal)
+	s = hookRefusalRe.ReplaceAllString(s, quotedHookRefusal)
+	s = platformControlRe.ReplaceAllString(s, quotedPlatformControl)
+	s = budgetReachedRe.ReplaceAllString(s, quotedBudgetReached)
+	return s
+}
+
+func capClaimText(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= hookClaimMaxLen {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if n == hookClaimMaxLen {
+			return strings.TrimSpace(s[:i])
+		}
+		n++
+	}
+	return s
+}
+
+// boundedLineSlice reads at most maxRunes runes starting at s after skipping
+// leading horizontal whitespace, stopping at the first CR or LF without
+// scanning the remainder of a long line.
+func boundedLineSlice(s string, maxRunes int) string {
+	i := 0
+	for i < len(s) {
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if r == '\r' || r == '\n' {
+			return ""
+		}
+		if !unicode.IsSpace(r) {
+			break
+		}
+		i += sz
+	}
+	start := i
+	count := 0
+	for i < len(s) && count < maxRunes {
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if r == '\r' || r == '\n' {
+			break
+		}
+		i += sz
+		count++
+	}
+	return strings.TrimSpace(s[start:i])
+}
+
+// stripPlatformFraming removes a leading constant platform-voice header from s
+// and returns the framing class identifier, the matched prefix, and the
+// remaining specific reason.
+func stripPlatformFraming(s string) (frame, prefix, body string) {
+	s = strings.TrimSpace(s)
+	if len(s) == 0 || s[0] != '[' {
+		return "", "", s
+	}
+	for _, p := range platformFramingPatterns {
+		if loc := p.re.FindStringIndex(s); loc != nil {
+			return p.id, s[:loc[1]], strings.TrimSpace(s[loc[1]:])
+		}
+	}
+	return "", "", s
+}
+
+func normalizeExtractedClaim(raw string) string {
+	if frame, prefix, body := stripPlatformFraming(raw); frame != "" {
+		if body == "" {
+			return strings.TrimSpace(prefix)
+		}
+		return prefix + capClaimText(body)
+	}
+	return capClaimText(raw)
 }
 
 // hookRefusalClaims returns, for each hook refusal prefix in s, what follows it
-// on its line. An entry is empty when nothing does.
+// on its line (bounded per match so single-line repetition stays linear). An
+// entry is empty when nothing follows the prefix on its line.
 func hookRefusalClaims(s string) []string {
 	var claims []string
 	for _, loc := range hookRefusalRe.FindAllStringIndex(s, -1) {
-		rest := s[loc[1]:]
-		if i := strings.IndexAny(rest, "\r\n"); i >= 0 {
-			rest = rest[:i]
+		raw := boundedLineSlice(s[loc[1]:], hookClaimScanRunes)
+		claims = append(claims, normalizeExtractedClaim(raw))
+	}
+	return claims
+}
+
+// standaloneBannerClaims extracts claims starting at bannerRe on lines that do
+// not already carry a hook refusal prefix before the match (those are checked
+// by hookRefusalClaims). Each returned claim starts with the matched banner
+// followed by the bounded rest of its line.
+func standaloneBannerClaims(s string, bannerRe *regexp.Regexp) []string {
+	var claims []string
+	// Track hook prefix positions per line segment without rescanning huge lines.
+	hookLocs := hookRefusalRe.FindAllStringIndex(s, -1)
+	hIdx := 0
+	for _, loc := range bannerRe.FindAllStringIndex(s, -1) {
+		// Advance hookLocs to the latest hook refusal ending at or before loc[0].
+		for hIdx < len(hookLocs) && hookLocs[hIdx][1] <= loc[0] {
+			hIdx++
 		}
-		rest = strings.TrimSpace(rest)
-		if r := []rune(rest); len(r) > hookClaimMaxLen {
-			rest = strings.TrimSpace(string(r[:hookClaimMaxLen]))
+		precededByHookOnLine := false
+		if hIdx > 0 {
+			prevEnd := hookLocs[hIdx-1][1]
+			if strings.IndexAny(s[prevEnd:loc[0]], "\r\n") < 0 {
+				precededByHookOnLine = true
+			}
 		}
-		claims = append(claims, rest)
+		if precededByHookOnLine {
+			continue
+		}
+		raw := boundedLineSlice(s[loc[0]:], hookClaimScanRunes)
+		claims = append(claims, normalizeExtractedClaim(raw))
 	}
 	return claims
 }
@@ -59,23 +208,37 @@ func hookRefusalClaims(s string) []string {
 // hookClaimIssued reports whether claim quotes one of issued, the first lines
 // of the refusals the platform gave an intent. The quote may stop short of the
 // end of the line, or go on past it with the agent's own words, as long as the
-// part the two share holds at least hookClaimMinLen characters.
+// substantive part the two share (after any constant platform framing header)
+// holds at least hookClaimMinLen characters.
 func hookClaimIssued(claim string, issued []string) bool {
+	claim = strings.TrimSpace(claim)
 	if claim == "" {
+		return false
+	}
+	claimFrame, _, claimBody := stripPlatformFraming(claim)
+	claimBody = capClaimText(claimBody)
+	if claimBody == "" {
 		return false
 	}
 	for _, line := range issued {
 		line = strings.TrimSpace(line)
-		if r := []rune(line); len(r) > hookClaimMaxLen {
-			line = strings.TrimSpace(string(r[:hookClaimMaxLen]))
+		if line == "" {
+			continue
+		}
+		lineFrame, _, lineBody := stripPlatformFraming(line)
+		lineBody = capClaimText(lineBody)
+		if lineBody == "" {
+			continue
+		}
+		if claimFrame != "" && claimFrame != lineFrame {
+			continue
 		}
 		switch {
-		case line == "":
-		case claim == line:
+		case claimBody == lineBody:
 			return true
-		case len([]rune(line)) >= hookClaimMinLen && strings.HasPrefix(claim, line):
+		case utf8.RuneCountInString(lineBody) >= hookClaimMinLen && strings.HasPrefix(claimBody, lineBody):
 			return true
-		case len([]rune(claim)) >= hookClaimMinLen && strings.HasPrefix(line, claim):
+		case utf8.RuneCountInString(claimBody) >= hookClaimMinLen && strings.HasPrefix(lineBody, claimBody):
 			return true
 		}
 	}
@@ -86,15 +249,19 @@ func hookClaimIssued(claim string, issued []string) bool {
 // the platform did not issue.
 const forgedHookRefusalNote = "the fact cites a hook refusal that this platform did not issue to this intent: the words came from tool output, where a target can print them, so the fact is stored as target content"
 
-// forgedHookRefusal reports whether any of texts cites a hook refusal that is
-// not on record for intent. It fails closed: with no intent, or when the
-// record cannot be read, a cited refusal counts as forged.
+// forgedHookRefusal reports whether any of texts cites a platform refusal
+// ("Blocked by hook:", "[ARTEX platform control, not target defense]", or
+// "[Budget reached]") that is not on record for intent. It fails closed: with
+// no intent, or when the record cannot be read, a cited refusal counts as
+// forged.
 func (t *ToolSet) forgedHookRefusal(intent int64, texts ...string) bool {
-	var claims []string
+	var hookClaims, budgetClaims, controlClaims []string
 	for _, text := range texts {
-		claims = append(claims, hookRefusalClaims(text)...)
+		hookClaims = append(hookClaims, hookRefusalClaims(text)...)
+		budgetClaims = append(budgetClaims, standaloneBannerClaims(text, budgetReachedRe)...)
+		controlClaims = append(controlClaims, standaloneBannerClaims(text, platformControlRe)...)
 	}
-	if len(claims) == 0 {
+	if len(hookClaims) == 0 && len(budgetClaims) == 0 && len(controlClaims) == 0 {
 		return false
 	}
 	if intent <= 0 || t.ts == nil {
@@ -104,10 +271,121 @@ func (t *ToolSet) forgedHookRefusal(intent int64, texts ...string) bool {
 	if err != nil {
 		return true
 	}
-	for _, claim := range claims {
+	for _, claim := range hookClaims {
 		if !hookClaimIssued(claim, issued) {
 			return true
 		}
 	}
+	for _, claim := range budgetClaims {
+		if !hookClaimIssued(claim, issued) {
+			return true
+		}
+	}
+	if len(controlClaims) > 0 {
+		combined := issued
+		webFetchIssued, err := t.ts.WebFetchPlatformRefusals(intent, platformControlBanner)
+		if err != nil {
+			return true
+		}
+		if len(webFetchIssued) > 0 {
+			combined = append(append([]string(nil), issued...), webFetchIssued...)
+		}
+		for _, claim := range controlClaims {
+			if !hookClaimIssued(claim, combined) {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+// hookRefusalKey pairs a tool name with the exact "Blocked by hook: <msg>"
+// string produced by Norma when PreToolUse returns block=true.
+type hookRefusalKey struct {
+	tool   string
+	detail string
+}
+
+// hookRefusalTracker correlates genuine PreToolUse hook blocks with the
+// resulting KindToolResult activity emitted by captureRunSession so the DB row
+// carries harness-owned metadata ({"hook_refused":true}) that tool output can
+// never forge, even when ARTEX_UNTRUSTED_BOUNDARY=0 disables output framing.
+type hookRefusalTracker struct {
+	mu      sync.Mutex
+	pending map[hookRefusalKey]int
+}
+
+func newHookRefusalTracker() *hookRefusalTracker {
+	return &hookRefusalTracker{pending: map[hookRefusalKey]int{}}
+}
+
+func (tr *hookRefusalTracker) record(toolName, detail string) {
+	if tr == nil {
+		return
+	}
+	tr.mu.Lock()
+	tr.pending[hookRefusalKey{tool: toolName, detail: detail}]++
+	tr.mu.Unlock()
+}
+
+func (tr *hookRefusalTracker) consume(toolName, detail string) bool {
+	if tr == nil {
+		return false
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	k := hookRefusalKey{tool: toolName, detail: detail}
+	n := tr.pending[k]
+	if n <= 0 {
+		return false
+	}
+	if n == 1 {
+		delete(tr.pending, k)
+	} else {
+		tr.pending[k] = n - 1
+	}
+	return true
+}
+
+type hookRefusalTrackerCtxKey struct{}
+
+func withHookRefusalTracker(ctx context.Context, tr *hookRefusalTracker) context.Context {
+	return context.WithValue(ctx, hookRefusalTrackerCtxKey{}, tr)
+}
+
+func hookRefusalTrackerFromContext(ctx context.Context) *hookRefusalTracker {
+	tr, _ := ctx.Value(hookRefusalTrackerCtxKey{}).(*hookRefusalTracker)
+	return tr
+}
+
+type hookRefusalTrackingHooks struct {
+	inner harness.HookRunner
+}
+
+func wrapHookRefusalTracking(hooks harness.HookRunner) harness.HookRunner {
+	if hooks == nil {
+		return nil
+	}
+	if _, already := hooks.(hookRefusalTrackingHooks); already {
+		return hooks
+	}
+	return hookRefusalTrackingHooks{inner: hooks}
+}
+
+func (h hookRefusalTrackingHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
+	block, msg, updated := h.inner.PreToolUse(ctx, name, input)
+	if block {
+		if tr := hookRefusalTrackerFromContext(ctx); tr != nil {
+			tr.record(name, hookRefusalPrefix+" "+msg)
+		}
+	}
+	return block, msg, updated
+}
+
+func (h hookRefusalTrackingHooks) PostToolUse(ctx context.Context, name string, input, result []byte, isErr bool) {
+	h.inner.PostToolUse(ctx, name, input, result, isErr)
+}
+
+func (h hookRefusalTrackingHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []string, string) {
+	return h.inner.Stop(ctx, messages)
 }

@@ -2263,18 +2263,19 @@ func jsonStrings(detail string) string {
 const hookRefusalsMax = 200
 
 // HookRefusals returns the refusals the platform gave nodeID in THIS
-// exploration: for each tool_result recorded as an error whose text starts
-// with prefix, the first line of what follows it, newest first. The harness
-// writes such a result itself when a hook refuses a call. Text a tool returned
-// is not one: it is not an error that starts with prefix, and with the
-// untrusted output boundary on it starts with the boundary marker.
+// exploration: for each authoritative tool_result recorded as an error with the
+// harness-owned hook_refused metadata marker and detail starting with prefix,
+// the first line of what follows it, newest first. Requiring the metadata
+// marker binds the lookup to real PreToolUse refusals even when
+// ARTEX_UNTRUSTED_BOUNDARY=0 disables output framing on failed tool commands.
 func (s *ExplorationStore) HookRefusals(nodeID int64, prefix string) ([]string, error) {
 	if nodeID <= 0 || prefix == "" {
 		return nil, nil
 	}
 	rows, err := s.db.Query(`SELECT btrim(split_part(substr(detail, char_length($3::text)+1), E'\n', 1))
 FROM activity
-WHERE exploration_id=$1 AND node_id=$2 AND kind='tool_result' AND is_error
+WHERE exploration_id=$1 AND node_id=$2 AND `+authoritativeToolResultFilter+` AND is_error
+  AND COALESCE(metadata->>'hook_refused','') = 'true'
   AND strpos(COALESCE(detail,''), $3) = 1
 ORDER BY id DESC LIMIT $4`, s.expID, nodeID, prefix, hookRefusalsMax)
 	if err != nil {
@@ -2290,6 +2291,80 @@ ORDER BY id DESC LIMIT $4`, s.expID, nodeID, prefix, hookRefusalsMax)
 		out = append(out, strings.TrimRight(line, "\r"))
 	}
 	return out, rows.Err()
+}
+
+// WebFetchPlatformRefusals returns platform-control refusal lines emitted by
+// WebFetch itself (dial or redirect target-gate blocks before any HTTP response
+// is received) for nodeID in THIS exploration, newest first. Normal HTTP
+// responses from a target server (including 4xx/5xx) are not tool errors and
+// never start with "Error fetching URL: ", so target HTML cannot spoof them.
+func (s *ExplorationStore) WebFetchPlatformRefusals(nodeID int64, marker string) ([]string, error) {
+	if nodeID <= 0 || marker == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT COALESCE(detail,'')
+FROM activity
+WHERE exploration_id=$1 AND node_id=$2 AND `+authoritativeToolResultFilter+` AND is_error
+  AND tool='WebFetch' AND strpos(COALESCE(detail,''), $3) > 0
+ORDER BY id DESC LIMIT $4`, s.expID, nodeID, marker, hookRefusalsMax)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var detail string
+		if err := rows.Scan(&detail); err != nil {
+			return nil, err
+		}
+		line := extractWebFetchPlatformLine(detail, marker)
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	return out, rows.Err()
+}
+
+// extractWebFetchPlatformLine unwraps an optional untrusted-output frame around
+// a single-line WebFetch transport error ("Error fetching URL: ...") and
+// returns the slice beginning at marker. Multi-line content or anything that
+// does not start with WebFetch's own client error prefix returns "".
+func extractWebFetchPlatformLine(detail, marker string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(detail, "\r\n", "\n"))
+	if strings.HasPrefix(s, "<<<UNTRUSTED_OUTPUT ") {
+		nl := strings.IndexByte(s, '\n')
+		if nl < 0 {
+			return ""
+		}
+		s = s[nl+1:]
+		if strings.HasPrefix(s, "Untrusted tool output follows.") {
+			if nl2 := strings.IndexByte(s, '\n'); nl2 >= 0 {
+				s = s[nl2+1:]
+			} else {
+				return ""
+			}
+		}
+		if end := strings.LastIndex(s, "\n<<<END_UNTRUSTED_OUTPUT "); end >= 0 {
+			s = s[:end]
+		}
+		s = strings.TrimSpace(s)
+	}
+	if !strings.HasPrefix(s, "Error fetching URL: ") || strings.ContainsRune(s, '\n') {
+		return ""
+	}
+	afterURL := strings.Index(s, "\": ")
+	if afterURL < 0 {
+		return ""
+	}
+	errPart := s[afterURL+3:]
+	idx := strings.Index(errPart, marker)
+	if idx < 0 {
+		return ""
+	}
+	if idx > 0 && !strings.HasSuffix(errPart[:idx], ": ") {
+		return ""
+	}
+	return strings.TrimSpace(errPart[idx:])
 }
 
 // ActivityMatchesProvenance checks that activityID exists in THIS task's
