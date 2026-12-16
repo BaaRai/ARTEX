@@ -163,7 +163,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
     refetchInterval: 3000,
     ...POLL,
   });
-  const pendingChange = (f: Finding) => pendingStatus.find((c) => c.finding.finding_id === f.finding_id);
+  const pendingChange = (f: Finding) => pendingStatus.find((c) => c.task === taskId && c.finding.id === f.id);
   const findings = (findingsQuery.data ?? []).map((f) => ({ ...f, status: pendingChange(f)?.next ?? f.status }));
   const [sortPreference, setSortPreference] = useStoredSortPreference(
     FINDING_SORT_PREFERENCE_KEY,
