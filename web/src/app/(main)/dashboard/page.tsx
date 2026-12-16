@@ -27,6 +27,7 @@ import { api } from "@/lib/api";
 import { formatTokens } from "@/lib/format";
 import { POLL } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
+import { useLastData } from "@/lib/query/use-last-data";
 import type { Activity } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompany } from "@/stores/company/company-store";
@@ -126,15 +127,13 @@ export default function DashboardPage() {
   const slow = { refetchInterval: 15000, ...POLL };
   const tasks =
     useQuery({ queryKey: queryKeys.tasks(), queryFn: () => api.tasks(), select: (r) => r.tasks, ...fast }).data ?? [];
-  const findingsData = useQuery({
+  const findingsQuery = useQuery({
     queryKey: queryKeys.findings(undefined, company),
     queryFn: () => api.findings(undefined, company),
     placeholderData: keepPreviousData,
     ...fast,
-  }).data;
-  const lastFindings = React.useRef(findingsData);
-  if (findingsData) lastFindings.current = findingsData;
-  const findings = findingsData ?? lastFindings.current ?? [];
+  });
+  const findings = useLastData(findingsQuery.data) ?? [];
   const stats = useQuery({ queryKey: queryKeys.stats(), queryFn: () => api.stats(), ...fast }).data ?? null;
   const settings = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, ...fast }).data ?? null;
   const pending =

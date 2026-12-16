@@ -1096,7 +1096,7 @@ export default function ChatPage() {
     ...POLL,
   });
   const convs = conversationsQuery.data ?? NO_CONVERSATIONS;
-  const convsLoaded = conversationsQuery.isFetchedAfterMount && conversationsQuery.data !== undefined;
+  const convsLoaded = conversationsQuery.isFetchedAfterMount && conversationsQuery.isSuccess;
   const [conversationID] = useQueryState("c", "");
   const selectedId = /^[1-9]\d*$/.test(conversationID) ? Number(conversationID) : null;
   const setSelectedId = React.useCallback((next: React.SetStateAction<number | null>) => {
@@ -1218,7 +1218,7 @@ export default function ChatPage() {
 
   function changeAgentFilter(key: string | null) {
     dispatch({ type: "agentFilterChanged", agentFilter: key });
-    if (selectedId !== null && nextSelectedIdForAgentFilter(selectedId, convs, key) === null) {
+    if (selectedId !== null && nextSelectedIdForAgentFilter(selectedId, selected ? [selected] : [], key) === null) {
       selectConversation(null);
     }
   }
@@ -1513,7 +1513,13 @@ export default function ChatPage() {
             />
           ) : sourceRequested ? (
             <div role="status" className="p-6 text-sm text-muted-foreground">
-              {convsLoaded ? t("The conversation has been deleted") : t("Loading the conversation…")}
+              {conversationsQuery.isError ? (
+                <ReadErrorNotice error={conversationsQuery.error} onRetry={() => void conversationsQuery.refetch()} />
+              ) : convsLoaded ? (
+                t("The conversation has been deleted")
+              ) : (
+                t("Loading the conversation…")
+              )}
             </div>
           ) : (
             <DraftChat
