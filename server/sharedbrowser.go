@@ -421,6 +421,11 @@ func (b *sharedBrowser) IssueMCPEndpoint(holder string) (endpoint string, revoke
 	return ep, rev, nil
 }
 
+// errSharedBrowserHeadedNoDisplay is returned when headed mode is configured
+// without a display. It is a sentinel so setup can reject the configuration
+// instead of falling back to a private headless browser.
+var errSharedBrowserHeadedNoDisplay = errors.New("shared browser headed mode requires DISPLAY; set DISPLAY (an X socket or Xvfb + VNC/noVNC sidecar) or disable -shared-browser-headed / ARTEX_BROWSER_HEADED=true to run headless")
+
 // requireHeadedDisplay fails closed when headed mode is configured without a
 // display: silently falling back to headless would hide why an interactive
 // login fails during operator take-over.
@@ -429,7 +434,7 @@ func (b *sharedBrowser) requireHeadedDisplay() error {
 		return nil
 	}
 	if strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
-		return errors.New("shared browser headed mode requires DISPLAY; set DISPLAY (an X socket or Xvfb + VNC/noVNC sidecar) or disable -shared-browser-headed / ARTEX_BROWSER_HEADED=true to run headless")
+		return errSharedBrowserHeadedNoDisplay
 	}
 	return nil
 }

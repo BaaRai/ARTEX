@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -284,6 +285,10 @@ func prepareSharedBrowserMCP(ctx context.Context, b *sharedBrowser, m *db.MCPSer
 	proxy, caCertPath := browserMCPProxy(args, jsonStrMap(m.Env))
 	scope := browserProfileScope(ri)
 	if err := b.Ensure(ctx, scope, proxy, caCertPath, holder); err != nil {
+		if errors.Is(err, errSharedBrowserHeadedNoDisplay) {
+			logExecOnce("[browser] shared browser headed configuration invalid, browser tools disabled: %v", err)
+			return nil, false, nil
+		}
 		logSharedBrowserFallback(err)
 		return m, false, nil
 	}
