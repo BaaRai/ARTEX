@@ -41,6 +41,12 @@ func TestRetargetTaskUpdatesGoalConstraintsScopeAndStopsStaleIntents(t *testing.
 	if _, err := m.Assets().AddAgentScope(mustTaskID(t, task.ID), "subdomain", "old-0c3f.ctf.local", "seed", "manual"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := m.Assets().AddOperatorScope(mustTaskID(t, task.ID), "exact_host", "old-0c3f.ctf.local", "combined"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Assets().AddOperatorScope(mustTaskID(t, task.ID), "ip", "203.0.113.9", "independent address"); err != nil {
+		t.Fatal(err)
+	}
 	staleID, err := task.Store.AddIntent(map[string]any{"summary": "Poll https://old-0c3f.ctf.local/api/v1/estate"}, 0, nil, "planner")
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +88,7 @@ func TestRetargetTaskUpdatesGoalConstraintsScopeAndStopsStaleIntents(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	var newScoped bool
+	var newScoped, keptIP bool
 	for _, sc := range scopes {
 		if sc.Domain == "old-0c3f.ctf.local" {
 			t.Fatalf("old host is still in task scope after retarget: %+v", scopes)
@@ -90,8 +96,14 @@ func TestRetargetTaskUpdatesGoalConstraintsScopeAndStopsStaleIntents(t *testing.
 		if sc.Kind == "subdomain" && sc.Domain == "new-4791.ctf.local" {
 			newScoped = true
 		}
+		if sc.Kind == "ip" && strings.HasPrefix(sc.Net, "203.0.113.9") {
+			keptIP = true
+		}
 	}
 	if !newScoped {
 		t.Fatalf("new host has no subdomain scope row after retarget: %+v", scopes)
+	}
+	if !keptIP {
+		t.Fatalf("independent address grant was removed: %+v", scopes)
 	}
 }

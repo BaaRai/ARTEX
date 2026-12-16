@@ -215,6 +215,10 @@ func TestEgressScopeFromTargetSkipsUnpinned(t *testing.T) {
 	if len(got) != 2 || got[0].kind != "exact_host" || got[0].value != "App.Example.com" || got[1].kind != "ip" || got[1].value != "203.0.113.7" {
 		t.Fatalf("pinned target = %+v", got)
 	}
+	got = egressScopeFromTarget(db.InterceptTarget{Host: "app.example.com", Outcome: "pinned"})
+	if len(got) != 1 || got[0].kind != "exact_host" || got[0].value != "app.example.com" {
+		t.Fatalf("unconfirmed pin granted %v", got)
+	}
 	got = egressScopeFromTarget(db.InterceptTarget{
 		Host: "198.51.100.10/24", Outcome: "pinned", PinnedIPs: []string{"198.51.100.10/24"},
 	})

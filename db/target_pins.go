@@ -482,6 +482,10 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 			return nil, false, fmt.Errorf("target request %d records %d targets, want 1", id, len(audit.Targets))
 		}
 		reason = who + " approved the target; the displayed addresses were pinned"
+		// shown is the address list the request already displayed. A lookup
+		// after the click, and addresses carried forward from an older pin,
+		// may be pinned, but they were not on that list.
+		shown := append([]string(nil), audit.Targets[0].ResolvedIPs...)
 		if t := &audit.Targets[0]; len(t.ResolvedIPs) == 0 && resolved != nil {
 			t.ResolvedIPs, t.Resolver, t.ResolvedAt = resolved.IPs, resolved.Resolver, resolved.ResolvedAt
 			reason = who + " approved the target by name; the addresses it resolved to after the approval were pinned"
@@ -496,7 +500,9 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 			return nil, false, err
 		}
 		if grant != nil {
-			if err = grant(tx, scope.TaskID, audit.Targets[0]); err != nil {
+			forGrant := audit.Targets[0]
+			forGrant.PinnedIPs = append([]string(nil), shown...)
+			if err = grant(tx, scope.TaskID, forGrant); err != nil {
 				return nil, false, err
 			}
 		}
