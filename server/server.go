@@ -946,6 +946,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
+	s.handle(mux, "POST /api/tasks/{id}/driver/call", perm.Authenticated, s.taskDriverCall)
 	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Authenticated, s.taskScopeDelete)
 	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.listGoals)                       // goal management: list all goals of this task
 	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
@@ -2007,6 +2008,12 @@ type createTaskReq struct {
 	// Credentials: test accounts declared at creation (#3). An empty password means
 	// "agent generates": the agent registers that account and records it back.
 	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	// Driver: omitted = ARTEX's own planner and workers; "external" = an outside
+	// agent runs the task's tools one call at a time through POST
+	// /api/tasks/{id}/driver/call. Such a task starts no planner and no model,
+	// keeps turbo off and the target gate on whatever turbo and target_gate say,
+	// and takes neither seed_first_intent nor timeout_seconds.
+	Driver string `json:"driver,omitempty"`
 }
 
 type taskCredentialReq struct {
@@ -2069,6 +2076,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
 		return
 	}
+	driverToken, driverTokenHash, err := s.checkExternalDriverCreate(&req)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	if err := s.checkSandboxReady(r.Context()); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -2085,6 +2097,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		LLMRotate:           req.LLMRotate,
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
+		Driver:              req.Driver,
+		DriverTokenHash:     driverTokenHash,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
 	})
 	if err != nil {
@@ -2117,6 +2131,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	if t.Driver == db.DriverExternal {
+		// No seed, no goal decomposition, no engine: nothing runs until the
+		// outside agent calls the driver route.
+		s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "system",
+			Summary: "external-driver task: no planner and no worker model run; tool calls come through POST /api/tasks/" + t.ID + "/driver/call"})
+		writeJSON(w, 201, createTaskResp{TaskDTO: taskDTO(t, s.resolvedTaskStatus(t)), DriverToken: driverToken})
+		return
 	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
@@ -4827,7 +4849,10 @@ type taskChatTurn struct {
 
 var (
 	errTaskChatDeleting = errors.New("task is being deleted; cannot send a new message")
-	errTaskChatBusy     = errors.New("the main agent is still processing the previous message, please wait")
+	// errTaskChatExternalDriver refuses a main-agent turn on an external-driver
+	// task: no model runs for such a task.
+	errTaskChatExternalDriver = errors.New("an external-driver task has no main agent; its tool calls come through the driver route")
+	errTaskChatBusy           = errors.New("the main agent is still processing the previous message, please wait")
 )
 
 // startTaskChat admits one turn for t's main agent. With an LLM it starts the
@@ -4843,6 +4868,9 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	// Admission is serialized with deletion's chat cancellation. Mark every chat
 	// turn busy before its first activity/file write, including rule-mode turns.
 	// If deletion wins the race, the second barrier check rejects this request.
+	if t.Driver == db.DriverExternal {
+		return "", "", errTaskChatExternalDriver
+	}
 	s.chatMu.Lock()
 	if s.engine.IsDeleting(t.ID) {
 		s.chatMu.Unlock()

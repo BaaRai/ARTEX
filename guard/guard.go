@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/redact"
 	"github.com/Autumn-27/norma/hook"
 )
 
@@ -85,6 +86,10 @@ func (g *Guard) Hooks() *hook.Registry { return g.reg }
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
+	if m, lane := intercept.RecordMasker(ctx); lane {
+		// An external-driver call: the audit ring keeps the command masked.
+		cmd = redact.Cap(m.Text(cmd), redact.RecordLimit)
+	}
 	res := g.applyIntercept(ctx, ev, cmd)
 	if res.Decision != "block" {
 		if err := intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", ""); err != nil {

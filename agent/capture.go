@@ -32,6 +32,17 @@ func captureRun(ctx context.Context, opts agentcore.Options, input string, emit 
 	return captureRunSession(ctx, s, input, emit)
 }
 
+// toolUseActivity and toolResultActivity are the activity records of one tool
+// call, as the task trace shows them: every agent run through captureRun, and
+// the external-driver lane (RunDriverTool), record a call through them.
+func toolUseActivity(tool, id, input string) db.Activity {
+	return db.Activity{Kind: "tool_use", Tool: tool, ToolUseID: id, Summary: tool + " " + firstLine(input, 200), Detail: input}
+}
+
+func toolResultActivity(tool, id, output string, isError bool) db.Activity {
+	return db.Activity{Kind: "tool_result", Tool: tool, ToolUseID: id, IsError: isError, Summary: firstLine(output, 200), Detail: output}
+}
+
 // captureRunSession is captureRun over an existing session, so a caller can run
 // multiple prompts on the SAME conversation (e.g. a settlement round that reuses
 // the worker's accumulated context after the main run hit max_turns).
@@ -120,8 +131,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			pollDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			failDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			gateDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
-			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID,
-				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in})
+			rec(toolUseActivity(ev.ToolUse.Name, ev.ToolUse.ID, in))
 		case harness.KindToolResult:
 			if ev.ToolResult == nil {
 				continue
@@ -131,8 +141,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			out := blocksText(ev.ToolResult.Content)
 			lastTool.done(ev.ToolResult.ToolUseID)
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
-			rec(db.Activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], ToolUseID: ev.ToolResult.ToolUseID,
-				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out})
+			rec(toolResultActivity(toolNames[ev.ToolResult.ToolUseID], ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError))
 			if gRecs, sweepDetected := gateDet.onToolResultMulti(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); len(gRecs) > 0 || sweepDetected {
 				if gateHooks.RecordGateConstant != nil {
 					for _, gRec := range gRecs {

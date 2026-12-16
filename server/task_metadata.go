@@ -62,6 +62,10 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		patch.ClientIP = clientIP(r, s.trustedProxies)
 	}
 	task, err := s.m.UpdateTaskMetadata(taskID, patch)
+	if errors.Is(err, db.ErrTaskDriverLocked) {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

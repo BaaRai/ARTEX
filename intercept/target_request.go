@@ -246,6 +246,10 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		if turboOn && i.targetsAllowed(waiters) {
 			return res
 		}
+		if dc := DriverCallFromContext(ctx); dc != nil {
+			// The external-driver lane reports the open request to its caller.
+			dc.PendingID, dc.PendingKind = waiters[0].id, DriverPendingTarget
+		}
 		return blocked(waiters[0], TargetApprovalPending, "this call does not wait for approvals; the request stays open")
 	}
 	bound := time.NewTimer(scope.WaitBound)
@@ -373,9 +377,11 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 	audit.Targets = []db.InterceptTarget{target}
 
 	_, agentName := taskInfoFromCtx(ctx)
+	// An external-driver call records masked text (recordInput); others as given.
+	shown := recordInput(ctx, input)
 	id, created, err := i.db.FindOrCreateTargetRequest(db.TargetRequest{
 		Scope: ref, Host: t.Host, Port: t.Port, RuleID: dec.RuleID,
-		AgentName: agentName, ToolName: toolName, ToolInput: input, Reason: dec.Message, Audit: audit,
+		AgentName: agentName, ToolName: toolName, ToolInput: shown, Reason: recordText(ctx, dec.Message), Audit: recordAudit(ctx, audit),
 	})
 	if err != nil {
 		return nil, err
@@ -391,7 +397,7 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 	detail, _ := json.Marshal(map[string]any{
 		"pending_id": id,
 		"tool":       toolName,
-		"input":      json.RawMessage(input),
+		"input":      json.RawMessage(shown),
 	})
 	activity := db.Activity{
 		Kind:    "intercept_request",
