@@ -130,8 +130,13 @@ function DataSourceCard({
   const [url, setUrl] = React.useState("");
   const [apiKey, setApiKey] = React.useState("");
 
+  const savedUrl = React.useRef("");
   React.useEffect(() => {
-    if (status?.url) setUrl(status.url);
+    if (!status?.url) return;
+    const previous = savedUrl.current;
+    const next = status.url;
+    savedUrl.current = next;
+    setUrl((current) => (current === previous ? next : current));
   }, [status?.url]);
 
   const createMutation = useMutation({
@@ -146,6 +151,7 @@ function DataSourceCard({
   const saveMutation = useMutation({
     mutationFn: () => api.ssDatasource({ url: url.trim(), api_key: apiKey.trim() }),
     onSuccess: (r) => {
+      savedUrl.current = url;
       toast.success(r.enabled ? t("Data source saved and enabled") : t("Saved (enable conditions not yet met)"));
       setApiKey("");
       onChanged();
@@ -206,7 +212,12 @@ function DataSourceCard({
             <div className="grid gap-3 md:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>MCP URL</Label>
-                <Input placeholder="http://<host>:8082/mcp" value={url} onChange={(e) => setUrl(e.target.value)} />
+                <Input
+                  placeholder="http://<host>:8082/mcp"
+                  value={url}
+                  disabled={busy}
+                  onChange={(e) => setUrl(e.target.value)}
+                />
               </div>
               <div className="space-y-1.5">
                 <Label>{t("API Key (X-API-Key; leave empty to keep the current value)")}</Label>
@@ -214,6 +225,7 @@ function DataSourceCard({
                   type="password"
                   placeholder="ssk_..."
                   value={apiKey}
+                  disabled={busy}
                   onChange={(e) => setApiKey(e.target.value)}
                 />
               </div>
@@ -334,7 +346,7 @@ function SyncWorkbench({ source, confirmed, sync }: { source: string; confirmed:
         </TableRow>
       );
     }
-    if (listQuery.isError && !listQuery.data) {
+    if (listQuery.isError) {
       return (
         <TableRow>
           <TableCell colSpan={4} className="py-8">

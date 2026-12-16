@@ -780,6 +780,7 @@ export default function AssetsPage() {
               })}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {listError && <ReadErrorNotice error={listError} onRetry={retryList} />}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
@@ -1121,10 +1122,19 @@ function EditScopeDialog({ company, ready, onSaved }: { company: Company; ready:
     [preservedScopeRules, scopeText],
   );
 
+  const savedText = savedScopeText(company);
+  const openedWith = React.useRef(savedText);
+  React.useEffect(() => {
+    const previous = openedWith.current;
+    openedWith.current = savedText;
+    setScopeText((text) => (text === previous ? savedText : text));
+  }, [savedText]);
+
   const changeOpen = (next: boolean) => {
-    if (next && !ready) return;
+    if (busy || (next && !ready)) return;
     if (next) {
-      setScopeText(savedScopeText(company));
+      openedWith.current = savedText;
+      setScopeText(savedText);
       setReason("");
     }
     setOpen(next);
@@ -1237,7 +1247,7 @@ function AppendScopeDialog({ company, onSaved }: { company: Company; onSaved: ()
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
       <DialogTrigger asChild>
         <Button variant="outline" size="sm" className="h-7">
           {t("Append")}
