@@ -49,7 +49,7 @@ func TestOverviewFramesMutationLeaseHolderSummaries(t *testing.T) {
 	data := envelopeOverview()
 	data["mutation_leases"] = []intercept.LeaseStatus{{
 		Host:                "edge.lab.local",
-		HolderIntentID:      1688,
+		HolderIntentID:      9007199254740993,
 		HolderIntentSummary: hostile,
 		AgeSeconds:          3,
 	}}
@@ -64,8 +64,11 @@ func TestOverviewFramesMutationLeaseHolderSummaries(t *testing.T) {
 	if !strings.Contains(inside, `"mutation_leases"`) {
 		t.Fatalf("mutation_leases summary frame missing: %q", inside)
 	}
-	if !strings.Contains(outside, "edge.lab.local") || !strings.Contains(outside, `"holder_intent_id":1688`) {
+	if !strings.Contains(outside, "edge.lab.local") || !strings.Contains(outside, `"holder_intent_id":9007199254740993`) {
 		t.Fatalf("structured lease fields missing from plain overview: %q", outside)
+	}
+	if !strings.Contains(inside, `"holder_intent_id":9007199254740993`) {
+		t.Fatalf("framed lease ID lost precision: %q", inside)
 	}
 	if strings.Contains(outside, "holder_intent_summary") {
 		t.Fatalf("holder summary field leaked outside overview frame: %q", outside)
