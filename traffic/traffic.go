@@ -817,6 +817,28 @@ type sink struct {
 	bypass  sync.Map // flowKey of a replay flow bypassing rewrite rules -> struct{}
 }
 
+// reportFingerprintOriginFailure preserves a transport failure that
+// go-mitmproxy will turn into its own 502. The fingerprint caller can then
+// distinguish that synthetic response from a real 502 returned by the origin.
+// Client cancellation and deadline errors are not origin failures.
+func (t *Traffic) reportFingerprintOriginFailure(f *mproxy.Flow, err error) {
+	if t == nil || err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	c := flowClientConn(f)
+	if c == nil {
+		return
+	}
+	v, ok := t.routes.Load(c.Id)
+	if !ok {
+		return
+	}
+	route := v.(*upstreamRoute)
+	if route.reportOriginFailure != nil {
+		route.reportOriginFailure(err)
+	}
+}
+
 // TlsEstablishedServer authenticates the origin for fingerprint pins after
 // go-mitmproxy's route-specific upstream handshake and before it sends the HTTP
 // request. go-mitmproxy exposes SslInsecure only proxy-wide, so ordinary

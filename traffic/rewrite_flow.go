@@ -652,6 +652,7 @@ func (s *sink) RequestError(f *mproxy.Flow, err error) {
 	if f != nil {
 		s.bypass.Delete(keyOf(f))
 		if s.t != nil {
+			s.t.reportFingerprintOriginFailure(f, err)
 			s.t.forgetFlowTask(f)
 		}
 		if snap := s.t.snaps.take(keyOf(f)); snap != nil && snap.requestRewritten() {

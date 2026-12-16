@@ -2,8 +2,13 @@ package traffic
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"testing"
+
+	"github.com/google/uuid"
+	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
 func TestPinUpstreamTaskAttributesPinnedRoute(t *testing.T) {
@@ -25,5 +30,40 @@ func TestPinUpstreamTaskAttributesPinnedRoute(t *testing.T) {
 	}
 	if got := raw.(*upstreamRoute).taskID; got != "42" {
 		t.Fatalf("pinned route task id = %q, want 42", got)
+	}
+}
+
+func TestFingerprintPinReportsRecorderOriginFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		err        error
+		wantReport bool
+	}{
+		{name: "origin failure", err: errors.New("origin closed before response headers"), wantReport: true},
+		{name: "client cancellation", err: fmt.Errorf("request stopped: %w", context.Canceled)},
+		{name: "client deadline", err: fmt.Errorf("request stopped: %w", context.DeadlineExceeded)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := make(chan error, 1)
+			id := uuid.New()
+			tr := &Traffic{}
+			tr.routes.Store(id, &upstreamRoute{reportOriginFailure: func(err error) { got <- err }})
+			f := &mproxy.Flow{ConnContext: &mproxy.ConnContext{ClientConn: &mproxy.ClientConn{Id: id}}}
+
+			(&sink{t: tr}).RequestError(f, tc.err)
+			select {
+			case err := <-got:
+				if !tc.wantReport {
+					t.Fatalf("reported client-side cancellation as origin failure: %v", err)
+				}
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("reported origin failure = %v, want %v", err, tc.err)
+				}
+			default:
+				if tc.wantReport {
+					t.Fatal("fingerprint pin did not report recorder origin failure")
+				}
+			}
+		})
 	}
 }

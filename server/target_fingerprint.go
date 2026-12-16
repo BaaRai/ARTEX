@@ -377,6 +377,10 @@ func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolic
 						if errorState != nil {
 							errorState.recordTLSVerification(err)
 						}
+					}, func(err error) {
+						if errorState != nil {
+							errorState.record(err)
+						}
 					})
 					release, err := recorder.PinUpstream(pinCtx, conn.LocalAddr(), captureTaskID,
 						func(legCtx context.Context, network, target string, open func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
@@ -442,7 +446,9 @@ func (s *fingerprintUpstreamError) record(err error) {
 		return
 	}
 	s.mu.Lock()
-	s.dialErr = err
+	if s.dialErr == nil {
+		s.dialErr = err
+	}
 	s.mu.Unlock()
 }
 

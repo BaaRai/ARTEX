@@ -72,15 +72,23 @@ type PinDial = func(ctx context.Context, network, target string, open DialFunc) 
 type fingerprintPinKey struct{}
 
 type fingerprintPin struct {
-	reportTLSFailure func(error)
+	reportTLSFailure    func(error)
+	reportOriginFailure func(error)
 }
 
 // WithFingerprintPin marks one PinUpstream call as the read-only fingerprint
 // route. Only that route bypasses recorder transformations and authenticates
 // target TLS with system roots inside the recorder. reportTLSFailure returns a
 // verification failure to the caller so the proxy's 502 cannot become a fact.
-func WithFingerprintPin(ctx context.Context, reportTLSFailure func(error)) context.Context {
-	return context.WithValue(ctx, fingerprintPinKey{}, fingerprintPin{reportTLSFailure: reportTLSFailure})
+// The optional origin-failure callback does the same for a transport failure
+// that the recorder must represent as a synthetic response; it is separate so
+// an actual origin response (including an actual 502) remains a response.
+func WithFingerprintPin(ctx context.Context, reportTLSFailure func(error), reportOriginFailure ...func(error)) context.Context {
+	pin := fingerprintPin{reportTLSFailure: reportTLSFailure}
+	if len(reportOriginFailure) > 0 {
+		pin.reportOriginFailure = reportOriginFailure[0]
+	}
+	return context.WithValue(ctx, fingerprintPinKey{}, pin)
 }
 
 // upstreamPin is one PinUpstream call: its dial, and a context that ends when
@@ -106,11 +114,12 @@ type upstreamRoute struct {
 	taskID string
 	// Fingerprint pins preserve the read-only request and response the caller
 	// sent and authenticate origin TLS before the recorder sends HTTP bytes.
-	bypassRewrites   bool
-	verifyTargetTLS  bool
-	reportTLSFailure func(error)
-	tlsMu            sync.Mutex
-	tlsErr           error
+	bypassRewrites      bool
+	verifyTargetTLS     bool
+	reportTLSFailure    func(error)
+	reportOriginFailure func(error)
+	tlsMu               sync.Mutex
+	tlsErr              error
 }
 
 func (r *upstreamRoute) setTLSVerificationError(err error) {
@@ -482,11 +491,12 @@ func (t *Traffic) PinUpstream(ctx context.Context, local net.Addr, taskID string
 	ticket := rand.Text()
 	fingerprint, isFingerprint := ctx.Value(fingerprintPinKey{}).(fingerprintPin)
 	route := &upstreamRoute{
-		leg:              &url.URL{Scheme: "http", User: url.UserPassword(pinLegUser, ticket), Host: legAddr},
-		taskID:           taskID,
-		bypassRewrites:   isFingerprint,
-		verifyTargetTLS:  isFingerprint,
-		reportTLSFailure: fingerprint.reportTLSFailure,
+		leg:                 &url.URL{Scheme: "http", User: url.UserPassword(pinLegUser, ticket), Host: legAddr},
+		taskID:              taskID,
+		bypassRewrites:      isFingerprint,
+		verifyTargetTLS:     isFingerprint,
+		reportTLSFailure:    fingerprint.reportTLSFailure,
+		reportOriginFailure: fingerprint.reportOriginFailure,
 	}
 	key := connKey(local.String())
 	pinCtx, cancel := context.WithCancel(context.Background())

@@ -126,6 +126,43 @@ func TestFingerprintTransportReturnsTLSVerificationErrorRegardlessOfStatus(t *te
 	}
 }
 
+func TestFingerprintUpstreamErrorKeepsPinnedDialFailure(t *testing.T) {
+	state := &fingerprintUpstreamError{}
+	want := errors.New("pinned target refusal")
+	state.record(want)
+	state.record(errors.New("Forbidden"))
+	got, _ := state.load()
+	if !errors.Is(got, want) {
+		t.Fatalf("recorded error = %v, want first pinned dial error", got)
+	}
+}
+
+func TestFingerprintTransportKeepsOriginBadGatewayResponse(t *testing.T) {
+	base := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			_, _ = http.ReadRequest(bufio.NewReader(server))
+			_, _ = io.WriteString(server, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 6\r\n\r\norigin")
+		}()
+		return client, nil
+	}}
+	tr := &fingerprintProxyTransport{Transport: base}
+	t.Cleanup(tr.CloseIdleConnections)
+	req, err := http.NewRequest(http.MethodGet, "http://target.example/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("actual origin 502 became transport error: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("origin status = %d, want 502", resp.StatusCode)
+	}
+}
+
 func TestFingerprintDoesNotUseRecorderWithMismatchedUpstream(t *testing.T) {
 	recorder, err := traffic.Open(t.TempDir(), "127.0.0.1:43191")
 	if err != nil {
@@ -140,6 +177,57 @@ func TestFingerprintDoesNotUseRecorderWithMismatchedUpstream(t *testing.T) {
 	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return false }})
 	if _, err := tr.DialContext(ctx, "tcp", "203.0.113.7:80"); err == nil || !strings.Contains(err.Error(), "configured global proxy is invalid") {
 		t.Fatalf("mismatched recorder fallback dial error = %v", err)
+	}
+}
+
+func TestFingerprintTransportReturnsRecorderOriginFailure(t *testing.T) {
+	origin, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = origin.Close() })
+	go func() {
+		conn, err := origin.Accept()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}()
+
+	addr := recordingProxyTestAddr(t)
+	recorder, err := traffic.Open(t.TempDir(), addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = recorder.Close() })
+	started := make(chan error, 1)
+	go func() { started <- recorder.Start() }()
+	waitUntil(t, "local recording proxy", func() bool {
+		select {
+		case err := <-started:
+			t.Fatalf("recording proxy exited: %v", err)
+		default:
+		}
+		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	})
+
+	tr := (&Server{m: &Manager{traffic: recorder, trafficOn: true}}).fingerprintTransport("42", nil)
+	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return false }})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+origin.Addr().String()+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := tr.RoundTrip(req)
+	if resp != nil {
+		resp.Body.Close()
+		t.Fatalf("origin transport failure returned recorder response status %d", resp.StatusCode)
+	}
+	if err == nil {
+		t.Fatal("origin transport failure returned no error")
 	}
 }
 

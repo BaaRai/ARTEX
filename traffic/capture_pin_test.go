@@ -204,7 +204,7 @@ func TestPinnedFingerprintAuthenticatesTargetCertificate(t *testing.T) {
 
 	tr, _, proxyURL := startProxy(t)
 	pin := &pinRoutes{routes: map[string]string{
-		"target.example:443": strings.TrimPrefix(secure.URL, "https://"),
+		"example.com:443": strings.TrimPrefix(secure.URL, "https://"),
 	}}
 	tlsFailures := make(chan error, 1)
 	resp, err := pinnedFingerprintClientWithTLSFailure(t, tr, proxyURL, "42", pin, func(err error) {
@@ -212,7 +212,7 @@ func TestPinnedFingerprintAuthenticatesTargetCertificate(t *testing.T) {
 		case tlsFailures <- err:
 		default:
 		}
-	}).Get("https://target.example/")
+	}).Get("https://example.com/")
 	if resp != nil {
 		resp.Body.Close()
 	}
