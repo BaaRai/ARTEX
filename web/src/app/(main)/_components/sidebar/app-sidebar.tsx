@@ -37,7 +37,12 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const collapsible = isSynced ? sidebarCollapsible : props.collapsible;
 
   return (
-    <Sidebar {...props} side={props.side ?? (direction === "rtl" ? "right" : "left")} variant={variant} collapsible={collapsible}>
+    <Sidebar
+      {...props}
+      side={props.side ?? (direction === "rtl" ? "right" : "left")}
+      variant={variant}
+      collapsible={collapsible}
+    >
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
