@@ -625,3 +625,64 @@ func TestNativeLibStreamingHashMatches(t *testing.T) {
 		t.Fatalf("native lib mismatch: %+v", s.NativeLibs)
 	}
 }
+
+func TestNetworkSecurityConfigTrustUserCerts(t *testing.T) {
+	manifest := []byte(`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.nsc"><application/></manifest>`)
+	userNSC := []byte(`<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <base-config cleartextTrafficPermitted="false">
+    <trust-anchors>
+      <certificates src="system"/>
+      <certificates src="user"/>
+    </trust-anchors>
+  </base-config>
+</network-security-config>`)
+	systemOnlyNSC := []byte(`<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <base-config cleartextTrafficPermitted="false">
+    <trust-anchors>
+      <certificates src="system"/>
+    </trust-anchors>
+  </base-config>
+  <debug-overrides>
+    <trust-anchors>
+      <certificates src="user"/>
+    </trust-anchors>
+  </debug-overrides>
+</network-security-config>`)
+	domainUserNSC := []byte(`<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <domain-config>
+    <domain>api.example.com</domain>
+    <trust-anchors>
+      <certificates src="user"/>
+    </trust-anchors>
+  </domain-config>
+</network-security-config>`)
+	apk := buildZip(t, map[string][]byte{
+		"AndroidManifest.xml":         manifest,
+		"res/xml/nsc_user.xml":        userNSC,
+		"res/xml/nsc_system_only.xml": systemOnlyNSC,
+		"res/xml/nsc_domain_user.xml": domainUserNSC,
+	})
+	s, err := ParseAPK(apk)
+	if err != nil {
+		t.Fatalf("ParseAPK: %v", err)
+	}
+	byFile := map[string]NetworkSecurityConfig{}
+	for _, cfg := range s.NetworkSecurity {
+		byFile[cfg.File] = cfg
+	}
+	if !byFile["res/xml/nsc_user.xml"].TrustUserCerts {
+		t.Fatalf("expected TrustUserCerts=true for base-config user trust-anchor: %+v", byFile["res/xml/nsc_user.xml"])
+	}
+	if !byFile["res/xml/nsc_domain_user.xml"].TrustUserCerts {
+		t.Fatalf("expected TrustUserCerts=true for domain-config user trust-anchor: %+v", byFile["res/xml/nsc_domain_user.xml"])
+	}
+	if byFile["res/xml/nsc_system_only.xml"].TrustUserCerts {
+		t.Fatalf("expected TrustUserCerts=false when user CA is only in debug-overrides: %+v", byFile["res/xml/nsc_system_only.xml"])
+	}
+	if !byFile["res/xml/nsc_system_only.xml"].DebugTrustUserCerts {
+		t.Fatalf("expected DebugTrustUserCerts=true for debug-overrides user trust-anchor: %+v", byFile["res/xml/nsc_system_only.xml"])
+	}
+}

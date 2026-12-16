@@ -506,3 +506,73 @@ func TestCompanyScopeWildcardAttribution(t *testing.T) {
 		t.Fatalf("api.%s company_id = %v, want %d", root, got, cid)
 	}
 }
+
+func TestCompanyAttributionRequiresOperatorApproval(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	store, assets := d.Companies(), d.Assets()
+	id, _, err := store.UpsertCompany("Approval Boundary Co", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanupCompany(d, id)
+	cases := []struct {
+		kind, value string
+		create      func() (int64, error)
+	}{
+		{"domain", "attribution-boundary.test", func() (int64, error) {
+			return assets.UpsertRootDomain(UpsertRootDomainReq{Domain: "attribution-boundary.test"})
+		}},
+		{"ip", "192.0.2.117", func() (int64, error) { return assets.UpsertIP(UpsertIPReq{IP: "192.0.2.117"}) }},
+		{"cidr", "198.51.100.192/28", func() (int64, error) { return assets.UpsertIP(UpsertIPReq{IP: "198.51.100.199"}) }},
+		{"icp", "ICP Boundary 119", func() (int64, error) {
+			return assets.UpsertApp(UpsertAppReq{Name: "Boundary app", ICP: "icpboundary119"})
+		}},
+	}
+	var inputs []ScopeInput
+	for _, c := range cases {
+		inputs = append(inputs, ScopeInput{Kind: c.kind, Value: c.value})
+	}
+	add := func(approved bool) {
+		t.Helper()
+		_, _, invalid, errs := store.AddScopeInputs(id, inputs, "fixture", approved)
+		if invalid != 0 || len(errs) != 0 {
+			t.Fatal(invalid, errs)
+		}
+	}
+	check := func(stage string, asset int64, kind string, approved bool) {
+		t.Helper()
+		var owner *int64
+		if err := d.QueryRow("SELECT company_id FROM assets WHERE id=$1", asset).Scan(&owner); err != nil {
+			t.Fatal(err)
+		}
+		if approved && (owner == nil || *owner != id) || !approved && owner != nil {
+			t.Errorf("%s: wrong ownership for %s (approved=%t)", stage, kind, approved)
+		}
+	}
+	add(false)
+	var ids []int64
+	for _, c := range cases {
+		asset, err := c.create()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Exec("DELETE FROM assets WHERE id=$1", asset)
+		ids = append(ids, asset)
+		check("insert", asset, c.kind, false)
+	}
+	for _, approved := range []bool{false, true} {
+		if approved {
+			add(true)
+		}
+		if err := store.RecomputeAttribution(); err != nil {
+			t.Fatal(err)
+		}
+		for i, c := range cases {
+			check("rebuild", ids[i], c.kind, approved)
+		}
+	}
+}

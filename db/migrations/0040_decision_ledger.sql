@@ -1,4 +1,4 @@
--- 0039: decision_ledger — append-only audit of every decided intercept.
+-- 0040: decision_ledger — append-only audit of every decided intercept.
 -- A trigger on intercept_pending snapshots the row at the moment it is (or is
 -- born) resolved, so the tool input, audit detail and who-decided metadata
 -- survive any later rewrite or delete of the pending row. Covers every resolve

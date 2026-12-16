@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,7 +26,14 @@ const (
 	deadlineMaxSleep     = 30 * time.Second // longest single sleep (allows periodic terminal-state re-checks)
 )
 
+var errTaskSettling = errors.New("task is settling")
+
 // ---------- settling state ----------
+
+func (e *Engine) taskTimeoutMu(taskID string) *sync.Mutex {
+	v, _ := e.timeoutMu.LoadOrStore(taskID, &sync.Mutex{})
+	return v.(*sync.Mutex)
+}
 
 func (e *Engine) isSettling(taskID string) bool {
 	v, _ := e.settling.Load(taskID)
@@ -82,6 +91,18 @@ func (e *Engine) inflightTotal() int64 {
 
 // ---------- deadline ----------
 
+func (e *Engine) taskDeadlineLocked(t *Task) int64 {
+	if v, ok := e.deadline.Load(t.ID); ok {
+		return v.(int64)
+	}
+	snap := t.lifecycleSnapshot()
+	if snap.TimeoutSeconds > 0 && snap.DeadlineAt > 0 {
+		e.deadline.Store(t.ID, snap.DeadlineAt)
+		return snap.DeadlineAt
+	}
+	return 0
+}
+
 // taskDeadline returns the task's absolute deadline (unix). Prefers the in-process
 // map (stamped this session); falls back to the DB-loaded value (restart), seeding
 // the map. 0 = no timeout / not yet stamped.
@@ -89,12 +110,14 @@ func (e *Engine) taskDeadline(t *Task) int64 {
 	if v, ok := e.deadline.Load(t.ID); ok {
 		return v.(int64)
 	}
-	deadlineAt := t.lifecycleSnapshot().DeadlineAt
-	if deadlineAt > 0 {
-		e.deadline.Store(t.ID, deadlineAt)
-		return deadlineAt
+	snap := t.lifecycleSnapshot()
+	if snap.TimeoutSeconds <= 0 || snap.DeadlineAt <= 0 {
+		return 0
 	}
-	return 0
+	mu := e.taskTimeoutMu(t.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	return e.taskDeadlineLocked(t)
 }
 
 // resetTimeoutRevival clears only the per-run timeout state after PostgreSQL has
@@ -104,9 +127,12 @@ func (e *Engine) taskDeadline(t *Task) int64 {
 // produced the timeout has already completed (or is in its final return path).
 func (e *Engine) resetTimeoutRevival(taskID string) {
 	e.resetSettledRun(taskID)
+	mu := e.taskTimeoutMu(taskID)
+	mu.Lock()
 	e.deadline.Delete(taskID)
 	e.stamped.Delete(taskID)
 	e.coordStarted.Delete(taskID)
+	mu.Unlock()
 }
 
 // resetSettledRun clears the settle state of a finished run (settling and the
@@ -116,8 +142,11 @@ func (e *Engine) resetTimeoutRevival(taskID string) {
 // already did in the same UPDATE as the revive; this is idempotent and never
 // touches a task that is terminal again).
 func (e *Engine) resetSettledRun(taskID string) {
+	mu := e.taskTimeoutMu(taskID)
+	mu.Lock()
 	e.settling.Delete(taskID)
 	e.budgets.Delete(taskID)
+	mu.Unlock()
 	if e.m != nil && e.m.pg != nil {
 		if n, err := strconv.ParseInt(taskID, 10, 64); err == nil {
 			if err := e.m.pg.ClearRunEndReason(n); err != nil {
@@ -130,19 +159,28 @@ func (e *Engine) resetSettledRun(taskID string) {
 // stampFirstRun records first_run_at + deadline_at on the FIRST real run (LLM ready)
 // of a timeout task, once per process. No-op when the task has no timeout.
 func (e *Engine) stampFirstRun(t *Task) {
-	if t.TimeoutSeconds <= 0 {
+	if _, loaded := e.stamped.Load(t.ID); loaded {
 		return
 	}
-	if _, loaded := e.stamped.LoadOrStore(t.ID, true); loaded {
+	if t.lifecycleSnapshot().TimeoutSeconds <= 0 {
+		return
+	}
+	mu := e.taskTimeoutMu(t.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	if _, loaded := e.stamped.Load(t.ID); loaded {
+		return
+	}
+	if t.lifecycleSnapshot().TimeoutSeconds <= 0 {
 		return
 	}
 	dl, err := e.m.StampTaskFirstRun(t.ID)
 	if err != nil {
 		log.Printf("[deadline] task %s failed to stamp first_run: %v", t.ID, err)
-		e.stamped.Delete(t.ID) // allow the next attempt to retry
 		return
 	}
-	if dl > 0 {
+	e.stamped.Store(t.ID, true)
+	if dl > 0 && t.lifecycleSnapshot().TimeoutSeconds > 0 {
 		e.deadline.Store(t.ID, dl)
 		log.Printf("[deadline] task %s first run, deadline at %s", t.ID, time.Unix(dl, 0).Format("2006-01-02 15:04:05"))
 	}
@@ -156,7 +194,7 @@ func (e *Engine) clockCtx(base context.Context, t *Task, final bool) context.Con
 	if dl <= 0 && !final {
 		return base // no timeout → unchanged behavior
 	}
-	return agent.WithTaskClock(base, agent.TaskClock{DeadlineUnix: dl, BudgetSeconds: t.TimeoutSeconds, Final: final})
+	return agent.WithTaskClock(base, agent.TaskClock{DeadlineUnix: dl, BudgetSeconds: t.lifecycleSnapshot().TimeoutSeconds, Final: final})
 }
 
 // ---------- coordinator ----------
@@ -165,7 +203,7 @@ func (e *Engine) clockCtx(base context.Context, t *Task, final bool) context.Con
 // Called from Run() and from the restart reload path, so non-active timeout tasks
 // still get settled after their deadline even without live planner/worker loops.
 func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
-	if t == nil || t.TimeoutSeconds <= 0 {
+	if t == nil || t.lifecycleSnapshot().TimeoutSeconds <= 0 {
 		return
 	}
 	e.deleteMu.RLock()
@@ -200,9 +238,13 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
 			return // already finished (goals met / failed) — nothing to time out
 		}
+		snap := t.lifecycleSnapshot()
+		if snap.TimeoutSeconds <= 0 {
+			return // the time limit was removed; nothing left to settle
+		}
 		// User pause only (lifecycle flag): Engine.IsPaused also covers the
 		// queue-admission and delete barriers, which do not freeze the budget.
-		if t.lifecycleSnapshot().Paused {
+		if snap.Paused {
 			if sleepCtx(ctx, deadlinePollInterval) {
 				return
 			}
@@ -222,23 +264,68 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			}
 			continue
 		}
-		if live := t.lifecycleSnapshot().DeadlineAt; live > dl {
-			// A resume credited the pause after this deadline was cached.
-			e.deadline.Store(t.ID, live)
+		start, retry := e.tryBeginDeadlineSettle(t)
+		if retry {
 			continue
 		}
-		e.settleTask(ctx, t, false)
+		if !start {
+			return
+		}
+		e.settleTaskMarked(ctx, t, false)
 		return
 	}
+}
+
+// tryBeginDeadlineSettle atomically revalidates the task's deadline state and
+// marks settling under the per-task timeout lock so a concurrent timeout
+// removal or extension cannot race past the settle entry decision. The lock is
+// released before waiting for in-flight operations to drain.
+func (e *Engine) tryBeginDeadlineSettle(t *Task) (start bool, retry bool) {
+	mu := e.taskTimeoutMu(t.ID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
+		return false, false
+	}
+	snap := t.lifecycleSnapshot()
+	if snap.TimeoutSeconds <= 0 {
+		e.deadline.Delete(t.ID)
+		return false, false
+	}
+	if snap.Paused {
+		return false, true
+	}
+	dl := e.taskDeadlineLocked(t)
+	if snap.DeadlineAt > 0 && snap.DeadlineAt > dl {
+		// A resume credited the pause or an extension moved deadline_at forward.
+		dl = snap.DeadlineAt
+		e.deadline.Store(t.ID, dl)
+	}
+	if dl <= 0 || time.Until(time.Unix(dl, 0)) > 0 {
+		return false, true
+	}
+	if !e.markSettling(t.ID) {
+		return false, false
+	}
+	return true, false
 }
 
 // settleTask runs the ordered settle sequence once (§4 steps ①–⑥). budget = the
 // task run budget is exhausted (budget.go) instead of the deadline: same sequence,
 // the final round carries the budget wrap-up words.
 func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
-	if !e.markSettling(t.ID) {
+	mu := e.taskTimeoutMu(t.ID)
+	mu.Lock()
+	marked := e.markSettling(t.ID)
+	mu.Unlock()
+	if !marked {
 		return
 	}
+	e.settleTaskMarked(ctx, t, budget)
+}
+
+func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool) {
 	if budget {
 		log.Printf("[budget] task %s run budget exhausted, entering the settle sequence", t.ID)
 	} else {
@@ -375,9 +462,57 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool,
 // refreshTaskDeadline re-seeds the cached deadline from the live handle after an
 // admission moved deadline_at (the paused interval credited back on resume).
 func (e *Engine) refreshTaskDeadline(t *Task) {
-	if dl := t.lifecycleSnapshot().DeadlineAt; dl > 0 {
-		e.deadline.Store(t.ID, dl)
+	mu := e.taskTimeoutMu(t.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	snap := t.lifecycleSnapshot()
+	if snap.TimeoutSeconds > 0 && snap.DeadlineAt > 0 {
+		e.deadline.Store(t.ID, snap.DeadlineAt)
+	} else {
+		e.deadline.Delete(t.ID)
 	}
+}
+
+// extendTaskTimeout serializes extending a task's time limit with deadline
+// settlement and concurrent timeout mutations so DB, live lifecycle, and engine
+// deadline cache stay ordered.
+func (e *Engine) extendTaskTimeout(ctx context.Context, t *Task, addSeconds int) (int, int64, error) {
+	mu := e.taskTimeoutMu(t.ID)
+	mu.Lock()
+	if e.isSettling(t.ID) {
+		mu.Unlock()
+		return 0, 0, errTaskSettling
+	}
+	newTimeout, dlUnix, err := e.m.ExtendTaskTimeout(t.ID, addSeconds)
+	if err != nil {
+		mu.Unlock()
+		return 0, 0, err
+	}
+	if dlUnix > 0 {
+		e.deadline.Store(t.ID, dlUnix)
+	}
+	mu.Unlock()
+	e.startDeadlineCoordinator(ctx, t)
+	return newTimeout, dlUnix, nil
+}
+
+// clearTaskTimeout serializes removing a task's time limit with deadline
+// settlement and concurrent timeout mutations so DB, live lifecycle, and engine
+// deadline cache stay ordered. Returns changed=true only when the task
+// transitioned from bounded to unlimited.
+func (e *Engine) clearTaskTimeout(t *Task) (bool, error) {
+	mu := e.taskTimeoutMu(t.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	if e.isSettling(t.ID) {
+		return false, errTaskSettling
+	}
+	changed, err := e.m.ClearTaskTimeout(t.ID)
+	if err != nil {
+		return false, err
+	}
+	e.deadline.Delete(t.ID)
+	return changed, nil
 }
 
 // ExtendTaskDeadline updates the engine's cached deadline and ensures the
@@ -386,8 +521,24 @@ func (e *Engine) ExtendTaskDeadline(ctx context.Context, t *Task, deadlineAt int
 	if e == nil || t == nil {
 		return
 	}
-	if deadlineAt > 0 {
+	mu := e.taskTimeoutMu(t.ID)
+	mu.Lock()
+	if deadlineAt > 0 && t.lifecycleSnapshot().TimeoutSeconds > 0 {
 		e.deadline.Store(t.ID, deadlineAt)
 	}
+	mu.Unlock()
 	e.startDeadlineCoordinator(ctx, t)
+}
+
+// ClearTaskDeadline drops the engine's cached deadline after the task timeout
+// was removed. The coordinator observes TimeoutSeconds=0 and exits on its next
+// wake-up instead of settling the task at the stale deadline.
+func (e *Engine) ClearTaskDeadline(t *Task) {
+	if e == nil || t == nil {
+		return
+	}
+	mu := e.taskTimeoutMu(t.ID)
+	mu.Lock()
+	e.deadline.Delete(t.ID)
+	mu.Unlock()
 }

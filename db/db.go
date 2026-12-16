@@ -443,9 +443,10 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 //
 // Every key must be a directory under skills/ (TestBuiltinSkillVisibilityShipsSkills).
 var builtinSkillVisibility = map[string][]string{
-	"api-recon":      {"pentest", "worker"},
-	"api-security":   {"pentest", "worker"},
-	"playwright-cli": {"pentest", "worker"},
+	"api-recon":       {"pentest", "worker"},
+	"api-security":    {"pentest", "worker"},
+	"android-surface": {"pentest", "worker"},
+	"playwright-cli":  {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
