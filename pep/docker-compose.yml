@@ -1,0 +1,77 @@
+# Standalone, zero-env PEP compose (PR2.5).
+#
+# Boots the vendored 3-plane Policy Enforcement Point (PR2) with NOTHING but
+# this file: no .env, no shell-style variable interpolation, no root docker-compose.yml.
+# It is the target of `make pep-verify` (scripts/verify_pep_standalone.sh) and
+# the fastest first-sight check that the PEP image builds and all three planes
+# come up healthy from a fresh clone.
+#
+#   docker compose -f pep/docker-compose.yml up -d --build
+#
+# Mirrors the root compose `pep` service exactly (image, user, restart,
+# mounts, the strict 3-plane healthcheck) with one difference: the volumes
+# and networks are named pep-* so a standalone run can never collide with,
+# or be confused with, the full-stack deployment's resources.
+
+services:
+  pep:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.proxy
+    image: rhodawk-pep:local
+    user: "10003:10003"
+    restart: "no"
+    networks:
+      - pep-control-net
+      - pep-egress-net
+    environment:
+      RHODAWK_SCOPE_MANIFEST: /etc/rhodawk/compiled_scope.json
+      RHODAWK_PROXY_AUDIT_LOG: /var/log/rhodawk-proxy/audit_chain.jsonl
+      RHODAWK_PROXY_CA_DIR: /etc/rhodawk/ca-priv
+      RHODAWK_PROXY_CA_PUB_DIR: /etc/rhodawk/ca-pub
+    volumes:
+      # Sealed smoke manifest (SHA-256 self-hash, RFC-2606 *.inscope.example)
+      # is read-only: the container can never rewrite the scope it enforces.
+      - ./fixtures/smoke_scope.json:/etc/rhodawk/compiled_scope.json:ro
+      - pep-ca-priv:/etc/rhodawk/ca-priv
+      - pep-ca-pub:/etc/rhodawk/ca-pub
+      - pep-audit:/var/log/rhodawk-proxy
+    # Strict 3-plane healthcheck, byte-for-byte the root docker-compose.yml's:
+    # every plane accepts a TCP connection AND the public CA cert is exported
+    # as a real PEM AND the audit ledger flushed at least its BOOT entry
+    # (non-empty file).
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import socket; [socket.create_connection(('127.0.0.1', p), 3).close() for p in (8080, 53, 1080)]\" && grep -q 'BEGIN CERTIFICATE' /etc/rhodawk/ca-pub/mitmproxy-ca-cert.pem && [ -s /var/log/rhodawk-proxy/audit_chain.jsonl ]"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    # Same log rotation as every long-running service in the root compose.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  # Identical explicit names to the root compose's PEP networks, so the
+  # standalone stack and the full stack agree on where the planes live and
+  # never silently create a second, differently-named pair.
+  pep-control-net:
+    name: pep-control-net
+    driver: bridge
+    internal: true
+  pep-egress-net:
+    name: pep-egress-net
+    driver: bridge
+
+volumes:
+  # Dedicated PEP volumes (explicit names): CA private dir (the private key
+  # never leaves the container except via the entrypoint's public-cert
+  # export), exported public CA cert, and the hash-chained audit ledger.
+  pep-ca-priv:
+    name: pep-ca-priv
+  pep-ca-pub:
+    name: pep-ca-pub
+  pep-audit:
+    name: pep-audit
