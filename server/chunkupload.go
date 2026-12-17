@@ -29,8 +29,17 @@ const (
 	defaultMaxSessionChunks       = 8
 	defaultMaxGlobalChunks        = 32
 	maxActiveUploadSessions       = 256
+	maxTotalStagedBytes     int64 = 2 << 30 // 2 GiB across active staging sessions
+	maxUploadReceipts             = 512
 	defaultUploadSessionTTL       = time.Hour
 )
+
+type uploadReceipt struct {
+	completed bool
+	cancelled bool
+	payload   map[string]any
+	createdAt time.Time
+}
 
 // chunkUploadManager coordinates bounded-parallel chunked upload sessions,
 // enforcing per-session and global concurrency limits and cleaning up stale
@@ -39,10 +48,12 @@ type chunkUploadManager struct {
 	mu               sync.Mutex
 	placeMu          sync.Mutex // serializes unique filename selection + placement
 	sessions         map[string]*chunkUploadSession
+	receipts         map[string]uploadReceipt
 	maxSessionChunks int
 	maxGlobalChunks  int
 	globalSem        chan struct{}
 	sessionTTL       time.Duration
+	tmpSeq           atomic.Uint64
 
 	// Concurrency observability counters (used by tests and diagnostics).
 	activeChunks atomic.Int64
@@ -53,7 +64,7 @@ type chunkUploadSession struct {
 	id             string
 	target         string // "chat" | "workspace"
 	scope          string // for chat: "task" | "session" | "staging"
-	scopeID        string // for chat: task/session/staging id
+	scopeID        string // for chat: concrete resolved task/session/staging id
 	wsPath         string // for workspace: relative directory path
 	filename       string
 	totalSize      int64
@@ -62,8 +73,11 @@ type chunkUploadSession struct {
 	expectedSHA256 string
 
 	mu           sync.Mutex
+	chunkMu      sync.Mutex // serializes final chunk-<i>.part replacement with metadata update
 	chunks       map[int]chunkPartMeta
 	sem          chan struct{}
+	active       atomic.Int64
+	peak         atomic.Int64
 	inFlight     int
 	completing   bool
 	completed    bool
@@ -80,6 +94,7 @@ type chunkPartMeta struct {
 func newChunkUploadManager() *chunkUploadManager {
 	return &chunkUploadManager{
 		sessions:         make(map[string]*chunkUploadSession),
+		receipts:         make(map[string]uploadReceipt),
 		maxSessionChunks: defaultMaxSessionChunks,
 		maxGlobalChunks:  defaultMaxGlobalChunks,
 		globalSem:        make(chan struct{}, defaultMaxGlobalChunks),
@@ -98,17 +113,26 @@ func (s *Server) uploadMgr() *chunkUploadManager {
 	return s.uploadMgrInst
 }
 
+// acquireSlot acquires the per-session slot before the global slot so a session
+// waiting on its own concurrency limit never holds a global write slot.
 func (m *chunkUploadManager) acquireSlot(ctx context.Context, sess *chunkUploadSession) error {
 	select {
-	case m.globalSem <- struct{}{}:
+	case sess.sem <- struct{}{}:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 	select {
-	case sess.sem <- struct{}{}:
+	case m.globalSem <- struct{}{}:
 	case <-ctx.Done():
-		<-m.globalSem
+		<-sess.sem
 		return ctx.Err()
+	}
+	scur := sess.active.Add(1)
+	for {
+		speak := sess.peak.Load()
+		if scur <= speak || sess.peak.CompareAndSwap(speak, scur) {
+			break
+		}
 	}
 	cur := m.activeChunks.Add(1)
 	for {
@@ -121,9 +145,10 @@ func (m *chunkUploadManager) acquireSlot(ctx context.Context, sess *chunkUploadS
 }
 
 func (m *chunkUploadManager) releaseSlot(sess *chunkUploadSession) {
+	sess.active.Add(-1)
 	m.activeChunks.Add(-1)
-	<-sess.sem
 	<-m.globalSem
+	<-sess.sem
 }
 
 type chunkUploadInitRequest struct {
@@ -201,20 +226,35 @@ func (s *Server) chunkUploadInit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Validate target confinement and permissions up front.
+	// Validate target confinement and bind concrete task ID up front.
+	resolvedID := req.ID
 	switch req.Target {
 	case "chat":
-		relBase, errCode, errMsg := s.resolveChatUploadDir(req.Scope, req.ID)
+		var taskGuardID string
+		if req.Scope == "task" {
+			if !safeChatID.MatchString(req.ID) {
+				writeErr(w, http.StatusBadRequest, "invalid id")
+				return
+			}
+			t := s.m.ResolveTask(req.ID)
+			if t == nil {
+				writeErr(w, http.StatusNotFound, "task not found")
+				return
+			}
+			resolvedID = t.ID
+			taskGuardID = t.ID
+			if s.engine != nil {
+				if !s.engine.beginTaskOperation(taskGuardID) {
+					writeErr(w, http.StatusConflict, "Task is being deleted; cannot upload attachments")
+					return
+				}
+				defer s.engine.decInflight(taskGuardID)
+			}
+		}
+		relBase, errCode, errMsg := s.resolveChatUploadDir(req.Scope, resolvedID)
 		if errCode != 0 {
 			writeErr(w, errCode, errMsg)
 			return
-		}
-		if req.Scope == "task" && s.engine != nil {
-			if !s.engine.beginTaskOperation(req.ID) {
-				writeErr(w, http.StatusConflict, "Task is being deleted; cannot upload attachments")
-				return
-			}
-			defer s.engine.decInflight(req.ID)
 		}
 		root, err := os.OpenRoot(s.m.dir)
 		if err != nil {
@@ -280,7 +320,7 @@ func (s *Server) chunkUploadInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	if err := ensureRootRealDir(root, filepath.Join(uploadTempRootDir, uploadID), 0o755); err != nil {
+	if err := ensureRootRealDir(root, filepath.Join(uploadTempRootDir, uploadID), 0o700); err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed to prepare upload staging: "+err.Error())
 		return
 	}
@@ -290,7 +330,7 @@ func (s *Server) chunkUploadInit(w http.ResponseWriter, r *http.Request) {
 		id:             uploadID,
 		target:         req.Target,
 		scope:          req.Scope,
-		scopeID:        req.ID,
+		scopeID:        resolvedID,
 		wsPath:         req.Path,
 		filename:       name,
 		totalSize:      req.TotalSize,
@@ -304,10 +344,14 @@ func (s *Server) chunkUploadInit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mgr.mu.Lock()
-	if len(mgr.sessions) >= maxActiveUploadSessions {
+	var stagedBytes int64
+	for _, existing := range mgr.sessions {
+		stagedBytes += existing.totalSize
+	}
+	if len(mgr.sessions) >= maxActiveUploadSessions || stagedBytes+req.TotalSize > maxTotalStagedBytes {
 		mgr.mu.Unlock()
 		_ = root.RemoveAll(filepath.Join(uploadTempRootDir, uploadID))
-		writeErr(w, http.StatusTooManyRequests, "too many active upload sessions")
+		writeErr(w, http.StatusTooManyRequests, "too many active upload sessions or staged bytes")
 		return
 	}
 	mgr.sessions[uploadID] = sess
@@ -395,11 +439,13 @@ func (s *Server) chunkUploadPut(w http.ResponseWriter, r *http.Request) {
 	}
 	defer root.Close()
 
+	// Unique per-attempt temp filename isolates overlapping retries for the same index.
+	attemptID := mgr.tmpSeq.Add(1)
 	sessDir := filepath.Join(uploadTempRootDir, uploadID)
-	tmpRel := filepath.Join(sessDir, fmt.Sprintf("chunk-%d.tmp", index))
+	tmpRel := filepath.Join(sessDir, fmt.Sprintf("chunk-%d-%d.tmp", index, attemptID))
 	partRel := filepath.Join(sessDir, fmt.Sprintf("chunk-%d.part", index))
 
-	out, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	out, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "failed to open chunk file: "+err.Error())
 		return
@@ -430,23 +476,30 @@ func (s *Server) chunkUploadPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := root.Rename(tmpRel, partRel); err != nil {
+	sumHex := hex.EncodeToString(h.Sum(nil))
+
+	// Serialize publication of chunk-<i>.part with recording its metadata so
+	// overlapping retries cannot mismatch the published file and recorded hash.
+	sess.chunkMu.Lock()
+	sess.mu.Lock()
+	if sess.cancelled || sess.completing || sess.completed {
+		sess.mu.Unlock()
+		sess.chunkMu.Unlock()
 		_ = root.Remove(tmpRel)
-		writeErr(w, http.StatusInternalServerError, "failed to commit chunk file: "+err.Error())
+		writeErr(w, http.StatusConflict, "upload session is no longer active")
 		return
 	}
-
-	sumHex := hex.EncodeToString(h.Sum(nil))
-	sess.mu.Lock()
-	if sess.cancelled {
+	if err := root.Rename(tmpRel, partRel); err != nil {
 		sess.mu.Unlock()
-		_ = root.Remove(partRel)
-		writeErr(w, http.StatusConflict, "upload session cancelled")
+		sess.chunkMu.Unlock()
+		_ = root.Remove(tmpRel)
+		writeErr(w, http.StatusInternalServerError, "failed to commit chunk file: "+err.Error())
 		return
 	}
 	sess.chunks[index] = chunkPartMeta{Size: written, SHA256: sumHex}
 	sess.lastActivity = time.Now()
 	sess.mu.Unlock()
+	sess.chunkMu.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"index":  index,
@@ -462,8 +515,21 @@ func (s *Server) chunkUploadStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid upload id")
 		return
 	}
-	sess, ok := s.uploadMgr().getSession(uploadID)
+	mgr := s.uploadMgr()
+	sess, ok := mgr.getSession(uploadID)
 	if !ok {
+		if rc, okR := mgr.getReceipt(uploadID); okR {
+			resp := map[string]any{
+				"uploadId":  uploadID,
+				"completed": rc.completed,
+				"cancelled": rc.cancelled,
+			}
+			for k, v := range rc.payload {
+				resp[k] = v
+			}
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
 		writeErr(w, http.StatusNotFound, "upload session not found")
 		return
 	}
@@ -497,6 +563,10 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 	mgr := s.uploadMgr()
 	sess, ok := mgr.getSession(uploadID)
 	if !ok {
+		if rc, okR := mgr.getReceipt(uploadID); okR && rc.completed {
+			writeJSON(w, http.StatusOK, rc.payload)
+			return
+		}
 		writeErr(w, http.StatusNotFound, "upload session not found")
 		return
 	}
@@ -536,6 +606,7 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 		sess.mu.Lock()
 		sess.cancelled = true
 		sess.mu.Unlock()
+		mgr.saveReceipt(uploadID, uploadReceipt{cancelled: true, createdAt: time.Now()})
 		mgr.deleteSession(uploadID)
 		s.removeUploadTempDir(uploadID)
 	}
@@ -550,7 +621,7 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 
 	sessDir := filepath.Join(uploadTempRootDir, uploadID)
 	assembledRel := filepath.Join(sessDir, "assembled")
-	assembled, err := root.OpenFile(assembledRel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	assembled, err := root.OpenFile(assembledRel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		cleanupFailure()
 		writeErr(w, http.StatusInternalServerError, "failed to create assembled file: "+err.Error())
@@ -599,12 +670,6 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 
 	switch sess.target {
 	case "chat":
-		relBase, errCode, errMsg := s.resolveChatUploadDir(sess.scope, sess.scopeID)
-		if errCode != 0 {
-			cleanupFailure()
-			writeErr(w, errCode, errMsg)
-			return
-		}
 		if sess.scope == "task" && s.engine != nil {
 			if !s.engine.beginTaskOperation(sess.scopeID) {
 				cleanupFailure()
@@ -613,6 +678,12 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 			}
 			defer s.engine.decInflight(sess.scopeID)
 		}
+		relBase, errCode, errMsg := s.resolveChatUploadDir(sess.scope, sess.scopeID)
+		if errCode != 0 {
+			cleanupFailure()
+			writeErr(w, errCode, errMsg)
+			return
+		}
 		relUploads := filepath.Join(relBase, "uploads")
 		if err := ensureRootRealDir(root, relUploads, 0o755); err != nil {
 			cleanupFailure()
@@ -620,17 +691,34 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if err := root.Chmod(assembledRel, 0o644); err != nil {
+			cleanupFailure()
+			writeErr(w, http.StatusInternalServerError, "Save failed: "+err.Error())
+			return
+		}
+
 		mgr.placeMu.Lock()
-		relDest, finalName, err := uniqueRootUploadPath(root, relUploads, sess.filename)
-		if err == nil {
+		var relDest, finalName string
+		for attempt := 0; attempt < 16; attempt++ {
+			relDest, finalName, err = uniqueRootUploadPath(root, relUploads, sess.filename)
+			if err != nil {
+				break
+			}
 			// Link atomically fails with os.ErrExist if relDest exists, preserving O_EXCL semantics.
 			err = root.Link(assembledRel, relDest)
 			if err == nil {
 				_ = root.Remove(assembledRel)
-			} else if !errors.Is(err, os.ErrExist) {
-				// Fallback to Rename when hardlinks are unsupported by the underlying filesystem.
-				err = root.Rename(assembledRel, relDest)
+				break
 			}
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			// Exclusive copy fallback when hardlinks are unsupported by the underlying filesystem.
+			err = exclusiveCopyInRoot(root, assembledRel, relDest, 0o644)
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			break
 		}
 		mgr.placeMu.Unlock()
 		if err != nil {
@@ -640,13 +728,7 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 		}
 
 		abs := filepath.Join(s.m.dir, relDest)
-		sess.mu.Lock()
-		sess.completed = true
-		sess.mu.Unlock()
-		mgr.deleteSession(uploadID)
-		_ = root.RemoveAll(sessDir)
-
-		writeJSON(w, http.StatusOK, map[string]any{
+		payload := map[string]any{
 			"attachment": chatAttachment{
 				Name: finalName,
 				Path: "uploads/" + finalName,
@@ -654,7 +736,15 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 				Abs:  abs,
 			},
 			"sha256": actualSHA,
-		})
+		}
+		sess.mu.Lock()
+		sess.completed = true
+		sess.mu.Unlock()
+		mgr.saveReceipt(uploadID, uploadReceipt{completed: true, payload: payload, createdAt: time.Now()})
+		mgr.deleteSession(uploadID)
+		_ = root.RemoveAll(sessDir)
+
+		writeJSON(w, http.StatusOK, payload)
 
 	case "workspace":
 		dir, ok := s.wsResolveConfined(sess.wsPath)
@@ -710,6 +800,8 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+
+		targetMode := os.FileMode(0o644)
 		if existing, statErr := wsRoot.Lstat(destRel); statErr == nil {
 			if existing.Mode()&os.ModeSymlink != 0 {
 				cleanupFailure()
@@ -721,38 +813,51 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusInternalServerError, safeFSErr(errWorkspaceTargetIsDir))
 				return
 			}
+			if !existing.Mode().IsRegular() {
+				cleanupFailure()
+				writeErr(w, http.StatusInternalServerError, "refusing to write a non-regular file")
+				return
+			}
 			if wsFileHasMultipleLinks(existing) {
 				cleanupFailure()
 				writeErr(w, http.StatusInternalServerError, safeFSErr(errWorkspaceMultipleLinks))
 				return
 			}
+			targetMode = existing.Mode().Perm()
 		} else if !errors.Is(statErr, os.ErrNotExist) {
 			cleanupFailure()
 			writeErr(w, http.StatusInternalServerError, safeFSErr(statErr))
 			return
 		}
 
+		if err := wsRoot.Chmod(assembledRel, targetMode); err != nil {
+			cleanupFailure()
+			writeErr(w, http.StatusInternalServerError, safeFSErr(err))
+			return
+		}
+
 		// Move assembled file from s.m.dir/.upload-tmp/<id>/assembled into wsRoot/destRel.
-		// dir.realRoot is s.m.dir (canonicalized), so root.Rename works atomically within the same root.
 		if err := wsRoot.Rename(assembledRel, destRel); err != nil {
 			cleanupFailure()
 			writeErr(w, http.StatusInternalServerError, safeFSErr(err))
 			return
 		}
 
-		sess.mu.Lock()
-		sess.completed = true
-		sess.mu.Unlock()
-		mgr.deleteSession(uploadID)
-		_ = root.RemoveAll(sessDir)
-
-		writeJSON(w, http.StatusOK, map[string]any{
+		payload := map[string]any{
 			"uploaded": 1,
 			"name":     sess.filename,
 			"path":     destRel,
 			"size":     sess.totalSize,
 			"sha256":   actualSHA,
-		})
+		}
+		sess.mu.Lock()
+		sess.completed = true
+		sess.mu.Unlock()
+		mgr.saveReceipt(uploadID, uploadReceipt{completed: true, payload: payload, createdAt: time.Now()})
+		mgr.deleteSession(uploadID)
+		_ = root.RemoveAll(sessDir)
+
+		writeJSON(w, http.StatusOK, payload)
 	}
 }
 
@@ -766,20 +871,53 @@ func (s *Server) chunkUploadCancel(w http.ResponseWriter, r *http.Request) {
 	mgr := s.uploadMgr()
 	sess, ok := mgr.getSession(uploadID)
 	if !ok {
+		if rc, okR := mgr.getReceipt(uploadID); okR && rc.completed {
+			writeErr(w, http.StatusConflict, "upload already completed")
+			return
+		}
 		writeErr(w, http.StatusNotFound, "upload session not found")
 		return
 	}
 
 	sess.mu.Lock()
+	if sess.completed || sess.completing {
+		sess.mu.Unlock()
+		writeErr(w, http.StatusConflict, "upload already completing or completed")
+		return
+	}
 	sess.cancelled = true
 	inFlight := sess.inFlight
 	sess.mu.Unlock()
 
+	mgr.saveReceipt(uploadID, uploadReceipt{cancelled: true, createdAt: time.Now()})
 	mgr.deleteSession(uploadID)
 	if inFlight == 0 {
 		s.removeUploadTempDir(uploadID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+}
+
+func exclusiveCopyInRoot(root *os.Root, srcRel, dstRel string, perm os.FileMode) error {
+	src, err := root.Open(srcRel)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := root.OpenFile(dstRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		_ = root.Remove(dstRel)
+		return err
+	}
+	if err := dst.Close(); err != nil {
+		_ = root.Remove(dstRel)
+		return err
+	}
+	_ = root.Remove(srcRel)
+	return nil
 }
 
 func (s *Server) resolveChatUploadDir(scope, id string) (relBase string, errCode int, errMsg string) {
@@ -839,6 +977,33 @@ func (m *chunkUploadManager) deleteSession(id string) {
 	m.mu.Unlock()
 }
 
+func (m *chunkUploadManager) saveReceipt(id string, rc uploadReceipt) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.receipts) >= maxUploadReceipts {
+		now := time.Now()
+		for k, v := range m.receipts {
+			if now.Sub(v.createdAt) > m.sessionTTL {
+				delete(m.receipts, k)
+			}
+		}
+		for k := range m.receipts {
+			if len(m.receipts) < maxUploadReceipts {
+				break
+			}
+			delete(m.receipts, k)
+		}
+	}
+	m.receipts[id] = rc
+}
+
+func (m *chunkUploadManager) getReceipt(id string) (uploadReceipt, bool) {
+	m.mu.Lock()
+	rc, ok := m.receipts[id]
+	m.mu.Unlock()
+	return rc, ok
+}
+
 func (m *chunkUploadManager) reapExpired(workDir string) {
 	now := time.Now()
 	var expired []string
@@ -854,12 +1019,15 @@ func (m *chunkUploadManager) reapExpired(workDir string) {
 	}
 	for _, id := range expired {
 		delete(m.sessions, id)
+		m.receipts[id] = uploadReceipt{cancelled: true, createdAt: now}
+	}
+	for id, rc := range m.receipts {
+		if now.Sub(rc.createdAt) > m.sessionTTL {
+			delete(m.receipts, id)
+		}
 	}
 	m.mu.Unlock()
 
-	if len(expired) == 0 {
-		return
-	}
 	root, err := os.OpenRoot(workDir)
 	if err != nil {
 		return
@@ -867,5 +1035,32 @@ func (m *chunkUploadManager) reapExpired(workDir string) {
 	defer root.Close()
 	for _, id := range expired {
 		_ = root.RemoveAll(filepath.Join(uploadTempRootDir, id))
+	}
+
+	// Reconcile orphaned staging directories left on disk (e.g. from a prior restart).
+	tmpDir, err := root.Open(uploadTempRootDir)
+	if err != nil {
+		return
+	}
+	entries, err := tmpDir.ReadDir(-1)
+	_ = tmpDir.Close()
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !safeChatID.MatchString(name) {
+			continue
+		}
+		if _, active := m.getSession(name); active {
+			continue
+		}
+		fi, err := entry.Info()
+		if err == nil && now.Sub(fi.ModTime()) > m.sessionTTL {
+			_ = root.RemoveAll(filepath.Join(uploadTempRootDir, name))
+		}
 	}
 }

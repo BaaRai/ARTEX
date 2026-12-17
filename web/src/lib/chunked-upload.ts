@@ -112,13 +112,23 @@ export class UploadController {
     for (const resolve of waiters) resolve();
   }
 
-  async waitIfPaused(): Promise<void> {
-    if (this._cancelled) throw new UploadCancelledError();
+  async waitIfPaused(signal?: AbortSignal): Promise<void> {
+    if (this._cancelled || signal?.aborted) throw new UploadCancelledError();
     if (!this._paused) return;
-    await new Promise<void>((resolve) => {
-      this.resumeWaiters.push(resolve);
+    await new Promise<void>((resolve, reject) => {
+      const onResume = () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = this.resumeWaiters.indexOf(onResume);
+        if (idx >= 0) this.resumeWaiters.splice(idx, 1);
+        reject(new UploadCancelledError());
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.resumeWaiters.push(onResume);
     });
-    if (this._cancelled) throw new UploadCancelledError();
+    if (this._cancelled || signal?.aborted) throw new UploadCancelledError();
   }
 }
 
@@ -194,11 +204,17 @@ async function initSession(
   return r.json() as Promise<InitResponse>;
 }
 
+const CANCEL_CLEANUP_TIMEOUT_MS = 5000;
+
 async function cancelSessionBestEffort(uploadId: string): Promise<void> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), CANCEL_CLEANUP_TIMEOUT_MS);
   try {
-    await apiFetch(`/uploads/${encodeURIComponent(uploadId)}`, { method: "DELETE" });
+    await apiFetch(`/uploads/${encodeURIComponent(uploadId)}`, { method: "DELETE", signal: ctl.signal });
   } catch {
     // Best-effort cleanup; TTL reaper removes stale sessions if this fails.
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -220,7 +236,8 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
   const maxDelayMs = Math.max(baseDelayMs, options.maxDelayMs ?? 2000);
 
   const controller = options.controller ?? new UploadController();
-  const signal = combineSignals(options.signal, controller.signal);
+  const batchAbort = new AbortController();
+  const signal = combineSignals(combineSignals(options.signal, controller.signal), batchAbort.signal);
 
   const fileStates: FileUploadProgress[] = files.map((file, fileIndex) => ({
     fileIndex,
@@ -259,7 +276,7 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
   try {
     for (let i = 0; i < files.length; i++) {
       if (signal?.aborted) throw new UploadCancelledError();
-      await controller.waitIfPaused();
+      await controller.waitIfPaused(signal);
       const sess = await initSession(target, files[i], requestedChunkSize, signal);
       sessions.push(sess);
       fileStates[i].totalChunks = sess.totalChunks;
@@ -291,20 +308,56 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
       }
     }
 
-    const completeFile = async (fileIndex: number) => {
-      const sess = sessions[fileIndex];
-      const r = await apiFetch(`/uploads/${encodeURIComponent(sess.uploadId)}/complete`, {
-        method: "POST",
-        signal,
+    // Track per-file completion promises so duplicate workspace filenames complete in batch order.
+    const completionWaiters = files.map(() => {
+      let resolve!: () => void;
+      let reject!: (err: unknown) => void;
+      const promise = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
       });
-      if (!r.ok) {
-        throw new ApiError(await errorMessage(r, `POST /uploads/${sess.uploadId}/complete: ${r.status}`), r.status);
+      // Prevent unhandled rejection if batch aborts before a waiter is awaited.
+      promise.catch(() => {
+        /* handled by caller */
+      });
+      return { promise, resolve, reject };
+    });
+
+    const prevSameNameIdx = new Array<number>(files.length).fill(-1);
+    if (target.target === "workspace") {
+      const lastByName = new Map<string, number>();
+      for (let i = 0; i < files.length; i++) {
+        const base = files[i].name.split(/[/\\]/).pop() ?? files[i].name;
+        if (lastByName.has(base)) {
+          prevSameNameIdx[i] = lastByName.get(base) as number;
+        }
+        lastByName.set(base, i);
       }
-      const data = (await r.json()) as T;
-      completedSessionIds.add(sess.uploadId);
-      results[fileIndex] = data;
-      fileStates[fileIndex].status = "completed";
-      emitProgress();
+    }
+
+    const completeFile = async (fileIndex: number) => {
+      try {
+        if (prevSameNameIdx[fileIndex] >= 0) {
+          await completionWaiters[prevSameNameIdx[fileIndex]].promise;
+        }
+        const sess = sessions[fileIndex];
+        const r = await apiFetch(`/uploads/${encodeURIComponent(sess.uploadId)}/complete`, {
+          method: "POST",
+          signal,
+        });
+        if (!r.ok) {
+          throw new ApiError(await errorMessage(r, `POST /uploads/${sess.uploadId}/complete: ${r.status}`), r.status);
+        }
+        const data = (await r.json()) as T;
+        completedSessionIds.add(sess.uploadId);
+        results[fileIndex] = data;
+        fileStates[fileIndex].status = "completed";
+        emitProgress();
+        completionWaiters[fileIndex].resolve();
+      } catch (err) {
+        completionWaiters[fileIndex].reject(err);
+        throw err;
+      }
     };
 
     // Complete any zero-byte files immediately.
@@ -326,7 +379,7 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
 
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
         if (signal?.aborted) throw new UploadCancelledError();
-        await controller.waitIfPaused();
+        await controller.waitIfPaused(signal);
 
         fileStates[task.fileIndex].status = "uploading";
         let resp: Response;
@@ -380,7 +433,7 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
           fatalError = new UploadCancelledError();
           return;
         }
-        await controller.waitIfPaused();
+        await controller.waitIfPaused(signal);
         const idx = nextTaskIdx++;
         if (idx >= tasks.length) return;
         const task = tasks[idx];
@@ -393,7 +446,10 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
         } catch (err) {
           fileStates[task.fileIndex].status = signal?.aborted ? "cancelled" : "failed";
           emitProgress();
-          if (fatalError === null) fatalError = err;
+          if (fatalError === null) {
+            fatalError = err;
+            batchAbort.abort(err);
+          }
           return;
         }
       }

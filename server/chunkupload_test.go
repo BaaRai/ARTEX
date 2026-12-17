@@ -142,51 +142,86 @@ func TestChunkUploadServerConcurrencyBound(t *testing.T) {
 	workDir := t.TempDir()
 	mgr := newChunkUploadManager()
 	mgr.maxSessionChunks = 2
-	mgr.maxGlobalChunks = 2
-	mgr.globalSem = make(chan struct{}, 2)
+	mgr.maxGlobalChunks = 3
+	mgr.globalSem = make(chan struct{}, 3)
 	s := &Server{
 		m:                 &Manager{dir: workDir},
 		uploadMgrOverride: mgr,
 	}
 
 	const chunkSize = 64 * 1024
-	const totalChunks = 12
+	const totalChunks = 8
 	data := bytes.Repeat([]byte("A"), chunkSize*totalChunks)
-	code, initResp := initChunkSession(t, s, map[string]any{
-		"target":    "workspace",
-		"path":      "",
-		"filename":  "bounded.bin",
-		"totalSize": len(data),
-		"chunkSize": chunkSize,
-	})
-	if code != http.StatusOK {
-		t.Fatalf("init failed: %d %v", code, initResp)
+
+	initOne := func(filename string) string {
+		code, resp := initChunkSession(t, s, map[string]any{
+			"target":    "workspace",
+			"path":      "",
+			"filename":  filename,
+			"totalSize": len(data),
+			"chunkSize": chunkSize,
+		})
+		if code != http.StatusOK {
+			t.Fatalf("init %s failed: %d %v", filename, code, resp)
+		}
+		return resp["uploadId"].(string)
 	}
-	uploadID := initResp["uploadId"].(string)
+
+	id1 := initOne("bounded1.bin")
+	id2 := initOne("bounded2.bin")
+	sess1, _ := mgr.getSession(id1)
+	sess2, _ := mgr.getSession(id2)
 
 	var wg sync.WaitGroup
-	for i := 0; i < totalChunks; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			rec := putChunkPart(s, uploadID, idx, data[idx*chunkSize:(idx+1)*chunkSize])
-			if rec.Code != http.StatusOK {
-				t.Errorf("chunk %d failed: %d %s", idx, rec.Code, rec.Body.String())
-			}
-		}(i)
+	for _, id := range []string{id1, id2} {
+		for i := 0; i < totalChunks; i++ {
+			wg.Add(1)
+			go func(uid string, idx int) {
+				defer wg.Done()
+				rec := putChunkPart(s, uid, idx, data[idx*chunkSize:(idx+1)*chunkSize])
+				if rec.Code != http.StatusOK {
+					t.Errorf("chunk %d failed: %d %s", idx, rec.Code, rec.Body.String())
+				}
+			}(id, i)
+		}
 	}
 	wg.Wait()
 
-	if peak := mgr.peakChunks.Load(); peak > 2 || peak < 1 {
-		t.Fatalf("peak server concurrency = %d, want between 1 and 2", peak)
+	if peak := sess1.peak.Load(); peak > 2 || peak < 1 {
+		t.Fatalf("session 1 peak concurrency = %d, want between 1 and 2", peak)
 	}
-	code, compResp := completeChunkSession(t, s, uploadID)
-	if code != http.StatusOK {
-		t.Fatalf("complete failed: %d %v", code, compResp)
+	if peak := sess2.peak.Load(); peak > 2 || peak < 1 {
+		t.Fatalf("session 2 peak concurrency = %d, want between 1 and 2", peak)
 	}
-	got, err := os.ReadFile(filepath.Join(workDir, "bounded.bin"))
-	if err != nil || !bytes.Equal(got, data) {
-		t.Fatalf("workspace file mismatch: err=%v len=%d", err, len(got))
+	if peak := mgr.peakChunks.Load(); peak > 3 || peak < 1 {
+		t.Fatalf("global peak concurrency = %d, want between 1 and 3", peak)
+	}
+
+	for _, pair := range []struct {
+		id   string
+		name string
+	}{{id1, "bounded1.bin"}, {id2, "bounded2.bin"}} {
+		code, compResp := completeChunkSession(t, s, pair.id)
+		if code != http.StatusOK {
+			t.Fatalf("complete %s failed: %d %v", pair.name, code, compResp)
+		}
+		got, err := os.ReadFile(filepath.Join(workDir, pair.name))
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("workspace file %s mismatch: err=%v len=%d", pair.name, err, len(got))
+		}
+	}
+
+	// Idempotent complete retry returns 200 OK; DELETE after completion returns 409 Conflict.
+	code, retryResp := completeChunkSession(t, s, id1)
+	if code != http.StatusOK || retryResp["name"] != "bounded1.bin" {
+		t.Fatalf("idempotent complete retry got %d %v, want 200", code, retryResp)
+	}
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/uploads/"+id1, nil)
+	delReq.SetPathValue("id", id1)
+	delRec := httptest.NewRecorder()
+	s.chunkUploadCancel(delRec, delReq)
+	if delRec.Code != http.StatusConflict {
+		t.Fatalf("delete after complete got %d, want 409", delRec.Code)
 	}
 }
 
