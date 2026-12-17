@@ -78,6 +78,20 @@ func TestOverviewFramesMutationLeaseHolderSummaries(t *testing.T) {
 	}
 }
 
+func TestOverviewFramesUnparseableMutationLeasesFallback(t *testing.T) {
+	env := newDataEnvelope()
+	data := envelopeOverview()
+	data["mutation_leases"] = []any{map[string]any{"host": "edge.lab.local"}, "FALLBACK_SENTINEL"}
+	out := renderOverviewSections(data, env)
+	if !strings.Contains(out, dataOpenPrefix+env.nonce+" field=mutation_leases]]") {
+		t.Fatalf("missing mutation_leases fallback frame: %q", out)
+	}
+	inside, outside := splitFrames(t, out, env.nonce)
+	if !strings.Contains(inside, "FALLBACK_SENTINEL") || strings.Contains(outside, "FALLBACK_SENTINEL") {
+		t.Fatalf("unparseable mutation_leases escaped fallback frame: inside=%q outside=%q", inside, outside)
+	}
+}
+
 func TestOverviewFramesMapShapedMutationLeaseSummaries(t *testing.T) {
 	env := newDataEnvelope()
 	data := envelopeOverview()

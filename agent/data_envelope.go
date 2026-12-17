@@ -312,6 +312,9 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 	if _, ok := derived["endpoint_state_digests"]; ok {
 		fields = append(fields, "endpoint_state_digests")
 	}
+	if _, ok := derived["mutation_leases"]; ok {
+		fields = append(fields, "mutation_leases")
+	}
 	if len(agentHints) > 0 {
 		derived["agent_hints"] = agentHints
 		fields = append(fields, "agent_hints")

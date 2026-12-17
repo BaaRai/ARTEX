@@ -211,18 +211,11 @@ func nonNegDuration(d time.Duration) time.Duration {
 	return d
 }
 
-// compactLeaseSummary collapses whitespace and caps the holder summary so lease
-// diagnostics stay one short line.
+// compactLeaseSummary sanitizes, collapses whitespace, and caps the holder
+// summary so lease diagnostics stay one short line and cannot carry platform
+// voice or invisible runes into model-facing errors.
 func compactLeaseSummary(summary string) string {
-	s := strings.Join(strings.Fields(summary), " ")
-	if s == "" {
-		return ""
-	}
-	runes := []rune(s)
-	if len(runes) <= leaseSummaryMaxRunes {
-		return s
-	}
-	return string(runes[:leaseSummaryMaxRunes]) + "…"
+	return SanitizeLeaseSummary(summary)
 }
 
 func actorIntentSummary(ctx context.Context, taskID string, intentID int64) string {
@@ -3546,8 +3539,8 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 	}
 	if acquired, conflictHost, st := g.acquireMutationLeasesStatus(actor.TaskID, mutationHosts, actor.IntentID, actor.IntentSummary); !acquired {
 		summaryNote := ""
-		if st.HolderIntentSummary != "" {
-			summaryNote = fmt.Sprintf(" (%q)", st.HolderIntentSummary)
+		if summary := SanitizeLeaseSummary(st.HolderIntentSummary); summary != "" {
+			summaryNote = fmt.Sprintf(" (%q)", summary)
 		}
 		return fmt.Errorf(
 			"mutation lease for host %s is held by intent #%d%s (held %ds, last heartbeat %ds ago, ttl %ds); "+
