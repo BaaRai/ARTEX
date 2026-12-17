@@ -147,14 +147,14 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 	return d.SetSetting("intercept_default_rules_v7", "done")
 }
 
-// seedDefaultInterceptRulesV8 rewrites the install rule that v7 stored. The v7
+// seedDefaultInterceptRulesV9 rewrites the install rule that v7 stored. The v7
 // text asked on package~=2.31 and missed local paths other than ./ and .\.
 // Fresh installs already get the corrected pattern from v7. A database that
 // still has that v7 text is rewritten in place. A row the operator edited no
 // longer equals that text and is left alone; a deleted row is not recreated.
-// v8, v9 and v10 on this branch never shipped, so there is one rewrite.
-func (d *DB) seedDefaultInterceptRulesV8() error {
-	if v, _, _ := d.GetSetting("intercept_default_rules_v8"); v == "done" {
+// Main already uses v8 for the critical-directory rule, so this one rewrite is v9.
+func (d *DB) seedDefaultInterceptRulesV9() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v9"); v == "done" {
 		return nil
 	}
 	const name = "[built-in] Install from a target path or index"
@@ -162,5 +162,5 @@ func (d *DB) seedDefaultInterceptRulesV8() error {
 		artifactPackageInstallPattern, name, oldArtifactPackageInstallPattern); err != nil {
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
-	return d.SetSetting("intercept_default_rules_v8", "done")
+	return d.SetSetting("intercept_default_rules_v9", "done")
 }
