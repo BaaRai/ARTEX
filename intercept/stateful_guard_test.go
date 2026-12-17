@@ -868,6 +868,36 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 			command:   `eval "curl https://target.lab.local/api | tr -d '\r'"`,
 			wantHosts: []string{"target.lab.local"},
 		},
+		{
+			name:      "wget_debug_flag",
+			command:   `wget -d https://target.lab.local/`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "wget_force_html_flag",
+			command:   `wget -F https://target.lab.local/`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "httpie_download_flag",
+			command:   `http -d https://target.lab.local/file`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "httpie_follow_flag",
+			command:   `http -F https://target.lab.local/`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "xh_download_and_follow_flags",
+			command:   `xh -d -F https://target.lab.local/file`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "sqlmap_direct_connection_string",
+			command:   `sqlmap -d "mysql://u:p@target.lab.local/db" --batch`,
+			wantHosts: []string{"target.lab.local"},
+		},
 	}
 	for _, tc := range readOnlyCases {
 		t.Run("readonly/"+tc.name, func(t *testing.T) {
@@ -922,6 +952,11 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 		{"exec_flags_curl_post", `exec -a fake -c -l curl -X POST https://target.lab.local/api`},
 		{"busybox_wget_post_data", `busybox wget --post-data 'a=1' https://target.lab.local/api`},
 		{"eval_curl_post", `eval "curl -X POST https://target.lab.local/api"`},
+		{"wget_body_data", `wget --body-data 'a=1' https://target.lab.local/api`},
+		{"wget_body_file", `wget --body-file body.txt https://target.lab.local/api`},
+		{"grpcurl_dash_d", `grpcurl -d '{"a":1}' target.lab.local:443 pkg.Svc/Method`},
+		{"ffuf_dash_d", `ffuf -u https://target.lab.local/api -d 'a=FUZZ' -w words.txt`},
+		{"curlie_dash_F", `curlie -F 'file=@payload.txt' https://target.lab.local/upload`},
 	}
 	for _, tc := range mutatingCases {
 		t.Run("mutating/"+tc.name, func(t *testing.T) {
