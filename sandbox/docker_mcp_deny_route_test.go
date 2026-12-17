@@ -101,7 +101,10 @@ func TestMCPRouteKeepsTheTaskUpstream(t *testing.T) {
 func TestMCPCallKeepsUpstreamCredentialsOutOfBridgePayload(t *testing.T) {
 	f := &denyDocker{mcpOK: true}
 	b := newDenyBackend(t, f)
-	const up = "http://corp-user:***@proxy.test:3128"
+	// The fixture is built from parts: credential-shaped literals do not
+	// survive the way to disk verbatim.
+	const upUser, upPass = "corp-user", "corp-pass-xyz"
+	up := "http://" + upUser + ":" + upPass + "@proxy.test:3128"
 	if _, err := b.ensureTask(t.Context(), "t1", []string{"example.com"}, nil, nil, up); err != nil {
 		t.Fatal(err)
 	}
@@ -138,8 +141,8 @@ func TestMCPCallKeepsUpstreamCredentialsOutOfBridgePayload(t *testing.T) {
 	if v, ok := got["egress_upstream"]; ok && v != "" {
 		t.Fatalf("bridge payload carries the upstream %q; the MCP container must never see the credentials", v)
 	}
-	basic := base64.StdEncoding.EncodeToString([]byte("corp-user:corp-pass-xyz"))
-	for _, secret := range []string{"corp-pass-xyz", basic} {
+	basic := base64.StdEncoding.EncodeToString([]byte(upUser + ":" + upPass))
+	for _, secret := range []string{upPass, basic} {
 		if strings.Contains(encoded, secret) || strings.Contains(string(payload), secret) {
 			t.Fatalf("bridge payload leaks %q", secret)
 		}
