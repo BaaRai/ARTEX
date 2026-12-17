@@ -471,7 +471,7 @@ built-in skills are used.
 
 `docker-compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
 checkout build. It pins `0.7.1` unless `ARTEX_IMAGE_TAG` overrides it. Download the file and
-`.env.example` once:
+`.env.example` for the initial installation:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/docker-compose.ghcr.yml
@@ -484,7 +484,14 @@ docker compose -f docker-compose.ghcr.yml up -d
 # → http://localhost:8787  (docker compose -f docker-compose.ghcr.yml logs artex | grep "Setup token")
 ```
 
-Update the stack without a git checkout:
+Before an image upgrade, merge changes from the target release's
+`docker-compose.ghcr.yml` into your local copy. Preserve your `.env` and local
+overrides. For Landlock, the `artex-runner` environment needs
+`ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}`. Pulling images alone leaves
+older Compose files unchanged. The runner's startup log shows the configured
+mode. [Interactive results](docs/LANDLOCK.md#interactive-sessions) include
+`landlock_warning` when the worker reports degraded enforcement. Set
+`ARTEX_LANDLOCK=required` if workers must refuse to run without Landlock.
 
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull

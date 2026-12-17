@@ -83,6 +83,10 @@ type DockerConfig struct {
 	// The worker runs as uid 10001, so it needs this supplementary group to open
 	// the device. 0 adds no group.
 	WorkerKVMGID int
+	// Landlock is the filesystem policy mode handed to artex-exec-wrap:
+	// LandlockEnforce when empty, LandlockRequired to fail closed where the
+	// kernel cannot enforce it, or LandlockOff.
+	Landlock string
 }
 
 // captureRequest is the capture state one exec request asks for.
@@ -102,10 +106,17 @@ const captureCAFile = "ca.pem"
 var captureEnvNames = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"}
 
 type taskContainers struct {
-	mcps            map[string]*mcpContainer // protected by cleanupMu
-	mcpEpoch        uint64                   // protected by mu; invalidates calls arriving before pause/delete
-	taskID          string
-	workerID        string
+	mcps     map[string]*mcpContainer // protected by cleanupMu
+	mcpEpoch uint64                   // protected by mu; invalidates calls arriving before pause/delete
+	taskID   string
+	workerID string
+	// workerLandlock is the policy mode the worker container was created with,
+	// from its label (empty for a worker created before the label existed).
+	// workerModeKnown is false for a task tracked without a container of ours
+	// (only tests build that state directly), so the runner does not try to
+	// reconcile a worker it never created.
+	workerLandlock  string
+	workerModeKnown bool
 	proxyID         string
 	proxyAddr       string
 	netName         string
@@ -217,6 +228,9 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 	}
 	if cfg.CaptureNet == "" {
 		cfg.CaptureNet = DefaultCaptureNet
+	}
+	if cfg.Landlock == "" {
+		cfg.Landlock = LandlockEnforce
 	}
 	sock := cfg.SocketPath
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -341,6 +355,14 @@ func (b *DockerBackend) tmpfsOwner(ctx context.Context) string {
 	return fmt.Sprintf("uid=%d,gid=%d", WorkerUID, WorkerGID)
 }
 
+// LandlockMode reports the worker filesystem policy mode this backend uses.
+func (b *DockerBackend) LandlockMode() string {
+	if b.cfg.Landlock == "" {
+		return LandlockEnforce
+	}
+	return b.cfg.Landlock
+}
+
 // WorkerCount returns the number of tracked task workers.
 func (b *DockerBackend) WorkerCount() int {
 	b.mu.Lock()
@@ -403,6 +425,8 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 			tc.workerID = c.ID
 			tc.workerCapture = c.Labels[labelCaptureCA] == "1"
 			tc.workerRecovered = true
+			tc.workerLandlock = c.Labels[LabelLandlock]
+			tc.workerModeKnown = true
 		case ComponentProxy:
 			// Its scope and never-list are not known here, and a runner update
 			// may have changed them: remove it. ensureTask starts a new one at
@@ -1369,6 +1393,21 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		tc.workerExtraHosts = ""
 		tc.workerRecovered = false
 	}
+	// The policy mode is part of the worker's contract. A worker created under
+	// another mode - including one created before this runner recorded the mode,
+	// or the earlier of two runner restarts - may hold background processes and
+	// interactive tmux sessions the current mode would not allow, and its image
+	// may even predate the policy flag. Replace it; /workspace survives.
+	if tc.workerID != "" && tc.workerModeKnown && tc.workerLandlock != b.LandlockMode() {
+		log.Printf("[runner] task %s: replacing worker %s created with landlock=%q for configured %q", taskID, tc.workerID, tc.workerLandlock, b.LandlockMode())
+		if err := b.removeContainer(ctx, tc.workerID); err != nil {
+			return nil, err
+		}
+		tc.workerID = ""
+		tc.workerExtraHosts = ""
+		tc.workerRecovered = false
+		tc.workerLandlock = ""
+	}
 
 	if tc.scopeHash == sh && tc.proxyExtraHosts == extraHostsHash {
 		proxyOK := false
@@ -1569,6 +1608,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				LabelTask:      taskID,
 				LabelComponent: ComponentWorker,
 				LabelManagedBy: ManagedByRunner,
+				LabelLandlock:  b.LandlockMode(),
 			},
 			"HostConfig": map[string]any{
 				"ReadonlyRootfs": true,
@@ -1628,6 +1668,8 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		tc.workerCapture = withCapture
 		tc.workerExtraHosts = extraHostsHash
 		tc.workerRecovered = false
+		tc.workerLandlock = b.LandlockMode()
+		tc.workerModeKnown = true
 	}
 
 	return tc, nil
@@ -1723,7 +1765,9 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
 	}
 
-	resp, err := b.execContainer(ctx, workerID, req, func(ctx context.Context) error { return b.removeExecWorker(ctx, tc, workerID) })
+	// The worker always asks for a policy; MCP containers below pass "" instead,
+	// which keeps the argv an administrator's older MCP image was built for.
+	resp, err := b.execContainer(ctx, workerID, req, func(ctx context.Context) error { return b.removeExecWorker(ctx, tc, workerID) }, b.LandlockMode())
 	resp.ProxyHosts = proxyHosts
 	return resp, err
 }
@@ -1749,18 +1793,13 @@ func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) s
 	return info.NetworkSettings.Networks[netName].IPAddress
 }
 
-func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error) (ExecResponse, error) {
+// execContainer runs one command in a container. landlockMode is the filesystem
+// policy mode for this call; the empty string omits the flag entirely, which is
+// what an MCP container gets: those images are administrator-supplied, may
+// contain a wrapper that predates the flag, and are outside the worker policy.
+func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error, landlockMode string) (ExecResponse, error) {
 	start := time.Now()
-	// Wrap argv with artex-exec-wrap so every exec gets its own process group,
-	// enforces timeout_ms (SIGTERM group -> 5s -> SIGKILL -> exit 124) without
-	// relying on any agent-writable state.
-	wrappedArgv := make([]string, 0, len(req.Argv)+4)
-	wrappedArgv = append(wrappedArgv,
-		"/usr/local/bin/artex-exec-wrap",
-		strconv.Itoa(req.TimeoutMS),
-		"--",
-	)
-	wrappedArgv = append(wrappedArgv, req.Argv...)
+	wrappedArgv := wrappedExecArgv(req, landlockMode)
 
 	envList := make([]string, 0, len(req.Env))
 	for k, v := range req.Env {
@@ -1860,14 +1899,49 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 			return ExecResponse{}, err
 		}
 	}
-	return ExecResponse{
+	return ApplyLandlockHint(ExecResponse{
 		ExitCode:   exitCode,
 		Stdout:     stdout,
 		Stderr:     stderr,
 		Truncated:  truncated,
 		TimedOut:   timedOut,
 		DurationMS: time.Since(start).Milliseconds(),
-	}, nil
+	}, landlockMode), nil
+}
+
+// wrappedExecArgv is the argv artex-runner hands to the exec API: the wrapper
+// (process group, timeout kill, no shell interpolation) and the command. An
+// empty landlockMode omits the policy flag, which is what an administrator's
+// MCP image, built against an older wrapper, keeps working with.
+func wrappedExecArgv(req ExecRequest, landlockMode string) []string {
+	argv := make([]string, 0, len(req.Argv)+5+len(req.PathGrants))
+	argv = append(argv, "/usr/local/bin/artex-exec-wrap")
+	if landlockMode != "" {
+		argv = append(argv, landlockExecFlag(landlockMode))
+		argv = append(argv, pathGrantArgs(req.PathGrants)...)
+	}
+	argv = append(argv, strconv.Itoa(req.TimeoutMS), "--")
+	return append(argv, req.Argv...)
+}
+
+// pathGrantArgs renders validated grants as wrapper flags. An invalid grant is
+// dropped rather than forwarded: ValidateExecRequest already rejected it, and
+// the wrapper validates again.
+func pathGrantArgs(grants []PathGrant) []string {
+	out := make([]string, 0, len(grants))
+	for _, g := range grants {
+		rule, err := g.LandlockRule()
+		if err != nil {
+			continue
+		}
+		switch g.Access {
+		case PathGrantRead:
+			out = append(out, "--allow-read="+rule.Path)
+		case PathGrantWrite:
+			out = append(out, "--allow-write="+rule.Path)
+		}
+	}
+	return out
 }
 
 // removeExecWorker removes the exact container that ran this exec. A timeout
