@@ -219,7 +219,19 @@ func readGlobalProxy(g settingGetter) (string, error) {
 	if !ok {
 		return "", nil
 	}
-	return strings.TrimSpace(v), nil
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return "", nil
+	}
+	// Normalize on read: a legacy row stored before canonicalization-on-write
+	// (e.g. an uppercase scheme, which the K8s admission regex rejects
+	// case-sensitively) would otherwise ride verbatim into the pod env. The
+	// normalizer is idempotent; a value it no longer accepts keeps the stored
+	// shape (today's behavior) instead of refusing every exec.
+	if norm, nerr := db.NormalizeProxyAddress(s); nerr == nil {
+		return norm, nil
+	}
+	return s, nil
 }
 
 // taskSandboxRunInfoChecked is taskSandboxRunInfo plus the read errors it met.

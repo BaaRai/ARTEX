@@ -97,3 +97,18 @@ func TestSetGlobalProxyCanonicalizes(t *testing.T) {
 		t.Fatalf("clear: %v", err)
 	}
 }
+
+// A legacy row stored before canonicalization-on-write (e.g. an uppercase
+// scheme, which the K8s admission regex rejects case-sensitively) is
+// normalized on READ; a value the normalizer no longer accepts keeps the
+// stored shape instead of refusing every exec (today's behavior).
+func TestReadGlobalProxyNormalizesLegacyStoredForm(t *testing.T) {
+	up, err := readGlobalProxy(fakeSettingGetter{val: "HTTP://Proxy.Example:3128", ok: true})
+	if err != nil || up != "http://proxy.example:3128" {
+		t.Fatalf("legacy uppercase = %q, %v; want the canonical form", up, err)
+	}
+	up, err = readGlobalProxy(fakeSettingGetter{val: "http://proxy.example:3128/path", ok: true})
+	if err != nil || up != "http://proxy.example:3128/path" {
+		t.Fatalf("unnormalizable value = %q, %v; want the stored shape kept, nil", up, err)
+	}
+}
