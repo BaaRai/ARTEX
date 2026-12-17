@@ -81,6 +81,13 @@ func (o WebSearchOpts) applyTo(opts *agentcore.Options) {
 	opts.DeepSeekSearchAPIKey = o.DeepSeekAPIKey
 	opts.DeepSeekSearchModel = o.DeepSeekModel
 	opts.WebSearchProxy = o.Proxy
+	opts.SearXNGBaseURL = o.SearXNGBaseURL
+	opts.SearXNGFormat = o.SearXNGFormat
+	opts.SearXNGCategories = o.SearXNGCategories
+	opts.SearXNGLanguage = o.SearXNGLanguage
+	opts.SearXNGTimeRange = o.SearXNGTimeRange
+	opts.SearXNGSafeSearch = o.SearXNGSafeSearch
+	opts.SearXNGEngines = o.SearXNGEngines
 }
 
 type Worker struct {
