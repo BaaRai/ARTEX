@@ -1097,37 +1097,38 @@ func (d *DB) SetFindingName(id int64, name string) (int64, error) {
 // under "affected_urls" (same path as setFindingCol). Passing an empty list
 // clears the field. Returns rows affected (0 when no finding has that id); an
 // invalid URL list returns an error and changes nothing.
-func (d *DB) SetFindingAffectedURLs(id int64, urls []string) (int64, error) {
+func (d *DB) SetFindingAffectedURLs(id int64, urls []string) (n int64, err error) {
 	normalized, err := NormalizeAffectedURLs(urls)
 	if err != nil {
 		return 0, err
 	}
 	literal := marshalStringArray(normalized)
-	ctx := context.Background()
-	tx, err := d.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	var nodeID sql.NullInt64
-	err = tx.QueryRowContext(ctx, `UPDATE findings SET affected_urls=$1::text[] WHERE id=$2 RETURNING node_id`, literal, id).Scan(&nodeID)
-	if err == sql.ErrNoRows {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	if nodeID.Valid {
-		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
-			SET payload = jsonb_set(payload, '{affected_urls}', to_jsonb($1::text[]))
-			WHERE id = $2`, literal, nodeID.Int64); err != nil {
-			return 0, err
+	err = d.WithEvidenceTx(context.Background(), func(tx *sql.Tx) error {
+		if err := LockFindingEvidenceTx(tx, id, nil); err != nil {
+			if errors.Is(err, ErrFindingNotFound) {
+				return nil
+			}
+			return err
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return 1, nil
+		var nodeID sql.NullInt64
+		err := tx.QueryRow(`UPDATE findings SET affected_urls=$1::text[] WHERE id=$2 RETURNING node_id`, literal, id).Scan(&nodeID)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if nodeID.Valid {
+			if _, err := tx.Exec(`UPDATE exploration_nodes
+				SET payload = jsonb_set(payload, '{affected_urls}', to_jsonb($1::text[]))
+				WHERE id = $2`, literal, nodeID.Int64); err != nil {
+				return err
+			}
+		}
+		n = 1
+		return nil
+	})
+	return n, err
 }
 
 // SetFindingVulnClass updates one finding's vulnerability class (+ node payload sync).

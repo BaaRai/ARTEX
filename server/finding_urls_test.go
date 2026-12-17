@@ -217,12 +217,12 @@ $$ LANGUAGE plpgsql`); err != nil {
 		t.Fatal(err)
 	}
 
-	msg, isErr := updateReport(t, s, f.NodeID, `,"poe_level":3,"evidence_quotes":["x"],"affected_urls":["https://app.example.test/v2/orders/7"]`)
+	msg, isErr := updateReportText(t, s, f.NodeID, "# changed report", `,"poe_level":3,"evidence_quotes":["x"],"affected_urls":["https://app.example.test/v2/orders/7"]`)
 	if !isErr || !strings.Contains(msg, "forced affected_urls node sync failure") {
 		t.Fatalf("forced node sync failure: isErr=%v msg=%q", isErr, msg)
 	}
 	afterStatus, afterPOE, afterNote, afterReport := storedVerification(t, s, f.FindingID)
-	if afterReport != beforeReport || afterStatus != beforeStatus || afterPOE != beforePOE || afterNote != beforeNote {
+	if afterReport != beforeReport || afterReport == "# changed report" || afterStatus != beforeStatus || afterPOE != beforePOE || afterNote != beforeNote {
 		t.Fatalf("failed affected_urls write changed finding: before=(%s,%d,%q,%q) after=(%s,%d,%q,%q)", beforeStatus, beforePOE, beforeNote, beforeReport, afterStatus, afterPOE, afterNote, afterReport)
 	}
 	got, err := s.m.pg.GetFinding(f.FindingID)

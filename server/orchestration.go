@@ -521,7 +521,9 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				EvidenceQuotes  []string        `json:"evidence_quotes"`
 				AffectedURLs    *[]string       `json:"affected_urls"`
 			}
-			_ = json.Unmarshal(in, &a)
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid arguments: " + err.Error()), nil
+			}
 			var affectedURLs []string
 			if a.AffectedURLs != nil {
 				var uerr error
