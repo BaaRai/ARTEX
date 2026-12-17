@@ -1327,6 +1327,39 @@ func TestUpstreamSocks5TruncatedRefusalIsFraming(t *testing.T) {
 	}
 }
 
+// TestUpstreamSocks5NoAuthSelectionRejected: we offered ONLY 0x00 (no
+// credentials); a server selecting 0x02 expects an auth frame we never
+// send. The dial must fail on the method mismatch instead of stalling
+// into the handshake deadline.
+func TestUpstreamSocks5NoAuthSelectionRejected(t *testing.T) {
+	ln, addr := mustListener(t)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		h := make([]byte, 3)
+		if _, err := io.ReadFull(br, h); err != nil {
+			return
+		}
+		_, _ = c.Write([]byte{0x05, 0x02}) // demands auth we never offered
+		_, _ = io.Copy(io.Discard, br)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	p := newPolicyWithUpstream(t, "socks5://"+addr, nil)
+	start := time.Now()
+	_, _, err := p.DialPinned(ctx, "api.example", 8080, "http")
+	if err == nil || !strings.Contains(err.Error(), "unexpected auth method") {
+		t.Fatalf("want the method-mismatch failure, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("method mismatch took %v: the dial must fail on the greeting, not the deadline", elapsed)
+	}
+}
+
 // --- tunnel conn semantics ----------------------------------------------------
 
 // plainConn strips the CloseWrite capability from a conn (net.Pipe gained its

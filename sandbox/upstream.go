@@ -453,11 +453,14 @@ func dialUpstreamSOCKS5(ctx context.Context, c net.Conn, u *url.URL, host string
 		// error. Only the fixed code enters the summary, never peer text.
 		return nil, &UpstreamRefused{Summary: "socks5 upstream rejected all offered auth methods (0xFF)"}
 	}
-	if wantAuth && resp[1] != 0x02 {
-		// We offered ONLY username/password auth; anything but 0x02 back is a
-		// noncompliant or credential-less selection. Never proceed uncredentialed.
+	if resp[1] != method {
+		// We offered exactly one method (0x02 with credentials, 0x00
+		// without); anything else back is noncompliant. With
+		// credentials, never proceed uncredentialed; without them, never
+		// proceed while the server still waits for an auth frame we will
+		// not send.
 		closeErr(c)
-		return nil, fmt.Errorf("socks5 upstream selected unexpected auth method 0x%02x (wanted 0x02)", resp[1])
+		return nil, fmt.Errorf("socks5 upstream selected unexpected auth method 0x%02x (offered 0x%02x)", resp[1], method)
 	}
 	if wantAuth && resp[1] == 0x02 {
 		user := u.User.Username()
