@@ -317,7 +317,16 @@ use_desktop_overlay_on_windows(){
     MINGW*|MSYS*|CYGWIN*) ;;
     *) return 0 ;;
   esac
-  grep -q '^COMPOSE_FILE=' .env 2>/dev/null || set_env COMPOSE_FILE 'docker-compose.yml;docker-compose.desktop.yml'
+  if ! grep -q '^COMPOSE_FILE=' .env 2>/dev/null; then
+    # A host key means a bind-mount deployment already ran here; the overlay's empty
+    # volumes would leave it without its secret key and data.
+    if [ -n "$(ls -A keys 2>/dev/null)" ]; then
+      warn "existing ./keys found: not switching to docker-compose.desktop.yml; seed its volumes first (README, \"Docker Desktop on Windows and macOS\"), then set COMPOSE_FILE in .env"
+      return 0
+    fi
+    # Quoted: backup.sh and reset-password.sh source .env, where a bare ';' ends the command.
+    set_env COMPOSE_FILE "'docker-compose.yml;docker-compose.desktop.yml'"
+  fi
   ok "Docker Desktop on Windows: using $(grep '^COMPOSE_FILE=' .env | cut -d= -f2-)"
 }
 
