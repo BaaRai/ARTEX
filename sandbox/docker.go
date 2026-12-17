@@ -75,6 +75,14 @@ type DockerConfig struct {
 	// task broker refuse every other device serial. Empty refuses all ADB
 	// protocol traffic on the configured endpoints.
 	ADBSerial string
+	// PEPImage (PR3), when set (e.g. rhodawk-pep:local), opts every task into
+	// per-task PEP provisioning: the runner stages the task's sealed scope
+	// manifest, provisions artex-pep-<task> dual-homed on the task network and
+	// egress-net, waits for its 3-plane healthcheck, and chains the task's
+	// egress proxy through it (ARTEX_UPSTREAM_PROXY + the PEP's public CA).
+	// Empty keeps the pre-PR3 behavior byte-for-byte: no PEP container, no
+	// manifest staging, no upstream env. The Kubernetes backend ignores it.
+	PEPImage string
 	// WorkerKVM hands /dev/kvm to the task worker so an Android emulator runs
 	// with hardware acceleration instead of TCG. Off by default: the device
 	// lets the agent create virtual machines, which widens the sandbox.
@@ -102,12 +110,17 @@ const captureCAFile = "ca.pem"
 var captureEnvNames = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"}
 
 type taskContainers struct {
-	mcps            map[string]*mcpContainer // protected by cleanupMu
-	mcpEpoch        uint64                   // protected by mu; invalidates calls arriving before pause/delete
-	taskID          string
-	workerID        string
-	proxyID         string
-	proxyAddr       string
+	mcps      map[string]*mcpContainer // protected by cleanupMu
+	mcpEpoch  uint64                   // protected by mu; invalidates calls arriving before pause/delete
+	taskID    string
+	workerID  string
+	proxyID   string
+	proxyAddr string
+	// pepID/pepAddr are the per-task PEP container (PR3) and its address on
+	// the task network. Empty in non-PEP mode. Protected by cleanupMu like
+	// the other lifecycle fields.
+	pepID           string
+	pepAddr         string
 	netName         string
 	scopeHash       string
 	proxyExtraHosts string
@@ -326,7 +339,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 		return 0, err
 	}
-	var proxies []string
+	var proxies, peps []string
 	b.mu.Lock()
 	for _, c := range list {
 		if c.Labels[LabelManagedBy] != ManagedByRunner {
@@ -352,6 +365,12 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 			// the task's next command. It stays tracked in case removal fails.
 			tc.proxyID = c.ID
 			proxies = append(proxies, c.ID)
+		case ComponentPEP:
+			// Same reasoning as the proxy: the runner cannot vouch for the
+			// manifest a recovered PEP enforces, so it is removed and
+			// re-provisioned from the staged manifest at the next command.
+			tc.pepID = c.ID
+			peps = append(peps, c.ID)
 		case componentMCP:
 			name := c.Labels[labelMCPName]
 			if mcpNameRE.MatchString(name) {
@@ -365,6 +384,11 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	n := len(b.tasks)
 	b.mu.Unlock()
 	for _, id := range proxies {
+		if err := b.removeContainer(ctx, id); err != nil {
+			log.Printf("[runner] recover: %v", err)
+		}
+	}
+	for _, id := range peps {
 		if err := b.removeContainer(ctx, id); err != nil {
 			log.Printf("[runner] recover: %v", err)
 		}
@@ -1139,6 +1163,252 @@ func (b *DockerBackend) writeCaptureCA(taskID, pem string) error {
 	return os.Rename(tmp.Name(), path)
 }
 
+// ── Per-task PEP provisioning (PR3) ─────────────────────────────────────────
+
+// pepDirName is the runner-only directory, under the audit root, holding each
+// task's staged PEP state: the sealed scope manifest, the PEP's private CA
+// dir (0700, owned by the PEP uid), the exported public CA dir (0755) and the
+// PEP's own audit ledger dir (0700). Like _resolver and _capture-ca it cannot
+// collide with a task id, which starts with a letter or digit. The egress
+// proxy mounts ONLY ca-pub (read-only); the private key and the PEP audit
+// ledger are never mounted into the worker or the egress proxy.
+const (
+	pepDirName        = "_pep"
+	pepFingerprintTag = "scope.fingerprint"
+	pepManifestSource = "platform-per-task-pep"
+)
+
+func (b *DockerBackend) localPEPDir(taskID string) string {
+	return filepath.Join(b.cfg.AuditRoot, pepDirName, taskID)
+}
+
+func (b *DockerBackend) hostPEPDir(ctx context.Context, taskID string) string {
+	return filepath.Join(b.resolveHostAuditRoot(ctx), pepDirName, taskID)
+}
+
+// stageTaskPEPManifest compiles the task's scope into a sealed
+// CompiledScopeManifest (schema 1.0, canonical SHA-256 self-hash — see
+// pep_manifest.go) and stages it at <audit-root>/_pep/<task>/compiled_scope.json
+// with mode 0644 so the PEP container (uid 10003) can read it read-only.
+//
+// Reuse: while the scope fingerprint is unchanged, the staged manifest and its
+// generated_at are reused, so manifest_sha256 stays stable and the fingerprint
+// comparison in ensureTaskStateCapture does not recreate pep + proxy on every
+// exec. Generation or verification failure returns an error: callers refuse to
+// start the worker (fail closed).
+func (b *DockerBackend) stageTaskPEPManifest(taskID string, scopeDomains, scopeCIDRs []string, deny []DenyRule) (string, error) {
+	dir := b.localPEPDir(taskID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("create pep staging dir %s: %w", dir, err)
+	}
+	manifestPath := filepath.Join(dir, PEPManifestFile)
+	fpPath := filepath.Join(dir, pepFingerprintTag)
+	// scopeFingerprint is length-prefixed and canonical; the manifest tag
+	// version-appends so a future format change regenerates, never reuses.
+	fp := scopeFingerprint(scopeDomains, scopeCIDRs, deny) + "|manifest=v1"
+	if cur, rerr := os.ReadFile(fpPath); rerr == nil && string(cur) == fp {
+		if sha, verr := VerifyManifestFile(manifestPath); verr == nil {
+			return sha, nil
+		}
+		// Missing or tampered staging: fall through and regenerate.
+	}
+	m, err := BuildCompiledScopeManifest(ScopeManifestInput{
+		Handle:       taskID,
+		Sources:      []string{pepManifestSource},
+		ScopeDomains: scopeDomains,
+		DenyRules:    deny,
+	})
+	if err != nil {
+		return "", fmt.Errorf("build pep manifest: %w", err)
+	}
+	if err := WriteManifestFile(manifestPath, m); err != nil {
+		return "", fmt.Errorf("stage pep manifest %s: %w", manifestPath, err)
+	}
+	sha, err := VerifyManifestFile(manifestPath)
+	if err != nil {
+		return "", fmt.Errorf("verify staged pep manifest (fail closed): %w", err)
+	}
+	if sha != m.ManifestSHA256 {
+		return "", fmt.Errorf("staged pep manifest hash %s does not match the built hash %s", sha[:16], m.ManifestSHA256[:16])
+	}
+	if err := os.WriteFile(fpPath, []byte(fp), 0o644); err != nil {
+		return "", fmt.Errorf("record pep manifest fingerprint: %w", err)
+	}
+	return sha, nil
+}
+
+// ensureTaskPEP provisions artex-pep-<task> and waits for its strict 3-plane
+// healthcheck. Caller holds tc.cleanupMu and has already staged the manifest.
+//
+// The container is dual-homed: NetworkMode is the task network (created with
+// it, so the worker and the egress proxy reach its planes by task-network IP)
+// and egress-net is connected next, where the PEP dials scoped targets. The
+// image's file capability covers the :53 bind — no CapDrop, no
+// no-new-privileges here (either would strip cap_net_bind_service and Plane 2
+// would never come up); the container runs as the non-root 10003:10003 image
+// user with restart "no", exactly like the compose service.
+//
+// Fail closed: every failure removes the container and returns an error, and
+// the caller refuses to create the egress proxy or the worker.
+func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, netName string) (string, error) {
+	taskID := tc.taskID
+	pepName := PEPName(taskID)
+	// The old PEP goes first: it must not outlive a failed replacement, and
+	// the name must be free for the recreate (createContainer reclaims only
+	// runner-owned holders; removing up front keeps that path quiet).
+	if err := b.removeContainer(ctx, pepName); err != nil {
+		log.Printf("[runner] remove stale pep %s before create: %v", pepName, err)
+	}
+	tc.pepID, tc.pepAddr = "", ""
+
+	// Host-side state dirs. The PEP user (10003:10003) owns them; the chown
+	// is best-effort exactly like the workspace/audit chowns above — the
+	// compose runner holds the CHOWN capability, and a root-less runner that
+	// cannot chown fails loudly later anyway: the entrypoint's write probe
+	// refuses to start and the 3-plane healthcheck never passes (fail closed
+	// in waitPEPHealthy, never with a half-owned PEP).
+	pepHost := b.hostPEPDir(ctx, taskID)
+	for _, d := range []struct {
+		name string
+		mode os.FileMode
+	}{
+		{"ca-priv", 0o700},
+		{"ca-pub", 0o755},
+		{"audit", 0o700},
+	} {
+		dir := filepath.Join(pepHost, d.name)
+		if err := os.MkdirAll(dir, d.mode); err != nil {
+			return "", fmt.Errorf("create pep dir %s: %w", dir, err)
+		}
+		if err := os.Chmod(dir, d.mode); err != nil {
+			return "", fmt.Errorf("chmod pep dir %s: %w", dir, err)
+		}
+		_ = os.Chown(dir, PEPUID, PEPGID)
+	}
+
+	spec := map[string]any{
+		"Image": b.cfg.PEPImage,
+		"User":  fmt.Sprintf("%d:%d", PEPUID, PEPGID),
+		"Env": []string{
+			"RHODAWK_SCOPE_MANIFEST=/etc/rhodawk/compiled_scope.json",
+			"RHODAWK_PROXY_AUDIT_LOG=" + PEPAuditDir + "/audit_chain.jsonl",
+			"RHODAWK_PROXY_CA_DIR=" + PEPCAKeyDir,
+			"RHODAWK_PROXY_CA_PUB_DIR=" + PEPCAPubDir,
+		},
+		"Labels": map[string]string{
+			LabelTask:      taskID,
+			LabelComponent: ComponentPEP,
+			LabelManagedBy: ManagedByRunner,
+		},
+		"HostConfig": map[string]any{
+			// restart "no": a dead PEP must be re-provisioned from the staged
+			// manifest by the runner, never silently resurrected with a stale
+			// address baked into the egress proxy's ARTEX_UPSTREAM_PROXY.
+			"RestartPolicy": map[string]any{"Name": "no"},
+			"NetworkMode":   netName,
+			"Binds": []string{
+				filepath.Join(pepHost, PEPManifestFile) + ":/etc/rhodawk/compiled_scope.json:ro",
+				filepath.Join(pepHost, "ca-priv") + ":" + PEPCAKeyDir + ":rw",
+				filepath.Join(pepHost, "ca-pub") + ":" + PEPCAPubDir + ":rw",
+				filepath.Join(pepHost, "audit") + ":" + PEPAuditDir + ":rw",
+			},
+		},
+		// The exact 3-plane healthcheck of the compose services (planes accept
+		// TCP, public CA exported as PEM, ledger flushed its BOOT entry).
+		"Healthcheck": map[string]any{
+			"Test":        []string{"CMD-SHELL", "python3 -c \"import socket; [socket.create_connection(('127.0.0.1', p), 3).close() for p in (8080, 53, 1080)]\" && grep -q 'BEGIN CERTIFICATE' /etc/rhodawk/ca-pub/mitmproxy-ca-cert.pem && [ -s /var/log/rhodawk-proxy/audit_chain.jsonl ]"},
+			"Interval":    int64(5 * time.Second),
+			"Timeout":     int64(5 * time.Second),
+			"Retries":     12,
+			"StartPeriod": int64(15 * time.Second),
+		},
+	}
+	pid, err := b.createContainer(ctx, pepName, spec)
+	if err != nil {
+		return "", fmt.Errorf("create pep %s: %w", pepName, err)
+	}
+	if err := b.connectNetwork(ctx, b.cfg.EgressNet, pid); err != nil {
+		b.removeContainer(ctx, pid)
+		return "", fmt.Errorf("connect pep %s to %s: %w", pepName, b.cfg.EgressNet, err)
+	}
+	if err := b.startContainer(ctx, pid); err != nil {
+		b.removeContainer(ctx, pid)
+		return "", err
+	}
+	tc.pepID = pid
+	if err := b.waitPEPHealthy(ctx, pepName); err != nil {
+		b.removeContainer(ctx, pid)
+		tc.pepID = ""
+		return "", err
+	}
+	addr := b.containerAddr(ctx, pid, netName)
+	if addr == "" {
+		b.removeContainer(ctx, pid)
+		tc.pepID = ""
+		return "", fmt.Errorf("pep %s has no address on %s (fail closed)", pepName, netName)
+	}
+	tc.pepAddr = addr
+	return addr, nil
+}
+
+// waitPEPHealthy polls the 3-plane healthcheck until healthy, failing closed
+// on an exited container (the supervisor verifies the sealed manifest BEFORE
+// binding any socket and exits 3 on a missing/tampered one) or on timeout.
+func (b *DockerBackend) waitPEPHealthy(ctx context.Context, pepName string) error {
+	ctx, cancel := context.WithTimeout(ctx, PEPTLSHealthTimeout)
+	defer cancel()
+	path := "/containers/" + url.PathEscape(pepName) + "/json"
+	for ctx.Err() == nil {
+		resp, err := b.dockerDo(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return fmt.Errorf("inspect pep %s health: %w", pepName, err)
+		}
+		var info struct {
+			State struct {
+				Status string `json:"Status"`
+				Health struct {
+					Status string `json:"Status"`
+				} `json:"Health"`
+			} `json:"State"`
+		}
+		decErr := json.NewDecoder(resp.Body).Decode(&info)
+		resp.Body.Close()
+		if decErr != nil {
+			return fmt.Errorf("decode pep %s health: %w", pepName, decErr)
+		}
+		if info.State.Health.Status == "healthy" {
+			return nil
+		}
+		if info.State.Status == "exited" || info.State.Status == "dead" {
+			return fmt.Errorf("pep %s exited before its 3-plane healthcheck passed (fail closed: an unreadable or tampered manifest exits 3); inspect its logs", pepName)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return fmt.Errorf("pep %s not healthy after %s (fail closed)", pepName, PEPTLSHealthTimeout)
+}
+
+// pepAlive reports whether the tracked PEP is running and still on the
+// address the egress proxy's ARTEX_UPSTREAM_PROXY was built with. Caller
+// holds tc.cleanupMu.
+func (b *DockerBackend) pepAlive(ctx context.Context, tc *taskContainers, netName string) bool {
+	if tc.pepID == "" {
+		return false
+	}
+	if _, err := b.startContainerStatus(ctx, tc.pepID); err != nil {
+		b.removeContainer(ctx, tc.pepID)
+		tc.pepID, tc.pepAddr = "", ""
+		return false
+	}
+	addr := b.containerAddr(ctx, tc.pepID, netName)
+	if addr == "" || addr != tc.pepAddr {
+		return false
+	}
+	return true
+}
+
 // captureExecEnv is req.Env for the exec: with capture on, the panel's CA
 // variables (paths on the panel, not in the worker) are replaced by the
 // worker's capture CA when the proxy is chained, and dropped when it is not.
@@ -1302,6 +1572,22 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
 	}
+	// PR3: in PEP mode the task's sealed scope manifest is staged (0644)
+	// before anything else, and a generation or verification failure is fatal
+	// for the whole exec — the worker must never start without the PEP
+	// enforcing exactly this scope. manifest_sha256 and the PEP image join
+	// the fingerprint, so a scope update atomically recreates
+	// artex-pep-<task> and artex-egress-<task> together. An unchanged scope
+	// reuses the staged manifest, keeping its generated_at — and therefore
+	// its hash — stable across execs, so identical scope never recreates.
+	pepEnabled := b.cfg.PEPImage != ""
+	if pepEnabled {
+		manifestSHA, err := b.stageTaskPEPManifest(taskID, scopeDomains, scopeCIDRs, denyRules)
+		if err != nil {
+			return nil, fmt.Errorf("stage per-task PEP manifest (fail closed, refusing to start the worker): %w", err)
+		}
+		sh += "|pep=" + b.cfg.PEPImage + "|manifest=" + manifestSHA
+	}
 	// A worker without the capture CA mount (created before the runner had a
 	// capture upstream) cannot trust the recording CA: replace it.
 	if tc.capture && tc.workerID != "" && !tc.workerCapture {
@@ -1327,6 +1613,12 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			b.removeContainer(ctx, tc.proxyID)
 			tc.proxyID, tc.proxyAddr = "", ""
 			tc.proxyExtraHosts = ""
+		}
+		// PR3: a PEP that died (restart: "no" stays dead) or moved on the
+		// task network invalidates the proxy's baked-in
+		// ARTEX_UPSTREAM_PROXY=<pep-ip>:8080 — recreate pep + proxy together.
+		if proxyOK && pepEnabled && !b.pepAlive(ctx, tc, netName) {
+			proxyOK = false
 		}
 		if proxyOK {
 			if err := b.ensureWorkerStarted(ctx, tc); err != nil {
@@ -1404,6 +1696,20 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				EnvCaptureToken+"="+tc.captureToken,
 				fmt.Sprintf("ARTEX_CAPTURE_DIRECT_PORT=%d", DefaultCaptureDirectPort))
 		}
+		// PR3: the per-task PEP comes up FIRST (healthy, 3-plane check), so
+		// the egress proxy is created with a working upstream from its first
+		// request — there is never a window where :3129 dials the internet.
+		var pepAddr string
+		if pepEnabled {
+			var err error
+			if pepAddr, err = b.ensureTaskPEP(ctx, tc, netName); err != nil {
+				return nil, err
+			}
+			proxyEnv = append(proxyEnv,
+				EnvUpstreamProxy+"=http://"+net.JoinHostPort(pepAddr, strconv.Itoa(DefaultPEPHTTPPort)),
+				EnvUpstreamCAFile+"="+PEPCAPubDir+"/"+PEPCAPubCert,
+			)
+		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
@@ -1425,6 +1731,15 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			},
 		}
 		b.applyTaskExtraHosts(proxySpec["HostConfig"].(map[string]any))
+		// PR3: the PEP's PUBLIC CA dir is mounted read-only into the egress proxy
+		// (ARTEX_UPSTREAM_CA_FILE points inside it). The PEP's private CA dir and
+		// audit ledger are never mounted into the proxy, and nothing PEP-side is
+		// ever mounted into the worker.
+		if pepEnabled {
+			hc := proxySpec["HostConfig"].(map[string]any)
+			hc["Binds"] = append(hc["Binds"].([]string),
+				filepath.Join(b.hostPEPDir(ctx, taskID), "ca-pub")+":"+PEPCAPubDir+":ro")
+		}
 		// Omit "Dns" when unset so the serialized spec stays byte-identical
 		// to the pre-feature form for ARTEX_TASK_DNS-less deployments.
 		if len(b.cfg.TaskDNS) > 0 {
@@ -2004,6 +2319,14 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 	} else {
 		tc.proxyID = ""
 	}
+	// PR3: the per-task PEP is torn down alongside the egress proxy — after
+	// the worker and the proxy are gone nothing reaches it, and its planes
+	// must never outlive the task they enforce.
+	if err := b.removeContainer(cctx, tc.pepID); err != nil {
+		errs = append(errs, err)
+	} else {
+		tc.pepID = ""
+	}
 	if err := b.removeNetwork(cctx, tc.netName); err != nil {
 		errs = append(errs, err)
 	} else {
@@ -2015,6 +2338,10 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 
 	// The capture CA is a public certificate; nothing else lives there.
 	_ = os.RemoveAll(b.localCaptureDir(taskID))
+	// The PEP's private CA key is task-scoped and useless after teardown.
+	// The staged manifest and the PEP audit ledger are kept for the evidence
+	// trail, exactly like the task's egress audit directory.
+	_ = os.RemoveAll(filepath.Join(b.localPEPDir(taskID), "ca-priv"))
 
 	b.mu.Lock()
 	if b.tasks[taskID] == tc {
