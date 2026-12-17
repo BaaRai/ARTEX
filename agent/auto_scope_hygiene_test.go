@@ -121,8 +121,9 @@ func TestAutoScopeReasonNamesAssetAndIntent(t *testing.T) {
 	}
 }
 
-// TestAutoScopeRowRecordsItsOrigin: an auto scope row comes from a registration,
-// not from a tool run, so its reason is the only trace of what produced it
+// TestAutoScopeRowRecordsItsOrigin: an auto scope row is written by a
+// registration or an intent target, and its source names neither the asset nor
+// the intent, so its reason is the row's only record of what produced it
 // (#1583). A worker registers an endpoint on a host nobody declared, and the
 // host's auto row names that endpoint and the worker's intent. A planner
 // registration and an intent target name theirs, and a row that already exists

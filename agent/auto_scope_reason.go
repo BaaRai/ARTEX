@@ -2,14 +2,15 @@ package agent
 
 import "fmt"
 
-// An auto task_scope row is derived, not discovered. insert_assets writes one for
-// an asset the agent registers, and a worker launch writes one for each asset its
-// intent targets. The row comes from that registration or that intent, not from a
-// tool run or from captured traffic, so source='auto' alone cannot tell an operator
-// where a pending row came from. The reasons below name the asset and the worker
-// intent behind the row (#1583). They are built only from the asset type, which
-// insert_assets validates and the asset store returns, and from ids, never from
-// model or target text.
+// An auto task_scope row is derived from an asset. insert_assets writes one for
+// an asset it registers, whether the model passed the asset or an ingest tool
+// such as ingest_scan_output parsed it from scanner output, and a worker launch
+// writes one for an asset its intent targets. source='auto' marks these write
+// paths and says nothing about how the asset was found, so it alone cannot tell
+// an operator where a pending row came from. The reasons below name the asset
+// and the worker intent behind the row (#1583). They are built only from the
+// asset type, which insert_assets validates and the asset store returns, and
+// from ids, never from model or target text.
 
 // insertAssetsScopeReason is the reason stored on the auto scope row of one
 // insert_assets item. intentID is the calling worker's intent; 0 means a caller

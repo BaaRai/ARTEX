@@ -170,10 +170,10 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 }
 
 // AddAutoScopeWithReason is AddAutoScope with the row's origin stored as its reason.
-// source='auto' says only that the row was derived from an asset the agent registered
-// or an intent targets, not that a tool run or captured traffic found the host, so the
-// reason is the row's only record of what produced it (#1583). A row that already
-// exists keeps the reason of its first writer.
+// source='auto' says only that the row was derived from an asset registered through
+// insert_assets or targeted by an intent. It does not say how that asset was found,
+// so the reason is the row's only record of what produced it (#1583). A row that
+// already exists is not given this reason.
 func (s *AssetStore) AddAutoScopeWithReason(taskID int64, assetType, domain, rawURL, ip, reason string) error {
 	if taskID <= 0 {
 		return nil

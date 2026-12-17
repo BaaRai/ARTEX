@@ -631,8 +631,9 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 
 // writeIntentAutoScope records the intent's target assets as auto scope when
 // coverage is on. coverageEnabled is fail-open: a failed flag read is true, so
-// an outage still writes, including when the stored flag is off. Each row's
-// reason names the target asset and intentID, the intent that targets it.
+// an outage still writes, including when the stored flag is off. A row this
+// inserts carries a reason that names the target asset and intentID, the intent
+// that targets it.
 func writeIntentAutoScope(as *db.AssetStore, taskID, intentID int64, assets []*db.Asset, coverageEnabled bool) {
 	if as == nil || !coverageEnabled {
 		return
