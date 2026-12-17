@@ -114,36 +114,44 @@ func (s *ExplorationStore) RecordPlanningRetry(ctx context.Context, snapshot Pla
 	return err
 }
 
-// RecordPlanningWait validates and records a waiting round at now.
-// When the cited prerequisites include a future scheduled intent (open with
-// not_before > now), the wait wakes at the validated deadline without tripping
-// the static-wait breaker. When all cited prerequisites are static blockers
-// (paused/blocked intents or confirmed blocked facts), consecutive waits on
-// unchanged input back off (10 min, 30 min, 60 min) and then move to
-// needs_attention so a statically blocked task cannot spin the planner forever.
-func (s *ExplorationStore) RecordPlanningWait(ctx context.Context, snapshot PlanningSnapshot, ids []int64, reason string, now time.Time) error {
-	next, hasScheduled, err := s.validatePlanningWait(ctx, ids, reason, now)
-	if err != nil {
-		return err
-	}
-	if hasScheduled {
-		return s.SavePlanningProgress(ctx, snapshot, "waiting", reason, &next)
-	}
-	var count int
-	err = s.db.QueryRowContext(ctx, `INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures,next_check_at)
-        VALUES($1,'waiting',$2,$3,1,NULL)
-        ON CONFLICT(exploration_id) DO UPDATE SET state='waiting',reason=EXCLUDED.reason,fingerprint=EXCLUDED.fingerprint,
-        failures=CASE WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state IN ('waiting','stalled','needs_attention','retrying') THEN planner_progress.failures+1 ELSE 1 END,
-        next_check_at=NULL,updated_at=now()
-        RETURNING failures`, s.expID, reason, snapshot.Fingerprint).Scan(&count)
-	if err != nil {
-		return err
-	}
-	if delay, ok := PlanningWaitDelay(count); ok {
-		_, err = s.db.ExecContext(ctx, `UPDATE planner_progress SET next_check_at=$2 WHERE exploration_id=$1`, s.expID, now.Add(delay))
-		return err
-	}
-	_, err = s.db.ExecContext(ctx, `UPDATE planner_progress SET state='needs_attention',next_check_at=NULL WHERE exploration_id=$1`, s.expID)
+// SaveStaticPlanningWait atomically records a static-blocker waiting round
+// (no future not_before scheduled intent) at now. Consecutive static waits on
+// unchanged input back off across planningWaitBackoff (10 min, 30 min, 60 min)
+// and then transition to needs_attention with next_check_at = NULL.
+// Because the counter only increments while state='waiting' on the same
+// fingerprint, prior provider/storage retries do not consume static-wait budget.
+func (s *ExplorationStore) SaveStaticPlanningWait(ctx context.Context, snapshot PlanningSnapshot, reason string, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO planner_progress(exploration_id,state,reason,fingerprint,failures,next_check_at)
+        VALUES($1,'waiting',$2,$3,1,$4)
+        ON CONFLICT(exploration_id) DO UPDATE SET
+            reason=EXCLUDED.reason,
+            fingerprint=EXCLUDED.fingerprint,
+            failures=CASE
+                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='waiting'
+                THEN planner_progress.failures+1
+                ELSE 1
+            END,
+            state=CASE
+                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='waiting' AND planner_progress.failures>=$7
+                THEN 'needs_attention'
+                ELSE 'waiting'
+            END,
+            next_check_at=CASE
+                WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='waiting' THEN
+                    CASE planner_progress.failures
+                        WHEN 1 THEN $5
+                        WHEN 2 THEN $6
+                        ELSE NULL
+                    END
+                ELSE $4
+            END,
+            updated_at=now()`,
+		s.expID, reason, snapshot.Fingerprint,
+		now.Add(planningWaitBackoff[0]),
+		now.Add(planningWaitBackoff[1]),
+		now.Add(planningWaitBackoff[2]),
+		MaxPlanningFailures,
+	)
 	return err
 }
 
@@ -157,7 +165,7 @@ func (s *ExplorationStore) upsertPlanningProgress(ctx context.Context, snapshot 
         VALUES($1,$2,$3,$4,CASE WHEN $2 IN ('stalled','needs_attention','retrying') THEN 1 ELSE 0 END,$5)
         ON CONFLICT(exploration_id) DO UPDATE SET state=EXCLUDED.state,reason=EXCLUDED.reason,fingerprint=EXCLUDED.fingerprint,
         failures=CASE WHEN EXCLUDED.state IN ('stalled','needs_attention','retrying') THEN
-           CASE WHEN planner_progress.fingerprint=EXCLUDED.fingerprint THEN planner_progress.failures+1 ELSE 1 END ELSE 0 END,
+           CASE WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state IN ('stalled','needs_attention','retrying') THEN planner_progress.failures+1 ELSE 1 END ELSE 0 END,
         next_check_at=EXCLUDED.next_check_at,updated_at=now()
         RETURNING failures`, s.expID, state, reason, snapshot.Fingerprint, next).Scan(&failures)
 	return failures, err
@@ -282,11 +290,14 @@ func factContainsDisallowedWaitMarker(fields ...string) bool {
 // This checks the existence of the blocker; its relevance is still a planning
 // judgment, so waiting is periodically reconsidered even without graph changes.
 func (s *ExplorationStore) ValidatePlanningWait(ctx context.Context, ids []int64, reason string, now time.Time) (time.Time, error) {
-	next, _, err := s.validatePlanningWait(ctx, ids, reason, now)
+	next, _, err := s.ValidatePlanningWaitKind(ctx, ids, reason, now)
 	return next, err
 }
 
-func (s *ExplorationStore) validatePlanningWait(ctx context.Context, ids []int64, reason string, now time.Time) (time.Time, bool, error) {
+// ValidatePlanningWaitKind validates a wait declaration and additionally reports
+// whether at least one cited prerequisite is a future scheduled intent
+// (kind='intent', state='open', not_before > now).
+func (s *ExplorationStore) ValidatePlanningWaitKind(ctx context.Context, ids []int64, reason string, now time.Time) (time.Time, bool, error) {
 	if strings.TrimSpace(reason) == "" || len(ids) == 0 || len(ids) > 32 {
 		return time.Time{}, false, fmt.Errorf("waiting needs a reason and 1..32 prerequisite node IDs")
 	}

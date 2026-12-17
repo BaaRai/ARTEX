@@ -115,8 +115,19 @@ func TestPlanningStaticWaitBackoffThenNeedsAttention(t *testing.T) {
 		return ok
 	}
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	// Prior provider/storage retries on the same input must not consume the
+	// static-wait backoff budget when a valid static wait follows.
+	for range MaxPlanningFailures {
+		if err := s.RecordPlanningRetry(ctx, snap, "transient provider outage", now); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for i, wait := range []time.Duration{10 * time.Minute, 30 * time.Minute, 60 * time.Minute} {
-		if err := s.RecordPlanningWait(ctx, snap, []int64{pausedID}, "waiting on paused intent", now); err != nil {
+		_, hasScheduled, err := s.ValidatePlanningWaitKind(ctx, []int64{pausedID}, "waiting on paused intent", now)
+		if err != nil || hasScheduled {
+			t.Fatalf("static wait %d validation: hasScheduled=%v err=%v", i+1, hasScheduled, err)
+		}
+		if err := s.SaveStaticPlanningWait(ctx, snap, "waiting on paused intent", now); err != nil {
 			t.Fatal(err)
 		}
 		p, err := s.PlanningProgress(ctx)
@@ -134,7 +145,7 @@ func TestPlanningStaticWaitBackoffThenNeedsAttention(t *testing.T) {
 		}
 		now = now.Add(wait)
 	}
-	if err := s.RecordPlanningWait(ctx, snap, []int64{pausedID}, "waiting on paused intent", now); err != nil {
+	if err := s.SaveStaticPlanningWait(ctx, snap, "waiting on paused intent", now); err != nil {
 		t.Fatal(err)
 	}
 	if p, err := s.PlanningProgress(ctx); err != nil || p.State != "needs_attention" || p.Failures != MaxPlanningFailures+1 || p.NextCheck != nil {
@@ -154,7 +165,11 @@ func TestPlanningStaticWaitBackoffThenNeedsAttention(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range MaxPlanningFailures + 2 {
-		if err := s.RecordPlanningWait(ctx, snap2, []int64{futureID}, "waiting for scheduled retry", now); err != nil {
+		next, hasScheduled, err := s.ValidatePlanningWaitKind(ctx, []int64{futureID}, "waiting for scheduled retry", now)
+		if err != nil || !hasScheduled {
+			t.Fatalf("scheduled wait validation: hasScheduled=%v err=%v", hasScheduled, err)
+		}
+		if err := s.SavePlanningProgress(ctx, snap2, "waiting", "waiting for scheduled retry", &next); err != nil {
 			t.Fatal(err)
 		}
 		p, err := s.PlanningProgress(ctx)
