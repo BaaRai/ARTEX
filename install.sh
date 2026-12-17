@@ -308,6 +308,19 @@ ensure_docker_engine(){
   resolve_docker_sock
 }
 
+# use_desktop_overlay_on_windows layers docker-compose.desktop.yml, without which
+# Docker Desktop's bind mounts fail the agent isolation self-test (see README,
+# "Docker Desktop on Windows and macOS"). COMPOSE_FILE in .env keeps the overlay
+# for update.sh and manual compose commands too.
+use_desktop_overlay_on_windows(){
+  case "$DOCKER_HOST_OS" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *) return 0 ;;
+  esac
+  grep -q '^COMPOSE_FILE=' .env 2>/dev/null || set_env COMPOSE_FILE 'docker-compose.yml;docker-compose.desktop.yml'
+  ok "Docker Desktop on Windows: using $(grep '^COMPOSE_FILE=' .env | cut -d= -f2-)"
+}
+
 # ── 1) All-Docker ───────────────────────────────
 install_docker(){
   ensure_docker
@@ -330,6 +343,7 @@ install_docker(){
   stamp_version
   ensure_runner_token
   persist_docker_sock
+  use_desktop_overlay_on_windows
   info "building the panel and the sandbox images from this checkout..."
   "${COMPOSE_CMD[@]}" build artex artex-runner
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
