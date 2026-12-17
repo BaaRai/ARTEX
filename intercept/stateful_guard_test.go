@@ -787,6 +787,9 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 		name      string
 		command   string
 		wantHosts []string
+		// noBaseline marks a read-only command that sends no HTTP request,
+		// so completing it must not record an HTTP GET baseline.
+		noBaseline bool
 	}{
 		{
 			name:      "curl_pipe_tr_delete",
@@ -894,8 +897,46 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
-			name:      "sqlmap_direct_connection_string",
-			command:   `sqlmap -d "mysql://u:p@target.lab.local/db" --batch`,
+			// A direct database connection is read-only for lease purposes
+			// but sends no HTTP request, so it records no HTTP baseline and
+			// its database host is not collected as an HTTP host.
+			name:       "sqlmap_direct_connection_string",
+			command:    `sqlmap -d "mysql://u:p@target.lab.local/db" --batch`,
+			noBaseline: true,
+		},
+		{
+			name:      "sqlmap_http_target",
+			command:   `sqlmap -u https://target.lab.local/api --batch`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "httpie_query_item",
+			command:   `http -F https://target.lab.local/api q==test`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "httpie_header_items",
+			command:   `http https://target.lab.local/api Accept:application/json X-Token:abc=def`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "httpie_explicit_get_with_data_item",
+			command:   `http GET https://target.lab.local/api name=test`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "httpie_option_values_before_get",
+			command:   `http -F --timeout 5 --auth user:pass GET https://target.lab.local/api`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "httpie_short_option_values",
+			command:   `http -p HB -o out.html https://target.lab.local/file`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "xh_query_and_header_items",
+			command:   `xh -F https://target.lab.local/api q==test Accept:application/json`,
 			wantHosts: []string{"target.lab.local"},
 		},
 	}
@@ -917,6 +958,9 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 				t.Fatalf("%s: CheckStatefulTool blocked read-only command: %v", tc.command, err)
 			}
 			RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+			if tc.noBaseline && g.HasBaseline("task-1", "target.lab.local") {
+				t.Fatalf("%s: non-HTTP command recorded an HTTP baseline", tc.command)
+			}
 			for _, h := range tc.wantHosts {
 				if !g.HasBaseline("task-1", h) {
 					t.Fatalf("%s: expected read-only baseline recorded for %s", tc.command, h)
@@ -957,6 +1001,17 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 		{"grpcurl_dash_d", `grpcurl -d '{"a":1}' target.lab.local:443 pkg.Svc/Method`},
 		{"ffuf_dash_d", `ffuf -u https://target.lab.local/api -d 'a=FUZZ' -w words.txt`},
 		{"curlie_dash_F", `curlie -F 'file=@payload.txt' https://target.lab.local/upload`},
+		// HTTPie and xh infer POST from body items when the method is
+		// omitted, so these mutate even though -F only follows redirects.
+		{"httpie_implicit_post_data_item", `http -F https://target.lab.local/api name=test`},
+		{"httpie_implicit_post_raw_json_item", `http https://target.lab.local/api count:=3`},
+		{"httpie_implicit_post_file_item", `http -f https://target.lab.local/upload avatar@photo.jpg`},
+		{"xh_implicit_post_data_item", `xh https://target.lab.local/api name=test`},
+		{"httpie_implicit_post_after_option_value", `http --auth user:pass https://target.lab.local/api name=test`},
+		{"httpie_raw_body", `http --raw '{"a":1}' https://target.lab.local/api`},
+		// A value-taking option must not swallow the explicit method.
+		{"httpie_timeout_value_before_post", `http -F --timeout 5 POST https://target.lab.local/api`},
+		{"httpie_short_option_value_before_post", `http -a user:pass POST https://target.lab.local/api name=test`},
 	}
 	for _, tc := range mutatingCases {
 		t.Run("mutating/"+tc.name, func(t *testing.T) {
@@ -1213,5 +1268,39 @@ func TestRawHTTPStatefulGuardPlaceholderSiblingsAndAmbiguousFallback(t *testing.
 	defaultNegTimeout := json.RawMessage(`{"timeout_ms":-1,"requests":[{"method":"GET","url":"http://app.example.test/x"}]}`)
 	if err := CheckStatefulTool(ctx, "RawHTTP", defaultNegTimeout, "", ""); err != nil {
 		t.Fatalf("nonpositive default timeout_ms with requests rejected: %v", err)
+	}
+}
+
+// A successful sqlmap direct database connection is not HTTP GET evidence:
+// it must not record the baseline that a later HTTP mutation checks, while a
+// real HTTP read in the same compound command still does.
+func TestStatefulGuardSQLMapDirectDoesNotRecordBaseline(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+
+	direct, _ := json.Marshal(map[string]string{
+		"command": `sqlmap -d "mysql://u:p@target.lab.local/db" --batch`,
+	})
+	if err := CheckStatefulTool(ctx, "Bash", direct, "", ""); err != nil {
+		t.Fatalf("sqlmap direct connection refused: %v", err)
+	}
+	RecordStatefulReadOnly(ctx, "Bash", direct, "", "")
+	if g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("sqlmap direct connection recorded an HTTP baseline")
+	}
+
+	post, _ := json.Marshal(map[string]string{
+		"command": `curl -X POST https://target.lab.local/api`,
+	})
+	if err := CheckStatefulTool(ctx, "Bash", post, "", ""); err == nil {
+		t.Fatal("HTTP mutation after sqlmap direct connection must still require a GET baseline")
+	}
+
+	compound, _ := json.Marshal(map[string]string{
+		"command": `sqlmap -d "mysql://u:p@target.lab.local/db" --batch && curl -s https://target.lab.local/`,
+	})
+	RecordStatefulReadOnly(ctx, "Bash", compound, "", "")
+	if !g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("HTTP read alongside sqlmap direct connection did not record a baseline")
 	}
 }

@@ -659,8 +659,12 @@ var (
 	// -T is a timeout, so this stays scoped to a curl invocation.
 	curlAttachedBodyRe   = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s-[dFT]`)
 	mutatingScriptCallRe = regexp.MustCompile(`(?i)(?:\.(?:post|put|patch|delete)\s*\(|http\.Post|method\s*[=:]\s*["'](?:POST|PUT|PATCH|DELETE)["']|urlopen\s*\([^)]*data\s*=)`)
-	httpieMutatingRe     = regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:https?|xh)\s+(?:--?[\w-]+(?:=\S+)?\s+)*(?:POST|PUT|PATCH|DELETE)\b`)
-	scriptURLRe          = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\]]+`)
+	// The option sequence must consume the values of value-taking options
+	// (--timeout 5, -a user:pass), or the value is read as the first
+	// positional and an explicit method after it is missed. Parsed commands
+	// use httpieArgsMutating; this pattern is the shallow-text fallback.
+	httpieMutatingRe = regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:https?|xh)\s+(?:--(?:auth|auth-type|aws-auth|bearer|boundary|cert|cert-key|ciphers|connect-timeout|default-scheme|dns-servers|format-options|history-print|interface|max-headers|max-redirects|output|pretty|print|proxy|raw|read-timeout|resolve|response-charset|response-mime|session|session-read-only|ssl|style|timeout|verify)(?:=\S+|\s+\S+)\s+|-[aops](?:\S+|\s+\S+)\s+|--?[\w-]+(?:=\S+)?\s+)*(?:POST|PUT|PATCH|DELETE)\b`)
+	scriptURLRe      = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\]]+`)
 
 	androidAMSubcmds = strSet(
 		"start", "start-activity", "startservice", "start-service",
@@ -729,18 +733,160 @@ func isScriptInterpreter(prog string) bool {
 	return false
 }
 
+// httpieLongValueOptions are the HTTPie and xh long options that take a
+// value, attached (--timeout=5) or as the next argument (--timeout 5). The
+// value must be consumed before looking for the method, or it is read as the
+// first positional and an explicit method after it is missed.
+var httpieLongValueOptions = strSet(
+	"auth", "auth-type", "aws-auth", "bearer", "boundary", "cert", "cert-key",
+	"ciphers", "connect-timeout", "default-scheme", "dns-servers",
+	"format-options", "history-print", "interface", "max-headers",
+	"max-redirects", "output", "pretty", "print", "proxy", "raw",
+	"read-timeout", "resolve", "response-charset", "response-mime", "session",
+	"session-read-only", "ssl", "style", "timeout", "verify",
+)
+
+// httpieDataItem reports whether a request item sends a body: name=value
+// (string field), name:=value (raw JSON) and field@file (form upload) do;
+// name==value (query parameter) and Name:value (header) do not. The first
+// unescaped separator decides, so a header or query value that contains an
+// equals sign is not a body field.
+func httpieDataItem(tok string) bool {
+	for i := 0; i < len(tok); i++ {
+		switch tok[i] {
+		case '\\':
+			i++
+		case ':':
+			// name:=value is a raw JSON field; Name:value is a header.
+			return i > 0 && i+1 < len(tok) && tok[i+1] == '='
+		case '=':
+			// name==value is a query parameter; name=value is a body field.
+			return i > 0 && (i+1 >= len(tok) || tok[i+1] != '=')
+		case '@':
+			return i > 0 && i+1 < len(tok)
+		}
+	}
+	return false
+}
+
+// httpieArgsMutating reports whether an HTTPie or xh invocation sends a
+// mutating request. The syntax is http [options] [METHOD] URL [items]: an
+// explicit mutating method mutates, and so do body items or --raw when the
+// method is omitted, because HTTPie and xh then infer POST. An explicit
+// read-only method stays read-only even with body items, and plain
+// downloads, query items and headers stay read-only.
 func httpieArgsMutating(rest []callWord) bool {
+	var positionals []callWord
+	hasBody := false
+	endOfOptions := false
+	for i := 0; i < len(rest); i++ {
+		w := rest[i]
+		if endOfOptions || !w.Literal {
+			// A word built at run time still occupies a positional slot, so
+			// a literal item after it is not read as the method or URL.
+			positionals = append(positionals, w)
+			continue
+		}
+		tok := w.Value
+		switch {
+		case tok == "--":
+			endOfOptions = true
+		case strings.HasPrefix(tok, "--"):
+			name, _, hasValue := strings.Cut(tok[2:], "=")
+			if name == "raw" {
+				hasBody = true
+			}
+			if httpieLongValueOptions[name] && !hasValue && i+1 < len(rest) {
+				i++
+			}
+		case len(tok) > 1 && tok[0] == '-':
+			// Short-option cluster. The value-taking letters (auth, output,
+			// print, style) end the cluster: the rest of the token is the
+			// value, or the next argument is when the letter comes last.
+			for j := 1; j < len(tok); j++ {
+				if strings.IndexByte("aops", tok[j]) < 0 {
+					continue
+				}
+				if j == len(tok)-1 && i+1 < len(rest) {
+					i++
+				}
+				break
+			}
+		default:
+			positionals = append(positionals, w)
+		}
+	}
+
+	items := positionals
+	if len(positionals) >= 2 && positionals[0].Literal {
+		if isMutatingHTTPMethod(positionals[0].Value) {
+			return true
+		}
+		switch strings.ToUpper(strings.TrimSpace(positionals[0].Value)) {
+		case "GET", "HEAD", "OPTIONS", "TRACE":
+			return false
+		}
+		if httpieMethodLike(positionals[0].Value) {
+			// A custom explicit method: the URL follows it, then the items.
+			// Body items with a custom method still send a body.
+			items = positionals[2:]
+		} else {
+			// The first positional is the URL; the rest are request items.
+			items = positionals[1:]
+		}
+	} else if len(positionals) >= 1 {
+		items = positionals[1:]
+	}
+	if hasBody {
+		return true
+	}
+	for _, item := range items {
+		if item.Literal && httpieDataItem(item.Value) {
+			return true
+		}
+	}
+	return false
+}
+
+// httpieMethodLike reports whether a positional reads as an explicit HTTP
+// method token (uppercase letters and hyphens), as HTTPie parses it, rather
+// than as a URL.
+func httpieMethodLike(tok string) bool {
+	if len(tok) < 2 {
+		return false
+	}
+	for i := 0; i < len(tok); i++ {
+		if (tok[i] < 'A' || tok[i] > 'Z') && tok[i] != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// sqlmapDirectMode reports whether a sqlmap invocation connects directly to
+// a database (-d connection string) with no HTTP target option, so it sends
+// no HTTP request at all. Such a run must not need the mutation lease, and
+// its completion is not evidence of an HTTP GET baseline for the database
+// host.
+func sqlmapDirectMode(rest []callWord) bool {
+	direct := false
 	for _, w := range rest {
 		if !w.Literal {
 			continue
 		}
 		tok := w.Value
-		if strings.HasPrefix(tok, "-") {
-			continue
+		switch {
+		case tok == "-d" || (strings.HasPrefix(tok, "-d") && !strings.HasPrefix(tok, "--")):
+			direct = true
+		case tok == "-u" || tok == "-r" || tok == "-m" || tok == "-l" ||
+			tok == "-g" || tok == "-c" ||
+			strings.HasPrefix(tok, "--url") || strings.HasPrefix(tok, "--request-file") ||
+			strings.HasPrefix(tok, "--bulk-file") || strings.HasPrefix(tok, "--log-file") ||
+			strings.HasPrefix(tok, "--google-dork") || strings.HasPrefix(tok, "--config-file"):
+			return false
 		}
-		return isMutatingHTTPMethod(tok)
 	}
-	return false
+	return direct
 }
 
 // commandMatchesMutatingHTTP evaluates whether one parsed shell simple command
@@ -1782,6 +1928,17 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		}
 
 		shallow := renderStmtShallow(stmt)
+		// A direct database connection sends no HTTP request, so like an adb
+		// deeplink it is skipped for host collection: it needs no mutation
+		// lease, and completing it does not record an HTTP GET baseline for
+		// the database host. A mutating flag on the same invocation still
+		// counts, so the skip only applies when nothing mutates.
+		if (strings.EqualFold(prog, "sqlmap") || strings.EqualFold(prog, "sqlmap.py")) &&
+			sqlmapDirectMode(rest) &&
+			!commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth) {
+			skippedNonHTTP = true
+			return true
+		}
 		nonSkippedTexts = append(nonSkippedTexts, shallow)
 		if commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth) {
 			mutating = true
