@@ -1,0 +1,95 @@
+package agent
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+const checkpointSecretFixture = `Progress: downloaded target.html
+Command: curl -H 'Authorization: Bearer SECRETBEARER123456' http://target/api
+Command: curl -H 'Cookie: session=SECRETCOOKIE1' http://target/api
+Command: curl -b 'session=SECRETCOOKIE2' http://target/api
+Command: curl -u admin:SECRETUSERPASS http://target/api
+Command: curl --password SECRETCLIPASS http://target/api
+Command: curl --cookie 'session=SECRETCOOKIE3' http://target/api
+Command: curl 'http://target/api?token=SECRETTOKEN&password=SECRETQUERYPASS'
+Next step: inspect response`
+
+var checkpointSecrets = []string{
+	"SECRETBEARER123456", "SECRETCOOKIE1", "SECRETCOOKIE2", "SECRETUSERPASS",
+	"SECRETCLIPASS", "SECRETCOOKIE3", "SECRETTOKEN", "SECRETQUERYPASS",
+}
+
+// A worker whose budget ran out is asked to leave a checkpoint for the work it
+// did not finish, in the words of the record_fact schema: a fact with a
+// checkpoint and no verified or negative outcome is what the planner's
+// continuation search returns.
+func TestWorkerBudgetPromptsAskForACheckpoint(t *testing.T) {
+	props, _ := factItemSchema()["properties"].(map[string]any)
+	for _, field := range []string{"outcome", "checkpoint"} {
+		if _, ok := props[field]; !ok {
+			t.Fatalf("record_fact has no %q field", field)
+		}
+	}
+	if validFactOutcome("incomplete") != "incomplete" {
+		t.Fatal("incomplete is not a record_fact outcome")
+	}
+	for name, prompt := range map[string]string{
+		"refused tool call":  WorkerBudgetWrapup,
+		"settlement":         settleWrapUpPrompt,
+		"default of workers": WrapupDefault("worker"),
+	} {
+		for _, want := range []string{"unfinished", "record_fact, outcome incomplete", "checkpoint", "work directory", "next step", "never copy literal secrets"} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("%s prompt does not say %q:\n%s", name, want, prompt)
+			}
+		}
+	}
+	// The refusal keeps the head that tells an intent's budget from a task's.
+	if head := budgetReachedBanner + " This intent's token/turn budget is used up; the tool call was not executed."; !strings.HasPrefix(WorkerBudgetWrapup, head) {
+		t.Errorf("refusal no longer starts with %q:\n%s", head, WorkerBudgetWrapup)
+	}
+}
+
+func TestCheckpointSecretRedaction(t *testing.T) {
+	got := redactDebriefText(checkpointSecretFixture)
+	for _, secret := range checkpointSecrets {
+		if strings.Contains(got, secret) {
+			t.Errorf("secret %q survived checkpoint redaction:\n%s", secret, got)
+		}
+	}
+	if !strings.Contains(got, "[redacted]") || !strings.Contains(got, "Next step: inspect response") {
+		t.Fatalf("redaction lost its marker or the non-secret progress:\n%s", got)
+	}
+}
+
+func TestRecordFactCheckpointRedactsSecrets(t *testing.T) {
+	store := guardTaskStore(t)
+	tools := NewToolSet(store, "worker")
+	id, err := tools.recordOneFact(factItem{
+		Summary:    "build interrupted by the budget",
+		Outcome:    "incomplete",
+		Checkpoint: checkpointSecretFixture,
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := store.GetNode(id)
+	if err != nil || node == nil {
+		t.Fatalf("stored checkpoint fact %d: %v", id, err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(node.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, _ := payload["checkpoint"].(string)
+	for _, secret := range checkpointSecrets {
+		if strings.Contains(checkpoint, secret) {
+			t.Errorf("secret %q was persisted in clear in the checkpoint fact: %s", secret, checkpoint)
+		}
+	}
+	if !strings.Contains(checkpoint, "[redacted]") || !strings.Contains(checkpoint, "Next step: inspect response") {
+		t.Fatalf("persisted checkpoint lost redaction or progress: %q", checkpoint)
+	}
+}
