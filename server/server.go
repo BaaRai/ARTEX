@@ -1788,6 +1788,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	cyberAccessProgramExplicit := req.CyberAccessProgram != nil
 	// A stored profile must be tested AS STORED: the list-view test button
 	// sends only profile_id, and ConfigFrom's defaults for an empty
 	// provider/base_url point at the canonical provider endpoint, sending this
@@ -1862,7 +1863,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg.ExtraBody = resolveExtraBody(req.ExtraBody, stored,
 		stored != nil && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy))
-	if req.CyberAccessProgram != nil && strings.TrimSpace(*req.CyberAccessProgram) == "" {
+	if cyberAccessProgramExplicit && strings.TrimSpace(*req.CyberAccessProgram) == "" {
 		cfg.ExtraBody = clearRawCyberAccessProgram(cfg.ExtraBody)
 	}
 	extra, err := agent.ParseExtraBody(cfg.ExtraBody)
