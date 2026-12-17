@@ -2037,6 +2037,10 @@ type createTaskReq struct {
 	Credentials []taskCredentialReq `json:"credentials,omitempty"`
 }
 
+// Keep credential work under the company scope lock bounded. More accounts
+// can be added individually after creation.
+const maxInitialTaskCredentials = 32
+
 type taskCredentialReq struct {
 	Domain   string `json:"domain"`
 	Username string `json:"username"`
@@ -2066,6 +2070,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TimeoutSeconds < 0 {
 		req.TimeoutSeconds = 0
+	}
+	if len(req.CompanyIDs) > 0 && len(req.Credentials) > maxInitialTaskCredentials {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("at most %d credentials may be supplied when creating a company-linked task", maxInitialTaskCredentials))
+		return
 	}
 	if len(req.SourceTaskIDs) > db.MaxTaskSourceCount {
 		writeErr(w, 400, fmt.Sprintf("at most %d source tasks may be selected", db.MaxTaskSourceCount))
@@ -2108,7 +2116,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			Source: "user", Note: c.Note,
 		})
 	}
-	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
+	ctx := r.Context()
+	if len(credentials) > 0 && len(req.CompanyIDs) > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
+	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,

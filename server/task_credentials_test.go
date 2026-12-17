@@ -4,11 +4,32 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
+
+func TestCreateCompanyTaskRejectsTooManyCredentials(t *testing.T) {
+	_, _, request := trafficEvidenceServer(t)
+	credentials := make([]taskCredentialReq, maxInitialTaskCredentials+1)
+	for i := range credentials {
+		credentials[i] = taskCredentialReq{Domain: "example.test", Username: fmt.Sprintf("user%d", i)}
+	}
+	body, err := json.Marshal(map[string]any{
+		"goal":        "Verify credential handling against the lab target at http://127.0.0.1:9/v1 and record the outcome.",
+		"company_ids": []int64{1},
+		"credentials": credentials,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := request("POST", "/api/tasks", string(body))
+	if resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), "credentials may be supplied") {
+		t.Fatalf("unexpected response: %d %s", resp.Code, resp.Body.String())
+	}
+}
 
 // Task credentials (#3): declared at creation, listed/upserted/deleted via the
 // API, and recorded by the agent path (ExplorationStore upsert, source=agent).
