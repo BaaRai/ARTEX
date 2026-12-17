@@ -775,18 +775,25 @@ func httpieDataItem(tok string) bool {
 // method is omitted, because HTTPie and xh then infer POST. An explicit
 // read-only method stays read-only even with body items, and plain
 // downloads, query items and headers stay read-only. The local-only modes
-// (--offline, --curl) build the request without sending it, so they never
-// infer a POST from body items; an explicit method keeps its result.
-// --no-offline resets --offline (and --no-curl resets --curl) when it
-// comes later, so the request is sent after all. The second result
-// reports a local-only mode, so the caller can skip the shallow
+// (--offline, and xh --curl and --curl-long, which print the curl
+// command instead of sending) never infer a POST from body items; an
+// explicit method keeps its result. The resets differ by client: xh
+// applies --no-offline, --no-curl and --no-curl-long in token order,
+// while HTTPie applies --no-offline after parsing all arguments, so
+// the reset wins there even when --offline comes later. The second
+// result reports a local-only mode, so the caller can skip the shallow
 // body-flag patterns (--form, --json) for it as well.
-func httpieArgsMutating(rest []callWord) (mutating bool, localOnlyMode bool) {
+func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyMode bool) {
 	var positionals []callWord
 	hasBody := false
 	offline := false
+	noOffline := false
 	curlMode := false
-	localOnly := func() bool { return offline || curlMode }
+	curlLongMode := false
+	isXH := prog == "xh"
+	localOnly := func() bool {
+		return (offline && (isXH || !noOffline)) || curlMode || curlLongMode
+	}
 	endOfOptions := false
 	for i := 0; i < len(rest); i++ {
 		w := rest[i]
@@ -810,10 +817,15 @@ func httpieArgsMutating(rest []callWord) (mutating bool, localOnlyMode bool) {
 				offline = true
 			case "no-offline":
 				offline = false
+				noOffline = true
 			case "curl":
 				curlMode = true
 			case "no-curl":
 				curlMode = false
+			case "curl-long":
+				curlLongMode = true
+			case "no-curl-long":
+				curlLongMode = false
 			}
 			if httpieLongValueOptions[name] && !hasValue && i+1 < len(rest) {
 				i++
@@ -974,6 +986,13 @@ type hostTextSegment struct {
 	text      string
 	assignVar string
 	pos       int
+	// plainAssign marks a plain NAME=value assignment (not append,
+	// not a bare export name, not a prefix assignment or positional
+	// argument supplied to a nested shell), and unconditional marks
+	// one that runs on every path through the command. A read after
+	// such an assignment reads this value, not a parent shell value.
+	plainAssign   bool
+	unconditional bool
 }
 
 // shellVarUse is one read of a shell variable. skipped marks a read by a
@@ -986,11 +1005,17 @@ type shellVarUse struct {
 	pos     int
 	skipped bool
 	segment int
+	// local marks a read of a value supplied by the same statement
+	// (a nested shell positional parameter or prefix assignment), so
+	// it is not a read of a parent shell variable of the same name.
+	local bool
 }
 
 // collectParamRefs returns the shell variables expanded in the given
-// words. Reading the AST keeps single-quoted text and script payloads
-// from counting as variable reads.
+// words, including positional parameters ($1, $@, $*, $#), so a nested
+// shell payload reports how it reads the arguments supplied to it.
+// Reading the AST keeps single-quoted text and script payloads from
+// counting as variable reads.
 func collectParamRefs(words ...*syntax.Word) []string {
 	var refs []string
 	for _, w := range words {
@@ -1002,7 +1027,9 @@ func collectParamRefs(words ...*syntax.Word) []string {
 				name := p.Param.Value
 				if name != "" && (name[0] == '_' ||
 					(name[0] >= 'A' && name[0] <= 'Z') ||
-					(name[0] >= 'a' && name[0] <= 'z')) {
+					(name[0] >= 'a' && name[0] <= 'z') ||
+					(name[0] >= '0' && name[0] <= '9') ||
+					name == "@" || name == "*" || name == "#") {
 					refs = append(refs, name)
 				}
 			}
@@ -1010,6 +1037,23 @@ func collectParamRefs(words ...*syntax.Word) []string {
 		})
 	}
 	return refs
+}
+
+// isPositionalName reports whether a parameter name is a positional
+// parameter of the current shell: $0, $1, ..., $@, $*, or $#.
+func isPositionalName(name string) bool {
+	if name == "@" || name == "*" || name == "#" {
+		return true
+	}
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // assignValueWords returns the words an assignment value is built from.
@@ -1137,7 +1181,15 @@ func droppedHostSegments(segments []hostTextSegment, uses []shellVarUse) []bool 
 					}
 					continue
 				}
-				if use.pos <= seg.pos || (next >= 0 && use.pos >= segments[next].pos) {
+				// A use in the same statement as the segment
+				// counts when the segment is a value supplied
+				// to that statement (a nested shell positional
+				// argument or prefix assignment read by the
+				// payload). Assignment statements record
+				// their own value reads as segment uses above,
+				// so no same-statement read of an old value
+				// reaches this branch.
+				if use.pos < seg.pos || (next >= 0 && use.pos >= segments[next].pos) {
 					continue
 				}
 				if use.skipped {
@@ -1157,11 +1209,29 @@ func droppedHostSegments(segments []hostTextSegment, uses []shellVarUse) []bool 
 
 // shellUseSummary splits variable reads into those only a skipped
 // invocation makes and those any other statement makes, so a nested
-// sh -c or eval payload can report how it reads outer variables.
+// sh -c or eval payload can report how it reads outer variables. A
+// read that follows an unconditional plain assignment in this shell
+// reads the assigned value, not the outer one, so it is not reported;
+// reads before such an assignment, and reads reachable on a path
+// without one (the assignment is conditional), still are.
 func shellUseSummary(segments []hostTextSegment, uses []shellVarUse, dropped []bool) (skippedOnly, other map[string]bool) {
 	skipped := map[string]bool{}
 	other = map[string]bool{}
 	for _, use := range uses {
+		if use.local {
+			continue
+		}
+		shadowed := false
+		for _, seg := range segments {
+			if seg.assignVar == use.name && seg.plainAssign &&
+				seg.unconditional && seg.pos < use.pos {
+				shadowed = true
+				break
+			}
+		}
+		if shadowed {
+			continue
+		}
 		if use.segment >= 0 {
 			if dropped[use.segment] {
 				skipped[use.name] = true
@@ -1200,10 +1270,10 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 	}
 	if httpClientProgs[p] {
 		if httpieClientProgs[p] {
-			if mutating, localOnly := httpieArgsMutating(rest); mutating {
+			if mutating, localOnly := httpieArgsMutating(p, rest); mutating {
 				return true
 			} else if localOnly {
-				// --offline and --curl send nothing, so the shallow
+				// Local-only modes send nothing, so the shallow
 				// body-flag patterns below must not infer a POST
 				// either. An explicit mutating method already
 				// returned true above.
@@ -1838,28 +1908,37 @@ func isDirectAndroidCommand(prog string, args []callWord) bool {
 }
 
 func extractShellDashCPayload(prog string, args []callWord) (string, bool) {
+	payload, _, ok := extractShellDashCParts(prog, args)
+	return payload, ok
+}
+
+// extractShellDashCParts also returns the index of the payload
+// argument in args, so the caller can tell the words supplied to the
+// nested shell (the $0 name and positional arguments after the
+// payload) from the payload text itself.
+func extractShellDashCParts(prog string, args []callWord) (string, int, bool) {
 	if !isShellWrapper(prog) {
-		return "", false
+		return "", -1, false
 	}
 	for i := 0; i < len(args); i++ {
 		if !args[i].Literal {
-			return "", false
+			return "", -1, false
 		}
 		tok := args[i].Value
 		if tok == "--" {
-			return "", false
+			return "", -1, false
 		}
 		if !strings.HasPrefix(tok, "-") {
-			return "", false
+			return "", -1, false
 		}
 		if tok == "-c" || tok == "--command" {
 			if i+1 < len(args) && args[i+1].Literal {
-				return args[i+1].Value, true
+				return args[i+1].Value, i + 1, true
 			}
-			return "", false
+			return "", -1, false
 		}
 		if val, ok := strings.CutPrefix(tok, "--command="); ok {
-			return val, true
+			return val, i, true
 		}
 		if tok == "-o" || tok == "-O" {
 			i++
@@ -1868,12 +1947,12 @@ func extractShellDashCPayload(prog string, args []callWord) (string, bool) {
 		// Combined short flags like -ec or -lc.
 		if !strings.HasPrefix(tok, "--") && strings.ContainsRune(tok[1:], 'c') {
 			if i+1 < len(args) && args[i+1].Literal {
-				return args[i+1].Value, true
+				return args[i+1].Value, i + 1, true
 			}
-			return "", false
+			return "", -1, false
 		}
 	}
-	return "", false
+	return "", -1, false
 }
 
 func extractEvalPayload(prog string, args []callWord) (string, bool) {
@@ -2036,7 +2115,7 @@ func joinRemoteWords(words []callWord) string {
 // the device shell (e.g. `adb shell "curl -X POST ..."`) are classified.
 // httpClient reports whether such a client runs at all, even when its
 // host comes from a variable and no host is collected here. A local-only
-// HTTPie request (--offline, --curl) sends nothing, so it contributes
+// HTTPie request (--offline, xh --curl/--curl-long) sends nothing, so it contributes
 // neither a host nor a mutation.
 func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, mutating bool, httpClient bool) {
 	if len(remoteWords) == 0 || depth > 3 {
@@ -2098,7 +2177,7 @@ func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, muta
 		}
 		if adbRemoteHTTPClients[prog] {
 			if httpieClientProgs[strings.ToLower(prog)] {
-				if mut, localOnly := httpieArgsMutating(rest); localOnly && !mut {
+				if mut, localOnly := httpieArgsMutating(strings.ToLower(prog), rest); localOnly && !mut {
 					return true
 				}
 			}
@@ -2183,8 +2262,52 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 	var segments []hostTextSegment
 	var uses []shellVarUse
 	pos := 0
+	// conditionalRanges holds the source spans that may not run, or
+	// run in a subshell whose assignments do not persist: branches,
+	// loops, function bodies, pipelines and && / || chains, command
+	// and process substitutions, subshells, and background jobs. An
+	// assignment outside every span runs unconditionally, so a later
+	// read cannot reach a parent shell value of the same name. The
+	// check is conservative: an assignment inside a span is treated
+	// as conditional even when it always runs there.
+	type sourceRange struct{ lo, hi int }
+	var conditionalRanges []sourceRange
+	syntax.Walk(f, func(n syntax.Node) bool {
+		switch node := n.(type) {
+		case *syntax.IfClause, *syntax.ForClause, *syntax.WhileClause,
+			*syntax.CaseClause, *syntax.FuncDecl, *syntax.Subshell,
+			*syntax.CmdSubst, *syntax.ProcSubst, *syntax.BinaryCmd:
+			conditionalRanges = append(conditionalRanges,
+				sourceRange{int(n.Pos().Offset()), int(n.End().Offset())})
+		case *syntax.Stmt:
+			if node.Background || node.Coprocess {
+				conditionalRanges = append(conditionalRanges,
+					sourceRange{int(n.Pos().Offset()), int(n.End().Offset())})
+			}
+		}
+		return true
+	})
 	addSegment := func(text, assignVar string) int {
 		segments = append(segments, hostTextSegment{text: text, assignVar: assignVar, pos: pos})
+		return len(segments) - 1
+	}
+	// addAssignSegment records an assignment segment; offset is the
+	// assignment source offset, used to tell unconditional plain
+	// assignments from conditional ones.
+	addAssignSegment := func(text, assignVar string, offset int, plain bool) int {
+		unconditional := plain && offset >= 0
+		if unconditional {
+			for _, r := range conditionalRanges {
+				if offset >= r.lo && offset < r.hi {
+					unconditional = false
+					break
+				}
+			}
+		}
+		segments = append(segments, hostTextSegment{
+			text: text, assignVar: assignVar, pos: pos,
+			plainAssign: plain, unconditional: unconditional,
+		})
 		return len(segments) - 1
 	}
 	addUses := func(refs []string, skipped bool, segment int) {
@@ -2192,28 +2315,125 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			uses = append(uses, shellVarUse{name: ref, pos: pos, skipped: skipped, segment: segment})
 		}
 	}
+	// addPrefixAssignSegments splits the prefix assignments of a
+	// nested shell statement into one segment each, so a value read
+	// only by a skipped preview inside the payload is filtered like
+	// any other assignment. It returns the segment index per prefix
+	// assignment, for tying the value reads to their segment.
+	addPrefixAssignSegments := func(call *syntax.CallExpr) []int {
+		idxs := make([]int, len(call.Assigns))
+		for i, a := range call.Assigns {
+			if a.Name == nil {
+				idxs[i] = -1
+				continue
+			}
+			idxs[i] = addSegment(renderAssignSegment(a), a.Name.Value)
+		}
+		return idxs
+	}
+	// addWrapperWords handles the words unwrapSimpleCommand stripped
+	// before the nested shell or eval program (env assignments,
+	// timeout durations, sudo options). It returns the assignment
+	// names among them, whose values the payload reads as local
+	// values. When segment is set, each word also becomes a host
+	// segment, assignments under their variable name, so a value
+	// supplied through a wrapper is filtered by payload reads the
+	// same way as a prefix assignment.
+	addWrapperWords := func(words, rest []callWord, segment bool) map[string]bool {
+		localNames := map[string]bool{}
+		prefix := len(words) - len(rest) - 1
+		if prefix <= 0 {
+			return localNames
+		}
+		for _, w := range words[:prefix] {
+			text := w.Value
+			if !w.Literal && w.word != nil {
+				text = renderWordShallow(w.word)
+			}
+			if w.AssignLike {
+				if m := shellAssignNameRe.FindStringSubmatch(text); m != nil {
+					localNames[m[1]] = true
+					if segment {
+						idx := addSegment(text, m[1])
+						if w.word != nil {
+							addUses(collectParamRefs(w.word), false, idx)
+						}
+					}
+					continue
+				}
+			}
+			if segment {
+				addSegment(text, "")
+				if w.word != nil {
+					addUses(collectParamRefs(w.word), false, -1)
+				}
+			}
+		}
+		return localNames
+	}
 	// addPayloadUses records how a nested sh -c or eval payload reads
 	// variables, plus the prefix assignment and heredoc reads of the
-	// outer statement itself.
-	addPayloadUses := func(call *syntax.CallExpr, stmt *syntax.Stmt, subSkippedOnly, subOther map[string]bool) {
+	// outer statement itself. positionalCount is the number of
+	// positional arguments supplied to a nested shell, or -1 for
+	// eval, whose positional parameters are the current shell ones.
+	// Reads of supplied positional parameters and prefix assignment
+	// values are local to the statement, not reads of parent
+	// variables. assignSegIdx, when set, ties each prefix assignment
+	// value read to its segment.
+	addPayloadUses := func(call *syntax.CallExpr, stmt *syntax.Stmt, subSkippedOnly, subOther map[string]bool, positionalCount int, assignSegIdx []int, localNames map[string]bool) {
+		prefixNames := map[string]bool{}
+		for _, a := range call.Assigns {
+			if a.Name != nil {
+				prefixNames[a.Name.Value] = true
+			}
+		}
+		record := func(name string, skipped bool) {
+			if positionalCount >= 0 && (name == "@" || name == "*") {
+				// $@ and $* read every supplied positional
+				// argument.
+				for i := 1; i <= positionalCount; i++ {
+					uses = append(uses, shellVarUse{
+						name: strconv.Itoa(i), pos: pos,
+						skipped: skipped, segment: -1, local: true,
+					})
+				}
+				return
+			}
+			local := prefixNames[name] || localNames[name] ||
+				(positionalCount >= 0 && isPositionalName(name))
+			uses = append(uses, shellVarUse{
+				name: name, pos: pos, skipped: skipped,
+				segment: -1, local: local,
+			})
+		}
 		for name := range subOther {
-			addUses([]string{name}, false, -1)
+			record(name, false)
 		}
 		for name := range subSkippedOnly {
-			addUses([]string{name}, true, -1)
+			record(name, true)
 		}
-		var words []*syntax.Word
-		for _, a := range call.Assigns {
-			words = append(words, assignValueWords(a)...)
+		if assignSegIdx != nil {
+			for i, a := range call.Assigns {
+				addUses(collectParamRefs(assignValueWords(a)...), false, assignSegIdx[i])
+				if a.Append && a.Name != nil {
+					// URL+=value also reads the previous value.
+					addUses([]string{a.Name.Value}, false, assignSegIdx[i])
+				}
+			}
+		} else {
+			var words []*syntax.Word
+			for _, a := range call.Assigns {
+				words = append(words, assignValueWords(a)...)
+			}
+			addUses(collectParamRefs(words...), false, -1)
 		}
 		if stmt != nil {
 			for _, r := range stmt.Redirs {
 				if r.Hdoc != nil {
-					words = append(words, r.Hdoc)
+					addUses(collectParamRefs(r.Hdoc), false, -1)
 				}
 			}
 		}
-		addUses(collectParamRefs(words...), false, -1)
 	}
 	// addAssignmentSegments splits an assignment-only statement or an
 	// assignment builtin into one segment per assignment, recording the
@@ -2228,7 +2448,8 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 				addUses(collectParamRefs(assignValueWords(a)...), false, -1)
 				continue
 			}
-			idx := addSegment(renderAssignSegment(a), a.Name.Value)
+			idx := addAssignSegment(renderAssignSegment(a), a.Name.Value,
+				int(a.Pos().Offset()), !a.Append && !a.Naked)
 			addUses(collectParamRefs(assignValueWords(a)...), false, idx)
 			if a.Append || a.Naked {
 				addUses([]string{a.Name.Value}, false, idx)
@@ -2250,7 +2471,8 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 					addSegment(text, "")
 					continue
 				}
-				idx := addSegment(text, m[1])
+				idx := addAssignSegment(text, m[1],
+					int(call.Args[i+1].Pos().Offset()), m[2] == "=")
 				if call.Args[i+1] != nil {
 					addUses(collectParamRefs(call.Args[i+1]), false, idx)
 				}
@@ -2286,7 +2508,8 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			pos++
 			if wi.Name != nil {
 				for _, item := range wi.Items {
-					idx := addSegment(renderWordShallow(item), wi.Name.Value)
+					idx := addAssignSegment(renderWordShallow(item), wi.Name.Value,
+						int(item.Pos().Offset()), true)
 					addUses(collectParamRefs(item), false, idx)
 				}
 			}
@@ -2345,19 +2568,64 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			return true
 		}
 
-		if payload, hasPayload := extractShellDashCPayload(prog, rest); hasPayload {
+		if payload, payloadIdx, hasPayload := extractShellDashCParts(prog, rest); hasPayload {
 			subHosts, subMut, subSkipped, subOK, subSkippedOnly, subOther := classifyShellCommand(payload, depth+1)
 			if subOK {
 				if subMut {
 					mutating = true
 				}
-				addPayloadUses(call, stmt, subSkippedOnly, subOther)
+				// The words after the payload are the $0 name
+				// and the positional arguments supplied to
+				// the nested shell.
+				positionalCount := len(rest) - payloadIdx - 2
+				if positionalCount < 0 {
+					positionalCount = 0
+				}
+				var assignSegIdx []int
 				if subSkipped {
 					skippedNonHTTP = true
 					extraHosts = append(extraHosts, subHosts...)
+					// Trusting only the filtered child host
+					// list would erase a real destination
+					// supplied to this shell as a literal
+					// positional argument or prefix
+					// assignment: the child reads it as
+					// $1 or $URL, so it never appears in
+					// the child list. Segment every word
+					// supplied to the shell instead, one
+					// per positional parameter and prefix
+					// assignment, so each is filtered by
+					// how the payload reads it: a value
+					// read only by the skipped preview
+					// drops, a value feeding a real
+					// request keeps its host.
+					assignSegIdx = addPrefixAssignSegments(call)
+					for j, w := range rest {
+						if j == payloadIdx {
+							continue
+						}
+						text := w.Value
+						if !w.Literal && w.word != nil {
+							text = renderWordShallow(w.word)
+						}
+						if j > payloadIdx {
+							idx := addSegment(text, strconv.Itoa(j-payloadIdx-1))
+							if w.word != nil {
+								addUses(collectParamRefs(w.word), false, idx)
+							}
+						} else {
+							addSegment(text, "")
+							if w.word != nil {
+								addUses(collectParamRefs(w.word), false, -1)
+							}
+						}
+					}
+					addHeredocSegments(stmt)
 				} else if shallow := renderStmtShallow(stmt); shallow != "" {
 					addSegment(shallow, "")
 				}
+				localNames := addWrapperWords(words, rest, subSkipped)
+				addPayloadUses(call, stmt, subSkippedOnly, subOther, positionalCount, assignSegIdx, localNames)
 				return true
 			}
 		}
@@ -2368,13 +2636,22 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 				if subMut {
 					mutating = true
 				}
-				addPayloadUses(call, stmt, subSkippedOnly, subOther)
+				var assignSegIdx []int
 				if subSkipped {
 					skippedNonHTTP = true
 					extraHosts = append(extraHosts, subHosts...)
+					// As with a nested shell, a prefix
+					// assignment feeding a real request
+					// in the payload keeps its host, and
+					// one read only by the skipped
+					// preview drops.
+					assignSegIdx = addPrefixAssignSegments(call)
+					addHeredocSegments(stmt)
 				} else if shallow := renderStmtShallow(stmt); shallow != "" {
 					addSegment(shallow, "")
 				}
+				localNames := addWrapperWords(words, rest, subSkipped)
+				addPayloadUses(call, stmt, subSkippedOnly, subOther, -1, assignSegIdx, localNames)
 				return true
 			}
 			if textMatchesMutatingHTTP(payload) {
@@ -2397,13 +2674,14 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			addUses(callParamRefs(call, stmt), true, -1)
 			return true
 		}
-		// A local-only HTTPie request (--offline, xh --curl) builds the
+		// A local-only HTTPie request (--offline, xh --curl or
+		// --curl-long) builds the
 		// request without sending it, so it is skipped the same way:
 		// completing it is not evidence of an HTTP read and records no
 		// baseline. An explicit mutating method keeps its result and
 		// is not skipped.
 		if httpieClientProgs[strings.ToLower(prog)] {
-			if mut, localOnly := httpieArgsMutating(rest); localOnly && !mut {
+			if mut, localOnly := httpieArgsMutating(strings.ToLower(prog), rest); localOnly && !mut {
 				skippedNonHTTP = true
 				addUses(callParamRefs(call, stmt), true, -1)
 				return true

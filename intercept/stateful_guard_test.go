@@ -963,9 +963,24 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 			noBaseline: true,
 		},
 		{
-			// A later --offline wins over an earlier --no-offline reset.
-			name:       "httpie_no_offline_then_offline",
-			command:    `http --ignore-stdin --no-offline --offline --form https://target.lab.local/api name=test`,
+			// xh applies --no-offline in token order, so a later
+			// --offline wins. HTTPie applies the reset after parsing
+			// all arguments, so the same order sends the request
+			// there (see the mutating cases).
+			name:       "xh_no_offline_then_offline",
+			command:    `xh --no-offline --offline https://target.lab.local/api name=test`,
+			noBaseline: true,
+		},
+		{
+			// xh --curl-long implies --curl: it prints the curl
+			// command and sends nothing.
+			name:       "xh_curl_long_data_item",
+			command:    `xh --curl-long https://target.lab.local/api name=test`,
+			noBaseline: true,
+		},
+		{
+			name:       "xh_no_curl_long_then_curl_long",
+			command:    `xh --no-curl-long --curl-long https://target.lab.local/api name=test`,
 			noBaseline: true,
 		},
 		{
@@ -1084,6 +1099,14 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 		// --no-offline resets --offline, so HTTPie sends the request
 		// and the body item and --form infer a POST again.
 		{"httpie_no_offline_resets_offline", `http --ignore-stdin --offline --no-offline --form https://target.lab.local/api name=test`},
+		// HTTPie applies --no-offline after parsing all arguments,
+		// so the reset wins even when --offline comes later. xh
+		// applies it in token order and stays local-only (see the
+		// read-only cases).
+		{"httpie_no_offline_before_offline_still_sends", `http --ignore-stdin --no-offline --offline --form https://target.lab.local/api name=test`},
+		{"xh_no_offline_resets_offline", `xh --offline --no-offline https://target.lab.local/api name=test`},
+		// --no-curl-long resets --curl-long, so xh sends again.
+		{"xh_curl_long_reset_sends", `xh --curl-long --no-curl-long https://target.lab.local/api name=test`},
 		// Shell quotes are removed before HTTPie sees the item, so a
 		// quoted expansion can still supply the "=" of a raw JSON
 		// body item: count:"$VALUE" with VALUE='=3' is count:=3.
@@ -1537,5 +1560,99 @@ func TestStatefulGuardLocalOnlyAndSQLMapAssignmentFiltering(t *testing.T) {
 	}
 	if g := record(deeplink); g.HasBaseline("task-1", "target.lab.local") {
 		t.Fatal("adb deeplink via variable recorded an HTTP baseline")
+	}
+}
+
+// A nested shell that contains a skipped local preview must not erase
+// the real destination supplied to that shell as a literal positional
+// argument or prefix assignment: the child reads it as $1 or $URL, so
+// only the filtered child host list would lose it and the mutation
+// would reach the guard with no host to check. The reverse also
+// holds: a positional or prefix value read only by the preview
+// records no baseline. A child read after an unconditional child
+// assignment reads the child value, not the parent one, so the
+// parent host is not required; reads before the assignment, or
+// after a conditional one, can still reach the parent value.
+func TestStatefulGuardNestedShellPositionalAndChildAssignment(t *testing.T) {
+	classify := func(command string) ([]string, bool) {
+		input, _ := json.Marshal(map[string]string{"command": command})
+		return ClassifyHTTPAction("Bash", input, "", "")
+	}
+	record := func(command string) *StatefulTargetGuard {
+		g := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+		input, _ := json.Marshal(map[string]string{"command": command})
+		if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err != nil {
+			t.Fatalf("%s: read-only command refused: %v", command, err)
+		}
+		RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+		return g
+	}
+
+	mutatingOnlyTarget := []string{
+		// Literal positional argument feeding the real write,
+		// preview inside the child.
+		`bash -c 'http --offline https://preview.lab.local/api name=test; curl -d x "$1"' sh https://target.lab.local/api`,
+		`bash -c 'http --offline https://preview.lab.local/api name=test; curl -d x "$@"' sh https://target.lab.local/api`,
+		// Prefix assignment feeding the real write.
+		`URL=https://target.lab.local/api bash -c 'http --offline https://preview.lab.local/api name=test; curl -d x "$URL"'`,
+		`URL=https://target.lab.local/api eval 'http --offline https://preview.lab.local/api name=test; curl -d x "$URL"'`,
+		`env URL=https://target.lab.local/api bash -c 'http --offline https://preview.lab.local/api name=test; curl -d x "$URL"'`,
+		`timeout 5 bash -c 'http --offline https://preview.lab.local/api name=test; curl -d x "$1"' sh https://target.lab.local/api`,
+		`URL=https://target.lab.local/api; bash -c 'http --offline https://preview.lab.local/api name=test; curl -d x "$1"' sh "$URL"`,
+		// Child assigns before reading, so the parent preview
+		// value never reaches the write: the child read must not
+		// keep the preview-only parent assignment from dropping.
+		`URL=https://preview.lab.local/api; http --offline "$URL" name=test; bash -c 'URL=https://target.lab.local/api; curl -d x "$URL"'`,
+	}
+	for _, command := range mutatingOnlyTarget {
+		hosts, mutating := classify(command)
+		if !mutating || len(hosts) != 1 || hosts[0] != "target.lab.local" {
+			t.Fatalf("%s: hosts=%v mutating=%v, want only target.lab.local, mutating", command, hosts, mutating)
+		}
+		input, _ := json.Marshal(map[string]string{"command": command})
+		guard := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), guard), "task-1", 1)
+		if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil ||
+			!strings.Contains(err.Error(), "pre-mutation baseline required") {
+			t.Fatalf("%s: expected pre-mutation baseline block, got %v", command, err)
+		}
+	}
+
+	readOnlyOnlyTarget := []string{
+		// Positional and prefix values read only by the preview.
+		`bash -c 'http --offline "$1" name=test; curl -s https://target.lab.local/' sh https://preview.lab.local/api`,
+		`bash -c 'http --offline "$@" name=test; curl -s https://target.lab.local/' sh https://preview.lab.local/api`,
+		`URL=https://preview.lab.local/api bash -c 'http --offline "$URL" name=test; curl -s https://target.lab.local/'`,
+		`env URL=https://preview.lab.local/api bash -c 'http --offline "$URL" name=test; curl -s https://target.lab.local/'`,
+	}
+	for _, command := range readOnlyOnlyTarget {
+		hosts, mutating := classify(command)
+		if mutating || len(hosts) != 1 || hosts[0] != "target.lab.local" {
+			t.Fatalf("%s: hosts=%v mutating=%v, want only target.lab.local, read-only", command, hosts, mutating)
+		}
+		g := record(command)
+		if g.HasBaseline("task-1", "preview.lab.local") || !g.HasBaseline("task-1", "target.lab.local") {
+			t.Fatalf("%s: preview recorded a baseline or real read did not", command)
+		}
+	}
+
+	// Reads that can still reach the parent value keep its host: a
+	// read before the child assignment, and a read after a
+	// conditional one.
+	for _, command := range []string{
+		`URL=https://target.lab.local/api; bash -c 'curl -d x "$URL"; URL=https://preview.lab.local/api'; sqlmap -d "mysql://u:p@db.lab.local/db" --batch`,
+		"URL=https://target.lab.local/api; bash -c 'if [ -n \"$X\" ]; then URL=https://preview.lab.local/api; fi; curl -d x \"$URL\"'; sqlmap -d \"mysql://u:p@db.lab.local/db\" --batch",
+	} {
+		hosts, mutating := classify(command)
+		found := false
+		for _, h := range hosts {
+			if h == "target.lab.local" {
+				found = true
+			}
+		}
+		if !mutating || !found {
+			t.Fatalf("%s: hosts=%v mutating=%v, want target.lab.local present, mutating", command, hosts, mutating)
+		}
 	}
 }
