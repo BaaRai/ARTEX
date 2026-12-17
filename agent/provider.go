@@ -537,14 +537,6 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	return &affinityProvider{inner: inner}, nil
 }
 
-// IsQuotaExhaustedMessage reports explicit balance, billing, credit, or
-// quota-exhaustion signals; see llmpolicy.IsQuotaExhaustedMessage.
-// IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
-// billing, credit, or quota-exhaustion signals. Generic 429/rate-limit text,
-// authentication failures, network errors, and server failures are excluded.
-var nonFailoverHTTPStatus = regexp.MustCompile(`(?:status(?:\s+code)?|http(?:\s+status)?)\s*[=:]?\s*(?:401|403|5\d\d)\b`)
-var transientQuotaLimit = regexp.MustCompile(`(?i)(?:\b(?:rpm|tpm|rpd|qps)\b|quota[_\s-]*metric|rate[_\s-]*limit|too many requests|(?:requests?|tokens?)\s+(?:per|/)\s*(?:second|minute)|(?:per|/)\s*(?:second|minute)\s+(?:requests?|tokens?)|generate[_\s-]*requests[_\s-]*per[_\s-]*(?:minute|second)|tokens?[_\s-]*per[_\s-]*(?:minute|second))`)
-
 // reasoningStripTransport removes reasoning_content from assistant messages in
 // Chat Completions request bodies before they hit the wire. Norma's unified
 // model carries thinking blocks, and its OpenAI adapter serializes them as
@@ -597,6 +589,8 @@ func (c Config) shouldStripReasoningContent() bool {
 	return false
 }
 
+// IsQuotaExhaustedMessage reports explicit balance, billing, credit, or
+// quota-exhaustion signals; see llmpolicy.IsQuotaExhaustedMessage.
 func IsQuotaExhaustedMessage(message string) bool {
 	return llmpolicy.IsQuotaExhaustedMessage(message)
 }
