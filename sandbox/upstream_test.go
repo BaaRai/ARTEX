@@ -527,6 +527,55 @@ func TestUpstreamRefusedSocks5Reply(t *testing.T) {
 	}
 }
 
+// TestUpstreamRefusalTextStaysOutOfWorkerError: a corporate proxy can name
+// itself in its refusal page (CWE-209). The audit keeps the bounded,
+// credential-scrubbed detail for the operator; the worker-visible error is
+// a fixed message with no peer text, while the 502 / SOCKS 0x05 shape is
+// preserved.
+func TestUpstreamRefusalTextStaysOutOfWorkerError(t *testing.T) {
+	ln, addr := mustListener(t)
+	const marker = "refusal-page-marker-7331"
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		if _, err := httpReadRequest(br); err != nil {
+			return
+		}
+		body := "blocked by corp-proxy.internal " + marker
+		fmt.Fprintf(c, "HTTP/1.1 403 Forbidden\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	}()
+	lg, path := newTempLogger(t)
+	p := newPolicyWithUpstream(t, "http://"+addr, lg)
+	_, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
+	if err == nil {
+		t.Fatal("a refusal must fail the dial")
+	}
+	if !errors.Is(err, ErrEgressUpstream) {
+		t.Fatalf("want ErrEgressUpstream shape, got %v", err)
+	}
+	if got := socksReplyCode(err); got != 0x05 {
+		t.Fatalf("socks reply = 0x%02x, want 0x05", got)
+	}
+	if strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), "corp-proxy.internal") {
+		t.Fatalf("worker-visible error carries the upstream's refusal text: %v", err)
+	}
+	var found bool
+	for _, m := range readAuditLines(t, *path) {
+		if m["decision"] == EgressDecisionUpstreamRefused {
+			if d, _ := m["detail"].(string); strings.Contains(d, marker) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the audit line lost the refusal detail the operator needs")
+	}
+}
+
 // TestUpstreamCONNECTHeaderFlood pins review blocker 4: an upstream that
 // answers CONNECT with a 200 status line and then an endless flood with no
 // line ending must fail the dial under a bounded header budget, promptly and

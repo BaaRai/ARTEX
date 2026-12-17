@@ -36,14 +36,31 @@ func TestUpstreamRefusedSummaryScrubsBasicToken(t *testing.T) {
 		_, _ = c.Write([]byte("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"))
 		_, _ = c.Write([]byte("upstream saw: Proxy-Authorization: Basic " + basic + " for user u"))
 	}()
-	p := newPolicyWithUpstream(t, "http://u:"+pw+"@"+addr, nil)
+	lg, path := newTempLogger(t)
+	p := newPolicyWithUpstream(t, "http://u:"+pw+"@"+addr, lg)
 	_, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
-	var ref *UpstreamRefused
-	if !errors.As(err, &ref) {
+	if err == nil || !errors.Is(err, ErrEgressUpstream) {
 		t.Fatalf("want an upstream refusal, got %v", err)
 	}
-	if strings.Contains(ref.Summary, basic) || strings.Contains(ref.Summary, pw) {
-		t.Fatalf("refusal summary leaks the credential: %q", ref.Summary)
+	// The scrubbed summary lives in the audit detail; the worker-visible
+	// error is the fixed refusal message and must carry no credential.
+	if strings.Contains(err.Error(), basic) || strings.Contains(err.Error(), pw) {
+		t.Fatalf("worker-visible error leaks the credential: %v", err)
+	}
+	var found bool
+	for _, m := range readAuditLines(t, *path) {
+		if m["decision"] == EgressDecisionUpstreamRefused {
+			d, _ := m["detail"].(string)
+			if strings.Contains(d, basic) || strings.Contains(d, pw) {
+				t.Fatalf("refusal summary leaks the credential: %q", d)
+			}
+			if strings.Contains(d, "407") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no upstream_refused audit line carrying the scrubbed summary")
 	}
 }
 
@@ -144,14 +161,24 @@ func TestUpstreamSocks5GreetingNoAcceptableIsRefusal(t *testing.T) {
 		}
 		_, _ = c.Write([]byte{0x05, 0xFF})
 	}()
-	p := newPolicyWithUpstream(t, "socks5://u:"+pw+"@"+addr, nil)
+	lg, path := newTempLogger(t)
+	p := newPolicyWithUpstream(t, "socks5://u:"+pw+"@"+addr, lg)
 	_, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
-	var ref *UpstreamRefused
-	if !errors.As(err, &ref) {
+	if err == nil || !errors.Is(err, ErrEgressUpstream) {
 		t.Fatalf("a valid 0xFF greeting reply is an upstream refusal, got: %v", err)
 	}
-	if ref.Summary == "" {
-		t.Fatal("the refusal must carry a bounded summary")
+	// The bounded summary rides the audit line; the worker-visible error
+	// is the fixed refusal message.
+	var found bool
+	for _, m := range readAuditLines(t, *path) {
+		if m["decision"] == EgressDecisionUpstreamRefused {
+			if d, _ := m["detail"].(string); d != "" && strings.Contains(d, "0xFF") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the 0xFF refusal must reach the audit with its bounded summary")
 	}
 }
 

@@ -913,12 +913,14 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 			target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
 			var refused *UpstreamRefused
 			if errors.As(err, &refused) {
-				// Summary is already credential-scrubbed, control-stripped
-				// and bounded at construction (briefUpstream), so every
-				// sink — audit row and the handler's worker-visible error
-				// alike — sees the same cleaned text.
+				// The audit row keeps the bounded, credential-scrubbed
+				// detail (briefUpstream) for the operator. The
+				// worker-visible error is a fixed message: the refusal
+				// page can name the proxy itself (CWE-209), and the
+				// worker needs the shape (502 / SOCKS 0x05) and the
+				// target it asked for, never the peer's text.
 				p.logDecisionDetail(host, port, addr.String(), protocol, EgressDecisionUpstreamRefused, 0, refused.Summary)
-				return nil, fmt.Errorf("egress: %w to %s via upstream: %w", ErrEgressUpstream, target, err)
+				return nil, fmt.Errorf("egress: %w to %s via upstream: the upstream refused the connection", ErrEgressUpstream, target)
 			}
 			// Transport failure: the worker keeps the actionable reason but
 			// never the upstream address (SANDBOX.md) — every textual form
