@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/Rhodawk-AI/platform/db"
 )
 
 func testIntentNode(id int64, state, summary string, assets []int64) *db.Node {

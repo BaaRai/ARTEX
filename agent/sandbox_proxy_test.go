@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Rhodawk-AI/platform/intercept"
+	"github.com/Rhodawk-AI/platform/sandbox"
 )
 
 type proxyHostsRunner struct{ hosts []string }

@@ -8,9 +8,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Autumn-27/artex/config"
-	"github.com/Autumn-27/artex/egress"
-	"github.com/Autumn-27/artex/intercept"
+	"github.com/Rhodawk-AI/platform/config"
+	"github.com/Rhodawk-AI/platform/egress"
+	"github.com/Rhodawk-AI/platform/intercept"
 )
 
 func TestAssessmentEnrichmentUserAgent(t *testing.T) {

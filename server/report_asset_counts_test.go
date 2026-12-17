@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/report"
+	"github.com/Rhodawk-AI/platform/db"
+	"github.com/Rhodawk-AI/platform/report"
 )
 
 // The task report summarises the task's own assets, not every asset in the

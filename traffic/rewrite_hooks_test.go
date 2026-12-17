@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/traffic/rewrite"
+	"github.com/Rhodawk-AI/platform/traffic/rewrite"
 )
 
 func TestTamperHookHeaderAndBodyMutationAndTrace(t *testing.T) {

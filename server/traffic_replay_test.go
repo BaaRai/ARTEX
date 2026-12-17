@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/testnet"
-	"github.com/Autumn-27/artex/traffic"
-	"github.com/Autumn-27/artex/traffic/rewrite"
+	"github.com/Rhodawk-AI/platform/internal/testnet"
+	"github.com/Rhodawk-AI/platform/traffic"
+	"github.com/Rhodawk-AI/platform/traffic/rewrite"
 )
 
 // replayServer wires a Server like ingestServer. With traffic off,

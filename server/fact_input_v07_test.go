@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/Autumn-27/artex/agent"
+	"github.com/Rhodawk-AI/platform/agent"
 )
 
 // The facts-only record_fact texts seeded by v0.7.0 and v0.7.1 asked for the

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/server/perm"
+	"github.com/Rhodawk-AI/platform/server/perm"
 )
 
 // The routes requireAuth serves without a session. They must be exactly the

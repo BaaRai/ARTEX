@@ -4,8 +4,8 @@ import (
 	"net"
 	"testing"
 
-	"github.com/Autumn-27/artex/internal/testnet"
-	"github.com/Autumn-27/artex/traffic"
+	"github.com/Rhodawk-AI/platform/internal/testnet"
+	"github.com/Rhodawk-AI/platform/traffic"
 )
 
 // registerRealRecordingProxy starts a recording proxy and registers it as the

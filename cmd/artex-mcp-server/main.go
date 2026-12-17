@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/config"
+	"github.com/Rhodawk-AI/platform/config"
 )
 
 const (

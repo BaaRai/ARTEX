@@ -17,7 +17,7 @@ import (
 // or `go build` fails in the image with "no required module provides package"
 // while every local build and test still passes.
 func TestSandboxDockerfilesCopyEveryModulePackageTheyBuild(t *testing.T) {
-	const module = "github.com/Autumn-27/artex"
+	const module = "github.com/Rhodawk-AI/platform"
 	cases := []struct {
 		dockerfile string
 		roots      []string

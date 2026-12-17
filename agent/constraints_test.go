@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Rhodawk-AI/platform/db"
 )
 
 func TestConstraintBlockEmpty(t *testing.T) {

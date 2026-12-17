@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/managementnet"
+	"github.com/Rhodawk-AI/platform/internal/managementnet"
 	"golang.org/x/net/idna"
 )
 
