@@ -29,6 +29,8 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/mcphttp"
+	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -191,6 +193,13 @@ type triggeredRun struct {
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string, opts ...Option) *Server {
+	// Remote MCP clients, notification deliveries (IM channels and SMTP) and the
+	// update check dial through the global egress proxy, resolved per dial/request
+	// so a later proxy change applies without rebuilding.
+	mcphttp.SetProxyResolver(m.GlobalProxy)
+	mcphttp.SetCDPResolver(m.SocksProxyAddr)
+	notify.SetProxyResolver(m.GlobalProxy)
+	updateProxy = m.GlobalProxy
 	key, err := loadOrCreateJWTKey(keyDir, dataDir)
 	if err != nil {
 		log.Fatalf("[auth] JWT key: %v", err)
@@ -3858,11 +3867,12 @@ func (s *Server) settingsPayload() map[string]any {
 		"web_search_proxy_set":     proxy != "",
 		"global_proxy":             maskedSecret(s.m.GlobalProxy()), // global egress proxy, masked when set, "" = direct
 		"global_proxy_set":         s.m.GlobalProxy() != "",
-		"rotate_ip":                s.m.RotateIPEnabled(),       // ask tor for a fresh circuit per request (see torctl)
-		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
-		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
-		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
-		"task_concurrency_limit":   concLimit,                   // max simultaneously running tasks (default 5 when enabled)
+		"rotate_ip":                s.m.RotateIPEnabled(),        // ask tor for a fresh circuit per request (see torctl)
+		"disable_webfetch":         s.m.DisableWebFetchEnabled(), // drop Go WebFetch; HTTP attacks ride the browser MCP (Chromium via Tor)
+		"python_interpreter":       strings.TrimSpace(pyStored),  // user/auto-set value (empty = use runtime detection)
+		"workers":                  s.m.Workers(),                // number of concurrent worker agents (default 3); applies to tasks started afterwards
+		"task_concurrency_enabled": concOn,                       // task concurrency cap switch (default off)
+		"task_concurrency_limit":   concLimit,                    // max simultaneously running tasks (default 5 when enabled)
 		// LLM failover pool. Default off; when on, agents on the global active profile automatically
 		// switch to the next profile when the current one is unavailable. bind_fallback only matters when the pool is on (default off).
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
@@ -3939,6 +3949,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		WebSearchProxy   *string `json:"web_search_proxy"`   // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
 		GlobalProxy      *string `json:"global_proxy"`       // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
 		RotateIP         *bool   `json:"rotate_ip"`          // ask tor for a fresh circuit before every request (see torctl)
+		DisableWebFetch  *bool   `json:"disable_webfetch"`   // drop Go WebFetch; HTTP attacks ride the browser MCP (Chromium via Tor)
 		PythonInterp     *string `json:"python_interpreter"` // python interpreter path for the custom script tool
 		Workers          *int    `json:"workers"`            // number of concurrent worker agents (>0); applies to tasks started afterwards
 		// task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the cap queue and start automatically as slots free up.
@@ -4141,6 +4152,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// No rebuild needed: the torctl hook reads the flag on every call.
+	}
+	if req.DisableWebFetch != nil {
+		if err := s.m.SetDisableWebFetch(*req.DisableWebFetch); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		// No agent rebuild needed: agent.withWebFetch reads the flag per run.
 	}
 	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.KeenableKey != nil || req.WebSearchProxy != nil {
 		// Fill unspecified fields from current state so a partial PUT doesn't reset them.

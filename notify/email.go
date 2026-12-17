@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/fingerprint"
 )
 
 // emailDialTimeout / emailSessionTimeout bound connection setup and the whole
@@ -151,13 +153,33 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 // can also be used to probe ports. The dial phase is the final enforcement
 // point and also covers DNS rebinding.
 func emailDial(ctx context.Context, addr, host string, implicitTLS bool) (*smtp.Client, error) {
-	d := &net.Dialer{Timeout: emailDialTimeout, Control: blockInternalDial}
+	tlsCfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 	var conn net.Conn
 	var err error
-	if implicitTLS {
-		conn, err = tls.DialWithDialer(d, "tcp", addr, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+	if p := notifyProxy(); p != "" {
+		// Global proxy set: tunnel the SMTP connection through it. The target
+		// literal is checked locally; domain names are resolved by the proxy
+		// (remote DNS), so the Control hook's resolved-IP check does not apply
+		// on this path — same weakening as the HTTP channels.
+		if err = checkDeliveryTarget(addr); err != nil {
+			return nil, fmt.Errorf("failed to connect to the SMTP server: %w", err)
+		}
+		conn, err = fingerprint.Proxy(p)(ctx, "tcp", addr)
+		if err == nil && implicitTLS {
+			tc := tls.Client(conn, tlsCfg)
+			if herr := tc.Handshake(); herr != nil {
+				conn.Close()
+				return nil, fmt.Errorf("failed to connect to the SMTP server: %w", herr)
+			}
+			conn = tc
+		}
 	} else {
-		conn, err = d.DialContext(ctx, "tcp", addr)
+		d := &net.Dialer{Timeout: emailDialTimeout, Control: blockInternalDial}
+		if implicitTLS {
+			conn, err = tls.DialWithDialer(d, "tcp", addr, tlsCfg)
+		} else {
+			conn, err = d.DialContext(ctx, "tcp", addr)
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to the SMTP server: %w", err)

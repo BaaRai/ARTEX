@@ -531,6 +531,25 @@ func RoundTripper(dial DialFunc, caPool *x509.CertPool, insecure bool) http.Roun
 	return &profileRoundTripper{base: Transport(dial, caPool, insecure)}
 }
 
+// ProfiledRoundTripper is RoundTripper on top of a caller-supplied transport
+// instead of a fresh one. It installs the per-dial dialer and the uTLS
+// DialTLSContext onto base — keeping base's connection pooling, HTTP/2 and
+// timeout settings — and shapes every request with a rotating browser profile,
+// so the User-Agent and the ClientHello still come from one profile per
+// request. Use it when the caller needs the standard library transport's
+// connection reuse (notification delivery bursts through Tor, for one) rather
+// than the DisableKeepAlives transport RoundTripper builds. dial may resolve a
+// proxy per dial; caPool and insecure are fixed to the system trust store and
+// verification on, matching the direct-egress default.
+func ProfiledRoundTripper(dial DialFunc, base *http.Transport) http.RoundTripper {
+	if dial == nil {
+		dial = Direct()
+	}
+	base.DialContext = dial
+	base.DialTLSContext = Transport(dial, nil, false).DialTLSContext
+	return &profileRoundTripper{base: base}
+}
+
 // dialHTTPProxy tunnels to addr through an HTTP(S) proxy with a CONNECT request.
 func dialHTTPProxy(ctx context.Context, d *net.Dialer, pu *url.URL, network, addr string) (net.Conn, error) {
 	var conn net.Conn

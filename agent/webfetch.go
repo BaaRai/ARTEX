@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"sync/atomic"
 
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/fingerprint"
@@ -15,6 +16,19 @@ import (
 	"github.com/Autumn-27/artex/torctl"
 	actool "github.com/Autumn-27/norma/tool"
 )
+
+// webFetchSuppressed, when true, makes withWebFetch a no-op: every agent runs
+// without the Go WebFetch tool, so all HTTP egress goes through the browser MCP
+// (real Chromium dialled over the Tor SOCKS5 proxy) instead of the Go client.
+// This kills the Go HTTP/2-frame + round-robin-profile fingerprint leak: the
+// target sees a genuine Chrome ClientHello, h2 SETTINGS and header order.
+// Set once at manager load and on the disable_webfetch settings toggle; read
+// per run, so the toggle takes effect without rebuilding the agent.
+var webFetchSuppressed atomic.Bool
+
+// SetWebFetchSuppressed forces every agent to drop the Go WebFetch tool so HTTP
+// attacks ride the browser MCP (Chromium via Tor). Read per run by withWebFetch.
+func SetWebFetchSuppressed(on bool) { webFetchSuppressed.Store(on) }
 
 // withWebFetch returns tools plus the WebFetch tool of an agent session. Every
 // agent kind builds WebFetch here, one tool per run, so that its configuration
@@ -37,6 +51,11 @@ import (
 // uTLS transport carries no http.Transport.Proxy. caCert, when set, is loaded
 // into the trust pool so the recording proxy's re-signed certificates verify.
 func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert string) []actool.CoreTool {
+	if webFetchSuppressed.Load() {
+		// WebFetch dropped: the agent has no Go HTTP tool, so HTTP attacks ride
+		// the browser MCP (Chromium via Tor). tools is returned unchanged.
+		return tools
+	}
 	scope, scoped := intercept.TargetScopeFromContext(ctx)
 	gated := scoped && scope.Enabled != nil && scope.Enabled()
 	pinned := intercept.PinnedDialer("WebFetch", scoped)

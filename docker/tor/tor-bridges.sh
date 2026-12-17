@@ -37,6 +37,24 @@ else
     echo "[tor-bridges] ARTEX_TOR_BRIDGES vazio — conexão direta (sem bridges)"
 fi
 
+# DNS via Tor: expõe o DNSPort em 0.0.0.0:53 para o container artex apontar o
+# resolv.conf aqui (see start.sh dns_setup). Sem isto o DNS do container
+# (Docker 127.0.0.11 → 8.8.8.8/1.0.0.1 pela conexão real do host) vazava o
+# egress. A diretiva "User tor" do torrc padrão do dperson é removida: sem ela
+# o tor (executado como root pelo entrypoint) continua root e consegue bindar a
+# porta privilegiada 53 — a imagem alpine não tem setcap para cap_net_bind_service.
+sed -i '/^DNSPort /d; /^User /d; /^RunAsRoot /d' "$torrc"
+echo "DNSPort 0.0.0.0:53" >> "$torrc"
+echo "[tor-bridges] DNSPort 0.0.0.0:53 (tor root) — DNS do artex rota pelo Tor"
+
+# tor roda como root agora (para bindar a 53). O diretório do control socket
+# (/etc/tor/run, volume tor-control compartilhado com o artex) foi criado pelo
+# usuário "tor" em execuções anteriores; o tor recusa criar o socket de controle
+# num diretório de outro usuário. Repassa a posse para root.
+mkdir -p /etc/tor/run
+chown -R root:root /etc/tor/run /var/lib/tor 2>/dev/null || true
+chmod 700 /etc/tor/run
+
 # Modo de teste (ver test-tor-bridges.sh): reescreve o torrc e para.
 if [[ "${ARTEX_TOR_BRIDGES_DRYRUN:-}" == "1" ]]; then
     exit 0

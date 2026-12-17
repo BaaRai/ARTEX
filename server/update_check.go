@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/fingerprint"
 )
 
 // The update check is opt-in: only ARTEX_UPDATE_CHECK=1 (or true/on/yes) lets
@@ -37,6 +39,12 @@ type updateCheck struct {
 }
 
 var updates = &updateCheck{enabled: updateCheckEnabled(), fetch: fetchLatestRelease}
+
+// updateProxy is the global egress proxy resolver, installed by the server at
+// startup (server.New) from the Manager's live proxy. It is read per request, so a
+// proxy change applies to the next check. Nil (the default, and in unit tests)
+// means dial direct.
+var updateProxy func() string
 
 // newerVersion returns the latest release tag when it is newer than current,
 // fetching it at most once per updateCheckInterval; "" otherwise.
@@ -68,7 +76,13 @@ func fetchLatestRelease(ctx context.Context) (string, error) {
 	}
 	req.Header.Set("User-Agent", "artex-update-check")
 	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	client := &http.Client{Timeout: 5 * time.Second}
+	if p := updateProxy; p != nil {
+		if proxy := p(); proxy != "" {
+			client.Transport = fingerprint.RoundTripper(fingerprint.Proxy(proxy), nil, false)
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}

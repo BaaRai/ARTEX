@@ -62,13 +62,20 @@ ARG FFUF_VERSION=v2.3.0
 ARG DALFOX_VERSION=v3.2.4
 ARG SQLMAP_VERSION=1.9.9
 ARG SQLMAP_COMMIT=cceda39208b5aad478de2c3f731df4239d9881f6
+# tun2socks: TUN device -> SOCKS5 forwarder. Routes raw-socket scanners (nmap
+# -sS SYN scan, masscan -sU UDP scan) that bypass HTTP_PROXY through the global
+# egress proxy. The release ships no checksums file, so the per-arch zip digest
+# is pinned inline (same idea as the Node.js tarball install below).
+ARG TUN2SOCKS_VERSION=v2.7.0
+ARG TUN2SOCKS_AMD64_SHA256=a612baa287a3b6de6221f74fd02b442a50888508227ecf51e1288a5ccbb77381
+ARG TUN2SOCKS_ARM64_SHA256=3931476c9cfa8fa236d23aeaf36767df0eb27cc11ecaab699faba57744450f49
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git unzip \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eux; \
     case "${TARGETARCH:-amd64}" in \
-      amd64) PD_ARCH=amd64; FFUF_ARCH=amd64; DALFOX_ARCH=x86_64 ;; \
-      arm64) PD_ARCH=arm64; FFUF_ARCH=arm64; DALFOX_ARCH=aarch64 ;; \
+      amd64) PD_ARCH=amd64; FFUF_ARCH=amd64; DALFOX_ARCH=x86_64; T2S_ARCH=linux-amd64; T2S_SHA256=$TUN2SOCKS_AMD64_SHA256 ;; \
+      arm64) PD_ARCH=arm64; FFUF_ARCH=arm64; DALFOX_ARCH=aarch64; T2S_ARCH=linux-arm64; T2S_SHA256=$TUN2SOCKS_ARM64_SHA256 ;; \
       *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     mkdir -p /out; \
@@ -97,6 +104,11 @@ RUN set -eux; \
       "ffuf_${FFUF_VERSION#v}_linux_${FFUF_ARCH}.tar.gz" "ffuf_${FFUF_VERSION#v}_checksums.txt" ffuf; \
     fetch "$gh/hahwul/dalfox/releases/download/$DALFOX_VERSION" \
       "dalfox-${DALFOX_VERSION}-linux-${DALFOX_ARCH}-musl.tar.gz" "dalfox-${DALFOX_VERSION}-linux-${DALFOX_ARCH}-musl.tar.gz.sha256" dalfox; \
+    curl -fsSL "$gh/xjasonlyu/tun2socks/releases/download/$TUN2SOCKS_VERSION/tun2socks-$T2S_ARCH.zip" -o /tmp/t2s.zip; \
+    echo "$T2S_SHA256  /tmp/t2s.zip" | sha256sum -c -; \
+    unzip -q /tmp/t2s.zip -d /tmp/t2s; \
+    install -m 0755 "/tmp/t2s/tun2socks-$T2S_ARCH" /out/tun2socks; \
+    rm -rf /tmp/t2s /tmp/t2s.zip; \
     git clone --quiet --depth 1 --branch "$SQLMAP_VERSION" https://github.com/sqlmapproject/sqlmap /opt/sqlmap; \
     commit="$(git -C /opt/sqlmap rev-parse HEAD)"; \
     if [ "$commit" != "$SQLMAP_COMMIT" ]; then echo "sqlmap commit mismatch: want $SQLMAP_COMMIT got $commit" >&2; exit 1; fi; \
@@ -110,9 +122,22 @@ ARG TARGETARCH
 # (nmap, some raw-socket scanners) through the recording proxy.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
-      dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
-      proxychains-ng \
+      dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap masscan hping3 libcap2-bin \
+      proxychains-ng iproute2 \
     && rm -rf /var/lib/apt/lists/*
+# Raw-socket scanners need CAP_NET_RAW to emit crafted SYN/UDP packets. The exec
+# UID (10001, routed via tun0 -> Tor) is unprivileged, so the caps ride on the
+# binaries as file capabilities; compose drops no-new-privileges so they apply.
+RUN set -eux; \
+    for b in /usr/bin/nmap /usr/bin/masscan /usr/sbin/hping3 /usr/bin/hping3; do \
+      [ -x "$b" ] && setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip "$b"; \
+    done; \
+    # nmap gates raw scans (-sS/-sN/-sF/-sX/-sO/-sU) on geteuid()==0 with no
+    # capability fallback, so the exec UID (10001) needs setuid-root nmap. Its
+    # raw-socket packets keep sk_uid=10001 (the real uid), so the uidrange rule
+    # still routes them via tun0 -> Tor; only the euid check is satisfied.
+    [ -x /usr/bin/nmap ] && chown root:root /usr/bin/nmap && chmod 4755 /usr/bin/nmap; \
+    getcap /usr/bin/nmap /usr/bin/masscan 2>/dev/null || true
 # Node 22 from the official nodejs.org tarball, verified against its SHASUMS256.txt:
 # bookworm's apt nodejs is 18, Playwright requires >=20, and 20 is end-of-life.
 # 22 matches the CI and release workflows.
@@ -214,7 +239,12 @@ RUN chmod +x /app/artex /app/start.sh && mkdir -p -m 0700 /app/keys \
 # No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...): an
 # agent process runs as the executor and must not regain root through one, even
 # when the container runs without docker-compose.yml's no-new-privileges.
-RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+# Exception: nmap keeps setuid-root. Its raw scans (-sS/-sN/-sF/-sX/-sO/-sU) gate
+# on geteuid()==0 with no capability fallback, so the executor (uid 10001) needs
+# it for SYN/UDP scans. The raw packets keep sk_uid=10001 (the real uid), so the
+# uidrange rule still routes them via tun0 -> Tor; only the euid check is satisfied.
+RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + \
+    && chmod 4755 /usr/bin/nmap
 COPY skills/ /app/skills/
 # persistence points: data/ (traffic index, task files, transcripts) and keys/ (jwt.key, secret.key, via ARTEX_JWT_KEY_DIR)
 VOLUME ["/app/data", "/app/keys"]

@@ -23,10 +23,19 @@ services:
       args:
         ARTEX_VERSION: ${ARTEX_VERSION:-dev}
     image: artex:local
-    # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
-    # or file capability may raise them back to root.
-    security_opt:
-      - "no-new-privileges:true"
+    # The exec UID (10001) runs raw-socket scanners (nmap -sS, masscan, hping3)
+    # that need CAP_NET_RAW. Those caps come from file capabilities on the
+    # binaries (setcap in the Dockerfile), so no-new-privileges stays OFF: with it
+    # on, a non-root exec of a file-capped binary inherits nothing. The TUN route
+    # (uidrange 10001 -> tun0 -> Tor) still applies to every packet they send.
+    # tun2socks (brought up by start.sh) needs to create and manage a TUN
+    # device so raw-socket scanners (nmap -sS, masscan) that bypass HTTP_PROXY
+    # still reach the global egress proxy (Tor). Without /dev/net/tun start.sh
+    # skips the TUN setup and the exec UID falls back to the proxy env vars.
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
     depends_on:
       postgres:
         condition: service_healthy
@@ -54,6 +63,18 @@ services:
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
       ARTEX_INTENT_BUDGET_TOKENS: ${ARTEX_INTENT_BUDGET_TOKENS:-}
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
+      # tun2socks: route the exec UID's traffic (raw-socket scanners like nmap
+      # -sS / masscan that ignore HTTP_PROXY) through the SOCKS5 listener, which
+      # in turn honours the global egress proxy (System Settings -> Global proxy,
+      # e.g. socks5://tor:9050). Empty = on; ARTEX_TUN_ENABLED=0 disables. When
+      # /dev/net/tun is missing start.sh skips the TUN and the exec UID relies on
+      # the proxy env vars alone.
+      ARTEX_TUN_ENABLED: ${ARTEX_TUN_ENABLED:-}
+      ARTEX_TUN_DEVICE: ${ARTEX_TUN_DEVICE:-tun0}
+      # UID whose packets are captured into the TUN (the -exec-uid executor).
+      ARTEX_TUN_UID: ${ARTEX_TUN_UID:-10001}
+      # SOCKS5 endpoint tun2socks forwards into (the artex SOCKS5 listener).
+      ARTEX_TUN_SOCKS: ${ARTEX_TUN_SOCKS:-socks5://127.0.0.1:1080}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
     volumes:

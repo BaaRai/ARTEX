@@ -302,6 +302,11 @@ type Manager struct {
 	// torRot is the control-port client behind the rotate_ip hook; built in
 	// NewManager, never nil afterwards.
 	torRot *torctl.Rotator
+	// disableWebFetch, when true, drops the Go WebFetch tool from every agent so
+	// HTTP attacks ride the browser MCP (real Chromium via Tor) instead — see
+	// agent.SetWebFetchSuppressed. Pushed to the agent package at load and on
+	// toggle, so the change applies without rebuilding the agent.
+	disableWebFetch bool
 }
 
 // Settings keys the UI toggles at runtime.
@@ -321,9 +326,13 @@ const (
 	// settingRotateIP asks tor for a fresh circuit before every WebFetch / HTTP
 	// tool call (see torctl). Only meaningful when the global egress proxy is
 	// socks5 — then the exit IP belongs to the tor container.
-	settingRotateIP  = "rotate_ip"
-	settingWorkers   = "workers"
-	settingLLMRecord = "llm_record"
+	settingRotateIP = "rotate_ip"
+	// settingDisableWebFetch drops the Go WebFetch tool from every agent so HTTP
+	// attacks ride the browser MCP (real Chromium over the Tor SOCKS5 proxy).
+	// Pairs with rotate_ip: each browser-MCP HTTP call then gets a fresh circuit.
+	settingDisableWebFetch = "disable_webfetch"
+	settingWorkers         = "workers"
+	settingLLMRecord       = "llm_record"
 	// LLM failover (round-robin). Off by default — when on, an agent on the "globally
 	// active profile" switches to the next profile automatically when the current one is
 	// unavailable (out of credit/dead key/rate limit/service error).
@@ -498,7 +507,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			socksAddr = net.JoinHostPort(host, "1080")
 		}
 		socks, socksErr := traffic.OpenSocks(socksAddr, func() *url.URL {
-			addr := m.ProxyAddr()
+			// upstreamProxy(), not ProxyAddr(): when capture is off ProxyAddr()
+			// now returns this very listener, so dialing it back would loop.
+			addr := m.upstreamProxy()
 			if addr == "" {
 				return nil
 			}
@@ -569,6 +580,11 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.rotateIP = pg.GetBool(settingRotateIP, false)
 	m.torRot = torctl.New()
 	torctl.SetHook(m.rotateHook)
+	// Browser-MCP-only egress: when on, drop the Go WebFetch tool from every
+	// agent so HTTP attacks ride the browser MCP (real Chromium via Tor). Read
+	// per run by agent.withWebFetch, so toggling it needs no agent rebuild.
+	m.disableWebFetch = pg.GetBool(settingDisableWebFetch, false)
+	agent.SetWebFetchSuppressed(m.disableWebFetch)
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.
@@ -794,8 +810,12 @@ func (m *Manager) syncBrowserMCPProxy() {
 		return // user removed/renamed it — leave it alone
 	}
 
-	proxy := m.ProxyAddr()  // "" when capture off
-	cert := m.ProxyCACert() // "" when capture off
+	// ProxyAddr() returns the recording proxy (MITM) when capture is on, and the
+	// global egress proxy (e.g. socks5://tor:9050) when capture is off — so the
+	// browser MCP gets --proxy-server either way: MITM+Tor when recording, or
+	// plain Tor (with SOCKS5 remote DNS) when not. Only "" when neither is set.
+	proxy := m.ProxyAddr()
+	cert := m.ProxyCACert() // "" when capture off (no MITM CA to trust)
 
 	args := stripProxyArgs(decodeStrSlice(srv.Args))
 	env := decodeStrMap(srv.Env)
@@ -884,12 +904,30 @@ func (m *Manager) Traffic() *traffic.Traffic { return m.traffic }
 // ProxyAddr returns the egress proxy address agents route target traffic through:
 //   - capture ON  → the recording MITM proxy (which itself exits via the global
 //     proxy when one is set); agents also get its CA (see ProxyCACert).
-//   - capture OFF → the global egress proxy directly (empty CA — real target
-//     certs), or "" when no global proxy is set (direct, no recording).
+//   - capture OFF → the artex SOCKS5 listener when it is up (it dials direct for
+//     RFC1918 docker-internal targets, which Tor refuses, and via the global
+//     egress proxy for everything else — so agent bash curl/wget and http custom
+//     tools reach both), else the raw global proxy, else "" (direct).
 //
-// So the global proxy takes effect in both modes: at the MITM's upstream when
-// capturing, in the agent's own bash env / WebFetch when not.
+// The listener's own upstream uses upstreamProxy(), not this, so pointing agent
+// traffic at the listener creates no dial-back loop.
 func (m *Manager) ProxyAddr() string {
+	if m.traffic != nil && m.TrafficEnabled() {
+		return m.traffic.ProxyAddr()
+	}
+	if s := m.SocksProxyAddr(); s != "" {
+		return s
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.globalProxy
+}
+
+// upstreamProxy is the SOCKS5 listener's upstream: the recording MITM when
+// capture is on, the raw global egress proxy when off. Distinct from ProxyAddr()
+// (which now points agent traffic at the listener) so the listener dials the
+// global proxy directly instead of looping back into itself.
+func (m *Manager) upstreamProxy() string {
 	if m.traffic != nil && m.TrafficEnabled() {
 		return m.traffic.ProxyAddr()
 	}
@@ -947,6 +985,33 @@ func (m *Manager) GlobalProxy() string {
 	return m.globalProxy
 }
 
+// SocksProxyAddr returns the artex SOCKS5 listener as a proxy URL the Chromium
+// CDP transport can ride (--proxy-server=socks5://host:port). The listener
+// dials direct for RFC1918 docker-internal targets (which Tor refuses) and via
+// the global egress proxy for everything else, so MCP discovery reaches both
+// internal and external endpoints through one Chromium. Returns "" when the
+// listener is not running, so callers fall back to the global proxy or direct.
+func (m *Manager) SocksProxyAddr() string {
+	m.mu.RLock()
+	s := m.socks
+	m.mu.RUnlock()
+	if s == nil {
+		return ""
+	}
+	addr := s.Addr()
+	if addr == "" {
+		return ""
+	}
+	// Bind to 0.0.0.0 or a bare host:port — Chromium needs a reachable host.
+	if host, port, err := net.SplitHostPort(addr); err == nil && host == "" {
+		addr = net.JoinHostPort("127.0.0.1", port)
+	}
+	if !strings.Contains(addr, "://") {
+		addr = "socks5://" + addr
+	}
+	return addr
+}
+
 // SetGlobalProxy validates, persists and applies the global egress proxy
 // (http/https/socks5, optional user:pass; empty = direct). It updates the MITM's
 // upstream immediately; callers must rebuild agents (applyLLM) afterwards so the
@@ -991,6 +1056,28 @@ func (m *Manager) SetRotateIP(on bool) error {
 	m.mu.Lock()
 	m.rotateIP = on
 	m.mu.Unlock()
+	return nil
+}
+
+// DisableWebFetchEnabled reports whether agents run without the Go WebFetch tool,
+// forcing HTTP attacks through the browser MCP (real Chromium via Tor).
+func (m *Manager) DisableWebFetchEnabled() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.disableWebFetch
+}
+
+// SetDisableWebFetch persists and applies the browser-MCP-only egress switch. It
+// pushes the flag to the agent package (agent.SetWebFetchSuppressed), which reads
+// it per run, so toggling it needs no agent rebuild.
+func (m *Manager) SetDisableWebFetch(on bool) error {
+	if err := m.pg.SetBool(settingDisableWebFetch, on); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.disableWebFetch = on
+	m.mu.Unlock()
+	agent.SetWebFetchSuppressed(on)
 	return nil
 }
 

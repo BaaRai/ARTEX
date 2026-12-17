@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/fingerprint"
 )
 
 // allowLocalTargets decides whether delivering messages to loopback / link-local
@@ -95,26 +97,94 @@ func blockInternalDial(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-// notifyTransport adds only a dial guard on top of the default Transport. Clone
-// keeps all of the default tuning (connection pool, HTTP/2, timeouts, proxy,
-// etc.), avoiding changing other behaviors just to add one check.
-var notifyTransport = func() *http.Transport {
+// proxyResolver supplies the global egress proxy URL (empty = direct). The
+// server installs it once at startup via SetProxyResolver. It is resolved per
+// dial, so a proxy change applies to the next delivery rather than a stale
+// snapshot taken at package init.
+var proxyResolver func() string
+
+// SetProxyResolver installs the function that supplies the global egress proxy
+// for notification deliveries (IM channels and SMTP). Call once at server
+// startup. Without it — or when it returns "" — deliveries connect directly,
+// exactly as they always have.
+func SetProxyResolver(f func() string) { proxyResolver = f }
+
+// notifyProxy returns the proxy URL in effect for deliveries, or "" for a
+// direct connection.
+func notifyProxy() string {
+	if proxyResolver != nil {
+		return proxyResolver()
+	}
+	return ""
+}
+
+// directNotifyDialer is the dialer used when no global proxy is set: the plain
+// dialer with the blockInternalDial Control hook, which also catches DNS
+// rebinding on the resolved IP (the Control hook sees the address the dial
+// actually connects to, after resolution).
+var directNotifyDialer = &net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}
+
+// checkDeliveryTarget applies the loopback / link-local guard to a delivery
+// target before it is handed to a proxy. With a proxy, domain names are
+// resolved by the proxy (remote DNS), so only the literal form can be checked
+// here — the same final enforcement point the direct path has for literals. The
+// direct path keeps the stronger Control hook that also catches a domain that
+// resolves into a blocked range.
+func checkDeliveryTarget(addr string) error {
+	if allowLocalTargets() {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return nil // domain name: resolved by the proxy, not checkable here
+	}
+	if isBlockedDialIP(ip) {
+		return fmt.Errorf("refusing to deliver to loopback/link-local address %s (if you really need to deliver to a local service, set %s=1)", ip, AllowLocalTargetsEnv)
+	}
+	return nil
+}
+
+// notifyDial is the dialer every delivery connection goes through. Direct (no
+// global proxy): the plain dialer with the blockInternalDial Control hook. With
+// a global proxy: the target literal is checked locally, then the connection is
+// tunnelled through the proxy (HTTP CONNECT / SOCKS5). The proxy dialler has a
+// 30s dial timeout of its own (fingerprint.baseDialer).
+func notifyDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	p := notifyProxy()
+	if p == "" {
+		return directNotifyDialer.DialContext(ctx, network, addr)
+	}
+	if err := checkDeliveryTarget(addr); err != nil {
+		return nil, err
+	}
+	return fingerprint.Proxy(p)(ctx, network, addr)
+}
+
+// notifyTransport keeps the default Transport's connection pooling and HTTP/2
+// tuning — delivery bursts reuse connections, which matters through Tor where
+// each new connection would otherwise build a fresh circuit — but routes every
+// dial through notifyDial (the global proxy when set) and shapes the TLS
+// handshake and User-Agent with a rotating browser profile via uTLS, so a
+// delivery does not stand out as Go-http-client.
+var notifyTransport = func() http.RoundTripper {
 	t, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
-		return &http.Transport{}
+		return fingerprint.RoundTripper(notifyDial, nil, false)
 	}
 	clone := t.Clone()
-	clone.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext
-	return clone
+	return fingerprint.ProfiledRoundTripper(notifyDial, clone)
 }()
 
 // httpClient is the client shared by all channel deliveries.
 //
-// It deliberately does **not** reuse the project's global egress proxy (the
-// server-side GlobalProxy): that proxy is for traffic to penetration-testing
-// targets, often an unstable tunnel, and notification availability should not be
-// hostage to jitter in the target network. IM pushes go direct. The timeout is
-// 15 seconds — a peer slower than that is effectively down.
+// Deliveries route through the project's global egress proxy (the server-side
+// GlobalProxy) when one is configured, so the IM platform sees the proxy exit
+// rather than this host's address; with no proxy set they go direct as before.
+// The timeout is 15 seconds — a peer slower than that is effectively down.
 //
 // Cross-host redirects are refused: delivery targets in this feature all take
 // the shape of "one fixed endpoint" and would not normally redirect to another

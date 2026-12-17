@@ -12,7 +12,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +23,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/fingerprint"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -31,6 +32,64 @@ import (
 
 const protocolVersion = "2025-11-25"
 const legacySSEProtocolVersion = "2024-11-05"
+
+// proxyResolver supplies the global egress proxy URL (empty = direct). The server
+// installs it once at startup via SetProxyResolver so every remote MCP client
+// dials through the configured proxy. It is resolved per dial, so a proxy change
+// applies to the next connection rather than a stale snapshot. Nil means direct.
+var proxyResolver func() string
+
+// cdpResolver supplies the proxy URL the Chromium CDP transport rides
+// (--proxy-server). The server installs it via SetCDPResolver so Chromium uses
+// the artex SOCKS5 listener, which dials direct for RFC1918 docker-internal MCP
+// targets (which Tor refuses) and via the global egress proxy for everything
+// else. Falls back to proxyResolver when unset. Nil means direct.
+var cdpResolver func() string
+
+// SetProxyResolver installs the function that supplies the global egress proxy for
+// remote MCP clients. Call once at server startup, before any client is built.
+func SetProxyResolver(f func() string) { proxyResolver = f }
+
+// SetCDPResolver installs the function that supplies the proxy URL the Chromium
+// CDP transport rides. Call once at server startup. When unset (or returning
+// ""), mcpTransport falls back to the global egress proxy resolver.
+func SetCDPResolver(f func() string) { cdpResolver = f }
+
+// mcpTransport is the transport every remote MCP client dials through: the global
+// egress proxy (resolved per dial), shaped by uTLS so ARTEX does not present the
+// standard library's fixed ClientHello. With no proxy it dials direct. The egress
+// governor paces requests under the "mcp" namespace; with the default off profile
+// it is a passthrough, and a long-lived SSE stream is not buffered (egress only
+// caches when the request context carries a task key, which MCP calls do not set).
+func mcpTransport(insecure bool) http.RoundTripper {
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		p := ""
+		if proxyResolver != nil {
+			p = proxyResolver()
+		}
+		return fingerprint.Proxy(p)(ctx, network, addr)
+	}
+	goRT := fingerprint.RoundTripper(dial, nil, insecure)
+	// Route remote MCP traffic through a real headless Chromium over CDP so it
+	// leaves with Chromium's own TLS ClientHello + HTTP/2 fingerprint instead of
+	// Go's. Chromium rides the artex SOCKS5 listener (which dials direct for
+	// RFC1918 docker-internal targets and via Tor for everything else), falling
+	// back to the global egress proxy when the listener is unavailable. If
+	// Chromium cannot be launched, the round tripper falls back to the uTLS Go
+	// transport so MCP discovery never hard-fails.
+	resolve := func() string {
+		if cdpResolver != nil {
+			if p := cdpResolver(); p != "" {
+				return p
+			}
+		}
+		if proxyResolver != nil {
+			return proxyResolver()
+		}
+		return ""
+	}
+	return egress.Dynamic("mcp", newChromiumRT(resolve, insecure, goRT))
+}
 
 // mcpMaxRPCBytes is the largest JSON-RPC response (JSON body or SSE data
 // payload) the client will buffer. A remote MCP server is untrusted.
@@ -182,10 +241,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	if err != nil {
 		return nil, err
 	}
-	hc := &http.Client{Timeout: timeout, CheckRedirect: redirectPolicy(base)}
-	if insecure {
-		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-	}
+	hc := &http.Client{Timeout: timeout, CheckRedirect: redirectPolicy(base), Transport: mcpTransport(insecure)}
 	c := &Client{
 		server:   server,
 		url:      url,
@@ -211,10 +267,7 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	if err != nil {
 		return nil, err
 	}
-	hc := &http.Client{CheckRedirect: redirectPolicy(base)} // the SSE stream is intentionally long-lived.
-	if insecure {
-		hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-	}
+	hc := &http.Client{CheckRedirect: redirectPolicy(base), Transport: mcpTransport(insecure)} // the SSE stream is intentionally long-lived.
 	streamCtx, cancel := context.WithCancel(context.Background())
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, sseURL, nil)
 	if err != nil {

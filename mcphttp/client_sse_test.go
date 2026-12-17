@@ -29,10 +29,13 @@ func TestLegacySSEClientDiscoverAndCall(t *testing.T) {
 			sessions[id] = true
 			stream, flusher = w, w.(http.Flusher)
 			mu.Unlock()
+			t.Logf("SSE handler: connection from %s", r.Host)
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
-			fmt.Fprintf(w, "event: endpoint\ndata: %s/message?sessionId=%s\n\n", "http://"+r.Host, id)
+			endpointData := "http://" + r.Host + "/message?sessionId=" + id
+			fmt.Fprintf(w, "event: endpoint\ndata: %s\n\n", endpointData)
 			flusher.Flush()
+			t.Logf("SSE handler: sent endpoint event: %s", endpointData)
 			for {
 				select {
 				case payload := <-messages:
@@ -43,9 +46,12 @@ func TestLegacySSEClientDiscoverAndCall(t *testing.T) {
 				}
 			}
 		case "/message":
+			t.Logf("MESSAGE handler: POST from %s", r.Host)
 			mu.Lock()
 			knownSession := sessions["test-session"]
+			streamReady := stream != nil
 			mu.Unlock()
+			t.Logf("MESSAGE handler: knownSession=%v streamReady=%v", knownSession, streamReady)
 			if r.URL.Query().Get("sessionId") != "test-session" || !knownSession {
 				http.Error(w, "unknown session", http.StatusBadRequest)
 				return
@@ -76,11 +82,14 @@ func TestLegacySSEClientDiscoverAndCall(t *testing.T) {
 				return
 			}
 			payload, _ := json.Marshal(rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: json.RawMessage(resultJSON)})
+			t.Logf("MESSAGE handler: sending response to SSE stream, payload=%s", string(payload))
 			mu.Lock()
-			streamReady := stream != nil
+			streamReady = stream != nil
 			mu.Unlock()
+			t.Logf("MESSAGE handler: streamReady=%v", streamReady)
 			if streamReady {
 				messages <- payload
+				t.Logf("MESSAGE handler: sent payload to messages channel")
 			}
 		default:
 			http.NotFound(w, r)

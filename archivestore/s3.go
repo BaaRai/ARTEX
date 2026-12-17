@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/fingerprint"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
@@ -31,6 +32,7 @@ type Config struct {
 	Endpoint, Region, Bucket, Prefix, AccessKey, SecretKey string
 	PathStyle                                              bool
 	SessionToken, SSE, KMSKeyID                            string
+	Proxy                                                  string
 }
 
 type Store struct {
@@ -54,6 +56,7 @@ func FromEnv() (*Store, error) {
 			PathStyle:    os.Getenv("ARTEX_ARCHIVE_S3_PATH_STYLE") == "true",
 			SessionToken: os.Getenv("ARTEX_ARCHIVE_S3_SESSION_TOKEN"),
 			SSE:          os.Getenv("ARTEX_ARCHIVE_S3_SSE"), KMSKeyID: os.Getenv("ARTEX_ARCHIVE_S3_KMS_KEY_ID"),
+			Proxy: os.Getenv("ARTEX_ARCHIVE_S3_PROXY"),
 		})
 	default:
 		return nil, errors.New("ARTEX_ARCHIVE_STORAGE must be local or s3")
@@ -109,6 +112,9 @@ func New(c Config) (*Store, error) {
 	// Load shared AWS settings (including custom CAs) for both credential modes.
 	httpClient := awshttp.NewBuildableClient().WithTransportOptions(func(t *http.Transport) {
 		t.ResponseHeaderTimeout = 60 * time.Second
+		if c.Proxy != "" {
+			t.DialContext = fingerprint.Proxy(c.Proxy)
+		}
 	})
 	options := []func(*awsconfig.LoadOptions) error{
 		awsconfig.WithRegion(c.Region), awsconfig.WithHTTPClient(httpClient),

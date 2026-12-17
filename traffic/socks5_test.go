@@ -3,6 +3,7 @@ package traffic
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -251,4 +252,117 @@ func readSocksReply(c net.Conn) (byte, error) {
 		return 0, err
 	}
 	return buf[1], nil
+}
+
+// TestSocksUDPHeaderRoundTrip verifies socksUDPHeader and parseSocksUDPHeader
+// agree on IPv4, domain and IPv6 targets and preserve the payload.
+func TestSocksUDPHeaderRoundTrip(t *testing.T) {
+	payload := []byte("ping")
+	for _, dst := range []string{"1.1.1.1:53", "example.com:53", "[::1]:5353"} {
+		enc := socksUDPHeader(dst, payload)
+		got, data, err := parseSocksUDPHeader(enc)
+		if err != nil {
+			t.Fatalf("%s: %v", dst, err)
+		}
+		if got != dst {
+			t.Errorf("round-trip %s -> %s", dst, got)
+		}
+		if string(data) != string(payload) {
+			t.Errorf("%s: payload %q != %q", dst, data, payload)
+		}
+	}
+}
+
+// TestSocksServerUDPAssociateDirect verifies UDP ASSOCIATE with no upstream: a
+// SOCKS5-UDP-headered datagram sent to the relay is unwrapped, forwarded to the
+// target, and the target's reply is returned to the client as a plain datagram.
+func TestSocksServerUDPAssociateDirect(t *testing.T) {
+	// UDP echo target.
+	echo, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { echo.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, err := echo.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			echo.WriteTo(buf[:n], addr)
+		}
+	}()
+
+	ss, err := OpenSocks("127.0.0.1:0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go ss.Serve()
+	t.Cleanup(func() { ss.Close() })
+
+	// Control connection: greeting, then UDP ASSOCIATE (cmd 0x03) with BND 0.0.0.0:0.
+	c, err := net.Dial("tcp", ss.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(c, make([]byte, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write([]byte{0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
+		t.Fatal(err)
+	}
+	rep := make([]byte, 10)
+	if _, err := io.ReadFull(c, rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep[1] != 0x00 {
+		t.Fatalf("expected reply 0x00, got 0x%02x", rep[1])
+	}
+	// The reply binds the relay socket: ATYP=IPv4 at rep[3], addr rep[4:8], port rep[8:10].
+	relayAddr := &net.UDPAddr{IP: net.IP(rep[4:8]), Port: int(binary.BigEndian.Uint16(rep[8:10]))}
+
+	// Send a headered datagram to the relay, targeting the echo server.
+	echoAddr := echo.LocalAddr().(*net.UDPAddr)
+	uc, err := net.DialUDP("udp", nil, relayAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uc.Close()
+	uc.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := uc.Write(socksUDPHeader(echoAddr.String(), []byte("udp-hello"))); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 1500)
+	n, _, err := uc.ReadFrom(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(buf[:n]) != "udp-hello" {
+		t.Fatalf("echo got %q, want %q", buf[:n], "udp-hello")
+	}
+}
+func TestIsPrivateHost(t *testing.T) {
+	cases := []struct {
+		dst  string
+		want bool
+	}{
+		{"172.22.0.4:8799", true},
+		{"192.168.1.1:80", true},
+		{"10.0.0.1:443", true},
+		{"127.0.0.1:8080", true},
+		{"169.254.1.1:80", true},
+		{"1.1.1.1:80", false},
+		{"8.8.8.8:53", false},
+		{"acme.com:443", false},
+	}
+	for _, c := range cases {
+		if got := isPrivateHost(c.dst); got != c.want {
+			t.Errorf("isPrivateHost(%q) = %v, want %v", c.dst, got, c.want)
+		}
+	}
 }
