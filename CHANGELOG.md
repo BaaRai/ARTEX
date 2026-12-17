@@ -48,7 +48,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Security
 
-- **`pip install` of a local path asks, and a compatible release does not.** The install ask rule treated the `~` in `package~=2.31` as a home-directory path, and it only knew `./` and `.\`. `~/`, a bare `~`, `pip install .`, `'.'`, `../sdk`, `.#egg`, `/tmp/sdk`, `/sdk`, `file://` and a Windows drive still ask, including when the path is in single quotes. A version dot (`foo.bar`, `pkg==1.2.3`), a sentence period (`done.`), `--prefix /opt` and `> /dev/null` do not. An existing database keeps an operator-edited pattern; a row still holding the v7 seed text is rewritten (`intercept_default_rules_v9`).
+- **`pip install` of a local path asks, and a compatible release does not.** The install ask rule treated the `~` in `package~=2.31` as a home-directory path, and it only knew `./` and `.\`. `~/`, a bare `~`, `pip install .`, `'.'`, `../sdk`, `subdir/../sdk`, `subdir/./pkg`, `.#egg`, `/tmp/sdk`, `/sdk`, `file://` and a Windows drive still ask, including when the path is in single quotes. A version dot (`foo.bar`, `pkg==1.2.3`), a sentence period (`done.`), `--prefix /opt` and `> /dev/null` do not. An existing database keeps an operator-edited pattern. A row still holding the v7 seed text is rewritten (`intercept_default_rules_v9`). A row still holding the text that missed a dot segment after a slash is rewritten once (`wqnrlxptm_hcvjdsb_kuyfe_a8`).
 
 ## [0.7.2] - 2026-12-14
 

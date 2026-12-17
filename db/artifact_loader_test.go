@@ -54,6 +54,9 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 		{"install", "pip install -e ."},
 		{"install", "pip install .[extra]"},
 		{"install", "pip install ../sdk"},
+		{"install", "pip install subdir/../sdk"},
+		{"install", "pip install subdir/./pkg"},
+		{"install", `pip install subdir\..\sdk`},
 		{"install", "pip install /tmp/sdk"},
 		{"install", "pip install /sdk"},
 		{"install", "pip install /sdk#egg=pkg"},
@@ -150,6 +153,20 @@ func TestPackageInstallTildeIsNotCompatibleRelease(t *testing.T) {
 	)
 	if oldArtifactPackageInstallPattern != v7 {
 		t.Fatal("the rewrite source is not the v7 install pattern")
+	}
+	v9 := regexp.MustCompile(v9ArtifactPackageInstallPattern)
+	dotSegment := bash("pip install subdir/../sdk")
+	if !old.MatchString(dotSegment) {
+		t.Fatal("v7 pattern did not match subdir/../sdk")
+	}
+	if v9.MatchString(dotSegment) {
+		t.Fatal("v9 pattern matched subdir/../sdk; v10 has nothing to fix")
+	}
+	if !cur.MatchString(dotSegment) {
+		t.Fatal("current pattern missed subdir/../sdk")
+	}
+	if v9ArtifactPackageInstallPattern == artifactPackageInstallPattern {
+		t.Fatal("v10 has nothing to rewrite")
 	}
 	for _, command := range []string{
 		"pip install .#egg=pkg",
@@ -260,5 +277,55 @@ INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, p
 VALUES ($1, $2, 70, 'tool_input', 'regex', $3, 'ask', 'restored', true, 1800, 'deny')`,
 		name, savedEnabled, savedPattern); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The v10 seed rewrites a row that still has the v9 install text and leaves an
+// edited row alone.
+func TestSeedDefaultInterceptRulesV10RewritesDotSegment(t *testing.T) {
+	d := openTargetDB(t)
+	const name = "[built-in] Install from a target path or index"
+	const key = "wqnrlxptm_hcvjdsb_kuyfe_a8"
+	var savedPattern string
+	var savedEnabled bool
+	if err := d.QueryRow(`SELECT pattern, enabled FROM intercept_rules WHERE name=$1`, name).Scan(&savedPattern, &savedEnabled); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1, enabled=$2 WHERE name=$3`, savedPattern, savedEnabled, name)
+		_, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, key)
+		_ = d.seedDefaultInterceptRulesV10()
+	})
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1, enabled=true WHERE name=$2`, v9ArtifactPackageInstallPattern, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key=$1`, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV10(); err != nil {
+		t.Fatal(err)
+	}
+	var pattern string
+	if err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, name).Scan(&pattern); err != nil {
+		t.Fatal(err)
+	}
+	if pattern != artifactPackageInstallPattern {
+		t.Fatalf("v9 text was not rewritten: %q", pattern)
+	}
+	const edited = `(?i)operator-edit`
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, edited, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key=$1`, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV10(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, name).Scan(&pattern); err != nil {
+		t.Fatal(err)
+	}
+	if pattern != edited {
+		t.Fatalf("an edited row was rewritten: %q", pattern)
 	}
 }
