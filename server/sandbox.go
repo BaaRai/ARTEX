@@ -187,6 +187,20 @@ func wireRunInfoRefresh(info agent.SandboxRunInfo, pg *db.DB, dataDir, taskID st
 // that gate execution fail closed on this sentinel.
 var errGlobalProxyRead = errors.New("global_proxy: read failed")
 
+// errScopeRead marks a failure that makes the returned grants (scope or
+// block rules) untrustworthy. The operator global_proxy read is deliberately
+// NOT one: an unknown transport fails closed on its own sentinel at exec
+// time, while the grants beside it are complete and callers persisting
+// scope (the egress-guard export) must not abort on an unrelated settings
+// read failure and leave stale grants in the overlay.
+var errScopeRead = errors.New("sandbox scope read")
+
+// scopeUnreliable reports whether a checked read failed in a way that makes
+// the returned grants untrustworthy: anything other than the transport read.
+func scopeUnreliable(err error) bool {
+	return err != nil && errors.Is(err, errScopeRead)
+}
+
 // settingGetter is the slice of *db.DB that readGlobalProxy needs, kept
 // small so the fail-closed path is unit-testable without PostgreSQL.
 type settingGetter interface {
@@ -217,13 +231,13 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		TaskDir: filepath.Join(dataDir, "tasks", taskID),
 	}
 	if pg == nil {
-		return info, errors.New("no database")
+		return info, fmt.Errorf("%w: no database", errScopeRead)
 	}
 	tid, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil || tid <= 0 {
-		return info, fmt.Errorf("invalid task id %q", taskID)
+		return info, fmt.Errorf("%w: invalid task id %q", errScopeRead, taskID)
 	}
-	var errs []error
+	var scopeErrs, transportErrs []error
 	// Operator's global egress proxy (Settings -> global_proxy). Stamped per
 	// exec so a Settings change takes effect on the task's next exec; the
 	// runner compares it with the task's egress container fingerprint and
@@ -233,7 +247,7 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	// and dialing direct would silently bypass the corporate proxy, so the
 	// error is collected (fail closed) instead of swallowed.
 	if up, err := readGlobalProxy(pg); err != nil {
-		errs = append(errs, err)
+		transportErrs = append(transportErrs, err)
 	} else {
 		info.EgressUpstream = up
 	}
@@ -264,7 +278,7 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		// Apply the same validation as the write path to older stored rules.
 		req := assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}
 		if err := validateAssetInterceptRuleReq(&req); err != nil {
-			errs = append(errs, fmt.Errorf("deny rule %d: %w", r.ID, err))
+			scopeErrs = append(scopeErrs, fmt.Errorf("deny rule %d: %w", r.ID, err))
 			return
 		}
 		switch req.Kind {
@@ -289,7 +303,7 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 			var kind, dom, netStr, val string
 			var compID int64
 			if err := rows.Scan(&kind, &dom, &netStr, &val, &compID); err != nil {
-				errs = append(errs, fmt.Errorf("task_scope: %w", err))
+				scopeErrs = append(scopeErrs, fmt.Errorf("task_scope: %w", err))
 			} else {
 				switch kind {
 				case "company":
@@ -313,10 +327,10 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 			}
 		}
 		if err := rows.Err(); err != nil {
-			errs = append(errs, fmt.Errorf("task_scope: %w", err))
+			scopeErrs = append(scopeErrs, fmt.Errorf("task_scope: %w", err))
 		}
 	} else {
-		errs = append(errs, fmt.Errorf("task_scope: %w", err))
+		scopeErrs = append(scopeErrs, fmt.Errorf("task_scope: %w", err))
 	}
 	// Company grants are frozen at operator-approval time in task_scope_egress.
 	// Reading live company_scope/assets here let the planner's add_company_scope
@@ -324,7 +338,7 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	for _, cid := range companyIDs {
 		entries, err := pg.CompanyEgressForTask(tid, cid)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("task_scope_egress: %w", err))
+			scopeErrs = append(scopeErrs, fmt.Errorf("task_scope_egress: %w", err))
 			continue
 		}
 		for _, e := range entries {
@@ -354,7 +368,7 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 			addDeny(r)
 		}
 	} else {
-		errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
+		scopeErrs = append(scopeErrs, fmt.Errorf("task_intercept_rules: %w", err))
 	}
 	// Global asset rules are blocks by definition. Task-level block rules must
 	// reach the same egress policy as the target gate; otherwise worker sockets
@@ -365,11 +379,13 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		}
 	} else {
 		log.Printf("[sandbox] task %s: read global block rules: %v", taskID, err)
-		errs = append(errs, fmt.Errorf("asset_intercept_rules: %w", err))
+		scopeErrs = append(scopeErrs, fmt.Errorf("asset_intercept_rules: %w", err))
 	}
-	if len(errs) != 0 {
+	if len(scopeErrs) != 0 {
 		// The initial caller can use this value without consulting the error.
 		// Never expose partial grants if reading or validating the policy failed.
+		// A transport-only failure keeps the complete grants: the exec path
+		// fails closed on the unknown transport by itself.
 		info.ScopeDomains = nil
 		info.ScopeCIDRs = nil
 	}
@@ -382,6 +398,13 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		}
 		return info.DenyRules[i].Pattern < info.DenyRules[j].Pattern
 	})
+	var errs []error
+	if len(scopeErrs) != 0 {
+		errs = append(errs, fmt.Errorf("%w: %w", errScopeRead, errors.Join(scopeErrs...)))
+	}
+	if len(transportErrs) != 0 {
+		errs = append(errs, errors.Join(transportErrs...))
+	}
 	return info, errors.Join(errs...)
 }
 
