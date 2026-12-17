@@ -1450,9 +1450,14 @@ func (b *DockerBackend) waitPEPHealthy(ctx context.Context, pepName string) erro
 	ctx, cancel := context.WithTimeout(ctx, PEPTLSHealthTimeout)
 	defer cancel()
 	path := "/containers/" + url.PathEscape(pepName) + "/json"
-	for ctx.Err() == nil {
+	for {
 		resp, err := b.dockerDo(ctx, http.MethodGet, path, nil)
 		if err != nil {
+			if ctx.Err() != nil {
+				// The wait itself expired: a healthcheck verdict, not a
+				// Docker outage.
+				break
+			}
 			return fmt.Errorf("inspect pep %s health: %w", pepName, err)
 		}
 		var info struct {
@@ -1476,7 +1481,7 @@ func (b *DockerBackend) waitPEPHealthy(ctx context.Context, pepName string) erro
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(2 * time.Second):
+		case <-time.After(500 * time.Millisecond):
 		}
 	}
 	return fmt.Errorf("pep %s not healthy after %s (fail closed)", pepName, PEPTLSHealthTimeout)
@@ -1713,7 +1718,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			proxyOK = false
 		}
 		if proxyOK {
-			if err := b.ensureWorkerStarted(ctx, tc); err != nil {
+			if err := b.ensureWorkerStarted(ctx, tc, b.workerExtraHosts(tc, pepEnabled)); err != nil {
 				return nil, err
 			}
 			if tc.workerID != "" {
@@ -1747,6 +1752,18 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 
 	// Recreate the proxy if it is missing or its scope/mappings changed.
 	if tc.proxyID == "" || tc.scopeHash != sh || tc.proxyExtraHosts != extraHostsHash {
+		// PR4: the worker's env pins the PEP (Plane 2 DNS, Plane 3 SOCKS5)
+		// and the egress proxy by task-network address, so a recreated PEP
+		// or proxy invalidates those pins — the worker is recreated with the
+		// fresh addresses instead of silently keeping the stale ones.
+		if pepEnabled && tc.workerID != "" {
+			if err := b.removeContainer(ctx, tc.workerID); err != nil {
+				return nil, err
+			}
+			tc.workerID = ""
+			tc.workerExtraHosts = ""
+			tc.workerRecovered = false
+		}
 		// The old proxy goes first: it must not outlive a failed replacement.
 		b.removeContainer(ctx, proxyName)
 		tc.proxyID, tc.proxyAddr = "", ""
@@ -1901,8 +1918,15 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// Recover does not know the proxy's scope. After reconciling the proxy,
 	// start any tracked worker before reusing it, including workers found stopped
 	// after a Docker restart.
-	if err := b.ensureWorkerStarted(ctx, tc); err != nil {
+	if err := b.ensureWorkerStarted(ctx, tc, b.workerExtraHosts(tc, pepEnabled)); err != nil {
 		return nil, err
+	}
+
+	// PR4 fail closed: with the PEP active the worker pins both the PEP
+	// (Plane 2 DNS, Plane 3 SOCKS5) and the egress proxy by task-network
+	// address; an address-less proxy could never be resolved or reached.
+	if pepEnabled && tc.proxyAddr == "" {
+		return nil, fmt.Errorf("egress proxy %s has no address on %s (fail closed)", proxyName, netName)
 	}
 
 	// Create worker container strictly matching CONTRACT.md §4.
@@ -1911,7 +1935,14 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			log.Printf("[runner] remove stale worker %s before create: %v", workerName, err)
 		}
 		proxyURL := fmt.Sprintf("http://%s:%d", proxyName, DefaultProxyPort)
+		// PR4: HTTP/HTTPS stay pointed at the task's egress proxy (the
+		// capture path into artex:8788, then the PEP), while SOCKS5 goes to
+		// the PEP's Plane 3 directly when the PEP is active — IP pinning and
+		// one hash-chained ledger for all three planes.
 		socksURL := fmt.Sprintf("socks5h://%s:%d", proxyName, DefaultSocksPort)
+		if pepEnabled {
+			socksURL = "socks5h://" + net.JoinHostPort(tc.pepAddr, strconv.Itoa(DefaultPEPSocksPort))
+		}
 		owner := b.tmpfsOwner(ctx)
 		workerEnvList := []string{
 			"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -1929,6 +1960,12 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			"https_proxy=" + proxyURL,
 			"all_proxy=" + socksURL,
 			"no_proxy=localhost,127.0.0.1",
+		}
+		if pepEnabled {
+			workerEnvList = append(workerEnvList,
+				"RHODAWK_PROXY_DNS="+net.JoinHostPort(tc.pepAddr, strconv.Itoa(DefaultPEPDNSPort)),
+				"RHODAWK_PROXY_SOCKS5="+socksURL,
+			)
 		}
 		if len(b.cfg.ADBAllowEndpoints) > 0 {
 			workerEnvList = append(workerEnvList, adbClientEnv(b.cfg.ADBAllowEndpoints[0], socksURL, b.cfg.ADBSerial)...)
@@ -1969,6 +2006,22 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			},
 		}
 		b.applyTaskExtraHosts(workerSpec["HostConfig"].(map[string]any))
+		// PR4: with the PEP active, the worker's /etc/resolv.conf points ONLY
+		// at the PEP's scoped DNS (Plane 2), so Docker-internal names no
+		// longer resolve — the egress proxy's name is pinned to its current
+		// task-network address, and the per-task resolver file is written
+		// with the same os.Root-anchored, symlink-refusing writer the egress
+		// proxies use. HTTP_PROXY keeps its name: the pin above answers it.
+		workerHosts := b.workerExtraHosts(tc, pepEnabled)
+		if pepEnabled {
+			hc := workerSpec["HostConfig"].(map[string]any)
+			if err := b.writeWorkerResolverFile(taskID, []string{tc.pepAddr}); err != nil {
+				return nil, fmt.Errorf("write worker resolver file: %w", err)
+			}
+			hc["Binds"] = append(hc["Binds"].([]string),
+				b.hostWorkerResolverFile(ctx, taskID)+":/etc/resolv.conf:ro")
+			hc["ExtraHosts"] = workerHosts
+		}
 		withCapture := b.cfg.CaptureUpstream != ""
 		if withCapture {
 			// The capture CA directory exists, empty while capture is off, so
@@ -2000,7 +2053,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		}
 		tc.workerID = wid
 		tc.workerCapture = withCapture
-		tc.workerExtraHosts = extraHostsHash
+		tc.workerExtraHosts = extraHostsFingerprint(workerHosts)
 		tc.workerRecovered = false
 	}
 
@@ -2031,10 +2084,44 @@ func (b *DockerBackend) inspectContainerExtraHosts(ctx context.Context, id strin
 	return info.HostConfig.ExtraHosts, nil
 }
 
+// workerExtraHosts is the effective ExtraHosts set of a task's worker: the
+// operator-configured mappings plus, in PEP mode (PR4), a pin of the egress
+// proxy's name to its current task-network address. The worker's resolver
+// then points ONLY at the PEP's scoped DNS (Plane 2), which answers scope
+// names, never Docker-internal ones — the pin keeps HTTP_PROXY's
+// artex-egress-<task> resolvable through /etc/hosts. In non-PEP mode this is
+// exactly the operator set, so behavior is unchanged.
+func (b *DockerBackend) workerExtraHosts(tc *taskContainers, pepEnabled bool) []string {
+	hosts := append([]string(nil), b.cfg.TaskExtraHosts...)
+	if pepEnabled && tc.proxyAddr != "" {
+		hosts = append(hosts, ProxyName(tc.taskID)+":"+tc.proxyAddr)
+	}
+	return hosts
+}
+
+// hostWorkerResolverFile is the host path of a task's worker resolver file.
+func (b *DockerBackend) hostWorkerResolverFile(ctx context.Context, taskID string) string {
+	return filepath.Join(b.resolveHostAuditRoot(ctx), resolverDirName, taskID, resolverFileName)
+}
+
+// writeWorkerResolverFile writes a task's worker resolver file (PR4): with
+// the PEP active, /etc/resolv.conf inside the worker pins ONLY to the PEP's
+// scoped DNS server. It is the same per-task, os.Root-anchored,
+// symlink-refusing writer the PEP-mode egress proxies use
+// (writePerTaskResolverFile) — one directory per task under _resolver (a
+// task id starts with a letter or digit, so it can never be "_resolver"
+// itself), all writes and renames anchored on directory descriptors, a link
+// at any level refused.
+func (b *DockerBackend) writeWorkerResolverFile(taskID string, servers []string) error {
+	return b.writePerTaskResolverFile(taskID, servers)
+}
+
 // ensureWorkerStarted runs under the task lifecycle lock. A recovered worker
 // is checked against its actual HostConfig and removed when its mappings differ
 // so the caller can recreate it. Clear a stale ID only after removal or absence.
-func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContainers) error {
+// wantHosts is the effective ExtraHosts set the worker must carry (the
+// operator's mappings plus the PEP-mode name pin — see workerExtraHosts).
+func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContainers, wantHosts []string) error {
 	if tc.workerID == "" {
 		return nil
 	}
@@ -2046,7 +2133,7 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 		tc.workerExtraHosts = extraHostsFingerprint(hosts)
 		tc.workerRecovered = false
 	}
-	if tc.workerExtraHosts != extraHostsFingerprint(b.cfg.TaskExtraHosts) {
+	if tc.workerExtraHosts != extraHostsFingerprint(wantHosts) {
 		if err := b.removeContainer(ctx, tc.workerID); err != nil {
 			return err
 		}

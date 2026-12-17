@@ -147,10 +147,12 @@ const (
 	PEPCAPubDir  = "/etc/rhodawk/ca-pub"
 	PEPAuditDir  = "/var/log/rhodawk-proxy"
 	PEPCAPubCert = "mitmproxy-ca-cert.pem"
-	// PEPTLSHealthTimeout bounds the wait for the 3-plane healthcheck
-	// (start_period 15s + 12 retries x 5s interval = 75s worst case).
-	PEPTLSHealthTimeout = 90 * time.Second
 )
+
+// PEPTLSHealthTimeout bounds the wait for a per-task PEP's 3-plane healthcheck
+// (start_period 15s + 12 retries x 5s interval = 75s worst case). A var, not
+// a const, only so tests can shrink it.
+var PEPTLSHealthTimeout = 90 * time.Second
 
 // ProxyName is the Docker container name of a task's egress proxy. The worker
 // reaches it by that name through HTTP_PROXY and ALL_PROXY.
