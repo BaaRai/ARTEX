@@ -3,6 +3,7 @@
 package server
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -105,5 +106,24 @@ func TestShareWithExecGroupSkipsSpecialRoot(t *testing.T) {
 		if after, _ := lstatMode(t, p); after != before {
 			t.Fatalf("%s changed: %v -> %v", filepath.Base(p), before, after)
 		}
+	}
+}
+
+// A legacy file directly under a task directory has no cache signature. A walk
+// of it that reports a changed tree (the file became a FIFO or vanished before it
+// was opened) must not fail the start, as for a directory; other errors still do.
+func TestPermissionCacheFileRootToleratesChangedTree(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &execPermissionCache{dataDir: dir}
+	if err := c.share(file, os.Getgid(), func() error { return errExecPermissionTreeChanged }); err != nil {
+		t.Fatalf("changed tree failed the start: %v", err)
+	}
+	want := errors.New("boom")
+	if err := c.share(file, os.Getgid(), func() error { return want }); !errors.Is(err, want) {
+		t.Fatalf("other error lost: %v", err)
 	}
 }
