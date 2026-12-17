@@ -179,6 +179,13 @@ func validateKubeUpstream(raw string, denied []string, never []netip.Prefix) err
 	if err != nil {
 		return fmt.Errorf("egress upstream: %w", err)
 	}
+	// Kubernetes expands $(VAR) and ${VAR} inside env values and the runner
+	// writes the address into the proxy pod's environment verbatim. The
+	// write path refuses these shapes; a value stored before the rule would
+	// be silently rewritten in the pod, so refuse it here at task creation.
+	if strings.Contains(raw, "$(") || strings.Contains(raw, "${") {
+		return fmt.Errorf("egress upstream %s: the address cannot contain $( or ${ because Kubernetes expands those in env values; rotate the secret", UpstreamLabel(u))
+	}
 	addr, err := netip.ParseAddr(u.Hostname())
 	if err != nil {
 		return nil // name: decided at dial time

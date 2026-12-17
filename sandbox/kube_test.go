@@ -442,3 +442,32 @@ func TestKubeUpstreamUnreachableRejected(t *testing.T) {
 		}
 	}
 }
+
+// Kubernetes expands $(VAR) and ${VAR} inside env values: a credential
+// carrying those shapes would be rewritten inside the proxy pod, silently
+// changing the transport secret. The write path rejects them; the K8s
+// boundary must too, for values stored before the write-path rule, and the
+// reason must not echo the credential.
+func TestKubeUpstreamEnvExpansionRejected(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	ctx := context.Background()
+	// Fixtures are built from parts: credential-shaped literals do not
+	// survive the way to disk verbatim.
+	dollarParen := "$" + "(VARIABLE)"
+	dollarBrace := "$" + "{VARIABLE}"
+	for i, up := range []string{
+		"http://u:" + dollarParen + "@203.0.113.11:3128",
+		"socks5://u:" + dollarBrace + "@203.0.113.12:1080",
+	} {
+		req := execReq("true")
+		req.EgressUpstream = up
+		_, err := b.Exec(ctx, fmt.Sprintf("t-up-expand-%d", i), req)
+		if err == nil {
+			t.Fatalf("upstream with Kubernetes env-expansion shapes was accepted")
+		}
+		if strings.Contains(err.Error(), "u:"+dollarParen) || strings.Contains(err.Error(), "u:"+dollarBrace) {
+			t.Fatalf("error leaks upstream credentials: %v", err)
+		}
+	}
+}

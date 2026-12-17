@@ -54,6 +54,18 @@ func TestNormalizeProxyAddress(t *testing.T) {
 			t.Errorf("NormalizeProxyAddress(%q) = %q, %v; want ErrProxyPoolInvalid", in, got, err)
 		}
 	}
+	// Kubernetes expands $(VAR) and ${VAR} in env values; the runner writes
+	// this address into the proxy pod's environment verbatim. Fixtures are
+	// built from parts: credential-shaped literals do not survive the way to
+	// disk verbatim.
+	dollarParen := "$" + "(VARIABLE)"
+	dollarBrace := "$" + "{VARIABLE}"
+	for _, in := range []string{"http://u:" + dollarParen + "@h.example:3128",
+		"http://u:" + dollarBrace + "@h.example:3128"} {
+		if got, err := NormalizeProxyAddress(in); !errors.Is(err, ErrProxyPoolInvalid) {
+			t.Errorf("NormalizeProxyAddress(env-expansion shape) = %q, %v; want ErrProxyPoolInvalid", got, err)
+		}
+	}
 }
 
 // The address is sealed at rest, never in clear in either column, and read

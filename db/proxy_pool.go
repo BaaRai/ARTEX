@@ -113,6 +113,13 @@ var proxyPoolDefaultPorts = map[string]string{"http": "80", "https": "443", "soc
 // schemes of the global proxy, and refuses a path, query or fragment.
 func NormalizeProxyAddress(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
+	// Kubernetes expands $(VAR) and ${VAR} inside env values, and the runner
+	// writes this address into the egress proxy's environment verbatim: a
+	// credential carrying those shapes would be rewritten in the pod,
+	// silently changing the transport secret. Refuse the shapes at the door.
+	if strings.Contains(raw, "$(") || strings.Contains(raw, "${") {
+		return "", fmt.Errorf("%w: the address cannot contain $( or ${ because Kubernetes expands those in env values; use a different secret", ErrProxyPoolInvalid)
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", fmt.Errorf("%w: the address does not parse as a URL", ErrProxyPoolInvalid)
