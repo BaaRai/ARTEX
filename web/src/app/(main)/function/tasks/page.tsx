@@ -3193,6 +3193,8 @@ function CreateTaskSheet({
     llmProfileIDs,
     llmRotate,
     timeoutMin,
+    budgetTokens,
+    budgetTurns,
     heartbeatMin,
     seedFirstIntent,
     coverageEnabled,
@@ -3262,6 +3264,8 @@ function CreateTaskSheet({
     dispatch({ type: "request/started", key: "create" });
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
+      const budgetTok = Math.max(0, Math.floor(Number(budgetTokens) || 0));
+      const budgetTrn = Math.max(0, Math.floor(Number(budgetTurns) || 0));
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // minimum 10min, matching the backend's normalization
       await api.createTask({
         name: name.trim(),
@@ -3273,6 +3277,8 @@ function CreateTaskSheet({
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
         timeoutSeconds: timeoutSec,
+        budgetTokens: budgetTok,
+        budgetTurns: budgetTrn,
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
@@ -3575,6 +3581,33 @@ function CreateTaskSheet({
                   <p className="text-muted-foreground text-xs">
                     {t(
                       "When the time is up, a graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) and the task enters the timeout terminal state.",
+                    )}
+                  </p>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="budget-tokens">{t("Token budget (optional)")}</Label>
+                  <Input
+                    id="budget-tokens"
+                    type="number"
+                    min={0}
+                    className="w-40"
+                    placeholder={t("Empty = no limit")}
+                    value={budgetTokens}
+                    onChange={(e) => dispatch({ type: "formFieldChanged", patch: { budgetTokens: e.target.value } })}
+                  />
+                  <Label htmlFor="budget-turns">{t("Turn budget (optional)")}</Label>
+                  <Input
+                    id="budget-turns"
+                    type="number"
+                    min={0}
+                    className="w-40"
+                    placeholder={t("Empty = no limit")}
+                    value={budgetTurns}
+                    onChange={(e) => dispatch({ type: "formFieldChanged", patch: { budgetTurns: e.target.value } })}
+                  />
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "When the task's token or turn budget runs out, the same graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) before the task ends. Empty or 0 falls back to the server default.",
                     )}
                   </p>
                 </div>

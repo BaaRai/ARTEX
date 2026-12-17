@@ -3001,5 +3001,8 @@
   "Traffic IDs": "Identifiants de trafic",
   "Fact IDs": "Identifiants des faits",
   "View the full value in Raw.": "Passez en vue brute pour lire la valeur complète.",
-  "PoE L{level}": "PoE niv. {level}"
+  "PoE L{level}": "PoE niv. {level}",
+  "Token budget (optional)": "Token budget (optional)",
+  "Turn budget (optional)": "Turn budget (optional)",
+  "When the task's token or turn budget runs out, the same graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) before the task ends. Empty or 0 falls back to the server default.": "When the task's token or turn budget runs out, the same graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) before the task ends. Empty or 0 falls back to the server default."
 }

@@ -18,7 +18,15 @@ func (e *Engine) budgetFor(taskID string) (*agent.BudgetLedger, error) {
 	if v, ok := e.budgets.Load(taskID); ok {
 		return v.(*agent.BudgetLedger), nil
 	}
-	created := agent.NewBudgetLedger(agent.BudgetsFromEnv())
+	// Per-task budget overrides the process-wide env default when set (>0 in
+	// either dimension). The intent (per-worker) budget stays env-driven.
+	taskB, intentB := agent.BudgetsFromEnv()
+	if e.m != nil {
+		if t, ok := e.m.Task(taskID); ok && t != nil && (t.BudgetTokens > 0 || t.BudgetTurns > 0) {
+			taskB = agent.NewBudget(t.BudgetTokens, t.BudgetTurns)
+		}
+	}
+	created := agent.NewBudgetLedger(taskB, intentB)
 	if err := e.seedBudget(taskID, created); err != nil {
 		// Leave the cache empty so a later successful read can restore the total.
 		log.Printf("[budget] task %s: %v", taskID, err)
