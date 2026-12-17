@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -416,4 +417,28 @@ func TestReviveGuardsPreventTimeoutSettlingAndBudgetLoops(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAddGoalReportsBudgetRefusalAfterSave(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	task, err := s.m.CreateTaskWithOptions("budget refusal", "Check the saved goal", pgdb.TaskCreateOptions{BudgetTokens: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	if err := s.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := request("POST", "/api/tasks/"+task.ID+"/goals", `{"text":"Check the new goal"}`)
+	var result struct {
+		GoalDTO
+		Warning string `json:"warning"`
+	}
+	if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &result) != nil || result.ID == "" || result.Warning == "" {
+		t.Fatalf("expected a saved goal with a warning, got %d %s", resp.Code, resp.Body.String())
+	}
+	if got := task.lifecycleSnapshot().Status; got != "done" {
+		t.Fatalf("task status = %s, want done", got)
+	}
 }

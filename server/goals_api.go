@@ -97,13 +97,21 @@ func (s *Server) addGoal(w http.ResponseWriter, r *http.Request) {
 		_ = t.Store.Link(of, db.RelSpawns, id) // goal descends from the task root (origin fact)
 	}
 	t.NotifyGoal([]string{text}) // record a "human added a goal: …" trigger and wake the planner
-	s.reviveTask(t)              // pull a completed/paused task back to running
+	reviveErr := s.reviveTask(t)
 	node, _ := t.Store.GetNode(id)
 	if node == nil {
 		writeErr(w, 500, "failed to read the goal back after writing")
 		return
 	}
-	writeJSON(w, 200, goalDTO(node))
+	// The goal is already saved. A failed admission must not invite a duplicate POST.
+	result := struct {
+		GoalDTO
+		Warning string `json:"warning,omitempty"`
+	}{GoalDTO: goalDTO(node)}
+	if reviveErr != nil {
+		result.Warning = "Goal saved, but the task could not resume. Check the task status and remaining budget."
+	}
+	writeJSON(w, 200, result)
 }
 
 // editGoal manually edits a goal's text (and vulnclass), or — with
