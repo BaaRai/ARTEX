@@ -115,6 +115,19 @@ func TestPlanningStaticWaitBackoffThenNeedsAttention(t *testing.T) {
 		return ok
 	}
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	// A pre-existing waiting row with failures=0 (e.g. from a scheduled wait or
+	// pre-upgrade row) must still receive its first 10-minute deadline rather than
+	// stranding next_check_at as NULL.
+	preDeadline := now.Add(5 * time.Minute)
+	if err := s.SavePlanningProgress(ctx, snap, "waiting", "pre-existing waiting row", &preDeadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveStaticPlanningWait(ctx, snap, "first static wait after zero-failure wait", now); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.PlanningProgress(ctx); err != nil || p.State != "waiting" || p.Failures != 1 || p.NextCheck == nil || !p.NextCheck.Equal(now.Add(10*time.Minute)) {
+		t.Fatalf("after zero-failure waiting row: %+v %v, want waiting with failures=1 and +10m deadline", p, err)
+	}
 	// Prior provider/storage retries on the same input must not consume the
 	// static-wait backoff budget when a valid static wait follows.
 	for range MaxPlanningFailures {

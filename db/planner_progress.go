@@ -139,11 +139,12 @@ func (s *ExplorationStore) SaveStaticPlanningWait(ctx context.Context, snapshot 
             next_check_at=CASE
                 WHEN planner_progress.fingerprint=EXCLUDED.fingerprint AND planner_progress.state='waiting' THEN
                     CASE planner_progress.failures
-                        WHEN 1 THEN $5
-                        WHEN 2 THEN $6
-                        ELSE NULL
+                        WHEN 0 THEN $4::timestamptz
+                        WHEN 1 THEN $5::timestamptz
+                        WHEN 2 THEN $6::timestamptz
+                        ELSE NULL::timestamptz
                     END
-                ELSE $4
+                ELSE $4::timestamptz
             END,
             updated_at=now()`,
 		s.expID, reason, snapshot.Fingerprint,
