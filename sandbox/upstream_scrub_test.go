@@ -182,3 +182,15 @@ func TestRedactProxyURLFallbackScansWholeRemainder(t *testing.T) {
 		t.Fatalf("fallback redaction leaks the credential past a '/' in userinfo: %q", got)
 	}
 }
+
+// A stored value that fails url.Parse AND has no "://" (a corrupted or legacy
+// row; every app write path requires a parseable URL) must still not ride a
+// parse-failure message with its credential: the no-scheme branch masks the
+// user:pass span.
+func TestRedactProxyURLNoSchemeStillMasksUserinfo(t *testing.T) {
+	const secret = "noscheme-pw"
+	got := redactProxyURL("\x01u:" + secret + "@proxy.corp")
+	if strings.Contains(got, secret) {
+		t.Fatalf("no-scheme parse failure leaks the credential: %q", got)
+	}
+}

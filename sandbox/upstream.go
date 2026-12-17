@@ -84,6 +84,14 @@ func redactProxyURL(raw string) string {
 	}
 	i := strings.Index(raw, "://")
 	if i < 0 {
+		// No scheme separator: mask a user:pass span anyway, so a corrupted
+		// or legacy stored value cannot ride a parse-failure message with
+		// its credential (every app write path requires a parseable URL).
+		if c := strings.IndexByte(raw, ':'); c >= 0 {
+			if at := strings.LastIndexByte(raw, '@'); at > c {
+				return raw[:c] + ":***" + raw[at:]
+			}
+		}
 		return raw
 	}
 	rest := raw[i+3:]
