@@ -3021,5 +3021,5 @@
   "View session logs": "查看会话日志",
   "This session is unavailable.": "此会话不可用。",
   "Removes the reasoning_content field from assistant messages replayed in chat history (openai format). Enable it for gateways that reject the field on input with 422 extra_forbidden (Mistral, including behind a proxy under a different host); leave it off for DeepSeek-style endpoints, which require the field echoed back verbatim.": "从聊天历史中重放的助手消息中移除 reasoning_content 字段（openai 格式）。对于在输入时以 422 extra_forbidden 拒绝该字段的网关请启用（包括 Mistral，也包括位于其他主机的代理之后的情况）；对于要求原样回传该字段的 DeepSeek 类接口请保持关闭。",
-  "Strip reasoning on output · reasoning_content": "从输出中移除思考内容 · reasoning_content"
+  "Strip reasoning on replay · reasoning_content": "从输出中移除思考内容 · reasoning_content"
 }

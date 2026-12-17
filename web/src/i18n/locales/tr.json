@@ -3021,5 +3021,5 @@
   "View session logs": "Oturum günlüklerini görüntüle",
   "This session is unavailable.": "Bu oturum kullanılamıyor.",
   "Removes the reasoning_content field from assistant messages replayed in chat history (openai format). Enable it for gateways that reject the field on input with 422 extra_forbidden (Mistral, including behind a proxy under a different host); leave it off for DeepSeek-style endpoints, which require the field echoed back verbatim.": "Sohbet geçmişinde yeniden gönderilen asistan mesajlarından reasoning_content alanını kaldırır (openai formatı). Bu alanı girdide 422 extra_forbidden ile reddeden ağ geçitleri için etkinleştirin (Mistral, farklı bir host arkasındaki proxy dahil); alanın birebir geri gönderilmesini zorunlu kılan DeepSeek tarzı uç noktalar için kapalı bırakın.",
-  "Strip reasoning on output · reasoning_content": "Çıktıdan düşünceyi kaldır · reasoning_content"
+  "Strip reasoning on replay · reasoning_content": "Çıktıdan düşünceyi kaldır · reasoning_content"
 }

@@ -3021,5 +3021,5 @@
   "View session logs": "Lihat log sesi",
   "This session is unavailable.": "Sesi ini tidak tersedia.",
   "Removes the reasoning_content field from assistant messages replayed in chat history (openai format). Enable it for gateways that reject the field on input with 422 extra_forbidden (Mistral, including behind a proxy under a different host); leave it off for DeepSeek-style endpoints, which require the field echoed back verbatim.": "Menghapus kolom reasoning_content dari pesan assistant yang diputar ulang dalam riwayat chat (format openai). Aktifkan untuk gateway yang menolak kolom ini pada input dengan 422 extra_forbidden (Mistral, termasuk di balik proxy dengan host lain); biarkan nonaktif untuk endpoint bergaya DeepSeek, yang mengharuskan kolom dikirim kembali apa adanya.",
-  "Strip reasoning on output · reasoning_content": "Hapus reasoning dari output · reasoning_content"
+  "Strip reasoning on replay · reasoning_content": "Hapus reasoning dari output · reasoning_content"
 }
