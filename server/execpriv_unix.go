@@ -649,7 +649,7 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 	if err != nil {
 		return err
 	}
-	changed := false
+	changed, skipped := false, false
 	for _, entry := range entries {
 		name := entry.Name() // one component, relative to the open directory
 		fd, err := unix.Openat(int(f.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -666,7 +666,11 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 		childErr := shareOpenedExecEntry(child, gid)
 		closeErr := child.Close()
 		if errors.Is(childErr, errExecPermissionTreeChanged) || errors.Is(childErr, errExecPermissionHardLinkSkipped) {
-			changed = true // Finish the other entries, but do not cache this walk.
+			// Finish the other entries, but do not cache this walk. Keep the
+			// hard-link skip distinct from a changed tree so the caller can
+			// log that the handoff for that inode is still incomplete.
+			changed = changed || errors.Is(childErr, errExecPermissionTreeChanged)
+			skipped = skipped || errors.Is(childErr, errExecPermissionHardLinkSkipped)
 		} else if childErr != nil {
 			return fmt.Errorf("%s: %w", name, childErr)
 		}
@@ -681,7 +685,13 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 		return err
 	}
 	if changed || !info.ModTime().Equal(after.ModTime()) {
+		if skipped {
+			return errors.Join(errExecPermissionTreeChanged, errExecPermissionHardLinkSkipped)
+		}
 		return errExecPermissionTreeChanged
+	}
+	if skipped {
+		return errExecPermissionHardLinkSkipped
 	}
 	return nil
 }

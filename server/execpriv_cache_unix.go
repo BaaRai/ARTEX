@@ -77,24 +77,42 @@ func openExecPermissionCache(dataDir string) (*execPermissionCache, error) {
 	return &execPermissionCache{root: root, dataDir: dataDir}, nil
 }
 
+// execPermissionStartupError applies the startup policy to a migration
+// result: an incomplete walk (tree changed mid-walk, or a hard-linked file
+// left unshared) does not block startup and keeps no completion record, so
+// it is retried on the next start. Genuine errors stay fatal. A skipped
+// hard link is logged because the permission handoff for that inode is
+// not complete: its owner and mode are unchanged, so access through a
+// previous group is not revoked by starting up.
+func execPermissionStartupError(path string, err error) error {
+	if errors.Is(err, errExecPermissionHardLinkSkipped) {
+		log.Printf("[exec] permission migration incomplete for %s: hard-linked file left unshared, owner and mode unchanged; no completion record kept, retrying on next start", path)
+		return nil
+	}
+	if errors.Is(err, errExecPermissionTreeChanged) {
+		return nil
+	}
+	return err
+}
+
 // share checks only the directory itself on a warm start. Changed/replaced roots,
 // a changed executor identity, missing/invalid records or a new policy version take
 // the original no-follow recursive path. Direct additions/removals invalidate the
 // directory mtime too. Restores bypass the cache entirely.
 func (c *execPermissionCache) share(path string, gid int, migrate func() error) error {
 	if c == nil {
-		err := migrate()
-		if errors.Is(err, errExecPermissionTreeChanged) || errors.Is(err, errExecPermissionHardLinkSkipped) {
-			return nil // No completion record: retain the original best-effort walk.
-		}
-		return err
+		// No completion record: retain the original best-effort walk.
+		return execPermissionStartupError(path, migrate())
 	}
 	before, signature, err := execPermissionSignature(path)
 	if err != nil {
 		return err
 	}
 	if signature == "" { // Files and links immediately inside old task roots.
-		return migrate()
+		// No directory signature, so no completion record either way, but the
+		// startup policy is the same as for a directory walk: a hard-linked
+		// legacy file must not abort startup only because the cache is on.
+		return execPermissionStartupError(path, migrate())
 	}
 	rel, err := filepath.Rel(c.dataDir, path)
 	if err != nil || !filepath.IsLocal(rel) {
@@ -111,10 +129,8 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 		return err
 	}
 	if err := migrate(); err != nil {
-		if errors.Is(err, errExecPermissionTreeChanged) || errors.Is(err, errExecPermissionHardLinkSkipped) {
-			return nil // An incomplete walk must not leave a completion record.
-		}
-		return err
+		// An incomplete walk must not leave a completion record.
+		return execPermissionStartupError(path, err)
 	}
 	after, signature, err := execPermissionSignature(path)
 	if err != nil {
