@@ -216,6 +216,48 @@ services:
     image: artex-egress-proxy:local
     profiles: ["build-only"]
 
+  # pep — standalone 3-plane Policy Enforcement Point (Stage 1 Phase A, PR2).
+  # Plane 1: HTTP/HTTPS :8080 (mitmproxy + scope-enforcement addon); Plane 2:
+  # scoped DNS :53 TCP+UDP; Plane 3: scoped SOCKS5 :1080 — all three append to
+  # ONE SHA-256 hash-chained audit ledger. The supervisor re-verifies the
+  # sealed manifest BEFORE binding any socket and fails closed (exit 3) on a
+  # missing/tampered fixture. Runs as non-root 10003:10003 (file capability
+  # cap_net_bind_service in the image covers the :53 bind). No host ports are
+  # published: planes are reachable only on control_net (control-plane traffic,
+  # internal) and egress_net (PEP → target egress).
+  pep:
+    build:
+      context: ./pep
+      dockerfile: docker/Dockerfile.proxy
+    image: rhodawk-pep:local
+    user: "10003:10003"
+    restart: "no"
+    networks:
+      - control_net
+      - egress_net
+    environment:
+      RHODAWK_SCOPE_MANIFEST: /etc/rhodawk/compiled_scope.json
+      RHODAWK_PROXY_AUDIT_LOG: /var/log/rhodawk-proxy/audit_chain.jsonl
+      RHODAWK_PROXY_CA_DIR: /etc/rhodawk/ca-priv
+      RHODAWK_PROXY_CA_PUB_DIR: /etc/rhodawk/ca-pub
+    volumes:
+      # Sealed smoke manifest (SHA-256 self-hash, RFC-2606 *.inscope.example)
+      # is read-only: the container can never rewrite the scope it enforces.
+      - ./pep/fixtures/smoke_scope.json:/etc/rhodawk/compiled_scope.json:ro
+      - ca-priv:/etc/rhodawk/ca-priv
+      - ca-pub:/etc/rhodawk/ca-pub
+      - audit:/var/log/rhodawk-proxy
+    # Strict 3-plane healthcheck: every plane accepts a TCP connection AND the
+    # public CA cert is exported as a real PEM AND the audit ledger flushed at
+    # least its BOOT entry (non-empty file).
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import socket; [socket.create_connection(('127.0.0.1', p), 3).close() for p in (8080, 53, 1080)]\" && grep -q 'BEGIN CERTIFICATE' /etc/rhodawk/ca-pub/mitmproxy-ca-cert.pem && [ -s /var/log/rhodawk-proxy/audit_chain.jsonl ]"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    logging: *default-logging
+
 networks:
   runner-net:
     internal: true
@@ -226,6 +268,24 @@ networks:
     name: ${ARTEX_CAPTURE_NET:-capture-net}
     driver: bridge
     internal: true
+  # PEP planes (Stage 1 Phase A). Distinct from the existing task
+  # `egress-net` above: control_net carries control-plane traffic between the
+  # platform and the PEP (internal); egress_net is where the PEP dials
+  # scoped targets from. Explicit `name:` overrides keep them from ever
+  # colliding with the task egress network.
+  control_net:
+    name: pep-control-net
+    driver: bridge
+    internal: true
+  egress_net:
+    name: pep-egress-net
+    driver: bridge
 
 volumes:
   pgdata:
+  # PEP dedicated volumes (Stage 1 Phase A): CA private dir (0750, never
+  # leaves the container except via the entrypoint's public-cert export),
+  # exported public CA cert, and the hash-chained audit ledger.
+  ca-priv:
+  ca-pub:
+  audit:

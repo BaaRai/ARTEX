@@ -1,0 +1,24 @@
+{
+  "allow_patterns": [
+    "*.inscope.example"
+  ],
+  "assets_metadata": [],
+  "auth_mode": "keyless_public",
+  "drift_audit": [],
+  "exclude_patterns": [
+    "excluded.inscope.example"
+  ],
+  "excluded_classes": [],
+  "generated_at": "2026-12-16T15:45:20Z",
+  "mandatory_headers": {
+    "X-Platform-Scope": "smoke"
+  },
+  "manifest_sha256": "92c0b711f170f73075081fb1301219b76d029505087f4b787a2ab77f630c4a8c",
+  "max_rps": 5.0,
+  "program_handle": "smoke",
+  "program_name": "Stage 1 Phase A smoke scope (RFC-2606 example domains)",
+  "schema_version": "1.0",
+  "sources": [
+    "platform-stage1-phaseA-smoke"
+  ]
+}

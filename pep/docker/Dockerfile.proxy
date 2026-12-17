@@ -1,0 +1,60 @@
+# Dockerfile.proxy — ARTEX-RHODAWKAI Policy Enforcement Point (PEP), Stage 1.
+#
+# Vendored from RhodawkAI docker/enclave/Dockerfile.proxy and adapted for the
+# platform repo (PR2):
+#   - build context is this pep/ directory, so only the vendored slice (the
+#     four rhodawk.* subpackages + pyproject.toml) ships in the image;
+#   - the PEP runs as non-root UID/GID 10003:10003 (platform-native identity);
+#   - libcap2-bin + setcap grants cap_net_bind_service to the interpreter so
+#     Plane 2 (scoped DNS, :53) can bind as non-root — no root, no caps at
+#     runtime beyond that single file capability;
+#   - the audit ledger lives under /var/log/rhodawk-proxy and the CA under
+#     /etc/rhodawk (ca-priv = private key 0750, ca-pub = exported cert).
+#
+# Build context MUST be this pep/ directory:
+#   docker build -f docker/Dockerfile.proxy .
+FROM python:3.12-slim
+
+ARG PEP_UID=10003
+ENV RHODAWK_PROXY_PORT=8080 \
+    RHODAWK_PROXY_BIND_HOST=0.0.0.0 \
+    RHODAWK_PROXY_CA_DIR=/etc/rhodawk/ca-priv \
+    RHODAWK_PROXY_CA_PUB_DIR=/etc/rhodawk/ca-pub \
+    RHODAWK_PROXY_AUDIT_LOG=/var/log/rhodawk-proxy/audit_chain.jsonl
+
+RUN groupadd -g "${PEP_UID}" pep && \
+    useradd -m -u "${PEP_UID}" -g pep -s /usr/sbin/nologin pep && \
+    mkdir -p /app /etc/rhodawk/ca-priv /etc/rhodawk/ca-pub /var/log/rhodawk-proxy && \
+    chown -R pep:pep /app /etc/rhodawk /var/log/rhodawk-proxy && \
+    chmod 0750 /etc/rhodawk/ca-priv && \
+    chmod 0755 /etc/rhodawk/ca-pub /var/log/rhodawk-proxy && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends libcap2-bin && \
+    rm -rf /var/lib/apt/lists/* && \
+    setcap cap_net_bind_service=+ep "$(readlink -f /usr/local/bin/python3)"
+
+WORKDIR /app
+
+# Install ONLY the vendored pep slice. rhodawk._compat and
+# rhodawk.tools.credentials are not present here; the proxy modules carry
+# guarded ImportError fallbacks for exactly this reduced layout, so the
+# minimal footprint is safe by construction (fail-closed in addon.py).
+COPY pyproject.toml /app/build-src/
+COPY rhodawk /app/build-src/rhodawk
+RUN python -m pip install --no-cache-dir /app/build-src && \
+    rm -rf /app/build-src
+
+COPY docker/entrypoint-proxy.sh /usr/local/bin/entrypoint-proxy.sh
+RUN chmod 0755 /usr/local/bin/entrypoint-proxy.sh
+
+# OCI image metadata (vendor = the combined-work fork).
+LABEL org.opencontainers.image.vendor="ARTEX-RHODAWKAI (RhodawkAI PEP slice)" \
+      org.opencontainers.image.source="https://github.com/Architect8989/ARTEX-RHODAWKAI" \
+      org.opencontainers.image.licenses="AGPL-3.0"
+
+USER pep
+# Plane 1 (HTTP/HTTPS :8080), Plane 2 (Scoped DNS :53 TCP+UDP) and
+# Plane 3 (Scoped SOCKS5 :1080) — reachable only on the compose networks
+# control_net / egress_net; no host ports are published.
+EXPOSE 8080 53 1080
+ENTRYPOINT ["/usr/local/bin/entrypoint-proxy.sh"]
