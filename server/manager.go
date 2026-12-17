@@ -327,12 +327,19 @@ type Manager struct {
 	// Web search switch and source (off by default; settings.web_search_*). brave-free needs braveKey; tavily needs tavilyKey;
 	// keenable works keyless or with keenableKey.
 	// webSearchProxy is a separate egress proxy (http/https/socks5), unrelated to the MITM proxy that records traffic.
-	webSearchOn      bool
-	webSearchBackend string
-	braveKey         string
-	tavilyKey        string
-	keenableKey      string
-	webSearchProxy   string
+	webSearchOn       bool
+	webSearchBackend  string
+	braveKey          string
+	tavilyKey         string
+	keenableKey       string
+	webSearchProxy    string
+	searxngURL        string
+	searxngFormat     string
+	searxngCategories string
+	searxngLanguage   string
+	searxngTimeRange  string
+	searxngSafeSearch string
+	searxngEngines    string
 	// globalProxy is the egress proxy all target traffic routes through
 	// (http/https/socks5, optional user:pass). Empty = direct. When traffic
 	// capture is on it becomes the MITM's upstream; when capture is off it is
@@ -376,6 +383,13 @@ const (
 	settingTavilyKey           = "tavily_search_api_key"
 	settingKeenableKey         = "keenable_search_api_key"
 	settingWebSearchProxy      = "web_search_proxy"
+	settingSearXNGURL          = "web_search_searxng_url"
+	settingSearXNGFormat       = "web_search_searxng_format"
+	settingSearXNGCategories   = "web_search_searxng_categories"
+	settingSearXNGLanguage     = "web_search_searxng_language"
+	settingSearXNGTimeRange    = "web_search_searxng_time_range"
+	settingSearXNGSafeSearch   = "web_search_searxng_safesearch"
+	settingSearXNGEngines      = "web_search_searxng_engines"
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
@@ -684,6 +698,27 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok {
 		m.webSearchProxy = v
 	}
+	if v, ok, _ := pg.GetSetting(settingSearXNGURL); ok {
+		m.searxngURL = v
+	}
+	if v, ok, _ := pg.GetSetting(settingSearXNGFormat); ok {
+		m.searxngFormat = v
+	}
+	if v, ok, _ := pg.GetSetting(settingSearXNGCategories); ok {
+		m.searxngCategories = v
+	}
+	if v, ok, _ := pg.GetSetting(settingSearXNGLanguage); ok {
+		m.searxngLanguage = v
+	}
+	if v, ok, _ := pg.GetSetting(settingSearXNGTimeRange); ok {
+		m.searxngTimeRange = v
+	}
+	if v, ok, _ := pg.GetSetting(settingSearXNGSafeSearch); ok {
+		m.searxngSafeSearch = v
+	}
+	if v, ok, _ := pg.GetSetting(settingSearXNGEngines); ok {
+		m.searxngEngines = v
+	}
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Panel-side asset probes are agent-triggered: while the sandbox is required,
 	// they leave through the task's sandbox egress policy, as WebFetch and custom
@@ -827,6 +862,8 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 		on = false
 	}
 	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, KeenableKey: keenableKey, Proxy: proxy}
+	o.SearXNGBaseURL, o.SearXNGFormat, o.SearXNGCategories = m.searxngURL, m.searxngFormat, m.searxngCategories
+	o.SearXNGLanguage, o.SearXNGTimeRange, o.SearXNGSafeSearch, o.SearXNGEngines = m.searxngLanguage, m.searxngTimeRange, m.searxngSafeSearch, m.searxngEngines
 	if backend == deepSeekWebSearchBackend {
 		o.DeepSeekBaseURL, o.DeepSeekAPIKey, o.DeepSeekModel = m.deepSeekSearchCreds()
 	}
@@ -852,6 +889,45 @@ func (m *Manager) deepSeekSearchCreds() (baseURL, apiKey, model string) {
 // keenableKey and proxy are each left untouched when nil (so toggling the switch
 // doesn't wipe a saved key/proxy; pass a pointer to "" to clear). Callers must
 // rebuild agents (applyLLM) afterwards so the settings take effect.
+// SetSearXNG persists the optional SearXNG query params. Nil leaves a value untouched.
+func (m *Manager) SetSearXNG(url, format, categories, language, timeRange, safeSearch, engines *string) error {
+	vals := []struct {
+		key string
+		val *string
+	}{
+		{settingSearXNGURL, url}, {settingSearXNGFormat, format}, {settingSearXNGCategories, categories},
+		{settingSearXNGLanguage, language}, {settingSearXNGTimeRange, timeRange}, {settingSearXNGSafeSearch, safeSearch},
+		{settingSearXNGEngines, engines},
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, v := range vals {
+		if v.val == nil {
+			continue
+		}
+		if err := m.pg.SetSetting(v.key, *v.val); err != nil {
+			return err
+		}
+		switch v.key {
+		case settingSearXNGURL:
+			m.searxngURL = *v.val
+		case settingSearXNGFormat:
+			m.searxngFormat = *v.val
+		case settingSearXNGCategories:
+			m.searxngCategories = *v.val
+		case settingSearXNGLanguage:
+			m.searxngLanguage = *v.val
+		case settingSearXNGTimeRange:
+			m.searxngTimeRange = *v.val
+		case settingSearXNGSafeSearch:
+			m.searxngSafeSearch = *v.val
+		case settingSearXNGEngines:
+			m.searxngEngines = *v.val
+		}
+	}
+	return nil
+}
+
 func (m *Manager) SetWebSearch(on bool, backend string, braveKey, tavilyKey, keenableKey, proxy *string) error {
 	backend = strings.TrimSpace(backend)
 	if backend == "" {

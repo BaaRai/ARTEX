@@ -4808,16 +4808,23 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
 		// key is optional even when its backend is selected: empty uses the keyless public endpoint.
-		WebSearchEnabled *bool   `json:"web_search_enabled"`
-		WebSearchBackend *string `json:"web_search_backend"`
-		BraveKey         *string `json:"brave_search_api_key"`
-		TavilyKey        *string `json:"tavily_search_api_key"`
-		KeenableKey      *string `json:"keenable_search_api_key"`
-		WebSearchProxy   *string `json:"web_search_proxy"`   // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
-		GlobalProxy      *string `json:"global_proxy"`       // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
-		ProxyCheckURL    *string `json:"proxy_check_url"`    // echo URL for the pool health check (http/https); null or masked = keep, "" = clear
-		PythonInterp     *string `json:"python_interpreter"` // python interpreter path for the custom script tool
-		Workers          *int    `json:"workers"`            // number of concurrent worker agents (>0); applies to tasks started afterwards
+		WebSearchEnabled  *bool   `json:"web_search_enabled"`
+		WebSearchBackend  *string `json:"web_search_backend"`
+		BraveKey          *string `json:"brave_search_api_key"`
+		TavilyKey         *string `json:"tavily_search_api_key"`
+		KeenableKey       *string `json:"keenable_search_api_key"`
+		WebSearchProxy    *string `json:"web_search_proxy"`
+		SearXNGURL        *string `json:"web_search_searxng_url"`
+		SearXNGFormat     *string `json:"web_search_searxng_format"`
+		SearXNGCategories *string `json:"web_search_searxng_categories"`
+		SearXNGLanguage   *string `json:"web_search_searxng_language"`
+		SearXNGTimeRange  *string `json:"web_search_searxng_time_range"`
+		SearXNGSafeSearch *string `json:"web_search_searxng_safesearch"`
+		SearXNGEngines    *string `json:"web_search_searxng_engines"` // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
+		GlobalProxy       *string `json:"global_proxy"`               // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
+		ProxyCheckURL     *string `json:"proxy_check_url"`            // echo URL for the pool health check (http/https); null or masked = keep, "" = clear
+		PythonInterp      *string `json:"python_interpreter"`         // python interpreter path for the custom script tool
+		Workers           *int    `json:"workers"`                    // number of concurrent worker agents (>0); applies to tasks started afterwards
 		// task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the cap queue and start automatically as slots free up.
 		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`
 		ConcurrencyLimit   *int  `json:"task_concurrency_limit"`
@@ -5045,6 +5052,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		changed = true // capture-off egress is baked into agents at build time → rebuild
 	}
+	if req.SearXNGURL != nil || req.SearXNGFormat != nil || req.SearXNGCategories != nil || req.SearXNGLanguage != nil || req.SearXNGTimeRange != nil || req.SearXNGSafeSearch != nil || req.SearXNGEngines != nil {
+		if err := s.m.SetSearXNG(req.SearXNGURL, req.SearXNGFormat, req.SearXNGCategories, req.SearXNGLanguage, req.SearXNGTimeRange, req.SearXNGSafeSearch, req.SearXNGEngines); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
 	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.KeenableKey != nil || req.WebSearchProxy != nil {
 		// Fill unspecified fields from current state so a partial PUT doesn't reset them.
 		on, backend, _, _, _, _ := s.m.WebSearch()
@@ -5082,11 +5095,18 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 // on the configured route.
 func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Backend     string  `json:"web_search_backend"`
-		Proxy       *string `json:"web_search_proxy"`
-		BraveKey    string  `json:"brave_search_api_key"`
-		TavilyKey   string  `json:"tavily_search_api_key"`
-		KeenableKey string  `json:"keenable_search_api_key"`
+		Backend           string  `json:"web_search_backend"`
+		Proxy             *string `json:"web_search_proxy"`
+		BraveKey          string  `json:"brave_search_api_key"`
+		TavilyKey         string  `json:"tavily_search_api_key"`
+		KeenableKey       string  `json:"keenable_search_api_key"`
+		SearXNGURL        *string `json:"web_search_searxng_url"`
+		SearXNGFormat     *string `json:"web_search_searxng_format"`
+		SearXNGCategories *string `json:"web_search_searxng_categories"`
+		SearXNGLanguage   *string `json:"web_search_searxng_language"`
+		SearXNGTimeRange  *string `json:"web_search_searxng_time_range"`
+		SearXNGSafeSearch *string `json:"web_search_searxng_safesearch"`
+		SearXNGEngines    *string `json:"web_search_searxng_engines"`
 	}
 	// An omitted proxy uses the saved route. An explicit empty proxy means direct.
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
@@ -5103,7 +5123,16 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 		proxy = strings.TrimSpace(*req.Proxy)
 	}
 	fail := func(msg string) { writeJSON(w, 200, map[string]any{"ok": false, "error": msg, "backend": backend}) }
-	cfg := actool.WebSearchConfig{Backend: backend, KeenableTitle: agent.KeenableSearchTitle}
+	derefS := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	cfg := actool.WebSearchConfig{Backend: backend, KeenableTitle: agent.KeenableSearchTitle,
+		SearXNGBaseURL: derefS(req.SearXNGURL), SearXNGFormat: derefS(req.SearXNGFormat), SearXNGCategories: derefS(req.SearXNGCategories),
+		SearXNGLanguage: derefS(req.SearXNGLanguage), SearXNGTimeRange: derefS(req.SearXNGTimeRange),
+		SearXNGSafeSearch: derefS(req.SearXNGSafeSearch), SearXNGEngines: derefS(req.SearXNGEngines)}
 	wall := 30 * time.Second
 	probeQuery := "test"
 	// Only select the active backend's key. A saved key is bound to the

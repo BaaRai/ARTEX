@@ -306,6 +306,7 @@ export default function SystemSettingsPage() {
         brave_search_api_key: braveKeyInput,
         tavily_search_api_key: tavilyKeyInput,
         keenable_search_api_key: keenableKeyInput,
+        web_search_searxng_url: searxngUrl.trim(),
       }),
     onSuccess: (r) => {
       if (r.ok)
@@ -337,6 +338,13 @@ export default function SystemSettingsPage() {
 
   // brave-free selected but no key stored and none being entered → tool stays off.
   const braveNeedsKey = webSearch && backend === "brave-free" && !braveKeySet;
+  const [searxngUrl, setSearxngUrl] = React.useState("");
+  const [searxngFormat, setSearxngFormat] = React.useState("");
+  const [searxngCategories, setSearxngCategories] = React.useState("");
+  const [searxngLanguage, setSearxngLanguage] = React.useState("");
+  const [searxngTimeRange, setSearxngTimeRange] = React.useState("");
+  const [searxngSafeSearch, setSearxngSafeSearch] = React.useState("");
+  const [searxngEngines, setSearxngEngines] = React.useState("");
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
@@ -666,6 +674,7 @@ export default function SystemSettingsPage() {
                     <SelectItem value="tavily">{t("Tavily (requires key)")}</SelectItem>
                     <SelectItem value="keenable">{t("Keenable (keyless, optional key)")}</SelectItem>
                     <SelectItem value="deepseek">{t("DeepSeek (official)")}</SelectItem>
+                    <SelectItem value="searxng">{"SearXNG (self-hosted instance)"}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -693,6 +702,67 @@ export default function SystemSettingsPage() {
                     'Verify these conditions yourself; the system does not block on them. Use the "Test search" button below to run a real search and check.',
                   )}
                 </p>
+              </div>
+            )}
+
+            {webSearch && backend === "searxng" && (
+              <div className="border-border/60 bg-muted/30 flex flex-col gap-2 rounded-md border p-3">
+                <p className="text-sm font-medium">{"SearXNG instance"}</p>
+                <Input
+                  value={searxngUrl}
+                  onChange={(e) => setSearxngUrl(e.target.value)}
+                  placeholder="https://searx.example.org"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <Input
+                    value={searxngFormat}
+                    onChange={(e) => setSearxngFormat(e.target.value)}
+                    placeholder="format (json)"
+                  />
+                  <Input
+                    value={searxngCategories}
+                    onChange={(e) => setSearxngCategories(e.target.value)}
+                    placeholder="categories"
+                  />
+                  <Input
+                    value={searxngLanguage}
+                    onChange={(e) => setSearxngLanguage(e.target.value)}
+                    placeholder="language"
+                  />
+                  <Input
+                    value={searxngTimeRange}
+                    onChange={(e) => setSearxngTimeRange(e.target.value)}
+                    placeholder="time_range"
+                  />
+                  <Input
+                    value={searxngSafeSearch}
+                    onChange={(e) => setSearxngSafeSearch(e.target.value)}
+                    placeholder="safesearch 0-2"
+                  />
+                  <Input
+                    value={searxngEngines}
+                    onChange={(e) => setSearxngEngines(e.target.value)}
+                    placeholder="engines"
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="bg-primary text-primary-foreground rounded-md px-3 py-1.5 text-sm disabled:opacity-50"
+                  disabled={saving}
+                  onClick={() =>
+                    webSearchSave.mutate({
+                      web_search_searxng_url: searxngUrl.trim(),
+                      web_search_searxng_format: searxngFormat,
+                      web_search_searxng_categories: searxngCategories,
+                      web_search_searxng_language: searxngLanguage,
+                      web_search_searxng_time_range: searxngTimeRange,
+                      web_search_searxng_safesearch: searxngSafeSearch,
+                      web_search_searxng_engines: searxngEngines,
+                    })
+                  }
+                >
+                  {"Save SearXNG config"}
+                </button>
               </div>
             )}
 
