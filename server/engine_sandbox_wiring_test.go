@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -42,8 +43,12 @@ func TestEngineAttachWiresEveryPerExecRefreshHook(t *testing.T) {
 }
 
 // The fail-closed transport gate survives the wiring: when global_proxy
-// cannot be read, the attach must still refuse (missing-context path) instead
-// of dialing direct on an unknown transport.
+// cannot be read, exec must refuse (NETWORK_POLICY_UNAVAILABLE) instead of
+// dialing direct on an unknown transport, and the attached run info must
+// KEEP the refresh hooks so a reused work context recovers at the next
+// command once settings read again. Dropping the run info instead would
+// land every later exec of the run on the missing-context "do not retry"
+// path for its whole life, model_error retries included.
 func TestEngineAttachRefusesWhenTransportUnknown(t *testing.T) {
 	pg, store := openFakeScopePG(t, []fakeScopeRow{
 		{taskID: 6, kind: "domain", domain: "example.com", approvedByOperator: true},
@@ -53,7 +58,24 @@ func TestEngineAttachRefusesWhenTransportUnknown(t *testing.T) {
 	e.SetSandbox(&stubSandboxClient{execResp: sandbox.ExecResponse{ExitCode: 0, Stdout: "ok"}}, sandbox.ModeRequired, t.TempDir())
 
 	ctx := e.withTaskSandbox(context.Background(), "6")
-	if _, ok := agent.SandboxRunInfoFromContext(ctx); ok {
-		t.Fatal("attach must refuse when the operator global_proxy read fails (unknown transport must not become direct)")
+	info, ok := agent.SandboxRunInfoFromContext(ctx)
+	if !ok || info.TaskID != "6" {
+		t.Fatal("attach must keep fail-closed run info with the refresh hooks (unknown transport must not become direct, and the run must not strand)")
+	}
+	if info.ResolveUpstream == nil || info.RefreshScope == nil {
+		t.Fatal("fail-closed attach dropped the refresh hooks: the run could never recover")
+	}
+	if _, err := agent.CurrentSandboxRunInfo(ctx); err == nil || !strings.Contains(err.Error(), "NETWORK_POLICY_UNAVAILABLE") {
+		t.Fatalf("exec must refuse while the transport read fails, got %v", err)
+	}
+	// Recovery: runIntent reuses this context across retries; once the
+	// settings read succeeds again the next command proceeds with fresh grants.
+	store.failSettings = false
+	fresh, err := agent.CurrentSandboxRunInfo(ctx)
+	if err != nil {
+		t.Fatalf("recovery after the settings read returns: %v", err)
+	}
+	if fresh.TaskID != "6" {
+		t.Fatalf("recovered run info lost the task: %+v", fresh)
 	}
 }

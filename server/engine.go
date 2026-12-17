@@ -221,13 +221,17 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 		pg = e.m.pg
 	}
 	info, err := taskSandboxRunInfoChecked(pg, e.sandboxDataDir, taskID)
-	if err != nil && errors.Is(err, errGlobalProxyRead) {
-		// Fail closed: with the transport unknown, attaching the info
-		// anyway would dial direct and bypass a configured corporate proxy
-		// silently. Without run info a required-mode sandbox refuses the
-		// exec instead (missing-context path).
-		log.Printf("[sandbox] task %s: %v; sandboxed exec refused until the transport is known", taskID, err)
-		return ctx
+	if err != nil {
+		// Fail closed WITHOUT stranding the run: the info is attached
+		// with the refresh hooks, so exec keeps refusing while the read
+		// fails (CurrentSandboxRunInfo answers NETWORK_POLICY_UNAVAILABLE,
+		// and nothing dials direct on an unknown transport) while the
+		// same hooks let a reused work context recover at the next
+		// command once the read succeeds. Dropping the run info instead
+		// would land every later exec of this run, model_error retries
+		// included, on the missing-context "do not retry" path for the
+		// life of the run.
+		log.Printf("[sandbox] task %s: %v; sandboxed exec refused until the read succeeds", taskID, err)
 	}
 	// The same per-exec refresh hooks as every other attach site: a scope
 	// read failure surfaces as NETWORK_POLICY_UNAVAILABLE instead of empty
