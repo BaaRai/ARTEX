@@ -282,8 +282,13 @@ func dialUpstream(ctx context.Context, p *EgressPolicy, host string, port int) (
 	// disconnect would otherwise stall them to the fallback window, and
 	// a late tunnel must never reach a cancelled request. The hook is
 	// disarmed before any successful return, so it can never touch the
-	// connection after ownership passes to the relay.
-	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) })
+	// connection after ownership passes to the relay. It owns the raw
+	// connection in its own variable: the TLS branch below reassigns c,
+	// and a closure reading c would race that write. The deadline on the
+	// raw conn covers the TLS I/O as well (the handshake reads and
+	// writes through it), so both schemes behave the same.
+	raw := c
+	stop := context.AfterFunc(ctx, func() { _ = raw.SetDeadline(time.Now()) })
 	defer stop()
 	if u.Scheme == "https" {
 		// ServerName takes the upstream host verbatim: a hostname is

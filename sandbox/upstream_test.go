@@ -1424,6 +1424,38 @@ func TestUpstreamHandshakeHonorsCancellation(t *testing.T) {
 	}
 }
 
+// TestUpstreamTLSHandshakeHonorsCancellation: the https:// branch wraps
+// the raw conn in a TLS client and reassigns c, so the cancellation hook
+// owns the raw connection in its own variable: its deadline interrupts
+// the TLS I/O too. The silent peer never answers the ClientHello, so
+// without the hook the handshake would stall to the fallback window.
+func TestUpstreamTLSHandshakeHonorsCancellation(t *testing.T) {
+	ln, addr := mustListener(t)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		_, _ = io.Copy(io.Discard, br) // swallow the ClientHello, never answer
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	p := newPolicyWithUpstream(t, "https://"+addr, nil)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	_, _, err := p.DialPinned(ctx, "api.example", 8080, "http")
+	if err == nil {
+		t.Fatal("a cancelled TLS handshake must fail the dial")
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("cancellation took %v: the TLS handshake must not wait out the fallback window", elapsed)
+	}
+}
+
 // TestUpstreamTunnelSurvivesPostHandshakeCancellation: the cancellation
 // hook must be disarmed before the tunnel is handed over; a cancellation
 // after a successful handshake must not touch the relayed connection.
