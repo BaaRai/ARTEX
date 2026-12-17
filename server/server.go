@@ -1830,7 +1830,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(req.ReasoningEffort) == "" {
 			req.ReasoningEffort = stored.ReasoningEffort
 		}
-		if req.CyberAccessProgram == nil {
+		if req.CyberAccessProgram == nil && stored.Format == "openai-responses" && req.Provider == stored.Format {
 			program := stored.CyberAccessProgram
 			req.CyberAccessProgram = &program
 		}
@@ -1862,6 +1862,9 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg.ExtraBody = resolveExtraBody(req.ExtraBody, stored,
 		stored != nil && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy))
+	if req.CyberAccessProgram != nil && strings.TrimSpace(*req.CyberAccessProgram) == "" {
+		cfg.ExtraBody = clearRawCyberAccessProgram(cfg.ExtraBody)
+	}
 	extra, err := agent.ParseExtraBody(cfg.ExtraBody)
 	if err != nil {
 		writeErr(w, 400, err.Error())

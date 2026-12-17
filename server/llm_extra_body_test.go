@@ -37,6 +37,7 @@ func TestProfileExtraBodySaveRouteSemantics(t *testing.T) {
 		{"omitted on same route", nil, "", "openai-responses", blueExtraBody, http.StatusOK},
 		{"masked proxy on same route", map[string]any{"proxy": "__masked__"}, fake.URL, "openai-responses", blueExtraBody, http.StatusOK},
 		{"explicit empty clears", map[string]any{"extra_body": ""}, "", "openai-responses", "{}", http.StatusOK},
+		{"provider default clears raw cyber", map[string]any{"cyber_access_program": ""}, "", "openai-responses", "{}", http.StatusOK},
 		{"format switch clears", map[string]any{"format": "openai", "api_key": "new-key"}, "", "openai", "{}", http.StatusOK},
 		{"base URL change clears", map[string]any{"base_url": fake.URL + "/v2", "api_key": "new-key"}, "", "openai-responses", "{}", http.StatusOK},
 		{"proxy change clears", map[string]any{"proxy": fake.URL, "api_key": "new-key"}, "", "openai-responses", "{}", http.StatusOK},
@@ -130,6 +131,7 @@ func TestLLMTestExtraBodyRouteSemantics(t *testing.T) {
 	}{
 		{"omitted on same route", nil, true, "endpoint", "/v1/responses"},
 		{"explicit empty clears", map[string]any{"extra_body": ""}, false, "endpoint", "/v1/responses"},
+		{"provider default clears raw cyber", map[string]any{"cyber_access_program": ""}, false, "endpoint", "/v1/responses"},
 		{"format switch clears", map[string]any{"provider": "openai", "api_key": "new-key"}, false, "endpoint", "/v1/chat/completions"},
 		{"base URL change clears", map[string]any{"base_url": fake.URL + "/v2", "api_key": "new-key"}, false, "endpoint", "/v2/responses"},
 		{"proxy change clears", map[string]any{"proxy": proxy.URL, "api_key": "new-key"}, false, "proxy", "/v1/responses"},
@@ -172,6 +174,21 @@ func TestLLMTestExtraBodyRouteSemantics(t *testing.T) {
 		mu.Unlock()
 		if rec.Code != http.StatusBadRequest || after != before {
 			t.Fatalf("conflicting extra arguments %q accepted or sent: HTTP %d %s requests=%d", raw, rec.Code, rec.Body, after-before)
+		}
+	}
+}
+
+func TestClearRawCyberAccessProgram(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{`{"access_programs":{"cyber":"daybreak_blue","other":"keep"},"temperature":0.2}`, `{"access_programs":{"other":"keep"},"temperature":0.2}`},
+		{`{"access_programs":{"cyber":"daybreak_blue"}}`, `{}`},
+		{`{"access_programs":[]}`, `{}`},
+	} {
+		if got := clearRawCyberAccessProgram(tc.input); got != tc.want {
+			t.Errorf("clearRawCyberAccessProgram(%s)=%s, want %s", tc.input, got, tc.want)
 		}
 	}
 }

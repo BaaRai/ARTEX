@@ -359,6 +359,13 @@ function PoolSheet({
 // ─────────────────────────────────────────────────────────────────────────────
 
 function profileFormOf(profile: LLMProfile | null): ProfileForm {
+  let rawCyberAccessProgram = "";
+  try {
+    const extra = JSON.parse(profile?.extra_body ?? "{}") as { access_programs?: { cyber?: unknown } };
+    if (typeof extra.access_programs?.cyber === "string") rawCyberAccessProgram = extra.access_programs.cyber;
+  } catch {
+    // The profile API validates saved JSON; tolerate malformed legacy data in the editor.
+  }
   return {
     name: profile?.name ?? "",
     format:
@@ -391,7 +398,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     streaming: profile?.streaming ?? true,
     maxTokens: String(profile?.max_tokens ?? 0),
     maxTokensField: fromStore(profile?.max_tokens_field),
-    cyberAccessProgram: fromStore(profile?.cyber_access_program),
+    cyberAccessProgram: fromStore(profile?.cyber_access_program || rawCyberAccessProgram),
     ...profileAffinityModes(profile),
     extraBody: profile?.extra_body ?? "{}",
     sessionHeaderKey: profile?.session_header_key ?? "",
@@ -466,6 +473,14 @@ function ProfileSheet({
     try {
       const parsed = JSON.parse(value);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("object required");
+      if (toStore(cyberAccessProgram) === "") {
+        const accessPrograms = parsed.access_programs;
+        if (accessPrograms && typeof accessPrograms === "object" && !Array.isArray(accessPrograms)) {
+          delete accessPrograms.cyber;
+          if (Object.keys(accessPrograms).length === 0) delete parsed.access_programs;
+        }
+        return JSON.stringify(parsed);
+      }
     } catch {
       toast.error(t("Extra arguments must be a JSON object"));
       return null;
@@ -535,8 +550,10 @@ function ProfileSheet({
     modelsRequest.mutate({ revision: route.id, silent });
   }
 
+  const activeCyberAccessProgram = React.useRef(toStore(cyberAccessProgram));
+  activeCyberAccessProgram.current = toStore(cyberAccessProgram);
   const testRequest = useMutation({
-    mutationFn: ({ requestExtraBody }: { requestExtraBody: string; revision: symbol }) =>
+    mutationFn: ({ requestExtraBody, program }: { requestExtraBody: string; revision: symbol; program: string }) =>
       // Test with the thinking parameters the profile would actually run, so a model that does not support the field fails here,
       // not when a task is already running. Pass the profile id: with the Key input left empty, the stored Key is used.
       api.testLLM(
@@ -554,7 +571,7 @@ function ProfileSheet({
         customHeaders,
         // Test with the output-cap key the profile would actually send (OpenAI reasoning models reject max_tokens).
         format === "openai" ? toStore(maxTokensField) : "",
-        format === "openai-responses" ? toStore(cyberAccessProgram) : "",
+        format === "openai-responses" ? program : "",
         {
           session_header_mode: sessionHeaderMode,
           session_recovery_mode: sessionRecoveryMode,
@@ -562,8 +579,8 @@ function ProfileSheet({
         },
         requestExtraBody,
       ),
-    onSuccess: (r, { revision }) => {
-      if (revision !== activeRoute.current) return;
+    onSuccess: (r, { revision, program }) => {
+      if (revision !== activeRoute.current || program !== activeCyberAccessProgram.current) return;
       // Some providers support inference but not model discovery. Keep that lookup optional.
       if (r.ok && !models.length) loadModels(true);
       // Show the reply too: only when the model demonstrably spoke is this the same as working inside a session.
@@ -600,7 +617,7 @@ function ProfileSheet({
     }
     const requestExtraBody = extraBodyForRequest();
     if (requestExtraBody === null) return;
-    testRequest.mutate({ requestExtraBody, revision: route.id });
+    testRequest.mutate({ requestExtraBody, revision: route.id, program: toStore(cyberAccessProgram) });
   }
 
   const saveRequest = useMutation({

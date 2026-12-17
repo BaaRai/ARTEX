@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -9,6 +10,33 @@ import (
 
 func sameLLMCredentialRoute(cfg agent.Config, provider, baseURL, proxy string) bool {
 	return sameLLMRoute(cfg.Provider(), cfg.BaseURL, cfg.Proxy, provider, baseURL, proxy)
+}
+
+func clearRawCyberAccessProgram(raw string) string {
+	var body map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &body) != nil || body == nil {
+		return raw
+	}
+	var programs map[string]json.RawMessage
+	if json.Unmarshal(body["access_programs"], &programs) != nil || programs == nil {
+		delete(body, "access_programs")
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return raw
+		}
+		return string(encoded)
+	}
+	delete(programs, "cyber")
+	if len(programs) == 0 {
+		delete(body, "access_programs")
+	} else if encoded, err := json.Marshal(programs); err == nil {
+		body["access_programs"] = encoded
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return raw
+	}
+	return string(encoded)
 }
 
 func sameLLMRoute(providerA, baseURLA, proxyA, providerB, baseURLB, proxyB string) bool {

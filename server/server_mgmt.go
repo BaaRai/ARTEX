@@ -2207,6 +2207,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	sameRoute := stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
 	p.ExtraBody = resolveExtraBody(body.ExtraBody, stored, sameRoute)
+	if body.CyberAccessProgram != nil && strings.TrimSpace(*body.CyberAccessProgram) == "" {
+		p.ExtraBody = clearRawCyberAccessProgram(p.ExtraBody)
+	}
 	extra, err := agent.ParseExtraBody(p.ExtraBody)
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -2317,12 +2320,14 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	// Validate the fully merged provider config before persisting it. In
 	// particular, access_programs must be an object when the typed cyber choice
 	// is set, or the saved profile would not be buildable by runtime consumers.
-	validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
-	validate.CyberAccessProgram = p.CyberAccessProgram
-	validate.ExtraBody = p.ExtraBody
-	if _, err := validate.NewProvider(); err != nil {
-		writeErr(w, 400, err.Error())
-		return
+	if p.Format != "bedrock-gateway" {
+		validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+		validate.CyberAccessProgram = p.CyberAccessProgram
+		validate.ExtraBody = p.ExtraBody
+		if _, err := validate.NewProvider(); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 	}
 	id, err := pg.SaveProfile(&p)
 	if err != nil {
