@@ -529,7 +529,7 @@ func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
 }
 
 // prepareLegacyLLMProfile merges settings omitted by the legacy API without persisting them.
-func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, error) {
+func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, bool, error) {
 	// cfg.Provider() already returns one of the three valid format strings
 	// (anthropic / openai / openai-responses), matching the DB CHECK constraint.
 	format := cfg.Provider()
@@ -544,6 +544,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 	var maxTokensField string
 	var extraBody string
 	var cyberAccessProgram string
+	var preserveCyberAccessProgram bool
 	var sessionHeaderKey string
 	var userAgent string
 	var affinityOptions llmpolicy.Options
@@ -551,7 +552,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 	clearCustomHeaders := format != "bedrock-gateway"
 	profs, err := s.m.pg.ListProfiles()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for _, p := range profs {
 		if p.Name == "default" {
@@ -563,6 +564,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 			} else {
 				extraBody = p.ExtraBody
 				cyberAccessProgram = p.CyberAccessProgram
+				preserveCyberAccessProgram = true
 			}
 			id, priority, poolExclude, streaming = p.ID, p.Priority, p.PoolExclude, p.Streaming
 			maxTokens, maxTokensField = p.MaxTokens, p.MaxTokensField
@@ -580,7 +582,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
 		MaxTokens: maxTokens, MaxTokensField: maxTokensField, ExtraBody: extraBody, CyberAccessProgram: cyberAccessProgram, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
 		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders,
-	}, nil
+	}, preserveCyberAccessProgram, nil
 }
 
 // reapplyActiveProfile hot-reloads the engine from the active DB profile so that
@@ -1726,7 +1728,7 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	// Validate the settings that will actually be saved, including affinity
 	// overrides that this legacy request cannot express.
-	profile, err := s.prepareLegacyLLMProfile(cfg)
+	profile, preserveCyberAccessProgram, err := s.prepareLegacyLLMProfile(cfg)
 	if err != nil {
 		writeErr(w, 500, "load provider settings failed: "+err.Error())
 		return
@@ -1736,7 +1738,12 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "provider init failed: "+err.Error())
 		return
 	}
-	id, err := s.m.pg.SaveProfilePreservingCyberAccessProgram(profile)
+	var id int64
+	if preserveCyberAccessProgram {
+		id, err = s.m.pg.SaveProfilePreservingCyberAccessProgram(profile)
+	} else {
+		id, err = s.m.pg.SaveProfile(profile)
+	}
 	if err == nil {
 		err = s.m.pg.SetActiveProfile(id)
 	}
