@@ -38,10 +38,17 @@ const (
 	// so a runner started with a different mode replaces the pod (and the
 	// interactive sessions it holds) instead of reusing a weaker one.
 	AnnotationLandlock = "artex.landlock"
-	kubeSATokenPath    = "/var/run/secrets/kubernetes.io/serviceaccount/token"
-	kubeSACAPath       = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
-	kubeSANSPath       = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
-	kubeDefaultTimeout = 2 * time.Minute
+	// AnnotationWorkerPolicy records the policy-only fingerprint (scope and
+	// deny rules, no upstream) a worker pod was created with. The worker's
+	// spec carries no transport, so an upstream-only change replaces the
+	// proxy pod (whose AnnotationScope is the full fingerprint) while the
+	// worker keeps its running commands. A pod predating the annotation
+	// (empty value) is replaced once, like the landlock annotation.
+	AnnotationWorkerPolicy = "artex.worker_policy_hash"
+	kubeSATokenPath        = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	kubeSACAPath           = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+	kubeSANSPath           = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+	kubeDefaultTimeout     = 2 * time.Minute
 )
 
 // KubeConfig configures the KubernetesBackend for artex-runner.
@@ -121,9 +128,13 @@ type kubeTask struct {
 	// workerLandlock is the policy mode the worker pod was created with, from
 	// its annotation (empty for a pod created before the annotation existed).
 	workerLandlock string
-	proxyPod       string
-	proxyUID       string
-	proxyIP        string // ClusterIP of the per-task proxy Service
+	// workerPolicyHash is the policy-only fingerprint (scope, deny rules)
+	// the worker pod was created with, from its annotation (empty for a pod
+	// created before the annotation existed; those are replaced once).
+	workerPolicyHash string
+	proxyPod         string
+	proxyUID         string
+	proxyIP          string // ClusterIP of the per-task proxy Service
 	// verified is set once this process has applied the task's policies and
 	// probed its network; adopted tasks (Recover) are re-checked on first use.
 	verified bool
@@ -562,6 +573,7 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 		case ComponentWorker:
 			kt.workerPod, kt.workerUID = p.Metadata.Name, p.Metadata.UID
 			kt.workerLandlock = p.Metadata.Annotations[AnnotationLandlock]
+			kt.workerPolicyHash = p.Metadata.Annotations[AnnotationWorkerPolicy]
 		case ComponentProxy:
 			kt.proxyPod, kt.proxyUID = p.Metadata.Name, p.Metadata.UID
 			kt.scopeHash = p.Metadata.Annotations[AnnotationScope]
@@ -774,7 +786,7 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 	return map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Pod",
-		"metadata":   b.meta(name, kt, ComponentWorker, map[string]string{AnnotationLandlock: b.LandlockMode()}),
+		"metadata":   b.meta(name, kt, ComponentWorker, map[string]string{AnnotationLandlock: b.LandlockMode(), AnnotationWorkerPolicy: kt.workerPolicyHash}),
 		"spec":       spec,
 	}
 }
@@ -1143,6 +1155,14 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		return nil, err
 	}
 	sh := sha256Hex(scopeFingerprint(scopeDomains, scopeCIDRs, denyRules, kt.upstream))
+	// The worker's contract is the policy, not the transport: its spec
+	// carries no upstream, so the worker hash is the policy-only
+	// fingerprint. An upstream rotation replaces the proxy pod (whose env
+	// carries the transport) while the worker keeps its running commands
+	// and background processes; a scope or deny change still replaces
+	// both, so the probes run in a worker no command has touched (a
+	// hostile process in a used worker could fake them).
+	workerSH := sha256Hex(scopeFingerprint(scopeDomains, scopeCIDRs, denyRules, ""))
 	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
 	workerOK := false
 	if err == nil {
@@ -1151,22 +1171,19 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 	if err != nil {
 		return nil, err // the pods may be fine: fail this exec only
 	}
-	if kt.verified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && workerOK && kt.workerLandlock == b.LandlockMode() {
+	keepProxy, keepWorker := kubeKeepDecisions(kt.scopeHash, kt.workerPolicyHash, kt.workerLandlock, sh, workerSH, b.LandlockMode(), proxyOK, workerOK)
+	if kt.verified && keepProxy && keepWorker && kt.proxyIP != "" {
 		return kt, nil
 	}
 	kt.verified = false
-	// A scope change replaces both pods, so the probes run in a worker no command
-	// has touched (a hostile process in a used worker could fake them).
-	keep := kt.scopeHash == sh
-	keepWorker := keep && workerOK && kt.workerLandlock == b.LandlockMode()
-	if keep && !keepWorker && workerOK {
+	if kt.scopeHash == sh && !keepWorker && workerOK {
 		// The policy mode is part of the worker pod's contract: a pod created
 		// under another mode may hold background processes and interactive tmux
 		// sessions the current mode would not allow. Replace it; /workspace is
 		// the volume and survives.
 		log.Printf("[runner] task %s: replacing worker pod %s created with landlock=%q for configured %q", taskID, kt.workerPod, kt.workerLandlock, b.LandlockMode())
 	}
-	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keepWorker, scopeDomains, scopeCIDRs, denyRules); err != nil {
+	if err := b.setupTask(ctx, kt, sh, workerSH, keepProxy, keepWorker, scopeDomains, scopeCIDRs, denyRules); err != nil {
 		// Leave nothing half-built behind, even when ctx was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
@@ -1187,7 +1204,20 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 	return kt, nil
 }
 
-func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {
+// kubeKeepDecisions decides which pods an ensure pass must replace. The
+// proxy follows the full fingerprint (scope, deny rules, upstream): its env
+// carries the transport. The worker follows the policy-only fingerprint
+// (scope, deny rules): its spec carries none, so an upstream rotation
+// replaces the proxy while the worker keeps its running commands. Pod
+// liveness gates both; the landlock mode gates the worker; a worker pod
+// predating the policy annotation (empty stored hash) is replaced once.
+func kubeKeepDecisions(storedProxyHash, storedWorkerHash, storedWorkerLandlock, wantProxyHash, wantWorkerHash, wantLandlock string, proxyOK, workerOK bool) (keepProxy, keepWorker bool) {
+	keepProxy = storedProxyHash == wantProxyHash && proxyOK
+	keepWorker = storedWorkerHash == wantWorkerHash && workerOK && storedWorkerLandlock == wantLandlock
+	return keepProxy, keepWorker
+}
+
+func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh, workerSH string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {
 	b.prepareDirs(kt.taskID)
 	name := func(prefix string) string { return prefix + kt.hash }
 
@@ -1253,6 +1283,7 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 		kt.proxyPod, kt.proxyUID = n, created.Metadata.UID
 	}
 	if !keepWorker {
+		kt.workerPolicyHash = workerSH
 		n := kubePodName("artex-w-", kt.hash, kt.workerPod)
 		if err := b.create(ctx, "pods", b.workerPodObj(n, kt), &created); err != nil {
 			return fmt.Errorf("create worker pod: %w", err)

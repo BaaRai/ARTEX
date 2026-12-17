@@ -81,10 +81,11 @@ spec:
     - name: neverCIDRs
       expression: {{ $ranges.never | toRawJson | quote }}
     # The only annotations a task pod may carry. The worker records the
-    # filesystem policy mode it was created with, so the runner can replace a
-    # worker created under a different one.
+    # filesystem policy mode and the policy fingerprint (scope, deny rules)
+    # it was created with, so the runner replaces it when that contract
+    # changes; an upstream-only rotation replaces the proxy alone.
     - name: workerAnnotations
-      expression: '["artex.task", "artex.landlock", "kubernetes.io/limit-ranger"]'
+      expression: '["artex.task", "artex.landlock", "artex.worker_policy_hash", "kubernetes.io/limit-ranger"]'
     - name: proxyAnnotations
       expression: '["artex.task", "artex.scope_hash", "kubernetes.io/limit-ranger"]'
     # ARTEX_NEVER_CIDRS as the backend writes it (netip.Prefix.String).
@@ -97,7 +98,7 @@ spec:
       message: task pod labels are exactly artex.managed_by, artex.task_hash and artex.component of this pod
     # kubernetes.io/limit-ranger is added by the LimitRanger admission plugin.
     - expression: "has(object.metadata.annotations) && 'artex.task' in object.metadata.annotations && object.metadata.annotations.all(k, k in (variables.isWorker ? variables.workerAnnotations : variables.proxyAnnotations)) && (!('artex.landlock' in object.metadata.annotations) || object.metadata.annotations['artex.landlock'] in ['enforce', 'required', 'off'])"
-      message: task pod annotations are artex.task on both pods, artex.landlock (enforce, required or off) on the worker, artex.scope_hash on the proxy, plus kubernetes.io/limit-ranger
+      message: task pod annotations are artex.task on both pods, artex.landlock (enforce, required or off) and artex.worker_policy_hash on the worker, artex.scope_hash on the proxy, plus kubernetes.io/limit-ranger
     - expression: {{ printf "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == '%s-task' && has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken && has(object.spec.enableServiceLinks) && !object.spec.enableServiceLinks" $full | quote }}
       message: task pods run as the task service account without its token and without service links
     - expression: "!(has(object.spec.hostNetwork) && object.spec.hostNetwork) && !(has(object.spec.hostPID) && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC) && !(has(object.spec.shareProcessNamespace) && object.spec.shareProcessNamespace) && !(has(object.spec.hostUsers) && object.spec.hostUsers)"
