@@ -1063,14 +1063,13 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     decisionLock.current = true;
     dispatch({ type: "request/started", key: "decide" });
     try {
-      const res = await api.interceptDecide(id, decision, allowEgress);
+      await api.interceptDecide(id, decision, allowEgress);
       // Invalidate a list request started before this decision.
       request.current++;
       // Optimistically drop the decided item from the independent pending queue
       // for instant feedback; the re-fetch below reconciles with server truth.
       dispatch({ type: "decided", id, decision, at: new Date().toISOString() });
-      if (res.egress_error) toast.error(t("The target was approved, but its egress grant could not be written."));
-      else toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
+      toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
       // Re-fetch counts and rows: a decided item may no longer match the filter.
       await latestLoad.current(true);
     } catch (e) {
@@ -1119,7 +1118,6 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     decisionLock.current = true;
     dispatch({ type: "request/started", key: "decide" });
     let decided = 0;
-    let egressFailed = 0;
     const failed: { id: number; error: string }[] = [];
     try {
       for (let start = 0; start < ids.length; start += batchDecideMax) {
@@ -1132,7 +1130,6 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           decided += res.decided;
           for (const r of res.results) {
             if (!r.ok) failed.push({ id: r.id, error: r.error || t("Not decided") });
-            else if (r.egress_error) egressFailed += 1;
           }
         } catch (e) {
           const error = t("Not sent: {error}", { error: (e as Error).message || t("request failed") });
@@ -1158,8 +1155,6 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
         toast.success(
           decision === "allowed" ? t("{count} allowed", { count: decided }) : t("{count} denied", { count: decided }),
         );
-      if (egressFailed)
-        toast.error(t("Approved, but {count} egress grant(s) could not be written.", { count: egressFailed }));
     } finally {
       decisionLock.current = false;
       dispatch({ type: "request/finished", key: "decide" });

@@ -3002,9 +3002,8 @@
   "View the full value in Raw.": "切換至原始檢視以查看完整內容。",
   "PoE L{level}": "PoE 等級 {level}",
   "Also allow this target for the task's egress": "同時允許此目標用於此任務的對外連線",
-  "The target was approved, but its egress grant could not be written.": "目標已核准，但對外授權未能寫入。",
-  "Approved, but {count} egress grant(s) could not be written.": "已核准，但有 {count} 筆對外授權未能寫入。",
   "{host}: no address was shown": "{host}：未顯示位址",
   "{host}: {addresses}": "{host}：{addresses}",
-  "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "勾選後會寫入精確主機和要求裡已經顯示的位址。這些紀錄會保留到你撤回它們。代理之後可以用該名稱的新位址連線。授權不限於 pin 的連接埠，點擊之後查到的位址不會寫入。"
+  "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "勾選後會寫入精確主機和要求裡已經顯示的位址。這些紀錄會保留到你撤回它們。代理之後可以用該名稱的新位址連線。授權不限於 pin 的連接埠，點擊之後查到的位址不會寫入。",
+  "Exact host": "精確主機"
 }

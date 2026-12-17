@@ -254,10 +254,9 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
     dispatch({ type: "request/started", key: "decide" });
     try {
       const grant = egress ?? allowEgress;
-      const res = await api.interceptDecide(pendingId, decision, decision === "allowed" && grant);
+      await api.interceptDecide(pendingId, decision, decision === "allowed" && grant);
       dispatch({ type: "decided", decision });
-      if (res.egress_error) toast.error(t("The target was approved, but its egress grant could not be written."));
-      else toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
+      toast.success(decision === "allowed" ? t("Execution allowed") : t("Execution denied"));
     } catch (e) {
       toast.error((e as Error).message);
       // 409: the request was already decided, possibly by the system. Reload

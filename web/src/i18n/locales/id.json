@@ -3002,9 +3002,8 @@
   "View the full value in Raw.": "Lihat nilai lengkap dalam tampilan mentah.",
   "PoE L{level}": "PoE L{level}",
   "Also allow this target for the task's egress": "Izinkan juga target ini untuk keluarnya tugas",
-  "The target was approved, but its egress grant could not be written.": "Target disetujui, tetapi izin keluar tidak dapat disimpan.",
-  "Approved, but {count} egress grant(s) could not be written.": "Disetujui, tetapi {count} izin keluar tidak dapat disimpan.",
   "{host}: no address was shown": "{host}: tidak ada alamat yang ditampilkan",
   "{host}: {addresses}": "{host}: {addresses}",
-  "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Mencentang ini menulis host persis dan alamat yang sudah ditampilkan. Baris itu tetap ada sampai Anda menariknya. Proksi nanti dapat tersambung ke alamat baru untuk nama itu. Izin ini tidak dibatasi port pin, dan alamat yang dicari setelah klik tidak ikut."
+  "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Mencentang ini menulis host persis dan alamat yang sudah ditampilkan. Baris itu tetap ada sampai Anda menariknya. Proksi nanti dapat tersambung ke alamat baru untuk nama itu. Izin ini tidak dibatasi port pin, dan alamat yang dicari setelah klik tidak ikut.",
+  "Exact host": "Host persis"
 }

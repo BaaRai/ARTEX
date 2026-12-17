@@ -84,6 +84,7 @@ const SCOPE_KIND_LABELS: Record<TaskScopeRow["kind"], string> = {
   company: t("Company"),
   root_domain: t("Root domain"),
   subdomain: t("Subdomain"),
+  exact_host: t("Exact host"),
   ip: "IP",
   cidr: "CIDR",
   icp: "ICP",
@@ -1135,7 +1136,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
               {scope.map((row) => (
                 <div key={row.id} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
                   <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-xs">
-                    {SCOPE_KIND_LABELS[row.kind]}
+                    {SCOPE_KIND_LABELS[row.kind] ?? row.kind}
                   </span>
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row)}</span>
                   <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
