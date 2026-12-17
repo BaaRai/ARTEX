@@ -27,6 +27,15 @@ const PHYSICAL_SIDE_VARIANTS = [
   "data-[vaul-drawer-direction=right]:",
 ];
 
+// Only placement, border side, and corner rounding under those edge variants
+// stay physical. Spacing, alignment, and other directional utilities under the
+// same variant must use logical utilities.
+const PHYSICAL_SIDE_GEOMETRY = [
+  /^(left|right)-0$/,
+  /^border-[lr](?:-|$)/,
+  /^rounded-(?:[lr]|[tb][lr])(?:-|$)/,
+];
+
 function stripComments(source) {
   let inBlock = false;
   return source.split(/\r?\n/).map((raw) => {
@@ -89,15 +98,21 @@ function scanSource(source, relPath) {
   const violations = [];
   stripComments(source).forEach((line, index) => {
     for (const token of line.match(TOKEN) ?? []) {
-      if (PHYSICAL_SIDE_VARIANTS.some((variant) => token.includes(variant))) continue;
       const base = utilityBase(token);
       const hit = BANNED_UTILITIES.find(([, pattern]) => pattern.test(base));
       if (!hit) continue;
+      if (
+        PHYSICAL_SIDE_VARIANTS.some((variant) => token.includes(variant)) &&
+        PHYSICAL_SIDE_GEOMETRY.some((pattern) => pattern.test(base))
+      ) {
+        continue;
+      }
       // Geometry exceptions: left-1/2 with -translate-x-1/2 centers in both
-      // directions, and the horizontal resizable handle keeps physical left-0 to
-      // match its after:left-1/2 hit area.
+      // directions, and the horizontal resizable handle keeps physical left-0
+      // only on its aria-[orientation=horizontal] pseudo-element to match
+      // after:left-1/2. A bare left-0 on the same line is still a violation.
       if (base === "left-1/2" && line.includes("-translate-x-1/2")) continue;
-      if (base === "left-0" && line.includes("after:left-1/2")) continue;
+      if (token === "aria-[orientation=horizontal]:after:left-0") continue;
       violations.push(`${relPath}:${index + 1}: ${token} (${hit[0]})`);
     }
   });
@@ -132,9 +147,12 @@ test("logical utility scanner catches variants and ignores safe uses", () => {
     'className="rounded-tl-lg rounded-tr-sm rounded-bl-none rounded-br-2xl"',
     'className="text-right! border-l! rounded-l! left-0!"',
     'className="@apply ml-2;"',
+    'className="data-[side=left]:ml-4"',
+    'className="data-[side=right]:text-left"',
+    'className="left-0 after:left-1/2 after:-translate-x-1/2"',
   ].join("\n");
   const found = scanSource(bad, "fixture.tsx");
-  assert.equal(found.length, 16, found.join("\n"));
+  assert.equal(found.length, 19, found.join("\n"));
 
   const safe = [
     "// right-hand panel comment",
