@@ -78,6 +78,13 @@ func TestMCPRouteKeepsTheTaskUpstream(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer token")
 	w := httptest.NewRecorder()
 	rs.Handler().ServeHTTP(w, r)
+	// The proxy-state assertions below also hold for a request rejected at
+	// the door (4xx) while the earlier ensureTask state sits unchanged; the
+	// handler must actually reach the MCP call for this test to mean
+	// anything.
+	if w.Code >= 400 && w.Code < 500 {
+		t.Fatalf("the MCP request was rejected before the handler could rebuild the proxy: %d %s", w.Code, w.Body.String())
+	}
 	// The MCP container 500s on this fake (as in the deny-rules test); the
 	// proxy state at that point is what this test pins.
 	if n := len(f.proxies); n != 1 {
