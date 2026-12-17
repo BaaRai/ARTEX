@@ -32,8 +32,11 @@ type fakeScopeRow struct {
 }
 
 type fakeScopeDB struct {
-	mu   sync.Mutex
-	rows []fakeScopeRow
+	mu      sync.Mutex
+	rows    []fakeScopeRow
+	// failSettings injects a settings-table read failure (the global_proxy
+	// transport read) without touching the scope queries.
+	failSettings bool
 }
 
 func (f *fakeScopeDB) setApproved(taskID int64, domain string, approved bool) {
@@ -72,6 +75,9 @@ func (c *fakeScopeConn) QueryContext(_ context.Context, query string, args []dri
 	c.store.mu.Lock()
 	defer c.store.mu.Unlock()
 
+	if c.store.failSettings && strings.Contains(query, "FROM settings") {
+		return nil, errors.New("settings read down (injected)")
+	}
 	if strings.Contains(query, "FROM task_scope ") {
 		var tid int64
 		if len(args) > 0 {

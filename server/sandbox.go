@@ -110,6 +110,17 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 	// A policy error clears the initial grants. Refreshes also return the
 	// error so callers can distinguish an unavailable policy from an empty one.
 	info, _ := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+	return wireRunInfoRefresh(info, pg, dataDir, taskID)
+}
+
+// wireRunInfoRefresh attaches the per-exec refresh hooks every attach site
+// must carry: scope (with errors, so a read failure surfaces as
+// NETWORK_POLICY_UNAVAILABLE instead of empty grants), block rules,
+// target-gate declarations, and the operator egress upstream (unknown
+// transport fails closed, never degrades to direct). Sites that build run
+// info from the checked reader share this helper, so attaching can never
+// downgrade what CurrentSandboxRunInfo refreshes.
+func wireRunInfoRefresh(info agent.SandboxRunInfo, pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo {
 	info.RefreshScope = func(ctx context.Context) ([]string, []string, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err

@@ -229,23 +229,12 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 		log.Printf("[sandbox] task %s: %v; sandboxed exec refused until the transport is known", taskID, err)
 		return ctx
 	}
-	if pg != nil {
-		info.ResolveScope = func() ([]string, []string) {
-			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
-			return fresh.ScopeDomains, fresh.ScopeCIDRs
-		}
-		// The upstream refreshes per exec on the same hook as scope, so a
-		// global_proxy change applies at the next exec of a running task.
-		// Deliberately stricter than ResolveScope swallowing a read error:
-		// "unknown transport" must not become "direct".
-		info.ResolveUpstream = func(ctx context.Context) (string, error) {
-			if err := ctx.Err(); err != nil {
-				return "", err
-			}
-			return readGlobalProxy(pg)
-		}
-	}
-	return agent.WithSandboxRunInfo(ctx, info)
+	// The same per-exec refresh hooks as every other attach site: a scope
+	// read failure surfaces as NETWORK_POLICY_UNAVAILABLE instead of empty
+	// grants, block rules and declarations stay fresh, and a global_proxy
+	// change applies at the next exec. With no database the hooks fail closed
+	// instead of silently granting an empty scope.
+	return agent.WithSandboxRunInfo(ctx, wireRunInfoRefresh(info, pg, e.sandboxDataDir, taskID))
 }
 
 // Pause stops a task: marks it paused AND cancels any in-flight planner/worker run
