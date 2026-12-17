@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -192,6 +193,21 @@ func upstreamSecrets(u *url.URL) []string {
 	return secrets
 }
 
+// scrubSecrets replaces every credential form, longest-first: a password
+// that is a contiguous substring of its own Basic token would otherwise
+// break the token occurrence before the token scrub can match, leaving a
+// base64-recoverable fragment in the summary.
+func scrubSecrets(s string, secrets []string) string {
+	ordered := append([]string(nil), secrets...)
+	sort.SliceStable(ordered, func(i, j int) bool { return len(ordered[i]) > len(ordered[j]) })
+	for _, secret := range ordered {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "***")
+		}
+	}
+	return s
+}
+
 // briefUpstream flattens an upstream's status line and error-page body into
 // one bounded single-line summary. The credential forms are replaced BEFORE
 // the byte bound is applied: truncating first can cut a credential
@@ -201,11 +217,7 @@ func briefUpstream(status, body string, secrets ...string) string {
 	if t := strings.TrimSpace(body); t != "" {
 		s += " | " + t
 	}
-	for _, secret := range secrets {
-		if secret != "" {
-			s = strings.ReplaceAll(s, secret, "***")
-		}
-	}
+	s = scrubSecrets(s, secrets)
 	s = strings.Map(func(r rune) rune {
 		switch {
 		case r == '\r' || r == '\n' || r == '	':
@@ -218,11 +230,7 @@ func briefUpstream(status, body string, secrets ...string) string {
 	// Scrub again after control stripping: a credential interleaved with
 	// control characters survives the pre-strip ReplaceAll and re-joins
 	// into the literal secret once they are removed.
-	for _, secret := range secrets {
-		if secret != "" {
-			s = strings.ReplaceAll(s, secret, "***")
-		}
-	}
+	s = scrubSecrets(s, secrets)
 	if len(s) > upstreamDetailBytes {
 		s = s[:upstreamDetailBytes]
 		for len(s) > 0 {

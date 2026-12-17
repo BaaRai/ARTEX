@@ -194,3 +194,20 @@ func TestRedactProxyURLNoSchemeStillMasksUserinfo(t *testing.T) {
 		t.Fatalf("no-scheme parse failure leaks the credential: %q", got)
 	}
 }
+
+// A password that is a contiguous substring of its own Basic token must not
+// survive the scrub: scrubbing the password first breaks the token occurrence
+// before the token scrub can match, leaving a base64-recoverable fragment.
+// Scrub longest-first.
+func TestBriefUpstreamScrubLongestFirst(t *testing.T) {
+	const user = "svc"
+	const pw = "c3Zj" // the username's own base64: a prefix of the token
+	token := base64.StdEncoding.EncodeToString([]byte(user + ":" + pw))
+	s := briefUpstream("HTTP/1.1 407 Proxy Authentication Required", "echo: "+token, pw, token)
+	if strings.Contains(s, pw) || strings.Contains(s, token) {
+		t.Fatalf("summary leaks a credential form: %q", s)
+	}
+	if strings.Contains(s, token[4:]) {
+		t.Fatalf("summary leaks the recoverable token fragment: %q", s)
+	}
+}
