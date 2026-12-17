@@ -113,6 +113,10 @@ type Server struct {
 	// free slots off the same snapshot and over-promote past the limit.
 	concMu sync.Mutex
 
+	uploadMgrOnce     sync.Once
+	uploadMgrInst     *chunkUploadManager
+	uploadMgrOverride *chunkUploadManager
+
 	readyPG readyCache
 
 	cfgMu     sync.Mutex
@@ -1080,6 +1084,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
 	s.handle(mux, "POST /api/chat", perm.Authenticated, s.chat)
 	s.handle(mux, "POST /api/chat/upload", perm.Authenticated, s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
+	s.handle(mux, "POST /api/uploads/init", perm.Authenticated, s.chunkUploadInit)
+	s.handle(mux, "GET /api/uploads/{id}", perm.Authenticated, s.chunkUploadStatus)
+	s.handle(mux, "PUT /api/uploads/{id}/chunks/{index}", perm.Authenticated, s.chunkUploadPut)
+	s.handle(mux, "POST /api/uploads/{id}/chunks/{index}", perm.Authenticated, s.chunkUploadPut)
+	s.handle(mux, "POST /api/uploads/{id}/complete", perm.Authenticated, s.chunkUploadComplete)
+	s.handle(mux, "DELETE /api/uploads/{id}", perm.Authenticated, s.chunkUploadCancel)
 	s.handle(mux, "GET /api/tasks/{id}/chat/status", perm.Authenticated, s.taskChatStatus)
 	s.handle(mux, "POST /api/tasks/{id}/chat/stop", perm.Authenticated, s.stopChat)
 

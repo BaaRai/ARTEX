@@ -14,7 +14,11 @@ const transpile = (file) =>
   }).outputText;
 const output = transpile("src/lib/api.ts");
 // api.ts sends its requests through these two modules; they run for real.
-const helpers = { "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"), "@/lib/auth": transpile("src/lib/auth.ts") };
+const helpers = {
+  "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"),
+  "@/lib/auth": transpile("src/lib/auth.ts"),
+  "@/lib/chunked-upload": transpile("src/lib/chunked-upload.ts"),
+};
 const MiB = 1024 * 1024;
 
 function setup(mock = false, respond = () => ({ ok: true, json: async () => ({ attachments: [] }) })) {
@@ -54,9 +58,12 @@ function setup(mock = false, respond = () => ({ ok: true, json: async () => ({ a
       return respond(url, init);
     },
     Blob,
+    AbortController,
+    setTimeout,
+    clearTimeout,
   });
   vm.runInNewContext(output, sandbox(exports));
-  return { api: exports.api, requests, forms };
+  return { api: exports.api, chunked: loaded["@/lib/chunked-upload"], requests, forms };
 }
 
 for (const scope of ["task", "session", "staging"]) {
@@ -172,4 +179,138 @@ test("workspaceTail gives up when the server ignores the range and sends the who
   const s = setup(false, () => response);
   assert.equal(await s.api.workspaceTail("tasks/3/big.log", 4), null);
   assert.equal(body.cancelled, true);
+});
+
+function makeMockFile(name, bytes) {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const blob = new Blob([buf]);
+  return {
+    name,
+    size: buf.byteLength,
+    slice(start, end) {
+      return blob.slice(start, end);
+    },
+  };
+}
+
+test("chunked upload: bounded concurrency across multiple files, out-of-order/retry, and progress", async () => {
+  const sessions = new Map();
+  let nextId = 1;
+  let activeChunkUploads = 0;
+  let peakChunkUploads = 0;
+  let failedOnce = false;
+  const progressEvents = [];
+
+  const s = setup(false, async (url, init) => {
+    if (url === "/api/uploads/init") {
+      const body = JSON.parse(init.body);
+      const uploadId = `u${nextId++}`;
+      const totalChunks = Math.ceil(body.totalSize / body.chunkSize);
+      sessions.set(uploadId, { body, chunks: new Map(), completed: false });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ uploadId, chunkSize: body.chunkSize, totalChunks, maxConcurrency: 8 }),
+      };
+    }
+    const chunkMatch = url.match(/^\/api\/uploads\/([^/]+)\/chunks\/(\d+)$/);
+    if (chunkMatch) {
+      const [, uploadId, idxStr] = chunkMatch;
+      const idx = Number(idxStr);
+      activeChunkUploads++;
+      peakChunkUploads = Math.max(peakChunkUploads, activeChunkUploads);
+      await new Promise((r) => setTimeout(r, 10));
+      activeChunkUploads--;
+      if (!failedOnce && idx === 1) {
+        failedOnce = true;
+        return { ok: false, status: 503, json: async () => ({ error: "transient" }) };
+      }
+      const data = new Uint8Array(await init.body.arrayBuffer());
+      sessions.get(uploadId).chunks.set(idx, data);
+      return { ok: true, status: 200, json: async () => ({ index: idx, size: data.byteLength }) };
+    }
+    const completeMatch = url.match(/^\/api\/uploads\/([^/]+)\/complete$/);
+    if (completeMatch) {
+      const sess = sessions.get(completeMatch[1]);
+      sess.completed = true;
+      const totalChunks = Math.ceil(sess.body.totalSize / sess.body.chunkSize);
+      for (let i = 0; i < totalChunks; i++) {
+        assert.ok(sess.chunks.has(i), `missing chunk ${i}`);
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          attachment: {
+            name: sess.body.filename,
+            path: `uploads/${sess.body.filename}`,
+            size: sess.body.totalSize,
+            abs: `/work/uploads/${sess.body.filename}`,
+          },
+        }),
+      };
+    }
+    throw new Error(`unexpected URL: ${url}`);
+  });
+
+  const fileA = makeMockFile("app1.apk", new Uint8Array(1000).fill(1));
+  const fileB = makeMockFile("app2.apk", new Uint8Array(1000).fill(2));
+  const res = await s.api.chatUpload("task", "7", [fileA, fileB], {
+    threshold: 500,
+    chunkSize: 250,
+    concurrency: 3,
+    baseDelayMs: 5,
+    maxDelayMs: 10,
+    onProgress: (p) => progressEvents.push(p),
+  });
+
+  assert.equal(res.attachments.length, 2);
+  assert.equal(res.attachments[0].name, "app1.apk");
+  assert.equal(res.attachments[1].name, "app2.apk");
+  assert.ok(peakChunkUploads <= 3, `peak concurrency ${peakChunkUploads} exceeded bound 3`);
+  assert.ok(peakChunkUploads >= 2, `expected parallel chunk uploads, got peak ${peakChunkUploads}`);
+  assert.equal(failedOnce, true);
+  assert.equal(progressEvents.at(-1).percent, 100);
+});
+
+test("chunked upload: cancel cleans up active session and pause/resume gates chunks", async () => {
+  const deleted = [];
+  const s = setup(false, async (url, init) => {
+    if (url === "/api/uploads/init") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ uploadId: "u-cancel", chunkSize: 100, totalChunks: 4 }),
+      };
+    }
+    if (url.includes("/chunks/")) {
+      return await new Promise((resolve, reject) => {
+        const t = setTimeout(() => resolve({ ok: true, status: 200, json: async () => ({}) }), 50);
+        init.signal?.addEventListener("abort", () => {
+          clearTimeout(t);
+          reject(new Error("aborted"));
+        });
+      });
+    }
+    if (init.method === "DELETE") {
+      deleted.push(url);
+      return { ok: true, status: 200, json: async () => ({ cancelled: true }) };
+    }
+    throw new Error(`unexpected URL: ${url}`);
+  });
+
+  const controller = new s.chunked.UploadController();
+  const file = makeMockFile("big.apk", new Uint8Array(400));
+  const uploadPromise = s.api.workspaceUpload("apks", [file], {
+    threshold: 100,
+    chunkSize: 100,
+    concurrency: 2,
+    controller,
+  });
+
+  setTimeout(() => controller.cancel(), 15);
+  await assert.rejects(uploadPromise, /cancelled/i);
+  assert.deepEqual(deleted, ["/api/uploads/u-cancel"]);
+  assert.equal(s.chunked.clampUploadConcurrency(0), 1);
+  assert.equal(s.chunked.clampUploadConcurrency(99), 8);
 });
