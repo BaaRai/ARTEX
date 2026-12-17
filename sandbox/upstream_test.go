@@ -1114,6 +1114,9 @@ func TestUpstreamCONNECTResponseShapes(t *testing.T) {
 		{name: "refused 502", resp: "HTTP/1.1 502 Bad Gateway\r\n\r\n", wantErr: "refused"},
 		{name: "head without blank line EOFs", resp: "HTTP/1.1 200 OK\r\nX: y\r\n", wantErr: "headers"},
 		{name: "refused with head sent and connection kept open", resp: "HTTP/1.1 403 Forbidden\r\nContent-Length: 5\r\n\r\nnope", wantErr: "refused", keepOpen: true},
+		{name: "signed status code is malformed framing", resp: "HTTP/1.1 +200 OK\r\n\r\nAB", wantErr: "malformed status line"},
+		{name: "zero-padded status is malformed framing", resp: "HTTP/1.1 0200 OK\r\n\r\nAB", wantErr: "malformed status line"},
+		{name: "nonnumeric status is not a refusal", resp: "HTTP/1.1 xyz OK\r\n\r\n", wantErr: "malformed status line"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

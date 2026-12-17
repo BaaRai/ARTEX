@@ -313,6 +313,24 @@ func deadlineFromCtx(ctx context.Context, def time.Duration) time.Time {
 // maxConnectHeadBytes bounds the CONNECT status line plus response headers.
 const maxConnectHeadBytes = 8192
 
+// parseHTTPStatus requires exactly three decimal digits, the HTTP/1.x status
+// field framing: strconv.Atoi would accept "+200" and "0200", neither of
+// which is a valid status code.
+func parseHTTPStatus(s string) (int, bool) {
+	if len(s) != 3 {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < 3; i++ {
+		d := int(s[i]) - int('0')
+		if d < 0 || d > 9 {
+			return 0, false
+		}
+		n = n*10 + d
+	}
+	return n, true
+}
+
 // dialUpstreamCONNECT performs an HTTP CONNECT through an http/https upstream
 // and returns the raw tunnel.
 func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host string, port int) (net.Conn, error) {
@@ -348,8 +366,16 @@ func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host strin
 		// every other diagnostic, never embed it raw.
 		return nil, fmt.Errorf("upstream CONNECT: malformed status line %q", briefUpstream(line, "", upstreamSecrets(u)...))
 	}
-	code, err := strconv.Atoi(fields[1])
-	if err != nil || code < 200 || code > 299 {
+	// The status field must be exactly three decimal digits: Atoi would
+	// accept "+200" or "0200" as a tunnel, and a nonnumeric field as a
+	// refusal. Neither is a well-formed response; a malformed status line
+	// is a transport failure, never an upstream decision.
+	code, framed := parseHTTPStatus(fields[1])
+	if !framed {
+		c.Close()
+		return nil, fmt.Errorf("upstream CONNECT: malformed status line %q", briefUpstream(line, "", upstreamSecrets(u)...))
+	}
+	if code < 200 || code > 299 {
 		// The upstream's error page (a Squid 403 explanation, say) is what
 		// an operator needs in the audit; keep a bounded snippet inside the
 		// same header budget before closing. The read gets its own short
