@@ -774,10 +774,15 @@ func httpieDataItem(tok string) bool {
 // explicit mutating method mutates, and so do body items or --raw when the
 // method is omitted, because HTTPie and xh then infer POST. An explicit
 // read-only method stays read-only even with body items, and plain
-// downloads, query items and headers stay read-only.
-func httpieArgsMutating(rest []callWord) bool {
+// downloads, query items and headers stay read-only. The local-only modes
+// (--offline, --curl) build the request without sending it, so they never
+// infer a POST from body items; an explicit method keeps its result. The
+// second result reports a local-only mode, so the caller can skip the
+// shallow body-flag patterns (--form, --json) for it as well.
+func httpieArgsMutating(rest []callWord) (mutating bool, localOnlyMode bool) {
 	var positionals []callWord
 	hasBody := false
+	localOnly := false
 	endOfOptions := false
 	for i := 0; i < len(rest); i++ {
 		w := rest[i]
@@ -795,6 +800,9 @@ func httpieArgsMutating(rest []callWord) bool {
 			name, _, hasValue := strings.Cut(tok[2:], "=")
 			if name == "raw" {
 				hasBody = true
+			}
+			if name == "offline" || name == "curl" {
+				localOnly = true
 			}
 			if httpieLongValueOptions[name] && !hasValue && i+1 < len(rest) {
 				i++
@@ -820,11 +828,11 @@ func httpieArgsMutating(rest []callWord) bool {
 	items := positionals
 	if len(positionals) >= 2 && positionals[0].Literal {
 		if isMutatingHTTPMethod(positionals[0].Value) {
-			return true
+			return true, localOnly
 		}
 		switch strings.ToUpper(strings.TrimSpace(positionals[0].Value)) {
 		case "GET", "HEAD", "OPTIONS", "TRACE":
-			return false
+			return false, localOnly
 		}
 		if httpieMethodLike(positionals[0].Value) {
 			// A custom explicit method: the URL follows it, then the items.
@@ -837,12 +845,59 @@ func httpieArgsMutating(rest []callWord) bool {
 	} else if len(positionals) >= 1 {
 		items = positionals[1:]
 	}
+	if localOnly {
+		return false, true
+	}
 	if hasBody {
-		return true
+		return true, false
 	}
 	for _, item := range items {
-		if item.Literal && httpieDataItem(item.Value) {
-			return true
+		if item.Literal {
+			if httpieDataItem(item.Value) {
+				return true, false
+			}
+			continue
+		}
+		// An item built at run time (name=$VALUE, $ITEM) has no literal
+		// value to classify, but HTTPie still receives whatever it
+		// expands to. Fail closed unless the literal prefix already
+		// fixes it as a query parameter or a header.
+		if !httpieExpandedItemClearlyNonBody(item) {
+			return true, false
+		}
+	}
+	return false, false
+}
+
+// httpieExpandedItemClearlyNonBody reports whether a request item that
+// contains a run-time expansion is already fixed as a query parameter
+// (name==value) or a header (Name:value) by the literal text before the
+// expansion. Anything else may expand into a body item: name=$VALUE and
+// name:=$VALUE are body fields, and a separator that only appears inside
+// the expansion (or right after it, as in Name:$VALUE expanding to
+// Name:=value) cannot be ruled out.
+func httpieExpandedItemClearlyNonBody(item callWord) bool {
+	if item.word == nil {
+		return false
+	}
+	tok := renderWordShallow(item.word)
+	for i := 0; i < len(tok); i++ {
+		switch tok[i] {
+		case '\\':
+			i++
+		case '$', '`', '*', '?', '[', '{':
+			// The expansion starts before any separator fixed the kind.
+			return false
+		case ':':
+			// Name:value is a header only when a literal character other
+			// than "=" follows; name:=value is a raw JSON body field.
+			return i > 0 && i+1 < len(tok) && tok[i+1] != '=' &&
+				!strings.ContainsRune("$`*?[{", rune(tok[i+1]))
+		case '=':
+			// name==value is a query parameter; name=value is a body field.
+			return i > 0 && i+1 < len(tok) && tok[i+1] == '='
+		case '@':
+			return false
 		}
 	}
 	return false
@@ -889,6 +944,51 @@ func sqlmapDirectMode(rest []callWord) bool {
 	return direct
 }
 
+var (
+	// shellVarRefRe matches a variable reference in rendered shell text:
+	// $DB, ${DB}, ${DB:-fallback} and the indirect ${!DB}.
+	shellVarRefRe = regexp.MustCompile(`\$\{?!?([A-Za-z_][A-Za-z0-9_]*)`)
+	// shellAssignNameRe matches the variable name at the start of an
+	// assignment word: DB=value or DB+=value.
+	shellAssignNameRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\+?=`)
+)
+
+// assignmentVarNames returns the variables a statement assigns when the
+// statement does nothing but assign: a plain assignment (DB=value) or an
+// assignment builtin (export, readonly, declare, local, typeset). Such a
+// statement sends no request, so when the variable feeds a skipped
+// non-HTTP invocation its value must not be scanned for HTTP hosts.
+func assignmentVarNames(call *syntax.CallExpr, words []callWord) []string {
+	if len(call.Args) == 0 {
+		var names []string
+		for _, a := range call.Assigns {
+			if a.Name != nil {
+				names = append(names, a.Name.Value)
+			}
+		}
+		return names
+	}
+	if len(words) == 0 || !words[0].Literal {
+		return nil
+	}
+	switch path.Base(words[0].Value) {
+	case "export", "readonly", "declare", "local", "typeset":
+	default:
+		return nil
+	}
+	var names []string
+	for _, w := range words[1:] {
+		text := w.Value
+		if !w.Literal && w.word != nil {
+			text = renderWordShallow(w.word)
+		}
+		if m := shellAssignNameRe.FindStringSubmatch(text); m != nil {
+			names = append(names, m[1])
+		}
+	}
+	return names
+}
+
 // commandMatchesMutatingHTTP evaluates whether one parsed shell simple command
 // (after unwrapping wrappers such as env/timeout/sudo/xargs/exec/busybox) issues
 // a mutating HTTP request. Method/body CLI flags are only applied to HTTP client
@@ -905,8 +1005,16 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 		return true
 	}
 	if httpClientProgs[p] {
-		if httpieClientProgs[p] && httpieArgsMutating(rest) {
-			return true
+		if httpieClientProgs[p] {
+			if mutating, localOnly := httpieArgsMutating(rest); mutating {
+				return true
+			} else if localOnly {
+				// --offline and --curl send nothing, so the shallow
+				// body-flag patterns below must not infer a POST
+				// either. An explicit mutating method already
+				// returned true above.
+				return false
+			}
 		}
 		if mutatingMethodFlagRe.MatchString(shallow) ||
 			mutatingLongBodyFlagRe.MatchString(shallow) ||
@@ -1850,7 +1958,19 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 	}
 
 	var extraHosts []string
-	var nonSkippedTexts []string
+	// nonSkippedTexts holds the rendered text of each statement that was
+	// not skipped, tagged with the variables it assigns when it only
+	// assigns. sqlmapDirectVars holds the variables a skipped sqlmap
+	// direct connection reads, so an assignment feeding it (DB=...;
+	// sqlmap -d "$DB") is not scanned for HTTP hosts either: the
+	// assignment sends no HTTP request, and its database URI is not
+	// baseline evidence for the database host.
+	type taggedText struct {
+		text       string
+		assignVars []string
+	}
+	var nonSkippedTexts []taggedText
+	sqlmapDirectVars := map[string]bool{}
 
 	syntax.Walk(f, func(n syntax.Node) bool {
 		stmt, ok := n.(*syntax.Stmt)
@@ -1864,7 +1984,10 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		if len(call.Args) == 0 {
 			// Assignment-only statement (e.g. OUT=$(adb ...) or URL=https://...).
 			if shallow := renderStmtShallow(stmt); shallow != "" {
-				nonSkippedTexts = append(nonSkippedTexts, shallow)
+				nonSkippedTexts = append(nonSkippedTexts, taggedText{
+					text:       shallow,
+					assignVars: assignmentVarNames(call, nil),
+				})
 			}
 			return true
 		}
@@ -1902,7 +2025,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 					skippedNonHTTP = true
 					extraHosts = append(extraHosts, subHosts...)
 				} else if shallow := renderStmtShallow(stmt); shallow != "" {
-					nonSkippedTexts = append(nonSkippedTexts, shallow)
+					nonSkippedTexts = append(nonSkippedTexts, taggedText{text: shallow})
 				}
 				return true
 			}
@@ -1918,7 +2041,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 					skippedNonHTTP = true
 					extraHosts = append(extraHosts, subHosts...)
 				} else if shallow := renderStmtShallow(stmt); shallow != "" {
-					nonSkippedTexts = append(nonSkippedTexts, shallow)
+					nonSkippedTexts = append(nonSkippedTexts, taggedText{text: shallow})
 				}
 				return true
 			}
@@ -1937,9 +2060,17 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			sqlmapDirectMode(rest) &&
 			!commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth) {
 			skippedNonHTTP = true
+			// The connection string may come from a variable assigned
+			// in the same Bash call; that assignment is skipped too.
+			for _, m := range shellVarRefRe.FindAllStringSubmatch(shallow, -1) {
+				sqlmapDirectVars[m[1]] = true
+			}
 			return true
 		}
-		nonSkippedTexts = append(nonSkippedTexts, shallow)
+		nonSkippedTexts = append(nonSkippedTexts, taggedText{
+			text:       shallow,
+			assignVars: assignmentVarNames(call, words),
+		})
 		if commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth) {
 			mutating = true
 		}
@@ -1964,11 +2095,27 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 	for _, h := range extraHosts {
 		addHost(h)
 	}
-	for _, text := range nonSkippedTexts {
-		extractHostsFromText(text, addHost)
+	for _, tagged := range nonSkippedTexts {
+		feedsSQLMapDirect := false
+		for _, v := range tagged.assignVars {
+			if sqlmapDirectVars[v] {
+				feedsSQLMapDirect = true
+				break
+			}
+		}
+		if feedsSQLMapDirect {
+			continue
+		}
+		extractHostsFromText(tagged.text, addHost)
 	}
 	syntax.Walk(f, func(n syntax.Node) bool {
 		if wi, ok := n.(*syntax.WordIter); ok {
+			// A loop variable feeding a skipped sqlmap direct
+			// connection is an assignment too; its items are not
+			// HTTP evidence.
+			if wi.Name != nil && sqlmapDirectVars[wi.Name.Value] {
+				return true
+			}
 			for _, w := range wi.Items {
 				extractHostsFromText(renderWordShallow(w), addHost)
 			}

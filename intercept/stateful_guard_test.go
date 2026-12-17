@@ -939,6 +939,57 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 			command:   `xh -F https://target.lab.local/api q==test Accept:application/json`,
 			wantHosts: []string{"target.lab.local"},
 		},
+		{
+			// --offline and --curl build the request without sending it,
+			// so body items must not infer a POST.
+			name:      "httpie_offline_data_item",
+			command:   `http --offline https://target.lab.local/api name=test`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "xh_curl_data_item",
+			command:   `xh --curl https://target.lab.local/api name=test`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "httpie_offline_raw_body",
+			command:   `http --offline --raw '{"a":1}' https://target.lab.local/api`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "httpie_offline_form_data_item",
+			command:   `http --offline --form https://target.lab.local/api name=test`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A query or header item stays read-only when only its value
+			// comes from an expansion: the separator is already fixed.
+			name:      "httpie_query_item_expanded_value",
+			command:   `http -F https://target.lab.local/api q==$QUERY`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "httpie_header_item_expanded_value",
+			command:   `http https://target.lab.local/api Authorization:"Bearer $TOKEN"`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// Assigning the connection string first must not change the
+			// sqlmap direct case: the assignment sends no HTTP request.
+			name:       "sqlmap_direct_connection_string_via_variable",
+			command:    `DB="mysql://u:p@target.lab.local/db"; sqlmap -d "$DB" --batch`,
+			noBaseline: true,
+		},
+		{
+			name:       "sqlmap_direct_connection_string_via_export",
+			command:    `export DB="mysql://u:p@target.lab.local/db"; sqlmap -d "$DB" --batch`,
+			noBaseline: true,
+		},
+		{
+			name:       "sqlmap_direct_connection_string_via_loop",
+			command:    `for DB in "mysql://u:p@target.lab.local/db"; do sqlmap -d "$DB" --batch; done`,
+			noBaseline: true,
+		},
 	}
 	for _, tc := range readOnlyCases {
 		t.Run("readonly/"+tc.name, func(t *testing.T) {
@@ -1012,6 +1063,17 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 		// A value-taking option must not swallow the explicit method.
 		{"httpie_timeout_value_before_post", `http -F --timeout 5 POST https://target.lab.local/api`},
 		{"httpie_short_option_value_before_post", `http -a user:pass POST https://target.lab.local/api name=test`},
+		// A body item whose value comes from an expansion is still a
+		// body item, and a wholly expanded item cannot be shown not to
+		// be one, so both fail closed as implicit POSTs.
+		{"httpie_implicit_post_expanded_value", `http -F https://target.lab.local/api name=$VALUE`},
+		{"httpie_implicit_post_expanded_raw_json_value", `http https://target.lab.local/api count:=$COUNT`},
+		{"httpie_implicit_post_expanded_file_item", `http https://target.lab.local/upload avatar@$FILE`},
+		{"httpie_implicit_post_expanded_item", `http -F https://target.lab.local/api $ITEM`},
+		{"xh_implicit_post_expanded_value", `xh https://target.lab.local/api name=$VALUE`},
+		// Local-only modes keep the explicit method result.
+		{"httpie_offline_explicit_post", `http --offline POST https://target.lab.local/api name=test`},
+		{"xh_curl_explicit_post", `xh --curl POST https://target.lab.local/api name=test`},
 	}
 	for _, tc := range mutatingCases {
 		t.Run("mutating/"+tc.name, func(t *testing.T) {
@@ -1302,5 +1364,47 @@ func TestStatefulGuardSQLMapDirectDoesNotRecordBaseline(t *testing.T) {
 	RecordStatefulReadOnly(ctx, "Bash", compound, "", "")
 	if !g.HasBaseline("task-1", "target.lab.local") {
 		t.Fatal("HTTP read alongside sqlmap direct connection did not record a baseline")
+	}
+
+	// The same holds when the connection string is assigned to a
+	// variable in the same Bash call and passed to sqlmap from there:
+	// the assignment is not HTTP evidence either.
+	g2 := NewStatefulTargetGuard()
+	ctx2 := WithStatefulActor(WithStatefulGuard(context.Background(), g2), "task-1", 1)
+	viaVar, _ := json.Marshal(map[string]string{
+		"command": `DB="mysql://u:p@target.lab.local/db"; sqlmap -d "$DB" --batch`,
+	})
+	if hosts, mutating := ClassifyHTTPAction("Bash", viaVar, "", ""); mutating || len(hosts) != 0 {
+		t.Fatalf("sqlmap direct connection via variable: hosts=%v mutating=%v, want no hosts, read-only", hosts, mutating)
+	}
+	if err := CheckStatefulTool(ctx2, "Bash", viaVar, "", ""); err != nil {
+		t.Fatalf("sqlmap direct connection via variable refused: %v", err)
+	}
+	RecordStatefulReadOnly(ctx2, "Bash", viaVar, "", "")
+	if g2.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("sqlmap direct connection via variable recorded an HTTP baseline")
+	}
+	if err := CheckStatefulTool(ctx2, "Bash", post, "", ""); err == nil {
+		t.Fatal("HTTP mutation after sqlmap direct connection via variable must still require a GET baseline")
+	}
+
+	// A real HTTP read in the same call still records the baseline,
+	// including when its URL comes from an unrelated assignment.
+	viaVarCompound, _ := json.Marshal(map[string]string{
+		"command": `DB="mysql://u:p@target.lab.local/db"; sqlmap -d "$DB" --batch && curl -s https://target.lab.local/`,
+	})
+	RecordStatefulReadOnly(ctx2, "Bash", viaVarCompound, "", "")
+	if !g2.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("HTTP read alongside sqlmap direct connection via variable did not record a baseline")
+	}
+
+	g3 := NewStatefulTargetGuard()
+	ctx3 := WithStatefulActor(WithStatefulGuard(context.Background(), g3), "task-1", 1)
+	urlVar, _ := json.Marshal(map[string]string{
+		"command": `URL="https://target.lab.local/"; curl -s "$URL" && sqlmap -d "mysql://u:p@target.lab.local/db" --batch`,
+	})
+	RecordStatefulReadOnly(ctx3, "Bash", urlVar, "", "")
+	if !g3.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("HTTP read via URL assignment alongside sqlmap direct connection did not record a baseline")
 	}
 }
