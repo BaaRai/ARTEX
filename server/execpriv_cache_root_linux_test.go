@@ -195,18 +195,25 @@ func TestPermissionMigrationInvalidationAsRoot(t *testing.T) {
 	}
 }
 
-func TestPermissionMigrationFailureCannotLeaveCompletionAsRoot(t *testing.T) {
+func TestPermissionMigrationHardLinkSkippedWithoutCompletionAsRoot(t *testing.T) {
 	f, file := permissionFixture(t)
 	alias := filepath.Join(f.work, "hardlink")
 	if err := os.Link(f.secret, alias); err != nil {
 		t.Fatal(err)
 	}
-	if err := shareRunDirs(f.data, DefaultExecUID, DefaultExecGID); err == nil {
-		t.Fatal("migration accepted a hard link")
+	// A hard-linked file is left untouched and does not block startup, but the
+	// walk is incomplete, so no completion record may be kept for it.
+	if err := shareRunDirs(f.data, DefaultExecUID, DefaultExecGID); err != nil {
+		t.Fatalf("migration blocked by a hard link: %v", err)
+	}
+	assertSharedPermissionFile(t, file, DefaultExecGID)
+	fi, err := os.Stat(f.secret)
+	if err != nil || fi.Mode().Perm() != 0o600 || fi.Sys().(*syscall.Stat_t).Gid == DefaultExecGID {
+		t.Fatalf("hard-linked secret was shared: %v, %v", fi, err)
 	}
 	entries, err := os.ReadDir(filepath.Join(f.data, execPermissionCacheDir))
 	if err != nil || len(entries) != 0 {
-		t.Fatalf("failed migration retained completion: %v, %v", entries, err)
+		t.Fatalf("incomplete migration retained completion: %v, %v", entries, err)
 	}
 	if err := os.Remove(alias); err != nil {
 		t.Fatal(err)
@@ -215,7 +222,7 @@ func TestPermissionMigrationFailureCannotLeaveCompletionAsRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSharedPermissionFile(t, file, DefaultExecGID)
-	fi, err := os.Stat(f.secret)
+	fi, err = os.Stat(f.secret)
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("secret permissions changed: %v, %v", fi, err)
 	}

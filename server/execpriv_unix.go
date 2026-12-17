@@ -621,8 +621,15 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 	}
 	if info.Mode().IsRegular() {
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || st.Nlink > 1 {
-			return fmt.Errorf("refusing to share a file with another hard link")
+		if !ok {
+			return fmt.Errorf("no ownership information for %s", f.Name())
+		}
+		if st.Nlink > 1 {
+			// Leave the file exactly as it is: chown or chmod here would also
+			// change the file at its other name, outside this tree. The caller
+			// treats the walk as incomplete and retries it next start, but one
+			// hard-linked file no longer aborts the whole migration.
+			return errExecPermissionHardLinkSkipped
 		}
 	}
 	if err := f.Chown(-1, gid); err != nil {
@@ -658,7 +665,7 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 		child := os.NewFile(uintptr(fd), name)
 		childErr := shareOpenedExecEntry(child, gid)
 		closeErr := child.Close()
-		if errors.Is(childErr, errExecPermissionTreeChanged) {
+		if errors.Is(childErr, errExecPermissionTreeChanged) || errors.Is(childErr, errExecPermissionHardLinkSkipped) {
 			changed = true // Finish the other entries, but do not cache this walk.
 		} else if childErr != nil {
 			return fmt.Errorf("%s: %w", name, childErr)

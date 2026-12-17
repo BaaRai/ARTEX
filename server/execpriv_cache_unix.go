@@ -22,6 +22,16 @@ const execPermissionCacheDir = ".exec-permissions-v1"
 
 var errExecPermissionTreeChanged = errors.New("directory changed during permission migration")
 
+// errExecPermissionHardLinkSkipped marks a walk that left a hard-linked file
+// untouched. Sharing it would also change the file at its other name, which
+// may sit outside the run directory, so the file keeps its owner and mode.
+// Like a tree that changed mid-walk, the walk is incomplete: no completion
+// record is kept, the migration is retried on the next start, and startup
+// itself is not blocked. A sysroot extracted into a run directory routinely
+// contains hard-linked system binaries, and refusing the whole migration
+// over one of them kept the server from starting at all.
+var errExecPermissionHardLinkSkipped = errors.New("hard-linked file left unshared during permission migration")
+
 type execPermissionCache struct {
 	root             *os.Root
 	dataDir          string
@@ -74,7 +84,7 @@ func openExecPermissionCache(dataDir string) (*execPermissionCache, error) {
 func (c *execPermissionCache) share(path string, gid int, migrate func() error) error {
 	if c == nil {
 		err := migrate()
-		if errors.Is(err, errExecPermissionTreeChanged) {
+		if errors.Is(err, errExecPermissionTreeChanged) || errors.Is(err, errExecPermissionHardLinkSkipped) {
 			return nil // No completion record: retain the original best-effort walk.
 		}
 		return err
@@ -101,7 +111,7 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 		return err
 	}
 	if err := migrate(); err != nil {
-		if errors.Is(err, errExecPermissionTreeChanged) {
+		if errors.Is(err, errExecPermissionTreeChanged) || errors.Is(err, errExecPermissionHardLinkSkipped) {
 			return nil // An incomplete walk must not leave a completion record.
 		}
 		return err
