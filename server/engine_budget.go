@@ -9,21 +9,16 @@ import (
 	"github.com/Autumn-27/artex/llmrec"
 )
 
-// Hierarchical run budgets (agent/budget.go), off unless an ARTEX_*_BUDGET_* env
-// var is set. Every helper here is a no-op when budgetFor returns nil.
-
-// budgetFor returns the task's budget ledger, created on first use from the env;
-// nil when no budget is configured (passthrough).
+// budgetFor creates the ledger on first use and returns nil if no limits apply.
 func (e *Engine) budgetFor(taskID string) (*agent.BudgetLedger, error) {
 	if v, ok := e.budgets.Load(taskID); ok {
 		return v.(*agent.BudgetLedger), nil
 	}
-	// Per-task budget overrides the process-wide env default when set (>0 in
-	// either dimension). The intent (per-worker) budget stays env-driven.
+	// Task limits can tighten each server cap independently. Zero inherits it.
 	taskB, intentB := agent.BudgetsFromEnv()
 	if e.m != nil {
-		if t, ok := e.m.Task(taskID); ok && t != nil && (t.BudgetTokens > 0 || t.BudgetTurns > 0) {
-			taskB = agent.NewBudget(t.BudgetTokens, t.BudgetTurns)
+		if t, ok := e.m.Task(taskID); ok && t != nil {
+			taskB = agent.EffectiveBudget(agent.NewBudget(t.BudgetTokens, t.BudgetTurns), taskB)
 		}
 	}
 	created := agent.NewBudgetLedger(taskB, intentB)

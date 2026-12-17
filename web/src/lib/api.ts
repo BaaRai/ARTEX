@@ -143,7 +143,7 @@ export { ApiError, ForbiddenError } from "@/lib/api-fetch";
 export const TARGET_GATE_POSTURE_REFRESH_EVENT = "artex:target-gate-posture-refresh";
 
 function changesTargetGatePosture(method: string | undefined, path: string): boolean {
-  if (method === "POST" && path === "/tasks") return true;
+  if (method === "POST" && (path === "/tasks" || path === "/tasks/with-budget")) return true;
   if (method === "PATCH" && /^\/tasks\/[^/]+$/.test(path)) return true;
   if (method === "DELETE" && /^\/tasks\/[^/]+$/.test(path)) return true;
   if (method === "PATCH" && /^\/tasks\/[^/]+\/goals\/[^/]+$/.test(path)) return true;
@@ -437,7 +437,7 @@ export const api = {
     sourceTaskIds?: string[];
     companyIds?: number[];
     timeoutSeconds?: number;
-    budgetTokens?: number; // per-task run budget; 0 = unlimited
+    budgetTokens?: number; // Each limit defaults to the server cap and can only lower it.
     budgetTurns?: number;
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;

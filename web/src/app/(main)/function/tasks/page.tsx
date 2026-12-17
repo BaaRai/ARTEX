@@ -3591,7 +3591,7 @@ function CreateTaskSheet({
                     type="number"
                     min={0}
                     className="w-40"
-                    placeholder={Number(budgetTurns) > 0 ? t("Empty = no limit") : t("Server default")}
+                    placeholder={t("Server default")}
                     value={budgetTokens}
                     onChange={(e) => dispatch({ type: "formFieldChanged", patch: { budgetTokens: e.target.value } })}
                   />
@@ -3601,13 +3601,13 @@ function CreateTaskSheet({
                     type="number"
                     min={0}
                     className="w-40"
-                    placeholder={Number(budgetTokens) > 0 ? t("Empty = no limit") : t("Server default")}
+                    placeholder={t("Server default")}
                     value={budgetTurns}
                     onChange={(e) => dispatch({ type: "formFieldChanged", patch: { budgetTurns: e.target.value } })}
                   />
                   <p className="text-muted-foreground text-xs">
                     {t(
-                      "Leave both fields blank or set them to 0 to use server defaults. If you set a positive limit, a blank or zero value in the other field means unlimited. When either limit is reached, each agent saves its work and the planner gives a final verdict before the task ends.",
+                      "Blank or 0 uses the server default for that field. You can only lower server limits. The task may start wrapping up early to reserve resources or if the next cycle is estimated to cost too much. If spending reaches a limit plus its reserve, running work may be canceled and the task may time out without a final verdict.",
                     )}
                   </p>
                 </div>

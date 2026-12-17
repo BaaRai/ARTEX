@@ -25,6 +25,27 @@ func testBudgetLedger(t *testing.T, e *Engine, id string) *agent.BudgetLedger {
 	return ledger
 }
 
+func TestTaskBudgetRespectsServerCaps(t *testing.T) {
+	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "100000")
+	t.Setenv("ARTEX_TASK_BUDGET_TURNS", "100")
+	for _, tc := range []struct {
+		tokens, turns int64
+		want          agent.Budget
+	}{
+		{0, 0, agent.NewBudget(100000, 100)},
+		{50000, 0, agent.NewBudget(50000, 100)},
+		{0, 30, agent.NewBudget(100000, 30)},
+		{200000, 200, agent.NewBudget(100000, 100)},
+		{200000, 30, agent.NewBudget(100000, 30)},
+	} {
+		task := &Task{ID: "7", BudgetTokens: tc.tokens, BudgetTurns: tc.turns}
+		e := NewEngine(&Manager{tasks: map[string]*Task{task.ID: task}})
+		if got := testBudgetLedger(t, e, task.ID).State().Task; got != tc.want {
+			t.Errorf("limits (%d, %d): got %v, want %v", tc.tokens, tc.turns, got, tc.want)
+		}
+	}
+}
+
 // With the budget env vars unset the engine decides exactly as before (no round
 // stopped, no claim blocked, contexts untouched, every tool call let through);
 // a task budget flips the same decisions once the task cannot afford a worker.

@@ -3005,5 +3005,5 @@
   "Token budget (optional)": "權杖上限（選填）",
   "Turn budget (optional)": "回合上限（選填）",
   "Server default": "伺服器預設值",
-  "Leave both fields blank or set them to 0 to use server defaults. If you set a positive limit, a blank or zero value in the other field means unlimited. When either limit is reached, each agent saves its work and the planner gives a final verdict before the task ends.": "兩欄都留空或填入 0 時，使用伺服器預設值。若其中一欄填入正數，另一欄留空或填入 0 表示該項無上限。達到任一上限時，各代理程式會儲存工作成果，規劃器會做出最終判定，然後任務結束。"
+  "Blank or 0 uses the server default for that field. You can only lower server limits. The task may start wrapping up early to reserve resources or if the next cycle is estimated to cost too much. If spending reaches a limit plus its reserve, running work may be canceled and the task may time out without a final verdict.": "留空或填入 0 的欄位會使用伺服器對應的預設值。只能調低伺服器上限。為了預留資源，或當下一輪的預估用量過高時，任務可能提早進入收尾階段。用量達到上限與預留量的總和時，執行中的工作可能遭到取消，任務可能逾時結束而沒有最終判定。"
 }
