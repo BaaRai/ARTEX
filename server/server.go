@@ -5291,9 +5291,16 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	activeFindings := make([]*db.Node, 0, len(findings))
+	for _, n := range findings {
+		if quality[n.ID].Archived {
+			continue
+		}
+		activeFindings = append(activeFindings, n)
+	}
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
-		AssetCounts: counts, Findings: findings, Coverage: ledger,
+		AssetCounts: counts, Findings: activeFindings, Coverage: ledger,
 		Quality: quality,
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")

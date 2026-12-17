@@ -128,7 +128,11 @@ function DetailedReport({ report }: { report: string }) {
 function FindingDetailRoute() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
-  const backHref = findingReturnHref(searchParams.get("from_task") ?? searchParams.get("context_task"));
+  const baseBackHref = findingReturnHref(searchParams.get("from_task") ?? searchParams.get("context_task"));
+  const backHref =
+    searchParams.get("archived") === "archived"
+      ? `${baseBackHref}${baseBackHref.includes("?") ? "&" : "?"}archived=archived`
+      : baseBackHref;
   const contextTaskId = searchParams.get("context_task") ?? "";
 
   // Isolate pending reads and edits when navigating between findings or inherited task views.

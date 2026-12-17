@@ -284,7 +284,7 @@ export function FindingsTable({
                       )}
                       {f.finding_id ? (
                         <Link
-                          href={`/function/findings/detail?id=${f.finding_id}`}
+                          href={`/function/findings/detail?id=${f.finding_id}${showingArchived || f.archived ? "&archived=archived" : ""}`}
                           onClick={(e) => e.stopPropagation()}
                           className="truncate font-medium hover:text-primary hover:underline"
                           title={t("View finding details")}
@@ -530,7 +530,7 @@ export function FindingsTable({
                           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                             <Link
                               className="inline-flex items-center gap-2 text-foreground hover:underline"
-                              href={`/function/findings/detail?id=${encodeURIComponent(f.finding_id)}&tab=report`}
+                              href={`/function/findings/detail?id=${encodeURIComponent(f.finding_id)}&tab=report${showingArchived || f.archived ? "&archived=archived" : ""}`}
                             >
                               <FileTextIcon className="size-3.5" />
                               {t("Detailed report")}

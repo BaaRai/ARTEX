@@ -350,10 +350,12 @@ function mockArchiveTask(taskID: string): MockTaskArchive {
         cache_read_tokens: tokens.cache_read_tokens,
         cache_write_tokens: tokens.cache_write_tokens,
       },
-      findings: findings.reduce<Record<string, number>>((counts, finding) => {
-        counts[finding.severity] = (counts[finding.severity] ?? 0) + 1;
-        return counts;
-      }, {}),
+      findings: findings
+        .filter((finding) => !finding.archived)
+        .reduce<Record<string, number>>((counts, finding) => {
+          counts[finding.severity] = (counts[finding.severity] ?? 0) + 1;
+          return counts;
+        }, {}),
     },
     requested_at: now,
     created_at: now,
@@ -2239,7 +2241,17 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       : undefined;
     if (taskArchive) throw new ApiError("task archive state does not allow this operation", 409);
     const archived = seg[3] === "archive";
-    finding.archived = archived;
+    const wasArchived = Boolean(finding.archived);
+    if (wasArchived !== archived) {
+      finding.archived = archived;
+      if (finding.task_id) {
+        const owner = mockTasks.find((item) => item.id === finding.task_id);
+        const counts = owner?.findings;
+        if (counts && finding.severity in counts) {
+          counts[finding.severity] = Math.max(0, counts[finding.severity] + (archived ? -1 : 1));
+        }
+      }
+    }
     const seedIndex = D.findings.findIndex((item) => item.id === finding.id);
     return { archived, id: seedIndex >= 0 ? seedIndex + 1 : 0 };
   }

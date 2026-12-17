@@ -203,7 +203,7 @@ func (s *Server) bridgeFindings(ctx context.Context, req chatbridge.Request) str
 	if m, err := s.m.PG().TaskListMetrics(t.ExpID); err == nil {
 		b.WriteString(": " + bridgeSeverityLine(m.Findings, false))
 		if archivedTotal > 0 {
-			fmt.Fprintf(&b, " (includes %d archived finding(s) not listed below)", archivedTotal)
+			fmt.Fprintf(&b, " (%d archived finding(s) excluded)", archivedTotal)
 		}
 	}
 	if len(list) == 0 {

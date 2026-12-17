@@ -49,6 +49,38 @@ func TestFindingArchiveFilterFromQuery(t *testing.T) {
 	}
 }
 
+func TestTaskReportExcludesArchivedFindings(t *testing.T) {
+	s, initial, request := trafficEvidenceServer(t)
+	task := s.m.ResolveTask("")
+	if task == nil {
+		t.Fatal("missing active task")
+	}
+	reportPath := "/api/report?task=" + url.QueryEscape(task.ID)
+	rec := request("GET", reportPath, "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Evidence API") {
+		t.Fatalf("report before archive: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = request("POST", fmt.Sprintf("/api/exploration/findings/%d/archive", initial.FindingID), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("archive: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = request("GET", reportPath, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("report after archive: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "Evidence API") {
+		t.Fatalf("report still includes an archived finding: %s", rec.Body.String())
+	}
+	rec = request("POST", fmt.Sprintf("/api/exploration/findings/%d/restore", initial.FindingID), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restore: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = request("GET", reportPath, "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Evidence API") {
+		t.Fatalf("report after restore: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestFindingArchiveHTTPLifecycle(t *testing.T) {
 	_, initial, request := trafficEvidenceServer(t)
 	id := initial.FindingID
