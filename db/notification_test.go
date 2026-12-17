@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -673,6 +674,46 @@ func TestSetFindingStatusesWithNotify(t *testing.T) {
 	}
 	if again[0].Changed || again[0].Notified {
 		t.Fatalf("a no-op batch should neither change nor notify: %+v", again[0])
+	}
+}
+
+func TestSetFindingStatusesWithNotifyForTasksRejectsForeignBatchAtomically(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := context.Background()
+	makeFinding := func(label string) (*Task, int64) {
+		task, err := d.CreateTask("scoped status "+label, "goal", nil, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+		finding, err := d.Exploration(task.ExplorationID).RecordFinding(ctx, RecordFindingInput{
+			TaskID: task.ID, Worker: "test", VulnClass: "XSS", Name: label,
+			Severity: "medium", Summary: label,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task, finding.FindingID
+	}
+	owner, ownID := makeFinding("owner")
+	_, foreignID := makeFinding("foreign")
+
+	if _, err := d.SetFindingStatusesWithNotifyForTasks(ctx, []int64{ownID, foreignID}, FindingConfirmed, []int64{owner.ID}); err == nil || !strings.Contains(err.Error(), "belongs to another task") {
+		t.Fatalf("foreign batch error = %v", err)
+	}
+	for _, id := range []int64{ownID, foreignID} {
+		var status string
+		if err := d.QueryRow(`SELECT status FROM findings WHERE id=$1`, id).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if status != FindingPending {
+			t.Fatalf("finding %d status = %q after rolled-back batch", id, status)
+		}
+	}
+
+	results, err := d.SetFindingStatusesWithNotifyForTasks(ctx, []int64{ownID, 999999999}, FindingConfirmed, []int64{owner.ID})
+	if err != nil || len(results) != 2 || !results[0].Changed || results[1].Found {
+		t.Fatalf("owned batch results=%+v err=%v", results, err)
 	}
 }
 

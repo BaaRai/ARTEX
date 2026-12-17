@@ -125,6 +125,13 @@ test("COVERAGE_PROFILES matches backend built-in profiles", () => {
     "weak_crypto",
     "webview",
     "native_code",
+    "route_discovery",
+    "authn_authz",
+    "idor_bola",
+    "injection",
+    "ssrf",
+    "business_logic",
+    "misconfig",
   ]);
 });
 

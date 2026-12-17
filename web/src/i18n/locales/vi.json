@@ -2818,6 +2818,7 @@
   "Agent driving: {agent}": "Agent đang điều khiển: {agent}",
   "Reconnecting…": "Đang kết nối lại…",
   "The shared browser is turned off on this server (-shared-browser=false). Each agent run uses a private headless browser instead.": "Trình duyệt dùng chung đã tắt trên máy chủ này (-shared-browser=false). Mỗi lần chạy agent thay vào đó dùng trình duyệt headless riêng.",
+  "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.": "Trình duyệt dùng chung này đang chạy không giao diện (headless). Các thao tác đăng nhập tương tác cần trình duyệt thật (MFA, SSO, WebAuthn, kiểm tra chống tự động) có thể thất bại. Khởi động ARTEX với -shared-browser-headed (biến môi trường ARTEX_BROWSER_HEADED=true) và DISPLAY/máy chủ X để dùng chế độ có giao diện.",
   "Human check on this page: {kind}. The agent's page actions wait until you deal with it.": "Kiểm tra người thật trên trang này: {kind}. Các hành động trang của agent chờ cho tới khi bạn xử lý nó.",
   "Take over": "Tiếp quản",
   "Forward": "Tiến",
@@ -2987,5 +2988,18 @@
   "Asset {id}": "Tài sản {id}",
   "Score {score}": "Điểm {score}",
   "Hint written": "Đã ghi gợi ý",
-  "In shadow mode nothing acts on these.": "Ở chế độ chỉ quan sát, không có gì hành động dựa trên các tín hiệu này."
+  "In shadow mode nothing acts on these.": "Ở chế độ chỉ quan sát, không có gì hành động dựa trên các tín hiệu này.",
+  "Automated verification": "Xác minh tự động",
+  "Copy report": "Sao chép báo cáo",
+  "Table of contents": "Mục lục",
+  "Back to top": "Về đầu trang",
+  "Could not load the report.": "Không thể tải báo cáo.",
+  "Refresh failed. Showing the previous report.": "Không thể làm mới. Báo cáo trước đó vẫn đang được hiển thị.",
+  "Formatted": "Đã định dạng",
+  "Recorded by {name}": "Người ghi nhận: {name}",
+  "Steps": "Các bước",
+  "Traffic IDs": "ID lưu lượng",
+  "Fact IDs": "ID dữ kiện",
+  "View the full value in Raw.": "Xem giá trị đầy đủ ở chế độ thô.",
+  "PoE L{level}": "PoE cấp {level}"
 }

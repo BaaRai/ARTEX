@@ -47,7 +47,11 @@ var coverageProfiles = map[string][]string{
 	"web_api":       {"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig"},
 	"auth_access":   {"authn_bypass", "session_mgmt", "idor_bola", "privilege_escalation", "csrf_cors"},
 	"recon_surface": {"subdomain_asset", "port_service", "route_discovery", "js_static_secrets", "misconfig"},
-	"android_apk":   {"exported_component", "deeplink", "provider_access", "insecure_config", "hardcoded_secret", "insecure_logging", "insecure_storage", "weak_crypto", "webview", "native_code"},
+	"android_apk": {
+		"exported_component", "deeplink", "provider_access", "insecure_config", "hardcoded_secret",
+		"insecure_logging", "insecure_storage", "weak_crypto", "webview", "native_code",
+		"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig",
+	},
 }
 
 // CoverageProfileNames returns the sorted list of built-in coverage profile names.
@@ -175,10 +179,16 @@ type CoverageFrontierReport struct {
 	// device (requires_device=false). It is the stop count for the static phase.
 	StaticOpenCount int `json:"static_open_count"`
 	// DeviceOpenCount is the number of open cells that require a device.
-	DeviceOpenCount int            `json:"device_open_count"`
-	TotalCount      int            `json:"total_count"`
-	Capped          bool           `json:"capped,omitempty"`
-	TopUncovered    []FrontierCell `json:"top_uncovered"`
+	DeviceOpenCount int `json:"device_open_count"`
+	// TotalCount is the number of frontier rows stored for the task.
+	TotalCount int `json:"total_count"`
+	// Capped means the stored frontier reached the row cap.
+	Capped bool `json:"capped,omitempty"`
+	// CandidatesOmitted means ingestion stopped enumerating candidates at the
+	// cap, so the frontier is incomplete even when deduplication stored fewer
+	// rows than TotalCount's cap.
+	CandidatesOmitted bool           `json:"candidates_omitted,omitempty"`
+	TopUncovered      []FrontierCell `json:"top_uncovered"`
 }
 
 // BlockingOpenCount is the number of open cells that gate completion in the
@@ -577,11 +587,12 @@ func (s *AssetStore) seedFrontierMatrix(taskID int64, surfaces []frontierSurface
 	return totalAdded, capped, nil
 }
 
-// withoutAndroidOnlyRiskAreas drops risk classes belonging to the built-in
+// withoutAndroidOnlyRiskAreas drops the APK-only risk classes of the built-in
 // android_apk profile so generic HTTP/IP asset seeding does not materialize APK
-// component or app-level mobile checks onto web endpoints. Non-Android tasks
-// that explicitly configure custom classes (such as weak_crypto or
-// insecure_logging) keep their requested classes intact.
+// component or app-level mobile checks onto web endpoints. The backend API
+// risk areas of that profile remain and seed on in-scope host and endpoint
+// assets. Non-Android tasks that explicitly configure custom classes (such as
+// weak_crypto or insecure_logging) keep their requested classes intact.
 func withoutAndroidOnlyRiskAreas(riskAreas []string) []string {
 	out := make([]string, 0, len(riskAreas))
 	for _, ra := range riskAreas {
@@ -919,5 +930,14 @@ FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vect
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return BuildFrontierSummary(mode, profile, classes, cells, topN), nil
+	var omitted bool
+	if err := s.db.QueryRow(`SELECT COALESCE((SELECT coverage_candidates_omitted FROM tasks WHERE id=$1), FALSE)`, taskID).Scan(&omitted); err != nil {
+		return nil, err
+	}
+	rep := BuildFrontierSummary(mode, profile, classes, cells, topN)
+	rep.CandidatesOmitted = omitted
+	if omitted {
+		rep.Capped = true
+	}
+	return rep, nil
 }

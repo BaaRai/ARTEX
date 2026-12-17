@@ -2987,5 +2987,19 @@
   "Asset {id}": "Aset {id}",
   "Score {score}": "Skor {score}",
   "Hint written": "Petunjuk ditulis",
-  "In shadow mode nothing acts on these.": "Dalam mode bayangan, tidak ada tindakan yang diambil terhadap ini."
+  "In shadow mode nothing acts on these.": "Dalam mode bayangan, tidak ada tindakan yang diambil terhadap ini.",
+  "Automated verification": "Verifikasi otomatis",
+  "Copy report": "Salin laporan",
+  "Table of contents": "Daftar isi",
+  "Back to top": "Kembali ke atas",
+  "Could not load the report.": "Laporan gagal dimuat.",
+  "Refresh failed. Showing the previous report.": "Gagal memuat ulang. Laporan sebelumnya tetap ditampilkan.",
+  "Formatted": "Terformat",
+  "Recorded by {name}": "Dicatat oleh {name}",
+  "Steps": "Langkah",
+  "Traffic IDs": "ID lalu lintas",
+  "Fact IDs": "ID fakta",
+  "View the full value in Raw.": "Lihat nilai lengkap dalam tampilan mentah.",
+  "PoE L{level}": "PoE L{level}",
+  "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.": "Browser bersama ini berjalan dalam mode headless. Login interaktif yang memerlukan browser nyata (MFA, SSO, WebAuthn, pemeriksaan anti-otomatisasi) dapat gagal. Mulai ARTEX dengan -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) dan server DISPLAY/X untuk memakai mode headed."
 }

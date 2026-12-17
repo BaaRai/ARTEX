@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"strings"
@@ -230,6 +231,98 @@ func TestDiffBlindReportsTransformedReflection(t *testing.T) {
 	}
 	if len(word.Reflections) != 0 {
 		t.Fatalf("a word of the page was reported as a reflection: %+v", word.Reflections)
+	}
+}
+
+func TestDiffBlindIncompleteBodiesOmitBooleanOracleAndAvoidFalseReflections(t *testing.T) {
+	tr, _ := openTraffic(t)
+	htmlHdr := http.Header{"Content-Type": {"text/html; charset=utf-8"}}
+	zstdHdr := http.Header{"Content-Type": {"text/html; charset=utf-8"}, "Content-Encoding": {"zstd"}}
+	corruptGzipHdr := http.Header{"Content-Type": {"text/html; charset=utf-8"}, "Content-Encoding": {"gzip"}}
+
+	normalBody := []byte(`<html><body><p>Results for benign</p></body></html>`)
+	otherBody := []byte(`<html><body><h1>Not Found</h1><p>No matching item</p></body></html>`)
+	oversizedBody := bytes.Repeat([]byte("a"), identityBodyLimit+1)
+
+	// Case 1: undecodable baseline + true probe vs decodable false probe must not
+	// collapse undecodable bodies to empty strings and report a boolean split.
+	ub1 := seedFlowExchange(t, tr, "GET", "https://app.test/item?id=1", nil, nil, 200, zstdHdr, []byte("compressed-one"), 80)
+	ub2 := seedFlowExchange(t, tr, "GET", "https://app.test/item?id=1", nil, nil, 200, zstdHdr, []byte("compressed-two"), 100)
+	up1 := seedFlowExchange(t, tr, "GET", "https://app.test/item?id=1+AND+1=1", nil, nil, 200, zstdHdr, []byte("compressed-three"), 5100)
+	up2 := seedFlowExchange(t, tr, "GET", "https://app.test/item?id=1+AND+2=2", nil, nil, 200, zstdHdr, []byte("compressed-four"), 5200)
+	decFalse := seedFlowExchange(t, tr, "GET", "https://app.test/item?id=1+AND+1=2", nil, nil, 200, htmlHdr, otherBody, 90)
+
+	res, err := tr.DiffBlind(context.Background(), BlindDiffRequest{
+		BaselineIDs: []string{ub1, ub2},
+		ProbeIDs:    []string{up1, up2},
+		FalseIDs:    []string{decFalse},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Boolean != nil {
+		t.Fatalf("undecodable bodies must omit boolean_oracle, got %+v", res.Boolean)
+	}
+	if len(res.Limitations) == 0 {
+		t.Fatalf("expected body limitations to be reported")
+	}
+	for _, s := range res.Baseline {
+		if s.StructureHash != "" {
+			t.Fatalf("undecodable baseline %s should have empty structure_hash, got %q", s.ID, s.StructureHash)
+		}
+	}
+	// Timing depends only on recorded durations, so it still evaluates normally.
+	if res.Timing == nil || !res.Timing.ConsistentDelay {
+		t.Fatalf("expected timing oracle to still detect consistent delay, got %+v", res.Timing)
+	}
+
+	// Case 2: decodable baseline + false probe vs oversized/corrupt true probe
+	// must not treat the dropped probe body as a boolean divergence.
+	db1 := seedFlowExchange(t, tr, "GET", "https://app.test/page?id=1", nil, nil, 200, htmlHdr, normalBody, 30)
+	db2 := seedFlowExchange(t, tr, "GET", "https://app.test/page?id=1", nil, nil, 200, htmlHdr, normalBody, 35)
+	df1 := seedFlowExchange(t, tr, "GET", "https://app.test/page?id=1+AND+1=2", nil, nil, 200, htmlHdr, normalBody, 32)
+	bigProbe := seedFlowExchange(t, tr, "GET", "https://app.test/page?id=1+AND+1=1", nil, nil, 200, htmlHdr, oversizedBody, 40)
+	badGzip := seedFlowExchange(t, tr, "GET", "https://app.test/page?id=1+AND+3=3", nil, nil, 200, corruptGzipHdr, []byte("not-gzip"), 40)
+
+	for name, probeID := range map[string]string{"oversized": bigProbe, "corrupt_gzip": badGzip} {
+		got, err := tr.DiffBlind(context.Background(), BlindDiffRequest{
+			BaselineIDs: []string{db1, db2},
+			ProbeIDs:    []string{probeID},
+			FalseIDs:    []string{df1},
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got.Boolean != nil {
+			t.Fatalf("%s probe must omit boolean_oracle, got %+v", name, got.Boolean)
+		}
+	}
+
+	// Case 3: when a baseline body could not be decoded, transformed stem matches
+	// cannot be checked against the baseline page and must not fire on normal words,
+	// while verbatim canary reflections in decodable probes are still reported.
+	probeWithWord := seedFlowExchange(t, tr, "GET", "https://app.test/find?q=x", nil, nil, 200, htmlHdr, []byte(`<html><body><p>Results for artx'"<></p></body></html>`), 25)
+	wordRes, err := tr.DiffBlind(context.Background(), BlindDiffRequest{
+		BaselineIDs: []string{ub1},
+		ProbeIDs:    []string{probeWithWord},
+		Canary:      `Results'"<>`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wordRes.Reflections) != 0 {
+		t.Fatalf("unreadable baseline must not allow transformed stem reflection on page words, got %+v", wordRes.Reflections)
+	}
+	verbatimRes, err := tr.DiffBlind(context.Background(), BlindDiffRequest{
+		BaselineIDs: []string{ub1},
+		ProbeIDs:    []string{probeWithWord},
+		Canary:      `artx'"<>`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(verbatimRes.Reflections) != 1 || verbatimRes.Reflections[0].Transformed {
+		t.Fatalf("expected 1 verbatim reflection despite unreadable baseline, got %+v", verbatimRes.Reflections)
 	}
 }
 

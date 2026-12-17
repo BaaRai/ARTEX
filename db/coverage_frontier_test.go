@@ -66,6 +66,13 @@ func TestAndroidCoverageProfileClasses(t *testing.T) {
 		AndroidRiskWeakCrypto,
 		AndroidRiskWebview,
 		AndroidRiskNativeCode,
+		"route_discovery",
+		"authn_authz",
+		"idor_bola",
+		"injection",
+		"ssrf",
+		"business_logic",
+		"misconfig",
 	} {
 		if !got[want] {
 			t.Errorf("android_apk profile missing %q: %v", want, classes)
