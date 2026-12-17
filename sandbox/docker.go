@@ -1430,7 +1430,11 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			}
 		}
 		if !proxyOK && tc.proxyID != "" {
-			b.removeContainer(ctx, tc.proxyID)
+			// A removal failure must not clear the tracking: the container
+			// could still be alive and untracked.
+			if err := b.removeContainer(ctx, tc.proxyID); err != nil {
+				return nil, err
+			}
 			tc.proxyID, tc.proxyAddr = "", ""
 			tc.proxyExtraHosts = ""
 		}
@@ -1470,7 +1474,12 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// Recreate the proxy if it is missing or its scope/mappings changed.
 	if tc.proxyID == "" || tc.scopeHash != sh || tc.proxyExtraHosts != extraHostsHash {
 		// The old proxy goes first: it must not outlive a failed replacement.
-		b.removeContainer(ctx, proxyName)
+		// A removal failure must not clear the tracking either: the old
+		// container could still be alive and untracked (two proxies, one
+		// known), so fail the operation instead.
+		if err := b.removeContainer(ctx, proxyName); err != nil {
+			return nil, err
+		}
 		tc.proxyID, tc.proxyAddr = "", ""
 		tc.proxyExtraHosts = ""
 		if tc.capture {

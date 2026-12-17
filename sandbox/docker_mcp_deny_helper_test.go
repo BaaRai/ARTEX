@@ -19,6 +19,9 @@ type denyDocker struct {
 	// payload-inspection tests; the default keeps the "no MCP container" 500.
 	mcpOK     bool
 	execArgvs [][]string
+	// failProxyDeletes makes DELETE of a LIVE egress proxy container fail
+	// (absent-container deletes still succeed), for tracking-integrity tests.
+	failProxyDeletes bool
 }
 
 func (f *denyDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -72,6 +75,13 @@ func (f *denyDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
+		f.mu.Lock()
+		failProxy := f.failProxyDeletes && len(f.proxies) > 0
+		f.mu.Unlock()
+		if failProxy && strings.Contains(p, "artex-egress-") {
+			http.Error(w, "delete proxy failed", http.StatusInternalServerError)
+			break
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && strings.HasSuffix(p, "/start"):
 		w.WriteHeader(http.StatusNoContent)
