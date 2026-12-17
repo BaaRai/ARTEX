@@ -47,10 +47,12 @@ var artifactPythonStartupPattern = artifactLoaderPattern(
 // are home paths. ~= is a version operator (package~=2.31), not a path; the v7
 // seed used ~/? and asked on that operator. A path is ./, ../, .\, ..\, a
 // bare ".", ".[extra]", ".#egg", an absolute /dir or /dir/name, a file: URL,
-// or a Windows drive. A version dot (foo.bar, ==1.2.3) and a sentence period
-// are not paths. A slash after a value flag (--prefix /opt) or a redirect
-// (> /dev/null) is not the package. The command is seen with JSON escapes
-// still in place, so one backslash in the command is two in the pattern.
+// or a Windows drive. A dot that ends a segment also counts (sdk./pkg,
+// sdk.\pkg): v7 matched it because \./ sits inside sdk./. A version dot
+// (foo.bar, ==1.2.3) and a sentence period are not paths. A slash after a
+// value flag (--prefix /opt) or a redirect (> /dev/null) is not the package.
+// The command is seen with JSON escapes still in place, so one backslash in
+// the command is two in the pattern.
 func packageInstallPattern(tilde string) string {
 	return packageInstallPatternPaths(tilde, `\./|\.\.\\`)
 }
@@ -71,15 +73,21 @@ var oldArtifactPackageInstallPattern = packageInstallPattern(`~/?`)
 // before a closing quote.
 const pipPathTilde = `~(?:[A-Za-z0-9_.-]*/|[\s"'\\]|$)`
 
-// A dot is a path only when a space, a quote, or a path separator is in front
-// of it. That keeps foo.bar, ==1.2.3 and a sentence period (done.) off the
-// rule. Quotes are included so pip install '.' and pip install '..' match.
+// A dot is a path when a space, a quote, or a path separator is in front of
+// it, or when the dot ends a segment and a separator follows (sdk./pkg).
+// That keeps foo.bar, ==1.2.3 and a sentence period (done.) off the rule.
+// Quotes are included so pip install '.' and pip install '..' match.
 // v9LocalInstallPaths is the text v9 stored. It missed a dot segment after a
 // slash: subdir/../sdk. The v7 pattern matched that, because \./ sits inside
 // ../. One backslash is not a separator. In the JSON text ">" is \u003e.
 const v9LocalInstallPaths = `[\s"'\\]\.\.(?:/|\\\\|[\s"'\\#]|\[|$)|[\s"'\\]\.(?:/|\\\\|[\s"'\\#]|\[|$)|file:|[A-Za-z]:\\\\`
 
-const localInstallPaths = v9LocalInstallPaths + `|/(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)|\\\\(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)`
+// v10LocalInstallPaths is the text v10 stored. It missed a dot that ends a
+// segment and is followed by a separator: sdk./pkg. v7 matched that, because
+// \./ sits inside sdk./. A version dot is not followed by a separator.
+const v10LocalInstallPaths = v9LocalInstallPaths + `|/(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)|\\\\(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)`
+
+const localInstallPaths = v10LocalInstallPaths + `|[A-Za-z0-9_~-](?:\.\.|\.)(?:/|\\\\)`
 
 // Flags whose next word is a destination or a file, not the package. The
 // absolute path is matched by walking tokens so --prefix /opt and > /dev/null
@@ -113,6 +121,10 @@ func currentPackageInstallPattern() string {
 // v9ArtifactPackageInstallPattern is the install text seedDefaultInterceptRulesV9
 // wrote. A database that already ran v9 still has it. v10 rewrites that text.
 var v9ArtifactPackageInstallPattern = packageInstallPatternAt(v9LocalInstallPaths)
+
+// v10ArtifactPackageInstallPattern is the install text seedDefaultInterceptRulesV10
+// wrote. A database that already ran v10 still has it. v11 rewrites that text.
+var v10ArtifactPackageInstallPattern = packageInstallPatternAt(v10LocalInstallPaths)
 
 var artifactPackageInstallPattern = currentPackageInstallPattern()
 
@@ -193,4 +205,21 @@ func (d *DB) seedDefaultInterceptRulesV10() error {
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("wqnrlxptm_hcvjdsb_kuyfe_a8", "done")
+}
+
+// seedDefaultInterceptRulesV11 rewrites the install rule that v10 stored. That
+// text missed a dot that ends a path segment (sdk./pkg). Fresh installs, and a
+// database that still has the v7 or v9 text, already get the corrected pattern
+// from v7, v9 and v10. A row the operator edited no longer equals the v10 text
+// and is left alone. A deleted row is not recreated.
+func (d *DB) seedDefaultInterceptRulesV11() error {
+	if v, _, _ := d.GetSetting("nqwjclxpy_bhmvtda_korsf_s8"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Install from a target path or index"
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		artifactPackageInstallPattern, name, v10ArtifactPackageInstallPattern); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("nqwjclxpy_bhmvtda_korsf_s8", "done")
 }
