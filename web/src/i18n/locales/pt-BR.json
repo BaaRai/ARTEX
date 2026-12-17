@@ -3002,7 +3002,8 @@
   "Fact IDs": "IDs de fatos",
   "View the full value in Raw.": "Confira o valor completo na visualização bruta.",
   "PoE L{level}": "PoE N{level}",
-  "Token budget (optional)": "Token budget (optional)",
-  "Turn budget (optional)": "Turn budget (optional)",
-  "When the task's token or turn budget runs out, the same graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) before the task ends. Empty or 0 falls back to the server default.": "When the task's token or turn budget runs out, the same graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) before the task ends. Empty or 0 falls back to the server default."
+  "Token budget (optional)": "Limite de tokens (opcional)",
+  "Turn budget (optional)": "Limite de turnos (opcional)",
+  "Server default": "Padrão do servidor",
+  "Leave both fields blank or set them to 0 to use server defaults. If you set a positive limit, a blank or zero value in the other field means unlimited. When either limit is reached, each agent saves its work and the planner gives a final verdict before the task ends.": "Deixe os dois campos em branco ou com valor 0 para usar os padrões do servidor. Se definir um limite positivo, o outro campo em branco ou com valor 0 indica ausência de limite. Quando um dos limites é atingido, cada agente salva seu trabalho e o planejador emite o parecer final antes do encerramento da tarefa."
 }

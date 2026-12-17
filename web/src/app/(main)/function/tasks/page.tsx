@@ -3591,7 +3591,7 @@ function CreateTaskSheet({
                     type="number"
                     min={0}
                     className="w-40"
-                    placeholder={t("Empty = no limit")}
+                    placeholder={Number(budgetTurns) > 0 ? t("Empty = no limit") : t("Server default")}
                     value={budgetTokens}
                     onChange={(e) => dispatch({ type: "formFieldChanged", patch: { budgetTokens: e.target.value } })}
                   />
@@ -3601,13 +3601,13 @@ function CreateTaskSheet({
                     type="number"
                     min={0}
                     className="w-40"
-                    placeholder={t("Empty = no limit")}
+                    placeholder={Number(budgetTokens) > 0 ? t("Empty = no limit") : t("Server default")}
                     value={budgetTurns}
                     onChange={(e) => dispatch({ type: "formFieldChanged", patch: { budgetTurns: e.target.value } })}
                   />
                   <p className="text-muted-foreground text-xs">
                     {t(
-                      "When the task's token or turn budget runs out, the same graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) before the task ends. Empty or 0 falls back to the server default.",
+                      "Leave both fields blank or set them to 0 to use server defaults. If you set a positive limit, a blank or zero value in the other field means unlimited. When either limit is reached, each agent saves its work and the planner gives a final verdict before the task ends.",
                     )}
                   </p>
                 </div>

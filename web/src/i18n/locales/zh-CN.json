@@ -3002,7 +3002,8 @@
   "Fact IDs": "事实 ID",
   "View the full value in Raw.": "切换到原始视图以查看完整内容。",
   "PoE L{level}": "PoE 等级 {level}",
-  "Token budget (optional)": "Token budget (optional)",
-  "Turn budget (optional)": "Turn budget (optional)",
-  "When the task's token or turn budget runs out, the same graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) before the task ends. Empty or 0 falls back to the server default.": "When the task's token or turn budget runs out, the same graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) before the task ends. Empty or 0 falls back to the server default."
+  "Token budget (optional)": "令牌上限（可选）",
+  "Turn budget (optional)": "轮次上限（可选）",
+  "Server default": "服务器默认值",
+  "Leave both fields blank or set them to 0 to use server defaults. If you set a positive limit, a blank or zero value in the other field means unlimited. When either limit is reached, each agent saves its work and the planner gives a final verdict before the task ends.": "两项都留空或填 0 时，使用服务器默认值。如果一项设为正数，另一项留空或填 0 则表示该项不设上限。达到任一上限时，各智能体会保存工作成果，规划器会给出最终判定，然后任务结束。"
 }

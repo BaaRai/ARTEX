@@ -3002,7 +3002,8 @@
   "Fact IDs": "Olgu kimlikleri",
   "View the full value in Raw.": "Değerin tamamını ham görünümde inceleyin.",
   "PoE L{level}": "PoE düzeyi {level}",
-  "Token budget (optional)": "Token budget (optional)",
-  "Turn budget (optional)": "Turn budget (optional)",
-  "When the task's token or turn budget runs out, the same graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) before the task ends. Empty or 0 falls back to the server default.": "When the task's token or turn budget runs out, the same graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) before the task ends. Empty or 0 falls back to the server default."
+  "Token budget (optional)": "Token sınırı (isteğe bağlı)",
+  "Turn budget (optional)": "Tur sınırı (isteğe bağlı)",
+  "Server default": "Sunucu ayarı",
+  "Leave both fields blank or set them to 0 to use server defaults. If you set a positive limit, a blank or zero value in the other field means unlimited. When either limit is reached, each agent saves its work and the planner gives a final verdict before the task ends.": "Sunucunun varsayılan değerlerini kullanmak için iki alanı da boş bırakın veya 0 girin. Bir alana pozitif bir değer girerseniz boş veya 0 olan diğer alan için sınır uygulanmaz. Sınırlardan birine ulaşıldığında görev sona ermeden önce her ajan çalışmasını kaydeder ve planlayıcı son kararını verir."
 }

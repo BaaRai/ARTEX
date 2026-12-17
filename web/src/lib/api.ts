@@ -449,7 +449,7 @@ export const api = {
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
     turbo?: boolean; // omitted = off
   }) =>
-    post<Task>("/tasks", {
+    post<Task>((input.budgetTokens ?? 0) > 0 || (input.budgetTurns ?? 0) > 0 ? "/tasks/with-budget" : "/tasks", {
       name: input.name ?? "",
       category_id: input.categoryId ?? null,
       description: input.description,

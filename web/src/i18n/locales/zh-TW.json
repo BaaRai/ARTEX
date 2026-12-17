@@ -3002,7 +3002,8 @@
   "Fact IDs": "事實 ID",
   "View the full value in Raw.": "切換至原始檢視以查看完整內容。",
   "PoE L{level}": "PoE 等級 {level}",
-  "Token budget (optional)": "Token budget (optional)",
-  "Turn budget (optional)": "Turn budget (optional)",
-  "When the task's token or turn budget runs out, the same graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) before the task ends. Empty or 0 falls back to the server default.": "When the task's token or turn budget runs out, the same graceful wind-down is triggered (each agent writes back + the planner makes the final verdict) before the task ends. Empty or 0 falls back to the server default."
+  "Token budget (optional)": "權杖上限（選填）",
+  "Turn budget (optional)": "回合上限（選填）",
+  "Server default": "伺服器預設值",
+  "Leave both fields blank or set them to 0 to use server defaults. If you set a positive limit, a blank or zero value in the other field means unlimited. When either limit is reached, each agent saves its work and the planner gives a final verdict before the task ends.": "兩欄都留空或填入 0 時，使用伺服器預設值。若其中一欄填入正數，另一欄留空或填入 0 表示該項無上限。達到任一上限時，各代理程式會儲存工作成果，規劃器會做出最終判定，然後任務結束。"
 }
