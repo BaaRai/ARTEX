@@ -30,11 +30,7 @@ const PHYSICAL_SIDE_VARIANTS = [
 // Only placement, border side, and corner rounding under those edge variants
 // stay physical. Spacing, alignment, and other directional utilities under the
 // same variant must use logical utilities.
-const PHYSICAL_SIDE_GEOMETRY = [
-  /^(left|right)-0$/,
-  /^border-[lr](?:-|$)/,
-  /^rounded-(?:[lr]|[tb][lr])(?:-|$)/,
-];
+const PHYSICAL_SIDE_GEOMETRY = [/^(left|right)-0$/, /^border-[lr](?:-|$)/, /^rounded-(?:[lr]|[tb][lr])(?:-|$)/];
 
 function stripComments(source) {
   let inBlock = false;
