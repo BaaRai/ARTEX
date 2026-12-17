@@ -22,6 +22,11 @@ type denyDocker struct {
 	// failProxyDeletes makes DELETE of a LIVE egress proxy container fail
 	// (absent-container deletes still succeed), for tracking-integrity tests.
 	failProxyDeletes bool
+	// staleProxy makes the tracked egress proxy container disappear behind
+	// the backend's back: its start 404s (the fast path sees it dead) and
+	// its ID-targeted DELETE fails, for the stale-tracking branch of the
+	// removal-integrity test. Opt-in per fixture; default off.
+	staleProxy bool
 }
 
 func (f *denyDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -82,8 +87,16 @@ func (f *denyDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "delete proxy failed", http.StatusInternalServerError)
 			break
 		}
+		if f.staleProxy && p == "/containers/proxy-1" {
+			http.Error(w, "delete stale proxy failed", http.StatusInternalServerError)
+			break
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && strings.HasSuffix(p, "/start"):
+		if f.staleProxy && p == "/containers/proxy-1/start" {
+			http.Error(w, "no such container", http.StatusNotFound)
+			break
+		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.WriteHeader(http.StatusOK)
