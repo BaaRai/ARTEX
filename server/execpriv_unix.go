@@ -616,7 +616,7 @@ func shareWithExecGroup(root string, gid int) error {
 		return os.Lchown(root, -1, gid)
 	}
 	if execEntryGone(err) {
-		log.Printf("[exec] permission walk: skipped %s: %v", root, err)
+		logSkippedExecEntry(root, err)
 		return errExecPermissionTreeChanged
 	}
 	if err != nil {
@@ -637,6 +637,15 @@ func specialExecType(t fs.FileMode) bool {
 // replaced by a socket after the directory was read.
 func execEntryGone(err error) bool {
 	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENXIO) || errors.Is(err, syscall.EOPNOTSUPP)
+}
+
+// logSkippedExecEntry logs an entry the walk could not open because it turned
+// into a socket. A removed entry is ordinary churn in a live run directory and
+// is not logged.
+func logSkippedExecEntry(path string, err error) {
+	if !errors.Is(err, syscall.ENOENT) {
+		log.Printf("[exec] permission walk: skipped %s: %v", path, err)
+	}
 }
 
 func shareOpenedExecEntry(f *os.File, gid int) error {
@@ -688,7 +697,7 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 			continue
 		}
 		if execEntryGone(err) {
-			log.Printf("[exec] permission walk: skipped %s: %v", filepath.Join(f.Name(), name), err)
+			logSkippedExecEntry(filepath.Join(f.Name(), name), err)
 			changed = true // Finish the other entries, but do not cache this walk.
 			continue
 		}

@@ -33,8 +33,13 @@ func TestPermissionMigrationSkipsSocketsAndFIFOsAsRoot(t *testing.T) {
 	// A legacy entry directly under the task directory is a walk root of its own.
 	legacy := filepath.Join(filepath.Dir(f.work), "legacy.sock")
 	makeStaleSocket(t, legacy)
+	// Created below the setgid run directory, the special files already carry the
+	// executor group; give them root's group so a change by the walk would show.
 	before := map[string]os.FileMode{}
 	for _, p := range []string{sock, fifo, legacy} {
+		if err := os.Lchown(p, 0, 0); err != nil {
+			t.Fatal(err)
+		}
 		before[p], _ = lstatMode(t, p)
 	}
 
@@ -44,7 +49,7 @@ func TestPermissionMigrationSkipsSocketsAndFIFOsAsRoot(t *testing.T) {
 	assertSharedPermissionFile(t, file, DefaultExecGID)
 	checkDir(t, tls, DefaultExecGID, 0o770|os.ModeSetgid)
 	for p, mode := range before {
-		if after, gid := lstatMode(t, p); after != mode || gid == DefaultExecGID {
+		if after, gid := lstatMode(t, p); after != mode || gid != 0 {
 			t.Fatalf("%s changed: %v -> %v gid %d", p, mode, after, gid)
 		}
 	}
