@@ -17,6 +17,16 @@ Durability: writes are guarded by a threading.Lock, flushed, and
 ``os.fsync``-ed when ``fsync=True``. The ledger file is created ``0600``
 inside a ``0700`` directory under ``$RHODAWK_HOME/proxy/<handle>/audit/``.
 
+Deployment-specific readability (v2.4.0, PR5): the directory and ledger
+modes are configurable via ``RHODAWK_PROXY_AUDIT_DIR_MODE`` (default
+``0700``) and ``RHODAWK_PROXY_AUDIT_FILE_MODE`` (default ``0600``). The
+ARTEX per-task deployment (artex-runner) sets ``0755``/``0644`` so the
+artex API server can read the ledger read-only over the shared
+egress-audit volume to verify the hash chain (GET
+/api/audit/{task}/verify). The modes only ever RELAX reading: writes stay
+exclusive to the ledger owner (10003:10003) because the directory is not
+writable by others, and the private CA dir keeps its strict ``0700``.
+
 Multi-plane ledger (v2.2.0): every entry carries a ``plane`` field
 (``"http"`` Plane 1, ``"dns"`` Plane 2, ``"l4"`` Plane 3) and an optional
 ``action`` code (e.g. ``DNS_BLOCK`` / ``L4_ALLOW``). The SHA-256 chain
@@ -65,6 +75,30 @@ AUDIT_DECISIONS = ("BOOT", "ALLOW", "BLOCK", "BLOCK_REDIRECT",
 # chains) is treated as plane="http" — 100% backward compatible.
 AUDIT_PLANES = ("http", "dns", "l4")
 AUDIT_PATH_MAX = 512   # request paths are truncated to this many chars
+
+
+def _audit_mode_env(name: str, default: int) -> int:
+    """Parse an octal mode from the environment ("0755", "0o755", "755").
+
+    An unset variable keeps `default`; a malformed value warns and keeps
+    `default` too (the deployment's readability knob must never crash the
+    ledger, and a silent 0600 on a typo shows up as an unreadable ledger at
+    the verify endpoint, not as lost integrity)."""
+    raw = os.environ.get(name, "")
+    if not raw:
+        return default
+    cleaned = raw.strip().removeprefix("0o").removeprefix("0O").strip()
+    try:
+        mode = int(cleaned, 8)
+    except ValueError:
+        print(f"[audit] WARN: {name}={raw!r} is not an octal mode; "
+              f"keeping {oct(default)}", file=sys.stderr)
+        return default
+    if not 0 <= mode <= 0o777:
+        print(f"[audit] WARN: {name}={raw!r} out of range; keeping "
+              f"{oct(default)}", file=sys.stderr)
+        return default
+    return mode
 
 
 class AuditChainTamperedError(RuntimeError):
@@ -208,8 +242,11 @@ class AuditChainWriter:
 
         parent = self.path.parent
         parent.mkdir(parents=True, exist_ok=True)
+        # Dir mode: 0700 by default (the PEP is the only reader); the ARTEX
+        # per-task deployment sets RHODAWK_PROXY_AUDIT_DIR_MODE=0755 so the
+        # artex server can read the ledger over the shared audit volume.
         try:
-            os.chmod(parent, 0o700)
+            os.chmod(parent, _audit_mode_env("RHODAWK_PROXY_AUDIT_DIR_MODE", 0o700))
         except OSError:
             pass  # e.g. filesystem without POSIX perms; fail-open on chmod only
 
@@ -223,11 +260,19 @@ class AuditChainWriter:
             self._prev_hash = result.tip_hash
             self._tail_size = self.path.stat().st_size
 
-        # Create 0600 from the start (no world-readable window).
+        # Create with the configured mode from the start (0600 by default —
+        # no world-readable window unless the deployment opts in, e.g. 0644
+        # for the artex verify endpoint). An existing ledger is normalized
+        # too, so a PEP recreated under a new mode does not leave a stale
+        # 0600 file unreadable by the API server.
+        file_mode = _audit_mode_env("RHODAWK_PROXY_AUDIT_FILE_MODE", 0o600)
         if not self.path.exists():
-            fd = os.open(str(self.path), os.O_WRONLY | os.O_CREAT, 0o600)
+            fd = os.open(str(self.path), os.O_WRONLY | os.O_CREAT, file_mode)
             os.close(fd)
-            os.chmod(self.path, 0o600)
+        try:
+            os.chmod(self.path, file_mode)
+        except OSError:
+            pass  # non-POSIX filesystem; the read side fails closed later
 
     # ── entry builders ───────────────────────────────────────────────────
 

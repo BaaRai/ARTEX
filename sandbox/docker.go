@@ -1358,6 +1358,15 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 	// the manifest into and teardown cleans — because on a containerized
 	// runner only that path is a real, shared volume; hostPEPDir is the
 	// Docker-host view, used exclusively in HostConfig.Binds below.
+	//
+	// ca-priv stays strictly 0700: nothing but the PEP may ever read the
+	// private CA key. audit is 0755 (PR5): non-owners get read+execute but
+	// no directory write bit, so only the PEP can create/append files, while
+	// the artex API server — which mounts the shared egress-audit volume
+	// read-only — can read audit_chain.jsonl for GET
+	// /api/audit/{task}/verify. The PEP normalizes the ledger file itself to
+	// 0644 via RHODAWK_PROXY_AUDIT_FILE_MODE below (audit.py's writer
+	// default is 0600; the env knobs only ever relax the read side).
 	pepLocal := b.localPEPDir(taskID)
 	pepHost := b.hostPEPDir(ctx, taskID)
 	for _, d := range []struct {
@@ -1366,7 +1375,7 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 	}{
 		{"ca-priv", 0o700},
 		{"ca-pub", 0o755},
-		{"audit", 0o700},
+		{"audit", 0o755},
 	} {
 		dir := filepath.Join(pepLocal, d.name)
 		if err := os.MkdirAll(dir, d.mode); err != nil {
@@ -1386,6 +1395,13 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 			"RHODAWK_PROXY_AUDIT_LOG=" + PEPAuditDir + "/audit_chain.jsonl",
 			"RHODAWK_PROXY_CA_DIR=" + PEPCAKeyDir,
 			"RHODAWK_PROXY_CA_PUB_DIR=" + PEPCAPubDir,
+			// PR5: relax the ledger's READ side only — audit dir 0755 and
+			// ledger 0644 so the artex API server (egress-audit mounted
+			// read-only) can verify the hash chain. Writes stay exclusive to
+			// 10003:10003 (no non-owner write bit on the dir), and the
+			// private CA keeps its strict 0700.
+			"RHODAWK_PROXY_AUDIT_DIR_MODE=0755",
+			"RHODAWK_PROXY_AUDIT_FILE_MODE=0644",
 		},
 		"Labels": map[string]string{
 			LabelTask:      taskID,
