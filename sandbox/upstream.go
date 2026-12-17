@@ -190,13 +190,21 @@ func briefUpstream(status, body string, secrets ...string) string {
 	}
 	s = strings.Map(func(r rune) rune {
 		switch {
-		case r == '\r' || r == '\n' || r == '\t':
+		case r == '\r' || r == '\n' || r == '	':
 			return ' '
 		case r < 0x20 || r == 0x7f:
 			return -1
 		}
 		return r
 	}, s)
+	// Scrub again after control stripping: a credential interleaved with
+	// control characters survives the pre-strip ReplaceAll and re-joins
+	// into the literal secret once they are removed.
+	for _, secret := range secrets {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "***")
+		}
+	}
 	if len(s) > upstreamDetailBytes {
 		s = s[:upstreamDetailBytes]
 		for len(s) > 0 {

@@ -154,3 +154,18 @@ func TestUpstreamSocks5GreetingNoAcceptableIsRefusal(t *testing.T) {
 		t.Fatal("the refusal must carry a bounded summary")
 	}
 }
+
+// Control stripping runs after the pre-bound scrub, so an echo with a control
+// character interleaved inside the credential survives ReplaceAll and re-joins
+// into the literal secret once the characters are removed. The scrub must run
+// again after stripping.
+func TestBriefUpstreamScrubAfterControlStrip(t *testing.T) {
+	const secret = "interleave-pw"
+	s := briefUpstream("HTTP/1.1 403 Forbidden", "denied: interlea\x01ve-pw", secret)
+	if strings.Contains(s, secret) {
+		t.Fatalf("summary re-joins a scrubbed credential after control stripping: %q", s)
+	}
+	if !strings.Contains(s, "***") {
+		t.Fatalf("the scrub marker must survive control stripping: %q", s)
+	}
+}
