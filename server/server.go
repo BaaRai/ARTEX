@@ -4993,6 +4993,7 @@ func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
 		ctx = context.Background()
 	}
 	on, backend, braveKey, tavilyKey, keenableKey, proxy := s.m.WebSearch()
+	su, sf, sc, sl, st, ss, se := s.m.SearXNG()
 	globalProxy, poolEntry := s.globalProxyView()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
 	proxyCheckURL, _, _ := s.m.pg.GetSetting(settingProxyCheckURL)
@@ -5023,6 +5024,13 @@ func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
 		"brave_key_set":                    strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":                   strings.TrimSpace(tavilyKey) != "",
 		"keenable_key_set":                 strings.TrimSpace(keenableKey) != "",
+		"web_search_searxng_url":        su,
+		"web_search_searxng_format":     sf,
+		"web_search_searxng_categories": sc,
+		"web_search_searxng_language":   sl,
+		"web_search_searxng_time_range": st,
+		"web_search_searxng_safesearch": ss,
+		"web_search_searxng_engines":    se,
 		"web_search_proxy":                 maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
 		"web_search_proxy_set":             proxy != "",
 		"global_proxy":                     maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
@@ -5422,6 +5430,8 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	case "keenable":
 		endpoint.Host = "api.keenable.ai"
 		supplied, stored, key = req.KeenableKey, keenableKey, &cfg.KeenableAPIKey
+	case "searxng":
+		// instance URL is free-form; the provider builds /search from it.
 	case deepSeekWebSearchBackend:
 		if !sameRoute {
 			fail("the saved profile requires its configured search route")
