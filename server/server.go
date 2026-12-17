@@ -1736,7 +1736,7 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "provider init failed: "+err.Error())
 		return
 	}
-	id, err := s.m.pg.SaveProfile(profile)
+	id, err := s.m.pg.SaveProfilePreservingCyberAccessProgram(profile)
 	if err == nil {
 		err = s.m.pg.SetActiveProfile(id)
 	}

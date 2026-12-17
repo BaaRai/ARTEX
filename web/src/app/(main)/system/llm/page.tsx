@@ -399,6 +399,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     maxTokens: String(profile?.max_tokens ?? 0),
     maxTokensField: fromStore(profile?.max_tokens_field),
     cyberAccessProgram: fromStore(profile?.cyber_access_program || rawCyberAccessProgram),
+    cyberAccessProgramTouched: false,
     ...profileAffinityModes(profile),
     extraBody: profile?.extra_body ?? "{}",
     sessionHeaderKey: profile?.session_header_key ?? "",
@@ -449,6 +450,7 @@ function ProfileSheet({
     maxTokensField,
     extraBody,
     cyberAccessProgram,
+    cyberAccessProgramTouched,
     sessionHeaderMode,
     sessionRecoveryMode,
     promptCacheKeyMode,
@@ -542,10 +544,12 @@ function ProfileSheet({
     modelsRequest.mutate({ revision: route.id, silent });
   }
 
-  const activeCyberAccessProgram = React.useRef(toStore(cyberAccessProgram));
-  activeCyberAccessProgram.current = toStore(cyberAccessProgram);
+  const activeCyberAccessProgram = React.useRef<string | undefined>(
+    cyberAccessProgramTouched ? toStore(cyberAccessProgram) : undefined,
+  );
+  activeCyberAccessProgram.current = cyberAccessProgramTouched ? toStore(cyberAccessProgram) : undefined;
   const testRequest = useMutation({
-    mutationFn: ({ requestExtraBody, program }: { requestExtraBody: string; revision: symbol; program: string }) =>
+    mutationFn: ({ requestExtraBody, program }: { requestExtraBody: string; revision: symbol; program?: string }) =>
       // Test with the thinking parameters the profile would actually run, so a model that does not support the field fails here,
       // not when a task is already running. Pass the profile id: with the Key input left empty, the stored Key is used.
       api.testLLM(
@@ -563,7 +567,7 @@ function ProfileSheet({
         customHeaders,
         // Test with the output-cap key the profile would actually send (OpenAI reasoning models reject max_tokens).
         format === "openai" ? toStore(maxTokensField) : "",
-        format === "openai-responses" ? program : "",
+        format === "openai-responses" ? program : undefined,
         {
           session_header_mode: sessionHeaderMode,
           session_recovery_mode: sessionRecoveryMode,
@@ -609,7 +613,11 @@ function ProfileSheet({
     }
     const requestExtraBody = extraBodyForRequest();
     if (requestExtraBody === null) return;
-    testRequest.mutate({ requestExtraBody, revision: route.id, program: toStore(cyberAccessProgram) });
+    testRequest.mutate({
+      requestExtraBody,
+      revision: route.id,
+      program: format === "openai-responses" && cyberAccessProgramTouched ? toStore(cyberAccessProgram) : undefined,
+    });
   }
 
   const saveRequest = useMutation({
@@ -671,7 +679,9 @@ function ProfileSheet({
       // The field-name switch only matters for openai (Chat Completions); every other format falls back to the default,
       // and the backend re-applies the same normalization; this just keeps the UI from sending contradictory values.
       max_tokens_field: format === "openai" ? toStore(maxTokensField) : "",
-      cyber_access_program: format === "openai-responses" ? toStore(cyberAccessProgram) : "",
+      ...(format === "openai-responses" && cyberAccessProgramTouched
+        ? { cyber_access_program: toStore(cyberAccessProgram) }
+        : {}),
       extra_body: requestExtraBody,
       session_header_key: sessionHeaderKey.trim(),
       user_agent: userAgent.trim(),
@@ -1014,7 +1024,7 @@ function ProfileSheet({
             </div>
             <Select
               value={format === "openai-responses" ? cyberAccessProgram : NONE}
-              onValueChange={(v) => setField({ cyberAccessProgram: v })}
+              onValueChange={(v) => setField({ cyberAccessProgram: v, cyberAccessProgramTouched: true })}
               disabled={format !== "openai-responses"}
             >
               <SelectTrigger id="p-cyber-access-program" className="w-52 shrink-0">

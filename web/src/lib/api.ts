@@ -1369,7 +1369,7 @@ export const api = {
     user_agent = "", // non-empty = the test overrides the User-Agent header with this value
     custom_headers = "",
     max_tokens_field?: string, // ""=max_tokens | "max_completion_tokens"; omitted = the stored profile's choice
-    cyber_access_program = "",
+    cyber_access_program?: string,
     affinity?: Pick<LLMProfile, "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode">,
     extra_body?: string, // JSON object merged into OpenAI Responses requests; omitted = use the stored profile's value
   ) =>
@@ -1395,7 +1395,7 @@ export const api = {
       user_agent,
       custom_headers,
       max_tokens_field,
-      cyber_access_program,
+      ...(cyber_access_program !== undefined && { cyber_access_program }),
       ...affinity,
       extra_body,
     }),

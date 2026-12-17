@@ -50,6 +50,8 @@ export type ProfileForm = {
   extraBody: string;
   /** Responses API access_programs.cyber; the "none" sentinel omits it. */
   cyberAccessProgram: string;
+  /** True only after the operator changes the selector; otherwise Extra arguments may provide it. */
+  cyberAccessProgramTouched: boolean;
   sessionHeaderMode: NonNullable<LLMProfile["session_header_mode"]>;
   sessionRecoveryMode: NonNullable<LLMProfile["session_recovery_mode"]>;
   promptCacheKeyMode: NonNullable<LLMProfile["prompt_cache_key_mode"]>;

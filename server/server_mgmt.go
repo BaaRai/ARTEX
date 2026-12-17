@@ -2329,7 +2329,12 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, err := pg.SaveProfile(&p)
+	var id int64
+	if body.CyberAccessProgram == nil {
+		id, err = pg.SaveProfilePreservingCyberAccessProgram(&p)
+	} else {
+		id, err = pg.SaveProfile(&p)
+	}
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
