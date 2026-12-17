@@ -196,11 +196,16 @@ func TestClearRawCyberAccessProgram(t *testing.T) {
 func TestTypedCyberProgramDoesNotFollowChangedRouteWhenOmitted(t *testing.T) {
 	m, s := runtimeGuardServer(t)
 	s.allowLoopbackModels = true
+	var wireMu sync.Mutex
 	var wire map[string]any
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode wire request: %v", err)
 		}
+		wireMu.Lock()
+		wire = body
+		wireMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}`))
 	}))
@@ -223,8 +228,11 @@ func TestTypedCyberProgramDoesNotFollowChangedRouteWhenOmitted(t *testing.T) {
 	if test["ok"] != true {
 		t.Fatalf("connection test failed: %v", test)
 	}
-	if _, ok := wire["access_programs"]; ok {
-		t.Fatalf("changed-route test inherited typed program: %v", wire["access_programs"])
+	wireMu.Lock()
+	_, hasAccessPrograms := wire["access_programs"]
+	wireMu.Unlock()
+	if hasAccessPrograms {
+		t.Fatal("changed-route test inherited typed program")
 	}
 
 	form := map[string]any{
