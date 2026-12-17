@@ -57,9 +57,11 @@ func mustParsePrefixes(raw []string) []netip.Prefix {
 }
 
 // EgressLogEntry is one JSON line logged per connection per CONTRACT.md §5.
-// Upstream records the dial transport ("direct" or the credential-free
-// upstream host:port): the decision is policy, the transport is where the
-// allowed bytes actually went.
+// Upstream records the task's configured transport ("direct" or the
+// credential-free upstream host:port). It is stamped on every decision
+// line, including denials and resolve failures that never dialed: the
+// decision is policy, and the field identifies which transport would have
+// carried allowed bytes, not proof that bytes traveled it.
 type EgressLogEntry struct {
 	TaskID     string `json:"task_id"`
 	TS         string `json:"ts"`
