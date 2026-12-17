@@ -113,13 +113,6 @@ var proxyPoolDefaultPorts = map[string]string{"http": "80", "https": "443", "soc
 // schemes of the global proxy, and refuses a path, query or fragment.
 func NormalizeProxyAddress(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
-	// Kubernetes expands $(VAR) and ${VAR} inside env values, and the runner
-	// writes this address into the egress proxy's environment verbatim: a
-	// credential carrying those shapes would be rewritten in the pod,
-	// silently changing the transport secret. Refuse the shapes at the door.
-	if strings.Contains(raw, "$(") || strings.Contains(raw, "${") {
-		return "", fmt.Errorf("%w: the address cannot contain $( or ${ because Kubernetes expands those in env values; use a different secret", ErrProxyPoolInvalid)
-	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", fmt.Errorf("%w: the address does not parse as a URL", ErrProxyPoolInvalid)
@@ -149,7 +142,18 @@ func NormalizeProxyAddress(raw string) (string, error) {
 	}
 	port = strconv.Itoa(n) // "080" and "80" are the same port
 	out := url.URL{Scheme: scheme, User: u.User, Host: net.JoinHostPort(host, port)}
-	return out.String(), nil
+	s := out.String()
+	// Kubernetes expands $(VAR) and ${VAR} inside env values and the runner
+	// writes this address into the egress proxy's environment verbatim. Go's
+	// URL serialization percent-escapes both markers (and both spellings of
+	// a credential decode to the same password), so the check runs on the
+	// serialized form: a literal spelling is safe once serialized, and this
+	// stays as the last-line defense should the escaping ever change. The
+	// Kubernetes boundary re-checks the final env value independently.
+	if strings.Contains(s, "$(") || strings.Contains(s, "${") {
+		return "", fmt.Errorf("%w: the serialized address still contains $( or ${ because Kubernetes expands those in env values; use a different secret", ErrProxyPoolInvalid)
+	}
+	return s, nil
 }
 
 func normalizeProxyPoolLabel(label string) (string, error) {
