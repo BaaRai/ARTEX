@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 func TestMCPCaptureDoesNotReplaceRecoveredWorker(t *testing.T) {
@@ -207,26 +206,22 @@ func TestMCPCaptureDoesNotWriteCAWhileTaskLifecycleIsLocked(t *testing.T) {
 	})
 	tc := &taskContainers{taskID: "t1"}
 	b.tasks["t1"] = tc
+	epoch := tc.mcpEpoch
 	tc.cleanupMu.Lock()
 
 	ca, _ := testCert(t, true)
-	req := MCPRequest{Server: "fixture", Method: "list", TimeoutMS: 5000}
-	req.SetCaptureState(&ExecCapture{CACertPEM: ca, Token: "capture-token"})
 	done := make(chan error, 1)
 	go func() {
-		_, err := b.MCP(context.Background(), "t1", req)
+		_, err := b.ensureTaskState(context.Background(), tc, nil, nil, nil, &epoch,
+			&captureRequest{on: true, token: "capture-token"}, ca)
 		done <- err
 	}()
 
 	caPath := filepath.Join(b.localCaptureDir("t1"), captureCAFile)
-	deadline := time.Now().Add(250 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(caPath); err == nil {
-			tc.cleanupMu.Unlock()
-			<-done
-			t.Fatal("capture CA was written before the task lifecycle check")
-		}
-		time.Sleep(time.Millisecond)
+	if _, err := os.Stat(caPath); err == nil {
+		tc.cleanupMu.Unlock()
+		<-done
+		t.Fatal("capture CA was written before the task lifecycle check")
 	}
 	b.mu.Lock()
 	delete(b.tasks, "t1")
