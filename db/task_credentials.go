@@ -48,6 +48,12 @@ const (
 
 var ErrTaskCredentialInvalid = errors.New("credential domain and username are required")
 
+// ErrTaskCredentialKept is returned when a write is refused and the stored row
+// is left as it was. The returned credential is that stored row, with the
+// password decrypted. Operator protection is unchanged: the caller is told the
+// save did not happen instead of receiving a success for the old password.
+var ErrTaskCredentialKept = errors.New("not saved: an operator-declared account was left unchanged")
+
 func normalizeTaskCredentialSource(s string) string {
 	switch s {
 	case TaskCredentialSourceAgent, TaskCredentialSourceTarget:
@@ -104,8 +110,10 @@ func credentialStoredSource(stored, incoming string) string {
 // credentialStoredNote is the note written when an update is allowed.
 // Filling an operator placeholder records the password only. The operator's
 // note stays, so an agent note is not later shown as something the operator wrote.
-func credentialStoredNote(storedSource, storedNote, incomingNote string) string {
-	if storedSource == TaskCredentialSourceUser {
+// An operator write with a new note replaces it. An empty incoming note does not
+// clear the stored one.
+func credentialStoredNote(storedSource, incomingSource, storedNote, incomingNote string) string {
+	if storedSource == TaskCredentialSourceUser && incomingSource != TaskCredentialSourceUser {
 		return storedNote
 	}
 	if incomingNote == "" {
@@ -160,9 +168,9 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	}
 	if !credentialUpdateAllowed(c.Source, plain, in.Source) {
 		c.Password = plain
-		return c, tx.Commit()
+		return c, ErrTaskCredentialKept
 	}
-	note := credentialStoredNote(c.Source, c.Note, in.Note)
+	note := credentialStoredNote(c.Source, in.Source, c.Note, in.Note)
 	source := credentialStoredSource(c.Source, in.Source)
 	err = tx.QueryRow(`UPDATE task_credentials
 		SET password=$2, source=$3, note=$4, updated_at=now()
