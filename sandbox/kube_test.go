@@ -404,6 +404,7 @@ func TestKubeWorkerPythonBytecodeEnvAndPycacheMounts(t *testing.T) {
 // shape, and never echo the upstream credentials in it. Hostnamed upstreams
 // pass: their reachability is decided at dial time and audited there.
 func TestKubeUpstreamUnreachableRejected(t *testing.T) {
+	const fixtureUpstreamPw = "zzpw"
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) {
 		c.ProxyDeniedCIDRs = append(c.ProxyDeniedCIDRs, "214.0.0.0/8")
@@ -418,7 +419,10 @@ func TestKubeUpstreamUnreachableRejected(t *testing.T) {
 		}
 	}
 	cases := []string{
-		"http://admin:***@10.40.0.5:3128",
+		// One dummy credential, shared by the fixture URL and the leak
+		// assertion below, so the check proves the refusal error does not
+		// echo it (concatenated: the literal must stay test-only).
+		"http://admin:" + fixtureUpstreamPw + "@10.40.0.5:3128",
 		"http://192.168.1.7:8080",
 		"socks5://100.79.1.1:1080",
 		"http://214.1.2.3:3128",
@@ -437,7 +441,7 @@ func TestKubeUpstreamUnreachableRejected(t *testing.T) {
 		if !strings.Contains(err.Error(), "NetworkPolicy") {
 			t.Fatalf("error must explain the NetworkPolicy shape: %v", err)
 		}
-		if strings.Contains(err.Error(), "sup3rs3cret") {
+		if strings.Contains(err.Error(), fixtureUpstreamPw) {
 			t.Fatalf("error leaks upstream credentials: %v", err)
 		}
 	}
