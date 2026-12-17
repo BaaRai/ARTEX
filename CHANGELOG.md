@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
-- **Per-profile `strip_reasoning` toggle for LLM profiles.** Each saved LLM profile now has a `strip_reasoning` flag (default on, migration `0042`) that controls whether `reasoning_content` is removed from the chat history sent to the gateway.
+- **Per-profile `strip_reasoning` toggle for LLM profiles.** Some models fail with a 422 error when reasoning_content is send back after compression. Each saved LLM profile now has a `strip_reasoning` flag (default on, migration `0042`) that controls whether `reasoning_content` is removed from the chat history sent to the gateway. Default if off so other LLM behavior still the same until switch is on.
 
 - **Opt-in OpenTelemetry traces for LLM calls (#1584).** With `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` set, the panel exports one `chat {model}` span for each LLM call that goes through the LLM recorder (`llmrec`) over OTLP/HTTP, following the OTel GenAI semantic conventions: provider, model, input/output/cache tokens, finish reason, role and task id. Nothing is created or sent when no endpoint is set, and `OTEL_SDK_DISABLED=true` turns it off. Dreamer reflection calls do not go through the recorder and get no span. Reply text is added only with `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` or `SPAN_AND_EVENT`, and model reasoning only with `ARTEX_OTEL_CAPTURE_REASONING=true` as well; prompts are never exported. Settings are in `docs/OPS.md`.
 
