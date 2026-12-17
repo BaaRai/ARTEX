@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // Pinned environment variables, defaults, limits, and labels from CONTRACT.md.
@@ -109,11 +110,57 @@ const (
 	// MCP containers (which can write to /workspace) from planting symlinks on
 	// mount targets across worker restarts or concurrent container launches.
 	WorkerExtraBindRoot = "/mnt/extra"
+
+	// ── Per-task PEP (PR3): upstream proxy chaining ──────────────────────
+	// EnvUpstreamProxy points an egress proxy's outbound leg at an upstream
+	// HTTP proxy (the per-task PEP's Plane 1), e.g. http://172.30.0.2:8080.
+	// Unset keeps 100% of the pre-PR3 behavior: the proxy dials targets
+	// directly. EnvUpstreamCAFile names the PEM the upstream's MITM'd TLS
+	// must verify against (the PEP's exported public cert); empty keeps the
+	// system pool.
+	EnvUpstreamProxy  = "ARTEX_UPSTREAM_PROXY"
+	EnvUpstreamCAFile = "ARTEX_UPSTREAM_CA_FILE"
+
+	// EnvPEPImage opts the runner into per-task PEP provisioning
+	// (artex-pep-<task> + upstream chaining). Empty (default) disables PEP
+	// mode entirely: no PEP container, no manifest staging, no upstream env —
+	// existing behavior byte-for-byte. Set it to the vendored PEP image
+	// (rhodawk-pep:local) to enable; ARTEX_PEP_IMAGE=off refuses to start so
+	// a typo cannot silently disable enforcement.
+	EnvPEPImage = "ARTEX_PEP_IMAGE"
+	// DefaultPEPImage is the vendored 3-plane PEP image (PR2).
+	DefaultPEPImage = "rhodawk-pep:local"
+	// PEPUID/PEPGID are the platform-native PEP identity (Dockerfile.proxy).
+	PEPUID = 10003
+	PEPGID = 10003
+	// ComponentPEP labels the per-task PEP container.
+	ComponentPEP = "pep"
+	// PEP plane ports inside the PEP container (compose contract).
+	DefaultPEPHTTPPort  = 8080
+	DefaultPEPDNSPort   = 53
+	DefaultPEPSocksPort = 1080
+	// PEPCAKeyDir / PEPCAPubDir / PEPAuditDir are the PEP's in-container
+	// paths; only the public CA dir is ever mounted into another container,
+	// read-only, into the task's egress proxy. The private CA dir and the
+	// audit ledger are NEVER mounted into the worker or the egress proxy.
+	PEPCAKeyDir  = "/etc/rhodawk/ca-priv"
+	PEPCAPubDir  = "/etc/rhodawk/ca-pub"
+	PEPAuditDir  = "/var/log/rhodawk-proxy"
+	PEPCAPubCert = "mitmproxy-ca-cert.pem"
+	// PEPTLSHealthTimeout bounds the wait for the 3-plane healthcheck
+	// (start_period 15s + 12 retries x 5s interval = 75s worst case).
+	PEPTLSHealthTimeout = 90 * time.Second
 )
 
 // ProxyName is the Docker container name of a task's egress proxy. The worker
 // reaches it by that name through HTTP_PROXY and ALL_PROXY.
 func ProxyName(taskID string) string { return "artex-egress-" + taskID }
+
+// PEPName is the Docker container name of a task's PEP (PR3). The egress
+// proxy and the worker reach its planes on the task network by IP, not name:
+// in PEP mode the worker's resolver points at the PEP's scoped DNS (Plane 2),
+// which does not answer Docker-internal names.
+func PEPName(taskID string) string { return "artex-pep-" + taskID }
 
 // Typed client / runner errors.
 var (

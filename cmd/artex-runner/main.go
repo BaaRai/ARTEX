@@ -172,12 +172,24 @@ func buildBackend() (sandbox.Backend, error) {
 			log.Printf("[runner] %s is not set; ADB protocol traffic on configured endpoints will be refused", sandbox.EnvADBSerial)
 		}
 		captureUpstream := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream))
+		// PR3: per-task PEP mode is opt-in. Empty (default) keeps every
+		// deployment byte-identical to the pre-PEP behavior; "off" is an
+		// explicit refusal (a start error, so a typo can never silently
+		// disable enforcement); any other value is the PEP image reference.
+		pepImage := strings.TrimSpace(os.Getenv(sandbox.EnvPEPImage))
+		if strings.EqualFold(pepImage, "off") {
+			return nil, fmt.Errorf("%s=off is an explicit refusal; unset it to run without per-task PEPs", sandbox.EnvPEPImage)
+		}
+		if pepImage != "" {
+			log.Printf("[runner] per-task PEP mode enabled: image=%s (each task gets artex-pep-<task>; its egress proxy chains through the PEP)", pepImage)
+		}
 		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t", sock, len(adbEndpoints), adbSerial != "")
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			SocketPath:        sock,
 			MCPProfiles:       profiles,
 			WorkerImage:       workerImage,
 			ProxyImage:        proxyImage,
+			PEPImage:          pepImage,
 			WorkspaceRoot:     wsRoot,
 			HostWorkspaceRoot: envOr("ARTEX_HOST_WORKSPACE_ROOT", wsRoot),
 			AuditRoot:         auditRoot,

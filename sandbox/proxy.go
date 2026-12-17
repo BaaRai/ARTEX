@@ -26,6 +26,15 @@ type EgressProxy struct {
 	// allows through the traffic recording proxy instead of dialling the target
 	// (see CaptureChain). SOCKS5 is never chained.
 	Capture *CaptureChain
+	// Upstream, when set (PR3), routes the outbound leg — plain HTTP and
+	// CONNECT after the policy has allowed them — through an upstream HTTP
+	// proxy (the per-task PEP) instead of dialling the target directly. There
+	// is no direct-internet bypass: the policy decides first exactly as for a
+	// direct dial, and only allowed traffic reaches the upstream. Capture
+	// wins when both are set — its chain ends at this proxy's direct leg,
+	// which is where the upstream applies. SOCKS5 is never chained; in PEP
+	// mode SOCKS5 clients point at the PEP's Plane 3 directly.
+	Upstream *UpstreamChain
 	// LogPrefix is put before the protocol of every audit entry; the direct
 	// leg of a chained proxy logs "capture-https-connect" and "capture-http".
 	LogPrefix  string
@@ -191,6 +200,15 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "traffic capture upstream unavailable: "+err.Error(), http.StatusBadGateway)
 			return
 		}
+	} else if p.Upstream != nil {
+		// PR3: the allowed CONNECT tunnel goes through the per-task PEP. The
+		// PEP answers a refused (out-of-its-scope) tunnel with a non-200,
+		// which is an upstream failure (502), not a scope refusal.
+		if up, err = p.Upstream.connect(r.Context(), net.JoinHostPort(host, strconv.Itoa(port))); err != nil {
+			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionError, 0)
+			http.Error(w, "upstream proxy refused or unavailable: "+err.Error(), http.StatusBadGateway)
+			return
+		}
 	} else if up, err = pol.dialPinnedAddr(r.Context(), host, port, addr, p.proto("https-connect")); err != nil {
 		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
@@ -246,6 +264,17 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 			DialContext:       p.Capture.dial,
 			DisableKeepAlives: true,
 		}
+	} else if p.Upstream != nil {
+		// PR3: the policy decides first, exactly as for a direct dial; an
+		// allowed request then leaves through the upstream proxy (the
+		// per-task PEP). A refusal the upstream itself answers (e.g. the
+		// PEP's scope gate) is relayed as the upstream's response; a transport
+		// failure stays a 502 below.
+		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("http")); err != nil {
+			http.Error(w, err.Error(), egressErrorStatus(err))
+			return
+		}
+		tr = p.Upstream.transport()
 	} else {
 		var up net.Conn
 		if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("http")); err != nil {

@@ -76,6 +76,23 @@ func main() {
 	}
 	proxy := sandbox.NewEgressProxy(policy)
 
+	// PR3: optional upstream chaining. With ARTEX_UPSTREAM_PROXY set, every
+	// allowed outbound HTTP request and CONNECT tunnel goes through the
+	// upstream HTTP proxy (the per-task PEP's Plane 1) instead of the
+	// internet; ARTEX_UPSTREAM_CA_FILE names the PEM its MITM'd TLS must
+	// verify against. An unusable configuration is fatal (fail closed) —
+	// never a silent fallback to direct egress. The direct leg of the
+	// capture chain inherits the upstream below, so the path
+	// worker -> :3128 -> artex:8788 -> :3129 -> PEP stays intact.
+	if upstreamRaw := strings.TrimSpace(os.Getenv(sandbox.EnvUpstreamProxy)); upstreamRaw != "" {
+		upstream, err := sandbox.NewUpstreamChain(upstreamRaw, strings.TrimSpace(os.Getenv(sandbox.EnvUpstreamCAFile)))
+		if err != nil {
+			log.Fatalf("[egress-proxy] invalid upstream proxy configuration: %v", err)
+		}
+		proxy.Upstream = upstream
+		log.Printf("[egress-proxy] task=%s upstream chaining via %s (ca_file set: %t)", taskID, upstreamRaw, upstream.CAFile != "")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -93,6 +110,10 @@ func main() {
 		proxy.Capture = &sandbox.CaptureChain{Upstream: upstream, DirectPort: directPort, Token: token, TaskID: taskID}
 		direct := sandbox.NewEgressProxy(policy)
 		direct.LogPrefix = "capture-"
+		// The direct leg is where the capture chain's outbound actually
+		// dials; in PEP mode that leg must chain into the PEP, or the
+		// recording path would bypass it.
+		direct.Upstream = proxy.Upstream
 		directAddr := fmt.Sprintf(":%d", directPort)
 		go func() {
 			if err := direct.ListenAndServe(ctx, directAddr, ""); err != nil {
