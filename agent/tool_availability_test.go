@@ -222,6 +222,39 @@ func TestToolAvailabilityLocalMode(t *testing.T) {
 	}
 }
 
+// The probe is advisory and runs while the worker prompt is built, before any
+// tool call. A runner-unavailable error must not fire OnUnavailable, which in
+// production pauses the task; ExecInSandbox itself still does.
+func TestToolAvailabilityProbeDoesNotNotifyUnavailableRunner(t *testing.T) {
+	const taskID = "tool-avail-unavailable-runner"
+	t.Cleanup(func() { SetSandboxExecutor(nil); resetToolAvailability(taskID) })
+	resetToolAvailability(taskID)
+	runner := &fakeShellRunner{fn: func(string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+		return sandbox.ExecResponse{}, sandbox.ErrRunnerUnavailable
+	}}
+	paused := 0
+	SetSandboxExecutor(&SandboxExecutor{
+		Mode:   sandbox.ModeRequired,
+		Runner: runner,
+		OnUnavailable: func(string, error) {
+			paused++
+		},
+	})
+	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: taskID})
+	if got := toolAvailabilityBlock(ctx); got != "" {
+		t.Fatalf("unavailable runner probe = %q, want empty", got)
+	}
+	if paused != 0 {
+		t.Fatalf("advisory probe paused the task %d time(s)", paused)
+	}
+	if _, err := ExecInSandbox(ctx, []string{"true"}, "", 1000, nil); !errors.Is(err, sandbox.ErrRunnerUnavailable) {
+		t.Fatalf("ExecInSandbox error = %v, want ErrRunnerUnavailable", err)
+	}
+	if paused != 1 {
+		t.Fatalf("ExecInSandbox paused the task %d time(s), want 1", paused)
+	}
+}
+
 // In required sandbox mode a run without a task sandbox context must not fall
 // back to the panel's PATH, even when that PATH has recognized tools.
 func TestToolAvailabilitySandboxRequiresContext(t *testing.T) {
