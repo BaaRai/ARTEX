@@ -1187,6 +1187,34 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		// Leave nothing half-built behind, even when ctx was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
+		if keepWorker {
+			// This attempt intended to keep the worker: a failed replacement
+			// must not gain authority to tear it down. The worker's Service
+			// selects proxy pods only, so with the replacement removed it has
+			// no endpoint: the kept worker's egress stays refused and the
+			// next exec retries the rotation.
+			replaced := false
+			if !keepProxy && kt.proxyPod != "" {
+				if _, derr := b.deletePodAndWait(cctx, kt.proxyPod, kt.proxyUID); derr != nil {
+					log.Printf("[runner] task %s: replacement proxy %s not removable after failed setup: %v", taskID, kt.proxyPod, derr)
+				} else {
+					replaced = kt.proxyPod != ""
+				}
+			} else {
+				replaced = true
+			}
+			if replaced {
+				if !keepProxy {
+					kt.proxyPod, kt.proxyUID = "", ""
+				}
+				b.setTask(taskID, kt)
+				return nil, fmt.Errorf("worker setup failed: %w", err)
+			}
+			// An unverifiable replacement pod still lives behind the Service:
+			// it must not keep carrying traffic unproven, so the task goes
+			// down with it. The worker dying here is the fail-closed residual,
+			// not the normal rotation outcome.
+		}
 		if _, cerr := b.cleanupTask(cctx, kt.hash); cerr != nil {
 			log.Printf("[runner] cleanup after failed setup of task %s: %v", taskID, cerr)
 			// Report both, but do not let a policy refusal hide the outage: the

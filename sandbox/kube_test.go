@@ -189,6 +189,43 @@ func TestKubeCancelledExecKeepsTask(t *testing.T) {
 	}
 }
 
+// A failed transport rotation must not gain the task-wide teardown authority
+// the pre-split code had. With a live kept worker, a proxy create failure
+// removes only what the attempt touched: the worker survives with the Service
+// and its policies (egress stays refused: the Service has no proxy endpoint),
+// and the next exec retries the rotation.
+func TestKubeFailedRotationKeepsWorker(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	ctx := context.Background()
+	if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	rot := execReq("true")
+	rot.EgressUpstream = "http://203.0.113.10:3128"
+	f.failCreate = func(kind, name string) bool { return kind == "pods" && strings.HasPrefix(name, "artex-p-") }
+	if _, err := b.Exec(ctx, "t1", rot); err == nil {
+		t.Fatal("the exec should fail while the API server refuses the new proxy pod")
+	}
+	f.failCreate = nil
+	worker := ""
+	for n := range f.objs["pods"] {
+		if strings.HasPrefix(n, "artex-w-") {
+			worker = n
+		}
+	}
+	if worker == "" || len(f.objs["pods"]) != 1 || len(f.objs["services"]) != 1 || len(f.objs["networkpolicies"]) != 2 {
+		t.Fatalf("after the failed rotation: pods=%d services=%d policies=%d (worker=%q), want the kept worker alone with its Service and both policies",
+			len(f.objs["pods"]), len(f.objs["services"]), len(f.objs["networkpolicies"]), worker)
+	}
+	if _, err := b.Exec(ctx, "t1", rot); err != nil {
+		t.Fatalf("the retry after the failed rotation: %v", err)
+	}
+	if len(f.objs["pods"]) != 2 {
+		t.Fatalf("after the retry: pods=%d, want the kept worker plus a fresh proxy", len(f.objs["pods"]))
+	}
+}
+
 // An IPv6 scope covering ::ffff:0:0/96 must not carry it as an except: the API
 // server rejects the policy and every exec of the task fails.
 func TestKubeIPv6ScopeHasNoMappedExcept(t *testing.T) {
