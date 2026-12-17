@@ -638,16 +638,26 @@ var (
 	// -x stays the proxy.
 	mutatingMethodFlagRe = regexp.MustCompile(`(?:^|\s)(?:(?-i:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X)|--request|--method)\s*=*\s*\\?["']?(?i:POST|PUT|PATCH|DELETE)\b`)
 	// A short flag takes its value attached or separate (-d@body.json, -d'{}').
-	// --json, curl -T/--upload-file and wget's --post-data/--post-file send a
-	// body too.
-	mutatingBodyFlagRe = regexp.MustCompile(`(?:^|\s)(?:-d|-F|--data[\w-]*|--json|--form[\w-]*|--upload-file|--post-data|--post-file)(?:[\s=@'"{\\]|$)`)
+	// --json, curl -T/--upload-file and wget's --post-data/--post-file (and its
+	// --body-data/--body-file synonyms) send a body too. This combined pattern
+	// is only for the unparseable-text fallback, where the program is unknown
+	// and the guard fails closed; parsed commands use the per-client patterns
+	// below, because -d and -F mean something else for several clients:
+	// wget -d is debug output and -F forces HTML, HTTPie and xh use -d for
+	// download and -F for follow-redirects, and sqlmap -d takes a direct
+	// database connection string. None of those sends a request body, so a
+	// read-only download must not need the mutation lease.
+	mutatingBodyFlagRe     = regexp.MustCompile(`(?:^|\s)(?:-d|-F|--data[\w-]*|--json|--form[\w-]*|--upload-file|--post-data|--post-file|--body-data|--body-file)(?:[\s=@'"{\\]|$)`)
+	mutatingLongBodyFlagRe = regexp.MustCompile(`(?:^|\s)(?:--data[\w-]*|--json|--form[\w-]*|--upload-file|--post-data|--post-file|--body-data|--body-file)(?:[\s=@'"{\\]|$)`)
+	mutatingDashDBodyRe    = regexp.MustCompile(`(?:^|\s)-d(?:[\s=@'"{\\]|$)`)
+	mutatingDashFBodyRe    = regexp.MustCompile(`(?:^|\s)-F(?:[\s=@'"{\\]|$)`)
 	// curl also takes the value fully attached, with no separator at all
 	// (-dfoo=1, -Tshell.php, -Ffile=@payload). Among curl's short flags only d, F
 	// and T send a body, and each is the only flag with that letter, so the
 	// letter right after the dash is unambiguous; a value that merely contains a
 	// d, F or T (-Dheaders.txt) is not. Only curl parses these as values: wget's
 	// -T is a timeout, so this stays scoped to a curl invocation.
-	curlAttachedBodyRe   = regexp.MustCompile(`\bcurl\b[^;&|]*\s-[dFT]`)
+	curlAttachedBodyRe   = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s-[dFT]`)
 	mutatingScriptCallRe = regexp.MustCompile(`(?i)(?:\.(?:post|put|patch|delete)\s*\(|http\.Post|method\s*[=:]\s*["'](?:POST|PUT|PATCH|DELETE)["']|urlopen\s*\([^)]*data\s*=)`)
 	httpieMutatingRe     = regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:https?|xh)\s+(?:--?[\w-]+(?:=\S+)?\s+)*(?:POST|PUT|PATCH|DELETE)\b`)
 	scriptURLRe          = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\]]+`)
@@ -682,6 +692,19 @@ var (
 		"ffuf", "wfuzz", "sqlmap",
 	)
 	httpieClientProgs = strSet("http", "https", "xh", "httpie")
+	// Clients where -d sends a request body. wget, HTTPie, xh and sqlmap are
+	// absent on purpose (see the body-flag patterns above); hurl, fetch and
+	// lwp-request stay in both sets so unknown flag meanings fail closed.
+	dashDBodyClients = strSet(
+		"curl", "curlie", "grpcurl", "ffuf", "wfuzz",
+		"hurl", "fetch", "lwp-request",
+	)
+	// Clients where -F sends a multipart form body: only curl and its
+	// wrapper. ffuf, wfuzz and grpcurl have no such -F.
+	dashFBodyClients = strSet(
+		"curl", "curlie",
+		"hurl", "fetch", "lwp-request",
+	)
 	// scriptInterpreterProgs execute inline scripts or heredocs that can issue
 	// mutating HTTP calls (requests.post, http.Post, fetch method:POST, etc.).
 	scriptInterpreterProgs = strSet(
@@ -739,10 +762,24 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 		if httpieClientProgs[p] && httpieArgsMutating(rest) {
 			return true
 		}
-		return mutatingMethodFlagRe.MatchString(shallow) ||
-			mutatingBodyFlagRe.MatchString(shallow) ||
-			curlAttachedBodyRe.MatchString(shallow) ||
-			httpieMutatingRe.MatchString(shallow)
+		if mutatingMethodFlagRe.MatchString(shallow) ||
+			mutatingLongBodyFlagRe.MatchString(shallow) ||
+			httpieMutatingRe.MatchString(shallow) {
+			return true
+		}
+		if dashDBodyClients[p] && mutatingDashDBodyRe.MatchString(shallow) {
+			return true
+		}
+		if dashFBodyClients[p] && mutatingDashFBodyRe.MatchString(shallow) {
+			return true
+		}
+		// Attached values (-dfoo=1) are curl syntax; only apply them when the
+		// parsed program is curl or its wrapper, not when the word curl merely
+		// appears in another client's arguments.
+		if (p == "curl" || p == "curlie") && curlAttachedBodyRe.MatchString(shallow) {
+			return true
+		}
+		return false
 	}
 	if isScriptInterpreter(p) {
 		for _, payload := range extractScriptPayloads(p, rest, stmt) {
