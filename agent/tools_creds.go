@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
@@ -61,11 +62,17 @@ func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 				Domain: a.Domain, Username: a.Username, Password: a.Password,
 				Source: source, Note: a.Note,
 			})
+			if errors.Is(err, db.ErrTaskCredentialKept) {
+				return jsonResult(map[string]any{
+					"saved": false, "id": c.ID, "domain": c.Domain, "username": c.Username, "source": c.Source,
+					"reason": "operator-declared account was left unchanged",
+				})
+			}
 			if err != nil {
 				return actool.Errorf("save_task_credential failed: " + err.Error()), nil
 			}
 			out := map[string]any{
-				"id": c.ID, "domain": c.Domain, "username": c.Username, "source": c.Source,
+				"saved": true, "id": c.ID, "domain": c.Domain, "username": c.Username, "source": c.Source,
 			}
 			if c.Source == db.TaskCredentialSourceTarget {
 				out["use_limit"] = TargetCredentialUseLimit

@@ -1,6 +1,9 @@
 package db
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestTargetObservationCannotOverwriteOperatorCredential(t *testing.T) {
 	d, err := Open(testDSN(t))
@@ -25,17 +28,18 @@ func TestTargetObservationCannotOverwriteOperatorCredential(t *testing.T) {
 		got, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
 			Domain: input.Domain, Username: input.Username, Password: "observed-test-password", Source: source, Note: "target observation",
 		})
-		if err != nil {
-			t.Fatal(err)
+		if !errors.Is(err, ErrTaskCredentialKept) {
+			t.Fatalf("%s observation: err=%v", source, err)
 		}
 		if got.Source != TaskCredentialSourceUser || got.Password != input.Password || got.Note != "" {
 			t.Fatalf("%s observation replaced operator credential (stored source %q)", source, got.Source)
 		}
 	}
 	input.Password = "operator-updated-test-password"
+	input.Note = "revised by operator"
 	got, err := d.UpsertTaskCredential(task.ID, input)
-	if err != nil || got.Source != TaskCredentialSourceUser || got.Password != input.Password {
-		t.Fatalf("operator update failed: source=%q, err=%v", got.Source, err)
+	if err != nil || got.Source != TaskCredentialSourceUser || got.Password != input.Password || got.Note != "revised by operator" {
+		t.Fatalf("operator update failed: source=%q note=%q err=%v", got.Source, got.Note, err)
 	}
 }
 
@@ -63,8 +67,8 @@ func TestAgentFillsEmptyOperatorCredential(t *testing.T) {
 		Domain: "target.example", Username: "placeholder", Password: "declared-test-password",
 		Source: TaskCredentialSourceTarget, Note: "found on target",
 	})
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrTaskCredentialKept) {
+		t.Fatalf("target observation of an empty operator row: err=%v", err)
 	}
 	if blocked.Source != TaskCredentialSourceUser || blocked.Password != "" || blocked.Note != "register this" {
 		t.Fatalf("target observation filled the operator placeholder: %+v", blocked)
@@ -83,8 +87,8 @@ func TestAgentFillsEmptyOperatorCredential(t *testing.T) {
 		Domain: "target.example", Username: "placeholder", Password: "target-must-not-replace",
 		Source: TaskCredentialSourceTarget, Note: "found on target",
 	})
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrTaskCredentialKept) {
+		t.Fatalf("target observation after the agent filled the row: err=%v", err)
 	}
 	if replaced.Source != TaskCredentialSourceUser || replaced.Password != filled.Password || replaced.Note != "register this" {
 		t.Fatalf("target observation replaced the filled operator credential: %+v", replaced)
@@ -92,13 +96,22 @@ func TestAgentFillsEmptyOperatorCredential(t *testing.T) {
 }
 
 func TestCredentialStoredNoteStaysOperator(t *testing.T) {
-	if got := credentialStoredNote(TaskCredentialSourceUser, "register this", "agent note"); got != "register this" {
+	if got := credentialStoredNote(TaskCredentialSourceUser, TaskCredentialSourceAgent, "register this", "agent note"); got != "register this" {
 		t.Fatalf("agent fill replaced the operator note with %q", got)
 	}
-	if got := credentialStoredNote(TaskCredentialSourceAgent, "old", "new"); got != "new" {
+	if got := credentialStoredNote(TaskCredentialSourceUser, TaskCredentialSourceTarget, "register this", "found it"); got != "register this" {
+		t.Fatalf("target write replaced the operator note with %q", got)
+	}
+	if got := credentialStoredNote(TaskCredentialSourceUser, TaskCredentialSourceUser, "register this", "revised by operator"); got != "revised by operator" {
+		t.Fatalf("operator note = %q", got)
+	}
+	if got := credentialStoredNote(TaskCredentialSourceUser, TaskCredentialSourceUser, "register this", ""); got != "register this" {
+		t.Fatalf("empty operator note cleared the stored note, got %q", got)
+	}
+	if got := credentialStoredNote(TaskCredentialSourceAgent, TaskCredentialSourceAgent, "old", "new"); got != "new" {
 		t.Fatalf("agent note = %q", got)
 	}
-	if got := credentialStoredNote(TaskCredentialSourceAgent, "old", ""); got != "old" {
+	if got := credentialStoredNote(TaskCredentialSourceAgent, TaskCredentialSourceAgent, "old", ""); got != "old" {
 		t.Fatalf("empty incoming note dropped the stored note, got %q", got)
 	}
 }
