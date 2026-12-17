@@ -1233,6 +1233,100 @@ func TestUpstreamSocks5BNDShapes(t *testing.T) {
 	}
 }
 
+// TestUpstreamSocks5AuthWrongVersionIsFraming: an auth reply carrying the
+// wrong version is a framing failure, not the upstream's decision. Only a
+// well-formed refusal (version 0x01, non-zero status) classifies as
+// upstream_refused.
+func TestUpstreamSocks5AuthWrongVersionIsFraming(t *testing.T) {
+	ln, addr := mustListener(t)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		h := make([]byte, 3)
+		if _, err := io.ReadFull(br, h); err != nil {
+			return
+		}
+		if _, err := c.Write([]byte{0x05, 0x02}); err != nil {
+			return
+		}
+		a := make([]byte, 2)
+		if _, err := io.ReadFull(br, a); err != nil {
+			return
+		}
+		if _, err := io.ReadFull(br, make([]byte, int(a[1]))); err != nil {
+			return
+		}
+		pb := make([]byte, 1)
+		if _, err := io.ReadFull(br, pb); err != nil {
+			return
+		}
+		if _, err := io.ReadFull(br, make([]byte, int(pb[0]))); err != nil {
+			return
+		}
+		// Version 0x05, status 0x00: framing failure, not an auth refusal.
+		_, _ = c.Write([]byte{0x05, 0x00})
+	}()
+	lg, path := newTempLogger(t)
+	p := newPolicyWithUpstream(t, "socks5://u:***@"+addr, lg)
+	_, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
+	if err == nil {
+		t.Fatal("a wrong-version auth reply must fail the dial")
+	}
+	// Classification is observable in the audit: a refusal writes an
+	// upstream_refused line; a framing failure must not write one.
+	for _, line := range readAuditLines(t, *path) {
+		if line["decision"] == EgressDecisionUpstreamRefused {
+			t.Fatalf("wrong-version auth reply classified as a refusal: %v", line)
+		}
+	}
+}
+
+// TestUpstreamSocks5TruncatedRefusalIsFraming: a CONNECT reply that ends
+// after its four-byte prefix never completed the RFC 1928 framing. It is
+// a transport failure, not a well-formed refusal; the bound address is
+// consumed before REP is classified.
+func TestUpstreamSocks5TruncatedRefusalIsFraming(t *testing.T) {
+	ln, addr := mustListener(t)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		h := make([]byte, 3)
+		if _, err := io.ReadFull(br, h); err != nil {
+			return
+		}
+		if _, err := c.Write([]byte{0x05, 0x00}); err != nil {
+			return
+		}
+		r := make([]byte, 10)
+		if _, err := io.ReadFull(br, r); err != nil {
+			return
+		}
+		// REP=0x02 with the connection closed right after the prefix:
+		// no bound address, no complete reply.
+		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01})
+	}()
+	p := newPolicyWithUpstream(t, "socks5://"+addr, nil)
+	_, _, err := p.DialPinned(context.Background(), "api.example", 8080, "http")
+	if err == nil {
+		t.Fatal("a truncated reply must fail the dial")
+	}
+	var ref *UpstreamRefused
+	if errors.As(err, &ref) {
+		t.Fatalf("truncated reply classified as a refusal: %v", err)
+	}
+	if !strings.Contains(err.Error(), "bound address") {
+		t.Fatalf("want the framing failure, got %v", err)
+	}
+}
+
 // --- tunnel conn semantics ----------------------------------------------------
 
 // plainConn strips the CloseWrite capability from a conn (net.Pipe gained its

@@ -483,9 +483,19 @@ func dialUpstreamSOCKS5(ctx context.Context, c net.Conn, u *url.URL, host string
 			closeErr(c)
 			return nil, fmt.Errorf("socks5 auth response: %w", err)
 		}
-		if st[0] != 0x01 || st[1] != 0x00 {
+		if st[0] != 0x01 {
+			// The reply's version byte is framing, not a decision: a
+			// wrong-version reply is a transport failure, like the
+			// greeting check above and the mid-auth read failure.
 			closeErr(c)
-			return nil, &UpstreamRefused{Summary: fmt.Sprintf("socks5 auth refused (ver=0x%02x status=0x%02x)", st[0], st[1])}
+			return nil, fmt.Errorf("socks5 auth: bad response version 0x%02x", st[0])
+		}
+		if st[1] != 0x00 {
+			// Well-formed refusal (version verified above): the
+			// upstream's decision. The fixed status byte enters the
+			// summary, never peer text.
+			closeErr(c)
+			return nil, &UpstreamRefused{Summary: fmt.Sprintf("socks5 auth refused (status=0x%02x)", st[1])}
 		}
 	}
 	// CONNECT request: domain form for names, IP form for literals.
@@ -518,10 +528,10 @@ func dialUpstreamSOCKS5(ctx context.Context, c net.Conn, u *url.URL, host string
 		closeErr(c)
 		return nil, fmt.Errorf("socks5 connect: bad response header %v", hdr)
 	}
-	if hdr[1] != 0x00 {
-		closeErr(c)
-		return nil, &UpstreamRefused{Summary: fmt.Sprintf("socks5 upstream refused CONNECT (REP=0x%02x)", hdr[1])}
-	}
+	// Consume the complete reply (the bound address per ATYP, which
+	// RFC 1928 carries even on failure) BEFORE classifying REP: a reply
+	// truncated after its four-byte prefix never completed the framing,
+	// so it is a transport failure, never an upstream decision.
 	switch hdr[3] {
 	case 0x01:
 		if _, err := io.ReadFull(br, make([]byte, 4+2)); err != nil {
@@ -546,6 +556,10 @@ func dialUpstreamSOCKS5(ctx context.Context, c net.Conn, u *url.URL, host string
 	default:
 		closeErr(c)
 		return nil, fmt.Errorf("socks5 connect: unknown ATYP 0x%02x", hdr[3])
+	}
+	if hdr[1] != 0x00 {
+		closeErr(c)
+		return nil, &UpstreamRefused{Summary: fmt.Sprintf("socks5 upstream refused CONNECT (REP=0x%02x)", hdr[1])}
 	}
 	_ = c.SetDeadline(time.Time{})
 	return &upstreamBufferedConn{Conn: c, r: br}, nil
