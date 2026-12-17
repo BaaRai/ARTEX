@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -11,6 +12,58 @@ import (
 	"sync"
 	"testing"
 )
+
+func TestMCPCaptureDoesNotReplaceRecoveredWorker(t *testing.T) {
+	f := &captureMCPDocker{stream: mcpFrame(t, MCPResponse{Tools: []MCPTool{}})}
+	extraHosts := []string{"host.docker.internal:host-gateway"}
+	ws, au := t.TempDir(), t.TempDir()
+	b := NewDockerBackend(DockerConfig{
+		WorkspaceRoot: ws, HostWorkspaceRoot: ws, AuditRoot: au, HostAuditRoot: au,
+		CaptureUpstream: "artex:8788", TaskExtraHosts: extraHosts,
+	})
+	b.http.Transport = mcpTestTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if r.Method == http.MethodGet && r.URL.Path == "/containers/old-worker/json" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"HostConfig": map[string]any{"ExtraHosts": extraHosts},
+			})
+		} else {
+			f.ServeHTTP(w, r)
+		}
+		return w.Result(), nil
+	})
+	b.cfg.MCPProfiles = map[string]MCPProfile{
+		"fixture": {Image: "test:local", Command: "/usr/bin/fixture", MemoryMiB: 512},
+	}
+	tc := seedTask(b, "t1", "old-worker", "", "artex-task-t1")
+	tc.workerRecovered = true
+	tc.workerModeKnown = true
+	tc.workerLandlock = b.LandlockMode()
+	tc.workerCapture = false
+	tc.workerExtraHosts = extraHostsFingerprint(extraHosts)
+	ca, _ := testCert(t, true)
+	req := MCPRequest{Server: "fixture", Method: "list", TimeoutMS: 5000}
+	req.SetCaptureState(&ExecCapture{CACertPEM: ca, Token: "capture-token"})
+
+	if _, err := b.MCP(context.Background(), "t1", req); err != nil {
+		t.Fatal(err)
+	}
+	proxies, workers, removed := f.snapshot()
+	if slices.Contains(removed, "old-worker") || tc.workerID != "old-worker" || tc.workerRecovered || len(workers) != 0 {
+		t.Fatalf("capture MCP changed recovered worker: removed=%v workerID=%q recovered=%v workers=%+v", removed, tc.workerID, tc.workerRecovered, workers)
+	}
+	if len(proxies) != 1 || !slices.Contains(proxies[0], EnvCaptureUpstream+"=artex:8788") {
+		t.Fatalf("MCP proxy env = %v, want the capture chain", proxies)
+	}
+
+	if _, err := b.ensureTaskCapture(context.Background(), "t1", nil, nil, nil, &captureRequest{on: true, token: "capture-token"}); err != nil {
+		t.Fatal(err)
+	}
+	_, workers, removed = f.snapshot()
+	if !slices.Contains(removed, "old-worker") || len(workers) != 1 || workers[0].Labels[labelCaptureCA] != "1" {
+		t.Fatalf("capture Exec setup: removed=%v workers=%+v, want the old worker replaced with a capture worker", removed, workers)
+	}
+}
 
 type captureMCPDocker struct {
 	captureDocker
