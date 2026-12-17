@@ -62,6 +62,10 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 		{"install", "pip install file:///tmp/sdk"},
 		{"install", `pip install .\sdk`},
 		{"install", `pip install C:\sdk`},
+		{"install", "pip install '.'"},
+		{"install", "pip install '/tmp/sdk'"},
+		{"install", "pip install '~'"},
+		{"install", "pip install -e /tmp/sdk"},
 		{"helper", "credential_process = /workspace/helper"},
 		{"helper", "ssh -oProxyCommand=nc h"},
 		{"helper", "ssh -o ProxyCommand=nc h"},
@@ -88,6 +92,9 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 		{"install", "pip install foo.bar"},
 		{"install", "pip install pkg==1.2.3"},
 		{"install", "pip install --prefix=/opt requests"},
+		{"install", "pip install --prefix /opt requests"},
+		{"install", "pip install requests > /dev/null"},
+		{"install", `pip install requests && echo "done."`},
 		{"install", "pip install -I requests"},
 		{"install", "npm install lodash"},
 		{"helper", "kubectl exec pod -- id"},
@@ -135,17 +142,123 @@ func TestPackageInstallTildeIsNotCompatibleRelease(t *testing.T) {
 	if oldArtifactPackageInstallPattern == artifactPackageInstallPattern {
 		t.Fatal("v8 has nothing to rewrite")
 	}
-	v9 := regexp.MustCompile(v9ArtifactPackageInstallPattern)
-	for _, command := range []string{"pip install .#egg=pkg", "pip install /sdk", "pip install /sdk#egg=pkg"} {
-		got := bash(command)
-		if v9.MatchString(got) {
-			t.Fatalf("v9 pattern already matched %q", command)
-		}
-		if !cur.MatchString(got) {
+	v7 := artifactLoaderPattern(
+		`(?:` +
+			`(?:\\[nrt]|\b)pip3?\s+install\b.{0,240}?(?:\./|\.\.\\|git\+|~/?|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` +
+			`(?:\\[nrt]|\b)npm\s+ci\b|(?:\\[nrt]|\b)npm\s+install\b.{0,120}?(?-i:--registry\b)` +
+			`)`,
+	)
+	if oldArtifactPackageInstallPattern != v7 {
+		t.Fatal("the rewrite source is not the v7 install pattern")
+	}
+	for _, command := range []string{
+		"pip install .#egg=pkg",
+		"pip install /sdk",
+		"pip install /sdk#egg=pkg",
+		"pip install '.'",
+		"pip install '/tmp/sdk'",
+		"pip install '~'",
+	} {
+		if !cur.MatchString(bash(command)) {
 			t.Fatalf("current pattern missed %q", command)
 		}
 	}
-	if v9.MatchString(bash("pip install --prefix=/opt requests")) || cur.MatchString(bash("pip install --prefix=/opt requests")) {
-		t.Fatal("install prefix is not a local package path")
+	for _, command := range []string{
+		"pip install --prefix=/opt requests",
+		"pip install --prefix /opt requests",
+		"pip install requests > /dev/null",
+		`pip install requests && echo "done."`,
+	} {
+		if cur.MatchString(bash(command)) {
+			t.Fatalf("current pattern false positive %q", command)
+		}
+	}
+}
+
+// The v8 seed rewrites a row that still has the v7 install text, leaves an
+// edited row alone, keeps a disabled row disabled, runs once, and does not
+// recreate a deleted row.
+func TestSeedDefaultInterceptRulesV8RewritesInstallPattern(t *testing.T) {
+	d := openTargetDB(t)
+	const name = "[built-in] Install from a target path or index"
+	const key = "intercept_default_rules_v8"
+	var savedPattern string
+	var savedEnabled bool
+	if err := d.QueryRow(`SELECT pattern, enabled FROM intercept_rules WHERE name=$1`, name).Scan(&savedPattern, &savedEnabled); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1, enabled=$2 WHERE name=$3`, savedPattern, savedEnabled, name)
+		_, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, key)
+		_ = d.seedDefaultInterceptRulesV8()
+	})
+	set := func(pattern string, enabled bool) {
+		t.Helper()
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1, enabled=$2 WHERE name=$3`, pattern, enabled, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clearFlag := func() {
+		t.Helper()
+		if _, err := d.Exec(`DELETE FROM settings WHERE key=$1`, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() (string, bool) {
+		t.Helper()
+		var pattern string
+		var enabled bool
+		if err := d.QueryRow(`SELECT pattern, enabled FROM intercept_rules WHERE name=$1`, name).Scan(&pattern, &enabled); err != nil {
+			t.Fatal(err)
+		}
+		return pattern, enabled
+	}
+
+	set(oldArtifactPackageInstallPattern, true)
+	clearFlag()
+	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+		t.Fatal(err)
+	}
+	if pattern, enabled := read(); pattern != artifactPackageInstallPattern || !enabled {
+		t.Fatalf("v7 text was not rewritten: enabled=%v pattern=%q", enabled, pattern)
+	}
+
+	set(oldArtifactPackageInstallPattern, true)
+	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+		t.Fatal(err)
+	}
+	if pattern, _ := read(); pattern != oldArtifactPackageInstallPattern {
+		t.Fatalf("a second run rewrote the row: %q", pattern)
+	}
+
+	const edited = `(?i)operator-edit`
+	set(edited, false)
+	clearFlag()
+	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+		t.Fatal(err)
+	}
+	if pattern, enabled := read(); pattern != edited || enabled {
+		t.Fatalf("an edited disabled row changed: enabled=%v pattern=%q", enabled, pattern)
+	}
+
+	if _, err := d.Exec(`DELETE FROM intercept_rules WHERE name=$1`, name); err != nil {
+		t.Fatal(err)
+	}
+	clearFlag()
+	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM intercept_rules WHERE name=$1`, name).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("v8 recreated a deleted rule: %d rows", n)
+	}
+	if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+VALUES ($1, $2, 70, 'tool_input', 'regex', $3, 'ask', 'restored', true, 1800, 'deny')`,
+		name, savedEnabled, savedPattern); err != nil {
+		t.Fatal(err)
 	}
 }
