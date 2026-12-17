@@ -9,6 +9,8 @@ import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 export const DEFAULT_BOTTOM_THRESHOLD = 60;
+// A requested scroll should reach the end. Allow for fractional scrollTop against rounded heights.
+const SCROLL_END_TOLERANCE = 1;
 
 export interface ScrollMetrics {
   scrollTop: number;
@@ -52,7 +54,7 @@ export function stepStickyScrollOnScroll(
         showButton: !atBottom,
       };
     }
-    if (atBottom) {
+    if (isViewportAtBottom(metrics, SCROLL_END_TOLERANCE)) {
       return {
         next: { atBottom: true, scrollingToBottom: false, lastScrollTop: metrics.scrollTop },
         showButton: false,
@@ -157,7 +159,7 @@ export function useStickyBottomScroll({
       timerRef.current = null;
       const current = getViewport();
       if (!current) return;
-      if (trackerRef.current.scrollingToBottom && !isViewportAtBottom(current, threshold)) {
+      if (trackerRef.current.scrollingToBottom && !isViewportAtBottom(current, SCROLL_END_TOLERANCE)) {
         scrollViewportToBottom(current, "instant");
       }
       const atBottom = isViewportAtBottom(current, threshold);

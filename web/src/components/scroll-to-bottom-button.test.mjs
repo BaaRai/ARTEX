@@ -36,7 +36,11 @@ test("stepStickyScrollOnScroll keeps button hidden during downward smooth scroll
   assert.equal(mid.next.scrollingToBottom, true);
   assert.equal(mid.next.atBottom, true);
 
-  const arrived = stepStickyScrollOnScroll(mid.next, { scrollTop: 780, clientHeight: 400, scrollHeight: 1200 });
+  const near = stepStickyScrollOnScroll(mid.next, { scrollTop: 780, clientHeight: 400, scrollHeight: 1200 });
+  assert.equal(near.showButton, false);
+  assert.equal(near.next.scrollingToBottom, true);
+
+  const arrived = stepStickyScrollOnScroll(near.next, { scrollTop: 799.5, clientHeight: 400, scrollHeight: 1200 });
   assert.equal(arrived.showButton, false);
   assert.equal(arrived.next.scrollingToBottom, false);
   assert.equal(arrived.next.atBottom, true);
@@ -64,6 +68,31 @@ test("scrollViewportToBottom uses smooth scrollTo when available and falls back 
   const fallback = { scrollTop: 0, scrollHeight: 900 };
   scrollViewportToBottom(fallback, "smooth");
   assert.equal(fallback.scrollTop, 900);
+});
+
+test("scrollToBottom catches up when content grows within the button threshold during a smooth scroll", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const viewport = {
+    scrollTop: 0,
+    clientHeight: 300,
+    scrollHeight: 900,
+    scrollTo({ top }) {
+      this.scrollTop = top - this.clientHeight;
+    },
+  };
+  let scroll;
+  function Harness() {
+    scroll = useStickyBottomScroll({ getViewport: () => viewport });
+    return null;
+  }
+  renderToStaticMarkup(createElement(Harness));
+
+  scroll.scrollToBottom();
+  viewport.scrollHeight += 40;
+  scroll.syncBottom();
+  assert.equal(viewport.scrollTop, 600);
+  t.mock.timers.runAll();
+  assert.equal(viewport.scrollTop, 640);
 });
 
 test("scrollToBottom respects the motion preference on each click and resumes sticky scrolling immediately", (t) => {
