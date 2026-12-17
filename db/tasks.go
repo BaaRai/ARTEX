@@ -44,10 +44,10 @@ type Task struct {
 	CompletedAt   *time.Time `json:"completed_at,omitempty"` // when it entered a terminal state (done/failed/timeout); nil for non-terminal
 	// Task-level timeout (see the task-level timeout and wrap-up design doc).
 	TimeoutSeconds int        `json:"timeout_seconds"`        // 0=no time limit
-	BudgetTokens   int64      `json:"budget_tokens"`          // per-task run budget; 0=unlimited
-	BudgetTurns    int64      `json:"budget_turns"`
 	FirstRunAt     *time.Time `json:"first_run_at,omitempty"` // when it first actually started running (not created_at); nil=not yet run
 	DeadlineAt     *time.Time `json:"deadline_at,omitempty"`  // = first_run_at + timeout_seconds, shifted forward by paused intervals on resume; nil=unlimited or not yet run
+	BudgetTokens   int64      `json:"budget_tokens"`
+	BudgetTurns    int64      `json:"budget_turns"`
 	// planner heartbeat trigger interval (seconds): when this much time has passed since the
 	// last plan round ended / the task started, with no trigger in between → trigger a round.
 	// Floor = default = 300 (5min); anything lower is raised to 300 (normalized in CreateTask). See docs/planner-trigger-impl-plan.md
@@ -175,7 +175,7 @@ type TaskCreateOptions struct {
 	CompanyIDs           []int64
 	LLMProfileIDs        []int64
 	TimeoutSeconds       int
-	BudgetTokens         int64 // per-task run budget; 0=unlimited (overrides ARTEX_TASK_BUDGET_* env)
+	BudgetTokens         int64
 	BudgetTurns          int64
 	PlanHeartbeatSeconds int
 	// PlanQuietMode is the per-task quiet-mode switch; nil = default on (#86).
