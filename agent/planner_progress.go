@@ -236,11 +236,11 @@ func (p *Planner) checkPlanningProgress(ctx context.Context, ts *db.ExplorationS
 		return ts.SavePlanningProgress(ctx, after, "active", "Verified runnable/running work or worker completion", nil)
 	}
 	if w := tools.planningOutcome.get(); w != nil {
-		next, err := ts.ValidatePlanningWait(ctx, w.IDs, w.Reason, time.Now())
-		if err == nil {
-			return ts.SavePlanningProgress(ctx, after, "waiting", w.Reason, &next)
+		if err := ts.RecordPlanningWait(ctx, after, w.IDs, w.Reason, time.Now()); err == nil {
+			return nil
+		} else {
+			toolErrors = append(toolErrors, "waiting declaration became invalid: "+err.Error())
 		}
-		toolErrors = append(toolErrors, "waiting declaration became invalid: "+err.Error())
 	}
 	detail := fmt.Sprintf("open_goals=%d ready=%d running=%d; terminal=%s. No valid wait was registered. Use add_intent for a useful non-duplicate authorized step, or report_planning_wait with existing prerequisite IDs. Do not mark unmet goals complete.", after.OpenGoals, after.Ready, after.Running, terminal)
 	if uncovered > 0 {

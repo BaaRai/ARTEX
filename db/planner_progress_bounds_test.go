@@ -73,6 +73,97 @@ func TestPlanningRetryDelaySchedule(t *testing.T) {
 	}
 }
 
+// The static-wait backoff schedule itself; no PostgreSQL needed.
+func TestPlanningWaitDelaySchedule(t *testing.T) {
+	for count, want := range map[int]time.Duration{1: 10 * time.Minute, 2: 30 * time.Minute, 3: 60 * time.Minute} {
+		if got, ok := PlanningWaitDelay(count); !ok || got != want {
+			t.Errorf("count=%d: delay=%v ok=%v, want %v", count, got, ok, want)
+		}
+	}
+	for _, count := range []int{0, MaxPlanningFailures + 1, MaxPlanningFailures + 2} {
+		if got, ok := PlanningWaitDelay(count); ok {
+			t.Errorf("count=%d: delay=%v, want no further static wait", count, got)
+		}
+	}
+}
+
+// Repeated static-blocker waits (e.g. a paused or blocked intent with no future
+// not_before scheduled work) on unchanged input back off (10m, 30m, 60m) and
+// then move to needs_attention instead of spinning every 10 minutes forever.
+// A scheduled future intent (open with not_before > now) keeps waiting without
+// tripping the static-wait breaker.
+func TestPlanningStaticWaitBackoffThenNeedsAttention(t *testing.T) {
+	_, s, _ := planningFixture(t)
+	ctx := context.Background()
+	pausedID, err := s.AddIntent(map[string]any{"summary": "paused operator prerequisite"}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetIntentState(pausedID, "paused"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.PlanningSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowedAt := func(at time.Time) bool {
+		t.Helper()
+		ok, err := s.PlanningAllowed(ctx, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	for i, wait := range []time.Duration{10 * time.Minute, 30 * time.Minute, 60 * time.Minute} {
+		if err := s.RecordPlanningWait(ctx, snap, []int64{pausedID}, "waiting on paused intent", now); err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.PlanningProgress(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.State != "waiting" || p.Failures != i+1 || p.NextCheck == nil || !p.NextCheck.Equal(now.Add(wait)) {
+			t.Fatalf("static wait %d: %+v, want waiting with next_check=%v (+%v)", i+1, p, now.Add(wait), wait)
+		}
+		if allowedAt(now.Add(wait - time.Second)) {
+			t.Fatalf("static wait %d: planning allowed before %v wait ended", i+1, wait)
+		}
+		if !allowedAt(now.Add(wait)) {
+			t.Fatalf("static wait %d: planning still held at next_check", i+1)
+		}
+		now = now.Add(wait)
+	}
+	if err := s.RecordPlanningWait(ctx, snap, []int64{pausedID}, "waiting on paused intent", now); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.PlanningProgress(ctx); err != nil || p.State != "needs_attention" || p.Failures != MaxPlanningFailures+1 || p.NextCheck != nil {
+		t.Fatalf("after static wait budget spent: %+v %v, want needs_attention without next_check", p, err)
+	}
+	if planningAllowedLater(t, s) {
+		t.Fatal("statically blocked task kept consuming planner rounds")
+	}
+
+	// New operator input reopens planning; a future scheduled intent stays in waiting.
+	futureID, err := s.AddIntent(map[string]any{"summary": "scheduled retry", "not_before": now.Add(2 * time.Hour).Format(time.RFC3339)}, 0, nil, "human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap2, err := s.PlanningSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range MaxPlanningFailures + 2 {
+		if err := s.RecordPlanningWait(ctx, snap2, []int64{futureID}, "waiting for scheduled retry", now); err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.PlanningProgress(ctx)
+		if err != nil || p.State != "waiting" || p.NextCheck == nil {
+			t.Fatalf("scheduled wait unexpectedly tripped: %+v %v", p, err)
+		}
+	}
+}
+
 // A retrying save (provider, storage or timeout error) counts like an empty
 // round and never resets the counter. Each failure on unchanged input waits
 // longer, 30 s, 5 min, then 30 min, and the failure after the 30 min wait
