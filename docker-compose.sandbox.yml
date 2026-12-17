@@ -86,6 +86,12 @@ services:
       # targets directly).
       ARTEX_CAPTURE_UPSTREAM: ${ARTEX_CAPTURE_UPSTREAM-artex:8788}
       ARTEX_CAPTURE_NET: ${ARTEX_CAPTURE_NET:-capture-net}
+      # Optional SOCKS5 upstream (socks5:// or socks5h://host:port) every task
+      # egress proxy sends allowed targets through instead of dialling them
+      # directly, for example a Tor client on the Docker host (reachable through the
+      # egress-net bridge gateway). Scope, DNS pinning, deny rules and audit
+      # still apply; an unreachable upstream fails closed. See docs/SANDBOX.md.
+      ARTEX_EGRESS_UPSTREAM: ${ARTEX_EGRESS_UPSTREAM:-}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
       interval: 5s
