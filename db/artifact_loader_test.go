@@ -175,13 +175,13 @@ func TestPackageInstallTildeIsNotCompatibleRelease(t *testing.T) {
 	}
 }
 
-// The v8 seed rewrites a row that still has the v7 install text, leaves an
+// The v9 seed rewrites a row that still has the v7 install text, leaves an
 // edited row alone, keeps a disabled row disabled, runs once, and does not
 // recreate a deleted row.
-func TestSeedDefaultInterceptRulesV8RewritesInstallPattern(t *testing.T) {
+func TestSeedDefaultInterceptRulesV9RewritesInstallPattern(t *testing.T) {
 	d := openTargetDB(t)
 	const name = "[built-in] Install from a target path or index"
-	const key = "intercept_default_rules_v8"
+	const key = "intercept_default_rules_v9"
 	var savedPattern string
 	var savedEnabled bool
 	if err := d.QueryRow(`SELECT pattern, enabled FROM intercept_rules WHERE name=$1`, name).Scan(&savedPattern, &savedEnabled); err != nil {
@@ -190,7 +190,7 @@ func TestSeedDefaultInterceptRulesV8RewritesInstallPattern(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1, enabled=$2 WHERE name=$3`, savedPattern, savedEnabled, name)
 		_, _ = d.Exec(`DELETE FROM settings WHERE key=$1`, key)
-		_ = d.seedDefaultInterceptRulesV8()
+		_ = d.seedDefaultInterceptRulesV9()
 	})
 	set := func(pattern string, enabled bool) {
 		t.Helper()
@@ -216,7 +216,7 @@ func TestSeedDefaultInterceptRulesV8RewritesInstallPattern(t *testing.T) {
 
 	set(oldArtifactPackageInstallPattern, true)
 	clearFlag()
-	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+	if err := d.seedDefaultInterceptRulesV9(); err != nil {
 		t.Fatal(err)
 	}
 	if pattern, enabled := read(); pattern != artifactPackageInstallPattern || !enabled {
@@ -224,7 +224,7 @@ func TestSeedDefaultInterceptRulesV8RewritesInstallPattern(t *testing.T) {
 	}
 
 	set(oldArtifactPackageInstallPattern, true)
-	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+	if err := d.seedDefaultInterceptRulesV9(); err != nil {
 		t.Fatal(err)
 	}
 	if pattern, _ := read(); pattern != oldArtifactPackageInstallPattern {
@@ -234,7 +234,7 @@ func TestSeedDefaultInterceptRulesV8RewritesInstallPattern(t *testing.T) {
 	const edited = `(?i)operator-edit`
 	set(edited, false)
 	clearFlag()
-	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+	if err := d.seedDefaultInterceptRulesV9(); err != nil {
 		t.Fatal(err)
 	}
 	if pattern, enabled := read(); pattern != edited || enabled {
@@ -245,7 +245,7 @@ func TestSeedDefaultInterceptRulesV8RewritesInstallPattern(t *testing.T) {
 		t.Fatal(err)
 	}
 	clearFlag()
-	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+	if err := d.seedDefaultInterceptRulesV9(); err != nil {
 		t.Fatal(err)
 	}
 	var n int
