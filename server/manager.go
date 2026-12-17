@@ -862,8 +862,9 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 		on = false
 	}
 	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, KeenableKey: keenableKey, Proxy: proxy}
-	o.SearXNGBaseURL, o.SearXNGFormat, o.SearXNGCategories = m.searxngURL, m.searxngFormat, m.searxngCategories
-	o.SearXNGLanguage, o.SearXNGTimeRange, o.SearXNGSafeSearch, o.SearXNGEngines = m.searxngLanguage, m.searxngTimeRange, m.searxngSafeSearch, m.searxngEngines
+	su, sf, sc, sl, st, ss, se := m.SearXNG()
+	o.SearXNGBaseURL, o.SearXNGFormat, o.SearXNGCategories = su, sf, sc
+	o.SearXNGLanguage, o.SearXNGTimeRange, o.SearXNGSafeSearch, o.SearXNGEngines = sl, st, ss, se
 	if backend == deepSeekWebSearchBackend {
 		o.DeepSeekBaseURL, o.DeepSeekAPIKey, o.DeepSeekModel = m.deepSeekSearchCreds()
 	}
@@ -889,6 +890,13 @@ func (m *Manager) deepSeekSearchCreds() (baseURL, apiKey, model string) {
 // keenableKey and proxy are each left untouched when nil (so toggling the switch
 // doesn't wipe a saved key/proxy; pass a pointer to "" to clear). Callers must
 // rebuild agents (applyLLM) afterwards so the settings take effect.
+// SearXNG returns the seven SearXNG query params as a consistent snapshot.
+func (m *Manager) SearXNG() (url, format, categories, language, timeRange, safeSearch, engines string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.searxngURL, m.searxngFormat, m.searxngCategories, m.searxngLanguage, m.searxngTimeRange, m.searxngSafeSearch, m.searxngEngines
+}
+
 // SetSearXNG persists the optional SearXNG query params. Nil leaves a value untouched.
 func (m *Manager) SetSearXNG(url, format, categories, language, timeRange, safeSearch, engines *string) error {
 	vals := []struct {
