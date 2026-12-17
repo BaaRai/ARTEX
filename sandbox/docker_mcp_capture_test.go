@@ -120,4 +120,21 @@ func TestMCPRouteCaptureStartsChainedProxyAndStripsBridgeState(t *testing.T) {
 		!hasEnv(proxies[len(proxies)-1], EnvCaptureToken) {
 		t.Fatalf("MCP proxy env = %v, want the unchanged capture chain", proxies)
 	}
+
+	body, _ = json.Marshal(map[string]any{
+		"server": "fixture", "method": "list", "timeout_ms": 5000,
+		"scope_domains": []string{"example.com"},
+		"capture":       nil,
+	})
+	r = httptest.NewRequest(http.MethodPost, "/v1/tasks/t1/mcp", strings.NewReader(string(body)))
+	r.Header.Set("Authorization", "Bearer token")
+	w = httptest.NewRecorder()
+	rs.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("capture-off MCP request: HTTP %d %s", w.Code, w.Body.String())
+	}
+	proxies, _, _ = f.snapshot()
+	if len(proxies) != 2 || hasEnv(proxies[1], EnvCaptureUpstream) || hasEnv(proxies[1], EnvCaptureToken) {
+		t.Fatalf("capture off: proxy env = %v, want a new unchained proxy", proxies)
+	}
 }

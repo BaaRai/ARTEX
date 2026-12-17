@@ -33,14 +33,14 @@ type SandboxExecutor struct {
 	Runner        SandboxRunner
 	OnUnavailable func(taskID string, err error)
 	// CaptureCACert returns the recording proxy's CA certificate path while
-	// traffic capture is on, "" while it is off (Manager.ProxyCACert). Each
-	// sandbox request then carries the CA, so the runner can record the task's
-	// proxied traffic and the worker can trust the re-signed certificates.
+	// traffic capture is on, "" while it is off (Manager.ProxyCACert). Capture
+	// state is explicitly off only when CaptureToken also returns ""; if just
+	// one callback returns "", the state is unavailable.
 	CaptureCACert func() string
 	// CaptureToken returns the recording proxy's capture token
-	// (Manager.ProxyCaptureToken). Each sandbox request with a capture state
-	// carries it to the task's egress proxy, the only client the recording
-	// proxy opens the capture chain for.
+	// (Manager.ProxyCaptureToken), or "" while capture is off. Each sandbox
+	// request with capture on carries it to the task's egress proxy, the only
+	// client the recording proxy opens the capture chain for.
 	CaptureToken func() string
 }
 
@@ -208,22 +208,31 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	return resp, err
 }
 
-// SandboxCapture is the capture state of a sandbox request: nil while capture
-// is off. A CA that cannot be read, or a missing capture token, sends no
-// capture state, so the request keeps the task's current state instead of failing.
-func SandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
+// SandboxCaptureState returns capture on when both the CA path and token are
+// present and the CA is readable, explicit capture off when both are empty,
+// and unavailable when exactly one is empty or the CA cannot be used.
+func SandboxCaptureState(ex *SandboxExecutor) (*sandbox.ExecCapture, bool) {
 	if ex == nil || ex.CaptureCACert == nil || ex.CaptureToken == nil {
-		return nil
+		return nil, false
 	}
 	path, token := ex.CaptureCACert(), ex.CaptureToken()
+	if path == "" && token == "" {
+		return nil, true
+	}
 	if path == "" || token == "" {
-		return nil
+		return nil, false
 	}
 	pem, err := os.ReadFile(path)
 	if err != nil || len(pem) == 0 || len(pem) > sandbox.MaxCaptureCAPEMBytes {
-		return nil
+		return nil, false
 	}
-	return &sandbox.ExecCapture{CACertPEM: string(pem), Token: token}
+	return &sandbox.ExecCapture{CACertPEM: string(pem), Token: token}, true
+}
+
+// SandboxCapture is the capture state of an exec request.
+func SandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
+	capture, _ := SandboxCaptureState(ex)
+	return capture
 }
 
 // sandboxBashTool wraps the SDK Bash tool so all Bash invocations route through

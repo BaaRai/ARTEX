@@ -48,8 +48,11 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 			return out, fmt.Errorf("write capture CA: %w", err)
 		}
 	}
-	if req.Capture != nil {
-		state = &captureRequest{on: true, token: req.Capture.Token}
+	if req.captureSet || req.Capture != nil {
+		state = &captureRequest{on: req.Capture != nil}
+		if req.Capture != nil {
+			state.token = req.Capture.Token
+		}
 	}
 	// The request's block rules are part of the proxy policy, as for Exec: a
 	// call without them would replace the task's proxy by one with no rule.
@@ -59,6 +62,7 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	// The proxy owns the rules and capture state.
 	req.DenyRules = nil
 	req.Capture = nil
+	req.captureSet = false
 	tc.cleanupMu.Lock()
 	if tc.mcps == nil {
 		tc.mcps = make(map[string]*mcpContainer)

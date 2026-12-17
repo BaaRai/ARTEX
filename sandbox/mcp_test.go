@@ -77,6 +77,22 @@ func TestMCPRouteRejectsInvalidCaptureState(t *testing.T) {
 	}
 }
 
+func TestMCPRoutePreservesExplicitCaptureOff(t *testing.T) {
+	b := newFakeBackend()
+	rs, _ := NewRunnerServer("token", "test", b)
+	r := httptest.NewRequest(http.MethodPost, "/v1/tasks/task/mcp", strings.NewReader(`{"server":"rea","method":"list","timeout_ms":1000,"capture":null}`))
+	r.Header.Set("Authorization", "Bearer token")
+	w := httptest.NewRecorder()
+	rs.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("capture off: HTTP %d %s", w.Code, w.Body.String())
+	}
+	raw, _ := json.Marshal(b.lastMCPReq)
+	if !strings.Contains(string(raw), `"capture":null`) {
+		t.Fatalf("request = %s, want explicit capture off", raw)
+	}
+}
+
 func mcpFrame(t *testing.T, v any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(v)
