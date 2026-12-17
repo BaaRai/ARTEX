@@ -440,7 +440,7 @@ func TestWorkerIntentAutoScopeSeedsOnlyDeclaredScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeIntentAutoScope(as, task.ID, assets, true)
+	writeIntentAutoScope(as, task.ID, 0, assets, true)
 	rep, err := as.CoverageFrontierSummary(task.ID, 20)
 	if err != nil {
 		t.Fatal(err)

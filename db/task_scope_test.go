@@ -202,3 +202,54 @@ func TestOperatorApprovalPromotesLegacyHostCIDRRow(t *testing.T) {
 		cleanupErr(t, "task", d.DeleteTask(task.ID))
 	}
 }
+
+// TestAddAutoScopeWithReason: an auto row stores the reason of its first writer,
+// on the plain path and on the Turbo path that inserts the row approved, and
+// AddAutoScope stores none. Needs PostgreSQL (ARTEX_PG_DSN); skipped without it.
+func TestAddAutoScopeWithReason(t *testing.T) {
+	d, err := Open(scratchDSN(t, "auto_scope_reason"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	as := d.Assets()
+
+	on := true
+	plain, err := d.CreateTaskWithOptions("auto scope reason", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turbo, err := d.CreateTaskWithOptions("auto scope reason turbo", "goal", TaskCreateOptions{TargetGate: &on, Turbo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		taskID   int64
+		approved bool
+	}{{plain.ID, false}, {turbo.ID, true}} {
+		if err := as.AddAutoScopeWithReason(tc.taskID, "subdomain", "first.example.test", "", "", "  first writer  "); err != nil {
+			t.Fatal(err)
+		}
+		if err := as.AddAutoScopeWithReason(tc.taskID, "subdomain", "first.example.test", "", "", "second writer"); err != nil {
+			t.Fatal(err)
+		}
+		if err := as.AddAutoScope(tc.taskID, "subdomain", "bare.example.test", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := as.ListTaskScope(tc.taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]TaskScope{}
+		for _, r := range rows {
+			got[r.Domain] = r
+		}
+		if r := got["first.example.test"]; r.Source != "auto" || r.Reason != "first writer" || r.ApprovedByOperator != tc.approved {
+			t.Fatalf("task %d first.example.test = %+v, want source auto, reason %q, approved %v", tc.taskID, r, "first writer", tc.approved)
+		}
+		if r := got["bare.example.test"]; r.Source != "auto" || r.Reason != "" || r.ApprovedByOperator != tc.approved {
+			t.Fatalf("task %d bare.example.test = %+v, want source auto, no reason, approved %v", tc.taskID, r, tc.approved)
+		}
+	}
+}
