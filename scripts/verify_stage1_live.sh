@@ -201,12 +201,12 @@ print("    socks5 wire check: example.com:80 -> reply byte 0x00 (granted)")
 PYEOF
 
 # 5d. explicit IMDS deny on the SOCKS5 wire (non-zero reply / refusal).
-docker exec "$WORKER_C" python3 - "$PEP_TASK_IP" <<'PYEOF' && fail "SOCKS5 wire check: IMDS CONNECT was GRANTED"
+docker exec "$WORKER_C" python3 - "$PEP_TASK_IP" <<'PYEOF' || fail "SOCKS5 wire check: IMDS CONNECT was GRANTED"
 import socket, struct, sys
 s = socket.create_connection((sys.argv[1], 1080), 10)
 s.sendall(b"\x05\x01\x00")
 s.recv(2)
-host = b"169.254.169.254"
+host = "169.254.169.254"
 s.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(host) + struct.pack(">H", 80))
 reply = s.recv(10)
 raise SystemExit(0 if reply[1] != 0x00 else 1)
