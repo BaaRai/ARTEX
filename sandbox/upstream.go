@@ -155,17 +155,38 @@ func upstreamPassword(u *url.URL) string {
 	return ""
 }
 
+// upstreamSecrets returns the credential forms that can surface in an
+// upstream's diagnostics: the raw password and the base64 Basic token the
+// CONNECT request carries. Both are scrubbed from refusal summaries and
+// malformed-status errors before they are bounded.
+func upstreamSecrets(u *url.URL) []string {
+	pw := upstreamPassword(u)
+	var secrets []string
+	if pw != "" {
+		secrets = append(secrets, pw)
+	}
+	if u != nil && u.User != nil {
+		user := u.User.Username()
+		if user != "" || pw != "" {
+			secrets = append(secrets, base64.StdEncoding.EncodeToString([]byte(user+":"+pw)))
+		}
+	}
+	return secrets
+}
+
 // briefUpstream flattens an upstream's status line and error-page body into
-// one bounded single-line summary. The password is replaced BEFORE the byte
-// bound is applied: truncating first can cut a credential mid-string and
-// leave an unscrubbed fragment behind.
-func briefUpstream(status, body, pw string) string {
+// one bounded single-line summary. The credential forms are replaced BEFORE
+// the byte bound is applied: truncating first can cut a credential
+// mid-string and leave an unscrubbed fragment behind.
+func briefUpstream(status, body string, secrets ...string) string {
 	s := strings.TrimSpace(status)
 	if t := strings.TrimSpace(body); t != "" {
 		s += " | " + t
 	}
-	if pw != "" {
-		s = strings.ReplaceAll(s, pw, "***")
+	for _, secret := range secrets {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "***")
+		}
 	}
 	s = strings.Map(func(r rune) rune {
 		switch {
@@ -264,7 +285,9 @@ func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host strin
 	fields := strings.Fields(strings.TrimRight(line, "\r\n"))
 	if len(fields) < 2 || !strings.HasPrefix(fields[0], "HTTP/") {
 		c.Close()
-		return nil, fmt.Errorf("upstream CONNECT: malformed status line %q", strings.TrimSpace(line))
+		// The line can echo what the proxy sent: scrub and bound it like
+		// every other diagnostic, never embed it raw.
+		return nil, fmt.Errorf("upstream CONNECT: malformed status line %q", briefUpstream(line, "", upstreamSecrets(u)...))
 	}
 	code, err := strconv.Atoi(fields[1])
 	if err != nil || code < 200 || code > 299 {
@@ -275,8 +298,16 @@ func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host strin
 		// connection open must not stall the worker's 502 and the
 		// upstream_refused audit for the full handshake deadline.
 		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
-		snip, _ := io.ReadAll(io.LimitReader(hr, 512))
-		refused := &UpstreamRefused{Summary: briefUpstream(strings.TrimSpace(line), string(snip), upstreamPassword(u))}
+		// The window runs past 512 by the full credential lengths: a
+		// credential split by the window boundary would otherwise reach
+		// ReplaceAll as a fragment the full-string scrub cannot match.
+		secrets := upstreamSecrets(u)
+		window := int64(512)
+		for _, s := range secrets {
+			window += int64(len(s))
+		}
+		snip, _ := io.ReadAll(io.LimitReader(hr, window))
+		refused := &UpstreamRefused{Summary: briefUpstream(strings.TrimSpace(line), string(snip), secrets...)}
 		c.Close()
 		return nil, refused
 	}
