@@ -1393,6 +1393,85 @@ func TestUpstreamRefusalSnippetHonorsDialDeadline(t *testing.T) {
 	}
 }
 
+// TestUpstreamHandshakeHonorsCancellation: with no context deadline, a
+// cancelled request must interrupt the handshake instead of waiting out
+// the fallback window; a late tunnel must never reach a cancelled
+// request.
+func TestUpstreamHandshakeHonorsCancellation(t *testing.T) {
+	ln, addr := mustListener(t)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		_, _ = io.Copy(io.Discard, br) // swallow the greeting, never answer
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	p := newPolicyWithUpstream(t, "socks5://"+addr, nil)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	_, _, err := p.DialPinned(ctx, "api.example", 8080, "http")
+	if err == nil {
+		t.Fatal("a cancelled handshake must fail the dial")
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("cancellation took %v: the handshake must not wait out the fallback window", elapsed)
+	}
+}
+
+// TestUpstreamTunnelSurvivesPostHandshakeCancellation: the cancellation
+// hook must be disarmed before the tunnel is handed over; a cancellation
+// after a successful handshake must not touch the relayed connection.
+func TestUpstreamTunnelSurvivesPostHandshakeCancellation(t *testing.T) {
+	ln, addr := mustListener(t)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		h := make([]byte, 3)
+		if _, err := io.ReadFull(br, h); err != nil {
+			return
+		}
+		if _, err := c.Write([]byte{0x05, 0x00}); err != nil {
+			return
+		}
+		r := make([]byte, 10)
+		if _, err := io.ReadFull(br, r); err != nil {
+			return
+		}
+		// Reply: VER REP RSV ATYP=IPv4, BND.ADDR and BND.PORT zeroed.
+		if _, err := c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
+			return
+		}
+		_, _ = io.Copy(c, br) // echo whatever the tunnel carries
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := newPolicyWithUpstream(t, "socks5://"+addr, nil)
+	conn, _, err := p.DialPinned(ctx, "api.example", 8080, "http")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	cancel() // after success: the hook must already be disarmed
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatalf("tunnel write after cancellation: %v", err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("tunnel read after cancellation: %q %v", buf, err)
+	}
+	_ = conn.Close()
+}
+
 // --- tunnel conn semantics ----------------------------------------------------
 
 // plainConn strips the CloseWrite capability from a conn (net.Pipe gained its

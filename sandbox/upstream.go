@@ -277,6 +277,14 @@ func dialUpstream(ctx context.Context, p *EgressPolicy, host string, port int) (
 	if err != nil {
 		return nil, fmt.Errorf("dial upstream %s: %w", UpstreamLabel(u), err)
 	}
+	// Request cancellation must interrupt the handshakes below: they wait
+	// on socket deadlines, and with no context deadline a client
+	// disconnect would otherwise stall them to the fallback window, and
+	// a late tunnel must never reach a cancelled request. The hook is
+	// disarmed before any successful return, so it can never touch the
+	// connection after ownership passes to the relay.
+	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) })
+	defer stop()
 	if u.Scheme == "https" {
 		// ServerName takes the upstream host verbatim: a hostname is
 		// verified and sent as SNI; an IP literal (which Settings can hold)
