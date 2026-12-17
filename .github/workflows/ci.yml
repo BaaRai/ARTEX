@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Supersede older commits of the same PR. Each push and manual run gets its own group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Which areas a pull request, or a push to main, changes. Each job below runs
   # only for its area; a manual run, and any failure of this job, run every job.
@@ -20,6 +25,7 @@ jobs:
       python: ${{ steps.filter.outputs.python }}
       shell: ${{ steps.filter.outputs.shell }}
       helm: ${{ steps.filter.outputs.helm }}
+      jepa: ${{ steps.filter.outputs.jepa }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'push'
@@ -56,6 +62,12 @@ jobs:
               - 'go.mod'
               - 'go.sum'
               - '.github/**'
+            # The world model sidecar, and the wire fixtures it shares with the Go client.
+            jepa:
+              - 'jepa_service/**'
+              - 'jepa/testdata/wire/**'
+              - 'Dockerfile.jepa'
+              - '.github/**'
             # Added files too: a new top-level directory must appear in the bot summary.
             shell:
               - '**/*.sh'
@@ -65,13 +77,13 @@ jobs:
               - '.github/**'
               - added: '**'
 
-  go:
+  go-checks:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
+    if: &run-go ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
     runs-on: ubuntu-latest
-    services:
+    services: &go-services
       postgres:
-        image: postgres:16-alpine
+        image: public.ecr.aws/docker/library/postgres:16-alpine
         env:
           POSTGRES_USER: artex
           POSTGRES_PASSWORD: testpass
@@ -83,7 +95,7 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-    env:
+    env: &go-env
       ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,7 +128,7 @@ jobs:
           trap 'sudo rm -rf "$root_test_dir"' EXIT
           go test -race -c -o "$root_test_dir/server.test" ./server
           sudo env -u ARTEX_PG_DSN "$root_test_dir/server.test" -test.v \
-            -test.run 'Test(PermissionMigration|RunDir|ShareTask|ShareRun|ShareWith|TaskArchiveRestoreRunDirOwnership|PrepareExecPrivilege|IsolationSelf|LockDown)'
+            -test.run 'Test(PermissionMigration|RunDir|ShareTask|ShareRun|ShareWith|TaskArchiveRestoreRunDirOwnership|PrepareExecPrivilege|IsolationSelf|LockDown|OpenJepaDir)'
       - name: online index scripts
         # Apply and roll back scripts/sql on a database built here from
         # db/schema.sql and db/migrations. The job-level artextest database
@@ -130,17 +142,68 @@ jobs:
           for f in db/migrations/*.sql; do psql "$SQL_DSN" -X -q -v ON_ERROR_STOP=1 -f "$f"; done
           psql "$SQL_DSN" -X -v ON_ERROR_STOP=1 -f scripts/sql/20261115-task-query-indexes.sql
           psql "$SQL_DSN" -X -v ON_ERROR_STOP=1 -f scripts/sql/20261115-task-query-indexes.rollback.sql
-      - name: go test -race
-        # -p 1: package test suites share the single postgres service; running
-        # them in parallel makes packages delete each other's rows (observed
-        # as rotating failures in the agent package). Serial package execution
-        # keeps the database state deterministic.
-        # traffic/hookvm runs without -race: its memory-budget test counts the
-        # race detector's own allocations.
-        run: go test -race -p 1 $(go list ./... | grep -v '/traffic/hookvm$')
+      # The memory-budget test would count the race detector's own allocations.
       - run: go test ./traffic/hookvm
 
-  # The go job above tests the version go.mod pins. A newer Go can break the
+  go-test:
+    needs: changes
+    if: *run-go
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [server, traffic-db, other]
+    # Each runner gets a fresh PostgreSQL service. Packages on the same runner
+    # still run serially so that one suite cannot clear another suite's data.
+    services: *go-services
+    env: *go-env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: go test -race
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          module=$(go list -m)
+          packages=$(go list ./...)
+          selected=()
+          while IFS= read -r pkg; do
+            case "$pkg" in
+              "$module/server") shard=server ;;
+              "$module/traffic"|"$module/db") shard=traffic-db ;;
+              "$module/traffic/hookvm") continue ;; # Tested in go-checks.
+              *) shard=other ;;
+            esac
+            if [[ "$shard" == "$SHARD" ]]; then
+              selected+=("$pkg")
+            fi
+          done <<< "$packages"
+          if (( ${#selected[@]} == 0 )); then
+            echo "::error::No Go packages selected for $SHARD"
+            exit 1
+          fi
+          go test -race -p 1 "${selected[@]}"
+
+  # Branch protection requires the exact check name "go". Evaluate it even if
+  # a dependency fails or is unexpectedly skipped.
+  go:
+    needs: [changes, go-checks, go-test]
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go != 'false') }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require Go checks and all test shards
+        env:
+          CHECKS: ${{ needs.go-checks.result }}
+          TESTS: ${{ needs.go-test.result }}
+        run: |
+          echo "Go checks: $CHECKS, test shards: $TESTS"
+          [[ "$CHECKS" == success && "$TESTS" == success ]]
+
+  # The jobs above test the version go.mod pins. A newer Go can break the
   # suite without any change to this repository: Go 1.27's compress/flate
   # started emitting a stored block for a 60-byte input, which made
   # TestDecodeEvidenceBodyGzipQuoteFound fail on its own "fixture is not
@@ -153,25 +216,11 @@ jobs:
   # this becomes a required check.
   go-stable:
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
+    if: *run-go
     runs-on: ubuntu-latest
     continue-on-error: true
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: artex
-          POSTGRES_PASSWORD: testpass
-          POSTGRES_DB: artextest
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U artex"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      ARTEX_PG_DSN: postgres://artex:testpass@localhost:5432/artextest?sslmode=disable
+    services: *go-services
+    env: *go-env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -208,17 +257,23 @@ jobs:
       # shellcheck is preinstalled on the ubuntu runners. -S warning: the scripts
       # currently have only info-level notes (intentional A && B || C chains in
       # update.sh, an unquoted glob in backup.sh's prune), so fail on warnings.
-      - run: shellcheck -S warning install.sh update.sh start.sh build.sh scripts/backup.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-start-sh.sh scripts/test-docker-sock.sh scripts/test-verify.sh scripts/test-build-packaging.sh deploy/helm/test/check.sh deploy/helm/test/e2e-k3d.sh
+      - run: shellcheck -S warning install.sh update.sh start.sh build.sh scripts/backup.sh scripts/rotate-secrets.sh scripts/test-rotate-secrets.sh scripts/verify.sh reset-password.sh scripts/extract-changelog-section.sh scripts/test-extract-changelog-section.sh .github/scripts/bot.sh scripts/test-bot-context.sh scripts/test-bot-mention.sh scripts/test-start-sh.sh scripts/test-docker-sock.sh scripts/test-runner-token.sh scripts/test-verify.sh scripts/test-build-packaging.sh deploy/helm/test/check.sh deploy/helm/test/e2e-k3d.sh
       - run: bash scripts/test-verify.sh
+      - run: bash scripts/test-rotate-secrets.sh
       - run: bash scripts/test-extract-changelog-section.sh
       # start.sh is the Docker ENTRYPOINT and runs under dash there, as /bin/sh does here.
       - run: bash scripts/test-start-sh.sh
       - run: bash scripts/test-build-packaging.sh
       - run: bash scripts/test-docker-sock.sh
+      - run: bash scripts/test-runner-token.sh
       # The triage bot's repository summary must expose every top-level
       # directory; a truncated file list once made it deny that docs/ and
       # scripts/benchmark/ exist.
       - run: bash scripts/test-bot-context.sh
+      # The triage bot answers a mention only in the commenter's own words. Its
+      # footer names the mention, so a quote reply or a reply by email used to
+      # get an answer to a question nobody asked.
+      - run: bash scripts/test-bot-mention.sh
 
   # The Helm chart without a cluster (deploy/helm/test/check.sh): lint, render
   # and schema checks for each supported Kubernetes minor, the inputs the chart
@@ -276,6 +331,54 @@ jobs:
             !${{ runner.temp }}/helm-check/kc-cache
           retention-days: 7
 
+  # The world model sidecar (jepa_service, docs/jepa.md): its lock files, then
+  # its tests in the locked environment, with the CPU build of PyTorch that
+  # Dockerfile.jepa installs.
+  jepa:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.jepa == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: jepa_service
+    env:
+      # Checked against a digest pinned here, as for helm above. The version
+      # that wrote uv.lock: another one may write the lock differently.
+      UV_VERSION: 0.13.6
+      UV_SHA256: f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
+      # The Python of setup-python below, the one of the image.
+      UV_PYTHON_DOWNLOADS: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install uv
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/uv.tgz" "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${UV_SHA256}  $RUNNER_TEMP/uv.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/uv.tgz" -C "$RUNNER_TEMP" uv-x86_64-unknown-linux-gnu/uv
+          install -m 0755 "$RUNNER_TEMP/uv-x86_64-unknown-linux-gnu/uv" "$bin/uv"
+          echo "$bin" >> "$GITHUB_PATH"
+      - run: uv --version
+      # uv.lock follows pyproject.toml, and requirements.lock, which the image
+      # installs with --require-hashes, is the export of uv.lock.
+      - name: lock files are up to date
+        run: |
+          uv lock --check
+          uv export --quiet --frozen --no-dev --extra model --no-emit-project --no-header --format requirements-txt -o "$RUNNER_TEMP/requirements.lock"
+          diff -u requirements.lock "$RUNNER_TEMP/requirements.lock"
+      # Only what uv.lock pins, with its hashes. The tests read the package from
+      # src/ (pyproject.toml), so it is not installed: installing it would fetch
+      # a build backend that no lock pins.
+      - run: uv sync --frozen --extra model --no-install-project
+      - run: uv run --no-sync pytest
+
   web:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
@@ -332,3 +435,4 @@ jobs:
       - run: python3 scripts/test_xbow_bench.py
       - run: python3 -m unittest discover -s scripts -p 'test_assessment_waf_check.py' -v
       - run: python3 -m unittest discover -s scripts/benchmark -p 'test_*.py' -v
+      - run: python3 -m unittest discover -s scripts/submission_review -p 'test_*.py' -v

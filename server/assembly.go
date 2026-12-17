@@ -112,6 +112,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					if revoke != nil {
 						browserRevokes = append(browserRevokes, revoke)
 					}
+					if dial == nil {
+						// Explicit headed configuration failed; do not fall back to the
+						// stock headless browser MCP.
+						continue
+					}
 					usedSharedBrowser = usedSharedBrowser || shared
 				}
 				var cl mcpClient
