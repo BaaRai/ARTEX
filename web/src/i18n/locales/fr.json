@@ -3067,5 +3067,6 @@
   "Type the new URL: the stored one is never shown.": "Saisissez la nouvelle URL : celle enregistrée n'est jamais affichée.",
   "Routing unknown: the settings could not be read again after the last proxy change.": "Routage inconnu : les paramètres n'ont pas pu être relus après la dernière modification du proxy.",
   "Which proxy pool entry is active is unknown. Press Refresh first.": "L'entrée active du pool de proxys est inconnue. Cliquez d'abord sur Actualiser.",
-  "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "L'entrée active est inconnue : l'état du proxy n'a pas pu être relu après la dernière modification. Activer, activer/désactiver, modifier et supprimer sont suspendus jusqu'à ce qu'Actualiser réussisse."
+  "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "L'entrée active est inconnue : l'état du proxy n'a pas pu être relu après la dernière modification. Activer, activer/désactiver, modifier et supprimer sont suspendus jusqu'à ce qu'Actualiser réussisse.",
+  "Reapply": "Réappliquer"
 }

@@ -40,11 +40,13 @@ import { canActivate, canDisableOrDelete, editPatch, failedApplySteps, isMasked,
 import {
   beginProxyWrite,
   globalProxyMutationKey,
+  proxyRefreshTimeoutMs,
   proxyRoute,
   refreshProxyViews,
   retryProxyViews,
   useProxyRoute,
   withActiveFromSettings,
+  withDeadline,
 } from "./_state/proxy-views";
 
 const stepLabels = {
@@ -112,7 +114,12 @@ type Editing = { entry: ProxyPoolEntry | null; form: EntryForm } | null;
  */
 export function ProxyPoolCard() {
   const queryClient = useQueryClient();
-  const pool = useQuery({ queryKey: queryKeys.proxyPool(), queryFn: api.proxyPool });
+  // Bounded like the refresh, so a hung first read ends as an error and
+  // Refresh is usable again.
+  const pool = useQuery({
+    queryKey: queryKeys.proxyPool(),
+    queryFn: () => withDeadline(api.proxyPool(), proxyRefreshTimeoutMs),
+  });
   const settings = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings }).data;
   const checkURLSet = !!settings?.proxy_check_url_set;
   const routeKnown = useProxyRoute() === "known";
@@ -269,7 +276,8 @@ export function ProxyPoolCard() {
             <Button
               size="sm"
               onClick={() => setEditing({ entry: null, form: { label: "", address: "" } })}
-              disabled={entries === null || mutating}
+              // Adding needs neither the list nor the route.
+              disabled={mutating}
             >
               <PlusIcon data-icon="inline-start" />
               {t("Add")}
@@ -330,7 +338,7 @@ export function ProxyPoolCard() {
                       disabled={isBusy || !routeKnown || !canActivate(e)}
                       onClick={() => activate(e)}
                     >
-                      {t("Activate")}
+                      {e.active ? t("Reapply") : t("Activate")}
                     </Button>
                     <Button
                       variant="ghost"

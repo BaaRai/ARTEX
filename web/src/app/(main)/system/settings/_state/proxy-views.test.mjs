@@ -10,7 +10,11 @@ import {
   proxyRoute,
   refreshProxyViews,
   retryProxyViews,
+  takeProxyFields,
+  viewsDisagree,
+  watchProxyViews,
   withActiveFromSettings,
+  withDeadline,
 } from "./proxy-views.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -115,6 +119,7 @@ test("an older refresh that fails after a newer one succeeded does not decide th
   await sleep(5);
   // The newer refresh cancels the older read and reads again successfully.
   reads.settings = async () => viaEntry;
+  reads.pool = async () => [entry(2, true)];
   assert.equal(await refreshProxyViews(client), "known");
   await older;
   assert.equal(proxyRoute(client), "known");
@@ -263,4 +268,91 @@ test("Refresh and Retry are refused while a proxy write is pending", async () =>
   finish();
   await done;
   assert.equal(await retryProxyViews(client), "known");
+});
+
+test("the settings and a list that names another active entry disagree", () => {
+  // The server answers no active entry when its lookup fails.
+  assert.equal(viewsDisagree(direct, [entry(2, true)]), true);
+  assert.equal(viewsDisagree(viaEntry, [entry(2, false), entry(3, true)]), true);
+  assert.equal(viewsDisagree(viaEntry, [entry(2, true)]), false);
+  assert.equal(viewsDisagree(direct, [entry(2, false)]), false);
+  // No data is no evidence.
+  assert.equal(viewsDisagree(undefined, [entry(2, true)]), false);
+  assert.equal(viewsDisagree(direct, undefined), false);
+});
+
+test("the route is unknown while the two views disagree and nothing is being read", async () => {
+  const reads = { settings: async () => direct, pool: async () => [entry(2, true)] };
+  const client = await mountedViews(reads);
+  assert.equal(proxyRoute(client), "unknown");
+  // Once they agree, it is known again without a refresh.
+  reads.settings = async () => viaEntry;
+  await client.refetchQueries({ queryKey: queryKeys.settings(), exact: true });
+  assert.equal(proxyRoute(client), "known");
+});
+
+test("takeProxyFields copies only the proxy fields of a proxy save's response", () => {
+  const cached = { ...direct, proxy_check_url: "", proxy_check_url_set: false, workers: 3 };
+  const saved = { ...viaEntry, proxy_check_url: "__masked__", proxy_check_url_set: true, workers: 9 };
+  assert.deepEqual(takeProxyFields(cached, saved), { ...saved, workers: 3 });
+  assert.equal(takeProxyFields(undefined, saved), undefined);
+  // A later unrelated save keeps them.
+  assert.equal(keepProxyFields({ ...direct, workers: 4 }, takeProxyFields(cached, saved)).global_proxy, "__masked__");
+});
+
+test("withDeadline rejects a read that takes too long and passes a fast one through", async () => {
+  await assert.rejects(withDeadline(new Promise(() => undefined), 10), /timed out/);
+  assert.equal(await withDeadline(Promise.resolve(7), 1000), 7);
+  await assert.rejects(withDeadline(Promise.reject(new Error("503")), 1000), /503/);
+});
+
+test("a read in progress does not lift a disagreement between the views", async () => {
+  const reads = { settings: async () => direct, pool: async () => [entry(2, true)] };
+  const client = await mountedViews(reads);
+  assert.equal(proxyRoute(client), "unknown");
+  // Refresh starts reading; until the views agree, writes stay paused.
+  reads.settings = async () => {
+    await sleep(30);
+    return viaEntry;
+  };
+  const refreshing = refreshProxyViews(client);
+  await sleep(5);
+  assert.equal(proxyRoute(client), "unknown");
+  assert.equal(await refreshing, "known");
+  assert.equal(proxyRoute(client), "known");
+});
+
+test("a disagreement holds until both views have been read again and agree", async () => {
+  // As on the page: the views are watched from the first load.
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  watchProxyViews(client);
+  const reads = { settings: async () => direct, pool: async () => [entry(2, true)] };
+  for (const [queryKey, read] of [
+    [queryKeys.settings(), () => reads.settings()],
+    [queryKeys.proxyPool(), () => reads.pool()],
+  ]) {
+    const o = new QueryObserver(client, { queryKey, queryFn: read });
+    o.subscribe(() => {
+      // only keeps the query mounted
+    });
+    await o.refetch();
+  }
+  assert.equal(proxyRoute(client), "unknown");
+  // Refresh: the settings read lands first and agrees with the cached list...
+  reads.settings = async () => viaEntry;
+  reads.pool = async () => {
+    await sleep(30);
+    return [entry(2, false), entry(3, true)];
+  };
+  const refreshing = refreshProxyViews(client);
+  await sleep(10);
+  assert.equal(proxyRoute(client), "unknown");
+  // ...but the list read names another entry: still unknown, and Refresh says so.
+  assert.equal(await refreshing, "unknown");
+  assert.equal(proxyRoute(client), "unknown");
+  // Both read again and agree: known.
+  reads.pool = async () => [entry(2, true)];
+  await client.refetchQueries({ queryKey: queryKeys.proxyPool(), exact: true });
+  await client.refetchQueries({ queryKey: queryKeys.settings(), exact: true });
+  assert.equal(proxyRoute(client), "known");
 });

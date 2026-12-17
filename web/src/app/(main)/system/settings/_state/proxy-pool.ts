@@ -9,9 +9,14 @@ export function failedApplySteps(applied: ProxyPoolApplied | undefined): (keyof 
   return (["recorder", "browser_sync", "agents"] as const).filter((step) => applied[step] === "failed");
 }
 
-/** The server refuses to activate a disabled entry, or one with no address. */
+/**
+ * The server refuses to activate a disabled entry, or one with no address.
+ * The active entry can be activated again (Reapply): the server writes its
+ * address once more and reruns the apply steps, which retries a step that
+ * failed.
+ */
 export function canActivate(e: ProxyPoolEntry): boolean {
-  return e.enabled && e.address_set && !e.active;
+  return e.enabled && e.address_set;
 }
 
 /** The server refuses to disable or delete the active entry. */

@@ -113,9 +113,9 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
   next = setApiKey(next, "brave", { set: !!s.brave_key_set });
   next = setApiKey(next, "tavily", { set: !!s.tavily_key_set });
   next = setApiKey(next, "keenable", { set: !!s.keenable_key_set });
-  if (!state.globalProxyDirty) {
-    next = setSlice(next, "globalProxy", s.global_proxy ?? "");
-  }
+  // The global proxy draft is not taken from here: a save's response may
+  // carry an older proxy than the cache. globalProxySynced sets it from the
+  // committed cache value.
   if (!state.retentionDirty) {
     next = setSlice(next, "trafficRetention", String(s.traffic_retention_days ?? 0));
   }

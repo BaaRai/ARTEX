@@ -3067,5 +3067,6 @@
   "Type the new URL: the stored one is never shown.": "Yeni URL'yi yazın: kayıtlı olan hiç gösterilmez.",
   "Routing unknown: the settings could not be read again after the last proxy change.": "Yönlendirme bilinmiyor: son proxy değişikliğinden sonra ayarlar yeniden okunamadı.",
   "Which proxy pool entry is active is unknown. Press Refresh first.": "Hangi proxy havuzu girdisinin etkin olduğu bilinmiyor. Önce Yenile'ye basın.",
-  "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "Hangi girdinin etkin olduğu bilinmiyor: son değişiklikten sonra proxy durumu yeniden okunamadı. Etkinleştirme, açma/kapama, düzenleme ve silme, Yenile başarılı olana kadar duraklatıldı."
+  "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "Hangi girdinin etkin olduğu bilinmiyor: son değişiklikten sonra proxy durumu yeniden okunamadı. Etkinleştirme, açma/kapama, düzenleme ve silme, Yenile başarılı olana kadar duraklatıldı.",
+  "Reapply": "Yeniden uygula"
 }
