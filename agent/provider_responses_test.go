@@ -33,7 +33,8 @@ func TestOpenAIResponsesExtraBodyOnWire(t *testing.T) {
 
 	cfg := ConfigFrom("openai-responses", "gpt-5.6-sol", srv.URL+"/v1", "synthetic-key", "")
 	cfg.Stream = false
-	cfg.ExtraBody = `{"access_programs":{"cyber":"daybreak_blue"}}`
+	cfg.ExtraBody = `{"access_programs":{"other":"keep"},"large_integer":9007199254740993}`
+	cfg.CyberAccessProgram = "daybreak_blue"
 	cfg.HTTPTransport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 		var body map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(requestBodySnapshot(req)), &body); err != nil {
@@ -56,12 +57,42 @@ func TestOpenAIResponsesExtraBodyOnWire(t *testing.T) {
 		Model          string            `json:"model"`
 		Store          *bool             `json:"store"`
 		AccessPrograms map[string]string `json:"access_programs"`
+		LargeInteger   json.RawMessage   `json:"large_integer"`
 	}
 	if err := json.Unmarshal(<-wire, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Model != "gpt-5.6-sol" || got.AccessPrograms["cyber"] != "daybreak_blue" || got.Store == nil || *got.Store {
+	if got.Model != "gpt-5.6-sol" || got.AccessPrograms["cyber"] != "daybreak_blue" || got.AccessPrograms["other"] != "keep" || string(got.LargeInteger) != "9007199254740993" || got.Store == nil || *got.Store {
 		t.Fatalf("Responses request fields changed or extra arguments missing: %+v", got)
+	}
+}
+
+func TestAddCyberAccessProgramPreservesExistingFields(t *testing.T) {
+	extra, err := ParseExtraBody(`{"large_integer":9007199254740993,"access_programs":{"other":"keep","cyber":"old"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra, err = addCyberAccessProgram(extra, "daybreak_red")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]json.RawMessage
+	encoded, err := json.Marshal(extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if string(got["large_integer"]) != "9007199254740993" {
+		t.Fatalf("large integer changed: %s", got["large_integer"])
+	}
+	var programs map[string]string
+	if err := json.Unmarshal(got["access_programs"], &programs); err != nil {
+		t.Fatal(err)
+	}
+	if programs["cyber"] != "daybreak_red" || programs["other"] != "keep" {
+		t.Fatalf("access_programs=%v", programs)
 	}
 }
 

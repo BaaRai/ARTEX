@@ -48,6 +48,8 @@ export type ProfileForm = {
   maxTokensField: string;
   /** Additional top-level OpenAI Responses arguments as a JSON object. */
   extraBody: string;
+  /** Responses API access_programs.cyber; the "none" sentinel omits it. */
+  cyberAccessProgram: string;
   sessionHeaderMode: NonNullable<LLMProfile["session_header_mode"]>;
   sessionRecoveryMode: NonNullable<LLMProfile["session_recovery_mode"]>;
   promptCacheKeyMode: NonNullable<LLMProfile["prompt_cache_key_mode"]>;
