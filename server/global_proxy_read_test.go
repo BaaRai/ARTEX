@@ -69,3 +69,31 @@ func TestSetGlobalProxySizeCap(t *testing.T) {
 		t.Fatalf("clear: %v", err)
 	}
 }
+
+// TestSetGlobalProxyCanonicalizes: what Settings stores must be exactly what
+// every downstream consumer accepts. The chart's admission policy pins the
+// lowercase scheme shape and the runner dials the stored URL verbatim, so a
+// raw uppercase value would fail task creation, and a hostless value would
+// fail per-dial. Normalize at entry with the same rules as the proxy pool.
+func TestSetGlobalProxyCanonicalizes(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	defer m.Close()
+	if err := m.SetGlobalProxy("http://:3128"); err == nil {
+		t.Fatal("a hostless proxy address must be rejected at entry, not fail per-dial later")
+	}
+	if err := m.SetGlobalProxy("  HTTP://Proxy.Example:3128 "); err != nil {
+		t.Fatalf("canonicalizable URL rejected: %v", err)
+	}
+	if got := m.GlobalProxy(); got != "http://proxy.example:3128" {
+		t.Fatalf("stored global_proxy = %q, want the canonical http://proxy.example:3128", got)
+	}
+	if err := m.SetGlobalProxy(""); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+}

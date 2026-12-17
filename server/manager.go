@@ -1117,9 +1117,20 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 		return fmt.Errorf("global_proxy exceeds %d bytes", sandbox.MaxUpstreamURLBytes)
 	}
 	if raw != "" {
-		if _, err := traffic.ValidateProxyURL(raw); err != nil {
+		// Canonical form at entry: the chart's admission policy pins the
+		// lowercase scheme shape and the runner dials the stored URL
+		// verbatim, so what Settings accepts must be what every downstream
+		// consumer produces. Same rules as the proxy pool; normalization
+		// makes default ports explicit, so the cap applies to the stored
+		// form too, not just the typed one.
+		norm, err := pgdb.NormalizeProxyAddress(raw)
+		if err != nil {
 			return err
 		}
+		if len(norm) > sandbox.MaxUpstreamURLBytes {
+			return fmt.Errorf("global_proxy exceeds %d bytes", sandbox.MaxUpstreamURLBytes)
+		}
+		raw = norm
 	}
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
@@ -1205,8 +1216,19 @@ func (m *Manager) UpdateProxyPoolEntry(id int64, edit pgdb.ProxyPoolEdit) (pgdb.
 	// Same byte cap as activation and SetGlobalProxy: an edit that moves
 	// the active entry is applied as the global proxy, and an over-cap
 	// address would poison every later exec instead of being refused.
-	if edit.Address != nil && len(*edit.Address) > sandbox.MaxUpstreamURLBytes {
-		return pgdb.ProxyPoolEntry{}, nil, fmt.Errorf("%w: the address exceeds %d bytes", pgdb.ErrProxyPoolInvalid, sandbox.MaxUpstreamURLBytes)
+	// Normalize first so the cap applies to the STORED form (normalization
+	// makes default ports explicit) and an invalid edit fails before the
+	// transaction; the db layer normalizes again, idempotently.
+	if edit.Address != nil {
+		norm, err := pgdb.NormalizeProxyAddress(*edit.Address)
+		if err != nil {
+			return pgdb.ProxyPoolEntry{}, nil, err
+		}
+		if len(norm) > sandbox.MaxUpstreamURLBytes {
+			return pgdb.ProxyPoolEntry{}, nil, fmt.Errorf("%w: the address exceeds %d bytes", pgdb.ErrProxyPoolInvalid, sandbox.MaxUpstreamURLBytes)
+		}
+		normalized := norm
+		edit.Address = &normalized
 	}
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
