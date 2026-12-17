@@ -359,13 +359,6 @@ function PoolSheet({
 // ─────────────────────────────────────────────────────────────────────────────
 
 function profileFormOf(profile: LLMProfile | null): ProfileForm {
-  let rawCyberAccessProgram = "";
-  try {
-    const extra = JSON.parse(profile?.extra_body ?? "{}") as { access_programs?: { cyber?: unknown } };
-    if (typeof extra.access_programs?.cyber === "string") rawCyberAccessProgram = extra.access_programs.cyber;
-  } catch {
-    // The profile API validates saved JSON; tolerate malformed legacy data in the editor.
-  }
   return {
     name: profile?.name ?? "",
     format:
@@ -398,7 +391,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     streaming: profile?.streaming ?? true,
     maxTokens: String(profile?.max_tokens ?? 0),
     maxTokensField: fromStore(profile?.max_tokens_field),
-    cyberAccessProgram: fromStore(profile?.cyber_access_program || rawCyberAccessProgram),
+    cyberAccessProgram: fromStore(profile?.cyber_access_program),
     cyberAccessProgramTouched: false,
     ...profileAffinityModes(profile),
     extraBody: profile?.extra_body ?? "{}",

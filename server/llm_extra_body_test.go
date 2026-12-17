@@ -192,3 +192,53 @@ func TestClearRawCyberAccessProgram(t *testing.T) {
 		}
 	}
 }
+
+func TestTypedCyberProgramDoesNotFollowChangedRouteWhenOmitted(t *testing.T) {
+	m, s := runtimeGuardServer(t)
+	s.allowLoopbackModels = true
+	var wire map[string]any
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+			t.Errorf("decode wire request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}`))
+	}))
+	defer fake.Close()
+	oldBase, newBase := fake.URL+"/old/v1", fake.URL+"/new/v1"
+	name := fmt.Sprintf("t-cyber-route-%d", time.Now().UnixNano())
+	id, err := m.pg.SaveProfile(&db.LLMProfile{
+		Name: name, Format: "openai-responses", Model: "probe-model", BaseURL: oldBase,
+		APIKey: "old-key", CyberAccessProgram: "daybreak_blue", Streaming: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) }()
+
+	test := postJSON(t, s.testLLM, "/api/llm/test", map[string]any{
+		"profile_id": id, "provider": "openai-responses", "model": "probe-model",
+		"base_url": newBase, "api_key": "new-key", "streaming": false,
+	})
+	if test["ok"] != true {
+		t.Fatalf("connection test failed: %v", test)
+	}
+	if _, ok := wire["access_programs"]; ok {
+		t.Fatalf("changed-route test inherited typed program: %v", wire["access_programs"])
+	}
+
+	form := map[string]any{
+		"id": id, "name": name, "format": "openai-responses", "model": "probe-model",
+		"base_url": newBase, "api_key": "new-key", "streaming": false,
+	}
+	if rec := saveProfileRequest(s, form); rec.Code != http.StatusOK {
+		t.Fatalf("save status=%d body=%s", rec.Code, rec.Body)
+	}
+	saved, err := m.pg.ProfileByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.CyberAccessProgram != "" {
+		t.Fatalf("changed-route save inherited typed program %q", saved.CyberAccessProgram)
+	}
+}

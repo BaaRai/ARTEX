@@ -1831,7 +1831,8 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(req.ReasoningEffort) == "" {
 			req.ReasoningEffort = stored.ReasoningEffort
 		}
-		if req.CyberAccessProgram == nil && stored.Format == "openai-responses" && req.Provider == stored.Format {
+		if req.CyberAccessProgram == nil && stored.Format == "openai-responses" && req.Provider == stored.Format &&
+			sameLLMRoute(req.Provider, req.BaseURL, req.Proxy, stored.Format, stored.BaseURL, stored.Proxy) {
 			program := stored.CyberAccessProgram
 			req.CyberAccessProgram = &program
 		}

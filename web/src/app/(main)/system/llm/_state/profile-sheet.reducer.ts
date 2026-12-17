@@ -112,6 +112,12 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
       const form = { ...state.form, ...patch };
       if (patch.cw !== undefined) form.contextMode = "manual";
       if (form.model !== state.form.model) form.catalogFormat = undefined;
+      const cyberRouteChanged =
+        form.format !== state.form.format || form.baseUrl !== state.form.baseUrl || form.proxy !== state.form.proxy;
+      if (cyberRouteChanged) {
+        form.cyberAccessProgram = "none";
+        form.cyberAccessProgramTouched = false;
+      }
       if (form.contextMode === "catalog" && (form.model !== state.form.model || form.format !== state.form.format)) {
         form.contextMode = "detect";
       }

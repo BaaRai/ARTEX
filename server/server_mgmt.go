@@ -2181,8 +2181,8 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.CyberAccessProgram != nil {
 		p.CyberAccessProgram = *body.CyberAccessProgram
-	} else if stored != nil {
-		p.CyberAccessProgram = stored.CyberAccessProgram
+	} else {
+		p.CyberAccessProgram = ""
 	}
 	key, opts, affinityErr := resolveAffinityInput(affinityInput{body.SessionHeaderKey, body.SessionHeaderMode, body.SessionRecoveryMode, body.PromptCacheKeyMode}, stored)
 	if affinityErr != nil {
@@ -2206,6 +2206,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		p.Proxy = stored.Proxy
 	}
 	sameRoute := stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
+	if body.CyberAccessProgram == nil && sameRoute {
+		p.CyberAccessProgram = stored.CyberAccessProgram
+	}
 	p.ExtraBody = resolveExtraBody(body.ExtraBody, stored, sameRoute)
 	if body.CyberAccessProgram != nil && strings.TrimSpace(*body.CyberAccessProgram) == "" {
 		p.ExtraBody = clearRawCyberAccessProgram(p.ExtraBody)
@@ -2330,7 +2333,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var id int64
-	if body.CyberAccessProgram == nil {
+	if body.CyberAccessProgram == nil && sameRoute {
 		id, err = pg.SaveProfilePreservingCyberAccessProgram(&p)
 	} else {
 		id, err = pg.SaveProfile(&p)
