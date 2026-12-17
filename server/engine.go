@@ -1336,29 +1336,63 @@ func (e *Engine) claimSweepLoop(ctx context.Context, t *Task) {
 // busy. A heartbeat rejected with db.ErrIntentClaimLost means the claim expired
 // and another worker took the intent over: the run is cancelled with
 // AbortWorkClaimLost so the stale worker stops. Any other store error is logged
-// and retried on the next tick; the claim survives until db.IntentClaimTTL
-// passes without a heartbeat. stop blocks until the heartbeat has ended.
-func startClaimHeartbeat(store *db.ExplorationStore, interval time.Duration, label string, intentID int64, token string, cancel context.CancelCauseFunc) (stop func()) {
+// and retried on the next tick. Independently of those statements, the run is
+// cancelled the same way when its lease runs out: without an acknowledged
+// heartbeat the claim expires db.IntentClaimTTL after the last renewal, so a
+// timer, armed from claimedAt (taken before the claim statement was sent) and
+// re-armed from the send time of every acknowledged heartbeat, cancels the run
+// one interval before that expiry. The timer does not wait for a heartbeat
+// statement to return, so a stalled or slow renewal cannot keep the run alive
+// past its lease. Each heartbeat statement is bounded by half an interval. stop
+// blocks until the heartbeat has ended.
+func startClaimHeartbeat(store *db.ExplorationStore, interval time.Duration, label string, intentID int64, token string, claimedAt time.Time, cancel context.CancelCauseFunc) (stop func()) {
 	quit, done := make(chan struct{}), make(chan struct{})
+	// The claim expires db.IntentClaimTTL after its last acknowledged renewal,
+	// when another worker may take the intent over, so give up one interval
+	// before that.
+	giveUpAfter := db.IntentClaimTTL - interval
+	expired := make(chan struct{})
+	// The claim statement may have been slow to return, so count the lease
+	// from before it was sent, not from now.
+	leaseTimer := time.AfterFunc(time.Until(claimedAt.Add(giveUpAfter)), func() {
+		log.Printf("[worker %s] intent #%d claim not renewed for %v, cancelling this run before its lease expires", label, intentID, giveUpAfter)
+		cancel(agent.AbortWorkClaimLost)
+		close(expired)
+	})
 	go func() {
 		defer close(done)
+		defer leaseTimer.Stop()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-quit:
 				return
+			case <-expired:
+				return
 			case <-ticker.C:
 			}
-			err := store.HeartbeatIntentClaim(intentID, token)
+			// The database stamps the renewal no earlier than this, so the
+			// renewed lease lasts at least until sent + db.IntentClaimTTL.
+			sent := time.Now()
+			hbCtx, hbCancel := context.WithTimeout(context.Background(), interval/2)
+			err := store.HeartbeatIntentClaimContext(hbCtx, intentID, token)
+			hbCancel()
 			if errors.Is(err, db.ErrIntentClaimLost) {
-				log.Printf("[worker %s] intent #%d heartbeat rejected, cancelling this run: %v", label, intentID, err)
-				cancel(agent.AbortWorkClaimLost)
+				if leaseTimer.Stop() {
+					log.Printf("[worker %s] intent #%d heartbeat rejected, cancelling this run: %v", label, intentID, err)
+					cancel(agent.AbortWorkClaimLost)
+				}
 				return
 			}
-			if err != nil {
-				log.Printf("[worker %s] intent #%d heartbeat failed, retrying: %v", label, intentID, err)
+			if err == nil {
+				if !leaseTimer.Stop() {
+					return // the lease already ran out and the run was cancelled
+				}
+				leaseTimer.Reset(time.Until(sent.Add(giveUpAfter)))
+				continue
 			}
+			log.Printf("[worker %s] intent #%d heartbeat failed, retrying: %v", label, intentID, err)
 		}
 	}()
 	return func() { close(quit); <-done }
@@ -1420,12 +1454,12 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 // runIntent. Returns false when nothing was claimable. The pool worker loop is its
 // only caller.
 func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker *agent.Worker) bool {
-	intent, token := e.claimNext(t, name)
+	intent, token, claimedAt := e.claimNext(t, name)
 	if intent == nil {
 		return false
 	}
 	log.Printf("[worker %s] task %s claimed intent #%d", name, t.ID, intent.ID)
-	return e.runIntent(ctx, t, name, worker, intent, token, "", "")
+	return e.runIntent(ctx, t, name, worker, intent, token, claimedAt, "", "")
 }
 
 // intentWorkContext resolves the cached per-task exec context and returns a
@@ -1516,10 +1550,11 @@ func (e *Engine) intentFrontierTargets(intent *db.Node) ([]int64, []string) {
 // transcript marker that dedups re-injection across model_error retries. The caller
 // must already hold one task-operation admission for the whole sequence so a delete
 // cannot observe quiescence between the LLM return and the final DB writes.
-// token is the unclaim token of the caller's claim: a heartbeat renews the claim
-// while the worker is busy, and every intent state write below is fenced on it,
+// token is the unclaim token of the caller's claim, and claimedAt the time just
+// before that claim statement was sent: a heartbeat renews the claim while the
+// worker is busy (its lease counted from claimedAt), and every intent state write below is fenced on it,
 // so a worker whose claim was taken over cannot overwrite the new claimer.
-func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, token, requestID, message string) bool {
+func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, token string, claimedAt time.Time, requestID, message string) bool {
 	hasChatMessage := message != ""
 	ledger, budgetErr := e.budgetFor(t.ID)
 	if budgetErr != nil {
@@ -1540,7 +1575,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		return true
 	}
 	e.registerWork(intent.ID, workCancel)
-	stopHeartbeat := startClaimHeartbeat(t.Store, db.IntentClaimHeartbeatInterval, name, intent.ID, token, workCancel)
+	stopHeartbeat := startClaimHeartbeat(t.Store, db.IntentClaimHeartbeatInterval, name, intent.ID, token, claimedAt, workCancel)
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).
 	iid := intent.ID
@@ -1887,6 +1922,7 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	if node == nil || node.Kind != db.KindIntent {
 		return fmt.Errorf("intent not found")
 	}
+	claimedAt := time.Now()
 	token, err := t.Store.ClaimPausedIntentToken(intentID)
 	if err != nil {
 		return err
@@ -1904,7 +1940,7 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	release = false // ownership of the admission passes to the goroutine
 	go func() {
 		defer e.decInflight(t.ID)
-		e.runIntent(ctx, t, "chat", worker, node, token, requestID, agentMessage)
+		e.runIntent(ctx, t, "chat", worker, node, token, claimedAt, requestID, agentMessage)
 	}()
 	return nil
 }
@@ -1932,14 +1968,18 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 	}
 }
 
-func (e *Engine) claimNext(t *Task, name string) (*db.Node, string) {
+// claimNext claims the first claimable intent of the ready frontier. claimedAt
+// is taken just before the successful claim statement was sent: the database
+// stamps the claim no earlier than that, so its lease is counted from there.
+func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
 	fr, _ := t.Store.ReadyFrontier(20)
 	for _, in := range fr {
+		claimedAt := time.Now()
 		if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
-			return in, token
+			return in, token, claimedAt
 		}
 	}
-	return nil, ""
+	return nil, "", time.Time{}
 }
 
 func (e *Engine) statefulGuardForTask() *intercept.StatefulTargetGuard {

@@ -4,32 +4,44 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"strconv"
+	"strings"
+
+	"github.com/Autumn-27/artex/sandbox"
 )
 
-// DecidedByTurbo is the actor class of a decision taken for a task in Turbo
-// mode: the request was accepted automatically, no operator clicked. It is
-// written by the two functions of this file only, never from a request.
+// DecidedByTurbo is the actor class of a decision taken for a task or
+// conversation in Turbo mode: the request was accepted automatically, no
+// operator clicked. It is written by the functions of this file only, never
+// from a request.
 const DecidedByTurbo = "turbo"
 
-// ErrTurboNotApplied reports a request Turbo did not decide: its task is not in
-// Turbo mode (or no longer is), the request belongs to no task, or it is one
-// only an operator decides. The request is left exactly as it was.
+// ErrTurboNotApplied reports a request Turbo did not decide: its task or
+// conversation is not in Turbo mode (or no longer is), the request belongs to
+// neither, or it is one only an operator decides. The request is left exactly
+// as it was.
 var ErrTurboNotApplied = errors.New("turbo does not decide this request")
 
 // turboReason is the decision reason recorded on a classic ask Turbo accepted.
 const turboReason = "Turbo approved execution"
 
 // TurboCovers reports whether Turbo would decide the open request id right
-// now: it belongs to a task in Turbo mode and is not marked human-only. It
-// takes no lock and decides nothing; ResolveInterceptTurbo and
-// ResolveTargetRequestTurbo check again under the lock of the task row. A
+// now: it belongs to a task or conversation in Turbo mode and is not marked
+// human-only. It takes no lock and decides nothing; ResolveInterceptTurbo and
+// ResolveTargetRequestTurbo check again under the lock of the owning row. A
 // caller reads it before doing work an automatic decision needs, such as the
 // lookup of a name.
 func (d *DB) TurboCovers(id int64) (bool, error) {
 	var covers bool
-	err := d.QueryRow(`SELECT t.turbo AND COALESCE(ip.audit->>'human_only','') <> 'true'
-FROM intercept_pending ip JOIN tasks t ON t.id::text = ip.task_id AND t.deleted_at IS NULL
+	err := d.QueryRow(`SELECT (
+	(ip.task_id IS NOT NULL AND COALESCE(t.turbo, false))
+	OR (ip.task_id IS NULL AND ip.conversation_id IS NOT NULL AND COALESCE(c.turbo, false))
+) AND COALESCE(ip.audit->>'human_only','') <> 'true'
+FROM intercept_pending ip
+LEFT JOIN tasks t ON ip.task_id IS NOT NULL AND t.id::text = ip.task_id AND t.deleted_at IS NULL
+LEFT JOIN conversations c ON ip.task_id IS NULL AND c.id = ip.conversation_id
 WHERE ip.id=$1 AND ip.status='pending'`, id).Scan(&covers)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -38,10 +50,11 @@ WHERE ip.id=$1 AND ip.status='pending'`, id).Scan(&covers)
 }
 
 // ResolveInterceptTurbo accepts the open classic ask id on behalf of Turbo and
-// records it as decided by turbo, with no approver. The task of the row is
-// locked first, as a switch of the mode locks it, so an acceptance never
-// commits after the switch off did. ok is false when the row is not open; a row
-// Turbo may not decide returns ErrTurboNotApplied and stays as it was.
+// records it as decided by turbo, with no approver. The owning task or
+// conversation row is locked first, as a switch of the mode locks it, so an
+// acceptance never commits after the switch off did. ok is false when the row
+// is not open; a row Turbo may not decide returns ErrTurboNotApplied and stays
+// as it was.
 func (d *DB) ResolveInterceptTurbo(id int64) (ok bool, err error) {
 	tx, err := d.Begin()
 	if err != nil {
@@ -49,29 +62,41 @@ func (d *DB) ResolveInterceptTurbo(id int64) (ok bool, err error) {
 	}
 	defer tx.Rollback()
 	var taskID sql.NullString
-	err = tx.QueryRow(`SELECT task_id FROM intercept_pending
-WHERE id=$1 AND status='pending' AND target_key IS NULL`, id).Scan(&taskID)
+	var convID sql.NullInt64
+	err = tx.QueryRow(`SELECT task_id, conversation_id FROM intercept_pending
+WHERE id=$1 AND status='pending' AND target_key IS NULL`, id).Scan(&taskID, &convID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if !taskID.Valid {
+	if taskID.Valid && taskID.String != "" {
+		taskIDValue, err := strconv.ParseInt(taskID.String, 10, 64)
+		if err != nil {
+			return false, fmt.Errorf("approval request %d: task id %q: %w", id, taskID.String, err)
+		}
+		// Lock task before pending, matching task deletion's lock order.
+		var turbo bool
+		err = tx.QueryRow(`SELECT turbo FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskIDValue).Scan(&turbo)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !turbo) {
+			return false, ErrTurboNotApplied
+		}
+		if err != nil {
+			return false, err
+		}
+	} else if convID.Valid && convID.Int64 > 0 {
+		// Lock conversation before pending, matching conversation deletion's lock order.
+		var turbo bool
+		err = tx.QueryRow(`SELECT turbo FROM conversations WHERE id=$1 FOR UPDATE`, convID.Int64).Scan(&turbo)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && !turbo) {
+			return false, ErrTurboNotApplied
+		}
+		if err != nil {
+			return false, err
+		}
+	} else {
 		return false, ErrTurboNotApplied
-	}
-	taskIDValue, err := strconv.ParseInt(taskID.String, 10, 64)
-	if err != nil {
-		return false, fmt.Errorf("approval request %d: task id %q: %w", id, taskID.String, err)
-	}
-	// Lock task before pending, matching task deletion's lock order.
-	var turbo bool
-	err = tx.QueryRow(`SELECT turbo FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskIDValue).Scan(&turbo)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && !turbo) {
-		return false, ErrTurboNotApplied
-	}
-	if err != nil {
-		return false, err
 	}
 	var humanOnly bool
 	err = tx.QueryRow(`SELECT COALESCE(audit->>'human_only','') = 'true' FROM intercept_pending
@@ -93,10 +118,376 @@ WHERE id=$1 AND status='pending' AND target_key IS NULL FOR UPDATE`, id).Scan(&h
 
 // ResolveTargetRequestTurbo accepts the open target request id on behalf of
 // Turbo, in the transaction a human approval uses: the displayed addresses (or
-// resolved, for a request raised by name) are pinned for the task, and the row
-// and the pin record turbo as the one who decided. A request Turbo may not
-// decide returns ErrTurboNotApplied and stays open; a task whose target gate is
-// off gets the system denial a human approval gets (ErrTargetGateDisabled).
+// resolved, for a request raised by name) are pinned for the scope, and the row
+// and the pin record turbo as the one who decided. For a task in Turbo mode,
+// the target host/IP is also promoted into task_scope (respecting hard-deny
+// prefixes and asset block rules) so sandbox egress stays in sync. A request
+// Turbo may not decide returns ErrTurboNotApplied and stays open; a task whose
+// target gate is off gets the system denial a human approval gets
+// (ErrTargetGateDisabled).
 func (d *DB) ResolveTargetRequestTurbo(id int64, resolved *TargetAddresses) (pin *TargetPin, ok bool, err error) {
 	return d.resolveTargetRequest(id, true, decisionActor{class: DecidedByTurbo}, resolved)
+}
+
+type scopeQuerier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func (s *AssetStore) scopeQuerier() scopeQuerier {
+	if s.tx != nil {
+		return s.tx
+	}
+	return s.db
+}
+
+func (s *AssetStore) execer() egressExecer {
+	if s.tx != nil {
+		return s.tx
+	}
+	return s.db
+}
+
+func taskTurboEnabled(q scopeQuerier, taskID int64) bool {
+	if q == nil || taskID <= 0 {
+		return false
+	}
+	var turbo bool
+	if err := q.QueryRow(`SELECT turbo FROM tasks WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&turbo); err != nil {
+		return false
+	}
+	return turbo
+}
+
+// loadTaskBlockRules returns all enabled global asset_intercept_rules and
+// task-level block rules for taskID using q (either a transaction or *DB).
+func loadTaskBlockRules(q scopeQuerier, taskID int64) ([]AssetInterceptRule, error) {
+	if q == nil {
+		return nil, errors.New("no database connection")
+	}
+	var out []AssetInterceptRule
+	rows, err := q.Query(`SELECT id, enabled, kind, pattern, COALESCE(note,'') FROM asset_intercept_rules WHERE enabled = TRUE ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var r AssetInterceptRule
+		if err := rows.Scan(&r.ID, &r.Enabled, &r.Kind, &r.Pattern, &r.Note); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if taskID > 0 {
+		trows, err := q.Query(`SELECT id, enabled, kind, pattern, COALESCE(note,'') FROM task_intercept_rules WHERE task_id=$1 AND action='block' AND enabled = TRUE ORDER BY id`, taskID)
+		if err != nil {
+			return nil, err
+		}
+		for trows.Next() {
+			var r AssetInterceptRule
+			if err := trows.Scan(&r.ID, &r.Enabled, &r.Kind, &r.Pattern, &r.Note); err != nil {
+				trows.Close()
+				return nil, err
+			}
+			out = append(out, r)
+		}
+		if err := trows.Err(); err != nil {
+			trows.Close()
+			return nil, err
+		}
+		if err := trows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// taskScopeAllowedForTurbo reports whether Turbo mode may auto-approve a
+// task_scope entry. It always refuses runner hard-deny prefixes (loopback,
+// link-local, IMDS, management overlays, NAT64 forms) and anything matching an
+// enabled global or task-level asset block rule.
+func taskScopeAllowedForTurbo(blockRules []AssetInterceptRule, kind, domain, netStr, value string, resolvedIPs []string) bool {
+	if len(resolvedIPs) > 0 {
+		for _, raw := range resolvedIPs {
+			addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+			if err != nil {
+				continue
+			}
+			if sandbox.IsNeverAllowedIP(addr) {
+				return false
+			}
+		}
+		if _, _, hit := MatchAssetInterceptRules(blockRules, nil, resolvedIPs, nil); hit {
+			return false
+		}
+	}
+	switch kind {
+	case "root_domain", "subdomain", "domain":
+		d := strings.TrimSpace(domain)
+		if d == "" {
+			d = strings.TrimSpace(value)
+		}
+		if d == "" {
+			return false
+		}
+		if _, _, hit := MatchAssetInterceptRules(blockRules, []string{d}, nil, nil); hit {
+			return false
+		}
+		return true
+	case "ip", "cidr":
+		raw := strings.TrimSpace(netStr)
+		if raw == "" {
+			raw = strings.TrimSpace(value)
+		}
+		if raw != "" && !strings.Contains(raw, "/") {
+			raw = ipToHostCIDR(raw)
+		}
+		pfx, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return false
+		}
+		if sandbox.IsNeverAllowedPrefix(pfx) {
+			return false
+		}
+		unmapped := pfx.Addr().Unmap()
+		if _, _, hit := MatchAssetInterceptRules(blockRules, nil, []string{unmapped.String()}, nil); hit {
+			return false
+		}
+		if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+			pfx = netip.PrefixFrom(unmapped, pfx.Bits()-96).Masked()
+		} else {
+			pfx = pfx.Masked()
+		}
+		for _, r := range blockRules {
+			if !r.Enabled {
+				continue
+			}
+			switch r.Kind {
+			case "exact_ip":
+				if addr, err := netip.ParseAddr(strings.TrimSpace(r.Pattern)); err == nil && pfx.Contains(addr.Unmap()) {
+					return false
+				}
+			case "cidr":
+				if rpfx, err := netip.ParsePrefix(strings.TrimSpace(r.Pattern)); err == nil {
+					if rpfx.Addr().Is4In6() && rpfx.Bits() >= 96 {
+						rpfx = netip.PrefixFrom(rpfx.Addr().Unmap(), rpfx.Bits()-96)
+					}
+					if pfx.Overlaps(rpfx.Masked()) {
+						return false
+					}
+				}
+			}
+		}
+		return true
+	case "company", "icp", "keyword", "app":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) bool {
+	q := s.scopeQuerier()
+	if !taskTurboEnabled(q, taskID) {
+		return false
+	}
+	blockRules, err := loadTaskBlockRules(q, taskID)
+	if err != nil {
+		return false
+	}
+	return taskScopeAllowedForTurbo(blockRules, ts.Kind, ts.Domain, ts.Net, ts.Value, nil)
+}
+
+func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (bool, error) {
+	// Before deleting a legacy single-host cidr twin when an ip row already exists,
+	// preserve manual provenance (and its reason) on the surviving ip row.
+	if _, err := ex.Exec(`UPDATE task_scope i
+		SET source = 'manual',
+		    reason = CASE
+		        WHEN i.source = 'manual' THEN COALESCE(NULLIF(i.reason, ''), c.reason)
+		        ELSE COALESCE(NULLIF(c.reason, ''), i.reason)
+		    END
+		FROM task_scope c
+		WHERE i.task_id=$1 AND i.net=$2::cidr AND i.kind='ip'
+		  AND c.task_id=$1 AND c.net=$2::cidr AND c.kind='cidr'
+		  AND c.source = 'manual'`, taskID, netStr); err != nil {
+		return false, err
+	}
+	if _, err := ex.Exec(`DELETE FROM task_scope c
+		WHERE c.task_id=$1 AND c.net=$2::cidr AND c.kind='cidr'
+		  AND EXISTS (SELECT 1 FROM task_scope i
+		              WHERE i.task_id=$1 AND i.net=$2::cidr AND i.kind='ip')`, taskID, netStr); err != nil {
+		return false, err
+	}
+	var (
+		res sql.Result
+		err error
+	)
+	if src == DecidedByTurbo {
+		res, err = ex.Exec(`UPDATE task_scope
+			SET kind = 'ip',
+			    approved_by_operator = TRUE,
+			    source = CASE WHEN source IN ('manual', 'auto') THEN source ELSE 'turbo' END,
+			    expanded = FALSE
+			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, netStr)
+	} else {
+		res, err = ex.Exec(`UPDATE task_scope
+			SET kind = 'ip', approved_by_operator = TRUE, source = 'manual', expanded = FALSE
+			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, netStr)
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// promoteTargetForTurboTx records an approved Turbo target in task_scope so
+// sandbox egress allows it on the next refresh, while refusing hard-deny ranges
+// and asset block rules.
+func promoteTargetForTurboTx(tx *sql.Tx, taskID int64, t *InterceptTarget) error {
+	if taskID <= 0 || t == nil {
+		return nil
+	}
+	rawHost := strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(t.Host), "]"), "[")
+	if rawHost == "" {
+		return nil
+	}
+	blockRules, err := loadTaskBlockRules(tx, taskID)
+	if err != nil {
+		return err
+	}
+	var ts TaskScope
+	if strings.Contains(rawHost, "/") {
+		if _, ipnet, err := net.ParseCIDR(rawHost); err == nil {
+			netStr := ipnet.String()
+			ts = TaskScope{
+				TaskID:             taskID,
+				Kind:               hostPrefixKind("cidr", netStr),
+				Net:                netStr,
+				Source:             DecidedByTurbo,
+				Reason:             "Turbo approved target",
+				ApprovedByOperator: true,
+			}
+		}
+	} else if netStr := ipToHostCIDR(rawHost); netStr != "" {
+		ts = TaskScope{
+			TaskID:             taskID,
+			Kind:               "ip",
+			Net:                netStr,
+			Source:             DecidedByTurbo,
+			Reason:             "Turbo approved target",
+			ApprovedByOperator: true,
+		}
+	} else if d := DomainKey(stripHostPort(rawHost)); d != "" {
+		ts = TaskScope{
+			TaskID:             taskID,
+			Kind:               "subdomain",
+			Domain:             d,
+			Source:             DecidedByTurbo,
+			Reason:             "Turbo approved target",
+			ApprovedByOperator: true,
+		}
+	}
+	if ts.Kind == "" {
+		return nil
+	}
+	if !taskScopeAllowedForTurbo(blockRules, ts.Kind, ts.Domain, ts.Net, ts.Value, t.ResolvedIPs) {
+		return nil
+	}
+	if ts.Kind == "ip" {
+		promoted, err := promoteSingleHostIP(tx, taskID, ts.Net, DecidedByTurbo)
+		if err != nil {
+			return err
+		}
+		if promoted {
+			return nil
+		}
+	}
+	scoped := &AssetStore{tx: tx}
+	return scoped.upsertTaskScope(ts)
+}
+
+// promoteTaskScopeForTurboTx promotes existing unapproved or expanded
+// task_scope rows on a Turbo task to approved_by_operator=true (preserving
+// 'manual' and 'auto' provenance and setting 'turbo' on agent rows), skipping
+// any row covered by hard-deny ranges or active asset block rules.
+func promoteTaskScopeForTurboTx(tx *sql.Tx, taskID int64) error {
+	if taskID <= 0 {
+		return nil
+	}
+	blockRules, err := loadTaskBlockRules(tx, taskID)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT id, kind, COALESCE(company_id, 0), COALESCE(domain, ''), COALESCE(net::text, ''), COALESCE(value, ''), COALESCE(approved_by_operator, false)
+FROM task_scope
+WHERE task_id=$1 AND (NOT approved_by_operator OR COALESCE(expanded, false))
+ORDER BY id FOR UPDATE`, taskID)
+	if err != nil {
+		return err
+	}
+	type pendingRow struct {
+		id                 int64
+		kind               string
+		companyID          int64
+		domain             string
+		netStr             string
+		value              string
+		approvedByOperator bool
+	}
+	var list []pendingRow
+	for rows.Next() {
+		var r pendingRow
+		if err := rows.Scan(&r.id, &r.kind, &r.companyID, &r.domain, &r.netStr, &r.value, &r.approvedByOperator); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	var promotedCompanies []int64
+	seenCompany := map[int64]bool{}
+	for _, r := range list {
+		if !taskScopeAllowedForTurbo(blockRules, r.kind, r.domain, r.netStr, r.value, nil) {
+			continue
+		}
+		if (r.kind == "ip" || r.kind == "cidr") && hostPrefixKind(r.kind, r.netStr) == "ip" {
+			if _, err := promoteSingleHostIP(tx, taskID, r.netStr, DecidedByTurbo); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE task_scope
+			SET approved_by_operator = TRUE,
+			    source = CASE WHEN source IN ('manual', 'auto') THEN source ELSE 'turbo' END,
+			    expanded = FALSE
+			WHERE id=$1`, r.id); err != nil {
+			return err
+		}
+		if !r.approvedByOperator && r.kind == "company" && r.companyID > 0 && !seenCompany[r.companyID] {
+			seenCompany[r.companyID] = true
+			promotedCompanies = append(promotedCompanies, r.companyID)
+		}
+	}
+	if len(promotedCompanies) > 0 {
+		if err := snapshotCompanyEgress(tx, taskID, promotedCompanies); err != nil {
+			return fmt.Errorf("record company egress snapshot: %w", err)
+		}
+	}
+	return nil
 }

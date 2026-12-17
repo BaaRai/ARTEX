@@ -53,7 +53,7 @@ func (e dataEnvelope) intro() string {
 // wrap frames content as the derived field named field.
 func (e dataEnvelope) wrap(field, content string) string {
 	return dataOpenPrefix + e.nonce + " field=" + field + "]]\n" +
-		dataMarkerNeutraliser.Replace(content) + "\n" +
+		quoteHookRefusals(dataMarkerNeutraliser.Replace(content)) + "\n" +
 		dataClosePrefix + e.nonce + "]]"
 }
 

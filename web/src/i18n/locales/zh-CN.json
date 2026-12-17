@@ -2823,6 +2823,7 @@
   "Agent driving: {agent}": "智能体操作中：{agent}",
   "Reconnecting…": "正在重新连接…",
   "The shared browser is turned off on this server (-shared-browser=false). Each agent run uses a private headless browser instead.": "此服务器已关闭共享浏览器（-shared-browser=false）。每次智能体运行改用各自的无头浏览器。",
+  "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.": "此共享浏览器正以无头模式运行。需要真实浏览器的交互式登录（MFA、SSO、WebAuthn、反自动化检查）可能失败。请使用 -shared-browser-headed（环境变量 ARTEX_BROWSER_HEADED=true）和 DISPLAY/X 服务器启动 ARTEX 以启用有头模式。",
   "Human check on this page: {kind}. The agent's page actions wait until you deal with it.": "此页面有人机验证：{kind}。在您处理之前，智能体的页面操作会等待。",
   "Take over": "接管",
   "Forward": "前进",
@@ -2987,5 +2988,18 @@
   "Asset {id}": "资产 {id}",
   "Score {score}": "得分 {score}",
   "Hint written": "已写入提示",
-  "In shadow mode nothing acts on these.": "影子模式下，不会依据这些信号采取任何行动。"
+  "In shadow mode nothing acts on these.": "影子模式下，不会依据这些信号采取任何行动。",
+  "Automated verification": "自动验证",
+  "Copy report": "复制报告",
+  "Table of contents": "目录",
+  "Back to top": "返回顶部",
+  "Could not load the report.": "无法加载报告。",
+  "Refresh failed. Showing the previous report.": "刷新失败。当前显示的是上一次加载的报告。",
+  "Formatted": "格式化",
+  "Recorded by {name}": "记录者：{name}",
+  "Steps": "步骤",
+  "Traffic IDs": "流量 ID",
+  "Fact IDs": "事实 ID",
+  "View the full value in Raw.": "切换到原始视图以查看完整内容。",
+  "PoE L{level}": "PoE 等级 {level}"
 }

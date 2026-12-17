@@ -781,3 +781,160 @@ func TestStatefulGuardAllowsADBDeeplinkWithoutPoisoningBaseline(t *testing.T) {
 		t.Fatal("curl mutation after adb deeplink must still require a read-only HTTP baseline")
 	}
 }
+
+func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
+	readOnlyCases := []struct {
+		name      string
+		command   string
+		wantHosts []string
+	}{
+		{
+			name:      "curl_pipe_tr_delete",
+			command:   `curl -s http://target.lab.local/ | tr -d '\r'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "curl_pipe_cut_delimiter",
+			command:   `curl -s http://target.lab.local/ | cut -d '"' -f2`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "curl_pipe_base64_decode",
+			command:   `curl -s http://target.lab.local/ | base64 -d`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "curl_pipe_grep_fixed",
+			command:   `curl -s http://target.lab.local/ | grep -F admin`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "curl_pipe_awk_field_sep",
+			command:   `curl -s http://target.lab.local/ | awk -F: '{print $1}'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "nmap_fast_mode",
+			command:   `nmap -F 10.0.0.5`,
+			wantHosts: []string{"10.0.0.5"},
+		},
+		{
+			name:      "nuclei_json_output",
+			command:   `nuclei -u http://target.lab.local --json`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "httpx_json_output",
+			command:   `httpx -u http://target.lab.local --json`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "bracket_dir_test_and_curl",
+			command:   `[ -d /workspace ] && curl http://target.lab.local/`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "double_bracket_dir_test_and_curl",
+			command:   `[[ -d /workspace ]] && curl http://target.lab.local/`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "test_dir_and_curl",
+			command:   `test -d /workspace && curl -s http://target.lab.local/`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "bash_c_readonly_pipeline",
+			command:   `bash -c 'curl -s http://target.lab.local/ | tr -d "\r"'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "xargs_delim_grep_fixed",
+			command:   `curl -s http://target.lab.local/ | xargs -d '\n' grep -F admin`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "python_debug_flag_get",
+			command:   `python3 -d -c 'import requests; requests.get("https://target.lab.local/api")'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "python_embedded_readonly_curl_pipe_tr",
+			command:   `python3 -c 'import os; os.system("curl -s https://target.lab.local/api | tr -d \r")'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "eval_readonly_curl_pipe_tr",
+			command:   `eval "curl https://target.lab.local/api | tr -d '\r'"`,
+			wantHosts: []string{"target.lab.local"},
+		},
+	}
+	for _, tc := range readOnlyCases {
+		t.Run("readonly/"+tc.name, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": tc.command})
+			hosts, mutating := ClassifyHTTPAction("Bash", input, "", "")
+			if mutating {
+				t.Fatalf("%s: classified as mutating, want read-only (hosts=%v)", tc.command, hosts)
+			}
+			if len(tc.wantHosts) > 0 && (len(hosts) == 0 || hosts[0] != tc.wantHosts[0]) {
+				t.Fatalf("%s: hosts = %v, want %v", tc.command, hosts, tc.wantHosts)
+			}
+
+			// Guard must allow read-only pipeline without a prior baseline and record baseline.
+			g := NewStatefulTargetGuard()
+			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+			if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err != nil {
+				t.Fatalf("%s: CheckStatefulTool blocked read-only command: %v", tc.command, err)
+			}
+			RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+			for _, h := range tc.wantHosts {
+				if !g.HasBaseline("task-1", h) {
+					t.Fatalf("%s: expected read-only baseline recorded for %s", tc.command, h)
+				}
+			}
+		})
+	}
+
+	mutatingCases := []struct {
+		name    string
+		command string
+	}{
+		{"curl_dash_d", `curl -d 'a=1' http://target.lab.local/api`},
+		{"curl_dash_F", `curl -F 'file=@payload.txt' http://target.lab.local/upload`},
+		{"curl_json", `curl --json '{"role":"admin"}' http://target.lab.local/api`},
+		{"curl_X_POST", `curl -X POST http://target.lab.local/api`},
+		{"wget_post_data", `wget --post-data 'a=1' http://target.lab.local/api`},
+		{"python_requests_post", `python3 -c 'import requests; requests.post("http://target.lab.local/api", json={"a":1})'`},
+		{"sqlmap_data", `sqlmap -u http://target.lab.local/api --data="id=1"`},
+		{"curl_d_piped_to_tr", `curl -d 'a=1' http://target.lab.local/api | tr -d '\r'`},
+		{"readonly_then_curl_post", `curl -s http://target.lab.local/ | grep -F admin && curl -X POST http://target.lab.local/api`},
+		{"timeout_httpie_post", `timeout 10 http POST http://target.lab.local/api a=1`},
+		{"xargs_curl_post", `echo id | xargs -I{} curl -X POST -d 'x=1' http://target.lab.local/{}`},
+		{"xargs_replace_no_eq_curl_post", `printf '%s\n' id | xargs --replace curl -X POST https://target.lab.local/api/{}`},
+		{"xargs_replace_eq_curl_post", `printf '%s\n' id | xargs --replace={} curl -X POST https://target.lab.local/api/{}`},
+		{"xargs_eof_no_eq_curl_post", `printf '%s\n' id | xargs --eof curl -X POST https://target.lab.local/api`},
+		{"bash_c_curl_d", `bash -c 'curl -d x http://target.lab.local/api'`},
+		{"python_os_system_curl_post", `python3 -c 'import os; os.system("curl -X POST https://target.lab.local/api")'`},
+		{"python_subprocess_list_curl_post", `python3 -c 'import subprocess; subprocess.run(["curl", "-X", "POST", "https://target.lab.local/api"])'`},
+		{"python_heredoc_curl_post", "python3 -d <<'EOF'\nimport os\nos.system(\"curl -X POST https://target.lab.local/api\")\nEOF"},
+		{"node_execsync_wget_post", `node -e 'require("child_process").execSync("wget --post-data a=1 https://target.lab.local/api")'`},
+		{"exec_curl_post", `exec curl -X POST https://target.lab.local/api`},
+		{"exec_flags_curl_post", `exec -a fake -c -l curl -X POST https://target.lab.local/api`},
+		{"busybox_wget_post_data", `busybox wget --post-data 'a=1' https://target.lab.local/api`},
+		{"eval_curl_post", `eval "curl -X POST https://target.lab.local/api"`},
+	}
+	for _, tc := range mutatingCases {
+		t.Run("mutating/"+tc.name, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": tc.command})
+			hosts, mutating := ClassifyHTTPAction("Bash", input, "", "")
+			if !mutating {
+				t.Fatalf("%s: classified as read-only, want mutating (hosts=%v)", tc.command, hosts)
+			}
+			g := NewStatefulTargetGuard()
+			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+			if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required") {
+				t.Fatalf("%s: expected pre-mutation baseline block, got %v", tc.command, err)
+			}
+		})
+	}
+}
