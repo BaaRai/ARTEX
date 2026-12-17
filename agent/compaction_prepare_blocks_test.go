@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -92,6 +93,7 @@ type cancellationProbeProvider struct {
 	closeSibling    sync.Once
 	siblingCanceled chan struct{}
 	closeCanceled   sync.Once
+	cancelParent    context.CancelFunc
 }
 
 func (p *cancellationProbeProvider) Complete(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
@@ -111,6 +113,9 @@ func (p *cancellationProbeProvider) Complete(ctx context.Context, _ llm.Completi
 		return llm.Message{}, "", llm.Usage{}, errors.New("provider: status 500")
 	}
 	<-ctx.Done()
+	if p.cancelParent != nil {
+		p.cancelParent()
+	}
 	p.closeCanceled.Do(func() { close(p.siblingCanceled) })
 	return llm.Message{}, "", llm.Usage{}, ctx.Err()
 }
@@ -145,15 +150,35 @@ func TestPrepareBlocksStopsOnFirstError(t *testing.T) {
 }
 
 func TestPrepareBlocksHonorsCanceledContext(t *testing.T) {
-	p := &probeCompactionProvider{}
-	c := NewCompactor(p, "test-model")
-	ctx, cancel := context.WithCancel(context.Background())
+	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := c.prepareBlocks(ctx, nil, newColdGraph(nil, nil), probeBlocks(4), nil, map[int64]int{}, map[int64]int{}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", err)
-	}
-	if p.calls != 0 {
-		t.Fatalf("provider calls = %d, want 0", p.calls)
+	expired, stop := context.WithTimeout(t.Context(), -time.Second)
+	defer stop()
+	for _, tc := range []struct {
+		ctx    context.Context
+		blocks int
+		reason string
+	}{
+		{canceled, 4, "context_canceled"},
+		{expired, 1, "run_budget"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			handler := captureCompactionSlog(t)
+			p := &probeCompactionProvider{}
+			c := NewCompactor(p, "test-model")
+			_, err := c.prepareBlocks(tc.ctx, nil, newColdGraph(nil, nil), probeBlocks(tc.blocks), nil, nil, nil)
+			if !errors.Is(err, tc.ctx.Err()) || p.calls != 0 {
+				t.Fatalf("err = %v, calls = %d, want %v before any call", err, p.calls, tc.ctx.Err())
+			}
+			records := handler.snapshot()
+			if len(records) != 1 || records[0].Message != "[compaction] batch aborted" {
+				t.Fatalf("want exactly one batch abort, got %v", records)
+			}
+			a := recordAttrs(records[0])
+			if a["reason"] != tc.reason || a["blocks"] != int64(tc.blocks) || a["prepared"] != int64(0) || a["err"] != tc.ctx.Err() {
+				t.Fatalf("unexpected batch abort: %v", a)
+			}
+		})
 	}
 }
 
@@ -226,4 +251,253 @@ func TestMajorCompactionPreparesMultiBlockBatchConcurrently(t *testing.T) {
 	if commits != 1 || inserts != 2 {
 		t.Fatalf("commits=%d inserts=%d events=%v, want one committed batch of two digests", commits, inserts, events)
 	}
+}
+
+func captureCompactionSlog(t *testing.T) *recordCaptureHandler {
+	t.Helper()
+	handler := &recordCaptureHandler{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(handler))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return handler
+}
+
+func recordAttrs(r slog.Record) map[string]any {
+	out := map[string]any{}
+	r.Attrs(func(a slog.Attr) bool {
+		switch a.Value.Kind() {
+		case slog.KindInt64:
+			out[a.Key] = a.Value.Int64()
+		case slog.KindString:
+			out[a.Key] = a.Value.String()
+		default:
+			out[a.Key] = a.Value.Any()
+		}
+		return true
+	})
+	return out
+}
+
+func TestPrepareBlocksLogsBatchAbortOnRunBudget(t *testing.T) {
+	handler := captureCompactionSlog(t)
+	p := &probeCompactionProvider{delay: time.Second}
+	c := NewCompactor(p, "test-model")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := c.prepareBlocks(ctx, nil, newColdGraph(nil, nil), probeBlocks(4), nil, map[int64]int{}, map[int64]int{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	var aborted, compressFailed int
+	for _, rec := range handler.snapshot() {
+		switch rec.Message {
+		case "[compaction] batch aborted":
+			aborted++
+			attrs := recordAttrs(rec)
+			if attrs["reason"] != "run_budget" || attrs["blocks"] != int64(4) || attrs["prepared"] != int64(0) || attrs["exp"] != int64(0) {
+				t.Fatalf("batch aborted attrs = %v, want reason=run_budget blocks=4 prepared=0 exp=0", attrs)
+			}
+		case "[compaction] compress failed":
+			compressFailed++
+		}
+	}
+	if aborted != 1 {
+		t.Fatalf("batch aborted records = %d, want 1 (records=%d)", aborted, len(handler.snapshot()))
+	}
+	if compressFailed != 0 {
+		t.Fatalf("compress failed records = %d, want 0 for a run-budget cancellation", compressFailed)
+	}
+}
+
+func TestPrepareBlocksLogsBatchAbortOnBlockError(t *testing.T) {
+	handler := captureCompactionSlog(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	p := &cancellationProbeProvider{
+		enteredSibling:  make(chan struct{}),
+		siblingCanceled: make(chan struct{}),
+		cancelParent:    cancel, // sibling cleanup must not overwrite the first failure
+	}
+	c := NewCompactor(p, "test-model")
+	_, err := c.prepareBlocks(ctx, nil, newColdGraph(nil, nil), probeBlocks(10), nil, map[int64]int{}, map[int64]int{})
+	if err == nil || !strings.Contains(err.Error(), "status 500") {
+		t.Fatalf("err = %v, want the first provider failure", err)
+	}
+	var aborted, compressFailed int
+	for _, rec := range handler.snapshot() {
+		switch rec.Message {
+		case "[compaction] batch aborted":
+			aborted++
+			attrs := recordAttrs(rec)
+			if attrs["reason"] != "block_error" || attrs["err"] != err || attrs["blocks"] != int64(10) || attrs["prepared"] != int64(0) {
+				t.Fatalf("batch aborted attrs = %v, want reason=block_error blocks=10 prepared=0", attrs)
+			}
+		case "[compaction] compress failed":
+			compressFailed++
+		}
+	}
+	if aborted != 1 {
+		t.Fatalf("batch aborted records = %d, want 1", aborted)
+	}
+	if compressFailed != 1 {
+		t.Fatalf("compress failed records = %d, want 1 for the failing block", compressFailed)
+	}
+}
+
+func TestPrepareBlocksLogsSingleBlockRunBudgetAbort(t *testing.T) {
+	handler := captureCompactionSlog(t)
+	p := &probeCompactionProvider{delay: time.Second}
+	c := NewCompactor(p, "test-model")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := c.prepareBlocks(ctx, nil, newColdGraph(nil, nil), probeBlocks(1), nil, map[int64]int{}, map[int64]int{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	var aborted int
+	for _, rec := range handler.snapshot() {
+		if rec.Message == "[compaction] batch aborted" {
+			aborted++
+			attrs := recordAttrs(rec)
+			if attrs["reason"] != "run_budget" || attrs["blocks"] != int64(1) || attrs["prepared"] != int64(0) {
+				t.Fatalf("single block batch aborted attrs = %v", attrs)
+			}
+		}
+	}
+	if aborted != 1 {
+		t.Fatalf("batch aborted records = %d, want 1", aborted)
+	}
+}
+
+// partialSuccessProvider succeeds for the first succeed calls and blocks the
+// rest until the context is canceled, so tests can exercise an abort with a
+// nonzero prepared count and a caller cancellation.
+type partialSuccessProvider struct {
+	llm.Provider
+	mu           sync.Mutex
+	calls        int
+	successCount int
+	succeed      int
+	allSucceeded chan struct{}
+	readyOnce    sync.Once
+}
+
+func (p *partialSuccessProvider) Complete(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	p.mu.Lock()
+	p.calls++
+	call := p.calls
+	p.mu.Unlock()
+	if call <= p.succeed {
+		p.mu.Lock()
+		p.successCount++
+		done := p.successCount == p.succeed
+		p.mu.Unlock()
+		if done && p.allSucceeded != nil {
+			p.readyOnce.Do(func() { close(p.allSucceeded) })
+		}
+		msg := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("summary")}}
+		return msg, "end_turn", llm.Usage{}, nil
+	}
+	<-ctx.Done()
+	return llm.Message{}, "", llm.Usage{}, ctx.Err()
+}
+
+func TestPrepareBlocksLogsPartialSuccessCancellation(t *testing.T) {
+	handler := captureCompactionSlog(t)
+	p := &partialSuccessProvider{succeed: 2, allSucceeded: make(chan struct{})}
+	c := NewCompactor(p, "test-model")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.prepareBlocks(ctx, nil, newColdGraph(nil, nil), probeBlocks(6), nil, map[int64]int{}, map[int64]int{})
+		done <- err
+	}()
+	select {
+	case <-p.allSucceeded:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for two blocks to succeed")
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	var aborted int
+	for _, rec := range handler.snapshot() {
+		if rec.Message != "[compaction] batch aborted" {
+			continue
+		}
+		aborted++
+		attrs := recordAttrs(rec)
+		if attrs["reason"] != "context_canceled" || attrs["blocks"] != int64(6) || attrs["prepared"] != int64(2) {
+			t.Fatalf("batch aborted attrs = %v, want reason=context_canceled blocks=6 prepared=2", attrs)
+		}
+	}
+	if aborted != 1 {
+		t.Fatalf("batch aborted records = %d, want 1", aborted)
+	}
+}
+
+func TestPrepareBlocksLogsSingleBlockErrorAndSuccessAfterCancel(t *testing.T) {
+	t.Run("provider error", func(t *testing.T) {
+		handler := captureCompactionSlog(t)
+		p := &probeCompactionProvider{failFirst: true}
+		c := NewCompactor(p, "test-model")
+		_, err := c.prepareBlocks(context.Background(), nil, newColdGraph(nil, nil), probeBlocks(1), nil, map[int64]int{}, map[int64]int{})
+		if err == nil || !strings.Contains(err.Error(), "status 500") {
+			t.Fatalf("err = %v, want provider 500", err)
+		}
+		var aborted, compressFailed int
+		for _, rec := range handler.snapshot() {
+			switch rec.Message {
+			case "[compaction] batch aborted":
+				aborted++
+				attrs := recordAttrs(rec)
+				if attrs["reason"] != "block_error" || attrs["blocks"] != int64(1) || attrs["prepared"] != int64(0) {
+					t.Fatalf("single block error attrs = %v", attrs)
+				}
+			case "[compaction] compress failed":
+				compressFailed++
+			}
+		}
+		if aborted != 1 || compressFailed != 1 {
+			t.Fatalf("aborted=%d compressFailed=%d, want 1 and 1", aborted, compressFailed)
+		}
+	})
+
+	t.Run("success after cancellation", func(t *testing.T) {
+		handler := captureCompactionSlog(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		p := &cancelThenSucceedProvider{cancel: cancel}
+		c := NewCompactor(p, "test-model")
+		_, err := c.prepareBlocks(ctx, nil, newColdGraph(nil, nil), probeBlocks(1), nil, map[int64]int{}, map[int64]int{})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		var aborted int
+		for _, rec := range handler.snapshot() {
+			if rec.Message != "[compaction] batch aborted" {
+				continue
+			}
+			aborted++
+			attrs := recordAttrs(rec)
+			if attrs["reason"] != "context_canceled" || attrs["blocks"] != int64(1) || attrs["prepared"] != int64(1) {
+				t.Fatalf("single block cancel attrs = %v", attrs)
+			}
+		}
+		if aborted != 1 {
+			t.Fatalf("batch aborted records = %d, want 1", aborted)
+		}
+	})
+}
+
+type cancelThenSucceedProvider struct {
+	llm.Provider
+	cancel context.CancelFunc
+}
+
+func (p *cancelThenSucceedProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	p.cancel()
+	msg := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("summary")}}
+	return msg, "end_turn", llm.Usage{}, nil
 }

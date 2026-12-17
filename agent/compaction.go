@@ -20,12 +20,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -405,12 +407,22 @@ const compactionPrepareConcurrency = 8
 // untouched so a later round can retry it.
 func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, blocks []block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation map[int64]int) ([]db.PreparedDigest, error) {
 	if err := ctx.Err(); err != nil {
+		logCompactionBatchAborted(ts, len(blocks), 0, compactionAbortReason(ctx), err)
 		return nil, err
 	}
 	prepared := make([]db.PreparedDigest, len(blocks))
 	if len(blocks) == 1 {
 		p, err := c.prepareBlock(ctx, ts, g, blocks[0], nodeByID, cvers, generation[blocks[0].Members[0]]+1)
 		if err != nil {
+			reason := "block_error"
+			if ctx.Err() != nil {
+				reason = compactionAbortReason(ctx)
+			}
+			logCompactionBatchAborted(ts, len(blocks), 0, reason, err)
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			logCompactionBatchAborted(ts, len(blocks), 1, compactionAbortReason(ctx), err)
 			return nil, err
 		}
 		prepared[0] = p
@@ -423,6 +435,7 @@ func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, 
 	var wg sync.WaitGroup
 	var firstErr error
 	var once sync.Once
+	var preparedCount atomic.Int32
 	for range workers {
 		wg.Add(1)
 		go func() {
@@ -433,10 +446,18 @@ func (c *Compactor) prepareBlocks(ctx context.Context, ts *db.ExplorationStore, 
 				}
 				p, err := c.prepareBlock(runCtx, ts, g, blocks[i], nodeByID, cvers, generation[blocks[i].Members[0]]+1)
 				if err != nil {
-					once.Do(func() { firstErr = err; cancel() })
+					once.Do(func() {
+						// Classify before cancelling siblings. The parent may
+						// expire while we wait for them to finish.
+						if ctx.Err() == nil {
+							firstErr = err
+						}
+						cancel()
+					})
 					return
 				}
 				prepared[i] = p
+				preparedCount.Add(1)
 			}
 		}()
 	}
@@ -450,16 +471,38 @@ feed:
 	}
 	close(jobs)
 	wg.Wait()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	if firstErr != nil {
+		logCompactionBatchAborted(ts, len(blocks), int(preparedCount.Load()), "block_error", firstErr)
 		return nil, firstErr
 	}
-	if err := runCtx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
+		logCompactionBatchAborted(ts, len(blocks), int(preparedCount.Load()), compactionAbortReason(ctx), err)
 		return nil, err
 	}
 	return prepared, nil
+}
+
+// compactionAbortReason distinguishes a run-budget deadline from another
+// parent-context cancellation. A batch aborted by either leaves the stale
+// digests untouched, so one concise record explains why no replaceBatch ran.
+func compactionAbortReason(ctx context.Context) string {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "run_budget"
+	}
+	return "context_canceled"
+}
+
+func logCompactionBatchAborted(ts *db.ExplorationStore, blocks, prepared int, reason string, err error) {
+	expID := int64(0)
+	if ts != nil {
+		expID = ts.ID()
+	}
+	slog.Warn("[compaction] batch aborted",
+		"exp", expID,
+		"blocks", blocks,
+		"prepared", prepared,
+		"reason", reason,
+		"err", err)
 }
 
 func (c *Compactor) prepareBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) (db.PreparedDigest, error) {
