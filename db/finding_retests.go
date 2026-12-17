@@ -252,14 +252,19 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 	if err != nil {
 		return err
 	}
-	// A completed reproduced/fixed retest is an independent proof: it upgrades the
-	// machine verification state, but only from unverified / not_assessed / blocked.
-	// A verified finding keeps its POE level and note. An inconclusive, failed or
-	// stopped retest never downgrades anything; its verdict stays in finding_retests.
-	// The human disposition (status) is not touched here.
+	// A completed reproduced/fixed retest is not S1 proof and must not move
+	// verification. The retest record carries no bound proof traffic, no POE
+	// level and no verbatim evidence quotes, so the S1 gate in
+	// assessFindingVerification cannot run on it: a verdict plus a short
+	// summary is not a receipt. Verification stays with update_finding_report,
+	// which is the only path that runs the gate. The verdict stays recorded in
+	// finding_retests; when the finding is not already verified the note
+	// records why the status did not move. An inconclusive, failed or stopped
+	// retest never downgrades anything. The human disposition (status) is not
+	// touched here.
 	if finalStatus == "completed" && (verdict == "reproduced" || verdict == "fixed") {
-		note := fmt.Sprintf("retest #%d: %s — %s", id, verdict, truncateRunes(summary, retestNoteSummaryRunes))
-		if _, err := tx.Exec(`UPDATE findings SET verification_status='verified', verification_note=$2
+		note := fmt.Sprintf("retest #%d: %s (%s); verification unchanged: a retest verdict alone is not S1 proof (no bound proof traffic, POE level or verbatim quote recorded), verify with update_finding_report", id, verdict, truncateRunes(summary, retestNoteSummaryRunes))
+		if _, err := tx.Exec(`UPDATE findings SET verification_note=$2
 			WHERE id=$1 AND verification_status IN ('unverified','not_assessed','blocked')`, findingID, note); err != nil {
 			return err
 		}

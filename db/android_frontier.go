@@ -69,10 +69,13 @@ type AndroidFrontierCell struct {
 // result or a finding stays authoritative). It preserves existing frontier
 // cells, normalizes/deduplicates the batch, and returns frontier cells added,
 // ledger observations added, and whether the per-task frontier cap was reached.
-// No cell outside the declared app package reaches this batch because callers
-// build surfaces from the same Surface document, and an undeclared package
-// refuses the batch.
-func (s *AssetStore) IngestAndroidSurfaceCells(taskID int64, pkg string, cells []AndroidFrontierCell, evidence string) (added, ledgerAdded int, capped bool, err error) {
+// candidatesOmitted records that the caller stopped enumerating candidates at
+// the cap; that omission is persisted on the task so completion gates still
+// see it when deduplication leaves fewer stored rows than the cap. No cell
+// outside the declared app package reaches this batch because callers build
+// surfaces from the same Surface document, and an undeclared package refuses
+// the batch.
+func (s *AssetStore) IngestAndroidSurfaceCells(taskID int64, pkg string, cells []AndroidFrontierCell, evidence string, candidatesOmitted bool) (added, ledgerAdded int, capped bool, err error) {
 	if s == nil || s.db == nil || taskID <= 0 || len(cells) == 0 {
 		return 0, 0, false, nil
 	}
@@ -96,9 +99,11 @@ func (s *AssetStore) IngestAndroidSurfaceCells(taskID int64, pkg string, cells [
 	seen := make(map[cellKey]int, min(len(cells), MaxFrontierCellsPerTask))
 	clean := make([]AndroidFrontierCell, 0, min(len(cells), MaxFrontierCellsPerTask))
 	capped = len(cells) > MaxFrontierCellsPerTask
+	omitted := candidatesOmitted
 	for _, c := range cells {
 		if len(clean) >= MaxFrontierCellsPerTask {
 			capped = true
+			omitted = true
 			break
 		}
 		surface := ClampCoverageField(NormalizeCoverageField(c.Surface), MaxCoverageSurface)
@@ -154,7 +159,17 @@ func (s *AssetStore) IngestAndroidSurfaceCells(taskID int64, pkg string, cells [
 	capped = capped || current >= MaxFrontierCellsPerTask
 	for _, c := range clean {
 		if current+added >= MaxFrontierCellsPerTask {
+			var exists bool
+			if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM coverage_frontier
+WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor=$4 AND vector=$5)`,
+				taskID, c.Surface, c.RiskArea, c.Actor, c.Vector).Scan(&exists); err != nil {
+				return 0, 0, false, err
+			}
+			if exists {
+				continue
+			}
 			capped = true
+			omitted = true
 			break
 		}
 		res, err := tx.Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, vector, requires_device, state, asset_id)
@@ -194,8 +209,24 @@ ON CONFLICT (task_id, surface, risk_area, vector) DO NOTHING`,
 		ledgerCurrent++
 		ledgerAdded++
 	}
+	if omitted {
+		if _, err := tx.Exec(`UPDATE tasks SET coverage_candidates_omitted=TRUE WHERE id=$1`, taskID); err != nil {
+			return 0, 0, false, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, 0, false, err
 	}
-	return added, ledgerAdded, capped, nil
+	return added, ledgerAdded, capped || omitted, nil
+}
+
+// MarkCoverageCandidatesOmitted records that a coverage task omitted eligible
+// candidate surfaces (such as truncated or oversized static URLs), so
+// completion summaries do not treat the retained subset as complete coverage.
+func (s *AssetStore) MarkCoverageCandidatesOmitted(taskID int64) error {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE tasks SET coverage_candidates_omitted=TRUE WHERE id=$1 AND task_mode=$2`, taskID, TaskModeCoverage)
+	return err
 }

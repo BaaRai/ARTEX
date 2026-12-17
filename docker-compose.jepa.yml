@@ -87,7 +87,7 @@ services:
     entrypoint:
       - sh
       - -c
-      - 'python -m jepa_service.train --data /archive --out /data/jepa/model.safetensors "$$@" && chmod 0640 /data/jepa/model.safetensors'
+      - 'python -m jepa_service.train --data /archive --out /data/jepa/model.safetensors "$$@" && { eval_only=0; for a in "$$@"; do case "$$a" in --) break ;; --eval-only|--eval-only=*) eval_only=1; break ;; esac; done; [ "$$eval_only" -eq 1 ] || chmod 0640 /data/jepa/model.safetensors; }'
       - jepa-train
     command: []
     volumes:
