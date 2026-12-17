@@ -334,7 +334,8 @@ func parseHTTPStatus(s string) (int, bool) {
 // dialUpstreamCONNECT performs an HTTP CONNECT through an http/https upstream
 // and returns the raw tunnel.
 func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host string, port int) (net.Conn, error) {
-	_ = c.SetDeadline(deadlineFromCtx(ctx, 15*time.Second))
+	dl := deadlineFromCtx(ctx, 15*time.Second)
+	_ = c.SetDeadline(dl)
 	authority := net.JoinHostPort(host, strconv.Itoa(port))
 	var b strings.Builder
 	fmt.Fprintf(&b, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", authority, authority)
@@ -378,11 +379,16 @@ func dialUpstreamCONNECT(ctx context.Context, c net.Conn, u *url.URL, host strin
 	if code < 200 || code > 299 {
 		// The upstream's error page (a Squid 403 explanation, say) is what
 		// an operator needs in the audit; keep a bounded snippet inside the
-		// same header budget before closing. The read gets its own short
-		// deadline: an appliance that sends the head and keeps the
-		// connection open must not stall the worker's 502 and the
-		// upstream_refused audit for the full handshake deadline.
-		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+		// same header budget before closing. The read gets a short window
+		// but never extends past the handshake deadline: an appliance
+		// that sends the head and keeps the connection open must not
+		// stall the worker's 502 and the upstream_refused audit, and the
+		// details read must not outlive the caller's deadline.
+		snipDL := time.Now().Add(2 * time.Second)
+		if dl.Before(snipDL) {
+			snipDL = dl
+		}
+		_ = c.SetDeadline(snipDL)
 		// The window runs past 512 by the full credential lengths: a
 		// credential split by the window boundary would otherwise reach
 		// ReplaceAll as a fragment the full-string scrub cannot match.

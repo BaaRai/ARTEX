@@ -1360,6 +1360,39 @@ func TestUpstreamSocks5NoAuthSelectionRejected(t *testing.T) {
 	}
 }
 
+// TestUpstreamRefusalSnippetHonorsDialDeadline: the refusal-details read
+// must not extend past the dial deadline: it takes the earlier of the
+// two, never a fresh window. A peer that sends the refusal head and then
+// stays silent is cut off at the dial deadline even with the connection
+// kept open.
+func TestUpstreamRefusalSnippetHonorsDialDeadline(t *testing.T) {
+	ln, addr := mustListener(t)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		if _, err := httpReadRequest(br); err != nil {
+			return
+		}
+		_, _ = c.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
+		_, _ = io.Copy(io.Discard, br) // keep the connection open, send nothing more
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	p := newPolicyWithUpstream(t, "http://"+addr, nil)
+	start := time.Now()
+	_, _, err := p.DialPinned(ctx, "api.example", 443, "https")
+	if err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("want the refusal, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+		t.Fatalf("refusal handling took %v: the details read must not outlive the 500ms dial deadline", elapsed)
+	}
+}
+
 // --- tunnel conn semantics ----------------------------------------------------
 
 // plainConn strips the CloseWrite capability from a conn (net.Pipe gained its
