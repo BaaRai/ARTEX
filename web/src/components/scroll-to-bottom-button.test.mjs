@@ -40,6 +40,10 @@ test("stepStickyScrollOnScroll keeps button hidden during downward smooth scroll
   assert.equal(near.showButton, false);
   assert.equal(near.next.scrollingToBottom, true);
 
+  const stopped = stepStickyScrollOnScroll(near.next, { scrollTop: 760, clientHeight: 400, scrollHeight: 1200 });
+  assert.equal(stopped.next.scrollingToBottom, false);
+  assert.equal(stopped.showButton, false);
+
   const arrived = stepStickyScrollOnScroll(near.next, { scrollTop: 799.5, clientHeight: 400, scrollHeight: 1200 });
   assert.equal(arrived.showButton, false);
   assert.equal(arrived.next.scrollingToBottom, false);

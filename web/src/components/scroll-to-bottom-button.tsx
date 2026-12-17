@@ -174,7 +174,8 @@ export function useStickyBottomScroll({
     const vp = getViewport();
     if (!vp) return;
     const handleScroll = () => {
-      if (!ignoreScroll?.()) {
+      // Track an explicit jump even while passive scroll events are ignored, so scrolling up cancels it.
+      if (trackerRef.current.scrollingToBottom || !ignoreScroll?.()) {
         const result = stepStickyScrollOnScroll(
           { ...trackerRef.current, atBottom: atBottomRef.current },
           vp,
