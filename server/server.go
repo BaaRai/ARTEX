@@ -4512,6 +4512,17 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			proxyCheckURL = u.String()
 		}
 	}
+	// The global proxy is validated before ANY field is written, like the
+	// echo URL above: a multi-field PUT that also toggles, say, traffic
+	// capture must not persist the toggle and then refuse the proxy,
+	// leaving agents on a stale capture config until the next successful
+	// rebuild. SetGlobalProxy re-runs the same validation when it persists.
+	if req.GlobalProxy != nil {
+		if _, err := normalizeGlobalProxyValue(*req.GlobalProxy); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
 	notifications, err := req.notifySettingsPatch.values()
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())

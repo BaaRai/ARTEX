@@ -66,3 +66,27 @@ func TestPutSettingsMapsProxyValidationTo400(t *testing.T) {
 		t.Fatalf("the 400 explanation echoes the value: %s", rec.Body.String())
 	}
 }
+
+// TestPutSettingsRejectsProxyBeforePersistingOtherFields: a multi-field
+// PUT that toggles traffic capture and carries a proxy value the stricter
+// normalizer refuses must be rejected before ANY field is persisted.
+// Before the up-front validation the capture branch ran first: with the
+// handler's zero-value Manager it panics on the nil pg there, proving the
+// toggle was reached; after the fix the request is a 400 and the capture
+// path is never entered.
+func TestPutSettingsRejectsProxyBeforePersistingOtherFields(t *testing.T) {
+	s := &Server{m: &Manager{}}
+	body := `{"traffic_capture": true, "global_proxy": "http://proxy.example:3128/?ignored=1"}`
+	w := httptest.NewRecorder()
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("the traffic-capture branch ran before the proxy was validated (recovered %v): a refused proxy must not leave another field persisted", r)
+			}
+		}()
+		s.putSettings(w, httptest.NewRequest("PUT", "/api/settings", strings.NewReader(body)))
+	}()
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
+	}
+}

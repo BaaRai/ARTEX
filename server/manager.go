@@ -1109,18 +1109,19 @@ func (m *Manager) GlobalProxy() string {
 // server errors on the 500 path.
 var errGlobalProxyValidation = errors.New("invalid global_proxy")
 
-// SetGlobalProxy validates, persists and applies a global egress proxy set by
-// hand (http/https/socks5, optional user:pass; empty = direct). Persisting it
-// deactivates the proxy pool in the same transaction: a value typed in is
-// never attributed to a pool entry. It updates the MITM's upstream
-// immediately; callers must rebuild agents (applyLLM) afterwards so the
-// capture-off path (bash env / WebFetch) picks up the change too.
-func (m *Manager) SetGlobalProxy(raw string) error {
+// normalizeGlobalProxyValue is the validation SetGlobalProxy runs before
+// persisting: the byte cap, the parse, and the cap again on the canonical
+// form. Every refusal carries the typed sentinel. The Settings handler
+// runs it up front, before ANY field is persisted, so a multi-field PUT
+// carrying a refused proxy value cannot leave an independent setting (the
+// traffic-capture toggle, say) persisted without the agent rebuild that
+// applies it.
+func normalizeGlobalProxyValue(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	// Same byte cap the exec wire and the per-task proxy enforce: a value
 	// accepted here must never become an unusable poison pill downstream.
 	if len(raw) > sandbox.MaxUpstreamURLBytes {
-		return fmt.Errorf("%w: it exceeds %d bytes", errGlobalProxyValidation, sandbox.MaxUpstreamURLBytes)
+		return "", fmt.Errorf("%w: it exceeds %d bytes", errGlobalProxyValidation, sandbox.MaxUpstreamURLBytes)
 	}
 	if raw != "" {
 		// Canonical form at entry: the chart's admission policy pins the
@@ -1131,12 +1132,26 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 		// form too, not just the typed one.
 		norm, err := pgdb.NormalizeProxyAddress(raw)
 		if err != nil {
-			return fmt.Errorf("%w: %w", errGlobalProxyValidation, err)
+			return "", fmt.Errorf("%w: %w", errGlobalProxyValidation, err)
 		}
 		if len(norm) > sandbox.MaxUpstreamURLBytes {
-			return fmt.Errorf("%w: it exceeds %d bytes after normalization", errGlobalProxyValidation, sandbox.MaxUpstreamURLBytes)
+			return "", fmt.Errorf("%w: it exceeds %d bytes after normalization", errGlobalProxyValidation, sandbox.MaxUpstreamURLBytes)
 		}
-		raw = norm
+		return norm, nil
+	}
+	return "", nil
+}
+
+// SetGlobalProxy validates, persists and applies a global egress proxy set by
+// hand (http/https/socks5, optional user:pass; empty = direct). Persisting it
+// deactivates the proxy pool in the same transaction: a value typed in is
+// never attributed to a pool entry. It updates the MITM's upstream
+// immediately; callers must rebuild agents (applyLLM) afterwards so the
+// capture-off path (bash env / WebFetch) picks up the change too.
+func (m *Manager) SetGlobalProxy(raw string) error {
+	raw, err := normalizeGlobalProxyValue(raw)
+	if err != nil {
+		return err
 	}
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
