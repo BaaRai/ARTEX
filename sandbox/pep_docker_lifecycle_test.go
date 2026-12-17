@@ -52,6 +52,9 @@ func TestDockerBackendPEPLifecycle(t *testing.T) {
 	proxySpecs := []map[string]any{}
 	workerSpecs := []map[string]any{}
 	var pepCreates, proxyCreates int
+	// Every "/networks/<net>/connect" as "<net>:<container id>" — proves
+	// which container got which route.
+	connects := []string{}
 
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -62,6 +65,13 @@ func TestDockerBackendPEPLifecycle(t *testing.T) {
 		case r.URL.Path == "/networks" && r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
 		case strings.HasPrefix(r.URL.Path, "/networks/") && strings.HasSuffix(r.URL.Path, "/connect"):
+			var body struct {
+				Container string `json:"Container"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			connects = append(connects, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/networks/"), "/connect")+":"+body.Container)
+			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == "/containers/create" && r.Method == http.MethodPost:
 			name := r.URL.Query().Get("name")
@@ -131,12 +141,30 @@ func TestDockerBackendPEPLifecycle(t *testing.T) {
 	peps, proxies, workers := len(pepSpecs), len(proxySpecs), len(workerSpecs)
 	pepSpec := pepSpecs[0]
 	proxySpec := proxySpecs[0]
+	connectsSeen := append([]string(nil), connects...)
 	mu.Unlock()
 	if !slicesEqualStrings(order, []string{"pep", "proxy", "worker"}) {
 		t.Fatalf("create order = %v, want pep -> proxy -> worker (PEP healthy before the proxy starts)", order)
 	}
 	if peps != 1 || proxies != 1 || workers != 1 {
 		t.Fatalf("creates = pep:%d proxy:%d worker:%d, want 1/1/1", peps, proxies, workers)
+	}
+
+	// PR3 review fix: with the PEP active, ONLY artex-pep-<task> joins
+	// egress-net — the egress proxy must have zero direct route to the
+	// internet (its allowed traffic leaves via ARTEX_UPSTREAM_PROXY).
+	egressConnects := 0
+	for _, c := range connectsSeen {
+		if !strings.HasPrefix(c, "egress-net:") {
+			continue
+		}
+		egressConnects++
+		if !strings.HasPrefix(c, "egress-net:pep-") {
+			t.Fatalf("a container other than the PEP connected to egress-net: %q (all: %v)", c, connectsSeen)
+		}
+	}
+	if egressConnects != 1 {
+		t.Fatalf("egress-net connects = %d (from %v), want exactly one, from the PEP", egressConnects, connectsSeen)
 	}
 
 	// PEP container spec: compose-equivalent identity, dual-homed, mounts.
@@ -184,6 +212,14 @@ func TestDockerBackendPEPLifecycle(t *testing.T) {
 	// ledger are NEVER mounted into the egress proxy.
 	if strings.Contains(proxyBinds, "ca-priv") || strings.Contains(proxyBinds, "/_pep/7/audit") {
 		t.Fatalf("proxy binds %q expose PEP-private state", proxyBinds)
+	}
+	// PR3 review fix: the proxy's own DNS rides Plane 2 — Dns pins exactly to
+	// the PEP's task-network address (127.0.0.11 stays the in-container
+	// resolver on runc, so capture-net names like artex:8788 still resolve).
+	proxyHC := proxySpec["HostConfig"].(map[string]any)
+	dnsSeen, _ := proxyHC["Dns"].([]any)
+	if len(dnsSeen) != 1 || dnsSeen[0] != "172.29.0.5" {
+		t.Fatalf("proxy HostConfig.Dns = %v, want [172.29.0.5] (Plane 2 scoped DNS)", dnsSeen)
 	}
 
 	// Staged manifest on the host: 0644, verifiable.
@@ -235,6 +271,8 @@ func TestDockerBackendPEPDisabledKeepsLegacyBehavior(t *testing.T) {
 	var mu sync.Mutex
 	pepCreates, proxyCreates := 0, 0
 	proxyEnvSeen := ""
+	proxyHostConfigSeen := map[string]any{}
+	connects := []string{}
 
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -245,6 +283,13 @@ func TestDockerBackendPEPDisabledKeepsLegacyBehavior(t *testing.T) {
 		case r.URL.Path == "/networks":
 			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
 		case strings.HasSuffix(r.URL.Path, "/connect"):
+			var body struct {
+				Container string `json:"Container"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			connects = append(connects, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/networks/"), "/connect")+":"+body.Container)
+			mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == "/containers/create":
 			name := r.URL.Query().Get("name")
@@ -258,6 +303,7 @@ func TestDockerBackendPEPDisabledKeepsLegacyBehavior(t *testing.T) {
 				proxyCreates++
 				raw, _ := json.Marshal(spec["Env"])
 				proxyEnvSeen = string(raw)
+				proxyHostConfigSeen, _ = spec["HostConfig"].(map[string]any)
 			default:
 			}
 			mu.Unlock()
@@ -290,6 +336,8 @@ func TestDockerBackendPEPDisabledKeepsLegacyBehavior(t *testing.T) {
 	}
 	mu.Lock()
 	p, pr, env := pepCreates, proxyCreates, proxyEnvSeen
+	_, dnsSet := proxyHostConfigSeen["Dns"]
+	connectsSeen := append([]string(nil), connects...)
 	mu.Unlock()
 	if p != 0 {
 		t.Fatalf("PEP container created despite PEP mode being disabled")
@@ -300,9 +348,252 @@ func TestDockerBackendPEPDisabledKeepsLegacyBehavior(t *testing.T) {
 	if strings.Contains(env, "ARTEX_UPSTREAM_PROXY") || strings.Contains(env, "ARTEX_UPSTREAM_CA_FILE") {
 		t.Fatalf("legacy proxy env carries upstream chaining vars: %s", env)
 	}
+	// PR3 review fix, legacy side: the proxy still joins egress-net directly
+	// and carries no Dns pin (pre-PR3 behavior byte-for-byte without
+	// ARTEX_TASK_DNS).
+	proxyConnected := false
+	for _, c := range connectsSeen {
+		proxyConnected = proxyConnected || c == "egress-net:c-"+ProxyName("8")
+	}
+	if !proxyConnected {
+		t.Fatalf("legacy proxy did not connect to egress-net (connects: %v)", connectsSeen)
+	}
+	if dnsSet {
+		t.Fatalf("legacy proxy carries HostConfig.Dns although ARTEX_TASK_DNS is unset: %v", proxyHostConfigSeen)
+	}
 	if _, err := os.Stat(filepath.Join(root, "_pep", "8")); !os.IsNotExist(err) {
 		t.Fatalf("PEP manifest staged despite PEP mode being disabled")
 	}
+}
+
+// TestDockerBackendPEPDirsLocalVsHostAudit (review fix 1): with distinct
+// runner-local and Docker-host audit roots, ca-priv/ca-pub/audit are created,
+// chmodded and chowned under localPEPDir — the same runner-local root the
+// manifest is staged into and teardown cleans — while HostConfig.Binds
+// reference hostPEPDir exclusively.
+func TestDockerBackendPEPDirsLocalVsHostAudit(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	localAudit := filepath.Join(root, "local-audit")
+	hostAudit := filepath.Join(root, "host-audit")
+	b := NewDockerBackend(DockerConfig{
+		WorkspaceRoot:     root,
+		HostWorkspaceRoot: root,
+		AuditRoot:         localAudit,
+		HostAuditRoot:     hostAudit,
+		PEPImage:          "rhodawk-pep:local",
+	})
+
+	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "9"}
+	var mu sync.Mutex
+	var pepSpec map[string]any
+
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/networks/artex-task-9":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
+		case r.URL.Path == "/networks/egress-net":
+			_, _ = w.Write([]byte("{}"))
+		case r.URL.Path == "/networks":
+			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
+		case strings.HasSuffix(r.URL.Path, "/connect"):
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/containers/create":
+			name := r.URL.Query().Get("name")
+			var spec map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&spec)
+			if name == PEPName("9") {
+				mu.Lock()
+				pepSpec = spec
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "pep-1"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "c-" + name})
+		case strings.HasPrefix(r.URL.Path, "/containers/artex-pep-9/json") || strings.HasPrefix(r.URL.Path, "/containers/pep-1/json"):
+			_, _ = w.Write([]byte(`{"State":{"Status":"running","Health":{"Status":"healthy"}},"NetworkSettings":{"Networks":{"artex-task-9":{"IPAddress":"172.29.0.7"},"egress-net":{"IPAddress":"172.18.0.70"}}}}`))
+		case strings.HasPrefix(r.URL.Path, "/containers/c-artex-worker-9/exec"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
+		case r.URL.Path == "/exec/exec-1/start":
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/exec/exec-1/json":
+			_, _ = w.Write([]byte(`{"ExitCode":0,"Running":false}`))
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasSuffix(r.URL.Path, "/json") && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"State":{"Status":"running"},"NetworkSettings":{"Networks":{"artex-task-9":{"IPAddress":"172.29.0.8"}}}}`))
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(fake.Close)
+
+	transport := b.http.Transport.(*http.Transport)
+	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", fake.Listener.Addr().String())
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	if _, err := b.Exec(ctx, "9", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, ScopeDomains: []string{"xxx.com"}}); err != nil {
+		t.Fatalf("PEP-mode Exec: %v", err)
+	}
+
+	// The runner-local tree holds everything, with the reviewed permissions.
+	for name, wantMode := range map[string]os.FileMode{
+		"ca-priv": 0o700,
+		"ca-pub":  0o755,
+		"audit":   0o700,
+	} {
+		dir := filepath.Join(localAudit, "_pep", "9", name)
+		fi, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("runner-local pep dir %s missing: %v", dir, err)
+		}
+		if !fi.IsDir() {
+			t.Fatalf("%s is not a directory", dir)
+		}
+		if fi.Mode().Perm() != wantMode {
+			t.Fatalf("%s mode = %v, want %v", dir, fi.Mode().Perm(), wantMode)
+		}
+	}
+	// The manifest is staged locally too (stageTaskPEPManifest), 0644.
+	manifest := filepath.Join(localAudit, "_pep", "9", PEPManifestFile)
+	if sha, err := VerifyManifestFile(manifest); err != nil || sha == "" {
+		t.Fatalf("staged manifest %s does not verify: %v", manifest, err)
+	}
+	// Nothing was created under the host path by the runner itself.
+	if _, err := os.Stat(hostAudit); !os.IsNotExist(err) {
+		t.Fatalf("runner created content under the host-only root %s (host paths are for binds, not for the runner's filesystem)", hostAudit)
+	}
+
+	// The binds reference the host view exclusively.
+	mu.Lock()
+	pepBindJSON := pepBindsList(pepSpec["HostConfig"].(map[string]any))
+	mu.Unlock()
+	if !strings.Contains(pepBindJSON, hostAudit) || strings.Contains(pepBindJSON, localAudit) {
+		t.Fatalf("pep binds must reference hostPEPDir (%s), got %s", hostAudit, pepBindJSON)
+	}
+}
+
+// TestDockerBackendPEPProxyDNSGVisor (review fix 2, gVisor leg): under gVisor
+// the PEP-mode proxy gets the per-task PEP resolver file (NOT the shared
+// non-PEP one), while the legacy path keeps the shared file unchanged.
+func TestDockerBackendPEPProxyDNSGVisor(t *testing.T) {
+	run := func(t *testing.T, pepEnabled bool) (root string, proxyHostConfig map[string]any) {
+		t.Helper()
+		ctx := context.Background()
+		root = t.TempDir()
+		cfg := DockerConfig{
+			WorkspaceRoot: root,
+			AuditRoot:     root,
+			TaskDNS:       []string{"10.0.0.53"}, // set: exercises the TaskDNS/gVisor interplay
+		}
+		if pepEnabled {
+			cfg.PEPImage = "rhodawk-pep:local"
+		}
+		b := NewDockerBackend(cfg)
+		// Same-package shortcut: force the cached runtime verdict instead of
+		// faking a full /info payload.
+		b.runtimeChecked = true
+		b.runtimeGVisor = true
+
+		labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "10"}
+		var mu sync.Mutex
+		proxyHostConfig = nil
+		fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/networks/artex-task-10":
+				_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels})
+			case r.URL.Path == "/networks/egress-net":
+				_, _ = w.Write([]byte("{}"))
+			case r.URL.Path == "/networks":
+				_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`))
+			case strings.HasSuffix(r.URL.Path, "/connect"):
+				w.WriteHeader(http.StatusNoContent)
+			case r.URL.Path == "/containers/create":
+				name := r.URL.Query().Get("name")
+				var spec map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&spec)
+				if name == ProxyName("10") {
+					mu.Lock()
+					proxyHostConfig, _ = spec["HostConfig"].(map[string]any)
+					mu.Unlock()
+					_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "c-" + name})
+			case strings.HasPrefix(r.URL.Path, "/containers/proxy-1/json") || strings.HasPrefix(r.URL.Path, "/containers/artex-pep-10/json") || strings.HasPrefix(r.URL.Path, "/containers/c-artex-pep-10/json"):
+				_, _ = w.Write([]byte(`{"State":{"Status":"running","Health":{"Status":"healthy"}},"NetworkSettings":{"Networks":{"artex-task-10":{"IPAddress":"172.29.0.11"},"egress-net":{"IPAddress":"172.18.0.11"}}}}`))
+			case strings.HasPrefix(r.URL.Path, "/containers/c-artex-worker-10/exec"):
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
+			case r.URL.Path == "/exec/exec-1/start":
+				w.WriteHeader(http.StatusOK)
+			case r.URL.Path == "/exec/exec-1/json":
+				_, _ = w.Write([]byte(`{"ExitCode":0,"Running":false}`))
+			case strings.HasSuffix(r.URL.Path, "/start"):
+				w.WriteHeader(http.StatusNoContent)
+			case strings.HasSuffix(r.URL.Path, "/json") && r.Method == http.MethodGet:
+				_, _ = w.Write([]byte(`{"State":{"Status":"running"},"NetworkSettings":{"Networks":{"artex-task-10":{"IPAddress":"172.29.0.11"}}}}`))
+			case r.Method == http.MethodDelete:
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(fake.Close)
+
+		transport := b.http.Transport.(*http.Transport)
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", fake.Listener.Addr().String())
+		}
+		t.Cleanup(transport.CloseIdleConnections)
+
+		if _, err := b.Exec(ctx, "10", ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000, ScopeDomains: []string{"xxx.com"}}); err != nil {
+			t.Fatalf("Exec (pep=%t): %v", pepEnabled, err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return root, proxyHostConfig
+	}
+
+	t.Run("pep mode uses the per-task pep resolver file", func(t *testing.T) {
+		root, hc := run(t, true)
+		dns, _ := hc["Dns"].([]any)
+		if len(dns) != 1 || dns[0] != "172.29.0.11" {
+			t.Fatalf("proxy Dns = %v, want [172.29.0.11] (the PEP)", dns)
+		}
+		binds := pepBindsList(hc)
+		perTask := filepath.Join(root, "_resolver", "10", "resolv.conf")
+		if !strings.Contains(binds, perTask+":/etc/resolv.conf:ro") {
+			t.Fatalf("proxy binds %s missing the per-task PEP resolver file %s", binds, perTask)
+		}
+		if strings.Contains(binds, filepath.Join(root, "_resolver", "resolv.conf")) {
+			t.Fatalf("proxy binds %s still carry the shared non-PEP resolver file", binds)
+		}
+		raw, err := os.ReadFile(perTask)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(raw) != "nameserver 172.29.0.11\noptions edns0\n" {
+			t.Fatalf("per-task resolver file = %q, want the PEP as the sole nameserver", raw)
+		}
+	})
+
+	t.Run("legacy mode keeps the shared resolver file", func(t *testing.T) {
+		root, hc := run(t, false)
+		dns, _ := hc["Dns"].([]any)
+		if len(dns) != 1 || dns[0] != "10.0.0.53" {
+			t.Fatalf("legacy proxy Dns = %v, want [10.0.0.53] (ARTEX_TASK_DNS)", dns)
+		}
+		binds := pepBindsList(hc)
+		if !strings.Contains(binds, filepath.Join(root, "_resolver", "resolv.conf")+":/etc/resolv.conf:ro") {
+			t.Fatalf("legacy proxy binds %s missing the shared resolver file", binds)
+		}
+	})
 }
 
 func pepStringEnv(spec map[string]any) []string {

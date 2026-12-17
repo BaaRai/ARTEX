@@ -1133,6 +1133,93 @@ func (b *DockerBackend) writeTaskResolverFile() error {
 	return err
 }
 
+// writePerTaskResolverFile writes one task's resolver file under
+// _resolver/<task>/resolv.conf — used by per-task PEP mode, where a task's
+// egress proxy (and worker) pins its DNS to that task's PEP instead of the
+// shared ARTEX_TASK_DNS file. Same discipline as writeTaskResolverFile: all
+// writes and renames anchored on os.Root directory descriptors, the target
+// never opened by name for writing, a link at AuditRoot, _resolver or the
+// task directory refused, and the task id validated before it becomes a path
+// element.
+func (b *DockerBackend) writePerTaskResolverFile(taskID string, servers []string) error {
+	if !isValidTaskID(taskID) {
+		return fmt.Errorf("per-task resolver file: invalid task id %q", taskID)
+	}
+	if fi, err := os.Lstat(b.cfg.AuditRoot); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return fmt.Errorf("%s is not a directory", b.cfg.AuditRoot)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(b.cfg.AuditRoot, 0o755); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(b.cfg.AuditRoot); err != nil {
+		return err
+	} else if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", b.cfg.AuditRoot)
+	}
+	auditRoot, err := os.OpenRoot(b.cfg.AuditRoot)
+	if err != nil {
+		return err
+	}
+	defer auditRoot.Close()
+	if err := auditRoot.Mkdir(resolverDirName, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	fi, err := auditRoot.Lstat(resolverDirName)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", filepath.Join(b.cfg.AuditRoot, resolverDirName))
+	}
+	dirRoot, err := auditRoot.OpenRoot(resolverDirName)
+	if err != nil {
+		return err
+	}
+	defer dirRoot.Close()
+	if err := dirRoot.Mkdir(taskID, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	fi, err = dirRoot.Lstat(taskID)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", filepath.Join(b.cfg.AuditRoot, resolverDirName, taskID))
+	}
+	taskRoot, err := dirRoot.OpenRoot(taskID)
+	if err != nil {
+		return err
+	}
+	defer taskRoot.Close()
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	tmpName := ".resolv-" + hex.EncodeToString(nonce[:])
+	tmp, err := taskRoot.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(taskResolverFile(servers))
+	if err == nil {
+		err = tmp.Chmod(0o644)
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = taskRoot.Rename(tmpName, resolverFileName)
+	}
+	if err != nil {
+		_ = taskRoot.Remove(tmpName)
+	}
+	return err
+}
+
 // writeCaptureCA replaces the task's capture CA when it changed. The PEM was
 // validated (certificates only) by ValidateExecRequest.
 func (b *DockerBackend) writeCaptureCA(taskID, pem string) error {
@@ -1261,12 +1348,17 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 	}
 	tc.pepID, tc.pepAddr = "", ""
 
-	// Host-side state dirs. The PEP user (10003:10003) owns them; the chown
-	// is best-effort exactly like the workspace/audit chowns above — the
-	// compose runner holds the CHOWN capability, and a root-less runner that
-	// cannot chown fails loudly later anyway: the entrypoint's write probe
-	// refuses to start and the 3-plane healthcheck never passes (fail closed
-	// in waitPEPHealthy, never with a half-owned PEP).
+	// Runner-local state dirs. The PEP user (10003:10003) owns them; the
+	// chown is best-effort exactly like the workspace/audit chowns above —
+	// the compose runner holds the CHOWN capability, and a root-less runner
+	// that cannot chown fails loudly later anyway: the entrypoint's write
+	// probe refuses to start and the 3-plane healthcheck never passes (fail
+	// closed in waitPEPHealthy, never with a half-owned PEP). Created under
+	// localPEPDir — the same runner-local root stageTaskPEPManifest writes
+	// the manifest into and teardown cleans — because on a containerized
+	// runner only that path is a real, shared volume; hostPEPDir is the
+	// Docker-host view, used exclusively in HostConfig.Binds below.
+	pepLocal := b.localPEPDir(taskID)
 	pepHost := b.hostPEPDir(ctx, taskID)
 	for _, d := range []struct {
 		name string
@@ -1276,7 +1368,7 @@ func (b *DockerBackend) ensureTaskPEP(ctx context.Context, tc *taskContainers, n
 		{"ca-pub", 0o755},
 		{"audit", 0o700},
 	} {
-		dir := filepath.Join(pepHost, d.name)
+		dir := filepath.Join(pepLocal, d.name)
 		if err := os.MkdirAll(dir, d.mode); err != nil {
 			return "", fmt.Errorf("create pep dir %s: %w", dir, err)
 		}
@@ -1750,20 +1842,44 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			// which must stay active so capture-net container names (artex:8788)
 			// resolve. Only under gVisor (runsc) does 127.0.0.11 fail to answer,
 			// so only gVisor gets the direct /etc/resolv.conf bind mount.
-			if b.usesGVisorRuntime(ctx) {
+			if b.usesGVisorRuntime(ctx) && !pepEnabled {
 				if err := b.writeTaskResolverFile(); err != nil {
 					return nil, fmt.Errorf("write task resolver file: %w", err)
 				}
 				hostCfg["Binds"] = append(hostCfg["Binds"].([]string), filepath.Join(b.resolveHostAuditRoot(ctx), resolverDirName, resolverFileName)+":/etc/resolv.conf:ro")
 			}
 		}
+		// PR3 (review fix): in PEP mode the proxy's own DNS rides Plane 2 —
+		// HostConfig.Dns are the upstreams behind Docker's embedded resolver
+		// (127.0.0.11 stays active on runc, so capture-net names like
+		// artex:8788 still resolve) while every external target check in
+		// policy.Check resolves through <pep-task-ip>:53. Under gVisor,
+		// 127.0.0.11 is dead, so the per-task PEP resolver file replaces the
+		// shared non-PEP one (which is why the TaskDNS bind above is gated on
+		// !pepEnabled — two binds would fight over /etc/resolv.conf).
+		if pepEnabled {
+			hostCfg := proxySpec["HostConfig"].(map[string]any)
+			hostCfg["Dns"] = []string{tc.pepAddr}
+			if b.usesGVisorRuntime(ctx) {
+				if err := b.writePerTaskResolverFile(taskID, []string{tc.pepAddr}); err != nil {
+					return nil, fmt.Errorf("write per-task pep resolver file: %w", err)
+				}
+				hostCfg["Binds"] = append(hostCfg["Binds"].([]string),
+					filepath.Join(b.resolveHostAuditRoot(ctx), resolverDirName, taskID, resolverFileName)+":/etc/resolv.conf:ro")
+			}
+		}
 		pid, err := b.createContainer(ctx, proxyName, proxySpec)
 		if err != nil {
 			return nil, err
 		}
-		if err := b.connectNetwork(ctx, b.cfg.EgressNet, pid); err != nil {
-			b.removeContainer(ctx, pid)
-			return nil, err
+		// PR3 (review fix): with the PEP active, artex-egress-<task> must
+		// have zero direct route to the internet — only artex-pep-<task>
+		// joins egress-net, and every outbound hop goes through it.
+		if !pepEnabled {
+			if err := b.connectNetwork(ctx, b.cfg.EgressNet, pid); err != nil {
+				b.removeContainer(ctx, pid)
+				return nil, err
+			}
 		}
 		if tc.capture {
 			// The recording proxy is on the capture network only.
