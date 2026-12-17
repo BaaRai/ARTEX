@@ -101,6 +101,23 @@ const labelCaptureCA = "artex.capture_ca"
 // captureCAFile is the recording CA inside a task's capture directory.
 const captureCAFile = "ca.pem"
 
+// captureWgetRCFile is a GNU wget config in the same read-only capture
+// directory. wget ignores SSL_CERT_FILE and CURL_CA_BUNDLE and reads its CA
+// file from WGETRC instead (see captureExecEnv).
+const captureWgetRCFile = "wgetrc"
+
+// captureWgetRCEnv is the environment variable GNU wget reads a config file from.
+const captureWgetRCEnv = "WGETRC"
+
+// captureWgetRCPath is that config inside the worker.
+const captureWgetRCPath = WorkerCaptureDir + "/" + captureWgetRCFile
+
+// captureWgetRCContent trusts the recording CA mounted in the worker and keeps
+// certificate checks on. ca_certificate replaces wget's default CA set; while
+// capture is chained every captured HTTP(S) connection is intercepted and
+// signed with the recording CA, so that is the trust anchor the worker needs.
+const captureWgetRCContent = "ca_certificate = " + WorkerCaptureDir + "/" + captureCAFile + "\ncheck_certificate = on\n"
+
 // captureEnvNames are the CA variables proxyEnv sets for local Bash; in the
 // worker they name the capture CA, or are dropped when capture is not chained.
 var captureEnvNames = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"}
@@ -1190,23 +1207,41 @@ func (b *DockerBackend) writeTaskResolverFile() error {
 	return err
 }
 
-// writeCaptureCA replaces the task's capture CA when it changed. The PEM was
-// validated (certificates only) by ValidateExecRequest.
+// writeCaptureCA replaces the task's capture CA when it changed and keeps the
+// wget config next to it. The PEM was validated (certificates only) by
+// ValidateExecRequest.
 func (b *DockerBackend) writeCaptureCA(taskID, pem string) error {
 	dir := b.localCaptureDir(taskID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, captureCAFile)
-	if cur, err := os.ReadFile(path); err == nil && string(cur) == pem {
+	// The wget config is written even when ca.pem is unchanged: an upgraded
+	// runner must add it to a capture directory that already holds the same CA.
+	if err := writeCaptureFile(dir, captureWgetRCFile, captureWgetRCContent, ".wgetrc-*"); err != nil {
+		return fmt.Errorf("write capture %s: %w", captureWgetRCFile, err)
+	}
+	if err := writeCaptureFile(dir, captureCAFile, pem, ".ca-*.pem"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// writeCaptureFile atomically replaces dir/name with content (mode 0644)
+// through a hidden temp file in the same directory. When the file already has
+// the same content nothing is written, so repeated calls leave the directory
+// unchanged and no temp files behind.
+func writeCaptureFile(dir, name, content, tmpPattern string) error {
+	path := filepath.Join(dir, name)
+	if cur, err := os.ReadFile(path); err == nil && string(cur) == content {
 		return nil
 	}
-	tmp, err := os.CreateTemp(dir, ".ca-*.pem")
+	tmp, err := os.CreateTemp(dir, tmpPattern)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(pem); err != nil {
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.WriteString(content); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -1217,7 +1252,7 @@ func (b *DockerBackend) writeCaptureCA(taskID, pem string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return os.Rename(tmpName, path)
 }
 
 // captureExecEnv is req.Env for the exec: with capture on, the panel's CA
@@ -1228,7 +1263,7 @@ func captureExecEnv(env map[string]string, capture, chained, mounted bool) map[s
 	if !capture {
 		return env
 	}
-	out := make(map[string]string, len(env)+len(captureEnvNames))
+	out := make(map[string]string, len(env)+len(captureEnvNames)+1)
 	for k, v := range env {
 		out[k] = v
 	}
@@ -1237,6 +1272,14 @@ func captureExecEnv(env map[string]string, capture, chained, mounted bool) map[s
 		if chained && mounted {
 			out[k] = WorkerCaptureDir + "/" + captureCAFile
 		}
+	}
+	// GNU wget ignores the CA variables above; its trust anchor comes from
+	// WGETRC pointing at the config written next to the CA. Drop any value
+	// whenever capture is on but the proxy is not chained or the worker has no
+	// CA mount, the same way the CA variables are dropped.
+	delete(out, captureWgetRCEnv)
+	if chained && mounted {
+		out[captureWgetRCEnv] = captureWgetRCPath
 	}
 	return out
 }

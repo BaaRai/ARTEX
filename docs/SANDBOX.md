@@ -317,7 +317,11 @@ The runner writes the recording CA (certificates only; the request is refused ot
 `<audit root>/_capture-ca/<id>/ca.pem` and mounts that directory read-only at `/etc/artex-capture`
 in the worker; while capture is on each command gets `SSL_CERT_FILE`, `CURL_CA_BUNDLE`,
 `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS` pointing at it, in place of the
-panel's own CA path. Turning capture on or off recreates the task's egress proxy (not the worker),
+panel's own CA path. GNU wget ignores those variables: the runner also writes
+`/etc/artex-capture/wgetrc` next to the CA (`ca_certificate = /etc/artex-capture/ca.pem`,
+`check_certificate = on`) and, while capture is chained and the worker has the CA mount, sets
+`WGETRC` to that file; without the chained proxy or the mount `WGETRC` is dropped, and the name
+is reserved so a request cannot set it. Turning capture on or off recreates the task's egress proxy (not the worker),
 and so does a new capture token (a panel restart): until the task's next command recreates it, a
 chained proxy that still holds the old token is refused by the recording proxy (`407`, a `502` for
 the worker).
