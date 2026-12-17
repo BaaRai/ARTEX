@@ -261,7 +261,14 @@ worker remains confined to the intent it claimed.
   are applied: when a human verification challenge appears, acting tools are refused and the agent hands
   off via `ask_operator`; press **Take over**, complete it in the view, and **Hand back** so the agent
   continues in the same tab (an idle operator lock or `ask_operator` hold expires automatically after
-  `-shared-browser-lock-timeout` / `ARTEX_SHARED_BROWSER_LOCK_TIMEOUT`, default `15m`). Profiles are
+  `-shared-browser-lock-timeout` / `ARTEX_SHARED_BROWSER_LOCK_TIMEOUT`, default `15m`). By default the
+  shared browser runs headless. To let an operator complete an interactive login that needs a real
+  browser window (MFA, SSO, WebAuthn, anti-automation widgets), start ARTEX with
+  `-shared-browser-headed` or `ARTEX_BROWSER_HEADED=true` and provide a `DISPLAY` on the server host
+  (an X socket mount, or an Xvfb + VNC/noVNC sidecar). Headed mode fails at start if `DISPLAY` is
+  empty instead of falling back to headless. The native window is outside ARTEX's take-over hold:
+  input in that window does not renew the hold, and Hand back does not close the window. Use the web
+  Take over control when the agent must stay paused during native interaction. Profiles are
   isolated per task or chat session under `<data>/browser-profiles/<scope>`, CDP is isolated over
   `--remote-debugging-pipe` (Unix) behind a per-run token-authenticated server proxy so agent `Bash`
   cannot drive Chromium directly, and traffic capture trusts only ARTEX's recording CA SPKI pin rather
