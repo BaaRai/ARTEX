@@ -631,6 +631,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
+	s.refreshTaskCredentialContract() // old save/list rows gain recovered and the current description
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
 	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
@@ -1186,6 +1187,111 @@ func (s *Server) healListTaskCredentialsSchema() {
 	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now() WHERE key='list_task_credentials' AND schema->'required' = '[""]'::jsonb`); err != nil {
 		log.Printf("[tools] heal list_task_credentials schema failed: %v", err)
 	}
+}
+
+// Descriptions SeedTool wrote before the recovered / source=target contract.
+// ToolResolve serves the stored text, so a database seeded from that contract
+// still tells the model to save without recovered.
+const oldSaveTaskCredentialDescription = "Record (or update) a test account for this task's target. ALWAYS call this immediately after registering an account on the target, with the exact username and password you chose, so the account is not lost. Also use it to update a known account whose password changed. Same (domain, username) is overwritten in place, not duplicated.\n" +
+	"Returns: {id, domain, username, source}."
+
+const oldListTaskCredentialsDescription = "List this task's test accounts: user-declared accounts (e.g. program-provided aliases; a user-declared entry with an empty password means: register an account on that domain with a strong password, then record it via save_task_credential) plus accounts recorded by earlier runs. Check this BEFORE registering a new account, and use matching entries for authenticated testing."
+
+// refreshTaskCredentialContract publishes the current credential-tool contract
+// on a database seeded before it. The description is replaced only when it is
+// still that previous default, so an operator rewrite stays. The save schema
+// gains recovered only when that property is absent; other properties, required,
+// agent bindings and the enabled flag are not written. A row that already
+// matches is not updated. A read or decode error is logged and retried next start.
+func (s *Server) refreshTaskCredentialContract() {
+	seeds := map[string]agent.ToolSeed{}
+	for _, sd := range agent.BuiltinToolSeeds() {
+		if sd.Key == "save_task_credential" || sd.Key == "list_task_credentials" {
+			seeds[sd.Key] = sd
+		}
+	}
+	s.refreshOneCredentialTool("save_task_credential", oldSaveTaskCredentialDescription, seeds["save_task_credential"], true)
+	s.refreshOneCredentialTool("list_task_credentials", oldListTaskCredentialsDescription, seeds["list_task_credentials"], false)
+}
+
+func (s *Server) refreshOneCredentialTool(key, oldDesc string, seed agent.ToolSeed, addRecovered bool) {
+	if seed.Key == "" {
+		return
+	}
+	row, err := s.m.pg.GetTool(key)
+	if err != nil {
+		log.Printf("[tools] read %s for the credential contract refresh: %v", key, err)
+		return
+	}
+	if row == nil || !row.System || row.Kind != "builtin" {
+		return
+	}
+	desc, schema, changed, err := upgradeCredentialToolContract(row.Description, row.Schema, oldDesc, seed.Desc, seed.Schema, addRecovered)
+	if err != nil {
+		log.Printf("[tools] %s credential contract refresh: %v", key, err)
+		return
+	}
+	if !changed {
+		return
+	}
+	if desc == row.Description && desc != seed.Desc {
+		log.Printf("[tools] %s description does not match the previous default; recovered was added and that text was left", key)
+	}
+	if _, err := s.m.pg.Exec(
+		`UPDATE tools SET description=$2, schema=$3 WHERE key=$1 AND system AND kind='builtin'`,
+		key, desc, []byte(schema),
+	); err != nil {
+		log.Printf("[tools] write %s credential contract: %v", key, err)
+	}
+}
+
+// upgradeCredentialToolContract returns the description and schema to store.
+// The description changes only when it still equals oldDesc. When addRecovered
+// is set, a properties object that has no recovered key gains the seed's
+// recovered property; the rest of the schema is kept. schema bytes are left
+// as given when the schema itself does not change.
+func upgradeCredentialToolContract(desc string, schema json.RawMessage, oldDesc, seedDesc string, seedSchema map[string]any, addRecovered bool) (string, json.RawMessage, bool, error) {
+	changed := false
+	if desc == oldDesc && desc != seedDesc {
+		desc = seedDesc
+		changed = true
+	}
+	if !addRecovered {
+		return desc, schema, changed, nil
+	}
+	if len(schema) == 0 {
+		schema = json.RawMessage(`{}`)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(schema, &decoded); err != nil {
+		return "", nil, false, err
+	}
+	props, _ := decoded["properties"].(map[string]any)
+	if props == nil {
+		return desc, schema, changed, nil
+	}
+	if _, ok := props["recovered"]; ok {
+		return desc, schema, changed, nil
+	}
+	seedProps, _ := seedSchema["properties"].(map[string]any)
+	recovered, ok := seedProps["recovered"]
+	if !ok {
+		return desc, schema, changed, nil
+	}
+	raw, err := json.Marshal(recovered)
+	if err != nil {
+		return "", nil, false, err
+	}
+	var copied any
+	if err := json.Unmarshal(raw, &copied); err != nil {
+		return "", nil, false, err
+	}
+	props["recovered"] = copied
+	out, err := json.Marshal(decoded)
+	if err != nil {
+		return "", nil, false, err
+	}
+	return desc, out, true, nil
 }
 
 func (s *Server) seedWorkerReadbackRebind() {
