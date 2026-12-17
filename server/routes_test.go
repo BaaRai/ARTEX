@@ -27,6 +27,10 @@ var wantPublicRoutes = []string{
 	"POST /api/auth/logout",
 	"GET /api/health",
 	"GET /api/ready",
+	// PR1 added this public route but never updated this list (pre-existing
+	// TestEveryRouteHasPermission failure on main): requireAuth exempts it,
+	// so the invariant says it belongs here.
+	"GET /api/version/source",
 }
 
 // Every API route is registered with a permission, and the public ones are

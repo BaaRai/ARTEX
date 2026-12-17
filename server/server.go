@@ -61,7 +61,11 @@ type Server struct {
 	proxyChecks sync.Map // ids of the proxy pool entries being checked
 
 	skillDir string // root directory for skill subdirectories
-	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+
+	// auditRoot is the read-only root GET /api/audit/{task}/verify resolves
+	// task PEP ledgers under (ARTEX_AUDIT_ROOT); empty disables lookup (404).
+	auditRoot string
+	jwtKey    []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
@@ -906,6 +910,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}", perm.Authenticated, s.getTask)
 	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.taskOutcome)
 	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Authenticated, s.taskEgress)
+	// PR5: PEP audit-chain verification for a task (ledger under ARTEX_AUDIT_ROOT).
+	s.handle(mux, "GET /api/audit/{task}/verify", perm.Authenticated, s.auditVerify)
 	s.handle(mux, "GET /api/tasks/{id}/jepa", perm.Authenticated, s.taskJepa)
 	s.handle(mux, "GET /api/jepa/status", perm.Authenticated, s.jepaStatus)
 	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Authenticated, s.taskLessons)

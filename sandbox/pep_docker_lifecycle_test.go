@@ -442,10 +442,13 @@ func TestDockerBackendPEPDirsLocalVsHostAudit(t *testing.T) {
 	}
 
 	// The runner-local tree holds everything, with the reviewed permissions.
+	// PR5: audit is 0755 — readable (not writable) by the artex API server
+	// over the shared egress-audit volume — while ca-priv stays strictly
+	// 0700 so the private CA key can never leave the PEP.
 	for name, wantMode := range map[string]os.FileMode{
 		"ca-priv": 0o700,
 		"ca-pub":  0o755,
-		"audit":   0o700,
+		"audit":   0o755,
 	} {
 		dir := filepath.Join(localAudit, "_pep", "9", name)
 		fi, err := os.Stat(dir)
@@ -457,6 +460,17 @@ func TestDockerBackendPEPDirsLocalVsHostAudit(t *testing.T) {
 		}
 		if fi.Mode().Perm() != wantMode {
 			t.Fatalf("%s mode = %v, want %v", dir, fi.Mode().Perm(), wantMode)
+		}
+	}
+	// PR5: the PEP env carries the ledger readability knobs (the writer
+	// normalizes the ledger to 0644; its default would be 0600).
+	pepEnvJSON, _ := json.Marshal(pepStringEnv(pepSpec))
+	for _, want := range []string{
+		"RHODAWK_PROXY_AUDIT_DIR_MODE=0755",
+		"RHODAWK_PROXY_AUDIT_FILE_MODE=0644",
+	} {
+		if !strings.Contains(string(pepEnvJSON), want) {
+			t.Fatalf("pep env %s missing %q", pepEnvJSON, want)
 		}
 	}
 	// The manifest is staged locally too (stageTaskPEPManifest), 0644.
