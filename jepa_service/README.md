@@ -56,7 +56,8 @@ python -m jepa_service.train --data <data dir>/jepa --out <data dir>/jepa/model.
 
 Options: `--resume PATH`, `--epochs N` (30), `--batch-size N` (256),
 `--lr F` (0.001), `--seed N` (0), `--per-host-cap N` (20000),
-`--device auto|cpu|cuda|mps` (`cpu`), `--allow-collapsed`.
+`--device auto|cpu|cuda|mps` (`cpu`), `--allow-collapsed`,
+`--eval-only CHECKPOINT`.
 
 - Only regular files named `transitions-*.jsonl` directly in `--data` are
   read; links are not followed. Lines that do not parse or validate are
@@ -69,6 +70,31 @@ Options: `--resume PATH`, `--epochs N` (30), `--batch-size N` (256),
 - At the end it prints one JSON line of diagnostics: `min_dim_std`,
   `val_latent_loss`, `auroc_block`, `auroc_noop` (null when a class is
   absent) and the calibration constants.
+- The same line holds what the model has to beat, and whether it reads the
+  action. None of it is stored in the checkpoint.
+  - `identity_latent_loss` is the validation loss of predicting that nothing
+    changes (the target latent of the observation as the prediction), to
+    read beside `val_latent_loss`. `val_latent_loss_changed` and
+    `identity_latent_loss_changed` are the two losses over the
+    `validation_changed` transitions whose `noop` label is false (where the
+    response status, skeleton or header fingerprint changed; on `noop` true
+    transitions the response looks unchanged under that predicate, so
+    "nothing changes" is a strong baseline).
+  - `baseline_auroc_block` and `baseline_auroc_noop` are those of a logistic
+    regression on the raw observation and action features, fitted on the
+    training split, to read beside `auroc_block` and `auroc_noop`.
+  - `action_move_latent`, `action_move_p_block` and `action_move_p_noop` say
+    how far the predicted latent and the two probabilities move when a
+    validation transition keeps its observation and is given the action of
+    another one; `obs_move_*` is the same with the action kept and the
+    observation replaced. The latent ones are in the unit of `shift_p50`. An
+    action movement close to zero beside the observation one is a model that
+    predicts from the observation alone.
+- `--eval-only CHECKPOINT` prints that line for an existing checkpoint
+  without training and writes nothing; `--out` is then not needed, and is
+  ignored when given. It uses the validation split of `--data`, the same
+  cells as a training run on that archive with the same `--seed` and
+  `--per-host-cap`, and fits the logistic regression on the rest of it.
 - Collapse guard: when `min_dim_std`, the smallest per-dimension standard
   deviation of the validation latents, is below 0.01 the trainer exits with
   code 3 and writes no checkpoint, unless `--allow-collapsed` is given.

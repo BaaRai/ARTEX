@@ -1417,7 +1417,13 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'`, id, s.e
 // touches the row only while token is the running intent's current unclaim
 // token; otherwise it returns ErrIntentClaimLost and writes nothing.
 func (s *ExplorationStore) HeartbeatIntentClaim(id int64, token string) error {
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET last_heartbeat_at=now()
+	return s.HeartbeatIntentClaimContext(context.Background(), id, token)
+}
+
+// HeartbeatIntentClaimContext is HeartbeatIntentClaim bounded by ctx, so a
+// hung statement cannot stall the caller past its deadline.
+func (s *ExplorationStore) HeartbeatIntentClaimContext(ctx context.Context, id int64, token string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE exploration_nodes SET last_heartbeat_at=now()
 WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='running' AND unclaim_token=$3`, id, s.expID, token)
 	if err != nil {
 		return err
@@ -2257,6 +2263,74 @@ func jsonStrings(detail string) string {
 	}
 	walk(v)
 	return sb.String()
+}
+
+// hookRefusalsMax bounds how many refusals of one intent are read back.
+const hookRefusalsMax = 200
+
+// HookRefusals returns the refusals the platform gave nodeID in THIS
+// exploration: for each authoritative tool_result recorded as an error with the
+// harness-owned hook_refused metadata marker and detail starting with prefix,
+// the first line of what follows it, newest first. Requiring the metadata
+// marker binds the lookup to real PreToolUse refusals even when
+// ARTEX_UNTRUSTED_BOUNDARY=0 disables output framing on failed tool commands.
+func (s *ExplorationStore) HookRefusals(nodeID int64, prefix string) ([]string, error) {
+	if nodeID <= 0 || prefix == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT btrim(split_part(substr(detail, char_length($3::text)+1), E'\n', 1))
+FROM activity
+WHERE exploration_id=$1 AND node_id=$2 AND `+authoritativeToolResultFilter+` AND is_error
+  AND COALESCE(metadata->>'hook_refused','') = 'true'
+  AND strpos(COALESCE(detail,''), $3) = 1
+ORDER BY id DESC LIMIT $4`, s.expID, nodeID, prefix, hookRefusalsMax)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return nil, err
+		}
+		out = append(out, strings.TrimRight(line, "\r"))
+	}
+	return out, rows.Err()
+}
+
+// WebFetchPlatformRefusals returns platform-control refusal lines emitted by
+// WebFetch's own dial/redirect policy (recorded via harness-owned
+// platform_refused metadata) for nodeID in THIS exploration, newest first.
+// Binding recognition to metadata ensures neither target HTTP responses nor
+// malformed redirect headers can spoof a WebFetch target-gate refusal.
+func (s *ExplorationStore) WebFetchPlatformRefusals(nodeID int64, marker string) ([]string, error) {
+	if nodeID <= 0 || marker == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT btrim(split_part(COALESCE(metadata->>'platform_refusal',''), E'\n', 1))
+FROM activity
+WHERE exploration_id=$1 AND node_id=$2 AND `+authoritativeToolResultFilter+` AND is_error
+  AND tool='WebFetch'
+  AND COALESCE(metadata->>'platform_refused','') = 'true'
+  AND strpos(COALESCE(metadata->>'platform_refusal',''), $3) = 1
+ORDER BY id DESC LIMIT $4`, s.expID, nodeID, marker, hookRefusalsMax)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return nil, err
+		}
+		line = strings.TrimRight(line, "\r")
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	return out, rows.Err()
 }
 
 // ActivityMatchesProvenance checks that activityID exists in THIS task's

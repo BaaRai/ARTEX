@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -295,13 +296,21 @@ type Traffic struct {
 	routes     sync.Map
 	pinned     sync.Map
 	pinTickets sync.Map
+	// verifyFingerprintTLS is nil in production, where x509.Certificate.Verify
+	// uses system roots. Tests may replace only the verifier, not route behavior.
+	verifyFingerprintTLS func(*x509.Certificate, x509.VerifyOptions) error
 	// flowTasks keeps the task id captured at request time, so a response
 	// recorded after the client connection closed still carries it.
-	flowTasks  sync.Map // flowKey -> string
-	flowStarts sync.Map // flowKey -> time.Time
+	flowTasks        sync.Map // flowKey -> string
+	flowStarts       sync.Map // flowKey -> time.Time
+	fingerprintFlows sync.Map // flowKey -> *upstreamRoute
 	// captureToken authenticates the capture marker of a sandbox egress
 	// proxy (CaptureToken).
 	captureToken string
+	// taskAuthKey signs per-task local attribution credentials (TaskProxyURL),
+	// kept distinct from captureToken so local Bash cannot forge artex-capture
+	// chains or another task's task_id.
+	taskAuthKey []byte
 	// The loopback leg of PinUpstream, started on first use.
 	pinLegOnce sync.Once
 	pinLegAddr string
@@ -368,7 +377,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable(), captureToken: rand.Text()}
+	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable(), captureToken: rand.Text(), taskAuthKey: []byte(rand.Text())}
 	if err := t.initIndex(); err != nil {
 		db.Close()
 		return nil, err
@@ -391,6 +400,10 @@ func Open(dir, addr string) (*Traffic, error) {
 		db.Close()
 		return nil, fmt.Errorf("load the MITM CA: %w", err)
 	}
+	// Cancellation during teardown is not a proxy failure; without this the
+	// library's error branch would print a goroutine stack per cancelled
+	// request to stderr / the host's docker logs (proxy_log_quiet.go).
+	installProxyLogFilter()
 	p, err := mproxy.NewProxy(&mproxy.Options{
 		Addr:        addr,
 		SslInsecure: true,
@@ -441,6 +454,12 @@ func Open(dir, addr string) (*Traffic, error) {
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
+		route, err := t.route(req)
+		if err != nil || route.verifyTargetTLS {
+			// Fingerprints must remain visible to the recorder. An undecided route
+			// also stays intercepted rather than falling into a raw TLS tunnel.
+			return true
+		}
 		return !t.tunneling(hostOnly(req.Host))
 	})
 	p.AddAddon(&sink{t: t})
@@ -684,6 +703,23 @@ func (t *Traffic) SetUpstreamProxy(raw string) error {
 	return nil
 }
 
+// UsesUpstreamProxy reports whether the recorder's effective upstream is the
+// supplied setting. It compares normalized URLs without exposing credentials.
+func (t *Traffic) UsesUpstreamProxy(raw string) bool {
+	if t == nil {
+		return false
+	}
+	if strings.TrimSpace(raw) == "" {
+		return t.upstream.Load() == nil
+	}
+	want, err := ValidateProxyURL(raw)
+	if err != nil {
+		return false
+	}
+	got := t.upstream.Load()
+	return got != nil && got.String() == want.String()
+}
+
 // SetRewriteRules publishes a compiled snapshot of the rewrite rules. The swap
 // is atomic; nil clears the rules. A flow already rewritten keeps the snapshot
 // its request saw for its response as well.
@@ -712,6 +748,10 @@ func ValidateProxyURL(raw string) (*url.URL, error) {
 	}
 	if u.Host == "" {
 		return nil, errors.New("proxy address is missing a host")
+	}
+	if u.Port() == "" {
+		port := map[string]string{"http": "80", "https": "443", "socks5": "1080"}[u.Scheme]
+		u.Host = net.JoinHostPort(u.Hostname(), port)
 	}
 	return u, nil
 }
@@ -780,6 +820,75 @@ type sink struct {
 	paced   sync.Map // ClientConn.Id of a marked connection -> struct{}
 	streams sync.Map // *mproxy.Flow of a live WebSocket/SSE stream -> *streamState (stream.go)
 	bypass  sync.Map // flowKey of a replay flow bypassing rewrite rules -> struct{}
+}
+
+// reportFingerprintOriginFailure preserves a transport failure that
+// go-mitmproxy will turn into its own 502. The fingerprint caller can then
+// distinguish that synthetic response from a real 502 returned by the origin.
+// Client cancellation and deadline errors are not origin failures.
+func (t *Traffic) reportFingerprintOriginFailure(f *mproxy.Flow, err error) bool {
+	if t == nil || f == nil {
+		return false
+	}
+	v, ok := t.fingerprintFlows.Load(keyOf(f))
+	if !ok {
+		return false
+	}
+	route := v.(*upstreamRoute)
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && route.reportOriginFailure != nil {
+		route.reportOriginFailure(err)
+	}
+	return true
+}
+
+// TlsEstablishedServer authenticates the origin for fingerprint pins after
+// go-mitmproxy's route-specific upstream handshake and before it sends the HTTP
+// request. go-mitmproxy exposes SslInsecure only proxy-wide, so ordinary
+// recorder traffic keeps that setting while this one route verifies explicitly.
+func (s *sink) TlsEstablishedServer(c *mproxy.ConnContext) {
+	if s == nil || s.t == nil || c == nil || c.ClientConn == nil || c.ServerConn == nil {
+		return
+	}
+	v, ok := s.t.routes.Load(c.ClientConn.Id)
+	if !ok {
+		return
+	}
+	route := v.(*upstreamRoute)
+	if !route.verifyTargetTLS {
+		return
+	}
+	fail := func(err error) {
+		route.setTLSVerificationError(err)
+		if c.ServerConn.Conn != nil {
+			_ = c.ServerConn.Conn.Close()
+		}
+		if route.reportTLSFailure != nil {
+			route.reportTLSFailure(err)
+		}
+	}
+	state := c.ServerConn.TlsState()
+	if state == nil || len(state.PeerCertificates) == 0 {
+		fail(errors.New("target fingerprint: origin TLS peer sent no certificate"))
+		return
+	}
+	intermediates := x509.NewCertPool()
+	for _, cert := range state.PeerCertificates[1:] {
+		intermediates.AddCert(cert)
+	}
+	opts := x509.VerifyOptions{
+		DNSName:       hostOnly(c.ServerConn.Address),
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	var err error
+	if s.t.verifyFingerprintTLS != nil {
+		err = s.t.verifyFingerprintTLS(state.PeerCertificates[0], opts)
+	} else {
+		_, err = state.PeerCertificates[0].Verify(opts)
+	}
+	if err != nil {
+		fail(fmt.Errorf("target fingerprint: origin TLS verification failed: %w", err))
+	}
 }
 
 // maybePassthrough marks a host to be tunneled transparently on the next
@@ -3131,19 +3240,21 @@ var blobPointerRe = regexp.MustCompile(`\n…\[truncated\] @blob sha256:[0-9a-f]
 // the pointer is kept after the clipped preview instead of being cut off.
 func clipRaw(s string, max int) string {
 	loc := blobPointerRe.FindStringIndex(s)
-	if loc == nil || len(s) <= max {
+	if loc == nil {
 		return clip(s, max)
 	}
 	preview, ptr := s[:loc[0]], s[loc[0]:]
-	if len(preview) > max {
-		preview = preview[:max] + "\n... [preview truncated; read the full body with traffic_blob] ..."
+	preview = strings.ToValidUTF8(preview, "\uFFFD")
+	if len(preview) <= max {
+		return preview + ptr
 	}
-	return preview + ptr
+	return truncateUTF8([]byte(preview), max) + "\n... [preview truncated; read the full body with traffic_blob] ..." + ptr
 }
 
 func clip(s string, max int) string {
-	if len(s) <= max {
-		return s
+	display := strings.ToValidUTF8(s, "\uFFFD")
+	if len(display) <= max {
+		return display
 	}
-	return s[:max] + fmt.Sprintf("\n... [truncated, %d bytes total; full content in the traffic file tree] ...", len(s))
+	return truncateUTF8([]byte(display), max) + fmt.Sprintf("\n... [truncated, %d bytes total; full content in the traffic file tree] ...", len(s))
 }

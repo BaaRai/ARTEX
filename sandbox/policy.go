@@ -187,6 +187,35 @@ func IsNeverAllowedIP(addr netip.Addr) bool {
 	return false
 }
 
+// IsNeverAllowedPrefix reports whether pfx overlaps any common runner hard-deny
+// prefix (loopback, link-local, metadata, management overlays, or NAT64 forms
+// of default-denied IPv4 ranges). Automatic scope promotion refuses any prefix
+// that matches here so Turbo mode can never widen egress into hard-denied space.
+func IsNeverAllowedPrefix(pfx netip.Prefix) bool {
+	if !pfx.IsValid() {
+		return true
+	}
+	pfx = unmapDenyPrefix(pfx).Masked()
+	for _, raw := range neverCIDRs {
+		if pfx.Overlaps(netip.MustParsePrefix(raw)) {
+			return true
+		}
+	}
+	if pfx.Overlaps(nat64WKP) {
+		if pfx.Bits() < 96 {
+			return true
+		}
+		b := pfx.Addr().As16()
+		v4 := netip.PrefixFrom(netip.AddrFrom4([4]byte(b[12:])), pfx.Bits()-96).Masked()
+		for _, d := range defaultDeniedPrefixes {
+			if d.Addr().Is4() && v4.Overlaps(d) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // HostInScope checks a declaration without DNS. Runtime address checks still apply.
 func (p *EgressPolicy) HostInScope(host string) bool {
 	if addr, err := netip.ParseAddr(host); err == nil {

@@ -9,6 +9,9 @@ export const queryKeys = {
   resourceVisibilityOf: (kind: string) => ["resourceVisibility", kind] as const,
   resourceVisibility: (kind: string, id: number) => ["resourceVisibility", kind, id] as const,
   tools: () => ["tools"] as const,
+  skills: () => ["skills"] as const,
+  getAgent: (key: string) => ["getAgent", key] as const,
+  agentTriggers: (key: string) => ["agentTriggers", key] as const,
   llmProfiles: () => ["llmProfiles"] as const,
   interceptRules: () => ["interceptRules"] as const,
   interceptGetToolConfig: () => ["interceptGetToolConfig"] as const,
@@ -24,7 +27,6 @@ export const queryKeys = {
   llmPool: () => ["llmPool"] as const,
   llmRetryPolicy: () => ["llmRetryPolicy"] as const,
   previewLLMPolicy: (input: string) => ["previewLLMPolicy", input] as const,
-  skills: () => ["skills"] as const,
   missingSkills: () => ["missingSkills"] as const,
   skillVisibilityAll: () => ["skillVisibility"] as const,
   skillVisibility: (name: string) => ["skillVisibility", name] as const,
@@ -43,7 +45,6 @@ export const queryKeys = {
   interceptTaskPage: (taskId: string, page: number, size: number, filter: InterceptApprovalFilter) =>
     ["interceptTaskPage", taskId, page, size, filter] as const,
   interceptTaskPendingSummary: (taskId: string) => ["interceptTaskPendingSummary", taskId] as const,
-  report: (task?: string) => ["report", task] as const,
   searchTaskAssets: (taskId: string, dsl: string, type: string, limit: number, offset: number) =>
     ["searchTaskAssets", taskId, dsl, type, limit, offset] as const,
   stats: (task?: string) => ["stats", task] as const,
