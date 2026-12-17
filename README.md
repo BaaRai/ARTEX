@@ -25,6 +25,73 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
 
 ---
 
+## Status & Quickstart (this fork)
+
+**Fork status (honest state, kept current):** this repository is a security-hardening fork of
+[ARTEX](https://github.com/BaaRai/ARTEX) adding a vendored 3-plane **Policy Enforcement Point
+(PEP)** for program-scoped egress. Already merged to `main`:
+
+- **PR1** — module rename to `github.com/Rhodawk-AI/platform`, AGPL-3.0/MIT `NOTICE` attribution,
+  and `GET /api/version/source` so the UI can show its exact source revision.
+- **PR2** — the 3-plane PEP vendored under `pep/` (Plane 1 HTTP/HTTPS `:8080`, Plane 2 scoped DNS
+  `:53`, Plane 3 scoped SOCKS5 `:1080`, one SHA-256 hash-chained audit ledger) plus the
+  `rhodawk-pep:local` image and a standalone compose service.
+- **PR2.5** — this change: zero-env standalone PEP compose (`pep/docker-compose.yml`), the
+  `scripts/verify_pep_standalone.sh` verification script, and these unified Makefile targets.
+  No Go runtime logic or the root `docker-compose.yml` were touched.
+
+**Next (stacked branches, not merged yet):** **PR3** wires per-task `artex-pep-<task>`
+provisioning and upstream proxy chaining (worker → `artex-egress-<task>` → `artex:8788` capture →
+PEP), and **PR4** wires per-task Plane 2 scoped DNS and Plane 3 scoped SOCKS5 into the worker.
+
+### Quickstart A — 60-second standalone PEP verification (zero `.env` needed)
+
+```bash
+make pep-verify
+```
+
+Builds `rhodawk-pep:local`, boots `pep/docker-compose.yml` (no `.env`, no root compose), waits
+for the strict 3-plane healthcheck, then asserts: the live audit ledger verifies
+(`"valid": true`), a 1-byte tamper of a ledger copy is detected (`"valid": false`), and the
+120-vector hermetic chaos egress harness passes. The stack is torn down with volumes on every
+exit path.
+
+### Quickstart B — full stack on a VPS
+
+```bash
+cp .env.example .env          # REQUIRED: POSTGRES_PASSWORD, and ARTEX_RUNNER_TOKEN:
+                              #   paste what `openssl rand -hex 32` prints (never $(...) as written)
+make docker-build             # artex, artex-runner, artex-worker, artex-egress-proxy, rhodawk-pep:local
+docker compose up -d
+```
+
+The web UI is bound to loopback only (`127.0.0.1:8787`), so from your laptop open an SSH tunnel:
+
+```bash
+ssh -L 8787:127.0.0.1:8787 user@<vps-ip>
+# then browse http://127.0.0.1:8787
+```
+
+On first start the panel prints a **one-time setup token** to the server console (stderr); read
+it with:
+
+```bash
+docker compose logs artex 2>&1 | grep "Setup token for the /setup page"
+```
+
+Enter that token at `http://127.0.0.1:8787/setup` to set the admin password.
+
+### Build & Test Matrix
+
+| Command | What it builds / runs | When to use |
+| --- | --- | --- |
+| `make build` | `go build ./...` — every Go package, default build tag (UI not embedded) | Fast compile + correctness check while iterating on Go code |
+| `make build-full` | `web/` static export into `server/webui/dist` + `go build -tags embedui ./...` | Release-style single binary with the embedded frontend |
+| `make test-unit` | `go test ./server/... ./sandbox/... ./traffic/... -count=1` | The suites every PR must keep green; no Docker daemon needed |
+| `make test-docker` | `ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox/... -v -count=1` | End-to-end sandbox tests against a real Docker daemon |
+
+---
+
 ARTEX is a self-hosted, LLM-driven penetration testing platform. It is not a chat wrapper around
 a scanner: a planner splits a goal into intents, workers execute them with real tools, and the
 results are written back into **two linked graphs**: one for what you know about the target, one
