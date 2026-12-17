@@ -1223,6 +1223,10 @@ func compactNode(n *db.Node) map[string]any {
 	return m
 }
 
+// maxCompactFindingAffectedURLs bounds the affected_urls carried by compact
+// finding lists; the full list stays in node_detail.
+const maxCompactFindingAffectedURLs = 5
+
 // compactFinding is compactNode plus the vuln-specific vulnclass/severity and
 // the triage status mirrored onto the node payload by SetFindingStatus.
 func compactFinding(n *db.Node) map[string]any {
@@ -1242,7 +1246,13 @@ func compactFinding(n *db.Node) map[string]any {
 		m["status"] = st
 	}
 	if urls, ok := p["affected_urls"].([]any); ok && len(urls) > 0 {
-		m["affected_urls"] = urls
+		m["affected_urls_total"] = len(urls)
+		if len(urls) > maxCompactFindingAffectedURLs {
+			m["affected_urls"] = urls[:maxCompactFindingAffectedURLs]
+			m["affected_urls_truncated"] = true
+		} else {
+			m["affected_urls"] = urls
+		}
 	}
 	return m
 }
@@ -1272,7 +1282,7 @@ func countActionableFindings(nodes []*db.Node) int {
 }
 
 func (t *ToolSet) listFindings() actool.CoreTool {
-	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+severity+summary+affected_urls+state+status). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
+	return t.readExpTool("list_findings", "List the [confirmed findings] of this task and directly related tasks (compact: id+task_id+intent_id+vulnclass+severity+summary+affected_urls+state+status; affected_urls is capped at 5 entries with affected_urls_total, fetch node_detail(id) for the full list). Related-task entries carry source_task_id/inherited=true and are read-only. Only findings here; for ordinary exploration facts use list_facts, for details node_detail(id).",
 		obj(map[string]any{}),
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			f, _ := t.ts.ListByKindWithSources(db.KindFinding, 500)

@@ -47,6 +47,13 @@ func TestNormalizeAffectedURLs(t *testing.T) {
 		{"newline", []string{"https://app.example.test/a\nb"}, "whitespace or control characters"},
 		{"too long", []string{"https://app.example.test/" + strings.Repeat("a", MaxFindingAffectedURLLength)}, "exceeds"},
 		{"too many", tooMany, "at most"},
+		{"javascript scheme", []string{"javascript://example.test/%0aalert(1)"}, "unsupported scheme"},
+		{"data scheme", []string{"data://example.test/text/html,hi"}, "unsupported scheme"},
+		{"vbscript scheme", []string{"vbscript://example.test/x"}, "unsupported scheme"},
+		{"file scheme", []string{"file://example.test/etc/passwd"}, "unsupported scheme"},
+		{"blob scheme", []string{"blob://example.test/id"}, "unsupported scheme"},
+		{"uppercase javascript scheme", []string{"JavaScript://example.test/x"}, "unsupported scheme"},
+		{"ftp scheme", []string{"ftp://example.test/file"}, "unsupported scheme"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := NormalizeAffectedURLs(tc.in); err == nil || !strings.Contains(err.Error(), tc.wantErr) {

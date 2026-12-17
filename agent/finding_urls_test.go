@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -46,4 +47,50 @@ func TestReportFindingPassesAffectedURLs(t *testing.T) {
 	if !slices.Equal(rec.got.AffectedURLs, want) {
 		t.Fatalf("recorded affected_urls = %#v, want %#v", rec.got.AffectedURLs, want)
 	}
+}
+
+// Pure: compact findings cap affected_urls and keep the total count; the full
+// list stays in the node payload read by node_detail.
+func TestCompactFindingCapsAffectedURLs(t *testing.T) {
+	total := maxCompactFindingAffectedURLs + 3
+	urls := make([]any, 0, total)
+	for i := 0; i < total; i++ {
+		urls = append(urls, fmt.Sprintf("https://app.example.test/%d", i))
+	}
+	payload, _ := json.Marshal(map[string]any{"summary": "many urls", "affected_urls": urls})
+	m := compactFinding(&db.Node{ID: 9, State: "confirmed", Payload: payload})
+	got, _ := m["affected_urls"].([]any)
+	if len(got) != maxCompactFindingAffectedURLs {
+		t.Fatalf("compact affected_urls len = %d, want %d: %#v", len(got), maxCompactFindingAffectedURLs, got)
+	}
+	if !slices.Equal(got, urls[:maxCompactFindingAffectedURLs]) {
+		t.Fatalf("compact affected_urls = %#v, want first %d in order", got, maxCompactFindingAffectedURLs)
+	}
+	if m["affected_urls_total"] != total || m["affected_urls_truncated"] != true {
+		t.Fatalf("compact truncation metadata = %#v, want total=%d truncated=true", m, total)
+	}
+	if len(getAffectedURLsFromPayload(t, payload)) != total {
+		t.Fatalf("node payload lost full affected_urls list")
+	}
+
+	small := []any{"https://app.example.test/a", "https://app.example.test/b"}
+	smallPayload, _ := json.Marshal(map[string]any{"summary": "few urls", "affected_urls": small})
+	m = compactFinding(&db.Node{ID: 10, State: "confirmed", Payload: smallPayload})
+	got, _ = m["affected_urls"].([]any)
+	if len(got) != len(small) || m["affected_urls_total"] != len(small) {
+		t.Fatalf("small list compacted unexpectedly: %#v", m)
+	}
+	if _, ok := m["affected_urls_truncated"]; ok {
+		t.Fatalf("small list marked truncated: %#v", m)
+	}
+}
+
+func getAffectedURLsFromPayload(t *testing.T, payload []byte) []any {
+	t.Helper()
+	var p map[string]any
+	if err := json.Unmarshal(payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	urls, _ := p["affected_urls"].([]any)
+	return urls
 }

@@ -735,3 +735,43 @@ func (d *DB) SetFindingReportVersionByNodeID(ctx context.Context, nodeID int64, 
 	})
 	return
 }
+
+// SetFindingReportVersionAndAffectedURLsByNodeID saves the report and replaces
+// the finding's structured affected_urls (plus the exploration-node payload
+// mirror) in one transaction. Either both writes commit or neither does, so a
+// failed URL write can never leave a new report behind without the caller's
+// verification reassessment.
+func (d *DB) SetFindingReportVersionAndAffectedURLsByNodeID(ctx context.Context, nodeID int64, report string, version *int64, urls []string) (n int64, err error) {
+	normalized, err := NormalizeAffectedURLs(urls)
+	if err != nil {
+		return 0, err
+	}
+	literal := marshalStringArray(normalized)
+	err = d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		var id int64
+		if err := tx.QueryRow(`SELECT id FROM findings WHERE node_id=$1`, nodeID).Scan(&id); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if err := LockFindingEvidenceTx(tx, id, version); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE findings SET report=$2,report_evidence_version=COALESCE($3::bigint,CASE WHEN evidence_version=0 THEN 0 ELSE -1 END),affected_urls=$4::text[] WHERE id=$1`, id, report, version, literal)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
+			SET payload = jsonb_set(payload, '{affected_urls}', to_jsonb($1::text[]))
+			WHERE id = $2`, literal, nodeID); err != nil {
+			return err
+		}
+		return nil
+	})
+	return
+}

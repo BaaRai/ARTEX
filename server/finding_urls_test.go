@@ -184,6 +184,79 @@ func TestFindingsAPIAndPatchAffectedURLs(t *testing.T) {
 	}
 }
 
+// PG: update_finding_report saves report and affected_urls in one transaction.
+// If the exploration-node payload sync fails, neither the report nor
+// affected_urls changes, so a new report cannot be left behind with stale
+// verification.
+func TestUpdateFindingReportAffectedURLsAtomicWithReport(t *testing.T) {
+	s, f, _ := trafficEvidenceServer(t)
+	if msg, isErr := updateReport(t, s, f.NodeID, ""); isErr {
+		t.Fatalf("initial report failed: %s", msg)
+	}
+	beforeStatus, beforePOE, beforeNote, beforeReport := storedVerification(t, s, f.FindingID)
+	if beforeReport != "# report" {
+		t.Fatalf("initial report = %q, want # report", beforeReport)
+	}
+
+	if _, err := s.m.pg.Exec(`CREATE OR REPLACE FUNCTION artex_test_fail_affected_urls_sync() RETURNS trigger AS $$
+BEGIN
+	IF NEW.id = TG_ARGV[0]::bigint AND (NEW.payload->'affected_urls') IS DISTINCT FROM (OLD.payload->'affected_urls') THEN
+		RAISE EXCEPTION 'forced affected_urls node sync failure';
+	END IF;
+	RETURN NEW;
+END;
+$$ LANGUAGE plpgsql`); err != nil {
+		t.Fatal(err)
+	}
+	triggerName := fmt.Sprintf("artex_test_fail_affected_urls_%d", f.FindingID)
+	t.Cleanup(func() {
+		_, _ = s.m.pg.Exec(fmt.Sprintf(`DROP TRIGGER IF EXISTS %s ON exploration_nodes`, triggerName))
+		_, _ = s.m.pg.Exec(`DROP FUNCTION IF EXISTS artex_test_fail_affected_urls_sync()`)
+	})
+	if _, err := s.m.pg.Exec(fmt.Sprintf(`CREATE TRIGGER %s BEFORE UPDATE ON exploration_nodes FOR EACH ROW EXECUTE FUNCTION artex_test_fail_affected_urls_sync('%d')`, triggerName, f.NodeID)); err != nil {
+		t.Fatal(err)
+	}
+
+	msg, isErr := updateReport(t, s, f.NodeID, `,"poe_level":3,"evidence_quotes":["x"],"affected_urls":["https://app.example.test/v2/orders/7"]`)
+	if !isErr || !strings.Contains(msg, "forced affected_urls node sync failure") {
+		t.Fatalf("forced node sync failure: isErr=%v msg=%q", isErr, msg)
+	}
+	afterStatus, afterPOE, afterNote, afterReport := storedVerification(t, s, f.FindingID)
+	if afterReport != beforeReport || afterStatus != beforeStatus || afterPOE != beforePOE || afterNote != beforeNote {
+		t.Fatalf("failed affected_urls write changed finding: before=(%s,%d,%q,%q) after=(%s,%d,%q,%q)", beforeStatus, beforePOE, beforeNote, beforeReport, afterStatus, afterPOE, afterNote, afterReport)
+	}
+	got, err := s.m.pg.GetFinding(f.FindingID)
+	if err != nil || got == nil || len(got.AffectedURLs) != 0 {
+		t.Fatalf("failed affected_urls write changed stored urls: %+v err=%v", got, err)
+	}
+	var payload []byte
+	if err := s.m.pg.QueryRow(`SELECT payload FROM exploration_nodes WHERE id=$1`, f.NodeID).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(payload), "v2/orders/7") {
+		t.Fatalf("failed affected_urls write changed node payload: %s", payload)
+	}
+}
+
+// PG: update_finding_report with affected_urls still runs verification
+// reassessment with the combined save.
+func TestUpdateFindingReportAffectedURLsReassessesVerification(t *testing.T) {
+	s, f, _ := verificationFixture(t, "proof")
+	want := []string{"https://app.example.test/api/orders/42"}
+	msg, isErr := updateReport(t, s, f.NodeID, `,"poe_level":3,"evidence_quotes":["user admin:  x7"],"affected_urls":["https://app.example.test/api/orders/42"]`)
+	if isErr || !strings.Contains(msg, "verification: verified") {
+		t.Fatalf("update with affected_urls: isErr=%v msg=%q", isErr, msg)
+	}
+	status, poe, _, _ := storedVerification(t, s, f.FindingID)
+	if status != db.VerificationVerified || poe != 3 {
+		t.Fatalf("stored verification: status=%s poe=%d, want verified/3", status, poe)
+	}
+	got, err := s.m.pg.GetFinding(f.FindingID)
+	if err != nil || got == nil || !slices.Equal(got.AffectedURLs, want) {
+		t.Fatalf("stored affected_urls: got=%+v err=%v want=%#v", got, err, want)
+	}
+}
+
 // PG: the schema upgrade adds affected_urls to both finding tools without
 // overwriting custom schemas, descriptions, bindings or enabled flags, and is
 // idempotent.

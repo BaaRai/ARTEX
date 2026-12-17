@@ -98,6 +98,11 @@ func NormalizeAffectedURLs(raw []string) ([]string, error) {
 		if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Hostname() == "" {
 			return nil, fmt.Errorf("affected_urls: %q is not an absolute URL", u)
 		}
+		switch strings.ToLower(parsed.Scheme) {
+		case "http", "https":
+		default:
+			return nil, fmt.Errorf("affected_urls: %q uses unsupported scheme %q (only http and https are allowed)", u, parsed.Scheme)
+		}
 		if _, dup := seen[u]; dup {
 			continue
 		}
