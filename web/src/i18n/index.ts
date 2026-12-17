@@ -14,11 +14,11 @@ import es from "./locales/es.json";
 import fr from "./locales/fr.json";
 import id from "./locales/id.json";
 import ptBR from "./locales/pt-BR.json";
+import th from "./locales/th.json";
 import tr from "./locales/tr.json";
 import vi from "./locales/vi.json";
 import zhCN from "./locales/zh-CN.json";
 import zhTW from "./locales/zh-TW.json";
-import th from "./locales/th.json";
 
 export type Locale = "tr" | "en" | "es" | "fr" | "id" | "pt-BR" | "zh-CN" | "zh-TW" | "vi" | "th";
 
