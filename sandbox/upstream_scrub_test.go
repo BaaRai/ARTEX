@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // Refusal diagnostics cross a credential boundary: the upstream's status line
@@ -42,6 +43,20 @@ func TestUpstreamRefusedSummaryScrubsBasicToken(t *testing.T) {
 	}
 	if strings.Contains(ref.Summary, basic) || strings.Contains(ref.Summary, pw) {
 		t.Fatalf("refusal summary leaks the credential: %q", ref.Summary)
+	}
+}
+
+// The bounded summary must stay valid UTF-8: a byte cut inside a multi-byte
+// rune (the old RuneStart back-up stops at a lone lead byte) produces invalid
+// JSON in the audit line.
+func TestBriefUpstreamNeverEndsMidRune(t *testing.T) {
+	status := strings.Repeat("x", 254) + "€" + "yyy" // cut lands inside the rune
+	got := briefUpstream(status, "", "")
+	if !utf8.ValidString(got) {
+		t.Fatalf("summary ends mid-rune (invalid UTF-8): %q", got)
+	}
+	if len(got) > upstreamDetailBytes {
+		t.Fatalf("summary %d bytes exceeds the bound", len(got))
 	}
 }
 

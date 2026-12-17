@@ -199,8 +199,15 @@ func briefUpstream(status, body string, secrets ...string) string {
 	}, s)
 	if len(s) > upstreamDetailBytes {
 		s = s[:upstreamDetailBytes]
-		for i := 0; i < 4 && len(s) > 0 && !utf8.RuneStart(s[len(s)-1]); i++ {
-			s = s[:len(s)-1] // never end mid-rune; JSON stays valid
+		for len(s) > 0 {
+			// An incomplete trailing sequence decodes as (RuneError, 1); a
+			// literal U+FFFD is (RuneError, 3) and stays. Never end mid-rune;
+			// the audit line's JSON stays valid.
+			if r, w := utf8.DecodeLastRuneInString(s); r == utf8.RuneError && w <= 1 {
+				s = s[:len(s)-1]
+				continue
+			}
+			break
 		}
 	}
 	return s
