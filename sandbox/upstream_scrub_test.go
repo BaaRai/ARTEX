@@ -211,3 +211,26 @@ func TestBriefUpstreamScrubLongestFirst(t *testing.T) {
 		t.Fatalf("summary leaks the recoverable token fragment: %q", s)
 	}
 }
+
+// A transport failure to the upstream must not name the upstream in the
+// worker-visible error (SANDBOX.md: the worker never receives the upstream
+// address); the bounded, scrubbed reason rides the proxy-only audit detail.
+func TestUpstreamTransportFailureDoesNotNameUpstream(t *testing.T) {
+	ln, addr := mustListener(t)
+	_ = ln.Close() // nothing listening: the dial itself fails (connection refused)
+	const pw = "transport-fail-pw"
+	p := newPolicyWithUpstream(t, "http://u:"+pw+"@"+addr, nil)
+	_, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
+	if err == nil {
+		t.Fatal("a dead upstream must fail the dial")
+	}
+	if !errors.Is(err, ErrEgressUpstream) {
+		t.Fatalf("transport failure must keep the upstream sentinel: %v", err)
+	}
+	if strings.Contains(err.Error(), "127.0.0.1") {
+		t.Fatalf("worker-visible error names the upstream address: %v", err)
+	}
+	if strings.Contains(err.Error(), pw) {
+		t.Fatalf("worker-visible error carries the credential: %v", err)
+	}
+}

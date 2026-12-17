@@ -132,6 +132,24 @@ func UpstreamLabel(u *url.URL) string {
 	return u.Scheme + "://" + net.JoinHostPort(h, port)
 }
 
+// maskUpstreamForms replaces every textual form of the upstream address in
+// transport error text before it rides a worker-visible error: the worker
+// never receives the upstream address (SANDBOX.md), and the net and x509
+// error texts embed it in several shapes — the scheme://host:port label, the
+// bare host:port dial target (bracketed for IPv6), and the bare hostname.
+// The proxy-only audit detail keeps the unmasked reason.
+func maskUpstreamForms(s string, u *url.URL) string {
+	if u == nil {
+		return s
+	}
+	for _, form := range []string{UpstreamLabel(u), u.Host, u.Hostname()} {
+		if form != "" {
+			s = strings.ReplaceAll(s, form, "[upstream]")
+		}
+	}
+	return s
+}
+
 func defaultUpstreamPort(scheme string) int {
 	switch scheme {
 	case "https":

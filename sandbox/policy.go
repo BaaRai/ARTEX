@@ -908,19 +908,24 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 			// detail, and hand the handler an ErrEgressUpstream-wrapped
 			// error so the worker sees 502 / SOCKS 0x05, never the deny
 			// shape that would teach it the target is out of scope.
-			decision := EgressDecisionError
-			detail := ""
+			target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
 			var refused *UpstreamRefused
 			if errors.As(err, &refused) {
-				decision = EgressDecisionUpstreamRefused
 				// Summary is already credential-scrubbed, control-stripped
 				// and bounded at construction (briefUpstream), so every
 				// sink — audit row and the handler's worker-visible error
 				// alike — sees the same cleaned text.
-				detail = refused.Summary
+				p.logDecisionDetail(host, port, addr.String(), protocol, EgressDecisionUpstreamRefused, 0, refused.Summary)
+				return nil, fmt.Errorf("egress: %w to %s via upstream: %w", ErrEgressUpstream, target, err)
 			}
-			p.logDecisionDetail(host, port, addr.String(), protocol, decision, 0, detail)
-			return nil, fmt.Errorf("egress: %w to %s via upstream: %w", ErrEgressUpstream, net.JoinHostPort(addr.String(), strconv.Itoa(port)), err)
+			// Transport failure: the worker keeps the actionable reason but
+			// never the upstream address (SANDBOX.md) — every textual form
+			// of it is masked at this boundary, while the proxy-only audit
+			// detail carries the bounded, scrubbed, unmasked reason.
+			p.logDecisionDetail(host, port, addr.String(), protocol, EgressDecisionError, 0,
+				briefUpstream(err.Error(), "", upstreamSecrets(p.Upstream)...))
+			return nil, fmt.Errorf("egress: %w to %s via upstream: %s", ErrEgressUpstream, target,
+				maskUpstreamForms(err.Error(), p.Upstream))
 		}
 		return conn, nil
 	}
