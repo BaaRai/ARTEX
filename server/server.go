@@ -4516,7 +4516,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// echo URL above: a multi-field PUT that also toggles, say, traffic
 	// capture must not persist the toggle and then refuse the proxy,
 	// leaving agents on a stale capture config until the next successful
-	// rebuild. SetGlobalProxy re-runs the same validation when it persists.
+	// rebuild. A masked placeholder is resolved to "keep" first, exactly
+	// like the echo URL: echoing the masked form back is a no-op on the
+	// proxy, not a value to validate. SetGlobalProxy re-runs the same
+	// validation when it persists.
+	req.GlobalProxy = keepIfMasked(req.GlobalProxy)
 	if req.GlobalProxy != nil {
 		if _, err := normalizeGlobalProxyValue(*req.GlobalProxy); err != nil {
 			writeErr(w, 400, err.Error())
@@ -4564,7 +4568,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	// A masked placeholder echoed back keeps the stored secret, like null.
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)
-	req.WebSearchProxy, req.GlobalProxy = keepIfMasked(req.WebSearchProxy), keepIfMasked(req.GlobalProxy)
+	req.WebSearchProxy = keepIfMasked(req.WebSearchProxy)
 	if req.TrafficRetentionDays != nil {
 		if *req.TrafficRetentionDays < 0 || *req.TrafficRetentionDays > maxTrafficRetentionDays {
 			writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))

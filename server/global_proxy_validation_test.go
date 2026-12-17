@@ -90,3 +90,21 @@ func TestPutSettingsRejectsProxyBeforePersistingOtherFields(t *testing.T) {
 		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
 	}
 }
+
+// The masked placeholder echoes back as "keep": a multi-field PUT that
+// echoes it must not be refused as a proxy value, or the panel's own
+// read-modify-write cycle is locked out of its stored proxy.
+func TestPutSettingsAcceptsMaskedProxyEcho(t *testing.T) {
+	s := &Server{m: &Manager{}}
+	body := `{"traffic_capture": true, "global_proxy": "__masked__"}`
+	w := httptest.NewRecorder()
+	func() {
+		// Reaching the traffic-capture branch (which panics without a
+		// database here) is the pass: the echo was not refused.
+		defer func() { _ = recover() }()
+		s.putSettings(w, httptest.NewRequest("PUT", "/api/settings", strings.NewReader(body)))
+	}()
+	if w.Code == http.StatusBadRequest && strings.Contains(w.Body.String(), "invalid global_proxy") {
+		t.Fatalf("a masked echo was refused as a proxy value: HTTP %d %s", w.Code, w.Body.String())
+	}
+}
