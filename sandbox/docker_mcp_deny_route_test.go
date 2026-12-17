@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -90,5 +91,61 @@ func TestMCPRouteKeepsTheTaskUpstream(t *testing.T) {
 	}
 	if got, want := b.tasks["t1"].scopeHash, scopeFingerprint([]string{"example.com"}, nil, nil, up); got != want {
 		t.Fatalf("task fingerprint = %q, want %q", got, want)
+	}
+}
+
+// The bridge payload is marshalled from the wire request: it must carry the
+// task's scope (it rebuilds the proxy policy) but never the upstream
+// credentials. The MCP container is an administrator-supplied image with no
+// use for the transport, and argv is world-readable on the host.
+func TestMCPCallKeepsUpstreamCredentialsOutOfBridgePayload(t *testing.T) {
+	f := &denyDocker{mcpOK: true}
+	b := newDenyBackend(t, f)
+	const up = "http://corp-user:***@proxy.test:3128"
+	if _, err := b.ensureTask(t.Context(), "t1", []string{"example.com"}, nil, nil, up); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := NewRunnerServer("token", "test", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/v1/tasks/t1/mcp", strings.NewReader(
+		`{"server":"fixture","method":"list","timeout_ms":5000,"scope_domains":["example.com"],"egress_upstream":"`+up+`"}`))
+	r.Header.Set("Authorization", "Bearer token")
+	w := httptest.NewRecorder()
+	rs.Handler().ServeHTTP(w, r)
+	f.mu.Lock()
+	argvs := slices.Clone(f.execArgvs)
+	f.mu.Unlock()
+	if len(argvs) == 0 {
+		t.Fatalf("the bridge exec never reached the Docker API (status %d: %s)", w.Code, w.Body.String())
+	}
+	argv := argvs[0]
+	// argv = [exec-wrap, <timeout>, "--", bridge, "--call", <base64url chunks>]
+	i := slices.Index(argv, "--call")
+	if i < 0 {
+		t.Fatalf("bridge argv without a --call payload marker: %q", argv)
+	}
+	encoded := strings.Join(argv[i+1:], "")
+	payload, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatalf("bridge payload is not base64url: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(payload, &got); err != nil {
+		t.Fatalf("bridge payload is not JSON: %v", err)
+	}
+	if v, ok := got["egress_upstream"]; ok && v != "" {
+		t.Fatalf("bridge payload carries the upstream %q; the MCP container must never see the credentials", v)
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte("corp-user:corp-pass-xyz"))
+	for _, secret := range []string{"corp-pass-xyz", basic} {
+		if strings.Contains(encoded, secret) || strings.Contains(string(payload), secret) {
+			t.Fatalf("bridge payload leaks %q", secret)
+		}
+	}
+	// The task's own proxy must still be configured with the upstream.
+	if got := envValue(f.proxies[0], "ARTEX_EGRESS_UPSTREAM"); got != up {
+		t.Fatalf("task proxy env ARTEX_EGRESS_UPSTREAM = %q, want the configured upstream", got)
 	}
 }

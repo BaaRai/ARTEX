@@ -47,8 +47,12 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 		return out, err
 	}
 	// The rules are the proxy's; the bridge in the MCP container has no use
-	// for them.
+	// for them. Same for the upstream: it is transport for the TASK's egress
+	// proxy (already configured by ensureTaskState above), and the payload is
+	// handed to an administrator-supplied container as argv — world-readable
+	// on the host. Credentials must not ride along.
 	req.DenyRules = nil
+	req.EgressUpstream = ""
 	tc.cleanupMu.Lock()
 	if tc.mcps == nil {
 		tc.mcps = make(map[string]*mcpContainer)

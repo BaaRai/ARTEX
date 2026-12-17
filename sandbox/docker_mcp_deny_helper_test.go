@@ -15,6 +15,10 @@ import (
 type denyDocker struct {
 	mu      sync.Mutex
 	proxies [][]string
+	// mcpOK opts in to MCP container creation and bridge-exec capture for
+	// payload-inspection tests; the default keeps the "no MCP container" 500.
+	mcpOK     bool
+	execArgvs [][]string
 }
 
 func (f *denyDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -43,9 +47,28 @@ func (f *denyDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
 		case strings.HasPrefix(name, "artex-worker-"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
+		case strings.HasPrefix(name, "artex-mcp-"):
+			if !f.mcpOK {
+				http.Error(w, "no MCP container on this fake", http.StatusInternalServerError)
+				break
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "mcp-1"})
 		default:
 			http.Error(w, "no MCP container on this fake", http.StatusInternalServerError)
 		}
+	case r.Method == http.MethodPost && strings.HasSuffix(p, "/exec"):
+		// The bridge argv is the payload under inspection; capture it and let
+		// the exec fail so CallMCP returns without a stream.
+		if !f.mcpOK {
+			http.Error(w, "no exec on this fake", http.StatusInternalServerError)
+			break
+		}
+		var spec struct{ Cmd []string `json:"Cmd"` }
+		_ = json.NewDecoder(r.Body).Decode(&spec)
+		f.mu.Lock()
+		f.execArgvs = append(f.execArgvs, spec.Cmd)
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && strings.HasSuffix(p, "/start"):
