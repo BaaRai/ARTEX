@@ -183,9 +183,9 @@ func TestClearRawCyberAccessProgram(t *testing.T) {
 		input string
 		want  string
 	}{
-		{`{"access_programs":{"cyber":"daybreak_blue","other":"keep"},"temperature":0.2}`, `{"access_programs":{"other":"keep"},"temperature":0.2}`},
+		{`{"access_programs":{"cyber":"daybreak_blue","other":"<keep>&"},"temperature":0.2,"large_integer":9007199254740993}`, `{"access_programs":{"other":"<keep>&"},"large_integer":9007199254740993,"temperature":0.2}`},
 		{`{"access_programs":{"cyber":"daybreak_blue"}}`, `{}`},
-		{`{"access_programs":[]}`, `{}`},
+		{`{"access_programs":[],"other":"<keep>&","large_integer":9007199254740993}`, `{"large_integer":9007199254740993,"other":"<keep>&"}`},
 	} {
 		if got := clearRawCyberAccessProgram(tc.input); got != tc.want {
 			t.Errorf("clearRawCyberAccessProgram(%s)=%s, want %s", tc.input, got, tc.want)

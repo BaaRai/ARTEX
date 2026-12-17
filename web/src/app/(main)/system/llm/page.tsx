@@ -473,14 +473,6 @@ function ProfileSheet({
     try {
       const parsed = JSON.parse(value);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("object required");
-      if (toStore(cyberAccessProgram) === "") {
-        const accessPrograms = parsed.access_programs;
-        if (accessPrograms && typeof accessPrograms === "object" && !Array.isArray(accessPrograms)) {
-          delete accessPrograms.cyber;
-          if (Object.keys(accessPrograms).length === 0) delete parsed.access_programs;
-        }
-        return JSON.stringify(parsed);
-      }
     } catch {
       toast.error(t("Extra arguments must be a JSON object"));
       return null;

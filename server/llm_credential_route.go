@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -20,7 +21,7 @@ func clearRawCyberAccessProgram(raw string) string {
 	var programs map[string]json.RawMessage
 	if json.Unmarshal(body["access_programs"], &programs) != nil || programs == nil {
 		delete(body, "access_programs")
-		encoded, err := json.Marshal(body)
+		encoded, err := marshalJSONWithoutHTMLEscaping(body)
 		if err != nil {
 			return raw
 		}
@@ -29,14 +30,24 @@ func clearRawCyberAccessProgram(raw string) string {
 	delete(programs, "cyber")
 	if len(programs) == 0 {
 		delete(body, "access_programs")
-	} else if encoded, err := json.Marshal(programs); err == nil {
+	} else if encoded, err := marshalJSONWithoutHTMLEscaping(programs); err == nil {
 		body["access_programs"] = encoded
 	}
-	encoded, err := json.Marshal(body)
+	encoded, err := marshalJSONWithoutHTMLEscaping(body)
 	if err != nil {
 		return raw
 	}
 	return string(encoded)
+}
+
+func marshalJSONWithoutHTMLEscaping(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 func sameLLMRoute(providerA, baseURLA, proxyA, providerB, baseURLB, proxyB string) bool {
