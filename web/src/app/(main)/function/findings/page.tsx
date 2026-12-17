@@ -313,14 +313,14 @@ export default function FindingsPage() {
     queryKey: queryKeys.getFinding(reportFindingId ?? ""),
     queryFn: () => api.getFinding(reportFindingId as string),
     enabled: !!reportFindingId,
-    select: (full) => full.report ?? "",
+    select: ({ report, traffic_count, report_stale }) => ({ report, traffic_count, report_stale }),
     ...OPENED_RECORD,
   });
   const reports: Record<string, FindingReport> = {};
   if (expanded && reportFindingId) {
-    if (reportQuery.isError) reports[expanded] = { status: "error", text: "" };
-    else if (reportQuery.data === undefined) reports[expanded] = { status: "loading", text: "" };
-    else reports[expanded] = { status: "done", text: reportQuery.data };
+    if (reportQuery.isError) reports[expanded] = { status: "error" };
+    else if (reportQuery.data === undefined) reports[expanded] = { status: "loading" };
+    else reports[expanded] = { status: "done", ...reportQuery.data };
   }
 
   React.useEffect(() => {

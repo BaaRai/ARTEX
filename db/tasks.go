@@ -344,6 +344,11 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	if err := insertTaskInterceptRules(tx, t.ID, opts.InterceptRules); err != nil {
 		return nil, err
 	}
+	if t.Turbo {
+		if err := promoteTaskScopeForTurboTx(tx, t.ID); err != nil {
+			return nil, err
+		}
+	}
 	if len(opts.LLMProfileIDs) == 0 {
 		t.LLMFailoverState = "default"
 	} else {
@@ -481,7 +486,8 @@ WHERE EXISTS (SELECT 1 FROM company_scope cs WHERE cs.company_id = ids.id)
               WHERE ts.task_id = $2
                 AND ts.kind = 'company'
                 AND ts.company_id = ids.id
-                AND ts.approved_by_operator IS TRUE)
+                AND ts.approved_by_operator IS TRUE
+                AND ts.source = 'manual')
 ORDER BY ids.id`, companyIDs, callerTaskID)
 	if err != nil {
 		return nil, err
@@ -645,6 +651,11 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 	}
 	if turboBefore != task.Turbo {
 		if err := recordTurboChange(d, tx, task.ExplorationID, id, turboBefore, task.Turbo, patch.ChangedBy, patch.ClientIP); err != nil {
+			return nil, err
+		}
+	}
+	if patch.Turbo != nil && *patch.Turbo {
+		if err := promoteTaskScopeForTurboTx(tx, id); err != nil {
 			return nil, err
 		}
 	}

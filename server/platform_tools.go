@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +28,7 @@ func (s *Server) platformTools() []actool.CoreTool {
 		s.toolUpdateCustomTool(),
 		s.toolCreateMCP(),
 		s.toolUpdateMCP(),
+		s.toolSetFindingStatus(),
 		s.toolDeleteAssetsByHost(),
 	}
 }
@@ -35,7 +38,121 @@ var platformToolKeys = []string{
 	"create_skill", "update_skill_file",
 	"create_custom_tool", "update_custom_tool",
 	"create_mcp", "update_mcp",
+	"set_finding_status",
 	"delete_assets_by_host",
+}
+
+// ---- findings ----
+
+func parseFindingStatusToolInput(in json.RawMessage) ([]int64, string, error) {
+	var body struct {
+		FindingID  json.RawMessage   `json:"finding_id"`
+		FindingIDs []json.RawMessage `json:"finding_ids"`
+		Status     string            `json:"status"`
+	}
+	if err := json.Unmarshal(in, &body); err != nil {
+		return nil, "", err
+	}
+	if !db.ValidFindingStatus(body.Status) {
+		return nil, "", fmt.Errorf("invalid finding status %q", body.Status)
+	}
+	if len(body.FindingIDs) > maxBulkFindingStatus {
+		return nil, "", fmt.Errorf("finding_ids has %d entries; maximum is %d", len(body.FindingIDs), maxBulkFindingStatus)
+	}
+	ids := make([]int64, 0, len(body.FindingIDs)+1)
+	if len(body.FindingID) > 0 {
+		id, err := parsePositiveFindingID(body.FindingID, "finding_id")
+		if err != nil {
+			return nil, "", err
+		}
+		ids = append(ids, id)
+	}
+	for idx, raw := range body.FindingIDs {
+		id, err := parsePositiveFindingID(raw, fmt.Sprintf("finding_ids[%d]", idx))
+		if err != nil {
+			return nil, "", err
+		}
+		ids = append(ids, id)
+	}
+	ids = normalizeFindingIDs(ids, 0)
+	if len(ids) == 0 {
+		return nil, "", errors.New("provide a positive finding_id or at least one positive finding_ids entry")
+	}
+	if len(ids) > maxBulkFindingStatus {
+		return nil, "", fmt.Errorf("provide at most %d unique finding ids", maxBulkFindingStatus)
+	}
+	return ids, body.Status, nil
+}
+
+func parsePositiveFindingID(raw json.RawMessage, field string) (int64, error) {
+	var id int64
+	if err := json.Unmarshal(raw, &id); err != nil {
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			return 0, fmt.Errorf("%s must be a positive integer", field)
+		}
+		var parseErr error
+		id, parseErr = strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+		if parseErr != nil {
+			return 0, fmt.Errorf("%s must be a positive integer", field)
+		}
+	}
+	if id <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", field)
+	}
+	return id, nil
+}
+
+func (s *Server) toolSetFindingStatus() actool.CoreTool {
+	statuses := []string{
+		db.FindingPending, db.FindingInProgress, db.FindingConfirmed,
+		db.FindingResolved, db.FindingFixed, db.FindingFalsePositive,
+		db.FindingIgnored, db.FindingDuplicate, db.FindingRiskAccepted,
+	}
+	return wrTool("set_finding_status",
+		"Set the triage status of one or more findings. Use the standalone finding_id returned by report_finding or list_findings, not the exploration-node id. This write is subject to the operator's intercept approval rules.",
+		objSchema(map[string]any{
+			"finding_id": map[string]any{"type": "integer", "description": "one standalone finding id; omit when finding_ids is provided"},
+			"finding_ids": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "integer"},
+				"maxItems":    maxBulkFindingStatus,
+				"description": "standalone finding ids to update; use a one-item array for a single finding",
+			},
+			"status": map[string]any{"type": "string", "enum": statuses, "description": "new triage status"},
+		}, "status"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			ids, status, err := parseFindingStatusToolInput(in)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if s.m == nil || s.m.pg == nil {
+				return actool.Errorf("finding store unavailable"), nil
+			}
+			callerTasks := findingCallerTaskIDs(ctx)
+			var results []db.FindingStatusBatchResult
+			if len(callerTasks) > 0 {
+				results, err = s.m.pg.SetFindingStatusesWithNotifyForTasks(ctx, ids, status, callerTasks)
+			} else {
+				// Auto's platform-management run has no task binding and may triage
+				// across the global finding list. Any task-bound agent is constrained
+				// by the server-owned RunInfo / source-task context above.
+				results, err = s.m.pg.SetFindingStatusesWithNotify(ctx, ids, status)
+			}
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			updated, missing := 0, 0
+			for _, result := range results {
+				if result.Changed {
+					updated++
+				}
+				if !result.Found {
+					missing++
+				}
+			}
+			return jsonResult(map[string]any{"status": status, "updated": updated, "missing": missing, "results": results})
+		})
 }
 
 // ---- assets ----
