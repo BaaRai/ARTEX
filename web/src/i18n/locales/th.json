@@ -2818,6 +2818,7 @@
   "Agent driving: {agent}": "Agent กำลังควบคุม: {agent}",
   "Reconnecting…": "กำลังเชื่อมต่อใหม่…",
   "The shared browser is turned off on this server (-shared-browser=false). Each agent run uses a private headless browser instead.": "เบราว์เซอร์ที่ใช้ร่วมกันถูกปิดบนเซิร์ฟเวอร์นี้ (-shared-browser=false) การรัน agent แต่ละครั้งจะใช้เบราว์เซอร์ headless ส่วนตัวแทน",
+  "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.": "เบราว์เซอร์ที่ใช้ร่วมกันนี้กำลังทำงานแบบ headless การเข้าสู่ระบบแบบโต้ตอบที่ต้องใช้เบราว์เซอร์จริง (MFA, SSO, WebAuthn, การตรวจสอบป้องกันการทำงานอัตโนมัติ) อาจล้มเหลว เริ่ม ARTEX ด้วย -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) และ DISPLAY/X server เพื่อใช้โหมด headed",
   "Human check on this page: {kind}. The agent's page actions wait until you deal with it.": "การตรวจสอบโดยมนุษย์บนหน้านี้: {kind} การกระทำบนหน้าของ agent จะรอจนกว่าคุณจะจัดการ",
   "Take over": "เข้าควบคุม",
   "Forward": "ไปข้างหน้า",
@@ -2987,5 +2988,18 @@
   "Asset {id}": "Asset {id}",
   "Score {score}": "คะแนน {score}",
   "Hint written": "เขียนคำใบ้แล้ว",
-  "In shadow mode nothing acts on these.": "ในโหมดเงา จะไม่มีอะไรนำสิ่งเหล่านี้ไปใช้ตัดสินใจ"
+  "In shadow mode nothing acts on these.": "ในโหมดเงา จะไม่มีอะไรนำสิ่งเหล่านี้ไปใช้ตัดสินใจ",
+  "Automated verification": "การยืนยันอัตโนมัติ",
+  "Copy report": "คัดลอกรายงาน",
+  "Table of contents": "สารบัญ",
+  "Back to top": "กลับไปด้านบน",
+  "Could not load the report.": "ไม่สามารถโหลดรายงานได้",
+  "Refresh failed. Showing the previous report.": "รีเฟรชล้มเหลว กำลังแสดงรายงานก่อนหน้า",
+  "Formatted": "จัดรูปแบบแล้ว",
+  "Recorded by {name}": "บันทึกโดย {name}",
+  "Steps": "ขั้นตอน",
+  "Traffic IDs": "Traffic ID",
+  "Fact IDs": "Fact ID",
+  "View the full value in Raw.": "ดูค่าเต็มใน Raw",
+  "PoE L{level}": "PoE L{level}"
 }
