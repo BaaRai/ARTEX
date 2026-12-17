@@ -3020,6 +3020,6 @@
   "Session": "Session",
   "View session logs": "Voir les journaux de session",
   "This session is unavailable.": "Cette session n'est pas disponible.",
-  "Strip reasoning on output": "Supprimer le reasoning · reasoning_content",
+  "Strip reasoning on output · reasoning_content": "Supprimer le reasoning · reasoning_content",
   "Removes the reasoning_content field from assistant messages replayed in chat history (openai format). Enable it for gateways that reject the field on input with 422 extra_forbidden (Mistral, including behind a proxy under a different host); leave it off for DeepSeek-style endpoints, which require the field echoed back verbatim.": "Supprime le champ reasoning_content des messages assistant rejoués dans l'historique de chat (format openai). Activez-le pour les passerelles qui refusent le champ en entrée avec un 422 extra_forbidden (Mistral, y compris derrière un proxy sous un autre hôte) ; laissez-le désactivé pour les API de type DeepSeek, qui exigent que le champ soit renvoyé tel quel."
 }
