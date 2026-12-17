@@ -728,10 +728,27 @@ func TestUpstreamHTTPConnectAuthFailure(t *testing.T) {
 		}
 		c.Write([]byte("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"))
 	}()
-	p := newPolicyWithUpstream(t, "http://bad:creds@"+addr, nil)
+	lg, path := newTempLogger(t)
+	p := newPolicyWithUpstream(t, "http://bad:creds@"+addr, lg)
 	_, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
-	if err == nil || !strings.Contains(err.Error(), "407") {
-		t.Fatalf("want 407 error, got %v", err)
+	if err == nil || !errors.Is(err, ErrEgressUpstream) {
+		t.Fatalf("want an upstream refusal, got %v", err)
+	}
+	// The status code rides the audit detail; the worker-visible error is
+	// the fixed refusal message and carries no peer text.
+	if strings.Contains(err.Error(), "407") {
+		t.Fatalf("worker-visible error carries peer text: %v", err)
+	}
+	var found407 bool
+	for _, line := range readAuditLines(t, *path) {
+		if line["decision"] == EgressDecisionUpstreamRefused {
+			if d, _ := line["detail"].(string); strings.Contains(d, "407") {
+				found407 = true
+			}
+		}
+	}
+	if !found407 {
+		t.Fatal("no upstream_refused audit line carrying the 407")
 	}
 }
 
