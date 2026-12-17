@@ -32,8 +32,8 @@ type fakeScopeRow struct {
 }
 
 type fakeScopeDB struct {
-	mu      sync.Mutex
-	rows    []fakeScopeRow
+	mu   sync.Mutex
+	rows []fakeScopeRow
 	// failSettings injects a settings-table read failure (the global_proxy
 	// transport read) without touching the scope queries.
 	failSettings bool

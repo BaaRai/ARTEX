@@ -63,7 +63,9 @@ func (f *denyDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "no exec on this fake", http.StatusInternalServerError)
 			break
 		}
-		var spec struct{ Cmd []string `json:"Cmd"` }
+		var spec struct {
+			Cmd []string `json:"Cmd"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&spec)
 		f.mu.Lock()
 		f.execArgvs = append(f.execArgvs, spec.Cmd)
