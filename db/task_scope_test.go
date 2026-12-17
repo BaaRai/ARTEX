@@ -205,7 +205,8 @@ func TestOperatorApprovalPromotesLegacyHostCIDRRow(t *testing.T) {
 
 // TestAddAutoScopeWithReason: an auto row stores the reason of its first writer,
 // on the plain path and on the Turbo path that inserts the row approved, and
-// AddAutoScope stores none. Needs PostgreSQL (ARTEX_PG_DSN); skipped without it.
+// AddAutoScope stores none, which a later writer does not fill. Needs
+// PostgreSQL (ARTEX_PG_DSN); skipped without it.
 func TestAddAutoScopeWithReason(t *testing.T) {
 	d, err := Open(scratchDSN(t, "auto_scope_reason"))
 	if err != nil {
@@ -235,6 +236,10 @@ func TestAddAutoScopeWithReason(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := as.AddAutoScope(tc.taskID, "subdomain", "bare.example.test", "", ""); err != nil {
+			t.Fatal(err)
+		}
+		// A later writer does not fill a reason the row was stored without.
+		if err := as.AddAutoScopeWithReason(tc.taskID, "subdomain", "bare.example.test", "", "", "late writer"); err != nil {
 			t.Fatal(err)
 		}
 		rows, err := as.ListTaskScope(tc.taskID)
