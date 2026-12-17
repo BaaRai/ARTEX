@@ -186,6 +186,7 @@ type TaskCreateOptions struct {
 	CoverageRiskClasses []string
 	// InterceptRules are task-level asset interception rules, written into task_intercept_rules in the same transaction as the task at creation.
 	InterceptRules []TaskInterceptRuleInput
+	Credentials    []TaskCredentialInput
 	// LLMRotate enables per-intent round-robin rotation of the task's LLM chain
 	// heads (#85): each claimed worker intent runs on the next profile in the
 	// chain instead of the single active head. nil = off (default), preserving
@@ -343,6 +344,11 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, descripti
 	}
 	if err := insertTaskInterceptRules(tx, t.ID, opts.InterceptRules); err != nil {
 		return nil, err
+	}
+	for _, credential := range opts.Credentials {
+		if _, err := upsertTaskCredential(tx, t.ID, credential); err != nil {
+			return nil, fmt.Errorf("create task credential: %w", err)
+		}
 	}
 	if t.Turbo {
 		if err := promoteTaskScopeForTurboTx(tx, t.ID); err != nil {
