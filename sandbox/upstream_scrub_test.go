@@ -124,3 +124,33 @@ func TestUpstreamMalformedStatusLineScrubbed(t *testing.T) {
 		t.Fatalf("malformed status line leaks the credential: %v", err)
 	}
 }
+
+// A complete, valid 0xFF greeting reply is the upstream's explicit refusal of
+// every offered auth method (RFC 1928), not a transport failure: it must
+// classify as UpstreamRefused (upstream_refused audit, 502/0x05 worker shape)
+// exactly like the auth-status refusal. Both rejection paths, per review.
+func TestUpstreamSocks5GreetingNoAcceptableIsRefusal(t *testing.T) {
+	ln, addr := mustListener(t)
+	const pw = "0xff-greeting-pw"
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		if _, err := io.ReadFull(br, make([]byte, 3)); err != nil {
+			return // the greeting {ver, nmethods, methods...}
+		}
+		_, _ = c.Write([]byte{0x05, 0xFF})
+	}()
+	p := newPolicyWithUpstream(t, "socks5://u:"+pw+"@"+addr, nil)
+	_, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
+	var ref *UpstreamRefused
+	if !errors.As(err, &ref) {
+		t.Fatalf("a valid 0xFF greeting reply is an upstream refusal, got: %v", err)
+	}
+	if ref.Summary == "" {
+		t.Fatal("the refusal must carry a bounded summary")
+	}
+}

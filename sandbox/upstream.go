@@ -369,7 +369,11 @@ func dialUpstreamSOCKS5(ctx context.Context, c net.Conn, u *url.URL, host string
 	}
 	if resp[1] == 0xFF {
 		closeErr(c)
-		return nil, errors.New("socks5 upstream rejected all auth methods")
+		// A complete, valid 0xFF is the upstream's explicit refusal of
+		// every method we offered (RFC 1928): an upstream_refused
+		// decision like the auth-status refusal below, not a transport
+		// error. Only the fixed code enters the summary, never peer text.
+		return nil, &UpstreamRefused{Summary: "socks5 upstream rejected all offered auth methods (0xFF)"}
 	}
 	if wantAuth && resp[1] != 0x02 {
 		// We offered ONLY username/password auth; anything but 0x02 back is a
