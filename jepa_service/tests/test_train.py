@@ -155,3 +155,166 @@ def test_auto_device_trains_on_the_one_it_picked(tmp_path, make_transitions, cap
     monkeypatch.setattr(model, "pick_device", {"auto": "cpu"}.__getitem__)
     assert train.main(args + ["--device", "auto"]) == 0
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["device"] == "cpu"
+
+
+DIAGNOSTICS = {
+    "validation_changed", "val_latent_loss_changed", "identity_latent_loss", "identity_latent_loss_changed",
+    "baseline_auroc_block", "baseline_auroc_noop",
+    "action_move_latent", "action_move_p_block", "action_move_p_noop",
+    "obs_move_latent", "obs_move_p_block", "obs_move_p_noop",
+}
+
+
+def test_identity_baseline(make_transitions):
+    torch = pytest.importorskip("torch")
+    from jepa_service.model import WorldModel
+
+    torch.manual_seed(0)
+    net = WorldModel()
+    # A new target encoder is a copy of the online one: move it, as training does.
+    with torch.no_grad():
+        for p in net.target.parameters():
+            p.add_(0.1)
+    data = train.to_arrays(make_transitions())
+    n, same = len(data["obs"]), len(data["obs"]) // 3
+    # The first third changes nothing at all, the rest is counted as a change.
+    data["next"][:same] = data["obs"][:same]
+    data["noop"][:] = 0
+    data["noop"][:same] = 1
+    out = train.identity_baseline(net, data, "cpu")
+    assert out["validation_changed"] == n - same
+    assert out["identity_latent_loss_changed"] > 0.01 and out["val_latent_loss_changed"] > 0
+    # "Nothing changes" costs nothing where nothing changed, so its mean is the changed part alone.
+    assert out["identity_latent_loss"] == pytest.approx(out["identity_latent_loss_changed"] * (n - same) / n, abs=1e-5)
+
+    # With every transition a change, the model's side is the validation loss of evaluate.
+    data["noop"][:] = 0
+    out = train.identity_baseline(net, data, "cpu")
+    assert out["validation_changed"] == n
+    assert out["val_latent_loss_changed"] == pytest.approx(train.evaluate(net, data, "cpu")["val_latent_loss"], rel=1e-5)
+
+    data["noop"][:] = 1
+    out = train.identity_baseline(net, data, "cpu")
+    assert out["validation_changed"] == 0
+    assert out["val_latent_loss_changed"] is None and out["identity_latent_loss_changed"] is None
+    assert out["identity_latent_loss"] > 0
+
+
+def test_linear_probe():
+    pytest.importorskip("torch")
+    rng = np.random.default_rng(0)
+
+    def part(n):
+        obs = rng.normal(size=(n, OBS_DIM)).astype(np.float32)
+        act = rng.normal(size=(n, ACT_DIM)).astype(np.float32)
+        obs[:, 1] = 0.5  # a constant column
+        return {
+            "obs": obs, "act": act,
+            "blocked": (obs[:, 0] > 0).astype(np.float32),
+            "noop": (act[:, 0] > 0).astype(np.float32),
+        }
+
+    fit_on, val = part(600), part(300)
+    block, noop = train.linear_probe(fit_on, val)
+    assert block > 0.95 and noop > 0.95
+    assert train.linear_probe(fit_on, val) == (block, noop)
+
+    # A label with a single value on either side has no AUROC.
+    fit_on["noop"][:] = 0
+    assert train.linear_probe(fit_on, val)[1] is None
+    val["blocked"][:] = 1
+    assert train.linear_probe(fit_on, val) == (None, None)
+
+
+def test_action_sensitivity(make_transitions):
+    torch = pytest.importorskip("torch")
+    from jepa_service.model import WorldModel
+
+    torch.manual_seed(0)
+    net = WorldModel()
+    data = train.to_arrays(make_transitions())
+    seen = train.action_sensitivity(net, data, np.random.default_rng(1), "cpu")
+    assert seen == train.action_sensitivity(net, data, np.random.default_rng(1), "cpu")
+    assert set(seen) <= DIAGNOSTICS and len(seen) == 6
+    assert all(math.isfinite(v) and v > 1e-4 for v in seen.values())
+
+    # A model whose action encoder answers the same for every action.
+    with torch.no_grad():
+        for p in net.action.net[-1].parameters():
+            p.zero_()
+    blind = train.action_sensitivity(net, data, np.random.default_rng(1), "cpu")
+    assert max(blind["action_move_latent"], blind["action_move_p_block"], blind["action_move_p_noop"]) < 1e-6
+    assert min(blind["obs_move_latent"], blind["obs_move_p_block"], blind["obs_move_p_noop"]) > 1e-4
+
+
+def test_eval_only_measures_a_checkpoint_and_writes_nothing(tmp_path, make_transitions, capsys):
+    pytest.importorskip("torch")
+    safe_open = pytest.importorskip("safetensors").safe_open
+    from jepa_service.model import CHECKPOINT_META
+
+    data = tmp_path / "jepa"
+    write_archive(data, make_transitions())
+    out = tmp_path / "model.safetensors"
+    args = ["--data", str(data), "--seed", "3"]
+    assert train.main(args + ["--out", str(out), "--epochs", "40", "--batch-size", "64"]) == 0
+    trained = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert DIAGNOSTICS <= set(trained)
+    assert 0 < trained["validation_changed"] <= trained["validation"]
+    assert all(v is None or math.isfinite(v) for v in trained.values() if not isinstance(v, str))
+
+    # The diagnostics are printed only: the checkpoint holds what it held before them.
+    with safe_open(str(out), framework="pt") as f:
+        ck = json.loads(f.metadata()[CHECKPOINT_META])
+    assert set(ck) == {"v", "model_id", "obs_dim", "act_dim", "calib", "metrics"}
+    assert not DIAGNOSTICS & set(ck["metrics"])
+
+    # The same checkpoint on the same archive and seed reads the same, and nothing is written.
+    before = out.read_bytes()
+    assert train.main(args + ["--eval-only", str(out)]) == 0
+    measured = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert set(measured) == set(trained)
+    for key, value in trained.items():
+        assert measured[key] == (pytest.approx(value, rel=1e-5) if isinstance(value, float) else value), key
+    assert out.read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["jepa", "model.safetensors"]
+
+    # The training job of the Compose overlay always passes --out: nothing is written there either.
+    other = tmp_path / "other.safetensors"
+    assert train.main(args + ["--out", str(other), "--eval-only", str(out)]) == 0
+    assert not other.exists()
+
+    for bad in ([], ["--eval-only", str(out), "--resume", str(out)]):
+        with pytest.raises(SystemExit) as stop:
+            train.main(args + bad)
+        assert stop.value.code == 2
+
+
+def test_eval_only_emits_strict_json_when_checkpoint_has_nan(tmp_path, make_transitions, capsys):
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import save_file
+
+    data = tmp_path / "jepa"
+    write_archive(data, make_transitions())
+    out = tmp_path / "model.safetensors"
+    args = ["--data", str(data), "--seed", "3"]
+    assert train.main(args + ["--out", str(out), "--epochs", "2", "--batch-size", "64"]) == 0
+    capsys.readouterr()
+
+    # Corrupt one weight with NaN while keeping valid checkpoint metadata.
+    from safetensors import safe_open
+    with safe_open(str(out), framework="pt") as f:
+        meta = dict(f.metadata())
+        tensors = {k: f.get_tensor(k) for k in f.keys()}
+    first = next(iter(tensors))
+    tensors[first] = tensors[first].clone()
+    tensors[first].fill_(float("nan"))
+    nan_ck = tmp_path / "nan.safetensors"
+    save_file(tensors, str(nan_ck), metadata=meta)
+
+    assert train.main(args + ["--eval-only", str(nan_ck)]) == 0
+    raw_line = capsys.readouterr().out.strip().splitlines()[-1]
+    # Strict RFC 8259 JSON rejects bare NaN/Infinity tokens.
+    parsed = json.loads(raw_line, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+    assert parsed["val_latent_loss"] is None
+    assert parsed["model_id"]
+

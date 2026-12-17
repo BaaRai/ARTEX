@@ -2987,5 +2987,19 @@
   "Transitions written (all tasks)": "الانتقالات المكتوبة (كل المهام)",
   "Use {size} ({source})": "استخدم {size} ({source})",
   "Use {url}": "استخدم {url}",
-  "World model": "نموذج العالم"
+  "World model": "نموذج العالم",
+  "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.": "المتصفح المشترك ده شغّال في وضع headless. تسجيلات الدخول التفاعلية اللي محتاجة متصفح حقيقي (MFA وSSO وWebAuthn وفحوصات منع الأتمتة) ممكن تفشل. شغّل ARTEX بالخيار -shared-browser-headed (أو المتغير ARTEX_BROWSER_HEADED=true) مع DISPLAY/X server عشان تستخدم الوضع المرئي.",
+  "Automated verification": "التحقق الآلي",
+  "Copy report": "نسخ التقرير",
+  "Table of contents": "جدول المحتويات",
+  "Back to top": "الرجوع لأعلى",
+  "Could not load the report.": "تعذّر تحميل التقرير.",
+  "Refresh failed. Showing the previous report.": "فشل التحديث. بنعرض التقرير السابق.",
+  "Formatted": "منسّق",
+  "Recorded by {name}": "سجّله {name}",
+  "Steps": "الخطوات",
+  "Traffic IDs": "معرّفات الحركة",
+  "Fact IDs": "معرّفات الحقائق",
+  "View the full value in Raw.": "اعرض القيمة الكاملة في Raw.",
+  "PoE L{level}": "PoE L{level}"
 }

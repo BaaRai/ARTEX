@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/Autumn-27/artex/landlock"
 )
 
 // Pinned environment variables, defaults, limits, and labels from CONTRACT.md.
@@ -23,6 +25,10 @@ const (
 	EnvTaskNetPrefix = "ARTEX_TASK_NET_PREFIX"
 	EnvEgressNet     = "ARTEX_EGRESS_NET"
 	EnvRunnerBackend = "ARTEX_RUNNER_BACKEND"
+	// EnvLandlockMode selects the worker filesystem policy: "enforce" (default,
+	// degrades with a warning where the kernel or runtime cannot enforce it),
+	// "required" (fails such an exec closed) or "off". See docs/SANDBOX.md.
+	EnvLandlockMode = "ARTEX_LANDLOCK"
 
 	// Docker worker memory limits, in MiB.
 	EnvWorkerMemoryMiB     = "ARTEX_WORKER_MEMORY_MIB"
@@ -92,6 +98,10 @@ const (
 	LabelTask      = "artex.task"
 	LabelComponent = "artex.component"
 	LabelManagedBy = "artex.managed_by"
+	// LabelLandlock records the filesystem policy mode a worker was created
+	// with, so a runner started with a different mode replaces the worker (and
+	// the interactive sessions it holds) instead of reusing a weaker one.
+	LabelLandlock = "artex.landlock"
 
 	ComponentWorker = "worker"
 	ComponentProxy  = "egress-proxy"
@@ -128,6 +138,12 @@ var (
 	// context error too, through errors.Is(err, context.DeadlineExceeded) or
 	// context.Canceled.
 	ErrRunnerCanceled = errors.New("sandbox runner request canceled")
+	// ErrWorkerPolicy marks a worker command that cannot start under the
+	// configured policy (required mode on a host that cannot enforce it). The
+	// Docker backend reports the same situation as an ordinary exit-126 result,
+	// so the Kubernetes backend surfaces it the same way instead of as a runner
+	// outage.
+	ErrWorkerPolicy = errors.New("sandbox worker cannot enforce the filesystem policy")
 	// ErrMissingSandboxContext marks a call that never reached the runner: the
 	// context carries no task sandbox run info (e.g. a standalone chat agent,
 	// #805). It is deliberately not runner-unavailable: the runner may be
@@ -135,9 +151,45 @@ var (
 	ErrMissingSandboxContext = errors.New("missing sandbox execution context")
 )
 
+// PathGrant is one operator-approved extra directory for a task's worker
+// filesystem policy. The runner forwards it to artex-exec-wrap, which merges it
+// into landlock.WorkerPolicy(); it can only add the rights it names.
+type PathGrant struct {
+	Path   string `json:"path"`
+	Access string `json:"access"` // read | write
+}
+
+// Path grant access modes.
+const (
+	PathGrantRead  = "read"
+	PathGrantWrite = "write"
+)
+
+// MaxPathGrants bounds one exec request.
+const MaxPathGrants = 16
+
+// LandlockRule converts a validated grant into a Landlock rule. It re-validates
+// so a caller that skipped ValidateExecRequest cannot smuggle a refused path.
+func (g PathGrant) LandlockRule() (landlock.Rule, error) {
+	clean, err := landlock.ValidateGrantPath(g.Path)
+	if err != nil {
+		return landlock.Rule{}, err
+	}
+	switch g.Access {
+	case PathGrantRead:
+		return landlock.Rule{Path: clean, Access: landlock.Read}, nil
+	case PathGrantWrite:
+		return landlock.Rule{Path: clean, Access: landlock.Write}, nil
+	}
+	return landlock.Rule{}, fmt.Errorf("invalid path grant access %q (want read or write)", g.Access)
+}
+
 // ExecRequest is the request body for POST /v1/tasks/{id}/exec.
 type ExecRequest struct {
-	Argv         []string          `json:"argv"`
+	Argv []string `json:"argv"`
+	// PathGrants are the operator-approved extra directories for this task. They
+	// come from the panel, never from the agent's command or environment.
+	PathGrants   []PathGrant       `json:"path_grants,omitempty"`
 	Workdir      string            `json:"workdir,omitempty"`
 	TimeoutMS    int               `json:"timeout_ms,omitempty"`
 	Env          map[string]string `json:"env,omitempty"`

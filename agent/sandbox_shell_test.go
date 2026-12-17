@@ -270,7 +270,7 @@ func TestSandboxShellFullLifecycleUsesExactTargetsAndHexSend(t *testing.T) {
 			case slices.Contains(req.Argv, "new-session"):
 				idx := slices.Index(req.Argv, "-s")
 				sessions[req.Argv[idx+1]] = true
-				return sandbox.ExecResponse{}, nil
+				return sandbox.ExecResponse{Stderr: "artex-exec-wrap: WARNING: landlock policy not applied (fixture detail)"}, nil
 			case req.Argv[3] == "has-session":
 				sid := strings.TrimPrefix(req.Argv[5], "=")
 				if !strings.HasPrefix(req.Argv[5], "=") {
@@ -316,9 +316,14 @@ func TestSandboxShellFullLifecycleUsesExactTargetsAndHexSend(t *testing.T) {
 	var opened struct {
 		SessionID string `json:"session_id"`
 		DoneBy    string `json:"done_by"`
+		Warning   string `json:"landlock_warning"`
+		Output    string `json:"output"`
 	}
 	if err := json.Unmarshal([]byte(resultText(openRes)), &opened); err != nil {
 		t.Fatal(err)
+	}
+	if opened.Warning != "Worker reported that Landlock was not applied. Filesystem confinement may be unavailable." || opened.Output != paneOutput || strings.Contains(resultText(openRes), "fixture detail") {
+		t.Errorf("unexpected policy warning or pane output: %s", resultText(openRes))
 	}
 	if !validSandboxSessionID(opened.SessionID) || opened.DoneBy != "prompt" {
 		t.Fatalf("unexpected open result: %+v", opened)
@@ -327,6 +332,10 @@ func TestSandboxShellFullLifecycleUsesExactTargetsAndHexSend(t *testing.T) {
 	sendRes, err := findShellTool(t, "shell_send").Call(ctx, json.RawMessage(`{"session_id":"`+opened.SessionID+`","text":"SELECT 1;","submit":true,"prompt_regex":">>>\\s*$"}`), tc)
 	if err != nil || sendRes.IsError {
 		t.Fatalf("shell_send failed: %v %+v", err, sendRes)
+	}
+
+	if strings.Contains(resultText(sendRes), "landlock_warning") {
+		t.Error("warning leaked into a later call")
 	}
 
 	// Verify trailing ';' (0x3b) was encoded via -H hex send-keys.

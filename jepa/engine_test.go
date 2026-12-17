@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -481,6 +482,82 @@ func TestAdviseHoldsAConfidentUselessCallOnce(t *testing.T) {
 	got := rec.stored(e, 1).Counters
 	if got.Advised != 4 || got.PrunedNoop != 1 || got.PrunedBlock != 1 {
 		t.Fatalf("stored counts = %+v", got)
+	}
+}
+
+// Concurrent workers asking about the same call at the same time must still
+// hold it at most once and consume only one hold from the task budget.
+func TestAdviseConcurrentIdenticalCallsHoldOnce(t *testing.T) {
+	const workers = 4
+	arrived := make(chan struct{}, workers)
+	release := make(chan struct{})
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		arrived <- struct{}{}
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(scoreResponse{
+			V:         WireVersion,
+			ModelInfo: ModelInfo{Model: "test-model", Trained: true},
+			Scores:    []Score{{Shift: 0.02, Uncertainty: 0.1, PNoop: 0.95}},
+		})
+	}))
+	defer srv.Close()
+
+	rec := newRecorder(7)
+	e := testEngine(t, ModeActive, srv.URL, newClock(), rec.hooks())
+	ctx := context.Background()
+
+	type res struct {
+		adv Advice
+		ok  bool
+	}
+	results := make([]res, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			adv, ok := e.Advise(ctx, testCall("/api/me"))
+			results[i] = res{adv: adv, ok: ok}
+		}(i)
+	}
+	for range workers {
+		<-arrived
+	}
+	close(release)
+	wg.Wait()
+
+	held := 0
+	for i, r := range results {
+		if !r.ok {
+			t.Fatalf("worker %d: ok=false, want true", i)
+		}
+		if r.adv.Hold {
+			held++
+			if r.adv.Code != CodePredictedNoop {
+				t.Fatalf("worker %d: held code = %q, want %q", i, r.adv.Code, CodePredictedNoop)
+			}
+		} else if r.adv.Code != "" {
+			t.Fatalf("worker %d: unheld call carried code %q", i, r.adv.Code)
+		}
+	}
+	if held != 1 {
+		t.Fatalf("concurrent identical calls held = %d, want 1", held)
+	}
+
+	e.mu.Lock()
+	taskHolds := e.tasks[1].holds
+	e.mu.Unlock()
+	if taskHolds != 1 {
+		t.Fatalf("task holds = %d, want 1", taskHolds)
+	}
+	if got := rec.stored(e, 1).Counters; got.Advised != workers || got.PrunedNoop != 1 || got.PrunedBlock != 0 {
+		t.Fatalf("stored counts = %+v, want Advised=%d PrunedNoop=1 PrunedBlock=0", got, workers)
+	}
+	if _, ok := e.Advise(ctx, testCall("/api/me")); ok || hits.Load() != workers {
+		t.Fatalf("subsequent repeat: ok=%v hits=%d, want ok=false hits=%d", ok, hits.Load(), workers)
 	}
 }
 
