@@ -6,19 +6,26 @@ import { fileURLToPath } from "node:url";
 
 const SRC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
 
-// Files temporarily exempted from the scan. nav-user.tsx is fixed in open PR
-// #1545; remove this entry once that change is merged.
-const RESERVED_FILES = new Set(["app/(main)/_components/sidebar/nav-user.tsx"]);
-
 const BANNED_UTILITIES = [
   ["physical margin/padding", /^(ml|mr|pl|pr)-/],
   ["physical text alignment", /^text-(left|right)$/],
   ["physical border side", /^border-[lr](?:-|$)/],
-  ["physical corner radius", /^rounded-[lr](?:-|$)/],
+  ["physical corner radius", /^rounded-(?:[lr]|[tb][lr])(?:-|$)/],
   ["physical inset", /^(left|right)-/],
 ];
 
 const TOKEN = /[^\s"'`{}()]+/g;
+
+// Radix sheet and drawer variants name a physical edge: the panel moves to that
+// edge and its slide animation or vaul drag follows the same edge. Their
+// placement, border, and rounding utilities stay physical by design (sheet.tsx,
+// drawer.tsx).
+const PHYSICAL_SIDE_VARIANTS = [
+  "data-[side=left]:",
+  "data-[side=right]:",
+  "data-[vaul-drawer-direction=left]:",
+  "data-[vaul-drawer-direction=right]:",
+];
 
 function stripComments(source) {
   let inBlock = false;
@@ -70,20 +77,27 @@ function utilityBase(token) {
     else if (ch === "]" || ch === ")") depth = Math.max(0, depth - 1);
     else if (ch === ":" && depth === 0) start = i + 1;
   }
-  return token.slice(start).replace(/^[!-]+/, "");
+  // Strip a leading negative/important marker and a trailing important marker or
+  // CSS statement terminator, without touching punctuation inside arbitrary values.
+  return token
+    .slice(start)
+    .replace(/^[!-]+/, "")
+    .replace(/[;!]+$/, "");
 }
 
 function scanSource(source, relPath) {
-  if (RESERVED_FILES.has(relPath)) return [];
   const violations = [];
   stripComments(source).forEach((line, index) => {
     for (const token of line.match(TOKEN) ?? []) {
+      if (PHYSICAL_SIDE_VARIANTS.some((variant) => token.includes(variant))) continue;
       const base = utilityBase(token);
       const hit = BANNED_UTILITIES.find(([, pattern]) => pattern.test(base));
       if (!hit) continue;
-      // Geometry exception: left-1/2 with -translate-x-1/2 centers in both
-      // directions and must stay physical.
+      // Geometry exceptions: left-1/2 with -translate-x-1/2 centers in both
+      // directions, and the horizontal resizable handle keeps physical left-0 to
+      // match its after:left-1/2 hit area.
       if (base === "left-1/2" && line.includes("-translate-x-1/2")) continue;
+      if (base === "left-0" && line.includes("after:left-1/2")) continue;
       violations.push(`${relPath}:${index + 1}: ${token} (${hit[0]})`);
     }
   });
@@ -114,17 +128,25 @@ test("logical utility scanner catches variants and ignores safe uses", () => {
     'className="hover:-mr-1"',
     'className="text-right md:text-left"',
     'className="border-l-2 rounded-r-lg"',
-    'className="data-[side=right]:left-0 rtl:right-4"',
+    'className="rtl:right-4"',
+    'className="rounded-tl-lg rounded-tr-sm rounded-bl-none rounded-br-2xl"',
+    'className="text-right! border-l! rounded-l! left-0!"',
+    'className="@apply ml-2;"',
   ].join("\n");
   const found = scanSource(bad, "fixture.tsx");
-  assert.equal(found.length, 8, found.join("\n"));
+  assert.equal(found.length, 16, found.join("\n"));
 
   const safe = [
     "// right-hand panel comment",
     "/* left-side note */",
     'const side = "right";',
     'className="slide-in-from-right-52 left-1/2 -translate-x-1/2"',
-    'className="border-s-2 rounded-e-lg text-start ms-2 pe-4"',
+    'className="border-s-2 rounded-e-lg rounded-ss-lg rounded-se-lg text-start ms-2 pe-4"',
+    'className="text-end! border-s! rounded-s! ps-1 pe-1"',
+    'className="data-[side=left]:left-0 data-[side=left]:border-r data-[side=right]:right-0 data-[side=right]:border-l"',
+    'className="data-[vaul-drawer-direction=left]:left-0 data-[vaul-drawer-direction=left]:rounded-r-xl data-[vaul-drawer-direction=right]:right-0 data-[vaul-drawer-direction=right]:border-l"',
+    'className="after:left-1/2 after:-translate-x-1/2 aria-[orientation=horizontal]:after:left-0"',
+    'className="@apply ms-2;"',
   ].join("\n");
   assert.deepEqual(scanSource(safe, "fixture.tsx"), []);
 });
