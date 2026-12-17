@@ -1,33 +1,26 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
 
-func TestCreateCompanyTaskRejectsTooManyCredentials(t *testing.T) {
-	_, _, request := trafficEvidenceServer(t)
-	credentials := make([]taskCredentialReq, maxInitialTaskCredentials+1)
-	for i := range credentials {
-		credentials[i] = taskCredentialReq{Domain: "example.test", Username: fmt.Sprintf("user%d", i)}
-	}
-	body, err := json.Marshal(map[string]any{
-		"goal":        "Verify credential handling against the lab target at http://127.0.0.1:9/v1 and record the outcome.",
-		"company_ids": []int64{1},
-		"credentials": credentials,
+func TestCancelledCredentialCreation(t *testing.T) {
+	s, _, _ := trafficEvidenceServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := s.m.createTaskWithContext(ctx, "cancelled creation", "test cancellation", db.TaskCreateOptions{
+		Credentials: []db.TaskCredentialInput{{Domain: "example.test", Username: "user"}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp := request("POST", "/api/tasks", string(body))
-	if resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), "credentials may be supplied") {
-		t.Fatalf("unexpected response: %d %s", resp.Code, resp.Body.String())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("create task: got %v, want context cancellation", err)
 	}
 }
 

@@ -503,6 +503,11 @@ func (d *DB) RotateSecretKey(ctx context.Context, oldKey, newKey []byte, invalid
 		if _, err := tx.ExecContext(ctx, `LOCK TABLE proxy_pool IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 			return fmt.Errorf("lock proxy_pool: %w", err)
 		}
+		// Wait for pending task creations before scanning their encrypted
+		// credentials. A plain SELECT would skip uncommitted inserts.
+		if _, err := tx.ExecContext(ctx, `LOCK TABLE task_credentials IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return fmt.Errorf("lock task_credentials: %w", err)
+		}
 
 		for _, c := range secretColumns {
 			type rowUpdate struct {
