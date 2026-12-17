@@ -35,6 +35,7 @@ import {
   keepProxyFields,
   refreshProxyViews,
   retryProxyViews,
+  takeProxyFields,
   useProxyRoute,
 } from "./_state/proxy-views";
 import { initialSystemSettingsPageState, systemSettingsPageReducer } from "./_state/system-settings-page.reducer";
@@ -94,11 +95,15 @@ export default function SystemSettingsPage() {
 
   // A save's response may predate the last proxy change, so the proxy fields
   // keep their cached values: they are refreshed by reading the settings again.
-  const apply = (saved: Settings) => {
+  // Returns the settings it cached, for actions that apply them again.
+  const apply = (saved: Settings): Settings => {
     const s = keepProxyFields(saved, queryClient.getQueryData<Settings>(queryKeys.settings()));
     reseed.current = false;
     dispatch({ type: "settingsLoaded", settings: s });
-    void writeQueryData(queryClient, queryKeys.settings(), s);
+    // Merged against the cache as it is when written: writeQueryData first
+    // waits for reads to cancel, and a proxy save may land meanwhile.
+    void writeQueryData<Settings>(queryClient, queryKeys.settings(), (old) => keepProxyFields(saved, old));
+    return s;
   };
   const saveFailed = (e: Error) => toast.error(t("Save failed: {error}", { error: e.message }));
 
@@ -249,8 +254,7 @@ export default function SystemSettingsPage() {
   const braveKeySave = useMutation({
     mutationFn: () => api.setSettings({ brave_search_api_key: braveKeyInput }),
     onSuccess: (s) => {
-      apply(s);
-      dispatch({ type: "apiKeySaved", provider: "brave", settings: s });
+      dispatch({ type: "apiKeySaved", provider: "brave", settings: apply(s) });
       toast.success(t("Saved Brave API Key"));
     },
     onError: saveFailed,
@@ -259,8 +263,7 @@ export default function SystemSettingsPage() {
   const tavilyKeySave = useMutation({
     mutationFn: () => api.setSettings({ tavily_search_api_key: tavilyKeyInput }),
     onSuccess: (s) => {
-      apply(s);
-      dispatch({ type: "apiKeySaved", provider: "tavily", settings: s });
+      dispatch({ type: "apiKeySaved", provider: "tavily", settings: apply(s) });
       toast.success(t("Saved Tavily API Key"));
     },
     onError: saveFailed,
@@ -269,8 +272,7 @@ export default function SystemSettingsPage() {
   const keenableKeySave = useMutation({
     mutationFn: () => api.setSettings({ keenable_search_api_key: keenableKeyInput }),
     onSuccess: (s) => {
-      apply(s);
-      dispatch({ type: "apiKeySaved", provider: "keenable", settings: s });
+      dispatch({ type: "apiKeySaved", provider: "keenable", settings: apply(s) });
       toast.success(t("Saved Keenable API Key"));
     },
     onError: saveFailed,
@@ -291,8 +293,11 @@ export default function SystemSettingsPage() {
     mutationKey: globalProxyMutationKey,
     mutationFn: () => api.setSettings({ global_proxy: globalProxyInput.trim() }),
     onMutate: () => beginProxyWrite(queryClient),
-    // The settings cache is refreshed below, with the pool list.
-    onSuccess: (s) => {
+    // The response's proxy fields go into the cache first, so a save of
+    // something else can't put the previous proxy back; both views are then
+    // read again below.
+    onSuccess: async (s) => {
+      await writeQueryData<Settings>(queryClient, queryKeys.settings(), (old) => takeProxyFields(old, s));
       dispatch({ type: "globalProxySaved", value: s.global_proxy ?? "" });
       toast.success(s.global_proxy ? t("Saved global proxy") : t("Cleared global proxy (direct connection)"));
     },

@@ -1,4 +1,13 @@
-import { hashKey, type QueryClient, type QueryKey, useQuery } from "@tanstack/react-query";
+import * as React from "react";
+
+import {
+  hashKey,
+  type QueryClient,
+  type QueryKey,
+  useIsMutating,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 
 import { queryKeys } from "@/lib/query/keys";
 import type { ProxyPoolEntry, Settings } from "@/lib/types";
@@ -26,14 +35,45 @@ export const globalProxyMutationKey = ["globalProxy"] as const;
 export type ProxyRoute = "known" | "unknown";
 export const proxyRouteKey = ["proxyRoute"] as const;
 
-/** The cached proxy route state, "known" until a refresh fails. */
+/**
+ * True when the settings and the pool list name different active entries.
+ * The server answers the settings with no active entry when it cannot look
+ * one up, so a list that names one means the settings can't be trusted.
+ * Unknown data is no evidence either way.
+ */
+export function viewsDisagree(settings: Settings | undefined, pool: ProxyPoolEntry[] | undefined): boolean {
+  if (!settings || !pool) return false;
+  const listed = pool.find((e) => e.active)?.id ?? null;
+  return listed !== (settings.global_proxy_pool_entry?.id ?? null);
+}
+
+// The route as shown: unknown when the last refresh failed, or when the two
+// views disagree. A disagreement is ignored only while a proxy write is
+// pending, when one view can briefly be newer than the other; a read in
+// progress does not lift it, so Refresh can't re-enable writes before the
+// views agree.
+function routeOf(stored: ProxyRoute, busy: boolean, settings?: Settings, pool?: ProxyPoolEntry[]): ProxyRoute {
+  if (stored === "unknown") return "unknown";
+  return !busy && viewsDisagree(settings, pool) ? "unknown" : "known";
+}
+
+/** The proxy route state, "known" until a refresh fails or the views disagree. */
 export function proxyRoute(client: QueryClient): ProxyRoute {
-  return client.getQueryData<ProxyRoute>(proxyRouteKey) ?? "known";
+  const busy = client.isMutating({ mutationKey: globalProxyMutationKey }) > 0;
+  return routeOf(
+    client.getQueryData<ProxyRoute>(proxyRouteKey) ?? "known",
+    busy,
+    client.getQueryData<Settings>(queryKeys.settings()),
+    client.getQueryData<ProxyPoolEntry[]>(queryKeys.proxyPool()),
+  );
 }
 
 /** The same, as a hook: re-renders when the state changes. */
 export function useProxyRoute(): ProxyRoute {
-  return useQuery<ProxyRoute>({
+  // Watch the views' fetches from the first render, so a disagreement on the
+  // first load is recorded too. Idempotent: one tracker per client.
+  watchProxyViews(useQueryClient());
+  const stored = useQuery<ProxyRoute>({
     queryKey: proxyRouteKey,
     queryFn: () => "known",
     enabled: false,
@@ -41,6 +81,27 @@ export function useProxyRoute(): ProxyRoute {
     staleTime: Number.POSITIVE_INFINITY,
     gcTime: Number.POSITIVE_INFINITY,
   }).data;
+  const settings = useCachedData<Settings>(queryKeys.settings());
+  const pool = useCachedData<ProxyPoolEntry[]>(queryKeys.proxyPool());
+  const mutating = useIsMutating({ mutationKey: globalProxyMutationKey }) > 0;
+  return routeOf(stored, mutating, settings, pool);
+}
+
+// A query's cached data, read without an observer: an observer would bring
+// its own options (an observer without a queryFn leaves the query unable to
+// fetch). The cards that show these views own their reads.
+function useCachedData<T>(queryKey: QueryKey): T | undefined {
+  const client = useQueryClient();
+  const hash = hashKey(queryKey);
+  const subscribe = React.useCallback(
+    (onChange: () => void) =>
+      client.getQueryCache().subscribe((event) => {
+        if (event.query.queryHash === hash) onChange();
+      }),
+    [client, hash],
+  );
+  const read = () => client.getQueryCache().get<T>(hash)?.state.data;
+  return React.useSyncExternalStore(subscribe, read, read);
 }
 
 const viewKeys = (): QueryKey[] => [queryKeys.settings(), queryKeys.proxyPool()];
@@ -62,7 +123,8 @@ const trackers = new WeakMap<QueryClient, Tracker>();
 // since: the event seq after which fresh reads of both views end "unknown".
 function setRoute(client: QueryClient, t: Tracker, route: ProxyRoute, since: number) {
   t.unknownSince = route === "unknown" ? since : null;
-  if (proxyRoute(client) !== route) client.setQueryData<ProxyRoute>(proxyRouteKey, route);
+  if ((client.getQueryData<ProxyRoute>(proxyRouteKey) ?? "known") !== route)
+    client.setQueryData<ProxyRoute>(proxyRouteKey, route);
 }
 
 /** True when the last fetch of every view after seq succeeded. */
@@ -71,6 +133,19 @@ function fetchedAfter(t: Tracker, seq: number): boolean {
     const o = t.last.get(hashKey(key));
     return !!o && o.ok && o.seq > seq;
   });
+}
+
+/** viewsDisagree on the cached views. */
+function viewsDisagreeIn(client: QueryClient): boolean {
+  return viewsDisagree(
+    client.getQueryData<Settings>(queryKeys.settings()),
+    client.getQueryData<ProxyPoolEntry[]>(queryKeys.proxyPool()),
+  );
+}
+
+/** Starts watching the views fetches for client (once; later calls do nothing). */
+export function watchProxyViews(client: QueryClient) {
+  tracker(client);
 }
 
 function tracker(client: QueryClient): Tracker {
@@ -89,16 +164,22 @@ function tracker(client: QueryClient): Tracker {
     else return;
     created.seq++;
     created.last.set(event.query.queryHash, { ok, seq: created.seq });
-    // Any later successful read of both views, a Refresh, a Retry or a
-    // reload, ends an unknown state. While a refresh runs it decides, and
-    // while a proxy write is pending a read may predate it: its own refresh
-    // decides after it.
-    if (
+    // While a refresh runs it decides, and while a proxy write is pending a
+    // read may predate it: its own refresh decides after it.
+    if (created.refreshing > 0 || client.isMutating({ mutationKey: globalProxyMutationKey }) > 0) return;
+    if (ok && viewsDisagreeIn(client)) {
+      // Sticky: it ends only when both views have been read since and agree,
+      // so one read landing first can't unlock the paused actions. The read
+      // that revealed it counts; an unknown state already running keeps its
+      // starting point.
+      if (created.unknownSince === null) setRoute(client, created, "unknown", created.seq - 1);
+    } else if (
       created.unknownSince !== null &&
-      created.refreshing === 0 &&
-      client.isMutating({ mutationKey: globalProxyMutationKey }) === 0 &&
-      fetchedAfter(created, created.unknownSince)
+      fetchedAfter(created, created.unknownSince) &&
+      !viewsDisagreeIn(client)
     ) {
+      // Any later successful read of both views that agree, a Refresh, a
+      // Retry or a reload, ends an unknown state.
       setRoute(client, created, "known", created.seq);
     }
   });
@@ -113,6 +194,23 @@ function tracker(client: QueryClient): Tracker {
  */
 export function beginProxyWrite(client: QueryClient) {
   tracker(client).run++;
+}
+
+/** Rejects when promise takes longer than ms: a read that hangs counts as failed. */
+export function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("the read timed out")), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
 }
 
 /** A read slower than this counts as failed, so a hung read can't hold the write lock. */
@@ -167,7 +265,7 @@ export async function refreshProxyViews(client: QueryClient, timeoutMs = proxyRe
     t.refreshing--;
   }
   if (t.run !== run) return proxyRoute(client);
-  const route: ProxyRoute = fetchedAfter(t, start) ? "known" : "unknown";
+  const route: ProxyRoute = fetchedAfter(t, start) && !viewsDisagreeIn(client) ? "known" : "unknown";
   // Reads after start are after the write: one that lands later (a read
   // another save restarted) still counts toward recovery.
   setRoute(client, t, route, start);
@@ -183,6 +281,16 @@ export async function refreshProxyViews(client: QueryClient, timeoutMs = proxyRe
 export function retryProxyViews(client: QueryClient): Promise<ProxyRoute> | null {
   if (client.isMutating({ mutationKey: globalProxyMutationKey }) > 0) return null;
   return refreshProxyViews(client);
+}
+
+/**
+ * The cached settings with the proxy fields of a proxy save's response: that
+ * response is newer than the cache for those fields, so an unrelated save
+ * (keepProxyFields) can't put the previous proxy back.
+ */
+export function takeProxyFields(cached: Settings | undefined, saved: Settings): Settings | undefined {
+  if (!cached) return cached;
+  return { ...cached, ...Object.fromEntries(proxyFields.map((k) => [k, saved[k]])) };
 }
 
 /** The settings fields that describe the global proxy and the pool. */

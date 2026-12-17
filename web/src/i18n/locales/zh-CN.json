@@ -3049,5 +3049,6 @@
   "Type the new URL: the stored one is never shown.": "请输入新 URL：已保存的 URL 不会显示。",
   "Routing unknown: the settings could not be read again after the last proxy change.": "路由状态未知：上次更改代理后无法重新读取设置。",
   "Which proxy pool entry is active is unknown. Press Refresh first.": "无法确定哪个代理池条目处于活动状态。请先点击刷新。",
-  "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "无法确定哪个条目处于活动状态：上次更改后无法重新读取代理状态。在刷新成功之前，激活、启用、编辑和删除均已暂停。"
+  "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "无法确定哪个条目处于活动状态：上次更改后无法重新读取代理状态。在刷新成功之前，激活、启用、编辑和删除均已暂停。",
+  "Reapply": "重新应用"
 }

@@ -26,11 +26,11 @@ test("failedApplySteps lists only the failed steps, in run order", () => {
   ]);
 });
 
-test("activation needs an enabled, inactive entry with an address", () => {
+test("activation needs an enabled entry with an address; the active one can be reapplied", () => {
   assert.equal(canActivate(entry()), true);
   assert.equal(canActivate(entry({ enabled: false })), false);
   assert.equal(canActivate(entry({ address_set: false })), false);
-  assert.equal(canActivate(entry({ active: true })), false);
+  assert.equal(canActivate(entry({ active: true })), true);
 });
 
 test("the active entry cannot be disabled or deleted", () => {
