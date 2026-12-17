@@ -34,6 +34,11 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 	t.Goal = res.UpdatedGoal
 	if len(t.SeedGoals) > 0 {
 		t.SeedGoals = db.RetargetTemplateGoals(t.SeedGoals, res.OldHost, res.NewHost)
+		if s.m.pg != nil {
+			if err := s.m.pg.SetTaskSeedGoals(idNum, t.SeedGoals); err != nil {
+				log.Printf("[retarget] task %s: persist seed goals: %v", taskID, err)
+			}
+		}
 	}
 	s.m.mu.Unlock()
 

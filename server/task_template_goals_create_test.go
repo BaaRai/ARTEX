@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,12 @@ func templateGoalsCreateServer(t *testing.T) (*Server, *db.DB, func(string, stri
 		return rec.Code, out
 	}
 	return s, m.pg, do
+}
+
+func taskSeedGoals(s *Server, task *Task) []db.TemplateGoal {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	return append([]db.TemplateGoal(nil), task.SeedGoals...)
 }
 
 func templateGoalSpawnsLinked(task *Task, goals []*db.Node) bool {
@@ -151,8 +158,8 @@ func TestCreateTaskSeedsTemplateGoals(t *testing.T) {
 			t.Fatalf("goal %d origin = %q, want template", i, goal.Origin)
 		}
 	}
-	if task.SeedGoals != nil {
-		t.Fatalf("SeedGoals was not consumed: %+v", task.SeedGoals)
+	if pending := taskSeedGoals(s, task); pending != nil {
+		t.Fatalf("SeedGoals was not consumed: %+v", pending)
 	}
 	code, listed := do(http.MethodGet, "/api/tasks/"+id+"/goals", nil)
 	if code != http.StatusOK {
@@ -196,6 +203,50 @@ func TestCreateTaskSeedsTemplateGoals(t *testing.T) {
 	}
 }
 
+// Pending seed goals are persisted with the task row and reload from the
+// database after a manager restart, then cleared when consumed.
+func TestTaskSeedGoalsPersistAcrossReload(t *testing.T) {
+	s, pg, _ := templateGoalsCreateServer(t)
+	want := []db.TemplateGoal{{Text: "Persisted goal", VulnClass: "auth"}, {Text: "Second goal"}}
+	task, err := s.m.CreateTaskWithOptions("persist seed goals", templateGoalsTestGoal, db.TaskCreateOptions{SeedGoals: want})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	id, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := pg.GetTask(id)
+	if err != nil || stored == nil {
+		t.Fatalf("GetTask: %+v err=%v", stored, err)
+	}
+	if len(stored.SeedGoals) != len(want) || stored.SeedGoals[0].Text != want[0].Text || stored.SeedGoals[0].VulnClass != want[0].VulnClass || stored.SeedGoals[1].Text != want[1].Text {
+		t.Fatalf("persisted seed goals = %+v, want %+v", stored.SeedGoals, want)
+	}
+	// A fresh manager reloads the persisted goals from PostgreSQL.
+	s.m.mu.RLock()
+	loaded := taskFromPG(stored, nil, nil)
+	live := s.m.tasks[task.ID]
+	s.m.mu.RUnlock()
+	if len(loaded.SeedGoals) != len(want) || loaded.SeedGoals[0].Text != want[0].Text {
+		t.Fatalf("reloaded seed goals = %+v, want %+v", loaded.SeedGoals, want)
+	}
+	if live == nil {
+		t.Fatalf("created task %s is not in the manager", task.ID)
+	}
+	if err := pg.SetTaskSeedGoals(id, nil); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := pg.GetTask(id)
+	if err != nil || cleared == nil {
+		t.Fatalf("GetTask after clear: %+v err=%v", cleared, err)
+	}
+	if len(cleared.SeedGoals) != 0 {
+		t.Fatalf("cleared seed goals = %+v, want empty", cleared.SeedGoals)
+	}
+}
+
 func TestCreateTaskTemplateWithoutGoalsUsesDecomposition(t *testing.T) {
 	s, pg, do := templateGoalsCreateServer(t)
 	profiles, err := pg.ListProfiles()
@@ -228,8 +279,8 @@ func TestCreateTaskTemplateWithoutGoalsUsesDecomposition(t *testing.T) {
 		t.Fatalf("created task %s is not in the manager", id)
 	}
 	t.Cleanup(func() { _, _ = s.m.DeleteTask(id, DeleteTaskOptions{}) })
-	if task.SeedGoals != nil {
-		t.Fatalf("template without goals must not seed a list: %+v", task.SeedGoals)
+	if pending := taskSeedGoals(s, task); pending != nil {
+		t.Fatalf("template without goals must not seed a list: %+v", pending)
 	}
 	goals := waitForTemplateGoals(t, task, 1)
 	if len(goals) != 1 {

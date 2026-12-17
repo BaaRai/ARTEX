@@ -78,6 +78,12 @@ export const initialTaskTemplateManagerState: TaskTemplateManagerState = {
   requests: createRequests(["save", "delete"]),
 };
 
+function sameGoals(a: TemplateGoal[], b: TemplateGoal[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  return a.every((goal, index) => goal.text === b[index].text && (goal.vulnclass ?? "") === (b[index].vulnclass ?? ""));
+}
+
 function edit(state: TaskTemplateManagerState, template: TaskTemplate | null): TaskTemplateManagerState {
   return {
     ...state,
@@ -121,8 +127,20 @@ export function taskTemplateManagerReducer(
       };
     }
     case "templateCreated":
-    case "templateUpdated":
-      return state.editor === action.submitted ? edit(state, action.template) : state;
+    case "templateUpdated": {
+      if (state.editor === action.submitted) return edit(state, action.template);
+      // Keep in-flight metadata edits, but once the saved goals are the current
+      // draft goals clear goalsDirty so a later metadata save does not resend
+      // them over concurrent goal edits from another editor.
+      if (
+        state.editor.selectedID === action.submitted.selectedID &&
+        state.editor.goalsDirty &&
+        sameGoals(state.editor.draft.goals, action.submitted.draft.goals)
+      ) {
+        return { ...state, editor: { ...state.editor, goalsDirty: false } };
+      }
+      return state;
+    }
     case "templateDeleted": {
       const next = action.templates.find((template) => template.id !== action.id) ?? null;
       return { ...edit(state, next), deleteOpen: false };

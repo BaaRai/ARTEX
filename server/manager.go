@@ -46,8 +46,8 @@ type Task struct {
 	Description  string `json:"description"`
 	Goal         string `json:"goal"`
 	// SeedGoals is the ordered template goal list to materialize instead of
-	// running LLM goal decomposition on the first bootstrap. It is consumed by
-	// startTaskEngine and never serialized.
+	// running LLM goal decomposition on the first bootstrap. It is persisted in
+	// tasks.seed_goals until startTaskEngine consumes it and is never serialized.
 	SeedGoals   []pgdb.TemplateGoal `json:"-"`
 	CreatedAt   int64               `json:"created_at"`
 	CompletedAt int64               `json:"completed_at,omitempty"` // unix seconds when a terminal state was reached; 0 = not finished
@@ -1260,6 +1260,9 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		FirstRunAt:          unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,
+	}
+	if len(pt.SeedGoals) > 0 {
+		t.SeedGoals = append([]pgdb.TemplateGoal(nil), pt.SeedGoals...)
 	}
 	t.targetGate.Store(pt.TargetGate)
 	t.turbo.Store(pt.Turbo)

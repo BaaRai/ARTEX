@@ -98,16 +98,24 @@ func (s *Server) startTaskEngine(t *Task) {
 	s.engine.Run(s.ctx, t)
 }
 
-// takePendingSeedGoals atomically takes the in-memory template goal list so a
-// concurrent retarget or restart cannot leave stale goals for seeding.
+// takePendingSeedGoals atomically takes the pending template goal list and
+// clears its persisted copy so a concurrent retarget or restart cannot leave
+// stale goals for seeding.
 func (s *Server) takePendingSeedGoals(t *Task) []db.TemplateGoal {
 	if t == nil || s.m == nil {
 		return nil
 	}
 	s.m.mu.Lock()
-	defer s.m.mu.Unlock()
 	goals := append([]db.TemplateGoal(nil), t.SeedGoals...)
 	t.SeedGoals = nil
+	s.m.mu.Unlock()
+	if len(goals) > 0 && s.m.pg != nil {
+		if taskID, err := strconv.ParseInt(t.ID, 10, 64); err == nil && taskID > 0 {
+			if err := s.m.pg.SetTaskSeedGoals(taskID, nil); err != nil {
+				log.Printf("[goals] task %s: clear pending seed goals: %v", t.ID, err)
+			}
+		}
+	}
 	return goals
 }
 

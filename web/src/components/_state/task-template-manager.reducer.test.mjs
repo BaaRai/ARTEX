@@ -90,3 +90,29 @@ test("metadata edits keep goals untouched until the goal list changes", () => {
   const saved = reduce([{ type: "templateUpdated", template: tpl(9, []), submitted: cleared.editor }], cleared);
   assert.equal(saved.editor.goalsDirty, false);
 });
+
+test("an in-flight metadata edit clears goalsDirty once the saved goals match the draft", () => {
+  const selected = reduce([{ type: "templateSelected", template: tpl(9, [{ text: "a" }]) }]);
+  const goalsEdited = reduce([{ type: "draftChanged", patch: { goals: [{ text: "b" }] } }], selected);
+  const renamed = reduce([{ type: "draftChanged", patch: { name: "newer name" } }], goalsEdited);
+  assert.equal(renamed.editor.goalsDirty, true);
+  const saved = reduce(
+    [{ type: "templateUpdated", template: tpl(9, [{ text: "b" }]), submitted: goalsEdited.editor }],
+    renamed,
+  );
+  assert.equal(saved.editor.draft.name, "newer name");
+  assert.deepEqual(saved.editor.draft.goals, [{ text: "b" }]);
+  assert.equal(saved.editor.goalsDirty, false);
+});
+
+test("goal edits made during a save stay dirty after the response arrives", () => {
+  const selected = reduce([{ type: "templateSelected", template: tpl(9, [{ text: "a" }]) }]);
+  const goalsEdited = reduce([{ type: "draftChanged", patch: { goals: [{ text: "b" }] } }], selected);
+  const editedAgain = reduce([{ type: "draftChanged", patch: { goals: [{ text: "c" }] } }], goalsEdited);
+  const saved = reduce(
+    [{ type: "templateUpdated", template: tpl(9, [{ text: "b" }]), submitted: goalsEdited.editor }],
+    editedAgain,
+  );
+  assert.equal(saved.editor.goalsDirty, true);
+  assert.deepEqual(saved.editor.draft.goals, [{ text: "c" }]);
+});

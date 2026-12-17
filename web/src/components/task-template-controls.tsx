@@ -52,6 +52,9 @@ export type TaskTemplateDrafts = {
   seedDraft: { key: string; draft: TemplateDraft } | null;
 };
 
+let goalRowSequence = 0;
+const newGoalRowKey = () => `goal-row-${++goalRowSequence}`;
+
 // TemplateGoalsEditor is a controlled ordered goal list shared by the template
 // manager and the create-task sheet. Empty is valid for a template (the LLM
 // decomposer runs); the create sheet blocks clearing a template's stored list.
@@ -66,10 +69,34 @@ export function TemplateGoalsEditor({
   disabled?: boolean;
   allowEmpty?: boolean;
 }) {
+  const [rowKeys, setRowKeys] = React.useState<string[]>(() => value.map(() => newGoalRowKey()));
+  React.useEffect(() => {
+    setRowKeys((current) => {
+      if (current.length === value.length) return current;
+      if (current.length > value.length) return current.slice(0, value.length);
+      const added = Array.from({ length: value.length - current.length }, () => newGoalRowKey());
+      return [...current, ...added];
+    });
+  }, [value.length]);
+  function add() {
+    setRowKeys((current) => [...current, newGoalRowKey()]);
+    onChange([...value, { text: "", vulnclass: "" }]);
+  }
+  function remove(index: number) {
+    setRowKeys((current) => (current.length === value.length ? current.filter((_, i) => i !== index) : current));
+    onChange(value.filter((_, i) => i !== index));
+  }
   function update(index: number, patch: Partial<TemplateGoal>) {
     onChange(value.map((goal, i) => (i === index ? { ...goal, ...patch } : goal)));
   }
   function move(index: number, delta: number) {
+    setRowKeys((current) => {
+      const keys = current.length === value.length ? current : value.map((_, i) => current[i] ?? newGoalRowKey());
+      const nextKeys = [...keys];
+      const [moved] = nextKeys.splice(index, 1);
+      nextKeys.splice(index + delta, 0, moved);
+      return nextKeys;
+    });
     const next = [...value];
     const [goal] = next.splice(index, 1);
     next.splice(index + delta, 0, goal);
@@ -84,7 +111,7 @@ export function TemplateGoalsEditor({
           variant="outline"
           size="sm"
           disabled={disabled ? true : value.length >= 100}
-          onClick={() => onChange([...value, { text: "", vulnclass: "" }])}
+          onClick={add}
         >
           <PlusIcon data-icon="inline-start" />
           {t("Add goal")}
@@ -99,8 +126,10 @@ export function TemplateGoalsEditor({
           </p>
         )}
         {value.map((goal, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: rows have no stable id; order is the value
-          <div key={index} className="grid gap-2 rounded-md border p-3 sm:grid-cols-[minmax(0,1fr)_12rem_auto]">
+          <div
+            key={rowKeys[index] ?? `goal-row-pending-${index}`}
+            className="grid gap-2 rounded-md border p-3 sm:grid-cols-[minmax(0,1fr)_12rem_auto]"
+          >
             <Input
               aria-label={t("Goal text")}
               placeholder={t("A final, verifiable goal")}
@@ -143,7 +172,7 @@ export function TemplateGoalsEditor({
                 className="text-destructive hover:text-destructive"
                 aria-label={t("Remove goal")}
                 disabled={disabled}
-                onClick={() => onChange(value.filter((_, i) => i !== index))}
+                onClick={() => remove(index)}
               >
                 <Trash2Icon className="size-4" />
               </Button>
@@ -257,13 +286,18 @@ function TaskTemplateManager({
         .map((r) => ({ ...r, pattern: r.pattern.trim() }))
         .filter((r) => r.pattern !== ""),
     };
-    const goals = draft.goals
-      .map((goal) => ({ text: goal.text.trim(), vulnclass: goal.vulnclass?.trim() || undefined }))
-      .filter((goal) => goal.text !== "");
     if (!input.name || !input.description || !input.goal) {
       toast.error(t("Fill in the template name, description, and goal"));
       return;
     }
+    if (draft.goals.some((goal) => !goal.text.trim())) {
+      toast.error(t("Every template goal needs text"));
+      return;
+    }
+    const goals = draft.goals.map((goal) => ({
+      text: goal.text.trim(),
+      vulnclass: goal.vulnclass?.trim() || undefined,
+    }));
     const submitted = state.editor;
     const submittedSeed = activeSeed.current;
     stashDraft();

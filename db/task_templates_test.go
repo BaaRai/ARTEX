@@ -10,6 +10,26 @@ import (
 	"time"
 )
 
+func TestNormalizeTemplateGoalsRejectsControls(t *testing.T) {
+	cases := []struct {
+		name  string
+		goals []TemplateGoal
+	}{
+		{"nul in text", []TemplateGoal{{Text: "Goal\x00text"}}},
+		{"c1 control in text", []TemplateGoal{{Text: "Goal\u0085text"}}},
+		{"nul in vulnclass", []TemplateGoal{{Text: "ok", VulnClass: "auth\x00"}}},
+		{"control in vulnclass", []TemplateGoal{{Text: "ok", VulnClass: "auth\x01"}}},
+	}
+	for _, tc := range cases {
+		if _, err := NormalizeTemplateGoals(tc.goals); !errors.Is(err, ErrTaskTemplateInvalid) {
+			t.Errorf("%s: err=%v, want ErrTaskTemplateInvalid", tc.name, err)
+		}
+	}
+	if got, err := NormalizeTemplateGoals([]TemplateGoal{{Text: "line one\nline two", VulnClass: "web"}}); err != nil || len(got) != 1 {
+		t.Fatalf("whitespace controls should remain valid: got=%+v err=%v", got, err)
+	}
+}
+
 func TestTaskTemplateCRUDAndNormalizedUniqueness(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -136,16 +137,31 @@ func normalizeTemplateGoals(goals []TemplateGoal) ([]TemplateGoal, error) {
 		if text == "" {
 			return nil, fmt.Errorf("%w: goals[%d].text is required", ErrTaskTemplateInvalid, i)
 		}
+		if hasDisallowedTemplateControl(text) {
+			return nil, fmt.Errorf("%w: goals[%d].text contains a control character", ErrTaskTemplateInvalid, i)
+		}
 		if utf8.RuneCountInString(text) > MaxTaskTemplateGoalTextRunes {
 			return nil, fmt.Errorf("%w: goals[%d].text exceeds %d characters", ErrTaskTemplateInvalid, i, MaxTaskTemplateGoalTextRunes)
 		}
 		vulnclass := strings.TrimSpace(g.VulnClass)
+		if hasDisallowedTemplateControl(vulnclass) {
+			return nil, fmt.Errorf("%w: goals[%d].vulnclass contains a control character", ErrTaskTemplateInvalid, i)
+		}
 		if utf8.RuneCountInString(vulnclass) > MaxTaskTemplateGoalClassRunes {
 			return nil, fmt.Errorf("%w: goals[%d].vulnclass exceeds %d characters", ErrTaskTemplateInvalid, i, MaxTaskTemplateGoalClassRunes)
 		}
 		out = append(out, TemplateGoal{Text: text, VulnClass: vulnclass})
 	}
 	return out, nil
+}
+
+// hasDisallowedTemplateControl rejects NUL and other non-whitespace control
+// characters; PostgreSQL JSONB refuses NUL with a 500-level error, so template
+// validation must reject them as invalid input first.
+func hasDisallowedTemplateControl(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\n' && r != '\t' && r != '\r'
+	})
 }
 
 // taskTemplateName normalizes display whitespace while preserving the user's case.

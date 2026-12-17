@@ -2108,6 +2108,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TaskMode:            req.TaskMode,
 		CoverageProfile:     req.CoverageProfile,
 		CoverageRiskClasses: req.CoverageRiskClasses,
+		SeedGoals:           seedGoals,
 		InterceptRules:      interceptRules,
 		LLMRotate:           req.LLMRotate,
 		TargetGate:          req.TargetGate,
@@ -2130,7 +2131,6 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	t.SeedGoals = seedGoals
 	log.Printf("[task] created task #%s description=%q goal=%q template_goals=%d", t.ID, req.Description, req.Goal, len(seedGoals))
 	// Task credentials (#3): rows land after the task row commits; a bad entry
 	// fails the whole request so the UI never shows a half-configured task.
