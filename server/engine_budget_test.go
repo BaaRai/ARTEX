@@ -419,7 +419,7 @@ func TestReviveGuardsPreventTimeoutSettlingAndBudgetLoops(t *testing.T) {
 	})
 }
 
-func TestAddGoalReportsBudgetRefusalAfterSave(t *testing.T) {
+func TestGoalChangesReportBudgetRefusalAfterSave(t *testing.T) {
 	s, _, request := trafficEvidenceServer(t)
 	task, err := s.m.CreateTaskWithOptions("budget refusal", "Check the saved goal", pgdb.TaskCreateOptions{BudgetTokens: 1})
 	if err != nil {
@@ -437,6 +437,16 @@ func TestAddGoalReportsBudgetRefusalAfterSave(t *testing.T) {
 	}
 	if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &result) != nil || result.ID == "" || result.Warning == "" {
 		t.Fatalf("expected a saved goal with a warning, got %d %s", resp.Code, resp.Body.String())
+	}
+	path := "/api/tasks/" + task.ID + "/goals/" + result.ID
+	for _, body := range []string{`{"text":"Updated goal"}`, `{"state":"abandoned","reason":"Out of scope"}`} {
+		resp := request("PATCH", path, body)
+		var updated struct {
+			Warning string `json:"warning"`
+		}
+		if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &updated) != nil || updated.Warning == "" {
+			t.Fatalf("expected a saved change with a warning, got %d %s", resp.Code, resp.Body.String())
+		}
 	}
 	if got := task.lifecycleSnapshot().Status; got != "done" {
 		t.Fatalf("task status = %s, want done", got)

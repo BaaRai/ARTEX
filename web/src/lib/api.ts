@@ -620,10 +620,10 @@ export const api = {
     post<TaskGoal & { warning?: string }>(`/tasks/${id}/goals`, { text, vulnclass: vulnclass ?? "" }),
   // Manually edit goal text (and vulnclass): notify the planner it changed "from old to new", revive the task.
   updateGoal: (id: string, goalId: string, text: string, vulnclass?: string) =>
-    patch<TaskGoal>(`/tasks/${id}/goals/${goalId}`, { text, vulnclass: vulnclass ?? "" }),
+    patch<TaskGoal & { warning?: string }>(`/tasks/${id}/goals/${goalId}`, { text, vulnclass: vulnclass ?? "" }),
   // Operator waiver: settle an OPEN goal as abandoned with a recorded reason (server refuses other states).
   waiveGoal: (id: string, goalId: string, reason: string) =>
-    patch<TaskGoal>(`/tasks/${id}/goals/${goalId}`, { state: "abandoned", reason }),
+    patch<TaskGoal & { warning?: string }>(`/tasks/${id}/goals/${goalId}`, { state: "abandoned", reason }),
   // Manually delete a goal (hard delete): notify the planner; deleting does not revive the task.
   deleteGoal: (id: string, goalId: string) => del<{ ok: boolean }>(`/tasks/${id}/goals/${goalId}`),
 
