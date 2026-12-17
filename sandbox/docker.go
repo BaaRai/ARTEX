@@ -1298,12 +1298,12 @@ func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, sc
 		b.tasks[taskID] = tc
 	}
 	b.mu.Unlock()
-	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture, true)
+	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture, true, "")
 }
 
 // MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
-func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
-	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, capture, false)
+func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest, captureCA string) (*taskContainers, error) {
+	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, capture, false, captureCA)
 }
 
 func canonicalExtraHost(mapping string) string {
@@ -1355,7 +1355,7 @@ func workerKVMSpec(gid int) (devices []map[string]string, groups []string) {
 	return devices, groups
 }
 
-func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest, migrateWorker bool) (*taskContainers, error) {
+func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest, migrateWorker bool, captureCA string) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	// Delete may have completed while this request waited for the lifecycle lock.
@@ -1364,6 +1364,11 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	b.mu.Unlock()
 	if !current {
 		return nil, fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, tc.taskID)
+	}
+	if captureCA != "" {
+		if err := b.writeCaptureCA(tc.taskID, captureCA); err != nil {
+			return nil, fmt.Errorf("write capture CA: %w", err)
+		}
 	}
 
 	taskID := tc.taskID

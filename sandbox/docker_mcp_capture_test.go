@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestMCPCaptureDoesNotReplaceRecoveredWorker(t *testing.T) {
@@ -189,5 +193,49 @@ func TestMCPRouteCaptureStartsChainedProxyAndStripsBridgeState(t *testing.T) {
 	proxies, _, _ = f.snapshot()
 	if len(proxies) != 2 || hasEnv(proxies[1], EnvCaptureUpstream) || hasEnv(proxies[1], EnvCaptureToken) {
 		t.Fatalf("capture off: proxy env = %v, want a new unchained proxy", proxies)
+	}
+}
+
+func TestMCPCaptureDoesNotWriteCAWhileTaskLifecycleIsLocked(t *testing.T) {
+	ws, au := t.TempDir(), t.TempDir()
+	b := NewDockerBackend(DockerConfig{
+		WorkspaceRoot: ws, HostWorkspaceRoot: ws, AuditRoot: au, HostAuditRoot: au,
+		CaptureUpstream: "artex:8788",
+		MCPProfiles: map[string]MCPProfile{
+			"fixture": {Image: "test:local", Command: "/usr/bin/fixture", MemoryMiB: 512},
+		},
+	})
+	tc := &taskContainers{taskID: "t1"}
+	b.tasks["t1"] = tc
+	tc.cleanupMu.Lock()
+
+	ca, _ := testCert(t, true)
+	req := MCPRequest{Server: "fixture", Method: "list", TimeoutMS: 5000}
+	req.SetCaptureState(&ExecCapture{CACertPEM: ca, Token: "capture-token"})
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.MCP(context.Background(), "t1", req)
+		done <- err
+	}()
+
+	caPath := filepath.Join(b.localCaptureDir("t1"), captureCAFile)
+	deadline := time.Now().Add(250 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(caPath); err == nil {
+			tc.cleanupMu.Unlock()
+			<-done
+			t.Fatal("capture CA was written before the task lifecycle check")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	b.mu.Lock()
+	delete(b.tasks, "t1")
+	b.mu.Unlock()
+	tc.cleanupMu.Unlock()
+	if err := <-done; !errors.Is(err, ErrNotFound) {
+		t.Fatalf("MCP error = %v, want ErrNotFound", err)
+	}
+	if _, err := os.Stat(caPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("capture CA after stale request = %v, want absent", err)
 	}
 }
