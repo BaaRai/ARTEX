@@ -71,10 +71,15 @@ var oldArtifactPackageInstallPattern = packageInstallPattern(`~/?`)
 // before a closing quote.
 const pipPathTilde = `~(?:[A-Za-z0-9_.-]*/|[\s"'\\]|$)`
 
-// A dot is a path only when a space or a quote is in front of it. That keeps
-// foo.bar, ==1.2.3 and a sentence period (done.) off the rule. Quotes are
-// included so pip install '.' and pip install '..' match.
-const localInstallPaths = `[\s"'\\]\.\.(?:/|\\\\|[\s"'\\#]|\[|$)|[\s"'\\]\.(?:/|\\\\|[\s"'\\#]|\[|$)|file:|[A-Za-z]:\\\\`
+// A dot is a path only when a space, a quote, or a path separator is in front
+// of it. That keeps foo.bar, ==1.2.3 and a sentence period (done.) off the
+// rule. Quotes are included so pip install '.' and pip install '..' match.
+// v9LocalInstallPaths is the text v9 stored. It missed a dot segment after a
+// slash: subdir/../sdk. The v7 pattern matched that, because \./ sits inside
+// ../. One backslash is not a separator. In the JSON text ">" is \u003e.
+const v9LocalInstallPaths = `[\s"'\\]\.\.(?:/|\\\\|[\s"'\\#]|\[|$)|[\s"'\\]\.(?:/|\\\\|[\s"'\\#]|\[|$)|file:|[A-Za-z]:\\\\`
+
+const localInstallPaths = v9LocalInstallPaths + `|/(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)|\\\\(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)`
 
 // Flags whose next word is a destination or a file, not the package. The
 // absolute path is matched by walking tokens so --prefix /opt and > /dev/null
@@ -92,14 +97,22 @@ func absoluteInstallWalk() string {
 	return `(?:[\s"']+(?:` + skip + `|` + safe + `)){0,12}[\s"']+` + abs
 }
 
-func currentPackageInstallPattern() string {
+func packageInstallPatternAt(paths string) string {
 	return artifactLoaderPattern(
 		`(?:` +
-			`(?:\\[nrt]|\b)pip3?\s+install\b(?:.{0,240}?(?:` + localInstallPaths + `|git\+|` + pipPathTilde + `|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` + absoluteInstallWalk() + `)|` +
+			`(?:\\[nrt]|\b)pip3?\s+install\b(?:.{0,240}?(?:` + paths + `|git\+|` + pipPathTilde + `|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` + absoluteInstallWalk() + `)|` +
 			`(?:\\[nrt]|\b)npm\s+ci\b|(?:\\[nrt]|\b)npm\s+install\b.{0,120}?(?-i:--registry\b)` +
 			`)`,
 	)
 }
+
+func currentPackageInstallPattern() string {
+	return packageInstallPatternAt(localInstallPaths)
+}
+
+// v9ArtifactPackageInstallPattern is the install text seedDefaultInterceptRulesV9
+// wrote. A database that already ran v9 still has it. v10 rewrites that text.
+var v9ArtifactPackageInstallPattern = packageInstallPatternAt(v9LocalInstallPaths)
 
 var artifactPackageInstallPattern = currentPackageInstallPattern()
 
@@ -163,4 +176,21 @@ func (d *DB) seedDefaultInterceptRulesV9() error {
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v9", "done")
+}
+
+// seedDefaultInterceptRulesV10 rewrites the install rule that v9 stored. That
+// text missed a dot segment after a slash (subdir/../sdk). Fresh installs, and
+// a database that still has the v7 text, already get the corrected pattern from
+// v7 and v9. A row the operator edited no longer equals the v9 text and is left
+// alone. A deleted row is not recreated.
+func (d *DB) seedDefaultInterceptRulesV10() error {
+	if v, _, _ := d.GetSetting("wqnrlxptm_hcvjdsb_kuyfe_a8"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Install from a target path or index"
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		artifactPackageInstallPattern, name, v9ArtifactPackageInstallPattern); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("wqnrlxptm_hcvjdsb_kuyfe_a8", "done")
 }
