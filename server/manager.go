@@ -307,7 +307,7 @@ type Manager struct {
 	mu          sync.RWMutex
 	tasks       map[string]*Task
 	active      string
-	trafficOn   bool // traffic capture switch (off by default; settings.traffic_capture)
+	trafficOn   bool // traffic capture switch (defaultTrafficCapture; settings.traffic_capture)
 	llmRecOn    bool // LLM recording switch (off by default; settings.llm_record)
 	// Web search switch and source (off by default; settings.web_search_*). brave-free needs braveKey; tavily needs tavilyKey;
 	// keenable works keyless or with keenableKey.
@@ -402,6 +402,16 @@ const (
 	// defaultConcurrencyLimit is the simultaneous-running-task cap when the feature
 	// is enabled but no explicit limit was saved.
 	defaultConcurrencyLimit = 5
+)
+
+// Values of the two evidence settings while no value is saved. An HTTP finding
+// proves a goal only with captured traffic bound to it (prove_goal, the S1
+// verification of a finding), so an installation records traffic and lets agents
+// bind it unless the operator turns either off. Every reader of a missing value
+// uses these constants, so the settings page, the tools and the prompts agree.
+const (
+	defaultTrafficCapture      = true
+	defaultAgentTrafficBinding = true
 )
 
 // ConcurrencyLimit returns whether the simultaneous-running-task cap is enabled and
@@ -633,7 +643,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}
 	// Asset auto-completion engine (§5): HTTP probes routed through the recording
 	// proxy (via m.ProxyAddr, which honors the traffic-capture toggle).
-	m.trafficOn = pg.GetBool(settingTrafficCapture, false)
+	m.trafficOn = pg.GetBool(settingTrafficCapture, defaultTrafficCapture)
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
 	// Load persisted web-search config (default: off, ddgs).
@@ -672,8 +682,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	return m, nil
 }
 
-// TrafficEnabled reports whether traffic capture is on (default off). When off,
-// no proxy/traffic tools/prompt are injected into agents (nothing is recorded).
+// TrafficEnabled reports whether traffic capture is on (defaultTrafficCapture
+// while no value is saved). When off, no proxy/traffic tools/prompt are injected
+// into agents (nothing is recorded).
 func (m *Manager) TrafficEnabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

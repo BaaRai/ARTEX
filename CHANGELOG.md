@@ -19,6 +19,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- **Traffic capture and Agent Auto Traffic Binding are on by default.** An HTTP finding proves a goal only with captured traffic bound to it, and with either setting off a task could report findings while `prove_goal` kept refusing them. The default applies wherever no value was ever saved, which includes existing installations on upgrade: they start recording the HTTP traffic of agent tools, with request and response bodies, under the data directory, and the report agent reads it, which costs extra tokens. An installation where either switch was saved, on or off, keeps its value. To keep the old behaviour, turn both off in System Settings or send `{"traffic_capture":false,"agent_traffic_binding":false}` to `PUT /api/settings`; set a traffic retention period if recorded traffic must not accumulate.
+
 - **Worker filesystem policy upgrade.** Update `artex-runner`, `artex-worker` and `artex-egress-proxy` together. For GHCR installs, merge the release Compose file so the runner receives `ARTEX_LANDLOCK`. On Kubernetes, upgrade the Helm release together with the runner. The previous chart's admission policy rejects worker pods with the new `artex.landlock` annotation. A mode change replaces affected workers on their next command. Administrator-supplied MCP images need no rebuild.
 
 ### Fixed
