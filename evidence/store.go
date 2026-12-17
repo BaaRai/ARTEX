@@ -144,7 +144,7 @@ func (s *Store) StageFindingsExport(ctx context.Context, findings []*db.DBFindin
 	})
 }
 
-func (s *Store) prepare(ctx context.Context, refs []db.TrafficRef) ([]db.PreparedTrafficEvidence, error) {
+func (s *Store) prepare(ctx context.Context, taskID int64, refs []db.TrafficRef) ([]db.PreparedTrafficEvidence, error) {
 	refs, err := db.NormalizeTrafficRefs(refs)
 	if err != nil {
 		return nil, err
@@ -153,11 +153,23 @@ func (s *Store) prepare(ctx context.Context, refs []db.TrafficRef) ([]db.Prepare
 	if len(refs) == 0 {
 		return out, nil
 	}
+	if taskID <= 0 {
+		return nil, errors.New("traffic binding requires a task owner")
+	}
 	ids := make([]string, len(refs))
 	byID := map[string]db.TrafficRef{}
 	for i, ref := range refs {
 		ids[i] = ref.TrafficID
 		byID[ref.TrafficID] = ref
+	}
+	for _, id := range ids {
+		ok, err := s.Traffic.ExchangeExistsForTask(ctx, taskID, id)
+		if err != nil {
+			return nil, fmt.Errorf("check traffic %s ownership: %w", id, err)
+		}
+		if !ok {
+			return nil, fmt.Errorf("traffic %s does not belong to this task", id)
+		}
 	}
 	err = s.Traffic.ReadEvidence(ctx, ids, func(e traffic.EvidenceExchange) error {
 		rh, err := s.writeBody(e.Request, e.ReqLen, e.ReqHash)
@@ -224,7 +236,7 @@ func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.
 		if err := db.LockTaskEvidenceTx(tx, in.TaskID); err != nil {
 			return err
 		}
-		prepared, err := s.prepare(ctx, refs)
+		prepared, err := s.prepare(ctx, in.TaskID, refs)
 		if err != nil {
 			return err
 		}
@@ -239,7 +251,17 @@ func (s *Store) Bind(ctx context.Context, findingID int64, refs []db.TrafficRef)
 		if err := db.LockFindingEvidenceTx(tx, findingID, nil); err != nil {
 			return err
 		}
-		prepared, err := s.prepare(ctx, refs)
+		var taskID sql.NullInt64
+		if err := tx.QueryRow(`SELECT task_id FROM findings WHERE id=$1`, findingID).Scan(&taskID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return db.ErrFindingNotFound
+			}
+			return err
+		}
+		if !taskID.Valid || taskID.Int64 <= 0 {
+			return errors.New("finding has no owning task")
+		}
+		prepared, err := s.prepare(ctx, taskID.Int64, refs)
 		if err != nil {
 			return err
 		}

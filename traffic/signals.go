@@ -101,6 +101,16 @@ func (t *Traffic) Signals(ctx context.Context, host string, limit int) (SignalRe
 // per (host, scope, latest rowid+count), and returns partial results if ctx
 // expires mid-scan.
 func (t *Traffic) SignalsWithOptions(ctx context.Context, opts SignalOptions) (SignalReport, error) {
+	return t.signalsWithOptions(ctx, opts, nil)
+}
+
+// SignalsForTasks is SignalsWithOptions restricted to exchanges captured by
+// taskIDs.
+func (t *Traffic) SignalsForTasks(ctx context.Context, opts SignalOptions, taskIDs []int64) (SignalReport, error) {
+	return t.signalsWithOptions(ctx, opts, taskIDs)
+}
+
+func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, taskIDs []int64) (SignalReport, error) {
 	if strings.TrimSpace(opts.Host) == "" {
 		return SignalReport{}, errors.New("host is required: pass a bare host, host:port, or URL")
 	}
@@ -123,11 +133,18 @@ func (t *Traffic) SignalsWithOptions(ctx context.Context, opts SignalOptions) (S
 	includeSub := opts.IncludeSubdomains && net.ParseIP(hostName) == nil && port == ""
 
 	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
+	if cond, taskArgs := taskFilterSQL("e.task_id", taskIDs); cond != "" {
+		whereSQL += cond
+		whereArgs = append(whereArgs, taskArgs...)
+	}
 	displayHost := hostName
 	if port != "" {
 		displayHost = net.JoinHostPort(hostName, port)
 	}
 	cacheKey := displayHost + "|" + fmt.Sprintf("%v", includeSub)
+	if len(taskIDs) > 0 {
+		cacheKey += "|tasks:" + fmt.Sprint(taskIDs)
+	}
 
 	t.sigCacheMu.Lock()
 	cacheGen := t.sigCacheGen
@@ -1504,7 +1521,7 @@ func detectReflectedParams(id, method, tmpl, mime string, params []paramPair, re
 	}
 }
 
-func (t *Traffic) signalsTool() actool.CoreTool {
+func (t *Traffic) signalsTool(scope TaskScope) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: "traffic_signals",
 		Description: "Run deterministic passive vulnerability detectors over already-recorded HTTP traffic for a host. " +
@@ -1535,11 +1552,15 @@ func (t *Traffic) signalsTool() actool.CoreTool {
 			if err := json.Unmarshal(in, &args); err != nil {
 				return actool.Errorf("decode arguments: " + err.Error()), nil
 			}
-			rep, err := t.SignalsWithOptions(ctx, SignalOptions{
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			rep, err := t.SignalsForTasks(ctx, SignalOptions{
 				Host:              args.Host,
 				IncludeSubdomains: args.IncludeSubdomains,
 				Limit:             args.Limit,
-			})
+			}, taskIDs)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
