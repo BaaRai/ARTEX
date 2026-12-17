@@ -91,7 +91,17 @@ func redactProxyURL(raw string) string {
 	if p := strings.IndexByte(rest, '/'); p >= 0 {
 		auth = rest[:p]
 	}
-	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+	at := strings.LastIndexByte(auth, '@')
+	if at < 0 {
+		// The userinfo itself can contain '/' (a password fragment), which
+		// hides the real '@' from the span above; fall back to the last '@'
+		// in the whole remainder, requiring a userinfo shape (a ':' in the
+		// span) so a host-only string stays legible.
+		if at = strings.LastIndexByte(rest, '@'); at >= 0 && !strings.Contains(rest[:at], ":") {
+			at = -1
+		}
+	}
+	if at >= 0 {
 		return raw[:i+3] + "[REDACTED]" + rest[at:]
 	}
 	return raw

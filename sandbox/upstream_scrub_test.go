@@ -169,3 +169,16 @@ func TestBriefUpstreamScrubAfterControlStrip(t *testing.T) {
 		t.Fatalf("the scrub marker must survive control stripping: %q", s)
 	}
 }
+
+// The textual fallback of redactProxyURL scans only up to the first '/', so a
+// userinfo containing '/' (a password fragment) hides the real '@' and the
+// raw credential is returned in the parse-failure message.
+func TestRedactProxyURLFallbackScansWholeRemainder(t *testing.T) {
+	const secret = "fallback-pw"
+	// An invalid escape makes url.Parse fail, forcing the textual fallback.
+	raw := "http://u:fr/" + secret + "%zz@proxy.example"
+	got := redactProxyURL(raw)
+	if strings.Contains(got, secret) {
+		t.Fatalf("fallback redaction leaks the credential past a '/' in userinfo: %q", got)
+	}
+}
