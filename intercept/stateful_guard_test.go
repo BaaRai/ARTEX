@@ -1656,3 +1656,73 @@ func TestStatefulGuardNestedShellPositionalAndChildAssignment(t *testing.T) {
 		}
 	}
 }
+
+// A temporary or conditional assignment must not end the parent
+// value's lifetime: a prefix assignment on a nested shell or eval
+// (including through an env wrapper) lasts only for that command,
+// and an assignment in a branch or a possibly empty loop may never
+// run. A later real write through the parent variable must still
+// report the parent host. A plain unconditional reassignment, and a
+// guaranteed loop item, do replace the parent value, so the earlier
+// preview-only value still drops there.
+func TestStatefulGuardTemporaryAndConditionalAssignmentsKeepParentHost(t *testing.T) {
+	classify := func(command string) ([]string, bool) {
+		input, _ := json.Marshal(map[string]string{"command": command})
+		return ClassifyHTTPAction("Bash", input, "", "")
+	}
+	assertBlocked := func(command string) {
+		input, _ := json.Marshal(map[string]string{"command": command})
+		guard := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), guard), "task-1", 1)
+		if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil ||
+			!strings.Contains(err.Error(), "pre-mutation baseline required") {
+			t.Fatalf("%s: expected pre-mutation baseline block, got %v", command, err)
+		}
+	}
+
+	onlyActual := []string{
+		`export URL=https://actual.lab.local/api; http --offline "$URL" name=test; URL=https://preview.lab.local/api bash -c 'http --offline "$URL" name=test'; curl -d x "$URL"`,
+		`export URL=https://actual.lab.local/api; http --offline "$URL" name=test; env URL=https://preview.lab.local/api bash -c 'http --offline "$URL" name=test'; curl -d x "$URL"`,
+		`export URL=https://actual.lab.local/api; http --offline "$URL" name=test; URL=https://preview.lab.local/api eval 'http --offline "$URL" name=test'; curl -d x "$URL"`,
+		// A loop over an expansion that may be empty may never
+		// assign, so the parent value can still reach the write.
+		`URL=https://actual.lab.local/api; http --offline "$URL" name=test; for URL in "$@"; do http --offline "$URL" name=test; done; curl -d x "$URL"`,
+	}
+	for _, command := range onlyActual {
+		hosts, mutating := classify(command)
+		if !mutating || len(hosts) != 1 || hosts[0] != "actual.lab.local" {
+			t.Fatalf("%s: hosts=%v mutating=%v, want only actual.lab.local, mutating", command, hosts, mutating)
+		}
+		assertBlocked(command)
+	}
+
+	// Conditional assignments may or may not run, so both values can
+	// reach the write and both hosts are reported.
+	actualAndAlternate := []string{
+		`export URL=https://actual.lab.local/api; http --offline "$URL" name=test; if false; then URL=https://alternate.lab.local/api; fi; curl -d x "$URL"`,
+		`URL=https://actual.lab.local/api; http --offline "$URL" name=test; if false; then for URL in "https://alternate.lab.local/api"; do http --offline "$URL" name=test; done; fi; curl -d x "$URL"`,
+	}
+	for _, command := range actualAndAlternate {
+		hosts, mutating := classify(command)
+		if !mutating || len(hosts) != 2 || hosts[0] != "actual.lab.local" || hosts[1] != "alternate.lab.local" {
+			t.Fatalf("%s: hosts=%v mutating=%v, want actual.lab.local and alternate.lab.local, mutating", command, hosts, mutating)
+		}
+		assertBlocked(command)
+	}
+
+	// Assignments that definitely replace the parent value still end
+	// its lifetime: a plain unconditional reassignment, and a loop
+	// item from a guaranteed non-empty list that runs
+	// unconditionally (the last item persists after the loop).
+	onlyPreview := []string{
+		`URL=https://actual.lab.local/api; http --offline "$URL" name=test; URL=https://preview.lab.local/api; curl -d x "$URL"`,
+		`URL=https://actual.lab.local/api; http --offline "$URL" name=test; for URL in "https://preview.lab.local/api"; do http --offline "$URL" name=test; done; curl -d x "$URL"`,
+	}
+	for _, command := range onlyPreview {
+		hosts, mutating := classify(command)
+		if !mutating || len(hosts) != 1 || hosts[0] != "preview.lab.local" {
+			t.Fatalf("%s: hosts=%v mutating=%v, want only preview.lab.local, mutating", command, hosts, mutating)
+		}
+		assertBlocked(command)
+	}
+}

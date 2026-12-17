@@ -993,6 +993,20 @@ type hostTextSegment struct {
 	// such an assignment reads this value, not a parent shell value.
 	plainAssign   bool
 	unconditional bool
+	// overwrites marks an assignment that definitely replaces the
+	// previous value for every later read: a plain unconditional
+	// assignment, or a loop item from a guaranteed non-empty list
+	// in a loop that itself runs unconditionally (the body reads
+	// the item and the last item persists after the loop). A
+	// temporary or conditional assignment does not overwrite, so
+	// the parent value stays live past it.
+	overwrites bool
+	// temporary marks a value supplied to one statement only (a
+	// prefix assignment, an env wrapper assignment, or a nested
+	// shell positional argument). Only reads by that statement can
+	// keep it alive; a later read of the same name reads the
+	// parent value.
+	temporary bool
 }
 
 // shellVarUse is one read of a shell variable. skipped marks a read by a
@@ -1054,6 +1068,45 @@ func isPositionalName(name string) bool {
 		}
 	}
 	return true
+}
+
+// wordGuaranteesField reports whether a loop item word always
+// expands to at least one field, so the loop body runs and the loop
+// variable is assigned. A literal or quoted part guarantees a field,
+// as does a quoted expansion other than "$@", which expands to
+// nothing when there are no positional parameters. A bare unquoted
+// expansion or command substitution may expand to nothing.
+func wordGuaranteesField(w *syntax.Word) bool {
+	if w == nil {
+		return false
+	}
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if p.Value != "" {
+				return true
+			}
+		case *syntax.SglQuoted:
+			return true
+		case *syntax.DblQuoted:
+			guaranteed := true
+			for _, qp := range p.Parts {
+				if param, ok := qp.(*syntax.ParamExp); ok && param.Param != nil &&
+					param.Param.Value == "@" {
+					guaranteed = false
+				}
+				if lit, ok := qp.(*syntax.Lit); ok && lit.Value != "" {
+					return true
+				}
+			}
+			if guaranteed {
+				return true
+			}
+		case *syntax.ArithmExp:
+			return true
+		}
+	}
+	return false
 }
 
 // assignValueWords returns the words an assignment value is built from.
@@ -1137,7 +1190,12 @@ func isAssignmentBuiltin(words []callWord) bool {
 // DB=mysql://... URL=https://... only the DB segment drops, a reused
 // name keeps the value that fed an HTTP command, and a value read by
 // both sqlmap and curl is preserved. Reads through another assignment
-// (DB2=$DB) follow that assignment, so chains drop together.
+// (DB2=$DB) follow that assignment, so chains drop together. Only an
+// assignment that definitely overwrites ends a value's lifetime: a
+// temporary prefix assignment (URL=preview bash -c '...') or a
+// conditional one (if false; then URL=alternate; fi) leaves the parent
+// value live for later reads, while a temporary value itself is read
+// only by its own statement.
 func droppedHostSegments(segments []hostTextSegment, uses []shellVarUse) []bool {
 	dropped := make([]bool, len(segments))
 	for changed := true; changed; {
@@ -1147,12 +1205,17 @@ func droppedHostSegments(segments []hostTextSegment, uses []shellVarUse) []bool 
 				continue
 			}
 			// The value lives until the next assignment to the same
-			// variable in a later statement or loop. Assignments in
+			// variable in a later statement or loop that definitely
+			// overwrites it. A temporary or conditional assignment
+			// does not end the lifetime, so a later read can still
+			// reach this value and counts for both segments, which
+			// over-collects in the safe direction. Assignments in
 			// the same statement (including loop items, which are
 			// alternatives for one assignment) share its pos.
 			next := -1
 			for j := i + 1; j < len(segments); j++ {
-				if segments[j].assignVar == seg.assignVar && segments[j].pos > seg.pos {
+				if segments[j].assignVar == seg.assignVar && segments[j].pos > seg.pos &&
+					segments[j].overwrites {
 					next = j
 					break
 				}
@@ -1170,8 +1233,11 @@ func droppedHostSegments(segments []hostTextSegment, uses []shellVarUse) []bool 
 					// assignment statement, whose right-hand
 					// sides still see the old value. A read in
 					// this segment itself (X=$X, X+=...) reads
-					// the previous value, not this one.
-					if use.segment <= i || (next >= 0 && use.segment > next) {
+					// the previous value, not this one. A
+					// temporary value is only read by an
+					// assignment in its own statement.
+					if use.segment <= i || (next >= 0 && use.segment > next) ||
+						(seg.temporary && segments[use.segment].pos > seg.pos) {
 						continue
 					}
 					if dropped[use.segment] {
@@ -1188,8 +1254,11 @@ func droppedHostSegments(segments []hostTextSegment, uses []shellVarUse) []bool 
 				// payload). Assignment statements record
 				// their own value reads as segment uses above,
 				// so no same-statement read of an old value
-				// reaches this branch.
-				if use.pos < seg.pos || (next >= 0 && use.pos >= segments[next].pos) {
+				// reaches this branch. A temporary value ends
+				// with its statement, so a later read of the
+				// same name reads the parent value instead.
+				if use.pos < seg.pos || (next >= 0 && use.pos >= segments[next].pos) ||
+					(seg.temporary && use.pos > seg.pos) {
 					continue
 				}
 				if use.skipped {
@@ -2270,31 +2339,76 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 	// read cannot reach a parent shell value of the same name. The
 	// check is conservative: an assignment inside a span is treated
 	// as conditional even when it always runs there.
-	type sourceRange struct{ lo, hi int }
+	type sourceRange struct {
+		lo, hi    int
+		forClause bool
+	}
 	var conditionalRanges []sourceRange
 	syntax.Walk(f, func(n syntax.Node) bool {
 		switch node := n.(type) {
-		case *syntax.IfClause, *syntax.ForClause, *syntax.WhileClause,
+		case *syntax.ForClause:
+			conditionalRanges = append(conditionalRanges,
+				sourceRange{int(n.Pos().Offset()), int(n.End().Offset()), true})
+		case *syntax.IfClause, *syntax.WhileClause,
 			*syntax.CaseClause, *syntax.FuncDecl, *syntax.Subshell,
 			*syntax.CmdSubst, *syntax.ProcSubst, *syntax.BinaryCmd:
 			conditionalRanges = append(conditionalRanges,
-				sourceRange{int(n.Pos().Offset()), int(n.End().Offset())})
+				sourceRange{lo: int(n.Pos().Offset()), hi: int(n.End().Offset())})
 		case *syntax.Stmt:
 			if node.Background || node.Coprocess {
 				conditionalRanges = append(conditionalRanges,
-					sourceRange{int(n.Pos().Offset()), int(n.End().Offset())})
+					sourceRange{lo: int(n.Pos().Offset()), hi: int(n.End().Offset())})
 			}
 		}
 		return true
 	})
+	// addSegment records a non-assignment segment, or a temporary
+	// value supplied to one statement when assignVar is set (a
+	// prefix assignment, an env wrapper assignment, or a nested
+	// shell positional argument).
 	addSegment := func(text, assignVar string) int {
-		segments = append(segments, hostTextSegment{text: text, assignVar: assignVar, pos: pos})
+		segments = append(segments, hostTextSegment{
+			text: text, assignVar: assignVar, pos: pos,
+			temporary: assignVar != "",
+		})
 		return len(segments) - 1
+	}
+	// loopOverwrites reports whether a loop item assignment at
+	// offset definitely replaces the previous value: the item list
+	// guarantees at least one iteration, and the loop itself is not
+	// inside any conditional span other than its own for clause, so
+	// it runs and the last item persists after it.
+	loopOverwrites := func(offset int, items []*syntax.Word) bool {
+		guaranteed := false
+		for _, item := range items {
+			if wordGuaranteesField(item) {
+				guaranteed = true
+				break
+			}
+		}
+		if !guaranteed {
+			return false
+		}
+		own := -1
+		for i, r := range conditionalRanges {
+			if r.forClause && offset >= r.lo && offset < r.hi &&
+				(own < 0 || r.hi-r.lo < conditionalRanges[own].hi-conditionalRanges[own].lo) {
+				own = i
+			}
+		}
+		for i, r := range conditionalRanges {
+			if i != own && offset >= r.lo && offset < r.hi {
+				return false
+			}
+		}
+		return true
 	}
 	// addAssignSegment records an assignment segment; offset is the
 	// assignment source offset, used to tell unconditional plain
-	// assignments from conditional ones.
-	addAssignSegment := func(text, assignVar string, offset int, plain bool) int {
+	// assignments from conditional ones. loopCertain marks a loop
+	// item assignment that definitely overwrites, per
+	// loopOverwrites.
+	addAssignSegment := func(text, assignVar string, offset int, plain, loopCertain bool) int {
 		unconditional := plain && offset >= 0
 		if unconditional {
 			for _, r := range conditionalRanges {
@@ -2307,6 +2421,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		segments = append(segments, hostTextSegment{
 			text: text, assignVar: assignVar, pos: pos,
 			plainAssign: plain, unconditional: unconditional,
+			overwrites: unconditional || (plain && loopCertain),
 		})
 		return len(segments) - 1
 	}
@@ -2449,7 +2564,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 				continue
 			}
 			idx := addAssignSegment(renderAssignSegment(a), a.Name.Value,
-				int(a.Pos().Offset()), !a.Append && !a.Naked)
+				int(a.Pos().Offset()), !a.Append && !a.Naked, false)
 			addUses(collectParamRefs(assignValueWords(a)...), false, idx)
 			if a.Append || a.Naked {
 				addUses([]string{a.Name.Value}, false, idx)
@@ -2472,7 +2587,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 					continue
 				}
 				idx := addAssignSegment(text, m[1],
-					int(call.Args[i+1].Pos().Offset()), m[2] == "=")
+					int(call.Args[i+1].Pos().Offset()), m[2] == "=", false)
 				if call.Args[i+1] != nil {
 					addUses(collectParamRefs(call.Args[i+1]), false, idx)
 				}
@@ -2508,8 +2623,9 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			pos++
 			if wi.Name != nil {
 				for _, item := range wi.Items {
+					offset := int(item.Pos().Offset())
 					idx := addAssignSegment(renderWordShallow(item), wi.Name.Value,
-						int(item.Pos().Offset()), true)
+						offset, true, loopOverwrites(offset, wi.Items))
 					addUses(collectParamRefs(item), false, idx)
 				}
 			}
