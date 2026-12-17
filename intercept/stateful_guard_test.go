@@ -941,25 +941,32 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 		},
 		{
 			// --offline and --curl build the request without sending it,
-			// so body items must not infer a POST.
-			name:      "httpie_offline_data_item",
-			command:   `http --offline https://target.lab.local/api name=test`,
-			wantHosts: []string{"target.lab.local"},
+			// so body items must not infer a POST, and completing one is
+			// not evidence of an HTTP read, so it records no baseline.
+			name:       "httpie_offline_data_item",
+			command:    `http --offline https://target.lab.local/api name=test`,
+			noBaseline: true,
 		},
 		{
-			name:      "xh_curl_data_item",
-			command:   `xh --curl https://target.lab.local/api name=test`,
-			wantHosts: []string{"target.lab.local"},
+			name:       "xh_curl_data_item",
+			command:    `xh --curl https://target.lab.local/api name=test`,
+			noBaseline: true,
 		},
 		{
-			name:      "httpie_offline_raw_body",
-			command:   `http --offline --raw '{"a":1}' https://target.lab.local/api`,
-			wantHosts: []string{"target.lab.local"},
+			name:       "httpie_offline_raw_body",
+			command:    `http --offline --raw '{"a":1}' https://target.lab.local/api`,
+			noBaseline: true,
 		},
 		{
-			name:      "httpie_offline_form_data_item",
-			command:   `http --offline --form https://target.lab.local/api name=test`,
-			wantHosts: []string{"target.lab.local"},
+			name:       "httpie_offline_form_data_item",
+			command:    `http --offline --form https://target.lab.local/api name=test`,
+			noBaseline: true,
+		},
+		{
+			// A later --offline wins over an earlier --no-offline reset.
+			name:       "httpie_no_offline_then_offline",
+			command:    `http --ignore-stdin --no-offline --offline --form https://target.lab.local/api name=test`,
+			noBaseline: true,
 		},
 		{
 			// A query or header item stays read-only when only its value
@@ -1074,6 +1081,16 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 		// Local-only modes keep the explicit method result.
 		{"httpie_offline_explicit_post", `http --offline POST https://target.lab.local/api name=test`},
 		{"xh_curl_explicit_post", `xh --curl POST https://target.lab.local/api name=test`},
+		// --no-offline resets --offline, so HTTPie sends the request
+		// and the body item and --form infer a POST again.
+		{"httpie_no_offline_resets_offline", `http --ignore-stdin --offline --no-offline --form https://target.lab.local/api name=test`},
+		// Shell quotes are removed before HTTPie sees the item, so a
+		// quoted expansion can still supply the "=" of a raw JSON
+		// body item: count:"$VALUE" with VALUE='=3' is count:=3.
+		{"httpie_quoted_expansion_raw_json_item", `VALUE='=3'; http --ignore-stdin -F https://target.lab.local/api count:"$VALUE"`},
+		// Filtering the sqlmap connection assignment must not drop
+		// the HTTP URL assignment from the same statement.
+		{"sqlmap_direct_compound_assignment_http_url", "DB=mysql://u:p@db.lab.local/db URL=https://target.lab.local/api\nsqlmap -d \"$DB\" --batch\ncurl -d x \"$URL\""},
 	}
 	for _, tc := range mutatingCases {
 		t.Run("mutating/"+tc.name, func(t *testing.T) {
@@ -1406,5 +1423,119 @@ func TestStatefulGuardSQLMapDirectDoesNotRecordBaseline(t *testing.T) {
 	RecordStatefulReadOnly(ctx3, "Bash", urlVar, "", "")
 	if !g3.HasBaseline("task-1", "target.lab.local") {
 		t.Fatal("HTTP read via URL assignment alongside sqlmap direct connection did not record a baseline")
+	}
+}
+
+// Local-only HTTPie modes send no request, so they record no baseline,
+// while a real HTTP statement in the same compound command still does.
+// Filtering sqlmap direct inputs is per assignment and use-sensitive:
+// an HTTP assignment sharing a statement, a variable name, or a loop
+// variable with a database connection keeps its host.
+func TestStatefulGuardLocalOnlyAndSQLMapAssignmentFiltering(t *testing.T) {
+	classify := func(command string) ([]string, bool) {
+		input, _ := json.Marshal(map[string]string{"command": command})
+		return ClassifyHTTPAction("Bash", input, "", "")
+	}
+	record := func(command string) *StatefulTargetGuard {
+		g := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+		input, _ := json.Marshal(map[string]string{"command": command})
+		if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err != nil {
+			t.Fatalf("%s: read-only command refused: %v", command, err)
+		}
+		RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+		return g
+	}
+
+	for _, command := range []string{
+		`http --ignore-stdin --offline --form https://target.lab.local/api name=test`,
+		`xh --curl https://target.lab.local/api name=test`,
+		`URL=https://target.lab.local/api; http --offline "$URL" name=test`,
+	} {
+		if hosts, mutating := classify(command); mutating || len(hosts) != 0 {
+			t.Fatalf("%s: hosts=%v mutating=%v, want no hosts, read-only", command, hosts, mutating)
+		}
+		if g := record(command); g.HasBaseline("task-1", "target.lab.local") {
+			t.Fatalf("%s: local-only request recorded an HTTP baseline", command)
+		}
+	}
+
+	compound := `http --offline https://offline.lab.local/api name=test && curl -s https://target.lab.local/`
+	if hosts, mutating := classify(compound); mutating || len(hosts) != 1 || hosts[0] != "target.lab.local" {
+		t.Fatalf("%s: hosts=%v mutating=%v, want only target.lab.local, read-only", compound, hosts, mutating)
+	}
+	g := record(compound)
+	if !g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("real HTTP read alongside local-only request did not record a baseline")
+	}
+	if g.HasBaseline("task-1", "offline.lab.local") {
+		t.Fatal("local-only request in compound command recorded a baseline")
+	}
+
+	// A fixed header prefix inside the quotes stays read-only.
+	header := `http https://target.lab.local/api Authorization:"Bearer $TOKEN"`
+	if hosts, mutating := classify(header); mutating || len(hosts) != 1 || hosts[0] != "target.lab.local" {
+		t.Fatalf("%s: hosts=%v mutating=%v, want target.lab.local, read-only", header, hosts, mutating)
+	}
+
+	mutatingCases := []string{
+		// Compound assignment statement: only DB feeds sqlmap.
+		"DB=mysql://u:p@db.lab.local/db URL=https://target.lab.local/api\nsqlmap -d \"$DB\" --batch\ncurl -d x \"$URL\"",
+		`export DB=mysql://u:p@db.lab.local/db URL=https://target.lab.local/api; sqlmap -d "$DB" --batch; curl -d x "$URL"`,
+		// A reused name: the earlier HTTP value is not erased by the
+		// later database value, and the later HTTP value is not
+		// erased by the earlier database value.
+		`X=https://target.lab.local/api; curl -d x "$X"; X=mysql://u:p@db.lab.local/db; sqlmap -d "$X" --batch`,
+		`X=mysql://u:p@db.lab.local/db; sqlmap -d "$X" --batch; X=https://target.lab.local/api; curl -d x "$X"`,
+		// The same value feeding both sqlmap and curl is not
+		// exclusive to sqlmap, so its host is preserved.
+		`U=https://target.lab.local/api; sqlmap -d "$U" --batch; curl -d x "$U"`,
+		// Loop variables follow the same rule, including reuse.
+		`for DB in "mysql://u:p@db.lab.local/db"; do sqlmap -d "$DB" --batch; done; for DB in "https://target.lab.local/api"; do curl -d x "$DB"; done`,
+		`for U in "https://target.lab.local/api"; do sqlmap -d "$U" --batch; curl -d x "$U"; done`,
+		`URL=https://target.lab.local/api; for DB in "mysql://u:p@db.lab.local/db"; do sqlmap -d "$DB" --batch; done; curl -d x "$URL"`,
+		// Bare export and declare clauses split per assignment too.
+		`DB=mysql://u:p@db.lab.local/db URL=https://target.lab.local/api; export DB; sqlmap -d "$DB" --batch; curl -d x "$URL"`,
+		`declare DB=mysql://u:p@db.lab.local/db URL=https://target.lab.local/api; sqlmap -d "$DB" --batch; curl -d x "$URL"`,
+		// A nested payload reports how it reads outer variables.
+		`export DB=mysql://u:p@db.lab.local/db; bash -c 'sqlmap -d "$DB" --batch'; curl -d x https://target.lab.local/api`,
+		`URL=https://target.lab.local/api; bash -c 'curl -d x "$URL"'; sqlmap -d "mysql://u:p@db.lab.local/db" --batch`,
+	}
+	for _, command := range mutatingCases {
+		hosts, mutating := classify(command)
+		if !mutating || len(hosts) != 1 || hosts[0] != "target.lab.local" {
+			t.Fatalf("%s: hosts=%v mutating=%v, want only target.lab.local, mutating", command, hosts, mutating)
+		}
+		input, _ := json.Marshal(map[string]string{"command": command})
+		guard := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), guard), "task-1", 1)
+		if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil ||
+			!strings.Contains(err.Error(), "pre-mutation baseline required") {
+			t.Fatalf("%s: expected pre-mutation baseline block, got %v", command, err)
+		}
+	}
+
+	// A connection string passed through a second variable is still
+	// exclusive to sqlmap; the real HTTP read keeps its baseline.
+	viaChain := `DB="mysql://u:p@db.lab.local/db"; DB2=$DB; sqlmap -d "$DB2" --batch && curl -s https://target.lab.local/`
+	if hosts, mutating := classify(viaChain); mutating || len(hosts) != 1 || hosts[0] != "target.lab.local" {
+		t.Fatalf("%s: hosts=%v mutating=%v, want only target.lab.local, read-only", viaChain, hosts, mutating)
+	}
+	if g := record(viaChain); g.HasBaseline("task-1", "db.lab.local") || !g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("chained sqlmap variable filtering recorded the wrong baselines")
+	}
+
+	// An assignment read by both a local-only request and a real read
+	// keeps its baseline; one read only by a deeplink records none.
+	offlineAndRead := `URL=https://target.lab.local/api; http --offline "$URL" name=test; curl -s "$URL"`
+	if g := record(offlineAndRead); !g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("real HTTP read via variable alongside local-only request did not record a baseline")
+	}
+	deeplink := `URL=https://target.lab.local/open; adb shell am start -a android.intent.action.VIEW -d "$URL"`
+	if hosts, mutating := classify(deeplink); mutating || len(hosts) != 0 {
+		t.Fatalf("%s: hosts=%v mutating=%v, want no hosts, read-only", deeplink, hosts, mutating)
+	}
+	if g := record(deeplink); g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("adb deeplink via variable recorded an HTTP baseline")
 	}
 }
