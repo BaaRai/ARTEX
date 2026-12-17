@@ -543,6 +543,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 	var maxTokens int
 	var maxTokensField string
 	var extraBody string
+	var cyberAccessProgram string
 	var sessionHeaderKey string
 	var userAgent string
 	var affinityOptions llmpolicy.Options
@@ -561,6 +562,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 				clearCustomHeaders = true
 			} else {
 				extraBody = p.ExtraBody
+				cyberAccessProgram = p.CyberAccessProgram
 			}
 			id, priority, poolExclude, streaming = p.ID, p.Priority, p.PoolExclude, p.Streaming
 			maxTokens, maxTokensField = p.MaxTokens, p.MaxTokensField
@@ -576,7 +578,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 		APIKey: cfg.APIKey, RatePerSecond: cfg.RatePerSecond, RatePerMinute: cfg.RatePerMinute,
 		ContextWindowK: cfg.ContextWindowK, ThinkingType: cfg.ThinkingType, ReasoningEffort: cfg.ReasoningEffort, IsDefault: true,
 		Priority: priority, PoolExclude: poolExclude, Streaming: streaming,
-		MaxTokens: maxTokens, MaxTokensField: maxTokensField, ExtraBody: extraBody, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
+		MaxTokens: maxTokens, MaxTokensField: maxTokensField, ExtraBody: extraBody, CyberAccessProgram: cyberAccessProgram, SessionHeaderKey: sessionHeaderKey, UserAgent: userAgent, Options: affinityOptions,
 		Retry: retry, CustomHeaders: cfg.CustomHeaders, ClearCustomHeaders: clearCustomHeaders,
 	}, nil
 }
@@ -1768,7 +1770,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		APIKey             string  `json:"api_key"`
 		ThinkingType       string  `json:"thinking_type"`
 		ReasoningEffort    string  `json:"reasoning_effort"`
-		CyberAccessProgram string  `json:"cyber_access_program"`
+		CyberAccessProgram *string `json:"cyber_access_program"`
 		ProfileID          *int64  `json:"profile_id"`         // passed when testing a stored profile: if api_key is empty, its stored key is used
 		Streaming          *bool   `json:"streaming"`          // omitted = streaming, the same defaults as when saving a profile
 		SessionHeaderKey   *string `json:"session_header_key"` // non-empty = the test also sends this custom session header, with a one-off random session id as the value
@@ -1828,8 +1830,9 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(req.ReasoningEffort) == "" {
 			req.ReasoningEffort = stored.ReasoningEffort
 		}
-		if strings.TrimSpace(req.CyberAccessProgram) == "" {
-			req.CyberAccessProgram = stored.CyberAccessProgram
+		if req.CyberAccessProgram == nil {
+			program := stored.CyberAccessProgram
+			req.CyberAccessProgram = &program
 		}
 	}
 	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
@@ -1837,7 +1840,9 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// reasoning_effort/thinking field fails the test too (no false "test ok, run 400").
 	cfg.ThinkingType = req.ThinkingType
 	cfg.ReasoningEffort = req.ReasoningEffort
-	cfg.CyberAccessProgram = req.CyberAccessProgram
+	if req.CyberAccessProgram != nil {
+		cfg.CyberAccessProgram = *req.CyberAccessProgram
+	}
 	// Likewise, the streaming mode follows that profile's choice: endpoints supporting only one of the two channels must fail
 	// here already, instead of discovering mid-conversation that "the profile that passed the test cannot run at all".
 	if req.Streaming != nil {

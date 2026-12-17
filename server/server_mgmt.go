@@ -2314,6 +2314,16 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Validate the fully merged provider config before persisting it. In
+	// particular, access_programs must be an object when the typed cyber choice
+	// is set, or the saved profile would not be buildable by runtime consumers.
+	validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
+	validate.CyberAccessProgram = p.CyberAccessProgram
+	validate.ExtraBody = p.ExtraBody
+	if _, err := validate.NewProvider(); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	id, err := pg.SaveProfile(&p)
 	if err != nil {
 		writeErr(w, 500, err.Error())

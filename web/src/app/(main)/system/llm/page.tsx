@@ -994,7 +994,9 @@ function ProfileSheet({
 
           <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
             <div className="grid gap-0.5">
-              <Label className="text-sm">{t("Cyber access program")}</Label>
+              <Label htmlFor="p-cyber-access-program" className="text-sm">
+                {t("Cyber access program")}
+              </Label>
               <p className="text-muted-foreground text-xs">
                 {t(
                   "OpenAI Responses API only. Daybreak requires approval for the API organization and project; selecting it does not grant access.",
@@ -1006,7 +1008,7 @@ function ProfileSheet({
               onValueChange={(v) => setField({ cyberAccessProgram: v })}
               disabled={format !== "openai-responses"}
             >
-              <SelectTrigger className="w-52 shrink-0">
+              <SelectTrigger id="p-cyber-access-program" className="w-52 shrink-0">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
