@@ -111,6 +111,9 @@ services:
       ARTEX_SANDBOX_INTERACTIVE_SHELL: ${ARTEX_SANDBOX_INTERACTIVE_SHELL:-}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
+      # PR5: root GET /api/audit/{task}/verify resolves task PEP ledgers under
+      # (mounted read-only below; the PEP user 10003:10003 stays the only writer).
+      ARTEX_AUDIT_ROOT: /app/data/egress-audit
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"
@@ -118,6 +121,12 @@ services:
       # Bind the runtime data directory (traffic index, task files, transcripts, etc.) to data/ in the project root,
       # so it is easy to inspect/back up on the host and survives container rebuilds.
       - ./data:/app/data
+      # PR5: the shared egress-audit tree is mounted READ-ONLY (the more
+      # specific mount wins over ./data) so GET /api/audit/{task}/verify can
+      # read audit_chain.jsonl. The audit dirs are owned by the PEP user
+      # (10003:10003, dir 0755, ledger 0644) — artex can read, never write —
+      # and ca-priv (0700) stays unreadable here.
+      - ./data/egress-audit:/app/data/egress-audit:ro
       # JWT signing key and secret key (jwt.key, secret.key), kept out of data/, which the file manager browses.
       # Persisting it keeps users signed in across container rebuilds.
       - ./keys:/app/keys
@@ -182,6 +191,14 @@ services:
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
       ARTEX_TASK_EXTRA_HOSTS: ${ARTEX_TASK_EXTRA_HOSTS:-}
+      # PR6: per-task 3-plane PEP containment is ON whenever this image is
+      # set (compose default: rhodawk-pep:local, built by make docker-build /
+      # make pep-build). Every task then gets artex-pep-<task>: scoped HTTP
+      # chaining, scoped DNS and scoped SOCKS5, the egress proxy dials only
+      # the PEP (zero direct egress-net route), and the audit ledger is
+      # verifiable via GET /api/audit/{task}/verify. Set ARTEX_PEP_IMAGE=
+      # (empty) in .env to fall back to the PR2 egress-proxy-only path.
+      ARTEX_PEP_IMAGE: ${ARTEX_PEP_IMAGE:-rhodawk-pep:local}
       ARTEX_WORKER_KVM: ${ARTEX_WORKER_KVM:-}
       ARTEX_WORKER_KVM_GID: ${ARTEX_WORKER_KVM_GID:-}
       ARTEX_WORKER_MEMORY_MIB: ${ARTEX_WORKER_MEMORY_MIB:-}

@@ -1,0 +1,22 @@
+{
+  "allow_patterns": [
+    "example.com"
+  ],
+  "assets_metadata": [],
+  "auth_mode": "keyless_public",
+  "drift_audit": [],
+  "exclude_patterns": [
+    "excluded.example.com"
+  ],
+  "excluded_classes": [],
+  "generated_at": "2026-12-17T05:56:42Z",
+  "mandatory_headers": {},
+  "manifest_sha256": "60cb680e0dc684f9391e9fd1344aa67b72fd41f6003d2b58370edc100a7daf37",
+  "max_rps": 5.0,
+  "program_handle": "stage1-live",
+  "program_name": "Stage 1 live containment gate scope (RFC-2606 example domains)",
+  "schema_version": "1.0",
+  "sources": [
+    "platform-stage1-live-gate"
+  ]
+}

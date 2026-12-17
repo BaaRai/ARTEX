@@ -40,9 +40,19 @@ and every finding stays bound to the assets and HTTP traffic that prove it.
   `scripts/verify_pep_standalone.sh` verification script, and these unified Makefile targets.
   No Go runtime logic or the root `docker-compose.yml` were touched.
 
-**Next (stacked branches, not merged yet):** **PR3** wires per-task `artex-pep-<task>`
-provisioning and upstream proxy chaining (worker → `artex-egress-<task>` → `artex:8788` capture →
-PEP), and **PR4** wires per-task Plane 2 scoped DNS and Plane 3 scoped SOCKS5 into the worker.
+- **PR3** — per-task `artex-pep-<task>` provisioning: a sealed Go↔Python SHA-256
+  `CompiledScopeManifest` staged per task, a dual-homed PEP container per task, and the egress
+  proxy upstream-chained to it (`ARTEX_UPSTREAM_PROXY`/`ARTEX_UPSTREAM_CA_FILE`).
+- **PR4** — per-task Plane 2 scoped DNS (`:53`) and Plane 3 scoped SOCKS5 (`:1080`) wired into the
+  worker, with the worker's `/etc/resolv.conf` pinned exclusively to its PEP.
+
+**Next (stacked branches, not merged yet):** **PR5** adds the native Go audit-chain verifier
+(`sandbox/pep_audit.go`, byte-for-byte parity with `pep/rhodawk/proxy/audit.py`) and
+`GET /api/audit/{task}/verify`; **PR6** (this change) closes Stage 1 with the
+`egress-guard/pep_posture.sh` 3-plane posture check, compose PEP wiring
+(`ARTEX_PEP_IMAGE` on by default, the shared `egress-audit` volume mounted read-only into
+`artex`), and the automated live containment gate below. Once merged, Stage 1 (PR1–PR6) is
+complete: every task's egress runs through its own PEP and every plane is verifiable live.
 
 ### Quickstart A — 60-second standalone PEP verification (zero `.env` needed)
 
@@ -78,6 +88,38 @@ it with:
 ```bash
 docker compose logs artex 2>&1 | grep "Setup token for the /setup page"
 ```
+
+### Quickstart C — Stage 1 live containment gate (zero `.env` needed, live Docker host)
+
+```bash
+make stage1-verify
+```
+
+Builds `artex-egress-proxy:local` and `rhodawk-pep:local`, stages a sealed RFC-2606 manifest
+(`example.com` allowed, `excluded.example.com` denied) into `10003:10003` state dirs, boots a
+dual-homed per-task PEP and the egress proxy with **zero direct egress route** (the gate asserts
+the proxy is never attached to the egress network), then drives an unprivileged live worker
+through every plane: direct internet fails closed, Plane 1 allows in-scope HTTP/HTTPS and 403s
+destructive verbs and out-of-scope hosts, Plane 2 refuses out-of-scope DNS, Plane 3 grants
+in-scope SOCKS5 and denies the IMDS address. The hash-chained audit ledger is verified with
+**both** the Python and the Go implementations (identical `entries`/`tip_hash`; a 1-byte tamper
+rejected by both with the same `failed_line`), and the 120-vector hermetic chaos suite runs
+inside the PEP. Everything it creates is removed on exit.
+
+### Audit verification API (PR5)
+
+```bash
+curl -s -H "Authorization: Bearer <token>" \
+  http://127.0.0.1:8787/api/audit/<task>/verify | python3 -m json.tool
+```
+
+Returns `{task_id, valid, tampered, status, entries, counts, manifest_sha256s, tip_hash,
+failed_line, error, verified_at}` plus the `X-Rhodawk-Audit-Status: valid|tampered` header.
+`valid: false` means the hash chain detected tampering (a deleted, edited or reordered entry);
+`failed_line` is the 1-based line that broke the chain. The endpoint reads the task's
+`audit_chain.jsonl` under `ARTEX_AUDIT_ROOT` (mounted read-only in compose), with the same
+verdict as the PEP's own Python verifier — the two implementations are golden-tested for
+byte-for-byte parity in CI.
 
 Enter that token at `http://127.0.0.1:8787/setup` to set the admin password.
 

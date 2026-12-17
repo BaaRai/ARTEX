@@ -13,7 +13,7 @@ SHELL := /bin/bash
 GO ?= go
 PEP_IMAGE ?= rhodawk-pep:local
 
-.PHONY: help pep-build pep-verify docker-build build build-full test-unit test-docker
+.PHONY: help pep-build pep-verify stage1-verify docker-build build build-full test-unit test-docker
 
 help: ## show this help
 	@awk 'BEGIN { FS = ":.*?## " } /^[a-zA-Z0-9_-]+:.*?## / { printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -33,6 +33,9 @@ pep-build: ## build the vendored 3-plane PEP image (rhodawk-pep:local) from pep/
 
 pep-verify: ## standalone PEP verification: build + boot pep/docker-compose.yml, audit/tamper/chaos checks (zero .env needed)
 	bash scripts/verify_pep_standalone.sh
+
+stage1-verify: ## Stage 1 live containment gate: build images, boot a sealed per-task PEP + egress proxy, prove zero-leak 3-plane containment and audit verification (zero .env needed)
+	bash scripts/verify_stage1_live.sh
 
 docker-build: ## build artex, artex-runner, artex-worker (profiled), artex-egress-proxy (profiled) and pep images
 	docker build -t artex:local .
