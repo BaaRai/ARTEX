@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -140,9 +141,30 @@ func envInt(k string) int {
 	return n
 }
 
+// logLandlockState reports the configured mode and runner ABI at startup.
+// Workers may use a different kernel or runtime. Only the worker's wrapper
+// can confirm whether the complete policy was applied.
+func logLandlockState(mode string) {
+	abi := landlock.ABI()
+	log.Printf("[runner] %s=%s configured for worker commands; this runner host reports Landlock ABI %d", sandbox.EnvLandlockMode, mode, abi)
+	if abi >= 1 || mode == sandbox.LandlockOff {
+		return
+	}
+	if mode == sandbox.LandlockRequired {
+		log.Printf("[runner] required mode refuses to run a command it cannot confine (exit 126); whether that happens depends on each worker's own kernel or runtime")
+		return
+	}
+	log.Printf("[runner] with ABI 0 on this host, a worker that cannot enforce the policy runs the command unconfined and warns on stderr; set %s=required to fail closed instead", sandbox.EnvLandlockMode)
+}
+
 // buildBackend selects the container backend from ARTEX_RUNNER_BACKEND
 // ("docker", the default, or "kubernetes").
 func buildBackend() (sandbox.Backend, error) {
+	landlockMode, err := sandbox.ParseLandlockMode(os.Getenv(sandbox.EnvLandlockMode))
+	if err != nil {
+		return nil, err
+	}
+	logLandlockState(landlockMode)
 	wsRoot := envOr(sandbox.EnvWorkspaceRoot, sandbox.DefaultWorkspaceRoot)
 	auditRoot := envOr(sandbox.EnvAuditRoot, sandbox.DefaultAuditRoot)
 	keysRoot := envOr(sandbox.EnvKeysRoot, sandbox.DefaultKeysRoot)
@@ -174,6 +196,7 @@ func buildBackend() (sandbox.Backend, error) {
 		captureUpstream := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream))
 		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t", sock, len(adbEndpoints), adbSerial != "")
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
+			Landlock:          landlockMode,
 			SocketPath:        sock,
 			MCPProfiles:       profiles,
 			WorkerImage:       workerImage,
@@ -203,6 +226,7 @@ func buildBackend() (sandbox.Backend, error) {
 		}
 		cfg.WorkerImage, cfg.ProxyImage = workerImage, proxyImage
 		cfg.WorkspaceRoot, cfg.AuditRoot = wsRoot, auditRoot
+		cfg.Landlock = landlockMode
 		b, err := sandbox.NewKubernetesBackend(cfg)
 		if err != nil {
 			return nil, err

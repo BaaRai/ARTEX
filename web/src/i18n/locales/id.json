@@ -2823,6 +2823,7 @@
   "Agent driving: {agent}": "Agent yang mengendalikan: {agent}",
   "Reconnecting…": "Menghubungkan ulang…",
   "The shared browser is turned off on this server (-shared-browser=false). Each agent run uses a private headless browser instead.": "Browser bersama dinonaktifkan di server ini (-shared-browser=false). Setiap run agent menggunakan browser headless pribadi sebagai gantinya.",
+  "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.": "Browser bersama ini berjalan dalam mode headless. Login interaktif yang memerlukan browser nyata (MFA, SSO, WebAuthn, pemeriksaan anti-otomatisasi) dapat gagal. Mulai ARTEX dengan -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) dan server DISPLAY/X untuk memakai mode headed.",
   "Human check on this page: {kind}. The agent's page actions wait until you deal with it.": "Pemeriksaan manusia di halaman ini: {kind}. Tindakan halaman oleh agent menunggu sampai Anda menanganinya.",
   "Take over": "Ambil alih",
   "Forward": "Maju",

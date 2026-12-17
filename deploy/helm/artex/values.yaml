@@ -143,6 +143,14 @@ sandbox:
   # Optional RuntimeClass for task pods (gvisor, kata, ...). Its scheduling
   # (node selector, tolerations) is allowed on task pods.
   runtimeClassName: ""
+  # Worker filesystem policy (Linux Landlock, docs/SANDBOX.md). enforce (the
+  # default) confines every agent command and degrades to running it unconfined,
+  # with a warning on stderr, on a node whose kernel or runtime cannot enforce
+  # it; required fails such an exec closed with exit 126; off disables the
+  # policy. Nodes usually share a kernel version, but a mixed-version cluster or
+  # a RuntimeClass such as gvisor can differ per node, so the worker pod, not the
+  # runner, decides.
+  landlock: enforce
   # Name of the cluster's globalDefault PriorityClass, if it has one: the
   # Priority admission plugin adds it to task pods.
   globalDefaultPriorityClass: ""
