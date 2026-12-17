@@ -81,6 +81,14 @@ json_str(){
   s="${s//$'\t'/\\t}"; s="${s//$'\r'/\\r}"
   printf '"%s"' "$s"
 }
+# check_port dies unless $1 is 1-65535 with no leading zero: Docker reads 05432 as
+# 5432 but config.json rejects it, and 0 makes Docker pick a port config.json lacks.
+check_port(){
+  case "$1" in
+    (''|*[!0-9]*|0*) die "port must be a number from 1 to 65535: $1" ;;
+  esac
+  { [ "${#1}" -le 5 ] && [ "$1" -le 65535 ]; } || die "port must be a number from 1 to 65535: $1"
+}
 # sed_repl escapes $1 for the replacement side of s|...|...|: \, | and &.
 sed_repl(){ printf '%s' "$1" | sed 's/[\\|&]/\\&/g'; }
 
@@ -358,7 +366,7 @@ install_local(){
       local pw port
       pw="$(ask 'Postgres password (press Enter for random)' "$(rand)")"
       port="$(ask 'Host port for PostgreSQL (pick another if 5432 is taken)' 5432)"
-      case "$port" in (*[!0-9]*|'') die "port must be a number: $port" ;; esac
+      check_port "$port"
       if ! docker run -d --name artex-pg -p "127.0.0.1:${port}:5432" \
         -e POSTGRES_USER=artex -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=artex \
         -v artex-pg:/var/lib/postgresql/data postgres:16-alpine; then
@@ -377,7 +385,7 @@ install_local(){
   esac
 
   # generate config.json (string values JSON-escaped: a password may contain " or \)
-  case "$DB_PORT" in (*[!0-9]*|'') die "port must be a number: $DB_PORT" ;; esac
+  check_port "$DB_PORT"
   cat > config.json <<JSON
 {
   "database": {
