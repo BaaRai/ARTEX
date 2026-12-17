@@ -81,6 +81,8 @@ type MCPRequest struct {
 	// DenyRules are the task's block rules, as an exec request carries them:
 	// both build the same proxy policy, so neither may leave them out.
 	DenyRules []DenyRule `json:"deny_rules,omitempty"`
+	// Capture is the same traffic capture state an exec request carries.
+	Capture *ExecCapture `json:"capture,omitempty"`
 }
 
 type MCPTool struct {
@@ -122,6 +124,10 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, 400, "invalid MCP scope")
+		return
+	}
+	if err := validateCapture(req.Capture); err != nil {
+		writeRunnerErr(w, 400, "invalid MCP capture state")
 		return
 	}
 	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules

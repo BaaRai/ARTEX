@@ -65,6 +65,18 @@ func TestMCPRouteRejectsRuntimeOverrides(t *testing.T) {
 	}
 }
 
+func TestMCPRouteRejectsInvalidCaptureState(t *testing.T) {
+	b := NewDockerBackend(DockerConfig{})
+	rs, _ := NewRunnerServer("token", "test", b)
+	r := httptest.NewRequest(http.MethodPost, "/v1/tasks/task/mcp", strings.NewReader(`{"server":"rea","method":"list","timeout_ms":1000,"capture":{"ca_cert_pem":"not a CA","token":"capture-token"}}`))
+	r.Header.Set("Authorization", "Bearer token")
+	w := httptest.NewRecorder()
+	rs.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid MCP capture state") {
+		t.Fatalf("invalid capture: HTTP %d %s", w.Code, w.Body.String())
+	}
+}
+
 func mcpFrame(t *testing.T, v any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(v)
@@ -182,7 +194,7 @@ func TestMCPPauseDeleteAndRetry(t *testing.T) {
 				f.mu.Lock()
 				before := len(f.calls)
 				f.mu.Unlock()
-				if _, err := b.ensureTaskState(t.Context(), tc, nil, nil, nil, &epoch); !errors.Is(err, ErrNotFound) {
+				if _, err := b.ensureTaskState(t.Context(), tc, nil, nil, nil, &epoch, nil); !errors.Is(err, ErrNotFound) {
 					t.Fatal("stale MCP call reinitialized stopped task")
 				}
 				f.mu.Lock()

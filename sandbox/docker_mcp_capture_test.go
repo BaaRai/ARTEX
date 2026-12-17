@@ -1,0 +1,123 @@
+package sandbox
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+type captureMCPDocker struct {
+	captureDocker
+	mu            sync.Mutex
+	bridgePayload []byte
+	stream        []byte
+}
+
+func (f *captureMCPDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Path
+	switch {
+	case r.Method == http.MethodPost && p == "/containers/create" && strings.HasPrefix(r.URL.Query().Get("name"), "artex-mcp-"):
+		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "mcp-1"})
+	case r.Method == http.MethodPost && p == "/containers/mcp-1/exec":
+		var spec struct {
+			Cmd []string
+		}
+		if json.NewDecoder(r.Body).Decode(&spec) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		call := slices.Index(spec.Cmd, "--call")
+		if call < 0 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(strings.Join(spec.Cmd[call+1:], ""))
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		f.mu.Lock()
+		f.bridgePayload = raw
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
+	case r.Method == http.MethodPost && p == "/exec/exec-1/start":
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(f.stream)
+	case r.Method == http.MethodGet && p == "/exec/exec-1/json":
+		_ = json.NewEncoder(w).Encode(map[string]any{"ExitCode": 0, "Running": false})
+	default:
+		f.captureDocker.ServeHTTP(w, r)
+	}
+}
+
+func (f *captureMCPDocker) payload() []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.bridgePayload)
+}
+
+func TestMCPRouteCaptureStartsChainedProxyAndStripsBridgeState(t *testing.T) {
+	f := &captureMCPDocker{stream: mcpFrame(t, MCPResponse{Tools: []MCPTool{}})}
+	b, _ := newCaptureBackend(t, f, "artex:8788")
+	b.cfg.MCPProfiles = map[string]MCPProfile{
+		"fixture": {Image: "test:local", Command: "/usr/bin/fixture", MemoryMiB: 512},
+	}
+	rs, err := NewRunnerServer("token", "test", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := testCert(t, true)
+	body, _ := json.Marshal(map[string]any{
+		"server": "fixture", "method": "list", "timeout_ms": 5000,
+		"scope_domains": []string{"example.com"},
+		"capture":       map[string]string{"ca_cert_pem": ca, "token": "capture-token"},
+	})
+	r := httptest.NewRequest(http.MethodPost, "/v1/tasks/t1/mcp", strings.NewReader(string(body)))
+	r.Header.Set("Authorization", "Bearer token")
+	w := httptest.NewRecorder()
+	rs.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("capture MCP request: HTTP %d %s", w.Code, w.Body.String())
+	}
+
+	proxies, _, _ := f.snapshot()
+	if len(proxies) != 1 || !slices.Contains(proxies[0], EnvCaptureUpstream+"=artex:8788") ||
+		!slices.Contains(proxies[0], EnvCaptureToken+"=capture-token") {
+		t.Fatalf("first MCP proxy env = %v, want the capture chain", proxies)
+	}
+	wantProxies := proxies
+	raw := f.payload()
+	if len(raw) == 0 {
+		t.Fatal("MCP bridge received no request")
+	}
+	var forwarded map[string]any
+	if err := json.Unmarshal(raw, &forwarded); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := forwarded["capture"]; ok || strings.Contains(string(raw), "capture-token") {
+		t.Fatalf("capture state reached the MCP bridge: %s", raw)
+	}
+
+	body, _ = json.Marshal(map[string]any{
+		"server": "fixture", "method": "list", "timeout_ms": 5000,
+		"scope_domains": []string{"example.com"},
+	})
+	r = httptest.NewRequest(http.MethodPost, "/v1/tasks/t1/mcp", strings.NewReader(string(body)))
+	r.Header.Set("Authorization", "Bearer token")
+	w = httptest.NewRecorder()
+	rs.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("MCP request without capture: HTTP %d %s", w.Code, w.Body.String())
+	}
+	proxies, _, _ = f.snapshot()
+	if !reflect.DeepEqual(proxies, wantProxies) || !hasEnv(proxies[len(proxies)-1], EnvCaptureUpstream) ||
+		!hasEnv(proxies[len(proxies)-1], EnvCaptureToken) {
+		t.Fatalf("MCP proxy env = %v, want the unchanged capture chain", proxies)
+	}
+}

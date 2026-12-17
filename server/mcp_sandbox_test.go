@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -242,5 +244,45 @@ func TestTaskMCPCarriesCurrentDenyRules(t *testing.T) {
 	}
 	if len(r.requests) != sent {
 		t.Fatalf("an MCP request was sent while the block rules could not be read: %+v", r.requests[sent:])
+	}
+}
+
+func TestTaskMCPCarriesCurrentCaptureState(t *testing.T) {
+	r := &testTaskMCPRunner{}
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	const ca = "capture CA"
+	if err := os.WriteFile(caPath, []byte(ca), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	captureOn := true
+	old := agent.CurrentSandboxExecutor()
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{
+		Mode: sandbox.ModeRequired, Runner: r,
+		CaptureCACert: func() string {
+			if captureOn {
+				return caPath
+			}
+			return ""
+		},
+		CaptureToken: func() string { return "capture-token" },
+	})
+	t.Cleanup(func() { agent.SetSandboxExecutor(old) })
+	ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{TaskID: "17"})
+	client := &taskMCPClient{runner: r, taskID: "17", name: "fixture", timeout: 1000}
+
+	if _, err := client.Tools(ctx); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(r.requests[len(r.requests)-1])
+	if !strings.Contains(string(raw), `"capture":{"ca_cert_pem":"capture CA","token":"capture-token"}`) {
+		t.Fatalf("capture on: request = %s, want the CA and token", raw)
+	}
+	captureOn = false
+	if _, err := client.Tools(ctx); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(r.requests[len(r.requests)-1])
+	if strings.Contains(string(raw), `"capture"`) {
+		t.Fatalf("capture off: request = %s, want none", raw)
 	}
 }

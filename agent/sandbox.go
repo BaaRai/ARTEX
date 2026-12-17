@@ -34,11 +34,11 @@ type SandboxExecutor struct {
 	OnUnavailable func(taskID string, err error)
 	// CaptureCACert returns the recording proxy's CA certificate path while
 	// traffic capture is on, "" while it is off (Manager.ProxyCACert). Each
-	// exec request then carries the CA, so the runner can record the task's
+	// sandbox request then carries the CA, so the runner can record the task's
 	// proxied traffic and the worker can trust the re-signed certificates.
 	CaptureCACert func() string
 	// CaptureToken returns the recording proxy's capture token
-	// (Manager.ProxyCaptureToken). Each exec request with a capture state
+	// (Manager.ProxyCaptureToken). Each sandbox request with a capture state
 	// carries it to the task's egress proxy, the only client the recording
 	// proxy opens the capture chain for.
 	CaptureToken func() string
@@ -194,7 +194,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ScopeDomains: info.ScopeDomains,
 		ScopeCIDRs:   info.ScopeCIDRs,
 		DenyRules:    info.DenyRules,
-		Capture:      sandboxCapture(ex),
+		Capture:      SandboxCapture(ex),
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
@@ -208,12 +208,11 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	return resp, err
 }
 
-// sandboxCapture is the capture state of an exec request: nil while capture is
-// off. A CA that cannot be read, or a missing capture token, sends no capture
-// state, so the runner keeps the proxy unchained instead of failing the
-// command.
-func sandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
-	if ex.CaptureCACert == nil || ex.CaptureToken == nil {
+// SandboxCapture is the capture state of a sandbox request: nil while capture
+// is off. A CA that cannot be read, or a missing capture token, sends no
+// capture state, so the request keeps the task's current state instead of failing.
+func SandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
+	if ex == nil || ex.CaptureCACert == nil || ex.CaptureToken == nil {
 		return nil
 	}
 	path, token := ex.CaptureCACert(), ex.CaptureToken()
