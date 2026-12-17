@@ -39,6 +39,7 @@ import (
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
+	"golang.org/x/net/publicsuffix"
 )
 
 // BuildVersion is the backend application version, injected from cmd/artex at
@@ -51,6 +52,8 @@ var BuildVersion = "dev"
 type Server struct {
 	dreamer       *dreamerService
 	dnslogService dnslogService
+	dnslogWG      sync.WaitGroup
+	dnslogCfgFn   func() (dnslogConfigValue, error) // optional test seam; nil reads DB setting
 	m             *Manager
 	engine        *Engine
 	ctx           context.Context
@@ -73,6 +76,7 @@ type Server struct {
 	// (sharedbrowser.go); nil when turned off (-shared-browser=false).
 	browser                  *sharedBrowser
 	sharedBrowserOn          bool
+	sharedBrowserHeaded      bool
 	sharedBrowserLockTimeout time.Duration
 
 	setupMu    sync.Mutex
@@ -233,6 +237,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	for _, o := range opts {
 		o(s)
 	}
+	if s.sharedBrowserOn && s.sharedBrowserHeaded && strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
+		log.Fatalf("[browser] %v", errSharedBrowserHeadedNoDisplay)
+	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	if s.sandboxMode != "" {
@@ -316,6 +323,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			s.browser = newSharedBrowser(ctx, sharedBrowserConfig{
 				ProfileDir:          filepath.Join(m.dir, sharedBrowserProfileDir),
 				Priv:                s.execPriv,
+				Headed:              s.sharedBrowserHeaded,
 				OperatorLockTimeout: s.sharedBrowserLockTimeout,
 			})
 		}
@@ -382,6 +390,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
 	s.startDreamer()
+	s.startDNSLogWatcher()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
 	return s
 }
@@ -445,6 +454,7 @@ func (s *Server) Wait(ctx context.Context) error {
 		if s.dreamer != nil {
 			s.dreamer.wg.Wait()
 		}
+		s.dnslogWG.Wait()
 		close(done)
 	}()
 	select {
@@ -632,7 +642,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		s.cfgMu.Lock()
 		profName := s.llmProf
 		s.cfgMu.Unlock()
-		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
+		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
 		prov = bindSideProvider(prov, cfg, 0, profName)
 	}
 	s.cfgMu.Lock()
@@ -795,7 +805,7 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 	}
 	// Wrap with recorder, tagged with this profile's name.
 	if p, _ := s.m.pg.ProfileByID(id); p != nil {
-		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
+		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, p.Name, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
 		prov = bindSideProvider(prov, cfg, id, p.Name)
 	}
 	s.provCacheMu.Lock()
@@ -900,6 +910,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}", perm.Authenticated, s.getTask)
 	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.taskOutcome)
 	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Authenticated, s.taskEgress)
+	s.handle(mux, "GET /api/tasks/{id}/jepa", perm.Authenticated, s.taskJepa)
+	s.handle(mux, "GET /api/jepa/status", perm.Authenticated, s.jepaStatus)
 	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Authenticated, s.taskLessons)
 	s.handle(mux, "GET /api/tasks/{id}/dreamer/candidates", perm.Authenticated, s.taskDreamerCandidates)
 	s.handle(mux, "GET /api/tasks/{id}/dreamer/settings", perm.Authenticated, s.taskDreamerSettings)
@@ -958,6 +970,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/control", perm.Authenticated, s.control)
 	s.handle(mux, "POST /api/tasks/{id}/retarget", perm.Authenticated, s.retargetTaskHandler)
 	s.handle(mux, "POST /api/tasks/{id}/extend", perm.Authenticated, s.extendTaskHandler)
+	s.handle(mux, "DELETE /api/tasks/{id}/timeout", perm.Authenticated, s.clearTaskTimeoutHandler)
 	s.handle(mux, "PUT /api/tasks/{id}/llm", perm.Authenticated, s.updateTaskLLMProfiles)
 	s.handle(mux, "GET /api/tasks/{id}/llm/resolution", perm.Authenticated, s.taskLLMResolutionHandler)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/control", perm.Authenticated, s.controlIntent)
@@ -2190,10 +2203,98 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	reURL    = regexp.MustCompile(`https?://[^\s'"]+`)
-	reIPPort = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
-	reDomain = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
+	reURL               = regexp.MustCompile(`https?://[^\s'"]+`)
+	reIPPort            = regexp.MustCompile(`\b((?:\d{1,3}\.){3}\d{1,3})(?::(\d{1,5}))?`)
+	reDomain            = regexp.MustCompile(`\b((?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,})(?::(\d{1,5}))?`)
+	androidPkgContextRe = regexp.MustCompile("(?i)(?:^|[\\s(\"'`/,;])(?:android|package(?:\\s+(?:id|name))?|application(?:\\s*id)?|apk|app|bundle)\\s*[:=]?\\s*[\"'`]?$")
+	privateLabTLDs      = map[string]bool{
+		"local":     true,
+		"localhost": true,
+		"internal":  true,
+		"lan":       true,
+		"home":      true,
+		"corp":      true,
+		"intranet":  true,
+		"private":   true,
+		"test":      true,
+		"example":   true,
+		"invalid":   true,
+		"arpa":      true,
+		"lab":       true,
+		"ctf":       true,
+		"htb":       true,
+		"thm":       true,
+	}
+	reverseDNSPrefixLabels = map[string]bool{
+		"com": true,
+		"org": true,
+		"net": true,
+		"io":  true,
+		"edu": true,
+		"gov": true,
+		"mil": true,
+	}
 )
+
+func hasWebDomainTLD(host string) bool {
+	lastDot := strings.LastIndexByte(host, '.')
+	if lastDot < 0 || lastDot == len(host)-1 {
+		return false
+	}
+	tld := host[lastDot+1:]
+	if privateLabTLDs[tld] {
+		return true
+	}
+	if _, icann := publicsuffix.PublicSuffix(host); icann {
+		return true
+	}
+	// Private PSL entries (e.g. github.io, herokuapp.com) report icann=false
+	// for the full host even though their top-level label is an ICANN TLD.
+	_, tldICANN := publicsuffix.PublicSuffix("a." + tld)
+	return tldICANN
+}
+
+func looksLikeReverseDNSPackage(host string) bool {
+	parts := strings.Split(host, ".")
+	if len(parts) < 3 {
+		return false
+	}
+	if !reverseDNSPrefixLabels[parts[0]] {
+		return false
+	}
+	// A real subdomain like com.example.com ends in a generic web TLD.
+	if reverseDNSPrefixLabels[parts[len(parts)-1]] {
+		return false
+	}
+	return true
+}
+
+func isExcludedDomainCandidate(text string, hostStart, hostEnd int, host, portStr string, appScopes map[string]bool, androidTask bool) bool {
+	if appScopes[host] {
+		return true
+	}
+	before := text[:hostStart]
+	after := text[hostEnd:]
+	if strings.HasSuffix(before, "://") || strings.HasSuffix(before, "/") || strings.HasSuffix(before, `\`) {
+		return true
+	}
+	if strings.HasPrefix(after, "/.") {
+		return true
+	}
+	beforeLower := strings.ToLower(before)
+	if strings.HasSuffix(beforeLower, "android:") || strings.HasSuffix(beforeLower, "package:") {
+		return true
+	}
+	if portStr == "" {
+		if !hasWebDomainTLD(host) {
+			return true
+		}
+		if looksLikeReverseDNSPackage(host) && (androidTask || androidPkgContextRe.MatchString(before)) {
+			return true
+		}
+	}
+	return false
+}
 
 // trimURLTail drops sentence punctuation that free text puts after a URL
 // ("Assess http://host:3000."). A closing bracket is dropped only when it has no
@@ -2219,6 +2320,13 @@ func trimURLTail(s string) string {
 // parseTarget extracts a target (scheme, host, port) from free text, supporting
 // full URLs, IP[:port] and domain[:port]. ok=false when nothing parseable.
 func parseTarget(text string) (scheme, host string, port int, ok bool) {
+	return parseTargetForTask(text, nil, false)
+}
+
+// parseTargetForTask extracts a web/network target from free text while
+// skipping declared Android app scopes and Android package identifiers so they
+// are never seeded as bogus web service/domain assets.
+func parseTargetForTask(text string, appScopes map[string]bool, androidTask bool) (scheme, host string, port int, ok bool) {
 	text = strings.TrimSpace(text)
 	if m := reURL.FindString(text); m != "" {
 		m = trimURLTail(m)
@@ -2234,12 +2342,20 @@ func parseTarget(text string) (scheme, host string, port int, ok bool) {
 		port = portOr(m[2], 80)
 		return schemeForPort(port), host, port, true
 	}
-	if m := reDomain.FindStringSubmatch(text); m != nil {
-		host = strings.ToLower(m[1])
-		if m[2] == "" {
+	for _, idx := range reDomain.FindAllStringSubmatchIndex(text, -1) {
+		hostStart, hostEnd := idx[2], idx[3]
+		host = strings.ToLower(text[hostStart:hostEnd])
+		portStr := ""
+		if idx[4] >= 0 && idx[5] >= 0 {
+			portStr = text[idx[4]:idx[5]]
+		}
+		if isExcludedDomainCandidate(text, hostStart, hostEnd, host, portStr, appScopes, androidTask) {
+			continue
+		}
+		if portStr == "" {
 			return "https", host, 443, true
 		}
-		port = portOr(m[2], 443)
+		port = portOr(portStr, 443)
 		return schemeForPort(port), host, port, true
 	}
 	return "", "", 0, false
@@ -2279,7 +2395,26 @@ func (s *Server) llmHost() string {
 }
 
 func (s *Server) seed(t *Task, text string) {
-	scheme, host, port, ok := parseTarget(text)
+	var appScopes map[string]bool
+	androidTask := t != nil && strings.EqualFold(t.CoverageProfile, "android_apk")
+	if t != nil && s != nil && s.m != nil {
+		if as := s.m.Assets(); as != nil {
+			if taskID, err := strconv.ParseInt(t.ID, 10, 64); err == nil && taskID > 0 {
+				if rows, err := as.ListTaskScope(taskID); err == nil {
+					for _, row := range rows {
+						if row.Kind == "app" && strings.TrimSpace(row.Value) != "" {
+							if appScopes == nil {
+								appScopes = map[string]bool{}
+							}
+							appScopes[strings.ToLower(strings.TrimSpace(row.Value))] = true
+							androidTask = true
+						}
+					}
+				}
+			}
+		}
+	}
+	scheme, host, port, ok := parseTargetForTask(text, appScopes, androidTask)
 	if !ok {
 		log.Printf("[seed] task %s: could not parse a target host/IP from %q; no site created (configure scope manually)", t.ID, text)
 		return
@@ -5218,7 +5353,7 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "cannot extend a terminal task")
 		return
 	}
-	if t.TimeoutSeconds <= 0 {
+	if t.lifecycleSnapshot().TimeoutSeconds <= 0 {
 		writeErr(w, 409, "task has no timeout configured (timeout_seconds=0); cannot extend an unbounded task")
 		return
 	}
@@ -5229,13 +5364,32 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.engine.decInflight(id)
 	}
-	newTimeout, dlUnix, err := s.m.ExtendTaskTimeout(id, req.Seconds)
+	var (
+		newTimeout int
+		dlUnix     int64
+		err        error
+	)
+	if s.engine != nil {
+		newTimeout, dlUnix, err = s.engine.extendTaskTimeout(s.ctx, t, req.Seconds)
+	} else {
+		newTimeout, dlUnix, err = s.m.ExtendTaskTimeout(id, req.Seconds)
+	}
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		switch {
+		case errors.Is(err, db.ErrTaskNotFound):
+			writeErr(w, 404, "task not found")
+		case errors.Is(err, db.ErrTaskTerminal):
+			writeErr(w, 409, "cannot extend a terminal task")
+		case errors.Is(err, db.ErrTaskTimeoutUnbounded):
+			writeErr(w, 409, "task has no timeout configured (timeout_seconds=0); cannot extend an unbounded task")
+		case errors.Is(err, errTaskSettling):
+			writeErr(w, 409, "task is settling; cannot extend the time limit")
+		default:
+			writeErr(w, 500, err.Error())
+		}
 		return
 	}
 	if s.engine != nil {
-		s.engine.ExtendTaskDeadline(s.ctx, t, dlUnix)
 		s.engine.emitActivity(t, db.Activity{
 			Worker:  "system",
 			Kind:    "text",
@@ -5256,5 +5410,63 @@ func (s *Server) extendTaskHandler(w http.ResponseWriter, r *http.Request) {
 		"timeout_seconds":   newTimeout,
 		"deadline_at":       dlUnix,
 		"remaining_seconds": remS,
+	})
+}
+
+// clearTaskTimeoutHandler removes a task's time limit and absolute deadline so
+// a running task continues without a task-level timeout. The call is idempotent
+// while the task is non-terminal.
+func (s *Server) clearTaskTimeoutHandler(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	t, ok := s.m.Task(id)
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	if isTerminalStatus(s.resolvedTaskStatus(t)) {
+		writeErr(w, 409, "cannot remove the time limit of a terminal task")
+		return
+	}
+	if s.engine != nil {
+		if !s.engine.beginTaskOperation(id) {
+			writeErr(w, 409, "task is being deleted")
+			return
+		}
+		defer s.engine.decInflight(id)
+	}
+	var (
+		changed bool
+		err     error
+	)
+	if s.engine != nil {
+		changed, err = s.engine.clearTaskTimeout(t)
+	} else {
+		changed, err = s.m.ClearTaskTimeout(id)
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrTaskNotFound):
+			writeErr(w, 404, "task not found")
+		case errors.Is(err, db.ErrTaskTerminal):
+			writeErr(w, 409, "cannot remove the time limit of a terminal task")
+		case errors.Is(err, errTaskSettling):
+			writeErr(w, 409, "task is settling; cannot remove the time limit")
+		default:
+			writeErr(w, 500, err.Error())
+		}
+		return
+	}
+	if s.engine != nil && changed {
+		s.engine.emitActivity(t, db.Activity{
+			Worker:  "system",
+			Kind:    "text",
+			Summary: "Task time limit removed (task is now unlimited)",
+		})
+	}
+	writeJSON(w, 200, map[string]any{
+		"id":                id,
+		"timeout_seconds":   0,
+		"deadline_at":       0,
+		"remaining_seconds": 0,
 	})
 }

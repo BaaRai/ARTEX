@@ -244,11 +244,28 @@ func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
 // custom tools and enrich keep the plain URL, since egress paces them already.
 // The global proxy (capture off) is left as configured.
 func proxyEnv(proxyAddr, caCert string) []string {
+	return proxyEnvForTask(proxyAddr, caCert, 0)
+}
+
+// proxyEnvForTask builds the Bash-subprocess proxy environment like proxyEnv,
+// and when taskID > 0 with traffic capture enabled (caCert != "") marks the
+// recording proxy URL with per-task HMAC-authenticated attribution credentials
+// (keeping the pace marker user so local Bash traffic is both paced and tagged
+// with task_id in non-sandbox mode).
+func proxyEnvForTask(proxyAddr, caCert string, taskID int64) []string {
 	if proxyAddr == "" {
 		return nil
 	}
 	if caCert != "" {
-		proxyAddr = egress.MarkProxyURL(proxyAddr)
+		marked := ""
+		if taskID > 0 {
+			marked = RecordingProxyTaskURLFor(proxyAddr, strconv.FormatInt(taskID, 10), true)
+		}
+		if marked != "" && marked != proxyAddr {
+			proxyAddr = marked
+		} else {
+			proxyAddr = egress.MarkProxyURL(proxyAddr)
+		}
 	}
 	env := []string{
 		"HTTP_PROXY=" + proxyAddr, "HTTPS_PROXY=" + proxyAddr,
@@ -585,10 +602,13 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	// worker view. data is a fresh map dedicated to this worker, so deleting the key
 	// doesn't affect the planner.
 	delete(data, "coverage")
-	// Continuation candidates belong to planning; a worker receives the evidence
-	// directly referenced by its own intent below, independently of graph windows.
+	// Continuation candidates and planner-only stagnation/chain directives belong
+	// to planning; a worker receives the evidence directly referenced by its own
+	// intent below, independently of graph windows.
 	delete(data, "planning_continuations")
 	delete(data, "planning_continuations_error")
+	delete(data, "stagnation_warning")
+	delete(data, "unlocked_chains")
 	if digests, ok := data["cold_digests"].([]map[string]any); ok {
 		for _, digest := range digests {
 			if body, ok := digest["body"].(string); ok && len([]rune(body)) > 300 {
@@ -658,6 +678,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		tsx.SetGateConstantStrict(false)
 	}
 	tsx.SetFindingRecorder(w.findingRecorder)
+	// record_coverage checks the traffic ids its evidence cites against the capture.
+	if c, ok := w.findingRecorder.(TrafficCaptureChecker); ok {
+		tsx.SetTrafficProofChecker(c.TrafficExists)
+	}
+	if c, ok := w.findingRecorder.(TaskTrafficCaptureChecker); ok {
+		tsx.SetTaskTrafficChecker(c.TrafficExistsForTask)
+	}
 	tsx.SetTriageClient(w.triage)
 	tsx.SetTaskID(taskID)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
@@ -764,6 +791,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			}
 		}
 	}
+	if frontier := tsx.workerCoverageFrontierBlock(workerEnv); frontier != "" {
+		if strings.TrimSpace(overview) == "" {
+			overview = workerEnv.intro() + frontier
+		} else {
+			overview += frontier
+		}
+	}
 	dynamicTail += "\n\nStart executing the intent above: do only it, produce only facts, assets, findings, stop when done."
 	system, boundary := assembleWorkerSystem(staticPart, dynamicTail, def, cachePrefixEnabled())
 	// The task-level deadline (injected via ctx) clamps this run's wall-clock budget +
@@ -804,7 +838,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		WebSearchProxy:        w.webSearch.Proxy,
 		// Bash subcommands' HTTP goes through the recording proxy + trusts its CA by
 		// default (tools need no -x/-k).
-		BashEnv:    append(proxyEnv(w.proxyAddr, w.proxyCACert), taskEnv(taskID)),
+		BashEnv:    append(proxyEnvForTask(w.proxyAddr, w.proxyCACert, taskID), taskEnv(taskID)),
 		WorkingDir: runDir,
 		MaxTurns:   w.turnCap(ctx), // 0 = unlimited (configurable in agent management); clamped by the intent budget
 		// Wall-clock budget, judged at turn boundaries without interrupting mid-flight;

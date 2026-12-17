@@ -23,11 +23,14 @@ type Client struct {
 
 // NewClient constructs a runner client. Ambient HTTP_PROXY is explicitly disabled
 // (Proxy: nil) so panel->runner calls on runner-net are never proxied.
+// Keep-alives are off: every call gets a fresh connection, so no response
+// state can carry into a later exec call. Exec calls run for seconds to
+// minutes, so the extra dial on the local runner network is negligible
+// (issue 1191 saw worker output inside a later response status line).
 func NewClient(baseURL, token string) *Client {
 	tr := &http.Transport{
 		Proxy:                 nil,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       60 * time.Second,
+		DisableKeepAlives:     true,
 		ResponseHeaderTimeout: 0, // exec calls can run up to MaxTimeoutMS
 	}
 	return &Client{
@@ -167,6 +170,10 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
 	var out HealthResponse
 	err := c.doJSON(ctx, http.MethodGet, "/v1/health", nil, &out)
+	// Older runners may return a full health report on 409. Keep it out of user-facing errors.
+	if errors.Is(err, ErrDockerUnavailable) {
+		return out, ErrDockerUnavailable
+	}
 	return out, err
 }
 

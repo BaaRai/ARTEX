@@ -8,7 +8,12 @@ import (
 	"time"
 )
 
-const adbControlTimeout = 15 * time.Second
+const (
+	adbControlTimeout = 15 * time.Second
+	// ADBWaitForDeviceTimeout bounds how long wait-for-device may wait for adbd
+	// to come back online (for example after adb root or adb unroot).
+	ADBWaitForDeviceTimeout = 90 * time.Second
+)
 
 // relayADBFiltered proxies one SOCKS5 stream already authorized to an exact
 // ADB endpoint. It enforces the ADB protocol allowlist for the task's pinned
@@ -80,6 +85,15 @@ func relayADBFiltered(client net.Conn, clientBuf *bufio.Reader, upstream net.Con
 			return n, false
 		}
 		m, ok, err := ADBRelaySmartStatusPayload(client, upstream)
+		if err != nil {
+			return n, false
+		}
+		return n + m, !ok
+	case ADBIsWaitForDeviceRequest(s, serial):
+		if err := ADBWriteRequest(upstream, req); err != nil {
+			return n, false
+		}
+		m, ok, err := ADBRelayWaitForDevice(client, upstream, ADBWaitForDeviceTimeout)
 		if err != nil {
 			return n, false
 		}
@@ -163,4 +177,49 @@ func ADBRelayTransportAck(client, upstream net.Conn, tport bool) (bool, error) {
 	}
 	_, err := client.Write(st[:])
 	return err == nil, err
+}
+
+func relayADBStatusFrame(client, upstream net.Conn) (int64, bool, error) {
+	var st [4]byte
+	if _, err := io.ReadFull(upstream, st[:]); err != nil {
+		return 0, false, err
+	}
+	switch string(st[:]) {
+	case "OKAY":
+		if _, err := client.Write(st[:]); err != nil {
+			return 0, false, err
+		}
+		return 4, true, nil
+	case "FAIL":
+		payload, err := ADBReadLengthPayload(upstream)
+		if err != nil {
+			return 0, false, err
+		}
+		if err := ADBWriteFailPayload(client, payload); err != nil {
+			return 0, false, err
+		}
+		return int64(len(payload) + 8), false, nil
+	default:
+		return 0, false, fmt.Errorf("unexpected ADB status %q", st[:])
+	}
+}
+
+// ADBRelayWaitForDevice relays the two-phase status response for a
+// wait-for-*-device host command: an initial OKAY (or FAIL) when the server
+// registers the wait, followed by a second OKAY (or FAIL) once the device
+// reaches the requested state. No client-to-upstream bytes are forwarded after
+// the initial request.
+func ADBRelayWaitForDevice(client, upstream net.Conn, waitTimeout time.Duration) (int64, bool, error) {
+	m1, ok, err := relayADBStatusFrame(client, upstream)
+	if err != nil || !ok {
+		return m1, ok, err
+	}
+	if waitTimeout <= 0 {
+		waitTimeout = ADBWaitForDeviceTimeout
+	}
+	deadline := time.Now().Add(waitTimeout)
+	_ = client.SetDeadline(deadline)
+	_ = upstream.SetDeadline(deadline)
+	m2, ok, err := relayADBStatusFrame(client, upstream)
+	return m1 + m2, ok, err
 }
