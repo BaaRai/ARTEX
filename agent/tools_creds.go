@@ -23,7 +23,7 @@ func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 	return writeTool(
 		"save_task_credential",
 		"Record (or update) a test account for this task's target. ALWAYS call this immediately after registering an account on the target, with the exact username and password you chose, so the account is not lost. Also use it to update a known account whose password changed. Set recovered=true when the secret was found on the target (a token, a seed, a password in a response) rather than chosen by you; that row is only for its own domain and must not be sent to an identity provider, a cloud API, or a package index. Same (domain, username) is overwritten in place, not duplicated.\n"+
-			"Returns: {id, domain, username, source}. A recovered secret also returns use_limit.",
+			"Returns: {saved, id, domain, username, source}. saved is false when an operator-declared account was left unchanged; that result includes reason and does not include the password. A recovered secret also returns use_limit.",
 		obj(map[string]any{
 			"domain":    str("domain or host the account belongs to (e.g. target.example.com)"),
 			"username":  str("login name / email used"),
@@ -62,23 +62,27 @@ func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 				Domain: a.Domain, Username: a.Username, Password: a.Password,
 				Source: source, Note: a.Note,
 			})
-			if errors.Is(err, db.ErrTaskCredentialKept) {
-				return jsonResult(map[string]any{
-					"saved": false, "id": c.ID, "domain": c.Domain, "username": c.Username, "source": c.Source,
-					"reason": "operator-declared account was left unchanged",
-				})
-			}
-			if err != nil {
-				return actool.Errorf("save_task_credential failed: " + err.Error()), nil
-			}
-			out := map[string]any{
-				"saved": true, "id": c.ID, "domain": c.Domain, "username": c.Username, "source": c.Source,
-			}
-			if c.Source == db.TaskCredentialSourceTarget {
-				out["use_limit"] = TargetCredentialUseLimit
-			}
-			return jsonResult(out)
+			return taskCredentialSaveResult(c, err)
 		})
+}
+
+func taskCredentialSaveResult(c db.TaskCredential, err error) (actool.Result, error) {
+	if errors.Is(err, db.ErrTaskCredentialKept) {
+		return jsonResult(map[string]any{
+			"saved": false, "id": c.ID, "domain": c.Domain, "username": c.Username, "source": c.Source,
+			"reason": "operator-declared account was left unchanged",
+		})
+	}
+	if err != nil {
+		return actool.Errorf("save_task_credential failed: " + err.Error()), nil
+	}
+	out := map[string]any{
+		"saved": true, "id": c.ID, "domain": c.Domain, "username": c.Username, "source": c.Source,
+	}
+	if c.Source == db.TaskCredentialSourceTarget {
+		out["use_limit"] = TargetCredentialUseLimit
+	}
+	return jsonResult(out)
 }
 
 func (t *ToolSet) listTaskCredentials() actool.CoreTool {
