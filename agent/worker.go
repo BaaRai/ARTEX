@@ -58,6 +58,14 @@ type WebSearchOpts struct {
 	DeepSeekBaseURL string
 	DeepSeekAPIKey  string
 	DeepSeekModel   string
+	// SearXNG* configure the "searxng" backend (self-hosted instance).
+	SearXNGBaseURL    string
+	SearXNGFormat     string
+	SearXNGCategories string
+	SearXNGLanguage   string
+	SearXNGTimeRange  string
+	SearXNGSafeSearch string
+	SearXNGEngines    string
 }
 
 func (o WebSearchOpts) applyTo(opts *agentcore.Options) {

@@ -5,6 +5,7 @@
 api.deepseek.com
 api.anthropic.com
 api.openai.com
+opencode.ai
 
 # --- Passive recon sources seen in past runs ---
 crt.sh
