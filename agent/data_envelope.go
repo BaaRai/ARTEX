@@ -277,6 +277,9 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 	if _, ok := derived["unlocked_chains"]; ok {
 		fields = append(fields, "unlocked_chains")
 	}
+	if _, ok := derived["mutation_leases"]; ok {
+		fields = append(fields, "mutation_leases")
+	}
 	if len(agentHints) > 0 {
 		derived["agent_hints"] = agentHints
 		fields = append(fields, "agent_hints")
