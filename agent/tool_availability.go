@@ -97,7 +97,7 @@ func localToolAvailability() string {
 
 func probeSandboxTools(ctx context.Context) (map[string]bool, error) {
 	argv := []string{"sh", "-c", toolAvailabilityProbeCommand()}
-	resp, err := ExecInSandbox(ctx, argv, "", toolAvailabilityProbeTimeoutMS, nil)
+	resp, err := execInSandbox(ctx, argv, "", toolAvailabilityProbeTimeoutMS, nil, false)
 	if err != nil {
 		return nil, err
 	}
