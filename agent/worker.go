@@ -947,6 +947,28 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// HTTP is recorded just like curl; loading the proxy CA lets MITM-re-signed
 		// HTTPS certs [verify normally] (rather than disabling verification). Direct
 		// when proxy is empty. Every redirect hop goes through the target gate.
+<<<<<<< HEAD
+=======
+		// Web search (optional). ddgs needs no key; brave-free needs BraveKey; tavily needs TavilyKey.
+		// WebSearchProxy is a dedicated egress proxy (http/https/socks5), unrelated to the traffic-recording MITM proxy; empty = direct.
+		EnableWebSearch:       w.webSearch.Enabled,
+		WebSearchBackend:      w.webSearch.Backend,
+		BraveSearchAPIKey:     w.webSearch.BraveKey,
+		TavilySearchAPIKey:    w.webSearch.TavilyKey,
+		KeenableSearchAPIKey:  w.webSearch.KeenableKey,
+		KeenableSearchTitle:   KeenableSearchTitle,
+		DeepSeekSearchBaseURL: w.webSearch.DeepSeekBaseURL,
+		DeepSeekSearchAPIKey:  w.webSearch.DeepSeekAPIKey,
+		DeepSeekSearchModel:   w.webSearch.DeepSeekModel,
+		WebSearchProxy:        w.webSearch.Proxy,
+		SearXNGBaseURL:        w.webSearch.SearXNGBaseURL,
+		SearXNGFormat:         w.webSearch.SearXNGFormat,
+		SearXNGCategories:     w.webSearch.SearXNGCategories,
+		SearXNGLanguage:       w.webSearch.SearXNGLanguage,
+		SearXNGTimeRange:      w.webSearch.SearXNGTimeRange,
+		SearXNGSafeSearch:     w.webSearch.SearXNGSafeSearch,
+		SearXNGEngines:        w.webSearch.SearXNGEngines,
+>>>>>>> dc94999d (chore: sync go.sum for norma v0.4.16)
 		// Bash subcommands' HTTP goes through the recording proxy + trusts its CA by
 		// default (tools need no -x/-k).
 		BashEnv:    append(proxyEnvForTask(w.proxyAddr, w.proxyCACert, taskID), taskEnv(taskID)),
