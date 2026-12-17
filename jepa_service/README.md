@@ -76,8 +76,10 @@ Options: `--resume PATH`, `--epochs N` (30), `--batch-size N` (256),
     changes (the target latent of the observation as the prediction), to
     read beside `val_latent_loss`. `val_latent_loss_changed` and
     `identity_latent_loss_changed` are the two losses over the
-    `validation_changed` transitions whose `noop` is false: on the others
-    "nothing changes" is right by construction.
+    `validation_changed` transitions whose `noop` label is false (where the
+    response status, skeleton or header fingerprint changed; on `noop` true
+    transitions the response looks unchanged under that predicate, so
+    "nothing changes" is a strong baseline).
   - `baseline_auroc_block` and `baseline_auroc_noop` are those of a logistic
     regression on the raw observation and action features, fitted on the
     training split, to read beside `auroc_block` and `auroc_noop`.

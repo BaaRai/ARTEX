@@ -287,3 +287,34 @@ def test_eval_only_measures_a_checkpoint_and_writes_nothing(tmp_path, make_trans
         with pytest.raises(SystemExit) as stop:
             train.main(args + bad)
         assert stop.value.code == 2
+
+
+def test_eval_only_emits_strict_json_when_checkpoint_has_nan(tmp_path, make_transitions, capsys):
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import save_file
+
+    data = tmp_path / "jepa"
+    write_archive(data, make_transitions())
+    out = tmp_path / "model.safetensors"
+    args = ["--data", str(data), "--seed", "3"]
+    assert train.main(args + ["--out", str(out), "--epochs", "2", "--batch-size", "64"]) == 0
+    capsys.readouterr()
+
+    # Corrupt one weight with NaN while keeping valid checkpoint metadata.
+    from safetensors import safe_open
+    with safe_open(str(out), framework="pt") as f:
+        meta = dict(f.metadata())
+        tensors = {k: f.get_tensor(k) for k in f.keys()}
+    first = next(iter(tensors))
+    tensors[first] = tensors[first].clone()
+    tensors[first].fill_(float("nan"))
+    nan_ck = tmp_path / "nan.safetensors"
+    save_file(tensors, str(nan_ck), metadata=meta)
+
+    assert train.main(args + ["--eval-only", str(nan_ck)]) == 0
+    raw_line = capsys.readouterr().out.strip().splitlines()[-1]
+    # Strict RFC 8259 JSON rejects bare NaN/Infinity tokens.
+    parsed = json.loads(raw_line, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+    assert parsed["val_latent_loss"] is None
+    assert parsed["model_id"]
+

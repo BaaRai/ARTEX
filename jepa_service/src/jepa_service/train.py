@@ -284,8 +284,10 @@ def identity_baseline(net, data, device):
 
     The second is latent_loss with the target latent of the observation as the
     prediction. Both are given over the whole split and over the transitions
-    that changed something (noop false): on the others "nothing changes" is
-    right by construction, so those are where a model has to beat it.
+    whose noop label is false (where response status, skeleton or header
+    fingerprint changed): on noop true transitions the response looks
+    unchanged under that predicate, so those non-noop transitions are where a
+    model has to beat the identity baseline.
     """
     import torch
 
@@ -500,7 +502,11 @@ def main(argv=None):
         payload = checkpoint_of(net, metrics)
         model_id = payload["model_id"]
     report = dict(metrics, **diagnostics(net, train_data, val_data, args.seed, device))
-    print(json.dumps(dict(report, model_id=model_id, device=device), sort_keys=True), flush=True)
+    line = {
+        k: (None if isinstance(v, float) and not math.isfinite(v) else v)
+        for k, v in dict(report, model_id=model_id, device=device).items()
+    }
+    print(json.dumps(line, sort_keys=True, allow_nan=False), flush=True)
     if args.eval_only:
         return 0
     if not metrics["min_dim_std"] >= COLLAPSE_STD and not args.allow_collapsed:
