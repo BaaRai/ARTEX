@@ -395,9 +395,15 @@ func dialUpstreamSOCKS5(ctx context.Context, c net.Conn, u *url.URL, host string
 			return nil, fmt.Errorf("socks5 auth: %w", err)
 		}
 		st := make([]byte, 2)
-		if _, err := io.ReadFull(br, st); err != nil || st[0] != 0x01 || st[1] != 0x00 {
+		if _, err := io.ReadFull(br, st); err != nil {
+			// The connection died mid-auth: a transport failure, not an
+			// explicit refusal by the upstream.
 			closeErr(c)
-			return nil, &UpstreamRefused{Summary: fmt.Sprintf("socks5 auth refused %v", st)}
+			return nil, fmt.Errorf("socks5 auth response: %w", err)
+		}
+		if st[0] != 0x01 || st[1] != 0x00 {
+			closeErr(c)
+			return nil, &UpstreamRefused{Summary: fmt.Sprintf("socks5 auth refused (ver=0x%02x status=0x%02x)", st[0], st[1])}
 		}
 	}
 	// CONNECT request: domain form for names, IP form for literals.

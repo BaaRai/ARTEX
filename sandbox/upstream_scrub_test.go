@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -57,6 +58,47 @@ func TestBriefUpstreamNeverEndsMidRune(t *testing.T) {
 	}
 	if len(got) > upstreamDetailBytes {
 		t.Fatalf("summary %d bytes exceeds the bound", len(got))
+	}
+}
+
+// A server that dies mid-auth is a transport failure, not an explicit
+// refusal: UpstreamRefused answers the worker with the 502/0x05 upstream
+// shape and audits "upstream_refused", which would misattribute a dead
+// connection to the upstream's policy.
+func TestUpstreamSocks5AuthTransportErrorNotRefusal(t *testing.T) {
+	ln, addr := mustListener(t)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		h := make([]byte, 3)
+		if _, err := io.ReadFull(br, h); err != nil {
+			return
+		}
+		_, _ = c.Write([]byte{0x05, 0x02})
+		a := make([]byte, 2)
+		if _, err := io.ReadFull(br, a); err != nil {
+			return
+		}
+		_, _ = io.ReadFull(br, make([]byte, int(a[1]))) // username
+		pb := make([]byte, 1)
+		if _, err := io.ReadFull(br, pb); err != nil {
+			return
+		}
+		_, _ = io.ReadFull(br, make([]byte, int(pb[0]))) // password
+		// Die without answering the auth status.
+	}()
+	p := newPolicyWithUpstream(t, "socks5://u:***@"+addr, nil)
+	_, _, err := p.DialPinned(context.Background(), "api.example", 443, "https")
+	if err == nil {
+		t.Fatal("a dead auth exchange must fail the dial")
+	}
+	var ref *UpstreamRefused
+	if errors.As(err, &ref) {
+		t.Fatalf("a transport failure must not be classified as an upstream refusal: %v", err)
 	}
 }
 
