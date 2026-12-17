@@ -4688,6 +4688,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := s.m.SetGlobalProxy(*req.GlobalProxy); err != nil {
+			if errors.Is(err, errGlobalProxyValidation) {
+				// The value itself is the problem: a client error with
+				// a credential-free explanation (the messages name
+				// shapes and byte counts, never the value).
+				writeErr(w, 400, err.Error())
+				return
+			}
 			log.Printf("[settings] global proxy not saved or applied: %v", err)
 			writeErr(w, 500, "the global proxy could not be saved or applied")
 			return

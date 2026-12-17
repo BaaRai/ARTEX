@@ -1103,6 +1103,12 @@ func (m *Manager) GlobalProxy() string {
 	return m.globalProxy
 }
 
+// errGlobalProxyValidation marks a SetGlobalProxy refusal caused by the
+// value itself (shape or size): a client error the handler maps to 400
+// with a credential-free explanation. Persistence and apply failures stay
+// server errors on the 500 path.
+var errGlobalProxyValidation = errors.New("invalid global_proxy")
+
 // SetGlobalProxy validates, persists and applies a global egress proxy set by
 // hand (http/https/socks5, optional user:pass; empty = direct). Persisting it
 // deactivates the proxy pool in the same transaction: a value typed in is
@@ -1114,7 +1120,7 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	// Same byte cap the exec wire and the per-task proxy enforce: a value
 	// accepted here must never become an unusable poison pill downstream.
 	if len(raw) > sandbox.MaxUpstreamURLBytes {
-		return fmt.Errorf("global_proxy exceeds %d bytes", sandbox.MaxUpstreamURLBytes)
+		return fmt.Errorf("%w: it exceeds %d bytes", errGlobalProxyValidation, sandbox.MaxUpstreamURLBytes)
 	}
 	if raw != "" {
 		// Canonical form at entry: the chart's admission policy pins the
@@ -1125,10 +1131,10 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 		// form too, not just the typed one.
 		norm, err := pgdb.NormalizeProxyAddress(raw)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errGlobalProxyValidation, err)
 		}
 		if len(norm) > sandbox.MaxUpstreamURLBytes {
-			return fmt.Errorf("global_proxy exceeds %d bytes", sandbox.MaxUpstreamURLBytes)
+			return fmt.Errorf("%w: it exceeds %d bytes after normalization", errGlobalProxyValidation, sandbox.MaxUpstreamURLBytes)
 		}
 		raw = norm
 	}
