@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Diapositiva interactiva · Pandora FMS</title>
+<style>
+  /* Plantilla de diapositiva interactiva con estética Pandora FMS.
+     - 1920x1080. Se sirve desde la raíz de la skill para que ../assets/pandora-logo.svg cargue.
+     - Los controles son reales: casillas, interruptores y pestañas que se pulsan con el ratón.
+     - No es una portada ni una diapositiva de cierre: es una vista de contenido. */
+  :root {
+    --pandora-navy: #0b2a4a;
+    --pandora-blue: #1f6fb2;
+    --pandora-green: #00a65a;
+    --pandora-green-soft: #e5f7ee;
+    --pandora-bg: #f4f6f9;
+    --pandora-panel: #ffffff;
+    --pandora-text: #10263d;
+    --pandora-muted: #5b7085;
+    --pandora-border: #d8e2ec;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; width: 1920px; height: 1080px; overflow: hidden; }
+  body {
+    font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif;
+    background: var(--pandora-bg);
+    color: var(--pandora-text);
+    display: flex;
+    flex-direction: column;
+  }
+  /* Barra superior estilo consola */
+  .topbar {
+    height: 64px;
+    background: #ffffff;
+    border-bottom: 1px solid var(--pandora-border);
+    display: flex;
+    align-items: center;
+    padding: 0 26px;
+    gap: 22px;
+    flex: 0 0 auto;
+  }
+  .topbar img { height: 38px; width: auto; }
+  .topbar .brand-sub { font-size: 14px; color: var(--pandora-muted); line-height: 1.15; }
+  .topbar .search {
+    margin-left: 40px;
+    flex: 0 0 720px;
+    height: 38px;
+    border-radius: 19px;
+    background: #f1f5fa;
+    border: 1px solid #e0e8f0;
+    display: flex;
+    align-items: center;
+    padding: 0 18px;
+    color: #8aa0b5;
+    font-size: 16px;
+  }
+  .topbar .spacer { flex: 1; }
+  .topbar .icon-dot {
+    width: 28px; height: 28px; border-radius: 50%;
+    background: #eef4fa; display: inline-flex; align-items: center; justify-content: center;
+    color: var(--pandora-navy); font-size: 14px; font-weight: 700;
+  }
+  .topbar .user { font-size: 16px; color: var(--pandora-navy); font-weight: 700; }
+  /* Cuerpo: menú lateral + contenido */
+  .layout { flex: 1; display: flex; min-height: 0; }
+  .sidebar {
+    width: 248px;
+    background: #ffffff;
+    border-right: 1px solid var(--pandora-border);
+    padding: 18px 0;
+    flex: 0 0 auto;
+  }
+  .menu-section { font-size: 13px; letter-spacing: 1.4px; text-transform: uppercase; color: #8aa0b5; padding: 12px 22px 8px; font-weight: 700; }
+  .menu-item {
+    display: flex; align-items: center; gap: 12px;
+    padding: 11px 22px;
+    font-size: 18px;
+    color: #2c4358;
+    border-left: 4px solid transparent;
+  }
+  .menu-item .ico { width: 18px; height: 18px; border-radius: 4px; background: #c9d6e2; flex: 0 0 auto; }
+  .menu-item.active { background: var(--pandora-navy); color: #ffffff; border-left-color: var(--pandora-green); }
+  .menu-item.active .ico { background: var(--pandora-green); }
+  .menu-item.sub { padding-left: 50px; font-size: 16px; color: #3d556b; }
+  .menu-item.sub.active { background: var(--pandora-navy); color: #fff; }
+  .content { flex: 1; padding: 26px 40px 36px; overflow: hidden; }
+  .breadcrumb { font-size: 15px; color: var(--pandora-muted); margin-bottom: 4px; }
+  .breadcrumb b { color: var(--pandora-blue); font-weight: 600; }
+  .page-title { font-size: 30px; font-weight: 700; color: var(--pandora-navy); margin-bottom: 22px; }
+  .grid { display: flex; gap: 26px; height: calc(100% - 96px); }
+  .panel {
+    background: var(--pandora-panel);
+    border: 1px solid var(--pandora-border);
+    border-radius: 12px;
+    box-shadow: 0 4px 14px rgba(16, 38, 61, .06);
+    padding: 22px 26px;
+  }
+  .panel h2 { margin: 0 0 6px; font-size: 20px; color: var(--pandora-navy); }
+  .panel .hint { margin: 0 0 18px; font-size: 15px; color: var(--pandora-muted); }
+  .tree { font-size: 22px; line-height: 1.55; }
+  .tree-row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 4px 8px; border-radius: 6px; cursor: pointer;
+    border: 1px solid transparent;
+  }
+  .tree-row:hover { background: #f2f7fc; }
+  .tree-row.checked { background: var(--pandora-green-soft); border-color: #b9e6cf; }
+  .tree-row input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--pandora-blue); cursor: pointer; }
+  .indent-1 { margin-left: 38px; }
+  .indent-2 { margin-left: 76px; }
+  .indent-3 { margin-left: 114px; }
+  .zone { font-weight: 700; color: var(--pandora-navy); }
+  .size { color: var(--pandora-blue); font-weight: 600; }
+  .badge-red { background: #fdeaea; color: #b42318; font-weight: 700; padding: 2px 8px; border-radius: 6px; font-size: 15px; }
+  .badge-green { background: var(--pandora-green-soft); color: #007a45; font-weight: 700; padding: 2px 8px; border-radius: 6px; font-size: 15px; }
+  .card-stack { display: flex; flex-direction: column; gap: 18px; flex: 1; }
+  .card { border-radius: 12px; border: 1px solid var(--pandora-border); background: #fff; padding: 20px 22px; }
+  .card .tag { display: inline-block; font-size: 13px; letter-spacing: 1px; text-transform: uppercase; font-weight: 700; padding: 5px 10px; border-radius: 999px; margin-bottom: 8px; }
+  .card.blue .tag { color: #1f6fb2; background: #e8f2fb; }
+  .card.green .tag { color: #007a45; background: var(--pandora-green-soft); }
+  .card.orange .tag { color: #a95b00; background: #fff1de; }
+  .card h3 { margin: 0 0 8px; font-size: 24px; color: var(--pandora-navy); }
+  .card p { margin: 0; font-size: 18px; line-height: 1.4; color: #40566d; }
+  .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 13px 0; border-bottom: 1px solid #e7eef5; font-size: 19px; }
+  .switch-row:last-child { border-bottom: 0; }
+  .switch { position: relative; width: 54px; height: 28px; flex: 0 0 auto; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span { position: absolute; inset: 0; background: #c8d4e0; border-radius: 999px; transition: .18s; cursor: pointer; }
+  .switch span::before { content: ""; position: absolute; width: 22px; height: 22px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .18s; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+  .switch input:checked + span { background: var(--pandora-green); }
+  .switch input:checked + span::before { transform: translateX(26px); }
+  .counter { margin-top: 14px; font-size: 16px; color: var(--pandora-muted); }
+  .counter b { color: var(--pandora-navy); }
+  .note {
+    margin-top: 16px; background: var(--pandora-navy); color: #dfeaf5; border-radius: 10px;
+    padding: 12px 18px; font-size: 18px; line-height: 1.35;
+  }
+  .note strong { color: #7fe0b0; }
+</style>
+</head>
+<body>
+
+  <div class="topbar">
+    <img src="../assets/pandora-logo.svg" alt="Pandora FMS">
+    <div class="brand-sub">the Flexible<br>Monitoring System</div>
+    <div class="search">Enter keywords to search</div>
+    <div class="spacer"></div>
+    <span class="icon-dot">?</span>
+    <span class="icon-dot">⚙</span>
+    <span class="user">user [ admin ]</span>
+  </div>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="menu-section">Monitoring</div>
+      <div class="menu-item"><span class="ico"></span> Operation</div>
+      <div class="menu-item"><span class="ico"></span> Management</div>
+      <div class="menu-section">Discovery</div>
+      <div class="menu-item sub">Start</div>
+      <div class="menu-item sub active">Cloud</div>
+      <div class="menu-item sub">Task list</div>
+      <div class="menu-item sub">Manage disco packages</div>
+      <div class="menu-section">Resources</div>
+      <div class="menu-item sub">Configuration</div>
+      <div class="menu-item sub">Credential store</div>
+    </aside>
+
+    <main class="content">
+      <div class="breadcrumb"><b>Discovery</b> / Cloud / Azure Microsoft Compute</div>
+      <div class="page-title">Qué se monitoriza</div>
+
+      <div class="grid">
+        <section class="panel" style="flex: 1.25;">
+          <h2>Árbol de la suscripción</h2>
+          <p class="hint">Marca o desmarca niveles para ver el alcance del descubrimiento.</p>
+          <div class="tree">
+            <label class="tree-row indent-0"><input type="checkbox" data-label="Suscripción"> <span class="zone">Suscripción</span></label>
+            <label class="tree-row indent-1"><input type="checkbox" data-label="West Europe"> <span class="zone">West Europe</span></label>
+            <label class="tree-row indent-2"><input type="checkbox" data-label="Standard_D2s_v5"> <span class="size">Standard_D2s_v5</span></label>
+            <label class="tree-row indent-3"><input type="checkbox" data-label="RG-WEB/VM-WEB01"> RG-WEB/VM-WEB01</label>
+            <label class="tree-row indent-3"><input type="checkbox" data-label="RG-WEB/VM-WEB02"> RG-WEB/VM-WEB02</label>
+            <label class="tree-row indent-2"><input type="checkbox" data-label="Standard_E4s_v5"> <span class="size">Standard_E4s_v5</span></label>
+            <label class="tree-row indent-3"><input type="checkbox" data-label="RG-DB/VM-SQL01"> RG-DB/VM-SQL01</label>
+            <label class="tree-row indent-1"><input type="checkbox" data-label="East US"> <span class="zone">East US</span></label>
+            <label class="tree-row indent-2"><input type="checkbox" data-label="Standard_B2s"> <span class="size">Standard_B2s</span></label>
+            <label class="tree-row indent-3"><input type="checkbox" data-label="RG-APP/VM-APP01"> RG-APP/VM-APP01</label>
+            <label class="tree-row indent-3"><input type="checkbox" data-label="RG-APP/VM-APP02"> RG-APP/VM-APP02 <span class="badge-red">deallocated</span></label>
+          </div>
+          <div class="counter">Elementos seleccionados: <b id="selected-count">0</b></div>
+        </section>
+
+        <div class="card-stack" style="flex: .95;">
+          <div class="panel" style="padding: 20px 22px;">
+            <h2 style="margin-bottom: 4px;">Opciones de métricas</h2>
+            <p class="hint" style="margin-bottom: 8px;">Activa o desactiva las familias de rendimiento.</p>
+            <div class="switch-row"><span>CPU performance summary</span><label class="switch"><input type="checkbox" checked><span></span></label></div>
+            <div class="switch-row"><span>IOPs performance summary</span><label class="switch"><input type="checkbox" checked><span></span></label></div>
+            <div class="switch-row"><span>Disk performance summary</span><label class="switch"><input type="checkbox" checked><span></span></label></div>
+            <div class="switch-row"><span>Network performance summary</span><label class="switch"><input type="checkbox" checked><span></span></label></div>
+          </div>
+
+          <div class="card green">
+            <div class="tag">Zona</div>
+            <h3>Toda la región</h3>
+            <p>Al marcar una zona entran todas sus máquinas, también las que se creen después.</p>
+          </div>
+          <div class="card blue">
+            <div class="tag">Tamaño e instancia</div>
+            <h3>Alcance fino</h3>
+            <p>Puedes limitar el descubrimiento a un tamaño de VM o a una instancia concreta.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="note"><strong>Diapositiva interactiva:</strong> datos de ejemplo para explicar el escenario sin una vista real de Azure.</div>
+    </main>
+  </div>
+
+<script>
+  // Interactividad: resaltar filas marcadas y actualizar el contador.
+  const rows = [...document.querySelectorAll('.tree-row')];
+  const counter = document.getElementById('selected-count');
+  function update() {
+    let count = 0;
+    rows.forEach(row => {
+      const cb = row.querySelector('input[type=checkbox]');
+      row.classList.toggle('checked', cb.checked);
+      if (cb.checked) count++;
+    });
+    counter.textContent = count;
+  }
+  rows.forEach(row => {
+    const cb = row.querySelector('input[type=checkbox]');
+    cb.addEventListener('change', update);
+  });
+  update();
+</script>
+</body>
+</html>
