@@ -26,6 +26,10 @@ type mcpClient interface {
 const mcpConnectTimeout = 60 * time.Second
 
 // connectMCP dials one MCP server per its transport. Callers must Close the client.
+// Remote HTTP/SSE MCP is dialled by the panel, outside the task egress proxy
+// (documented trust boundary: docs/MCP-CONTAINERS.md "Remote HTTP/SSE MCP and
+// task egress"); the mcphttp SSRF dial guard still applies. Task-scoped stdio
+// MCP goes through the runner and does inherit the task egress proxy.
 func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpClient, error) {
 	if sandboxBlocksStdioMCP(m) {
 		return connectTaskMCP(ctx, m)
