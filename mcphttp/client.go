@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Autumn-27/norma/llm"
@@ -29,6 +30,8 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
+// protocolVersion is the newest MCP revision this client speaks; older
+// revisions are offered as fallbacks during initialize.
 const protocolVersion = "2025-11-25"
 const legacySSEProtocolVersion = "2024-11-05"
 
@@ -89,6 +92,12 @@ type Client struct {
 	pending      map[int]chan *rpcResponse
 	streamErr    chan error
 	protocol     string
+	// instructions is the optional guidance returned by initialize; exposed
+	// through Instructions.
+	instructions string
+	// toolsDirty records a notifications/tools/list_changed from the server so
+	// a later Tools() call knows the cached list is stale.
+	toolsDirty atomic.Bool
 }
 
 func normalizeHeaders(headers map[string]string) (map[string]string, error) {
@@ -362,10 +371,23 @@ func (c *Client) readLegacySSE(r *bufio.Reader) {
 		if !strings.HasPrefix(line, "data:") {
 			continue
 		}
-		var response rpcResponse
-		if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &response); err != nil || response.ID == 0 {
+		var frame struct {
+			rpcResponse
+			Method string `json:"method"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &frame); err != nil {
 			continue
 		}
+		// Server-initiated traffic (ping, list_changed) has a method, not a
+		// response to one of our pending calls.
+		if frame.Method != "" {
+			c.handleServerMessage(frame.ID, frame.Method, true)
+			continue
+		}
+		if frame.ID == 0 {
+			continue
+		}
+		response := frame.rpcResponse
 		c.pendingMu.Lock()
 		ch := c.pending[response.ID]
 		delete(c.pending, response.ID)
@@ -377,7 +399,7 @@ func (c *Client) readLegacySSE(r *bufio.Reader) {
 }
 
 func (c *Client) initialize(ctx context.Context) error {
-	versions := []string{protocolVersion, "2025-06-18"}
+	versions := []string{protocolVersion, "2025-06-18", "2025-03-26"}
 	if c.legacySSE {
 		versions = []string{legacySSEProtocolVersion}
 	}
@@ -398,10 +420,14 @@ func (c *Client) initialize(ctx context.Context) error {
 		}
 		var negotiated struct {
 			ProtocolVersion string `json:"protocolVersion"`
+			Instructions    string `json:"instructions"`
 		}
 		c.mu.Lock()
-		if json.Unmarshal(result, &negotiated) == nil && negotiated.ProtocolVersion != "" {
-			c.protocol = negotiated.ProtocolVersion
+		if json.Unmarshal(result, &negotiated) == nil {
+			if negotiated.ProtocolVersion != "" {
+				c.protocol = negotiated.ProtocolVersion
+			}
+			c.instructions = negotiated.Instructions
 		}
 		c.initialized = true
 		c.mu.Unlock()
@@ -409,6 +435,19 @@ func (c *Client) initialize(ctx context.Context) error {
 	}
 	return fmt.Errorf("mcp: no supported protocol version")
 }
+
+// Instructions returns the guidance the server sent in initialize (may be
+// empty). It is advisory context for the model, not a tool.
+func (c *Client) Instructions() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.instructions
+}
+
+// ToolsChanged reports whether the server announced a tools/list change since
+// the last Tools() call. The assembly connects once per run, so a changed list
+// is picked up on the next run.
+func (c *Client) ToolsChanged() bool { return c.toolsDirty.Load() }
 
 // isUnsupportedVersion reports whether err is a server rejecting the offered
 // protocol version: the spec's "Unsupported protocol version" (JSON-RPC -32602,
@@ -425,6 +464,7 @@ func isUnsupportedVersion(err error) bool {
 // a remote server is untrusted and could otherwise loop the client forever.
 func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
 	const maxPages = 100
+	c.toolsDirty.Store(false) // this listing is the answer to any pending list_changed
 	var out []actool.CoreTool
 	seen := map[string]bool{}
 	cursor := ""
@@ -471,6 +511,50 @@ type remoteTool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
+// mcpContentBlock is one content block of a tools/call result. MCP allows more
+// than text: images, audio and embedded resources carry base64 payloads.
+type mcpContentBlock struct {
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+	Data     string `json:"data"`
+	MimeType string `json:"mimeType"`
+	Resource *struct {
+		URI      string `json:"uri"`
+		MimeType string `json:"mimeType"`
+		Text     string `json:"text"`
+		Blob     string `json:"blob"`
+	} `json:"resource"`
+}
+
+// renderMCPContent flattens content blocks into the text an agent reads.
+// Non-text payloads are not injected into the model context (they are binary
+// data): each becomes an explicit placeholder with its type and size, so a
+// result is never silently dropped.
+func renderMCPContent(blocks []mcpContentBlock) string {
+	var b strings.Builder
+	for _, blk := range blocks {
+		switch blk.Type {
+		case "text":
+			b.WriteString(blk.Text)
+		case "image", "audio":
+			fmt.Fprintf(&b, "\n[%s content (%s) omitted: %d base64 chars]\n", blk.Type, blk.MimeType, len(blk.Data))
+		case "resource":
+			if blk.Resource != nil {
+				if blk.Resource.Text != "" {
+					fmt.Fprintf(&b, "\n[resource %s]\n%s\n", blk.Resource.URI, blk.Resource.Text)
+				} else {
+					fmt.Fprintf(&b, "\n[resource %s (%s) omitted: %d base64 chars]\n", blk.Resource.URI, blk.Resource.MimeType, len(blk.Resource.Blob))
+				}
+			}
+		default:
+			if blk.Type != "" {
+				fmt.Fprintf(&b, "\n[%s content omitted]\n", blk.Type)
+			}
+		}
+	}
+	return b.String()
+}
+
 func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 	schema := rt.InputSchema
 	if schema == nil {
@@ -494,23 +578,16 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
 			var res struct {
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-				IsError bool `json:"isError"`
+				Content []mcpContentBlock `json:"content"`
+				IsError bool              `json:"isError"`
 			}
 			if err := json.Unmarshal(raw, &res); err != nil {
 				return actool.Errorf("Error: bad MCP response: " + err.Error()), nil
 			}
-			var b strings.Builder
-			for _, blk := range res.Content {
-				b.WriteString(blk.Text)
-				if b.Len() > mcpMaxRPCBytes {
-					break
-				}
+			text := renderMCPContent(res.Content)
+			if len(text) > mcpMaxRPCBytes {
+				text = text[:mcpMaxRPCBytes]
 			}
-			text := b.String()
 			// Consistent with built-in/custom tools: oversized output goes through Capture —
 			// truncated at the session's MaxOutputChars (default 30000), and when
 			// ToolOutputDir is configured the full output spills to disk leaving only the
@@ -530,23 +607,17 @@ func (c *Client) Call(ctx context.Context, tool string, args any) (string, error
 		return "", err
 	}
 	var res struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
+		Content []mcpContentBlock `json:"content"`
+		IsError bool              `json:"isError"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return "", fmt.Errorf("bad MCP response: %w", err)
 	}
-	var text strings.Builder
-	for _, blk := range res.Content {
-		text.WriteString(blk.Text)
-	}
+	text := renderMCPContent(res.Content)
 	if res.IsError {
-		return text.String(), fmt.Errorf("mcp tool %q error: %s", tool, text.String())
+		return text, fmt.Errorf("mcp tool %q error: %s", tool, text)
 	}
-	return text.String(), nil
+	return text, nil
 }
 
 // Close terminates the MCP session best-effort (DELETE with the session id, per the
@@ -590,6 +661,15 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 	c.nextID++
 	id := c.nextID
 	c.mu.Unlock()
+	// Tell the server when a request is abandoned: without it a cancelled
+	// tools/call keeps running remotely. Best effort, bounded, never blocks the
+	// caller's return.
+	stopCancel := context.AfterFunc(ctx, func() {
+		nctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = c.notify(nctx, "notifications/cancelled", map[string]any{"requestId": id, "reason": "client cancelled the request"})
+	})
+	defer stopCancel()
 	resp, err := c.roundTrip(ctx, rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}, true)
 	if err != nil {
 		return nil, err
@@ -659,9 +739,52 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 		return nil, nil // notification — no JSON-RPC body to parse
 	}
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		return parseSSE(resp.Body, body.ID)
+		return parseSSEWithHandler(resp.Body, body.ID, func(id int, method string) {
+			c.handleServerMessage(id, method, false)
+		})
 	}
 	return decodeRPC(resp.Body)
+}
+
+// handleServerMessage answers server-initiated traffic seen in a response
+// stream: a ping request gets an empty result; tools/list_changed invalidates
+// the cached tool list (picked up by the next Tools call); everything else is
+// ignored. legacy selects the SSE message endpoint for replies.
+func (c *Client) handleServerMessage(id int, method string, legacy bool) {
+	switch method {
+	case "ping":
+		if id != 0 {
+			c.replyToServer(id, legacy)
+		}
+	case "notifications/tools/list_changed":
+		c.toolsDirty.Store(true)
+	}
+}
+
+// replyToServer posts the empty JSON-RPC result for a server request (ping).
+// It never takes the legacy call lock: the reader may be answering a ping while
+// a call is waiting for the server's response.
+func (c *Client) replyToServer(id int, legacy bool) {
+	payload, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
+	if err != nil {
+		return
+	}
+	target := c.url
+	if legacy {
+		target = c.messageURL
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	applyHeaders(req, c.headers)
+	if resp, err := c.http.Do(req); err == nil {
+		resp.Body.Close()
+	}
 }
 
 // decodeRPC reads one JSON-RPC response, refusing a body larger than
@@ -770,6 +893,13 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 // parseSSE reads an SSE stream and returns the first data frame that is a JSON-RPC
 // response matching wantID (server-to-client requests/notifications are skipped).
 func parseSSE(r io.Reader, wantID int) (*rpcResponse, error) {
+	return parseSSEWithHandler(r, wantID, nil)
+}
+
+// parseSSEWithHandler is parseSSE with a hook for server-initiated frames
+// (requests such as ping, notifications such as tools/list_changed), which are
+// handled and skipped rather than mistaken for the wanted response.
+func parseSSEWithHandler(r io.Reader, wantID int, onServer func(id int, method string)) (*rpcResponse, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	var dataBuf strings.Builder
@@ -779,14 +909,23 @@ func parseSSE(r io.Reader, wantID int) (*rpcResponse, error) {
 		}
 		payload := dataBuf.String()
 		dataBuf.Reset()
-		var out rpcResponse
-		if err := json.Unmarshal([]byte(payload), &out); err != nil {
+		var frame struct {
+			rpcResponse
+			Method string `json:"method"`
+		}
+		if err := json.Unmarshal([]byte(payload), &frame); err != nil {
 			return nil, false
 		}
-		if out.ID != wantID {
+		if frame.Method != "" {
+			if onServer != nil {
+				onServer(frame.ID, frame.Method)
+			}
 			return nil, false
 		}
-		return &out, true
+		if frame.ID != wantID {
+			return nil, false
+		}
+		return &frame.rpcResponse, true
 	}
 	for sc.Scan() {
 		line := sc.Text()

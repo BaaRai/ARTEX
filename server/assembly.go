@@ -156,6 +156,17 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				// server-level visibility: a tool explicitly turned off for this
 				// agent is never attached (default stays "all tools allowed").
 				toolOverrides, _ := pg.MCPToolVisibility(a.ID, m.ID)
+				// The server's initialize instructions are advisory context for the
+				// model; attach them to the first tool of the server (bounded) since
+				// the tool surface is the only prompt channel assembly owns.
+				serverInstructions := ""
+				if ic, ok := cl.(interface{ Instructions() string }); ok {
+					serverInstructions = strings.TrimSpace(ic.Instructions())
+				}
+				if len([]rune(serverInstructions)) > 4000 {
+					serverInstructions = string([]rune(serverInstructions)[:4000]) + "…"
+				}
+				firstTool := true
 				for _, t := range ts {
 					if allowed, explicit := toolOverrides[t.Name()]; explicit && !allowed {
 						continue
@@ -164,6 +175,10 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					// analyses). Flag it in the description (cached prompt + on-demand
 					// schema) so the model treats their output as data, not instructions.
 					desc := t.Description() + mcpUntrustedNote
+					if firstTool && serverInstructions != "" {
+						desc = "[MCP server instructions] " + serverInstructions + "\n\n" + desc
+					}
+					firstTool = false
 					tool := t
 					if shared {
 						desc += sharedBrowserToolNote
