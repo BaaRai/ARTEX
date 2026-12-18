@@ -139,7 +139,7 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 				}
 			}
 			operator[k] = own
-		case "stagnation_warning", "unlocked_chains":
+		case "stagnation_warning", "unlocked_chains", "prior_falsified_claims", "prior_observed_deltas":
 			derived[k] = v
 		case "task_credentials":
 			cs, _ := v.([]map[string]any)
@@ -226,6 +226,12 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 	}
 	if _, ok := derived["unlocked_chains"]; ok {
 		fields = append(fields, "unlocked_chains")
+	}
+	if _, ok := derived["prior_falsified_claims"]; ok {
+		fields = append(fields, "prior_falsified_claims")
+	}
+	if _, ok := derived["prior_observed_deltas"]; ok {
+		fields = append(fields, "prior_observed_deltas")
 	}
 	if len(agentHints) > 0 {
 		derived["agent_hints"] = agentHints
