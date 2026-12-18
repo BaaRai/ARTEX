@@ -26,6 +26,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Autumn-27/artex/landlock"
 )
 
 // DockerConfig configures the DockerBackend for artex-runner.
@@ -1817,17 +1819,33 @@ func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) s
 // fail before any mutation: when the policy cannot be enforced the wrapper
 // refuses without running mkdir, so no setup write is committed ahead of a
 // command that then never runs.
-func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID string, req ExecRequest, landlockMode string) error {
+//
+// The setup stderr is returned on success, never discarded: in the default
+// enforce mode a worker that cannot install Landlock warns and runs the
+// mkdir unconfined, and that warning is the only record that the setup
+// write was unconfined. The caller surfaces it even when the command then
+// never starts (for example Docker rejects its exec create), so no wrapper
+// of the command's own ever gets to warn.
+//
+// Once the setup start has been sent, a lost acknowledgement, a broken
+// stream, or an inspect that cannot prove the process stopped (Running
+// still true, or either field missing: Docker reports ExitCode 0 for a
+// running exec) leaves completion ambiguous. Like the command path, that
+// invokes cleanup on the captured worker instead of returning and letting
+// a retry or a replacement worker observe writes from a launch reported as
+// failed. Failures before the start is sent, and a setup proven stopped
+// with a nonzero exit, leave the worker alone.
+func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID string, req ExecRequest, landlockMode string, cleanup func(context.Context) error) (string, error) {
 	workdir := req.Workdir
 	if workdir == "" {
-		return nil
+		return "", nil
 	}
 	clean := path.Clean(workdir)
 	if clean == "/workspace" {
-		return nil
+		return "", nil
 	}
 	if !strings.HasPrefix(clean, "/workspace/") {
-		return fmt.Errorf("workdir %q is outside /workspace", workdir)
+		return "", fmt.Errorf("workdir %q is outside /workspace", workdir)
 	}
 	workdir = clean
 	mctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -1844,62 +1862,100 @@ func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID string, 
 			PathGrants: req.PathGrants,
 		}, landlockMode),
 	})
+	// A create failure starts nothing, so the worker is left alone.
 	if err != nil {
-		return fmt.Errorf("create workdir exec for %s: %w", workdir, err)
+		return "", fmt.Errorf("create workdir exec for %s: %w", workdir, err)
 	}
 	defer createResp.Body.Close()
 	if createResp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(createResp.Body, 4096))
-		return fmt.Errorf("create workdir exec for %s: HTTP %d: %s", workdir, createResp.StatusCode, string(raw))
+		return "", fmt.Errorf("create workdir exec for %s: HTTP %d: %s", workdir, createResp.StatusCode, string(raw))
 	}
 	var created struct {
 		ID string `json:"Id"`
 	}
 	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
-		return fmt.Errorf("create workdir exec for %s: %w", workdir, err)
+		return "", fmt.Errorf("create workdir exec for %s: %w", workdir, err)
+	}
+	// ambiguous reports a failure after the start was sent, where the setup
+	// process cannot be proven stopped: clean up the captured worker, as
+	// the command path does, and keep any setup stderr already read.
+	ambiguous := func(setupStderr string, err error) (string, error) {
+		if detail := strings.TrimSpace(setupStderr); detail != "" {
+			err = errors.Join(err, fmt.Errorf("workdir setup stderr: %s", detail))
+		}
+		return setupStderr, errors.Join(err, cleanup(ctx))
 	}
 	startResp, err := b.dockerDo(mctx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
 		"Detach": false,
 		"Tty":    false,
 	})
 	if err != nil {
-		return fmt.Errorf("start workdir exec for %s: %w", workdir, err)
+		return ambiguous("", fmt.Errorf("start workdir exec for %s: %w", workdir, err))
+	}
+	if startResp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(startResp.Body, 4096))
+		startResp.Body.Close()
+		return ambiguous("", fmt.Errorf("start workdir exec for %s: HTTP %d: %s", workdir, startResp.StatusCode, strings.TrimSpace(string(raw))))
 	}
 	// Keep the setup stderr: when the wrapper refuses (required mode with no
 	// enforceable policy, an invalid grant) or the policy denies the mkdir,
 	// that line is the reason the exec fails closed, and a bare exit code
-	// would hide it.
-	_, setupStderr, _, _ := demuxDockerStream(startResp.Body, 4096)
+	// would hide it. On a zero exit it can still carry the enforce-mode
+	// degradation warning for an unconfined mkdir, which the caller
+	// surfaces instead of discarding.
+	_, setupStderr, _, streamErr := demuxDockerStream(startResp.Body, 4096)
 	startResp.Body.Close()
-	if startResp.StatusCode >= 300 {
-		return fmt.Errorf("start workdir exec for %s: HTTP %d", workdir, startResp.StatusCode)
+	if streamErr != nil {
+		return ambiguous(setupStderr, fmt.Errorf("read workdir exec stream for %s: %w", workdir, streamErr))
 	}
 	inspectResp, err := b.dockerDo(mctx, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
 	if err != nil {
-		return fmt.Errorf("inspect workdir exec for %s: %w", workdir, err)
+		return ambiguous(setupStderr, fmt.Errorf("inspect workdir exec for %s: %w", workdir, err))
 	}
 	defer inspectResp.Body.Close()
 	if inspectResp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(inspectResp.Body, 4096))
-		return fmt.Errorf("inspect workdir exec for %s: HTTP %d: %s", workdir, inspectResp.StatusCode, strings.TrimSpace(string(raw)))
+		return ambiguous(setupStderr, fmt.Errorf("inspect workdir exec for %s: HTTP %d: %s", workdir, inspectResp.StatusCode, strings.TrimSpace(string(raw))))
 	}
 	var ins struct {
-		ExitCode *int `json:"ExitCode"`
+		ExitCode *int  `json:"ExitCode"`
+		Running  *bool `json:"Running"`
 	}
 	if err := json.NewDecoder(inspectResp.Body).Decode(&ins); err != nil {
-		return fmt.Errorf("inspect workdir exec for %s: %w", workdir, err)
+		return ambiguous(setupStderr, fmt.Errorf("inspect workdir exec for %s: %w", workdir, err))
 	}
-	if ins.ExitCode == nil || *ins.ExitCode != 0 {
-		code := -1
-		if ins.ExitCode != nil {
-			code = *ins.ExitCode
-		}
+	if ins.Running == nil || *ins.Running || ins.ExitCode == nil {
+		return ambiguous(setupStderr, fmt.Errorf("cannot prove workdir exec for %s completed (running=%v, exit code present=%v)", workdir, ins.Running != nil && *ins.Running, ins.ExitCode != nil))
+	}
+	if *ins.ExitCode != 0 {
+		// Proven stopped: the worker is left alone.
 		if detail := strings.TrimSpace(setupStderr); detail != "" {
-			return fmt.Errorf("mkdir -p -- %s exited %d: %s", workdir, code, detail)
+			return setupStderr, fmt.Errorf("mkdir -p -- %s exited %d: %s", workdir, *ins.ExitCode, detail)
 		}
-		return fmt.Errorf("mkdir -p -- %s exited %d", workdir, code)
+		return setupStderr, fmt.Errorf("mkdir -p -- %s exited %d", workdir, *ins.ExitCode)
 	}
-	return nil
+	return setupStderr, nil
+}
+
+// prependSetupStderr puts the workdir setup stderr ahead of the command's
+// own stderr, so a degradation warning from an unconfined mkdir stays
+// visible in the result. It is not duplicated when the command wrapper
+// emitted the same warning. The second result reports whether the
+// per-stream cap cut the command's stderr to make room.
+func prependSetupStderr(stderr, setupStderr string) (string, bool) {
+	setup := strings.TrimSpace(setupStderr)
+	if setup == "" || strings.Contains(stderr, setup) {
+		return stderr, false
+	}
+	if strings.Contains(stderr, landlock.DegradedNotice) && strings.Contains(setup, landlock.DegradedNotice) {
+		return stderr, false
+	}
+	combined := setup + "\n" + stderr
+	if len(combined) > MaxOutputBytes {
+		return combined[:MaxOutputBytes], true
+	}
+	return combined, false
 }
 
 // execContainer runs one command in a container. landlockMode is the filesystem
@@ -1908,8 +1964,19 @@ func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID string, 
 // contain a wrapper that predates the flag, and are outside the worker policy.
 func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error, landlockMode string) (ExecResponse, error) {
 	start := time.Now()
-	if err := b.ensureExecWorkdir(ctx, workerID, req, landlockMode); err != nil {
+	setupStderr, err := b.ensureExecWorkdir(ctx, workerID, req, landlockMode, cleanup)
+	if err != nil {
 		return ExecResponse{}, err
+	}
+	// The setup write already happened. If the command then never starts,
+	// no command wrapper emits the degradation warning the setup wrapper
+	// may have printed, so every failure from here carries the setup
+	// stderr instead of discarding it.
+	withSetupStderr := func(err error) error {
+		if detail := strings.TrimSpace(setupStderr); err != nil && detail != "" {
+			return errors.Join(err, fmt.Errorf("workdir setup stderr: %s", detail))
+		}
+		return err
 	}
 	wrappedArgv := wrappedExecArgv(req, landlockMode)
 
@@ -1929,12 +1996,12 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		"Cmd":          wrappedArgv,
 	})
 	if err != nil {
-		return ExecResponse{}, err
+		return ExecResponse{}, withSetupStderr(err)
 	}
 	if createResp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(createResp.Body, 4096))
 		drainClose(createResp)
-		return ExecResponse{}, fmt.Errorf("create exec: HTTP %d: %s", createResp.StatusCode, string(raw))
+		return ExecResponse{}, withSetupStderr(fmt.Errorf("create exec: HTTP %d: %s", createResp.StatusCode, string(raw)))
 	}
 	var created struct {
 		ID string `json:"Id"`
@@ -1942,7 +2009,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	decodeErr := json.NewDecoder(createResp.Body).Decode(&created)
 	drainClose(createResp)
 	if decodeErr != nil {
-		return ExecResponse{}, decodeErr
+		return ExecResponse{}, withSetupStderr(decodeErr)
 	}
 
 	// Give the HTTP start stream a small buffer over timeout_ms (5s SIGKILL grace + 5s slack).
@@ -1953,9 +2020,12 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		// which may outlive the deadline after an unrelated transport failure.
 		timedOut := errors.Is(execCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		if cleanupErr := cleanup(ctx); cleanupErr != nil || !timedOut || ctx.Err() != nil {
-			return ExecResponse{}, errors.Join(err, cleanupErr)
+			return ExecResponse{}, errors.Join(withSetupStderr(err), cleanupErr)
 		}
 		// Successful removal proves the command cannot continue running.
+		var setupTruncated bool
+		res.Stderr, setupTruncated = prependSetupStderr(res.Stderr, setupStderr)
+		res.Truncated = res.Truncated || setupTruncated
 		res.ExitCode = 124
 		res.TimedOut = true
 		res.DurationMS = time.Since(start).Milliseconds()
@@ -1969,7 +2039,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	}
 	if startResp.StatusCode != http.StatusOK && startResp.StatusCode != http.StatusSwitchingProtocols {
 		_ = startResp.Body.Close()
-		return ExecResponse{}, errors.Join(fmt.Errorf("start exec: HTTP %d", startResp.StatusCode), cleanup(ctx))
+		return ExecResponse{}, errors.Join(withSetupStderr(fmt.Errorf("start exec: HTTP %d", startResp.StatusCode)), cleanup(ctx))
 	}
 
 	stdout, stderr, truncated, streamErr := demuxDockerStream(startResp.Body, MaxOutputBytes)
@@ -1982,7 +2052,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	defer cancelInspect()
 	inspectResp, err := b.dockerDo(ic, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
 	if err != nil {
-		return ExecResponse{}, errors.Join(err, cleanup(ctx))
+		return ExecResponse{}, errors.Join(withSetupStderr(err), cleanup(ctx))
 	}
 	var ins struct {
 		ExitCode *int  `json:"ExitCode"`
@@ -1992,7 +2062,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	drainClose(inspectResp)
 	completed := ins.ExitCode != nil && ins.Running != nil && !*ins.Running
 	if decodeErr != nil || inspectResp.StatusCode != http.StatusOK || !completed {
-		return ExecResponse{}, errors.Join(fmt.Errorf("cannot prove exec completed (HTTP %d): %v", inspectResp.StatusCode, decodeErr), cleanup(ctx))
+		return ExecResponse{}, errors.Join(withSetupStderr(fmt.Errorf("cannot prove exec completed (HTTP %d): %v", inspectResp.StatusCode, decodeErr)), cleanup(ctx))
 	}
 
 	exitCode := *ins.ExitCode
@@ -2008,14 +2078,15 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		// Inspection and cleanup outlive the caller. Preserve cancellation
 		// even if Docker reports exit 0 or cleanup fails independently.
 		if err := errors.Join(ctx.Err(), cleanupErr); err != nil {
-			return ExecResponse{}, err
+			return ExecResponse{}, withSetupStderr(err)
 		}
 	}
+	stderr, setupTruncated := prependSetupStderr(stderr, setupStderr)
 	return ApplyLandlockHint(ExecResponse{
 		ExitCode:   exitCode,
 		Stdout:     stdout,
 		Stderr:     stderr,
-		Truncated:  truncated,
+		Truncated:  truncated || setupTruncated,
 		TimedOut:   timedOut,
 		DurationMS: time.Since(start).Milliseconds(),
 	}, landlockMode), nil
