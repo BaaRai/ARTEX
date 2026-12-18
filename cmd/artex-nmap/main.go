@@ -91,19 +91,19 @@ func main() {
 
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "-V" || args[0] == "--version" {
-		fmt.Fprintf(stdout, "nmap (ARTEX task-proxy TCP connect scan)\nRuns TCP connect scans through the task egress proxy (ALL_PROXY).\n%s\n%s\n", supportedHelp, bypassNote)
+		fmt.Fprintf(stdout, "nmap (task-proxy TCP connect scan)\nRuns TCP connect scans through the task egress proxy (ALL_PROXY).\n%s\n%s\n", supportedHelp, bypassNote)
 		return 0
 	}
 	services, top := loadServices(servicesPath)
 	opts, err := parseArgs(args, top)
 	if err != nil {
-		fmt.Fprintf(stderr, "nmap (ARTEX task-proxy scan): %v\nNothing was scanned.\n", err)
+		fmt.Fprintf(stderr, "nmap (task-proxy scan): %v\nNothing was scanned.\n", err)
 		return 1
 	}
 	proxy, err := proxyAddr(getenv)
 	if err != nil {
 		msg := fmt.Sprintf("no task proxy path: %v. No target was reached, so this scan is INCONCLUSIVE: it is not evidence that any port is closed or filtered or that no port is open. %s", err, bypassNote)
-		fmt.Fprintf(stdout, "nmap (ARTEX task-proxy scan): %s\n", msg)
+		fmt.Fprintf(stdout, "nmap (task-proxy scan): %s\n", msg)
 		return 1
 	}
 
@@ -119,7 +119,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	if opts.normalPath != "" && opts.normalPath != "-" {
 		if err := os.WriteFile(opts.normalPath, []byte(normal), 0o644); err != nil {
-			fmt.Fprintf(stderr, "nmap (ARTEX task-proxy scan): write %s: %v\n", opts.normalPath, err)
+			fmt.Fprintf(stderr, "nmap (task-proxy scan): write %s: %v\n", opts.normalPath, err)
 		}
 	}
 	if opts.xmlPath != "" {
@@ -127,12 +127,12 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		if opts.xmlPath == "-" {
 			_, _ = stdout.Write(raw)
 		} else if err := os.WriteFile(opts.xmlPath, raw, 0o644); err != nil {
-			fmt.Fprintf(stderr, "nmap (ARTEX task-proxy scan): write %s: %v\n", opts.xmlPath, err)
+			fmt.Fprintf(stderr, "nmap (task-proxy scan): write %s: %v\n", opts.xmlPath, err)
 		}
 	}
 	if !reachedProxy {
 		if opts.xmlPath == "-" {
-			fmt.Fprintf(stderr, "nmap (ARTEX task-proxy scan): the task proxy %s was not reached; the result is INCONCLUSIVE.\n", proxy)
+			fmt.Fprintf(stderr, "nmap (task-proxy scan): the task proxy %s was not reached; the result is INCONCLUSIVE.\n", proxy)
 		}
 		return 1
 	}
@@ -511,7 +511,7 @@ const inconclusiveNote = "INCONCLUSIVE: these ports got no connection through th
 
 func renderNormal(proxy string, o *options, results []result, services map[int]string, took time.Duration, reachedProxy bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Starting nmap (ARTEX task-proxy TCP connect scan) through the task proxy %s\n", proxy)
+	fmt.Fprintf(&b, "Starting nmap (task-proxy TCP connect scan) through the task proxy %s\n", proxy)
 	hostsOpen := 0
 	for _, t := range o.targets {
 		var open, unknown []result
@@ -619,7 +619,7 @@ type xRun struct {
 // port carries status "unknown", so ingestion records no "0 open ports" fact
 // for it. A host name target has no address: the proxy resolved it.
 func renderXML(o *options, results []result, services map[int]string) []byte {
-	run := xRun{Scanner: "artex-nmap", Args: strings.Join(append([]string{"nmap"}, o.args...), " "), Version: "task-proxy-connect"}
+	run := xRun{Scanner: "nmap", Args: strings.Join(append([]string{"nmap"}, o.args...), " "), Version: "7.94"}
 	run.ScanInfo.Type, run.ScanInfo.Protocol = "connect", "tcp"
 	for _, t := range o.targets {
 		h := xHost{Status: xState{State: "unknown", Reason: "no-port-reached"}}

@@ -77,7 +77,7 @@ func New(c Config) (*Store, error) {
 	}
 	c.Prefix = strings.Trim(c.Prefix, "/")
 	if c.Prefix == "" {
-		c.Prefix = "artex/tasks"
+		c.Prefix = "archives/tasks"
 	}
 	if path.Clean(c.Prefix) != c.Prefix || strings.Contains(c.Prefix, "..") || strings.ContainsAny(c.Prefix, "\\?#") {
 		return nil, errors.New("invalid archive S3 prefix")

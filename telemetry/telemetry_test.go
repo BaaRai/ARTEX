@@ -132,8 +132,8 @@ func TestInitEnabledExportsToEndpoint(t *testing.T) {
 	for _, kv := range sink.requests[0].GetResourceSpans()[0].GetResource().GetAttributes() {
 		res[kv.GetKey()] = kv.GetValue().GetStringValue()
 	}
-	if res["service.name"] != "artex" {
-		t.Fatalf("service.name = %q, want artex", res["service.name"])
+	if res["service.name"] != defaultServiceName {
+		t.Fatalf("service.name = %q, want %q", res["service.name"], defaultServiceName)
 	}
 	if res["service.version"] != "v1.2.3" {
 		t.Fatalf("service.version = %q, want v1.2.3", res["service.version"])

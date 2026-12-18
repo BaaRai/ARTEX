@@ -24,6 +24,8 @@ import (
 const (
 	// HARVersion is the HAR specification version produced and accepted.
 	HARVersion = "1.2"
+	// HARCreatorName is the neutral HAR creator name (Chrome's HAR name).
+	HARCreatorName = "WebInspector"
 
 	// DefaultHARMaxImportEntries caps how many entries a single HAR import accepts.
 	DefaultHARMaxImportEntries = 2000
@@ -82,13 +84,14 @@ type HARTimings struct {
 }
 
 type HAREntry struct {
-	StartedDateTime string      `json:"startedDateTime"`
-	Time            float64     `json:"time"`
-	Request         HARRequest  `json:"request"`
-	Response        HARResponse `json:"response"`
-	Cache           HARCache    `json:"cache"`
-	Timings         HARTimings  `json:"timings"`
-	ArtexExchangeID string      `json:"_artexExchangeId,omitempty"`
+	StartedDateTime  string      `json:"startedDateTime"`
+	Time             float64     `json:"time"`
+	Request          HARRequest  `json:"request"`
+	Response         HARResponse `json:"response"`
+	Cache            HARCache    `json:"cache"`
+	Timings          HARTimings  `json:"timings"`
+	ExchangeID       string      `json:"_exchangeId,omitempty"`
+	LegacyExchangeID string      `json:"_artexExchangeId,omitempty"`
 }
 
 type HARRequest struct {
@@ -400,7 +403,11 @@ func parseHAREntry(entry HAREntry) (parsedHARExchange, error) {
 
 	canonicalURL := u.String()
 	id := harExchangeID(ts, method, canonicalURL, entry.Response.Status, reqBody, respBody)
-	if preserved := strings.TrimSpace(entry.ArtexExchangeID); validArtexExchangeID(preserved) {
+	preserved := strings.TrimSpace(entry.ExchangeID)
+	if preserved == "" {
+		preserved = strings.TrimSpace(entry.LegacyExchangeID)
+	}
+	if validArtexExchangeID(preserved) {
 		id = preserved
 	}
 	return parsedHARExchange{
@@ -803,7 +810,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 			Response:        harResp,
 			Cache:           HARCache{},
 			Timings:         HARTimings{Send: -1, Wait: -1, Receive: -1},
-			ArtexExchangeID: r.id,
+			ExchangeID:      r.id,
 		}
 
 		entryJSON, err := json.Marshal(entry)
@@ -830,7 +837,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	doc := HAR{
 		Log: &HARLog{
 			Version:         HARVersion,
-			Creator:         HARCreator{Name: "ARTEX", Version: creatorVer},
+			Creator:         HARCreator{Name: HARCreatorName, Version: creatorVer},
 			Entries:         entries,
 			Truncated:       meta.Truncated,
 			TruncatedReason: meta.TruncatedReason,

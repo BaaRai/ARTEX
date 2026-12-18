@@ -201,8 +201,10 @@ func samePath(a, b string) bool {
 // jwtIssuer and jwtAudience go into every new session token. Tokens issued
 // before they were added carry neither claim and are still accepted.
 const (
-	jwtIssuer   = "artex"
-	jwtAudience = "artex-api"
+	jwtIssuer         = "console"
+	jwtAudience       = "console-api"
+	legacyJWTIssuer   = "artex"
+	legacyJWTAudience = "artex-api"
 )
 
 // sessionClaims carries the password version the token was signed under.
@@ -246,10 +248,10 @@ func parseSessionJWT(tokenStr string, key []byte) (*sessionClaims, bool) {
 	if err != nil || !t.Valid {
 		return nil, false
 	}
-	if claims.Issuer != "" && claims.Issuer != jwtIssuer {
+	if claims.Issuer != "" && claims.Issuer != jwtIssuer && claims.Issuer != legacyJWTIssuer {
 		return nil, false
 	}
-	if len(claims.Audience) > 0 && !slices.Contains(claims.Audience, jwtAudience) {
+	if len(claims.Audience) > 0 && !slices.Contains(claims.Audience, jwtAudience) && !slices.Contains(claims.Audience, legacyJWTAudience) {
 		return nil, false
 	}
 	return claims, true

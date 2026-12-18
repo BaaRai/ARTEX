@@ -58,9 +58,9 @@ func WithSandbox(client SandboxClient, mode string) Option {
 func LogSandboxOffBanner() {
 	bar := strings.Repeat("!", 78)
 	log.Print("[sandbox] " + bar)
-	log.Print("[sandbox] !! WARNING: SANDBOX IS OFF (ARTEX_SANDBOX=off) — EXPLICIT DEGRADED MODE.")
+	log.Print("[sandbox] !! WARNING: SANDBOX IS OFF — EXPLICIT DEGRADED MODE.")
 	log.Print("[sandbox] !! Agent commands will execute locally on the panel container instead of")
-	log.Print("[sandbox] !! isolated per-task artex-worker containers. Do not use with untrusted targets.")
+	log.Print("[sandbox] !! isolated per-task worker containers. Do not use with untrusted targets.")
 	log.Print("[sandbox] " + bar)
 }
 

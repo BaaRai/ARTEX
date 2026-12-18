@@ -23,8 +23,12 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
-// instrumentationName is the tracer name every ARTEX span is created under.
-const instrumentationName = "github.com/Autumn-27/artex"
+// instrumentationName is the neutral tracer name every ARTEX span is created under.
+const instrumentationName = "web"
+
+// defaultServiceName is the neutral default service.name (OTEL_SERVICE_NAME
+// overrides it).
+const defaultServiceName = "assistant"
 
 // defaultAttributeValueLengthLimit caps attribute values unless the operator
 // sets a valid OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT, so a captured tool output or
@@ -60,7 +64,7 @@ func Init(ctx context.Context, serviceVersion string) (shutdown func(context.Con
 	// OTEL_RESOURCE_ATTRIBUTES override them.
 	res, err := resource.New(ctx,
 		resource.WithAttributes(
-			attribute.String("service.name", "artex"),
+			attribute.String("service.name", defaultServiceName),
 			attribute.String("service.version", serviceVersion),
 		),
 		resource.WithFromEnv(),

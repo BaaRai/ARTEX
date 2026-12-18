@@ -32,7 +32,7 @@ cd "$SCRIPT_DIR"
 
 CACHE="./.cache"
 OUT="./upstream"
-UA="ARTEX-fetch-wordlists/1.0"
+UA="${ARTEX_FETCH_USER_AGENT:-Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36}"
 
 # Pinned upstream sources (verified 2026-12-03). Every source of every tier is
 # checked against the sha256 in its tier table below, and a source without one
