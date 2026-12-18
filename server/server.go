@@ -2655,6 +2655,16 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// An approved scope entry may unblock intents that settled on an egress
+	// refusal: reopen them so the planner can retry under the new grant.
+	if !isTerminalStatus(t.lifecycleSnapshot().Status) && s.taskRuntimeAvailable(t, "planner", "worker") {
+		if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
+			log.Printf("[scope] task %s: reopen egress-blocked intents failed: %v", t.ID, reopenErr)
+		} else if n > 0 {
+			log.Printf("[scope] task %s: reopened %d egress-blocked intent(s) after scope approval", t.ID, n)
+			t.Notify()
+		}
+	}
 	writeJSON(w, 200, ts)
 }
 

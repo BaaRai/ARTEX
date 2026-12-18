@@ -1254,8 +1254,11 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		case met:
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
-			if err := e.m.SetTaskStatus(t.ID, "done"); err != nil {
+			// Guarded: a concurrent timeout must not be overwritten by a late goal judgment.
+			if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", ""); err != nil {
 				log.Printf("[planner] task %s failed to persist completion: %v", t.ID, err)
+			} else if !won {
+				log.Printf("[planner] task %s completion not persisted: the task already reached a terminal state", t.ID)
 			}
 			// Task judged complete → cancel the running workers at once: whatever their
 			// in-flight intents produce no longer matters. The next worker-loop pass claims
@@ -1869,8 +1872,12 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		log.Printf("[worker %s] intent %d ran out of time (exhausted), wrote back %s after settling", name, intent.ID, wrote)
 	}
 	var stateErr error
-	if state == "blocked" && isTaskLLMChainExhausted(err) {
-		stateErr = t.Store.SettleIntentClaimBlocked(intent.ID, token, db.IntentBlockedLLMQuota)
+	if state == "blocked" {
+		if isTaskLLMChainExhausted(err) {
+			stateErr = t.Store.SettleIntentClaimBlocked(intent.ID, token, db.IntentBlockedLLMQuota)
+		} else {
+			stateErr = t.Store.SettleIntentClaimBlocked(intent.ID, token, blockedReasonFromError(err))
+		}
 	} else {
 		stateErr = t.Store.SettleIntentClaim(intent.ID, token, state)
 	}

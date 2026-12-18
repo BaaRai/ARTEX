@@ -11,6 +11,10 @@ import (
 
 const IntentBlockedLLMQuota = "llm_quota_exhausted"
 
+// IntentBlockedEgressScope marks an intent blocked by a sandbox egress
+// refusal (deny-by-default scope). An operator scope approval reopens it.
+const IntentBlockedEgressScope = "egress_scope"
+
 // TaskLLMProfile is one ordered entry in a task's explicit failover chain.
 type TaskLLMProfile struct {
 	ProfileID   int64      `json:"profile_id"`
