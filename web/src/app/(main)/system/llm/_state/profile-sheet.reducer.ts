@@ -1,4 +1,4 @@
-import type { LLMModelLimits, LLMProfile, LLMRetryOverride } from "@/lib/types";
+import type { LLMModelInfo, LLMModelLimits, LLMProfile, LLMRetryOverride } from "@/lib/types";
 
 import { type ModelPreset, modelLimitsFor } from "./model-catalog";
 
@@ -13,8 +13,10 @@ export function profileAffinityModes(
 }
 
 // LLM profile formats. The default in the create form is "anthropic"; "ollama" is the
-// keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1).
-export type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway";
+// keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1);
+// "claude-oauth" runs on the profile's Claude subscription token (`claude
+// setup-token`, required), with no base URL.
+export type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway" | "claude-oauth";
 
 export type ProfileForm = {
   name: string;
@@ -67,6 +69,8 @@ export type ModelPicker = {
   open: boolean;
   /** Filter text for the loaded list; reset on open/close. */
   query: string;
+  info: Record<string, LLMModelInfo>;
+  error: string;
 };
 
 export type ProfileSheetState = {
@@ -81,19 +85,27 @@ export type ProfileSheetAction =
       type: "formFieldChanged";
       patch: Partial<Omit<ProfileForm, "customHeaders" | "clearCustomHeaders">>;
     }
+  | { type: "tokenChanged"; apiKey: string }
   /** Typing new headers cancels "clear saved headers". */
   | { type: "customHeadersChanged"; customHeaders: string }
   /** Ticking "clear saved headers" empties the typed headers. */
   | { type: "clearCustomHeadersChanged"; clear: boolean }
   | { type: "modelsLoadStarted" }
-  | { type: "modelsLoaded"; models: string[]; limits?: Record<string, LLMModelLimits>; silent?: boolean }
+  | {
+      type: "modelsLoaded";
+      models: string[];
+      info?: LLMModelInfo[];
+      limits?: Record<string, LLMModelLimits>;
+      silent?: boolean;
+    }
+  | { type: "modelsLoadFailed"; error: string }
   | { type: "catalogPicked"; preset: ModelPreset; isNew: boolean }
   | { type: "useSuggestedContext" }
   | { type: "modelsOpenChanged"; open: boolean }
   | { type: "modelQueryChanged"; query: string }
   | { type: "modelPicked"; model: string };
 
-const CLOSED_PICKER: ModelPicker = { items: [], open: false, query: "" };
+const CLOSED_PICKER: ModelPicker = { items: [], open: false, query: "", info: {}, error: "" };
 
 export function createProfileSheetState(form: ProfileForm, keyHint: string): ProfileSheetState {
   return { form, keyHint, models: CLOSED_PICKER };
@@ -126,9 +138,14 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
       const customHeaders = action.clear ? "" : state.form.customHeaders;
       return { ...state, form: { ...state.form, clearCustomHeaders: action.clear, customHeaders } };
     }
+    case "tokenChanged":
+      // Unlike formFieldChanged, a typed token keeps the loaded model list.
+      return { ...state, form: { ...state.form, apiKey: action.apiKey } };
     case "modelsLoadStarted":
       return { ...state, models: { ...CLOSED_PICKER, open: state.models.open } };
-    case "modelsLoaded":
+    case "modelsLoaded": {
+      const info: Record<string, LLMModelInfo> = {};
+      for (const m of action.info ?? []) if (m?.value) info[m.value] = m;
       return {
         ...state,
         form: { ...state.form, limits: modelLimitsFor(action.limits, state.form.model) },
@@ -137,8 +154,13 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
           ...(action.limits && { limits: action.limits }),
           query: state.models.query,
           open: !action.silent,
+          info,
+          error: "",
         },
       };
+    }
+    case "modelsLoadFailed":
+      return { ...state, models: { ...state.models, error: action.error } };
     case "modelsOpenChanged":
       return {
         ...state,

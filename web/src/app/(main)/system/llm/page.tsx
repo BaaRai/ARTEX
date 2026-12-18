@@ -92,6 +92,10 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
   ollama: t("Only selectable for the openai format. Ollama's field name is fixed as max_tokens."),
 };
 const OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1";
+// claude-oauth defaults, mirrored from agent/claude_bridge.go (applied server-side when left empty).
+const CLAUDE_OAUTH_DEFAULT_MODEL = "opus";
+const CLAUDE_OAUTH_DEFAULT_EFFORT = "high";
+const NO_TOKEN_HINT = t("No token saved: this profile cannot be called until a CLAUDE_CODE_OAUTH_TOKEN is saved.");
 const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: NONE, label: t("Not sent (default)") },
   { value: "low", label: "low" },
@@ -108,10 +112,17 @@ function cooldownText(secs: number) {
 }
 
 // The "healthy or not" badge a profile shows on its card. A profile without a Key cannot send any request at all — say that before the breaker;
-// the exception is Ollama, a keyless local server that IS callable without a key. The other states come from the pool's breaker
+// the exception is Ollama, a keyless local server that IS callable without a key (claude-oauth's key is its token). The other states come from the pool's breaker
 // records (with polling off no new records appear, so "healthy" = no known failure).
 type Health = { label: string; cls: string; hint?: string };
 function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
+  if (!p.api_key_hint && p.format === "claude-oauth") {
+    return {
+      label: t("No token configured"),
+      cls: "border-muted-foreground/40 text-muted-foreground",
+      hint: NO_TOKEN_HINT,
+    };
+  }
   if (!p.api_key_hint && p.format !== "ollama") {
     return {
       label: t("No Key configured"),
@@ -359,7 +370,8 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
       profile?.format === "openai" ||
       profile?.format === "openai-responses" ||
       profile?.format === "ollama" ||
-      profile?.format === "bedrock-gateway"
+      profile?.format === "bedrock-gateway" ||
+      profile?.format === "claude-oauth"
         ? profile.format
         : "anthropic",
     // UI-only preset, never stored: re-derived from the saved base URL when a profile reopens.
@@ -443,7 +455,7 @@ function ProfileSheet({
     clearCustomHeaders,
     retry,
   } = form;
-  const { items: models, open: modelsOpen, query: modelQuery } = state.models;
+  const { items: models, open: modelsOpen, query: modelQuery, info: modelInfo, error: modelsError } = state.models;
   const windowInfo = profileWindow(form);
   const { cw } = windowInfo;
   const needsBaseUrl = compatPreset || catalogNeedsBaseUrl(form);
@@ -504,15 +516,19 @@ function ProfileSheet({
     onSuccess: (r, { revision, silent }) => {
       if (revision !== activeRoute.current) return;
       if (r.ok && r.models && r.models.length > 0) {
-        dispatch({ type: "modelsLoaded", models: r.models, limits: r.limits, silent });
+        dispatch({ type: "modelsLoaded", models: r.models, info: r.model_info, limits: r.limits, silent });
         if (!silent) toast.success(t("Loaded {count} models", { count: r.models.length }));
-      } else if (!silent) {
-        toast.error(t("Failed to load models: {error}", { error: r.error ?? t("no models returned") }));
+      } else {
+        const error = t("Failed to load models: {error}", { error: r.error ?? t("no models returned") });
+        dispatch({ type: "modelsLoadFailed", error });
+        if (!silent) toast.error(error);
       }
     },
     onError: (e, { revision, silent }) => {
-      if (!silent && revision === activeRoute.current)
-        toast.error(t("Error loading models: {error}", { error: e.message }));
+      if (revision !== activeRoute.current) return;
+      const error = t("Error loading models: {error}", { error: e.message });
+      dispatch({ type: "modelsLoadFailed", error });
+      if (!silent) toast.error(error);
     },
   });
   const loadingModels = modelsRequest.isPending && modelsRequest.variables?.revision === route.id;
@@ -526,6 +542,12 @@ function ProfileSheet({
     if (!silent) dispatch({ type: "modelsLoadStarted" });
     modelsRequest.mutate({ revision: route.id, silent });
   }
+
+  // A claude-oauth form loads its model list with the saved token; a typed token or proxy waits for a refresh.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per route
+  React.useEffect(() => {
+    if (open && format === "claude-oauth" && !apiKey && proxy === (profile?.proxy ?? "")) loadModels(true);
+  }, [route]);
 
   const testRequest = useMutation({
     mutationFn: ({ requestExtraBody }: { requestExtraBody: string; revision: symbol }) =>
@@ -665,11 +687,15 @@ function ProfileSheet({
     });
   }
 
+  const currentModelInfo = modelInfo[model.trim()];
+  const tokenHint = profile?.format === "claude-oauth" ? keyHint : "";
   let keyPlaceholder = "sk-…";
   let keyLabel = "API Key";
   let basePlaceholder = format === "anthropic" ? "https://<host>" : "https://api.openai.com/v1";
   let baseLabel = needsBaseUrl ? t("Base URL (required)") : t("Base URL (optional)");
+  let modelPlaceholder = "claude-opus-4-8";
   if (format === "ollama") {
+    modelPlaceholder = "llama3.2";
     keyPlaceholder = t("optional — a local Ollama server runs keyless");
     keyLabel = t("API Key (optional for Ollama)");
     basePlaceholder = OLLAMA_DEFAULT_BASE_URL;
@@ -678,6 +704,9 @@ function ProfileSheet({
     baseLabel = "Gateway base URL (required)";
     basePlaceholder = "https://gateway.example.com/bedrock";
     if (keyHint) keyPlaceholder = t("Set ({hint}); leave empty to keep it", { hint: keyHint });
+  } else if (format === "claude-oauth") {
+    // The default when left empty; a CLI alias (opus, sonnet, haiku) or another full model ID works too.
+    modelPlaceholder = CLAUDE_OAUTH_DEFAULT_MODEL;
   } else if (keyHint) {
     keyPlaceholder = t("Set ({hint}); leave empty to keep it", { hint: keyHint });
   }
@@ -752,85 +781,99 @@ function ProfileSheet({
             </p>
           </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-session-header-mode">{t("Session routing header")}</Label>
-            <Select
-              value={sessionHeaderMode}
-              onValueChange={(v) =>
-                dispatch({ type: "formFieldChanged", patch: { sessionHeaderMode: v as typeof sessionHeaderMode } })
-              }
-            >
-              <SelectTrigger id="p-session-header-mode">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="auto">{t("Automatic")}</SelectItem>
-                <SelectItem value="custom">{t("Custom")}</SelectItem>
-                <SelectItem value="off">{t("Off")}</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-muted-foreground text-xs">
-              {t(
-                "Automatic uses verified defaults for the endpoint and API format. Unknown endpoints send no routing header.",
-              )}
-            </p>
-            {sessionHeaderMode === "custom" && (
-              <Input
-                id="p-session-header"
-                className="font-mono"
-                placeholder={t("e.g. x-session-id")}
-                value={sessionHeaderKey}
-                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { sessionHeaderKey: e.target.value } })}
-              />
-            )}
-          </div>
+          {/* claude-oauth sends no HTTP request of ours: session routing and the prompt
+              cache key cannot apply to it, so their controls are hidden. */}
+          {format !== "claude-oauth" && (
+            <>
+              <div className="grid gap-2">
+                <Label htmlFor="p-session-header-mode">{t("Session routing header")}</Label>
+                <Select
+                  value={sessionHeaderMode}
+                  onValueChange={(v) =>
+                    dispatch({ type: "formFieldChanged", patch: { sessionHeaderMode: v as typeof sessionHeaderMode } })
+                  }
+                >
+                  <SelectTrigger id="p-session-header-mode">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">{t("Automatic")}</SelectItem>
+                    <SelectItem value="custom">{t("Custom")}</SelectItem>
+                    <SelectItem value="off">{t("Off")}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-muted-foreground text-xs">
+                  {t(
+                    "Automatic uses verified defaults for the endpoint and API format. Unknown endpoints send no routing header.",
+                  )}
+                </p>
+                {sessionHeaderMode === "custom" && (
+                  <Input
+                    id="p-session-header"
+                    className="font-mono"
+                    placeholder={t("e.g. x-session-id")}
+                    value={sessionHeaderKey}
+                    onChange={(e) =>
+                      dispatch({ type: "formFieldChanged", patch: { sessionHeaderKey: e.target.value } })
+                    }
+                  />
+                )}
+              </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-session-recovery-mode">{t("Expired session recovery")}</Label>
-            <Select
-              value={sessionRecoveryMode}
-              onValueChange={(v) =>
-                dispatch({ type: "formFieldChanged", patch: { sessionRecoveryMode: v as typeof sessionRecoveryMode } })
-              }
-            >
-              <SelectTrigger id="p-session-recovery-mode">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="auto">{t("Automatic")}</SelectItem>
-                <SelectItem value="off">{t("Off")}</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-muted-foreground text-xs">
-              {t("Known expired bindings can recover once per call. Your conversation stays the same.")}
-            </p>
-          </div>
+              <div className="grid gap-2">
+                <Label htmlFor="p-session-recovery-mode">{t("Expired session recovery")}</Label>
+                <Select
+                  value={sessionRecoveryMode}
+                  onValueChange={(v) =>
+                    dispatch({
+                      type: "formFieldChanged",
+                      patch: { sessionRecoveryMode: v as typeof sessionRecoveryMode },
+                    })
+                  }
+                >
+                  <SelectTrigger id="p-session-recovery-mode">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">{t("Automatic")}</SelectItem>
+                    <SelectItem value="off">{t("Off")}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-muted-foreground text-xs">
+                  {t("Known expired bindings can recover once per call. Your conversation stays the same.")}
+                </p>
+              </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-prompt-cache-key-mode">{t("Prompt cache key")}</Label>
-            <Select
-              value={promptCacheKeyMode}
-              onValueChange={(v) =>
-                dispatch({ type: "formFieldChanged", patch: { promptCacheKeyMode: v as typeof promptCacheKeyMode } })
-              }
-            >
-              <SelectTrigger id="p-prompt-cache-key-mode">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="auto">{t("Automatic")}</SelectItem>
-                <SelectItem value="session" disabled={format === "anthropic" || format === "bedrock-gateway"}>
-                  {t("Use session key")}
-                </SelectItem>
-                <SelectItem value="off">{t("Off")}</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-muted-foreground text-xs">
-              {t(
-                "Automatic sends a stable key only for verified endpoints. Use session key for a compatible Chat or Responses gateway. Off disables this field, not the provider cache.",
-              )}
-            </p>
-          </div>
+              <div className="grid gap-2">
+                <Label htmlFor="p-prompt-cache-key-mode">{t("Prompt cache key")}</Label>
+                <Select
+                  value={promptCacheKeyMode}
+                  onValueChange={(v) =>
+                    dispatch({
+                      type: "formFieldChanged",
+                      patch: { promptCacheKeyMode: v as typeof promptCacheKeyMode },
+                    })
+                  }
+                >
+                  <SelectTrigger id="p-prompt-cache-key-mode">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">{t("Automatic")}</SelectItem>
+                    <SelectItem value="session" disabled={format === "anthropic" || format === "bedrock-gateway"}>
+                      {t("Use session key")}
+                    </SelectItem>
+                    <SelectItem value="off">{t("Off")}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-muted-foreground text-xs">
+                  {t(
+                    "Automatic sends a stable key only for verified endpoints. Use session key for a compatible Chat or Responses gateway. Off disables this field, not the provider cache.",
+                  )}
+                </p>
+              </div>
+            </>
+          )}
 
           <div className="grid gap-2">
             <Label htmlFor="p-user-agent">{t("Custom User-Agent (optional)")}</Label>
@@ -850,17 +893,19 @@ function ProfileSheet({
             </p>
           </div>
 
-          <CachePolicyPreview
-            enabled={open}
-            input={{
-              provider: format,
-              base_url: baseUrl,
-              session_header_key: sessionHeaderKey,
-              session_header_mode: sessionHeaderMode,
-              session_recovery_mode: sessionRecoveryMode,
-              prompt_cache_key_mode: promptCacheKeyMode,
-            }}
-          />
+          {format !== "claude-oauth" && (
+            <CachePolicyPreview
+              enabled={open}
+              input={{
+                provider: format,
+                base_url: baseUrl,
+                session_header_key: sessionHeaderKey,
+                session_header_mode: sessionHeaderMode,
+                session_recovery_mode: sessionRecoveryMode,
+                prompt_cache_key_mode: promptCacheKeyMode,
+              }}
+            />
+          )}
 
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="grid gap-2">
@@ -1137,10 +1182,17 @@ function ProfileSheet({
                   // The preset is not a wire format: it selects openai and is
                   // remembered only for the placeholder and the hint below.
                   const preset = v === OPENAI_COMPATIBLE_PRESET;
-                  dispatch({
-                    type: "formFieldChanged",
-                    patch: { compatPreset: preset, format: preset ? "openai" : (v as ProfileFormat) },
-                  });
+                  const next: ProfileFormat = preset ? "openai" : (v as ProfileFormat);
+                  const patch: Partial<ProfileForm> = { compatPreset: preset, format: next };
+                  // A new subscription profile starts on the strongest model at high effort
+                  // (the server applies the same defaults to an empty field).
+                  if (isNew && next === "claude-oauth") {
+                    patch.model = model || CLAUDE_OAUTH_DEFAULT_MODEL;
+                    patch.effort = effort === NONE ? CLAUDE_OAUTH_DEFAULT_EFFORT : effort;
+                  }
+                  // A token and an API key never carry over to the other kind of profile.
+                  if ((next === "claude-oauth") !== (format === "claude-oauth")) patch.apiKey = "";
+                  dispatch({ type: "formFieldChanged", patch });
                 }}
               >
                 <SelectTrigger id="p-format">
@@ -1153,6 +1205,7 @@ function ProfileSheet({
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
                   <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
+                  <SelectItem value="claude-oauth">Claude OAuth</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -1164,11 +1217,13 @@ function ProfileSheet({
               <Input
                 id="p-model"
                 className="font-mono"
-                placeholder={format === "ollama" ? "llama3.2" : "claude-opus-4-8"}
+                placeholder={modelPlaceholder}
                 value={model}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { model: e.target.value } })}
               />
-              <ModelCatalog onPick={(preset) => dispatch({ type: "catalogPicked", preset, isNew })} />
+              {format !== "claude-oauth" && (
+                <ModelCatalog onPick={(preset) => dispatch({ type: "catalogPicked", preset, isNew })} />
+              )}
               {/* Modal popovers own their scroll lock outside the sheet's portal. */}
               <Popover open={modelsOpen} onOpenChange={(o) => dispatch({ type: "modelsOpenChanged", open: o })} modal>
                 <PopoverTrigger asChild>
@@ -1203,80 +1258,137 @@ function ProfileSheet({
                           {t("No model matches “{query}”", { query: modelQuery.trim() })}
                         </p>
                       ) : (
-                        filteredModels.map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            className="w-full shrink-0 rounded-md px-2 py-1.5 text-left font-mono text-xs hover:bg-accent hover:text-accent-foreground"
-                            onClick={() => dispatch({ type: "modelPicked", model: m })}
-                          >
-                            {m}
-                            {state.models.limits?.[m]?.context_window && (
-                              <span className="ml-2 text-muted-foreground">
-                                {t("Context: {size}", { size: state.models.limits[m].context_window })}
-                              </span>
-                            )}
-                          </button>
-                        ))
+                        filteredModels.map((m) => {
+                          const info = modelInfo[m];
+                          return (
+                            <button
+                              key={m}
+                              type="button"
+                              className="w-full shrink-0 rounded-md px-2 py-1.5 text-left font-mono text-xs hover:bg-accent hover:text-accent-foreground"
+                              onClick={() => dispatch({ type: "modelPicked", model: m })}
+                            >
+                              {info?.display_name ? (
+                                <span className="grid gap-0.5 font-sans">
+                                  <span className="flex items-baseline justify-between gap-2">
+                                    <span className="font-medium">{info.display_name}</span>
+                                    <code className="truncate font-mono text-muted-foreground">{m}</code>
+                                  </span>
+                                  {info.description && (
+                                    <span className="text-muted-foreground">{info.description}</span>
+                                  )}
+                                </span>
+                              ) : (
+                                <>
+                                  {m}
+                                  {state.models.limits?.[m]?.context_window && (
+                                    <span className="ml-2 text-muted-foreground">
+                                      {t("Context: {size}", { size: state.models.limits[m].context_window })}
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                            </button>
+                          );
+                        })
                       )}
                     </div>
                   </PopoverContent>
                 )}
               </Popover>
             </div>
+            {format === "claude-oauth" && (
+              <p className="text-muted-foreground text-xs">
+                {currentModelInfo?.display_name
+                  ? [currentModelInfo.display_name, currentModelInfo.description].filter(Boolean).join(" · ")
+                  : t(
+                      "The list is the models the Anthropic Models API returns for this token, or Claude Code's list if that request fails; any full model ID can be typed instead.",
+                    )}
+                {modelsError && <span className="block text-destructive">{modelsError}</span>}
+              </p>
+            )}
             <ProfileWindowHint info={windowInfo} onUse={() => dispatch({ type: "useSuggestedContext" })} />
           </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-base-url">{baseLabel}</Label>
-            <Input
-              id="p-base-url"
-              className="font-mono"
-              placeholder={basePlaceholder}
-              value={baseUrl}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { baseUrl: e.target.value } })}
-            />
-            {(() => {
-              const suggestedUrl = suggestedBaseUrlFor(state.form);
-              if (!suggestedUrl) return null;
-              return (
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground text-xs">
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    className="h-auto max-w-full whitespace-normal break-all p-0 text-left font-mono text-xs"
-                    onClick={() => dispatch({ type: "formFieldChanged", patch: { baseUrl: suggestedUrl } })}
-                  >
-                    {t("Use {url}", { url: suggestedUrl })}
-                  </Button>
-                </div>
-              );
-            })()}
-            {compatPreset && (
-              <p className="text-muted-foreground text-xs">
-                {t("Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.")}
-              </p>
-            )}
-          </div>
+          {format !== "claude-oauth" && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-base-url">{baseLabel}</Label>
+              <Input
+                id="p-base-url"
+                className="font-mono"
+                placeholder={basePlaceholder}
+                value={baseUrl}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { baseUrl: e.target.value } })}
+              />
+              {(() => {
+                const suggestedUrl = suggestedBaseUrlFor(state.form);
+                if (!suggestedUrl) return null;
+                return (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground text-xs">
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="xs"
+                      className="h-auto max-w-full whitespace-normal break-all p-0 text-left font-mono text-xs"
+                      onClick={() => dispatch({ type: "formFieldChanged", patch: { baseUrl: suggestedUrl } })}
+                    >
+                      {t("Use {url}", { url: suggestedUrl })}
+                    </Button>
+                  </div>
+                );
+              })()}
+              {compatPreset && (
+                <p className="text-muted-foreground text-xs">
+                  {t("Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.")}
+                </p>
+              )}
+            </div>
+          )}
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-api-key">{keyLabel}</Label>
-            <Input
-              id="p-api-key"
-              type="password"
-              placeholder={keyPlaceholder}
-              value={apiKey}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
-              // A masked field with no autocomplete hint looks like this site's
-              // login password: password managers fill it and Save persists the
-              // wrong secret over the stored key. new-password keeps them out.
-              autoComplete="new-password"
-              spellCheck={false}
-              data-1p-ignore="true"
-              data-lpignore="true"
-            />
-          </div>
+          {format === "claude-oauth" ? (
+            <div className="grid gap-2">
+              <Label htmlFor="p-oauth-token">CLAUDE_CODE_OAUTH_TOKEN</Label>
+              <Input
+                id="p-oauth-token"
+                type="password"
+                className="font-mono"
+                placeholder={
+                  tokenHint ? t("Set ({hint}); leave empty to keep it", { hint: tokenHint }) : "sk-ant-oat01-…"
+                }
+                value={apiKey}
+                onChange={(e) => dispatch({ type: "tokenChanged", apiKey: e.target.value })}
+                // Same as the API key field: keep password managers from filling this site's password in here.
+                autoComplete="new-password"
+                spellCheck={false}
+                data-1p-ignore="true"
+                data-lpignore="true"
+              />
+              <p className="text-muted-foreground text-xs">
+                {rich(
+                  t(
+                    "Run <b>claude setup-token</b> on a machine with a browser and paste the token here; it is stored encrypted like an API key. No API key or base URL is used.",
+                  ),
+                )}
+              </p>
+            </div>
+          ) : (
+            <div className="grid gap-2">
+              <Label htmlFor="p-api-key">{keyLabel}</Label>
+              <Input
+                id="p-api-key"
+                type="password"
+                placeholder={keyPlaceholder}
+                value={apiKey}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
+                // A masked field with no autocomplete hint looks like this site's
+                // login password: password managers fill it and Save persists the
+                // wrong secret over the stored key. new-password keeps them out.
+                autoComplete="new-password"
+                spellCheck={false}
+                data-1p-ignore="true"
+                data-lpignore="true"
+              />
+            </div>
+          )}
 
           {advancedSettings}
         </div>

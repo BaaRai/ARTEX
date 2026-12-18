@@ -171,7 +171,7 @@ test("model picker: loading clears the list and filter, closing clears the filte
     { type: "modelsLoaded", models: ["a", "b"] },
     { type: "modelQueryChanged", query: "a" },
   ]);
-  assert.deepEqual(loaded.models, { items: ["a", "b"], open: true, query: "a" });
+  assert.deepEqual(loaded.models, { items: ["a", "b"], open: true, query: "a", info: {}, error: "" });
   const restarted = reduce([{ type: "modelsLoadStarted" }], loaded);
   assert.deepEqual(restarted.models.items, []);
   assert.equal(restarted.models.query, "");
@@ -190,7 +190,7 @@ test("opened replaces the form and drops the model list", () => {
   const s = reduce([{ type: "opened", form: { ...form, name: "new" }, keyHint: "sk-…1234" }], busy);
   assert.equal(s.form.name, "new");
   assert.equal(s.keyHint, "sk-…1234");
-  assert.deepEqual(s.models, { items: [], open: false, query: "" });
+  assert.deepEqual(s.models, { items: [], open: false, query: "", info: {}, error: "" });
 });
 
 test("affinity changes preserve output caps and reopening resets all policy modes", () => {
@@ -228,4 +228,47 @@ test("affinity requires opt-in for new and legacy profiles and preserves explici
     profileAffinityModes({ session_header_mode: "auto", session_recovery_mode: "auto", prompt_cache_key_mode: "auto" }),
     { sessionHeaderMode: "auto", sessionRecoveryMode: "auto", promptCacheKeyMode: "auto" },
   );
+});
+
+test("claude-oauth token: typing sets the token and keeps the list; opening a profile starts empty", () => {
+  const listed = reduce([{ type: "modelsLoaded", models: ["opus"], silent: true }]);
+  const typed = reduce([{ type: "tokenChanged", apiKey: "sk-ant-oat01-new" }], listed);
+  assert.equal(typed.form.apiKey, "sk-ant-oat01-new");
+  assert.deepEqual(typed.models.items, ["opus"]);
+  assert.equal(reduce([{ type: "opened", form, keyHint: "…abcd" }], typed).form.apiKey, "");
+});
+
+test("claude-oauth never asks for a base URL, even after a catalog pick in another format", () => {
+  assert.equal(catalogNeedsBaseUrl({ catalogFormat: "anthropic", format: "claude-oauth" }), false);
+  assert.equal(catalogNeedsBaseUrl({ catalogFormat: "compatible", format: "claude-oauth" }), false);
+});
+
+test("claude-oauth model list: a silent load keeps the picker closed and indexes the details by value", () => {
+  const info = [
+    {
+      value: "default",
+      resolved_model: "claude-opus-5-5",
+      display_name: "Default (recommended)",
+      description: "Opus 5.5",
+    },
+    { value: "sonnet", display_name: "Sonnet" },
+  ];
+  const silent = reduce([
+    { type: "modelsLoadStarted" },
+    { type: "modelsLoaded", models: ["default", "sonnet"], info, silent: true },
+  ]);
+  assert.equal(silent.models.open, false);
+  assert.deepEqual(silent.models.items, ["default", "sonnet"]);
+  assert.equal(silent.models.info.default.display_name, "Default (recommended)");
+  assert.equal(silent.models.info.sonnet.description, undefined);
+  const failed = reduce([{ type: "modelsLoadFailed", error: "no usable Claude token" }], silent);
+  assert.equal(failed.models.error, "no usable Claude token");
+  assert.deepEqual(failed.models.items, ["default", "sonnet"]);
+  const restarted = reduce([{ type: "modelsLoadStarted" }], failed);
+  assert.deepEqual(restarted.models.info, {});
+  assert.equal(restarted.models.error, "");
+  const manual = reduce([{ type: "modelsLoaded", models: ["x"] }], restarted);
+  assert.equal(manual.models.open, true);
+  assert.deepEqual(manual.models.info, {});
+  assert.equal(reduce([{ type: "modelPicked", model: "sonnet" }], silent).form.model, "sonnet");
 });

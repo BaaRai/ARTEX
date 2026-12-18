@@ -81,6 +81,8 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": "/var/run/secrets/token-file",
 		"AWS_WEB_IDENTITY_TOKEN_FILE":            "/var/run/secrets/token",
 		"AWS_ROLE_ARN":                           "arn:aws:iam::123456789012:role/test",
+		// The claude-oauth subscription login, handed to the sidecar from memory.
+		"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-test",
 	}
 	env := os.Environ()
 	for k, v := range want {

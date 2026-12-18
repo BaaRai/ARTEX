@@ -264,6 +264,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		if !s.taskRuntimeAvailable(t, "planner", "worker") {
 			return nil, nil
 		}
+		// Waiting for a Claude subscription window to reset (task_llm_wait.go):
+		// no planning round and no claim until the wait ends.
+		if t.llmWaiting() {
+			return nil, nil
+		}
 		b := s.agentsForTask(t)
 		return b.pl, b.wk
 	})
@@ -424,6 +429,9 @@ func (s *Server) restoreTaskRuntimes() {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
+	// Subscription waits come back before any loop runs, so a waiting task
+	// stays parked and the subscription is held across the restart.
+	s.restoreTaskLLMWaits()
 	// Restore every task that had already been admitted before shutdown. Starting
 	// only the active UI task left other non-queued tasks counted as concurrency
 	// occupants without live loops, which could permanently block the persistent
@@ -431,6 +439,9 @@ func (s *Server) restoreTaskRuntimes() {
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
 		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+			if s.deferredBootstrap(t) {
+				continue // its goal decomposition runs when the wait ends (endTaskLLMWait)
+			}
 			s.engine.Run(s.ctx, t)
 		}
 	}
@@ -1168,6 +1179,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/llm/profiles/{id}", perm.Authenticated, s.pgDeleteProfile)
 	s.handle(mux, "POST /api/llm/profiles/active", perm.Authenticated, s.pgActivateProfile)
 	s.handle(mux, "GET /api/llm/retry-policy", perm.Authenticated, s.pgGetLLMRetryPolicy)
+	s.handle(mux, "GET /api/llm/claude-usage", perm.Authenticated, s.getClaudeUsage) // Claude subscription windows (dashboard panel)
 	s.handle(mux, "POST /api/llm/retry-policy", perm.Authenticated, s.pgSaveLLMRetryPolicy)
 	s.handle(mux, "GET /api/llm/pool", perm.Authenticated, s.pgLLMPoolStatus)
 	s.handle(mux, "POST /api/llm/pool/reset", perm.Authenticated, s.pgLLMPoolReset)
@@ -1441,6 +1453,9 @@ func (s *Server) resolvedTaskStatus(t *Task) string {
 		// LLM readiness is an execution dependency, not lifecycle state. Keeping
 		// an exhausted task running lets the user edit/reset its chain directly.
 		return "running"
+	case t.llmWaiting() && s.engine.Started(t.ID):
+		// Same for a task waiting on its Claude subscription window.
+		return "running"
 	case s.engine.ReadyFor(t) && s.engine.Started(t.ID):
 		return "running"
 	default:
@@ -1702,7 +1717,7 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	// headers. Neither secret follows a changed endpoint or egress proxy.
 	s.cfgMu.Lock()
 	if sameLLMRoute(req.Provider, req.BaseURL, cfg.Proxy, s.llmCfg.Provider(), s.llmCfg.BaseURL, s.llmCfg.Proxy) {
-		if cfg.APIKey == "" && cfg.NeedsAPIKey() {
+		if cfg.APIKey == "" && (cfg.NeedsAPIKey() || cfg.Format == agent.FormatClaudeOAuth) {
 			cfg.APIKey = s.llmCfg.APIKey
 		}
 		if cfg.CustomHeaders == "" && cfg.Format == agent.FormatBedrockGateway {
@@ -1863,6 +1878,10 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// see TestConnection). Endpoints like opencode zen that mandate x-opencode-session return
 	// 400 without it, so the test path must send it too — otherwise "chat works, test 400s".
 	key, opts, affinityErr := resolveAffinityInput(affinityInput{req.SessionHeaderKey, req.SessionHeaderMode, req.SessionRecoveryMode, req.PromptCacheKeyMode}, stored)
+	if cfg.Format == agent.FormatClaudeOAuth {
+		key, opts = claudeOAuthAffinity()
+		affinityErr = nil
+	}
 	if affinityErr != nil {
 		writeErr(w, 400, affinityErr.Error())
 		return
@@ -1931,6 +1950,13 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, map[string]any{"ok": false, "error": msg})
 			return
 		}
+	} else if cfg.Format == agent.FormatClaudeOAuth && cfg.APIKey == "" {
+		token, withheld := claudeOAuthStoredToken(stored, cfg.Proxy)
+		if withheld {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": claudeTokenWithheld})
+			return
+		}
+		cfg.APIKey = token
 	}
 	// The test sends a real request to the base URL and proxy the form names and
 	// returns the reply or the error text. Same guard as POST /api/llm/models:
@@ -1963,7 +1989,11 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// is a runtime concern.
 	lat, reply, err := agent.TestConnection(r.Context(), cfg)
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		msg := err.Error()
+		if agent.IsClaudeAuthError(err) {
+			msg = agent.ClaudeTokenMessage
+		}
+		writeJSON(w, 200, map[string]any{"ok": false, "error": msg})
 		return
 	}
 	// Return the model's actual reply so a "passed" test has evidence: you can see it really spoke, not just an HTTP 200.
@@ -2177,6 +2207,10 @@ func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
 	if req.ActiveLLMProfileID != nil {
 		active = *req.ActiveLLMProfileID
 	}
+	// Saving the task's LLM settings is also the operator's manual resume: it
+	// ends a Claude subscription wait before the reset, as it resets an
+	// exhausted chain.
+	s.endTaskLLMWait(t, "resumed by the operator", true)
 	reopened, err := s.m.ReplaceTaskLLMProfiles(t.ID, req.LLMProfileIDs, active, req.LLMRotate)
 	if err != nil {
 		writeErr(w, 400, err.Error())

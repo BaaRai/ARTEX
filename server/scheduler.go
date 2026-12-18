@@ -54,7 +54,8 @@ func (sc *Scheduler) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			sc.s.reconcileConcurrency() // concurrency cap: start queued tasks as free slots appear
+			sc.s.resumeDueLLMWaits(time.Now()) // Claude subscription windows that reset: resume their tasks
+			sc.s.reconcileConcurrency()        // concurrency cap: start queued tasks as free slots appear
 			sc.step()
 		}
 	}

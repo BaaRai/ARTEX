@@ -244,7 +244,9 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		}
 		// User pause only (lifecycle flag): Engine.IsPaused also covers the
 		// queue-admission and delete barriers, which do not freeze the budget.
-		if snap.Paused {
+		// A Claude subscription wait freezes it too; ending the wait credits
+		// the waited time onto deadline_at (task_llm_wait.go).
+		if snap.Paused || t.llmWaiting() {
 			if sleepCtx(ctx, deadlinePollInterval) {
 				return
 			}
@@ -293,7 +295,7 @@ func (e *Engine) tryBeginDeadlineSettle(t *Task) (start bool, retry bool) {
 		e.deadline.Delete(t.ID)
 		return false, false
 	}
-	if snap.Paused {
+	if snap.Paused || t.llmWaiting() {
 		return false, true
 	}
 	dl := e.taskDeadlineLocked(t)

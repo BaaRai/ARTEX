@@ -188,6 +188,13 @@ func (r *Registry) RecordCall(ctx context.Context, id int64, stream, committed b
 		r.Pass(id)
 		return false, ""
 	}
+	if Pinned(err) {
+		// A pinned failure (a subscription that is used up or held, or a
+		// local bridge fault) says nothing the breaker should act on, and an
+		// open breaker would make the Pool skip the profile, which is a
+		// failover by other means. Neutral: it neither trips nor clears.
+		return false, ""
+	}
 	if !shouldFailover(ctx, err) {
 		if !stream && !isContextErr(ctx, err) {
 			r.Pass(id)

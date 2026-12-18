@@ -103,19 +103,32 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 // transaction together with its schema_migrations row; a failure rolls that one
 // back and stops, leaving earlier migrations applied.
 func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
+	return applyMigrationTrack(ctx, conn, fsys, upstreamTrack)
+}
+
+// migrationTrack is one independently numbered migration set with its own
+// tracking table. table and ddl are code constants, never input.
+type migrationTrack struct {
+	table string // tracking table name
+	ddl   string // CREATE TABLE IF NOT EXISTS for it
+}
+
+var upstreamTrack = migrationTrack{table: "schema_migrations", ddl: schemaMigrationsTable}
+
+func applyMigrationTrack(ctx context.Context, conn *sql.Conn, fsys fs.FS, track migrationTrack) error {
 	migrations, err := loadMigrations(fsys)
 	if err != nil {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, schemaMigrationsTable); err != nil {
-		return fmt.Errorf("create schema_migrations: %w", err)
+	if _, err := conn.ExecContext(ctx, track.ddl); err != nil {
+		return fmt.Errorf("create %s: %w", track.table, err)
 	}
 
 	type appliedRow struct{ name, checksum string }
 	applied := map[int]appliedRow{}
-	rows, err := conn.QueryContext(ctx, `SELECT version, COALESCE(name,''), COALESCE(checksum,'') FROM schema_migrations ORDER BY version`)
+	rows, err := conn.QueryContext(ctx, `SELECT version, COALESCE(name,''), COALESCE(checksum,'') FROM `+track.table+` ORDER BY version`)
 	if err != nil {
-		return fmt.Errorf("read schema_migrations: %w", err)
+		return fmt.Errorf("read %s: %w", track.table, err)
 	}
 	var appliedVersions []int
 	for rows.Next() {
@@ -123,16 +136,16 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 		var r appliedRow
 		if err := rows.Scan(&v, &r.name, &r.checksum); err != nil {
 			rows.Close()
-			return fmt.Errorf("read schema_migrations: %w", err)
+			return fmt.Errorf("read %s: %w", track.table, err)
 		}
 		applied[v] = r
 		appliedVersions = append(appliedVersions, v)
 	}
 	if err := rows.Close(); err != nil {
-		return fmt.Errorf("read schema_migrations: %w", err)
+		return fmt.Errorf("read %s: %w", track.table, err)
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read schema_migrations: %w", err)
+		return fmt.Errorf("read %s: %w", track.table, err)
 	}
 
 	byVersion := map[int]migration{}
@@ -169,14 +182,14 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 		if _, done := applied[m.version]; done {
 			continue
 		}
-		if err := applyMigration(ctx, conn, m); err != nil {
+		if err := applyMigration(ctx, conn, m, track); err != nil {
 			return fmt.Errorf("migration %04d (%s): %w", m.version, m.name, err)
 		}
 	}
 	return nil
 }
 
-func applyMigration(ctx context.Context, conn *sql.Conn, m migration) error {
+func applyMigration(ctx context.Context, conn *sql.Conn, m migration, track migrationTrack) error {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -186,7 +199,7 @@ func applyMigration(ctx context.Context, conn *sql.Conn, m migration) error {
 	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, name, checksum) VALUES ($1, $2, $3)`, m.version, m.name, m.checksum); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO `+track.table+`(version, name, checksum) VALUES ($1, $2, $3)`, m.version, m.name, m.checksum); err != nil {
 		return fmt.Errorf("record: %w", err)
 	}
 	return tx.Commit()

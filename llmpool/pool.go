@@ -255,6 +255,18 @@ func statusOf(err error) int {
 	return llmpolicy.HTTPStatus(err.Error())
 }
 
+// Pinned reports whether err must stay with the profile that produced it: it
+// is never handed to the next profile and never counts against the profile's
+// breaker. A provider opts in by returning an error (anywhere in the wrap
+// chain) with a PinnedToProfile() bool method that returns true. The
+// claude-oauth provider does this for every failure: a subscription's work
+// must not move to a profile that is billed per token, whether the
+// subscription is used up, near its limit, or the local bridge failed.
+func Pinned(err error) bool {
+	var p interface{ PinnedToProfile() bool }
+	return err != nil && errors.As(err, &p) && p.PinnedToProfile()
+}
+
 // shouldFailover reports whether err justifies trying the next profile.
 //
 // Never fails over on context cancellation — that's the user stopping a task or a
@@ -282,6 +294,9 @@ func shouldFailover(ctx context.Context, err error) bool {
 	// count a breaker failure (even when its text says "HTTP 400" rather than
 	// "status 400").
 	if llmpolicy.IsThinkingCompatibilityRetried(err) {
+		return false
+	}
+	if Pinned(err) {
 		return false
 	}
 	switch code := statusOf(err); {

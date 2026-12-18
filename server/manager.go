@@ -86,6 +86,13 @@ type Task struct {
 	// Protected by Server.concMu until a local pause finishes cleanup and persistence.
 	localPauseIncomplete bool
 	llmMu                sync.RWMutex
+	// llmWaitUntil/llmWaitReason: the task is parked until a Claude
+	// subscription window resets (task_llm_wait.go). Zero = not waiting.
+	// Guarded by llmMu; persisted in task_llm_waits. llmWaitCred is the
+	// credential key of the held login (claudeCredentialKey).
+	llmWaitUntil  time.Time
+	llmWaitReason string
+	llmWaitCred   string
 	// targetGate is the task's opt-in to the approval gate for asset targets.
 	// Atomic: it is switched through the API while tool calls read it.
 	targetGate atomic.Bool
@@ -194,6 +201,8 @@ type taskLLMState struct {
 	ChainRevision  int64
 	FailoverState  string
 	FailoverReason string
+	WaitUntil      time.Time // zero = not waiting for a subscription window
+	WaitReason     string
 }
 
 func cloneInt64Ptr(value *int64) *int64 {
@@ -215,6 +224,8 @@ func (t *Task) llmStateSnapshot() taskLLMState {
 		ChainRevision:  t.LLMChainRevision,
 		FailoverState:  t.LLMFailoverState,
 		FailoverReason: t.LLMFailoverReason,
+		WaitUntil:      t.llmWaitUntil,
+		WaitReason:     t.llmWaitReason,
 	}
 }
 

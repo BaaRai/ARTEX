@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="660" viewBox="0 0 1120 660">
+<title>claude-oauth bridge: main classes</title>
+<style>
+  .m { font-family: Consolas, 'SFMono-Regular', 'Liberation Mono', Menlo, monospace; font-size: 12.5px; fill: #2b2b2b; }
+  .ms { font-family: Consolas, 'SFMono-Regular', 'Liberation Mono', Menlo, monospace; font-size: 12px; fill: #2b2b2b; }
+  .s { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 12px; fill: #2b2b2b; }
+  .ss { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 10.5px; fill: #555; }
+  .h { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 14.5px; font-weight: 600; fill: #2b2b2b; }
+  .st { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 11.5px; font-style: italic; fill: #444; }
+  .title { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 19px; font-weight: 600; fill: #2b2b2b; }
+  .sub { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 13px; fill: #666; }
+  .lbl { font-family: Consolas, 'SFMono-Regular', 'Liberation Mono', Menlo, monospace; font-size: 12px; fill: #1d3b6e; paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
+  .frm { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 13px; font-weight: 600; fill: #333; }
+  .it { font-style: italic; }
+</style>
+<defs>
+  <marker id="open" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" orient="auto" markerUnits="userSpaceOnUse">
+    <path d="M1,1 L11,6 L1,11" fill="none" stroke="#4a4a4a" stroke-width="1.3"/></marker>
+  <marker id="fill" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto" markerUnits="userSpaceOnUse">
+    <path d="M1,1 L11,6 L1,11 z" fill="#4a4a4a"/></marker>
+  <marker id="tri" viewBox="0 0 16 16" refX="15" refY="8" markerWidth="16" markerHeight="16" orient="auto" markerUnits="userSpaceOnUse">
+    <path d="M1,1 L15,8 L1,15 z" fill="#fff" stroke="#4a4a4a" stroke-width="1.2"/></marker>
+  <marker id="dia" viewBox="0 0 18 10" refX="1" refY="5" markerWidth="18" markerHeight="10" orient="auto" markerUnits="userSpaceOnUse">
+    <path d="M1,5 L9,1 L17,5 L9,9 z" fill="#4a4a4a"/></marker>
+  <marker id="odia" viewBox="0 0 18 10" refX="1" refY="5" markerWidth="18" markerHeight="10" orient="auto" markerUnits="userSpaceOnUse">
+    <path d="M1,5 L9,1 L17,5 L9,9 z" fill="#fff" stroke="#4a4a4a" stroke-width="1.1"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="20.0" y="32.0" class="title" text-anchor="start">claude-oauth bridge: main classes</text>
+<text x="20.0" y="53.0" class="sub" text-anchor="start">Left: Go (agent/claude_bridge*.go). Right: the Node sidecar (sidecar/claude-bridge/src).</text>
+<rect x="20" y="70" width="700" height="570" fill="none" stroke="#8a8a8a" stroke-width="1.1"/>
+<path d="M20,90 L174.79999999999998,90 L182.79999999999998,82 L182.79999999999998,70 L20,70 z" fill="#f3f3f3" stroke="#8a8a8a" stroke-width="1.1"/>
+<text x="27.0" y="85.0" class="frm" text-anchor="start">Go · package agent</text>
+<rect x="740" y="70" width="360" height="570" fill="none" stroke="#8a8a8a" stroke-width="1.1"/>
+<path d="M740,90 L849.2,90 L857.2,82 L857.2,70 L740,70 z" fill="#f3f3f3" stroke="#8a8a8a" stroke-width="1.1"/>
+<text x="747.0" y="85.0" class="frm" text-anchor="start">Node sidecar</text>
+<rect x="50" y="110" width="280" height="77" rx="0" fill="#fff" stroke="#4a4a4a" stroke-width="1.2"/>
+<rect x="50" y="110" width="280" height="43" fill="#fff" stroke="#4a4a4a" stroke-width="1.2"/>
+<text x="190.0" y="125.0" class="st" text-anchor="middle">«interface»</text>
+<text x="190.0" y="144.0" class="h" text-anchor="middle">llm.Provider</text>
+<line x1="50" y1="161" x2="330" y2="161" stroke="#4a4a4a" stroke-width="1"/>
+<text x="58.0" y="178.0" class="m" text-anchor="start">Stream(ctx, req)</text>
+<rect x="50" y="250" width="280" height="80" rx="0" fill="#fff" stroke="#4a4a4a" stroke-width="1.2"/>
+<rect x="50" y="250" width="280" height="28" fill="#dbe7fb" stroke="#4a4a4a" stroke-width="1.2"/>
+<text x="190.0" y="269.0" class="h" text-anchor="middle">claudeBridgeProvider</text>
+<line x1="50" y1="304" x2="330" y2="304" stroke="#4a4a4a" stroke-width="1"/>
+<text x="58.0" y="295.0" class="m" text-anchor="start">sessions  (one per conversation)</text>
+<text x="58.0" y="321.0" class="m" text-anchor="start">Stream(ctx, req)</text>
+<rect x="50" y="450" width="280" height="80" rx="0" fill="#fff" stroke="#4a4a4a" stroke-width="1.2"/>
+<rect x="50" y="450" width="280" height="28" fill="#dbe7fb" stroke="#4a4a4a" stroke-width="1.2"/>
+<text x="190.0" y="469.0" class="h" text-anchor="middle">bridgeSession</text>
+<line x1="50" y1="522" x2="330" y2="522" stroke="#4a4a4a" stroke-width="1"/>
+<text x="58.0" y="495.0" class="m" text-anchor="start">synced   (history already sent)</text>
+<text x="58.0" y="513.0" class="m" text-anchor="start">pending  (tool calls waiting)</text>
+<rect x="410" y="250" width="280" height="98" rx="0" fill="#fff" stroke="#4a4a4a" stroke-width="1.2"/>
+<rect x="410" y="250" width="280" height="28" fill="#dbe7fb" stroke="#4a4a4a" stroke-width="1.2"/>
+<text x="550.0" y="269.0" class="h" text-anchor="middle">bridgeHost</text>
+<line x1="410" y1="322" x2="690" y2="322" stroke="#4a4a4a" stroke-width="1"/>
+<text x="418.0" y="295.0" class="m" text-anchor="start">proc   (the Node process)</text>
+<text x="418.0" y="313.0" class="m" text-anchor="start">quota  (subscription hold)</text>
+<text x="418.0" y="339.0" class="m" text-anchor="start">ensure()  (start if needed)</text>
+<rect x="410" y="450" width="280" height="80" rx="0" fill="#fff" stroke="#4a4a4a" stroke-width="1.2"/>
+<rect x="410" y="450" width="280" height="28" fill="#dbe7fb" stroke="#4a4a4a" stroke-width="1.2"/>
+<text x="550.0" y="469.0" class="h" text-anchor="middle">bridgeQuota</text>
+<line x1="410" y1="504" x2="690" y2="504" stroke="#4a4a4a" stroke-width="1"/>
+<text x="418.0" y="495.0" class="m" text-anchor="start">hold  (until the window resets)</text>
+<text x="418.0" y="521.0" class="m" text-anchor="start">check() · observe(rate_limit)</text>
+<rect x="770" y="250" width="300" height="80" rx="0" fill="#fff" stroke="#4a4a4a" stroke-width="1.2"/>
+<rect x="770" y="250" width="300" height="28" fill="#d9f0de" stroke="#4a4a4a" stroke-width="1.2"/>
+<text x="920.0" y="269.0" class="h" text-anchor="middle">Bridge</text>
+<line x1="770" y1="304" x2="1070" y2="304" stroke="#4a4a4a" stroke-width="1"/>
+<text x="778.0" y="295.0" class="m" text-anchor="start">sessions</text>
+<text x="778.0" y="321.0" class="m" text-anchor="start">handle(command)</text>
+<rect x="770" y="450" width="300" height="98" rx="0" fill="#fff" stroke="#4a4a4a" stroke-width="1.2"/>
+<rect x="770" y="450" width="300" height="28" fill="#d9f0de" stroke="#4a4a4a" stroke-width="1.2"/>
+<text x="920.0" y="469.0" class="h" text-anchor="middle">Session</text>
+<line x1="770" y1="522" x2="1070" y2="522" stroke="#4a4a4a" stroke-width="1"/>
+<text x="778.0" y="495.0" class="m" text-anchor="start">one SDK query() = one CLI</text>
+<text x="778.0" y="513.0" class="m" text-anchor="start">parked tool calls</text>
+<text x="778.0" y="539.0" class="m" text-anchor="start">start() · continueTurn()</text>
+<path d="M190.0,250.0 L190.0,187.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" stroke-dasharray="6 4" marker-end="url(#tri)"/>
+<text x="200.0" y="222.5" class="lbl" text-anchor="start">implements</text>
+<path d="M190.0,330.0 L190.0,450.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" marker-start="url(#dia)" marker-end="url(#open)"/>
+<text x="202.0" y="394.0" class="lbl" text-anchor="start">1 → many</text>
+<path d="M330.0,290.0 L410.0,290.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" marker-end="url(#open)"/>
+<text x="352.0" y="282.0" class="lbl" text-anchor="start">uses</text>
+<path d="M550.0,348.0 L550.0,450.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" marker-start="url(#dia)" marker-end="url(#open)"/>
+<text x="562.0" y="403.0" class="lbl" text-anchor="start">1 → 1</text>
+<path d="M690.0,299.0 L770.0,299.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" stroke-dasharray="6 4" marker-end="url(#open)"/>
+<text x="712.0" y="291.0" class="lbl" text-anchor="start">stdio</text>
+<path d="M920.0,330.0 L920.0,450.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" marker-start="url(#dia)" marker-end="url(#open)"/>
+<text x="932.0" y="394.0" class="lbl" text-anchor="start">1 → many</text>
+<path d="M410,572 L690,572 L700,582 L700,632 L410,632 z" fill="#fffbe6" stroke="#4a4a4a" stroke-width="1"/>
+<path d="M690,572 L690,582 L700,582" fill="none" stroke="#4a4a4a" stroke-width="1"/>
+<text x="417.0" y="591.0" class="ms" text-anchor="start">Over the limit: every call fails</text>
+<text x="417.0" y="607.0" class="ms" text-anchor="start">with ClaudeQuotaError and the</text>
+<text x="417.0" y="623.0" class="ms" text-anchor="start">task waits (see the state diagram).</text>
+</svg>

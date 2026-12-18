@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="700" viewBox="0 0 1120 700">
+<title>claude-oauth bridge: one tool call</title>
+<style>
+  .m { font-family: Consolas, 'SFMono-Regular', 'Liberation Mono', Menlo, monospace; font-size: 12.5px; fill: #2b2b2b; }
+  .ms { font-family: Consolas, 'SFMono-Regular', 'Liberation Mono', Menlo, monospace; font-size: 12px; fill: #2b2b2b; }
+  .s { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 12px; fill: #2b2b2b; }
+  .ss { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 10.5px; fill: #555; }
+  .h { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 14.5px; font-weight: 600; fill: #2b2b2b; }
+  .st { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 11.5px; font-style: italic; fill: #444; }
+  .title { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 19px; font-weight: 600; fill: #2b2b2b; }
+  .sub { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 13px; fill: #666; }
+  .lbl { font-family: Consolas, 'SFMono-Regular', 'Liberation Mono', Menlo, monospace; font-size: 12px; fill: #1d3b6e; paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
+  .frm { font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; font-size: 13px; font-weight: 600; fill: #333; }
+  .it { font-style: italic; }
+</style>
+<defs>
+  <marker id="open" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="12" markerHeight="12" orient="auto" markerUnits="userSpaceOnUse">
+    <path d="M1,1 L11,6 L1,11" fill="none" stroke="#4a4a4a" stroke-width="1.3"/></marker>
+  <marker id="fill" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="11" markerHeight="11" orient="auto" markerUnits="userSpaceOnUse">
+    <path d="M1,1 L11,6 L1,11 z" fill="#4a4a4a"/></marker>
+  <marker id="tri" viewBox="0 0 16 16" refX="15" refY="8" markerWidth="16" markerHeight="16" orient="auto" markerUnits="userSpaceOnUse">
+    <path d="M1,1 L15,8 L1,15 z" fill="#fff" stroke="#4a4a4a" stroke-width="1.2"/></marker>
+  <marker id="dia" viewBox="0 0 18 10" refX="1" refY="5" markerWidth="18" markerHeight="10" orient="auto" markerUnits="userSpaceOnUse">
+    <path d="M1,5 L9,1 L17,5 L9,9 z" fill="#4a4a4a"/></marker>
+  <marker id="odia" viewBox="0 0 18 10" refX="1" refY="5" markerWidth="18" markerHeight="10" orient="auto" markerUnits="userSpaceOnUse">
+    <path d="M1,5 L9,1 L17,5 L9,9 z" fill="#fff" stroke="#4a4a4a" stroke-width="1.1"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="20.0" y="32.0" class="title" text-anchor="start">claude-oauth bridge: one tool call</text>
+<text x="20.0" y="53.0" class="sub" text-anchor="start">ARTEX resends the whole history every time; the bridge forwards only what is new.</text>
+<rect x="35" y="72" width="170" height="38" rx="4" fill="#dbe7fb" stroke="#4a4a4a" stroke-width="1.2"/>
+<text x="120.0" y="96.0" class="h" text-anchor="middle">Agent</text>
+<line x1="120" y1="110" x2="120" y2="680" stroke="#9a9a9a" stroke-width="1" stroke-dasharray="4 4"/>
+<rect x="255" y="72" width="170" height="38" rx="4" fill="#dbe7fb" stroke="#4a4a4a" stroke-width="1.2"/>
+<text x="340.0" y="96.0" class="h" text-anchor="middle">Provider (Go)</text>
+<line x1="340" y1="110" x2="340" y2="680" stroke="#9a9a9a" stroke-width="1" stroke-dasharray="4 4"/>
+<rect x="475" y="72" width="170" height="38" rx="4" fill="#d9f0de" stroke="#4a4a4a" stroke-width="1.2"/>
+<text x="560.0" y="96.0" class="h" text-anchor="middle">Sidecar (Node)</text>
+<line x1="560" y1="110" x2="560" y2="680" stroke="#9a9a9a" stroke-width="1" stroke-dasharray="4 4"/>
+<rect x="695" y="72" width="170" height="38" rx="4" fill="#d9f0de" stroke="#4a4a4a" stroke-width="1.2"/>
+<text x="780.0" y="96.0" class="h" text-anchor="middle">Claude Code CLI</text>
+<line x1="780" y1="110" x2="780" y2="680" stroke="#9a9a9a" stroke-width="1" stroke-dasharray="4 4"/>
+<rect x="915" y="72" width="170" height="38" rx="4" fill="#ececec" stroke="#4a4a4a" stroke-width="1.2"/>
+<text x="1000.0" y="96.0" class="h" text-anchor="middle">Anthropic API</text>
+<line x1="1000" y1="110" x2="1000" y2="680" stroke="#9a9a9a" stroke-width="1" stroke-dasharray="4 4"/>
+<line x1="20" y1="128" x2="1100" y2="128" stroke="#bbb" stroke-width="1"/>
+<text x="24.0" y="145.0" class="frm" text-anchor="start">1st call: new conversation</text>
+<path d="M120.0,170.0 L340.0,170.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" marker-end="url(#fill)"/>
+<text x="230.0" y="163.0" class="lbl" text-anchor="middle">Stream(full history)</text>
+<path d="M340.0,205.0 L560.0,205.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" marker-end="url(#fill)"/>
+<text x="450.0" y="198.0" class="lbl" text-anchor="middle">open (history as text)</text>
+<path d="M560.0,240.0 L780.0,240.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" marker-end="url(#fill)"/>
+<text x="670.0" y="233.0" class="lbl" text-anchor="middle">query()</text>
+<path d="M780.0,275.0 L1000.0,275.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" marker-end="url(#fill)"/>
+<text x="890.0" y="268.0" class="lbl" text-anchor="middle">request</text>
+<path d="M1000.0,310.0 L780.0,310.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" stroke-dasharray="6 4" marker-end="url(#open)"/>
+<text x="890.0" y="303.0" class="lbl" text-anchor="middle">tool_use</text>
+<path d="M780.0,345.0 L560.0,345.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" marker-end="url(#fill)"/>
+<text x="670.0" y="338.0" class="lbl" text-anchor="middle">call tool (parked)</text>
+<path d="M560.0,380.0 L340.0,380.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" stroke-dasharray="6 4" marker-end="url(#open)"/>
+<text x="450.0" y="373.0" class="lbl" text-anchor="middle">turn_done</text>
+<path d="M340.0,415.0 L120.0,415.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" stroke-dasharray="6 4" marker-end="url(#open)"/>
+<text x="230.0" y="408.0" class="lbl" text-anchor="middle">reply: run this tool</text>
+<path d="M120.0,438.0 L154.0,438.0 L154.0,456.0 L124.0,456.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" marker-end="url(#fill)"/>
+<text x="162.0" y="452.0" class="lbl" text-anchor="start">run tool in sandbox</text>
+<line x1="20" y1="478" x2="1100" y2="478" stroke="#bbb" stroke-width="1"/>
+<text x="24.0" y="495.0" class="frm" text-anchor="start">2nd call: same conversation</text>
+<path d="M120.0,520.0 L340.0,520.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" marker-end="url(#fill)"/>
+<text x="230.0" y="513.0" class="lbl" text-anchor="middle">Stream(history + result)</text>
+<path d="M340.0,555.0 L560.0,555.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" marker-end="url(#fill)"/>
+<text x="450.0" y="548.0" class="lbl" text-anchor="middle">continue (only the result)</text>
+<path d="M560.0,590.0 L780.0,590.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" stroke-dasharray="6 4" marker-end="url(#open)"/>
+<text x="670.0" y="583.0" class="lbl" text-anchor="middle">tool returns result</text>
+<path d="M780.0,625.0 L1000.0,625.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" marker-end="url(#fill)"/>
+<text x="890.0" y="618.0" class="lbl" text-anchor="middle">request (cache hit)</text>
+<path d="M340.0,660.0 L120.0,660.0" fill="none" stroke="#4a4a4a" stroke-width="1.2" stroke-dasharray="6 4" marker-end="url(#open)"/>
+<text x="230.0" y="653.0" class="lbl" text-anchor="middle">final reply</text>
+</svg>

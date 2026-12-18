@@ -40,3 +40,11 @@ func resolveAffinityInput(in affinityInput, stored *db.LLMProfile) (string, llmp
 	opts, err := opts.Normalize(key)
 	return key, opts, err
 }
+
+// claudeOAuthAffinity is the affinity of a claude-oauth profile. The Claude CLI
+// makes that provider's requests, so no session header or prompt cache key of
+// ours can apply, and settings left from the profile's previous format (hidden
+// in the form) must neither be stored nor fail a save or test.
+func claudeOAuthAffinity() (string, llmpolicy.Options) {
+	return "", llmpolicy.Options{SessionHeaderMode: llmpolicy.Off, SessionRecoveryMode: llmpolicy.Off, PromptCacheKeyMode: llmpolicy.Off}
+}

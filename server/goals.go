@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -52,6 +53,15 @@ func (s *Server) startTaskEngine(t *Task) {
 		s.engine.emitActivity(t, r)
 	})
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
+		return
+	}
+	if quota, held := agent.ClaudeQuotaFrom(err); held {
+		// The Claude subscription is held: the decomposition did not fail. The
+		// task router parked the task; ending the wait starts this again.
+		log.Printf("[goals] task %s goal decomposition deferred: %v", t.ID, err)
+		s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "text",
+			Summary: "Goal decomposition deferred until the Claude subscription window resets (" + quota.Until.UTC().Format(time.RFC3339) + ")",
+			Detail:  err.Error()})
 		return
 	}
 	if err != nil {

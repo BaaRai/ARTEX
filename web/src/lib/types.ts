@@ -38,6 +38,8 @@ export interface Task {
   active_llm_profile_id?: number; // profile used by the next LLM call
   llm_failover_state?: "default" | "ready" | "chain_exhausted" | string;
   llm_failover_reason?: string;
+  llm_wait_until?: string; // RFC3339: waiting for a Claude subscription window to reset (claude-oauth); absent = not waiting
+  llm_wait_reason?: string;
   source_task_ids?: string[]; // directly related tasks inherited as read-only context
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
@@ -1256,6 +1258,14 @@ export type LLMPolicyInput = Pick<
   "session_header_key" | "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode"
 > & { provider: string; base_url: string };
 
+// One entry of a claude-oauth model list (POST /api/llm/models model_info).
+export interface LLMModelInfo {
+  value: string;
+  resolved_model?: string;
+  display_name?: string;
+  description?: string;
+}
+
 export interface LLMModelLimits {
   context_window?: number;
   max_output_tokens?: number;
@@ -1264,7 +1274,7 @@ export interface LLMModelLimits {
 export interface LLMProfile {
   id: string;
   name: string;
-  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway";
+  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway" | "claude-oauth";
   base_url?: string;
   proxy?: string;
   model: string;
@@ -2069,4 +2079,45 @@ export interface SharedBrowserInput {
 export interface InterceptPendingSummary {
   total: number;
   agents: { agent_name: string; count: number }[];
+}
+
+// GET /api/llm/claude-usage: the latest rate-limit reading of each Claude
+// subscription window, per login, from the claude-oauth responses since the
+// server started.
+export interface ClaudeUsageWindow {
+  /** five_hour, seven_day, seven_day_opus, seven_day_sonnet, ... */
+  window: string;
+  /** Fraction of the limit used, 0..1; null when not reported or reset since. */
+  utilization: number | null;
+  /** RFC 3339 UTC. */
+  resets_at: string | null;
+  status?: "allowed" | "allowed_warning" | "rejected";
+  /** The window has reset since this reading. */
+  reset: boolean;
+  using_overage: boolean;
+  overage_status?: string;
+  observed_at: string;
+}
+
+export interface ClaudeUsageHold {
+  reason: string;
+  window?: string;
+  /** When new calls are accepted again (RFC 3339 UTC). */
+  until: string;
+  resets_at: string | null;
+}
+
+export interface ClaudeUsageCredential {
+  /** Login key ("token:" + hash prefix), not the token. */
+  credential: string;
+  /** Names of the claude-oauth profiles saved with this login. */
+  profiles: string[];
+  hold: ClaudeUsageHold | null;
+  windows: ClaudeUsageWindow[];
+}
+
+export interface ClaudeUsage {
+  /** Share of a window at which new work stops. */
+  stop: number;
+  credentials: ClaudeUsageCredential[];
 }

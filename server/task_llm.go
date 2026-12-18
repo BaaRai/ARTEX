@@ -60,7 +60,11 @@ type taskLLMRuntime struct {
 type taskLLMError struct {
 	taskID         string
 	chainExhausted bool
-	cause          error
+	// quotaWait: a Claude subscription (claude-oauth) is used up, near its
+	// limit or on extra usage. The task waits for the window to reset on the
+	// same profile (task_llm_wait.go); the chain is not advanced.
+	quotaWait bool
+	cause     error
 }
 
 func (e *taskLLMError) Error() string {
@@ -80,6 +84,14 @@ func isTaskLLMRuntimeError(err error) bool {
 func isTaskLLMChainExhausted(err error) bool {
 	var target *taskLLMError
 	return errors.As(err, &target) && target.chainExhausted
+}
+
+// isTaskLLMQuotaBlocked reports a failure that parks work until the task's LLM
+// quota comes back: an exhausted chain, or a Claude subscription wait. Either
+// way the intent is blocked with db.IntentBlockedLLMQuota and reopened later.
+func isTaskLLMQuotaBlocked(err error) bool {
+	var target *taskLLMError
+	return errors.As(err, &target) && (target.chainExhausted || target.quotaWait)
 }
 
 // isQuotaExhaustedError is intentionally strict. A generic 429, auth error,
@@ -175,6 +187,9 @@ type taskLLMStreamHooks struct {
 	current    func(context.Context) (taskLLMSelection, error)
 	exhaust    func(taskLLMSelection, error) (db.TaskLLMTransition, error)
 	transition func(taskLLMSelection, db.TaskLLMTransition, error)
+	// wait parks the task until a Claude subscription window resets. Optional:
+	// test literals leave it nil.
+	wait func(taskLLMSelection, *agent.ClaudeQuotaError)
 	// recordHealth reports one physical provider attempt to the process-wide
 	// breaker. It keeps /system/llm/ truthful for every selection whose provider
 	// is not already the failover Pool (the chain, a bound agent, the global
@@ -333,7 +348,32 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 		transition: func(selection taskLLMSelection, transition db.TaskLLMTransition, cause error) {
 			r.s.emitTaskLLMTransition(selection.task, transition, cause)
 		},
+		wait: func(selection taskLLMSelection, quota *agent.ClaudeQuotaError) {
+			profileID := selection.profileID
+			if profileID == 0 {
+				profileID = selection.healthProfileID
+			}
+			r.s.recordTaskLLMWait(r.taskID, selection.task, profileID, quota)
+		},
 	}
+}
+
+// stayOnProfile handles a failure the task router must not act on by moving to
+// another profile. A Claude subscription that is held parks the task (hooks.wait)
+// and comes back as a quota-blocked taskLLMError; any other failure that is
+// pinned to its profile (llmpool.Pinned: the claude-oauth bridge) is returned
+// as is. ok is false for every other error, which takes the normal path.
+func stayOnProfile(taskID string, selection taskLLMSelection, hooks taskLLMStreamHooks, err error) (error, bool) {
+	if quota, held := agent.ClaudeQuotaFrom(err); held {
+		if hooks.wait != nil {
+			hooks.wait(selection, quota)
+		}
+		return &taskLLMError{taskID: taskID, quotaWait: true, cause: err}, true
+	}
+	if llmpool.Pinned(err) {
+		return err, true
+	}
+	return nil, false
 }
 
 func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
@@ -415,6 +455,9 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		if callErr == nil {
 			resetLLMFailStreak(taskID, selection.profileID)
 			return msg, sr, total, nil
+		}
+		if pinned, ok := stayOnProfile(taskID, selection, hooks, callErr); ok {
+			return llm.Message{}, "", total, pinned
 		}
 		// Non-quota failures on a chain profile escalate after a consecutive
 		// streak (#99): same advance path as quota exhaust, truthful reason.
@@ -563,6 +606,12 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 						return
 					}
 				}
+				return
+			}
+			// Neither the consecutive-failure escalation nor the quota path below
+			// may move a subscription's work to another profile.
+			if pinned, ok := stayOnProfile(taskID, selection, hooks, streamErr); ok {
+				yield(llm.StreamEvent{}, pinned)
 				return
 			}
 			// Non-quota failures on a chain profile escalate after a consecutive

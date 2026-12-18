@@ -27,6 +27,7 @@ import type {
   ChatAttachment,
   ChatBridge,
   ChatBridgeIdentity,
+  ClaudeUsage,
   CommandRecord,
   Company,
   CompanyScopeMutation,
@@ -65,6 +66,7 @@ import type {
   InterceptRule,
   JudgeConfig,
   JudgeUsage,
+  LLMModelInfo,
   LLMModelLimits,
   LLMPoolStatus,
   LLMProfile,
@@ -607,6 +609,8 @@ export const api = {
     }),
   // Global llm_usage aggregate (the dashboard's new token view): totals per profile + daily buckets.
   usageStats: (days = 365) => get<UsageStats>(`/tokens/usage?days=${days}`),
+  // Latest Claude subscription window readings per claude-oauth login.
+  claudeUsage: () => get<ClaudeUsage>("/llm/claude-usage"),
   // ---- Goal management (overview) ----
   // All goals of this task (text/vulnclass/state).
   taskGoals: (id: string) =>
@@ -1441,7 +1445,13 @@ export const api = {
   llmRetryPolicy: () => get<LLMRetryPolicy>("/llm/retry-policy"),
   saveLLMRetryPolicy: (p: LLMRetryPolicy) => post<LLMRetryPolicy>("/llm/retry-policy", p),
   fetchLLMModels: (provider: string, base_url: string, api_key: string, proxy = "", profile_id?: number) =>
-    post<{ ok: boolean; error?: string; models?: string[]; limits?: Record<string, LLMModelLimits> }>("/llm/models", {
+    post<{
+      ok: boolean;
+      error?: string;
+      models?: string[];
+      model_info?: LLMModelInfo[];
+      limits?: Record<string, LLMModelLimits>;
+    }>("/llm/models", {
       provider,
       base_url,
       api_key,

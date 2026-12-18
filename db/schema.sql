@@ -373,7 +373,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS llm_profiles (
     id               BIGSERIAL PRIMARY KEY,
     name             TEXT NOT NULL UNIQUE,
-    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway')),
+    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway','claude-oauth')),
     base_url         TEXT,
     proxy            TEXT,
     model            TEXT NOT NULL,
@@ -435,7 +435,7 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS streaming    BOOLEAN NOT NULL 
 -- Runs at every startup, idempotent: drop the old CHECK first, then create the current format CHECK.
 ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_format_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_format_check
-    CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway'));
+    CHECK (format IN ('openai','anthropic','openai-responses','ollama','bedrock-gateway','claude-oauth'));
 
 -- Output cap and its field name; backfills old databases. Defaults 0 / '' = send no cap and keep the max_tokens field name;
 -- old configs behave exactly as before.
@@ -763,6 +763,22 @@ CREATE INDEX IF NOT EXISTS idx_tasks_active_llm_profile ON tasks(active_llm_prof
 DROP TRIGGER IF EXISTS trg_task_llm_profiles_upd ON task_llm_profiles;
 CREATE TRIGGER trg_task_llm_profiles_upd BEFORE UPDATE ON task_llm_profiles
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- A task parked until a Claude subscription window resets (claude-oauth): its
+-- planner and workers idle, intents stopped by the limit are blocked with
+-- blocked_reason 'llm_quota_exhausted', and the server resumes the task once
+-- wait_until has passed (or when the operator resumes it). Survives restarts.
+-- credential: the held login, 'token:' plus a SHA-256 prefix of the
+-- profile's token; never the token.
+CREATE TABLE IF NOT EXISTS task_llm_waits (
+    task_id     BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    wait_until  TIMESTAMPTZ NOT NULL,
+    reason      TEXT NOT NULL DEFAULT '',
+    credential  TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE task_llm_waits ADD COLUMN IF NOT EXISTS credential TEXT NOT NULL DEFAULT '';
 
 -- One-time-compatible backfill: old pinned tasks become one-entry chains. A user
 -- can still clear the chain later because the update path also clears the legacy
