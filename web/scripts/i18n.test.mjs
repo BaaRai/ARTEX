@@ -68,6 +68,7 @@ test("static export remains English and unknown keys fall back safely", () => {
   const { api } = load({ server: true });
   assert.equal(api.locale, "en");
   assert.equal(api.intlLocale, "en-US");
+  assert.equal(api.direction, "ltr");
   assert.equal(api.t("Unknown {value}", { value: 3 }), "Unknown 3");
 });
 
@@ -76,6 +77,7 @@ test("saved Chinese preference wins and sets the document and Intl locale", () =
   assert.equal(api.locale, "zh-CN");
   assert.equal(api.intlLocale, "zh-CN");
   assert.equal(document.documentElement.lang, "zh-CN");
+  assert.equal(document.documentElement.dir, "ltr");
   assert.equal(api.t("Language"), "语言");
   assert.equal(api.t("{count} tasks", { count: 3 }), "3 个任务");
   assert.equal(api.t("Task #{id}"), "任务 #{id}");
