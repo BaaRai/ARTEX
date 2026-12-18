@@ -168,6 +168,9 @@ type ToolSet struct {
 	// auto-scope hook (insertAssets) is skipped, and add_task_scope/list_untested_assets
 	// are filtered out of the agent's tool list. The scope field stays regardless.
 	coverageDisabled bool
+	// egressDenials, if set, renders the sandbox proxy's recent refusals into
+	// the worker's launch message (the planner has the same source).
+	egressDenials func(taskID int64) []EgressDeniedHost
 	// frontierSummaryFn overrides DB frontier loading in unit tests.
 	frontierSummaryFn func(int64) (*db.CoverageFrontierReport, error)
 	// workBase is the data directory the run directories live in, the base of the

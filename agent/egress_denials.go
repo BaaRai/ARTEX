@@ -25,6 +25,28 @@ type EgressDeniedHost struct {
 // each round. nil (the default) shows nothing.
 func (p *Planner) SetEgressDenials(fn func(taskID int64) []EgressDeniedHost) { p.egressDenials = fn }
 
+// SetEgressDenials wires the same source for a worker's launch message, so the
+// worker also knows which refusals were scope decisions and which hosts are
+// approved now.
+func (w *Worker) SetEgressDenials(fn func(int64) []EgressDeniedHost) { w.egressDenials = fn }
+
+// SetEgressDenials wires the denial source on a worker's ToolSet (the Worker
+// passes its own source here at run start; tests use it directly).
+func (t *ToolSet) SetEgressDenials(fn func(taskID int64) []EgressDeniedHost) {
+	if t != nil {
+		t.egressDenials = fn
+	}
+}
+
+// egressDenialsBlock renders the refusals for a worker, with the planner's
+// framing and ordering.
+func (t *ToolSet) egressDenialsBlock(taskID int64, env dataEnvelope) string {
+	if t == nil || t.egressDenials == nil || taskID <= 0 {
+		return ""
+	}
+	return renderEgressDenials(t.egressDenials(taskID), env)
+}
+
 // egressDenialsField is the envelope field of the denied host lines: the host
 // names come from commands a worker ran, so they are data.
 const egressDenialsField = "egress_denials"

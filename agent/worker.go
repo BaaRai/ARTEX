@@ -65,6 +65,9 @@ type Worker struct {
 	// triage is the advisory decision-model client for closed-list judgements,
 	// handed to the per-run ToolSet (see agent/triage.go). nil = off.
 	triage      TriageClient
+	// egressDenials renders the sandbox proxy's recent refusals into the launch
+	// message, with the planner's source. nil = no block.
+	egressDenials func(int64) []EgressDeniedHost
 	prov        llm.Provider
 	model       string
 	workDir     string
@@ -338,6 +341,7 @@ Finding quality gates (proof standard, measured impact, testing bounds):
 
 Operator handoff on environmental blocks:
 - When a command or tool fails for an environmental reason (a sandboxed or filtered network path, a missing binary or key, TLS or proxy interception, a permission this runtime lacks), stop after the first failure: do not retry with different flags, do not switch tools hunting for a bypass, and do not fall through to an equivalent command.
+- Before concluding that the platform is down, verify the cause. An egress 403 or "egress denied" is a scope decision, not an outage: call network_access for the host once. An outage claim needs failures across in-scope hosts plus a control probe, never a single refusal (hosts outside the scope are always denied and prove nothing). Record platform observations with source=platform_environment, never as target_response, and never state a platform-wide outage that this evidence does not show.
 - Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.`
 
 // workerTrafficBlock is section [B]: the traffic-tool note, code-injected only when
@@ -686,6 +690,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		tsx.SetTaskTrafficChecker(c.TrafficExistsForTask)
 	}
 	tsx.SetTriageClient(w.triage)
+	tsx.SetEgressDenials(w.egressDenials)
 	tsx.SetTaskID(taskID)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	coverageEnabled := coverageOn(as, taskID)
@@ -756,6 +761,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			overview = workerEnv.intro() + brief
 		} else {
 			overview += brief
+		}
+	}
+	if block := tsx.egressDenialsBlock(taskID, workerEnv); block != "" {
+		if strings.TrimSpace(overview) == "" {
+			overview = workerEnv.intro() + block
+		} else {
+			overview += block
 		}
 	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
