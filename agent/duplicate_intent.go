@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -79,26 +80,41 @@ func sharesAny(a, b []int64) bool {
 
 // findDuplicateIntent returns the in-flight intent duplicating a new
 // direction, or nil. A duplicate is an in-flight intent whose normalized
-// summary fingerprint matches the new one AND which shares the target
-// (overlapping asset ids, or a shared upstream parent fact/finding), or
-// where neither side binds any assets at all (identical wording with no
-// target signal is the same direction). Fingerprint alone never refuses
-// when the two sides bind different assets: normalizeDirection collapses
-// digits, so "probe 10.0.0.5" and "probe 10.0.0.6" fingerprint the same
-// while aiming at different hosts. Pure function over the candidate list
-// so it is unit-testable without a store.
+// summary fingerprint matches the new one (or whose wording is a near
+// duplicate: token Dice similarity >= nearDuplicateSimilarity) AND which
+// shares the target (overlapping asset ids, or a shared upstream parent
+// fact/finding), or where neither side binds any assets at all (identical
+// wording with no target signal is the same direction). Fingerprint alone
+// never refuses when the two sides bind different assets: normalizeDirection
+// collapses digits, so "probe 10.0.0.5" and "probe 10.0.0.6" fingerprint the
+// same while aiming at different hosts. Near-duplicate wording additionally
+// requires the two sides not to name different hosts. Pure function over the
+// candidate list so it is unit-testable without a store.
 func findDuplicateIntent(summary string, assets, parents []int64, existing []*db.Node, parentsOf map[int64][]int64) *db.Node {
 	fp := normalizeDirection(summary)
 	if fp == "" {
 		return nil
 	}
+	tokens := directionTokens(summary)
+	newHost := extractIntentHost(nil, summary)
 	for _, n := range existing {
 		if !isInFlightIntentState(n.State) {
 			continue
 		}
 		other := intentPayloadSummary(n)
-		if other == "" || normalizeDirection(other) != fp {
+		if other == "" {
 			continue
+		}
+		exact := normalizeDirection(other) == fp
+		if !exact {
+			if tokenDice(tokens, directionTokens(other)) < nearDuplicateSimilarity {
+				continue
+			}
+			// A near duplicate on a different host is a different target, not a
+			// restatement: token overlap alone must not merge them.
+			if otherHost := extractIntentHost(nil, other); newHost != "" && otherHost != "" && !strings.EqualFold(newHost, otherHost) {
+				continue
+			}
 		}
 		otherAssets := intentPayloadAssets(n)
 		if sharesAny(assets, otherAssets) {
@@ -114,45 +130,146 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 	return nil
 }
 
-// checkDuplicateIntent refuses an add_intent direction that duplicates an
-// in-flight intent (#1193: the planner dispatched two workers on the same
-// PoC because dedup was prompt-only). A read failure fails open with a
-// warning: the dedup check must never block planning when the store read
-// itself is the problem.
-func (t *ToolSet) checkDuplicateIntent(it intentItem) error {
-	if t.ts == nil {
+// nearDuplicateSimilarity is the token Dice coefficient at which two intent
+// summaries count as the same direction worded differently. High on purpose:
+// "fuzz login for SQLi" and "fuzz login for XSS" share most tokens but are
+// different work.
+const nearDuplicateSimilarity = 0.8
+
+// directionTokens splits a summary into a set of comparable tokens: lower
+// case, alphanumeric runs only, digit runs collapsed to '#', single characters
+// dropped. Set semantics make word order and repetition irrelevant.
+func directionTokens(s string) map[string]struct{} {
+	out := map[string]struct{}{}
+	var b strings.Builder
+	flush := func() {
+		if b.Len() == 0 {
+			return
+		}
+		tok := b.String()
+		b.Reset()
+		if len(tok) < 2 {
+			return
+		}
+		out[tok] = struct{}{}
+	}
+	digit := false
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case r >= 'a' && r <= 'z':
+			b.WriteRune(r)
+			digit = false
+		case r >= '0' && r <= '9':
+			if !digit {
+				b.WriteByte('#')
+			}
+			digit = true
+		default:
+			flush()
+			digit = false
+		}
+	}
+	flush()
+	return out
+}
+
+// tokenDice is the Dice coefficient of two token sets: 2|A∩B|/(|A|+|B|).
+func tokenDice(a, b map[string]struct{}) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	inter := 0
+	for tok := range a {
+		if _, ok := b[tok]; ok {
+			inter++
+		}
+	}
+	return 2 * float64(inter) / float64(len(a)+len(b))
+}
+
+// duplicateIntentContext is the in-flight state of one add_intent batch,
+// loaded once (intents + their lineage edges) instead of once per item, and
+// extended with each intent the batch creates so items cannot duplicate each
+// other.
+type duplicateIntentContext struct {
+	existing  []*db.Node
+	parentsOf map[int64][]int64
+}
+
+// loadDuplicateIntentContext reads the in-flight intents and their derived_from
+// parents. A read failure fails open (nil context): dedup must never block
+// planning when the store itself is the problem.
+func (t *ToolSet) loadDuplicateIntentContext() *duplicateIntentContext {
+	if t == nil || t.ts == nil {
 		return nil
 	}
 	// The store is already scoped to this task's exploration graph, so no
 	// task id is needed here (unlike the lease check, which keys leases by
-	// task id and must stay gated on it).
+	// task id).
 	ns, err := t.ts.ListAllByKind(db.KindIntent, 100)
 	if err != nil {
 		slog.Warn("[add_intent] duplicate check skipped: intent list failed", "error", err)
 		return nil
 	}
+	ctx := &duplicateIntentContext{existing: ns, parentsOf: map[int64][]int64{}}
 	ids := make([]int64, 0, len(ns))
 	for _, n := range ns {
 		if isInFlightIntentState(n.State) {
 			ids = append(ids, n.ID)
 		}
 	}
-	parentsOf := map[int64][]int64{}
-	if len(ids) > 0 {
-		edges, err := t.ts.EdgesTouching(ids)
-		if err != nil {
-			slog.Warn("[add_intent] duplicate check skipped: edge list failed", "error", err)
-			return nil
-		}
-		for _, e := range edges {
-			if e.Rel == db.RelDerivedFrom {
-				parentsOf[e.To] = append(parentsOf[e.To], e.From)
-			}
+	if len(ids) == 0 {
+		return ctx
+	}
+	edges, err := t.ts.EdgesTouching(ids)
+	if err != nil {
+		slog.Warn("[add_intent] duplicate check skipped: edge list failed", "error", err)
+		return nil
+	}
+	for _, e := range edges {
+		if e.Rel == db.RelDerivedFrom {
+			ctx.parentsOf[e.To] = append(ctx.parentsOf[e.To], e.From)
 		}
 	}
-	dup := findDuplicateIntent(it.Summary, pidList(it.AssetIDs), pidList(it.ParentIDs), ns, parentsOf)
+	return ctx
+}
+
+// remember adds a just-created intent to the batch context so the next items
+// are checked against it too.
+func (c *duplicateIntentContext) remember(id int64, payload map[string]any, parents []int64) {
+	if c == nil || id <= 0 {
+		return
+	}
+	raw, _ := json.Marshal(payload)
+	c.existing = append(c.existing, &db.Node{ID: id, Kind: db.KindIntent, State: "open", Payload: raw})
+	if len(parents) > 0 {
+		c.parentsOf[id] = append(c.parentsOf[id], parents...)
+	}
+}
+
+// checkDuplicateIntent refuses an add_intent direction that duplicates an
+// in-flight intent (#1193: the planner dispatched two workers on the same
+// PoC because dedup was prompt-only). It loads the in-flight state for this
+// one call; batches share one context through checkDuplicateIntentAgainst.
+func (t *ToolSet) checkDuplicateIntent(it intentItem) error {
+	return t.checkDuplicateIntentAgainst(it, nil)
+}
+
+// checkDuplicateIntentAgainst is checkDuplicateIntent with a pre-loaded batch
+// context (nil = load one now).
+func (t *ToolSet) checkDuplicateIntentAgainst(it intentItem, dup *duplicateIntentContext) error {
+	if t == nil || t.ts == nil {
+		return nil
+	}
+	if dup == nil {
+		dup = t.loadDuplicateIntentContext()
+	}
 	if dup == nil {
 		return nil
 	}
-	return fmt.Errorf("intent duplicates in-flight intent #%d (%q): same direction on the same target; extend intent #%d with steer_work or send_worker_message instead of dispatching a near-duplicate", dup.ID, intentPayloadSummary(dup), dup.ID)
+	node := findDuplicateIntent(it.Summary, pidList(it.AssetIDs), pidList(it.ParentIDs), dup.existing, dup.parentsOf)
+	if node == nil {
+		return nil
+	}
+	return fmt.Errorf("intent duplicates in-flight intent #%d (%q): same direction on the same target; extend intent #%d with steer_work or send_worker_message instead of dispatching a near-duplicate", node.ID, intentPayloadSummary(node), node.ID)
 }

@@ -1473,6 +1473,14 @@ type intentItem struct {
 // fact. This enforces at the creation path that "every intent links to a fact node and
 // is finding-driven rather than planned out of thin air".
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
+	return t.addOneIntentWithDuplicates(it, nil)
+}
+
+// addOneIntentWithDuplicates is addOneIntent with the add_intent batch's
+// shared duplicate-intent context (nil = load the in-flight state for this
+// call). The context is extended with each intent created, so two items of one
+// batch cannot duplicate each other.
+func (t *ToolSet) addOneIntentWithDuplicates(it intentItem, dup *duplicateIntentContext) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
 	}
@@ -1532,7 +1540,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	// Duplicate dispatch: refuse a direction an in-flight intent already
 	// covers (#1193). Prompt-only dedup let the planner run two workers
 	// on the same PoC; the server now enforces it.
-	if err := t.checkDuplicateIntent(it); err != nil {
+	if err := t.checkDuplicateIntentAgainst(it, dup); err != nil {
 		return 0, err
 	}
 	payload := map[string]any{"summary": it.Summary}
@@ -1574,6 +1582,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			_ = t.ts.Link(origin, db.RelDerivedFrom, id)
 		}
 	}
+	dup.remember(id, payload, parents)
 	return id, nil
 }
 
@@ -1610,8 +1619,11 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			ids := make([]int64, len(items))
 			errs := map[string]string{}
 			createdAny := false
+			// One in-flight read for the whole batch (extended as items are
+			// created) instead of one per item.
+			dupCtx := t.loadDuplicateIntentContext()
 			for i, it := range items {
-				id, err := t.addOneIntent(it)
+				id, err := t.addOneIntentWithDuplicates(it, dupCtx)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue

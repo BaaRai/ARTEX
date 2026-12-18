@@ -78,6 +78,65 @@ func TestFindDuplicateIntent(t *testing.T) {
 	}
 }
 
+func TestFindDuplicateIntentNearWording(t *testing.T) {
+	existing := []*db.Node{
+		testIntentNode(200, "open", "Enumerate subdomains of example.com", []int64{7}),
+		testIntentNode(201, "open", "Fuzz login form for SQL injection", []int64{8}),
+	}
+	// Rephrased same direction on the same asset: near duplicate.
+	if dup := findDuplicateIntent("Enumerate subdomains for example.com", []int64{7}, nil, existing, nil); dup == nil || dup.ID != 200 {
+		t.Fatalf("rephrased direction not treated as near duplicate, got %+v", dup)
+	}
+	// High token overlap but a different vulnerability class: not a duplicate.
+	if dup := findDuplicateIntent("Fuzz login form for XSS", []int64{8}, nil, existing, nil); dup != nil {
+		t.Fatalf("different vulnerability class refused as duplicate of #%d", dup.ID)
+	}
+	// Near-duplicate wording on a different host is a different target.
+	if dup := findDuplicateIntent("Enumerate subdomains of other.com", nil, nil, existing, nil); dup != nil {
+		t.Fatalf("near duplicate on another host refused as duplicate of #%d", dup.ID)
+	}
+	// Near duplicate but only the new side binds an asset: no overlap to prove
+	// the same target, so do not refuse.
+	if dup := findDuplicateIntent("Enumerate subdomains for example.com", []int64{9}, nil, existing, nil); dup != nil {
+		t.Fatalf("near duplicate with a different asset refused as duplicate of #%d", dup.ID)
+	}
+}
+
+// TestAddIntentBatchDeduplicatesWithinBatch checks that one batch shares one
+// in-flight read and that an item cannot duplicate an earlier item of the same
+// batch.
+func TestAddIntentBatchDeduplicatesWithinBatch(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("batch duplicate intent", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	tools := NewToolSet(d.Exploration(task.ExplorationID), "planner")
+
+	res := callGuardTool(t, tools.addIntent(), `{"intents":[
+		{"summary":"Enumerate subdomains of example.com"},
+		{"summary":"Enumerate subdomains for example.com"},
+		{"summary":"Enumerate subdomains of other.com"}]}`)
+	if res.IsError {
+		t.Fatalf("batch add failed: %s", res.Flatten())
+	}
+	var out struct {
+		IDs    []int64           `json:"ids"`
+		Errors map[string]string `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil {
+		t.Fatalf("batch result is not JSON: %s (%v)", res.Flatten(), err)
+	}
+	if len(out.IDs) != 3 || out.IDs[0] == 0 || out.IDs[2] == 0 {
+		t.Fatalf("distinct directions must be created, got %+v", out)
+	}
+	if out.IDs[1] != 0 || !strings.Contains(out.Errors["1"], "duplicates in-flight intent") {
+		t.Fatalf("second item must be refused as a duplicate of the first, got %+v", out)
+	}
+}
+
 // TestAddIntentRejectsDuplicateInFlight exercises the server-side refusal
 // end to end through the add_intent tool (Postgres-backed; skipped when
 // no database is available).
