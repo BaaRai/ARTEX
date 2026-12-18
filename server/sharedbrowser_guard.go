@@ -10,7 +10,6 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/google/uuid"
 )
@@ -205,11 +204,10 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 // blocks non-scope IPs, IMDS, loopback, RFC1918, non-scope domains, and
 // dangerous schemes like file:// or chrome://).
 func sandboxCheckBrowserInput(ctx context.Context, toolName string, raw json.RawMessage) error {
-	info, _ := agent.ResolveSandboxRunInfo(ctx)
-	policy, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
-	if err != nil {
-		return fmt.Errorf("invalid task egress policy: %w", err)
-	}
+	// The same policy WebFetch enforces: block rules, mid-task scope refresh
+	// and fail-closed parsing. Building it from the raw run info used to drop
+	// the deny rules and the reload.
+	policy := agent.SandboxEgressPolicy(ctx)
 	urls := extractBrowserInputURLs(toolName, raw)
 	for _, u := range urls {
 		if err := policy.CheckURL(ctx, u); err != nil {
