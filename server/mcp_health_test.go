@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
@@ -55,8 +56,50 @@ func TestMCPHealthStateTransitions(t *testing.T) {
 	}
 }
 
-func listMCPByName(t *testing.T, pg *db.DB, name string) *db.MCPServer {
-	t.Helper()
+// The attempt timestamp must advance on every probe, even when the outcome is
+// unchanged, and the latency must be recorded (F5).
+func TestMCPHealthAttemptAlwaysAdvancesAndRecordsLatency(t *testing.T) {
+	s, _, _ := trafficEvidenceServer(t)
+	pg := s.m.pg
+	row := &db.MCPServer{Name: "health-timed", Transport: "http", URL: "http://127.0.0.1:1/mcp", Enabled: true}
+	id, err := pg.SaveMCP(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteMCP(id) })
+	if err := pg.UpdateMCPHealthTimed(id, false, "connect: refused", 150*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	first := listMCPByName(t, pg, "health-timed")
+	time.Sleep(5 * time.Millisecond) // keep the two now() values strictly ordered
+	if err := pg.UpdateMCPHealthTimed(id, false, "connect: refused", 250*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	second := listMCPByName(t, pg, "health-timed")
+	if first.LastConnectAt == nil || second.LastConnectAt == nil || !second.LastConnectAt.After(*first.LastConnectAt) {
+		t.Fatalf("attempt timestamp did not advance: first=%v second=%v", first.LastConnectAt, second.LastConnectAt)
+	}
+	if second.LastConnectMs == nil || *second.LastConnectMs != 250 {
+		t.Fatalf("latency not recorded: %+v", second.LastConnectMs)
+	}
+}
+
+func TestMCPHealthStaleDecision(t *testing.T) {
+	now := time.Now()
+	if !mcpHealthStale(&db.MCPServer{}, now) {
+		t.Fatal("a server never attempted must be stale")
+	}
+	recent := now.Add(-time.Minute)
+	if mcpHealthStale(&db.MCPServer{LastConnectAt: &recent}, now) {
+		t.Fatal("a recent attempt must not be stale")
+	}
+	old := now.Add(-mcpHealthTTL - time.Second)
+	if !mcpHealthStale(&db.MCPServer{LastConnectAt: &old}, now) {
+		t.Fatal("an old attempt must be stale")
+	}
+}
+
+func listMCPByName(t *testing.T, pg *db.DB, name string) *db.MCPServer {	t.Helper()
 	rows, err := pg.ListMCP()
 	if err != nil {
 		t.Fatal(err)

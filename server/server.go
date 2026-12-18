@@ -389,6 +389,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.startStaleSandboxReap()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
+	go s.mcpHealthProbe(s.ctx) // keep the MCP health columns a recent signal (TTL probe)
 	s.startDreamer()
 	s.startDNSLogWatcher()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment

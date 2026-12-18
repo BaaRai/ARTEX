@@ -884,11 +884,12 @@ type MCPServer struct {
 	LastConnectAt  *time.Time      `json:"last_connect_at,omitempty"`
 	LastConnectOK  *bool           `json:"last_connect_ok,omitempty"`
 	LastConnectErr *string         `json:"last_connect_err,omitempty"`
-	Tools          []string        `json:"tools,omitempty"` // cached tool names (mcp_tools_cache)
+	LastConnectMs  *int64          `json:"last_connect_ms,omitempty"` // latency of the last connect attempt
+	Tools          []string        `json:"tools,omitempty"`           // cached tool names (mcp_tools_cache)
 }
 
 func (d *DB) ListMCP() ([]*MCPServer, error) {
-	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err FROM mcp_servers ORDER BY id`)
+	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err,last_connect_ms FROM mcp_servers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -896,7 +897,7 @@ func (d *DB) ListMCP() ([]*MCPServer, error) {
 	for rows.Next() {
 		var m MCPServer
 		var args, env []byte
-		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure, &m.TimeoutSeconds, &m.LastConnectAt, &m.LastConnectOK, &m.LastConnectErr); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure, &m.TimeoutSeconds, &m.LastConnectAt, &m.LastConnectOK, &m.LastConnectErr, &m.LastConnectMs); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -980,14 +981,24 @@ ON CONFLICT (server_id, tool_name) DO UPDATE SET description=EXCLUDED.descriptio
 	return tx.Commit()
 }
 
-// UpdateMCPHealth records the outcome of one connect attempt. The WHERE clause
-// skips the write when nothing changed, so per-run wiring does not amplify writes.
+// UpdateMCPHealth records the outcome of one connect attempt. The attempt
+// timestamp always advances (the UI and the health TTL must see the latest
+// probe even when the outcome repeats).
 func (d *DB) UpdateMCPHealth(id int64, ok bool, errMsg string) error {
 	_, err := d.Exec(`UPDATE mcp_servers
 		SET last_connect_at = now(), last_connect_ok = $2, last_connect_err = NULLIF($3, '')
-		WHERE id = $1
-		  AND (last_connect_ok IS DISTINCT FROM $2 OR last_connect_err IS DISTINCT FROM NULLIF($3, '') OR last_connect_at IS NULL)`,
+		WHERE id = $1`,
 		id, ok, errMsg)
+	return err
+}
+
+// UpdateMCPHealthTimed is UpdateMCPHealth plus the attempt latency, so an
+// operator can tell a slow server from a hanging one.
+func (d *DB) UpdateMCPHealthTimed(id int64, ok bool, errMsg string, latency time.Duration) error {
+	_, err := d.Exec(`UPDATE mcp_servers
+		SET last_connect_at = now(), last_connect_ok = $2, last_connect_err = NULLIF($3, ''), last_connect_ms = $4
+		WHERE id = $1`,
+		id, ok, errMsg, latency.Milliseconds())
 	return err
 }
 

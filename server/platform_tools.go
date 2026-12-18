@@ -416,7 +416,11 @@ func formatMCPStatus(servers []*db.MCPServer) string {
 		}
 		fmt.Fprintf(&b, "- %s [%s, %s, %d cached tools]: %s", m.Name, m.Transport, enabledWord(m.Enabled), len(m.Tools), status)
 		if m.LastConnectAt != nil {
-			fmt.Fprintf(&b, " (last attempt %s)", m.LastConnectAt.UTC().Format(time.RFC3339))
+			fmt.Fprintf(&b, " (last attempt %s", m.LastConnectAt.UTC().Format(time.RFC3339))
+			if m.LastConnectMs != nil {
+				fmt.Fprintf(&b, ", %dms", *m.LastConnectMs)
+			}
+			b.WriteString(")")
 		}
 		b.WriteByte('\n')
 	}
