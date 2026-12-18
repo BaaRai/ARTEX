@@ -60,6 +60,13 @@ func TestDeleteTaskFilesRemovesOnlyOwnedWorkspaceAndTranscripts(t *testing.T) {
 		{path: filepath.Join("transcripts", "exp12-worker-i9.jsonl")},
 		{path: filepath.Join("transcripts", "exp12-main"), isDir: true},
 		{path: filepath.Join("transcripts", "exp12-worker-i9"), isDir: true},
+		{path: filepath.Join("noa", "exp12-main", "archive.json")},
+		{path: filepath.Join("noa", "exp12-worker-i9"), isDir: true},
+		{path: filepath.Join("egress-audit", "77", "egress.jsonl")},
+		{path: filepath.Join("egress-audit", "_capture-ca", "77", "ca.pem")},
+		{path: filepath.Join("browser-profiles", "task-77", "Cookies")},
+		{path: filepath.Join("archives", "tasks", "task-77-9.tar.zst")},
+		{path: filepath.Join("archives", "tasks", "task-77-10.tar.zst.partial")},
 	}
 	kept := []struct {
 		path  string
@@ -74,6 +81,14 @@ func TestDeleteTaskFilesRemovesOnlyOwnedWorkspaceAndTranscripts(t *testing.T) {
 		{path: filepath.Join("transcripts", "exp12-main.txt")},
 		{path: filepath.Join("transcripts", "conv-12.jsonl")},
 		{path: filepath.Join("transcripts", "unrelated-session"), isDir: true},
+		{path: filepath.Join("noa", "exp123-main", "archive.json")},
+		{path: filepath.Join("noa", "chat-conv-12", "archive.json")},
+		{path: filepath.Join("egress-audit", "78", "egress.jsonl")},
+		{path: filepath.Join("egress-audit", "_capture-ca", "78", "ca.pem")},
+		{path: filepath.Join("browser-profiles", "task-78", "Cookies")},
+		{path: filepath.Join("browser-profiles", "session-conv-77", "Cookies")},
+		{path: filepath.Join("archives", "tasks", "task-78-9.tar.zst")},
+		{path: filepath.Join("archives", "tasks", "task-770-9.tar.zst")},
 	}
 
 	for _, fixture := range append(removed, kept...) {
@@ -92,6 +107,47 @@ func TestDeleteTaskFilesRemovesOnlyOwnedWorkspaceAndTranscripts(t *testing.T) {
 	}
 	for _, fixture := range kept {
 		assertPathExists(t, filepath.Join(dataDir, fixture.path))
+	}
+}
+
+// Even when the caller keeps the workspace (delete_files=false), deleting a
+// task record removes its ephemeral host traces: egress audit, capture CA and
+// the task's shared-browser profile.
+func TestStageTaskFilesWithTracesOnly(t *testing.T) {
+	dataDir := t.TempDir()
+	removed := []string{
+		filepath.Join("egress-audit", "77", "egress.jsonl"),
+		filepath.Join("egress-audit", "_capture-ca", "77", "ca.pem"),
+		filepath.Join("browser-profiles", "task-77", "Cookies"),
+	}
+	kept := []string{
+		filepath.Join("tasks", "77", "main", "notes.txt"),
+		filepath.Join("transcripts", "exp12-main.jsonl"),
+		filepath.Join("noa", "exp12-main", "archive.json"),
+		filepath.Join("archives", "tasks", "task-77-9.tar.zst"),
+		filepath.Join("egress-audit", "78", "egress.jsonl"),
+	}
+	for _, path := range append(append([]string{}, removed...), kept...) {
+		createDeleteFixture(t, dataDir, path, false)
+	}
+	stage, err := stageTaskFilesWith(dataDir, "77", 12, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stage.deleted {
+		t.Fatal("expected traces to be staged")
+	}
+	for _, path := range removed {
+		assertPathMissing(t, filepath.Join(dataDir, path))
+	}
+	for _, path := range kept {
+		assertPathExists(t, filepath.Join(dataDir, path))
+	}
+	if err := stage.rollback(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range removed {
+		assertPathExists(t, filepath.Join(dataDir, path))
 	}
 }
 

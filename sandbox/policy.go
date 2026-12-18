@@ -84,8 +84,11 @@ func NewEgressLogger(taskID, logPath string, stdout io.Writer) *EgressLogger {
 	}
 	l := &EgressLogger{taskID: taskID, stdout: stdout}
 	if strings.TrimSpace(logPath) != "" {
-		_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
-		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		dir := filepath.Dir(logPath)
+		_ = os.MkdirAll(dir, 0o700)
+		_ = os.Chmod(dir, 0o700)
+		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			_ = f.Chmod(0o600)
 			l.file = f
 		}
 	}

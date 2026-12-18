@@ -539,6 +539,11 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}); err != nil {
 		log.Printf("[task-delete] recover file staging: %v", err)
 	}
+	// Pre-task upload staging has no delete API call from older clients; drop
+	// stale draft directories so uploaded engagement files do not linger.
+	if err := cleanupStaleDrafts(dir, time.Now()); err != nil {
+		log.Printf("[drafts] cleanup stale uploads: %v", err)
+	}
 	m := &Manager{
 		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
 		taskUserAgents: cfg.TaskUserAgents,
@@ -2008,14 +2013,15 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 		return result, nil
 	}
 
-	var fileStage *taskFileDeleteStage
-	if opts.DeleteFiles {
-		fileStage, err = stageTaskFiles(m.dir, id, registered.ExplorationID)
-		if err != nil {
-			return result, err
-		}
-		result.FilesDeleted = fileStage.deleted
+	// Always stage the task's host traces (egress audit, capture CA, browser
+	// profile) so a deleted task leaves no session residue; the workspace,
+	// spill, transcripts, noa archives and local task archive packages follow
+	// the delete_files option.
+	fileStage, err := stageTaskFilesWith(m.dir, id, registered.ExplorationID, opts.DeleteFiles)
+	if err != nil {
+		return result, err
 	}
+	result.FilesDeleted = opts.DeleteFiles && fileStage.deleted
 
 	var trafficStage *traffic.HostDeleteStage
 	var prepare func(pgdb.TaskDeletePreparation) error
@@ -2129,37 +2135,87 @@ type taskFileDeleteStage struct {
 	done      bool
 }
 
-// stageTaskFiles atomically renames the task workspace, its command-output spill
-// directory and owned transcripts into staging directories next to their sources.
-// These parents can be separate mounts (for example, a task workspace bind mount
-// inside the Docker Desktop data volume). The trailing dash in the transcript
-// prefix is significant: exploration 12 must not match exploration 123.
+// stageTaskFiles atomically renames the task's host artifacts (workspace, spill,
+// transcripts, noa archives, egress audit/capture CA, browser profile and local
+// task archives) into staging directories next to their sources. These parents
+// can be separate mounts (for example, a task workspace bind mount inside the
+// Docker Desktop data volume). The trailing dash in the transcript prefix is
+// significant: exploration 12 must not match exploration 123.
 func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDeleteStage, error) {
+	return stageTaskFilesWith(dataDir, taskID, explorationID, true)
+}
+
+// stageTaskFilesWith stages the task's host artifacts into staging directories
+// next to their sources. With includeWorkspace false only the ephemeral traces
+// (egress audit, capture CA and the task's shared-browser profile) are staged;
+// the workspace, spill, transcripts, noa archives and local archive packages
+// are kept for a caller that only asked to delete the task record.
+func stageTaskFilesWith(dataDir, taskID string, explorationID int64, includeWorkspace bool) (*taskFileDeleteStage, error) {
 	stage := &taskFileDeleteStage{}
 	var targets []string
-	for _, dir := range []string{filepath.Join(dataDir, "tasks", taskID), agent.TaskSpillDir(dataDir, taskID)} {
-		if _, err := os.Lstat(dir); err == nil {
-			targets = append(targets, dir)
+	add := func(path string) error {
+		if _, err := os.Lstat(path); err == nil {
+			targets = append(targets, path)
+			return nil
 		} else if !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	// Ephemeral host traces are always removed with a deleted task.
+	for _, path := range []string{
+		filepath.Join(dataDir, "egress-audit", taskID),
+		filepath.Join(dataDir, "egress-audit", "_capture-ca", taskID),
+		filepath.Join(dataDir, "browser-profiles", "task-"+taskID),
+	} {
+		if err := add(path); err != nil {
 			return nil, err
 		}
 	}
-
-	transcriptDir := filepath.Join(dataDir, "transcripts")
-	entries, err := os.ReadDir(transcriptDir)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return nil, err
+	if includeWorkspace {
+		for _, path := range []string{
+			filepath.Join(dataDir, "tasks", taskID),
+			agent.TaskSpillDir(dataDir, taskID),
+		} {
+			if err := add(path); err != nil {
+				return nil, err
+			}
 		}
-		entries = nil
-	}
-	prefix := fmt.Sprintf("exp%d-", explorationID)
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasPrefix(name, prefix) || (!entry.IsDir() && !strings.HasSuffix(name, ".jsonl")) {
-			continue
+		// Transcripts and noa archives are named exp<explorationID>-*.
+		prefix := fmt.Sprintf("exp%d-", explorationID)
+		for _, parent := range []string{filepath.Join(dataDir, "transcripts"), filepath.Join(dataDir, "noa")} {
+			entries, err := os.ReadDir(parent)
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return nil, err
+			}
+			for _, entry := range entries {
+				name := entry.Name()
+				if !strings.HasPrefix(name, prefix) || (!entry.IsDir() && !strings.HasSuffix(name, ".jsonl")) {
+					continue
+				}
+				targets = append(targets, filepath.Join(parent, name))
+			}
 		}
-		targets = append(targets, filepath.Join(transcriptDir, name))
+		// Local task archive packages: task-<id>-<archiveID>.tar.zst.
+		archiveDir := filepath.Join(dataDir, "archives", "tasks")
+		entries, err := os.ReadDir(archiveDir)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				return nil, err
+			}
+		} else {
+			archivePrefix := "task-" + taskID + "-"
+			for _, entry := range entries {
+				name := entry.Name()
+				if entry.IsDir() || !strings.HasPrefix(name, archivePrefix) {
+					continue
+				}
+				targets = append(targets, filepath.Join(archiveDir, name))
+			}
+		}
 	}
 	if len(targets) == 0 {
 		stage.done = true
@@ -2171,6 +2227,7 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 		parent := filepath.Dir(source)
 		stageDir := byParent[parent]
 		if stageDir == "" {
+			var err error
 			stageDir, err = os.MkdirTemp(parent, ".delete-staging-"+taskID+"-")
 			if err != nil {
 				return nil, rollbackTaskDelete(fmt.Errorf("create task file stage in %s: %w", parent, err), nil, stage)
@@ -2271,11 +2328,17 @@ func taskFileStageID(name string) (string, bool) {
 // moved from parent for taskID: the task workspace or spill directory, or an
 // exploration transcript (exp<N>-...).
 func taskFileStageEntryValid(dataDir, parent, taskID, name string) bool {
-	if parent != filepath.Join(dataDir, "transcripts") {
+	switch parent {
+	case filepath.Join(dataDir, "transcripts"), filepath.Join(dataDir, "noa"):
+		digits, _, ok := strings.Cut(strings.TrimPrefix(name, "exp"), "-")
+		return strings.HasPrefix(name, "exp") && ok && digits != "" && strings.Trim(digits, "0123456789") == ""
+	case filepath.Join(dataDir, "browser-profiles"):
+		return name == "task-"+taskID
+	case filepath.Join(dataDir, "archives", "tasks"):
+		return strings.HasPrefix(name, "task-"+taskID+"-")
+	default:
 		return name == taskID
 	}
-	digits, _, ok := strings.Cut(strings.TrimPrefix(name, "exp"), "-")
-	return strings.HasPrefix(name, "exp") && ok && digits != "" && strings.Trim(digits, "0123456789") == ""
 }
 
 // recoverTaskFileStages resolves the staging directories a task deletion leaves
@@ -2287,18 +2350,23 @@ func taskFileStageEntryValid(dataDir, parent, taskID, name string) bool {
 // directory, which shareRunDirs does not share. Symlinks are never followed.
 func recoverTaskFileStages(dataDir string, taskAlive func(int64) (bool, error)) error {
 	var errs []error
-	// Use one DB result per task across all three parents. A transient lookup
-	// failure leaves the whole task staged for the next recovery pass.
+	// Use one DB result per task across all parents. A transient lookup failure
+	// leaves the whole task staged for the next recovery pass.
 	checks := make(map[int64]struct {
 		alive bool
 		err   error
 	})
-	// The parents stageTaskFiles stages in: the task workspace, the spill
-	// directory (agent.TaskSpillDir) and the transcripts.
+	// The parents stageTaskFiles stages in: the task workspace, spill, transcripts,
+	// noa archives, egress audit/capture CA, browser profiles and task archives.
 	parents := []string{
 		filepath.Join(dataDir, "tasks"),
 		filepath.Join(dataDir, "spill", "tasks"),
 		filepath.Join(dataDir, "transcripts"),
+		filepath.Join(dataDir, "noa"),
+		filepath.Join(dataDir, "egress-audit"),
+		filepath.Join(dataDir, "egress-audit", "_capture-ca"),
+		filepath.Join(dataDir, "browser-profiles"),
+		filepath.Join(dataDir, "archives", "tasks"),
 	}
 	for _, parent := range parents {
 		entries, err := os.ReadDir(parent)

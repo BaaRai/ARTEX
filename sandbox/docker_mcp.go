@@ -158,7 +158,8 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 			"ReadonlyRootfs": true, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges:true"},
 			"PidsLimit": int64(256), "Memory": p.MemoryMiB << 20, "MemorySwap": p.MemoryMiB << 20, "NanoCpus": int64(2_000_000_000),
 			"NetworkMode": tc.netName, "Binds": []string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw"},
-			"Tmpfs": map[string]string{"/tmp": "rw,noexec,nosuid,size=128m", "/home/exec": "rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=0700"},
+			"Tmpfs":     map[string]string{"/tmp": "rw,noexec,nosuid,size=128m", "/home/exec": "rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=0700"},
+			"LogConfig": taskContainerLogConfig(),
 		},
 	})
 	if err != nil {

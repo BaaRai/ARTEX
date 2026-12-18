@@ -543,11 +543,12 @@ func (b *KubernetesBackend) meta(name string, kt *kubeTask, component string, ex
 // when the volume is already owned by 10001).
 func (b *KubernetesBackend) prepareDirs(taskID string) {
 	for _, dir := range []string{filepath.Join(b.cfg.WorkspaceRoot, taskID), filepath.Join(b.cfg.AuditRoot, taskID)} {
-		if err := os.MkdirAll(dir, 0o775); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			log.Printf("[runner] mkdir %s: %v", dir, err)
 			continue
 		}
 		_ = os.Chown(dir, WorkerUID, WorkerGID)
+		_ = os.Chmod(dir, 0o700)
 	}
 }
 

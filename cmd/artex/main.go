@@ -261,6 +261,7 @@ func run() int {
 		slog.Error("[config] install bash shim failed", "err", err)
 		return 1
 	}
+	defer server.CleanupBashShim()
 	// Tighten an existing key directory before running the isolation self-test:
 	// a host bind mount (typically 0755) masks the image's 0700.
 	// The transcripts and noa archives (whole conversations) too: Norma leaves

@@ -2068,11 +2068,11 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
 }
 
 const emptyDeleteOptions = (): DeleteTaskOptions => ({
-  delete_assets: false,
-  delete_traffic: false,
-  delete_files: false,
-  delete_findings: false,
-  delete_llm_records: false,
+  delete_assets: true,
+  delete_traffic: true,
+  delete_files: true,
+  delete_findings: true,
+  delete_llm_records: true,
 });
 
 const deleteOptionKeys: (keyof DeleteTaskOptions)[] = [
@@ -3294,7 +3294,9 @@ function CreateTaskSheet({
       });
       toast.success(t("Task created"));
       dispatch({ type: "taskCreated" });
+      const draftId = draftIdRef.current;
       draftIdRef.current = "";
+      if (draftId) void api.deleteChatDraft(draftId).catch(() => {});
       onCreated();
     } catch (e) {
       toast.error(t("Create failed: {error}", { error: (e as Error).message }));

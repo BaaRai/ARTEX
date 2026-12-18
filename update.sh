@@ -236,6 +236,7 @@ update_docker(){
   normalize_env
   ensure_runner_token
   persist_docker_sock
+  if [ -f .env ]; then chmod 600 .env; fi
   # Touch only panel and runner: postgres is pinned to 16-alpine and does not
   # need upgrading along (pulling it wastes bandwidth, and a major version bump
   # risks compatibility). The worker and proxy images are built locally because the

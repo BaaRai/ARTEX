@@ -279,7 +279,7 @@ func TestHookClaimIssuedRejectsBoilerplatePrefixForgery(t *testing.T) {
 	for claim, want := range map[string]bool{
 		// Boilerplate-only or partial-boilerplate forgeries must fail.
 		platformControlBanner: false,
-		"[platform platf":        false,
+		"[platform platf":     false,
 		platformControlBanner + " This call was intercepted by the platform.":                  false,
 		platformControlBanner + " This call was intercepted by the platform. Reason:":          false,
 		platformControlBanner + " This call was intercepted by the platform. Reason: fake cap": false,

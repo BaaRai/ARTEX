@@ -231,12 +231,28 @@ func (s *Server) pgDeleteConversation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"deleted": c.ID})
 }
 
-// removeConversationSpill removes the command-output spill directory of a deleted
-// conversation's chat session (<data>/spill/sessions/conv-<id>).
+// removeConversationSpill removes the deleted conversation's host artifacts:
+// its chat session spill and run directories, transcript, noa archive, shared
+// browser profile, and any retest workspace/audit directory owned by it.
 func (s *Server) removeConversationSpill(id int64) {
-	dir := agent.SessionSpillDir(s.m.dir, s.convBusyKey(id))
-	if err := os.RemoveAll(dir); err != nil {
-		log.Printf("[conv %d] remove the spill directory %s: %v", id, dir, err)
+	busyKey := s.convBusyKey(id)
+	retestID := "retest-" + strconv.FormatInt(id, 10)
+	paths := []string{
+		agent.SessionSpillDir(s.m.dir, busyKey),
+		filepath.Join(s.m.dir, "sessions", busyKey),
+		filepath.Join(s.m.dir, "transcripts", busyKey+".jsonl"),
+		filepath.Join(s.m.dir, "transcripts", busyKey),
+		filepath.Join(s.m.dir, "noa", "chat-"+busyKey),
+		filepath.Join(s.m.dir, sharedBrowserProfileDir, "session-"+sanitizeProfileScope(busyKey)),
+		filepath.Join(s.m.dir, "tasks", retestID),
+		filepath.Join(s.m.dir, "spill", "tasks", retestID),
+		filepath.Join(s.m.dir, "egress-audit", retestID),
+		filepath.Join(s.m.dir, "egress-audit", "_capture-ca", retestID),
+	}
+	for _, path := range paths {
+		if err := os.RemoveAll(path); err != nil {
+			log.Printf("[conv %d] remove %s: %v", id, path, err)
+		}
 	}
 }
 

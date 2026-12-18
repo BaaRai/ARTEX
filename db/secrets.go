@@ -29,11 +29,11 @@ import (
 // A value that fails to decrypt is an error, never returned as-is.
 
 const (
-	secretPrefix  = "enc:v1:"
+	secretPrefix        = "enc:v1:"
 	sealedJSONKey       = "__enc"
 	legacySealedJSONKey = "__artex_enc"
-	secretKeyEnv  = "ARTEX_SECRET_KEY"
-	secretKeyFile = "secret.key"
+	secretKeyEnv        = "ARTEX_SECRET_KEY"
+	secretKeyFile       = "secret.key"
 )
 
 type secretColumn struct {

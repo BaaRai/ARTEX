@@ -151,6 +151,27 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"attachments": out})
 }
 
+// chatDraftDelete removes a pre-task upload staging directory after the task
+// that referenced it has been created. Older clients rely on startup cleanup.
+func (s *Server) chatDraftDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !safeChatID.MatchString(id) {
+		writeErr(w, 400, "invalid id")
+		return
+	}
+	root, err := os.OpenRoot(s.m.dir)
+	if err != nil {
+		writeErr(w, 500, "failed to open workspace root: "+err.Error())
+		return
+	}
+	defer root.Close()
+	if err := root.RemoveAll(filepath.Join("drafts", id)); err != nil {
+		writeErr(w, 500, "failed to remove draft: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"deleted": id})
+}
+
 // composeAgentMessage appends an attachment manifest to the user's message so the agent
 // knows which files were uploaded and where to Read them. baseDir is the agent's working
 // dir (its CWD); we emit ABSOLUTE paths (baseDir + relative) so the agent can Read/Bash

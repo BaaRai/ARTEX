@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -679,6 +680,13 @@ func shareOpenedExecEntry(f *os.File, gid int) error {
 	return nil
 }
 
+// execShimState tracks the temporary PATH shim directory created at startup so
+// CleanupBashShim can remove it on shutdown (the directory name is random).
+var execShimState struct {
+	sync.Mutex
+	dir string
+}
+
 // InstallBashShim makes the Bash tool, the interactive shell and background tasks
 // run as the executor. Norma starts them with exec.Command("bash"), which takes no
 // credential, so a symlink named bash to this binary is placed first on PATH. The
@@ -703,6 +711,12 @@ func InstallBashShim(p ExecPrivilege) error {
 	if err != nil {
 		return fmt.Errorf("create the shim directory: %w", err)
 	}
+	cleanupDir := true
+	defer func() {
+		if cleanupDir {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 	// Root-owned and traversable: the executor can run the shim, cannot change it.
 	if err := os.Chmod(dir, 0o755); err != nil {
 		return err
@@ -719,7 +733,25 @@ func InstallBashShim(p ExecPrivilege) error {
 	if err := os.Setenv(envExecGID, execIDString(p.GID)); err != nil {
 		return err
 	}
-	return os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH")); err != nil {
+		return err
+	}
+	cleanupDir = false
+	execShimState.Lock()
+	execShimState.dir = dir
+	execShimState.Unlock()
+	return nil
+}
+
+// CleanupBashShim removes the temporary PATH shim directory installed at startup.
+func CleanupBashShim() {
+	execShimState.Lock()
+	dir := execShimState.dir
+	execShimState.dir = ""
+	execShimState.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
 }
 
 // RunExecShimIfRequested makes the process a privilege-drop shim when it was started

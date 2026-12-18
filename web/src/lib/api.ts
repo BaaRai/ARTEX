@@ -1327,6 +1327,7 @@ export const api = {
     if (!r.ok) throw new Error(t("Upload failed: {error}", { error: `${r.status} ${await r.text()}` }));
     return r.json() as Promise<{ attachments: ChatAttachment[] }>;
   },
+  deleteChatDraft: (id: string) => del<{ deleted: string }>(`/chat/drafts/${encodeURIComponent(id)}`),
   stopChat: (taskId: string) => post<{ status: string }>(`/tasks/${taskId}/chat/stop`, {}),
   gc: (ttl = 86400) => post<{ removed: number }>(`/gc?ttl=${ttl}`, {}),
 

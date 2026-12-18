@@ -1025,6 +1025,18 @@ func (b *DockerBackend) hostTaskDir(ctx context.Context, taskID string) string {
 	return filepath.Join(b.resolveHostWorkspaceRoot(ctx), taskID)
 }
 
+// taskContainerLogConfig bounds Docker's json-file logs for the short-lived
+// worker, egress-proxy and MCP containers, matching docker-compose.yml.
+func taskContainerLogConfig() map[string]any {
+	return map[string]any{
+		"Type": "json-file",
+		"Config": map[string]string{
+			"max-size": "10m",
+			"max-file": "3",
+		},
+	}
+}
+
 func (b *DockerBackend) localTaskDir(taskID string) string {
 	return filepath.Join(b.cfg.WorkspaceRoot, taskID)
 }
@@ -1138,7 +1150,7 @@ func (b *DockerBackend) writeTaskResolverFile() error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.MkdirAll(b.cfg.AuditRoot, 0o755); err != nil {
+	if err := os.MkdirAll(b.cfg.AuditRoot, 0o700); err != nil {
 		return err
 	}
 	if fi, err := os.Lstat(b.cfg.AuditRoot); err != nil {
@@ -1146,6 +1158,7 @@ func (b *DockerBackend) writeTaskResolverFile() error {
 	} else if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 		return fmt.Errorf("%s is not a directory", b.cfg.AuditRoot)
 	}
+	_ = os.Chmod(b.cfg.AuditRoot, 0o700)
 	auditRoot, err := os.OpenRoot(b.cfg.AuditRoot)
 	if err != nil {
 		return err
@@ -1457,16 +1470,18 @@ func (b *DockerBackend) ensureTaskStateCaptureProxy(ctx context.Context, tc *tas
 	// Prepare per-task workspace directory (owned by 10001:10001 when running as root)
 	// and separate proxy-only audit directory (NEVER mounted into the worker).
 	localDir := b.localTaskDir(taskID)
-	if err := os.MkdirAll(localDir, 0o775); err != nil {
+	if err := os.MkdirAll(localDir, 0o700); err != nil {
 		log.Printf("[runner] mkdir %s: %v", localDir, err)
 	} else {
 		_ = os.Chown(localDir, WorkerUID, WorkerGID)
+		_ = os.Chmod(localDir, 0o700)
 	}
 	localAudit := b.localAuditDir(taskID)
-	if err := os.MkdirAll(localAudit, 0o775); err != nil {
+	if err := os.MkdirAll(localAudit, 0o700); err != nil {
 		log.Printf("[runner] mkdir audit %s: %v", localAudit, err)
 	} else {
 		_ = os.Chown(localAudit, WorkerUID, WorkerGID)
+		_ = os.Chmod(localAudit, 0o700)
 	}
 
 	// Ensure per-task internal network (no direct egress) and shared egress-net for the proxy.
@@ -1541,6 +1556,7 @@ func (b *DockerBackend) ensureTaskStateCaptureProxy(ctx context.Context, tc *tas
 				"NanoCpus":       int64(500_000_000),
 				"NetworkMode":    netName,
 				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
+				"LogConfig":      taskContainerLogConfig(),
 			},
 		}
 		b.applyTaskExtraHosts(proxySpec["HostConfig"].(map[string]any))
@@ -1656,6 +1672,7 @@ func (b *DockerBackend) ensureTaskStateCaptureProxy(ctx context.Context, tc *tas
 					b.workerExtraBinds(ctx)...,
 				),
 				"NetworkMode": netName,
+				"LogConfig":   taskContainerLogConfig(),
 			},
 		}
 		b.applyTaskExtraHosts(workerSpec["HostConfig"].(map[string]any))

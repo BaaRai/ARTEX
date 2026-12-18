@@ -330,6 +330,7 @@ install_docker(){
   stamp_version
   ensure_runner_token
   persist_docker_sock
+  if [ -f .env ]; then chmod 600 .env; fi
   info "building the panel and the sandbox images from this checkout..."
   "${COMPOSE_CMD[@]}" build panel runner
   "${COMPOSE_CMD[@]}" --profile build-only build worker egress-proxy
