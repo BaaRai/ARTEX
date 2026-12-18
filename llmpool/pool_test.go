@@ -168,6 +168,21 @@ func TestPassResetsCounters(t *testing.T) {
 	}
 }
 
+// A success decays one trip instead of forgetting the history, so a flapping
+// provider does not restart at the shortest backoff every time.
+func TestPassDecaysTripsInsteadOfForgetting(t *testing.T) {
+	reg := NewRegistry(nil, nil)
+	reg.Trip(1, "402", true) // trips=1
+	reg.Trip(1, "402", true) // trips=2
+	reg.Pass(1)
+	if got := reg.Get(1).Trips; got != 1 {
+		t.Fatalf("trips=%d after Pass, want 1 (decayed, not forgotten)", got)
+	}
+	if !reg.Trip(1, "402", true) || reg.Get(1).Trips != 2 {
+		t.Fatalf("a flapping profile restarted its ladder: %+v", reg.Get(1))
+	}
+}
+
 func TestBackoffLadderGrows(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		reg := NewRegistry(nil, nil)
