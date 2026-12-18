@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -17,6 +18,26 @@ import (
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
 )
+
+// lastToolRows keeps the most recent successful tools-table read for
+// ToolResolve. A transient DB error must not silently fall back to code
+// defaults that could re-enable tools the operator disabled.
+var lastToolRows struct {
+	sync.RWMutex
+	rows []*db.Tool
+}
+
+func rememberToolRows(rows []*db.Tool) {
+	lastToolRows.Lock()
+	lastToolRows.rows = rows
+	lastToolRows.Unlock()
+}
+
+func cachedToolRows() []*db.Tool {
+	lastToolRows.RLock()
+	defer lastToolRows.RUnlock()
+	return lastToolRows.rows
+}
 
 // mcpUntrustedNote is appended to every MCP tool description: a one-line
 // prompt-injection defense carried by the tool itself, so it reaches the model
@@ -357,24 +378,33 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	agent.SetToolResolve(func(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
 		rows, err := pg.ListTools()
 		if err != nil {
-			log.Printf("[tools] failed to read tools table, passing through with code defaults: %v", err)
-			// Auto's base list is nil, and Norma reads nil as "use its own
-			// unconfined default tools". Keep it an empty list.
-			if tools == nil {
-				return []actool.CoreTool{}
-			}
-			if !agent.SandboxContextMissing(ctx) {
-				return tools
-			}
-			out := make([]actool.CoreTool, 0, len(tools))
-			for _, t := range tools {
-				switch t.Name() {
-				case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close":
-					continue
+			if cached := cachedToolRows(); cached != nil {
+				// Fail over to the last known bindings: code defaults could
+				// re-enable a tool the operator disabled.
+				log.Printf("[tools] failed to read tools table, reusing the last known bindings: %v", err)
+				rows = cached
+			} else {
+				log.Printf("[tools] failed to read tools table, passing through with code defaults: %v", err)
+				// Auto's base list is nil, and Norma reads nil as "use its own
+				// unconfined default tools". Keep it an empty list.
+				if tools == nil {
+					return []actool.CoreTool{}
 				}
-				out = append(out, t)
+				if !agent.SandboxContextMissing(ctx) {
+					return tools
+				}
+				out := make([]actool.CoreTool, 0, len(tools))
+				for _, t := range tools {
+					switch t.Name() {
+					case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close":
+						continue
+					}
+					out = append(out, t)
+				}
+				return out
 			}
-			return out
+		} else {
+			rememberToolRows(rows)
 		}
 		byKey := make(map[string]*db.Tool, len(rows))
 		for _, t := range rows {
