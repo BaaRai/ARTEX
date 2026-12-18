@@ -519,6 +519,52 @@ func (g *StatefulTargetGuard) Heartbeat(taskID string, intentID int64) {
 	g.mu.Unlock()
 }
 
+// StartStatefulHeartbeat keeps the actor's mutation leases fresh while a long
+// operation is in flight. The returned stop function must be called when the
+// operation finishes; it does nothing when the guard or actor is absent.
+func StartStatefulHeartbeat(ctx context.Context) func() {
+	noop := func() {}
+	if !StatefulGuardEnabled() {
+		return noop
+	}
+	g := StatefulGuardFromContext(ctx)
+	actor, ok := StatefulActorFromContext(ctx)
+	if g == nil || !ok {
+		return noop
+	}
+	interval := g.EffectiveTTL() / 3
+	if interval <= 0 || interval > 30*time.Second {
+		interval = 30 * time.Second
+	}
+	if interval < 50*time.Millisecond {
+		interval = 50 * time.Millisecond
+	}
+	stopCh := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				g.Heartbeat(actor.TaskID, actor.IntentID)
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(stopCh)
+			<-done
+		})
+	}
+}
+
 // TouchStatefulHeartbeat refreshes the lease heartbeat for the actor on ctx if
 // both guard and actor are present and the stateful guard is enabled.
 func TouchStatefulHeartbeat(ctx context.Context) {
@@ -1726,10 +1772,163 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 	return hosts, mutating, true, true
 }
 
+// statefulAction is the host classification of one HTTP-ish tool call. A
+// mutating request only requires a baseline and mutation lease on the host it
+// actually mutates; read-only requests in the same race are not charged.
+type statefulAction struct {
+	hosts         []string
+	mutationHosts []string
+	mutating      bool
+}
+
+func (a *statefulAction) addHost(host string) {
+	h := canonicalHost(host)
+	if h == "" {
+		return
+	}
+	for _, existing := range a.hosts {
+		if existing == h {
+			return
+		}
+	}
+	a.hosts = append(a.hosts, h)
+}
+
+func (a *statefulAction) addMutationHost(host string) {
+	h := canonicalHost(host)
+	if h == "" {
+		return
+	}
+	a.mutating = true
+	for _, existing := range a.mutationHosts {
+		if existing == h {
+			return
+		}
+	}
+	a.mutationHosts = append(a.mutationHosts, h)
+}
+
+type wireRequestShape struct {
+	Method string `json:"method"`
+	URL    string `json:"url"`
+}
+
+func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAction, error) {
+	var action statefulAction
+	if len(input) == 0 {
+		return action, fmt.Errorf("%s input is missing", toolName)
+	}
+	addRequest := func(method, rawURL string) error {
+		method = strings.ToUpper(strings.TrimSpace(method))
+		if method == "" {
+			method = "GET"
+		}
+		rawURL = strings.TrimSpace(rawURL)
+		if rawURL == "" {
+			return fmt.Errorf("%s request URL is missing", toolName)
+		}
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			return fmt.Errorf("%s request has an invalid URL: %w", toolName, err)
+		}
+		if u.User != nil {
+			return fmt.Errorf("%s request URL must not carry user info", toolName)
+		}
+		if s := strings.ToLower(u.Scheme); s != "http" && s != "https" {
+			return fmt.Errorf("%s request URL must use http or https", toolName)
+		}
+		t, ok := NormalizeTarget(rawURL)
+		if !ok || t.Host == "" {
+			return fmt.Errorf("%s request has an unreadable target host %q", toolName, rawURL)
+		}
+		action.addHost(t.Host)
+		switch method {
+		case "GET", "HEAD", "OPTIONS":
+		default:
+			action.addMutationHost(t.Host)
+		}
+		return nil
+	}
+	if toolName == "RawHTTP" {
+		var raw wireRequestShape
+		if err := json.Unmarshal(input, &raw); err != nil {
+			return action, fmt.Errorf("invalid RawHTTP input: %w", err)
+		}
+		if err := addRequest(raw.Method, raw.URL); err != nil {
+			return action, err
+		}
+		return action, nil
+	}
+	var raw struct {
+		Requests []wireRequestShape `json:"requests"`
+		Single   *wireRequestShape  `json:"single"`
+		Count    int                `json:"count"`
+		Mode     string             `json:"mode"`
+	}
+	if err := json.Unmarshal(input, &raw); err != nil {
+		return action, fmt.Errorf("invalid RaceHTTP input: %w", err)
+	}
+	switch strings.TrimSpace(raw.Mode) {
+	case "", "last_byte_h1", "h2_single_packet":
+	default:
+		return action, fmt.Errorf("RaceHTTP has unknown mode %q", raw.Mode)
+	}
+	if len(raw.Requests) > 0 && raw.Single != nil {
+		return action, fmt.Errorf("RaceHTTP must pass either requests or single, not both")
+	}
+	if len(raw.Requests) > 0 {
+		if len(raw.Requests) < 2 || len(raw.Requests) > 32 {
+			return action, fmt.Errorf("RaceHTTP requests must contain 2..32 requests, got %d", len(raw.Requests))
+		}
+		for _, r := range raw.Requests {
+			if err := addRequest(r.Method, r.URL); err != nil {
+				return action, err
+			}
+		}
+		return action, nil
+	}
+	if raw.Single == nil {
+		return action, fmt.Errorf("RaceHTTP requests or single is required")
+	}
+	n := raw.Count
+	if n == 0 {
+		n = 2
+	}
+	if n < 2 || n > 32 {
+		return action, fmt.Errorf("RaceHTTP count must be 2..32, got %d", n)
+	}
+	if err := addRequest(raw.Single.Method, raw.Single.URL); err != nil {
+		return action, err
+	}
+	return action, nil
+}
+
+func classifyHTTPActionDetailed(toolName string, input json.RawMessage, renderedText string, explicitMethod string) (statefulAction, error) {
+	if toolName == "RawHTTP" || toolName == "RaceHTTP" {
+		return classifyWireHTTPAction(toolName, input)
+	}
+	hosts, mutating := classifyHTTPActionOther(toolName, input, renderedText, explicitMethod)
+	action := statefulAction{hosts: hosts, mutating: mutating}
+	if mutating {
+		action.mutationHosts = append([]string(nil), hosts...)
+	}
+	return action, nil
+}
+
 // ClassifyHTTPAction extracts target hosts and whether the action performs a
 // mutating HTTP request across WebFetch, Bash/shell tools, and custom tools
-// (including runScriptTool).
+// (including runScriptTool). RawHTTP/RaceHTTP are classified only from their
+// declared URL fields; invalid wire input returns no hosts and mutating=true
+// so legacy callers fail closed.
 func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText string, explicitMethod string) (hosts []string, mutating bool) {
+	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
+	if err != nil {
+		return nil, true
+	}
+	return action.hosts, action.mutating
+}
+
+func classifyHTTPActionOther(toolName string, input json.RawMessage, renderedText string, explicitMethod string) (hosts []string, mutating bool) {
 	seen := map[string]bool{}
 	addHost := func(h string) {
 		h = canonicalHost(h)
@@ -1806,7 +2005,8 @@ func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText str
 }
 
 // CheckStatefulTool enforces the pre-mutation baseline gate and per-(task, host)
-// mutation lease using the StatefulTargetGuard and StatefulActor on ctx.
+// mutation lease using the StatefulTargetGuard and StatefulActor on ctx. Only
+// hosts with a mutating request need a baseline or a lease.
 func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessage, renderedText string, explicitMethod string) error {
 	if !StatefulGuardEnabled() {
 		return nil
@@ -1817,21 +2017,50 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 		return nil
 	}
 	g.Heartbeat(actor.TaskID, actor.IntentID)
-	hosts, mutating := ClassifyHTTPAction(toolName, input, renderedText, explicitMethod)
-	if len(hosts) == 0 || !mutating {
+	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
+	if err != nil {
+		return fmt.Errorf("cannot verify %s request for stateful execution: %w", toolName, err)
+	}
+	if len(action.mutationHosts) == 0 {
 		return nil
 	}
-	for _, h := range hosts {
+	for _, h := range action.mutationHosts {
 		if !g.HasBaseline(actor.TaskID, h) {
 			return fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
 		}
 	}
-	if acquired, conflictHost, st := g.AcquireMutationLeasesStatus(actor.TaskID, hosts, actor.IntentID); !acquired {
+	if acquired, conflictHost, st := g.AcquireMutationLeasesStatus(actor.TaskID, action.mutationHosts, actor.IntentID); !acquired {
 		return fmt.Errorf(
 			"mutation lease for host %s is held by intent #%d (held %ds, last heartbeat %ds ago, ttl %ds); "+
 				"call lease_status or wait_for_lease (never sleep in Bash), do read-only work on this host, or report blocked if it remains stuck",
 			conflictHost, st.HolderIntentID, st.AgeSeconds, st.LastHeartbeatAgeSeconds, st.TTLSeconds,
 		)
+	}
+	return nil
+}
+
+// CheckStatefulBaseline enforces only the pre-mutation baseline check. Wire
+// tools use it in the pre-tool hook so a malformed or later rejected call
+// cannot acquire a host lease before the tool validates batch shape and egress;
+// the tool handler runs CheckStatefulTool after validation and acquires leases.
+func CheckStatefulBaseline(ctx context.Context, toolName string, input json.RawMessage, renderedText string, explicitMethod string) error {
+	if !StatefulGuardEnabled() {
+		return nil
+	}
+	g := StatefulGuardFromContext(ctx)
+	actor, ok := StatefulActorFromContext(ctx)
+	if g == nil || !ok {
+		return nil
+	}
+	g.Heartbeat(actor.TaskID, actor.IntentID)
+	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
+	if err != nil {
+		return fmt.Errorf("cannot verify %s request for stateful execution: %w", toolName, err)
+	}
+	for _, h := range action.mutationHosts {
+		if !g.HasBaseline(actor.TaskID, h) {
+			return fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
+		}
 	}
 	return nil
 }
@@ -1848,11 +2077,11 @@ func RecordStatefulReadOnly(ctx context.Context, toolName string, input json.Raw
 		return
 	}
 	g.Heartbeat(actor.TaskID, actor.IntentID)
-	hosts, mutating := ClassifyHTTPAction(toolName, input, renderedText, explicitMethod)
-	if mutating || len(hosts) == 0 {
+	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
+	if err != nil || action.mutating || len(action.hosts) == 0 {
 		return
 	}
-	for _, h := range hosts {
+	for _, h := range action.hosts {
 		g.RecordBaseline(actor.TaskID, h)
 	}
 }

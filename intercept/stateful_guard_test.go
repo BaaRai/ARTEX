@@ -938,3 +938,114 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckStatefulToolClassifiesWireToolRequests(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire", 7)
+
+	post := json.RawMessage(`{"method":"POST","url":"http://app.example.test/change","headers":[{"name":"Content-Length","value":"4"}],"body":"data"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", post, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required") {
+		t.Fatalf("RawHTTP POST without baseline = %v", err)
+	}
+	RecordStatefulReadOnly(ctx, "RawHTTP", json.RawMessage(`{"method":"GET","url":"http://app.example.test/"}`), "", "")
+	if err := CheckStatefulTool(ctx, "RawHTTP", post, "", ""); err != nil {
+		t.Fatalf("RawHTTP POST after baseline = %v", err)
+	}
+
+	// A mixed race with any mutating request is not read-only.
+	g2 := NewStatefulTargetGuard()
+	ctx2 := WithStatefulActor(WithStatefulGuard(context.Background(), g2), "task-wire", 8)
+	mixed := json.RawMessage(`{"mode":"last_byte_h1","requests":[{"method":"GET","url":"http://race.example.test/a"},{"method":"POST","url":"http://race.example.test/b"}]}`)
+	if err := CheckStatefulTool(ctx2, "RaceHTTP", mixed, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host race.example.test") {
+		t.Fatalf("RaceHTTP mixed without baseline = %v", err)
+	}
+}
+
+func TestWireStatefulClassificationUsesOnlyDeclaredURLsAndToolShapes(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-shape", 7)
+
+	// A URL hidden in a header or body must not create a baseline on that host.
+	getA := json.RawMessage(`{"method":"GET","url":"http://a.example.test/","headers":[{"name":"X-Ref","value":"http://b.example.test/"}],"body":"http://b.example.test/"}`)
+	RecordStatefulReadOnly(ctx, "RawHTTP", getA, "", "")
+	if !g.HasBaseline("task-wire-shape", "a.example.test") || g.HasBaseline("task-wire-shape", "b.example.test") {
+		t.Fatalf("baselines a=%v b=%v", g.HasBaseline("task-wire-shape", "a.example.test"), g.HasBaseline("task-wire-shape", "b.example.test"))
+	}
+	postB := json.RawMessage(`{"method":"POST","url":"http://b.example.test/change"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", postB, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host b.example.test") {
+		t.Fatalf("payload host got baseline credit: %v", err)
+	}
+
+	// RawHTTP execution ignores requests; the quoted method still classifies POST.
+	rawPostWithExtra := json.RawMessage(`{"method":"POST","url":"http://c.example.test/change","requests":1}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", rawPostWithExtra, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host c.example.test") {
+		t.Fatalf("RawHTTP request-shape bypass: %v", err)
+	}
+	if lease := g.LeaseStatuses("task-wire-shape", "c.example.test"); len(lease) != 0 {
+		t.Fatalf("rejected RawHTTP acquired lease: %+v", lease)
+	}
+
+	// RaceHTTP execution ignores top-level method; single.method is POST.
+	raceSinglePost := json.RawMessage(`{"single":{"method":"POST","url":"http://d.example.test/change"},"count":2,"method":1}`)
+	if err := CheckStatefulTool(ctx, "RaceHTTP", raceSinglePost, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host d.example.test") {
+		t.Fatalf("RaceHTTP single-shape bypass: %v", err)
+	}
+
+	// Malformed batch shapes fail closed before acquiring anything.
+	malformed := json.RawMessage(`{"requests":[{"url":"http://e.example.test/a"},{"url":"http://e.example.test/b"}],"single":{"url":"http://e.example.test/c"}}`)
+	if err := CheckStatefulTool(ctx, "RaceHTTP", malformed, "", ""); err == nil || !strings.Contains(err.Error(), "cannot verify RaceHTTP") {
+		t.Fatalf("malformed RaceHTTP classification = %v", err)
+	}
+	if lease := g.LeaseStatuses("task-wire-shape", "e.example.test"); len(lease) != 0 {
+		t.Fatalf("malformed RaceHTTP acquired lease: %+v", lease)
+	}
+}
+
+func TestWireStatefulMutationHostsOnlyRequireBaselineAndLease(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-mix", 7)
+	RecordStatefulReadOnly(ctx, "RawHTTP", json.RawMessage(`{"method":"GET","url":"http://a.example.test/"}`), "", "")
+
+	mixed := json.RawMessage(`{"mode":"last_byte_h1","requests":[{"method":"POST","url":"http://a.example.test/change"},{"method":"GET","url":"http://b.example.test/read"}]}`)
+	if err := CheckStatefulTool(ctx, "RaceHTTP", mixed, "", ""); err != nil {
+		t.Fatalf("mixed race on baselined mutation host rejected: %v", err)
+	}
+	statuses := g.LeaseStatuses("task-wire-mix", "")
+	if len(statuses) != 1 || statuses[0].Host != "a.example.test" {
+		t.Fatalf("leases = %+v, want only mutation host a.example.test", statuses)
+	}
+	other := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-mix", 8)
+	if err := CheckStatefulTool(other, "RawHTTP", json.RawMessage(`{"method":"POST","url":"http://a.example.test/x"}`), "", ""); err == nil || !strings.Contains(err.Error(), "mutation lease for host a.example.test") {
+		t.Fatalf("mutation host lease not enforced: %v", err)
+	}
+	// A read-only host still needs no baseline and gets no lease.
+	readOther := json.RawMessage(`{"mode":"last_byte_h1","requests":[{"method":"GET","url":"http://b.example.test/a"},{"method":"GET","url":"http://b.example.test/b"}]}`)
+	if err := CheckStatefulTool(other, "RaceHTTP", readOther, "", ""); err != nil {
+		t.Fatalf("read-only race rejected: %v", err)
+	}
+}
+
+func TestCheckStatefulBaselineDoesNotAcquireWireLease(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-preflight", 7)
+	RecordStatefulReadOnly(ctx, "RawHTTP", json.RawMessage(`{"method":"GET","url":"http://a.example.test/"}`), "", "")
+	post := json.RawMessage(`{"method":"POST","url":"http://a.example.test/change"}`)
+	if err := CheckStatefulBaseline(ctx, "RawHTTP", post, "", ""); err != nil {
+		t.Fatalf("baseline preflight = %v", err)
+	}
+	if leases := g.LeaseStatuses("task-wire-preflight", ""); len(leases) != 0 {
+		t.Fatalf("baseline preflight acquired lease: %+v", leases)
+	}
+}
+
+func TestWireStatefulCustomMethodRequiresBaseline(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-custom", 7)
+	req := json.RawMessage(`{"method":"MOVE","url":"http://app.example.test/resource"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", req, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required") {
+		t.Fatalf("custom mutating method skipped baseline: %v", err)
+	}
+	if leases := g.LeaseStatuses("task-wire-custom", ""); len(leases) != 0 {
+		t.Fatalf("rejected custom method acquired lease: %+v", leases)
+	}
+}

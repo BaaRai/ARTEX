@@ -1,0 +1,481 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+
+	"github.com/Autumn-27/artex/guard"
+	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/traffic"
+	"github.com/Autumn-27/artex/wire"
+	"github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
+)
+
+// WireRecorder stores a raw HTTP exchange in the task traffic store.
+type WireRecorder interface {
+	RecordWireExchange(traffic.WireExchange) (string, error)
+}
+
+// withWireTools adds RawHTTP and RaceHTTP to an agent's tool list when a task
+// traffic recorder is attached to the run. Like WebFetch they are execution
+// tools, not domain tools, so they are assembled per run instead of living in
+// the domain tool catalog.
+func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) []actool.CoreTool {
+	if WireRecorderFrom(ctx) == nil {
+		return tools
+	}
+	return append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool())
+}
+
+type wireRecorderKey struct{}
+type wireUpstreamProxyKey struct{}
+type wireRuntimeKey struct{}
+
+// WireRuntime resolves the live recorder and global proxy for wire-enabled runs.
+// Returning nil from Recorder revokes wire tools when capture is switched off.
+type WireRuntime interface {
+	Recorder() WireRecorder
+	UpstreamProxy() string
+}
+
+// WithWireRuntime attaches a live runtime resolver to ctx.
+func WithWireRuntime(ctx context.Context, rt WireRuntime) context.Context {
+	return context.WithValue(ctx, wireRuntimeKey{}, rt)
+}
+
+func wireRuntimeFrom(ctx context.Context) WireRuntime {
+	rt, _ := ctx.Value(wireRuntimeKey{}).(WireRuntime)
+	return rt
+}
+
+// WithWireRecorder attaches the task traffic store to a run context.
+func WithWireRecorder(ctx context.Context, r WireRecorder) context.Context {
+	return context.WithValue(ctx, wireRecorderKey{}, r)
+}
+
+// WireRecorderFrom returns the traffic recorder attached to ctx, if any.
+func WireRecorderFrom(ctx context.Context) WireRecorder {
+	if rt := wireRuntimeFrom(ctx); rt != nil {
+		return rt.Recorder()
+	}
+	r, _ := ctx.Value(wireRecorderKey{}).(WireRecorder)
+	return r
+}
+
+// WithWireUpstreamProxy records the operator's global egress proxy for wire
+// tools. Empty means direct connection to the validated target address.
+func WithWireUpstreamProxy(ctx context.Context, proxy string) context.Context {
+	proxy = strings.TrimSpace(proxy)
+	if proxy == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, wireUpstreamProxyKey{}, proxy)
+}
+
+// WireUpstreamProxyFrom returns the global egress proxy configured for ctx.
+func WireUpstreamProxyFrom(ctx context.Context) string {
+	if rt := wireRuntimeFrom(ctx); rt != nil {
+		return strings.TrimSpace(rt.UpstreamProxy())
+	}
+	p, _ := ctx.Value(wireUpstreamProxyKey{}).(string)
+	return strings.TrimSpace(p)
+}
+
+type rawHTTPInput struct {
+	Method        string        `json:"method"`
+	URL           string        `json:"url"`
+	Headers       []wire.Header `json:"headers"`
+	Body          string        `json:"body"`
+	TLSServerName string        `json:"tls_server_name"`
+	TimeoutMS     int           `json:"timeout_ms"`
+}
+
+func (in rawHTTPInput) toRequest() wire.RawHTTPRequest {
+	return wire.RawHTTPRequest{
+		Method: in.Method, URL: in.URL, Headers: in.Headers, Body: []byte(in.Body),
+		TLSServerName: in.TLSServerName, TimeoutMS: in.TimeoutMS,
+	}
+}
+
+type raceHTTPInput struct {
+	Requests []rawHTTPInput `json:"requests"`
+	Single   *rawHTTPInput  `json:"single"`
+	Count    int            `json:"count"`
+	Mode     string         `json:"mode"`
+}
+
+func rawHTTPInputSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"method": map[string]any{"type": "string", "description": "HTTP method (default GET)"},
+			"url":    map[string]any{"type": "string", "description": "absolute http:// or https:// URL"},
+			"headers": map[string]any{
+				"type":        "array",
+				"description": "ordered raw header lines; casing, order and duplicates are preserved",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"name":  map[string]any{"type": "string"},
+						"value": map[string]any{"type": "string"},
+					},
+					"required": []any{"name", "value"},
+				},
+			},
+			"body":            map[string]any{"type": "string", "description": "raw request body bytes as text"},
+			"tls_server_name": map[string]any{"type": "string", "description": "optional TLS SNI override"},
+			"timeout_ms":      map[string]any{"type": "integer", "description": "per-request timeout in milliseconds (default 5000)"},
+		},
+		"required": []any{"url"},
+	}
+}
+
+func wireTaskID(ctx context.Context) string {
+	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.TrimSpace(info.TaskID) != "" {
+		return strings.TrimSpace(info.TaskID)
+	}
+	if ri := RunInfoFrom(ctx); ri.TaskID > 0 {
+		return strconv.FormatInt(ri.TaskID, 10)
+	}
+	return ""
+}
+
+func validateWireRequests(ctx context.Context, toolName string, reqs []wire.RawHTTPRequest) error {
+	for i, req := range reqs {
+		if strings.TrimSpace(req.URL) == "" {
+			return fmt.Errorf("request %d: url is required", i)
+		}
+		if res := intercept.GateRenderedURL(ctx, toolName, req.URL); res.Code != "" {
+			return errors.New(guard.TargetBlockMessage(res))
+		}
+		pol := SandboxEgressPolicy(ctx)
+		if pol == nil {
+			return fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName)
+		}
+		if err := pol.CheckURL(ctx, req.URL); err != nil {
+			return fmt.Errorf("sandbox %s blocked: %w", toolName, err)
+		}
+	}
+	return nil
+}
+
+func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
+	_, scoped := intercept.TargetScopeFromContext(ctx)
+	return func(dctx context.Context, network, addr string) (net.Conn, error) {
+		gateDial := intercept.PinnedDialer(toolName, scoped)
+		if proxy := WireUpstreamProxyFrom(dctx); proxy != "" {
+			open, err := traffic.ProxyDialer(proxy)
+			if err != nil {
+				return nil, fmt.Errorf("sandbox %s blocked: invalid global egress proxy", toolName)
+			}
+			// The operator's Global Proxy is the route for target traffic.
+			// Resolve and pin the target first, then open that exact address
+			// through the proxy so the proxy never resolves the name itself.
+			gateDial = intercept.PinnedDialerVia(toolName, scoped, open)
+		}
+		host, portStr, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid target %q: %w", addr, err)
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, fmt.Errorf("invalid port %q", portStr)
+		}
+		pol := SandboxEgressPolicy(dctx)
+		if pol == nil {
+			pol = SandboxEgressPolicy(ctx)
+		}
+		if pol == nil {
+			return nil, fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName)
+		}
+		pinned, err := pol.Check(dctx, host, port, strings.ToLower(toolName))
+		if err != nil {
+			return nil, fmt.Errorf("sandbox %s blocked: %w", toolName, err)
+		}
+		dctx = intercept.WithSandboxIdentity(dctx, host, pinned)
+		return gateDial(dctx, network, net.JoinHostPort(pinned.String(), strconv.Itoa(port)))
+	}
+}
+
+func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.RawHTTPResult, failure string) (string, error) {
+	rec := WireRecorderFrom(ctx)
+	if rec == nil {
+		return "", errors.New("wire recorder is not configured for this run")
+	}
+	head, body := res.RequestHead, res.RequestBody
+	if len(head) == 0 {
+		h, b, _, err := req.BuildRequest()
+		if err != nil {
+			return "", err
+		}
+		head, body = h, b
+	}
+	method := strings.TrimSpace(req.Method)
+	if method == "" {
+		method = "GET"
+	}
+	wireErr := strings.TrimSpace(res.Error)
+	if wireErr == "" {
+		wireErr = strings.TrimSpace(failure)
+	}
+	if wireErr == "" && res.Truncated {
+		wireErr = "response truncated"
+	}
+	incomplete := res.Truncated || wireErr != ""
+	return rec.RecordWireExchange(traffic.WireExchange{
+		TaskID:       wireTaskID(ctx),
+		Method:       method,
+		URL:          req.URL,
+		Status:       res.StatusCode,
+		RequestHead:  append([]byte(nil), head...),
+		RequestBody:  append([]byte(nil), body...),
+		ResponseHead: append([]byte(nil), res.ResponseHead...),
+		ResponseBody: append([]byte(nil), res.ResponseBody...),
+		DurationMS:   res.DurationMS,
+		Incomplete:   incomplete,
+		Error:        wireErr,
+	})
+}
+
+func (t *ToolSet) rawHTTPTool() actool.CoreTool {
+	return actool.Build(actool.Spec{
+		Name: "RawHTTP",
+		Description: "Send one raw HTTP/1.1 request without net/http normalization: header order, casing and duplicates " +
+			"(including duplicate Content-Length / Transfer-Encoding) and the exact body bytes are preserved. " +
+			"Follows no redirects and never uses the recording proxy; when the operator configured a Global Proxy, the " +
+			"validated target address is reached through that proxy. Validates every target through the task egress policy " +
+			"and records the raw request/response in task traffic; returns the exchange_id, status and response.",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"method":          map[string]any{"type": "string", "description": "HTTP method (default GET)"},
+				"url":             map[string]any{"type": "string", "description": "absolute http:// or https:// URL"},
+				"headers":         rawHTTPInputSchema()["properties"].(map[string]any)["headers"],
+				"body":            map[string]any{"type": "string", "description": "raw request body bytes as text"},
+				"tls_server_name": map[string]any{"type": "string", "description": "optional TLS SNI override"},
+				"timeout_ms":      map[string]any{"type": "integer", "description": "timeout in milliseconds (default 5000)"},
+			},
+			"required": []any{"url"},
+		},
+		ReadOnly: func(json.RawMessage) bool { return false },
+		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
+			return permission.Allowed()
+		},
+		Run: func(ctx context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var in rawHTTPInput
+			if err := json.Unmarshal(input, &in); err != nil {
+				return actool.Errorf("invalid RawHTTP input: " + err.Error()), nil
+			}
+			req := in.toRequest()
+			if err := validateWireRequests(ctx, "RawHTTP", []wire.RawHTTPRequest{req}); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if WireRecorderFrom(ctx) == nil {
+				return actool.Errorf("RawHTTP requires task traffic recording"), nil
+			}
+			// Lease acquisition happens only after input, target and egress
+			// validation, so a rejected call never holds the host mutex lease.
+			if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			stopHeartbeat := intercept.StartStatefulHeartbeat(ctx)
+			defer stopHeartbeat()
+			req.SendCheck = func() error {
+				return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
+			}
+			res, err := wire.DoRawHTTP(ctx, req, wirePolicyDial(ctx, "RawHTTP"))
+			if err != nil && len(res.RequestHead) == 0 {
+				return actool.Errorf(err.Error()), nil
+			}
+			failure := ""
+			if err != nil {
+				failure = err.Error()
+			} else if res.Error != "" {
+				failure = res.Error
+			}
+			var id string
+			var rerr error
+			if len(res.ResponseHead) > 0 && res.StatusCode > 0 {
+				id, rerr = recordWireExchange(ctx, req, res, failure)
+				if rerr == nil {
+					res.ExchangeID = id
+				}
+			}
+			out := map[string]any{
+				"status":      res.StatusCode,
+				"status_line": res.StatusLine,
+				"headers":     res.Headers,
+				"body":        string(res.Body),
+				"duration_ms": res.DurationMS,
+				"truncated":   res.Truncated,
+			}
+			if res.RequestBytesSent > 0 {
+				out["request_bytes_sent"] = res.RequestBytesSent
+			}
+			if res.MaybeSent {
+				out["maybe_sent"] = true
+			}
+			if id != "" {
+				out["exchange_id"] = id
+			}
+			if rerr != nil {
+				out["recording_error"] = rerr.Error()
+			}
+			if err != nil {
+				msg := err.Error()
+				if res.Error != "" {
+					msg = res.Error
+				}
+				out["error"] = msg
+			}
+			b, _ := json.Marshal(out)
+			if err != nil || res.Truncated || res.Error != "" {
+				// Keep the diagnostic JSON, but mark failed/incomplete reads
+				// as errors so the post-tool baseline hook never credits a
+				// host with a completed read that did not happen.
+				return actool.Errorf(string(b)), nil
+			}
+			return actool.Text(string(b)), nil
+		},
+	})
+}
+
+func (t *ToolSet) raceHTTPTool() actool.CoreTool {
+	raw := rawHTTPInputSchema()
+	return actool.Build(actool.Spec{
+		Name: "RaceHTTP",
+		Description: "Release 2..32 raw HTTP requests together after shared setup. last_byte_h1 pre-connects one socket per " +
+			"request (TCP_NODELAY + TLS), writes every byte except the last, waits at a barrier and sends the final byte of " +
+			"all requests together; requests may target different endpoints. h2_single_packet sends all requests as HTTP/2 " +
+			"streams on one TLS/H2 connection, initial frames without END_STREAM and final END_STREAM frames in one write; " +
+			"all requests must share one scheme://host:port and equal timeout_ms. Follows no redirects, never uses the " +
+			"recording proxy; when the operator configured a Global Proxy, the validated target addresses are reached through " +
+			"that proxy. Validates every request through the task egress policy, records each exchange in task traffic and " +
+			"returns a compact status/header/time summary.",
+		Schema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"requests": map[string]any{
+					"type": "array", "minItems": 2, "maxItems": 32,
+					"description": "2..32 distinct raw requests released on one barrier",
+					"items":       raw,
+				},
+				"single": map[string]any{
+					"type":        "object",
+					"description": "one raw request copied count times",
+					"properties":  raw["properties"],
+					"required":    raw["required"],
+				},
+				"count": map[string]any{"type": "integer", "minimum": 2, "maximum": 32, "description": "number of identical requests when single is used"},
+				"mode": map[string]any{
+					"type": "string", "enum": []any{wire.ModeLastByteH1, wire.ModeH2SinglePacket},
+					"description": "synchronization mode (default last_byte_h1)",
+				},
+			},
+		},
+		ReadOnly: func(json.RawMessage) bool { return false },
+		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
+			return permission.Allowed()
+		},
+		Run: func(ctx context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var in raceHTTPInput
+			if err := json.Unmarshal(input, &in); err != nil {
+				return actool.Errorf("invalid RaceHTTP input: " + err.Error()), nil
+			}
+			rr := wire.RaceHTTPRequest{Count: in.Count, Mode: in.Mode}
+			for _, r := range in.Requests {
+				rr.Requests = append(rr.Requests, r.toRequest())
+			}
+			if in.Single != nil {
+				s := in.Single.toRequest()
+				rr.Single = &s
+			}
+			reqs, err := wire.ExpandRaceRequests(rr)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if err := validateWireRequests(ctx, "RaceHTTP", reqs); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if WireRecorderFrom(ctx) == nil {
+				return actool.Errorf("RaceHTTP requires task traffic recording"), nil
+			}
+			// Lease acquisition happens only after batch-shape, target and
+			// egress validation, so a rejected batch never holds host leases.
+			if err := intercept.CheckStatefulTool(ctx, "RaceHTTP", input, "", ""); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			stopHeartbeat := intercept.StartStatefulHeartbeat(ctx)
+			defer stopHeartbeat()
+			rr.SendCheck = func() error {
+				return intercept.CheckStatefulTool(ctx, "RaceHTTP", input, "", "")
+			}
+			res, err := wire.RaceHTTP(ctx, rr, wirePolicyDial(ctx, "RaceHTTP"))
+			if err != nil && len(res.Attempts) == 0 {
+				return actool.Errorf(err.Error()), nil
+			}
+			recordingErrors := []string{}
+			perAttemptRecording := make([]string, len(res.Attempts))
+			for i := range res.Attempts {
+				a := &res.Attempts[i]
+				if len(a.ResponseHead) == 0 || a.StatusCode == 0 {
+					continue
+				}
+				id, rerr := recordWireExchange(ctx, reqs[i], *a, a.Error)
+				if rerr != nil {
+					perAttemptRecording[i] = rerr.Error()
+					recordingErrors = append(recordingErrors, fmt.Sprintf("attempt %d: %v", i, rerr))
+					continue
+				}
+				a.ExchangeID = id
+				res.ExchangeIDs = append(res.ExchangeIDs, id)
+			}
+			type attemptSummary struct {
+				Index          int    `json:"index"`
+				Status         int    `json:"status"`
+				ExchangeID     string `json:"exchange_id"`
+				DurationMS     int64  `json:"duration_ms"`
+				Truncated      bool   `json:"truncated"`
+				Error          string `json:"error,omitempty"`
+				RecordingError string `json:"recording_error,omitempty"`
+			}
+			attempts := make([]attemptSummary, 0, len(res.Attempts))
+			incomplete := err != nil
+			for i, a := range res.Attempts {
+				if a.Error != "" || a.Truncated {
+					incomplete = true
+				}
+				attempts = append(attempts, attemptSummary{
+					Index: i, Status: a.StatusCode, ExchangeID: a.ExchangeID, DurationMS: a.DurationMS,
+					Truncated: a.Truncated, Error: a.Error, RecordingError: perAttemptRecording[i],
+				})
+			}
+			out := map[string]any{
+				"mode":                res.Mode,
+				"count":               res.Count,
+				"status_distribution": res.StatusDistribution,
+				"header_signatures":   res.HeaderSignatures,
+				"time_window_ms":      res.TimeWindowMS,
+				"exchange_ids":        res.ExchangeIDs,
+				"attempts":            attempts,
+			}
+			if err != nil {
+				out["error"] = err.Error()
+			}
+			if len(recordingErrors) > 0 {
+				out["recording_errors"] = recordingErrors
+			}
+			b, _ := json.Marshal(out)
+			if incomplete {
+				return actool.Errorf(string(b)), nil
+			}
+			return actool.Text(string(b)), nil
+		},
+	})
+}
