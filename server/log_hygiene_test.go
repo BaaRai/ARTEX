@@ -220,14 +220,15 @@ func TestInvalidStoredGlobalProxyIsLoggedWithoutCredentials(t *testing.T) {
 			t.Fatal(err)
 		}
 		sink, passthrough := captureLogSink(t)
-		// The recording proxy is on, so the stored value is validated at startup.
+		// The stored value is validated before startup; an invalid one fails
+		// closed instead of silently falling back to direct egress.
 		m2, err := NewManager(t.TempDir(), "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
+		if err == nil {
+			m2.Close()
+			t.Fatalf("stored %q: NewManager accepted an invalid global proxy", strings.ReplaceAll(stored, password, "***"))
 		}
 		got := sinkText(sink)
 		browser := listMCPByName(t, m.pg, browserMCPName)
-		m2.Close()
 		if !strings.Contains(got, "[proxy] global proxy") {
 			t.Errorf("stored %q: the invalid proxy was not reported:\n%s", strings.ReplaceAll(stored, password, "***"), got)
 		}

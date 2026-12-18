@@ -27,6 +27,7 @@ import (
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/jepa"
+	"github.com/Autumn-27/artex/netproxy"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
@@ -593,9 +594,11 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind ARTEX_TAMPER_HOOKS_ENABLED=1
 			if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
-				// Neither the stored value nor err (which quotes it) is logged: both
-				// can carry the proxy credentials.
-				log.Printf("[proxy] global proxy %q invalid, ignored; set it again in Settings (shown without credentials, empty when it cannot be parsed)", proxyWithoutCredentials(m.globalProxy))
+				// loadGlobalProxy validated the stored value, so this should not
+				// happen; fail closed instead of silently serving direct egress.
+				_ = tr.Close()
+				_ = pg.Close()
+				return nil, fmt.Errorf("apply global proxy to recording proxy: %w", err)
 			}
 			if scfg, ok := traffic.SOCKS5ConfigFromEnv(); ok {
 				scfg.DialContext = m.interceptor.DialSOCKS5
@@ -1076,8 +1079,10 @@ type globalProxyReader interface {
 }
 
 // loadGlobalProxy reads settingGlobalProxy from g and updates m.globalProxy.
-// An absent setting clears m.globalProxy to direct egress; a read error leaves
-// m.globalProxy untouched and fails closed so startup never falls back to direct.
+// An absent setting clears m.globalProxy to direct egress; a read error or an
+// invalid stored proxy leaves m.globalProxy untouched and fails closed so
+// startup never falls back to direct egress. It also publishes the effective
+// value to the process-wide netproxy helper used by control-plane clients.
 func (m *Manager) loadGlobalProxy(g globalProxyReader) error {
 	if g == nil {
 		return fmt.Errorf("read %s: nil settings store", settingGlobalProxy)
@@ -1086,13 +1091,22 @@ func (m *Manager) loadGlobalProxy(g globalProxyReader) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", settingGlobalProxy, err)
 	}
-	m.mu.Lock()
+	raw := ""
 	if ok {
-		m.globalProxy = strings.TrimSpace(v)
-	} else {
-		m.globalProxy = ""
+		raw = strings.TrimSpace(v)
 	}
+	if raw != "" {
+		if _, perr := netproxy.Parse(raw); perr != nil {
+			// Neither the stored value nor err (which quotes it) is logged: both
+			// can carry the proxy credentials.
+			log.Printf("[proxy] global proxy %q invalid: %v", proxyWithoutCredentials(raw), perr)
+			return fmt.Errorf("invalid stored %s: %w", settingGlobalProxy, perr)
+		}
+	}
+	m.mu.Lock()
+	m.globalProxy = raw
 	m.mu.Unlock()
+	netproxy.SetGlobal(raw)
 	return nil
 }
 
@@ -1148,10 +1162,12 @@ type globalProxyApply struct {
 // connections and tunnels keep their proxy, new ones take this one), then
 // the browser MCP. The caller holds globalProxyMu.
 func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
+	raw = strings.TrimSpace(raw)
 	st := globalProxyApply{Saved: true, Recorder: applySkipped, BrowserSync: applyOK, Agents: applySkipped}
 	m.mu.Lock()
 	m.globalProxy = raw
 	m.mu.Unlock()
+	netproxy.SetGlobal(raw)
 	if m.traffic != nil {
 		st.Recorder = applyOK
 		if err := m.traffic.SetUpstreamProxy(raw); err != nil {
