@@ -41,6 +41,7 @@ type Planner struct {
 	proxyAddr         string                                 // recording proxy for WebFetch (empty = direct)
 	proxyCACert       string                                 // recording proxy's CA cert path (HTTPS verify)
 	wireRecorder      WireRecorder                           // raw HTTP exchange recorder (nil = unavailable)
+	wireProxy         string                                 // operator global egress proxy for wire tools (empty = direct)
 	webSearch         WebSearchOpts                          // web_search tool backend selection (off by default)
 	workDir           string                                 // shared work dir (surfaced in prompt as artifact-output target)
 	injectConstraints func() bool                            // resolver: inject task operation constraints into system prompt? (nil = yes)
@@ -119,6 +120,9 @@ func (p *Planner) SetProxy(addr, caCert string) { p.proxyAddr, p.proxyCACert = a
 
 // SetWireRecorder wires the task traffic store used by RawHTTP and RaceHTTP.
 func (p *Planner) SetWireRecorder(r WireRecorder) { p.wireRecorder = r }
+
+// SetWireUpstreamProxy sets the operator's global egress proxy for wire tools.
+func (p *Planner) SetWireUpstreamProxy(proxy string) { p.wireProxy = strings.TrimSpace(proxy) }
 
 // Deprecated: shared proxy captures cannot establish the source of a task fact.
 func (p *Planner) SetFactTraffic(FactTrafficLookup) {}
@@ -649,6 +653,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	goal = effectiveGoal
 	if p.wireRecorder != nil {
 		ctx = WithWireRecorder(ctx, p.wireRecorder)
+		ctx = WithWireUpstreamProxy(ctx, p.wireProxy)
 	}
 	before, err := ts.PlanningSnapshot(ctx)
 	if err != nil {

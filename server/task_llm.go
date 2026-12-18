@@ -857,6 +857,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 		wk.SetGateTraffic(s.m.traffic)
 		if s.m.TrafficEnabled() {
 			wk.SetWireRecorder(s.m.traffic)
+			wk.SetWireUpstreamProxy(s.m.GlobalProxy())
 		}
 	}
 	wk.SetWebSearch(s.webSearchFor("worker"))
@@ -875,6 +876,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	if s.m.traffic != nil && s.m.TrafficEnabled() {
 		pl.SetWireRecorder(s.m.traffic)
+		pl.SetWireUpstreamProxy(s.m.GlobalProxy())
 	}
 	pl.SetWebSearch(s.webSearchFor("planner"))
 	pl.SetConstraintInject(s.constraintInjectPlanner) // operation-constraint injection into the planner (configurable, on by default)

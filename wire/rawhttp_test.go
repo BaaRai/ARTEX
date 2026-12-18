@@ -268,3 +268,46 @@ func TestRaceLastByteRejectsInvalidShape(t *testing.T) {
 		t.Fatal("invalid race shape reached the network")
 	}
 }
+
+func TestRaceLastByteCancellationClosesStalledConnections(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.Copy(io.Discard, c)
+				time.Sleep(5 * time.Second)
+			}(conn)
+		}
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(60 * time.Millisecond); cancel() }()
+	url := "http://" + ln.Addr().String() + "/"
+	start := time.Now()
+	res, err := RaceHTTP(ctx, RaceHTTPRequest{Requests: []RawHTTPRequest{
+		{Method: "GET", URL: url, TimeoutMS: 5000},
+		{Method: "GET", URL: url, TimeoutMS: 5000},
+	}}, (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("race cancellation took %s", time.Since(start))
+	}
+	if len(res.Attempts) != 2 {
+		t.Fatalf("attempts = %+v", res.Attempts)
+	}
+	for i, a := range res.Attempts {
+		if a.Error == "" {
+			t.Fatalf("attempt %d had no cancellation error: %+v", i, a)
+		}
+	}
+}

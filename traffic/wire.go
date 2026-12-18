@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -25,6 +26,11 @@ type WireExchange struct {
 	ResponseHead []byte
 	ResponseBody []byte
 	DurationMS   int64
+	// Incomplete marks a capture whose response did not arrive completely
+	// (framing error, truncation, timeout or transport failure). It is stored
+	// with the exchange for diagnosis but does not satisfy record_coverage.
+	Incomplete bool
+	Error      string
 }
 
 // RecordWireExchange stores one raw exchange through the same SQLite tables,
@@ -60,8 +66,8 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 
 	reqHeader := rawHeadHeader(w.RequestHead)
 	respHeader := rawHeadHeader(w.ResponseHead)
-	reqIdx, reqDecoded := indexBody(reqHeader, w.RequestBody)
-	respIdx, respDecoded := indexBody(respHeader, w.ResponseBody)
+	reqView := wireBodyView(reqHeader, w.RequestBody)
+	respView := wireBodyView(respHeader, w.ResponseBody)
 
 	t.wmu.Lock()
 	now := time.Now()
@@ -75,11 +81,15 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 		}
 		return "", fmt.Errorf("spilling response body: %w", respB.err)
 	}
-	if reqDecoded {
-		reqB.index = reqIdx
+	reqB.index = wireIndexText(reqHeader.Get("Content-Type"), reqHeader, reqView)
+	respB.index = wireIndexText(respHeader.Get("Content-Type"), respHeader, respView)
+	incomplete := 0
+	if w.Incomplete {
+		incomplete = 1
 	}
-	if respDecoded {
-		respB.index = respIdx
+	wireErr := strings.TrimSpace(w.Error)
+	if len(wireErr) > 1024 {
+		wireErr = wireErr[:1024]
 	}
 	var job *ftsJob
 	tx, err := t.db.Begin()
@@ -97,10 +107,10 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
 		return "", fmt.Errorf("clearing rewrite trace: %w", err)
 	}
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms)
-VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?)`,
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms,incomplete,wire_error)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?,?)`,
 		id, now.Unix(), u.Hostname(), method, db.TemplatePath(u.EscapedPath()), u.String(), status, contentType,
-		len(w.RequestBody), len(w.ResponseBody), taskID, durationMS)
+		len(w.RequestBody), len(w.ResponseBody), taskID, durationMS, incomplete, wireErr)
 	if err != nil {
 		return "", fmt.Errorf("writing index: %w", err)
 	}
@@ -140,11 +150,104 @@ VALUES(?,?,?,?,?,?,?)`,
 		t.ftsq.add(*job)
 	}
 	if taskID != "" {
-		if rq, rs, ok := wireObserverViews(u, method, reqHead, w.RequestBody, respHead, status, w.ResponseBody); ok {
+		if rq, rs, ok := wireObserverViews(u, method, reqHead, reqView, respHead, status, respView); ok {
 			t.observe(id, taskID, rq, rs, nil)
 		}
 	}
 	return id, nil
+}
+
+// wireChunked reports whether the final transfer coding is chunked.
+func wireChunked(header http.Header) bool {
+	last := ""
+	for _, value := range header.Values("Transfer-Encoding") {
+		for _, token := range strings.Split(value, ",") {
+			if token = strings.ToLower(strings.TrimSpace(token)); token != "" {
+				last = token
+			}
+		}
+	}
+	return last == "chunked"
+}
+
+// wireBodyView returns a bounded dechunked view of a wire body for indexing
+// and observation. The raw bytes stay untouched for raw storage.
+func wireBodyView(header http.Header, body []byte) []byte {
+	if len(body) == 0 || !wireChunked(header) {
+		return body
+	}
+	return dechunkBodyPrefix(body, maxIndexBody)
+}
+
+// dechunkBodyPrefix decodes up to limit bytes of a chunked body. Malformed or
+// truncated input yields the valid decoded prefix.
+func dechunkBodyPrefix(body []byte, limit int) []byte {
+	out := make([]byte, 0, min(len(body), limit))
+	for i := 0; i < len(body) && len(out) < limit; {
+		nl := bytes.IndexByte(body[i:], '\n')
+		if nl < 0 {
+			break
+		}
+		line := body[i : i+nl]
+		i += nl + 1
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		sizeText := string(line)
+		if semi := strings.IndexByte(sizeText, ';'); semi >= 0 {
+			sizeText = sizeText[:semi]
+		}
+		sizeText = strings.TrimSpace(sizeText)
+		if sizeText == "" {
+			break
+		}
+		size, err := strconv.ParseUint(sizeText, 16, 63)
+		if err != nil || size == 0 {
+			break
+		}
+		remaining := len(body) - i
+		take := int64(size)
+		if take > int64(remaining) {
+			take = int64(remaining)
+		}
+		room := int64(limit - len(out))
+		if take > room {
+			take = room
+		}
+		if take > 0 {
+			out = append(out, body[i:i+int(take)]...)
+		}
+		if size > uint64(remaining) || len(out) >= limit {
+			break
+		}
+		i += int(size)
+		if i < len(body) && body[i] == '\r' {
+			i++
+			if i < len(body) && body[i] == '\n' {
+				i++
+			}
+		} else if i < len(body) && body[i] == '\n' {
+			i++
+		} else {
+			break
+		}
+	}
+	return out
+}
+
+// wireIndexText derives full-text index content from a dechunked view, then
+// applies content decoding.
+func wireIndexText(contentType string, header http.Header, view []byte) string {
+	if len(view) == 0 {
+		return ""
+	}
+	if text, ok := indexBody(header, view); ok {
+		return text
+	}
+	if isBinaryBody(contentType, view) {
+		return ""
+	}
+	return string(clipBytes(view, maxIndexBody))
 }
 
 func rawHeadHeader(head []byte) http.Header {

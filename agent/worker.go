@@ -72,6 +72,7 @@ type Worker struct {
 	proxyCACert  string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
 	gateTraffic  GateTrafficLookup // optional traffic lookup for constant-gate detector
 	wireRecorder WireRecorder      // raw HTTP exchange recorder (nil = unavailable)
+	wireProxy    string            // operator global egress proxy for wire tools (empty = direct)
 	webSearch    WebSearchOpts     // web_search tool backend selection (off by default)
 	tx           *transcript.Store // raw LLM conversation persistence (nil = off)
 	window       int               // context window in tokens (for compaction)
@@ -227,6 +228,9 @@ func (w *Worker) SetGateTraffic(l GateTrafficLookup) { w.gateTraffic = l }
 
 // SetWireRecorder wires the task traffic store used by RawHTTP and RaceHTTP.
 func (w *Worker) SetWireRecorder(r WireRecorder) { w.wireRecorder = r }
+
+// SetWireUpstreamProxy sets the operator's global egress proxy for wire tools.
+func (w *Worker) SetWireUpstreamProxy(proxy string) { w.wireProxy = strings.TrimSpace(proxy) }
 
 // SetWebSearch selects the web_search backend for this worker (off by default).
 func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
@@ -679,6 +683,7 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	if w.wireRecorder != nil {
 		ctx = WithWireRecorder(ctx, w.wireRecorder)
+		ctx = WithWireUpstreamProxy(ctx, w.wireProxy)
 	}
 	tsx := NewToolSet(ts, name)
 	if turboFromContext(ctx) && !gateConstantEnvExplicit() {

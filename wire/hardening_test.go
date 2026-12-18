@@ -94,11 +94,27 @@ func TestRawHTTPInterimResponseAndFraming(t *testing.T) {
 }
 
 func TestRawHTTPTimeoutBeforeDialAndCancelInterrupts(t *testing.T) {
-	if _, err := DoRawHTTP(context.Background(), RawHTTPRequest{URL: "http://app.example.test/", TimeoutMS: 25}, func(ctx context.Context, _, _ string) (net.Conn, error) {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("dial timeout error = %v", err)
+	parent, cancelParent := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelParent()
+	parentDeadline, _ := parent.Deadline()
+	start := time.Now()
+	_, err := DoRawHTTP(parent, RawHTTPRequest{URL: "http://app.example.test/", TimeoutMS: 25}, func(ctx context.Context, _, _ string) (net.Conn, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			return nil, errors.New("dial context has no deadline")
+		}
+		if !deadline.Before(parentDeadline) {
+			return nil, fmt.Errorf("dial deadline %s is not earlier than parent %s", deadline, parentDeadline)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+			return nil, errors.New("dial context was not canceled at its deadline")
+		}
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > time.Second {
+		t.Fatalf("dial timeout error = %v elapsed=%s", err, time.Since(start))
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -117,7 +133,7 @@ func TestRawHTTPTimeoutBeforeDialAndCancelInterrupts(t *testing.T) {
 	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
-	start := time.Now()
+	start = time.Now()
 	_, err = DoRawHTTP(ctx, RawHTTPRequest{URL: "http://" + ln.Addr().String() + "/", TimeoutMS: 5000}, (&net.Dialer{}).DialContext)
 	if err == nil || time.Since(start) > 2*time.Second {
 		t.Fatalf("canceled RawHTTP err=%v elapsed=%s", err, time.Since(start))
@@ -191,5 +207,128 @@ func TestRaceH2LargeResponsesReceiveFlowControlCredit(t *testing.T) {
 	}
 	if fmt.Sprint(res.StatusDistribution[200]) != "2" {
 		t.Fatalf("summary = %+v", res)
+	}
+}
+
+func TestRawHTTPStrictContentLengthAndHeadLimit(t *testing.T) {
+	for _, value := range []string{"", "+2", "-2", "2x"} {
+		fr := framingForResponse("GET", 200, []Header{{Name: "Content-Length", Value: value}})
+		if fr.err == nil || fr.kind == framingLength {
+			t.Fatalf("Content-Length %q framing = %+v, want error", value, fr)
+		}
+	}
+	if fr := framingForResponse("GET", 200, []Header{{Name: "Content-Length", Value: "2, 2"}}); fr.err != nil || fr.kind != framingLength || fr.length != 2 {
+		t.Fatalf("repeated equal Content-Length = %+v", fr)
+	}
+	res, err := parseRawResponse([]byte("HTTP/1.1 200 OK\r\nContent-Length: +2\r\n\r\nok"), "GET")
+	if err == nil || len(res.ResponseHead) == 0 {
+		t.Fatalf("malformed CL response = res=%+v err=%v", res, err)
+	}
+
+	// A head crossing the limit in the same read that completes its delimiter
+	// must still be rejected.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.ReadAll(conn)
+		head := "HTTP/1.1 200 OK\r\nX-Big: " + strings.Repeat("a", maxRawHeadBytes) + "\r\n\r\n"
+		_, _ = io.WriteString(conn, head)
+	}()
+	if _, err := DoRawHTTP(context.Background(), RawHTTPRequest{URL: "http://" + ln.Addr().String() + "/"}, (&net.Dialer{}).DialContext); err == nil || !strings.Contains(err.Error(), "response head exceeds") {
+		t.Fatalf("oversized head err=%v", err)
+	}
+
+	// A small head followed by a large body remains accepted.
+	bigBody := strings.Repeat("b", maxRawHeadBytes+4096)
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln2.Close()
+	go func() {
+		conn, err := ln2.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.ReadAll(conn)
+		_, _ = io.WriteString(conn, fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(bigBody), bigBody))
+	}()
+	res, err = DoRawHTTP(context.Background(), RawHTTPRequest{URL: "http://" + ln2.Addr().String() + "/"}, (&net.Dialer{}).DialContext)
+	if err != nil || len(res.Body) != len(bigBody) || res.Truncated {
+		t.Fatalf("large body after small head: len=%d err=%v truncated=%v", len(res.Body), err, res.Truncated)
+	}
+}
+
+func TestRawHTTPCancellationAndPartialTimeout(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.ReadAll(c)
+				_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart")
+				time.Sleep(5 * time.Second)
+			}(conn)
+		}
+	}()
+	res, err := DoRawHTTP(context.Background(), RawHTTPRequest{URL: "http://" + ln.Addr().String() + "/", TimeoutMS: 80}, (&net.Dialer{}).DialContext)
+	if err != nil || !res.Truncated || res.StatusCode != 200 {
+		t.Fatalf("partial timed-out response = res=%+v err=%v", res, err)
+	}
+}
+
+func TestRaceH2RejectsUnequalTimeoutsBeforeDial(t *testing.T) {
+	var calls atomic.Int32
+	dial := func(context.Context, string, string) (net.Conn, error) {
+		calls.Add(1)
+		return nil, errors.New("unexpected dial")
+	}
+	reqs := []RawHTTPRequest{
+		{Method: "GET", URL: "https://app.example.test/a", TimeoutMS: 100},
+		{Method: "GET", URL: "https://app.example.test/b", TimeoutMS: 500},
+	}
+	if _, err := RaceHTTP(context.Background(), RaceHTTPRequest{Requests: reqs, Mode: ModeH2SinglePacket}, dial); err == nil || !strings.Contains(err.Error(), "equal per-request timeout_ms") || calls.Load() != 0 {
+		t.Fatalf("unequal H2 timeout err=%v calls=%d", err, calls.Load())
+	}
+}
+
+func TestRaceH2DecodedHeaderLimitRejectsOversizedHeaders(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Big", strings.Repeat("h", maxH2HeaderPerStream+1024))
+		_, _ = io.WriteString(w, "ok")
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	roots := srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	reqs := []RawHTTPRequest{
+		{Method: "GET", URL: srv.URL + "/one", TLSRootCAs: roots, TimeoutMS: 5000},
+		{Method: "GET", URL: srv.URL + "/two", TLSRootCAs: roots, TimeoutMS: 5000},
+	}
+	res, err := RaceHTTP(context.Background(), RaceHTTPRequest{Requests: reqs, Mode: ModeH2SinglePacket}, (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range res.Attempts {
+		if !a.Truncated || !strings.Contains(a.Error, "exceed capture limit") {
+			t.Fatalf("attempt %d = %+v, want oversized-header capture error", i, a)
+		}
 	}
 }

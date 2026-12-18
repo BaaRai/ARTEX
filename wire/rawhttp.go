@@ -203,10 +203,14 @@ func requestDeadline(ctx context.Context, req RawHTTPRequest, start time.Time) t
 }
 
 func dialRaw(ctx context.Context, req RawHTTPRequest, ti targetInfo, dial DialContext, alpn ...string) (net.Conn, error) {
+	return dialRawWithDeadline(ctx, req, ti, dial, requestDeadline(ctx, req, time.Now()), alpn...)
+}
+
+func dialRawWithDeadline(ctx context.Context, req RawHTTPRequest, ti targetInfo, dial DialContext, deadline time.Time, alpn ...string) (net.Conn, error) {
 	if dial == nil {
 		return nil, errors.New("wire: no dialer configured")
 	}
-	opCtx, cancel := context.WithDeadline(ctx, requestDeadline(ctx, req, time.Now()))
+	opCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	conn, err := dial(opCtx, "tcp", ti.addr)
 	if err != nil {
@@ -241,14 +245,16 @@ func dialRaw(ctx context.Context, req RawHTTPRequest, ti targetInfo, dial DialCo
 	return tc, nil
 }
 
-// interruptConnOnCancel sets an immediate deadline on conn if ctx is canceled
-// while the operation is active. The returned stop function detaches the hook.
+// interruptConnOnCancel aborts the connection if ctx is canceled while the
+// operation is active. Closing the underlying transport (rather than only
+// moving the deadline) cannot be undone by a later SetDeadline/SetReadDeadline.
+// The returned stop function detaches the hook.
 func interruptConnOnCancel(ctx context.Context, conn net.Conn) func() {
 	if ctx == nil || ctx.Done() == nil {
 		return func() {}
 	}
 	stop := context.AfterFunc(ctx, func() {
-		_ = conn.SetDeadline(time.Now())
+		abortConn(conn)
 	})
 	return func() { stop() }
 }
@@ -298,11 +304,12 @@ func DoRawHTTP(ctx context.Context, req RawHTTPRequest, dial DialContext) (RawHT
 	res.RequestHead = append([]byte(nil), head...)
 	res.RequestBody = append([]byte(nil), body...)
 	res.DurationMS = time.Since(start).Milliseconds()
-	if err != nil {
+	if err != nil || res.Truncated {
+		// A response read failure or partial capture must not leave graceful
+		// TLS close_notify waiting on a dead/unfinished peer.
 		graceful = false
-		return res, err
 	}
-	return res, nil
+	return res, err
 }
 
 func writeAll(conn net.Conn, data []byte) error {
@@ -373,10 +380,15 @@ func framingForResponse(method string, status int, headers []Header) responseFra
 		for _, part := range strings.Split(h.Value, ",") {
 			part = strings.TrimSpace(part)
 			if part == "" {
-				continue
+				return responseFraming{err: fmt.Errorf("invalid Content-Length %q", h.Value)}
+			}
+			for i := 0; i < len(part); i++ {
+				if part[i] < '0' || part[i] > '9' {
+					return responseFraming{err: fmt.Errorf("invalid Content-Length %q", h.Value)}
+				}
 			}
 			n, err := strconv.ParseInt(part, 10, 64)
-			if err != nil || n < 0 {
+			if err != nil {
 				return responseFraming{err: fmt.Errorf("invalid Content-Length %q", h.Value)}
 			}
 			lengths = append(lengths, n)
@@ -398,18 +410,29 @@ func readRawResponse(conn net.Conn, method string) (RawHTTPResult, error) {
 	tmp := make([]byte, 32*1024)
 	var readErr error
 	limitHit := false
+	headEnd := 0 // absolute end of the final response head, including its delimiter
+	var headers []Header
+	status := 0
 	for {
-		if offset, headEnd, sepLen, _, headers, status, ok := findFinalResponseHead(buf); ok {
-			_ = offset
+		if headEnd == 0 {
+			if _, he, sep, _, hdrs, st, ok := findFinalResponseHead(buf); ok {
+				end := he + sep
+				if end > maxRawHeadBytes {
+					return RawHTTPResult{}, fmt.Errorf("response head exceeds %d bytes", maxRawHeadBytes)
+				}
+				headEnd, headers, status = end, hdrs, st
+			} else if len(buf) > maxRawHeadBytes {
+				return RawHTTPResult{}, fmt.Errorf("response head exceeds %d bytes", maxRawHeadBytes)
+			}
+		}
+		if headEnd > 0 {
 			fr := framingForResponse(method, status, headers)
 			if fr.err != nil {
 				break
 			}
-			if responseBodyComplete(method, status, headers, buf[headEnd+sepLen:]) {
+			if responseBodyComplete(method, status, headers, buf[headEnd:]) {
 				break
 			}
-		} else if len(buf) > maxRawHeadBytes {
-			return RawHTTPResult{}, fmt.Errorf("response head exceeds %d bytes", maxRawHeadBytes)
 		}
 		n, err := conn.Read(tmp)
 		if n > 0 {
@@ -418,8 +441,11 @@ func readRawResponse(conn net.Conn, method string) (RawHTTPResult, error) {
 				if allowed > 0 {
 					buf = append(buf, tmp[:allowed]...)
 				}
-				if _, _, _, _, _, _, ok := findFinalResponseHead(buf); !ok {
-					return RawHTTPResult{}, fmt.Errorf("response head exceeds %d bytes", maxRawHeadBytes)
+				if headEnd == 0 {
+					_, he, sep, _, _, _, ok := findFinalResponseHead(buf)
+					if !ok || he+sep > maxRawHeadBytes {
+						return RawHTTPResult{}, fmt.Errorf("response head exceeds %d bytes", maxRawHeadBytes)
+					}
 				}
 				limitHit = true
 				break
@@ -429,6 +455,15 @@ func readRawResponse(conn net.Conn, method string) (RawHTTPResult, error) {
 		if err != nil {
 			readErr = err
 			break
+		}
+	}
+	if headEnd == 0 {
+		if _, he, sep, _, _, _, ok := findFinalResponseHead(buf); ok {
+			if he+sep > maxRawHeadBytes {
+				return RawHTTPResult{}, fmt.Errorf("response head exceeds %d bytes", maxRawHeadBytes)
+			}
+		} else if len(buf) > maxRawHeadBytes {
+			return RawHTTPResult{}, fmt.Errorf("response head exceeds %d bytes", maxRawHeadBytes)
 		}
 	}
 	res, err := parseRawResponse(buf, method)
@@ -473,12 +508,13 @@ func isTimeout(err error) bool {
 }
 
 func findHeadEnd(buf []byte) (index, sepLen int) {
-	crlf := bytes.Index(buf, []byte("\r\n\r\n"))
-	lf := bytes.Index(buf, []byte("\n\n"))
-	if crlf >= 0 && (lf < 0 || crlf < lf) {
+	if crlf := bytes.Index(buf, []byte("\r\n\r\n")); crlf >= 0 {
+		if lf := bytes.Index(buf[:crlf], []byte("\n\n")); lf >= 0 {
+			return lf, 2
+		}
 		return crlf, 4
 	}
-	if lf >= 0 {
+	if lf := bytes.Index(buf, []byte("\n\n")); lf >= 0 {
 		return lf, 2
 	}
 	return -1, 0

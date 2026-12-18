@@ -246,8 +246,10 @@ type h2Req struct {
 }
 
 func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial DialContext) (RaceHTTPResult, error) {
+	start := time.Now()
 	reqs := make([]h2Req, len(requests))
 	var firstAuthority string
+	var firstTimeout time.Duration
 	var totalBody int64
 	for i, r := range requests {
 		ti, u, err := parseRequestURL(r.URL)
@@ -258,14 +260,19 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 			return RaceHTTPResult{}, fmt.Errorf("h2_single_packet requires https for request %d; use last_byte_h1 for plaintext", i)
 		}
 		authority := ti.scheme + "://" + net.JoinHostPort(strings.ToLower(ti.host), strconv.Itoa(ti.port))
+		timeout := timeoutDuration(r)
 		if i == 0 {
 			firstAuthority = authority
+			firstTimeout = timeout
 		} else {
 			if authority != firstAuthority {
 				return RaceHTTPResult{}, fmt.Errorf("h2_single_packet requires all requests to share one scheme://host:port (got %s and %s); use last_byte_h1 for heterogeneous endpoints", firstAuthority, authority)
 			}
 			if !sameWireTLS(reqs[0].req, r, reqs[0].ti.host, ti.host) {
 				return RaceHTTPResult{}, fmt.Errorf("h2_single_packet requires identical effective TLS options for shared connections; request %d differs from request 0 (use last_byte_h1 for different TLS settings)", i)
+			}
+			if timeout != firstTimeout {
+				return RaceHTTPResult{}, fmt.Errorf("h2_single_packet requires equal per-request timeout_ms on a shared connection (request %d has %s, request 0 has %s); use last_byte_h1 for different timeouts", i, timeout, firstTimeout)
 			}
 		}
 		method := requestMethod(r.Method)
@@ -319,7 +326,8 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		}
 	}
 
-	conn, err := dialRaw(ctx, reqs[0].req, reqs[0].ti, dial, "h2")
+	deadline := requestDeadline(ctx, reqs[0].req, start)
+	conn, err := dialRawWithDeadline(ctx, reqs[0].req, reqs[0].ti, dial, deadline, "h2")
 	if err != nil {
 		return RaceHTTPResult{}, err
 	}
@@ -339,17 +347,22 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 			return RaceHTTPResult{}, fmt.Errorf("server did not negotiate HTTP/2 (ALPN %q)", got)
 		}
 	}
-	timeout := timeoutDuration(reqs[0].req)
-	for _, r := range reqs[1:] {
-		if t := timeoutDuration(r.req); t > timeout {
-			timeout = t
+	_ = conn.SetDeadline(deadline)
+	results := make([]RawHTTPResult, len(reqs))
+	for i := range reqs {
+		results[i] = RawHTTPResult{
+			RequestHead: append([]byte(nil), reqs[i].head...),
+			RequestBody: append([]byte(nil), reqs[i].body...),
 		}
 	}
-	deadline := time.Now().Add(timeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
+	failH2Batch := func(msg string) (RaceHTTPResult, error) {
+		for i := range results {
+			results[i].Error = msg
+			results[i].Truncated = true
+		}
+		summary := buildRaceSummary(ModeH2SinglePacket, results)
+		return summary, errors.New(msg)
 	}
-	_ = conn.SetDeadline(deadline)
 
 	var initBuf bytes.Buffer
 	initBuf.WriteString(http2.ClientPreface)
@@ -404,15 +417,17 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 	}
 	var finalBuf bytes.Buffer
 	finalFramer := http2.NewFramer(&finalBuf, nil)
+	frameEnds := make([]int, len(reqs))
 	for i := range reqs {
 		if err := finalFramer.WriteData(reqs[i].streamID, true, nil); err != nil {
 			graceful = false
-			return RaceHTTPResult{}, fmt.Errorf("h2 final frame: %w", err)
+			return failH2Batch(fmt.Sprintf("h2 final frame: %v", err))
 		}
+		frameEnds[i] = finalBuf.Len()
 	}
 	if _, err := conn.Write(initBuf.Bytes()); err != nil {
 		graceful = false
-		return RaceHTTPResult{}, fmt.Errorf("h2 initial frames: %w", err)
+		return failH2Batch(fmt.Sprintf("h2 initial frames write failed; requests may have been partially sent: %v", err))
 	}
 	release := make(chan struct{})
 	close(release)
@@ -420,21 +435,30 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 	sendStart := time.Now()
 	n, err := conn.Write(finalBuf.Bytes())
 	releaseMS := time.Since(sendStart).Milliseconds()
-	if err != nil {
+	if err != nil || n != finalBuf.Len() {
 		graceful = false
-		return RaceHTTPResult{}, fmt.Errorf("h2 final frames write: %w", err)
-	}
-	if n != finalBuf.Len() {
-		graceful = false
-		return RaceHTTPResult{}, fmt.Errorf("h2 final frames short write: %d of %d bytes", n, finalBuf.Len())
-	}
-
-	results := make([]RawHTTPResult, len(reqs))
-	for i := range reqs {
-		results[i] = RawHTTPResult{
-			RequestHead: append([]byte(nil), reqs[i].head...),
-			RequestBody: append([]byte(nil), reqs[i].body...),
+		cause := "short write"
+		if err != nil {
+			cause = err.Error()
+		} else {
+			cause = fmt.Sprintf("short write %d of %d bytes", n, finalBuf.Len())
 		}
+		prev := 0
+		for i, end := range frameEnds {
+			switch {
+			case n >= end:
+				results[i].Error = "h2 final frames write failed after this stream's END_STREAM frame was written; request may have been sent (do not resubmit blindly): " + cause
+			case n > prev:
+				results[i].Error = "h2 final frames write failed partway through this stream's END_STREAM frame; send outcome unknown (do not resubmit blindly): " + cause
+			default:
+				results[i].Error = "h2 final frames write failed before this stream's END_STREAM frame; request headers were sent but completion is unknown: " + cause
+			}
+			results[i].Truncated = true
+			prev = end
+		}
+		summary := buildRaceSummary(ModeH2SinglePacket, results)
+		summary.TimeWindowMS = releaseMS
+		return summary, fmt.Errorf("h2 final frames write: %v", cause)
 	}
 	type streamState struct {
 		idx         int
@@ -480,6 +504,7 @@ readLoop:
 	for remaining > 0 {
 		frame, err := fr.ReadFrame()
 		if err != nil {
+			graceful = false
 			failUnfinished(fmt.Sprintf("reading HTTP/2 response: %v", err))
 			break
 		}
@@ -487,6 +512,7 @@ readLoop:
 		case *http2.SettingsFrame:
 			if !f.IsAck() {
 				if err := out.WriteSettingsAck(); err != nil {
+					graceful = false
 					failUnfinished(fmt.Sprintf("h2 settings ack: %v", err))
 					break readLoop
 				}
@@ -494,17 +520,27 @@ readLoop:
 		case *http2.PingFrame:
 			if !f.IsAck() {
 				if err := out.WritePing(true, f.Data); err != nil {
+					graceful = false
 					failUnfinished(fmt.Sprintf("h2 ping ack: %v", err))
 					break readLoop
 				}
 			}
 		case *http2.MetaHeadersFrame:
 			st := byStream[f.Header().StreamID]
-			if st == nil {
+			if st == nil || st.done {
 				continue
 			}
-			st.headerBytes += int(f.Header().Length)
-			headerTotal += int(f.Header().Length)
+			if f.Truncated {
+				finish(st, "response headers truncated")
+				continue
+			}
+			fields := f.RegularFields()
+			fieldBytes := 0
+			for _, hf := range fields {
+				fieldBytes += len(hf.Name) + len(hf.Value)
+			}
+			st.headerBytes += fieldBytes
+			headerTotal += fieldBytes
 			if st.headerBytes > maxH2HeaderPerStream || headerTotal > maxH2HeaderPerRace {
 				finish(st, "response headers exceed capture limit")
 				continue
@@ -530,7 +566,7 @@ readLoop:
 			st.status = status
 			st.gotHead = true
 			st.hdrs = nil
-			for _, hf := range f.RegularFields() {
+			for _, hf := range fields {
 				st.hdrs = append(st.hdrs, Header{Name: hf.Name, Value: hf.Value})
 			}
 			if f.StreamEnded() {
@@ -541,11 +577,13 @@ readLoop:
 			flow := int(f.Header().Length)
 			if flow > 0 {
 				if err := out.WriteWindowUpdate(0, uint32(flow)); err != nil {
+					graceful = false
 					failUnfinished(fmt.Sprintf("h2 window update: %v", err))
 					break readLoop
 				}
 				if !f.StreamEnded() {
 					if err := out.WriteWindowUpdate(f.Header().StreamID, uint32(flow)); err != nil {
+						graceful = false
 						failUnfinished(fmt.Sprintf("h2 stream window update: %v", err))
 						break readLoop
 					}
@@ -611,6 +649,7 @@ readLoop:
 		res.Error = st.err
 		if st.err != "" {
 			res.Truncated = true
+			graceful = false
 		}
 	}
 	summary := buildRaceSummary(ModeH2SinglePacket, results)
