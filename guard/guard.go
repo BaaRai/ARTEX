@@ -369,7 +369,9 @@ func (g *Guard) requestTargets(ctx context.Context, scope intercept.TargetScope,
 var targetGuidance = map[string]string{
 	intercept.TargetApprovalPending: "The call was not executed. An approval by the operator is needed and may still arrive: retry the same call later. " +
 		"Do not rewrite the command, switch tools or substitute an IP address.",
-	intercept.TargetDenied: "The call was not executed. The operator did not approve this target: do not retry it and do not reach it another way.",
+	intercept.TargetDenied: "The call was not executed. The operator did not approve this target: do not retry it and do not reach it another way. " +
+		"If the target is still needed, correct its shape first - a full host name with its domain (host.example.com), " +
+		"not a bare name or an address taken from a redirect - and request approval again.",
 	intercept.TargetResolveFailed: "The call was not executed and no approval was requested. " +
 		"This is a resolver failure on the platform side, not a block by the target. " +
 		"Do not rewrite the command, switch tools or substitute an IP address. Retry the same call later, or report the failure.",
@@ -379,6 +381,11 @@ var targetGuidance = map[string]string{
 	intercept.TargetGateUnavailable: "The call was not executed. This is a failure on the platform side, not a block by the target. " +
 		"Retry the same call later, or report the failure.",
 }
+
+// deniedTargetSuggestion is the structured hint appended to a TARGET_DENIED
+// block message so the worker corrects the call on the first retry instead of
+// repeating the same denied one (issue #1688).
+const deniedTargetSuggestion = ` SUGGESTION: {"do_not":"repeat_this_call","fix":"use the full host name with its domain and request approval again, or drop the target"}`
 
 // TargetBlockMessage is systemBlockMessage for the target gate: the block code,
 // the reason and the target, then what to do about it. A target block is not
@@ -393,7 +400,13 @@ func TargetBlockMessage(res intercept.TargetResult) string {
 		}
 		reason = "target " + target + ": " + reason
 	}
-	return "[ARTEX platform control, not target defense] " + res.Code + ": " + reason + ". " + targetGuidance[res.Code]
+	msg := "[ARTEX platform control, not target defense] " + res.Code + ": " + reason + ". " + targetGuidance[res.Code]
+	if res.Code == intercept.TargetDenied {
+		// A structured hint so the worker corrects the call on the first retry
+		// instead of repeating the same denied one (issue #1688).
+		msg += deniedTargetSuggestion
+	}
+	return msg
 }
 
 // systemBlockMessage frames an intercept block as an ARTEX platform-governance
