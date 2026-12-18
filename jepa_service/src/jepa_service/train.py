@@ -91,6 +91,28 @@ def read_archive(data_dir):
     return records, files, skipped
 
 
+def same_archive_dir(a, b):
+    try:
+        return os.path.realpath(os.path.abspath(a)) == os.path.realpath(os.path.abspath(b))
+    except OSError:
+        return False
+
+
+def records_overlap(left, right):
+    keys = set()
+    for t in left:
+        eid = t.get("exchange_id")
+        if eid:
+            keys.add((t.get("task_id"), eid))
+    if not keys:
+        return False
+    for t in right:
+        eid = t.get("exchange_id")
+        if eid and (t.get("task_id"), eid) in keys:
+            return True
+    return False
+
+
 def cap_per_host(records, cap, rng):
     """At most cap transitions per host by reservoir sampling, in their original order."""
     kept, seen = {}, {}
@@ -496,9 +518,11 @@ def main(argv=None):
         _fail("cannot read the data directory")
         return 2
     records = cap_per_host(records, args.per_host_cap, rng)
+    probe_in_sample = False
     if args.eval_all:
         train_recs, val_recs = [], records
         probe_recs = val_recs
+        probe_in_sample = not args.probe_data
         if args.probe_data:
             try:
                 probe_all, _, _ = read_archive(args.probe_data)
@@ -507,6 +531,8 @@ def main(argv=None):
                 return 2
             probe_all = cap_per_host(probe_all, args.per_host_cap, np.random.default_rng(args.seed))
             probe_recs, _ = split(probe_all)
+            if same_archive_dir(args.data, args.probe_data) or records_overlap(records, probe_recs):
+                probe_in_sample = True
             if len(probe_recs) < MIN_TRAIN:
                 _fail(
                     f"too few transitions for the probe baseline: {len(probe_recs)}, at least {MIN_TRAIN} are needed"
@@ -549,7 +575,7 @@ def main(argv=None):
         payload = checkpoint_of(net, metrics)
         model_id = payload["model_id"]
     report = dict(metrics, **diagnostics(net, train_data, val_data, args.seed, device))
-    report["baseline_in_sample"] = bool(args.eval_all and not args.probe_data)
+    report["baseline_in_sample"] = bool(args.eval_all and probe_in_sample)
     line = {
         k: (None if isinstance(v, float) and not math.isfinite(v) else v)
         for k, v in dict(report, model_id=model_id, device=device).items()

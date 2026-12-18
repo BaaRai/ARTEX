@@ -370,6 +370,12 @@ def test_eval_all_uses_every_record_and_probe_data(tmp_path, make_transitions, c
     measured = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert measured["validation"] == len(records)
     assert measured["val_latent_loss"] is not None
+    assert measured["baseline_in_sample"] is True
+    probe_dir = tmp_path / "probe"
+    probe_records = [dict(rec, task_id=rec.get("task_id", 0) + 1000) for rec in records]
+    write_archive(probe_dir, probe_records)
+    assert train.main(args + ["--eval-only", str(out), "--eval-all", "--probe-data", str(probe_dir)]) == 0
+    measured = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert measured["baseline_in_sample"] is False
     assert train.main(args + ["--eval-only", str(out), "--eval-all"]) == 0
     measured = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
