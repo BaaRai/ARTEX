@@ -2671,7 +2671,11 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	ts, err := as.AddOperatorScope(taskID, body.Kind, body.Value, body.Reason)
+	approver := ""
+	if p, ok := requestPrincipal(r); ok {
+		approver = p.Username
+	}
+	ts, err := as.AddOperatorScopeBy(taskID, body.Kind, body.Value, body.Reason, approver)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

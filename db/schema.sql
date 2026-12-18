@@ -806,6 +806,10 @@ CREATE TABLE IF NOT EXISTS task_scope (
 );
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS expanded BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE;
+-- Approval provenance (G6): who promoted the row, when, and what promoted it.
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_by TEXT;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS promoted_from TEXT;
 -- Old database upgrade: expand task scope to match the company scope's single-textbox recognition capability.
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;

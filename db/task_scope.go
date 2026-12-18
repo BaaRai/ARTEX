@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // TaskScope is one row of a task's test scope — coverage scope, not enforced: it is
@@ -34,6 +35,11 @@ type TaskScope struct {
 	Reason             string `json:"reason,omitempty"`
 	Expanded           bool   `json:"expanded,omitempty"`
 	ApprovedByOperator bool   `json:"approved_by_operator"`
+	// Approval provenance: who promoted the row and when, and what promoted it
+	// (operator, turbo, task_create). Empty on rows never approved.
+	ApprovedBy   string     `json:"approved_by,omitempty"`
+	ApprovedAt   *time.Time `json:"approved_at,omitempty"`
+	PromotedFrom string     `json:"promoted_from,omitempty"`
 }
 
 // stripHostPort drops a trailing :port from a host:port / ip:port / [ipv6]:port
@@ -219,6 +225,42 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 // at task creation). AddAgentScope and AddAutoScope always leave it false.
 // The task_scope row and a company grant's egress snapshot commit together.
 func (s *AssetStore) AddOperatorScope(taskID int64, kind, value, reason string) (TaskScope, error) {
+	return s.AddOperatorScopeBy(taskID, kind, value, reason, "")
+}
+
+// AddOperatorScopeBy is AddOperatorScope recording who approved the row (the
+// authenticated operator), when, and that an operator promoted it. An empty
+// approver keeps the legacy behavior.
+func (s *AssetStore) AddOperatorScopeBy(taskID int64, kind, value, reason, approver string) (TaskScope, error) {
+	ts, err := s.addOperatorScope(taskID, kind, value, reason)
+	if err != nil || strings.TrimSpace(approver) == "" {
+		return ts, err
+	}
+	// The upsert does not return the row id, so locate the row by the same
+	// unique key it wrote (kind is normalized exactly as the upsert does).
+	storedKind := hostPrefixKind(ts.Kind, ts.Net)
+	companyVal := int64(0)
+	if ts.CompanyID != nil {
+		companyVal = *ts.CompanyID
+	}
+	var id int64
+	var approvedAt time.Time
+	err = s.db.QueryRow(`UPDATE task_scope SET approved_by=$2, approved_at=now(),
+  promoted_from=COALESCE(NULLIF(promoted_from,''), 'operator')
+WHERE task_id=$1 AND kind=$3
+  AND COALESCE(domain,'')=COALESCE($4,'')
+  AND COALESCE(net::text,'')=COALESCE($5,'')
+  AND COALESCE(company_id,0)=$6
+  AND COALESCE(value,'')=COALESCE($7,'')
+RETURNING id, approved_at`, taskID, approver, storedKind, ts.Domain, ts.Net, companyVal, ts.Value).Scan(&id, &approvedAt)
+	if err != nil {
+		return ts, err
+	}
+	ts.ID, ts.ApprovedBy, ts.ApprovedAt, ts.PromotedFrom = id, approver, &approvedAt, "operator"
+	return ts, nil
+}
+
+func (s *AssetStore) addOperatorScope(taskID int64, kind, value, reason string) (TaskScope, error) {
 	if s.tx != nil {
 		return s.addScopeInternal(taskID, kind, value, reason, "manual", true, false)
 	}
@@ -561,7 +603,7 @@ func (s *AssetStore) ListTaskScope(taskID int64) ([]TaskScope, error) {
 	rows, err := s.db.Query(`
 SELECT ts.id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''), COALESCE(ts.domain,''),
        COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,''), COALESCE(ts.expanded,false),
-       COALESCE(ts.approved_by_operator,false)
+       COALESCE(ts.approved_by_operator,false), COALESCE(ts.approved_by,''), ts.approved_at, COALESCE(ts.promoted_from,'')
 FROM task_scope ts
 LEFT JOIN companies c ON c.id=ts.company_id
 WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
@@ -573,7 +615,7 @@ WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
 	for rows.Next() {
 		var t TaskScope
 		var cid int64
-		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.Reason, &t.Expanded, &t.ApprovedByOperator); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.Reason, &t.Expanded, &t.ApprovedByOperator, &t.ApprovedBy, &t.ApprovedAt, &t.PromotedFrom); err != nil {
 			return nil, err
 		}
 		t.TaskID = taskID
