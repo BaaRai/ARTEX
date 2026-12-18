@@ -207,7 +207,7 @@ func TestChatBridgeRelayAnswer(t *testing.T) {
 	// Excerpts are off by default: the chat hears that there is an answer,
 	// not what it says.
 	s.bridgeRelayAnswer(req, task.ID, answer, nil)
-	if got := fake.sent["100"]; len(got) != 1 || !strings.Contains(got[0], "answered. Read it in ARTEX") || strings.Contains(got[0], "admin") {
+	if got := fake.sent["100"]; len(got) != 1 || !strings.Contains(got[0], "answered. Read it in the console") || strings.Contains(got[0], "admin") {
 		t.Fatalf("relay without excerpts = %q", got)
 	}
 

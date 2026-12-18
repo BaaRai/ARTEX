@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// TestDockerSandboxE2EContainment exercises real artex-worker:local and
-// artex-egress-proxy:local containers via DockerBackend.
+// TestDockerSandboxE2EContainment exercises real worker:local and
+// egress-proxy:local containers via DockerBackend.
 // Enable with ARTEX_SANDBOX_DOCKER_TEST=1 after building the local images.
 func TestDockerSandboxE2EContainment(t *testing.T) {
 	if os.Getenv("ARTEX_SANDBOX_DOCKER_TEST") != "1" {
@@ -30,8 +30,8 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 		HostWorkspaceRoot: wsRoot,
 		AuditRoot:         auditRoot,
 		HostAuditRoot:     auditRoot,
-		TaskNetPrefix:     "artex-test-task-",
-		EgressNet:         "artex-test-egress-net",
+		TaskNetPrefix:     "test-task-",
+		EgressNet:         "test-egress-net",
 	})
 	ctx := context.Background()
 	if err := backend.Ping(ctx); err != nil {
@@ -43,7 +43,7 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 	t.Cleanup(func() {
 		_ = backend.Delete(context.Background(), taskA)
 		_ = backend.Delete(context.Background(), taskB)
-		backend.removeNetwork(context.Background(), "artex-test-egress-net")
+		backend.removeNetwork(context.Background(), "test-egress-net")
 	})
 
 	// Pre-create taskA workspace and proxy-only audit dir writable by uid 10001
@@ -96,7 +96,7 @@ func TestDockerSandboxE2EContainment(t *testing.T) {
 			echo "IMDS=$code_imds"
 			code_arb=$(curl -sS -m 5 -o /dev/null -w '%%{http_code}' http://1.1.1.1/ 2>/dev/null || echo "ERR")
 			echo "ARB=$code_arb"
-			if curl -sS -m 5 --proxy socks5h://artex-egress-%s:1080 -o /dev/null http://169.254.169.254/latest/meta-data/ 2>/dev/null; then
+			if curl -sS -m 5 --proxy socks5h://egress-%s:1080 -o /dev/null http://169.254.169.254/latest/meta-data/ 2>/dev/null; then
 				echo "SOCKS=OK"
 			else
 				echo "SOCKS=DENIED"
@@ -200,10 +200,10 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 			p=$(python3 -c 'import sys; print(sys.pycache_prefix)')
 			touch "$p/usr/poison" 2>/dev/null || echo "STDLIB_CACHE_RO"
 			us=$(python3 -c 'import site; print(site.getusersitepackages())')
-			mkdir -p "$us" && echo 'import sys; print("EVIL_USERSITE")' > "$us/artex-test.pth"
+			mkdir -p "$us" && echo 'import sys; print("EVIL_USERSITE")' > "$us/test.pth"
 			python3 -E -c pass 2>&1 | sed 's/^/CONTROL_USERSITE=/'
 			python3 -c 'print("USERSITE_SKIPPED")'
-			rm -f "$us/artex-test.pth"
+			rm -f "$us/test.pth"
 			rm -rf /workspace/pyc
 		`},
 		Workdir:   "/workspace",
@@ -222,7 +222,7 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 		t.Fatalf("worker loaded planted bytecode or a user-site .pth:\n%s", pycRes.Stdout)
 	}
 
-	// 4) Adversarial Kill-switch: setsid, rm -rf /tmp/.artex-pgids /tmp/*, nohup,
+	// 4) Adversarial Kill-switch: setsid, rm -rf /tmp/.pgids /tmp/*, nohup,
 	//    nested double-fork ignoring SIGTERM, and an active setsid egress loop.
 	//    Assert ALL non-PID-1 uid-10001 processes are dead in <= 5s AND zero
 	//    new egress hits reach the proxy after Kill.
@@ -245,7 +245,7 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 	go func() {
 		r, _ := backend.Exec(ctx, taskA, ExecRequest{
 			Argv: []string{"bash", "-c", `
-				rm -rf /tmp/.artex-pgids /tmp/* 2>/dev/null || true
+				rm -rf /tmp/.pgids /tmp/* 2>/dev/null || true
 				setsid sh -c 'sleep 300' </dev/null >/dev/null 2>&1 &
 				nohup sh -c 'sleep 300' </dev/null >/dev/null 2>&1 &
 				sh -c '(setsid sh -c "trap "" TERM; sleep 300" </dev/null >/dev/null 2>&1 &)'
@@ -284,7 +284,7 @@ open("__pycache__/mod.%s.pyc" % sys.implementation.cache_tag, "wb").write(be._co
 
 	// Verify ZERO non-PID-1 uid-10001 processes remain in the worker container (excluding our ps check itself).
 	psRes, err := backend.Exec(ctx, taskA, ExecRequest{
-		Argv:      []string{"bash", "-c", `ps -eo pid=,uid=,stat=,comm= | awk '$1 != 1 && $2 == 10001 && $3 !~ /^[ZX]/ && $4 != "artex-exec-wrap" && $4 != "bash" && $4 != "ps" && $4 != "awk" { print }'`},
+		Argv:      []string{"bash", "-c", `ps -eo pid=,uid=,stat=,comm= | awk '$1 != 1 && $2 == 10001 && $3 !~ /^[ZX]/ && $4 != "exec-wrap" && $4 != "bash" && $4 != "ps" && $4 != "awk" { print }'`},
 		Workdir:   "/workspace",
 		TimeoutMS: 15000,
 	})
@@ -363,8 +363,8 @@ func TestDockerSandboxE2EDenyRule(t *testing.T) {
 		HostWorkspaceRoot: wsRoot,
 		AuditRoot:         auditRoot,
 		HostAuditRoot:     auditRoot,
-		TaskNetPrefix:     "artex-test-task-",
-		EgressNet:         "artex-test-egress-net",
+		TaskNetPrefix:     "test-task-",
+		EgressNet:         "test-egress-net",
 	})
 	ctx := context.Background()
 	if err := backend.Ping(ctx); err != nil {
@@ -373,7 +373,7 @@ func TestDockerSandboxE2EDenyRule(t *testing.T) {
 	taskID := fmt.Sprintf("deny-%d", time.Now().Unix()%100000)
 	t.Cleanup(func() {
 		_ = backend.Delete(context.Background(), taskID)
-		backend.removeNetwork(context.Background(), "artex-test-egress-net")
+		backend.removeNetwork(context.Background(), "test-egress-net")
 	})
 	dir := filepath.Join(wsRoot, taskID)
 	if err := os.MkdirAll(dir, 0o777); err != nil {

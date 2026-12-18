@@ -15,7 +15,7 @@ import (
 	"github.com/Autumn-27/artex/landlock"
 )
 
-// testMainEnv makes the test binary act as artex-exec-wrap instead of running
+// testMainEnv makes the test binary act as exec-wrap instead of running
 // the test suite, so the real command can be exercised without a build step.
 const testMainEnv = "ARTEX_EXECWRAP_TEST_MAIN"
 
@@ -138,7 +138,7 @@ func skipOrFail(t *testing.T, format string, args ...any) {
 // filesystem.
 func writableDevShmCanary(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/dev/shm", "artex-exec-wrap-test")
+	dir, err := os.MkdirTemp("/dev/shm", "exec-wrap-test")
 	if err != nil {
 		skipOrFail(t, "/dev/shm is not writable here: %v", err)
 	}
@@ -151,7 +151,7 @@ func writableDevShmCanary(t *testing.T) string {
 // the policy in CI, so the path is built explicitly.
 func writableTmpCanary(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "artex-exec-wrap-test")
+	dir, err := os.MkdirTemp("/tmp", "exec-wrap-test")
 	if err != nil {
 		skipOrFail(t, "no writable /tmp: %v", err)
 	}
@@ -167,7 +167,7 @@ func copyWrapper(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	self, err := os.CreateTemp("/tmp", "artex-exec-wrap-test")
+	self, err := os.CreateTemp("/tmp", "exec-wrap-test")
 	if err != nil {
 		skipOrFail(t, "cannot place the wrapper under /tmp: %v", err)
 	}
@@ -216,7 +216,7 @@ func runWrappedPrepared(t *testing.T, args []string, env map[string]string) stri
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("artex-exec-wrap %v failed: %v\nstdout:\n%s\nstderr:\n%s", args, err, out, stderr.String())
+		t.Fatalf("exec-wrap %v failed: %v\nstdout:\n%s\nstderr:\n%s", args, err, out, stderr.String())
 	}
 	return string(out) + stderr.String()
 }
@@ -260,7 +260,7 @@ func runWrappedRaw(t *testing.T, args []string) (string, int) {
 
 func TestNoArgsPrintsUsage(t *testing.T) {
 	out, code := runWrappedRaw(t, nil)
-	if code != 2 || !strings.Contains(out, "usage: artex-exec-wrap") || strings.Contains(out, "panic:") {
+	if code != 2 || !strings.Contains(out, "usage: exec-wrap") || strings.Contains(out, "panic:") {
 		t.Fatalf("no arguments: exit %d\n%s", code, out)
 	}
 }

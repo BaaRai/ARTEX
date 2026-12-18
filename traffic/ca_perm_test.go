@@ -15,7 +15,7 @@ func TestOpenRestrictsCAKey(t *testing.T) {
 		t.Skip("unix permission bits")
 	}
 	dir := t.TempDir()
-	key := filepath.Join(dir, "_ca", "mitmproxy-ca.pem")
+	key := filepath.Join(dir, "_ca", caKeyName)
 	check := func(stage string) {
 		t.Helper()
 		tr, err := Open(dir, "127.0.0.1:0")

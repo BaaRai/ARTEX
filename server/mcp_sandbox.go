@@ -95,6 +95,7 @@ type taskMCPClient struct {
 	name          string
 	timeout       int
 	onUnavailable func(string, error)
+	globalProxy   func() string
 }
 
 func connectTaskMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
@@ -117,7 +118,7 @@ func connectTaskMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 	if timeout > sandbox.MaxTimeoutMS-10000 {
 		timeout = sandbox.MaxTimeoutMS - 10000
 	}
-	return &taskMCPClient{runner: r, taskID: info.TaskID, name: m.Name, timeout: timeout, onUnavailable: ex.OnUnavailable}, nil
+	return &taskMCPClient{runner: r, taskID: info.TaskID, name: m.Name, timeout: timeout, onUnavailable: ex.OnUnavailable, globalProxy: ex.GlobalProxy}, nil
 }
 
 // The runner owns the persistent container; an individual agent run cannot
@@ -136,6 +137,9 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 	}
 	req.Server, req.TimeoutMS = c.name, c.timeout
 	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = info.ScopeDomains, info.ScopeCIDRs, info.DenyRules
+	if c.globalProxy != nil {
+		req.GlobalProxy = strings.TrimSpace(c.globalProxy())
+	}
 	out, err := c.runner.MCP(ctx, c.taskID, req)
 	if ctx.Err() != nil {
 		return out, ctx.Err()

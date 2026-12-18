@@ -1,7 +1,7 @@
-// Command artex-mcp-server exposes a running ARTEX instance over the Model
-// Context Protocol (MCP) JSON-RPC 2.0 stdio transport so external MCP clients
-// and IDEs can inspect tasks, coverage, findings, and reports or launch tasks
-// and finding retests through ARTEX's authenticated HTTP API.
+// Command mcp-server exposes a running panel over the Model Context Protocol
+// (MCP) JSON-RPC 2.0 stdio transport so external MCP clients and IDEs can
+// inspect tasks, coverage, findings, and reports or launch tasks and finding
+// retests through the panel's authenticated HTTP API.
 package main
 
 import (
@@ -24,7 +24,7 @@ import (
 
 const (
 	protocolVersion  = "2024-11-05"
-	serverName       = "artex-mcp-server"
+	serverName       = "mcp-server"
 	serverVersion    = "0.1.0"
 	maxRPCRequest    = 1 << 20 // 1 MiB
 	maxHTTPBodyBytes = 512 << 10
@@ -40,17 +40,17 @@ type apiClient struct {
 func newAPIClient(rawURL, token string) (*apiClient, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
-		return nil, errors.New("ARTEX_URL is required (for example http://127.0.0.1:8787)")
+		return nil, errors.New("APP_URL is required (for example http://127.0.0.1:8787)")
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid ARTEX_URL: %w", err)
+		return nil, fmt.Errorf("invalid APP_URL: %w", err)
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, errors.New("ARTEX_URL must be an http:// or https:// URL with a host")
+		return nil, errors.New("APP_URL must be an http:// or https:// URL with a host")
 	}
 	if u.User != nil {
-		return nil, errors.New("ARTEX_URL must not embed credentials; pass ARTEX_TOKEN instead")
+		return nil, errors.New("APP_URL must not embed credentials; pass APP_TOKEN instead")
 	}
 	base := strings.TrimRight(u.Scheme+"://"+u.Host+u.Path, "/")
 	return &apiClient{
@@ -101,14 +101,14 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) (stri
 		truncated = true
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return "", fmt.Errorf("ARTEX server returned redirect HTTP %d (redirects are refused to protect credentials)", resp.StatusCode)
+		return "", fmt.Errorf("server returned redirect HTTP %d (redirects are refused to protect credentials)", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snippet := strings.TrimSpace(c.sanitizeErr(string(raw)))
 		if len(snippet) > 512 {
 			snippet = snippet[:512] + "..."
 		}
-		return "", fmt.Errorf("ARTEX API HTTP %d: %s", resp.StatusCode, snippet)
+		return "", fmt.Errorf("API HTTP %d: %s", resp.StatusCode, snippet)
 	}
 	out := string(raw)
 	if truncated {
@@ -177,26 +177,26 @@ func newMCPServer(client *apiClient) *mcpServer {
 		client: client,
 		tools: []mcpTool{
 			{
-				Name:        "artex_health",
-				Description: "Check ARTEX server health, version, and build commit.",
+				Name:        "health",
+				Description: "Check server health, version, and build commit.",
 				InputSchema: obj(map[string]any{}),
 				Annotations: ro,
 			},
 			{
-				Name:        "artex_list_tasks",
-				Description: "List ARTEX penetration testing tasks and the active task ID.",
+				Name:        "list_tasks",
+				Description: "List tasks and the active task ID.",
 				InputSchema: obj(map[string]any{}),
 				Annotations: ro,
 			},
 			{
-				Name:        "artex_get_task",
-				Description: "Get detailed metadata and status for a single ARTEX task.",
+				Name:        "get_task",
+				Description: "Get detailed metadata and status for a single task.",
 				InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
 				Annotations: ro,
 			},
 			{
-				Name:        "artex_create_task",
-				Description: "Create a new ARTEX task with a target description, goal, and optional task_mode ('goal' or 'coverage') and coverage_profile ('web_api', 'auth_access', 'recon_surface').",
+				Name:        "create_task",
+				Description: "Create a new task with a target description, goal, and optional task_mode ('goal' or 'coverage') and coverage_profile ('web_api', 'auth_access', 'recon_surface').",
 				InputSchema: obj(map[string]any{
 					"name":             str("optional display name for the task"),
 					"description":      str("target scope, context, and instructions"),
@@ -207,19 +207,19 @@ func newMCPServer(client *apiClient) *mcpServer {
 				Annotations: wr,
 			},
 			{
-				Name:        "artex_list_findings",
+				Name:        "list_findings",
 				Description: "List vulnerability findings, optionally filtered to a single task_id.",
 				InputSchema: obj(map[string]any{"task_id": str("optional numeric task ID filter")}),
 				Annotations: ro,
 			},
 			{
-				Name:        "artex_get_task_coverage",
+				Name:        "get_task_coverage",
 				Description: "Get asset test coverage and coverage gaps for a task.",
 				InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
 				Annotations: ro,
 			},
 			{
-				Name:        "artex_get_task_frontier",
+				Name:        "get_task_frontier",
 				Description: "Get the Active-SLAM coverage frontier report for a coverage-mode task.",
 				InputSchema: obj(map[string]any{
 					"task_id": str("numeric task ID"),
@@ -228,19 +228,19 @@ func newMCPServer(client *apiClient) *mcpServer {
 				Annotations: ro,
 			},
 			{
-				Name:        "artex_get_task_egress",
+				Name:        "get_task_egress",
 				Description: "Get the applied sandbox egress allowlist and recent proxy decisions for a task.",
 				InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
 				Annotations: ro,
 			},
 			{
-				Name:        "artex_get_task_report",
+				Name:        "get_task_report",
 				Description: "Get the structured vulnerability report for a task.",
 				InputSchema: obj(map[string]any{"task_id": str("numeric task ID")}, "task_id"),
 				Annotations: ro,
 			},
 			{
-				Name:        "artex_start_finding_retest",
+				Name:        "start_finding_retest",
 				Description: "Start an independent vulnerability retest session for a finding.",
 				InputSchema: obj(map[string]any{
 					"finding_id": str("numeric standalone finding ID"),
@@ -266,11 +266,11 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		rawArgs = json.RawMessage(`{}`)
 	}
 	switch name {
-	case "artex_health":
+	case "health":
 		return s.client.do(ctx, http.MethodGet, "/api/health", nil)
-	case "artex_list_tasks":
+	case "list_tasks":
 		return s.client.do(ctx, http.MethodGet, "/api/tasks", nil)
-	case "artex_get_task":
+	case "get_task":
 		var a struct {
 			TaskID string `json:"task_id"`
 		}
@@ -282,7 +282,7 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			return "", err
 		}
 		return s.client.do(ctx, http.MethodGet, "/api/tasks/"+id, nil)
-	case "artex_create_task":
+	case "create_task":
 		var a struct {
 			Name            string `json:"name"`
 			Description     string `json:"description"`
@@ -308,7 +308,7 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			payload["coverage_profile"] = p
 		}
 		return s.client.do(ctx, http.MethodPost, "/api/tasks", payload)
-	case "artex_list_findings":
+	case "list_findings":
 		var a struct {
 			TaskID string `json:"task_id"`
 		}
@@ -324,7 +324,7 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			path += "?task=" + url.QueryEscape(id)
 		}
 		return s.client.do(ctx, http.MethodGet, path, nil)
-	case "artex_get_task_coverage":
+	case "get_task_coverage":
 		var a struct {
 			TaskID string `json:"task_id"`
 		}
@@ -336,7 +336,7 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			return "", err
 		}
 		return s.client.do(ctx, http.MethodGet, "/api/tasks/"+id+"/coverage", nil)
-	case "artex_get_task_frontier":
+	case "get_task_frontier":
 		var a struct {
 			TaskID string `json:"task_id"`
 			Limit  int    `json:"limit"`
@@ -356,7 +356,7 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			path += "?limit=" + strconv.Itoa(a.Limit)
 		}
 		return s.client.do(ctx, http.MethodGet, path, nil)
-	case "artex_get_task_egress":
+	case "get_task_egress":
 		var a struct {
 			TaskID string `json:"task_id"`
 		}
@@ -368,7 +368,7 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			return "", err
 		}
 		return s.client.do(ctx, http.MethodGet, "/api/tasks/"+id+"/egress", nil)
-	case "artex_get_task_report":
+	case "get_task_report":
 		var a struct {
 			TaskID string `json:"task_id"`
 		}
@@ -380,7 +380,7 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			return "", err
 		}
 		return s.client.do(ctx, http.MethodGet, "/api/report?task="+url.QueryEscape(id), nil)
-	case "artex_start_finding_retest":
+	case "start_finding_retest":
 		var a struct {
 			FindingID string `json:"finding_id"`
 			Notes     string `json:"notes"`
@@ -482,8 +482,17 @@ func (s *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) erro
 	return scanner.Err()
 }
 
+func envFirst(names ...string) string {
+	for _, name := range names {
+		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func main() {
-	client, err := newAPIClient(os.Getenv("ARTEX_URL"), os.Getenv("ARTEX_TOKEN"))
+	client, err := newAPIClient(envFirst("APP_URL", "ARTEX_URL"), envFirst("APP_TOKEN", "ARTEX_TOKEN"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, serverName+":", err)
 		os.Exit(1)

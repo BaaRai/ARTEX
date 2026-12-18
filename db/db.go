@@ -266,7 +266,7 @@ func intp(v int) *int { return &v }
 // later toggles); interactiveShell here is only for new agents that need
 // "on by default at row creation".
 var builtinAgents = []builtinAgent{
-	{"goals", "Goal Decomposer", "goals", "Breaks a penetration testing task's goal into several independent, verifiable sub-goals.", []promptVar{
+	{"goals", "Goal Decomposer", "goals", "Breaks a security testing task's goal into several independent, verifiable sub-goals.", []promptVar{
 		{"EngagementDescription", "Task description (test target/background)", "Test the example.com site", "exploration"},
 		// Now is a global runtime variable (see server.globalPromptVars) and is no
 		// longer defined in each agent's catalog, otherwise withGlobalVars would
@@ -291,7 +291,7 @@ var builtinAgents = []builtinAgent{
 	// Pentest: built-in "solo pentest" agent. Driven from the chat page, it walks the
 	// full pentest chain alone from recon to wrap-up, planning, executing and
 	// verifying by itself. Interactive shell is on by default.
-	{"pentest", "Penetration Testing", "assistant", "Solo pentest agent: single-handedly walks the full chain from recon → attack surface → deep exploitation → verification → wrap-up, with its own planning, execution, and adversarial verification.", nil, true, intp(0)},
+	{"pentest", "Security Testing", "assistant", "Solo testing agent: single-handedly walks the full chain from recon → attack surface → deep exploitation → verification → wrap-up, with its own planning, execution, and adversarial verification.", nil, true, intp(0)},
 }
 
 // seedBuiltins inserts the fixed built-in agents and their variable catalog (idempotent).

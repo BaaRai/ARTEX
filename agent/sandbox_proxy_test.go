@@ -21,7 +21,7 @@ func (r proxyHostsRunner) Exec(context.Context, string, sandbox.ExecRequest) (sa
 }
 
 // execReportingProxy runs one sandboxed command for taskID through a runner
-// that reports the task's egress proxy address, as artex-runner does.
+// that reports the task's egress proxy address, as runner does.
 func execReportingProxy(t *testing.T, taskID string, hosts ...string) {
 	t.Helper()
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: proxyHostsRunner{hosts}})
@@ -38,12 +38,12 @@ func TestSandboxRunRecordsProxy(t *testing.T) {
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
 	WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: "9000"})
 	SetSandboxExecutor(nil)
-	if !isSandboxProxy(9000, "artex-egress-9000:3128") {
+	if !isSandboxProxy(9000, "egress-9000:3128") {
 		t.Fatal("the proxy name was not recorded when the run started")
 	}
 
 	execReportingProxy(t, "9001", "172.29.0.2")
-	for _, h := range []string{"artex-egress-9001:3128", "172.29.0.2/32"} {
+	for _, h := range []string{"egress-9001:3128", "172.29.0.2/32"} {
 		if !isSandboxProxy(9001, h) {
 			t.Errorf("%s is not recorded as task 9001's proxy", h)
 		}
@@ -66,7 +66,7 @@ func TestSandboxProxyRotationReplacesOldAddress(t *testing.T) {
 	if !isSandboxProxy(9004, "192.0.2.22") {
 		t.Fatal("new proxy address was not recorded after rotation")
 	}
-	if !isSandboxProxy(9004, "artex-egress-9004:3128") {
+	if !isSandboxProxy(9004, "egress-9004:3128") {
 		t.Fatal("stable proxy name was lost after rotation")
 	}
 }
@@ -115,7 +115,7 @@ func TestSandboxProxyNeverTaskScopePG(t *testing.T) {
 	in, _ := json.Marshal(map[string]any{"reason": "probe", "entries": []any{
 		map[string]any{"kind": "ip", "value": "172.29.0.2"},
 		map[string]any{"kind": "cidr", "value": "172.29.0.2/32"},
-		map[string]any{"kind": "subdomain", "value": "artex-egress-" + id},
+		map[string]any{"kind": "subdomain", "value": "egress-" + id},
 		map[string]any{"kind": "ip", "value": "203.0.113.7"},
 	}})
 	res := callGuardTool(t, tsx.addTaskScope(), string(in))
@@ -132,12 +132,12 @@ func TestSandboxProxyNeverTaskScopePG(t *testing.T) {
 
 	callInsertAssets(t, tsx, map[string]any{"assets": []any{
 		map[string]any{"type": "ip", "ip": "172.29.0.2"},
-		map[string]any{"type": "service", "url": "http://artex-egress-" + id + ":3128/"},
+		map[string]any{"type": "service", "url": "http://egress-" + id + ":3128/"},
 		map[string]any{"type": "service", "url": "https://" + app + "/", "service_ip": "172.29.0.2"},
 	}})
 	writeIntentAutoScope(d.Assets(), task.ID, []*db.Asset{
 		{Type: "ip", IP: "172.29.0.2"},
-		{Type: "service", URL: "http://artex-egress-" + id + ":3128/", IP: "172.29.0.2"},
+		{Type: "service", URL: "http://egress-" + id + ":3128/", IP: "172.29.0.2"},
 		{Type: "service", URL: "https://" + intent + "/", IP: "172.29.0.2"},
 	}, true)
 

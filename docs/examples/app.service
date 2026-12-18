@@ -1,16 +1,16 @@
 [Unit]
-Description=ARTEX application
+Description=Panel
 After=network.target
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
 [Service]
 Type=simple
-User=artex
-Group=artex
-WorkingDirectory=/opt/artex
-Environment=ARTEX_JWT_KEY_DIR=/opt/artex/keys
-ExecStart=/opt/artex/artex -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788
+User=app
+Group=app
+WorkingDirectory=/opt/app
+Environment=ARTEX_JWT_KEY_DIR=/opt/app/keys
+ExecStart=/opt/app/panel -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=30s
@@ -19,7 +19,7 @@ KillMode=control-group
 UMask=0002
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=artex
+SyslogIdentifier=panel
 
 [Install]
 WantedBy=multi-user.target

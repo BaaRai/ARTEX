@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/stealth"
 )
 
 // The shared browser.
@@ -48,14 +52,15 @@ import (
 //   - With traffic capture on, Chromium trusts only the recording proxy CA SPKI
 //     pin (--ignore-certificate-errors-spki-list) and never passes
 //     --ignore-certificate-errors.
-//   - Policy: ARTEX does not apply anti-bot stealth flags
-//     (--disable-blink-features=AutomationControlled or HeadlessChrome UA
-//     rewriting). Human verification challenges are detected and handed off to
-//     the operator via ask_operator.
+//   - Stealth: the shared browser launches with browser-like stealth flags
+//     (--disable-blink-features=AutomationControlled, a realistic desktop
+//     User-Agent, languages, window size, background networking/DNS prefetch
+//     disabled). Human verification challenges are still detected and handed
+//     off to the operator via ask_operator.
 
 const (
-	sharedBrowserWidth  = 1280
-	sharedBrowserHeight = 800
+	sharedBrowserWidth  = 1920
+	sharedBrowserHeight = 1080
 	// sharedBrowserLeaseIdle is how long an agent run keeps the browser after its
 	// last browser call. Another run that calls a browser tool within this window
 	// is told the browser is busy; afterwards it takes the lease over.
@@ -308,8 +313,9 @@ func findChromium() (string, error) {
 //     TCP port so agent Bash cannot connect directly to Chromium).
 //   - Never passes --ignore-certificate-errors; trusts only ARTEX's capture CA
 //     SPKI pin (--ignore-certificate-errors-spki-list) when caSPKI is non-empty.
-//   - Never passes anti-bot stealth flags (--disable-blink-features=AutomationControlled
-//     or --user-agent HeadlessChrome rewriting).
+//   - Passes browser-like stealth flags: AutomationControlled disabled, a
+//     realistic desktop User-Agent (ARTEX_TARGET_USER_AGENT if set), languages,
+//     background networking/DNS prefetch disabled, realistic window size.
 func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []string {
 	var args []string
 	if !headed {
@@ -329,21 +335,66 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		"--no-default-browser-check",
 		"--password-store=basic",
 		"--disable-dev-shm-usage",
+		"--disable-blink-features=AutomationControlled",
+		"--user-agent="+stealth.DefaultUserAgent(),
+		"--lang=en-US",
+		"--accept-lang=en-US,en;q=0.9",
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-default-apps",
+		"--disable-sync",
+		"--disable-domain-reliability",
+		"--no-pings",
+		"--dns-prefetch-disable",
+		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+		"--disable-features=Translate,BackForwardCache,AcceptCHFrame,MediaRouter,OptimizationHints",
 		fmt.Sprintf("--window-size=%d,%d", sharedBrowserWidth, sharedBrowserHeight),
 	)
 	if goos == "linux" {
 		// The image has no setuid sandbox helper and no user namespaces for the
-		// executor; Playwright's own launches pass the same flag.
-		args = append(args, "--no-sandbox")
+		// executor; Playwright's own launches pass the same flag. Set
+		// ARTEX_BROWSER_SANDBOX=1 when the host provides a working sandbox.
+		switch strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_BROWSER_SANDBOX"))) {
+		case "1", "true", "on", "yes":
+		default:
+			args = append(args, "--no-sandbox")
+		}
 	}
 	if proxy != "" {
-		args = append(args, "--proxy-server="+proxy)
+		args = append(args, "--proxy-server="+proxy, "--proxy-bypass-list=<-loopback>")
+		rules := "MAP * ~NOTFOUND"
+		if host := proxyHostForResolver(proxy); host != "" {
+			rules += ", EXCLUDE " + host
+		}
+		args = append(args, "--host-resolver-rules="+rules)
 	}
 	if caSPKI != "" {
-		// Pin only ARTEX's recording-proxy CA public key; never disable TLS verification globally.
+		// Pin only ARTEX's recording-proxy CA SPKI; never disable TLS verification globally.
 		args = append(args, "--ignore-certificate-errors-spki-list="+caSPKI)
 	}
 	return append(args, "about:blank")
+}
+
+// proxyHostForResolver returns the proxy hostname Chromium itself must resolve
+// (it is excluded from the host-resolver rules that stop local target DNS).
+// IP literals need no resolution and return "".
+func proxyHostForResolver(proxy string) string {
+	raw := strings.TrimSpace(proxy)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	host := u.Hostname()
+	if host == "" || net.ParseIP(host) != nil {
+		return ""
+	}
+	return host
 }
 
 // Ensure starts the browser for the given isolated profile scope (task or

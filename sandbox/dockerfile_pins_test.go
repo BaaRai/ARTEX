@@ -253,8 +253,8 @@ func TestAndroidPlatformToolsPinnedInWorkerAndReaImages(t *testing.T) {
 		for _, needle := range []string{
 			"platform-tools_r${ANDROID_PLATFORM_TOOLS_VERSION}-linux.zip",
 			"sha256sum -c -",
-			"/usr/local/lib/artex-adb/adb.real",
-			"/out/artex-adb-broker",
+			"/usr/local/lib/adb/adb.real",
+			"/out/adb-broker",
 			"/out/adb",
 		} {
 			if !strings.Contains(text, needle) {
@@ -264,7 +264,7 @@ func TestAndroidPlatformToolsPinnedInWorkerAndReaImages(t *testing.T) {
 	}
 	for _, needle := range []string{
 		"COPY --from=wrap-build /out/adb /usr/local/bin/adb",
-		"COPY --from=wrap-build /out/artex-adb-broker /usr/local/bin/artex-adb-broker",
+		"COPY --from=wrap-build /out/adb-broker /usr/local/bin/adb-broker",
 	} {
 		if !strings.Contains(workerText, needle) {
 			t.Errorf("Dockerfile.worker missing %q", needle)

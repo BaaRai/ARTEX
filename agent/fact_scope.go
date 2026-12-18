@@ -204,7 +204,7 @@ var (
 	scopeAuthHeaderRe = regexp.MustCompile(`(?i)\b(?:(?:proxy-)?authorization|(?:set-)?cookie|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))\s*[:=\s]\s*\S+`)
 	scopeBearerRe     = regexp.MustCompile(`(?i)\b(?:bearer|basic|digest)\b(?:\s+|[:=])\S+`)
 	scopeJWTRe        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?`)
-	scopeAPIKeyRe     = regexp.MustCompile(`\b(?:(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}|(?:sk|pk|rk|ak|ek)[_-][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abposr]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{8,}|pypi-[A-Za-z0-9_-]{8,}|SG\.[A-Za-z0-9_-]{8,}|artex_[A-Za-z0-9_-]{8,})\b`)
+	scopeAPIKeyRe     = regexp.MustCompile(`\b(?:(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}|(?:sk|pk|rk|ak|ek)[_-][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abposr]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{8,}|pypi-[A-Za-z0-9_-]{8,}|SG\.[A-Za-z0-9_-]{8,}|app_[A-Za-z0-9_-]{8,})\b`)
 	scopeLongHexRe    = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
 	scopeSecretWordRe = regexp.MustCompile(`(?i)\b(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|x-api-key|x-auth-token|x-access-token|x-session-token|password|passwd|passphrase|pwd|secret|token|cookie|session[_-]?id|sessid|credential|bearer|basic|digest|jwt)\s*[:=\s]\s*\S+`)
 	scopeSecretKVRe   = regexp.MustCompile(`(?i)\b[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|tok|key|auth|cred|cookie|sess|sid|jwt|bearer|basic|sig|hmac|priv|cert|otp|totp|pin)[a-z0-9_.-]*\s*[:=]\s*\S+`)

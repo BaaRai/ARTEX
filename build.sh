@@ -179,7 +179,7 @@ package_binary() {
   binary="$1"
   goos="$2"
   goarch="$3"
-  package_name="artex-${ARTEX_BUILD_VERSION}-${goos}-${goarch}"
+  package_name="panel-${ARTEX_BUILD_VERSION}-${goos}-${goarch}"
   package_root="${ARTEX_PACKAGE_DIR}/${package_name}"
   archive="${ARTEX_PACKAGE_DIR}/${package_name}.zip"
 
@@ -187,11 +187,11 @@ package_binary() {
   rm -rf "$package_root" "$archive"
   mkdir -p "$package_root"
   # ARTEX_OUTPUT controls the build path, but the launchers use a fixed name.
-  local packaged_binary=artex
-  if [ "$goos" = windows ]; then packaged_binary=artex.exe; fi
+  local packaged_binary=panel
+  if [ "$goos" = windows ]; then packaged_binary=panel.exe; fi
   cp "$binary" "$package_root/$packaged_binary"
   # The guardian start script is the official entry point: the page's one-click
-  # update relies on it to relaunch the process after it exits; running the artex
+  # update relies on it to relaunch the process after it exits; running the panel
   # binary directly means it never comes back up after an update. Ship only the one
   # matching the target OS.
   if [ "$goos" = "windows" ]; then
@@ -223,12 +223,12 @@ build_target() {
     *) die "unsupported OS: $goos (supported: linux, darwin, windows)" ;;
   esac
 
-  binary_name="artex"
-  [ "$goos" = "windows" ] && binary_name="artex.exe"
+  binary_name="panel"
+  [ "$goos" = "windows" ] && binary_name="panel.exe"
   if [ -n "${ARTEX_OUTPUT:-}" ] && [ "$ARTEX_RELEASE" != "1" ]; then
     output="$ARTEX_OUTPUT"
   else
-    output="${ARTEX_OUTPUT_DIR}/artex-${goos}-${goarch}/${binary_name}"
+    output="${ARTEX_OUTPUT_DIR}/panel-${goos}-${goarch}/${binary_name}"
   fi
   mkdir -p "$(dirname "$output")"
 

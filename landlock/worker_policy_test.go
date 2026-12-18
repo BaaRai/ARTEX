@@ -32,7 +32,7 @@ func TestWorkerPolicyTable(t *testing.T) {
 		// Operator extra bind sources, read-only, outside /workspace.
 		{Path: "/mnt/extra", Access: Read | Execute},
 		// Python's write-through bytecode prefix (see WorkerPolicy).
-		{Path: "/usr/local/lib/artex-pycache", Access: Read | Write},
+		{Path: "/usr/local/lib/pycache", Access: Read | Write},
 		// Read-only system state.
 		{Path: "/etc", Access: Read},
 		{Path: "/proc", Access: Read},
@@ -71,7 +71,7 @@ func TestWorkerPolicyInheritedRights(t *testing.T) {
 		want Access
 	}{
 		// /usr grants execute above the pycache prefix.
-		{path: "/usr/local/lib/artex-pycache/workspace", want: Read | Write | Execute},
+		{path: "/usr/local/lib/pycache/workspace", want: Read | Write | Execute},
 		// /dev is read-only, but its device rules add write (and read for pts/kvm).
 		{path: "/dev/null", want: Read | Write},
 		{path: "/dev/shm", want: Read},

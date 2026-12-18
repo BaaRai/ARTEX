@@ -4,6 +4,7 @@ FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY sandbox/ ./sandbox/
+COPY netproxy/ ./netproxy/
 COPY internal/managementnet/ ./internal/managementnet/
 COPY cmd/artex-mcp-bridge/ ./cmd/artex-mcp-bridge/
 COPY landlock/ ./landlock/
@@ -12,9 +13,9 @@ COPY cmd/artex-adb-broker/ ./cmd/artex-adb-broker/
 COPY cmd/artex-adb/ ./cmd/artex-adb/
 ARG TARGETOS=linux
 ARG TARGETARCH
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-mcp-bridge ./cmd/artex-mcp-bridge \
-    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
-    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/artex-adb-broker ./cmd/artex-adb-broker \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/mcp-bridge ./cmd/artex-mcp-bridge \
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/exec-wrap ./cmd/artex-exec-wrap \
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/adb-broker ./cmd/artex-adb-broker \
     && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOMAXPROCS=2 go build -trimpath -o /out/adb ./cmd/artex-adb
 
 FROM eclipse-temurin:21-jdk-jammy@sha256:d8f38a1b0dd10ea48bfdd161614157d29ef6154ca86371446dcd54cadcda8faf AS java
@@ -33,14 +34,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 # Pinned platform-tools adb client, used by the REA container's adb shim. Google
 # publishes Linux platform-tools only for amd64; the shim reports it if missing.
 RUN set -eux; \
-    mkdir -p /usr/local/lib/artex-adb; \
+    mkdir -p /usr/local/lib/adb; \
     if [ "${TARGETARCH:-amd64}" = "amd64" ]; then \
       curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
         "https://dl.google.com/android/repository/platform-tools_r${ANDROID_PLATFORM_TOOLS_VERSION}-linux.zip" \
         -o /tmp/platform-tools.zip; \
       echo "${ANDROID_PLATFORM_TOOLS_SHA256}  /tmp/platform-tools.zip" | sha256sum -c -; \
       python3 -c "import zipfile; zipfile.ZipFile('/tmp/platform-tools.zip').extract('platform-tools/adb', '/tmp/pt')"; \
-      install -m 0755 /tmp/pt/platform-tools/adb /usr/local/lib/artex-adb/adb.real; \
+      install -m 0755 /tmp/pt/platform-tools/adb /usr/local/lib/adb/adb.real; \
       rm -rf /tmp/platform-tools.zip /tmp/pt; \
     fi
 COPY --from=build /out/ /usr/local/bin/

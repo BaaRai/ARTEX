@@ -291,7 +291,7 @@ func TestEgressGuardExportFailsClosed(t *testing.T) {
 	// configuration, where the suffix is written into an "ipset=/<suffix>/" line.
 	t.Run("pattern that is not a hostname", func(t *testing.T) {
 		odd := newEgressGuardExportTask(t, pg, "egress-export-odd-"+sfx)
-		pattern := "x-" + sfx + ".test/artex_allow\nipset=/"
+		pattern := "x-" + sfx + ".test/egress_allow\nipset=/"
 		if _, err := pg.Exec(`INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note) VALUES ($1,true,'allow','exact_domain',$2,'test')`, odd, pattern); err != nil {
 			t.Fatalf("insert rule: %v", err)
 		}

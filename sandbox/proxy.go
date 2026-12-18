@@ -242,9 +242,8 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		tr = &http.Transport{
-			Proxy:             http.ProxyURL(p.Capture.proxyURL()),
-			DialContext:       p.Capture.dial,
-			DisableKeepAlives: true,
+			Proxy:       http.ProxyURL(p.Capture.proxyURL()),
+			DialContext: p.Capture.dial,
 		}
 	} else {
 		var up net.Conn
@@ -257,9 +256,9 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 			DialContext: func(context.Context, string, string) (net.Conn, error) {
 				return up, nil
 			},
-			DisableKeepAlives: true,
 		}
 	}
+	defer tr.CloseIdleConnections()
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
 		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), EgressDecisionError, 0)

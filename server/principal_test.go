@@ -211,7 +211,7 @@ func runPrincipalTable(t *testing.T, f *principalFixture) {
 		{"no row", "Bearer " + signed(t, key, claimsFor(artexUsername, "no-such-session", v, now, later))},
 		{"ARTEX name on alice's row", "Bearer " + signed(t, key, claimsFor(artexUsername, aliceRow, v, now, later))},
 		{"alice's name on ARTEX's row", "Bearer " + signed(t, key, claimsFor(f.alice.Username, artexRow, v, now, later))},
-		{"name in other letter case", "Bearer " + signed(t, key, claimsFor(strings.ToLower(artexUsername), artexRow, v, now, later))},
+		{"name in other letter case", "Bearer " + signed(t, key, claimsFor(strings.ToUpper(artexUsername), artexRow, v, now, later))},
 		{"old password version", "Bearer " + signed(t, key, claimsFor(artexUsername, artexRow, v+1, now, later))},
 		{"no iat", "Bearer " + signed(t, key, noIat)},
 		{"legacy shape for alice", "Bearer " + signed(t, key, claimsFor(f.alice.Username, "", v, legacyIat, legacyIat.Add(jwtTTL)))},

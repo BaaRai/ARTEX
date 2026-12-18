@@ -27,19 +27,19 @@ import (
 	"time"
 )
 
-// DockerConfig configures the DockerBackend for artex-runner.
+// DockerConfig configures the DockerBackend for runner.
 type DockerConfig struct {
 	MCPProfiles       map[string]MCPProfile // administrator-owned; never populated from exec requests
 	SocketPath        string                // default /var/run/docker.sock
-	WorkerImage       string                // default artex-worker:local
-	ProxyImage        string                // default artex-egress-proxy:local
+	WorkerImage       string                // default worker:local
+	ProxyImage        string                // default egress-proxy:local
 	WorkspaceRoot     string                // panel/runner path, default /app/data/tasks
 	HostWorkspaceRoot string                // host path used in Docker bind mounts (defaults to WorkspaceRoot)
 	AuditRoot         string                // proxy-only egress audit log dir (never mounted into worker)
 	HostAuditRoot     string                // host path used in Docker bind mounts for AuditRoot
 	KeysRoot          string                // key dir (jwt.key, secret.key); resolved only to refuse extra binds into it
 	HostKeysRoot      string                // host path backing KeysRoot, for the refused-roots gate
-	TaskNetPrefix     string                // default artex-task-
+	TaskNetPrefix     string                // default task-
 	EgressNet         string                // default egress-net
 	// TaskDNS overrides the DNS servers of the egress proxy. The worker does
 	// not resolve names, so it keeps no DNS configuration. Empty keeps
@@ -83,7 +83,7 @@ type DockerConfig struct {
 	// The worker runs as uid 10001, so it needs this supplementary group to open
 	// the device. 0 adds no group.
 	WorkerKVMGID int
-	// Landlock is the filesystem policy mode handed to artex-exec-wrap:
+	// Landlock is the filesystem policy mode handed to exec-wrap:
 	// LandlockEnforce when empty, LandlockRequired to fail closed where the
 	// kernel cannot enforce it, or LandlockOff.
 	Landlock string
@@ -91,12 +91,13 @@ type DockerConfig struct {
 
 // captureRequest is the capture state one exec request asks for.
 type captureRequest struct {
-	on    bool
-	token string // ExecCapture.Token
+	on          bool
+	token       string // ExecCapture.Token
+	globalProxy string // GlobalProxy
 }
 
 // labelCaptureCA marks a worker created with the capture CA mount.
-const labelCaptureCA = "artex.capture_ca"
+const labelCaptureCA = "capture_ca"
 
 // captureCAFile is the recording CA inside a task's capture directory.
 const captureCAFile = "ca.pem"
@@ -383,7 +384,7 @@ func (b *DockerBackend) TaskIDs() []string {
 }
 
 // Recover discovers existing runner-created containers by label on startup.
-// It strictly filters by artex.managed_by=artex-runner so it never adopts foreign containers.
+// It strictly filters by managed_by=runner so it never adopts foreign containers.
 func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	filters, _ := json.Marshal(map[string][]string{
 		"label": {LabelManagedBy + "=" + ManagedByRunner},
@@ -905,7 +906,7 @@ func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
 	if filepath.IsAbs(cur) && cur != b.cfg.WorkspaceRoot {
 		return cur
 	}
-	// When running inside Docker (artex-runner container), inspect our own container
+	// When running inside Docker (runner container), inspect our own container
 	// mounts via the Docker API to discover the exact host path backing WorkspaceRoot.
 	if h := b.hostPathForDest(ctx, b.cfg.WorkspaceRoot); h != "" {
 		b.setHostRoot(&b.cfg.HostWorkspaceRoot, h)
@@ -1024,6 +1025,18 @@ func (b *DockerBackend) hostTaskDir(ctx context.Context, taskID string) string {
 	return filepath.Join(b.resolveHostWorkspaceRoot(ctx), taskID)
 }
 
+// taskContainerLogConfig bounds Docker's json-file logs for the short-lived
+// worker, egress-proxy and MCP containers, matching docker-compose.yml.
+func taskContainerLogConfig() map[string]any {
+	return map[string]any{
+		"Type": "json-file",
+		"Config": map[string]string{
+			"max-size": "10m",
+			"max-file": "3",
+		},
+	}
+}
+
 func (b *DockerBackend) localTaskDir(taskID string) string {
 	return filepath.Join(b.cfg.WorkspaceRoot, taskID)
 }
@@ -1079,7 +1092,7 @@ func isGVisorRuntime(name, path string) bool {
 // usesGVisorRuntime reports whether the Docker daemon's default container
 // runtime is gVisor (runsc). Standard runtimes (runc, crun) run Docker's
 // embedded DNS at 127.0.0.11, which forwards to HostConfig.Dns while resolving
-// capture-net container names such as artex:8788. Over-mounting /etc/resolv.conf
+// capture-net container names such as panel:8788. Over-mounting /etc/resolv.conf
 // is therefore restricted to gVisor, where 127.0.0.11 does not answer.
 func (b *DockerBackend) usesGVisorRuntime(ctx context.Context) bool {
 	b.mu.Lock()
@@ -1137,7 +1150,7 @@ func (b *DockerBackend) writeTaskResolverFile() error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.MkdirAll(b.cfg.AuditRoot, 0o755); err != nil {
+	if err := os.MkdirAll(b.cfg.AuditRoot, 0o700); err != nil {
 		return err
 	}
 	if fi, err := os.Lstat(b.cfg.AuditRoot); err != nil {
@@ -1145,6 +1158,7 @@ func (b *DockerBackend) writeTaskResolverFile() error {
 	} else if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 		return fmt.Errorf("%s is not a directory", b.cfg.AuditRoot)
 	}
+	_ = os.Chmod(b.cfg.AuditRoot, 0o700)
 	auditRoot, err := os.OpenRoot(b.cfg.AuditRoot)
 	if err != nil {
 		return err
@@ -1306,6 +1320,13 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil)
 }
 
+// ensureTaskStateProxy is ensureTaskState for a caller that also carries the
+// configured Global Proxy (MCP requests). A change of the Global Proxy
+// recreates the task's egress proxy.
+func (b *DockerBackend) ensureTaskStateProxy(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, globalProxy string) (*taskContainers, error) {
+	return b.ensureTaskStateCaptureProxy(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil, globalProxy)
+}
+
 func canonicalExtraHost(mapping string) string {
 	host, address, ok := strings.Cut(mapping, ":")
 	if !ok {
@@ -1356,6 +1377,15 @@ func workerKVMSpec(gid int) (devices []map[string]string, groups []string) {
 }
 
 func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
+	globalProxy := ""
+	if capture != nil {
+		globalProxy = capture.globalProxy
+	}
+	return b.ensureTaskStateCaptureProxy(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, capture, globalProxy)
+}
+
+func (b *DockerBackend) ensureTaskStateCaptureProxy(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest, globalProxy string) (*taskContainers, error) {
+	globalProxy = strings.TrimSpace(globalProxy)
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	// Delete may have completed while this request waited for the lifecycle lock.
@@ -1370,7 +1400,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	netName := b.cfg.TaskNetPrefix + taskID
 	tc.netName = netName
 	proxyName := ProxyName(taskID)
-	workerName := "artex-worker-" + taskID
+	workerName := "worker-" + taskID
 	if capture != nil {
 		tc.capture = capture.on && b.cfg.CaptureUpstream != ""
 		tc.captureToken = capture.token
@@ -1379,6 +1409,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// that never turns capture on is not recreated. A new capture token (the
 	// panel restarted) recreates a chained proxy, which holds the old one.
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+	if globalProxy != "" {
+		sh += "|global=" + globalProxy
+	}
 	extraHostsHash := extraHostsFingerprint(b.cfg.TaskExtraHosts)
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
@@ -1437,16 +1470,18 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// Prepare per-task workspace directory (owned by 10001:10001 when running as root)
 	// and separate proxy-only audit directory (NEVER mounted into the worker).
 	localDir := b.localTaskDir(taskID)
-	if err := os.MkdirAll(localDir, 0o775); err != nil {
+	if err := os.MkdirAll(localDir, 0o700); err != nil {
 		log.Printf("[runner] mkdir %s: %v", localDir, err)
 	} else {
 		_ = os.Chown(localDir, WorkerUID, WorkerGID)
+		_ = os.Chmod(localDir, 0o700)
 	}
 	localAudit := b.localAuditDir(taskID)
-	if err := os.MkdirAll(localAudit, 0o775); err != nil {
+	if err := os.MkdirAll(localAudit, 0o700); err != nil {
 		log.Printf("[runner] mkdir audit %s: %v", localAudit, err)
 	} else {
 		_ = os.Chown(localAudit, WorkerUID, WorkerGID)
+		_ = os.Chmod(localAudit, 0o700)
 	}
 
 	// Ensure per-task internal network (no direct egress) and shared egress-net for the proxy.
@@ -1500,6 +1535,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				EnvCaptureToken+"="+tc.captureToken,
 				fmt.Sprintf("ARTEX_CAPTURE_DIRECT_PORT=%d", DefaultCaptureDirectPort))
 		}
+		if globalProxy != "" {
+			proxyEnv = append(proxyEnv, EnvGlobalProxy+"="+globalProxy)
+		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
@@ -1518,6 +1556,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				"NanoCpus":       int64(500_000_000),
 				"NetworkMode":    netName,
 				"Binds":          []string{b.hostAuditDir(ctx, taskID) + ":/audit:rw"},
+				"LogConfig":      taskContainerLogConfig(),
 			},
 		}
 		b.applyTaskExtraHosts(proxySpec["HostConfig"].(map[string]any))
@@ -1528,7 +1567,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			hostCfg["Dns"] = b.cfg.TaskDNS
 			// On standard Docker (runc), HostConfig.Dns already configures the
 			// upstream servers behind Docker's embedded resolver (127.0.0.11),
-			// which must stay active so capture-net container names (artex:8788)
+			// which must stay active so capture-net container names (panel:8788)
 			// resolve. Only under gVisor (runsc) does 127.0.0.11 fail to answer,
 			// so only gVisor gets the direct /etc/resolv.conf bind mount.
 			if b.usesGVisorRuntime(ctx) {
@@ -1590,6 +1629,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			"HTTPS_PROXY=" + proxyURL,
 			"ALL_PROXY=" + socksURL,
 			"NO_PROXY=localhost,127.0.0.1",
+			"NODE_USE_ENV_PROXY=1",
 			"http_proxy=" + proxyURL,
 			"https_proxy=" + proxyURL,
 			"all_proxy=" + socksURL,
@@ -1600,7 +1640,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		}
 		workerSpec := map[string]any{
 			"Image":      b.cfg.WorkerImage,
-			"Cmd":        []string{"/usr/local/bin/artex-exec-wrap", "--init"},
+			"Cmd":        []string{"/usr/local/bin/exec-wrap", "--init"},
 			"User":       fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
 			"WorkingDir": "/workspace",
 			"Env":        workerEnvList,
@@ -1632,6 +1672,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 					b.workerExtraBinds(ctx)...,
 				),
 				"NetworkMode": netName,
+				"LogConfig":   taskContainerLogConfig(),
 			},
 		}
 		b.applyTaskExtraHosts(workerSpec["HostConfig"].(map[string]any))
@@ -1734,7 +1775,7 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 	return nil
 }
 
-// Exec runs req.Argv directly inside the task's worker container via /usr/local/bin/artex-exec-wrap
+// Exec runs req.Argv directly inside the task's worker container via /usr/local/bin/exec-wrap
 // (zero shell interpolation, isolated process group, SIGTERM -> 5s -> SIGKILL on timeout).
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
 	capture := req.Capture != nil
@@ -1744,7 +1785,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 			return ExecResponse{}, fmt.Errorf("write capture CA: %w", err)
 		}
 	}
-	state := &captureRequest{on: capture}
+	state := &captureRequest{on: capture, globalProxy: req.GlobalProxy}
 	if capture {
 		state.token = req.Capture.Token
 	}
@@ -1884,7 +1925,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	}
 
 	exitCode := *ins.ExitCode
-	// artex-exec-wrap exits 124 when it enforces timeout_ms, but the command
+	// exec-wrap exits 124 when it enforces timeout_ms, but the command
 	// itself can also exit 124 (coreutils `timeout N cmd` does). Only the
 	// wrapper's own timeout can take timeout_ms or longer, so a 124 that came
 	// back sooner is the command's exit code: keep the worker.
@@ -1909,13 +1950,13 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	}, landlockMode), nil
 }
 
-// wrappedExecArgv is the argv artex-runner hands to the exec API: the wrapper
+// wrappedExecArgv is the argv runner hands to the exec API: the wrapper
 // (process group, timeout kill, no shell interpolation) and the command. An
 // empty landlockMode omits the policy flag, which is what an administrator's
 // MCP image, built against an older wrapper, keeps working with.
 func wrappedExecArgv(req ExecRequest, landlockMode string) []string {
 	argv := make([]string, 0, len(req.Argv)+5+len(req.PathGrants))
-	argv = append(argv, "/usr/local/bin/artex-exec-wrap")
+	argv = append(argv, "/usr/local/bin/exec-wrap")
 	if landlockMode != "" {
 		argv = append(argv, landlockExecFlag(landlockMode))
 		argv = append(argv, pathGrantArgs(req.PathGrants)...)
@@ -2033,7 +2074,7 @@ func (b *DockerBackend) killWorkerByProcScan(ctx context.Context, workerID strin
 		"AttachStderr": true,
 		"Tty":          false,
 		"User":         fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
-		"Cmd":          []string{"/usr/local/bin/artex-exec-wrap", "--kill-uid", strconv.Itoa(WorkerUID)},
+		"Cmd":          []string{"/usr/local/bin/exec-wrap", "--kill-uid", strconv.Itoa(WorkerUID)},
 	})
 	if err != nil {
 		return err

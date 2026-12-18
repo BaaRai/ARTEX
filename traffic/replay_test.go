@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/stealth"
 )
 
 // echoed is what the echo target saw.
@@ -103,6 +105,43 @@ func TestReplayThroughProxy(t *testing.T) {
 			}
 			waitFor(t, "replayed exchange recorded", func() bool { return recordedExchanges(t, tr, "PATCH", target) == 1 })
 		})
+	}
+}
+
+// Replay sends a realistic browser User-Agent when no User-Agent was supplied,
+// keeps an explicitly empty one, and never leaks internal X-Replay-Nonce headers or
+// X-Forwarded-For to the target.
+func TestReplayDefaultUserAgentAndNoInternalHeaders(t *testing.T) {
+	tr, _, _ := startProxy(t)
+	received := make(chan http.Header, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received <- r.Header.Clone()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+
+	if _, err := tr.Replay(t.Context(), ReplayRequest{Method: "GET", URL: srv.URL + "/ua"}); err != nil {
+		t.Fatal(err)
+	}
+	h := <-received
+	if ua := h.Get("User-Agent"); !stealth.IsBrowserUserAgent(ua) || strings.Contains(ua, "ARTEX") {
+		t.Fatalf("default replay User-Agent = %q, want realistic browser UA", ua)
+	}
+	for k := range h {
+		lk := strings.ToLower(k)
+		if lk == "x-replay-nonce" || lk == "x-forwarded-for" || lk == "x-real-ip" {
+			t.Errorf("target received internal/local header %s: %q", k, h.Get(k))
+		}
+	}
+
+	if _, err := tr.Replay(t.Context(), ReplayRequest{
+		Method: "GET", URL: srv.URL + "/empty",
+		Headers: []ReplayHeader{{Name: "User-Agent", Value: ""}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := (<-received).Get("User-Agent"); got != "" {
+		t.Fatalf("explicit empty User-Agent became %q", got)
 	}
 }
 

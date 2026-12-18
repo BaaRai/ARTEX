@@ -32,6 +32,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/netproxy"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
@@ -2607,6 +2608,9 @@ func (s *Server) lookupModelIPs(ctx context.Context, host string) ([]netip.Addr,
 	if s != nil && s.modelLookupIP != nil {
 		return s.modelLookupIP(ctx, host)
 	}
+	if netproxy.HasGlobal() {
+		return netproxy.LookupHostViaProxy(ctx, host)
+	}
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 }
 
@@ -2778,8 +2782,14 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 		transport = &http.Transport{}
 	}
 	transport.Proxy = nil
+	useGlobal := false
 	if proxyURL != nil {
 		transport.Proxy = http.ProxyURL(proxyURL)
+	} else {
+		// Empty profile proxy falls back to the Global Proxy dynamically, so a
+		// runtime proxy change applies to cached providers too.
+		transport.Proxy = netproxy.ProxyFunc
+		useGlobal = true
 	}
 	if s.modelRootCAs != nil {
 		if transport.TLSClientConfig == nil {
@@ -2789,7 +2799,25 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 		}
 		transport.TLSClientConfig.RootCAs = s.modelRootCAs
 	}
-	dialCtx := (&net.Dialer{Timeout: 10 * time.Second, Control: guard.blockDial}).DialContext
+	guardDial := (&net.Dialer{Timeout: 10 * time.Second, Control: guard.blockDial}).DialContext
+	plainDial := (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	var dialCtx func(ctx context.Context, network, address string) (net.Conn, error)
+	switch {
+	case proxyURL != nil:
+		// The connection goes to the explicit proxy (which may be loopback or
+		// private and resolves the target itself); URL validation still guards
+		// the endpoint and proxy.
+		dialCtx = plainDial
+	case useGlobal:
+		dialCtx = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if netproxy.HasGlobal() {
+				return plainDial(ctx, network, address)
+			}
+			return guardDial(ctx, network, address)
+		}
+	default:
+		dialCtx = guardDial
+	}
 	if s.modelDialContext != nil {
 		dialCtx = s.modelDialContext
 	}

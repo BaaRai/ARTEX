@@ -18,6 +18,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/stealth"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -102,7 +103,7 @@ func TestNativeHTTPReceiptRealSends(t *testing.T) {
 		var activities []db.Activity
 		ctx := nativeReceiptTestContext(id, func(a db.Activity) { activities = append(activities, a) })
 		spec := httpExec{URL: target.URL + path, UseRecordingProxy: true}
-		expectedUA := goTestUA
+		expectedUA := ""
 		if i < 2 {
 			spec.Headers = map[string]string{"User-Agent": ua}
 			expectedUA = ua
@@ -113,7 +114,11 @@ func TestNativeHTTPReceiptRealSends(t *testing.T) {
 			t.Fatalf("task %s: result %s, error %v, activities %+v", id, result.Flatten(), err, activities)
 		}
 		head := takeHeader()
-		if head.Get("User-Agent") != expectedUA || head.Get("X-Request-ID") != "" || head.Get("Proxy-Artex-Assessment") != "" {
+		uaOK := head.Get("User-Agent") == expectedUA
+		if expectedUA == "" {
+			uaOK = stealth.IsBrowserUserAgent(head.Get("User-Agent"))
+		}
+		if !uaOK || head.Get("X-Request-ID") != "" || head.Get("Proxy-Artex-Assessment") != "" {
 			t.Fatalf("unexpected receiver headers %v (independent client %v)", head, externalHeader)
 		}
 		a := activities[0]
@@ -196,12 +201,15 @@ func TestNativeHTTPReceiptRequiresTaskAndRecorder(t *testing.T) {
 		{"conversation", intercept.WithConvID(bound, 42), spec},
 		{"noncanonical task", nativeReceiptTestContext("042", deny), spec},
 		{"rebound emitter", intercept.WithTargetScope(intercept.WithTaskContext(bound, "43", "worker", nil), intercept.TargetScope{TaskID: "43"}), spec},
-		{"direct route", bound, httpExec{URL: target.URL}},
 		{"operator proxy at same address", bound, httpExec{URL: target.URL, Proxy: s.m.traffic.ProxyAddr()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { runAssessmentHTTPTool(t, s, tc.ctx, tc.spec) })
 	}
-	s.m.trafficOn, s.m.globalProxy = false, s.m.traffic.ProxyAddr()
+	// With capture off and no Global Proxy, a direct tool has no recorder
+	// observer to emit a receipt.
+	s.m.trafficOn, s.m.globalProxy = false, ""
+	runAssessmentHTTPTool(t, s, bound, httpExec{URL: target.URL})
+	s.m.globalProxy = s.m.traffic.ProxyAddr()
 	runAssessmentHTTPTool(t, s, bound, spec)
 }
 

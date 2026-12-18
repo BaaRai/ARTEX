@@ -144,10 +144,12 @@ func TestGlobalProxyCredentialsStayOutOfLogsAndMCPRow(t *testing.T) {
 		t.Fatalf("the global proxy was not stored with its credentials: %q", got)
 	}
 
-	// The browser MCP row carries the proxy, without the credentials.
+	// The browser MCP row carries the proxy with its credentials so Chromium
+	// can authenticate to an authenticated Global Proxy.
 	browser := listMCPByName(t, m.pg, browserMCPName)
-	if args := decodeStrSlice(browser.Args); len(args) < 2 || args[len(args)-2] != "--proxy-server" || args[len(args)-1] != "http://"+host {
-		t.Errorf("browser MCP args = %s, want them to end with --proxy-server http://%s", browser.Args, host)
+	wantProxy := fmt.Sprintf("http://%s:%s@%s", user, password, host)
+	if args := decodeStrSlice(browser.Args); len(args) < 2 || args[len(args)-2] != "--proxy-server" || args[len(args)-1] != wantProxy {
+		t.Errorf("browser MCP args = %s, want them to end with --proxy-server %s", browser.Args, wantProxy)
 	}
 	// The sync line is in the sink, and persisted, before the surfaces are read.
 	deadline := time.Now().Add(10 * time.Second)
@@ -165,15 +167,13 @@ func TestGlobalProxyCredentialsStayOutOfLogsAndMCPRow(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	surfaces := map[string]string{
+	logSurfaces := map[string]string{
 		"log sink":              sinkText(sink),
 		"stderr passthrough":    passthrough.String(),
 		"GET /api/logs":         do("GET", "/api/logs?limit=3000", "").Body.String(),
 		"GET /api/logs/history": do("GET", "/api/logs/history?limit=500", "").Body.String(),
-		"browser MCP row args":  string(browser.Args),
-		"GET /api/mcp":          do("GET", "/api/mcp", "").Body.String(),
 	}
-	for name, got := range surfaces {
+	for name, got := range logSurfaces {
 		if strings.Contains(got, password) {
 			t.Errorf("%s holds the proxy password", name)
 		}
@@ -181,8 +181,15 @@ func TestGlobalProxyCredentialsStayOutOfLogsAndMCPRow(t *testing.T) {
 			t.Errorf("%s does not name the proxy host %s, so this check proves nothing", name, host)
 		}
 	}
-	if args := string(browser.Args); strings.Contains(args, user) {
-		t.Errorf("browser MCP args hold the proxy user: %s", args)
+	// The browser MCP row and the MCP listing carry the full --proxy-server
+	// URL so the browser can authenticate through an authenticated proxy.
+	for name, got := range map[string]string{
+		"browser MCP row args": string(browser.Args),
+		"GET /api/mcp":         do("GET", "/api/mcp", "").Body.String(),
+	} {
+		if !strings.Contains(got, wantProxy) {
+			t.Errorf("%s does not carry the full proxy URL %s: %s", name, wantProxy, got)
+		}
 	}
 }
 
@@ -220,14 +227,15 @@ func TestInvalidStoredGlobalProxyIsLoggedWithoutCredentials(t *testing.T) {
 			t.Fatal(err)
 		}
 		sink, passthrough := captureLogSink(t)
-		// The recording proxy is on, so the stored value is validated at startup.
+		// The stored value is validated before startup; an invalid one fails
+		// closed instead of silently falling back to direct egress.
 		m2, err := NewManager(t.TempDir(), "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
+		if err == nil {
+			m2.Close()
+			t.Fatalf("stored %q: NewManager accepted an invalid global proxy", strings.ReplaceAll(stored, password, "***"))
 		}
 		got := sinkText(sink)
 		browser := listMCPByName(t, m.pg, browserMCPName)
-		m2.Close()
 		if !strings.Contains(got, "[proxy] global proxy") {
 			t.Errorf("stored %q: the invalid proxy was not reported:\n%s", strings.ReplaceAll(stored, password, "***"), got)
 		}

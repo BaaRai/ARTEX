@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ARTEX install script: 1) all-Docker  2) local build & run
+# Panel install script: 1) all-Docker  2) local build & run
 set -euo pipefail
 cd "$(cd "$(dirname "$0")" && pwd)"
 
@@ -330,13 +330,14 @@ install_docker(){
   stamp_version
   ensure_runner_token
   persist_docker_sock
+  if [ -f .env ]; then chmod 600 .env; fi
   info "building the panel and the sandbox images from this checkout..."
-  "${COMPOSE_CMD[@]}" build artex artex-runner
-  "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
+  "${COMPOSE_CMD[@]}" build panel runner
+  "${COMPOSE_CMD[@]}" --profile build-only build worker egress-proxy
   info "starting..."
   "${COMPOSE_CMD[@]}" up -d
   ok "started → http://localhost:8787"
-  info "view logs: ${COMPOSE_CMD[*]} logs -f artex"
+  info "view logs: ${COMPOSE_CMD[*]} logs -f panel"
 }
 
 # ── 2) Local build & run ──────────────────────────────
@@ -344,7 +345,7 @@ install_local(){
   # The binary refuses to start (fail-closed isolation self-test) unless it can run
   # agent processes as the unprivileged executor, which needs Linux and root.
   if [ "$(id -u)" != "0" ]; then
-    warn "not running as root: ./artex will stop at start-up with 'agent isolation self-test failed'; rerun with sudo (see INSTALL.md, Troubleshooting)"
+    warn "not running as root: ./panel will stop at start-up with 'agent isolation self-test failed'; rerun with sudo (see INSTALL.md, Troubleshooting)"
   fi
   echo "Database setup:"
   echo "  1) Connect to an existing PostgreSQL"
@@ -353,16 +354,16 @@ install_local(){
     2)
       ensure_docker 0
       local pw; pw="$(ask 'Postgres password (press Enter for random)' "$(rand)")"
-      docker run -d --name artex-pg -p 127.0.0.1:5432:5432 \
-        -e POSTGRES_USER=artex -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=artex \
-        -v artex-pg:/var/lib/postgresql/data postgres:16-alpine
-      DB_HOST=127.0.0.1 DB_PORT=5432 DB_USER=artex DB_PASS="$pw" DB_NAME=artex DB_SSL=disable ;;
+      docker run -d --name app-pg -p 127.0.0.1:5432:5432 \
+        -e POSTGRES_USER=app -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=app \
+        -v app-pg:/var/lib/postgresql/data postgres:16-alpine
+      DB_HOST=127.0.0.1 DB_PORT=5432 DB_USER=app DB_PASS="$pw" DB_NAME=app DB_SSL=disable ;;
     *)
       DB_HOST="$(ask 'Database host' 127.0.0.1)"
       DB_PORT="$(ask 'Port' 5432)"
-      DB_USER="$(ask 'User' artex)"
+      DB_USER="$(ask 'User' app)"
       DB_PASS="$(ask 'Password' '')"
-      DB_NAME="$(ask 'Database name' artex)"
+      DB_NAME="$(ask 'Database name' app)"
       DB_SSL="$(ask 'sslmode (disable/require)' disable)" ;;
   esac
 
@@ -397,19 +398,19 @@ JSON
     ( cd web && npm ci --ignore-scripts && npm run build:static )
     rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
     info "compiling embedded single binary..."
-    CGO_ENABLED=0 go build -tags embedui -trimpath -ldflags "${LDFLAGS}" -o artex ./cmd/artex
+    CGO_ENABLED=0 go build -tags embedui -trimpath -ldflags "${LDFLAGS}" -o panel ./cmd/artex
   else
     warn "npm not detected: building a backend WITHOUT the embedded frontend (run npm run dev separately for the frontend)"
-    CGO_ENABLED=0 go build -ldflags "${LDFLAGS}" -o artex ./cmd/artex
+    CGO_ENABLED=0 go build -ldflags "${LDFLAGS}" -o panel ./cmd/artex
   fi
-  ok "build complete → ./artex"
+  ok "build complete → ./panel"
 
   info "starting... (Ctrl-C to exit)"
-  ./artex
+  ./panel
 }
 
 echo "=============================="
-echo "  ARTEX Install"
+echo "  Panel Install"
 echo "  1) All-Docker install"
 echo "  2) Run locally (go build)"
 echo "=============================="

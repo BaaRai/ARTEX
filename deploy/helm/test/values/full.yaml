@@ -7,7 +7,7 @@ images:
     repository: registry.example.com:5000/artex-worker
     digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
   pullSecrets: [regcred]
-existingSecret: artex-secrets
+existingSecret: app-secrets
 panel:
   recordingProxy:
     enabled: true
@@ -50,7 +50,7 @@ networkPolicy:
 ingress:
   enabled: true
   className: nginx
-  host: artex.example.com
+  host: app.example.com
   tls:
-    - hosts: [artex.example.com]
-      secretName: artex-tls
+    - hosts: [app.example.com]
+      secretName: app-tls

@@ -73,9 +73,10 @@ func TestSandboxHTTPToolProxyRefusesDualAMetadataTarget(t *testing.T) {
 	}
 }
 
-// Every transport the sandbox builds for an http tool call has keep-alive off
-// and the sandbox dialer: direct with the gate off or on, an operator proxy,
-// and the recording proxy setting falling back to the global proxy.
+// Every transport the sandbox builds for an http tool call has the sandbox
+// dialer and keeps connection reuse enabled (no bot-like Connection: close):
+// direct with the gate off or on, an operator proxy, and the recording proxy
+// setting falling back to the global proxy.
 func TestSandboxHTTPTransportKeepAlivesOff(t *testing.T) {
 	policy := agent.SandboxEgressPolicy(sandboxCtx([]string{"allowed.example"}, []string{"127.0.0.1/32"}))
 	gateOn := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7", Enabled: func() bool { return true }})
@@ -97,8 +98,8 @@ func TestSandboxHTTPTransportKeepAlivesOff(t *testing.T) {
 		if tr == nil || tr.DialContext == nil {
 			t.Fatalf("%s: transport %+v, want one with the sandbox dialer", c.name, tr)
 		}
-		if !tr.DisableKeepAlives {
-			t.Fatalf("%s: DisableKeepAlives = false, want keep-alive off on every sandbox transport", c.name)
+		if tr.DisableKeepAlives {
+			t.Fatalf("%s: DisableKeepAlives = true, want connection reuse on sandbox transports", c.name)
 		}
 	}
 }

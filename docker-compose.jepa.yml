@@ -1,4 +1,4 @@
-# Optional world model sidecar (artex-jepa, see docs/jepa.md).
+# Optional world model sidecar (jepa, see docs/jepa.md).
 # Enable by adding this overlay to every compose command:
 #   docker compose -f docker-compose.yml -f docker-compose.jepa.yml up -d --build
 # Set ARTEX_JEPA_TOKEN in .env first: paste there what `openssl rand -hex 32`
@@ -7,7 +7,7 @@
 # Needs Docker Engine 28 or later, for the isolated bridge at the end of this
 # file.
 #
-# The image is built from Dockerfile.jepa as artex-jepa:local. To pull a
+# The image is built from Dockerfile.jepa as jepa:local. To pull a
 # released one instead, set ARTEX_JEPA_IMAGE in .env to
 # ghcr.io/baarai/artex-jepa:<tag>, with the tag of the panel image, and start
 # without --build (with it, Compose builds Dockerfile.jepa under that name):
@@ -20,7 +20,7 @@
 #   docker compose -f docker-compose.yml -f docker-compose.jepa.yml run --rm jepa-fetch \
 #     --url https://... --sha256 <64 hexadecimal characters>
 services:
-  artex:
+  panel:
     environment:
       ARTEX_JEPA_MODE: ${ARTEX_JEPA_MODE:-shadow}
       ARTEX_JEPA_URL: http://jepa:8790
@@ -38,7 +38,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.jepa
-    image: ${ARTEX_JEPA_IMAGE:-artex-jepa:local}
+    image: ${ARTEX_JEPA_IMAGE:-jepa:local}
     # No host port and attached ONLY to the internal network: only the panel
     # reaches it, and it has no outbound network at all. Never attach it to
     # runner-net, egress-net, capture-net or a task network.
@@ -80,7 +80,7 @@ services:
   # ARTEX_JEPA_IMAGE. After a run, restart jepa (or POST /v1/reload) to load
   # the new checkpoint.
   jepa-train:
-    image: ${ARTEX_JEPA_IMAGE:-artex-jepa:local}
+    image: ${ARTEX_JEPA_IMAGE:-jepa:local}
     profiles: ["train"]
     user: "0:10002"
     network_mode: none
@@ -115,7 +115,7 @@ services:
   # ARTEX_JEPA_IMAGE. After a download, restart jepa (or POST /v1/reload) to
   # load the checkpoint.
   jepa-fetch:
-    image: ${ARTEX_JEPA_IMAGE:-artex-jepa:local}
+    image: ${ARTEX_JEPA_IMAGE:-jepa:local}
     profiles: ["fetch"]
     networks:
       - jepa-fetch

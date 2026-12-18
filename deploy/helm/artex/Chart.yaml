@@ -1,6 +1,6 @@
 apiVersion: v2
-name: artex
-description: ARTEX panel, PostgreSQL and artex-runner with the Kubernetes sandbox backend (no container runtime socket).
+name: console
+description: Web console, PostgreSQL and runner with the Kubernetes sandbox backend (no container runtime socket).
 type: application
 version: 0.1.0
 # ValidatingAdmissionPolicy with the CEL cidr() and quantity() libraries.
@@ -9,6 +9,6 @@ home: https://github.com/BaaRai/ARTEX
 sources:
   - https://github.com/BaaRai/ARTEX
 keywords:
-  - pentest
+  - console
   - security
   - sandbox

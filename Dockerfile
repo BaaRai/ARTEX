@@ -45,7 +45,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     ARTEX_SKIP_FRONTEND=1 \
     ARTEX_SKIP_NPM_CI=1 \
     ARTEX_COMPRESS=0 \
-    ARTEX_OUTPUT=/out/artex \
+    ARTEX_OUTPUT=/out/panel \
     ARTEX_BUILD_VERSION="${ARTEX_VERSION}" \
     ARTEX_REVISION="${ARTEX_REVISION}" \
     bash ./build.sh --target "${TARGETOS:-linux}/${TARGETARCH:-amd64}"
@@ -313,23 +313,29 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
 # directory (server/execpriv_unix.go); the browsers installed above stay in root's
 # cache, which /root's 0711 lets the executor reach.
 ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
+# Neutral browser-like User-Agent wrappers for the shipped scanners (nuclei, httpx,
+# katana, ffuf, dalfox, sqlmap, bbot, curl, wget). Existing binaries move to
+# /usr/local/libexec/stealth-bin and the PATH names become thin wrappers.
+COPY scripts/stealth-scanner-wrappers.sh /usr/local/libexec/stealth-scanner-wrappers.sh
+RUN chmod 0755 /usr/local/libexec/stealth-scanner-wrappers.sh \
+    && /usr/local/libexec/stealth-scanner-wrappers.sh --install /usr/local/bin /usr/local/libexec/stealth-bin
 WORKDIR /app
 # A passwd and group entry for the agent executor (the default -exec-uid and
 # -exec-gid, 10001). Agent processes and stdio MCP servers run as that uid, and
 # programs that look their own user up refuse to start without an entry: ssh
 # exits with "No user exists for uid 10001". The home is the executor home the
 # server prepares under the data directory. A custom -exec-uid needs its own entry.
-RUN groupadd --gid 10001 artex-exec \
+RUN groupadd --gid 10001 exec \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /app/data/exec-home \
-       --shell /usr/sbin/nologin artex-exec
+       --shell /usr/sbin/nologin exec
 # Binary compiled from source in the build stage above.
-COPY --from=build /out/artex /app/artex
+COPY --from=build /out/panel /app/panel
 # Daemon startup script: relaunches the process after a crash and forwards SIGTERM
-# to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
+# to the panel — docker stop only signals PID 1; without forwarding, the panel never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.
 COPY start.sh /app/start.sh
 RUN chmod 0711 /app \
-    && chmod +x /app/artex /app/start.sh \
+    && chmod +x /app/panel /app/start.sh \
     && mkdir -p -m 0700 /app/keys \
     && chmod 0711 /root
 # No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...): an
@@ -341,7 +347,7 @@ COPY skills/ /app/skills/
 # revision changes on each commit, so declaring it earlier rebuilt the whole stage.
 ARG ARTEX_VERSION=dev
 ARG ARTEX_REVISION=
-LABEL org.opencontainers.image.title="ARTEX" \
+LABEL org.opencontainers.image.title="Panel" \
       org.opencontainers.image.version="${ARTEX_VERSION}" \
       org.opencontainers.image.revision="${ARTEX_REVISION}"
 # persistence points: data/ (traffic index, task files, transcripts) and keys/ (jwt.key, secret.key, via ARTEX_JWT_KEY_DIR)

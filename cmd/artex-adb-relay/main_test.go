@@ -37,12 +37,12 @@ func TestParseEndpoint(t *testing.T) {
 func TestResolveProxy(t *testing.T) {
 	get := func(k string) string {
 		if k == "ALL_PROXY" {
-			return "socks5h://artex-egress-1:1080"
+			return "socks5h://egress-1:1080"
 		}
 		return ""
 	}
 	got, err := resolveProxy("", get)
-	if err != nil || got != "artex-egress-1:1080" {
+	if err != nil || got != "egress-1:1080" {
 		t.Fatalf("resolveProxy = %q, %v", got, err)
 	}
 	badGet := func(string) string { return "http://proxy:8080" }

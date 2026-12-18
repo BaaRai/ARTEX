@@ -181,7 +181,7 @@ func TestEnsureTaskStoppedWorkerRestartCannotRedirectExtraBindViaWorkspaceSymlin
 			w.WriteHeader(http.StatusNotFound)
 		case r.Method == http.MethodPost && r.URL.Path == "/containers/create":
 			name := r.URL.Query().Get("name")
-			if strings.HasPrefix(name, "artex-worker-") {
+			if strings.HasPrefix(name, "worker-") {
 				var spec struct {
 					HostConfig struct {
 						Binds          []string
@@ -298,11 +298,11 @@ func TestEnsureTaskConcurrentMCPWorkspaceSymlinkCannotRedirectExtraBind(t *testi
 			_ = json.NewDecoder(r.Body).Decode(&spec)
 			mu.Lock()
 			switch {
-			case strings.HasPrefix(name, "artex-worker-"):
+			case strings.HasPrefix(name, "worker-"):
 				createdWorkerBinds = append(createdWorkerBinds, spec.HostConfig.Binds)
 				mu.Unlock()
 				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
-			case strings.HasPrefix(name, "artex-mcp-"):
+			case strings.HasPrefix(name, "mcp-"):
 				mcpBinds = spec.HostConfig.Binds
 				mcpReadonlyRootfs = spec.HostConfig.ReadonlyRootfs
 				mu.Unlock()

@@ -147,8 +147,8 @@ func assertChatSpan(t *testing.T, s tracetest.SpanStub) {
 		"gen_ai.request.model":   "glm-5.3",
 		"gen_ai.conversation.id": "exp7-worker-i3",
 		"gen_ai.agent.name":      "worker",
-		"artex.task.id":          "7",
-		"artex.llm.profile":      "default",
+		"app.task.id":            "7",
+		"app.llm.profile":        "default",
 	}
 	for k, want := range wantStr {
 		if got := attrs[k].AsString(); got != want {

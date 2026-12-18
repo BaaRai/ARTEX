@@ -22,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/netproxy"
 )
 
 // maxResponseBytes bounds what a single call may pull into memory. Decompiled
@@ -52,12 +54,21 @@ func FromEnv() *Client {
 }
 
 func ghidraTransport() *http.Transport {
+	var clone *http.Transport
 	if t, ok := http.DefaultTransport.(*http.Transport); ok {
-		clone := t.Clone()
-		clone.Proxy = nil
-		return clone
+		clone = t.Clone()
+	} else {
+		clone = &http.Transport{}
 	}
-	return &http.Transport{Proxy: nil}
+	clone.Proxy = nil
+	if netproxy.HasGlobal() {
+		if u, err := netproxy.GlobalURL(); err == nil {
+			clone.Proxy = http.ProxyURL(u)
+		} else {
+			clone.Proxy = netproxy.ProxyFunc
+		}
+	}
+	return clone
 }
 
 func parseBaseURL(raw string) (*url.URL, error) {

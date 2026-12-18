@@ -83,4 +83,7 @@ func TestToolUsesProxy(t *testing.T) {
 	if !g.m.toolUsesProxy(recording) {
 		t.Fatal("recording tool not proxied with a global proxy")
 	}
+	if !g.m.toolUsesProxy(direct) {
+		t.Fatal("default http tool not proxied with a global proxy")
+	}
 }

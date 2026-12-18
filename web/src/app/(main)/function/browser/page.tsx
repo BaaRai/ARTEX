@@ -250,7 +250,7 @@ export default function SharedBrowserPage() {
   // What the view shows before the first frame arrives.
   let placeholder: React.ReactNode;
   if (MOCK) {
-    placeholder = <span>{t("The live browser view needs the ARTEX backend.")}</span>;
+    placeholder = <span>{t("The live browser view needs the backend.")}</span>;
   } else if (status.running) {
     placeholder = <span>{t("Waiting for the first frame…")}</span>;
   } else {
@@ -312,7 +312,7 @@ export default function SharedBrowserPage() {
           <ShieldAlertIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <span>
             {t(
-              "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.",
+              "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start the panel with -shared-browser-headed and a DISPLAY/X server to use headed mode.",
             )}
           </span>
         </div>

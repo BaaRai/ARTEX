@@ -336,7 +336,7 @@ type dialError struct {
 }
 
 func (e *dialError) Error() string {
-	msg := "[ARTEX platform control, not target defense] " + e.code + ": the connection to " + e.target + " was not opened: " + e.reason + "."
+	msg := "[platform control, not target defense] " + e.code + ": the connection to " + e.target + " was not opened: " + e.reason + "."
 	if e.code == TargetApprovalPending {
 		msg += " An approval was requested. Retry the same call after the approval."
 	}
@@ -362,18 +362,31 @@ func IsTargetBlocked(err error) (string, bool) {
 //     and after fresh DNS resolution) and dials only the resolved addresses that
 //     passed those rules.
 func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net.Conn, error) {
+	return i.DialSOCKS5Via(ctx, network, addr, nil)
+}
+
+// DialSOCKS5Via is DialSOCKS5 with an alternate function for opening the
+// connection after the target gate decided (for example a Global Proxy dialer).
+// When open is nil the interceptor's base dialer is used.
+func (i *Interceptor) DialSOCKS5Via(ctx context.Context, network, addr string, open func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	if open == nil {
+		if i == nil {
+			return baseDial(ctx, network, addr)
+		}
+		open = i.baseDialer()
+	}
 	if i == nil {
-		return baseDial(ctx, network, addr)
+		return open(ctx, network, addr)
 	}
 	if scope, ok := TargetScopeFromContext(ctx); ok && scope.Enabled != nil && scope.Enabled() {
-		return i.dialTarget(ctx, scope, "socks5", network, addr, "")
+		return i.dialTargetVia(ctx, scope, "socks5", network, addr, "", open)
 	}
 	t, err := addrTarget(network, addr)
 	if err != nil {
 		return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the address of the connection could not be read (" + err.Error() + ")"}
 	}
 	if i.targets == nil {
-		return i.baseDialer()(ctx, network, addr)
+		return open(ctx, network, addr)
 	}
 	rules, err := i.targets.BlockRules(db.TargetScopeRef{})
 	if err != nil {
@@ -396,7 +409,7 @@ func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net
 			return nil, &dialError{code: TargetRuleBlocked, target: t.String(), reason: fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason())}
 		}
 	}
-	return i.dialAddrs(ctx, network, ct.ips, t.Port)
+	return dialAddrs(ctx, network, ct.ips, t.Port, open)
 }
 
 // PinnedUDP4Resolver returns a per-datagram IPv4 destination resolver that

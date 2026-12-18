@@ -59,7 +59,7 @@ func runDockerModeReconcile(t *testing.T, label, mode string, wantReplace, failC
 			_ = json.NewEncoder(w).Encode([]any{
 				map[string]any{"Id": "old-worker", "State": "running", "Labels": labels(ComponentWorker, workerExtra)},
 			})
-		case "GET /networks/artex-task-t1":
+		case "GET /networks/task-t1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true, "Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": labels(ComponentWorker, nil)})
 		case "GET /networks/egress-net":
 			_, _ = w.Write([]byte("{}"))
@@ -68,7 +68,7 @@ func runDockerModeReconcile(t *testing.T, label, mode string, wantReplace, failC
 		case "DELETE /containers/old-worker":
 			oldWorkerDeleted.Store(true)
 			w.WriteHeader(http.StatusNoContent)
-		case "DELETE /containers/artex-egress-t1", "POST /networks/egress-net/connect":
+		case "DELETE /containers/egress-t1", "POST /networks/egress-net/connect":
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /containers/create":
 			var spec struct {
@@ -76,7 +76,7 @@ func runDockerModeReconcile(t *testing.T, label, mode string, wantReplace, failC
 			}
 			_ = json.NewDecoder(r.Body).Decode(&spec)
 			switch name := r.URL.Query().Get("name"); name {
-			case "artex-worker-t1":
+			case "worker-t1":
 				if failCreate {
 					http.Error(w, "worker creation failed", http.StatusBadRequest)
 					return
@@ -86,7 +86,7 @@ func runDockerModeReconcile(t *testing.T, label, mode string, wantReplace, failC
 				mu.Unlock()
 				workerCreated.Store(true)
 				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "new-worker"})
-			case "artex-egress-t1":
+			case "egress-t1":
 				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "new-proxy"})
 			default:
 				http.Error(w, "unexpected container "+name, http.StatusBadRequest)
@@ -99,7 +99,7 @@ func runDockerModeReconcile(t *testing.T, label, mode string, wantReplace, failC
 			oldWorkerStarted.Store(true)
 			w.WriteHeader(http.StatusNoContent)
 		case "GET /containers/new-proxy/json":
-			_, _ = w.Write([]byte(`{"NetworkSettings":{"Networks":{"artex-task-t1":{"IPAddress":"172.29.0.5"}}}}`))
+			_, _ = w.Write([]byte(`{"NetworkSettings":{"Networks":{"task-t1":{"IPAddress":"172.29.0.5"}}}}`))
 		case "POST /containers/new-worker/exec", "POST /containers/old-worker/exec":
 			if mode == "" {
 				var spec struct{ Cmd []string }
@@ -198,7 +198,7 @@ func runKubeModeReconcile(t *testing.T, creator string, strip bool, wantReplace 
 	var oldWorker string
 	for name, o := range f.objs["pods"] {
 		meta, _ := o["metadata"].(map[string]any)
-		if !strings.HasPrefix(name, "artex-w-") || meta == nil {
+		if !strings.HasPrefix(name, "worker-") || meta == nil {
 			continue
 		}
 		oldWorker = name
@@ -235,7 +235,7 @@ func runKubeModeReconcile(t *testing.T, creator string, strip bool, wantReplace 
 	}
 	var workers []string
 	for name, o := range f.objs["pods"] {
-		if !strings.HasPrefix(name, "artex-w-") {
+		if !strings.HasPrefix(name, "worker-") {
 			continue
 		}
 		workers = append(workers, name)

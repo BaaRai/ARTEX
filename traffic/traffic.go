@@ -34,6 +34,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/netproxy"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -308,7 +309,7 @@ type Traffic struct {
 	// proxy (CaptureToken).
 	captureToken string
 	// taskAuthKey signs per-task local attribution credentials (TaskProxyURL),
-	// kept distinct from captureToken so local Bash cannot forge artex-capture
+	// kept distinct from captureToken so local Bash cannot forge capture
 	// chains or another task's task_id.
 	taskAuthKey []byte
 	// The loopback leg of PinUpstream, started on first use.
@@ -728,38 +729,19 @@ func (t *Traffic) SetRewriteRules(s *rewrite.Set) { t.rewriteRules.Store(s) }
 // RewriteRules returns the snapshot last published, nil when there is none.
 func (t *Traffic) RewriteRules() *rewrite.Set { return t.rewriteRules.Load() }
 
-// ValidateProxyURL parses and checks a proxy URL (http/https/socks5, optional
-// user:pass), returning the parsed URL. Exposed so callers can validate a global
-// proxy before persisting it even when the traffic proxy itself is disabled.
-// Errors never quote the address (nor the url.Parse error, which does): it may
-// carry a password, and callers return them to the client.
+// ValidateProxyURL parses and checks a proxy URL (http/https/socks5/socks5h,
+// optional user:pass), returning the parsed URL. Exposed so callers can validate
+// a global proxy before persisting it even when the traffic proxy itself is
+// disabled. Errors never quote the address (nor the url.Parse error, which
+// does): it may carry a password, and callers return them to the client.
 func ValidateProxyURL(raw string) (*url.URL, error) {
-	raw = strings.TrimSpace(raw)
-	u, err := url.Parse(raw)
-	if err != nil {
-		return nil, errors.New("proxy address is not a valid URL")
-	}
-	switch u.Scheme {
-	case "http", "https", "socks5":
-	case "":
-		return nil, errors.New("proxy address is missing a scheme (use http://, https://, or socks5://)")
-	default:
-		return nil, errors.New("unsupported proxy scheme (use http, https, or socks5)")
-	}
-	if u.Host == "" {
-		return nil, errors.New("proxy address is missing a host")
-	}
-	if u.Port() == "" {
-		port := map[string]string{"http": "80", "https": "443", "socks5": "1080"}[u.Scheme]
-		u.Host = net.JoinHostPort(u.Hostname(), port)
-	}
-	return u, nil
+	return netproxy.Parse(raw)
 }
 
 // CACertPath returns the PEM CA cert clients must trust to verify HTTPS through
 // the MITM proxy (loadCA writes it here on first start).
 func (t *Traffic) CACertPath() string {
-	return filepath.Join(t.dir, "_ca", "mitmproxy-ca-cert.pem")
+	return caCertPath(t.dir)
 }
 
 // Start runs the proxy and returns http.ErrServerClosed when Close stops it.

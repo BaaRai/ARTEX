@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # =============================================================================
-# ARTEX admin password reset script
+# Admin password reset script
 #
-# The login username is fixed as ARTEX; the password is stored as a bcrypt hash on
-# the ARTEX row of the users table (in the auth.password_hash setting on a database
+# The login username is fixed as admin; the password is stored as a bcrypt hash on
+# the admin row of the users table (in the auth.password_hash setting on a database
 # from before that table, which the server moves at its next start). The same
 # transaction increments auth.password_version and revokes the account's sessions.
 # This script uses pgcrypto to generate the bcrypt hash
 # in-database, compatible with the backend (x/crypto/bcrypt). The running process
-# reads that version only at startup, so ARTEX must be restarted after a reset.
+# reads that version only at startup, so the panel must be restarted after a reset.
 #
 # Two deployments:
 #   local (default) — host connects to the database directly with psql. Connection
@@ -19,8 +19,8 @@
 # Usage examples:
 #   ./reset-password.sh                          # local, auto-reads config.json/env, prompts for the new password
 #   ./reset-password.sh -p 'New-Passphrase!'     # local, new password given directly (at least 12 characters)
-#   ./reset-password.sh --dsn postgres://u:p@h:5432/artex
-#   ./reset-password.sh -H 127.0.0.1 -P 5433 -U autopentest -W pass -d artex
+#   ./reset-password.sh --dsn postgres://u:p@h:5432/app
+#   ./reset-password.sh -H 127.0.0.1 -P 5433 -U app -W pass -d app
 #   ./reset-password.sh -m docker                # docker deployment (reads POSTGRES_* from .env)
 #   ./reset-password.sh -m docker -c pg-container-name --exec docker
 #
@@ -129,7 +129,7 @@ info "deployment mode: $MODE"
 
 # ---- Collect the new password -------------------------------------------------
 if [[ -z "$NEWPASS" ]]; then
-  read -r -s -p "Enter new password (username is fixed as ARTEX): " NEWPASS; echo >&2
+  read -r -s -p "Enter new password (username is fixed as admin): " NEWPASS; echo >&2
   [[ -n "$NEWPASS" ]] || die "password cannot be empty"
   read -r -s -p "Enter again to confirm: " NEWPASS2; echo >&2
   [[ "$NEWPASS" == "$NEWPASS2" ]] || die "the two entries do not match"
@@ -155,7 +155,7 @@ BEGIN;
 INSERT INTO settings(key, value)
 VALUES ('$PASS_KEY', crypt(:'newpw', gen_salt('bf', $BCRYPT_COST)))
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
--- Login reads the password from the ARTEX row of users (#790): move the hash
+-- Login reads the password from the admin row of users (#790): move the hash
 -- there. On a database without the users table yet (before migration 0029)
 -- the setting stays; the server moves it at its next start. The row is
 -- written before the version, in the order the server locks them.
@@ -164,9 +164,9 @@ BEGIN
   IF to_regclass('users') IS NOT NULL THEN
     UPDATE users SET password_hash = s.value, updated_at = now()
     FROM settings s
-    WHERE s.key = '$PASS_KEY' AND lower(users.username) = 'artex';
+    WHERE s.key = '$PASS_KEY' AND lower(users.username) IN ('admin', 'artex');
     IF NOT FOUND THEN
-      RAISE EXCEPTION 'user ARTEX is missing from the users table';
+      RAISE EXCEPTION 'user admin is missing from the users table';
     END IF;
     DELETE FROM settings WHERE key = '$PASS_KEY';
   END IF;
@@ -183,7 +183,7 @@ BEGIN
   IF to_regclass('user_sessions') IS NOT NULL THEN
     UPDATE user_sessions SET revoked_at = now()
     WHERE revoked_at IS NULL
-      AND user_id IN (SELECT id FROM users WHERE lower(username) = 'artex');
+      AND user_id IN (SELECT id FROM users WHERE lower(username) IN ('admin', 'artex'));
   END IF;
 END
 \$\$;
@@ -223,7 +223,7 @@ if [[ "$MODE" == "local" ]]; then
 
   info "target database: $target"
   if [[ "$ASSUME_YES" -ne 1 ]]; then
-    read -r -p "Reset the ARTEX password in this database? [y/N] " ans
+    read -r -p "Reset the admin password in this database? [y/N] " ans
     [[ "$ans" == "y" || "$ans" == "Y" ]] || die "cancelled"
   fi
 
@@ -264,19 +264,19 @@ else
     detect_compose || die "--exec compose was specified, but neither 'docker compose' nor standalone 'docker-compose' v2 was detected"
   fi
 
-  # psql credentials inside the container: command line first, then POSTGRES_* from .env, then compose defaults (artex)
+  # psql credentials inside the container: command line first, then POSTGRES_* from .env, then compose defaults (app)
   if [[ -f .env ]]; then
     # shellcheck disable=SC1091
     set -a; . ./.env; set +a
   fi
-  DUSER="${USER:-${POSTGRES_USER:-artex}}"
-  DNAME="${DBNAME:-${POSTGRES_DB:-artex}}"
+  DUSER="${USER:-${POSTGRES_USER:-app}}"
+  DNAME="${DBNAME:-${POSTGRES_DB:-app}}"
   [[ -n "$DBPASS" ]] && export PGPASSWORD="$DBPASS"
   [[ -z "${PGPASSWORD:-}" && -n "${POSTGRES_PASSWORD:-}" ]] && export PGPASSWORD="$POSTGRES_PASSWORD"
 
   info "target: psql -U $DUSER -d $DNAME inside container $CONTAINER (exec=$EXEC_KIND)"
   if [[ "$ASSUME_YES" -ne 1 ]]; then
-    read -r -p "Reset the ARTEX password in this container database? [y/N] " ans
+    read -r -p "Reset the admin password in this container database? [y/N] " ans
     [[ "$ans" == "y" || "$ans" == "Y" ]] || die "cancelled"
   fi
 
@@ -296,4 +296,4 @@ else
 fi
 
 unset ARTEX_RESET_NEWPASS
-echo "✓ ARTEX admin password has been reset. Restart ARTEX, then log in with username ARTEX and the new password. Sessions from before the restart stop working."
+echo "✓ Admin password has been reset. Restart the panel, then log in with username admin and the new password. Sessions from before the restart stop working."

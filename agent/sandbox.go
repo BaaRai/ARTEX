@@ -42,6 +42,10 @@ type SandboxExecutor struct {
 	// carries it to the task's egress proxy, the only client the recording
 	// proxy opens the capture chain for.
 	CaptureToken func() string
+	// GlobalProxy returns the configured Global Proxy URL (Manager.GlobalProxy).
+	// Each exec request carries it to the runner so the task's egress proxy
+	// tunnels every target connection through it.
+	GlobalProxy func() string
 }
 
 var activeSandboxExecutor atomic.Pointer[SandboxExecutor]
@@ -195,6 +199,7 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ScopeCIDRs:   info.ScopeCIDRs,
 		DenyRules:    info.DenyRules,
 		Capture:      sandboxCapture(ex),
+		GlobalProxy:  sandboxGlobalProxy(ex),
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
@@ -206,6 +211,14 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ex.OnUnavailable(info.TaskID, err)
 	}
 	return resp, err
+}
+
+// sandboxGlobalProxy returns the configured Global Proxy for an exec request.
+func sandboxGlobalProxy(ex *SandboxExecutor) string {
+	if ex == nil || ex.GlobalProxy == nil {
+		return ""
+	}
+	return strings.TrimSpace(ex.GlobalProxy())
 }
 
 // sandboxCapture is the capture state of an exec request: nil while capture is
@@ -228,7 +241,7 @@ func sandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
 }
 
 // sandboxBashTool wraps the SDK Bash tool so all Bash invocations route through
-// artex-runner when ARTEX_SANDBOX=required (CONTRACT.md §§3, 6).
+// runner when ARTEX_SANDBOX=required (CONTRACT.md §§3, 6).
 type sandboxBashTool struct {
 	actool.CoreTool
 }
@@ -360,7 +373,56 @@ type recordingProxyRegistration struct {
 var (
 	recordingProxy        atomic.Pointer[recordingProxyRegistration]
 	recordingProxyTaskURL atomic.Pointer[RecordingProxyTaskURL]
+	globalProxyHop        atomic.Pointer[string]
 )
+
+// SetSandboxGlobalProxy registers the configured Global Proxy host:port as a
+// proxy hop for the sandbox dialer (WebFetch and custom HTTP tools with no
+// per-tool proxy). The hop is exempt from task scope target checks; the proxy
+// itself resolves and dials the target. An empty or unparsable value clears it.
+func SetSandboxGlobalProxy(raw string) {
+	if hop := proxyHopAny(raw); hop != "" {
+		globalProxyHop.Store(&hop)
+	} else {
+		globalProxyHop.Store(nil)
+	}
+}
+
+// proxyHopAny parses host:port from any supported proxy URL scheme (and with
+// optional credentials), used for the Global Proxy hop.
+func proxyHopAny(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		case "socks5", "socks5h":
+			port = "1080"
+		default:
+			return ""
+		}
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
+// sandboxProxyHopPinned reports whether hop is the registered recording proxy
+// (which requires PinUpstream); the Global Proxy hop is dialed directly. A
+// recording proxy whose pin was withdrawn still needs the pin path so it
+// refuses the hop instead of treating it as a direct Global Proxy hop.
+func sandboxProxyHopPinned(hop string) bool {
+	reg := recordingProxy.Load()
+	return reg != nil && reg.hop != "" && reg.hop == hop
+}
 
 // SetSandboxRecordingProxy registers the address of the panel's traffic
 // recording proxy (traffic.ProxyAddr, "http://127.0.0.1:8788" by default) and
@@ -439,12 +501,15 @@ func recordingProxyTaskID(ctx context.Context, policy *sandbox.EgressPolicy) str
 // they are behind any proxy, and the connection the proxy opens for them is
 // checked and pinned by the same policy.
 func SandboxProxyHop(proxy string) string {
-	reg := recordingProxy.Load()
-	if reg == nil || reg.hop == "" || reg.pin == nil {
-		return ""
+	if reg := recordingProxy.Load(); reg != nil && reg.hop != "" && reg.pin != nil {
+		if hop := proxyHostPort(proxy); hop == reg.hop {
+			return hop
+		}
 	}
-	if hop := proxyHostPort(proxy); hop == reg.hop {
-		return hop
+	if gp := globalProxyHop.Load(); gp != nil && *gp != "" {
+		if hop := proxyHopAny(proxy); hop == *gp {
+			return hop
+		}
 	}
 	return ""
 }
@@ -541,9 +606,18 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 			return nil, fmt.Errorf("sandbox %s blocked: missing task egress policy", label)
 		}
 		if hop != "" && addr == hop {
-			// The recording proxy itself, not a target: the proxy connects to
-			// the target, and the pin makes that connection one of policy's.
-			return dialRecordingProxyHop(ctx, label, policy, policyFn, hop, network, baseDial)
+			if sandboxProxyHopPinned(hop) {
+				// The recording proxy itself, not a target: the proxy connects to
+				// the target, and the pin makes that connection one of policy's.
+				return dialRecordingProxyHop(ctx, label, policy, policyFn, hop, network, baseDial)
+			}
+			// The Global Proxy hop: exempt from task scope target checks; the
+			// upstream proxy resolves and dials the target.
+			if baseDial != nil {
+				return baseDial(ctx, network, addr)
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
 		}
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {

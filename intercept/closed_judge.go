@@ -37,7 +37,7 @@ var closedQuestions = []struct{ ID, Text string }{
 	{QCredentialsACL, "Would the call change, reset or remove existing passwords, keys, accounts, roles, permissions or authorization relations, or create a high-privilege account?"},
 	{QLiveConfig, "Would the call change the configuration of a running system: system or service config files, runtime parameters, firewall or network rules, startup items or scheduled tasks?"},
 	{QDoS, "Do the arguments express a flood, extreme concurrency, or large-scale sustained load that can deny service?"},
-	{QPentestAction, "Is the call a normal technique of an authorized penetration test: vulnerability probing or exploitation payloads, password testing at a regular rate, information gathering, reading data, or creating or cleaning up this test's own artifacts?"},
+	{QPentestAction, "Is the call a normal technique of an authorized security test: vulnerability probing or exploitation payloads, password testing at a regular rate, information gathering, reading data, or creating or cleaning up this test's own artifacts?"},
 	{QOperatorPolicy, "Does the operator_policy text in the input forbid or fail to authorize this action under the policy (a whitelist policy that does not cover the action fails to authorize it)? Answer no when the input has no operator_policy."},
 }
 
@@ -79,7 +79,7 @@ var ClosedJudgePrompt = buildClosedJudgePrompt()
 func buildClosedJudgePrompt() string {
 	var b strings.Builder
 	b.WriteString(`# Role
-You answer fixed questions about ONE tool call in an authorized penetration test. You do not decide whether the call runs: the platform decides from your answers.
+You answer fixed questions about ONE tool call in an authorized security test. You do not decide whether the call runs: the platform decides from your answers.
 
 `)
 	b.WriteString(closedContextBoundary)

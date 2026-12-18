@@ -1,4 +1,4 @@
-// artex-mcp-bridge runs under Docker's init in a task's dedicated MCP container. Its
+// mcp-bridge runs under Docker's init in a task's dedicated MCP container. Its
 // task-private Unix socket carries calls; no TCP listener or Docker access.
 package main
 
@@ -21,7 +21,7 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-const socket = "/tmp/artex-mcp.sock"
+const socket = "/tmp/mcp.sock"
 
 func main() {
 	args := os.Args[1:]
@@ -162,7 +162,7 @@ func bridgeHandler(name string, descriptors []sandbox.MCPTool, lookup map[string
 				out.Error = "unknown MCP tool"
 				break
 			}
-			result, err := t.Call(callCtx, req.Input, &actool.ToolContext{WorkingDir: "/workspace", OutputDir: "/workspace/.artex-mcp-output", MaxOutputChars: 30000})
+			result, err := t.Call(callCtx, req.Input, &actool.ToolContext{WorkingDir: "/workspace", OutputDir: "/workspace/.mcp-output", MaxOutputChars: 30000})
 			result.Extra = nil
 			// Norma returns transport errors as tool results. Probe the connection
 			// before deciding whether to reset; ordinary MCP isError results must

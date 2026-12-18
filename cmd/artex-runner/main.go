@@ -72,9 +72,9 @@ func validExtraHostName(host string) bool {
 		return false
 	}
 	lower := strings.ToLower(host)
-	if lower == "artex" || lower == "artex-runner" || lower == "localhost" || strings.HasSuffix(lower, ".localhost") ||
-		strings.HasPrefix(lower, "artex-proxy-") || strings.HasPrefix(lower, "artex-egress-") ||
-		strings.HasPrefix(lower, "artex-worker-") || strings.HasPrefix(lower, "artex-mcp-") {
+	if lower == "panel" || lower == "runner" || lower == "localhost" || strings.HasSuffix(lower, ".localhost") ||
+		strings.HasPrefix(lower, "proxy-") || strings.HasPrefix(lower, "egress-") ||
+		strings.HasPrefix(lower, "worker-") || strings.HasPrefix(lower, "mcp-") {
 		return false
 	}
 	for _, label := range strings.Split(host, ".") {

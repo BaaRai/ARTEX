@@ -25,26 +25,27 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/landlock"
+	"github.com/Autumn-27/artex/netproxy"
 )
 
 // Kubernetes-specific labels and annotations. Task IDs may contain characters or
 // lengths that Kubernetes names and label values reject, so objects are keyed by a
 // short hash of the task ID (LabelTaskHash) and carry the real ID in an annotation.
 const (
-	LabelTaskHash    = "artex.task_hash"
-	AnnotationTaskID = "artex.task"
-	AnnotationScope  = "artex.scope_hash"
+	LabelTaskHash    = "task_hash"
+	AnnotationTaskID = "task"
+	AnnotationScope  = "scope_hash"
 	// AnnotationLandlock records the policy mode a worker pod was created with,
 	// so a runner started with a different mode replaces the pod (and the
 	// interactive sessions it holds) instead of reusing a weaker one.
-	AnnotationLandlock = "artex.landlock"
+	AnnotationLandlock = "landlock"
 	kubeSATokenPath    = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 	kubeSACAPath       = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 	kubeSANSPath       = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 	kubeDefaultTimeout = 2 * time.Minute
 )
 
-// KubeConfig configures the KubernetesBackend for artex-runner.
+// KubeConfig configures the KubernetesBackend for runner.
 type KubeConfig struct {
 	APIServer string // default https://$KUBERNETES_SERVICE_HOST:$KUBERNETES_SERVICE_PORT
 	TokenPath string // default service-account token path (re-read on every request: bound tokens rotate)
@@ -96,7 +97,7 @@ type KubeConfig struct {
 	WorkerCPULimit    string
 	WorkerMemoryLimit string
 
-	// Landlock is the filesystem policy mode passed to artex-exec-wrap:
+	// Landlock is the filesystem policy mode passed to exec-wrap:
 	// LandlockEnforce when empty, LandlockRequired to fail closed where a node
 	// cannot enforce it, or LandlockOff.
 	Landlock string
@@ -160,7 +161,7 @@ var DefaultProxyDeniedCIDRs = []string{
 // A deny probe passes only when it prints kubeProbeBlocked.
 const (
 	kubeProbePublicAddr = "1.1.1.1/443"
-	kubeProbeBlocked    = "artex-probe:blocked"
+	kubeProbeBlocked    = "probe:blocked"
 )
 
 // NewKubernetesBackend builds a backend from cfg, filling defaults from the
@@ -403,8 +404,8 @@ func kubeTaskID(id string) error {
 	return ValidateTaskID(id)
 }
 
-// kubePodNameRE matches task pod names: artex-<w|p>-<task hash>-<generation>.
-var kubePodNameRE = regexp.MustCompile(`^artex-([wp])-([0-9a-f]{32})-[0-9a-f]{6}$`)
+// kubePodNameRE matches task pod names: (worker|egress)-<task hash>-<generation>.
+var kubePodNameRE = regexp.MustCompile(`^(worker|egress)-([0-9a-f]{32})-[0-9a-f]{6}$`)
 
 // kubePodName returns a new pod name for the task, never old. Each pod gets a
 // fresh name, so an exec still on its way to a replaced pod fails (404) instead
@@ -456,7 +457,7 @@ func (b *KubernetesBackend) TaskIDs() []string {
 	return ids
 }
 
-// Recover rebuilds task state from pods carrying artex.managed_by=artex-runner.
+// Recover rebuilds task state from pods carrying managed_by=runner.
 // Only pods named by kubePodName, a valid task annotation whose hash matches
 // their label, and services with a real ClusterIP are adopted. Adopted tasks are
 // unverified: their first exec re-applies the policies and re-runs the probes.
@@ -481,7 +482,7 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 	}
 	svcIP := map[string]string{}
 	for _, s := range svcs.Items {
-		if h := s.Metadata.Labels[LabelTaskHash]; s.Metadata.Name == "artex-p-"+h && net.ParseIP(s.Spec.ClusterIP) != nil {
+		if h := s.Metadata.Labels[LabelTaskHash]; s.Metadata.Name == "egress-"+h && net.ParseIP(s.Spec.ClusterIP) != nil {
 			svcIP[h] = s.Spec.ClusterIP
 		}
 	}
@@ -494,7 +495,7 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 		tid := p.Metadata.Annotations[AnnotationTaskID]
 		m := kubePodNameRE.FindStringSubmatch(p.Metadata.Name)
 		if kubeTaskID(tid) != nil || kubeTaskHash(tid) != p.Metadata.Labels[LabelTaskHash] || m == nil || m[2] != kubeTaskHash(tid) ||
-			map[string]string{"w": ComponentWorker, "p": ComponentProxy}[m[1]] != p.Metadata.Labels[LabelComponent] {
+			map[string]string{"worker": ComponentWorker, "egress": ComponentProxy}[m[1]] != p.Metadata.Labels[LabelComponent] {
 			continue
 		}
 		kt := &kubeTask{taskID: tid, hash: kubeTaskHash(tid), proxyIP: svcIP[kubeTaskHash(tid)]}
@@ -542,11 +543,12 @@ func (b *KubernetesBackend) meta(name string, kt *kubeTask, component string, ex
 // when the volume is already owned by 10001).
 func (b *KubernetesBackend) prepareDirs(taskID string) {
 	for _, dir := range []string{filepath.Join(b.cfg.WorkspaceRoot, taskID), filepath.Join(b.cfg.AuditRoot, taskID)} {
-		if err := os.MkdirAll(dir, 0o775); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			log.Printf("[runner] mkdir %s: %v", dir, err)
 			continue
 		}
 		_ = os.Chown(dir, WorkerUID, WorkerGID)
+		_ = os.Chmod(dir, 0o700)
 	}
 }
 
@@ -601,7 +603,7 @@ func (b *KubernetesBackend) basePodSpec() map[string]any {
 
 func (b *KubernetesBackend) neverList() string { return joinPrefixes(b.never) }
 
-func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (map[string]any, error) {
+func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, globalProxy string) (map[string]any, error) {
 	raw, err := json.Marshal(denyRules)
 	if err != nil {
 		// Never fall back to an empty list: that widens egress by starting the
@@ -626,6 +628,7 @@ func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains,
 			map[string]any{"name": "ARTEX_EGRESS_LOG_PATH", "value": "/audit/egress.jsonl"},
 			map[string]any{"name": "ARTEX_NEVER_CIDRS", "value": b.neverList()},
 			map[string]any{"name": "ARTEX_DENY_RULES", "value": denyJSON},
+			map[string]any{"name": EnvGlobalProxy, "value": globalProxy},
 		},
 		"ports": []any{
 			map[string]any{"name": "http-proxy", "containerPort": DefaultProxyPort, "protocol": "TCP"},
@@ -664,7 +667,7 @@ func workerBaseEnv(proxyIP string) [][2]string {
 		{"PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
 		{"HOME", "/home/exec"}, {"LANG", "C.UTF-8"}, {"TERM", "xterm"},
 		{"PYTHONPYCACHEPREFIX", WorkerPycachePrefix}, {"PYTHONDONTWRITEBYTECODE", "1"}, {"PYTHONNOUSERSITE", "1"},
-		{"HTTP_PROXY", proxyURL}, {"HTTPS_PROXY", proxyURL}, {"ALL_PROXY", socksURL}, {"NO_PROXY", "localhost,127.0.0.1"},
+		{"HTTP_PROXY", proxyURL}, {"HTTPS_PROXY", proxyURL}, {"ALL_PROXY", socksURL}, {"NO_PROXY", "localhost,127.0.0.1"}, {"NODE_USE_ENV_PROXY", "1"},
 		{"http_proxy", proxyURL}, {"https_proxy", proxyURL}, {"all_proxy", socksURL}, {"no_proxy", "localhost,127.0.0.1"},
 	}
 }
@@ -684,7 +687,7 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 		"name":            kubeWorkerName,
 		"image":           b.cfg.WorkerImage,
 		"imagePullPolicy": b.cfg.ImagePullPolicy,
-		"command":         []string{"/usr/local/bin/artex-exec-wrap", "--init"},
+		"command":         []string{"/usr/local/bin/exec-wrap", "--init"},
 		"workingDir":      "/workspace",
 		"env":             env,
 		"securityContext": ctrSec,
@@ -771,7 +774,11 @@ func (b *KubernetesBackend) workerPolicyObj(name string, kt *kubeTask) map[strin
 
 // proxyPolicyObj admits only the task's worker and lets the proxy reach cluster DNS,
 // public addresses, and the task's scope CIDRs.
-func (b *KubernetesBackend) proxyPolicyObj(name string, kt *kubeTask, scopeCIDRs []string) map[string]any {
+func (b *KubernetesBackend) proxyPolicyObj(name string, kt *kubeTask, scopeCIDRs []string, globalProxy ...string) map[string]any {
+	gp := ""
+	if len(globalProxy) > 0 {
+		gp = strings.TrimSpace(globalProxy[0])
+	}
 	egress := []any{
 		map[string]any{
 			"to": []any{map[string]any{
@@ -784,6 +791,24 @@ func (b *KubernetesBackend) proxyPolicyObj(name string, kt *kubeTask, scopeCIDRs
 			},
 		},
 		map[string]any{"to": []any{map[string]any{"ipBlock": map[string]any{"cidr": "0.0.0.0/0", "except": b.cfg.ProxyDeniedCIDRs}}}},
+	}
+	// The Global Proxy is a proxy hop, not a task target: when it is a literal
+	// IP inside a denied/private range, allow that exact address and port.
+	if gp != "" {
+		if u, err := netproxy.Parse(gp); err == nil {
+			if ip, perr := netip.ParseAddr(u.Hostname()); perr == nil {
+				ip = ip.Unmap()
+				bits := 128
+				if ip.Is4() {
+					bits = 32
+				}
+				port, _ := strconv.Atoi(u.Port())
+				egress = append(egress, map[string]any{
+					"to":    []any{map[string]any{"ipBlock": map[string]any{"cidr": netip.PrefixFrom(ip, bits).String()}}},
+					"ports": []any{map[string]any{"protocol": "TCP", "port": port}},
+				})
+			}
+		}
 	}
 	// NetworkPolicy rules add up, so each scope block carries the never-reachable
 	// prefixes inside it as except, and a block inside one of them is dropped.
@@ -1067,7 +1092,8 @@ func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found
 	return found, nil
 }
 
-func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*kubeTask, error) {
+func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, globalProxy string) (*kubeTask, error) {
+	globalProxy = strings.TrimSpace(globalProxy)
 	unlock, deleted := b.lockTask(taskID)
 	defer unlock()
 	if deleted {
@@ -1079,7 +1105,11 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		cp := *cur
 		kt = &cp
 	}
-	sh := sha256Hex(scopeFingerprint(scopeDomains, scopeCIDRs, denyRules))
+	scopeKey := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+	if globalProxy != "" {
+		scopeKey += "|global=" + globalProxy
+	}
+	sh := sha256Hex(scopeKey)
 	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
 	workerOK := false
 	if err == nil {
@@ -1103,7 +1133,7 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 		// the volume and survives.
 		log.Printf("[runner] task %s: replacing worker pod %s created with landlock=%q for configured %q", taskID, kt.workerPod, kt.workerLandlock, b.LandlockMode())
 	}
-	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keepWorker, scopeDomains, scopeCIDRs, denyRules); err != nil {
+	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keepWorker, scopeDomains, scopeCIDRs, denyRules, globalProxy); err != nil {
 		// Leave nothing half-built behind, even when ctx was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
@@ -1124,20 +1154,20 @@ func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scope
 	return kt, nil
 }
 
-func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {
+func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, globalProxy string) error {
 	b.prepareDirs(kt.taskID)
 	name := func(prefix string) string { return prefix + kt.hash }
 
 	// Policies first: a pod must never run before its isolation exists.
-	if err := b.applyPolicy(ctx, b.workerPolicyObj(name("artex-w-"), kt)); err != nil {
+	if err := b.applyPolicy(ctx, b.workerPolicyObj(name("worker-"), kt)); err != nil {
 		return fmt.Errorf("worker network policy: %w", err)
 	}
-	if err := b.applyPolicy(ctx, b.proxyPolicyObj(name("artex-p-"), kt, scopeCIDRs)); err != nil {
+	if err := b.applyPolicy(ctx, b.proxyPolicyObj(name("egress-"), kt, scopeCIDRs, globalProxy)); err != nil {
 		return fmt.Errorf("proxy network policy: %w", err)
 	}
 
 	if kt.proxyIP == "" {
-		svcName := name("artex-p-")
+		svcName := name("egress-")
 		err := b.create(ctx, "services", b.proxyServiceObj(svcName, kt), nil)
 		if err != nil && !isKubeStatus(err, http.StatusConflict) {
 			return fmt.Errorf("proxy service: %w", err)
@@ -1179,8 +1209,8 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 	var created kubePod
 	if !keepProxy {
 		kt.scopeHash = sh
-		n := kubePodName("artex-p-", kt.hash, kt.proxyPod)
-		obj, err := b.proxyPodObj(n, kt, scopeDomains, scopeCIDRs, denyRules)
+		n := kubePodName("egress-", kt.hash, kt.proxyPod)
+		obj, err := b.proxyPodObj(n, kt, scopeDomains, scopeCIDRs, denyRules, globalProxy)
 		if err != nil {
 			return err
 		}
@@ -1190,7 +1220,7 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 		kt.proxyPod, kt.proxyUID = n, created.Metadata.UID
 	}
 	if !keepWorker {
-		n := kubePodName("artex-w-", kt.hash, kt.workerPod)
+		n := kubePodName("worker-", kt.hash, kt.workerPod)
 		if err := b.create(ctx, "pods", b.workerPodObj(n, kt), &created); err != nil {
 			return fmt.Errorf("create worker pod: %w", err)
 		}
@@ -1219,13 +1249,13 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 func (b *KubernetesBackend) waitNetworkReady(ctx context.Context, kt *kubeTask) error {
 	ctx, cancel := context.WithTimeout(ctx, b.cfg.PodReadyTimeout)
 	defer cancel()
-	wrap := []string{"/usr/local/bin/artex-exec-wrap", landlockExecFlag(b.LandlockMode()), "8000", "--", "bash", "-c"}
+	wrap := []string{"/usr/local/bin/exec-wrap", landlockExecFlag(b.LandlockMode()), "8000", "--", "bash", "-c"}
 	workerProbe := append(slices.Clone(wrap), fmt.Sprintf("exec 3<>/dev/tcp/%s/%d", kt.proxyIP, DefaultProxyPort))
 	proxyProbe := []string{"getent", "hosts", "kubernetes.default.svc"}
 	deny := func(targets string) string {
-		return `[ -n "$KUBERNETES_SERVICE_HOST" ] || { echo artex-probe:noenv; exit; }
+		return `[ -n "$KUBERNETES_SERVICE_HOST" ] || { echo probe:noenv; exit; }
 for t in "$KUBERNETES_SERVICE_HOST/$KUBERNETES_SERVICE_PORT" ` + targets + `; do e=$(timeout 2 bash -c "exec 3<>/dev/tcp/$t" 2>&1); case $?:$e in
-124:*|1:*"Connection refused"*|1:*"No route to host"*|1:*"Network is unreachable"*) ;; 0:*) echo artex-probe:open; exit;; *) echo artex-probe:error; exit;;
+124:*|1:*"Connection refused"*|1:*"No route to host"*|1:*"Network is unreachable"*) ;; 0:*) echo probe:open; exit;; *) echo probe:error; exit;;
 esac; done; echo ` + kubeProbeBlocked
 	}
 	for _, p := range []struct {
@@ -1239,7 +1269,7 @@ esac; done; echo ` + kubeProbeBlocked
 		{kt.proxyPod, kubeProxyName, []string{"bash", "-c", deny("")}, "proxy deny of the API server"},
 	} {
 		isDeny := strings.Contains(p.what, "deny")
-		isWorkerProbe := len(p.argv) > 0 && p.argv[0] == "/usr/local/bin/artex-exec-wrap"
+		isWorkerProbe := len(p.argv) > 0 && p.argv[0] == "/usr/local/bin/exec-wrap"
 		for {
 			pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
 			out, serr, _, code, err := b.containerExec(pctx, p.pod, p.container, p.argv, 4096)
@@ -1258,7 +1288,7 @@ esac; done; echo ` + kubeProbeBlocked
 				}
 			}
 			last := fmt.Sprintf("task %s probe %s: exit %d err %v out %.64q stderr %.256q", kt.taskID, p.what, code, err, out, serr)
-			if isDeny && err == nil && out != "artex-probe:open" {
+			if isDeny && err == nil && out != "probe:open" {
 				log.Printf("[runner] %s", last)
 				return fmt.Errorf("network probe %s failed (see runner log)", p.what) // details stay out of the panel
 			}
@@ -1280,7 +1310,7 @@ esac; done; echo ` + kubeProbeBlocked
 //
 // Only the worker probe's stderr is inspected, and only for the wrapper's own
 // diagnostics: on a host that cannot enforce the policy every degraded command
-// mentions artex-exec-wrap, and an unrelated later failure must not be blamed on
+// mentions exec-wrap, and an unrelated later failure must not be blamed on
 // an incompatible image.
 func wrapperStartFailure(code int, stderr string) error {
 	if code != 1 && code != 2 && code != 126 && code != 127 {
@@ -1290,21 +1320,21 @@ func wrapperStartFailure(code int, stderr string) error {
 	if i := strings.IndexByte(line, '\n'); i >= 0 {
 		line = line[:i]
 	}
-	hasWrapper := strings.Contains(stderr, "artex-exec-wrap")
+	hasWrapper := strings.Contains(stderr, "exec-wrap")
 	switch {
 	case (code == 126 || code == 1) && hasWrapper && strings.Contains(stderr, landlock.RefusedNotice):
 		return fmt.Errorf("%w: %s", ErrWorkerPolicy, line)
 	case (code == 126 || code == 1) && hasWrapper && strings.Contains(stderr, "cannot enforce the filesystem policy"):
 		return fmt.Errorf("%w: %s", ErrWorkerPolicy, line)
-	case code == 2 && strings.Contains(stderr, "usage: artex-exec-wrap"):
-		return fmt.Errorf("the worker image's artex-exec-wrap does not accept the policy flag (%s); rebuild artex-worker from this release", line)
+	case code == 2 && strings.Contains(stderr, "usage: exec-wrap"):
+		return fmt.Errorf("the worker image's exec-wrap does not accept the policy flag (%s); rebuild the worker image from this release", line)
 	case code == 127 && hasWrapper && !strings.Contains(stderr, "resource temporarily unavailable") &&
 		(strings.Contains(stderr, "no such file") || strings.Contains(stderr, "not found")):
 		// "resource temporarily unavailable" is a transient fork failure, not a
 		// missing binary: it stays retryable.
-		return fmt.Errorf("the worker image has no artex-exec-wrap (%s); rebuild artex-worker from this release", line)
+		return fmt.Errorf("the worker image has no exec-wrap (%s); rebuild the worker image from this release", line)
 	case code == 127 && missingTaskShell(stderr):
-		return fmt.Errorf("the worker image cannot run the task shell (%s); rebuild artex-worker from this release", line)
+		return fmt.Errorf("the worker image cannot run the task shell (%s); rebuild the worker image from this release", line)
 	}
 	return nil
 }
@@ -1325,7 +1355,7 @@ func missingTaskShell(stderr string) bool {
 
 // kubeExecArgv builds the exec argv. Kubernetes exec has no working-directory or
 // environment options, so env(1) applies both before handing off to
-// artex-exec-wrap. It starts from an empty environment (-i): kubelet injects
+// exec-wrap. It starts from an empty environment (-i): kubelet injects
 // KUBERNETES_SERVICE_* into every container whatever enableServiceLinks says, and
 // the command must see exactly what DockerBackend gives it: the request's
 // variables plus the worker base env. The policy mode is a command-line flag
@@ -1347,13 +1377,13 @@ func kubeExecArgv(req ExecRequest, proxyIP, landlockMode string) []string {
 	for _, kv := range workerBaseEnv(proxyIP) {
 		out = append(out, kv[0]+"="+kv[1])
 	}
-	out = append(out, "/usr/local/bin/artex-exec-wrap", landlockExecFlag(landlockMode))
+	out = append(out, "/usr/local/bin/exec-wrap", landlockExecFlag(landlockMode))
 	out = append(out, pathGrantArgs(req.PathGrants)...)
 	out = append(out, strconv.Itoa(req.TimeoutMS), "--")
 	return append(out, req.Argv...)
 }
 
-// Exec runs req.Argv inside the task's worker pod through artex-exec-wrap.
+// Exec runs req.Argv inside the task's worker pod through exec-wrap.
 func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
 	if err := kubeTaskID(taskID); err != nil {
 		return ExecResponse{}, err
@@ -1363,7 +1393,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	}
 	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
 	start := time.Now()
-	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
+	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.GlobalProxy)
 	if err != nil {
 		if errors.Is(err, ErrWorkerPolicy) {
 			// The wrapper refused to start the command because the node cannot
@@ -1383,7 +1413,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		// The command may still run (cancelled, stream broken, read limit hit).
 		return ExecResponse{}, errors.Join(err, b.killWorker(context.WithoutCancel(ctx), taskID, kt.workerUID))
 	}
-	// Same rule as DockerBackend: artex-exec-wrap exits 124 when it enforces
+	// Same rule as DockerBackend: exec-wrap exits 124 when it enforces
 	// timeout_ms, but the command can exit 124 itself. Only the wrapper's timeout
 	// takes timeout_ms or longer. Its process-group kill misses setsid and
 	// double-fork descendants, so kill every worker-uid process (or the pod).
@@ -1405,7 +1435,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 }
 
 // Kill terminates every worker-uid process in the task's worker pod (PID 1 excluded)
-// with artex-exec-wrap --kill-uid. If that fails, the worker pod is deleted so no
+// with exec-wrap --kill-uid. If that fails, the worker pod is deleted so no
 // process survives; /workspace stays on the volume for the next exec.
 func (b *KubernetesBackend) Kill(ctx context.Context, taskID string) error {
 	if err := kubeTaskID(taskID); err != nil {
@@ -1432,7 +1462,7 @@ func (b *KubernetesBackend) killWorker(ctx context.Context, taskID, uid string) 
 	}
 	kctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, _, _, code, err := b.podExec(kctx, kt.workerPod, []string{"/usr/local/bin/artex-exec-wrap", "--kill-uid", strconv.Itoa(WorkerUID)}, 4096)
+	_, _, _, code, err := b.podExec(kctx, kt.workerPod, []string{"/usr/local/bin/exec-wrap", "--kill-uid", strconv.Itoa(WorkerUID)}, 4096)
 	if err == nil && code == 0 {
 		return nil
 	}

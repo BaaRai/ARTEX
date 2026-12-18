@@ -87,11 +87,11 @@ type caRaceAttack struct {
 }
 
 var caRaceAttacks = []caRaceAttack{
-	{"symlink mitmproxy-ca.pem -> outside file", func(dir, outside, victim string) error {
-		return os.Symlink(victim, filepath.Join(dir, "_ca", "mitmproxy-ca.pem"))
+	{"symlink ca.pem -> outside file", func(dir, outside, victim string) error {
+		return os.Symlink(victim, filepath.Join(dir, "_ca", caKeyName))
 	}},
-	{"symlink mitmproxy-ca.pem -> missing outside path", func(dir, outside, victim string) error {
-		return os.Symlink(filepath.Join(outside, "created-by-the-proxy"), filepath.Join(dir, "_ca", "mitmproxy-ca.pem"))
+	{"symlink ca.pem -> missing outside path", func(dir, outside, victim string) error {
+		return os.Symlink(filepath.Join(outside, "created-by-the-proxy"), filepath.Join(dir, "_ca", caKeyName))
 	}},
 	{"symlink _ca -> empty outside dir", func(dir, outside, victim string) error {
 		if err := os.Rename(filepath.Join(dir, "_ca"), filepath.Join(dir, "_ca.moved")); err != nil {
@@ -99,8 +99,8 @@ var caRaceAttacks = []caRaceAttack{
 		}
 		return os.Symlink(filepath.Join(outside, "empty"), filepath.Join(dir, "_ca"))
 	}},
-	{"hard link mitmproxy-ca.pem -> outside file", func(dir, outside, victim string) error {
-		return os.Link(victim, filepath.Join(dir, "_ca", "mitmproxy-ca.pem"))
+	{"hard link ca.pem -> outside file", func(dir, outside, victim string) error {
+		return os.Link(victim, filepath.Join(dir, "_ca", caKeyName))
 	}},
 }
 

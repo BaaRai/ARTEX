@@ -51,8 +51,8 @@ import zipfile
 
 fixture = pathlib.Path(sys.argv[1])
 goos = sys.argv[2]
-name = f"artex-fixture-{goos}-amd64"
-binary = "artex.exe" if goos == "windows" else "artex"
+name = f"panel-fixture-{goos}-amd64"
+binary = "panel.exe" if goos == "windows" else "panel"
 launcher = "start.bat" if goos == "windows" else "start.sh"
 with zipfile.ZipFile(fixture / "packages" / f"{name}.zip") as archive:
     assert f"{name}/{binary}" in archive.namelist(), f"missing launcher executable: {binary}"
@@ -65,9 +65,9 @@ with zipfile.ZipFile(fixture / "packages" / f"{name}.zip") as archive:
             (fixture / "unpacked" / entry.filename).chmod(mode)
 PY
   if [ "$goos" != windows ]; then
-    sh "$fixture/unpacked/artex-fixture-$goos-amd64/start.sh" > launcher.log 2>&1 \
+    sh "$fixture/unpacked/panel-fixture-$goos-amd64/start.sh" > launcher.log 2>&1 \
       || { cat launcher.log >&2; return 1; }
-    grep -Fq '[artex] exited normally' launcher.log
+    grep -Fq '[panel] exited normally' launcher.log
   fi
   echo "ok: $label"
 )

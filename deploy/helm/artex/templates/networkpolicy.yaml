@@ -15,7 +15,7 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      artex.managed_by: artex-runner
+      managed_by: runner
   policyTypes: ["Ingress", "Egress"]
 ---
 # Only the panel calls the runner. The runner talks only to the API server, by

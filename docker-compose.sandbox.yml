@@ -1,4 +1,4 @@
-# ARTEX sandbox compatibility overlay.
+# Sandbox compatibility overlay.
 #
 # Since 0.7.1 the runner, worker and egress proxy are part of
 # docker-compose.yml and docker-compose.ghcr.yml, so a plain
@@ -7,14 +7,14 @@
 # it is no longer required.
 #
 # Security boundary:
-# - artex (panel): holds DB credentials, keys, LLM keys; never mounts docker.sock;
-#   routes every agent execution to artex-runner over internal runner-net.
-# - artex-runner: ONLY service mounting /var/run/docker.sock; listens on :8789 on
+# - panel: holds DB credentials, keys, LLM keys; never mounts docker.sock;
+#   routes every agent execution to runner over internal runner-net.
+# - runner: ONLY service mounting /var/run/docker.sock; listens on :8789 on
 #   runner-net only; requires Authorization: Bearer $ARTEX_RUNNER_TOKEN.
-# - artex-worker / artex-egress-proxy: built via compose, instantiated per task by
-#   artex-runner on an isolated internal: true network artex-task-<id>.
+# - worker / egress-proxy: built via compose, instantiated per task by
+#   runner on an isolated internal: true network task-<id>.
 services:
-  artex:
+  panel:
     networks:
       - default
       - runner-net
@@ -24,18 +24,18 @@ services:
       # container an operator attaches would reach :8787 and :8788.
       - capture-net
     depends_on:
-      artex-runner:
+      runner:
         condition: service_healthy
     environment:
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
-      ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
+      ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
 
-  artex-runner:
+  runner:
     build:
       context: .
       dockerfile: Dockerfile.runner
-    image: artex-runner:local
+    image: runner:local
     networks:
       - runner-net
     volumes:
@@ -52,8 +52,8 @@ services:
     environment:
       DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
-      ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-artex-worker:local}
-      ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-artex-egress-proxy:local}
+      ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-worker:local}
+      ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-egress-proxy:local}
       # Extra operator bind mounts added to every worker (HOST:/mnt/extra/<subpath>[:ro], read-only, strictly under /mnt/extra outside /workspace); see .env.example.
       ARTEX_WORKER_EXTRA_BINDS: ${ARTEX_WORKER_EXTRA_BINDS:-}
       # Allowlist of host roots (comma-separated absolute paths) extra-bind sources
@@ -68,7 +68,7 @@ services:
       # resolve into it. Unset => derived from the host data dir (keys/ is a sibling
       # of data/). Set this only if your keys live outside the compose install dir.
       ARTEX_HOST_KEYS_ROOT: ${ARTEX_HOST_KEYS_ROOT:-}
-      ARTEX_TASK_NET_PREFIX: ${ARTEX_TASK_NET_PREFIX:-artex-task-}
+      ARTEX_TASK_NET_PREFIX: ${ARTEX_TASK_NET_PREFIX:-task-}
       # Worker filesystem policy (Linux Landlock): "enforce" (default) confines
       # every agent command and degrades with a stderr warning where the kernel
       # or runtime cannot enforce it; "required" fails such an exec closed;
@@ -84,7 +84,7 @@ services:
       # first, then sends it through here to be recorded. Set to an empty value
       # to keep worker traffic out of the recording (the proxy then dials
       # targets directly).
-      ARTEX_CAPTURE_UPSTREAM: ${ARTEX_CAPTURE_UPSTREAM-artex:8788}
+      ARTEX_CAPTURE_UPSTREAM: ${ARTEX_CAPTURE_UPSTREAM-panel:8788}
       ARTEX_CAPTURE_NET: ${ARTEX_CAPTURE_NET:-capture-net}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
@@ -93,18 +93,18 @@ services:
       retries: 10
     restart: unless-stopped
 
-  artex-worker:
+  worker:
     build:
       context: .
       dockerfile: Dockerfile.worker
-    image: artex-worker:local
+    image: worker:local
     profiles: ["build-only"]
 
-  artex-egress-proxy:
+  egress-proxy:
     build:
       context: .
       dockerfile: Dockerfile.egress-proxy
-    image: artex-egress-proxy:local
+    image: egress-proxy:local
     profiles: ["build-only"]
 
 networks:

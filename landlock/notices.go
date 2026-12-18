@@ -1,7 +1,7 @@
 package landlock
 
 // Markers for the two ways a caller can fail to get the policy it asked for.
-// They are printed by artex-exec-wrap and matched by artex-runner and the
+// They are printed by exec-wrap and matched by runner and the
 // panel, so they belong with the integration that speaks that protocol rather
 // than with the policy model or its system calls. Keep the wording stable.
 

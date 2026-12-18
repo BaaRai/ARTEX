@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Atomically rotate ARTEX's jwt.key and secret.key, re-encrypting database
+# Atomically rotate the panel's jwt.key and secret.key, re-encrypting database
 # secrets at rest and invalidating all active web/API sessions.
 #
 # Usage:
@@ -8,7 +8,7 @@
 # Environment:
 #   ARTEX_JWT_KEY_DIR  Key directory containing jwt.key and secret.key (default: ./keys)
 #   ARTEX_PG_DSN       PostgreSQL DSN (or ARTEX_PG_HOST/USER/DBNAME/PASSWORD, ARTEX_CONFIG)
-#   ARTEX_BIN          Path to the artex binary (default: auto-detected or `go run ./cmd/artex`)
+#   ARTEX_BIN          Path to the panel binary (default: auto-detected or `go run ./cmd/artex`)
 #
 # Guarantees:
 #   1. Tightens KEY_DIR to 0700 and creates staged keys with umask 077 (0600).
@@ -16,7 +16,7 @@
 #      all sealed DB values and bumps auth.password_version BEFORE moving
 #      secret.key into place; fails closed if secret.key exists without DB config.
 #   3. Replaces jwt.key and secret.key via POSIX atomic rename (mv within KEY_DIR).
-#   4. Invalidates existing JWT sessions; restart artex to load the new keys.
+#   4. Invalidates existing JWT sessions; restart the panel to load the new keys.
 set -euo pipefail
 umask 077
 
@@ -92,6 +92,8 @@ run_rotate_db() {
   fi
   if [ -n "$ARTEX_BIN" ]; then
     "$ARTEX_BIN" -rotate-secrets -rotate-old-secret-file "$OLD_SECRET_FOR_DB" -rotate-new-secret-file "$TMP_SECRET"
+  elif command -v panel >/dev/null 2>&1; then
+    panel -rotate-secrets -rotate-old-secret-file "$OLD_SECRET_FOR_DB" -rotate-new-secret-file "$TMP_SECRET"
   elif command -v artex >/dev/null 2>&1; then
     artex -rotate-secrets -rotate-old-secret-file "$OLD_SECRET_FOR_DB" -rotate-new-secret-file "$TMP_SECRET"
   else
@@ -134,4 +136,4 @@ PY
 fi
 
 echo "[rotate-secrets] rotated $JWT_PATH and $SECRET_PATH (mode 0600 in 0700 dir)."
-echo "[rotate-secrets] all existing JWT sessions are invalidated; restart ARTEX to load the new keys."
+echo "[rotate-secrets] all existing JWT sessions are invalidated; restart the panel to load the new keys."

@@ -126,9 +126,8 @@ func TestAssessmentHTTPToolGatedRecordingProxyRedirect(t *testing.T) {
 			t.Errorf("initial origin received User-Agent %q, want %q", got, assessmentTestUA)
 		}
 	}
-	if got := <-redirectUA; got != goTestUA {
-		t.Errorf("redirect origin received User-Agent %q, want %q", got, goTestUA)
-	}
+	got := <-redirectUA
+	wantBrowserUA(t, got, "redirect origin")
 	pins, err := g.m.pg.ListTargetPins(taskRef(t, task))
 	if err != nil || len(pins) != 2 || !pins[0].NameOnlyEffective || !pins[1].NameOnlyEffective {
 		t.Fatalf("expected two name-only approvals for proxied traffic, got %+v, %v", pins, err)
@@ -144,7 +143,6 @@ func TestAssessmentHTTPToolGatedRecordingProxyRedirect(t *testing.T) {
 		return len(rows) >= 3
 	})
 	wantCount := map[string]int{sourceURL: 2, redirectURL: 1}
-	wantUA := map[string]string{sourceURL: assessmentTestUA, redirectURL: goTestUA}
 	for _, row := range rows {
 		raw, _, err := tr.Get(row.ID)
 		if err != nil {
@@ -154,8 +152,12 @@ func TestAssessmentHTTPToolGatedRecordingProxyRedirect(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse recorded request for %s: %v", row.URL, err)
 		}
-		if want := wantUA[row.URL]; want == "" || req.UserAgent() != want {
-			t.Errorf("recorded User-Agent for %s = %q, want %q", row.URL, req.UserAgent(), want)
+		if row.URL == sourceURL {
+			if req.UserAgent() != assessmentTestUA {
+				t.Errorf("recorded User-Agent for %s = %q, want %q", row.URL, req.UserAgent(), assessmentTestUA)
+			}
+		} else {
+			wantBrowserUA(t, req.UserAgent(), "recorded redirect")
 		}
 		wantCount[row.URL]--
 	}

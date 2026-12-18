@@ -10,6 +10,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/netproxy"
+	"github.com/Autumn-27/artex/stealth"
 )
 
 // The update check is opt-in: only ARTEX_UPDATE_CHECK=1 (or true/on/yes) lets
@@ -66,9 +69,11 @@ func fetchLatestRelease(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "artex-update-check")
+	req.Header.Set("User-Agent", stealth.DefaultUserAgent())
 	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	tr := netproxy.Transport(nil, true)
+	defer tr.CloseIdleConnections()
+	resp, err := (&http.Client{Timeout: 5 * time.Second, Transport: tr}).Do(req)
 	if err != nil {
 		return "", err
 	}

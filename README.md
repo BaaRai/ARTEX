@@ -53,27 +53,27 @@ justify it, and every autonomous action passes through scope rules, approval gat
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
 cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (and optionally an LLM key)
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose build panel runner
+docker compose --profile build-only build worker egress-proxy
 docker compose up -d            # starts PostgreSQL, the panel and the runner
 ```
 
-The `artex-worker` and `artex-egress-proxy` images are build-only services: the runner
+The `worker` and `egress-proxy` images are build-only services: the runner
 instantiates them per task from the Docker socket, and a plain `docker compose up -d --build`
 does not build them, so the first task of a fresh install would fail with
-`No such image: artex-egress-proxy:local` (#900).
+`No such image: egress-proxy:local` (#900).
 
 Open **http://localhost:8787**. On the first visit `/setup` asks for the one-time setup token
 printed at startup:
 
 ```bash
-docker compose logs artex | grep "Setup token"
+docker compose logs panel | grep "Setup token"
 ```
 
 > **On Docker Desktop for Windows or macOS**, add the Desktop overlay so agent isolation holds:
 > run the two build commands above, then start with
 > `docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d`. Without it the
-> `artex` container crash-loops on the isolation self-test. See
+> `panel` container crash-loops on the isolation self-test. See
 > [Docker Desktop on Windows and macOS](#docker-desktop-on-windows-and-macos).
 
 > Multi-arch release images (`linux/amd64`, `linux/arm64`) are published to GitHub Container
@@ -398,7 +398,7 @@ panel, runner and sandbox images, starts the stack) or **② local build and run
 `config.json`, builds the embedded binary, starts it).
 
 Open **http://localhost:8787**; `/setup` asks for the one-time setup token printed at startup
-(`docker compose logs artex | grep "Setup token"`).
+(`docker compose logs panel | grep "Setup token"`).
 
 The UI listens on `127.0.0.1` by default. To reach it from another machine (or from Windows when
 ARTEX runs inside WSL), set `ARTEX_BIND_ADDR=0.0.0.0` in `.env` (the setup token still protects the
@@ -412,15 +412,15 @@ Build from a checkout with Docker Compose:
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose build panel runner
+docker compose --profile build-only build worker egress-proxy
 docker compose up -d
 # → http://localhost:8787
 ```
 
-The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
+The two build commands are both needed: `worker` and `egress-proxy` are build-only
 services the runner instantiates per task, and a plain `docker compose up -d --build` skips them
-(the first task then fails with `No such image: artex-egress-proxy:local`, #900).
+(the first task then fails with `No such image: egress-proxy:local`, #900).
 
 The checkout build needs the Docker **buildx** plugin (BuildKit). Docker Desktop and
 get.docker.com include it; distro packages and Homebrew's docker CLI (Colima) may not. If
@@ -443,21 +443,21 @@ the reachable hostname of your database server.
 docker pull ghcr.io/baarai/artex:latest
 
 mkdir -p data keys
-docker run -d --name artex \
+docker run -d --name panel \
   --security-opt no-new-privileges:true \
   -p 127.0.0.1:8787:8787 \
   -p 127.0.0.1:8788:8788 \
   -e ARTEX_PG_HOST=host.docker.internal \
   -e ARTEX_PG_PORT=5432 \
-  -e ARTEX_PG_USER=artex \
+  -e ARTEX_PG_USER=app \
   -e ARTEX_PG_PASSWORD='yourpass' \
-  -e ARTEX_PG_DBNAME=artex \
+  -e ARTEX_PG_DBNAME=app \
   -e ARTEX_PG_SSLMODE=disable \
   -e ARTEX_JWT_KEY_DIR=/app/keys \
   -v "$PWD/data:/app/data" \
   -v "$PWD/keys:/app/keys" \
   ghcr.io/baarai/artex:latest
-# → http://localhost:8787  (docker logs artex | grep "Setup token")
+# → http://localhost:8787  (docker logs panel | grep "Setup token")
 ```
 
 In `docker-compose.yml` and `docker-compose.ghcr.yml`, `POSTGRES_PASSWORD` is passed to ARTEX as
@@ -485,15 +485,15 @@ curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/docker-compose.g
 curl -fsSLO https://raw.githubusercontent.com/BaaRai/ARTEX/main/.env.example
 cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (openssl rand -hex 32)
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
-# --profile build-only also pulls artex-worker and artex-egress-proxy. The runner
+# --profile build-only also pulls worker and egress-proxy. The runner
 # starts them per task; without them the stack looks healthy but the first task fails.
 docker compose -f docker-compose.ghcr.yml up -d
-# → http://localhost:8787  (docker compose -f docker-compose.ghcr.yml logs artex | grep "Setup token")
+# → http://localhost:8787  (docker compose -f docker-compose.ghcr.yml logs panel | grep "Setup token")
 ```
 
 Before an image upgrade, merge changes from the target release's
 `docker-compose.ghcr.yml` into your local copy. Preserve your `.env` and local
-overrides. For Landlock, the `artex-runner` environment needs
+overrides. For Landlock, the `runner` environment needs
 `ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}`. Pulling images alone leaves
 older Compose files unchanged. The runner's startup log shows the configured
 mode. [Interactive results](docs/LANDLOCK.md#interactive-sessions) include
@@ -502,21 +502,21 @@ mode. [Interactive results](docs/LANDLOCK.md#interactive-sessions) include
 
 ```bash
 docker compose -f docker-compose.ghcr.yml --profile build-only pull
-# --profile build-only also updates artex-worker and artex-egress-proxy, which the
+# --profile build-only also updates worker and egress-proxy, which the
 # runner starts per task; a plain pull leaves the old sandbox images in place.
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
 `ARTEX_IMAGE_TAG` defaults to `0.7.1` in `docker-compose.ghcr.yml`; set it to a newer tag (for
 example `ARTEX_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. To use
-custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
+custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `panel`
 volumes, which overrides the built-in `/app/skills`.
 
 #### Docker Desktop on Windows and macOS
 
 Docker Desktop runs containers inside a Linux VM and serves the project's `./data`, `./keys` and
 `./skills` host directories into the container as bind mounts the server cannot lock down. The
-agent-isolation self-test (the fail-closed privilege drop) then refuses to start, so the `artex`
+agent-isolation self-test (the fail-closed privilege drop) then refuses to start, so the `panel`
 container crash-loops at startup with `self-test failed ... Bash can create files in /app/data`. At
 startup the server runs as root and `chown`/`chmod`s those paths so the uid-10001 agent executor
 cannot write to them; on Docker Desktop it cannot: Windows/WSL forces the bind mount world-writable
@@ -534,32 +534,32 @@ encrypted secrets, seed the named `keys` and `data` volumes **before the first `
 an empty `keys` volume:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml create artex
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./keys/. artex:/app/keys
-docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./data/. artex:/app/data
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml create panel
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./keys/. panel:/app/keys
+docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./data/. panel:/app/data
 ```
 
 Then start the stack:
 
 ```bash
 # From this checkout — the build-only sandbox images need an explicit build (#900):
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose build panel runner
+docker compose --profile build-only build worker egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 # or, from the prebuilt image (use -f docker-compose.ghcr.yml in the migration commands above too):
 docker compose -f docker-compose.ghcr.yml -f docker-compose.desktop.yml up -d
 ```
 
-Keep the same `-f` pair for every later `docker compose` command (`logs`, `up -d artex`, `down`,
+Keep the same `-f` pair for every later `docker compose` command (`logs`, `up -d panel`, `down`,
 `cp`): `-f docker-compose.yml -f docker-compose.desktop.yml` for local builds, or
 `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` when running the prebuilt GHCR image. The
 named volumes persist across rebuilds, but `data` and `keys` are no longer directly browsable at the
 project path — inspect or back them up with
-`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data` (and
+`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp panel:/app/data ./data` (and
 the same for `/app/keys`, substituting `-f docker-compose.ghcr.yml` for GHCR). `/app/skills` is seeded
 from the image's baked skills the first time the volume is created; with a local checkout you can
 refresh it with
-`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills`,
+`docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. panel:/app/skills`,
 while GHCR-only installs without a checkout can either stop the stack (`down`) and remove the
 `skills` volume so the next start re-seeds built-in skills from the new image, or bind-mount a host
 directory of custom skills. **Native-Linux installs on a Linux filesystem do not need this overlay**
@@ -585,7 +585,7 @@ docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
 
 The opt-in overlay starts the digest-pinned `ghidra-headless-rest` image on an isolated
 `internal: true` Compose network (no host port, no outbound egress, `read_only`, `cap_drop: ALL`,
-`no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) and attaches `artex` to both `default` and
+`no-new-privileges`, `pids_limit`/`mem_limit`/`cpus`) and attaches `panel` to both `default` and
 `ghidra-internal` (`ARTEX_GHIDRA_URL=http://ghidra:9090`). Without the overlay nothing changes and
 the tools report that the service is not configured. See [`docs/ghidra.md`](docs/ghidra.md) for the
 trust boundary, tool list, resource use and troubleshooting.
@@ -593,19 +593,19 @@ trust boundary, tool list, resource use and troubleshooting.
 ### Option 3: prebuilt binaries (Releases)
 
 Download the zip for your platform from [Releases](https://github.com/BaaRai/ARTEX/releases). It
-contains `artex`, `start.sh` (`start.bat` on Windows), `skills/` and `config.example.json`:
+contains `panel`, `start.sh` (`start.bat` on Windows), `skills/` and `config.example.json`:
 
 ```bash
 cp config.example.json config.json   # fill in the database connection
 ./start.sh                           # → http://localhost:8787
 ```
 
-Start with `start.sh` / `start.bat`, not `./artex`: it is a daemon script that restarts the process
-after a backoff. To keep it in the background: `nohup ./start.sh >artex.log 2>&1 &`.
+Start with `start.sh` / `start.bat`, not `./panel`: it is a daemon script that restarts the process
+after a backoff. To keep it in the background: `nohup ./start.sh >panel.log 2>&1 &`.
 
 #### Verifying a release
 
-Each release attaches `SHA256SUMS` and a CycloneDX SBOM, `artex-<tag>.cdx.json` (Go modules in the
+Each release attaches `SHA256SUMS` and a CycloneDX SBOM, `panel-<tag>.cdx.json` (Go modules in the
 linux/amd64 binary, the frontend `package-lock.json`, `go.mod`/`go.sum`), next to the zips. The zips
 also carry a GitHub build provenance attestation. Releases published before this was added have
 neither.
@@ -622,7 +622,7 @@ Requires Node.js >= 20.9 (Node 22 LTS recommended; the frontend uses Next.js 16)
 ```bash
 cd web && npm ci && npm run build:static && cd ..
 cp -r web/out server/webui/dist
-CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
+CGO_ENABLED=0 go build -tags embedui -o panel ./cmd/artex
 ./start.sh
 ```
 
@@ -635,7 +635,7 @@ amd64/arm64, macOS amd64/arm64 and Windows amd64 by default:
 
 ```bash
 ./build.sh --release
-# output: dist/artex-<version>-*.zip
+# output: dist/panel-<version>-*.zip
 
 ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 ./build.sh --target linux/amd64 --upx
@@ -655,8 +655,8 @@ runtime supports it.
 {
   "database": {
     "host": "127.0.0.1", "port": 5432,
-    "user": "artex", "password": "yourpass",
-    "dbname": "artex", "sslmode": "disable"
+    "user": "app", "password": "yourpass",
+    "dbname": "app", "sslmode": "disable"
   }
 }
 ```
@@ -817,7 +817,7 @@ The per-worker average is not restored (usage rows have no run boundary), so the
 from the defaults until a worker finishes in this process.
 
 **World model sidecar (off by default)**: `ARTEX_JEPA_MODE` (`off | shadow | active`) lets the
-panel ask the optional `artex-jepa` sidecar to score the traffic a task's recording proxy captured,
+panel ask the optional `jepa` sidecar to score the traffic a task's recording proxy captured,
 from secret-free structural descriptions. It never widens scope or forbids a request, and a slow or
 dead sidecar never blocks a task. The model starts untrained: record transitions with
 `ARTEX_JEPA_RECORD=true` and train it first, or download a published checkpoint. Start it with
@@ -836,7 +836,7 @@ environment variables and restart the server to point at another instance.
 Configure the connection with either a full connection string or individual parts:
 
 - **`ARTEX_PG_DSN`**: full PostgreSQL connection URL (for example
-  `postgres://artex:pass@db.example.internal:5432/artex?sslmode=require`). When set, it takes
+  `postgres://app:pass@db.example.internal:5432/app?sslmode=require`). When set, it takes
   precedence over the `ARTEX_PG_*` variables and you are responsible for percent-encoding any
   URL-special characters in the username or password.
 - **`ARTEX_PG_*` parts** (recommended when passwords contain `/`, `?`, `%`, `@`, `:`, or spaces —
@@ -853,11 +853,11 @@ Configure the connection with either a full connection string or individual part
 
 To run ARTEX against an external PostgreSQL server with Docker Compose, remove the `postgres`
 service, the `depends_on` block, and the `pgdata` volume from `docker-compose.yml`, and point
-`artex` at your database:
+`panel` at your database:
 
 ```yaml
 services:
-  artex:
+  panel:
     image: ghcr.io/baarai/artex:latest
     security_opt:
       - "no-new-privileges:true"
@@ -865,9 +865,9 @@ services:
       # Option A: individual parts (recommended; percent-encodes special characters)
       ARTEX_PG_HOST: ${ARTEX_PG_HOST:?Set ARTEX_PG_HOST in .env}
       ARTEX_PG_PORT: ${ARTEX_PG_PORT:-5432}
-      ARTEX_PG_USER: ${ARTEX_PG_USER:-artex}
+      ARTEX_PG_USER: ${ARTEX_PG_USER:-app}
       ARTEX_PG_PASSWORD: ${ARTEX_PG_PASSWORD:?Set ARTEX_PG_PASSWORD in .env}
-      ARTEX_PG_DBNAME: ${ARTEX_PG_DBNAME:-artex}
+      ARTEX_PG_DBNAME: ${ARTEX_PG_DBNAME:-app}
       ARTEX_PG_SSLMODE: ${ARTEX_PG_SSLMODE:-require}
       # Option B: full DSN (overrides ARTEX_PG_* when set)
       # ARTEX_PG_DSN: ${ARTEX_PG_DSN}
@@ -947,7 +947,7 @@ default) to the address ARTEX sees the proxy connect from:
   with `ARTEX_TRUSTED_PROXIES=127.0.0.1/32`.
 - **nginx on the host, ARTEX in Docker** (`docker-compose.yml`): the connection reaches the
   container from the Docker bridge gateway (a `172.x` address), not from `127.0.0.1`. Find it with
-  `docker network inspect artex_default --format '{{(index .IPAM.Config 0).Gateway}}'` (the network
+  `docker network inspect panel_default --format '{{(index .IPAM.Config 0).Gateway}}'` (the network
   is `<project directory>_default`), put `ARTEX_TRUSTED_PROXIES=<gateway>/32` in `.env`, then
   `docker compose up -d`.
 
@@ -1006,9 +1006,9 @@ scripts/backup.sh --keep 7             # db only, keep 7
 
 > **With `docker-compose.desktop.yml` (named volumes):** `--with-data` archives the host `./data`
 > directory, not the Docker-managed `data` volume. Back up the named volume directly via
-> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data`
+> `docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp panel:/app/data ./data`
 > (use `-f docker-compose.ghcr.yml -f docker-compose.desktop.yml` for GHCR), or archive it with
-> `docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/artex-data.tar.gz -C /from .`
+> `docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/app-data.tar.gz -C /from .`
 > (where `<project>_data` is the Compose project's `data` volume — inspect volume names with
 > `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes` and
 > `docker volume ls`; back up the project's `keys` volume the same way).
@@ -1016,7 +1016,7 @@ scripts/backup.sh --keep 7             # db only, keep 7
 With the `postgres` service running and the target database empty, restore the dump:
 
 ```bash
-gunzip -c backups/artex-db-<timestamp>.sql.gz | docker compose exec -T postgres \
+gunzip -c backups/app-db-<timestamp>.sql.gz | docker compose exec -T postgres \
   sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
@@ -1030,11 +1030,40 @@ next to `jwt.key`). **A database backup without that key cannot restore those se
 `ARTEX_SECRET_KEY` (32 bytes, base64 or hex, e.g. `openssl rand -base64 32`). ARTEX refuses to start
 when the database holds encrypted secrets and no key is available.
 
+`scripts/backup.sh` runs with `umask 077`: dumps and data archives are created `0600` in a `0700`
+`backups/` directory. `install.sh` and `update.sh` also tighten `.env` to `0600`.
+
 Daily cron example (03:20, operator crontab):
 
 ```
 20 3 * * * cd /path/to/ARTEX && scripts/backup.sh --with-data >> backups/backup.log 2>&1
 ```
+
+### Cleanup and uninstall
+
+Deleting a task from the UI now enables all cleanup options by default (assets, traffic, task
+files, findings and LLM records). Task deletion always removes the ephemeral host traces even if
+task files are kept: `data/egress-audit/<id>`, its capture CA and
+`data/browser-profiles/task-<id>`. With task files enabled it also removes the workspace, spill,
+transcripts, noa archives and local task archive packages. Deleting a conversation removes its
+session workspace/uploads, transcript, noa archive, spill, shared-browser profile and retest
+workspace/audit directories. Pre-task upload drafts are deleted after the task is created; drafts
+left by older clients are removed after 7 days at startup.
+
+For a full host purge after an engagement (Docker Compose stack, runner-created task
+containers/networks, project volumes, local images, `data/`, `keys/`, `backups/`, `.env`,
+`config.json`, the local `panel` binary and `/tmp` shim/socket leftovers):
+
+```bash
+scripts/purge.sh --dry-run   # show what would be removed
+scripts/purge.sh --yes       # purge after confirmation prompt is skipped
+```
+
+`--keep-images` keeps locally built images, `--keep-backups` keeps `backups/`, `--no-docker` skips
+Docker, `--helm-release NAME [--namespace NS]` uninstalls a Helm release and deletes its retained
+PVCs and runner-created task objects, and `--systemd [--systemd-dir DIR]` also removes the example
+`app.service` unit and its
+`/opt/app` runtime state. See [docs/OPS.md](docs/OPS.md#6-cleanup-and-uninstall) for details.
 
 ### Updating and upgrading
 
@@ -1050,7 +1079,7 @@ Daily cron example (03:20, operator crontab):
 > upgrades the same way, but the `skills` volume is seeded from the image only when it is first
 > created, so a newer image's updated built-in skills do not reach an existing volume. After
 > upgrading, either refresh it from a local checkout with `docker compose -f docker-compose.yml -f
-> docker-compose.desktop.yml cp ./skills/. artex:/app/skills`, or — for GHCR installs without a
+> docker-compose.desktop.yml cp ./skills/. panel:/app/skills`, or — for GHCR installs without a
 > checkout — stop the stack first (`docker compose -f docker-compose.ghcr.yml -f
 > docker-compose.desktop.yml down`, or `-f docker-compose.yml` for local builds) before removing the
 > volume (`docker volume rm <project>_skills`, checking the project's volume name via `docker compose ... config --volumes` / `docker volume ls`) so the next start re-seeds built-in skills from the new
@@ -1059,7 +1088,7 @@ Daily cron example (03:20, operator crontab):
 **Update banner (opt-in, off by default)**: start ARTEX with `ARTEX_UPDATE_CHECK=1` to ask the
 public GitHub releases API for the latest tag, at most once per 24 hours (cached in memory; a
 failed check is not retried within that window). When the release is newer, the web UI shows a
-dismissible strip linking to Releases. The request sends only `User-Agent: artex-update-check`.
+dismissible strip linking to Releases. The request sends only a realistic browser User-Agent.
 Unset, ARTEX makes no update request and shows no banner.
 
 #### Upgrading from a clone made before 2026-10-23
@@ -1085,17 +1114,17 @@ cd ARTEX
 ```
 
 The script optionally `git pull`s, then offers **① Docker update** (rebuilds the panel, runner and
-sandbox images, then recreates `artex` and `artex-runner`) or **② local build update** (rebuild the
-frontend static assets, then recompile `./artex`; restart the process for it to take effect).
+sandbox images, then recreates `panel` and `runner`) or **② local build update** (rebuild the
+frontend static assets, then recompile `./panel`; restart the process for it to take effect).
 
 #### Option 2: Docker (Compose or GHCR image)
 
 ```bash
 cd ARTEX
 git pull
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
-docker compose up -d artex artex-runner
+docker compose build panel runner
+docker compose --profile build-only build worker egress-proxy
+docker compose up -d panel runner
 docker image prune -f            # optional
 ```
 
@@ -1114,11 +1143,11 @@ docker compose -f docker-compose.ghcr.yml up -d
 
 #### Option 3: prebuilt binaries
 
-Download the new zip, stop the old process, overwrite `artex` and `skills/` (keep `config.json` and
+Download the new zip, stop the old process, overwrite `panel` and `skills/` (keep `config.json` and
 `data/`), then restart:
 
 ```bash
-cp -r <extracted dir>/skills ./ && cp <extracted dir>/artex ./
+cp -r <extracted dir>/skills ./ && cp <extracted dir>/panel ./
 ./start.sh
 ```
 
@@ -1128,7 +1157,7 @@ cp -r <extracted dir>/skills ./ && cp <extracted dir>/artex ./
 git pull
 cd web && npm ci && npm run build:static && cd ..
 cp -r web/out server/webui/dist
-CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
+CGO_ENABLED=0 go build -tags embedui -o panel ./cmd/artex
 # restart ./start.sh
 ```
 
@@ -1308,8 +1337,8 @@ using this project means you have read, understood and agreed to all of the abov
 
 > **Breaking change:** `ARTEX_SANDBOX` defaults to `required`. Agent commands
 > (`Bash`, shell, custom command/script tools) execute inside disposable per-task
-> `artex-worker` containers via `artex-runner` rather than on the panel container.
-> If `artex-runner` is unavailable, ARTEX refuses to start tasks and pauses
+> `worker` containers via `runner` rather than on the panel container.
+> If `runner` is unavailable, ARTEX refuses to start tasks and pauses
 > running tasks with no local fallback. To explicitly opt out for local
 > development, set `ARTEX_SANDBOX=off` (logs a loud startup banner and writes
 > `sandbox=off` into each task's event log).
@@ -1329,14 +1358,14 @@ Manual, from a source checkout:
 # Set ARTEX_RUNNER_TOKEN in .env once: paste after ARTEX_RUNNER_TOKEN= what the
 # next command prints. Compose runs no command it finds in .env.
 openssl rand -hex 32
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose build panel runner
+docker compose --profile build-only build worker egress-proxy
 docker compose up -d
 ```
 
 A `.env` line such as `ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32)` would make those
 very characters the token, the same on every installation. The panel and
-`artex-runner` refuse to start with a token that holds `$(` or `${`.
+`runner` refuse to start with a token that holds `$(` or `${`.
 
 From the published images:
 

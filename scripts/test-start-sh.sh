@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2329 # the predicates are called through wait_for
-# Tests start.sh's supervisor loop against a fake artex in a temp dir.
+# Tests start.sh's supervisor loop against a fake panel in a temp dir.
 # SH picks the shell that runs start.sh (default sh; the Docker image runs it under dash).
 set -euo pipefail
 
@@ -21,9 +21,9 @@ stop_all() {
 trap 'stop_all; rm -rf "$tmp"' EXIT
 
 cp "$start" "$tmp/start.sh"
-# Fake artex: the first $(cat crashes) runs crash; every later run behaves
+# Fake panel: the first $(cat crashes) runs crash; every later run behaves
 # like a server that shuts down cleanly on SIGTERM.
-cat > "$tmp/artex" <<'FAKE'
+cat > "$tmp/panel" <<'FAKE'
 #!/bin/sh
 cd "$(dirname "$0")" || exit 1
 n=$(($(cat runs 2>/dev/null || echo 0) + 1))
@@ -33,7 +33,7 @@ echo "$$" > "pid.$n"
 trap 'echo "run $n got SIGTERM" >> events; exit 0' TERM
 while :; do sleep 0.1; done
 FAKE
-chmod +x "$tmp/artex"
+chmod +x "$tmp/panel"
 
 runs() { cat "$tmp/runs" 2>/dev/null || echo 0; }
 in_4s_backoff() { grep -q 'restarting in 4s' "$tmp/log" 2>/dev/null; }
@@ -59,7 +59,7 @@ launch() {
 }
 
 report() {
-  echo "FAIL: $1; artex runs: $(runs), supervisor alive: $(sup_gone && echo no || echo yes)"
+  echo "FAIL: $1; panel runs: $(runs), supervisor alive: $(sup_gone && echo no || echo yes)"
   sed 's/^/  log: /' "$tmp/log"
   fail=1
 }
@@ -67,7 +67,7 @@ report() {
 fail=0
 
 # 1. A stop signal during the crash backoff stops the supervisor at once and
-#    does not start artex again. Three crashes put it in the 4 s backoff
+#    does not start panel again. Three crashes put it in the 4 s backoff
 #    (it grows to 60 s, against docker stop's 10 s grace period); it must be
 #    gone well before that backoff would end.
 launch 3
@@ -75,25 +75,25 @@ if ! wait_for 10 in_4s_backoff; then
   report "three crashes did not reach the 4 s backoff"
 else
   kill -TERM "$sup"
-  if wait_for 2 sup_gone && [ "$(runs)" -eq 3 ] && grep -q '^\[artex\] stopped$' "$tmp/log"; then
-    echo "PASS: SIGTERM during the backoff stops the supervisor without relaunching artex"
+  if wait_for 2 sup_gone && [ "$(runs)" -eq 3 ] && grep -q '^\[panel\] stopped$' "$tmp/log"; then
+    echo "PASS: SIGTERM during the backoff stops the supervisor without relaunching panel"
   else
     report "SIGTERM during the backoff"
   fi
 fi
 
 # 2. Without a signal, a crash is restarted after the backoff, and a later
-#    SIGTERM is forwarded to the running artex.
+#    SIGTERM is forwarded to the running panel.
 launch 1
 if ! wait_for 5 second_run_up; then
   report "crash was not restarted"
 else
   kill -TERM "$sup"
   if wait_for 5 sup_gone && grep -q 'run 2 got SIGTERM' "$tmp/events" 2>/dev/null \
-    && grep -q '^\[artex\] stopped$' "$tmp/log"; then
-    echo "PASS: a crash is restarted and SIGTERM is forwarded to the running artex"
+    && grep -q '^\[panel\] stopped$' "$tmp/log"; then
+    echo "PASS: a crash is restarted and SIGTERM is forwarded to the running panel"
   else
-    report "SIGTERM while artex runs"
+    report "SIGTERM while panel runs"
   fi
 fi
 

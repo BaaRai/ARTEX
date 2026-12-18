@@ -108,7 +108,7 @@ spec:
             - name: skills
               mountPath: /skills
       containers:
-        - name: artex
+        - name: panel
           image: {{ include "artex.image" (list . .Values.images.artex) | quote }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           # The recording proxy stays on loopback unless recordingProxy.enabled.

@@ -22,8 +22,8 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/netproxy"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
-	xproxy "golang.org/x/net/proxy"
 )
 
 // CaptureMarkerUser is the Proxy-Authorization user a sandbox egress proxy
@@ -44,17 +44,17 @@ import (
 // token is refused, so a header a model controls cannot point the proxy at a
 // port of the panel; a request inside an intercepted tunnel is never read for
 // one, so the route of a connection cannot be changed once it is open.
-const CaptureMarkerUser = "artex-capture"
+const CaptureMarkerUser = "capture"
 
 // pinLegUser is the Proxy-Authorization user the recording proxy sends to its
 // own pinned leg; the password is the ticket of one PinUpstream call.
-const pinLegUser = "artex-pin"
+const pinLegUser = "pin"
 
 // TaskMarkerUser is the Proxy-Authorization user for unpaced panel HTTP
 // clients (WebFetch, custom HTTP tools) attributing traffic to a task in
 // non-sandbox mode. Local Bash uses egress.PaceUser so the recording proxy
 // both paces and attributes the connection.
-const TaskMarkerUser = "artex-task"
+const TaskMarkerUser = "task"
 
 // pinAcceptWait bounds how long PinUpstream waits for the recording proxy to
 // accept the connection it pins.
@@ -686,20 +686,7 @@ func ProxyDialer(raw string) (DialFunc, error) {
 }
 
 func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (net.Conn, error) {
-	if u.Scheme == "socks5" {
-		var auth *xproxy.Auth
-		if u.User != nil {
-			pass, _ := u.User.Password()
-			auth = &xproxy.Auth{User: u.User.Username(), Password: pass}
-		}
-		d, err := xproxy.SOCKS5("tcp", u.Host, auth, xproxy.Direct)
-		if err != nil {
-			return nil, errors.New("global egress proxy: " + err.Error())
-		}
-		return d.(xproxy.ContextDialer).DialContext(ctx, network, addr)
-	}
-	var d net.Dialer
-	return dialHTTPUpstreamProxy(ctx, u, addr, d.DialContext)
+	return netproxy.Dialer(u)(ctx, network, addr)
 }
 
 func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect DialFunc) (net.Conn, error) {

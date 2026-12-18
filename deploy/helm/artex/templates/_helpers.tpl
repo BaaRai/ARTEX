@@ -24,7 +24,7 @@ app.kubernetes.io/component: {{ index . 1 }}
 {{- with $root.Values.images.tag }}
 app.kubernetes.io/version: {{ . | quote }}
 {{- end }}
-app.kubernetes.io/part-of: artex
+app.kubernetes.io/part-of: console
 app.kubernetes.io/managed-by: {{ $root.Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version | replace "+" "_" }}
 {{- end -}}
@@ -39,7 +39,7 @@ helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version | replace 
 {{- if $img.digest -}}
 {{- printf "%s@%s" $img.repository $img.digest -}}
 {{- else -}}
-{{- $msg := printf "%s needs a tag: set images.tag to an ARTEX release with the Kubernetes sandbox backend (after 0.7.1), or a tag or digest for this image" $img.repository -}}
+{{- $msg := printf "%s needs a tag: set images.tag to a release with the Kubernetes sandbox backend (after 0.7.1), or a tag or digest for this image" $img.repository -}}
 {{- printf "%s:%s" $img.repository (required $msg ($img.tag | default $root.Values.images.tag)) -}}
 {{- end -}}
 {{- end -}}

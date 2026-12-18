@@ -31,6 +31,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/stealth"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -796,6 +797,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 30000))
 	defer cancel()
+	runCtx = stealthContext(runCtx)
 	req, err := http.NewRequestWithContext(runCtx, method, rawURL, bodyReader)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
@@ -816,8 +818,8 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		client.CheckRedirect = secretOriginRedirectCheck(secretOrigin, client.CheckRedirect)
 	}
 	// The current egress governor paces every request and redirect hop per host
-	// under the noise profile (off by default: the base transport itself). It is
-	// resolved per request, so a changed profile applies to the next call.
+	// under the noise profile (balanced by default). It is resolved per request,
+	// so a changed profile applies to the next call.
 	var base http.RoundTripper = http.DefaultTransport
 	if toolProxy.own == "" && toolProxy.caFile != "" && !agent.SandboxRequired() {
 		if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
@@ -848,9 +850,9 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		tr = sandboxHTTPTransportVia(tr, policyFn, hop, proxyDial)
 	}
 	if tr != nil {
-		base = tr
+		base = stealth.WrapTransport(tr)
 		if emit := intercept.TaskActivityEmitter(ctx); recorder && emit != nil {
-			observer := &nativeHTTPObserver{base: tr, origin: req.URL}
+			observer := &nativeHTTPObserver{base: base, origin: req.URL}
 			base = observer
 			defer func() {
 				for _, receipt := range observer.receipts {
@@ -858,6 +860,8 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 				}
 			}()
 		}
+	} else {
+		base = stealth.WrapTransport(base)
 	}
 	client.Transport = egress.Current().Transport(key, base)
 	resp, err := client.Do(req)
@@ -1046,7 +1050,6 @@ func sandboxHTTPTransportVia(tr *http.Transport, policy func(context.Context) *s
 		tr = base.Clone()
 		tr.Proxy = nil
 	}
-	tr.DisableKeepAlives = true
 	baseDial := tr.DialContext
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		pol := policy(ctx)
@@ -1079,7 +1082,6 @@ func (s *Server) httpToolTransport(ctx context.Context, key string, proxy httpTo
 			// The proxy hop is direct: the dial resolves and pins its addresses,
 			// so a proxy name that later answers another address is refused.
 			tr.DialContext = intercept.PinnedDialerDirect(key)
-			tr.DisableKeepAlives = true
 		}
 		return tr, recorder
 	}
@@ -1094,8 +1096,6 @@ func (s *Server) httpToolTransport(ctx context.Context, key string, proxy httpTo
 	// An environment proxy would be dialled instead of the target.
 	tr.Proxy = nil
 	tr.DialContext = intercept.PinnedDialer(key, true)
-	// One request per call: no idle connection outlives the call.
-	tr.DisableKeepAlives = true
 	return tr, false
 }
 
@@ -1108,25 +1108,31 @@ type httpToolProxy struct {
 }
 
 // chooseHTTPToolProxy chooses the proxy of an http tool call from its exec
-// and the operator's state: use_recording_proxy routes through the recording
-// proxy and trusts its CA while capture is on, else through the global proxy
-// when one is set. own is the tool's own exec.proxy when the call goes
-// through it, "" when the call is direct or goes through the recording or
-// global proxy, endpoints the gate exempts as configured.
+// and the operator's state. An explicit per-tool proxy takes precedence.
+// Otherwise the call uses the configured Global Proxy path: the recording
+// proxy while capture is on (which exits via the Global Proxy and trusts its
+// CA), or the Global Proxy itself. With no proxy configured it is direct.
+// own is the tool's own exec.proxy when the call goes through it, "" when the
+// call is direct or goes through the recording or global proxy, endpoints the
+// gate exempts as configured.
 func (s *Server) chooseHTTPToolProxy(spec httpExec) httpToolProxy {
-	if spec.UseRecordingProxy {
-		if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
-			return httpToolProxy{url: proxyURLString(tr.ProxyAddr()), caFile: tr.CACertPath()}
-		}
-		if addr := proxyURLString(s.m.GlobalProxy()); addr != "" {
-			return httpToolProxy{url: addr}
-		}
-	}
 	proxy := proxyURLString(spec.Proxy)
-	if _, err := url.Parse(proxy); err != nil {
-		return httpToolProxy{} // direct
+	if strings.TrimSpace(proxy) != "" {
+		if _, err := url.Parse(proxy); err != nil {
+			return httpToolProxy{} // invalid own proxy: direct
+		}
+		return httpToolProxy{url: proxy, own: proxy}
 	}
-	return httpToolProxy{url: proxy, own: proxy}
+	if s == nil || s.m == nil {
+		return httpToolProxy{}
+	}
+	if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
+		return httpToolProxy{url: proxyURLString(tr.ProxyAddr()), caFile: tr.CACertPath()}
+	}
+	if addr := proxyURLString(s.m.GlobalProxy()); addr != "" {
+		return httpToolProxy{url: addr}
+	}
+	return httpToolProxy{}
 }
 
 // httpProxyTransport builds a Transport for the call's proxy, or nil (direct).
@@ -1272,8 +1278,8 @@ func execScriptInSandbox(ctx context.Context, key, code string, rawParams []byte
 	var nonce [8]byte
 	_, _ = rand.Read(nonce[:])
 	tag := hex.EncodeToString(nonce[:])
-	scriptName := ".artex-tool-" + tag + ".py"
-	paramsName := ".artex-tool-" + tag + ".json"
+	scriptName := ".tool-" + tag + ".py"
+	paramsName := ".tool-" + tag + ".json"
 
 	writeFile := func(name string, data []byte) error {
 		f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)

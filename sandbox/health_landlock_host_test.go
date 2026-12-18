@@ -38,8 +38,8 @@ func TestRunnerHealthLandlockHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][2]string{
-		"/workspace":                   {"read+write+execute", "read+write+execute"},
-		"/usr/local/lib/artex-pycache": {"read+write", "read+write+execute"},
+		"/workspace":             {"read+write+execute", "read+write+execute"},
+		"/usr/local/lib/pycache": {"read+write", "read+write+execute"},
 	}
 	for _, p := range paths {
 		if rights, ok := want[p["path"]]; ok {

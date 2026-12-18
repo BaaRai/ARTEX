@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/netproxy"
 )
 
 type fakeGlobalProxyReader struct {
@@ -48,6 +50,7 @@ func TestManagerLoadGlobalProxyErrorFailsClosed(t *testing.T) {
 }
 
 func TestManagerLoadGlobalProxyUnsetClearsToDirect(t *testing.T) {
+	t.Cleanup(func() { netproxy.SetGlobal("") })
 	m := &Manager{globalProxy: "http://old.corp:3128"}
 	if err := m.loadGlobalProxy(fakeGlobalProxyReader{}); err != nil {
 		t.Fatalf("loadGlobalProxy(unset) = %v, want nil", err)
@@ -61,6 +64,7 @@ func TestManagerLoadGlobalProxyUnsetClearsToDirect(t *testing.T) {
 }
 
 func TestManagerLoadGlobalProxyValidTrimsWhitespace(t *testing.T) {
+	t.Cleanup(func() { netproxy.SetGlobal("") })
 	m := &Manager{}
 	raw := "  http://user:s3cr3t@proxy.corp:3128  "
 	want := "http://user:s3cr3t@proxy.corp:3128"
@@ -79,5 +83,32 @@ func TestManagerLoadGlobalProxyNilStoreFailsClosed(t *testing.T) {
 	m := &Manager{}
 	if err := m.loadGlobalProxy(nil); err == nil {
 		t.Fatal("loadGlobalProxy(nil) returned nil, want error")
+	}
+}
+
+func TestManagerLoadGlobalProxyInvalidStoredValueFailsClosed(t *testing.T) {
+	m := &Manager{globalProxy: "http://old.corp:3128"}
+	raw := "ftp://user:s3cr3t@badproxy.corp:21"
+	err := m.loadGlobalProxy(fakeGlobalProxyReader{val: raw, ok: true})
+	if err == nil {
+		t.Fatal("loadGlobalProxy(invalid) returned nil, want error")
+	}
+	if strings.Contains(err.Error(), "s3cr3t") || strings.Contains(err.Error(), "badproxy") {
+		t.Fatalf("error leaked proxy credentials or host: %v", err)
+	}
+	if got := m.GlobalProxy(); got != "http://old.corp:3128" {
+		t.Fatalf("invalid stored value overwrote globalProxy with %q", got)
+	}
+}
+
+func TestManagerLoadGlobalProxyAcceptsSocks5h(t *testing.T) {
+	t.Cleanup(func() { netproxy.SetGlobal("") })
+	m := &Manager{}
+	raw := "socks5h://user:pass@proxy.corp:1080"
+	if err := m.loadGlobalProxy(fakeGlobalProxyReader{val: raw, ok: true}); err != nil {
+		t.Fatalf("loadGlobalProxy(socks5h) = %v", err)
+	}
+	if got := m.GlobalProxy(); got != raw {
+		t.Fatalf("GlobalProxy() = %q, want %q", got, raw)
 	}
 }

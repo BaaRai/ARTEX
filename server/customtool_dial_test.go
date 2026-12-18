@@ -118,8 +118,8 @@ func TestCustomHTTPDirectDialPinned(t *testing.T) {
 // With the gate off (and without a scope) the call keeps http.DefaultTransport:
 // no transport is built. A spec with a proxy keeps its proxy transport, without
 // a dialer. Gate on and direct: a transport with the pinned dialer, no
-// environment proxy, keep-alive off. Gate on, the tool's own proxy is dialled
-// through the pinned dialer too.
+// environment proxy, connection reuse enabled (no bot-like Connection: close).
+// Gate on, the tool's own proxy is dialled through the pinned dialer too.
 func TestCustomHTTPGateOffTransportUnchanged(t *testing.T) {
 	s := &Server{}
 	direct := httpExec{URL: "http://api.example.com/"}
@@ -135,10 +135,10 @@ func TestCustomHTTPGateOffTransportUnchanged(t *testing.T) {
 			t.Fatalf("%s, operator proxy: transport %+v, want the proxy transport without a dialer", name, tr)
 		}
 	}
-	if tr, recorder := s.httpToolTransport(scope(true), "probe", s.chooseHTTPToolProxy(proxied)); tr == nil || recorder || tr.Proxy == nil || tr.DialContext == nil || !tr.DisableKeepAlives {
-		t.Fatalf("gated operator proxy: transport %+v, want the proxy transport with the pinned dialer", tr)
+	if tr, recorder := s.httpToolTransport(scope(true), "probe", s.chooseHTTPToolProxy(proxied)); tr == nil || recorder || tr.Proxy == nil || tr.DialContext == nil || tr.DisableKeepAlives {
+		t.Fatalf("gated operator proxy: transport %+v, want the proxy transport with the pinned dialer and keep-alive enabled", tr)
 	}
-	if tr, recorder := s.httpToolTransport(scope(true), "probe", s.chooseHTTPToolProxy(direct)); tr == nil || recorder || tr.Proxy != nil || tr.DialContext == nil || !tr.DisableKeepAlives {
+	if tr, recorder := s.httpToolTransport(scope(true), "probe", s.chooseHTTPToolProxy(direct)); tr == nil || recorder || tr.Proxy != nil || tr.DialContext == nil || tr.DisableKeepAlives {
 		t.Fatalf("gated direct call: transport %+v", tr)
 	}
 }

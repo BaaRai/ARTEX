@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/stealth"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -37,7 +38,7 @@ const (
 	// is false (the default). The capture proxy strips it unconditionally
 	// before forwarding and bypasses rewrite rules only when the value matches
 	// a live registered nonce.
-	replayNonceHeader = "X-ARTEX-Replay-Nonce"
+	replayNonceHeader = "X-Replay-Nonce"
 )
 
 // replayNonces holds live single-use nonces for in-flight Replay calls that
@@ -236,9 +237,10 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 		}
 	}
 	if _, ok := header["User-Agent"]; !ok {
-		// An empty value keeps net/http from adding its default User-Agent: a
-		// header the operator removed stays removed.
-		header["User-Agent"] = []string{""}
+		// No User-Agent was recorded: send a realistic browser User-Agent
+		// instead of net/http's Go-http-client default. An explicitly empty
+		// value (the operator removed the header) stays empty.
+		header["User-Agent"] = []string{stealth.DefaultUserAgent()}
 	}
 
 	client, closeIdle, err := t.replayClient()
@@ -328,9 +330,19 @@ func (t *Traffic) replayClient() (*http.Client, func(), error) {
 		TLSClientConfig:    &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 		DisableCompression: true,
 	}
+	var rt http.RoundTripper = transport
+	closeIdle := transport.CloseIdleConnections
+	if stealth.Enabled() {
+		cfg := stealth.ConfigFromHTTPTransport(transport, stealth.ConfigFromEnv())
+		cfg.HeaderMode = stealth.HeaderUAOnly
+		cfg.Decompress = false
+		st := stealth.NewTransport(cfg)
+		rt = st
+		closeIdle = st.CloseIdleConnections
+	}
 	client := &http.Client{
-		Transport:     transport,
+		Transport:     rt,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return client, transport.CloseIdleConnections, nil
+	return client, closeIdle, nil
 }

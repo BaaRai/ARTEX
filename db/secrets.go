@@ -24,14 +24,16 @@ import (
 // Secrets at rest: AES-256-GCM, a random nonce per value, AAD "<table>.<column>"
 // ("settings.<key>" for the secret settings).
 // TEXT stores "enc:v1:<base64(nonce||ciphertext)>"; JSONB stores
-// {"__artex_enc":"enc:v1:..."} over the canonical JSON. Empty values stay empty.
+// {"__enc":"enc:v1:..."} over the canonical JSON (legacy "__artex_enc" is
+// still accepted on read). Empty values stay empty.
 // A value that fails to decrypt is an error, never returned as-is.
 
 const (
-	secretPrefix  = "enc:v1:"
-	sealedJSONKey = "__artex_enc"
-	secretKeyEnv  = "ARTEX_SECRET_KEY"
-	secretKeyFile = "secret.key"
+	secretPrefix        = "enc:v1:"
+	sealedJSONKey       = "__enc"
+	legacySealedJSONKey = "__artex_enc"
+	secretKeyEnv        = "ARTEX_SECRET_KEY"
+	secretKeyFile       = "secret.key"
 )
 
 type secretColumn struct {
@@ -71,7 +73,7 @@ func (c secretColumn) idCol() string {
 // valueExpr is the SQL text that holds the ciphertext, if any.
 func (c secretColumn) valueExpr() string {
 	if c.json {
-		return c.col + "->>'" + sealedJSONKey + "'"
+		return "COALESCE(" + c.col + "->>'" + sealedJSONKey + "', " + c.col + "->>'" + legacySealedJSONKey + "')"
 	}
 	return c.col
 }
@@ -192,14 +194,20 @@ func (b *secretBox) decrypt(aad, v string) (string, error) {
 	return string(plain), nil
 }
 
-// sealedJSON returns the ciphertext of a {"__artex_enc":"enc:v1:..."} envelope.
+// sealedJSON returns the ciphertext of a {"__enc":"enc:v1:..."} envelope,
+// accepting the legacy "__artex_enc" key on read.
 func sealedJSON(raw string) (string, bool) {
-	if !strings.Contains(raw, `"`+sealedJSONKey+`"`) {
+	key := ""
+	if strings.Contains(raw, `"`+sealedJSONKey+`"`) {
+		key = sealedJSONKey
+	} else if strings.Contains(raw, `"`+legacySealedJSONKey+`"`) {
+		key = legacySealedJSONKey
+	} else {
 		return "", false
 	}
 	var m map[string]json.RawMessage
 	var s string
-	if json.Unmarshal([]byte(raw), &m) != nil || len(m) != 1 || json.Unmarshal(m[sealedJSONKey], &s) != nil || !isEncrypted(s) {
+	if json.Unmarshal([]byte(raw), &m) != nil || len(m) != 1 || json.Unmarshal(m[key], &s) != nil || !isEncrypted(s) {
 		return "", false
 	}
 	return s, true
@@ -228,6 +236,9 @@ func (b *secretBox) seal(c secretColumn, v string) (string, error) {
 	m, isObject := parsed.(map[string]any)
 	if _, reserved := m[sealedJSONKey]; reserved {
 		return "", fmt.Errorf("%s: key %q is reserved", c.aad(), sealedJSONKey)
+	}
+	if _, reserved := m[legacySealedJSONKey]; reserved {
+		return "", fmt.Errorf("%s: key %q is reserved", c.aad(), legacySealedJSONKey)
 	}
 	if parsed == nil || (isObject && len(m) == 0) {
 		return v, nil // {} or null: nothing to hide

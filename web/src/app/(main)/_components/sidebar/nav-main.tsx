@@ -88,7 +88,7 @@ function hasSubItems(item: NavMainItem): item is NavMainParentItem {
 }
 
 // Sidebar categories the user folded, by group id, kept across reloads.
-const CLOSED_GROUPS_KEY = "artex-sidebar-closed-groups";
+const CLOSED_GROUPS_KEY = "console-sidebar-closed-groups";
 
 function useClosedGroups() {
   const [closed, setClosed] = React.useState<ReadonlySet<number>>(() => new Set());

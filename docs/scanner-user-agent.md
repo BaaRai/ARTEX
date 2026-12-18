@@ -8,6 +8,8 @@ Add `task_user_agents` to the active ARTEX `config.json`, keeping the rest of yo
 
 Omit `reference` or use an empty string for the base label. A public reference may contain 1–64 ASCII letters, digits, dots, underscores, or hyphens. ARTEX validates this setting at startup and rejects an invalid file. Restart after editing. Remove the task's entry to disable its label.
 
+The base User-Agent is a neutral realistic browser User-Agent (`Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36`) rather than an ARTEX-branded string. Add an optional `user_agent` string to a task entry to use another printable User-Agent (at most 512 characters); it is still combined with the `(engagement=...)` reference when one is set.
+
 At startup, ARTEX logs a warning and ignores entries with no live task in the database. They stay off for that process even if a task later receives the ID or is restored. Restart with the task present in the database to apply its entry.
 
 If your configuration has the pre-release key `assessment_identification`, move its entries to `task_user_agents` as shown below. Each entry needs an `origins` list. Remove the old key before restarting.
@@ -17,7 +19,8 @@ If your configuration has the pre-release key `assessment_identification`, move 
   "task_user_agents": {
     "123": {
       "origins": ["https://shop.example.test"],
-      "reference": "FS-17"
+      "reference": "FS-17",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
     },
     "456": {
       "origins": ["http://status.example.test:8080"]
@@ -26,7 +29,7 @@ If your configuration has the pre-release key `assessment_identification`, move 
 }
 ```
 
-On their listed origins, task `123` uses `ARTEX-Assessment/1.0 (engagement=FS-17)` and task `456` uses `ARTEX-Assessment/1.0`. Use a reference that both teams can share and that is safe for the receiving service, intermediaries, and their logs. Keep credentials, personal data, and confidential ticket numbers in the private engagement record. See the configuration file search order in the [operations guide](OPS.md#2-configuration-precedence).
+On their listed origins, task `123` uses its configured browser User-Agent followed by ` (engagement=FS-17)`, and task `456` uses the default neutral browser User-Agent. Use a reference that both teams can share and that is safe for the receiving service, intermediaries, and their logs. Keep credentials, personal data, and confidential ticket numbers in the private engagement record. See the configuration file search order in the [operations guide](OPS.md#2-configuration-precedence).
 
 ## Phase 1 coverage
 
@@ -60,7 +63,7 @@ The User-Agent is self-declared metadata. Verify the engagement independently an
 
 ## Offline WAF log exercise
 
-Use the rows below as a tabletop exercise. They represent fictional WAF records, with reserved TEST-NET addresses. No requests are sent. `assessment` abbreviates `ARTEX-Assessment/1.0 (engagement=FS-17)`, and `—` means the log has no User-Agent value for that event. [RFC 5737](https://www.rfc-editor.org/rfc/rfc5737.html)
+Use the rows below as a tabletop exercise. They represent fictional WAF records, with reserved TEST-NET addresses. No requests are sent. `assessment` abbreviates `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36 (engagement=FS-17)`, and `—` means the log has no User-Agent value for that event. [RFC 5737](https://www.rfc-editor.org/rfc/rfc5737.html)
 
 The approved record for `FS-17` covers `shop.example.test` from `10:00` inclusive to `10:30` exclusive UTC on the same exercise day. The synthetic run record independently links defender-issued request IDs `W01`, `W02`, and `W03` to that window, host, and reference. Those three events are the exercise's known positives.
 

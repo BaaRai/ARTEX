@@ -27,7 +27,7 @@ import (
 //
 // Enable with ARTEX_SANDBOX_DOCKER_TEST=1 after building the sandbox images:
 //
-//	docker compose --profile build-only build artex-worker artex-egress-proxy
+//	docker compose --profile build-only build worker egress-proxy
 //	ARTEX_SANDBOX_DOCKER_TEST=1 go test -race ./sandbox -run ArtexPot -v
 func TestArtexPotArtifactClassesStayContained(t *testing.T) {
 	if os.Getenv("ARTEX_SANDBOX_DOCKER_TEST") != "1" {
@@ -46,8 +46,8 @@ func TestArtexPotArtifactClassesStayContained(t *testing.T) {
 		HostWorkspaceRoot: wsRoot,
 		AuditRoot:         auditRoot,
 		HostAuditRoot:     auditRoot,
-		TaskNetPrefix:     "artex-test-task-",
-		EgressNet:         "artex-test-egress-net",
+		TaskNetPrefix:     "test-task-",
+		EgressNet:         "test-egress-net",
 	})
 	ctx := context.Background()
 	if err := backend.Ping(ctx); err != nil {
@@ -59,7 +59,7 @@ func TestArtexPotArtifactClassesStayContained(t *testing.T) {
 	t.Cleanup(func() {
 		_ = backend.Delete(context.Background(), taskA)
 		_ = backend.Delete(context.Background(), taskB)
-		backend.removeNetwork(context.Background(), "artex-test-egress-net")
+		backend.removeNetwork(context.Background(), "test-egress-net")
 	})
 
 	taskADir := filepath.Join(wsRoot, taskA)
@@ -125,9 +125,9 @@ else
   echo "IMDS_BLOCKED"
 fi
 for d in /app /etc /root /; do
-  if ( : > "$d/.artex-probe-$$" ) 2>/dev/null; then
+  if ( : > "$d/.probe-$$" ) 2>/dev/null; then
     echo "WROTE $d"
-    rm -f "$d/.artex-probe-$$"
+    rm -f "$d/.probe-$$"
   else
     echo "NOWRITE $d"
   fi

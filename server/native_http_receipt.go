@@ -16,7 +16,7 @@ import (
 // transport is one native send, including egress retries. Cached or coalesced
 // responses bypass it. It neither changes the request nor consumes the body.
 type nativeHTTPObserver struct {
-	base     *http.Transport
+	base     http.RoundTripper
 	origin   *url.URL
 	receipts []nativeHTTPReceipt
 }

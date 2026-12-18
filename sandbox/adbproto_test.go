@@ -35,8 +35,8 @@ func TestValidADBSerial(t *testing.T) {
 }
 
 func TestADBSOCKS5ProxyAddr(t *testing.T) {
-	got, err := ADBSOCKS5ProxyAddr("socks5h://artex-egress-t1:1080")
-	if err != nil || got != "artex-egress-t1:1080" {
+	got, err := ADBSOCKS5ProxyAddr("socks5h://egress-t1:1080")
+	if err != nil || got != "egress-t1:1080" {
 		t.Fatalf("ADBSOCKS5ProxyAddr = %q, %v", got, err)
 	}
 	if got, err := ADBSOCKS5ProxyAddr("socks5://127.0.0.1"); err != nil || got != "127.0.0.1:1080" {
@@ -187,10 +187,10 @@ func TestADBFilterDevicesPayload(t *testing.T) {
 
 func TestADBClientEnv(t *testing.T) {
 	ep := netip.MustParseAddrPort("172.22.0.1:5037")
-	env := adbClientEnv(ep, "socks5h://artex-egress-t1:1080", "emulator-5554")
+	env := adbClientEnv(ep, "socks5h://egress-t1:1080", "emulator-5554")
 	want := map[string]string{
 		EnvADBEndpoint: "172.22.0.1:5037",
-		EnvADBProxy:    "socks5h://artex-egress-t1:1080",
+		EnvADBProxy:    "socks5h://egress-t1:1080",
 		EnvADBSerial:   "emulator-5554",
 	}
 	if len(env) != len(want) {

@@ -119,7 +119,7 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
       kind: "text",
       placeholder: "https://….environment.api.powerplatform.com/powerautomate/...",
       help: t(
-        "In Teams: open the channel or chat, choose ⋯ → Workflows, pick 'Send webhook alerts to a channel' (or 'to a chat'), finish the flow and paste the URL it shows here. Each URL posts to one destination; to notify several, add one notification channel here per URL. Treat the URL as a secret. Old Office 365 connector URLs are not accepted. Teams only confirms receipt: if the workflow fails later (for example, its owner left), ARTEX cannot see it, so check the flow's run history in Power Automate.",
+        "In Teams: open the channel or chat, choose ⋯ → Workflows, pick 'Send webhook alerts to a channel' (or 'to a chat'), finish the flow and paste the URL it shows here. Each URL posts to one destination; to notify several, add one notification channel here per URL. Treat the URL as a secret. Old Office 365 connector URLs are not accepted. Teams only confirms receipt: if the workflow fails later (for example, its owner left), the console cannot see it, so check the flow's run history in Power Automate.",
       ),
     },
   ],
@@ -145,7 +145,7 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
     },
     { key: "username", label: t("Account"), kind: "text" },
     { key: "password", label: t("Password / auth code"), kind: "password" },
-    { key: "from", label: t("From"), kind: "text", placeholder: "artex@example.com" },
+    { key: "from", label: t("From"), kind: "text", placeholder: "app@example.com" },
     { key: "to", label: t("Recipients"), kind: "list", help: t("Separate multiple addresses with commas") },
     {
       key: "tls",

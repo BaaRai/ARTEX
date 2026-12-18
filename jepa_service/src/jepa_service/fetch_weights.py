@@ -33,7 +33,7 @@ CHUNK = 1 << 16
 FILE_MODE = 0o640  # the service reads the checkpoint through its group
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 TMP_SUFFIX = re.compile(r"fetch-[0-9a-f]{16}\.tmp")
-USER_AGENT = "artex-jepa-fetch"
+USER_AGENT = "jepa-fetch"
 
 
 class FetchError(Exception):
@@ -191,9 +191,9 @@ def main(argv=None):
     try:
         result = fetch(args.url, args.sha256, args.out, force=args.force)
     except FetchError as err:
-        print(f"artex-jepa fetch: {err}", file=sys.stderr)
+        print(f"jepa fetch: {err}", file=sys.stderr)
         return 1
-    print("artex-jepa fetch: " + {
+    print("jepa fetch: " + {
         "installed": f"installed {args.out}",
         "present": f"{args.out} already has this digest, nothing downloaded",
         "kept": f"{args.out} holds another checkpoint and was kept, pass --force to replace it",

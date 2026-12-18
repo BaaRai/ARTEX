@@ -29,6 +29,7 @@ import (
 	"unicode"
 
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/stealth"
 	"golang.org/x/net/idna"
 )
 
@@ -45,7 +46,7 @@ type Profile struct {
 	MaxRetries int           // retries after a 429/503 (bodiless GET/HEAD/OPTIONS only)
 	BaseDelay  time.Duration // backoff without Retry-After, doubled per retry
 	MaxDelay   time.Duration // cap of one backoff; a longer Retry-After is not retried
-	UserAgent  string        // ARTEX_TARGET_USER_AGENT, set on requests that have none; "" = unchanged
+	UserAgent  string        // ARTEX_TARGET_USER_AGENT or a realistic browser UA; set on requests that have none
 }
 
 // MaxJitter caps the jitter of one send.
@@ -58,29 +59,43 @@ var Profiles = map[string]Profile{
 	"aggressive": {Name: "aggressive", RPS: 20, Burst: 40, MaxPerHost: 4, MaxGlobal: 32, Jitter: 0.1, CacheTTL: 10 * time.Second, MaxRetries: 2, BaseDelay: 500 * time.Millisecond, MaxDelay: 10 * time.Second},
 }
 
+// targetUserAgent returns ARTEX_TARGET_USER_AGENT when set, else the realistic
+// default browser User-Agent from the stealth package.
+func targetUserAgent() string {
+	ua := strings.TrimSpace(os.Getenv("ARTEX_TARGET_USER_AGENT"))
+	if strings.ContainsFunc(ua, unicode.IsControl) {
+		slog.Warn("[egress] ARTEX_TARGET_USER_AGENT contains a control character, ignored")
+		ua = ""
+	}
+	if ua == "" {
+		ua = stealth.DefaultUserAgent()
+	}
+	return ua
+}
+
 // ProfileByName returns the profile name names (off, quiet, balanced or
-// aggressive, any case); ok is false for any other name, "" included. A profile
-// other than off carries ARTEX_TARGET_USER_AGENT; off stays a strict passthrough.
+// aggressive, any case); ok is false for any other name, "" included. Every
+// profile carries ARTEX_TARGET_USER_AGENT (default: realistic browser UA); off
+// still returns the base transport unchanged.
 func ProfileByName(name string) (p Profile, ok bool) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	if name == "off" {
-		return Profile{Name: "off"}, true
+		return Profile{Name: "off", UserAgent: targetUserAgent()}, true
 	}
 	if p, ok = Profiles[name]; !ok {
-		return Profile{Name: "off"}, false
+		return Profile{Name: "off", UserAgent: targetUserAgent()}, false
 	}
-	if ua := strings.TrimSpace(os.Getenv("ARTEX_TARGET_USER_AGENT")); strings.ContainsFunc(ua, unicode.IsControl) {
-		slog.Warn("[egress] ARTEX_TARGET_USER_AGENT contains a control character, ignored")
-	} else {
-		p.UserAgent = ua
-	}
+	p.UserAgent = targetUserAgent()
 	return p, true
 }
 
-// ProfileFromEnv returns the profile ARTEX_NOISE_PROFILE names; unset, "off" or
-// unknown is off.
+// ProfileFromEnv returns the profile ARTEX_NOISE_PROFILE names. Unset defaults
+// to balanced (low-and-slow out of the box); "off" or an unknown name is off.
 func ProfileFromEnv() Profile {
 	name := strings.TrimSpace(os.Getenv("ARTEX_NOISE_PROFILE"))
+	if name == "" {
+		name = "balanced"
+	}
 	p, ok := ProfileByName(name)
 	if !ok && name != "" {
 		slog.Warn("[egress] unknown noise profile, using off", "ARTEX_NOISE_PROFILE", name)

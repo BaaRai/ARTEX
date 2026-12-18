@@ -6,9 +6,9 @@ import (
 	"strings"
 )
 
-// The allowlist ARTEX applies to agent commands inside an artex-worker
+// The allowlist ARTEX applies to agent commands inside an worker
 // container, as data: which paths a command may read, write and execute, and
-// nothing else. artex-exec-wrap applies it with Restrict, and artex-runner
+// nothing else. exec-wrap applies it with Restrict, and runner
 // selects the mode; keeping the decision itself separate lets a reviewer read
 // the whole of it - every path, every right - line by line.
 
@@ -69,7 +69,7 @@ func WorkerPolicy() Policy {
 		// Docker worker mounts them noexec. On Kubernetes the emptyDirs carry no
 		// noexec flag, so a file dropped there could be executed; it still cannot
 		// reach any path outside this policy.
-		{Path: "/usr/local/lib/artex-pycache", Access: Read | Write},
+		{Path: "/usr/local/lib/pycache", Access: Read | Write},
 		// Read-only system state.
 		{Path: "/etc", Access: Read},
 		{Path: "/proc", Access: Read},

@@ -133,7 +133,7 @@ func TestSandboxOffLogsLoudBanner(t *testing.T) {
 	out := captureLog(t, func() {
 		LogSandboxOffBanner()
 	})
-	for _, want := range []string{"SANDBOX IS OFF", "ARTEX_SANDBOX=off", "DEGRADED MODE"} {
+	for _, want := range []string{"SANDBOX IS OFF", "DEGRADED MODE"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("LogSandboxOffBanner missing %q:\n%s", want, out)
 		}

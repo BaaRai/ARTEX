@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # egress-guard entrypoint.
 #   EGRESS_MODE           monitor (default: log only) | enforce (log + reject) | off (DNS only)
-#   ARTEX_SUBNET          the ARTEX docker network (must match docker-compose.yml)
-#   ARTEX_GATEWAY         bridge gateway IP; dnsmasq listens here
-#   ARTEX_SUBNET6         optional IPv6 subnet; when set, enforce also drops its egress
+#   EGRESS_SUBNET          the ARTEX docker network (must match docker-compose.yml)
+#   EGRESS_GATEWAY         bridge gateway IP; dnsmasq listens here
+#   EGRESS_SUBNET6         optional IPv6 subnet; when set, enforce also drops its egress
 #   EGRESS_FILTER_GATEWAY 1 = in enforce, also drop non-DNS traffic from the subnet to the
 #                         host/gateway (closes the host-proxy bypass). Off by default because
 #                         it edits the host INPUT chain. See README "Known gaps".
@@ -17,9 +17,9 @@
 # guard comes up cleanly. In monitor/off mode a setup failure is non-fatal by design (log only).
 set -Eeuo pipefail   # -E so the ERR trap fires for failures inside functions (apply_rules)
 
-SUBNET="${ARTEX_SUBNET:?ARTEX_SUBNET required}"
-GW="${ARTEX_GATEWAY:?ARTEX_GATEWAY required}"
-SUBNET6="${ARTEX_SUBNET6:-}"
+SUBNET="${EGRESS_SUBNET:-${ARTEX_SUBNET:?EGRESS_SUBNET required}}"
+GW="${EGRESS_GATEWAY:-${ARTEX_GATEWAY:?EGRESS_GATEWAY required}}"
+SUBNET6="${EGRESS_SUBNET6:-${ARTEX_SUBNET6:-}}"
 FILTER_GW="${EGRESS_FILTER_GATEWAY:-0}"
 TIMEOUT="${IPSET_TIMEOUT:-21600}"
 LISTS=/etc/egress-guard
@@ -32,8 +32,8 @@ IP6T=ip6tables
 command -v ip6tables-nft >/dev/null 2>&1 && IP6T=ip6tables-nft
 [ -n "${IP6TABLES_BIN:-}" ] && IP6T="$IP6TABLES_BIN"
 
-BOOT_CMT="artex-egress-bootstrap-deny"
-V6_CMT="artex-egress-v6-deny"
+BOOT_CMT="egress-guard-bootstrap-deny"
+V6_CMT="egress-guard-v6-deny"
 
 log() { echo "[egress-guard] $*"; }
 
@@ -74,7 +74,7 @@ bootstrap_deny() {
     $IP6T -I DOCKER-USER 1 -s "$SUBNET6" -m comment --comment "$BOOT_CMT" -j DROP 2>/dev/null \
       || log "WARN: ip6tables unavailable; IPv6 egress NOT filtered"
   elif command -v "$IP6T" >/dev/null 2>&1; then
-    log "WARN: ARTEX_SUBNET6 unset; IPv6 egress is NOT filtered (keep the ARTEX network IPv4-only)"
+    log "WARN: EGRESS_SUBNET6 unset; IPv6 egress is NOT filtered (keep the ARTEX network IPv4-only)"
   fi
 }
 
@@ -95,23 +95,23 @@ cleanup_rules() {
   # is correct, and on startup before setup, where re-adding happens in bootstrap_deny.
   remove_bootstrap_deny
   # filter table: detach and delete our chain
-  while $IPT -C DOCKER-USER -s "$SUBNET" ! -d "$SUBNET" -j ARTEX-EGRESS 2>/dev/null; do
-    $IPT -D DOCKER-USER -s "$SUBNET" ! -d "$SUBNET" -j ARTEX-EGRESS
+  while $IPT -C DOCKER-USER -s "$SUBNET" ! -d "$SUBNET" -j EGRESS-GUARD 2>/dev/null; do
+    $IPT -D DOCKER-USER -s "$SUBNET" ! -d "$SUBNET" -j EGRESS-GUARD
   done
-  $IPT -F ARTEX-EGRESS 2>/dev/null || true
-  $IPT -X ARTEX-EGRESS 2>/dev/null || true
+  $IPT -F EGRESS-GUARD 2>/dev/null || true
+  $IPT -X EGRESS-GUARD 2>/dev/null || true
   # optional host INPUT filter for the gateway
-  while $IPT -C INPUT -s "$SUBNET" -d "$GW" -j ARTEX-EGRESS-HOST 2>/dev/null; do
-    $IPT -D INPUT -s "$SUBNET" -d "$GW" -j ARTEX-EGRESS-HOST
+  while $IPT -C INPUT -s "$SUBNET" -d "$GW" -j EGRESS-GUARD-HOST 2>/dev/null; do
+    $IPT -D INPUT -s "$SUBNET" -d "$GW" -j EGRESS-GUARD-HOST
   done
-  $IPT -F ARTEX-EGRESS-HOST 2>/dev/null || true
-  $IPT -X ARTEX-EGRESS-HOST 2>/dev/null || true
+  $IPT -F EGRESS-GUARD-HOST 2>/dev/null || true
+  $IPT -X EGRESS-GUARD-HOST 2>/dev/null || true
   # nat table: DNS redirect
-  while $IPT -t nat -C PREROUTING -s "$SUBNET" -j ARTEX-DNS 2>/dev/null; do
-    $IPT -t nat -D PREROUTING -s "$SUBNET" -j ARTEX-DNS
+  while $IPT -t nat -C PREROUTING -s "$SUBNET" -j EGRESS-DNS 2>/dev/null; do
+    $IPT -t nat -D PREROUTING -s "$SUBNET" -j EGRESS-DNS
   done
-  $IPT -t nat -F ARTEX-DNS 2>/dev/null || true
-  $IPT -t nat -X ARTEX-DNS 2>/dev/null || true
+  $IPT -t nat -F EGRESS-DNS 2>/dev/null || true
+  $IPT -t nat -X EGRESS-DNS 2>/dev/null || true
   # persistent IPv6 deny rule installed in apply_rules
   if [ -n "$SUBNET6" ] && command -v "$IP6T" >/dev/null 2>&1; then
     while $IP6T -C DOCKER-USER -s "$SUBNET6" -m comment --comment "$V6_CMT" -j DROP 2>/dev/null; do
@@ -121,47 +121,47 @@ cleanup_rules() {
 }
 
 apply_rules() {
-  ipset create artex_allow hash:ip timeout "$TIMEOUT" -exist
-  ipset flush artex_allow   # drop IPs allowed in a previous run: a host removed from the
+  ipset create egress_allow hash:ip timeout "$TIMEOUT" -exist
+  ipset flush egress_allow   # drop IPs allowed in a previous run: a host removed from the
                             # lists must not stay reachable until the ipset timeout expires.
-  ipset create artex_scope hash:net -exist
-  ipset flush artex_scope
+  ipset create egress_scope hash:net -exist
+  ipset flush egress_scope
   local n=0
-  while read -r cidr; do ipset add artex_scope "$cidr" -exist && n=$((n+1)); done < <(read_list "$LISTS/scope-cidrs.txt")
+  while read -r cidr; do ipset add egress_scope "$cidr" -exist && n=$((n+1)); done < <(read_list "$LISTS/scope-cidrs.txt")
   log "scope CIDRs loaded: $n"
 
   [ "$MODE" = off ] && { log "mode off: no firewall rules"; return; }
 
   # Redirect every DNS query leaving the ARTEX network to dnsmasq, so tools with
   # hard-coded resolvers (dnsx, bbot, dig @8.8.8.8) still populate the allowlist.
-  $IPT -t nat -N ARTEX-DNS
-  $IPT -t nat -A ARTEX-DNS -d "$GW" -j RETURN
-  $IPT -t nat -A ARTEX-DNS -p udp --dport 53 -j DNAT --to-destination "$GW:53"
-  $IPT -t nat -A ARTEX-DNS -p tcp --dport 53 -j DNAT --to-destination "$GW:53"
-  $IPT -t nat -I PREROUTING 1 -s "$SUBNET" -j ARTEX-DNS
+  $IPT -t nat -N EGRESS-DNS
+  $IPT -t nat -A EGRESS-DNS -d "$GW" -j RETURN
+  $IPT -t nat -A EGRESS-DNS -p udp --dport 53 -j DNAT --to-destination "$GW:53"
+  $IPT -t nat -A EGRESS-DNS -p tcp --dport 53 -j DNAT --to-destination "$GW:53"
+  $IPT -t nat -I PREROUTING 1 -s "$SUBNET" -j EGRESS-DNS
 
-  $IPT -N ARTEX-EGRESS
-  $IPT -A ARTEX-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-  $IPT -A ARTEX-EGRESS -m set --match-set artex_allow dst -j RETURN
-  $IPT -A ARTEX-EGRESS -m set --match-set artex_scope dst -j RETURN
-  $IPT -A ARTEX-EGRESS -m limit --limit 30/min --limit-burst 60 -j LOG --log-prefix "ARTEX-EGRESS-$MODE " --log-level 4
+  $IPT -N EGRESS-GUARD
+  $IPT -A EGRESS-GUARD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+  $IPT -A EGRESS-GUARD -m set --match-set egress_allow dst -j RETURN
+  $IPT -A EGRESS-GUARD -m set --match-set egress_scope dst -j RETURN
+  $IPT -A EGRESS-GUARD -m limit --limit 30/min --limit-burst 60 -j LOG --log-prefix "EGRESS-GUARD-$MODE " --log-level 4
   if [ "$MODE" = enforce ]; then
-    $IPT -A ARTEX-EGRESS -p tcp -j REJECT --reject-with tcp-reset
-    $IPT -A ARTEX-EGRESS -j REJECT --reject-with icmp-port-unreachable
+    $IPT -A EGRESS-GUARD -p tcp -j REJECT --reject-with tcp-reset
+    $IPT -A EGRESS-GUARD -j REJECT --reject-with icmp-port-unreachable
   else
-    $IPT -A ARTEX-EGRESS -j RETURN
+    $IPT -A EGRESS-GUARD -j RETURN
   fi
-  $IPT -I DOCKER-USER 1 -s "$SUBNET" ! -d "$SUBNET" -j ARTEX-EGRESS
+  $IPT -I DOCKER-USER 1 -s "$SUBNET" ! -d "$SUBNET" -j EGRESS-GUARD
 
   # Optional: close the host-proxy bypass. Traffic from the container to the host/gateway goes
   # through the host INPUT chain, not DOCKER-USER (FORWARD), so a proxy bound on the gateway is
   # otherwise reachable. Off by default because it edits the host INPUT chain.
   if [ "$MODE" = enforce ] && [ "$FILTER_GW" = 1 ]; then
-    $IPT -N ARTEX-EGRESS-HOST 2>/dev/null || $IPT -F ARTEX-EGRESS-HOST
-    $IPT -A ARTEX-EGRESS-HOST -p udp --dport 53 -j RETURN
-    $IPT -A ARTEX-EGRESS-HOST -p tcp --dport 53 -j RETURN
-    $IPT -A ARTEX-EGRESS-HOST -j REJECT --reject-with icmp-port-unreachable
-    $IPT -I INPUT 1 -s "$SUBNET" -d "$GW" -j ARTEX-EGRESS-HOST
+    $IPT -N EGRESS-GUARD-HOST 2>/dev/null || $IPT -F EGRESS-GUARD-HOST
+    $IPT -A EGRESS-GUARD-HOST -p udp --dport 53 -j RETURN
+    $IPT -A EGRESS-GUARD-HOST -p tcp --dport 53 -j RETURN
+    $IPT -A EGRESS-GUARD-HOST -j REJECT --reject-with icmp-port-unreachable
+    $IPT -I INPUT 1 -s "$SUBNET" -d "$GW" -j EGRESS-GUARD-HOST
     log "gateway filter on: only DNS to $GW allowed from the subnet"
   fi
 
@@ -190,7 +190,7 @@ write_dnsmasq_conf() {
     fi
   } > "$CONF"
   local n=0
-  while read -r d; do echo "ipset=/$d/artex_allow" >> "$CONF"; n=$((n+1)); done < <(read_list "$LISTS/base-domains.txt"; read_list "$LISTS/scope-domains.txt")
+  while read -r d; do echo "ipset=/$d/egress_allow" >> "$CONF"; n=$((n+1)); done < <(read_list "$LISTS/base-domains.txt"; read_list "$LISTS/scope-domains.txt")
   log "allowed domain suffixes: $n"
 }
 

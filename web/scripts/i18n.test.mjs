@@ -43,7 +43,7 @@ function load({ saved = null, languages = ["en-US"], language = "en-US", blocked
     context.window = {
       localStorage: {
         getItem(key) {
-          assert.equal(key, "artex.locale");
+          assert.equal(key, "console.locale");
           if (blocked) throw new Error("Storage blocked");
           return saved;
         },
@@ -190,7 +190,7 @@ test("existing English and Turkish preferences and formatting are preserved", ()
 test("switching to Spanish persists the locale and reloads once", () => {
   const state = load();
   state.api.setLocale("es");
-  assert.deepEqual(state.writes, [["artex.locale", "es"]]);
+  assert.deepEqual(state.writes, [["console.locale", "es"]]);
   assert.equal(state.reloads(), 1);
 });
 
@@ -199,7 +199,7 @@ test("switching persists the existing storage key and reloads once", () => {
   state.api.setLocale("en");
   assert.equal(state.reloads(), 0);
   state.api.setLocale("zh-CN");
-  assert.deepEqual(state.writes, [["artex.locale", "zh-CN"]]);
+  assert.deepEqual(state.writes, [["console.locale", "zh-CN"]]);
   assert.equal(state.reloads(), 1);
   const blocked = load({ blocked: true });
   assert.doesNotThrow(() => blocked.api.setLocale("zh-CN"));
@@ -209,20 +209,20 @@ test("switching persists the existing storage key and reloads once", () => {
 test("switching to Traditional Chinese persists the locale and reloads once", () => {
   const state = load();
   state.api.setLocale("zh-TW");
-  assert.deepEqual(state.writes, [["artex.locale", "zh-TW"]]);
+  assert.deepEqual(state.writes, [["console.locale", "zh-TW"]]);
   assert.equal(state.reloads(), 1);
 });
 
 test("switching to Brazilian Portuguese persists the locale and reloads once", () => {
   const state = load();
   state.api.setLocale("pt-BR");
-  assert.deepEqual(state.writes, [["artex.locale", "pt-BR"]]);
+  assert.deepEqual(state.writes, [["console.locale", "pt-BR"]]);
   assert.equal(state.reloads(), 1);
 });
 
 test("switching to French persists the locale and reloads once", () => {
   const state = load();
   state.api.setLocale("fr");
-  assert.deepEqual(state.writes, [["artex.locale", "fr"]]);
+  assert.deepEqual(state.writes, [["console.locale", "fr"]]);
   assert.equal(state.reloads(), 1);
 });

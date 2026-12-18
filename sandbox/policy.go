@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/internal/managementnet"
+	"github.com/Autumn-27/artex/netproxy"
 	"golang.org/x/net/idna"
 )
 
@@ -83,8 +84,11 @@ func NewEgressLogger(taskID, logPath string, stdout io.Writer) *EgressLogger {
 	}
 	l := &EgressLogger{taskID: taskID, stdout: stdout}
 	if strings.TrimSpace(logPath) != "" {
-		_ = os.MkdirAll(filepath.Dir(logPath), 0o755)
-		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		dir := filepath.Dir(logPath)
+		_ = os.MkdirAll(dir, 0o700)
+		_ = os.Chmod(dir, 0o700)
+		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			_ = f.Chmod(0o600)
 			l.file = f
 		}
 	}
@@ -157,6 +161,10 @@ type EgressPolicy struct {
 	// filter exposes for ADBEndpoints. Empty refuses all ADB protocol streams
 	// on those endpoints.
 	ADBSerial string
+	// Upstream, when non-nil, is the Global Proxy every target connection is
+	// tunnelled through. The target hostname is sent to the upstream proxy (so
+	// DNS resolves there when possible); policy checks still run before dialing.
+	Upstream *url.URL
 
 	domainSet    map[string]struct{}
 	domainSetLen int
@@ -570,6 +578,9 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	if p.Dialer != nil {
 		current.Dialer = p.Dialer
 	}
+	if p.Upstream != nil {
+		current.Upstream = p.Upstream
+	}
 	if p.Logger != nil {
 		current.Logger = p.Logger
 	}
@@ -688,6 +699,11 @@ func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, 
 	}
 	if fn, ok := ctx.Value(resolverCtxKey{}).(func(ctx context.Context, host string) ([]netip.Addr, error)); ok && fn != nil {
 		return fn(ctx, host)
+	}
+	// With a Global Proxy configured, resolve target names through DoH over the
+	// proxy instead of querying the local resolver directly (no DNS leak).
+	if netproxy.HasGlobal() {
+		return netproxy.LookupHostViaProxy(ctx, host)
 	}
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
@@ -864,7 +880,13 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int, addr netip.Addr, protocol string) (net.Conn, error) {
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
 	dialFn := p.Dialer
-	if dialFn == nil {
+	if p.Upstream != nil {
+		// Hand the hostname to the upstream proxy so it resolves the target
+		// (proxy-side DNS); the policy check above already approved the name.
+		h := strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(host), "]"), "[")
+		target = net.JoinHostPort(h, strconv.Itoa(port))
+		dialFn = netproxy.Dialer(p.Upstream)
+	} else if dialFn == nil {
 		d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 		dialFn = d.DialContext
 	}

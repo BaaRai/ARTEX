@@ -17,10 +17,10 @@ if [ -f "$LOG" ]; then
 fi
 
 echo "=== 1) Connections flagged by the firewall (since: $SINCE) ==="
-if journalctl -k --since "$SINCE" -q --no-pager -g 'ARTEX-EGRESS-' >/dev/null 2>&1; then
-  journalctl -k --since "$SINCE" -q --no-pager -g 'ARTEX-EGRESS-' \
-    | grep -oE 'ARTEX-EGRESS-[a-z]+ .*DST=[0-9.]+.*PROTO=[A-Z]+( .*DPT=[0-9]+)?' \
-    | sed -E 's/^ARTEX-EGRESS-([a-z]+) .*DST=([0-9.]+).*PROTO=([A-Z]+)( .*DPT=([0-9]+))?.*/\1 \2 \3 \5/' \
+if journalctl -k --since "$SINCE" -q --no-pager -g 'EGRESS-GUARD-' >/dev/null 2>&1; then
+  journalctl -k --since "$SINCE" -q --no-pager -g 'EGRESS-GUARD-' \
+    | grep -oE 'EGRESS-GUARD-[a-z]+ .*DST=[0-9.]+.*PROTO=[A-Z]+( .*DPT=[0-9]+)?' \
+    | sed -E 's/^EGRESS-GUARD-([a-z]+) .*DST=([0-9.]+).*PROTO=([A-Z]+)( .*DPT=([0-9]+))?.*/\1 \2 \3 \5/' \
     | sort | uniq -c | sort -rn \
     | while read -r cnt mode ip proto port; do printf '%6s  %-8s %-16s %-5s %-6s %s\n' "$cnt" "$mode" "$ip" "$proto" "${port:--}" "${ip2name[$ip]:-(no DNS: direct IP)}"; done
 else

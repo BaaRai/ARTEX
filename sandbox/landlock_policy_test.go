@@ -60,16 +60,16 @@ func TestWrappedExecArgv(t *testing.T) {
 		mode string
 		want []string
 	}{
-		{"", []string{"artex-exec-wrap", "60000", "--", "bash", "-c", "id"}},
-		{LandlockEnforce, []string{"artex-exec-wrap", "--landlock=enforce", "60000", "--", "bash", "-c", "id"}},
-		{LandlockRequired, []string{"artex-exec-wrap", "--landlock=required", "60000", "--", "bash", "-c", "id"}},
-		{LandlockOff, []string{"artex-exec-wrap", "--landlock=off", "60000", "--", "bash", "-c", "id"}},
+		{"", []string{"exec-wrap", "60000", "--", "bash", "-c", "id"}},
+		{LandlockEnforce, []string{"exec-wrap", "--landlock=enforce", "60000", "--", "bash", "-c", "id"}},
+		{LandlockRequired, []string{"exec-wrap", "--landlock=required", "60000", "--", "bash", "-c", "id"}},
+		{LandlockOff, []string{"exec-wrap", "--landlock=off", "60000", "--", "bash", "-c", "id"}},
 	} {
 		got := wrappedExecArgv(req, tc.mode)
-		if len(got) == 0 || got[0] != "/usr/local/bin/artex-exec-wrap" {
+		if len(got) == 0 || got[0] != "/usr/local/bin/exec-wrap" {
 			t.Fatalf("mode %q: argv[0] = %q", tc.mode, got[0])
 		}
-		got[0] = "artex-exec-wrap"
+		got[0] = "exec-wrap"
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("mode %q: argv = %q, want %q", tc.mode, got, tc.want)
 		}
@@ -106,7 +106,7 @@ func TestApplyLandlockHint(t *testing.T) {
 		{name: "timeout", res: ExecResponse{ExitCode: 124, TimedOut: true, Stderr: "permission denied"}, mode: LandlockEnforce},
 		{name: "truncated stream", res: ExecResponse{ExitCode: 1, Truncated: true, Stderr: "permission denied"}, mode: LandlockEnforce},
 		{name: "unrelated failure", res: ExecResponse{ExitCode: 2, Stderr: "syntax error"}, mode: LandlockEnforce},
-		{name: "grant refused", res: ExecResponse{ExitCode: 126, Stderr: "artex-exec-wrap: refusing to run the command: invalid filesystem grant or policy failure: landlock: open /srv/example: permission denied"}, mode: LandlockEnforce},
+		{name: "grant refused", res: ExecResponse{ExitCode: 126, Stderr: "exec-wrap: refusing to run the command: invalid filesystem grant or policy failure: landlock: open /srv/example: permission denied"}, mode: LandlockEnforce},
 		{name: "stderr at the output cap", res: ExecResponse{ExitCode: 1, Stderr: strings.Repeat("x", MaxOutputBytes-len("permission denied")) + "permission denied"}, mode: LandlockEnforce},
 	}
 	for _, tc := range cases {
@@ -134,13 +134,13 @@ func TestApplyLandlockHint(t *testing.T) {
 	}
 	// A required-mode refusal is a startup failure, not a filesystem denial: the
 	// cause can itself be "operation not permitted", and the command never ran.
-	refused := ApplyLandlockHint(ExecResponse{ExitCode: 126, Stderr: "artex-exec-wrap: " + landlock.RefusedNotice + ": cannot enforce the filesystem policy (operation not permitted). Set ARTEX_LANDLOCK=enforce to run unconfined where the kernel cannot enforce it, or off to disable the policy."}, LandlockRequired)
+	refused := ApplyLandlockHint(ExecResponse{ExitCode: 126, Stderr: "exec-wrap: " + landlock.RefusedNotice + ": cannot enforce the filesystem policy (operation not permitted). Set ARTEX_LANDLOCK=enforce to run unconfined where the kernel cannot enforce it, or off to disable the policy."}, LandlockRequired)
 	if strings.Contains(refused.Stderr, "[sandbox]") {
 		t.Errorf("a required-mode refusal must not get a filesystem hint: %q", refused.Stderr)
 	}
 	// A command that ran unconfined because the host cannot enforce the policy
 	// must not get a policy hint at all.
-	degraded := ApplyLandlockHint(ExecResponse{ExitCode: 1, Stderr: "artex-exec-wrap: WARNING: " + landlock.DegradedNotice + " (landlock: not supported by this kernel); the command runs without filesystem confinement.\nls: cannot open '/boot': Permission denied"}, LandlockEnforce)
+	degraded := ApplyLandlockHint(ExecResponse{ExitCode: 1, Stderr: "exec-wrap: WARNING: " + landlock.DegradedNotice + " (landlock: not supported by this kernel); the command runs without filesystem confinement.\nls: cannot open '/boot': Permission denied"}, LandlockEnforce)
 	if strings.Contains(degraded.Stderr, "[sandbox]") {
 		t.Errorf("degraded execution must not get a policy hint: %q", degraded.Stderr)
 	}

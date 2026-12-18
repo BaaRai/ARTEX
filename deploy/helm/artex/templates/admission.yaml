@@ -17,20 +17,20 @@ IPv4-mapped prefixes: mapped addresses leave the pod as IPv4, where the
 {{- $proxy := include "artex.image" (list . .Values.images.egressProxy) }}
 {{- $ranges := include "artex.sandboxRanges" . | fromJson }}
 {{- $never := without $ranges.never "::ffff:0.0.0.0/96" }}
-{{- $podName := "^artex-[wp]-[0-9a-f]{32}-[0-9a-f]{6}$" }}
+{{- $podName := "^(worker|egress)-[0-9a-f]{32}-[0-9a-f]{6}$" }}
 {{- /* deny("") of waitNetworkReady (sandbox/kube.go): the proxy's probe of
      the API server. */}}
-{{- $proxyDeny := `[ -n "$KUBERNETES_SERVICE_HOST" ] || { echo artex-probe:noenv; exit; }
+{{- $proxyDeny := `[ -n "$KUBERNETES_SERVICE_HOST" ] || { echo probe:noenv; exit; }
 for t in "$KUBERNETES_SERVICE_HOST/$KUBERNETES_SERVICE_PORT" ; do e=$(timeout 2 bash -c "exec 3<>/dev/tcp/$t" 2>&1); case $?:$e in
-124:*|1:*"Connection refused"*|1:*"No route to host"*|1:*"Network is unreachable"*) ;; 0:*) echo artex-probe:open; exit;; *) echo artex-probe:error; exit;;
-esac; done; echo artex-probe:blocked` }}
+124:*|1:*"Connection refused"*|1:*"No route to host"*|1:*"Network is unreachable"*) ;; 0:*) echo probe:open; exit;; *) echo probe:error; exit;;
+esac; done; echo probe:blocked` }}
 {{- /* The worker's memory emptyDirs (mount path, size) and its environment in
      order (name, RE2 pattern of the value), as workerPodObj and workerBaseEnv
      (sandbox/kube.go) set them, and the egress proxy's environment names
      (proxyPodObj). Only the proxy address varies: the task proxy Service's
      ClusterIP. TestKubeChartPolicy (sandbox/kube_chart_test.go) compares them,
      and the proxy probes, with what the backend sends. */}}
-{{- $pycache := "/usr/local/lib/artex-pycache" }}
+{{- $pycache := "/usr/local/lib/pycache" }}
 {{- $workerVolumes := dict
       "tmp" (dict "mountPath" "/tmp" "sizeLimit" "512Mi")
       "home" (dict "mountPath" "/home/exec" "sizeLimit" "128Mi")
@@ -45,11 +45,11 @@ esac; done; echo artex-probe:blocked` }}
       (list "PATH" "^/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin$") (list "HOME" "^/home/exec$")
       (list "LANG" "^C[.]UTF-8$") (list "TERM" "^xterm$") (list "PYTHONPYCACHEPREFIX" (printf "^%s$" $pycache))
       (list "PYTHONDONTWRITEBYTECODE" "^1$") (list "PYTHONNOUSERSITE" "^1$")
-      (list "HTTP_PROXY" $http) (list "HTTPS_PROXY" $http) (list "ALL_PROXY" $socks) (list "NO_PROXY" $noProxy)
+      (list "HTTP_PROXY" $http) (list "HTTPS_PROXY" $http) (list "ALL_PROXY" $socks) (list "NO_PROXY" $noProxy) (list "NODE_USE_ENV_PROXY" "^1$")
       (list "http_proxy" $http) (list "https_proxy" $http) (list "all_proxy" $socks) (list "no_proxy" $noProxy) }}
-{{- $proxyEnv := list "ARTEX_TASK_ID" "ARTEX_SCOPE_DOMAINS" "ARTEX_SCOPE_CIDRS" "ARTEX_PROXY_PORT" "ARTEX_SOCKS_PORT" "ARTEX_EGRESS_LOG_PATH" "ARTEX_NEVER_CIDRS" "ARTEX_DENY_RULES" }}
+{{- $proxyEnv := list "ARTEX_TASK_ID" "ARTEX_SCOPE_DOMAINS" "ARTEX_SCOPE_CIDRS" "ARTEX_PROXY_PORT" "ARTEX_SOCKS_PORT" "ARTEX_EGRESS_LOG_PATH" "ARTEX_NEVER_CIDRS" "ARTEX_DENY_RULES" "ARTEX_GLOBAL_PROXY" }}
 {{- $defaultToleration := "has(t.key) && t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] && has(t.effect) && t.effect == 'NoExecute'" }}
-{{- $taskLabels := "{'artex.managed_by': 'artex-runner', 'artex.task_hash': %s.substring(8, 40), 'artex.component': %s.startsWith('artex-w-') ? 'worker' : 'egress-proxy'}" }}
+{{- $taskLabels := "{'managed_by': 'runner', 'task_hash': %s.substring(7, 39), 'component': %s.startsWith('worker-') ? 'worker' : 'egress-proxy'}" }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -69,7 +69,7 @@ spec:
       expression: {{ printf "request.userInfo.username == '%s'" $user | quote }}
   variables:
     - name: isWorker
-      expression: "object.metadata.name.startsWith('artex-w-')"
+      expression: "object.metadata.name.startsWith('worker-')"
     - name: c
       expression: "object.spec.containers[0]"
     - name: workerVolumes
@@ -84,28 +84,28 @@ spec:
     # filesystem policy mode it was created with, so the runner can replace a
     # worker created under a different one.
     - name: workerAnnotations
-      expression: '["artex.task", "artex.landlock", "kubernetes.io/limit-ranger"]'
+      expression: '["task", "landlock", "kubernetes.io/limit-ranger"]'
     - name: proxyAnnotations
-      expression: '["artex.task", "artex.scope_hash", "kubernetes.io/limit-ranger"]'
+      expression: '["task", "scope_hash", "kubernetes.io/limit-ranger"]'
     # ARTEX_NEVER_CIDRS as the backend writes it (netip.Prefix.String).
     - name: never
       expression: "variables.neverCIDRs.map(x, x.startsWith('::ffff:') ? x : string(cidr(x).masked())).join(',')"
   validations:
     - expression: {{ printf "object.metadata.name.matches('%s')" $podName | quote }}
-      message: task pods are named artex-<w|p>-<task hash>-<generation>
+      message: task pods are named worker- or egress-<task hash>-<generation>
     - expression: {{ printf "has(object.metadata.labels) && object.metadata.labels == %s" (printf $taskLabels "object.metadata.name" "object.metadata.name") | quote }}
-      message: task pod labels are exactly artex.managed_by, artex.task_hash and artex.component of this pod
+      message: task pod labels are exactly managed_by, task_hash and component of this pod
     # kubernetes.io/limit-ranger is added by the LimitRanger admission plugin.
-    - expression: "has(object.metadata.annotations) && 'artex.task' in object.metadata.annotations && object.metadata.annotations.all(k, k in (variables.isWorker ? variables.workerAnnotations : variables.proxyAnnotations)) && (!('artex.landlock' in object.metadata.annotations) || object.metadata.annotations['artex.landlock'] in ['enforce', 'required', 'off'])"
-      message: task pod annotations are artex.task on both pods, artex.landlock (enforce, required or off) on the worker, artex.scope_hash on the proxy, plus kubernetes.io/limit-ranger
+    - expression: "has(object.metadata.annotations) && 'task' in object.metadata.annotations && object.metadata.annotations.all(k, k in (variables.isWorker ? variables.workerAnnotations : variables.proxyAnnotations)) && (!('landlock' in object.metadata.annotations) || object.metadata.annotations['landlock'] in ['enforce', 'required', 'off'])"
+      message: task pod annotations are task on both pods, landlock (enforce, required or off) on the worker, scope_hash on the proxy, plus kubernetes.io/limit-ranger
     - expression: {{ printf "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == '%s-task' && has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken && has(object.spec.enableServiceLinks) && !object.spec.enableServiceLinks" $full | quote }}
       message: task pods run as the task service account without its token and without service links
     - expression: "!(has(object.spec.hostNetwork) && object.spec.hostNetwork) && !(has(object.spec.hostPID) && object.spec.hostPID) && !(has(object.spec.hostIPC) && object.spec.hostIPC) && !(has(object.spec.shareProcessNamespace) && object.spec.shareProcessNamespace) && !(has(object.spec.hostUsers) && object.spec.hostUsers)"
       message: no host namespaces, host users or shared process namespace
     - expression: "size(object.spec.containers) == 1 && !has(object.spec.initContainers) && !has(object.spec.ephemeralContainers)"
       message: task pods have exactly one container and no init or ephemeral containers
-    - expression: {{ printf "variables.isWorker ? (variables.c.name == 'worker' && variables.c.image == '%s' && has(variables.c.command) && variables.c.command == ['/usr/local/bin/artex-exec-wrap', '--init']) : (variables.c.name == 'egress-proxy' && variables.c.image == '%s' && !has(variables.c.command))" $worker $proxy | quote }}
-      message: a worker pod runs artex-exec-wrap --init from the worker image, a proxy pod the egress proxy image
+    - expression: {{ printf "variables.isWorker ? (variables.c.name == 'worker' && variables.c.image == '%s' && has(variables.c.command) && variables.c.command == ['/usr/local/bin/exec-wrap', '--init']) : (variables.c.name == 'egress-proxy' && variables.c.image == '%s' && !has(variables.c.command))" $worker $proxy | quote }}
+      message: a worker pod runs exec-wrap --init from the worker image, a proxy pod the egress proxy image
     - expression: "!has(variables.c.args)"
       message: task containers have no args
     - expression: "has(object.spec.securityContext) && has(object.spec.securityContext.runAsNonRoot) && object.spec.securityContext.runAsNonRoot && has(object.spec.securityContext.runAsUser) && object.spec.securityContext.runAsUser == 10001 && has(object.spec.securityContext.runAsGroup) && object.spec.securityContext.runAsGroup == 10001 && has(object.spec.securityContext.seccompProfile) && object.spec.securityContext.seccompProfile.type == 'RuntimeDefault' && !has(object.spec.securityContext.fsGroup) && !has(object.spec.securityContext.supplementalGroups) && !has(object.spec.securityContext.sysctls) && !has(object.spec.securityContext.seLinuxOptions) && !has(object.spec.securityContext.windowsOptions) && (!has(object.spec.securityContext.appArmorProfile) || object.spec.securityContext.appArmorProfile.type == 'RuntimeDefault')"
@@ -122,8 +122,8 @@ spec:
     # nothing can switch off its checks or preload code. The task ID must be
     # the pod's; the scope (the task's allowlist) is per task, so only its
     # characters are checked.
-    - expression: "variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.proxyEnv &&variables.c.env.all(e, has(e.value) || e.name in ['ARTEX_SCOPE_DOMAINS', 'ARTEX_SCOPE_CIDRS']) && variables.c.env[0].value == object.metadata.annotations['artex.task'] && (!has(variables.c.env[1].value) || variables.c.env[1].value.matches(r'^[\\p{L}\\p{N}_.*,-]*$')) && (!has(variables.c.env[2].value) || variables.c.env[2].value.matches('^[0-9a-f.:/,]*$')) && variables.c.env[3].value == '3128' && variables.c.env[4].value == '1080' && variables.c.env[5].value == '/audit/egress.jsonl')"
-      message: the egress proxy has exactly the environment the runner sets (task ID, scope, ports 3128/1080, /audit/egress.jsonl, ARTEX_NEVER_CIDRS, ARTEX_DENY_RULES)
+    - expression: "variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.proxyEnv &&variables.c.env.all(e, has(e.value) || e.name in ['ARTEX_SCOPE_DOMAINS', 'ARTEX_SCOPE_CIDRS', 'ARTEX_GLOBAL_PROXY']) && variables.c.env[0].value == object.metadata.annotations['task'] && (!has(variables.c.env[1].value) || variables.c.env[1].value.matches(r'^[\\p{L}\\p{N}_.*,-]*$')) && (!has(variables.c.env[2].value) || variables.c.env[2].value.matches('^[0-9a-f.:/,]*$')) && variables.c.env[3].value == '3128' && variables.c.env[4].value == '1080' && variables.c.env[5].value == '/audit/egress.jsonl')"
+      message: the egress proxy has exactly the environment the runner sets (task ID, scope, ports 3128/1080, /audit/egress.jsonl, ARTEX_NEVER_CIDRS, ARTEX_DENY_RULES, ARTEX_GLOBAL_PROXY)
     - expression: "variables.isWorker || variables.c.env.exists(e, e.name == 'ARTEX_NEVER_CIDRS' && has(e.value) && e.value == variables.never)"
       message: the egress proxy's ARTEX_NEVER_CIDRS is the list the chart computes from the same values (the kubernetes Service IP must lie in networkPolicy.apiServerCIDRs or sandbox.clusterCIDRs)
     # The kubelet runs probes and hooks from the node: a host there would bypass
@@ -162,8 +162,8 @@ spec:
     # so with these sizes the volumes and mounts are exactly the backend's.
     - expression: {{ printf "has(object.spec.volumes) && size(object.spec.volumes) == (variables.isWorker ? 1 + size(variables.workerVolumes) : 1) && object.spec.volumes.all(v, v.name == 'data' ? (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == '%s') : (variables.isWorker && v.name in variables.workerVolumes && has(v.emptyDir) && has(v.emptyDir.medium) && v.emptyDir.medium == 'Memory' && has(dyn(v.emptyDir).sizeLimit) && quantity(dyn(v.emptyDir).sizeLimit).compareTo(quantity(variables.workerVolumes[v.name].sizeLimit)) == 0))" (include "artex.sandboxClaim" .) | quote }}
       message: volumes are the sandbox claim (data) and, for workers, exactly the memory emptyDirs tmp (512Mi), home (128Mi), pycache-workspace, pycache-tmp and pycache-home (64Mi each)
-    - expression: "has(variables.c.volumeMounts) && size(variables.c.volumeMounts) == size(object.spec.volumes) && variables.c.volumeMounts.all(m, !has(m.subPathExpr) && !(has(m.readOnly) && m.readOnly) && (!has(m.mountPropagation) || m.mountPropagation == 'None') && (m.name == 'data' ? (has(m.subPath) && !m.subPath.contains('..') && m.subPath == (variables.isWorker ? 'tasks/' : 'egress-audit/') + object.metadata.annotations['artex.task'] && (variables.isWorker ? (m.mountPath == '/workspace' && m.subPath.matches('^tasks/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$')) : (m.mountPath == '/audit' && m.subPath.matches('^egress-audit/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$')))) : (variables.isWorker && m.name in variables.workerVolumes && !has(m.subPath) && m.mountPath == variables.workerVolumes[m.name].mountPath)))"
-      message: each volume is mounted once, read-write; the sandbox claim only at /workspace from tasks/<task> (worker) or /audit from egress-audit/<task> (proxy); tmp at /tmp, home at /home/exec, pycache-workspace, pycache-tmp and pycache-home at /usr/local/lib/artex-pycache/workspace, tmp and home/exec
+    - expression: "has(variables.c.volumeMounts) && size(variables.c.volumeMounts) == size(object.spec.volumes) && variables.c.volumeMounts.all(m, !has(m.subPathExpr) && !(has(m.readOnly) && m.readOnly) && (!has(m.mountPropagation) || m.mountPropagation == 'None') && (m.name == 'data' ? (has(m.subPath) && !m.subPath.contains('..') && m.subPath == (variables.isWorker ? 'tasks/' : 'egress-audit/') + object.metadata.annotations['task'] && (variables.isWorker ? (m.mountPath == '/workspace' && m.subPath.matches('^tasks/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$')) : (m.mountPath == '/audit' && m.subPath.matches('^egress-audit/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$')))) : (variables.isWorker && m.name in variables.workerVolumes && !has(m.subPath) && m.mountPath == variables.workerVolumes[m.name].mountPath)))"
+      message: each volume is mounted once, read-write; the sandbox claim only at /workspace from tasks/<task> (worker) or /audit from egress-audit/<task> (proxy); tmp at /tmp, home at /home/exec, pycache-workspace, pycache-tmp and pycache-home at /usr/local/lib/pycache/workspace, tmp and home/exec
 ---
 # Every object the runner touches, exec included, is one of its task objects.
 apiVersion: admissionregistration.k8s.io/v1
@@ -201,16 +201,16 @@ spec:
     # Commands run in the worker; in a proxy pod only the two probes of
     # waitNetworkReady (sandbox/kube.go), so the runner never gets a shell in
     # the proxy's network position. Never stdin or a TTY.
-    - expression: "!has(request.subResource) || request.subResource != 'exec' || (!(has(variables.exec.stdin) && variables.exec.stdin) && !(has(variables.exec.tty) && variables.exec.tty) && has(variables.exec.container) && (request.name.startsWith('artex-w-') ? variables.exec.container == 'worker' : (variables.exec.container == 'egress-proxy' && has(variables.exec.command) && variables.exec.command in variables.proxyProbes)))"
+    - expression: "!has(request.subResource) || request.subResource != 'exec' || (!(has(variables.exec.stdin) && variables.exec.stdin) && !(has(variables.exec.tty) && variables.exec.tty) && has(variables.exec.container) && (request.name.startsWith('worker-') ? variables.exec.container == 'worker' : (variables.exec.container == 'egress-proxy' && has(variables.exec.command) && variables.exec.command in variables.proxyProbes)))"
       message: exec runs in the worker container of a worker pod, or one of the runner's two network probes in a proxy pod, without stdin or a TTY
-    - expression: {{ printf "request.resource.resource == 'pods' ? request.name.matches('%s') : request.name.matches(request.resource.resource == 'services' ? '^artex-p-[0-9a-f]{32}$' : '^artex-[wp]-[0-9a-f]{32}$')" $podName | quote }}
+    - expression: {{ printf "request.resource.resource == 'pods' ? request.name.matches('%s') : request.name.matches(request.resource.resource == 'services' ? '^egress-[0-9a-f]{32}$' : '^(worker|egress)-[0-9a-f]{32}$')" $podName | quote }}
       message: the runner may only touch its own task pods, proxy services and task policies
     # DELETE and UPDATE: the object carries the runner's labels for the task in
     # its name, as owned() in sandbox/kube.go checks.
-    - expression: "!(request.operation in ['DELETE', 'UPDATE']) || (has(oldObject.metadata.labels) && 'artex.managed_by' in oldObject.metadata.labels && oldObject.metadata.labels['artex.managed_by'] == 'artex-runner' && 'artex.task_hash' in oldObject.metadata.labels && oldObject.metadata.labels['artex.task_hash'] == request.name.substring(8, 40))"
+    - expression: "!(request.operation in ['DELETE', 'UPDATE']) || (has(oldObject.metadata.labels) && 'managed_by' in oldObject.metadata.labels && oldObject.metadata.labels['managed_by'] == 'runner' && 'task_hash' in oldObject.metadata.labels && oldObject.metadata.labels['task_hash'] == request.name.substring(7, 39))"
       message: the runner deletes or replaces only objects labelled as its own for that task
-    - expression: {{ printf "!(request.operation in ['CREATE', 'UPDATE']) || request.resource.resource == 'pods' || (has(object.metadata.labels) && object.metadata.labels == %s && has(object.metadata.annotations) && object.metadata.annotations.all(k, k == 'artex.task') && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))" (printf $taskLabels "request.name" "request.name") | quote }}
-      message: proxy services and task policies carry exactly the labels of their task, the artex.task annotation, and no owner references or finalizers
+    - expression: {{ printf "!(request.operation in ['CREATE', 'UPDATE']) || request.resource.resource == 'pods' || (has(object.metadata.labels) && object.metadata.labels == %s && has(object.metadata.annotations) && object.metadata.annotations.all(k, k == 'task') && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))" (printf $taskLabels "request.name" "request.name") | quote }}
+      message: proxy services and task policies carry exactly the labels of their task, the task annotation, and no owner references or finalizers
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -258,11 +258,11 @@ spec:
       expression: {{ printf "request.userInfo.username == '%s'" $user | quote }}
   variables:
     - name: isWorker
-      expression: "object.metadata.name.startsWith('artex-w-')"
+      expression: "object.metadata.name.startsWith('worker-')"
     - name: workerSel
-      expression: "{'artex.managed_by': 'artex-runner', 'artex.task_hash': object.metadata.name.substring(8, 40), 'artex.component': 'worker'}"
+      expression: "{'managed_by': 'runner', 'task_hash': object.metadata.name.substring(7, 39), 'component': 'worker'}"
     - name: proxySel
-      expression: "{'artex.managed_by': 'artex-runner', 'artex.task_hash': object.metadata.name.substring(8, 40), 'artex.component': 'egress-proxy'}"
+      expression: "{'managed_by': 'runner', 'task_hash': object.metadata.name.substring(7, 39), 'component': 'egress-proxy'}"
     - name: proxyPorts
       expression: "[3128, 1080]"
     - name: dns

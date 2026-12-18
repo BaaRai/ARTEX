@@ -17,7 +17,7 @@ import (
 // the default bridge, and a macvlan LAN whose gateway is a router, not the host.
 const dockerNets = `[
  {"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16","Gateway":"172.18.0.1"},{"Subnet":"fd5e:1c2a:9b40::/64"}]}},
- {"Name":"artex-task-n1","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.25.0.0/16","Gateway":"172.25.0.1"}]}},
+ {"Name":"task-n1","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.25.0.0/16","Gateway":"172.25.0.1"}]}},
  {"Name":"bridge","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.17.0.0/16","Gateway":"172.17.0.1"}]}},
  {"Name":"lan","Driver":"macvlan","IPAM":{"Config":[{"Subnet":"192.168.1.0/24","Gateway":"192.168.1.1"}]}}]`
 
@@ -43,20 +43,20 @@ func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
 				w.WriteHeader(http.StatusInternalServerError)
 			}
 			_, _ = w.Write([]byte(f.nets))
-		case "GET /networks/artex-task-n1":
+		case "GET /networks/task-n1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true,
 				"Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "n1"}})
 		case "GET /networks/egress-net":
 			_, _ = w.Write([]byte(`{}`))
-		case "DELETE /containers/artex-egress-n1":
+		case "DELETE /containers/egress-n1":
 			f.removes++
 		case "POST /containers/create":
-			if r.URL.Query().Get("name") == "artex-egress-n1" {
+			if r.URL.Query().Get("name") == "egress-n1" {
 				var spec struct{ Env []string }
 				_ = json.NewDecoder(r.Body).Decode(&spec)
 				f.env, f.creates = spec.Env, f.creates+1
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": strings.TrimPrefix(r.URL.Query().Get("name"), "artex-")})
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": strings.TrimPrefix(r.URL.Query().Get("name"), "egress-")})
 		case "POST /containers/worker-n1/exec":
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
 		case "POST /exec/exec-1/start":

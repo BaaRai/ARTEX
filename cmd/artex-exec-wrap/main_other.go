@@ -8,6 +8,6 @@ import (
 )
 
 func main() {
-	fmt.Fprintln(os.Stderr, "artex-exec-wrap requires Unix")
+	fmt.Fprintln(os.Stderr, "exec-wrap requires Unix")
 	os.Exit(1)
 }

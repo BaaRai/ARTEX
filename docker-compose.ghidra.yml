@@ -4,7 +4,7 @@
 # Without this overlay the main compose file is unchanged and the ghidra_* tools
 # report that the service is not configured.
 services:
-  artex:
+  panel:
     environment:
       # Empty in .env falls back to the bundled sidecar. Point it at an external
       # sidecar to keep this one unused (the container still starts, harmlessly).

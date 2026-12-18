@@ -86,7 +86,7 @@ func (s *Server) bridgeTaskFor(ctx context.Context, req chatbridge.Request, arg 
 func (s *Server) bridgeTasks(ctx context.Context, req chatbridge.Request) string {
 	list := s.m.List()
 	if len(list) == 0 {
-		return "There are no tasks yet. Create one in ARTEX."
+		return "There are no tasks yet. Create one in the console."
 	}
 	metrics, err := s.m.PG().TaskListMetricsAll()
 	if err != nil {
@@ -261,7 +261,7 @@ func (s *Server) bridgeRelayAnswer(req chatbridge.Request, taskID, answer string
 		fmt.Fprintf(&b, "The main agent of task #%s finished without a text answer.", taskID)
 	case !s.bridgeShareText(s.ctx, req.Kind):
 		// Excerpts are off: say that there is an answer, not what it says.
-		fmt.Fprintf(&b, "The main agent of task #%s answered. Read it in ARTEX.", taskID)
+		fmt.Fprintf(&b, "The main agent of task #%s answered. Read it in the console.", taskID)
 	default:
 		fmt.Fprintf(&b, "Task #%s, main agent:\n\n%s", taskID, chatbridge.SafeText(answer, s.bridgeTaskSecrets(taskID), chatBridgeAnswerRunes))
 	}
@@ -283,11 +283,11 @@ func bridgeTurnEndReason(err error) string {
 	case errors.Is(err, agent.AbortChatPausedWithTask):
 		return "the task was paused"
 	case errors.Is(err, agent.AbortChatStoppedByUser):
-		return "the turn was stopped in ARTEX"
+		return "the turn was stopped in the console"
 	case errors.Is(err, context.Canceled):
 		return "the turn was cancelled"
 	default:
-		return "it hit an error, see the task in ARTEX"
+		return "it hit an error, see the task in the console"
 	}
 }
 

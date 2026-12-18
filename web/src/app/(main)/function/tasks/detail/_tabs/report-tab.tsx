@@ -221,7 +221,7 @@ export function ReportTab({ taskId }: { taskId: string }) {
     <Card className="@container min-w-0 gap-0 py-0 [--reader-height:clamp(20rem,calc(100dvh-var(--task-header-h,10rem)-10rem),70dvh)]">
       <CardHeader className="flex flex-wrap items-center justify-between gap-3 border-b py-3">
         <CardTitle className="flex items-center gap-2 text-sm">
-          <FileTextIcon className="size-4 shrink-0" /> {t("Penetration test report (Markdown)")}
+          <FileTextIcon className="size-4 shrink-0" /> {t("Security test report (Markdown)")}
         </CardTitle>
         <div className="flex flex-wrap items-center gap-1">
           {available && (

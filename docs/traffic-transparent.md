@@ -17,7 +17,7 @@ ARTEX ships an opt-in **Linux-only IPv4 transparent TCP inbound listener** in `t
 
 ## Firewall Rules & Cleanup (Operator-Managed)
 
-Choose **either** `iptables` **or** `nftables`. Always exclude the UID running ARTEX (example: `artex`) from local `OUTPUT` redirect rules so ARTEX's own outbound dials do not loop back into the transparent listener.
+Choose **either** `iptables` **or** `nftables`. Always exclude the UID running ARTEX (example: `panel`) from local `OUTPUT` redirect rules so ARTEX's own outbound dials do not loop back into the transparent listener.
 
 ### Option 1: `iptables` (IPv4 local `OUTPUT` REDIRECT)
 
@@ -54,7 +54,7 @@ sudo nft -f - <<'NFT'
 table ip artex_transparent {
   chain output {
     type nat hook output priority -100; policy accept;
-    meta skuid "artex" return
+    meta skuid "panel" return
     ip daddr 127.0.0.0/8 return
     ip daddr 198.51.100.0/24 tcp redirect to :1081
   }

@@ -22,7 +22,7 @@ func TestPathGrantsValidateAndRender(t *testing.T) {
 	}
 	got := wrappedExecArgv(req, LandlockEnforce)
 	want := []string{
-		"/usr/local/bin/artex-exec-wrap", "--landlock=enforce",
+		"/usr/local/bin/exec-wrap", "--landlock=enforce",
 		"--allow-read=/srv/datasets", "--allow-write=/opt/cache",
 		"1000", "--", "bash", "-c", "id",
 	}

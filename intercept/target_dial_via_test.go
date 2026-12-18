@@ -6,24 +6,23 @@ import (
 	"testing"
 )
 
-func TestPinnedDialerViaOpensOnlyPinnedAddress(t *testing.T) {
-	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
-	g.pin("app.example.com", 443, "203.0.113.7")
-
+func TestDialSOCKS5ViaUsesOpenAfterGate(t *testing.T) {
+	g, _ := dialGate(t)
+	g.res.set("target.example", "203.0.113.7")
+	g.pin("target.example", 443, "203.0.113.7")
 	var opened string
-	dial := PinnedDialerVia("target_fingerprint", true, func(_ context.Context, _, addr string) (net.Conn, error) {
-		opened = addr
-		client, peer := net.Pipe()
-		_ = peer.Close()
+	open := func(_ context.Context, network, addr string) (net.Conn, error) {
+		opened = network + " " + addr
+		client, server := net.Pipe()
+		go server.Close()
 		return client, nil
-	})
-	conn, err := dial(g.ctx(), "tcp", "app.example.com:443")
+	}
+	conn, err := g.ic.DialSOCKS5Via(g.ctx(), "tcp", "target.example:443", open)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = conn.Close()
-	if opened != "203.0.113.7:443" {
-		t.Fatalf("alternate opener received %q, want pinned address", opened)
+	conn.Close()
+	if opened != "tcp 203.0.113.7:443" {
+		t.Fatalf("open called with %q, want the pinned address", opened)
 	}
 }

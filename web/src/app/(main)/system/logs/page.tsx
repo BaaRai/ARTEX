@@ -27,7 +27,7 @@ const MOCK_LOGS: LogLine[] = [
     ts: "2026-11-14T03:55:00Z",
     level: "info",
     tag: "engine",
-    text: "ARTEX v0.6.0 backend listening on :8787 (workers=3)",
+    text: "backend listening on :8787 (workers=3)",
   },
   {
     seq: 2,

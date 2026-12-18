@@ -41,7 +41,7 @@ Open <http://localhost:8787>. On the first visit, `/setup` asks for the one-time
 at startup:
 
 ```bash
-docker compose logs artex | grep "Setup token"
+docker compose logs panel | grep "Setup token"
 ```
 
 ## Option 2: Docker Compose manual
@@ -52,15 +52,15 @@ cd ARTEX
 cp .env.example .env            # set POSTGRES_PASSWORD, optionally an LLM key
 # set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
 # (openssl rand -hex 32)
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose build panel runner
+docker compose --profile build-only build worker egress-proxy
 docker compose up -d
-docker compose logs artex | grep "Setup token"
+docker compose logs panel | grep "Setup token"
 ```
 
-The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
+The two build commands are both needed: `worker` and `egress-proxy` are build-only
 services the runner instantiates per task, and a plain `docker compose up -d --build` skips them
-(the first task then fails with `No such image: artex-egress-proxy:local`, #900).
+(the first task then fails with `No such image: egress-proxy:local`, #900).
 
 Open <http://localhost:8787>, paste the setup token, then choose the console password.
 
@@ -68,7 +68,7 @@ Check the stack:
 
 ```bash
 docker compose ps
-docker compose port artex 8787
+docker compose port panel 8787
 curl -sS http://127.0.0.1:8787/api/health
 ```
 
@@ -78,16 +78,16 @@ curl -sS http://127.0.0.1:8787/api/health
 ### Docker Desktop on Windows and macOS
 
 Docker Desktop serves host bind mounts in a way that defeats the agent isolation self-test, so the
-`artex` container can restart in a loop with `self-test failed`. Layer the named-volume file:
+`panel` container can restart in a loop with `self-test failed`. Layer the named-volume file:
 
 ```bash
 # From this checkout — the build-only sandbox images need an explicit build (#900):
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose build panel runner
+docker compose --profile build-only build worker egress-proxy
 docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 ```
 
-Use the same `-f` pair for later commands (`logs`, `up -d artex`, `down`). Docker Engine inside WSL2
+Use the same `-f` pair for later commands (`logs`, `up -d panel`, `down`). Docker Engine inside WSL2
 with the repository under `/mnt/c` has the same problem: use the overlay or move the checkout to the
 WSL2 native filesystem. See the README section
 [Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos) for the
@@ -110,7 +110,7 @@ ARTEX_BIND_ADDR=0.0.0.0
 ```
 
 ```bash
-docker compose up -d artex
+docker compose up -d panel
 ```
 
 Only expose it behind a firewall or a reverse proxy. The setup token protects the first-run claim,
@@ -127,15 +127,15 @@ not the console afterwards.
 
 ### `http://localhost:8787` does not answer
 
-1. `docker compose ps` must show `postgres` and `artex` as running, not restarting.
-2. `docker compose port artex 8787` must show a mapping. If it prints nothing, you started the wrong
+1. `docker compose ps` must show `postgres` and `panel` as running, not restarting.
+2. `docker compose port panel 8787` must show a mapping. If it prints nothing, you started the wrong
    Compose file or an override removed the ports.
 3. `curl -sS http://127.0.0.1:8787/api/health` on the Docker host. If it returns `{"ok":true}`, ARTEX
    is up and the problem is networking or the browser.
-4. Read the startup log: `docker compose logs --tail=120 artex`. Do not share the setup token.
+4. Read the startup log: `docker compose logs --tail=120 panel`. Do not share the setup token.
 5. If the browser is not on the Docker host, see [Access from another machine](#access-from-another-machine).
 
-### The `artex` container restarts in a loop
+### The `panel` container restarts in a loop
 
 Look for `self-test failed` or `crash` in the logs. On Docker Desktop, or with Docker Engine inside
 WSL2 on `/mnt/c`, use the [Desktop overlay](#docker-desktop-on-windows-and-macos). On native Linux,
@@ -164,14 +164,14 @@ Install the buildx plugin:
 
 ### A local build stops with `agent isolation self-test failed`
 
-A binary started outside Docker (`./install.sh` option 2, `./start.sh`, `./artex`) runs agent
+A binary started outside Docker (`./install.sh` option 2, `./start.sh`, `./panel`) runs agent
 processes as an unprivileged executor (uid 10001), and startup is fail-closed when that isolation
 cannot be checked:
 
 - `the server is not root` or `the privilege drop is off`: start ARTEX as root, for example
   `sudo ./start.sh`.
 - `the probe did not run through the Bash shim: exit status 126 ... Permission denied`: the key
-  directory is the directory of the `artex` binary, which the server makes 0700, so the executor
+  directory is the directory of the `panel` binary, which the server makes 0700, so the executor
   cannot run the binary. Builds from this checkout default to `keys/` next to the binary. With an
   older build, start it with `ARTEX_JWT_KEY_DIR="$PWD/keys"`, after moving any existing `jwt.key` and
   `secret.key` into `keys/` (without `secret.key` the stored secrets cannot be decrypted), and
@@ -210,7 +210,7 @@ Stop the process using the port (`ss -ltnp | grep 8787`) or change the host side
 The token is printed at startup. Read it again from the current container log:
 
 ```bash
-docker compose logs artex | grep -i "setup token"
+docker compose logs panel | grep -i "setup token"
 ```
 
 If the first-run setup is already complete, use the console password instead. Restarting the stack

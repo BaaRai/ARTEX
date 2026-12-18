@@ -82,7 +82,7 @@ func TestPaths(t *testing.T) {
 func TestManifest(t *testing.T) {
 	p := Policy{Rules: []Rule{
 		{Path: "/workspace", Access: Read},
-		{Path: "/usr/local/lib/artex-pycache", Access: Read | Write},
+		{Path: "/usr/local/lib/pycache", Access: Read | Write},
 		{Path: "/database/x", Access: Read},
 		{Path: "/usr", Access: Read | Execute},
 		{Path: "/workspace", Access: Write | Execute},
@@ -93,7 +93,7 @@ func TestManifest(t *testing.T) {
 		{Path: "/data", Explicit: Read | Write, Effective: Read | Write},
 		{Path: "/database/x", Explicit: Read, Effective: Read},
 		{Path: "/usr", Explicit: Read | Execute, Effective: Read | Execute},
-		{Path: "/usr/local/lib/artex-pycache", Explicit: Read | Write, Effective: Read | Write | Execute},
+		{Path: "/usr/local/lib/pycache", Explicit: Read | Write, Effective: Read | Write | Execute},
 		{Path: "/workspace", Explicit: Read | Write | Execute, Effective: Read | Write | Execute},
 	}
 	if !reflect.DeepEqual(got, want) {

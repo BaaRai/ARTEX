@@ -87,7 +87,7 @@ HAR import writes directly to the traffic store without passing through the MITM
 
 ### Request & filters
 
-Returns an `application/json` HAR 1.2 document (`Content-Disposition: attachment; filename="artex-traffic.har"`) ordered deterministically by `(ts ASC, id ASC)`.
+Returns an `application/json` HAR 1.2 document (`Content-Disposition: attachment; filename="traffic.har"`) ordered deterministically by `(ts ASC, id ASC)`.
 
 It reuses the same filter parser and SQL predicate builder as `GET /api/traffic`, supporting:
 

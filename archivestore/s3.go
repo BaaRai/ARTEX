@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/netproxy"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
@@ -76,7 +77,7 @@ func New(c Config) (*Store, error) {
 	}
 	c.Prefix = strings.Trim(c.Prefix, "/")
 	if c.Prefix == "" {
-		c.Prefix = "artex/tasks"
+		c.Prefix = "archives/tasks"
 	}
 	if path.Clean(c.Prefix) != c.Prefix || strings.Contains(c.Prefix, "..") || strings.ContainsAny(c.Prefix, "\\?#") {
 		return nil, errors.New("invalid archive S3 prefix")
@@ -110,6 +111,7 @@ func New(c Config) (*Store, error) {
 	// Load shared AWS settings (including custom CAs) for both credential modes.
 	httpClient := awshttp.NewBuildableClient().WithTransportOptions(func(t *http.Transport) {
 		t.ResponseHeaderTimeout = 60 * time.Second
+		t.Proxy = netproxy.EnvOrGlobalProxy
 	})
 	options := []func(*awsconfig.LoadOptions) error{
 		awsconfig.WithRegion(c.Region), awsconfig.WithHTTPClient(httpClient),

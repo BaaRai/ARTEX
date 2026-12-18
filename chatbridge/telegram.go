@@ -352,7 +352,7 @@ func telegramError(method string, status int, env telegramResponse[json.RawMessa
 	case http.StatusUnauthorized, http.StatusNotFound:
 		return fmt.Errorf("telegram %s: the bot token was rejected (%d %s)", method, code, desc)
 	case http.StatusConflict:
-		return fmt.Errorf("telegram %s: another poller or a webhook is using this bot token (%s); give ARTEX its own bot or remove the webhook", method, desc)
+		return fmt.Errorf("telegram %s: another poller or a webhook is using this bot token (%s); give the console its own bot or remove the webhook", method, desc)
 	case http.StatusTooManyRequests:
 		after := 5 * time.Second
 		if env.Parameters != nil && env.Parameters.RetryAfter > 0 {

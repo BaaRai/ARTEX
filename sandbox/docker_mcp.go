@@ -43,7 +43,7 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	b.mu.Unlock()
 	// The request's block rules are part of the proxy policy, as for Exec: a
 	// call without them would replace the task's proxy by one with no rule.
-	if _, err := b.ensureTaskState(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch); err != nil {
+	if _, err := b.ensureTaskStateProxy(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch, req.GlobalProxy); err != nil {
 		return out, err
 	}
 	// The rules are the proxy's; the bridge in the MCP container has no use
@@ -116,7 +116,7 @@ func mcpContainerEnv(proxy string) []string {
 	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
 		env = append(env, key+"=http://"+proxy+":3128")
 	}
-	return append(env, "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1")
+	return append(env, "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1", "NODE_USE_ENV_PROXY=1")
 }
 func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name string, m *mcpContainer, p MCPProfile, epoch uint64) (string, error) {
 	tc.cleanupMu.Lock()
@@ -158,7 +158,8 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 			"ReadonlyRootfs": true, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges:true"},
 			"PidsLimit": int64(256), "Memory": p.MemoryMiB << 20, "MemorySwap": p.MemoryMiB << 20, "NanoCpus": int64(2_000_000_000),
 			"NetworkMode": tc.netName, "Binds": []string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw"},
-			"Tmpfs": map[string]string{"/tmp": "rw,noexec,nosuid,size=128m", "/home/exec": "rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=0700"},
+			"Tmpfs":     map[string]string{"/tmp": "rw,noexec,nosuid,size=128m", "/home/exec": "rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=0700"},
+			"LogConfig": taskContainerLogConfig(),
 		},
 	})
 	if err != nil {
@@ -230,5 +231,5 @@ func (b *DockerBackend) removeMCPs(ctx context.Context, tc *taskContainers) erro
 func mcpContainerName(taskID, name string) string {
 	raw, _ := json.Marshal([]string{taskID, name})
 	sum := sha256.Sum256(raw)
-	return fmt.Sprintf("artex-mcp-%x", sum[:16])
+	return fmt.Sprintf("mcp-%x", sum[:16])
 }

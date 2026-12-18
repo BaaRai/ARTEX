@@ -249,6 +249,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			OnUnavailable: s.pauseTaskForSandboxFailure,
 			CaptureCACert: m.ProxyCACert,
 			CaptureToken:  m.ProxyCaptureToken,
+			GlobalProxy:   m.GlobalProxy,
 		})
 	}
 	s.initSetupToken()
@@ -1080,6 +1081,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
 	s.handle(mux, "POST /api/chat", perm.Authenticated, s.chat)
 	s.handle(mux, "POST /api/chat/upload", perm.Authenticated, s.chatUpload) // upload method 1: files land in uploads/ under the conversation/task work dir
+	s.handle(mux, "DELETE /api/chat/drafts/{id}", perm.Authenticated, s.chatDraftDelete)
 	s.handle(mux, "GET /api/tasks/{id}/chat/status", perm.Authenticated, s.taskChatStatus)
 	s.handle(mux, "POST /api/tasks/{id}/chat/stop", perm.Authenticated, s.stopChat)
 
@@ -1277,7 +1279,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
-	out := map[string]any{"ok": true, "service": "artex", "version": BuildVersion, "build": currentBuildInfo(BuildVersion, BuildCommit)}
+	out := map[string]any{"ok": true, "service": "console", "version": BuildVersion, "build": currentBuildInfo(BuildVersion, BuildCommit)}
 	// The web UI shows a banner on every page for a degraded isolation (isolation.go).
 	if s.isolation.Mode != "" {
 		out["isolation"] = s.isolation
@@ -2421,7 +2423,7 @@ func (s *Server) seed(t *Task, text string) {
 	}
 	// P0-1 guard: never treat the configured LLM gateway as a target.
 	if gw := s.llmHost(); gw != "" && host == gw {
-		log.Printf("[seed] task %s: target %q is the LLM gateway; refusing it as a penetration-testing target", t.ID, host)
+		log.Printf("[seed] task %s: target %q is the LLM gateway; refusing it as a testing target", t.ID, host)
 		return
 	}
 
@@ -2927,7 +2929,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stage, err := os.MkdirTemp("", "artex-finding-export-")
+	stage, err := os.MkdirTemp("", "finding-export-")
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -4779,7 +4781,16 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		profile, err := s.m.pg.ActiveProfile()
-		if err != nil || profile == nil || proxy != strings.TrimSpace(profile.Proxy) {
+		if err != nil || profile == nil {
+			fail("an active profile with the same proxy is required")
+			return
+		}
+		if proxy == "" && strings.TrimSpace(profile.Proxy) != "" {
+			// No dedicated search proxy: DeepSeek follows the active profile's
+			// explicit proxy (or the Global Proxy below when that is empty too).
+			proxy = strings.TrimSpace(profile.Proxy)
+		}
+		if proxy != strings.TrimSpace(profile.Proxy) {
 			fail("an active profile with the same proxy is required")
 			return
 		}
@@ -4821,8 +4832,9 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), wall)
 	defer cancel()
 	guard := newModelURLGuard(s)
-	if proxy != "" {
-		u, err := guard.validateModelURL(ctx, proxy, "proxy", true)
+	effectiveProxy := strings.TrimSpace(proxy)
+	if effectiveProxy != "" {
+		u, err := guard.validateModelURL(ctx, effectiveProxy, "proxy", true)
 		if err != nil {
 			fail("search proxy is invalid or not allowed")
 			return
@@ -4830,6 +4842,10 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 		// The probe cannot set a separate TLS server name. An HTTPS proxy
 		// must present a certificate valid for the pinned IP address.
 		cfg.Proxy = u.String()
+	} else if g := strings.TrimSpace(s.m.GlobalProxy()); g != "" {
+		// No dedicated search proxy: the platform Global Proxy is used (already
+		// validated when stored, and typically a loopback/LAN address).
+		cfg.Proxy = g
 	}
 	if backend == deepSeekWebSearchBackend {
 		var err error

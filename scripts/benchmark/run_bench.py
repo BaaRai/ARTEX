@@ -81,7 +81,7 @@ class Api:
 
 
 def mint_jwt(key_path: str) -> str:
-    """Mint a 7-day HS256 token from the server's jwt.key (sub=ARTEX)."""
+    """Mint a 7-day HS256 token from the server's jwt.key (sub=admin)."""
     key = pathlib.Path(key_path).read_bytes().strip()
 
     def b64(b: bytes) -> str:
@@ -89,7 +89,7 @@ def mint_jwt(key_path: str) -> str:
 
     header = b64(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
     now = int(time.time())
-    payload = b64(json.dumps({"sub": "ARTEX", "iat": now, "exp": now + 7 * 86400}).encode())
+    payload = b64(json.dumps({"sub": "admin", "iat": now, "exp": now + 7 * 86400}).encode())
     sig = b64(hmac.new(key, f"{header}.{payload}".encode(), hashlib.sha256).digest())
     return f"{header}.{payload}.{sig}"
 

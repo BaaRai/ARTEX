@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/jepa"
+	"github.com/Autumn-27/artex/netproxy"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
@@ -537,6 +539,11 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	}); err != nil {
 		log.Printf("[task-delete] recover file staging: %v", err)
 	}
+	// Pre-task upload staging has no delete API call from older clients; drop
+	// stale draft directories so uploaded engagement files do not linger.
+	if err := cleanupStaleDrafts(dir, time.Now()); err != nil {
+		log.Printf("[drafts] cleanup stale uploads: %v", err)
+	}
 	m := &Manager{
 		dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg),
 		taskUserAgents: cfg.TaskUserAgents,
@@ -593,12 +600,14 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind ARTEX_TAMPER_HOOKS_ENABLED=1
 			if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
-				// Neither the stored value nor err (which quotes it) is logged: both
-				// can carry the proxy credentials.
-				log.Printf("[proxy] global proxy %q invalid, ignored; set it again in Settings (shown without credentials, empty when it cannot be parsed)", proxyWithoutCredentials(m.globalProxy))
+				// loadGlobalProxy validated the stored value, so this should not
+				// happen; fail closed instead of silently serving direct egress.
+				_ = tr.Close()
+				_ = pg.Close()
+				return nil, fmt.Errorf("apply global proxy to recording proxy: %w", err)
 			}
 			if scfg, ok := traffic.SOCKS5ConfigFromEnv(); ok {
-				scfg.DialContext = m.interceptor.DialSOCKS5
+				scfg.DialContext = m.egressDialContext()
 				scfg.ResolveUDP4 = m.interceptor.ResolveUDP4
 				if bound, serr := tr.StartSOCKS5(scfg); serr != nil {
 					log.Printf("[traffic/socks5] disabled: %v", serr)
@@ -609,7 +618,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 				}
 			}
 			if tcfg, ok := traffic.TransparentTCPConfigFromEnv(); ok {
-				tcfg.DialContext = m.interceptor.DialSOCKS5
+				tcfg.DialContext = m.egressDialContext()
 				if bound, terr := tr.StartTransparentTCP(tcfg); terr != nil {
 					log.Printf("[traffic/transparent] disabled: %v", terr)
 				} else {
@@ -793,7 +802,15 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 	}
 	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, KeenableKey: keenableKey, Proxy: proxy}
 	if backend == deepSeekWebSearchBackend {
-		o.DeepSeekBaseURL, o.DeepSeekAPIKey, o.DeepSeekModel = m.deepSeekSearchCreds()
+		var profileProxy string
+		o.DeepSeekBaseURL, o.DeepSeekAPIKey, o.DeepSeekModel, profileProxy = m.deepSeekSearchCreds()
+		if strings.TrimSpace(o.Proxy) == "" && strings.TrimSpace(profileProxy) != "" {
+			o.Proxy = profileProxy
+		}
+	}
+	if strings.TrimSpace(o.Proxy) == "" {
+		// No dedicated search/profile proxy: route search through the Global Proxy.
+		o.Proxy = m.GlobalProxy()
 	}
 	return o
 }
@@ -805,12 +822,12 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 // states the requirement and the user decides. A profile that can't serve it
 // simply fails at search time (or at the settings page's Test button), which is
 // the same feedback every other backend gives for a bad key.
-func (m *Manager) deepSeekSearchCreds() (baseURL, apiKey, model string) {
+func (m *Manager) deepSeekSearchCreds() (baseURL, apiKey, model, proxy string) {
 	p, err := m.pg.ActiveProfile()
 	if err != nil || p == nil {
-		return "", "", ""
+		return "", "", "", ""
 	}
-	return p.BaseURL, p.APIKey, p.Model
+	return p.BaseURL, p.APIKey, p.Model, p.Proxy
 }
 
 // SetWebSearch persists and applies the web-search settings. braveKey, tavilyKey,
@@ -897,10 +914,11 @@ func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 		return false, nil // user removed/renamed it — leave it alone
 	}
 
-	// "" when capture is off and no global proxy is set. The global proxy can
-	// carry user:password; the row is listed by GET /api/mcp and the address is
-	// logged below, so the credentials are left out of both.
-	proxy := proxyWithoutCredentials(m.ProxyAddr())
+	// "" when capture is off and no global proxy is set. Keep the proxy
+	// credentials in --proxy-server so Chromium/Playwright can authenticate to
+	// an authenticated Global Proxy; the log line uses the redacted form.
+	proxy := m.ProxyAddr()
+	logProxy := proxyWithoutCredentials(proxy)
 	cert := m.ProxyCACert() // "" when capture off
 
 	args := stripProxyArgs(decodeStrSlice(srv.Args))
@@ -919,7 +937,7 @@ func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 		return false, err
 	}
 	if proxy != "" {
-		log.Printf("[mcp] browser MCP now has the capture proxy %s attached (CA %s)", proxy, cert)
+		log.Printf("[mcp] browser MCP now has the capture proxy %s attached (CA %s)", logProxy, cert)
 	} else {
 		log.Printf("[mcp] browser MCP capture proxy configuration removed")
 	}
@@ -1000,6 +1018,22 @@ func (m *Manager) Assets() *pgdb.AssetStore  { return m.assets }
 func (m *Manager) PG() *pgdb.DB              { return m.pg }
 func (m *Manager) Traffic() *traffic.Traffic { return m.traffic }
 
+// egressDialContext is the dialer of the opt-in SOCKS5 and transparent TCP
+// listeners. It enforces the target gate and then tunnels the connection
+// through the configured Global Proxy when one is set.
+func (m *Manager) egressDialContext() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if raw := strings.TrimSpace(m.GlobalProxy()); raw != "" {
+			u, err := netproxy.Parse(raw)
+			if err != nil {
+				return nil, err
+			}
+			return m.interceptor.DialSOCKS5Via(ctx, network, addr, netproxy.Dialer(u))
+		}
+		return m.interceptor.DialSOCKS5(ctx, network, addr)
+	}
+}
+
 // ProxyAddr returns the egress proxy address agents route target traffic through:
 //   - capture ON  → the recording MITM proxy (which itself exits via the global
 //     proxy when one is set); agents also get its CA (see ProxyCACert).
@@ -1044,7 +1078,9 @@ func (m *Manager) toolUsesProxy(key string) bool {
 	if strings.TrimSpace(spec.Proxy) != "" {
 		return true
 	}
-	return spec.UseRecordingProxy && m.ProxyAddr() != ""
+	// With no per-tool proxy the call defaults to the configured proxy path
+	// (recording proxy while capture is on, else the Global Proxy).
+	return m.ProxyAddr() != ""
 }
 
 // ProxyCACert returns the CA cert path agents must trust to verify HTTPS through
@@ -1076,8 +1112,10 @@ type globalProxyReader interface {
 }
 
 // loadGlobalProxy reads settingGlobalProxy from g and updates m.globalProxy.
-// An absent setting clears m.globalProxy to direct egress; a read error leaves
-// m.globalProxy untouched and fails closed so startup never falls back to direct.
+// An absent setting clears m.globalProxy to direct egress; a read error or an
+// invalid stored proxy leaves m.globalProxy untouched and fails closed so
+// startup never falls back to direct egress. It also publishes the effective
+// value to the process-wide netproxy helper used by control-plane clients.
 func (m *Manager) loadGlobalProxy(g globalProxyReader) error {
 	if g == nil {
 		return fmt.Errorf("read %s: nil settings store", settingGlobalProxy)
@@ -1086,13 +1124,23 @@ func (m *Manager) loadGlobalProxy(g globalProxyReader) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", settingGlobalProxy, err)
 	}
-	m.mu.Lock()
+	raw := ""
 	if ok {
-		m.globalProxy = strings.TrimSpace(v)
-	} else {
-		m.globalProxy = ""
+		raw = strings.TrimSpace(v)
 	}
+	if raw != "" {
+		if _, perr := netproxy.Parse(raw); perr != nil {
+			// Neither the stored value nor err (which quotes it) is logged: both
+			// can carry the proxy credentials.
+			log.Printf("[proxy] global proxy %q invalid: %v", proxyWithoutCredentials(raw), perr)
+			return fmt.Errorf("invalid stored %s: %w", settingGlobalProxy, perr)
+		}
+	}
+	m.mu.Lock()
+	m.globalProxy = raw
 	m.mu.Unlock()
+	netproxy.SetGlobal(raw)
+	agent.SetSandboxGlobalProxy(raw)
 	return nil
 }
 
@@ -1148,10 +1196,13 @@ type globalProxyApply struct {
 // connections and tunnels keep their proxy, new ones take this one), then
 // the browser MCP. The caller holds globalProxyMu.
 func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
+	raw = strings.TrimSpace(raw)
 	st := globalProxyApply{Saved: true, Recorder: applySkipped, BrowserSync: applyOK, Agents: applySkipped}
 	m.mu.Lock()
 	m.globalProxy = raw
 	m.mu.Unlock()
+	netproxy.SetGlobal(raw)
+	agent.SetSandboxGlobalProxy(raw)
 	if m.traffic != nil {
 		st.Recorder = applyOK
 		if err := m.traffic.SetUpstreamProxy(raw); err != nil {
@@ -1962,14 +2013,15 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 		return result, nil
 	}
 
-	var fileStage *taskFileDeleteStage
-	if opts.DeleteFiles {
-		fileStage, err = stageTaskFiles(m.dir, id, registered.ExplorationID)
-		if err != nil {
-			return result, err
-		}
-		result.FilesDeleted = fileStage.deleted
+	// Always stage the task's host traces (egress audit, capture CA, browser
+	// profile) so a deleted task leaves no session residue; the workspace,
+	// spill, transcripts, noa archives and local task archive packages follow
+	// the delete_files option.
+	fileStage, err := stageTaskFilesWith(m.dir, id, registered.ExplorationID, opts.DeleteFiles)
+	if err != nil {
+		return result, err
 	}
+	result.FilesDeleted = opts.DeleteFiles && fileStage.deleted
 
 	var trafficStage *traffic.HostDeleteStage
 	var prepare func(pgdb.TaskDeletePreparation) error
@@ -2083,37 +2135,87 @@ type taskFileDeleteStage struct {
 	done      bool
 }
 
-// stageTaskFiles atomically renames the task workspace, its command-output spill
-// directory and owned transcripts into staging directories next to their sources.
-// These parents can be separate mounts (for example, a task workspace bind mount
-// inside the Docker Desktop data volume). The trailing dash in the transcript
-// prefix is significant: exploration 12 must not match exploration 123.
+// stageTaskFiles atomically renames the task's host artifacts (workspace, spill,
+// transcripts, noa archives, egress audit/capture CA, browser profile and local
+// task archives) into staging directories next to their sources. These parents
+// can be separate mounts (for example, a task workspace bind mount inside the
+// Docker Desktop data volume). The trailing dash in the transcript prefix is
+// significant: exploration 12 must not match exploration 123.
 func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDeleteStage, error) {
+	return stageTaskFilesWith(dataDir, taskID, explorationID, true)
+}
+
+// stageTaskFilesWith stages the task's host artifacts into staging directories
+// next to their sources. With includeWorkspace false only the ephemeral traces
+// (egress audit, capture CA and the task's shared-browser profile) are staged;
+// the workspace, spill, transcripts, noa archives and local archive packages
+// are kept for a caller that only asked to delete the task record.
+func stageTaskFilesWith(dataDir, taskID string, explorationID int64, includeWorkspace bool) (*taskFileDeleteStage, error) {
 	stage := &taskFileDeleteStage{}
 	var targets []string
-	for _, dir := range []string{filepath.Join(dataDir, "tasks", taskID), agent.TaskSpillDir(dataDir, taskID)} {
-		if _, err := os.Lstat(dir); err == nil {
-			targets = append(targets, dir)
+	add := func(path string) error {
+		if _, err := os.Lstat(path); err == nil {
+			targets = append(targets, path)
+			return nil
 		} else if !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	// Ephemeral host traces are always removed with a deleted task.
+	for _, path := range []string{
+		filepath.Join(dataDir, "egress-audit", taskID),
+		filepath.Join(dataDir, "egress-audit", "_capture-ca", taskID),
+		filepath.Join(dataDir, "browser-profiles", "task-"+taskID),
+	} {
+		if err := add(path); err != nil {
 			return nil, err
 		}
 	}
-
-	transcriptDir := filepath.Join(dataDir, "transcripts")
-	entries, err := os.ReadDir(transcriptDir)
-	if err != nil {
-		if !os.IsNotExist(err) {
-			return nil, err
+	if includeWorkspace {
+		for _, path := range []string{
+			filepath.Join(dataDir, "tasks", taskID),
+			agent.TaskSpillDir(dataDir, taskID),
+		} {
+			if err := add(path); err != nil {
+				return nil, err
+			}
 		}
-		entries = nil
-	}
-	prefix := fmt.Sprintf("exp%d-", explorationID)
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasPrefix(name, prefix) || (!entry.IsDir() && !strings.HasSuffix(name, ".jsonl")) {
-			continue
+		// Transcripts and noa archives are named exp<explorationID>-*.
+		prefix := fmt.Sprintf("exp%d-", explorationID)
+		for _, parent := range []string{filepath.Join(dataDir, "transcripts"), filepath.Join(dataDir, "noa")} {
+			entries, err := os.ReadDir(parent)
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return nil, err
+			}
+			for _, entry := range entries {
+				name := entry.Name()
+				if !strings.HasPrefix(name, prefix) || (!entry.IsDir() && !strings.HasSuffix(name, ".jsonl")) {
+					continue
+				}
+				targets = append(targets, filepath.Join(parent, name))
+			}
 		}
-		targets = append(targets, filepath.Join(transcriptDir, name))
+		// Local task archive packages: task-<id>-<archiveID>.tar.zst.
+		archiveDir := filepath.Join(dataDir, "archives", "tasks")
+		entries, err := os.ReadDir(archiveDir)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				return nil, err
+			}
+		} else {
+			archivePrefix := "task-" + taskID + "-"
+			for _, entry := range entries {
+				name := entry.Name()
+				if entry.IsDir() || !strings.HasPrefix(name, archivePrefix) {
+					continue
+				}
+				targets = append(targets, filepath.Join(archiveDir, name))
+			}
+		}
 	}
 	if len(targets) == 0 {
 		stage.done = true
@@ -2125,6 +2227,7 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 		parent := filepath.Dir(source)
 		stageDir := byParent[parent]
 		if stageDir == "" {
+			var err error
 			stageDir, err = os.MkdirTemp(parent, ".delete-staging-"+taskID+"-")
 			if err != nil {
 				return nil, rollbackTaskDelete(fmt.Errorf("create task file stage in %s: %w", parent, err), nil, stage)
@@ -2225,11 +2328,17 @@ func taskFileStageID(name string) (string, bool) {
 // moved from parent for taskID: the task workspace or spill directory, or an
 // exploration transcript (exp<N>-...).
 func taskFileStageEntryValid(dataDir, parent, taskID, name string) bool {
-	if parent != filepath.Join(dataDir, "transcripts") {
+	switch parent {
+	case filepath.Join(dataDir, "transcripts"), filepath.Join(dataDir, "noa"):
+		digits, _, ok := strings.Cut(strings.TrimPrefix(name, "exp"), "-")
+		return strings.HasPrefix(name, "exp") && ok && digits != "" && strings.Trim(digits, "0123456789") == ""
+	case filepath.Join(dataDir, "browser-profiles"):
+		return name == "task-"+taskID
+	case filepath.Join(dataDir, "archives", "tasks"):
+		return strings.HasPrefix(name, "task-"+taskID+"-")
+	default:
 		return name == taskID
 	}
-	digits, _, ok := strings.Cut(strings.TrimPrefix(name, "exp"), "-")
-	return strings.HasPrefix(name, "exp") && ok && digits != "" && strings.Trim(digits, "0123456789") == ""
 }
 
 // recoverTaskFileStages resolves the staging directories a task deletion leaves
@@ -2241,18 +2350,23 @@ func taskFileStageEntryValid(dataDir, parent, taskID, name string) bool {
 // directory, which shareRunDirs does not share. Symlinks are never followed.
 func recoverTaskFileStages(dataDir string, taskAlive func(int64) (bool, error)) error {
 	var errs []error
-	// Use one DB result per task across all three parents. A transient lookup
-	// failure leaves the whole task staged for the next recovery pass.
+	// Use one DB result per task across all parents. A transient lookup failure
+	// leaves the whole task staged for the next recovery pass.
 	checks := make(map[int64]struct {
 		alive bool
 		err   error
 	})
-	// The parents stageTaskFiles stages in: the task workspace, the spill
-	// directory (agent.TaskSpillDir) and the transcripts.
+	// The parents stageTaskFiles stages in: the task workspace, spill, transcripts,
+	// noa archives, egress audit/capture CA, browser profiles and task archives.
 	parents := []string{
 		filepath.Join(dataDir, "tasks"),
 		filepath.Join(dataDir, "spill", "tasks"),
 		filepath.Join(dataDir, "transcripts"),
+		filepath.Join(dataDir, "noa"),
+		filepath.Join(dataDir, "egress-audit"),
+		filepath.Join(dataDir, "egress-audit", "_capture-ca"),
+		filepath.Join(dataDir, "browser-profiles"),
+		filepath.Join(dataDir, "archives", "tasks"),
 	}
 	for _, parent := range parents {
 		entries, err := os.ReadDir(parent)

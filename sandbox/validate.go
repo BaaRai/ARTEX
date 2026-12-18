@@ -9,6 +9,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/Autumn-27/artex/netproxy"
 )
 
 var (
@@ -237,6 +239,12 @@ func ValidateExecRequest(req *ExecRequest) error {
 	}
 	if err := validateCapture(req.Capture); err != nil {
 		return err
+	}
+	req.GlobalProxy = strings.TrimSpace(req.GlobalProxy)
+	if req.GlobalProxy != "" {
+		if _, err := netproxy.Parse(req.GlobalProxy); err != nil {
+			return fmt.Errorf("%w: global_proxy: %v", ErrBadRequest, err)
+		}
 	}
 	return ValidateEnv(req.Env)
 }

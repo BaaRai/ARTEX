@@ -132,7 +132,7 @@ func parseNestedAPK(zf *zip.File) (*Surface, error) {
 		return nil, err
 	}
 	defer rc.Close()
-	tmp, err := os.CreateTemp("", "artex-split-*.apk")
+	tmp, err := os.CreateTemp("", "split-*.apk")
 	if err != nil {
 		return nil, err
 	}

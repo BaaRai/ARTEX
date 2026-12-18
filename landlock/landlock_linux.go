@@ -98,7 +98,7 @@ func ruleRights(access Access, isDir, isRegular bool, r rights) uint64 {
 //
 // The policy is attached to the calling thread, not to the whole process: call
 // runtime.LockOSThread before Restrict when the process has other goroutines,
-// and exec on the same thread. artex-exec-wrap does exactly that.
+// and exec on the same thread. exec-wrap does exactly that.
 func Restrict(p Policy) error {
 	if err := p.Validate(); err != nil {
 		return err

@@ -29,7 +29,9 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/netproxy"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/stealth"
 
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
@@ -69,6 +71,9 @@ type Engine struct {
 	as     *db.AssetStore
 	resolv *dnsx.DNSX
 	client *http.Client
+	// dnsExplicit is true when ARTEX_DNS_RESOLVERS was set (including "off"):
+	// the operator's explicit resolver list takes precedence over proxy-side DoH.
+	dnsExplicit bool
 
 	// sandboxPolicy returns the task's egress policy while the panel runs in
 	// ARTEX_SANDBOX=required mode, nil otherwise. It is set once, before jobs.
@@ -94,13 +99,15 @@ func New(as *db.AssetStore, proxy func() string, workers int) *Engine {
 	if workers <= 0 {
 		workers = 4
 	}
-	resolv := newResolver(os.Getenv(dnsResolversEnv), os.ReadFile)
+	setting := strings.TrimSpace(os.Getenv(dnsResolversEnv))
+	resolv := newResolver(setting, os.ReadFile)
 	e := &Engine{
-		as:     as,
-		resolv: resolv,
-		client: buildClient(proxy),
-		jobs:   make(chan job, queueSize),
-		closed: make(chan struct{}),
+		as:          as,
+		resolv:      resolv,
+		client:      buildClient(proxy),
+		dnsExplicit: setting != "",
+		jobs:        make(chan job, queueSize),
+		closed:      make(chan struct{}),
 	}
 	for i := 0; i < workers; i++ {
 		go e.worker()
@@ -230,24 +237,30 @@ func normalizeResolver(entry string) (string, error) {
 func buildClient(proxy func() string) *http.Client {
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
-		DisableKeepAlives:   true,
 		TLSHandshakeTimeout: httpTimeout,
 		DialContext:         intercept.PinnedDialer("enrich", true),
 	}
-	if proxy != nil {
-		tr.Proxy = func(req *http.Request) (*url.URL, error) {
-			if intercept.GateOn(req.Context()) {
-				return nil, nil // direct: the dialer decides on the target
-			}
-			p := proxy()
-			if p == "" {
-				return nil, nil // direct
-			}
-			return url.Parse(p)
+	tr.Proxy = func(req *http.Request) (*url.URL, error) {
+		// With a Global Proxy configured, every probe (including a gated scope)
+		// goes through the proxy path: the recording proxy while capture is on
+		// (it exits via the Global Proxy), otherwise the Global Proxy itself.
+		if intercept.GateOn(req.Context()) && netproxy.Global() == "" {
+			return nil, nil // legacy direct gate path: the dialer decides on the target
 		}
+		p := ""
+		if proxy != nil {
+			p = proxy()
+		}
+		if p == "" {
+			p = netproxy.Global()
+		}
+		if p == "" {
+			return nil, nil // direct
+		}
+		return netproxy.Parse(p)
 	}
 	return &http.Client{
-		Transport: egress.Dynamic("enrich", tr),
+		Transport: egress.Dynamic("enrich", stealth.WrapTransport(tr)),
 		Timeout:   httpTimeout,
 		// cap redirects; keep them within scope by re-checking at probe time
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -273,7 +286,6 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 	gate := intercept.PinnedDialer("enrich", true)
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
-		DisableKeepAlives:   true,
 		TLSHandshakeTimeout: httpTimeout,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, portStr, err := net.SplitHostPort(addr)
@@ -294,11 +306,24 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 			// connection by the hostname an operator approves, not by the
 			// resolved IP alone.
 			ctx = intercept.WithSandboxIdentity(ctx, host, ip)
-			return gate(ctx, network, net.JoinHostPort(ip.String(), portStr))
+			pinned := net.JoinHostPort(ip.String(), portStr)
+			if raw := netproxy.Global(); raw != "" {
+				u, perr := netproxy.Parse(raw)
+				if perr != nil {
+					return nil, fmt.Errorf("sandbox enrich blocked: %w", perr)
+				}
+				dialUpstream := netproxy.Dialer(u)
+				target := net.JoinHostPort(strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(host), "]"), "["), portStr)
+				open := func(ctx context.Context, network, _ string) (net.Conn, error) {
+					return dialUpstream(ctx, network, target)
+				}
+				return intercept.PinnedDialerVia("enrich", true, open)(ctx, network, pinned)
+			}
+			return gate(ctx, network, pinned)
 		},
 	}
 	return &http.Client{
-		Transport:     egress.Dynamic("enrich", tr),
+		Transport:     egress.Dynamic("enrich", stealth.WrapTransport(tr)),
 		Timeout:       httpTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -408,14 +433,26 @@ func (e *Engine) lookupAllowed(ctx context.Context, host string) error {
 }
 
 func (e *Engine) doDNS(id int64, host string) {
-	if e.resolv == nil {
-		return
+	var aRecs, aaaaRecs, cnameRecs []string
+	if !e.dnsExplicit && netproxy.HasGlobal() {
+		// Proxy-side DNS: avoid a direct local UDP lookup when a Global Proxy
+		// is configured. DoH is sent through the proxy.
+		recs, err := netproxy.LookupRecordsViaProxy(context.Background(), host)
+		if err != nil || (len(recs.A) == 0 && len(recs.AAAA) == 0 && len(recs.CNAME) == 0) {
+			return
+		}
+		aRecs, aaaaRecs, cnameRecs = recs.A, recs.AAAA, recs.CNAME
+	} else {
+		if e.resolv == nil {
+			return
+		}
+		data, err := e.resolv.QueryMultiple(host)
+		if err != nil || data == nil {
+			return
+		}
+		aRecs, aaaaRecs, cnameRecs = data.A, data.AAAA, data.CNAME
 	}
-	data, err := e.resolv.QueryMultiple(host)
-	if err != nil || data == nil {
-		return
-	}
-	ips := uniq(append(append([]string{}, data.A...), data.AAAA...))
+	ips := uniq(append(append([]string{}, aRecs...), aaaaRecs...))
 	// Upsert resolved IPs into the asset store.
 	for _, ip := range ips {
 		_, _ = e.as.UpsertIP(db.UpsertIPReq{
@@ -424,21 +461,21 @@ func (e *Engine) doDNS(id int64, host string) {
 		})
 	}
 	// Record A records as subdomains if host looks like a subdomain.
-	for _, a := range data.A {
+	for _, a := range aRecs {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
 			Domain:      host,
 			RecordType:  "A",
 			RecordValue: []string{a},
 		})
 	}
-	for _, aaaa := range data.AAAA {
+	for _, aaaa := range aaaaRecs {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
 			Domain:      host,
 			RecordType:  "AAAA",
 			RecordValue: []string{aaaa},
 		})
 	}
-	for _, cname := range data.CNAME {
+	for _, cname := range cnameRecs {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
 			Domain:      host,
 			RecordType:  "CNAME",
@@ -455,6 +492,15 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 	host := hostOf(rawURL)
 	if host == "" {
 		return
+	}
+	if ctx != nil {
+		if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
+			if scope.TaskID != "" {
+				ctx = stealth.WithSession(ctx, "task:"+scope.TaskID)
+			} else if scope.ConversationID != 0 {
+				ctx = stealth.WithSession(ctx, "conv:"+strconv.FormatInt(scope.ConversationID, 10))
+			}
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {

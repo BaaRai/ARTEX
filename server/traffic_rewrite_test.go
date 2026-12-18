@@ -166,7 +166,7 @@ func TestRewriteRulesCRUD(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, col := range []string{matchers, actions} {
-		if !strings.Contains(col, `"__artex_enc"`) || strings.Contains(col, "rwapi-plain") || strings.Contains(col, "example") {
+		if !strings.Contains(col, `"__enc"`) || strings.Contains(col, "rwapi-plain") || strings.Contains(col, "example") {
 			t.Fatalf("column not sealed at rest: %s", col)
 		}
 	}

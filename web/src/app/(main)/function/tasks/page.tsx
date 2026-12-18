@@ -247,8 +247,8 @@ function taskControlAction(status: TaskStatus): "pause" | "resume" | null {
 type TaskSortField = "id" | "created" | "duration" | "status";
 
 const TASK_SORT_FIELDS: readonly TaskSortField[] = ["id", "created", "duration", "status"];
-const TASK_SORT_PREFERENCE_KEY = "artex_task_list_sort";
-const TASK_FILTER_PREFERENCE_KEY = "artex_task_list_filters";
+const TASK_SORT_PREFERENCE_KEY = "console_task_list_sort";
+const TASK_FILTER_PREFERENCE_KEY = "console_task_list_filters";
 
 const TASK_STATUS_RANK = new Map(STATUS_OPTIONS.map((option, index) => [option.value, index]));
 
@@ -2068,11 +2068,11 @@ function TaskArchivesPanel({ onChanged }: { onChanged: () => void }) {
 }
 
 const emptyDeleteOptions = (): DeleteTaskOptions => ({
-  delete_assets: false,
-  delete_traffic: false,
-  delete_files: false,
-  delete_findings: false,
-  delete_llm_records: false,
+  delete_assets: true,
+  delete_traffic: true,
+  delete_files: true,
+  delete_findings: true,
+  delete_llm_records: true,
 });
 
 const deleteOptionKeys: (keyof DeleteTaskOptions)[] = [
@@ -3294,7 +3294,9 @@ function CreateTaskSheet({
       });
       toast.success(t("Task created"));
       dispatch({ type: "taskCreated" });
+      const draftId = draftIdRef.current;
       draftIdRef.current = "";
+      if (draftId) void api.deleteChatDraft(draftId).catch(() => {});
       onCreated();
     } catch (e) {
       toast.error(t("Create failed: {error}", { error: (e as Error).message }));
@@ -3353,7 +3355,7 @@ function CreateTaskSheet({
               <Label htmlFor="name">{t("Name (optional)")}</Label>
               <Input
                 id="name"
-                placeholder={t("A recognizable name for the task, e.g. Acme website penetration test")}
+                placeholder={t("A recognizable name for the task, e.g. Acme website test")}
                 value={name}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { name: e.target.value } })}
               />

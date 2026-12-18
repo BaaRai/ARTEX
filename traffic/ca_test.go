@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -45,20 +46,25 @@ func TestOpenCreatesCAFilesItself(t *testing.T) {
 	if !bytes.Equal(files[caCertName], files[caCerName]) {
 		t.Error("the .pem and .cer certificates differ")
 	}
-	loaded, err := cert.NewSelfSignCA(caDir) // go-mitmproxy's load()
-	if err != nil {
-		t.Fatalf("go-mitmproxy does not load the CA: %v", err)
+	for name := range want {
+		if strings.Contains(name, "mitmproxy") {
+			t.Errorf("default CA filename %q still contains mitmproxy", name)
+		}
 	}
 	ours, err := loadCA(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !loaded.GetRootCA().Equal(ours.GetRootCA()) {
-		t.Error("go-mitmproxy loads a different root")
+	root := ours.GetRootCA()
+	if root.Subject.CommonName != defaultCACN || len(root.Subject.Organization) != 1 || root.Subject.Organization[0] != defaultCAOrg {
+		t.Errorf("CA subject = %q / %v, want %q / [%q]", root.Subject.CommonName, root.Subject.Organization, defaultCACN, defaultCAOrg)
+	}
+	if strings.Contains(strings.ToLower(root.Subject.String()), "mitmproxy") {
+		t.Errorf("CA subject still mentions mitmproxy: %q", root.Subject.String())
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(files[caCertName]) {
-		t.Fatal("no certificate in mitmproxy-ca-cert.pem")
+		t.Fatal("no certificate in ca-cert.pem")
 	}
 	leaf, err := ours.GetCert("example.test")
 	if err != nil {
@@ -69,7 +75,7 @@ func TestOpenCreatesCAFilesItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := lc.Verify(x509.VerifyOptions{Roots: pool, DNSName: "example.test"}); err != nil {
-		t.Errorf("a host certificate does not verify against mitmproxy-ca-cert.pem: %v", err)
+		t.Errorf("a host certificate does not verify against ca-cert.pem: %v", err)
 	}
 
 	tr, err = Open(dir, "127.0.0.1:0")
@@ -99,7 +105,7 @@ func TestOpenUsesExistingCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	certBefore, err := os.ReadFile(filepath.Join(caDir, caCertName))
+	certBefore, err := os.ReadFile(filepath.Join(caDir, legacyCACertName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +113,10 @@ func TestOpenUsesExistingCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr.Close()
+	defer tr.Close()
+	if got := filepath.Base(tr.CACertPath()); got != legacyCACertName {
+		t.Errorf("legacy CA cert path = %q, want %q", got, legacyCACertName)
+	}
 	ours, err := loadCA(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -115,8 +124,43 @@ func TestOpenUsesExistingCA(t *testing.T) {
 	if !ours.GetRootCA().Equal(old.GetRootCA()) {
 		t.Error("Open replaced the existing CA")
 	}
-	if b, _ := os.ReadFile(filepath.Join(caDir, caCertName)); !bytes.Equal(b, certBefore) {
+	if b, _ := os.ReadFile(filepath.Join(caDir, legacyCACertName)); !bytes.Equal(b, certBefore) {
 		t.Error("Open rewrote the existing certificate")
+	}
+	// No neutral CA files are created beside a legacy CA.
+	if _, err := os.Lstat(filepath.Join(caDir, caKeyName)); !os.IsNotExist(err) {
+		t.Errorf("neutral CA key created beside legacy CA: %v", err)
+	}
+}
+
+func TestOpenNeutralCAConfigurable(t *testing.T) {
+	t.Setenv("ARTEX_CA_KEY_FILE", "root.pem")
+	t.Setenv("ARTEX_CA_CERT_FILE", "root-cert.pem")
+	t.Setenv("ARTEX_CA_CER_FILE", "root-cert.cer")
+	t.Setenv("ARTEX_CA_COMMON_NAME", "Example Internal CA")
+	t.Setenv("ARTEX_CA_ORGANIZATION", "Example Internal")
+	dir := t.TempDir()
+	tr, err := Open(dir, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.Close()
+	caDir := filepath.Join(dir, "_ca")
+	for _, name := range []string{"root.pem", "root-cert.pem", "root-cert.cer"} {
+		if _, err := os.Lstat(filepath.Join(caDir, name)); err != nil {
+			t.Errorf("configured CA file %s: %v", name, err)
+		}
+	}
+	if got := filepath.Base(tr.CACertPath()); got != "root-cert.pem" {
+		t.Errorf("CACertPath = %q, want root-cert.pem", got)
+	}
+	ours, err := loadCA(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := ours.GetRootCA()
+	if root.Subject.CommonName != "Example Internal CA" || len(root.Subject.Organization) != 1 || root.Subject.Organization[0] != "Example Internal" {
+		t.Errorf("configured CA subject = %q / %v", root.Subject.CommonName, root.Subject.Organization)
 	}
 }
 
