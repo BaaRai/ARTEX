@@ -19,23 +19,48 @@ type stagnationLink struct {
 	m       *Manager
 	tracker *traffic.StagnationTracker
 	mu      sync.Mutex
-	queue   chan traffic.StagnationEvent
+	queue   []traffic.StagnationEvent
+	wake    chan struct{}
 	wg      sync.WaitGroup
 	done    chan struct{}
 	closed  bool
 }
 
 func newStagnationLink(m *Manager, tracker *traffic.StagnationTracker) *stagnationLink {
-	l := &stagnationLink{m: m, tracker: tracker, queue: make(chan traffic.StagnationEvent, 256), done: make(chan struct{})}
+	l := &stagnationLink{
+		m: m, tracker: tracker, wake: make(chan struct{}, 1), done: make(chan struct{}),
+	}
 	go l.run()
 	return l
 }
 
+func (l *stagnationLink) signalLocked() {
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (l *stagnationLink) run() {
 	defer close(l.done)
-	for ev := range l.queue {
-		l.handle(ev)
-		l.wg.Done()
+	for {
+		l.mu.Lock()
+		if len(l.queue) == 0 {
+			if l.closed {
+				l.mu.Unlock()
+				return
+			}
+			l.mu.Unlock()
+			<-l.wake
+			continue
+		}
+		ev := l.queue[0]
+		l.queue = l.queue[1:]
+		l.mu.Unlock()
+		go func(ev traffic.StagnationEvent) {
+			defer l.wg.Done()
+			l.handle(ev)
+		}(ev)
 	}
 }
 
@@ -47,12 +72,14 @@ func (l *stagnationLink) stop() {
 	if l.closed {
 		l.mu.Unlock()
 		<-l.done
+		l.wg.Wait()
 		return
 	}
 	l.closed = true
-	close(l.queue)
+	l.signalLocked()
 	l.mu.Unlock()
 	<-l.done
+	l.wg.Wait()
 }
 
 func (l *stagnationLink) wait() {
@@ -95,11 +122,8 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 	})
 	if ev.Warn {
 		l.wg.Add(1)
-		select {
-		case l.queue <- ev:
-		default:
-			l.wg.Done()
-		}
+		l.queue = append(l.queue, ev)
+		l.signalLocked()
 	}
 	l.mu.Unlock()
 }
@@ -109,17 +133,20 @@ func (l *stagnationLink) handle(ev traffic.StagnationEvent) {
 		return
 	}
 	msg := stagnationWarningText(ev)
+	taskID, err := strconv.ParseInt(ev.Key.TaskID, 10, 64)
+	if err == nil && taskID > 0 && l.m.assets != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, markErr := l.m.assets.MarkFrontierStalled(ctx, taskID, ev.Key.Host, ev.Key.Template, ev.ExchangeID)
+		cancel()
+		if markErr != nil {
+			// Marker first: do not interrupt the worker for a warning whose
+			// frontier cell could not be recorded (avoid split advisory effects).
+			log.Printf("[stagnation] task %d: mark frontier stalled: %v", taskID, markErr)
+			return
+		}
+	}
 	if e := l.m.engine.Load(); e != nil {
 		e.WarnTask(ev.Key.TaskID, msg)
-	}
-	taskID, err := strconv.ParseInt(ev.Key.TaskID, 10, 64)
-	if err != nil || taskID <= 0 || l.m.assets == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := l.m.assets.MarkFrontierStalled(ctx, taskID, ev.Key.Host, ev.Key.Template, ev.ExchangeID); err != nil {
-		log.Printf("[stagnation] task %d: mark frontier stalled: %v", taskID, err)
 	}
 }
 
