@@ -726,8 +726,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	sysBody := plannerSystemWithMode(goal, p.workDir, taskDir, compactView)
 	constraints := ""
 	if p.wantConstraints() {
+		// Carried once, by the round's goal anchor at the end of the user
+		// message, instead of also being injected into the system prompt.
 		constraints = constraintBlock(ts)
-		sysBody += constraints // inject the operation constraints (if any) into the system prompt, bounding exploration
 	}
 	system, boundary := deferredSystem(sysBody, def)
 	if lessons := frameLessonsBlock(p.lessonsBlock); lessons != "" {

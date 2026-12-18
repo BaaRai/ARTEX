@@ -527,8 +527,8 @@ func TestDNSLogDrainTriggersIfNoOOBPreservesConcurrentOOB(t *testing.T) {
 
 	// Ordinary triggers are drained when no OOB callback is queued.
 	task.NotifyDone(10)
-	if !task.drainTriggersIfNoOOB() {
-		t.Fatal("expected drainTriggersIfNoOOB()=true when only done trigger is pending")
+	if !task.drainTriggersIfNoUrgent() {
+		t.Fatal("expected drainTriggersIfNoUrgent()=true when only done trigger is pending")
 	}
 	if got := task.drainTriggers(); len(got) != 0 {
 		t.Fatalf("expected empty triggers after drain, got %+v", got)
@@ -537,16 +537,25 @@ func TestDNSLogDrainTriggersIfNoOOBPreservesConcurrentOOB(t *testing.T) {
 	// Presence of an oob_callback prevents draining and preserves all triggers.
 	task.NotifyDone(11)
 	task.NotifyOOB(12, "OOB DNSLog callback (dns, 1 hit)")
-	if task.drainTriggersIfNoOOB() {
-		t.Fatal("expected drainTriggersIfNoOOB()=false when oob_callback is pending")
+	if task.drainTriggersIfNoUrgent() {
+		t.Fatal("expected drainTriggersIfNoUrgent()=false when oob_callback is pending")
 	}
 	got := task.drainTriggers()
 	if len(got) != 2 || got[1].Kind != "oob_callback" || got[1].IntentID != 12 {
 		t.Fatalf("expected triggers preserved intact, got %+v", got)
 	}
 
+	// A confirmed finding is equally urgent: quiet mode must not swallow it.
+	task.NotifyFinding(13, "confirmed SSRF")
+	if task.drainTriggersIfNoUrgent() {
+		t.Fatal("expected drainTriggersIfNoUrgent()=false when a finding is pending")
+	}
+	if got := task.drainTriggers(); len(got) != 1 || got[0].Kind != "finding" {
+		t.Fatalf("finding trigger lost, got %+v", got)
+	}
+
 	// Concurrent race check: an oob_callback arriving concurrently with
-	// drainTriggersIfNoOOB must never be lost regardless of interleaving.
+	// drainTriggersIfNoUrgent must never be lost regardless of interleaving.
 	for i := range 200 {
 		task.NotifyDone(int64(i + 1))
 		start := make(chan struct{})
@@ -560,7 +569,7 @@ func TestDNSLogDrainTriggersIfNoOOBPreservesConcurrentOOB(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_ = task.drainTriggersIfNoOOB()
+			_ = task.drainTriggersIfNoUrgent()
 		}()
 		close(start)
 		wg.Wait()

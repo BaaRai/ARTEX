@@ -2394,6 +2394,21 @@ func (t *Task) Notify() {
 	}
 }
 
+// maxPendingTriggers bounds the trigger queue. Rounds can be skipped for a long
+// time (quiet mode, pause, held planning, a terminal task), and triggers are
+// only hints for the next round, so the oldest are dropped rather than growing
+// without bound.
+const maxPendingTriggers = 200
+
+// appendTrigger queues one event under trigMu, keeping the newest
+// maxPendingTriggers. The caller holds trigMu.
+func (t *Task) appendTrigger(ev agent.TriggerEvent) {
+	t.pendingTriggers = append(t.pendingTriggers, ev)
+	if over := len(t.pendingTriggers) - maxPendingTriggers; over > 0 {
+		t.pendingTriggers = append(t.pendingTriggers[:0], t.pendingTriggers[over:]...)
+	}
+}
+
 // NotifyDone is Notify plus a hint: a worker just finished intentID and that is
 // what triggered this wake-up. The planner reads the accumulated triggers next
 // round so it can spell out which intent finished (+ its output). Events pile up
@@ -2401,7 +2416,7 @@ func (t *Task) Notify() {
 func (t *Task) NotifyDone(intentID int64) {
 	if intentID > 0 {
 		t.trigMu.Lock()
-		t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "done", IntentID: intentID})
+		t.appendTrigger(agent.TriggerEvent{Kind: "done", IntentID: intentID})
 		t.trigMu.Unlock()
 	}
 	t.Notify()
@@ -2411,7 +2426,7 @@ func (t *Task) NotifyDone(intentID int64) {
 // then wakes the planner — so the round spells out which intent found what.
 func (t *Task) NotifyFinding(intentID int64, summary string) {
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
+	t.appendTrigger(agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2424,7 +2439,7 @@ func (t *Task) NotifyOOB(intentID int64, detail string) {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "oob_callback", IntentID: intentID, Detail: detail})
+	t.appendTrigger(agent.TriggerEvent{Kind: "oob_callback", IntentID: intentID, Detail: detail})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2442,14 +2457,27 @@ func (t *Task) hasPendingOOB() bool {
 	return false
 }
 
-// drainTriggersIfNoOOB atomically clears pending triggers and returns true
-// unless an asynchronous oob_callback trigger is queued, in which case all
-// pending triggers are preserved and it returns false.
-func (t *Task) drainTriggersIfNoOOB() bool {
+// hasPendingUrgent reports whether a trigger a quiet-mode skip must never
+// discard is queued: an asynchronous OOB callback or a confirmed finding.
+func (t *Task) hasPendingUrgent() bool {
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
 	for _, ev := range t.pendingTriggers {
-		if ev.Kind == "oob_callback" {
+		if ev.Kind == "oob_callback" || ev.Kind == "finding" {
+			return true
+		}
+	}
+	return false
+}
+
+// drainTriggersIfNoUrgent atomically clears pending triggers and returns true
+// unless an urgent trigger (asynchronous oob_callback or a finding) is queued,
+// in which case all pending triggers are preserved and it returns false.
+func (t *Task) drainTriggersIfNoUrgent() bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "oob_callback" || ev.Kind == "finding" {
 			return false
 		}
 	}
@@ -2468,7 +2496,7 @@ func (t *Task) NotifyGoal(texts []string) {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "goal", Goals: texts})
+	t.appendTrigger(agent.TriggerEvent{Kind: "goal", Goals: texts})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2484,7 +2512,7 @@ func (t *Task) NotifyHint(origin string, texts []string) {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin})
+	t.appendTrigger(agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2498,7 +2526,7 @@ func (t *Task) NotifyGoalDeleted(text string) {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "goal_deleted", Detail: text})
+	t.appendTrigger(agent.TriggerEvent{Kind: "goal_deleted", Detail: text})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2512,7 +2540,7 @@ func (t *Task) NotifyGoalEdited(oldText, newText string) {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "goal_edited", OldGoal: oldText, NewGoal: newText})
+	t.appendTrigger(agent.TriggerEvent{Kind: "goal_edited", OldGoal: oldText, NewGoal: newText})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2531,7 +2559,7 @@ func (t *Task) NotifyGoalWaived(text, reason string) {
 		reason = "no reason recorded"
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "goal_waived", Detail: text + " — operator sign-off reason: " + reason})
+	t.appendTrigger(agent.TriggerEvent{Kind: "goal_waived", Detail: text + " — operator sign-off reason: " + reason})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2544,7 +2572,7 @@ func (t *Task) NotifyGoalWaived(text, reason string) {
 func (t *Task) NotifyCancelled(intentID int64, summary, reason string) {
 	if intentID > 0 {
 		t.trigMu.Lock()
-		t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "cancelled", IntentID: intentID, Summary: summary, Detail: reason})
+		t.appendTrigger(agent.TriggerEvent{Kind: "cancelled", IntentID: intentID, Summary: summary, Detail: reason})
 		t.trigMu.Unlock()
 	}
 	t.Notify()
