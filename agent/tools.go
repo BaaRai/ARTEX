@@ -566,6 +566,9 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 	hints, _ := t.ts.ListByKind(db.KindHint, 50)
 	hsum := make([]map[string]any, 0, len(hints))
 	for _, h := range hints {
+		if h.State != "" && h.State != "active" {
+			continue // retired hints stay in the graph for audit, not in the prompt
+		}
 		var p map[string]any
 		_ = json.Unmarshal(h.Payload, &p)
 		// origin lets the user-message renderers keep the operator's own hints
@@ -2739,6 +2742,36 @@ func (t *ToolSet) addHint() actool.CoreTool {
 		})
 }
 
+// retireHint marks a strategic hint as addressed: it stays in the graph for
+// audit but is no longer listed to the planner.
+func (t *ToolSet) retireHint() actool.CoreTool {
+	return t.writeExpTool("retire_hint",
+		"Retire a strategic hint you have fully addressed (its direction is now covered by intents, findings or an explicit decision). The hint stays in the graph for audit but is no longer listed. Find its id in graph_overview's hints.",
+		obj(map[string]any{
+			"id":     idp("hint node id"),
+			"reason": str("optional: why the hint is addressed"),
+		}, "id"),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				ID     json.RawMessage `json:"id"`
+				Reason string          `json:"reason"`
+			}
+			_ = json.Unmarshal(in, &a)
+			id := pid(a.ID)
+			if id <= 0 {
+				return actool.Errorf("id is required"), nil
+			}
+			ok, err := t.ts.RetireHint(id, strings.TrimSpace(a.Reason))
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if !ok {
+				return actool.Errorf(fmt.Sprintf("hint %d not found, not a hint, or already retired", id)), nil
+			}
+			return actool.Text(fmt.Sprintf("hint retired: %d", id)), nil
+		})
+}
+
 // killWorkTool lets the planner terminate a single running work (by intent id).
 func (t *ToolSet) killWorkTool() actool.CoreTool {
 	return t.writeExpTool("kill_work", "Terminate a running intent (work). Used to stop off-track/meaningless exploration; the terminated intent is marked stopped and won't be re-claimed automatically. Check what it's doing with get_worker_output before deciding.",
@@ -3120,7 +3153,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		t.networkAccess(), t.egressStatus(), t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
-		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.addIntent(), t.reportPlanningWait(), t.listPlanningContinuations(), t.proveGoal(), t.goalMet(),
+		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.addIntent(), t.retireHint(), t.reportPlanningWait(), t.listPlanningContinuations(), t.proveGoal(), t.goalMet(),
 		t.killWorkTool(), t.steerWorkTool(),
 		// report_finding: if the planner itself has confirmed a finding during
 		// situational assessment, it can register it directly (same tool as the worker's).

@@ -355,6 +355,22 @@ func (s *ExplorationStore) SetNodeState(id int64, state string) error {
 	return err
 }
 
+// RetireHint marks an active strategic hint as addressed (state 'consumed'), so
+// the planner stops listing it while the node stays in the graph for audit.
+// Returns false when the id is not an active hint of this exploration. The
+// reason is stored on the payload.
+func (s *ExplorationStore) RetireHint(id int64, reason string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE exploration_nodes
+SET state='consumed', content_version=content_version+1,
+    payload = payload || jsonb_build_object('consumed_at', now()::text, 'consumed_reason', $2::text)
+WHERE id=$1 AND exploration_id=$3 AND kind='hint' AND state='active'`, id, reason, s.expID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 // UpdateGoalPayload rewrites a goal node's payload text (and optional vulnclass);
 // scoped to kind='goal' AND state='open' so it can never mutate an intent/fact by
 // id and can never overwrite the sign-off fields of a waived goal (the payload is
