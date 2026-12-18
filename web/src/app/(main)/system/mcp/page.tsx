@@ -26,6 +26,7 @@ import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { MCPServer, MCPToolOverride } from "@/lib/types";
 
 import { type FormState, initialMCPPageState, type MCPEditorTab, mcpPageReducer } from "./_state/mcp-page.reducer";
+import { argsToText, parseArgsText } from "./_state/args-text";
 
 const VISIBILITY_TOAST = "mcp-visibility-failed";
 
@@ -55,6 +56,8 @@ export default function MCPPage() {
   });
   const [visibilityRead, setVisibilityRead] = React.useState<Record<number, ReadState>>({});
   const [visibilityFailed, setVisibilityFailed] = React.useState<Record<number, string>>({});
+  // Two-step delete: the first click arms the row, the second deletes it.
+  const [confirmDelete, setConfirmDelete] = React.useState<number | null>(null);
   React.useEffect(() => {
     const watch = watchFreshRead(
       queryClient,
@@ -171,7 +174,7 @@ export default function MCPPage() {
         name: s.name,
         transport: s.transport,
         command: s.command ?? "",
-        args: (s.args ?? []).join(" "),
+        args: argsToText(s.args ?? []),
         url: s.url ?? "",
         env: envToText(s.env),
         insecure: s.insecure ?? false,
@@ -242,7 +245,7 @@ export default function MCPPage() {
         : {
             transport: "stdio" as const,
             command: form.command.trim(),
-            args: form.args.trim() ? form.args.trim().split(/\s+/) : [],
+            args: parseArgsText(form.args),
             env: parseEnv(form.env),
             insecure: false,
           };
@@ -575,12 +578,20 @@ export default function MCPPage() {
                   />
                   <Button
                     size="icon"
-                    variant="outline"
-                    aria-label={t("Delete")}
+                    variant={confirmDelete === s.id ? "destructive" : "outline"}
+                    aria-label={confirmDelete === s.id ? t("Confirm delete") : t("Delete")}
+                    title={confirmDelete === s.id ? t("Click again to delete {name}", { name: s.name }) : t("Delete")}
                     disabled={!serversRead.seen}
-                    onClick={() => removeServer(s)}
+                    onClick={() => {
+                      if (confirmDelete === s.id) {
+                        setConfirmDelete(null);
+                        void removeServer(s);
+                      } else {
+                        setConfirmDelete(s.id);
+                      }
+                    }}
                   >
-                    <Trash2Icon className="text-destructive" />
+                    <Trash2Icon className={confirmDelete === s.id ? "" : "text-destructive"} />
                   </Button>
                 </div>
               </div>
