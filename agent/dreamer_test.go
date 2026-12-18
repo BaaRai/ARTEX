@@ -45,7 +45,7 @@ func TestDreamerReturnsReviewWithoutToolsOrMutatingSources(t *testing.T) {
 	calls := 0
 	d := Dreamer{Enabled: true, Provider: dreamerProvider{complete: func(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		calls++
-		if len(req.Tools) != 0 || req.MaxTokens != 4096 || len(req.Messages) != 1 {
+		if len(req.Tools) != 0 || req.MaxTokens != 4096 || req.Thinking != "disabled" || len(req.Messages) != 1 {
 			t.Fatalf("unexpected tools, budget or message count: %+v", req)
 		}
 		deadline, ok := ctx.Deadline()

@@ -95,9 +95,12 @@ Only relation items may include relation/from_fact_id/to_fact_id. Return candida
 directly; do not ask for approval to extract observations or identify connections.
 Candidates are not verified conclusions. Do not repeat the same proposal. Do not use markdown fences.`
 
-// Reflect performs at most one completion, requesting 4096 output tokens with a
-// two-minute context deadline. Disabled/inactive/empty inputs make no provider
-// call. Usage is returned even on failure so a future caller can account for rejected completions.
+// Reflect performs at most one non-thinking completion, requesting 4096 output
+// tokens with a two-minute context deadline. Thinking must not consume the
+// bounded JSON response budget: providers such as DeepSeek enable it by default
+// for their chat models, and a reasoning-only or truncated reply is unusable
+// here. Disabled/inactive/empty inputs make no provider call. Usage is returned
+// even on failure so a future caller can account for rejected completions.
 // Source validation checks identity and literal quotations, not semantic truth.
 func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*DreamerReview, llm.Usage, error) {
 	var usage llm.Usage
@@ -128,6 +131,7 @@ func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*Dreame
 		System:    []string{dreamerSystem},
 		Messages:  []llm.Message{llm.UserText(env.intro() + "\n" + env.wrap("dreamer_sources", string(raw)))},
 		MaxTokens: 4096,
+		Thinking:  "disabled",
 	})
 	// Some providers can return a successful response after cancellation.
 	if ctx.Err() != nil {
