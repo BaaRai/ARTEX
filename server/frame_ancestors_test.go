@@ -1,0 +1,63 @@
+package server
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestParseFrameAncestors(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		want    string
+		wantErr bool
+	}{
+		{name: "empty keeps default", raw: "", want: ""},
+		{name: "one origin", raw: " https://console.example.com ", want: "https://console.example.com"},
+		{name: "multiple normalized and deduplicated", raw: "HTTPS://Console.Example.com/, http://localhost:5173, https://console.example.com", want: "https://console.example.com http://localhost:5173"},
+		{name: "no scheme", raw: "console.example.com", wantErr: true},
+		{name: "path not allowed", raw: "https://console.example.com/appsec", wantErr: true},
+		{name: "query not allowed", raw: "https://console.example.com?x=1", wantErr: true},
+		{name: "credentials not allowed", raw: "https://user:pass@console.example.com", wantErr: true},
+		{name: "wildcard not allowed", raw: "https://*.example.com", wantErr: true},
+		{name: "injection not allowed", raw: "https://console.example.com; script-src 'unsafe-inline'", wantErr: true},
+		{name: "javascript not allowed", raw: "javascript:alert(1)", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseFrameAncestors(tt.raw)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("ParseFrameAncestors(%q) = %q, want error", tt.raw, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseFrameAncestors(%q): %v", tt.raw, err)
+			}
+			if got != tt.want {
+				t.Fatalf("ParseFrameAncestors(%q) = %q, want %q", tt.raw, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFrameAncestorsConfiguredReplacesSelfOnlyHeaders(t *testing.T) {
+	handler := (&Server{frameAncestors: "https://console.example.com http://localhost:5173"}).Handler()
+	for _, path := range []string{"/", "/settings/", "/api/health"} {
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
+		header := res.Result().Header
+		if got := header.Get("X-Frame-Options"); got != "" {
+			t.Errorf("%s: X-Frame-Options = %q, want absent when origins are configured", path, got)
+		}
+		want := "frame-ancestors https://console.example.com http://localhost:5173; img-src 'self' data: blob:"
+		if got := header.Get("Content-Security-Policy"); got != want {
+			t.Errorf("%s: CSP = %q, want %q", path, got, want)
+		}
+		if got := header.Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Errorf("%s: X-Content-Type-Options = %q", path, got)
+		}
+	}
+}
