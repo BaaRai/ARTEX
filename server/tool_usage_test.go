@@ -179,3 +179,24 @@ func TestDiagnoseBashToolMissingExecutables(t *testing.T) {
 		})
 	}
 }
+
+// The ledger and the tool span share one low-cardinality error class.
+func TestToolErrorClass(t *testing.T) {
+	if got := toolErrorClass(context.Background(), nil, actool.Text("ok")); got != "" {
+		t.Fatalf("success class = %q", got)
+	}
+	if got := toolErrorClass(context.Background(), nil, actool.Errorf("boom")); got != "tool_error" {
+		t.Fatalf("generic class = %q", got)
+	}
+	if got := toolErrorClass(context.Background(), nil, actool.Errorf("permission denied")); got != "permission" {
+		t.Fatalf("permission class = %q", got)
+	}
+	if got := toolErrorClass(context.Background(), context.DeadlineExceeded, actool.Result{}); got != "timeout" {
+		t.Fatalf("timeout class = %q", got)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := toolErrorClass(ctx, context.Canceled, actool.Result{}); got != "cancelled" {
+		t.Fatalf("cancelled class = %q", got)
+	}
+}

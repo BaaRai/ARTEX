@@ -1709,11 +1709,15 @@ export interface CommandRecord {
   created_at: string;
 }
 
-// Call stats for one tool (/commands/stats); errors is the failed subset.
+// Call stats for one tool (/commands/stats); errors is the failed subset and
+// the percentiles come from the tool_usage latency ledger when recorded.
 export interface ToolStat {
   tool: string;
   total: number;
   errors: number;
+  p50_ms?: number;
+  p95_ms?: number;
+  max_ms?: number;
 }
 
 // ---- LLM recording ----

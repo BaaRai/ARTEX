@@ -1,5 +1,7 @@
 package db
 
+import "fmt"
+
 // ToolUsage is one catalog tool invocation. It stores attribution dimensions only:
 // tool arguments and results are deliberately excluded from the ledger.
 type ToolUsage struct {
@@ -10,19 +12,71 @@ type ToolUsage struct {
 	IntentID      int64  `json:"intent_id"`
 	SessionID     string `json:"session_id"`
 	// IsError and DurationMs are the call's outcome, recorded after it returns.
-	IsError    bool `json:"is_error"`
-	DurationMs int  `json:"duration_ms"`
+	IsError    bool   `json:"is_error"`
+	DurationMs int    `json:"duration_ms"`
+	ErrorClass string `json:"error_class,omitempty"`
 }
 
 // InsertToolUsage appends one ledger row. Runtime callers treat metering as
 // best-effort so a statistics failure never interrupts the tool itself.
 func (d *DB) InsertToolUsage(u *ToolUsage) error {
 	_, err := d.Exec(`
-INSERT INTO tool_usage(tool_key, agent_key, task_id, exploration_id, intent_id, session_id, is_error, duration_ms)
-VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''), $7, $8)`,
+INSERT INTO tool_usage(tool_key, agent_key, task_id, exploration_id, intent_id, session_id, is_error, duration_ms, error_class)
+VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''), $7, $8, NULLIF($9,''))`,
 		u.ToolKey, u.AgentKey, nullIfZero(u.TaskID), nullIfZero(u.ExplorationID),
-		nullIfZero(u.IntentID), u.SessionID, u.IsError, u.DurationMs)
+		nullIfZero(u.IntentID), u.SessionID, u.IsError, u.DurationMs, u.ErrorClass)
 	return err
+}
+
+// ToolLatencyStat is one tool's latency and outcome aggregate from the usage
+// ledger (tool_usage), where every call records is_error and duration_ms.
+type ToolLatencyStat struct {
+	ToolKey string `json:"tool_key"`
+	Calls   int    `json:"calls"`
+	Errors  int    `json:"errors"`
+	P50Ms   int    `json:"p50_ms"`
+	P95Ms   int    `json:"p95_ms"`
+	MaxMs   int    `json:"max_ms"`
+}
+
+// ToolLatencyStats returns p50/p95/max latency plus call/error counts per tool
+// key, optionally scoped to one task (exploration id) and a tool-name keyword.
+// Percentiles come from the recorded durations; rows written before latency was
+// recorded are excluded rather than counted as zero.
+func (d *DB) ToolLatencyStats(expID *int64, q string) ([]ToolLatencyStat, error) {
+	where := `WHERE duration_ms IS NOT NULL`
+	args := []any{}
+	argN := 1
+	if expID != nil {
+		where += fmt.Sprintf(` AND exploration_id = $%d`, argN)
+		args = append(args, *expID)
+		argN++
+	}
+	if q != "" {
+		where += fmt.Sprintf(` AND tool_key ILIKE $%d`, argN)
+		args = append(args, "%"+q+"%")
+		argN++
+	}
+	rows, err := d.Query(`SELECT tool_key, COUNT(*), COUNT(*) FILTER (WHERE is_error),
+       COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms), 0)::int,
+       COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms), 0)::int,
+       COALESCE(MAX(duration_ms), 0)
+FROM tool_usage `+where+`
+GROUP BY tool_key
+ORDER BY COUNT(*) DESC, tool_key`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ToolLatencyStat{}
+	for rows.Next() {
+		var s ToolLatencyStat
+		if err := rows.Scan(&s.ToolKey, &s.Calls, &s.Errors, &s.P50Ms, &s.P95Ms, &s.MaxMs); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }
 
 // ToolUsageCounts returns invocation totals keyed by catalog tool key. Entries

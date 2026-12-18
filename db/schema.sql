@@ -1035,6 +1035,7 @@ CREATE INDEX IF NOT EXISTS idx_tool_usage_task ON tool_usage(task_id);
 -- Outcome and latency of the call (F10/H3). Existing installs get them here.
 ALTER TABLE tool_usage ADD COLUMN IF NOT EXISTS is_error BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tool_usage ADD COLUMN IF NOT EXISTS duration_ms INTEGER;
+ALTER TABLE tool_usage ADD COLUMN IF NOT EXISTS error_class TEXT;
 
 -- =====================================================================
 -- H. Built-in tool catalog

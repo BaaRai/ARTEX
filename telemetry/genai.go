@@ -21,12 +21,15 @@ const (
 	AttrCacheWriteInputTokens = "gen_ai.usage.cache_write.input_tokens"
 	AttrOutputMessages        = "gen_ai.output.messages"
 	AttrErrorType             = "error.type"
+	AttrToolName              = "gen_ai.tool.name"
 
 	AttrTaskID     = "artex.task.id"
 	AttrLLMProfile = "artex.llm.profile"
 
 	// OperationChat is gen_ai.operation.name for a chat completion.
 	OperationChat = "chat"
+	// OperationExecuteTool is gen_ai.operation.name for one tool call.
+	OperationExecuteTool = "execute_tool"
 )
 
 // ProviderName maps an LLM profile format to gen_ai.provider.name. Formats
