@@ -69,6 +69,7 @@ func TestNewAppliesSecretScrubOption(t *testing.T) {
 	t.Setenv("ARTEX_SECRET_KEY", os.Getenv("ARTEX_SECRET_KEY"))
 	t.Setenv("ANTHROPIC_API_KEY", "scrub-probe")
 	t.Setenv("OPENAI_API_KEY", "scrub-probe")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "scrub-probe")
 
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
@@ -80,7 +81,7 @@ func TestNewAppliesSecretScrubOption(t *testing.T) {
 	cancel()
 	_ = New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir(), WithSecretScrub())
 
-	if os.Getenv("ANTHROPIC_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" {
+	if os.Getenv("ANTHROPIC_API_KEY") != "" || os.Getenv("OPENAI_API_KEY") != "" || os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != "" {
 		t.Fatal("New did not apply WithSecretScrub: the secrets are still in the environment")
 	}
 }
@@ -119,5 +120,19 @@ func TestSecretEnvCoversCredentialURLs(t *testing.T) {
 	}
 	if strings.Contains(string(out), "proxypass") || strings.Contains(string(out), "apipass") {
 		t.Fatalf("a child process still sees the proxy or endpoint credentials:\n%s", out)
+	}
+}
+
+// The OTLP exporter's headers usually carry the collector credential
+// (Authorization=...). telemetry.Init reads them once at startup, so they are
+// startup secrets like the provider keys.
+func TestOTLPHeadersAreStartupSecrets(t *testing.T) {
+	env := withoutSecretEnv([]string{
+		"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic czNjcjN0",
+		"OTEL_EXPORTER_OTLP_TRACES_HEADERS=Authorization=Bearer t0k3n",
+		"OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example:4318",
+	})
+	if len(env) != 1 || env[0] != "OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example:4318" {
+		t.Fatalf("environment after sealing = %q, want only the endpoint", env)
 	}
 }

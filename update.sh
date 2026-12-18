@@ -61,8 +61,17 @@ normalize_env(){
 # ensure_runner_token fills ARTEX_RUNNER_TOKEN in .env once. The panel and the
 # runner authenticate the internal execution API with it; an empty value makes
 # the panel fail closed, so an existing .env gets one before the upgrade.
+# A token that nothing expands is replaced too: Compose hands over as written a
+# value that holds $( and a single-quoted one that holds ${, and the panel and
+# the runner refuse to start with either. A ${VAR} outside single quotes stays:
+# Compose expands it. Neither the old value nor the new one is printed.
 ensure_runner_token(){
   [ -f .env ] || return 0
+  if grep -Eq "^ARTEX_RUNNER_TOKEN=([^#]*[$][(]|'[^']*[$][{])" .env; then
+    set_env ARTEX_RUNNER_TOKEN "$(rand)"
+    warn "ARTEX_RUNNER_TOKEN in .env held an unexpanded command or variable: it was regenerated in .env. A runner deployed elsewhere needs the new value."
+    return 0
+  fi
   grep -q '^ARTEX_RUNNER_TOKEN=[^[:space:]]' .env && return 0
   set_env ARTEX_RUNNER_TOKEN "$(rand)"
   ok "ARTEX_RUNNER_TOKEN generated"

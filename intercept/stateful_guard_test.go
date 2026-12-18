@@ -579,3 +579,362 @@ func TestWaitForMutationLeaseCancelledDoesNotAcquire(t *testing.T) {
 		}
 	})
 }
+
+func TestClassifyHTTPActionADBCommandsAndCompoundMutations(t *testing.T) {
+	cases := []struct {
+		name      string
+		tool      string
+		command   string
+		rendered  string
+		wantMut   bool
+		wantHosts []string
+	}{
+		{
+			name:    "adb_am_start_https_deeplink",
+			tool:    "Bash",
+			command: `adb shell am start -a android.intent.action.VIEW -d "https://example.com/path?a=1&b=2"`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_serial_am_start_custom_scheme_with_http_query",
+			tool:    "Bash",
+			command: `adb -s emulator-5554 shell am start -d "oversecured://ovaa/webview?url=http://example.com/"`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_usb_flag_am_start",
+			tool:    "Bash",
+			command: `adb -d shell am start -n oversecured.ovaa/.activities.WebViewActivity -d https://example.com/`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_quoted_shell_am_start",
+			tool:    "Bash",
+			command: `adb shell "am start -a android.intent.action.VIEW -d 'https://example.com/deep'"`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_am_broadcast",
+			tool:    "Bash",
+			command: `adb shell am broadcast -a com.example.ACTION -d https://example.com/notify`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_am_startservice",
+			tool:    "Bash",
+			command: `adb shell am startservice -d https://example.com/svc`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_am_start_foreground_service",
+			tool:    "Bash",
+			command: `adb shell am start-foreground-service -d https://example.com/fsvc`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_content_query",
+			tool:    "Bash",
+			command: `adb shell content query --uri content://oversecured.ovaa.provider/items`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_content_insert_with_url",
+			tool:    "Bash",
+			command: `adb shell content insert --uri content://oversecured.ovaa.provider/items --bind url:s:https://example.com/x`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_content_update_delete",
+			tool:    "Bash",
+			command: `adb shell content update --uri content://oversecured.ovaa.provider/items --bind url:s:https://example.com/x && adb shell content delete --uri content://oversecured.ovaa.provider/items --where "url='https://example.com/x'"`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_logcat_dump_piped_grep",
+			tool:    "Bash",
+			command: `adb logcat -d | grep https://example.com`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_wrapped_env_timeout",
+			tool:    "Bash",
+			command: `env ANDROID_SERIAL=emulator-5554 timeout 15 adb shell am start -d https://example.com/x`,
+			wantMut: false,
+		},
+		{
+			name:    "adb_in_cmdsubst_assignment",
+			tool:    "Bash",
+			command: `OUT=$(adb shell am start -d "https://example.com/foo")`,
+			wantMut: false,
+		},
+		{
+			name:    "direct_am_start_in_shell_send",
+			tool:    "shell_send",
+			command: `am start -a android.intent.action.VIEW -d https://example.com/direct`,
+			wantMut: false,
+		},
+		{
+			name:     "rendered_text_adb_am_start",
+			tool:     "custom_shell",
+			rendered: `adb shell am start -a android.intent.action.VIEW -d https://example.com/foo`,
+			wantMut:  false,
+		},
+		{
+			name:      "compound_adb_and_curl_body",
+			tool:      "Bash",
+			command:   `adb shell am start -d https://example.com/open && curl -d x https://example.com/api`,
+			wantMut:   true,
+			wantHosts: []string{"example.com"},
+		},
+		{
+			name:      "compound_adb_and_curl_post_different_host",
+			tool:      "Bash",
+			command:   `adb -s emulator-5554 shell am start -d https://deeplink.example.com/x && curl -X POST https://api.example.com/items`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+		{
+			name:      "adb_with_nested_curl_cmdsubst",
+			tool:      "Bash",
+			command:   `adb shell am start -d "https://deeplink.example.com/$(curl -d x https://api.example.com/v1)"`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+		{
+			name:      "adb_shell_running_curl_post",
+			tool:      "Bash",
+			command:   `adb shell "curl -X POST https://example.com/api -d a=1"`,
+			wantMut:   true,
+			wantHosts: []string{"example.com"},
+		},
+		{
+			name:      "httpie_post_mutation",
+			tool:      "Bash",
+			command:   `http POST https://api.example.com/items name=test`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+		{
+			name:      "python_requests_post_mutation",
+			tool:      "Bash",
+			command:   `python3 -c 'import requests; requests.post("https://api.example.com/items", json={"a":1})'`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+		{
+			name:      "wget_post_data_mutation",
+			tool:      "Bash",
+			command:   `wget --post-data 'a=1' https://api.example.com/items`,
+			wantMut:   true,
+			wantHosts: []string{"api.example.com"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var input json.RawMessage
+			if tc.command != "" {
+				if tc.tool == "shell_send" {
+					input, _ = json.Marshal(map[string]string{"text": tc.command})
+				} else {
+					input, _ = json.Marshal(map[string]string{"command": tc.command})
+				}
+			}
+			hosts, mut := ClassifyHTTPAction(tc.tool, input, tc.rendered, "")
+			if mut != tc.wantMut {
+				t.Fatalf("ClassifyHTTPAction(%q): mutating = %v, want %v (hosts=%v)", tc.command+tc.rendered, mut, tc.wantMut, hosts)
+			}
+			if len(tc.wantHosts) > 0 {
+				if len(hosts) != len(tc.wantHosts) {
+					t.Fatalf("ClassifyHTTPAction(%q): hosts = %v, want %v", tc.command+tc.rendered, hosts, tc.wantHosts)
+				}
+				for i, wh := range tc.wantHosts {
+					if hosts[i] != wh {
+						t.Fatalf("ClassifyHTTPAction(%q): hosts[%d] = %q, want %q (all=%v)", tc.command+tc.rendered, i, hosts[i], wh, hosts)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestStatefulGuardAllowsADBDeeplinkWithoutPoisoningBaseline(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+
+	adbInput, _ := json.Marshal(map[string]string{
+		"command": `adb -s emulator-5554 shell am start -a android.intent.action.VIEW -d "https://target.lab.local/open?x=1"`,
+	})
+	if err := CheckStatefulTool(ctx, "Bash", adbInput, "", ""); err != nil {
+		t.Fatalf("adb deeplink unexpectedly refused: %v", err)
+	}
+	RecordStatefulReadOnly(ctx, "Bash", adbInput, "", "")
+	if g.HasBaseline("task-1", "target.lab.local") {
+		t.Fatal("adb deeplink must not record an HTTP read-only baseline for target.lab.local")
+	}
+
+	// A subsequent HTTP mutation to target.lab.local still requires a real GET baseline.
+	curlInput, _ := json.Marshal(map[string]string{
+		"command": `curl -d "x=1" https://target.lab.local/api`,
+	})
+	if err := CheckStatefulTool(ctx, "Bash", curlInput, "", ""); err == nil {
+		t.Fatal("curl mutation after adb deeplink must still require a read-only HTTP baseline")
+	}
+}
+
+func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
+	readOnlyCases := []struct {
+		name      string
+		command   string
+		wantHosts []string
+	}{
+		{
+			name:      "curl_pipe_tr_delete",
+			command:   `curl -s http://target.lab.local/ | tr -d '\r'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "curl_pipe_cut_delimiter",
+			command:   `curl -s http://target.lab.local/ | cut -d '"' -f2`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "curl_pipe_base64_decode",
+			command:   `curl -s http://target.lab.local/ | base64 -d`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "curl_pipe_grep_fixed",
+			command:   `curl -s http://target.lab.local/ | grep -F admin`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "curl_pipe_awk_field_sep",
+			command:   `curl -s http://target.lab.local/ | awk -F: '{print $1}'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "nmap_fast_mode",
+			command:   `nmap -F 10.0.0.5`,
+			wantHosts: []string{"10.0.0.5"},
+		},
+		{
+			name:      "nuclei_json_output",
+			command:   `nuclei -u http://target.lab.local --json`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "httpx_json_output",
+			command:   `httpx -u http://target.lab.local --json`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "bracket_dir_test_and_curl",
+			command:   `[ -d /workspace ] && curl http://target.lab.local/`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "double_bracket_dir_test_and_curl",
+			command:   `[[ -d /workspace ]] && curl http://target.lab.local/`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "test_dir_and_curl",
+			command:   `test -d /workspace && curl -s http://target.lab.local/`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "bash_c_readonly_pipeline",
+			command:   `bash -c 'curl -s http://target.lab.local/ | tr -d "\r"'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "xargs_delim_grep_fixed",
+			command:   `curl -s http://target.lab.local/ | xargs -d '\n' grep -F admin`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "python_debug_flag_get",
+			command:   `python3 -d -c 'import requests; requests.get("https://target.lab.local/api")'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "python_embedded_readonly_curl_pipe_tr",
+			command:   `python3 -c 'import os; os.system("curl -s https://target.lab.local/api | tr -d \r")'`,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "eval_readonly_curl_pipe_tr",
+			command:   `eval "curl https://target.lab.local/api | tr -d '\r'"`,
+			wantHosts: []string{"target.lab.local"},
+		},
+	}
+	for _, tc := range readOnlyCases {
+		t.Run("readonly/"+tc.name, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": tc.command})
+			hosts, mutating := ClassifyHTTPAction("Bash", input, "", "")
+			if mutating {
+				t.Fatalf("%s: classified as mutating, want read-only (hosts=%v)", tc.command, hosts)
+			}
+			if len(tc.wantHosts) > 0 && (len(hosts) == 0 || hosts[0] != tc.wantHosts[0]) {
+				t.Fatalf("%s: hosts = %v, want %v", tc.command, hosts, tc.wantHosts)
+			}
+
+			// Guard must allow read-only pipeline without a prior baseline and record baseline.
+			g := NewStatefulTargetGuard()
+			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+			if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err != nil {
+				t.Fatalf("%s: CheckStatefulTool blocked read-only command: %v", tc.command, err)
+			}
+			RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+			for _, h := range tc.wantHosts {
+				if !g.HasBaseline("task-1", h) {
+					t.Fatalf("%s: expected read-only baseline recorded for %s", tc.command, h)
+				}
+			}
+		})
+	}
+
+	mutatingCases := []struct {
+		name    string
+		command string
+	}{
+		{"curl_dash_d", `curl -d 'a=1' http://target.lab.local/api`},
+		{"curl_dash_F", `curl -F 'file=@payload.txt' http://target.lab.local/upload`},
+		{"curl_json", `curl --json '{"role":"admin"}' http://target.lab.local/api`},
+		{"curl_X_POST", `curl -X POST http://target.lab.local/api`},
+		{"wget_post_data", `wget --post-data 'a=1' http://target.lab.local/api`},
+		{"python_requests_post", `python3 -c 'import requests; requests.post("http://target.lab.local/api", json={"a":1})'`},
+		{"sqlmap_data", `sqlmap -u http://target.lab.local/api --data="id=1"`},
+		{"curl_d_piped_to_tr", `curl -d 'a=1' http://target.lab.local/api | tr -d '\r'`},
+		{"readonly_then_curl_post", `curl -s http://target.lab.local/ | grep -F admin && curl -X POST http://target.lab.local/api`},
+		{"timeout_httpie_post", `timeout 10 http POST http://target.lab.local/api a=1`},
+		{"xargs_curl_post", `echo id | xargs -I{} curl -X POST -d 'x=1' http://target.lab.local/{}`},
+		{"xargs_replace_no_eq_curl_post", `printf '%s\n' id | xargs --replace curl -X POST https://target.lab.local/api/{}`},
+		{"xargs_replace_eq_curl_post", `printf '%s\n' id | xargs --replace={} curl -X POST https://target.lab.local/api/{}`},
+		{"xargs_eof_no_eq_curl_post", `printf '%s\n' id | xargs --eof curl -X POST https://target.lab.local/api`},
+		{"bash_c_curl_d", `bash -c 'curl -d x http://target.lab.local/api'`},
+		{"python_os_system_curl_post", `python3 -c 'import os; os.system("curl -X POST https://target.lab.local/api")'`},
+		{"python_subprocess_list_curl_post", `python3 -c 'import subprocess; subprocess.run(["curl", "-X", "POST", "https://target.lab.local/api"])'`},
+		{"python_heredoc_curl_post", "python3 -d <<'EOF'\nimport os\nos.system(\"curl -X POST https://target.lab.local/api\")\nEOF"},
+		{"node_execsync_wget_post", `node -e 'require("child_process").execSync("wget --post-data a=1 https://target.lab.local/api")'`},
+		{"exec_curl_post", `exec curl -X POST https://target.lab.local/api`},
+		{"exec_flags_curl_post", `exec -a fake -c -l curl -X POST https://target.lab.local/api`},
+		{"busybox_wget_post_data", `busybox wget --post-data 'a=1' https://target.lab.local/api`},
+		{"eval_curl_post", `eval "curl -X POST https://target.lab.local/api"`},
+	}
+	for _, tc := range mutatingCases {
+		t.Run("mutating/"+tc.name, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": tc.command})
+			hosts, mutating := ClassifyHTTPAction("Bash", input, "", "")
+			if !mutating {
+				t.Fatalf("%s: classified as read-only, want mutating (hosts=%v)", tc.command, hosts)
+			}
+			g := NewStatefulTargetGuard()
+			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+			if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required") {
+				t.Fatalf("%s: expected pre-mutation baseline block, got %v", tc.command, err)
+			}
+		})
+	}
+}

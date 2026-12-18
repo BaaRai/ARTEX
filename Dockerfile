@@ -23,6 +23,20 @@ RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts
 COPY web/ ./
 RUN --mount=type=cache,target=/src/web/.next/cache npm run build:static
 
+# ---------------------------------------------------- claude-oauth sidecar ---
+# The claude-oauth LLM format runs the Claude Agent SDK in a Node sidecar
+# (sidecar/claude-bridge, see docs/claude-oauth.md). Its TypeScript compiles to
+# plain JS here, on the build platform (the compiler is a native optional
+# package, so optional dependencies stay on); the Claude Code binary for the
+# image's platform is installed in the runtime stage.
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS claude-bridge
+WORKDIR /src/sidecar/claude-bridge
+COPY sidecar/claude-bridge/package.json sidecar/claude-bridge/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts --no-audit --no-fund
+COPY sidecar/claude-bridge/tsconfig.json ./
+COPY sidecar/claude-bridge/src ./src
+RUN npm run build
+
 # ------------------------------------------------------------- Go binary ---
 # Pinned to the exact Go release go.mod requires. The official image sets
 # GOTOOLCHAIN=local, so a floating 1.26 tag that lags go.mod fails the build;
@@ -314,6 +328,15 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
 # cache, which /root's 0711 lets the executor reach.
 ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
 WORKDIR /app
+# claude-oauth sidecar: the compiled JS from the claude-bridge stage plus its
+# production dependencies from the lockfile. They are installed in this stage so
+# npm picks the Claude Code binary package of the image's own platform
+# (@anthropic-ai/claude-agent-sdk-linux-x64 or -linux-arm64; npm also fetches the
+# musl build, which this glibc image never uses); the build fails if the binary
+# is missing or does not run here.
+COPY sidecar/claude-bridge/package.json sidecar/claude-bridge/package-lock.json /app/claude-bridge/
+COPY --from=claude-bridge /src/sidecar/claude-bridge/dist /app/claude-bridge/dist
+RUN --mount=type=cache,target=/root/.npm set -eux;     cd /app/claude-bridge;     npm ci --omit=dev --ignore-scripts --no-audit --no-fund;     rm -rf node_modules/@anthropic-ai/claude-agent-sdk-linux-*-musl;     bin="$(ls -d node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude | head -n1)";     test -x "$bin";     "$bin" --version
 # A passwd and group entry for the agent executor (the default -exec-uid and
 # -exec-gid, 10001). Agent processes and stdio MCP servers run as that uid, and
 # programs that look their own user up refuse to start without an entry: ssh

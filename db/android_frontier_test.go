@@ -2,6 +2,7 @@ package db
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -117,13 +118,13 @@ func TestSeedAndroidFrontierCellsPG(t *testing.T) {
 		{Surface: "content://com.example.lab.data", Vector: "provider", RiskArea: AndroidRiskProviderAccess, Actor: "app:external", RequiresDevice: true},
 		{Surface: "android:com.example.lab", Vector: "manifest", RiskArea: AndroidRiskInsecureConfig},
 	}
-	if _, _, _, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "surface sha256=abc"); !errors.Is(err, ErrAndroidAppNotInDeclaredScope) {
+	if _, _, _, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "surface sha256=abc", false); !errors.Is(err, ErrAndroidAppNotInDeclaredScope) {
 		t.Fatalf("undeclared app seed err = %v, want ErrAndroidAppNotInDeclaredScope", err)
 	}
 	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.lab", "authorized APK package"); err != nil {
 		t.Fatal(err)
 	}
-	added, ledgerAdded, capped, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "surface sha256=abc")
+	added, ledgerAdded, capped, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "surface sha256=abc", false)
 	if err != nil || added != 4 || ledgerAdded != 4 || capped {
 		t.Fatalf("ingest added=%d ledger=%d capped=%v err=%v", added, ledgerAdded, capped, err)
 	}
@@ -137,7 +138,7 @@ func TestSeedAndroidFrontierCellsPG(t *testing.T) {
 	if rep.TotalCount != 4 || rep.OpenCount != 4 || rep.StaticOpenCount != 2 || rep.DeviceOpenCount != 2 || rep.BlockingOpenCount() != 2 {
 		t.Fatalf("android frontier summary = %+v", rep)
 	}
-	added, ledgerAdded, capped, err = as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "surface sha256=abc")
+	added, ledgerAdded, capped, err = as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "surface sha256=abc", false)
 	if err != nil || added != 0 || ledgerAdded != 0 || capped {
 		t.Fatalf("re-ingest added=%d ledger=%d capped=%v err=%v", added, ledgerAdded, capped, err)
 	}
@@ -151,7 +152,7 @@ func TestSeedAndroidFrontierCellsPG(t *testing.T) {
 	if _, err := as.AddOperatorScope(goalTask.ID, "app", "com.example.lab", "authorized APK package"); err != nil {
 		t.Fatal(err)
 	}
-	added, ledgerAdded, capped, err = as.IngestAndroidSurfaceCells(goalTask.ID, "com.example.lab", cells, "surface sha256=abc")
+	added, ledgerAdded, capped, err = as.IngestAndroidSurfaceCells(goalTask.ID, "com.example.lab", cells, "surface sha256=abc", false)
 	if err != nil || added != 0 || ledgerAdded != 0 || capped {
 		t.Fatalf("goal-mode ingest added=%d ledger=%d capped=%v err=%v", added, ledgerAdded, capped, err)
 	}
@@ -213,15 +214,88 @@ func TestHostSubdomainScopeIsExactPG(t *testing.T) {
 	}
 }
 
-func TestAndroidOnlyRiskClassesNotSeededForNetworkAssetsPG(t *testing.T) {
+func TestAndroidProfileSeedsApiCellsNotApkCellsOnNetworkAssetsPG(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
 		SkipPGUnavailable(t, err)
 	}
 	defer d.Close()
-	task, err := d.CreateTaskWithOptions("android profile hosts", "no APK risk on hosts", TaskCreateOptions{
+	task, err := d.CreateTaskWithOptions("android profile hosts", "backend API risk on network assets", TaskCreateOptions{
 		TaskMode:        TaskModeCoverage,
 		CoverageProfile: "android_apk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	as := d.Assets()
+	rootDomain := fmt.Sprintf("android-api-%d.test", task.ID)
+	endpointURL := "https://api." + rootDomain + "/in"
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", rootDomain, "declared root"); err != nil {
+		t.Fatal(err)
+	}
+	assetID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: endpointURL, Method: "GET", TaskID: task.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM assets WHERE root_domain=$1`, rootDomain) })
+	if added, _, err := as.SeedFrontierAssetsInDeclaredScope(task.ID, []int64{assetID}); err != nil || added != 7 {
+		t.Fatalf("SeedFrontierAssetsInDeclaredScope added=%d err=%v; want 7 backend API cells on endpoint", added, err)
+	}
+	// UpsertEndpoint also links the parent root_domain and subdomain host assets,
+	// so RefreshFrontierFromTaskAssets seeds 7 API cells on each of those 2 hosts.
+	if added, _, err := as.RefreshFrontierFromTaskAssets(task.ID); err != nil || added != 14 {
+		t.Fatalf("RefreshFrontierFromTaskAssets added=%d err=%v; want 14 backend API cells on linked host assets", added, err)
+	}
+	if added, _, err := as.SeedFrontierAssetsInDeclaredScope(task.ID, []int64{assetID}); err != nil || added != 0 {
+		t.Fatalf("SeedFrontierAssetsInDeclaredScope repeat added=%d err=%v; want no duplicate cells", added, err)
+	}
+	rep, err := as.CoverageFrontierSummary(task.ID, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.TotalCount != 21 {
+		t.Fatalf("network asset frontier total=%d (%+v), want 21 API cells across root_domain, subdomain and endpoint", rep.TotalCount, rep.TopUncovered)
+	}
+	wantSurfaces := map[string]bool{
+		rootDomain:          true,
+		"api." + rootDomain: true,
+		endpointURL:         true,
+	}
+	seenBySurface := map[string]map[string]bool{}
+	for _, c := range rep.TopUncovered {
+		if !wantSurfaces[c.Surface] {
+			t.Fatalf("unexpected API cell surface: %+v", c)
+		}
+		if seenBySurface[c.Surface] == nil {
+			seenBySurface[c.Surface] = map[string]bool{}
+		}
+		seenBySurface[c.Surface][c.RiskArea] = true
+	}
+	for surf := range wantSurfaces {
+		seen := seenBySurface[surf]
+		for _, want := range []string{"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig"} {
+			if !seen[want] {
+				t.Fatalf("network asset %q missing API risk area %q: %+v", surf, want, rep.TopUncovered)
+			}
+		}
+		for _, apkOnly := range []string{AndroidRiskExportedComponent, AndroidRiskDeeplink, AndroidRiskProviderAccess, AndroidRiskInsecureConfig, AndroidRiskHardcodedSecret, AndroidRiskInsecureLogging, AndroidRiskInsecureStorage, AndroidRiskWeakCrypto, AndroidRiskWebview, AndroidRiskNativeCode} {
+			if seen[apkOnly] {
+				t.Fatalf("network asset %q got APK-only risk area %q: %+v", surf, apkOnly, rep.TopUncovered)
+			}
+		}
+	}
+}
+
+func TestCustomRiskClassPreservedOnNonAndroidTaskPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("custom web crypto", "custom class must not be dropped", TaskCreateOptions{
+		TaskMode:            TaskModeCoverage,
+		CoverageRiskClasses: []string{AndroidRiskWeakCrypto},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -231,22 +305,38 @@ func TestAndroidOnlyRiskClassesNotSeededForNetworkAssetsPG(t *testing.T) {
 	if _, err := as.AddOperatorScope(task.ID, "root_domain", "example.test", "declared root"); err != nil {
 		t.Fatal(err)
 	}
-	assetID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://api.example.test/in", Method: "GET", TaskID: task.ID})
+	assetID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://api.example.test/tls", Method: "GET", TaskID: task.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if added, _, err := as.RefreshFrontierFromTaskAssets(task.ID); err != nil || added != 0 {
-		t.Fatalf("RefreshFrontierFromTaskAssets added=%d err=%v; android-only classes must not seed network assets", added, err)
+	if added, _, err := as.SeedFrontierAssetsInDeclaredScope(task.ID, []int64{assetID}); err != nil || added != 1 {
+		t.Fatalf("SeedFrontierAssetsInDeclaredScope added=%d err=%v, want 1", added, err)
 	}
-	if added, _, err := as.SeedFrontierAssetsInDeclaredScope(task.ID, []int64{assetID}); err != nil || added != 0 {
-		t.Fatalf("SeedFrontierAssetsInDeclaredScope added=%d err=%v; android-only classes must not seed network assets", added, err)
+	assetID2, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://api.example.test/jwt", Method: "GET", TaskID: task.ID})
+	if err != nil || assetID2 <= 0 {
+		t.Fatalf("UpsertEndpoint 2: id=%d err=%v", assetID2, err)
+	}
+	if added, _, err := as.RefreshFrontierFromTaskAssets(task.ID); err != nil || added < 1 {
+		t.Fatalf("RefreshFrontierFromTaskAssets added=%d err=%v, want >= 1", added, err)
 	}
 	rep, err := as.CoverageFrontierSummary(task.ID, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rep.TotalCount != 0 {
-		t.Fatalf("network asset got APK cells: %+v", rep.TopUncovered)
+	seenTLS, seenJWT := false, false
+	for _, c := range rep.TopUncovered {
+		if c.RiskArea != AndroidRiskWeakCrypto {
+			t.Fatalf("unexpected risk_area %q on custom weak_crypto task: %+v", c.RiskArea, c)
+		}
+		if c.Surface == "https://api.example.test/tls" {
+			seenTLS = true
+		}
+		if c.Surface == "https://api.example.test/jwt" {
+			seenJWT = true
+		}
+	}
+	if !seenTLS || !seenJWT {
+		t.Fatalf("expected custom weak_crypto cells for both endpoints, got %+v", rep.TopUncovered)
 	}
 }
 
@@ -275,7 +365,7 @@ FROM generate_series(1, $2::int) g`, task.ID, MaxFrontierCellsPerTask); err != n
 	}
 	added, ledgerAdded, capped, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", []AndroidFrontierCell{{
 		Surface: "android:com.example.lab/.New", Vector: "activity", RiskArea: AndroidRiskExportedComponent, Actor: "app:external",
-	}}, "evidence")
+	}}, "evidence", false)
 	if err != nil || added != 0 || ledgerAdded != 0 || !capped {
 		t.Fatalf("capped ingest added=%d ledger=%d capped=%v err=%v", added, ledgerAdded, capped, err)
 	}
@@ -285,5 +375,45 @@ FROM generate_series(1, $2::int) g`, task.ID, MaxFrontierCellsPerTask); err != n
 	}
 	if ledger != 0 {
 		t.Fatalf("capped ingest left %d orphan ledger rows", ledger)
+	}
+}
+
+// A capped candidate batch keeps its omission marker even when deduplication
+// stores far fewer rows than the cap.
+func TestAndroidFrontierCandidatesOmittedPersistsAcrossDedupPG(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("android omitted", "dedup must keep the omission marker", TaskCreateOptions{
+		TaskMode:        TaskModeCoverage,
+		CoverageProfile: "android_apk",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "app", "com.example.lab", "authorized APK package"); err != nil {
+		t.Fatal(err)
+	}
+	cells := make([]AndroidFrontierCell, MaxFrontierCellsPerTask+1)
+	for i := range cells {
+		cells[i] = AndroidFrontierCell{
+			Surface: "content://com.example.lab.data", Vector: "provider",
+			RiskArea: AndroidRiskProviderAccess, Actor: "app:external", RequiresDevice: true,
+		}
+	}
+	added, ledgerAdded, capped, err := as.IngestAndroidSurfaceCells(task.ID, "com.example.lab", cells, "evidence", true)
+	if err != nil || added != 1 || ledgerAdded != 1 || !capped {
+		t.Fatalf("omitted ingest added=%d ledger=%d capped=%v err=%v", added, ledgerAdded, capped, err)
+	}
+	rep, err := as.CoverageFrontierSummary(task.ID, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.TotalCount != 1 || !rep.CandidatesOmitted || !rep.Capped {
+		t.Fatalf("summary lost the omission state: %+v", rep)
 	}
 }

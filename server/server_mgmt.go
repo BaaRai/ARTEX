@@ -2179,6 +2179,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	key, opts, affinityErr := resolveAffinityInput(affinityInput{body.SessionHeaderKey, body.SessionHeaderMode, body.SessionRecoveryMode, body.PromptCacheKeyMode}, stored)
+	if p.Format == "claude-oauth" {
+		key, opts = claudeOAuthAffinity()
+		affinityErr = nil
+	}
 	if affinityErr != nil {
 		writeErr(w, 400, affinityErr.Error())
 		return
@@ -2219,7 +2223,12 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
 				return
 			}
-			if stored.APIKey != "" {
+			switch {
+			case p.Format == "claude-oauth" && stored.Format != "claude-oauth":
+			case p.Format == "claude-oauth" && stored.APIKey != "":
+				writeErr(w, 400, "enter the CLAUDE_CODE_OAUTH_TOKEN again when changing the proxy; the saved token is only sent over the route it was saved for")
+				return
+			case p.Format != "claude-oauth" && stored.APIKey != "":
 				writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
 				return
 			}
@@ -2297,6 +2306,13 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if _, err := validate.NewProvider(); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
+	if p.Format == "claude-oauth" {
+		p.BaseURL = ""
+		if _, err := agent.ConfigFrom(p.Format, p.Model, "", p.APIKey, p.Proxy).NewProvider(); err != nil {
 			writeErr(w, 400, err.Error())
 			return
 		}
@@ -2794,6 +2810,7 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 		dialCtx = s.modelDialContext
 	}
 	transport.DialContext = dialCtx
+	agent.ApplyLLMTransportTimeouts(transport)
 	return transport
 }
 
@@ -2886,6 +2903,25 @@ func (p sameOriginModelRedirects) CheckRedirect(req *http.Request, via []*http.R
 	return p.guard.CheckRedirect(req, via)
 }
 
+type modelTokenLimits struct {
+	ContextWindow   int `json:"context_window,omitempty"`
+	MaxOutputTokens int `json:"max_output_tokens,omitempty"`
+}
+
+// Keep optional metadata independent of ID decoding. Only accept positive JSON
+// integers that fit the profile's integer fields, with model-level values first.
+func firstTokenCount(fields ...json.RawMessage) int {
+	for _, field := range fields {
+		if len(field) == 0 {
+			continue
+		}
+		if n, err := strconv.ParseInt(string(field), 10, 32); err == nil && n > 0 {
+			return int(n)
+		}
+	}
+	return 0
+}
+
 // pgListModels fetches available models from the provider's API endpoint.
 // Supports OpenAI-format (GET /models), Anthropic-format (GET /v1/models) and
 // Ollama (keyless OpenAI-compatible GET /v1/models on the local server); for
@@ -2918,6 +2954,10 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		if storedProfile != nil {
 			req.Proxy = storedProfile.Proxy
 		}
+	}
+	if strings.TrimSpace(req.Provider) == "claude-oauth" {
+		s.listClaudeModels(w, r, strings.TrimSpace(req.APIKey), strings.TrimSpace(req.Proxy), storedProfile)
+		return
 	}
 	// Resolve API key: form input > profile stored key. The stored key is only
 	// sent over the exact endpoint and proxy route it was saved for.
@@ -3080,7 +3120,11 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		// Both OpenAI and Anthropic return {"data": [{"id": "..."},...]}.
 		var parsed struct {
 			Data []struct {
-				ID string `json:"id"`
+				ID              string          `json:"id"`
+				ContextWindow   json.RawMessage `json:"context_window"`
+				ContextLength   json.RawMessage `json:"context_length"`
+				MaxOutputTokens json.RawMessage `json:"max_output_tokens"`
+				TopProvider     json.RawMessage `json:"top_provider"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
@@ -3088,13 +3132,33 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		models := make([]string, 0, len(parsed.Data))
+		limits := make(map[string]modelTokenLimits)
 		for _, m := range parsed.Data {
-			if m.ID != "" {
-				models = append(models, m.ID)
+			if m.ID == "" {
+				continue
+			}
+			models = append(models, m.ID)
+			var top struct {
+				ContextLength       json.RawMessage `json:"context_length"`
+				MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
+			}
+			if len(m.TopProvider) > 0 {
+				_ = json.Unmarshal(m.TopProvider, &top)
+			}
+			l := modelTokenLimits{
+				ContextWindow:   firstTokenCount(m.ContextWindow, m.ContextLength, top.ContextLength),
+				MaxOutputTokens: firstTokenCount(m.MaxOutputTokens, top.MaxCompletionTokens),
+			}
+			if l != (modelTokenLimits{}) {
+				limits[m.ID] = l
 			}
 		}
 		if len(models) > 0 {
-			writeJSON(w, 200, map[string]any{"ok": true, "models": models})
+			result := map[string]any{"ok": true, "models": models}
+			if len(limits) > 0 {
+				result["limits"] = limits
+			}
+			writeJSON(w, 200, result)
 			return
 		}
 		emptyOK = true // 200 but no model ids — keep trying other candidates

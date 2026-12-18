@@ -1,0 +1,27 @@
+{
+  "name": "artex-claude-bridge",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Sidecar for ARTEX's claude-oauth LLM format: drives the Claude Agent SDK on a Claude subscription login and speaks newline-delimited JSON to the Go provider (see PROTOCOL.md).",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test \"build/test/**/*.test.js\"",
+    "start": "node dist/main.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.337",
+    "@anthropic-ai/sdk": "1.17.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "7.0.2"
+  }
+}

@@ -1,3 +1,4 @@
+import { catalogNeedsBaseUrl, MODEL_CATALOG, profileWindow, suggestedBaseUrlFor } from "./model-catalog.ts";
 import { createProfileSheetState, profileAffinityModes, profileSheetReducer } from "./profile-sheet.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -12,6 +13,7 @@ const form = {
   rps: "0",
   rpm: "0",
   cw: "0",
+  contextMode: "detect",
   thinkingType: "none",
   effort: "none",
   priority: "0",
@@ -28,6 +30,121 @@ const form = {
 };
 const initial = createProfileSheetState(form, "");
 const reduce = (actions, state = initial) => actions.reduce(profileSheetReducer, state);
+
+const preset = MODEL_CATALOG.find((p) => p.id === "deepseek-v4-pro");
+const pick = { type: "catalogPicked", isNew: true, preset };
+const loaded = {
+  type: "modelsLoaded",
+  models: [preset.id],
+  limits: { [preset.id]: { context_window: 65536, max_output_tokens: 8192 } },
+  silent: true,
+};
+
+test("catalog IDs are unique, versioned choices with no baked endpoints", () => {
+  assert.equal(new Set(MODEL_CATALOG.map((m) => m.id)).size, 15);
+  for (const model of MODEL_CATALOG) {
+    const state = reduce([{ ...pick, preset: model }]);
+    assert.equal(state.form.model, model.id);
+    assert.equal(state.form.baseUrl, "");
+    assert.equal(state.form.apiKey, "");
+    assert.equal(state.form.maxTokens, "0");
+    assert.equal(profileWindow(state.form).cw, String(model.contextK));
+    assert.ok(model.contextK > 0 && model.contextK <= 1000);
+  }
+});
+
+test("detected context wins over a preset, rounds down, and never changes the output cap", () => {
+  const state = reduce([pick, loaded]);
+  assert.equal(state.models.open, false);
+  assert.equal(state.form.compatPreset, true);
+  assert.equal(profileWindow(state.form).cw, "65");
+  assert.equal(profileWindow(state.form).maxOutput, 8192);
+  assert.equal(state.form.maxTokens, "0");
+  assert.equal(profileWindow({ ...state.form, limits: { context_window: 1048576 } }).cw, "1000");
+  assert.equal(profileWindow({ ...state.form, limits: { context_window: 512 } }).cw, "0");
+});
+
+test("saved profiles and manual edits including zero are never silently resized", () => {
+  for (const cw of ["0", "96"]) {
+    const saved = { ...form, contextMode: "manual", cw, format: "openai", model: preset.id };
+    const edit = reduce([{ type: "opened", form: saved, keyHint: "masked" }, { ...pick, isNew: false }, loaded]);
+    assert.equal(profileWindow(edit.form).cw, cw);
+    assert.equal(edit.keyHint, "masked");
+    const manual = reduce([pick, { type: "formFieldChanged", patch: { cw } }, loaded]);
+    assert.equal(profileWindow(manual.form).cw, cw);
+    const accepted = reduce([{ type: "useSuggestedContext" }], manual);
+    assert.equal(profileWindow(accepted.form).cw, "65");
+  }
+});
+
+test("catalog selection leaves an existing key, format and route alone", () => {
+  for (const patch of [{ apiKey: "fixture" }, { baseUrl: "https://example.test" }, { format: "ollama" }]) {
+    const current = reduce([{ type: "formFieldChanged", patch }]);
+    const next = reduce([pick], current);
+    assert.equal(catalogNeedsBaseUrl(next.form), patch.format !== "ollama");
+    for (const field of ["format", "apiKey", "baseUrl"]) assert.equal(next.form[field], current.form[field]);
+  }
+});
+
+test("compatible catalog presets offer an optional official base URL only when baseUrl is empty", () => {
+  for (const model of MODEL_CATALOG) {
+    const state = reduce([{ ...pick, preset: model }]);
+    assert.equal(state.form.baseUrl, "");
+    const suggested = suggestedBaseUrlFor(state.form);
+    if (model.format === "compatible") {
+      assert.ok(suggested?.startsWith("https://"), `missing suggestedBaseUrl for ${model.id}`);
+      const applied = reduce([{ type: "formFieldChanged", patch: { baseUrl: suggested } }], state);
+      assert.equal(applied.form.baseUrl, suggested);
+      assert.equal(suggestedBaseUrlFor(applied.form), undefined);
+    } else {
+      assert.equal(suggested, undefined);
+    }
+  }
+  const deepseek = reduce([pick]);
+  assert.equal(suggestedBaseUrlFor(deepseek.form), "https://api.deepseek.com/v1");
+  for (const format of ["ollama", "bedrock-gateway", "anthropic", "openai-responses"]) {
+    const switched = reduce([{ type: "formFieldChanged", patch: { format } }], deepseek);
+    assert.equal(suggestedBaseUrlFor(switched.form), undefined);
+  }
+});
+
+test("local and Bedrock deployments only use a public context when explicitly accepted", () => {
+  for (const format of ["ollama", "bedrock-gateway"]) {
+    const change = { type: "formFieldChanged", patch: { format } };
+    for (const state of [reduce([pick, change]), reduce([change, pick])]) {
+      assert.equal(state.form.format, format);
+      assert.equal(profileWindow(state.form).cw, "0");
+      const accepted = reduce([{ type: "useSuggestedContext" }], state);
+      assert.equal(profileWindow(accepted.form).cw, "1000");
+    }
+  }
+});
+
+test("reselecting the same ID in a metadata-free list keeps an accepted catalog window", () => {
+  const state = reduce([
+    pick,
+    { type: "formFieldChanged", patch: { cw: "32" } },
+    { type: "useSuggestedContext" },
+    { type: "modelsLoaded", models: [preset.id] },
+    { type: "modelPicked", model: preset.id },
+  ]);
+  assert.equal(profileWindow(state.form).cw, "1000");
+  assert.equal(catalogNeedsBaseUrl(state.form), true);
+});
+
+test("model-list metadata belongs to the exact model and endpoint", () => {
+  const state = reduce([loaded, { type: "modelPicked", model: preset.id }]);
+  assert.equal(profileWindow(state.form).cw, "65");
+  for (const patch of [{ baseUrl: "other" }, { apiKey: "other" }, { proxy: "other" }, { format: "openai" }]) {
+    const changed = reduce([{ type: "formFieldChanged", patch }], state);
+    assert.equal(changed.form.limits, undefined);
+    assert.deepEqual(changed.models.items, []);
+    assert.equal(profileWindow(changed.form).cw, "0");
+  }
+  const typed = reduce([{ type: "formFieldChanged", patch: { model: `gateway/${preset.id}` } }], state);
+  assert.equal(profileWindow(typed.form).cw, "0");
+  assert.equal(profileWindow(typed.form).suggestedK, undefined);
+});
 
 test("custom headers: typing cancels clear; ticking clear empties the typed headers", () => {
   const cleared = reduce([
@@ -54,7 +171,7 @@ test("model picker: loading clears the list and filter, closing clears the filte
     { type: "modelsLoaded", models: ["a", "b"] },
     { type: "modelQueryChanged", query: "a" },
   ]);
-  assert.deepEqual(loaded.models, { items: ["a", "b"], open: true, query: "a" });
+  assert.deepEqual(loaded.models, { items: ["a", "b"], open: true, query: "a", info: {}, error: "" });
   const restarted = reduce([{ type: "modelsLoadStarted" }], loaded);
   assert.deepEqual(restarted.models.items, []);
   assert.equal(restarted.models.query, "");
@@ -73,7 +190,7 @@ test("opened replaces the form and drops the model list", () => {
   const s = reduce([{ type: "opened", form: { ...form, name: "new" }, keyHint: "sk-…1234" }], busy);
   assert.equal(s.form.name, "new");
   assert.equal(s.keyHint, "sk-…1234");
-  assert.deepEqual(s.models, { items: [], open: false, query: "" });
+  assert.deepEqual(s.models, { items: [], open: false, query: "", info: {}, error: "" });
 });
 
 test("affinity changes preserve output caps and reopening resets all policy modes", () => {
@@ -111,4 +228,47 @@ test("affinity requires opt-in for new and legacy profiles and preserves explici
     profileAffinityModes({ session_header_mode: "auto", session_recovery_mode: "auto", prompt_cache_key_mode: "auto" }),
     { sessionHeaderMode: "auto", sessionRecoveryMode: "auto", promptCacheKeyMode: "auto" },
   );
+});
+
+test("claude-oauth token: typing sets the token and keeps the list; opening a profile starts empty", () => {
+  const listed = reduce([{ type: "modelsLoaded", models: ["opus"], silent: true }]);
+  const typed = reduce([{ type: "tokenChanged", apiKey: "sk-ant-oat01-new" }], listed);
+  assert.equal(typed.form.apiKey, "sk-ant-oat01-new");
+  assert.deepEqual(typed.models.items, ["opus"]);
+  assert.equal(reduce([{ type: "opened", form, keyHint: "…abcd" }], typed).form.apiKey, "");
+});
+
+test("claude-oauth never asks for a base URL, even after a catalog pick in another format", () => {
+  assert.equal(catalogNeedsBaseUrl({ catalogFormat: "anthropic", format: "claude-oauth" }), false);
+  assert.equal(catalogNeedsBaseUrl({ catalogFormat: "compatible", format: "claude-oauth" }), false);
+});
+
+test("claude-oauth model list: a silent load keeps the picker closed and indexes the details by value", () => {
+  const info = [
+    {
+      value: "default",
+      resolved_model: "claude-opus-5-5",
+      display_name: "Default (recommended)",
+      description: "Opus 5.5",
+    },
+    { value: "sonnet", display_name: "Sonnet" },
+  ];
+  const silent = reduce([
+    { type: "modelsLoadStarted" },
+    { type: "modelsLoaded", models: ["default", "sonnet"], info, silent: true },
+  ]);
+  assert.equal(silent.models.open, false);
+  assert.deepEqual(silent.models.items, ["default", "sonnet"]);
+  assert.equal(silent.models.info.default.display_name, "Default (recommended)");
+  assert.equal(silent.models.info.sonnet.description, undefined);
+  const failed = reduce([{ type: "modelsLoadFailed", error: "no usable Claude token" }], silent);
+  assert.equal(failed.models.error, "no usable Claude token");
+  assert.deepEqual(failed.models.items, ["default", "sonnet"]);
+  const restarted = reduce([{ type: "modelsLoadStarted" }], failed);
+  assert.deepEqual(restarted.models.info, {});
+  assert.equal(restarted.models.error, "");
+  const manual = reduce([{ type: "modelsLoaded", models: ["x"] }], restarted);
+  assert.equal(manual.models.open, true);
+  assert.deepEqual(manual.models.info, {});
+  assert.equal(reduce([{ type: "modelPicked", model: "sonnet" }], silent).form.model, "sonnet");
 });

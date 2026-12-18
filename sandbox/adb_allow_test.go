@@ -107,3 +107,29 @@ func TestADBEndpointPreservedAcrossReloadAndBlocksManagementNet(t *testing.T) {
 		t.Fatal("management-network ADB endpoint must stay denied")
 	}
 }
+
+func TestADBDeviceConfigured(t *testing.T) {
+	cases := []struct {
+		name      string
+		endpoints string
+		serial    string
+		want      bool
+	}{
+		{"empty", "", "", false},
+		{"endpoint_only", "172.22.0.3:5037", "", false},
+		{"serial_only", "", "emulator-5554", false},
+		{"invalid_endpoint", "emulator.local:5037", "emulator-5554", false},
+		{"invalid_serial", "172.22.0.3:5037", "bad serial with spaces", false},
+		{"both_valid", "172.22.0.3:5037", "emulator-5554", true},
+		{"tcp_prefix_and_valid_serial", "tcp:127.0.0.1:5037", "127.0.0.1:5555", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ARTEX_ADB_ENDPOINTS", tc.endpoints)
+			t.Setenv("ARTEX_ADB_SERIAL", tc.serial)
+			if got := ADBDeviceConfigured(); got != tc.want {
+				t.Fatalf("ADBDeviceConfigured() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

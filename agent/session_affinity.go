@@ -255,6 +255,11 @@ func affinityBaseURL(format llm.Format, base string) string {
 
 // CachePolicy resolves the same endpoint and options as provider construction.
 func (c Config) CachePolicy() (llmpolicy.Policy, error) {
+	if c.Format == FormatClaudeOAuth {
+		// The Claude CLI makes this provider's requests: no session header or
+		// prompt cache key of ours is ever sent.
+		return llmpolicy.Policy{Platform: "claude-oauth", HeaderSource: llmpolicy.Off, CacheKeySource: llmpolicy.Off}, nil
+	}
 	format, base := c.Format, c.BaseURL
 	if format == FormatOllama {
 		format = llm.FormatOpenAI

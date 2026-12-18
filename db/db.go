@@ -7,6 +7,9 @@
 //   - Any new DDL goes in a numbered migration, migrations/NNNN_slug.sql.
 //     Open applies pending migrations once, in version order, and records
 //     each in schema_migrations with the SHA-256 of its file.
+//   - This fork's own DDL goes in migrations_fork/NNNN_slug.sql, a separate
+//     track with its own numbering and table (migrate_fork.go), so upstream
+//     can keep appending to migrations/ without colliding.
 //   - A published migration is never edited: Open refuses to start when an
 //     applied migration's checksum no longer matches its file. Fix forward
 //     with a new migration instead.
@@ -184,12 +187,18 @@ func createDatabaseSQL(name string) string {
 // Open connects, applies the schema (idempotent) and the embedded versioned
 // migrations, and seeds builtin rows.
 func Open(dsn string) (*DB, error) {
-	return openWithMigrations(dsn, migrationsFS())
+	return openWithTracks(dsn, migrationsFS(), forkMigrationsFS())
 }
 
 // openWithMigrations is Open with the migration set as a parameter, so tests
 // can pass an fstest.MapFS.
 func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
+	return openWithTracks(dsn, migrations, forkMigrationsFS())
+}
+
+// openWithTracks is Open with both migration sets as parameters: upstream's
+// (schema_migrations) and the fork's own (fork_schema_migrations, migrate_fork.go).
+func openWithTracks(dsn string, migrations, forkMigrations fs.FS) (*DB, error) {
 	if err := ensureDatabase(dsn); err != nil {
 		return nil, err
 	}
@@ -227,8 +236,16 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 		}
 		// Runs on conn, the lock holder; it must not call EnsureLLM*Table,
 		// whose own lock request would wait on conn forever.
+		// The fork's legacy rows leave schema_migrations first: upstream's track
+		// would otherwise refuse them as versions this binary does not ship.
+		if err := adoptLegacyForkMigrations(context.Background(), conn); err != nil {
+			return fmt.Errorf("adopt fork migrations: %w", err)
+		}
 		if err := applyMigrations(context.Background(), conn, migrations); err != nil {
 			return fmt.Errorf("apply migrations: %w", err)
+		}
+		if err := applyMigrationTrack(context.Background(), conn, forkMigrations, forkTrack); err != nil {
+			return fmt.Errorf("apply fork migrations: %w", err)
 		}
 		if err := d.seedBuiltins(); err != nil {
 			return fmt.Errorf("seed builtins: %w", err)
@@ -369,6 +386,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedPersistenceApprovalRules(); err != nil {
 		return fmt.Errorf("seed persistence approval rules: %w", err)
 	}
+	if err := d.seedFindingStatusApprovalRule(); err != nil {
+		return fmt.Errorf("seed finding status approval rule: %w", err)
+	}
 	if err := d.seedDefaultInterceptRulesV2(); err != nil {
 		return fmt.Errorf("seed intercept rules v2: %w", err)
 	}
@@ -386,6 +406,9 @@ ON CONFLICT (name) DO NOTHING`,
 	}
 	if err := d.seedDefaultInterceptRulesV7(); err != nil {
 		return fmt.Errorf("seed intercept rules v7: %w", err)
+	}
+	if err := d.seedDefaultInterceptRulesV8(); err != nil {
+		return fmt.Errorf("seed intercept rules v8: %w", err)
 	}
 	if err := d.seedDefaultAssetInterceptRules(); err != nil {
 		return fmt.Errorf("seed asset intercept rules: %w", err)
@@ -433,7 +456,9 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
 // that MCP is enabled/configured.
 var builtinSkillVisibility = map[string][]string{
-	"api-recon": {"pentest", "worker"},
+	"api-recon":       {"pentest", "worker"},
+	"android-surface": {"pentest", "worker"},
+	"android-device":  {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default
@@ -542,6 +567,19 @@ const oldPythonHTTPDeletePattern = `(?i)\b(?:requests|httpx|aiohttp|urllib\.requ
 // What stays open: a verb held in a variable, and encoded text.
 const jsDeleteMethodPattern = `(?i)axios\.delete\s*\(|method\\?['"]?\s*[:=]\s*\\?['"]DELETE\\?['"]`
 
+// oldDeleteCriticalDirsPattern is the v1 regex that left `/` unanchored, which
+// matched any absolute path (`rm /tmp/foo`, `rm -f /workspace/poc.py`,
+// `adb shell rm /data/local/tmp/frida-server`). The v8 seed rewrites rows that
+// still carry it verbatim.
+const oldDeleteCriticalDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`
+
+// deleteCriticalDirsPattern blocks removing the root directory (`/`, `/*`) or
+// critical system trees (`/etc`, `/bin`, `/usr`, `/boot`, `/var`, `/lib`,
+// `/sys`, `/proc`, `/dev`, `/sbin`, `/root`), including repeated slashes or
+// `/./` segments, while allowing ordinary absolute paths such as `/tmp/foo`,
+// `/workspace/poc.py`, and `/data/local/tmp/...`.
+const deleteCriticalDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](?:/(?:/|\./)*(?:\*(?:[\s"';|&\\]|$)|[\s"';|&\\]|$)|/(?:/|\./)*(?:etc|bin|usr|boot|var|lib|sys|proc|dev|sbin|root)(?:[/\s"';|&\\]|$))`
+
 // oldJSDeleteMethodPattern is the v1 text that took the verb in single quotes
 // only, since a double quote reaches the rule as \"; the v6 seed rewrites a
 // row that still carries it.
@@ -578,7 +616,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Delete critical system directories",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`,
+			pattern:  deleteCriticalDirsPattern,
 			action:   "deny",
 			message:  "Deleting critical system paths is forbidden",
 			priority: 100,
@@ -1017,4 +1055,21 @@ func (d *DB) seedDefaultInterceptRulesV6() error {
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v6", "done")
+}
+
+// seedDefaultInterceptRulesV8 anchors `/` in "[built-in] Delete critical system
+// directories" in place on existing databases so ordinary absolute paths like
+// `rm /tmp/foo` or `rm -f /workspace/poc.py` are no longer hard-denied, while
+// `rm -rf /`, `rm -rf /*`, and `/etc`, `/bin`, ... stay blocked. Only rows
+// still carrying the unmodified v1 pattern are updated.
+func (d *DB) seedDefaultInterceptRulesV8() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v8"); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Delete critical system directories"
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		deleteCriticalDirsPattern, name, oldDeleteCriticalDirsPattern); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting("intercept_default_rules_v8", "done")
 }

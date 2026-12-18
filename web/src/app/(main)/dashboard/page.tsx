@@ -29,6 +29,7 @@ import type { Activity } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompany } from "@/stores/company/company-store";
 
+import { ClaudeUsageCard } from "./_components/claude-usage-card";
 import { dashboardPageReducer, initialDashboardPageState } from "./_state/dashboard-page.reducer";
 
 // ── chart constants ───────────────────────────────────────────────────────────
@@ -574,6 +575,9 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* ── Claude subscription usage windows (claude-oauth) ── */}
+      <ClaudeUsageCard />
 
       {/* ── Row 2: LLM token usage ── */}
       <Card className="p-4">

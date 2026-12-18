@@ -337,3 +337,27 @@ func isEmptyPlanningRound(err error) bool {
 	var empty *PlanningNoProgressError
 	return errors.As(err, &empty)
 }
+
+// A held Claude subscription is not a planning failure: no retry is recorded
+// (repeated ones would end in needs_attention), and the round is left for
+// after the wait.
+func TestPlannerProgressClaudeQuotaHoldIsNotAFailure(t *testing.T) {
+	hold := &ClaudeQuotaError{Reason: ClaudeQuotaExhausted, LimitType: "five_hour", Until: time.Now().Add(time.Hour)}
+	provider := &progressProbeProvider{response: func(int, llm.CompletionRequest) (llm.Message, string, error) {
+		return llm.Message{}, "", hold
+	}}
+	p, s, id := progressFixture(t, provider)
+	for range 3 {
+		_, _, err := p.Plan(t.Context(), id, nil, s, "comparison", nil, nil, nil)
+		if _, held := ClaudeQuotaFrom(err); !held {
+			t.Fatalf("err %v", err)
+		}
+	}
+	if provider.calls != 3 {
+		t.Fatalf("calls %d: a held round must not be retried in place", provider.calls)
+	}
+	state, err := s.PlanningProgress(t.Context())
+	if err != nil || state.State != "" || state.Failures != 0 {
+		t.Fatal(state, err)
+	}
+}

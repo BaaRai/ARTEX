@@ -78,6 +78,35 @@ func TestCoverageModeGatesGoalMetAndProveGoal(t *testing.T) {
 	}
 }
 
+func TestCoverageFrontierCapBlocksGoalMet(t *testing.T) {
+	ts := guardTaskStore(t)
+	tools := NewToolSet(ts, "planner")
+	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return &db.CoverageFrontierReport{
+			TaskMode:          db.TaskModeCoverage,
+			TotalCount:        db.MaxFrontierCellsPerTask,
+			Capped:            true,
+			CandidatesOmitted: true,
+		}, nil
+	}
+	gm := callGuardTool(t, tools.goalMet(), `{"reason":"done"}`)
+	if !gm.IsError || tools.GoalMet || !strings.Contains(gm.Flatten(), "candidate enumeration") {
+		t.Fatalf("goal_met must refuse omitted candidates even with 0 open cells: isErr=%v goalMet=%v out=%s", gm.IsError, tools.GoalMet, gm.Flatten())
+	}
+	// An exhaustive frontier of exactly 2000 rows omitted nothing and must stay completable.
+	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return &db.CoverageFrontierReport{
+			TaskMode:   db.TaskModeCoverage,
+			TotalCount: db.MaxFrontierCellsPerTask,
+			Capped:     true,
+		}, nil
+	}
+	gm = callGuardTool(t, tools.goalMet(), `{"reason":"all cells covered"}`)
+	if gm.IsError || !tools.GoalMet {
+		t.Fatalf("an exhaustive 2000-cell frontier must be completable: isErr=%v goalMet=%v out=%s", gm.IsError, tools.GoalMet, gm.Flatten())
+	}
+}
+
 func TestGoalModeUnchangedWithFrontierHook(t *testing.T) {
 	ts := guardTaskStore(t)
 	tools := NewToolSet(ts, "planner")
@@ -128,6 +157,18 @@ func TestCoverageModeOpenFrontierFailsIdleRound(t *testing.T) {
 	frontier(db.TaskModeCoverage, db.FrontierStateVerifiedClean)
 	if err := check(); err != nil {
 		t.Fatalf("covered frontier and no open goal must pass, got %v", err)
+	}
+	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return &db.CoverageFrontierReport{
+			TaskMode:          db.TaskModeCoverage,
+			TotalCount:        db.MaxFrontierCellsPerTask,
+			Capped:            true,
+			CandidatesOmitted: true,
+		}, nil
+	}
+	var cappedIdle *PlanningNoProgressError
+	if err := check(); !errors.As(err, &cappedIdle) || !cappedIdle.Retryable || !strings.Contains(cappedIdle.Detail, "frontier_candidates_omitted=true") {
+		t.Fatalf("omitted candidates must fail the idle round with frontier_candidates_omitted=true, got %v", err)
 	}
 	frontier(db.TaskModeGoal, db.FrontierStateUntested)
 	if err := check(); err != nil {
@@ -217,6 +258,8 @@ func TestInsertAssetsSeedsCoverageFrontier(t *testing.T) {
 }
 
 func TestDeviceRequiredCellDoesNotBlockStaticStop(t *testing.T) {
+	t.Setenv("ARTEX_ADB_ENDPOINTS", "")
+	t.Setenv("ARTEX_ADB_SERIAL", "")
 	ts := guardTaskStore(t)
 	addGuardNode(t, ts, db.KindGoal, map[string]any{"text": "Static audit"}, "met")
 	before, err := ts.PlanningSnapshot(t.Context())
@@ -265,6 +308,8 @@ func TestDeviceRequiredCellDoesNotBlockStaticStop(t *testing.T) {
 }
 
 func TestCoverageFrontierBlockerNamesRunningStaticAheadOfDeviceCells(t *testing.T) {
+	t.Setenv("ARTEX_ADB_ENDPOINTS", "")
+	t.Setenv("ARTEX_ADB_SERIAL", "")
 	tools := NewToolSet(nil, "planner")
 	cells := []db.FrontierCell{
 		{Surface: "com.example/.Act1", RiskArea: "authn_bypass", Vector: "dev_v1", State: db.FrontierStateUntested, RequiresDevice: true},
@@ -319,6 +364,48 @@ func TestCoverageFrontierBlockerNamesRunningStaticAheadOfDeviceCells(t *testing.
 	}
 }
 
+func TestDeviceRequiredCellBlocksWhenADBDeviceConfigured(t *testing.T) {
+	ts := guardTaskStore(t)
+	addGuardNode(t, ts, db.KindGoal, map[string]any{"text": "Dynamic Android audit"}, "met")
+	before, err := ts.PlanningSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := NewToolSet(ts, "planner")
+	deviceCell := db.FrontierCell{
+		Surface: "android:com.example.lab", RiskArea: db.AndroidRiskInsecureLogging,
+		Vector: "runtime:logging", State: db.FrontierStateUntested, RequiresDevice: true,
+	}
+	tools.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return db.BuildFrontierSummary(db.TaskModeCoverage, "android_apk", []string{db.AndroidRiskInsecureLogging}, []db.FrontierCell{deviceCell}, 5), nil
+	}
+
+	// Only endpoints without serial still treats the run as static-only.
+	t.Setenv("ARTEX_ADB_ENDPOINTS", "172.22.0.3:5037")
+	t.Setenv("ARTEX_ADB_SERIAL", "")
+	if open, err := tools.coverageFrontierOpen(); err != nil || open != 0 {
+		t.Fatalf("missing serial should not block on device cell: open=%d err=%v", open, err)
+	}
+
+	// Both valid endpoint and valid serial activate device-aware gating.
+	t.Setenv("ARTEX_ADB_SERIAL", "emulator-5554")
+	if open, err := tools.coverageFrontierOpen(); err != nil || open != 1 {
+		t.Fatalf("attached device open=%d err=%v, want 1 blocking", open, err)
+	}
+	block, err := tools.coverageFrontierBlocker()
+	if err != nil || !strings.Contains(block, "insecure_logging @ android:com.example.lab [vector=runtime:logging]") {
+		t.Fatalf("attached device blocker = %q, err=%v", block, err)
+	}
+	var idle *PlanningNoProgressError
+	if err := (&Planner{}).checkPlanningProgress(t.Context(), ts, tools, before, harness.ReasonCompleted, false, nil); !errors.As(err, &idle) || !strings.Contains(idle.Detail, "uncovered_frontier_cells=1") {
+		t.Fatalf("attached device cell must block idle planning round, got %v", err)
+	}
+	got := renderCoverageFrontier(db.BuildFrontierSummary(db.TaskModeCoverage, "android_apk", []string{db.AndroidRiskInsecureLogging}, []db.FrontierCell{deviceCell}, 5), false, newDataEnvelope())
+	if !strings.Contains(got, "open 1 (static 0, device 1)") || !strings.Contains(got, "ADB device configured") || !strings.Contains(got, "unavailable") {
+		t.Fatalf("configured ADB device render header mismatch:\n%s", got)
+	}
+}
+
 func TestWorkerIntentAutoScopeSeedsOnlyDeclaredScope(t *testing.T) {
 	dsn, _, err := db.DSN()
 	if err != nil {
@@ -360,5 +447,56 @@ func TestWorkerIntentAutoScopeSeedsOnlyDeclaredScope(t *testing.T) {
 	}
 	if rep.OpenCount != 1 || len(rep.TopUncovered) != 1 || rep.TopUncovered[0].Surface != "https://api.example.test/in" {
 		t.Fatalf("worker intent frontier = %+v, want only the declared-scope asset", rep.TopUncovered)
+	}
+}
+
+func TestWorkerCoverageFrontierBlock(t *testing.T) {
+	env := newDataEnvelope()
+
+	// Goal mode and empty coverage mode must produce zero prompt overhead.
+	ts := NewToolSet(nil, "worker-1")
+	ts.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return db.BuildFrontierSummary(db.TaskModeGoal, "", nil, []db.FrontierCell{
+			{Surface: "android:com.example.lab/.MainActivity", RiskArea: db.AndroidRiskExportedComponent, Vector: "activity", Actor: "app:external", State: db.FrontierStateUntested},
+		}, workerFrontierTopUncovered), nil
+	}
+	if got := ts.workerCoverageFrontierBlock(env); got != "" {
+		t.Fatalf("goal mode must render empty worker frontier block, got %q", got)
+	}
+
+	ts.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return db.BuildFrontierSummary(db.TaskModeCoverage, "android_apk", []string{db.AndroidRiskExportedComponent}, []db.FrontierCell{
+			{Surface: "android:com.example.lab/.MainActivity", RiskArea: db.AndroidRiskExportedComponent, Vector: "activity", Actor: "app:external", State: db.FrontierStateVerifiedClean},
+		}, workerFrontierTopUncovered), nil
+	}
+	if got := ts.workerCoverageFrontierBlock(env); got != "" {
+		t.Fatalf("fully covered frontier must render empty worker frontier block, got %q", got)
+	}
+
+	// Coverage mode with open seeded cells renders exact surface/risk_area/vector/actor and [device] inside the untrusted envelope.
+	cells := []db.FrontierCell{
+		{Surface: "android:com.example.lab/.LoginActivity", RiskArea: db.AndroidRiskExportedComponent, Vector: "activity", Actor: "app:external", State: db.FrontierStateUntested},
+		{Surface: "content://com.example.lab.provider", RiskArea: db.AndroidRiskProviderAccess, Vector: "provider", Actor: "app:external", RequiresDevice: true, State: db.FrontierStateUntested},
+	}
+	ts.frontierSummaryFn = func(int64) (*db.CoverageFrontierReport, error) {
+		return db.BuildFrontierSummary(db.TaskModeCoverage, "android_apk", []string{db.AndroidRiskExportedComponent, db.AndroidRiskProviderAccess}, cells, workerFrontierTopUncovered), nil
+	}
+	got := ts.workerCoverageFrontierBlock(env)
+	for _, want := range []string{
+		"static open 1, device 1 / total 2",
+		"field=" + coverageFrontierField,
+		"surface=android:com.example.lab/.LoginActivity | risk_area=exported_component | vector=activity | actor=app:external",
+		"surface=content://com.example.lab.provider | risk_area=provider_access | vector=provider | actor=app:external [device]",
+		"record_coverage",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("worker frontier block missing %q:\n%s", want, got)
+		}
+	}
+
+	// Disabled coverage must return empty even when open cells exist.
+	ts.SetCoverageEnabled(false)
+	if gotDisabled := ts.workerCoverageFrontierBlock(env); gotDisabled != "" {
+		t.Fatalf("disabled coverage must render empty worker frontier block, got %q", gotDisabled)
 	}
 }
