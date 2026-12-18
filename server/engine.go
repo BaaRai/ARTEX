@@ -448,6 +448,21 @@ func (e *Engine) StopTask(taskID string) {
 	e.deleteMu.Unlock()
 }
 
+// StopTaskLoops cancels a task's long-lived planner/worker/sweeper goroutines
+// once the task has reached a terminal status, and forgets its runtime and
+// started marker so a later revive (new goal, rerun) registers fresh loops. It
+// never waits: it may be called from inside one of those very goroutines.
+func (e *Engine) StopTaskLoops(taskID string) {
+	e.runtimeMu.Lock()
+	rt := e.runtimes[taskID]
+	if rt != nil {
+		rt.cancel(agent.AbortTaskFinished)
+		delete(e.runtimes, taskID)
+	}
+	e.runtimeMu.Unlock()
+	e.started.Delete(taskID)
+}
+
 // cancelExec cancels a task's current per-task exec context (any in-flight
 // planner.Plan / worker.Execute), if present. Shared by Pause and the settle
 // sequence's hard-drain backstop.
@@ -1202,6 +1217,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 					}
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
 					e.flushActivityOutbox(t) // the settlement's own activity may be queued
+					e.StopTaskLoops(t.ID)    // terminal: no planner/worker loop should outlive the settlement
 				}
 			}
 			return // the goalless branch never enters planner.Plan
@@ -1287,6 +1303,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			// in-flight intents produce no longer matters. The next worker-loop pass claims
 			// nothing new at the terminal gate; the cancelled ones take the "task completed" branch below and end up stopped (not blocked).
 			e.cancelExec(t.ID, agent.AbortGoalMet)
+			e.StopTaskLoops(t.ID) // terminal: the planner/work loops are cancelled and a revive starts fresh ones
 		default:
 			log.Printf("[planner] task %s planning finished", t.ID)
 		}

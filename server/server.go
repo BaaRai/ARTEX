@@ -424,14 +424,22 @@ func (s *Server) restoreTaskRuntimes() {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
-	// Restore every task that had already been admitted before shutdown. Starting
-	// only the active UI task left other non-queued tasks counted as concurrency
-	// occupants without live loops, which could permanently block the persistent
-	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
+	// Restore every task that had already been admitted before shutdown through
+	// the same concurrency scheduler as new work: a restart with more running
+	// tasks than the current cap must queue the excess instead of starting every
+	// loop. Paused tasks keep idle loops (only the operator resumes them); queued
+	// tasks are promoted by reconcileConcurrency as slots allow.
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		switch {
+		case lifecycle.Queued || isTerminalStatus(lifecycle.Status):
+			continue
+		case lifecycle.Paused || s.engine.IsPaused(t.ID):
 			s.engine.Run(s.ctx, t)
+		default:
+			if _, err := s.admitTask(t, "resume"); err != nil {
+				log.Printf("[engine] task %s failed to re-admit after restore: %v", t.ID, err)
+			}
 		}
 	}
 }

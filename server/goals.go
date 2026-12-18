@@ -66,6 +66,7 @@ func (s *Server) startTaskEngine(t *Task) {
 		if won, ferr := s.m.SetTaskStatusGuarded(t.ID, "failed", ""); ferr != nil {
 			log.Printf("[goals] task %s failed to persist failed status: %v", t.ID, ferr)
 		} else if won {
+			s.engine.StopTaskLoops(t.ID) // terminal: the loops started for this task are done
 			go s.reconcileConcurrency()
 		}
 		return
