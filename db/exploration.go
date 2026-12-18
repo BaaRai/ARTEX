@@ -1532,6 +1532,50 @@ SELECT msgs FROM old`, id, s.expID).Scan(&raw)
 	return out, nil
 }
 
+// FactDedupKey identifies one fact by the stable fields ingest compares.
+type FactDedupKey struct {
+	Summary string
+	Detail  string
+}
+
+// String is the set key callers use to dedupe (the same shape as the ingest key).
+func (k FactDedupKey) String() string { return k.Summary + "\x00" + k.Detail }
+
+// ExistingFactKeys returns which of the given facts already exist in this
+// exploration, using the (summary, detail) expression index instead of paging
+// the whole fact graph. Only keys that match a stored fact appear in the result.
+func (s *ExplorationStore) ExistingFactKeys(keys []FactDedupKey) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	vals := make([]string, 0, len(keys))
+	args := make([]any, 0, 1+2*len(keys))
+	args = append(args, s.expID)
+	for _, k := range keys {
+		vals = append(vals, fmt.Sprintf("($%d,$%d)", len(args)+1, len(args)+2))
+		args = append(args, k.Summary, k.Detail)
+	}
+	rows, err := s.db.Query(`SELECT k.summary, k.detail
+FROM (VALUES `+strings.Join(vals, ",")+`) AS k(summary, detail)
+JOIN exploration_nodes n
+  ON n.exploration_id=$1 AND n.kind='fact'
+ AND n.payload->>'summary' = k.summary
+ AND COALESCE(n.payload->>'detail','') = k.detail`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var summary, detail string
+		if err := rows.Scan(&summary, &detail); err != nil {
+			return nil, err
+		}
+		out[FactDedupKey{Summary: summary, Detail: detail}.String()] = true
+	}
+	return out, rows.Err()
+}
+
 // MergeIntentPayload merges fields into an intent's payload in one statement.
 // The engine uses it to persist per-run metadata (write counts) after the
 // claim has settled, without rewriting the payload the worker built.

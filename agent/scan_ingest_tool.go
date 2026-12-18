@@ -236,29 +236,17 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 // activity and may downgrade the source a re-ingestion declares (#124 row 1), so
 // comparing it would rewrite the same fact on every run.
 func (t *ToolSet) recordScanFacts(facts []factItem) (written, existing int, errs []string, err error) {
-	seen := map[string]bool{}
-	key := func(summary, detail string) string {
-		return quoteHookRefusals(summary) + "\x00" + quoteHookRefusals(detail)
+	keys := make([]db.FactDedupKey, len(facts))
+	for i, f := range facts {
+		keys[i] = db.FactDedupKey{Summary: quoteHookRefusals(f.Summary), Detail: quoteHookRefusals(f.Detail)}
 	}
-	for before, more := int64(0), true; more; {
-		var nodes []*db.Node
-		if nodes, more, err = t.ts.ListByKindPage(db.KindFact, before, 500); err != nil {
-			return 0, 0, nil, err
-		}
-		for _, n := range nodes {
-			var p struct {
-				Summary string `json:"summary"`
-				Detail  string `json:"detail"`
-				Source  string `json:"source"`
-			}
-			if json.Unmarshal(n.Payload, &p) == nil {
-				seen[key(p.Summary, p.Detail)] = true
-			}
-			before = n.ID
-		}
+	// Indexed lookup instead of paging every fact in the graph (H7).
+	seen, err := t.ts.ExistingFactKeys(keys)
+	if err != nil {
+		return 0, 0, nil, err
 	}
-	for _, f := range facts {
-		k := key(f.Summary, f.Detail)
+	for i, f := range facts {
+		k := keys[i].String()
 		if seen[k] {
 			existing++
 			continue

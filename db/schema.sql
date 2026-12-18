@@ -252,6 +252,11 @@ END $$;
 CREATE INDEX IF NOT EXISTS idx_expnodes_part     ON exploration_nodes(exploration_id, kind);
 CREATE INDEX IF NOT EXISTS idx_expnodes_frontier ON exploration_nodes(exploration_id, priority DESC)
     WHERE kind='intent' AND state='open';
+-- Fact de-duplication for ingest (H7): match a re-ingested fact by its
+-- (summary, detail) pair without paging the whole graph.
+CREATE INDEX IF NOT EXISTS idx_exploration_nodes_fact_dedup
+    ON exploration_nodes (exploration_id, (payload->>'summary'), (COALESCE(payload->>'detail','')))
+    WHERE kind = 'fact';
 DROP TRIGGER IF EXISTS trg_expnodes_upd ON exploration_nodes;
 CREATE TRIGGER trg_expnodes_upd BEFORE UPDATE ON exploration_nodes
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -953,6 +958,8 @@ CREATE TRIGGER trg_mcp_upd BEFORE UPDATE ON mcp_servers
 INSERT INTO mcp_servers (name, transport, url, env, enabled)
 VALUES ('ScopeSentry', 'http', NULL, '{"X-API-Key":""}', false)
 ON CONFLICT (name) DO NOTHING;
+
+
 
 CREATE TABLE IF NOT EXISTS mcp_tools_cache (
     id            BIGSERIAL PRIMARY KEY,
