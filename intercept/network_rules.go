@@ -227,6 +227,9 @@ func shellNetworkArguments(cmd string, depth int) ([]httpMethodUse, []string) {
 // that matches every client family, and only direct HTTP client arguments
 // supply URLs. Echoed text is not a confirmed destination.
 func fallbackShellNetworkArguments(cmd string) ([]httpMethodUse, []string) {
+	// Bash can run complete commands before a later syntax error. Read the
+	// longest prefix that parses as the executable part.
+	cmd = longestExecutableShellPrefix(cmd)
 	// The parser bound may leave a chain of eval/shell -c wrappers. Peel them
 	// iteratively with a separate budget so a destination after the wrappers
 	// is still read, without recursion back into the bounded walk.
@@ -251,6 +254,10 @@ func fallbackShellNetworkArguments(cmd string) ([]httpMethodUse, []string) {
 		}
 		if payload, ok := extractEvalPayload(prog, rest); ok {
 			cmd = payload
+			continue
+		}
+		if remote := remoteCommandWords(normalizeProgram(prog), rest); len(remote) > 0 {
+			cmd = joinRemoteWords(remote)
 			continue
 		}
 		break
@@ -301,6 +308,27 @@ func directShellHTTPURLs(cmd string) []string {
 		return true
 	})
 	return urls
+}
+
+// longestExecutableShellPrefix returns the longest newline-delimited prefix of
+// cmd that parses. Bash executes earlier complete commands before reporting a
+// later syntax error, so that prefix is what rules must still inspect.
+func longestExecutableShellPrefix(cmd string) string {
+	if _, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), ""); err == nil {
+		return cmd
+	}
+	best := ""
+	var b strings.Builder
+	for _, part := range strings.SplitAfter(cmd, "\n") {
+		b.WriteString(part)
+		if strings.TrimSpace(b.String()) == "" {
+			continue
+		}
+		if _, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(b.String()), ""); err == nil {
+			best = b.String()
+		}
+	}
+	return best
 }
 
 // normalizeProgram lowercases a program basename and drops a Windows .exe
@@ -725,6 +753,10 @@ func isScriptHTTPCall(name string) bool {
 	case "request", "fetch", "axios", "got":
 		return true
 	}
+	switch lastNamePart(name) {
+	case "mount", "get_adapter":
+		return false
+	}
 	if hasPythonClientReceiver(name) {
 		return true
 	}
@@ -961,6 +993,9 @@ func scriptCalleeName(toks []scriptToken, callIdx int) string {
 func matchingOpenParen(toks []scriptToken, closeIdx int) int {
 	depth := 0
 	for i := closeIdx; i >= 0; i-- {
+		if toks[i].kind != scriptPunct {
+			continue
+		}
 		if toks[i].text == ")" {
 			depth++
 		}

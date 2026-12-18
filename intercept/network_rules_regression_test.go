@@ -576,3 +576,78 @@ func TestNamespaceInShellCommentIsNotData(t *testing.T) {
 		t.Fatal("shell comment namespace swallowed an explicit www.w3.org request")
 	}
 }
+
+func TestFallbackRemoteCommandBeyondNesting(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	cmd := strings.Repeat("eval ", maxShellHTTPNesting+1) + "ssh host curl https://t.example/delete"
+	for name, fn := range map[string]func(string, []byte) (Decision, bool){
+		"Match":        ic.Match,
+		"MatchBuiltin": ic.MatchBuiltin,
+	} {
+		dec, ok := fn("Bash", bashInput(cmd))
+		if !ok || dec.Action != "deny" || dec.RuleName != "[built-in] Delete-style endpoint paths" {
+			t.Errorf("%s: depth-cap remote endpoint: ok=%v dec=%+v", name, ok, dec)
+		}
+	}
+}
+
+func TestBashParseErrorStillDeniesDeleteEndpoint(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	input := bashInput("curl https://t.example/delete\n(")
+	for name, fn := range map[string]func(string, []byte) (Decision, bool){
+		"Match":        ic.Match,
+		"MatchBuiltin": ic.MatchBuiltin,
+	} {
+		dec, ok := fn("Bash", input)
+		if !ok || dec.Action != "deny" || dec.RuleName != "[built-in] Delete-style endpoint paths" {
+			t.Errorf("%s: parse-error endpoint: ok=%v dec=%+v", name, ok, dec)
+		}
+	}
+}
+
+func TestScriptCalleeParenthesesInStrings(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	values := []string{`")"`, `"("`, `"ordinary"`}
+	for _, value := range values {
+		cmd := `python3 -c 'import httpx; httpx.Client(headers={"X-Note": ` + value + `}).delete("https://t.example/delete")'`
+		dec, ok := ic.Match("Bash", bashInput(cmd))
+		if !ok || dec.Action != "deny" || dec.RuleName != "[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)" {
+			t.Errorf("header %s: got ok=%v dec=%+v", value, ok, dec)
+		}
+	}
+}
+
+func TestSessionConfigOperationsAreNotRequests(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	cases := []string{
+		`python3 -c 'import requests; requests.Session().mount("https://t.example/delete", requests.adapters.HTTPAdapter())'`,
+		`python3 -c 'import requests; requests.Session().get_adapter("https://t.example/delete")'`,
+	}
+	for _, cmd := range cases {
+		if dec, ok := ic.Match("Bash", bashInput(cmd)); ok && isHTTPNetworkRule(dec.RuleName) {
+			t.Errorf("%q: configuration operation matched an HTTP rule: %q", cmd, dec.Message)
+		}
+	}
+	dec, ok := ic.Match("Bash", bashInput(`python3 -c 'import requests; requests.Session().get("https://t.example/delete")'`))
+	if !ok || dec.Action != "deny" || dec.RuleName != "[built-in] Delete-style endpoint paths" {
+		t.Fatalf("real session request: ok=%v dec=%+v", ok, dec)
+	}
+}
+
+func TestNamespaceInInlineShellCommentIsNotData(t *testing.T) {
+	var l targetList
+	l.scan("echo x # <x xsi:schemaLocation=\"urn:x\ncurl https://www.w3.org/")
+	var saw bool
+	for _, tgt := range l.targets {
+		if tgt.Host == "www.w3.org" {
+			saw = true
+		}
+	}
+	if !saw {
+		t.Fatal("inline shell comment namespace swallowed an explicit www.w3.org request")
+	}
+}

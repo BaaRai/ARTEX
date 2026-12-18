@@ -632,6 +632,29 @@ func (l *targetList) scanIntent(full, authority, rest string, depth int) bool {
 	return authorityFound
 }
 
+// shellCommentBefore reports whether the line up to end has an unquoted shell
+// comment marker. A comment can follow a command on the same line as well as
+// start the line; either way the XML-looking text after it is data.
+func shellCommentBefore(s string) bool {
+	lineStart := strings.LastIndexByte(s, '\n') + 1
+	line := s[lineStart:]
+	inSingle, inDouble := false, false
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case c == '\\' && !inSingle:
+			i++
+		case c == '\'' && !inDouble:
+			inSingle = !inSingle
+		case c == '"' && !inSingle:
+			inDouble = !inDouble
+		case c == '#' && !inSingle && !inDouble &&
+			(i == 0 || line[i-1] == ' ' || line[i-1] == '\t' || strings.ContainsRune(";|&()", rune(line[i-1]))):
+			return true
+		}
+	}
+	return false
+}
+
 // namespaceURLIsData reports whether the URL at s[start:] is an XML namespace
 // declaration value in a payload (xmlns="...", xmlns:prefix="...",
 // xsi:schemaLocation="..."). The host name alone is not enough: an explicit
@@ -645,8 +668,7 @@ func namespaceURLIsData(s string, start int) bool {
 	if lt < 0 || start-lt > 256 {
 		return false
 	}
-	lineStart := strings.LastIndexByte(prefix[:lt], '\n') + 1
-	if strings.HasPrefix(strings.TrimSpace(prefix[lineStart:lt]), "#") {
+	if shellCommentBefore(prefix[:lt]) {
 		// A shell comment is not XML data; the next line's curl is a real
 		// command, so its destination must stay subject to target policy.
 		return false
