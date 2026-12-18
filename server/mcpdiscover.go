@@ -21,6 +21,10 @@ type mcpClient interface {
 	Close() error
 }
 
+// mcpConnectTimeout bounds one MCP handshake or tool listing during a run, so
+// one hung server cannot wedge a worker slot.
+const mcpConnectTimeout = 60 * time.Second
+
 // connectMCP dials one MCP server per its transport. Callers must Close the client.
 func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpClient, error) {
 	if sandboxBlocksStdioMCP(m) {

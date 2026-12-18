@@ -120,25 +120,33 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					usedSharedBrowser = usedSharedBrowser || shared
 				}
 				var cl mcpClient
+				// One hung server must not wedge a worker slot: bound the
+				// handshake and the tool listing, and close the client as soon
+				// as it cannot be used.
+				connectCtx, cancelConnect := context.WithTimeout(ctx, mcpConnectTimeout)
 				if shared {
 					// A prepared shared-browser MCP is a narrowly scoped panel-owned
 					// client: it can only reach the run's authenticated loopback CDP
 					// endpoint, and every browser tool is wrapped by sharedBrowserTool.
-					cl, err = connectPreparedSharedBrowserMCP(ctx, dial, priv)
+					cl, err = connectPreparedSharedBrowserMCP(connectCtx, dial, priv)
 				} else {
-					cl, err = connectMCP(ctx, dial, priv)
+					cl, err = connectMCP(connectCtx, dial, priv)
 				}
+				cancelConnect()
 				if err != nil {
 					logMCPFailure(m.Name, "connect", err)
 					_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
 					continue
 				}
-				closers = append(closers, cl)
-				ts, err := cl.Tools(ctx)
+				toolsCtx, cancelTools := context.WithTimeout(ctx, mcpConnectTimeout)
+				ts, err := cl.Tools(toolsCtx)
+				cancelTools()
 				if err != nil {
+					_ = cl.Close()
 					handleMCPToolsListError(m, err, pg.UpdateMCPHealth, logMCPFailure, log.Printf)
 					continue
 				}
+				closers = append(closers, cl)
 				_ = pg.UpdateMCPHealth(m.ID, true, "")
 				if shared {
 					ts = filterSharedBrowserTools(ts)
