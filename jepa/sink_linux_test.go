@@ -57,9 +57,13 @@ func TestSinkPartialFlushKeepsCompleteRecordsAndTruncatesTail(t *testing.T) {
 	go s.run()
 
 	deadline := time.Now().Add(2 * time.Second)
-	for s.written.Load() != 1 || s.dropped.Load() != 1 {
+	for {
+		raw, _ := os.ReadFile(path)
+		if s.written.Load() == 1 && s.dropped.Load() == 1 && bytes.Equal(raw, line1) {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("counters after partial flush: written=%d dropped=%d", s.written.Load(), s.dropped.Load())
+			t.Fatalf("state after partial flush: written=%d dropped=%d file=%q", s.written.Load(), s.dropped.Load(), raw)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

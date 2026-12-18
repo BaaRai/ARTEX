@@ -268,3 +268,47 @@ func TestSinkCapCountsBufferedBytes(t *testing.T) {
 		t.Fatalf("archive has %d bytes and %d lines, want %d bytes and %d lines", len(raw), bytes.Count(raw, []byte("\n")), wantLines*len(line), wantLines)
 	}
 }
+
+// Reopening an archive after an interrupted flush truncates an incomplete
+// trailing record before the next append.
+func TestOpenArchiveTruncatesIncompleteTail(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	name := "transitions-20260101.jsonl"
+	path := filepath.Join(dir, name)
+	complete := []byte("{\"v\":1}\n")
+	if err := os.WriteFile(path, append(append([]byte{}, complete...), []byte("{\"partial\":")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, size, err := openArchive(root, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size != int64(len(complete)) {
+		f.Close()
+		t.Fatalf("openArchive size = %d, want %d", size, len(complete))
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(raw, complete) {
+		t.Fatalf("repaired archive = %q, want %q", raw, complete)
+	}
+	// A complete archive is left unchanged.
+	f, size, err = openArchive(root, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if size != int64(len(complete)) {
+		t.Fatalf("complete archive size = %d, want %d", size, len(complete))
+	}
+}

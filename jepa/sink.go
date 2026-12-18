@@ -118,8 +118,14 @@ func (s *sink) run() {
 		// partial record. Keep the complete prefix, truncate the trailing
 		// fragment, and count only the records that did not complete.
 		actual := flushed
-		if info, err := f.Stat(); err == nil && info.Size() > actual {
-			actual = info.Size()
+		statOK := false
+		if f != nil {
+			if info, err := f.Stat(); err == nil {
+				statOK = true
+				if info.Size() > actual {
+					actual = info.Size()
+				}
+			}
 		}
 		written := actual - flushed
 		if written > pendingSize {
@@ -143,7 +149,11 @@ func (s *sink) run() {
 		safe := flushed + boundary
 		truncated := false
 		if f != nil {
-			truncated = f.Truncate(safe) == nil
+			if statOK && actual == safe {
+				truncated = true
+			} else {
+				truncated = f.Truncate(safe) == nil
+			}
 		}
 		if !truncated {
 			// Never append after a fragment whose removal failed.
@@ -295,5 +305,65 @@ func openArchive(root *os.Root, name string) (*os.File, int64, error) {
 			return nil, 0, err
 		}
 	}
-	return f, after.Size(), nil
+	size, err := trimIncompleteArchiveTail(root, name, f, after)
+	if err != nil {
+		f.Close()
+		return nil, 0, err
+	}
+	return f, size, nil
+}
+
+// trimIncompleteArchiveTail repairs a trailing partial JSONL record left by
+// an interrupted flush or process crash. It returns the complete-record size
+// and truncates the file when the last byte is not a newline.
+func trimIncompleteArchiveTail(root *os.Root, name string, f *os.File, opened os.FileInfo) (int64, error) {
+	size := opened.Size()
+	if size == 0 {
+		return 0, nil
+	}
+	rf, err := root.Open(name)
+	if err != nil {
+		return 0, err
+	}
+	defer rf.Close()
+	info, err := rf.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if !os.SameFile(opened, info) {
+		return 0, fmt.Errorf("jepa: %s changed while its tail was checked", name)
+	}
+	var last [1]byte
+	if _, err := rf.ReadAt(last[:], size-1); err != nil {
+		return 0, err
+	}
+	if last[0] == '\n' {
+		return size, nil
+	}
+	const chunk = 4096
+	safe := int64(0)
+	for end := size; end > 0; {
+		start := end - chunk
+		if start < 0 {
+			start = 0
+		}
+		buf := make([]byte, end-start)
+		if _, err := rf.ReadAt(buf, start); err != nil {
+			return 0, err
+		}
+		for i := len(buf) - 1; i >= 0; i-- {
+			if buf[i] == '\n' {
+				safe = start + int64(i) + 1
+				break
+			}
+		}
+		if safe > 0 {
+			break
+		}
+		end = start
+	}
+	if err := f.Truncate(safe); err != nil {
+		return 0, err
+	}
+	return safe, nil
 }
