@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify ARTEX locally, reproducing the checks from .github/workflows/ci.yml.
+# Verify the panel locally, reproducing the checks from .github/workflows/ci.yml.
 #
 # Usage:
 #   scripts/verify.sh [--full] [--security] [--go-only] [--web-only] [--keep-going]

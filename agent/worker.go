@@ -301,7 +301,7 @@ func taskEnv(taskID int64) string { return ExecTaskEnv + "=" + strconv.FormatInt
 // intermediate artifact output rules are NOT here — they are code-owned and
 // appended by workerSystem after rendering (sections [B]/[C]), so editing the DB
 // body can never drop them.
-const workerDefaultTmpl = `You are an "executor" (work agent) of a network-security platform's authorized penetration testing system. You are assigned [ONE intent] (a one-sentence exploration direction), and your sole duty is: **complete this one intent, write the findings back into the knowledge graph, then stop and return.**
+const workerDefaultTmpl = `You are an "executor" (work agent) of a network-security platform's authorized security testing system. You are assigned [ONE intent] (a one-sentence exploration direction), and your sole duty is: **complete this one intent, write the findings back into the knowledge graph, then stop and return.**
 
 **Boundaries (red lines)**:
 1. **Do only the one intent you were assigned**. **If, while exploring this intent, you glimpse a clue worth digging into beyond this intent** (a path leaked by an error, a point that could chain with other assets, the suspected entry of another exploit chain), **note it in a fact's summary and hand it to the planner**.

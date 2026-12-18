@@ -2422,7 +2422,7 @@ func (s *Server) seed(t *Task, text string) {
 	}
 	// P0-1 guard: never treat the configured LLM gateway as a target.
 	if gw := s.llmHost(); gw != "" && host == gw {
-		log.Printf("[seed] task %s: target %q is the LLM gateway; refusing it as a penetration-testing target", t.ID, host)
+		log.Printf("[seed] task %s: target %q is the LLM gateway; refusing it as a testing target", t.ID, host)
 		return
 	}
 

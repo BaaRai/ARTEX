@@ -197,7 +197,7 @@ export const taskTemplates: TaskTemplate[] = [
     id: 1,
     name: "External web review",
     description:
-      "Black-box penetration testing of the target's internet-facing exposure, covering sites, APIs and common admin entry points.",
+      "Black-box security testing of the target's internet-facing exposure, covering sites, APIs and common admin entry points.",
     goal: "Identify and verify security issues that could lead to unauthorized access, sensitive data exposure or server compromise.",
     created_at: T("2026-11-08T08:00:00Z"),
     updated_at: T("2026-11-13T08:00:00Z"),
@@ -4386,7 +4386,7 @@ export function llmRecordDetail(id: number, records = llmRecords) {
     request_body: JSON.stringify(
       {
         model: item.model,
-        system: "You are the 'executor' of an authorized penetration testing system… (omitted)",
+        system: "You are the 'executor' of an authorized security testing system… (omitted)",
         messages: [
           {
             role: "user",
@@ -4419,7 +4419,7 @@ export function llmRecordDetail(id: number, records = llmRecords) {
       system: [
         {
           type: "text",
-          text: "You are the 'executor' of an authorized penetration testing system… (omitted)",
+          text: "You are the 'executor' of an authorized security testing system… (omitted)",
           cache_control: { type: "ephemeral" },
         },
       ],

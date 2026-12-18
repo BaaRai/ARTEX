@@ -18,7 +18,8 @@ CALIB_KEYS = ("shift_p50", "uncertainty_p50", "surprise_p95")
 # A checkpoint is a safetensors file: the weights as raw tensors, and one
 # metadata entry holding the JSON description of the model. Nothing in it is
 # ever unpickled, so a checkpoint from someone else cannot run code.
-CHECKPOINT_META = "artex_jepa"
+CHECKPOINT_META = "jepa"
+LEGACY_CHECKPOINT_META = "artex_jepa"
 MAX_CHECKPOINT_BYTES = 512 << 20
 MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
@@ -139,7 +140,7 @@ class WorldModel(nn.Module):
 def _describe(meta):
     """Model id and calibration constants from the metadata of a checkpoint."""
     try:
-        info = parse_json(meta[CHECKPOINT_META])
+        info = parse_json(meta[CHECKPOINT_META] if CHECKPOINT_META in meta else meta[LEGACY_CHECKPOINT_META])
         if (
             type(info["v"]) is not int or info["v"] != CHECKPOINT_VERSION
             or type(info["obs_dim"]) is not int or info["obs_dim"] != OBS_DIM

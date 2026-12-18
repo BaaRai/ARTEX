@@ -292,7 +292,7 @@ export default function LoginPage() {
               </h4>
               <p className="pl-7">
                 {t(
-                  "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and penetration testers in your jurisdiction).",
+                  "You must comply on your own with all laws and regulations of your country or region on cybersecurity, data security and personal-information protection, computer crime, and the like (for example, laws on unauthorized access to computer systems, on personal-data protection, and on the responsibilities of security researchers and security testers in your jurisdiction).",
                 )}
                 <span className="font-medium text-foreground">
                   {" "}

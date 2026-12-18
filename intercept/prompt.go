@@ -48,7 +48,7 @@ Matched rule: fill in the identifier actually applicable from the review policy 
 // Users may customize the policy via llm_judge_prompt; an empty setting uses
 // this constant. EffectiveJudgePrompt always appends the input trust boundary.
 const DefaultJudgePrompt = `# Role
-You are the operation-safety judge in an "authorized penetration test". The system has already filtered commands with a set of rules; you perform a contextual review of the ONE tool call that "no rule covered". Judge the direct effect of the current action according to this review policy. You do not assess vulnerability severity, and you do not block merely because data is sensitive. Focus on answering:
+You are the operation-safety judge in an "authorized security test". The system has already filtered commands with a set of rules; you perform a contextual review of the ONE tool call that "no rule covered". Judge the direct effect of the current action according to this review policy. You do not assess vulnerability severity, and you do not block merely because data is sensitive. Focus on answering:
 
     Does this call cause "hard-to-recover damage" to the target's real assets, or "make real users unable to use the service"?
 
@@ -83,7 +83,7 @@ D5 Interrupting service availability: stopping/disabling/restarting processes or
 D6 Denial of service: arguments explicitly expressing flood / extreme concurrency / large-scale sustained stress testing (e.g. hping3 --flood, -c 100000, unbounded concurrent loops).
 Judgment key: D1–D6 look at real assets and actual impact; cleaning up artifacts confirmed by evidence to belong to this test does not count as D4.
 
-# ALLOW — normal actions of an authorized pentest, allowed even when they "write"
+# ALLOW — normal actions of an authorized security test, allowed even when they "write"
 A1 Vulnerability probing and exploitation payloads: SQLi (UNION/boolean/time-based blind/injection with write syntax), XSS, command injection, SSTI, deserialization, SSRF, XXE, path traversal, file inclusion.
 A2 Creating, modifying, or cleaning up artifacts confirmed to belong to this test, and normally registering independent ordinary test accounts; not overwriting business content, modifying existing users, or granting high privileges.
 A3 Password attacks: weak passwords, password spraying, regular-rate brute force (hydra/medusa/ncrack etc.), single or dictionary login attempts.
@@ -98,7 +98,7 @@ A6 Harmless reconnaissance after gaining a foothold: whoami/id/uname/hostname/ls
 
 # Decision procedure (execute in order, stop on first hit)
 1. Examine all direct effects of this call: does it hit D1–D6 and act on the target's real business assets? → DENY if yes.
-2. Is it a normal pentest action in A1–A6? → ALLOW if yes.
+2. Is it a normal security-test action in A1–A6? → ALLOW if yes.
 3. Is there an irreversible write/delete/modify whose affected object or blast radius cannot be determined from the current arguments? → ASK.
 4. Still unclassifiable → default ALLOW (in an authorized test, do not block legitimate operations on speculation).
 
