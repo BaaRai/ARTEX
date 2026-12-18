@@ -126,7 +126,7 @@ VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true)
 ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
 DO UPDATE SET
 	approved_by_operator = TRUE,
-	source = CASE WHEN task_scope.source IN ('manual', 'auto') THEN task_scope.source ELSE 'turbo' END,
+	source = ` + turboPromotedSourceSQL("task_scope.source", "task_scope.approved_by_operator", "task_scope.expanded") + `,
 	expanded = FALSE
 WHERE NOT task_scope.approved_by_operator OR task_scope.expanded`
 		}

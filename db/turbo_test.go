@@ -952,3 +952,103 @@ func TestDeleteConversationConcurrentWithResolveTargetRequestTurbo(t *testing.T)
 		}
 	}
 }
+
+// A row Turbo approves never becomes ground for the next Turbo approval, even
+// when it carried source='manual' without the operator's approval (a row
+// restored from an archive older than approved_by_operator).
+func TestTurboApprovedRowIsNotAnOperatorAnchor(t *testing.T) {
+	d, err := Open(scratchDSN(t, "turbo_no_cascade"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	plain, err := d.CreateTaskWithOptions("no cascade", "goal", TaskCreateOptions{Turbo: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(plain.ID, "root_domain", "example.com", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	var rootID int64
+	if err := d.QueryRow(`SELECT id FROM task_scope WHERE task_id=$1 AND kind='root_domain' AND domain='example.com'`, plain.ID).Scan(&rootID); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO task_scope(task_id, kind, domain, source, approved_by_operator) VALUES ($1, 'subdomain', 'api.example.com', 'manual', FALSE)`,
+		`INSERT INTO task_scope(task_id, kind, net, source, approved_by_operator) VALUES ($1, 'cidr', '192.0.2.0/24'::cidr, 'manual', FALSE)`,
+		`INSERT INTO task_scope(task_id, kind, net, source, approved_by_operator) VALUES ($1, 'ip', '192.0.2.9/32'::cidr, 'agent', FALSE)`,
+	} {
+		if _, err := d.Exec(q, plain.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	on := true
+	if _, err := d.UpdateTask(plain.ID, TaskPatch{Turbo: &on, ChangedBy: "tester"}); err != nil {
+		t.Fatal(err)
+	}
+	var src string
+	var approved bool
+	if err := d.QueryRow(`SELECT source, approved_by_operator FROM task_scope WHERE task_id=$1 AND domain='api.example.com'`, plain.ID).Scan(&src, &approved); err != nil {
+		t.Fatal(err)
+	}
+	if src != DecidedByTurbo || !approved {
+		t.Fatalf("covered pending manual row after the Turbo switch = (source=%q, approved=%v), want (turbo, true)", src, approved)
+	}
+	// The pending manual /24 is not covered, so the agent ip inside it stays pending too.
+	if err := d.QueryRow(`SELECT approved_by_operator FROM task_scope WHERE task_id=$1 AND net='192.0.2.9/32'::cidr`, plain.ID).Scan(&approved); err != nil {
+		t.Fatal(err)
+	}
+	if approved {
+		t.Fatal("an agent ip inside an unapproved manual range was approved by Turbo")
+	}
+
+	// The operator removes example.com: api.example.com, approved by Turbo,
+	// must not let Turbo approve what lies under it.
+	if ok, err := as.DeleteTaskScope(plain.ID, rootID); err != nil || !ok {
+		t.Fatalf("DeleteTaskScope: %v %v", ok, err)
+	}
+	ts, err := as.AddAgentScope(plain.ID, "subdomain", "x.api.example.com", "agent", "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts.ApprovedByOperator {
+		t.Fatalf("Turbo approved %+v on the ground of a row Turbo itself approved", ts)
+	}
+}
+
+// icp, keyword and app entries steer which assets count as in scope, so
+// Turbo approves them only when the operator approved the same entry.
+func TestTurboValueScopeNeedsOperatorEntry(t *testing.T) {
+	d, err := Open(scratchDSN(t, "turbo_value_scope"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTaskWithOptions("value scope", "goal", TaskCreateOptions{Turbo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := d.Assets()
+	for _, tc := range []struct{ kind, val string }{{"icp", "beian-0001"}, {"keyword", "acme"}, {"app", "com.acme.mobile"}} {
+		ts, err := as.AddAgentScope(task.ID, tc.kind, tc.val, "agent", "agent")
+		if err != nil {
+			t.Fatalf("AddAgentScope(%s): %v", tc.kind, err)
+		}
+		if ts.ApprovedByOperator {
+			t.Fatalf("Turbo approved %s %q with no operator entry: %+v", tc.kind, tc.val, ts)
+		}
+	}
+	if _, err := as.AddOperatorScope(task.ID, "keyword", "acme-ops", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := as.AddAgentScope(task.ID, "keyword", "acme-ops", "agent repeat", "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ts.ApprovedByOperator || ts.Source != "manual" {
+		t.Fatalf("repeat of an operator keyword = %+v, want source=manual approved=true", ts)
+	}
+}

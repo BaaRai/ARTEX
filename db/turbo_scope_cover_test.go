@@ -14,6 +14,7 @@ func TestGrantsCoverScope(t *testing.T) {
 		{Kind: "cidr", Value: "2001:db8::/32"},
 		{Kind: "cidr", Value: "192.0.2.7"},
 		{Kind: "company", Value: "42"},
+		{Kind: "keyword", Value: "acme"},
 	}
 	for _, tc := range []struct {
 		kind      string
@@ -42,7 +43,6 @@ func TestGrantsCoverScope(t *testing.T) {
 		{"company", 42, "", "", true},
 		{"company", 43, "", "", false},
 		{"company", 0, "", "", false},
-		{"keyword", 0, "", "", true},
 	} {
 		if got := grantsCoverScope(grants, tc.kind, tc.companyID, tc.domain, tc.net, ""); got != tc.want {
 			t.Errorf("grantsCoverScope(%s, company=%d, domain=%q, net=%q) = %v, want %v", tc.kind, tc.companyID, tc.domain, tc.net, got, tc.want)
@@ -50,5 +50,16 @@ func TestGrantsCoverScope(t *testing.T) {
 	}
 	if grantsCoverScope(nil, "subdomain", 0, "example.com", "", "") {
 		t.Error("an empty grant set covered a domain")
+	}
+	for _, tc := range []struct {
+		kind, value string
+		want        bool
+	}{{"keyword", "acme", true}, {"keyword", " ACME ", true}, {"keyword", "other", false}, {"app", "acme", false}, {"icp", "acme", false}} {
+		if got := grantsCoverScope(grants, tc.kind, 0, "", "", tc.value); got != tc.want {
+			t.Errorf("grantsCoverScope(%s, %q) = %v, want %v", tc.kind, tc.value, got, tc.want)
+		}
+	}
+	if grantsCoverScope(nil, "keyword", 0, "", "", "acme") {
+		t.Error("an empty grant set covered a keyword")
 	}
 }

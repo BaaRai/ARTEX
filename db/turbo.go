@@ -294,10 +294,11 @@ func taskScopeAllowedForTurbo(blockRules []AssetInterceptRule, kind, domain, net
 	}
 }
 
-// operatorScopeGrants returns the egress entries the operator approved for a
-// task: its approved 'manual' task_scope rows, the companies they grant (kind
-// "company", value the company id) and the entries frozen into
-// task_scope_egress by those company grants. Rows Turbo approved
+// operatorScopeGrants returns the entries the operator approved for a task: its
+// approved 'manual' task_scope rows (domains and CIDRs as egress entries, a
+// company as kind "company" with the company id, icp/keyword/app as
+// themselves) and the entries frozen into task_scope_egress by those company
+// grants. Rows Turbo approved
 // (source 'turbo', or 'auto' rows it promoted) are left out, so one Turbo
 // decision can never become the ground for the next.
 func operatorScopeGrants(q scopeQuerier, taskID int64) ([]ScopeEgress, error) {
@@ -305,13 +306,14 @@ func operatorScopeGrants(q scopeQuerier, taskID int64) ([]ScopeEgress, error) {
 		return nil, nil
 	}
 	rows, err := q.Query(`
-SELECT CASE WHEN kind IN ('ip','cidr') THEN 'cidr' WHEN kind='company' THEN 'company' ELSE 'domain' END,
+SELECT CASE WHEN kind IN ('ip','cidr') THEN 'cidr' WHEN kind IN ('root_domain','subdomain') THEN 'domain' ELSE kind END,
        CASE WHEN kind IN ('ip','cidr') THEN COALESCE(net::text,'')
             WHEN kind='company' THEN COALESCE(company_id,0)::text
-            ELSE COALESCE(NULLIF(domain,''), value, '') END
+            WHEN kind IN ('root_domain','subdomain') THEN COALESCE(NULLIF(domain,''), value, '')
+            ELSE COALESCE(value,'') END
 FROM task_scope
 WHERE task_id=$1 AND approved_by_operator AND source='manual' AND NOT COALESCE(expanded,false)
-  AND kind IN ('root_domain','subdomain','ip','cidr','company')
+  AND kind IN ('root_domain','subdomain','ip','cidr','company','icp','keyword','app')
 UNION ALL
 SELECT e.kind, e.value
 FROM task_scope_egress e
@@ -327,8 +329,11 @@ WHERE e.task_id=$1 AND c.approved_by_operator AND c.source='manual' AND NOT COAL
 		if err := rows.Scan(&g.Kind, &g.Value); err != nil {
 			return nil, err
 		}
-		if g.Kind == "domain" {
+		switch g.Kind {
+		case "domain":
 			g.Value = normalizeGrantDomain(g.Value)
+		case "icp", "keyword", "app":
+			g.Value = strings.ToLower(strings.TrimSpace(g.Value))
 		}
 		if g.Value != "" {
 			out = append(out, g)
@@ -356,8 +361,9 @@ func unmapPrefix(p netip.Prefix) netip.Prefix {
 // grants, with the sandbox proxy's matching rules: a domain is covered by a
 // granted domain or any parent of it, and an address or range only when the
 // whole of it sits inside one granted CIDR. Entries that open no egress
-// (icp, keyword, app) are always covered; a company only when the operator
-// granted that same company, since approving one opens all of its assets.
+// A company, icp, keyword or app entry is covered only by the same entry
+// approved by the operator: approving a company opens all of its assets, and an
+// icp, keyword or app entry steers which assets count as in scope.
 func grantsCoverScope(grants []ScopeEgress, kind string, companyID int64, domain, netStr, value string) bool {
 	switch kind {
 	case "company":
@@ -415,10 +421,30 @@ func grantsCoverScope(grants []ScopeEgress, kind string, companyID int64, domain
 		}
 		return false
 	case "icp", "keyword", "app":
-		return true
+		v := strings.ToLower(strings.TrimSpace(value))
+		if v == "" {
+			v = strings.ToLower(strings.TrimSpace(domain))
+		}
+		for _, g := range grants {
+			if v != "" && g.Kind == kind && g.Value == v {
+				return true
+			}
+		}
+		return false
 	default:
 		return false
 	}
+}
+
+// turboPromotedSourceSQL is the source a row takes when Turbo approves it:
+// 'auto' keeps its provenance, 'manual' only when the operator had approved the
+// row already, anything else becomes 'turbo'. A 'manual' row the operator never
+// approved (restored from an archive older than approved_by_operator) becomes
+// 'turbo', so operatorScopeGrants never takes a Turbo approval for the
+// operator's.
+func turboPromotedSourceSQL(source, approved, expanded string) string {
+	return "CASE WHEN " + source + " = 'auto' OR (" + source + " = 'manual' AND " + approved +
+		" AND NOT COALESCE(" + expanded + ", false)) THEN " + source + " ELSE 'turbo' END"
 }
 
 // turboWithinOperatorScope reports whether a task_scope entry Turbo is about
@@ -453,9 +479,12 @@ func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) bool {
 
 func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (bool, error) {
 	// Before deleting a legacy single-host cidr twin when an ip row already exists,
-	// preserve manual provenance (and its reason) on the surviving ip row.
+	// carry the operator's approval, its manual provenance and its reason over to
+	// the surviving ip row. Only a twin the operator approved carries them.
 	if _, err := ex.Exec(`UPDATE task_scope i
 		SET source = 'manual',
+		    approved_by_operator = TRUE,
+		    expanded = FALSE,
 		    reason = CASE
 		        WHEN i.source = 'manual' THEN COALESCE(NULLIF(i.reason, ''), c.reason)
 		        ELSE COALESCE(NULLIF(c.reason, ''), i.reason)
@@ -463,7 +492,7 @@ func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (boo
 		FROM task_scope c
 		WHERE i.task_id=$1 AND i.net=$2::cidr AND i.kind='ip'
 		  AND c.task_id=$1 AND c.net=$2::cidr AND c.kind='cidr'
-		  AND c.source = 'manual'`, taskID, netStr); err != nil {
+		  AND c.source = 'manual' AND c.approved_by_operator AND NOT COALESCE(c.expanded, false)`, taskID, netStr); err != nil {
 		return false, err
 	}
 	if _, err := ex.Exec(`DELETE FROM task_scope c
@@ -480,7 +509,7 @@ func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (boo
 		res, err = ex.Exec(`UPDATE task_scope
 			SET kind = 'ip',
 			    approved_by_operator = TRUE,
-			    source = CASE WHEN source IN ('manual', 'auto') THEN source ELSE 'turbo' END,
+			    source = `+turboPromotedSourceSQL("source", "approved_by_operator", "expanded")+`,
 			    expanded = FALSE
 			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, netStr)
 	} else {
@@ -630,7 +659,7 @@ ORDER BY id FOR UPDATE`, taskID)
 		}
 		if _, err := tx.Exec(`UPDATE task_scope
 			SET approved_by_operator = TRUE,
-			    source = CASE WHEN source IN ('manual', 'auto') THEN source ELSE 'turbo' END,
+			    source = `+turboPromotedSourceSQL("source", "approved_by_operator", "expanded")+`,
 			    expanded = FALSE
 			WHERE id=$1`, r.id); err != nil {
 			return err
