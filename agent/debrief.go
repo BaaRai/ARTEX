@@ -86,7 +86,7 @@ var (
 	debriefJWTRe        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?`)
 	debriefAPIKeyRe     = regexp.MustCompile(`\b(?:(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}|(?:sk|pk|rk|ak|ek)[_-][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abposr]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{8,}|pypi-[A-Za-z0-9_-]{8,}|SG\.[A-Za-z0-9_-]{8,}|artex_[A-Za-z0-9_-]{8,})\b`)
 	debriefAuthRe       = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|(?:set-)?cookie|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^|\n]+)`)
-	debriefKVRe         = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|credential|session[_-]?id|sessid|jwt|bearer|auth|cookie)["']?\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,|}\]&]+)`)
+	debriefKVRe         = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|credential|session[_-]?id|sessid|jwt|bearer|auth|cookie)["']?\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s|]+)`)
 	debriefBearerRe     = regexp.MustCompile(`(?i)\b(?:bearer|basic|digest)\s+[A-Za-z0-9._~+/=-]{8,}`)
 	debriefUserinfoRe   = regexp.MustCompile(`[^\s/?#@:]+:[^\s/?#@]+@`)
 	debriefLongHexRe    = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)

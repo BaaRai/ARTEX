@@ -100,15 +100,26 @@ func TestReseedPromptDefaultSkipsFreshEqualOrMissingAndSetsFlag(t *testing.T) {
 		t.Fatalf("fresh equal prompt reset=%d settings=%+v", store.resetCalled, store.settings)
 	}
 
-	store = &fakePromptReseedStore{settings: map[string]string{}, agentErr: errors.New("missing"), current: "old"}
+	store = &fakePromptReseedStore{settings: map[string]string{}, agent: nil, current: "old"}
 	reseedPromptDefault(store, "planner", plannerPromptReseedFlag, "fail %v", "ok")
 	if store.resetCalled != 0 || store.settings[plannerPromptReseedFlag] != "true" {
-		t.Fatalf("missing agent reset=%d settings=%+v", store.resetCalled, store.settings)
+		t.Fatalf("missing nil agent reset=%d settings=%+v", store.resetCalled, store.settings)
+	}
+
+	store = &fakePromptReseedStore{settings: map[string]string{}, agentErr: errors.New("db down"), current: "old"}
+	reseedPromptDefault(store, "planner", plannerPromptReseedFlag, "fail %v", "ok")
+	if store.resetCalled != 0 || store.settings[plannerPromptReseedFlag] == "true" {
+		t.Fatalf("agent lookup error should retry: reset=%d settings=%+v", store.resetCalled, store.settings)
 	}
 
 	store = &fakePromptReseedStore{settings: map[string]string{}, agent: &db.Agent{ID: 3, Key: "planner"}, current: "old", resetErr: errors.New("db down")}
 	reseedPromptDefault(store, "planner", plannerPromptReseedFlag, "fail %v", "ok")
-	if store.resetCalled != 1 || store.settings[plannerPromptReseedFlag] != "true" {
-		t.Fatalf("failed reset=%d settings=%+v", store.resetCalled, store.settings)
+	if store.resetCalled != 1 || store.settings[plannerPromptReseedFlag] == "true" {
+		t.Fatalf("failed reset should retry: reset=%d settings=%+v", store.resetCalled, store.settings)
+	}
+	store.resetErr = nil
+	reseedPromptDefault(store, "planner", plannerPromptReseedFlag, "fail %v", "ok")
+	if store.resetCalled != 2 || store.settings[plannerPromptReseedFlag] != "true" {
+		t.Fatalf("failed reset was not retried: reset=%d settings=%+v", store.resetCalled, store.settings)
 	}
 }

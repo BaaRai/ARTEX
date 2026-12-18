@@ -911,22 +911,28 @@ func reseedPromptDefault(pg promptReseedStore, agentKey, flag, logFailure, logSu
 	if v, _, _ := pg.GetSetting(flag); v == "true" {
 		return
 	}
-	defer func() { _ = pg.SetSetting(flag, "true") }()
 	a, err := pg.GetAgentByKey(agentKey)
-	if err != nil || a == nil {
+	if err != nil {
+		return
+	}
+	if a == nil {
+		_ = pg.SetSetting(flag, "true")
 		return
 	}
 	tmpl := agent.BuiltinPromptSeeds()[agentKey]
 	if tmpl == "" {
+		_ = pg.SetSetting(flag, "true")
 		return
 	}
 	if cur, err := pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		_ = pg.SetSetting(flag, "true")
 		return
 	}
 	if _, err := pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
 		log.Printf(logFailure, err)
 		return
 	}
+	_ = pg.SetSetting(flag, "true")
 	log.Print(logSuccess)
 }
 

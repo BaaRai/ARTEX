@@ -331,12 +331,21 @@ func renderTriggers(evs []TriggerEvent, env dataEnvelope, look triggerLookup) st
 			b.WriteString(fmt.Sprintf("\n- Intent #%d was deleted by the user; the deletion reason: %s. The intent has been deleted (no longer executed); please re-plan accordingly.\n%s", ev.IntentID, ev.Detail,
 				env.wrap("intent_summary", sm)))
 		default: // "done"
-			b.WriteString(fmt.Sprintf("\n- The worker of intent #%d finished; output conclusion:\n%s\n%s", ev.IntentID,
-				env.wrap("intent_summary", look.intentSummary(ev.IntentID)), env.wrap("worker_output", look.workerOutput(ev.IntentID))))
-			if look.workerDebrief != nil {
-				if debrief := look.workerDebrief(ev.IntentID); debrief != "" {
-					b.WriteString(frameWorkerDebrief(env, debrief))
+			var output, debrief string
+			if look.workerResult != nil {
+				output, debrief = look.workerResult(ev.IntentID)
+			} else {
+				if look.workerOutput != nil {
+					output = look.workerOutput(ev.IntentID)
 				}
+				if look.workerDebrief != nil {
+					debrief = look.workerDebrief(ev.IntentID)
+				}
+			}
+			b.WriteString(fmt.Sprintf("\n- The worker of intent #%d finished; output conclusion:\n%s\n%s", ev.IntentID,
+				env.wrap("intent_summary", look.intentSummary(ev.IntentID)), env.wrap("worker_output", output)))
+			if debrief != "" {
+				b.WriteString(frameWorkerDebrief(env, debrief))
 			}
 			if fids := look.factIDs(ev.IntentID); fids != "" {
 				b.WriteString(fmt.Sprintf("; new fact ids produced by this intent: %s ", fids))
@@ -396,22 +405,33 @@ func intentSummary(ts *db.ExplorationStore, id int64) string {
 // workerOutput returns the finished worker's conclusion for an intent — the last
 // 'result' (else 'text') activity's full detail, truncated. Same source get_worker_output uses.
 func workerOutput(ts *db.ExplorationStore, id int64) string {
+	out, _ := workerOutputAndDebrief(ts, id)
+	return out
+}
+
+// workerOutputAndDebrief returns the worker conclusion and formatted debrief
+// from one selected result activity, so both always describe the same result.
+func workerOutputAndDebrief(ts *db.ExplorationStore, id int64) (string, string) {
 	result, text, err := latestWorkerOutputActivity(ts, id, false)
 	if err != nil {
-		return "(failed to fetch output)"
+		return "(failed to fetch output)", ""
 	}
 	pick := result
 	if pick == nil {
 		pick = text
 	}
 	if pick == nil {
-		return "(this work has no output yet)"
+		return "(this work has no output yet)", ""
 	}
 	out, _ := ts.ActivityDetail(pick.ID)
 	if out == "" {
 		out = pick.Summary
 	}
-	return truncOutput(out, 800)
+	debrief := ""
+	if result != nil {
+		debrief = formatDebriefSummary(debriefFromMetadata(result.Metadata))
+	}
+	return truncOutput(out, 800), debrief
 }
 
 // truncOutput caps a worker-output blob so the trigger context doesn't bloat the
@@ -451,7 +471,11 @@ type triggerLookup struct {
 	intentSummary func(int64) string
 	workerOutput  func(int64) string
 	workerDebrief func(int64) string
-	factIDs       func(int64) string
+	// workerResult returns the conclusion and debrief from the same selected
+	// result activity. When set it takes precedence over the separate lookups
+	// so a concurrent retry cannot publish a second result between them.
+	workerResult func(int64) (string, string)
+	factIDs      func(int64) string
 	// factOnly renders the «proved but not registered» block: intents that produced
 	// facts and no finding. Nil in tests that do not care about it.
 	factOnly func(dataEnvelope) string
@@ -463,8 +487,7 @@ type triggerLookup struct {
 func storeTriggerLookup(ts *db.ExplorationStore) triggerLookup {
 	return triggerLookup{
 		intentSummary: func(id int64) string { return intentSummary(ts, id) },
-		workerOutput:  func(id int64) string { return workerOutput(ts, id) },
-		workerDebrief: func(id int64) string { return workerDebriefSummary(ts, id) },
+		workerResult:  func(id int64) (string, string) { return workerOutputAndDebrief(ts, id) },
 		factIDs:       func(id int64) string { return factIDsYielded(ts, id) },
 		factOnly:      func(env dataEnvelope) string { return factOnlyBlock(ts, env) },
 		blindspots:    func(env dataEnvelope) string { return observationBlindspotBlock(ts, env) },

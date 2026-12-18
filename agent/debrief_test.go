@@ -178,6 +178,38 @@ OBSERVED_DELTAS:
 	if !strings.Contains(string(raw), "[redacted]") {
 		t.Fatalf("redaction marker missing: %s", raw)
 	}
+	for _, text := range []string{"password=&example-pass77", "password=example,pass77"} {
+		got := redactDebriefText(text)
+		if strings.Contains(got, "example-pass77") || strings.Contains(got, "pass77") {
+			t.Fatalf("unquoted secret survived redaction for %q: %s", text, got)
+		}
+	}
+}
+
+func TestRenderTriggersUsesOneCombinedWorkerResultLookup(t *testing.T) {
+	env := newDataEnvelope()
+	look := triggerLookup{
+		intentSummary: func(int64) string { return "intent summary" },
+		workerOutput: func(int64) string {
+			t.Fatal("separate worker output lookup used")
+			return ""
+		},
+		workerDebrief: func(int64) string {
+			t.Fatal("separate worker debrief lookup used")
+			return ""
+		},
+		workerResult: func(int64) (string, string) {
+			return "combined output", "DEBRIEF\nFALSIFIED_CLAIMS:\n- claim: x | exchange_ids: 1700000000-0001"
+		},
+		factIDs: func(int64) string { return "" },
+	}
+	out := renderTriggers([]TriggerEvent{{Kind: "done", IntentID: 5}}, env, look)
+	if !strings.Contains(out, "combined output") {
+		t.Fatalf("missing combined output: %s", out)
+	}
+	if !strings.Contains(out, "field=worker_debrief]]") {
+		t.Fatalf("missing combined debrief frame: %s", out)
+	}
 }
 
 func TestAttachDebriefMetadataAndWorkerOutputMap(t *testing.T) {
