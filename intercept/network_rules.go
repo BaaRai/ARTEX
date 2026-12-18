@@ -256,8 +256,10 @@ func fallbackShellNetworkArguments(cmd string) ([]httpMethodUse, []string) {
 		break
 	}
 	var methods []httpMethodUse
-	if httpMethodFlagRe.MatchString(cmd) {
-		methods = append(methods, httpMethodUse{method: "DELETE", family: "any"})
+	for _, m := range httpMethodFlagRe.FindAllStringSubmatch(cmd, -1) {
+		if method := strings.ToUpper(strings.TrimSpace(m[1])); method != "" {
+			methods = append(methods, httpMethodUse{method: method, family: "any"})
+		}
 	}
 	methods = append(methods, scriptHTTPMethods(cmd)...)
 	return methods, directShellHTTPURLs(cmd)
@@ -929,6 +931,49 @@ func isScriptIdentPart(c byte) bool {
 	return isScriptIdentStart(c) || c >= '0' && c <= '9'
 }
 
+// scriptCalleeName builds a dotted call name and walks back through both
+// identifier receivers and call-result receivers such as
+// requests.Session().get or httpx.Client().delete. Strings and comments are
+// separate tokens, so only executable identifiers contribute.
+func scriptCalleeName(toks []scriptToken, callIdx int) string {
+	parts := []string{toks[callIdx].text}
+	j := callIdx - 1
+	for j >= 1 && toks[j].text == "." {
+		k := j - 1
+		if toks[k].kind == scriptIdent {
+			parts = append([]string{toks[k].text}, parts...)
+			j = k - 1
+			continue
+		}
+		if toks[k].text == ")" {
+			open := matchingOpenParen(toks, k)
+			if open > 0 && toks[open-1].kind == scriptIdent {
+				parts = append([]string{toks[open-1].text}, parts...)
+				j = open - 2
+				continue
+			}
+		}
+		break
+	}
+	return strings.Join(parts, ".")
+}
+
+func matchingOpenParen(toks []scriptToken, closeIdx int) int {
+	depth := 0
+	for i := closeIdx; i >= 0; i-- {
+		if toks[i].text == ")" {
+			depth++
+		}
+		if toks[i].text == "(" {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
 // scriptCalls returns every call expression in the token stream with its
 // top-level arguments. Nested calls remain visible because the outer scan
 // keeps walking after closing a call.
@@ -938,12 +983,7 @@ func scriptCalls(toks []scriptToken) []scriptCall {
 		if toks[i].kind != scriptIdent || i+1 >= len(toks) || toks[i+1].text != "(" {
 			continue
 		}
-		parts := []string{toks[i].text}
-		j := i - 1
-		for j >= 1 && toks[j].text == "." && toks[j-1].kind == scriptIdent {
-			parts = append([]string{toks[j-1].text}, parts...)
-			j -= 2
-		}
+		name := scriptCalleeName(toks, i)
 		var args [][]scriptToken
 		var cur []scriptToken
 		depth := 0
@@ -981,7 +1021,7 @@ func scriptCalls(toks []scriptToken) []scriptCall {
 		if len(args) > 0 && len(args[len(args)-1]) == 0 {
 			args = args[:len(args)-1]
 		}
-		out = append(out, scriptCall{name: strings.Join(parts, "."), args: args})
+		out = append(out, scriptCall{name: name, args: args})
 	}
 	return out
 }

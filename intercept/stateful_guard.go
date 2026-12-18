@@ -1043,12 +1043,20 @@ func extractShellCommandText(toolName string, input json.RawMessage, renderedTex
 	case "shell_send":
 		f := declaredFields(input)
 		var parts []string
+		enter := f.Submit
+		for _, key := range f.Keys {
+			switch strings.ToLower(strings.TrimSpace(key)) {
+			case "enter", "return":
+				enter = true
+			}
+		}
 		if f.Text != "" {
 			parts = append(parts, f.Text)
-			if f.Submit {
-				// The tool presses Enter after text, before hex/paste.
-				parts = append(parts, "\n")
-			}
+		}
+		if enter {
+			// The tool presses Enter after text, before hex/paste. Named keys
+			// such as "enter" run in the same gap as submit.
+			parts = append(parts, "\n")
 		}
 		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
 			parts = append(parts, decoded)

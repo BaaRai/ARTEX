@@ -132,6 +132,7 @@ type declaredInput struct {
 	Code    string   `json:"code"`
 	Method  string   `json:"method"`
 	Submit  bool     `json:"submit"`
+	Keys    []string `json:"keys"`
 	Hex     []string `json:"hex"`
 }
 
@@ -642,6 +643,12 @@ func namespaceURLIsData(s string, start int) bool {
 	prefix := s[:start]
 	lt := strings.LastIndexByte(prefix, '<')
 	if lt < 0 || start-lt > 256 {
+		return false
+	}
+	lineStart := strings.LastIndexByte(prefix[:lt], '\n') + 1
+	if strings.HasPrefix(strings.TrimSpace(prefix[lineStart:lt]), "#") {
+		// A shell comment is not XML data; the next line's curl is a real
+		// command, so its destination must stay subject to target policy.
 		return false
 	}
 	attr := strings.TrimSpace(prefix[lt+1:])

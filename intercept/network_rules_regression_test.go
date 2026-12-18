@@ -515,3 +515,64 @@ func TestJSHTTPClientMethodAndQualifiedPythonURL(t *testing.T) {
 		}
 	}
 }
+
+func TestFallbackPreservesNonDeleteMethod(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	dec, ok := ic.Match("Bash", bashInput("curl -X GET https://t.example/api\n("))
+	if ok && isHTTPNetworkRule(dec.RuleName) {
+		t.Fatalf("parse-error GET was reported as a DELETE: %q", dec.Message)
+	}
+	// Fail-closed fallback still catches the executable DELETE prefix.
+	dec, ok = ic.Match("Bash", bashInput("curl -X DELETE https://t.example/api\n("))
+	if !ok || dec.Action != "deny" || dec.RuleName != "[built-in] curl / wget sending DELETE requests" {
+		t.Fatalf("parse-error DELETE prefix: ok=%v dec=%+v", ok, dec)
+	}
+}
+
+func TestCallResultReceiverClientCalls(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	cases := []struct {
+		name string
+		cmd  string
+		rule string
+	}{
+		{"session get", `python3 -c 'import requests; requests.Session().get("https://t.example/delete")'`, "[built-in] Delete-style endpoint paths"},
+		{"client delete", `python3 -c 'import httpx; httpx.Client().delete("https://t.example/api")'`, "[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)"},
+	}
+	for _, c := range cases {
+		dec, ok := ic.Match("Bash", bashInput(c.cmd))
+		if !ok || dec.Action != "deny" || dec.RuleName != c.rule {
+			t.Errorf("%s: got ok=%v dec=%+v, want %q", c.name, ok, dec, c.rule)
+		}
+	}
+}
+
+func TestShellSendNamedEnterBoundary(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	hex := make([]string, 0, len("curl -X DELETE https://t.example/api\n"))
+	for _, b := range []byte("curl -X DELETE https://t.example/api\n") {
+		hex = append(hex, fmt.Sprintf("0x%02x", b))
+	}
+	input, _ := json.Marshal(map[string]any{"text": "echo ", "keys": []string{"enter"}, "hex": hex})
+	dec, ok := ic.Match("shell_send", input)
+	if !ok || dec.Action != "deny" || dec.RuleName != "[built-in] curl / wget sending DELETE requests" {
+		t.Fatalf("named enter text+hex: ok=%v dec=%+v", ok, dec)
+	}
+}
+
+func TestNamespaceInShellCommentIsNotData(t *testing.T) {
+	var l targetList
+	l.scan("# <x xsi:schemaLocation=\"urn:x\ncurl https://www.w3.org/")
+	var saw bool
+	for _, tgt := range l.targets {
+		if tgt.Host == "www.w3.org" {
+			saw = true
+		}
+	}
+	if !saw {
+		t.Fatal("shell comment namespace swallowed an explicit www.w3.org request")
+	}
+}
