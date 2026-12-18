@@ -912,10 +912,31 @@ func (d *DB) ListMCP() ([]*MCPServer, error) {
 		rows.Close()
 		return nil, err
 	}
-	rows.Close() // free the connection before the per-server tool-cache queries below
-	// Attach each server's cached tool names (best-effort; empty until discovered).
+	rows.Close() // free the connection before the tool-cache query below
+	if len(out) == 0 {
+		return out, nil
+	}
+	// Attach each server's cached tool names in one query (best-effort; empty
+	// until discovered). The old per-server query made ListMCP an N+1 that ran
+	// on every agent run.
+	byID := make(map[int64]*MCPServer, len(out))
 	for _, m := range out {
-		m.Tools, _ = d.MCPToolNames(m.ID)
+		byID[m.ID] = m
+	}
+	trows, terr := d.Query(`SELECT server_id, tool_name FROM mcp_tools_cache ORDER BY server_id, tool_name`)
+	if terr != nil {
+		return out, nil
+	}
+	defer trows.Close()
+	for trows.Next() {
+		var id int64
+		var name string
+		if err := trows.Scan(&id, &name); err != nil {
+			return out, nil
+		}
+		if m := byID[id]; m != nil {
+			m.Tools = append(m.Tools, name)
+		}
 	}
 	return out, nil
 }
