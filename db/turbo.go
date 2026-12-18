@@ -304,12 +304,13 @@ func taskScopeAllowedForTurbo(blockRules []AssetInterceptRule, kind, domain, net
 // the next. Entries migration 0024 grandfathered from company assets or from
 // company_scope rules nobody approved keep their egress but anchor nothing.
 //
-// The grant rows are read FOR KEY SHARE. Inside the caller's transaction that
-// holds off an operator deleting a grant until Turbo's decision commits, and
-// a delete that commits first leaves the row out of this read, so Turbo never
-// publishes an approval on a grant the operator has already withdrawn. KEY
-// SHARE does not block the non-key upserts Turbo and the operator make on the
-// same rows.
+// The grant rows, and the company_scope rules that qualify a snapshot entry,
+// are read FOR KEY SHARE. Inside the caller's transaction that holds off an
+// operator deleting a grant or replacing a company rule until Turbo's decision
+// commits, and a delete that commits first leaves the row out of this read, so
+// Turbo never publishes an approval on a grant the operator has already
+// withdrawn. KEY SHARE does not block the non-key upserts Turbo and the
+// operator make on the same rows.
 func operatorScopeGrants(q scopeQuerier, taskID int64) ([]ScopeEgress, error) {
 	if q == nil || taskID <= 0 {
 		return nil, nil
@@ -354,13 +355,11 @@ FOR KEY SHARE`); err != nil {
 SELECT e.kind, e.value
 FROM task_scope_egress e
 JOIN task_scope c ON c.task_id=e.task_id AND c.kind='company' AND c.company_id=e.company_id
+JOIN company_scope cs ON cs.company_id=e.company_id AND cs.approved_by_operator
+ AND ((e.kind='domain' AND cs.kind='domain' AND lower(trim(cs.domain))=e.value)
+   OR (e.kind='cidr' AND cs.kind IN ('ip','cidr') AND cs.net::text=e.value))
 WHERE e.task_id=$1 AND c.approved_by_operator AND c.source='manual' AND NOT COALESCE(c.expanded,false)
-  AND EXISTS (
-      SELECT 1 FROM company_scope cs
-      WHERE cs.company_id=e.company_id AND cs.approved_by_operator
-        AND ((e.kind='domain' AND cs.kind='domain' AND lower(trim(cs.domain))=e.value)
-          OR (e.kind='cidr' AND cs.kind IN ('ip','cidr') AND cs.net::text=e.value)))
-FOR KEY SHARE OF c`); err != nil {
+FOR KEY SHARE OF c, cs`); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -488,10 +487,42 @@ func turboWithinOperatorScope(q scopeQuerier, taskID int64, ts TaskScope) bool {
 	return grantsCoverScope(grants, ts.Kind, companyID, ts.Domain, ts.Net, ts.Value)
 }
 
+// lockPendingTurboCandidate locks the pending task_scope rows a Turbo write of
+// ts may touch: the row itself and, for a single host, its legacy ip/cidr
+// twins. It runs before operatorScopeGrants, the same order as
+// promoteTaskScopeForTurboTx (pending rows FOR UPDATE, then the grants), so a
+// Turbo writer never holds a grant lock while it waits for a pending row that
+// the bulk promotion holds while it waits to delete that grant's twin.
+func lockPendingTurboCandidate(q scopeQuerier, taskID int64, ts TaskScope) error {
+	var companyID int64
+	if ts.CompanyID != nil {
+		companyID = *ts.CompanyID
+	}
+	rows, err := q.Query(`SELECT id FROM task_scope
+WHERE task_id=$1 AND (NOT approved_by_operator OR COALESCE(expanded, false))
+  AND ((kind=$2
+        AND COALESCE(domain,'')=$3
+        AND COALESCE(net::text,'')=COALESCE(NULLIF($4,'')::cidr::text,'')
+        AND COALESCE(company_id,0)=$5
+        AND COALESCE(value,'')=$6)
+    OR ($2 IN ('ip','cidr') AND NULLIF($4,'') IS NOT NULL
+        AND kind IN ('ip','cidr') AND net=NULLIF($4,'')::cidr))
+ORDER BY id FOR UPDATE`, taskID, ts.Kind, ts.Domain, ts.Net, companyID, ts.Value)
+	if err != nil {
+		return err
+	}
+	return rows.Close()
+}
+
 func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) bool {
 	q := s.scopeQuerier()
 	if !taskTurboEnabled(q, taskID) {
 		return false
+	}
+	if s.tx != nil {
+		if err := lockPendingTurboCandidate(q, taskID, ts); err != nil {
+			return false
+		}
 	}
 	blockRules, err := loadTaskBlockRules(q, taskID)
 	if err != nil {

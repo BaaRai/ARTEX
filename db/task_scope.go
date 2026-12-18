@@ -287,7 +287,11 @@ WHERE task_id=$1
   AND COALESCE(company_id,0)=$5
   AND COALESCE(value,'')=$6`
 	if forUpdate && s.tx != nil {
-		q += ` FOR UPDATE`
+		// NO KEY UPDATE, not UPDATE: the row may be an operator grant this
+		// transaction already holds FOR KEY SHARE (operatorScopeGrants), and a
+		// concurrent writer holding the same KEY SHARE would otherwise deadlock
+		// with this one on the upgrade.
+		q += ` FOR NO KEY UPDATE`
 	}
 	err = s.scopeQuerier().QueryRow(q, ts.TaskID, ts.Kind, ts.Domain, ts.Net, companyID, ts.Value).Scan(&source, &approved, &expanded)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -396,11 +400,9 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		ts.Expanded = false
 	}
 	if source == "agent" && !ts.ApprovedByOperator {
-		expanded, err := s.isScopeExpansion(taskID, ts)
+		expanded, err := s.scopeExpansionTolerant(taskID, ts)
 		if err != nil {
-			// The declared scope could not be read, so coverage is unknown:
-			// record the addition as an expansion rather than as in-scope.
-			expanded = true
+			return ts, err
 		}
 		ts.Expanded = expanded
 	}
@@ -467,8 +469,38 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	return ts, nil
 }
 
+// scopeExpansionTolerant classifies candidate with isScopeExpansion. When the
+// declared scope cannot be read, coverage is unknown and the addition is
+// recorded as an expansion rather than as in-scope. Inside a transaction the
+// read runs under a savepoint, so its failure does not abort the write that
+// follows. The returned error is only for a failed savepoint statement.
+func (s *AssetStore) scopeExpansionTolerant(taskID int64, candidate TaskScope) (bool, error) {
+	if s.tx == nil {
+		expanded, err := s.isScopeExpansion(taskID, candidate)
+		if err != nil {
+			return true, nil
+		}
+		return expanded, nil
+	}
+	if _, err := s.tx.Exec(`SAVEPOINT scope_expansion_read`); err != nil {
+		return true, err
+	}
+	expanded, err := s.isScopeExpansion(taskID, candidate)
+	if err != nil {
+		if _, rbErr := s.tx.Exec(`ROLLBACK TO SAVEPOINT scope_expansion_read`); rbErr != nil {
+			return true, rbErr
+		}
+		expanded = true
+	}
+	if _, err := s.tx.Exec(`RELEASE SAVEPOINT scope_expansion_read`); err != nil {
+		return true, err
+	}
+	return expanded, nil
+}
+
 // isScopeExpansion reports whether adding candidate widens an already-declared
-// task scope. When the task has no declared scope yet (initial goal registration)
+// task scope. It reads through the store's transaction when there is one, so a
+// scope write never waits for a second pool connection while holding its own. When the task has no declared scope yet (initial goal registration)
 // it returns false. When covered by an existing declared root_domain, company,
 // cidr/ip, or exact entry it returns false; otherwise true.
 func (s *AssetStore) isScopeExpansion(taskID int64, candidate TaskScope) (bool, error) {
@@ -495,7 +527,7 @@ func (s *AssetStore) isScopeExpansion(taskID int64, candidate TaskScope) (bool, 
 		for _, r := range declared {
 			if r.Kind == "company" && r.CompanyID != nil && *r.CompanyID > 0 {
 				var matched int
-				err := s.db.QueryRow(
+				err := s.scopeQuerier().QueryRow(
 					`SELECT 1 FROM company_scope WHERE company_id=$1 AND kind='domain' AND ($2 = domain OR right($2, length(domain)+1) = '.' || domain) LIMIT 1`,
 					*r.CompanyID, candidate.Domain,
 				).Scan(&matched)
@@ -573,7 +605,7 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 
 // ListTaskScope returns all scope rows for a task.
 func (s *AssetStore) ListTaskScope(taskID int64) ([]TaskScope, error) {
-	rows, err := s.db.Query(`
+	rows, err := s.scopeQuerier().Query(`
 SELECT ts.id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''), COALESCE(ts.domain,''),
        COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,''), COALESCE(ts.expanded,false),
        COALESCE(ts.approved_by_operator,false)
