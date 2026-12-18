@@ -297,15 +297,48 @@ func taskScopeAllowedForTurbo(blockRules []AssetInterceptRule, kind, domain, net
 // operatorScopeGrants returns the entries the operator approved for a task: its
 // approved 'manual' task_scope rows (domains and CIDRs as egress entries, a
 // company as kind "company" with the company id, icp/keyword/app as
-// themselves) and the entries frozen into task_scope_egress by those company
-// grants. Rows Turbo approved
-// (source 'turbo', or 'auto' rows it promoted) are left out, so one Turbo
-// decision can never become the ground for the next.
+// themselves) and, under those company grants, the frozen task_scope_egress
+// entries that still match one of the company's operator-approved
+// company_scope rules. Rows Turbo approved (source 'turbo', or 'auto' rows it
+// promoted) are left out, so one Turbo decision can never become the ground for
+// the next. Entries migration 0024 grandfathered from company assets or from
+// company_scope rules nobody approved keep their egress but anchor nothing.
+//
+// The grant rows are read FOR KEY SHARE. Inside the caller's transaction that
+// holds off an operator deleting a grant until Turbo's decision commits, and
+// a delete that commits first leaves the row out of this read, so Turbo never
+// publishes an approval on a grant the operator has already withdrawn. KEY
+// SHARE does not block the non-key upserts Turbo and the operator make on the
+// same rows.
 func operatorScopeGrants(q scopeQuerier, taskID int64) ([]ScopeEgress, error) {
 	if q == nil || taskID <= 0 {
 		return nil, nil
 	}
-	rows, err := q.Query(`
+	var out []ScopeEgress
+	read := func(query string) error {
+		rows, err := q.Query(query, taskID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var g ScopeEgress
+			if err := rows.Scan(&g.Kind, &g.Value); err != nil {
+				return err
+			}
+			switch g.Kind {
+			case "domain":
+				g.Value = normalizeGrantDomain(g.Value)
+			case "icp", "keyword", "app":
+				g.Value = strings.ToLower(strings.TrimSpace(g.Value))
+			}
+			if g.Value != "" {
+				out = append(out, g)
+			}
+		}
+		return rows.Err()
+	}
+	if err := read(`
 SELECT CASE WHEN kind IN ('ip','cidr') THEN 'cidr' WHEN kind IN ('root_domain','subdomain') THEN 'domain' ELSE kind END,
        CASE WHEN kind IN ('ip','cidr') THEN COALESCE(net::text,'')
             WHEN kind='company' THEN COALESCE(company_id,0)::text
@@ -314,32 +347,23 @@ SELECT CASE WHEN kind IN ('ip','cidr') THEN 'cidr' WHEN kind IN ('root_domain','
 FROM task_scope
 WHERE task_id=$1 AND approved_by_operator AND source='manual' AND NOT COALESCE(expanded,false)
   AND kind IN ('root_domain','subdomain','ip','cidr','company','icp','keyword','app')
-UNION ALL
+FOR KEY SHARE`); err != nil {
+		return nil, err
+	}
+	if err := read(`
 SELECT e.kind, e.value
 FROM task_scope_egress e
 JOIN task_scope c ON c.task_id=e.task_id AND c.kind='company' AND c.company_id=e.company_id
-WHERE e.task_id=$1 AND c.approved_by_operator AND c.source='manual' AND NOT COALESCE(c.expanded,false)`, taskID)
-	if err != nil {
+WHERE e.task_id=$1 AND c.approved_by_operator AND c.source='manual' AND NOT COALESCE(c.expanded,false)
+  AND EXISTS (
+      SELECT 1 FROM company_scope cs
+      WHERE cs.company_id=e.company_id AND cs.approved_by_operator
+        AND ((e.kind='domain' AND cs.kind='domain' AND lower(trim(cs.domain))=e.value)
+          OR (e.kind='cidr' AND cs.kind IN ('ip','cidr') AND cs.net::text=e.value)))
+FOR KEY SHARE OF c`); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []ScopeEgress
-	for rows.Next() {
-		var g ScopeEgress
-		if err := rows.Scan(&g.Kind, &g.Value); err != nil {
-			return nil, err
-		}
-		switch g.Kind {
-		case "domain":
-			g.Value = normalizeGrantDomain(g.Value)
-		case "icp", "keyword", "app":
-			g.Value = strings.ToLower(strings.TrimSpace(g.Value))
-		}
-		if g.Value != "" {
-			out = append(out, g)
-		}
-	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func normalizeGrantDomain(d string) string {

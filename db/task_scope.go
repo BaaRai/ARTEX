@@ -168,6 +168,19 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 	if taskID <= 0 {
 		return nil
 	}
+	if s.tx == nil && s.db != nil {
+		// One transaction for the Turbo check and the write (see AddAgentScope).
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback() //nolint:errcheck
+		scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
+		if err := scoped.AddAutoScope(taskID, assetType, domain, rawURL, ip); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	var ts TaskScope
 	switch assetType {
 	case "root_domain":
@@ -240,9 +253,11 @@ func (s *AssetStore) AddOperatorScope(taskID int64, kind, value, reason string) 
 // Turbo task rows that pass hard-deny and asset block checks are promoted to
 // approved_by_operator=true with source='turbo' so workers are not blocked by
 // egress 403s. Call AddOperatorScope from operator API/UI handlers when
-// granting operator-approved scope.
+// granting operator-approved scope. The Turbo check and the write share one
+// transaction, so an operator deleting the covering grant meanwhile is either
+// seen by the check or waits for the write to commit.
 func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source string) (TaskScope, error) {
-	if taskID > 0 && s.tx == nil && kind == "company" {
+	if taskID > 0 && s.tx == nil && s.db != nil {
 		tx, err := s.db.Begin()
 		if err != nil {
 			return TaskScope{TaskID: taskID, Kind: kind, Source: source, Reason: reason}, err

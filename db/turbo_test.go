@@ -1052,3 +1052,148 @@ func TestTurboValueScopeNeedsOperatorEntry(t *testing.T) {
 		t.Fatalf("repeat of an operator keyword = %+v, want source=manual approved=true", ts)
 	}
 }
+
+// Entries migration 0024 froze from company assets (or from company_scope
+// rules nobody approved) keep their egress, but Turbo does not approve new
+// entries on their ground: only snapshot entries that still match an
+// operator-approved company_scope rule anchor a Turbo approval.
+func TestTurboGrandfatheredCompanyEgressIsNotAnAnchor(t *testing.T) {
+	d, err := Open(scratchDSN(t, "turbo_grandfathered_egress"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Legacy Co", "", []ScopeInput{{Kind: "domain", Value: "acme.example.test"}}, "test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.CreateTaskWithOptions("turbo legacy egress", "goal", TaskCreateOptions{Turbo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "company", strconv.FormatInt(coID, 10), "operator grant"); err != nil {
+		t.Fatal(err)
+	}
+	// What the 0024 backfill wrote from company assets: an egress entry with no
+	// approved company_scope rule behind it.
+	for _, q := range []string{
+		`INSERT INTO task_scope_egress(task_id, kind, value, company_id) VALUES ($1, 'domain', 'legacy.example.test', $2)`,
+		`INSERT INTO task_scope_egress(task_id, kind, value, company_id) VALUES ($1, 'cidr', '198.51.100.0/24', $2)`,
+	} {
+		if _, err := d.Exec(q, task.ID, coID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	covered, err := as.AddAgentScope(task.ID, "subdomain", "api.acme.example.test", "agent", "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !covered.ApprovedByOperator || covered.Source != DecidedByTurbo {
+		t.Fatalf("subdomain under an approved company rule = %+v, want approved by Turbo", covered)
+	}
+	for _, c := range []struct{ kind, value string }{
+		{"subdomain", "api.legacy.example.test"},
+		{"ip", "198.51.100.7"},
+	} {
+		ts, err := as.AddAgentScope(task.ID, c.kind, c.value, "agent", "agent")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ts.ApprovedByOperator {
+			t.Fatalf("Turbo approved %s %s on the ground of a grandfathered egress entry: %+v", c.kind, c.value, ts)
+		}
+	}
+}
+
+// Turbo reads the operator's grants and publishes its approval in one
+// transaction. An operator deleting a grant meanwhile waits for that
+// transaction, so Turbo never commits an approval on a grant whose deletion
+// has already been reported; upserts on the same grant row do not wait.
+func TestTurboGrantReadHoldsOffOperatorDelete(t *testing.T) {
+	d, err := Open(scratchDSN(t, "turbo_grant_delete_race"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTaskWithOptions("turbo grant race", "goal", TaskCreateOptions{Turbo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", "example.com", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	var rootID int64
+	if err := d.QueryRow(`SELECT id FROM task_scope WHERE task_id=$1 AND kind='root_domain' AND domain='example.com'`, task.ID).Scan(&rootID); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := d.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	grants, err := operatorScopeGrants(tx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !grantsCoverScope(grants, "subdomain", 0, "api.example.com", "", "") {
+		t.Fatalf("grants %+v do not cover api.example.com", grants)
+	}
+
+	// The operator re-saving the same grant is not held off.
+	upserted := make(chan error, 1)
+	go func() {
+		_, err := as.AddOperatorScope(task.ID, "root_domain", "example.com", "operator again")
+		upserted <- err
+	}()
+	select {
+	case err := <-upserted:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("an operator upsert of the grant waited for Turbo's grant read")
+	}
+
+	deleted := make(chan error, 1)
+	go func() {
+		ok, err := as.DeleteTaskScope(task.ID, rootID)
+		if err == nil && !ok {
+			err = errors.New("grant row not found")
+		}
+		deleted <- err
+	}()
+	select {
+	case err := <-deleted:
+		t.Fatalf("the grant was deleted while Turbo's decision on it was open (err=%v)", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if _, err := tx.Exec(`INSERT INTO task_scope(task_id, kind, domain, source, approved_by_operator) VALUES ($1, 'subdomain', 'api.example.com', 'turbo', TRUE)`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-deleted:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the operator delete did not proceed after Turbo committed")
+	}
+
+	// With the grant gone, a fresh read no longer covers the subdomain.
+	grants, err = operatorScopeGrants(d, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grantsCoverScope(grants, "subdomain", 0, "www.example.com", "", "") {
+		t.Fatalf("grants after the delete = %+v, want example.com gone", grants)
+	}
+}
