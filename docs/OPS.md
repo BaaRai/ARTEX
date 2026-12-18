@@ -128,6 +128,40 @@ expected. Set `ARTEX_PG_DSN` to run them. CI uses `go test -p 1 ./...` because t
 packages share a Postgres service and use suffixed per-package databases
 (`SuffixTestDatabase`).
 
+## 6. Cleanup and uninstall
+
+Deleting a task from the UI defaults to deleting its assets, traffic, task files, findings and
+LLM records. Host traces that are always removed with a deleted task are
+`data/egress-audit/<id>/` (directory `0700`, `egress.jsonl` `0600`), its capture CA under
+`data/egress-audit/_capture-ca/<id>/` and its shared-browser profile
+`data/browser-profiles/task-<id>/`. When task files are selected, deletion also removes the
+workspace (`data/tasks/<id>`), spill, transcripts, noa archives and local task archive packages
+(`data/archives/tasks/task-<id>-*`). Conversation deletion removes the session workspace/uploads,
+transcript, noa archive, spill, shared-browser profile and retest workspace/audit directories.
+Pre-task upload drafts (`data/drafts/<id>`) are deleted after task creation and stale drafts older
+than seven days are removed at startup.
+
+`.env` is `0600` after `install.sh`/`update.sh`, `scripts/backup.sh` uses `umask 077` and a `0700`
+output directory, and `scripts/rotate-secrets.sh` keeps `keys/` `0700` with `0600` key files.
+The one-time setup token is printed only to stderr, not persisted in the log sink; persisted
+`server_logs` rows live in PostgreSQL and are removed with the database/volume.
+
+To remove all runtime traces and installed leftovers (Docker Compose stack, volumes, networks,
+runner-created task containers, local images, `data/`, `keys/`, `backups/`, `.env`, `config.json`,
+the local `panel` binary and `/tmp` shim/socket leftovers):
+
+```bash
+scripts/purge.sh --dry-run
+scripts/purge.sh --yes
+```
+
+Options: `--keep-images`, `--keep-backups`, `--no-docker`,
+`--helm-release NAME [--namespace NS]` (uninstalls the Helm release and deletes its retained PVCs
+and runner-created task objects), and `--systemd [--systemd-dir DIR]` (removes the example
+`app.service` unit and `/opt/app` runtime state). For a manual systemd deployment, also remove the PostgreSQL role/database if it is no
+longer needed and clear journal history (`journalctl --vacuum-time=1d` or similar) because journal
+output may contain startup information.
+
 ## Rotating `jwt.key` and `secret.key`
 
 Run `scripts/rotate-secrets.sh` whenever key material may have been exposed (for
@@ -138,7 +172,7 @@ example after running unisolated or after an incident):
 ARTEX_PG_DSN="$ARTEX_PG_DSN" scripts/rotate-secrets.sh --key-dir ./keys
 
 # Inside Docker Compose:
-docker compose exec panel /app/scripts/rotate-secrets.sh --key-dir /app/keys --dsn "$ARTEX_PG_DSN" --artex-bin /app/artex
+docker compose exec panel /app/scripts/rotate-secrets.sh --key-dir /app/keys --dsn "$ARTEX_PG_DSN" --artex-bin /app/panel
 docker compose restart panel
 ```
 

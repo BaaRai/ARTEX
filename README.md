@@ -449,9 +449,9 @@ docker run -d --name panel \
   -p 127.0.0.1:8788:8788 \
   -e ARTEX_PG_HOST=host.docker.internal \
   -e ARTEX_PG_PORT=5432 \
-  -e ARTEX_PG_USER=artex \
+  -e ARTEX_PG_USER=app \
   -e ARTEX_PG_PASSWORD='yourpass' \
-  -e ARTEX_PG_DBNAME=artex \
+  -e ARTEX_PG_DBNAME=app \
   -e ARTEX_PG_SSLMODE=disable \
   -e ARTEX_JWT_KEY_DIR=/app/keys \
   -v "$PWD/data:/app/data" \
@@ -622,7 +622,7 @@ Requires Node.js >= 20.9 (Node 22 LTS recommended; the frontend uses Next.js 16)
 ```bash
 cd web && npm ci && npm run build:static && cd ..
 cp -r web/out server/webui/dist
-CGO_ENABLED=0 go build -tags embedui -o app ./cmd/artex
+CGO_ENABLED=0 go build -tags embedui -o panel ./cmd/artex
 ./start.sh
 ```
 
@@ -865,9 +865,9 @@ services:
       # Option A: individual parts (recommended; percent-encodes special characters)
       ARTEX_PG_HOST: ${ARTEX_PG_HOST:?Set ARTEX_PG_HOST in .env}
       ARTEX_PG_PORT: ${ARTEX_PG_PORT:-5432}
-      ARTEX_PG_USER: ${ARTEX_PG_USER:-artex}
+      ARTEX_PG_USER: ${ARTEX_PG_USER:-app}
       ARTEX_PG_PASSWORD: ${ARTEX_PG_PASSWORD:?Set ARTEX_PG_PASSWORD in .env}
-      ARTEX_PG_DBNAME: ${ARTEX_PG_DBNAME:-artex}
+      ARTEX_PG_DBNAME: ${ARTEX_PG_DBNAME:-app}
       ARTEX_PG_SSLMODE: ${ARTEX_PG_SSLMODE:-require}
       # Option B: full DSN (overrides ARTEX_PG_* when set)
       # ARTEX_PG_DSN: ${ARTEX_PG_DSN}
@@ -1030,11 +1030,40 @@ next to `jwt.key`). **A database backup without that key cannot restore those se
 `ARTEX_SECRET_KEY` (32 bytes, base64 or hex, e.g. `openssl rand -base64 32`). ARTEX refuses to start
 when the database holds encrypted secrets and no key is available.
 
+`scripts/backup.sh` runs with `umask 077`: dumps and data archives are created `0600` in a `0700`
+`backups/` directory. `install.sh` and `update.sh` also tighten `.env` to `0600`.
+
 Daily cron example (03:20, operator crontab):
 
 ```
 20 3 * * * cd /path/to/ARTEX && scripts/backup.sh --with-data >> backups/backup.log 2>&1
 ```
+
+### Cleanup and uninstall
+
+Deleting a task from the UI now enables all cleanup options by default (assets, traffic, task
+files, findings and LLM records). Task deletion always removes the ephemeral host traces even if
+task files are kept: `data/egress-audit/<id>`, its capture CA and
+`data/browser-profiles/task-<id>`. With task files enabled it also removes the workspace, spill,
+transcripts, noa archives and local task archive packages. Deleting a conversation removes its
+session workspace/uploads, transcript, noa archive, spill, shared-browser profile and retest
+workspace/audit directories. Pre-task upload drafts are deleted after the task is created; drafts
+left by older clients are removed after 7 days at startup.
+
+For a full host purge after an engagement (Docker Compose stack, runner-created task
+containers/networks, project volumes, local images, `data/`, `keys/`, `backups/`, `.env`,
+`config.json`, the local `panel` binary and `/tmp` shim/socket leftovers):
+
+```bash
+scripts/purge.sh --dry-run   # show what would be removed
+scripts/purge.sh --yes       # purge after confirmation prompt is skipped
+```
+
+`--keep-images` keeps locally built images, `--keep-backups` keeps `backups/`, `--no-docker` skips
+Docker, `--helm-release NAME [--namespace NS]` uninstalls a Helm release and deletes its retained
+PVCs and runner-created task objects, and `--systemd [--systemd-dir DIR]` also removes the example
+`app.service` unit and its
+`/opt/app` runtime state. See [docs/OPS.md](docs/OPS.md#6-cleanup-and-uninstall) for details.
 
 ### Updating and upgrading
 
@@ -1128,7 +1157,7 @@ cp -r <extracted dir>/skills ./ && cp <extracted dir>/panel ./
 git pull
 cd web && npm ci && npm run build:static && cd ..
 cp -r web/out server/webui/dist
-CGO_ENABLED=0 go build -tags embedui -o app ./cmd/artex
+CGO_ENABLED=0 go build -tags embedui -o panel ./cmd/artex
 # restart ./start.sh
 ```
 

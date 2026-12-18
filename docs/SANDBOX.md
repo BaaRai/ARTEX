@@ -62,7 +62,9 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
    rules into every sandbox run; malformed rules or a failed rule read fail
    closed. URL-only and fuzzy-IP rules remain enforced by the target gate
    because they have no safe raw-socket equivalent. Logs one JSON line per connection to
-   `/app/data/egress-audit/<id>/egress.jsonl` and stdout.
+   `/app/data/egress-audit/<id>/egress.jsonl` (directory `0700`, file `0600`) and stdout.
+   Deleting a task removes its audit directory and capture CA, along with its shared-browser
+   profile; task deletion without file cleanup still removes those ephemeral traces.
 
 ## Running with the sandbox
 
@@ -193,9 +195,11 @@ in the worker, but its network access remains denied by default. The conversatio
 target approval gate still applies.
 
 The worker, proxy and network are removed when the retest finishes, fails or is
-cancelled; workspace files and the conversation transcript are retained. A new
-retest uses a new workspace. Follow-up discussion of a completed retest and
-ordinary standalone chats do not gain sandbox execution context, so they are not
+cancelled; workspace files and the conversation transcript are retained until the
+conversation is deleted, which removes the retest workspace, its egress audit/capture CA,
+transcript, noa archive and shared-browser profile. A new retest uses a new workspace.
+Follow-up discussion of a completed retest and ordinary standalone chats do not gain sandbox
+execution context, so they are not
 offered Bash, WebFetch or custom command, script and HTTP tools (see #805).
 Check the transcript before interpreting **Cannot confirm**: a denied target,
 missing worker dependency or unavailable runner still prevents verification.

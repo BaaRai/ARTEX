@@ -39,7 +39,7 @@ Directory ownership and modes:
 
 ## Database and credentials
 
-Install PostgreSQL on the host (or use an existing reachable PostgreSQL instance) and create a dedicated non-superuser login role and database named `panel` with no role-creation or database-creation privileges.
+Install PostgreSQL on the host (or use an existing reachable PostgreSQL instance) and create a dedicated non-superuser login role and database named `app` with no role-creation or database-creation privileges.
 
 On Debian/Ubuntu, confirm the cluster name (`<pg-version>/<pg-cluster>`) with `pg_lsclusters`, start `<pg-unit>`, and create the role and database if absent:
 
@@ -49,7 +49,7 @@ sudo -u postgres createuser --pwprompt app
 sudo -u postgres createdb --owner=app app
 ```
 
-Enter a unique password at the prompt. In `<install-dir>/config.json`, set `database.host` to `127.0.0.1`, `port` to `5432`, `user` and `dbname` to `panel`, `password` to that secret, and `sslmode` to `disable` (disabling TLS is appropriate only for loopback traffic). Preserve other settings and restrict access:
+Enter a unique password at the prompt. In `<install-dir>/config.json`, set `database.host` to `127.0.0.1`, `port` to `5432`, `user` and `dbname` to `app`, `password` to that secret, and `sslmode` to `disable` (disabling TLS is appropriate only for loopback traffic). Preserve other settings and restrict access:
 
 ```bash
 sudo chown app:app /opt/app/config.json
