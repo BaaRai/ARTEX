@@ -3068,5 +3068,6 @@
   "Routing unknown: the settings could not be read again after the last proxy change.": "路由狀態未知：上次更改代理後無法重新讀取設定。",
   "Which proxy pool entry is active is unknown. Press Refresh first.": "無法確定哪個代理池條目生效中。請先點選重新整理。",
   "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "無法確定哪個條目生效中：上次更改後無法重新讀取代理狀態。在重新整理成功之前，設為生效、啟用或停用、編輯和刪除均已暫停。",
-  "Reapply": "重新套用"
+  "Reapply": "重新套用",
+  "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} 已不再是生效中的條目，因此未做任何更改。如需切換到它，請將它設為生效。"
 }

@@ -1,4 +1,12 @@
-import { canActivate, canDisableOrDelete, editPatch, failedApplySteps, isMasked, lastCheck } from "./proxy-pool.ts";
+import {
+  canActivate,
+  canDisableOrDelete,
+  editPatch,
+  failedApplySteps,
+  isMasked,
+  lastCheck,
+  reapplyStillCurrent,
+} from "./proxy-pool.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -64,4 +72,11 @@ test("editPatch never sends a masked address, even alongside a label edit", () =
   assert.equal(editPatch(entry(), { label: "eu-1", address: "__masked__" }), null);
   assert.equal(editPatch(entry(), { label: "eu-1", address: "__masked__x" }), null);
   assert.deepEqual(editPatch(entry(), { label: "eu-2", address: "__masked__" }), { label: "eu-2" });
+});
+
+test("a reapply goes ahead only while the entry is still the active one", () => {
+  assert.equal(reapplyStillCurrent(2, { global_proxy_pool_entry: { id: 2, label: "us-1" } }), true);
+  // Another session switched to entry 3, or set the proxy by hand.
+  assert.equal(reapplyStillCurrent(2, { global_proxy_pool_entry: { id: 3, label: "eu-1" } }), false);
+  assert.equal(reapplyStillCurrent(2, { global_proxy_pool_entry: null }), false);
 });

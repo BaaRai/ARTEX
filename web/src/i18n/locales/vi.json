@@ -3068,5 +3068,6 @@
   "Routing unknown: the settings could not be read again after the last proxy change.": "Không rõ định tuyến: không đọc lại được cài đặt sau lần thay đổi proxy gần nhất.",
   "Which proxy pool entry is active is unknown. Press Refresh first.": "Không rõ mục nào trong nhóm proxy đang hoạt động. Hãy nhấn Làm mới trước.",
   "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "Không rõ mục nào đang hoạt động: không đọc lại được trạng thái proxy sau lần thay đổi gần nhất. Kích hoạt, bật/tắt, sửa và xóa tạm dừng cho đến khi Làm mới thành công.",
-  "Reapply": "Áp dụng lại"
+  "Reapply": "Áp dụng lại",
+  "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} không còn là mục đang hoạt động nên không có gì thay đổi. Hãy kích hoạt nó nếu bạn muốn chuyển sang nó."
 }

@@ -3068,5 +3068,6 @@
   "Routing unknown: the settings could not be read again after the last proxy change.": "Routage inconnu : les paramètres n'ont pas pu être relus après la dernière modification du proxy.",
   "Which proxy pool entry is active is unknown. Press Refresh first.": "L'entrée active du pool de proxys est inconnue. Cliquez d'abord sur Actualiser.",
   "Which entry is active is unknown: the proxy state could not be read again after the last change. Activate, enable, edit and delete are paused until Refresh succeeds.": "L'entrée active est inconnue : l'état du proxy n'a pas pu être relu après la dernière modification. Activer, activer/désactiver, modifier et supprimer sont suspendus jusqu'à ce qu'Actualiser réussisse.",
-  "Reapply": "Réappliquer"
+  "Reapply": "Réappliquer",
+  "{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.": "{label} n'est plus l'entrée active, rien n'a donc été modifié. Activez-la si vous voulez passer à cette entrée."
 }
