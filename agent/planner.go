@@ -654,6 +654,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if p.wireRecorder != nil {
 		ctx = WithWireRecorder(ctx, p.wireRecorder)
 		ctx = WithWireUpstreamProxy(ctx, p.wireProxy)
+		ctx = withReadOnlyWireTools(ctx)
 	}
 	before, err := ts.PlanningSnapshot(ctx)
 	if err != nil {

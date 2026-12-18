@@ -185,6 +185,13 @@ func TestIncompleteWireExchangeDoesNotSatisfyTaskCoverage(t *testing.T) {
 	if ok, err := tr.ExchangeExistsForTask(context.Background(), 9, partial); err != nil || ok {
 		t.Fatalf("incomplete exchange satisfied coverage: ok=%v err=%v", ok, err)
 	}
+	var storedTaskID string
+	if err := tr.DB().QueryRow("SELECT task_id FROM exchanges WHERE id=?", partial).Scan(&storedTaskID); err != nil || storedTaskID != "" {
+		t.Fatalf("incomplete diagnostic task_id=%q err=%v, want unowned", storedTaskID, err)
+	}
+	if _, _, err := tr.Get(partial); err != nil {
+		t.Fatalf("incomplete diagnostic no longer inspectable: %v", err)
+	}
 	complete, err := tr.RecordWireExchange(WireExchange{
 		TaskID: "9", Method: "GET", URL: "http://app.example/complete",
 		RequestHead:  []byte("GET /complete HTTP/1.1\r\nHost: app.example\r\n\r\n"),

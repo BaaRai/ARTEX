@@ -411,6 +411,7 @@ func readRawResponse(conn net.Conn, method string) (RawHTTPResult, error) {
 	var readErr error
 	limitHit := false
 	headEnd := 0 // absolute end of the final response head, including its delimiter
+	chunkPos := 0
 	var headers []Header
 	status := 0
 	for {
@@ -430,7 +431,13 @@ func readRawResponse(conn net.Conn, method string) (RawHTTPResult, error) {
 			if fr.err != nil {
 				break
 			}
-			if responseBodyComplete(method, status, headers, buf[headEnd:]) {
+			if fr.kind == framingChunked {
+				complete, next := chunkedProgressAt(buf[headEnd:], chunkPos)
+				chunkPos = next
+				if complete {
+					break
+				}
+			} else if responseBodyComplete(method, status, headers, buf[headEnd:]) {
 				break
 			}
 		}
@@ -584,11 +591,26 @@ func responseBodyComplete(method string, status int, headers []Header, body []by
 }
 
 func chunkedComplete(body []byte) bool {
-	i := 0
+	complete, _ := chunkedProgressAt(body, 0)
+	return complete
+}
+
+// chunkedProgressAt resumes chunk parsing at start (the beginning of the first
+// not-yet-confirmed chunk) and returns the next resume offset, so repeated
+// reads do not reparse every completed chunk from the beginning.
+func chunkedProgressAt(body []byte, start int) (complete bool, next int) {
+	if start < 0 {
+		start = 0
+	}
+	i := start
 	for {
+		chunkStart := i
+		if i > len(body) {
+			return false, len(body)
+		}
 		nl := bytes.IndexByte(body[i:], '\n')
 		if nl < 0 {
-			return false
+			return false, chunkStart
 		}
 		lineBytes := body[i : i+nl]
 		i += nl + 1
@@ -597,19 +619,19 @@ func chunkedComplete(body []byte) bool {
 		}
 		size, err := parseChunkSize(string(lineBytes))
 		if err != nil || size < 0 {
-			return false
+			return false, chunkStart
 		}
 		if size == 0 {
 			if bytes.HasPrefix(body[i:], []byte("\r\n")) || bytes.HasPrefix(body[i:], []byte("\n")) {
-				return true
+				return true, i
 			}
 			if _, sep := findHeadEnd(body[i:]); sep > 0 {
-				return true
+				return true, i
 			}
-			return false
+			return false, i
 		}
 		if size > int64(len(body)-i) {
-			return false
+			return false, chunkStart
 		}
 		i += int(size)
 		if bytes.HasPrefix(body[i:], []byte("\r\n")) {
@@ -617,7 +639,7 @@ func chunkedComplete(body []byte) bool {
 		} else if bytes.HasPrefix(body[i:], []byte("\n")) {
 			i++
 		} else {
-			return false
+			return false, chunkStart
 		}
 	}
 }

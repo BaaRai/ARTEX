@@ -35,6 +35,7 @@ func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) [
 
 type wireRecorderKey struct{}
 type wireUpstreamProxyKey struct{}
+type wireReadOnlyKey struct{}
 
 // WithWireRecorder attaches the task traffic store to a run context.
 func WithWireRecorder(ctx context.Context, r WireRecorder) context.Context {
@@ -61,6 +62,36 @@ func WithWireUpstreamProxy(ctx context.Context, proxy string) context.Context {
 func WireUpstreamProxyFrom(ctx context.Context) string {
 	p, _ := ctx.Value(wireUpstreamProxyKey{}).(string)
 	return strings.TrimSpace(p)
+}
+
+// withReadOnlyWireTools restricts a planner's wire tools to non-mutating
+// methods. The planner carries no stateful intent actor, so it must not
+// mutate hosts outside the workers' baseline/lease ownership model.
+func withReadOnlyWireTools(ctx context.Context) context.Context {
+	return context.WithValue(ctx, wireReadOnlyKey{}, true)
+}
+
+func wireReadOnlyFrom(ctx context.Context) bool {
+	v, _ := ctx.Value(wireReadOnlyKey{}).(bool)
+	return v
+}
+
+func rejectReadOnlyWireMutation(ctx context.Context, toolName string, inputs ...rawHTTPInput) error {
+	if !wireReadOnlyFrom(ctx) {
+		return nil
+	}
+	for _, in := range inputs {
+		method := strings.ToUpper(strings.TrimSpace(in.Method))
+		if method == "" {
+			method = "GET"
+		}
+		switch method {
+		case "GET", "HEAD", "OPTIONS":
+		default:
+			return fmt.Errorf("%s from the planner is restricted to read-only methods (GET, HEAD, OPTIONS); mutating method %q requires a worker intent actor", toolName, strings.TrimSpace(in.Method))
+		}
+	}
+	return nil
 }
 
 type rawHTTPInput struct {
@@ -253,6 +284,9 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			if err := json.Unmarshal(input, &in); err != nil {
 				return actool.Errorf("invalid RawHTTP input: " + err.Error()), nil
 			}
+			if err := rejectReadOnlyWireMutation(ctx, "RawHTTP", in); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			req := in.toRequest()
 			if err := validateWireRequests(ctx, "RawHTTP", []wire.RawHTTPRequest{req}); err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -353,6 +387,13 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			var in raceHTTPInput
 			if err := json.Unmarshal(input, &in); err != nil {
 				return actool.Errorf("invalid RaceHTTP input: " + err.Error()), nil
+			}
+			readOnlyInputs := append([]rawHTTPInput(nil), in.Requests...)
+			if in.Single != nil {
+				readOnlyInputs = append(readOnlyInputs, *in.Single)
+			}
+			if err := rejectReadOnlyWireMutation(ctx, "RaceHTTP", readOnlyInputs...); err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			rr := wire.RaceHTTPRequest{Count: in.Count, Mode: in.Mode}
 			for _, r := range in.Requests {

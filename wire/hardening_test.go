@@ -332,3 +332,54 @@ func TestRaceH2DecodedHeaderLimitRejectsOversizedHeaders(t *testing.T) {
 		}
 	}
 }
+
+func TestRaceLastByteSetupFailurePreservesSentAttempts(t *testing.T) {
+	var calls atomic.Int32
+	accepted := make(chan net.Conn, 2)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- c
+		}
+	}()
+	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
+		if calls.Add(1) == 1 {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", ln.Addr().String())
+		}
+		return nil, errors.New("second dial refused")
+	}
+	reqs := []RawHTTPRequest{
+		{Method: "GET", URL: "http://app.example.test/one"},
+		{Method: "GET", URL: "http://app.example.test/two"},
+		{Method: "GET", URL: "http://app.example.test/three"},
+	}
+	res, err := RaceHTTP(context.Background(), RaceHTTPRequest{Requests: reqs}, dial)
+	if err == nil || !strings.Contains(err.Error(), "second dial refused") {
+		t.Fatalf("setup failure err=%v", err)
+	}
+	if len(res.Attempts) != 3 {
+		t.Fatalf("attempts = %+v", res.Attempts)
+	}
+	if !strings.Contains(res.Attempts[0].Error, "bytes were sent") {
+		t.Fatalf("first attempt did not record sent state: %+v", res.Attempts[0])
+	}
+	if !strings.Contains(res.Attempts[1].Error, "before this request was sent") {
+		t.Fatalf("failed dial attempt misreported: %+v", res.Attempts[1])
+	}
+	if !strings.Contains(res.Attempts[2].Error, "before this request was sent") {
+		t.Fatalf("unsent attempt misreported: %+v", res.Attempts[2])
+	}
+	select {
+	case c := <-accepted:
+		c.Close()
+	case <-time.After(time.Second):
+	}
+}

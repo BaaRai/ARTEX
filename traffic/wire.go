@@ -91,6 +91,13 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	if len(wireErr) > 1024 {
 		wireErr = wireErr[:1024]
 	}
+	storedTaskID := taskID
+	if incomplete != 0 {
+		// Diagnostic-only partial capture: leave it unowned so both the
+		// current reader and a pre-incomplete-aware reader refuse to treat
+		// its id as task coverage evidence after a rollback.
+		storedTaskID = ""
+	}
 	var job *ftsJob
 	tx, err := t.db.Begin()
 	if err != nil {
@@ -110,7 +117,7 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms,incomplete,wire_error)
 VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?,?)`,
 		id, now.Unix(), u.Hostname(), method, db.TemplatePath(u.EscapedPath()), u.String(), status, contentType,
-		len(w.RequestBody), len(w.ResponseBody), taskID, durationMS, incomplete, wireErr)
+		len(w.RequestBody), len(w.ResponseBody), storedTaskID, durationMS, incomplete, wireErr)
 	if err != nil {
 		return "", fmt.Errorf("writing index: %w", err)
 	}
@@ -149,9 +156,9 @@ VALUES(?,?,?,?,?,?,?)`,
 	if job != nil {
 		t.ftsq.add(*job)
 	}
-	if taskID != "" {
+	if storedTaskID != "" {
 		if rq, rs, ok := wireObserverViews(u, method, reqHead, reqView, respHead, status, respView); ok {
-			t.observe(id, taskID, rq, rs, nil)
+			t.observe(id, storedTaskID, rq, rs, nil)
 		}
 	}
 	return id, nil

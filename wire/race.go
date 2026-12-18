@@ -114,17 +114,57 @@ func RaceHTTP(ctx context.Context, req RaceHTTPRequest, dial DialContext) (RaceH
 
 type h1Prepared struct {
 	req        RawHTTPRequest
+	ti         targetInfo
 	conn       net.Conn
 	head       []byte
 	body       []byte
+	full       []byte
 	last       []byte
 	timeout    time.Duration
 	deadline   time.Time
 	stopCancel func()
 }
 
+func h1SetupFailure(requests []RawHTTPRequest, prepared []h1Prepared, failedAt int, duringWrite bool, msg string) RaceHTTPResult {
+	results := make([]RawHTTPResult, len(requests))
+	for i := range results {
+		results[i] = RawHTTPResult{
+			RequestHead: append([]byte(nil), prepared[i].head...),
+			RequestBody: append([]byte(nil), prepared[i].body...),
+		}
+		switch {
+		case i < failedAt:
+			results[i].Error = "batch setup failed after this request's bytes were sent; send outcome unknown (do not resubmit blindly): " + msg
+			results[i].Truncated = true
+		case i == failedAt && duringWrite:
+			results[i].Error = "batch setup failed during this request's pre-write; partial request bytes may have been sent: " + msg
+			results[i].Truncated = true
+		default:
+			results[i].Error = "batch setup failed before this request was sent: " + msg
+		}
+	}
+	return buildRaceSummary(ModeLastByteH1, results)
+}
+
 func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialContext) (RaceHTTPResult, error) {
 	prepared := make([]h1Prepared, len(requests))
+	for i, r := range requests {
+		head, body, ti, err := r.BuildRequest()
+		if err != nil {
+			return RaceHTTPResult{}, fmt.Errorf("request %d: %w", i, err)
+		}
+		full := make([]byte, 0, len(head)+len(body))
+		full = append(full, head...)
+		full = append(full, body...)
+		if len(full) < 1 {
+			return RaceHTTPResult{}, fmt.Errorf("request %d assembled to an empty request", i)
+		}
+		prepared[i] = h1Prepared{
+			req: r, ti: ti, head: append([]byte(nil), head...), body: append([]byte(nil), body...),
+			full: full, last: full[len(full)-1:], timeout: timeoutDuration(r),
+			deadline: requestDeadline(ctx, r, time.Now()),
+		}
+	}
 	cleanup := func() {
 		for i := range prepared {
 			if prepared[i].stopCancel != nil {
@@ -135,35 +175,21 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 			}
 		}
 	}
-	for i, r := range requests {
-		head, body, ti, err := r.BuildRequest()
+	for i := range prepared {
+		p := &prepared[i]
+		conn, err := dialRaw(ctx, p.req, p.ti, dial, "http/1.1")
 		if err != nil {
 			cleanup()
-			return RaceHTTPResult{}, fmt.Errorf("request %d: %w", i, err)
+			msg := fmt.Sprintf("request %d: %v", i, err)
+			return h1SetupFailure(requests, prepared, i, false, msg), fmt.Errorf("%s", msg)
 		}
-		full := make([]byte, 0, len(head)+len(body))
-		full = append(full, head...)
-		full = append(full, body...)
-		if len(full) < 1 {
+		p.conn = conn
+		p.stopCancel = interruptConnOnCancel(ctx, conn)
+		_ = conn.SetDeadline(p.deadline)
+		if err := writeAll(conn, p.full[:len(p.full)-1]); err != nil {
 			cleanup()
-			return RaceHTTPResult{}, fmt.Errorf("request %d assembled to an empty request", i)
-		}
-		timeout := timeoutDuration(r)
-		deadline := requestDeadline(ctx, r, time.Now())
-		conn, err := dialRaw(ctx, r, ti, dial, "http/1.1")
-		if err != nil {
-			cleanup()
-			return RaceHTTPResult{}, fmt.Errorf("request %d: %w", i, err)
-		}
-		prepared[i] = h1Prepared{
-			req: r, conn: conn, head: append([]byte(nil), head...), body: append([]byte(nil), body...),
-			last: full[len(full)-1:], timeout: timeout, deadline: deadline,
-			stopCancel: interruptConnOnCancel(ctx, conn),
-		}
-		_ = conn.SetDeadline(deadline)
-		if err := writeAll(conn, full[:len(full)-1]); err != nil {
-			cleanup()
-			return RaceHTTPResult{}, fmt.Errorf("request %d pre-write: %w", i, err)
+			msg := fmt.Sprintf("request %d pre-write: %v", i, err)
+			return h1SetupFailure(requests, prepared, i, true, msg), fmt.Errorf("%s", msg)
 		}
 	}
 
