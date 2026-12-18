@@ -915,6 +915,9 @@ type matchState struct {
 	prefixReady bool
 	prefix      []string
 	prefixOK    bool
+	netReady    bool
+	net         networkArguments
+	matchedLit  string
 }
 
 func (m *matchState) rawSubject() (string, string, bool) {
@@ -988,6 +991,7 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 	possibleDeny := false
 	for idx := range rules {
 		r := rules[idx]
+		ms.matchedLit = ""
 		m := ruleMatchState(r, &ms)
 		if m == argvPossible && possible == nil {
 			d := possibleArgvDecision(r)
@@ -998,6 +1002,7 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 		}
 		if m == argvMatched && (possible == nil || r.Action == "deny") {
 			d := persistenceDecision(r)
+			d = decisionWithMatchedLiteral(d, ms.matchedLit)
 			if r.Action == "ask" {
 				// Turbo never answers for a deny rule: an ask that outranks a
 				// deny rule which matches, or may match, stays with an operator.
@@ -1090,10 +1095,12 @@ func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, boo
 	ms := matchState{toolName: toolName, input: input}
 	for idx := range rules {
 		r := rules[idx]
+		ms.matchedLit = ""
 		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatchesState(r, &ms) {
 			continue
 		}
 		d := persistenceDecision(r)
+		d = decisionWithMatchedLiteral(d, ms.matchedLit)
 		d.TimeoutEnabled, d.TimeoutSeconds, d.TimeoutAction = false, 0, ""
 		return d, true
 	}
@@ -1133,6 +1140,13 @@ func (i *Interceptor) SetRulesForTest(rules []db.InterceptRule, enabledTools ...
 func ruleMatchesState(r compiledRule, ms *matchState) bool {
 	if r.bad {
 		return true
+	}
+	if kind := networkRuleKindFor(r); kind != networkRuleNone {
+		lit, ok := matchNetworkRule(kind, r, ms)
+		if ok {
+			ms.matchedLit = lit
+		}
+		return ok
 	}
 	if r.MatchType == "argv" {
 		// Bash only, on the parsed command; match_target is always tool_input.

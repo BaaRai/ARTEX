@@ -172,6 +172,9 @@ type targetList struct {
 }
 
 func (l *targetList) add(t Target) {
+	if namespaceHosts[t.Host] {
+		return
+	}
 	if l.seen[t] {
 		return
 	}
@@ -336,7 +339,7 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 				for _, host := range urlHosts(string(b[m[4]:m[5]])) {
 					// A host that is not a name ($HOST, a glob) is what the shell or the
 					// client will make of it, which the gate cannot read.
-					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) {
+					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) && !namespaceHosts[t.Host] {
 						l.add(t)
 						found = true
 					}
