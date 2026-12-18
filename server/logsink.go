@@ -8,12 +8,29 @@ import (
 	"log"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
+
+// logResumeCursor returns the position to replay the log from: an explicit
+// ?since= wins, else EventSource's Last-Event-ID (sent on reconnect). Without
+// this, every reconnect replayed the whole ring from zero.
+func logResumeCursor(since, lastEventID string) int64 {
+	if v := strings.TrimSpace(since); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			return n
+		}
+		return 0
+	}
+	if n, err := strconv.ParseInt(strings.TrimSpace(lastEventID), 10, 64); err == nil && n > 0 {
+		return n
+	}
+	return 0
+}
 
 // LogLine is one captured backend log entry exposed by the /api/logs endpoints.
 type LogLine struct {

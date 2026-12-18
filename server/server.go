@@ -3861,7 +3861,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok := extractToken(r) // checked again on every line and keep-alive
-	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
+	since := logResumeCursor(r.URL.Query().Get("since"), r.Header.Get("Last-Event-ID"))
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -3871,7 +3871,9 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	defer unsub()
 	send := func(l LogLine) {
 		b, _ := json.Marshal(l)
-		fmt.Fprintf(w, "data: %s\n\n", b)
+		// id: lets EventSource resume with Last-Event-ID after a reconnect
+		// instead of replaying the whole ring from zero.
+		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", l.Seq, b)
 		flusher.Flush()
 	}
 	lines, cursor := logSink.recent(since, 1000)
