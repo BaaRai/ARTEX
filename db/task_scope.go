@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/idna"
 )
 
 // TaskScope is one row of a task's test scope — coverage scope, not enforced: it is
@@ -40,6 +42,20 @@ type TaskScope struct {
 	ApprovedBy   string     `json:"approved_by,omitempty"`
 	ApprovedAt   *time.Time `json:"approved_at,omitempty"`
 	PromotedFrom string     `json:"promoted_from,omitempty"`
+}
+
+// canonicalScopeDomain lowercases a scope host and converts it to its IDNA
+// A-label form, so a scope typed as "münchen.example" matches the ASCII asset a
+// scanner records. IP literals and invalid names are returned lowercased as-is.
+func canonicalScopeDomain(d string) string {
+	d = DomainKey(d)
+	if d == "" || net.ParseIP(d) != nil {
+		return d
+	}
+	if ascii, err := idna.Lookup.ToASCII(d); err == nil && ascii != "" {
+		return strings.ToLower(ascii)
+	}
+	return d
 }
 
 // stripHostPort drops a trailing :port from a host:port / ip:port / [ipv6]:port
@@ -358,7 +374,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		}
 		ts.CompanyID = &comp.ID
 	case "root_domain":
-		d := DomainKey(stripHostPort(value))
+		d := canonicalScopeDomain(stripHostPort(value))
 		root, _ := RootDomain(d)
 		if root == "" {
 			root = d
@@ -368,7 +384,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		}
 		ts.Domain = root
 	case "subdomain":
-		d := DomainKey(stripHostPort(value))
+		d := canonicalScopeDomain(stripHostPort(value))
 		if d == "" {
 			return ts, fmt.Errorf("invalid subdomain: %s", value)
 		}
@@ -377,6 +393,12 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		v := value
 		if !strings.Contains(v, "/") {
 			v = ipToHostCIDR(stripHostPort(v))
+		}
+		// An IPv4-mapped IPv6 prefix is the same host space as IPv4: store the
+		// unmapped form so the operator grant and the scanner's IPv4 asset share
+		// one key.
+		if p, perr := netip.ParsePrefix(v); perr == nil && p.Addr().Is4In6() && p.Bits() >= 96 {
+			v = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).String()
 		}
 		if v == "" {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
