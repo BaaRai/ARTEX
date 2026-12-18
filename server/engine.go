@@ -164,6 +164,12 @@ type Engine struct {
 	coordStarted sync.Map // taskID -> bool, whether the deadline coordinator has started (deduplicated across Run/reload)
 	budgets      sync.Map // taskID -> *agent.BudgetLedger, run budget meter (nil = no budget configured; see engine_budget.go)
 
+	// Profile pricing snapshot for live cost-budget metering (see engine_budget.go).
+	priceCacheMu     sync.Mutex
+	priceCacheAt     time.Time
+	priceCacheByName map[string]*db.LLMProfile
+	unpricedWarned   sync.Map // "<taskID>\x00<profileName>" -> struct{}, warns once per task+profile
+
 	// resolve returns a task's dedicated planner/worker (wired by the server as the
 	// authoritative task-router). nil,nil means this task is deliberately unavailable
 	// (for example an exhausted failover chain) — there is no global-pair fallback.
@@ -439,6 +445,7 @@ func (e *Engine) StopTask(taskID string) {
 	e.inflight.Delete(taskID)
 	e.coordStarted.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.clearUnpricedWarnings(taskID)
 	e.timeoutMu.Delete(taskID)
 	e.deleteMu.Lock()
 	e.deleting.Delete(taskID)
@@ -1233,7 +1240,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			}
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
-		pctx := e.withTaskSandbox(budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), ledger, false), t.ID)
+		pctx := e.withTaskSandbox(e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t.ID, ledger, false), t.ID)
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
@@ -1596,7 +1603,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// Run budget (off by default): meter this run's calls; its effective budget is
 	// min(intent budget, task remaining above the wrap-up reserve).
-	workCtx, meter := budgetIntent(workCtx, ledger)
+	workCtx, meter := e.budgetIntent(workCtx, t.ID, ledger)
 	if intent.Origin == "seed" {
 		var seedOnce sync.Once
 		workCtx = agent.WithSeedWriteNotify(workCtx, func() {

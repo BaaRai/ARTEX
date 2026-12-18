@@ -1,11 +1,15 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"iter"
+	"log"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,6 +19,18 @@ import (
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
 )
+
+func clearBudgetEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{
+		"ARTEX_TASK_BUDGET_TOKENS", "ARTEX_TASK_BUDGET_TURNS",
+		"ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS",
+		"ARTEX_TASK_BUDGET_COST", "ARTEX_TASK_BUDGET_USD",
+		"ARTEX_INTENT_BUDGET_COST", "ARTEX_INTENT_BUDGET_USD",
+	} {
+		t.Setenv(k, "")
+	}
+}
 
 func testBudgetLedger(t *testing.T, e *Engine, id string) *agent.BudgetLedger {
 	t.Helper()
@@ -29,9 +45,7 @@ func testBudgetLedger(t *testing.T, e *Engine, id string) *agent.BudgetLedger {
 // stopped, no claim blocked, contexts untouched, every tool call let through);
 // a task budget flips the same decisions once the task cannot afford a worker.
 func TestEngineBudgetPassthroughAndGate(t *testing.T) {
-	for _, k := range []string{"ARTEX_TASK_BUDGET_TOKENS", "ARTEX_TASK_BUDGET_TURNS", "ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS"} {
-		t.Setenv(k, "")
-	}
+	clearBudgetEnv(t)
 	ctx, task := context.Background(), &Task{ID: "7"}
 	noSteer := func() (string, bool) { return "", false }
 	e := NewEngine(nil)
@@ -62,10 +76,8 @@ func TestEngineBudgetPassthroughAndGate(t *testing.T) {
 }
 
 func TestBudgetRestoreFailureBlocksWithoutCaching(t *testing.T) {
+	clearBudgetEnv(t)
 	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "100000")
-	t.Setenv("ARTEX_TASK_BUDGET_TURNS", "")
-	t.Setenv("ARTEX_INTENT_BUDGET_TOKENS", "")
-	t.Setenv("ARTEX_INTENT_BUDGET_TURNS", "")
 	closed, err := sql.Open("pgx", "")
 	if err != nil {
 		t.Fatal(err)
@@ -113,10 +125,8 @@ func TestBudgetRestoreFailureBlocksWithoutCaching(t *testing.T) {
 // A finished run that settled with the budget wrap-up must not gate its revive:
 // after resetSettledRun the task plans and claims again, with a fresh ledger.
 func TestResetSettledRunRestartsBudget(t *testing.T) {
+	clearBudgetEnv(t)
 	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "100000")
-	t.Setenv("ARTEX_TASK_BUDGET_TURNS", "")
-	t.Setenv("ARTEX_INTENT_BUDGET_TOKENS", "")
-	t.Setenv("ARTEX_INTENT_BUDGET_TURNS", "")
 	ctx, task := context.Background(), &Task{ID: "9"}
 	e := NewEngine(nil)
 	e.settling.Store(task.ID, true)
@@ -140,9 +150,7 @@ func TestResetSettledRunRestartsBudget(t *testing.T) {
 // back. A restore that lands on the wrap-up reserve leaves only that reserve,
 // and the worker estimate starts from the defaults.
 func TestResetSettledRunReseedsBudgetFromUsage(t *testing.T) {
-	for _, k := range []string{"ARTEX_TASK_BUDGET_TURNS", "ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS"} {
-		t.Setenv(k, "")
-	}
+	clearBudgetEnv(t)
 	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "100000")
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
@@ -200,9 +208,7 @@ func TestResetSettledRunReseedsBudgetFromUsage(t *testing.T) {
 // plus wrap-up reserve must cancel any in-flight exec and skip the final
 // planner round during settleTask (0 additional LLM calls).
 func TestHardExhaustedBudgetSkipsFinalPlannerRound(t *testing.T) {
-	for _, k := range []string{"ARTEX_TASK_BUDGET_TURNS", "ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS"} {
-		t.Setenv(k, "")
-	}
+	clearBudgetEnv(t)
 	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "250000")
 	e := NewEngine(nil)
 	plannerCalls := 0
@@ -289,6 +295,7 @@ func TestDeadlineSettleHonorsHardBudget(t *testing.T) {
 // the next worker's estimate, so it stops before starting a planner round whose
 // cost would leave too little budget to dispatch any worker.
 func TestBudgetStopReservesPlannerRoundCost(t *testing.T) {
+	clearBudgetEnv(t)
 	t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "250000")
 	t.Setenv("ARTEX_TASK_BUDGET_TURNS", "150")
 	t.Setenv("ARTEX_INTENT_BUDGET_TOKENS", "30000")
@@ -342,9 +349,7 @@ func TestReviveGuardsPreventTimeoutSettlingAndBudgetLoops(t *testing.T) {
 	}
 
 	t.Run("agent revival refuses timed-out task even without token budget", func(t *testing.T) {
-		for _, k := range []string{"ARTEX_TASK_BUDGET_TOKENS", "ARTEX_TASK_BUDGET_TURNS", "ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS"} {
-			t.Setenv(k, "")
-		}
+		clearBudgetEnv(t)
 		task := &Task{ID: "101", Status: "timeout"}
 		s := newTestServer(task)
 		if _, err := s.admitTaskWhen(task, "resume", false, true); err == nil || !strings.Contains(err.Error(), "timed out") {
@@ -357,9 +362,7 @@ func TestReviveGuardsPreventTimeoutSettlingAndBudgetLoops(t *testing.T) {
 	})
 
 	t.Run("admission refuses while in-flight settlement is active", func(t *testing.T) {
-		for _, k := range []string{"ARTEX_TASK_BUDGET_TOKENS", "ARTEX_TASK_BUDGET_TURNS", "ARTEX_INTENT_BUDGET_TOKENS", "ARTEX_INTENT_BUDGET_TURNS"} {
-			t.Setenv(k, "")
-		}
+		clearBudgetEnv(t)
 		task := &Task{ID: "102", Status: "running"}
 		s := newTestServer(task)
 		s.engine.settling.Store(task.ID, true)
@@ -375,10 +378,9 @@ func TestReviveGuardsPreventTimeoutSettlingAndBudgetLoops(t *testing.T) {
 	})
 
 	t.Run("terminal task with exhausted budget cannot be revived", func(t *testing.T) {
+		clearBudgetEnv(t)
 		t.Setenv("ARTEX_TASK_BUDGET_TOKENS", "250000")
-		t.Setenv("ARTEX_TASK_BUDGET_TURNS", "")
 		t.Setenv("ARTEX_INTENT_BUDGET_TOKENS", "30000")
-		t.Setenv("ARTEX_INTENT_BUDGET_TURNS", "")
 		for _, status := range []string{"timeout", "done"} {
 			task := &Task{ID: "103", Status: status}
 			s := newTestServer(task)
@@ -395,4 +397,204 @@ func TestReviveGuardsPreventTimeoutSettlingAndBudgetLoops(t *testing.T) {
 			}
 		}
 	})
+}
+
+type usageEchoProvider struct {
+	usage llm.Usage
+}
+
+func (p usageEchoProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("ok")}}, "end_turn", p.usage, nil
+}
+
+func (p usageEchoProvider) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		if !yield(llm.StreamEvent{Type: llm.SEMessageStart, Usage: p.usage}, nil) {
+			return
+		}
+		yield(llm.StreamEvent{Type: llm.SEMessageStop, StopReason: "end_turn"}, nil)
+	}
+}
+
+func TestEngineCostBudgetLiveMeteringAndWrapup(t *testing.T) {
+	clearBudgetEnv(t)
+	// Task cap 0.50 (margin 0.025 -> 0.475 available above reserve), intent cap 0.30.
+	t.Setenv("ARTEX_TASK_BUDGET_COST", "0.50")
+	t.Setenv("ARTEX_INTENT_BUDGET_COST", "0.30")
+
+	e := NewEngine(nil)
+	e.priceCacheMu.Lock()
+	e.priceCacheAt = time.Now()
+	e.priceCacheByName = map[string]*pgdb.LLMProfile{
+		"priced": {
+			Name:                "priced",
+			PriceInputPerM:      2.0,
+			PriceOutputPerM:     4.0,
+			PriceCacheReadPerM:  0.2,
+			PriceCacheWritePerM: 2.5,
+		},
+	}
+	e.priceCacheMu.Unlock()
+
+	task := &Task{ID: "cost-live-1"}
+	l := testBudgetLedger(t, e, task.ID)
+
+	// One call: 100k input (20k cache read, 80k fresh -> 0.16 + 0.004) + 10k output (0.04) = 0.204 = 204,000 micros.
+	callUsage := llm.Usage{InputTokens: 100_000, CacheReadTokens: 20_000, OutputTokens: 10_000}
+	rec := llmrec.Wrap(usageEchoProvider{usage: callUsage}, nil, "m", "priced", "", "", func() bool { return false })
+
+	// Planner round live cost metering via e.budgetRoundCtx + llmrec.Wrap (Stream).
+	// 10k fresh input (0.02) + 5k output (0.02) = 0.04 = 40,000 micros.
+	planRec := llmrec.Wrap(usageEchoProvider{usage: llm.Usage{InputTokens: 10_000, OutputTokens: 5_000}}, nil, "m", "priced", "", "", func() bool { return false })
+	pctx := e.budgetRoundCtx(context.Background(), task.ID, l, false)
+	for _, err := range planRec.Stream(pctx, llm.CompletionRequest{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if l.State().Spent.CostMicros != 40_000 {
+		t.Fatalf("after planner call: spent=%d, want 40000", l.State().Spent.CostMicros)
+	}
+
+	// Worker run 1: 1 call (0.204) -> total 0.244, within 0.30 intent cap and 0.475 task available.
+	wctx, meter := e.budgetIntent(context.Background(), task.ID, l)
+	if _, _, _, err := rec.Complete(wctx, llm.CompletionRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if meter.Exhausted() || l.State().Spent.CostMicros != 244_000 {
+		t.Fatalf("after 1st worker call: spent=%d exhausted=%v, want 244000 / false", l.State().Spent.CostMicros, meter.Exhausted())
+	}
+
+	// Second call in same intent (+0.204 -> intent spent 0.408 > 0.30 intent cap, total 0.448): exhausts worker.
+	if _, _, _, err := rec.Complete(wctx, llm.CompletionRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if !meter.Exhausted() || l.State().Spent.CostMicros != 448_000 {
+		t.Fatalf("after 2nd worker call: spent=%d exhausted=%v, want 448000 / true", l.State().Spent.CostMicros, meter.Exhausted())
+	}
+	noSteer := func() (string, bool) { return "", false }
+	h := steerHooks{drain: noSteer, budget: meter}
+	if block, msg, _ := h.PreToolUse(context.Background(), "Bash", nil); !block || msg != agent.WorkerBudgetWrapup {
+		t.Fatalf("exhausted cost intent must block Bash with WorkerBudgetWrapup: block=%v msg=%q", block, msg)
+	}
+	if block, _, _ := h.PreToolUse(context.Background(), "record_fact", nil); block {
+		t.Fatal("exhausted cost intent must still allow record_fact")
+	}
+	meter.Finish()
+
+	// Remaining is 0.092 (< observed worker estimate capped at intent 0.30):
+	// worker claims are blocked and budgetStop triggers forced wrap-up.
+	if !e.budgetBlocksClaim(task.ID) {
+		t.Fatal("expected worker claim blocked once remaining cost < worker estimate")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, stop := e.budgetStop(ctx, task); !stop {
+		t.Fatal("expected budgetStop to force wrap-up when cost budget cannot afford another worker")
+	}
+}
+
+func TestEngineCostBudgetUnpricedProfileWarnsOnceNonBlocking(t *testing.T) {
+	clearBudgetEnv(t)
+	t.Setenv("ARTEX_TASK_BUDGET_COST", "0.10")
+
+	e := NewEngine(nil)
+	e.priceCacheMu.Lock()
+	e.priceCacheAt = time.Now()
+	e.priceCacheByName = map[string]*pgdb.LLMProfile{
+		"unpriced": {Name: "unpriced"},
+	}
+	e.priceCacheMu.Unlock()
+
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	task := &Task{ID: "cost-unpriced-1"}
+	l := testBudgetLedger(t, e, task.ID)
+	wctx, meter := e.budgetIntent(context.Background(), task.ID, l)
+	rec := llmrec.Wrap(usageEchoProvider{usage: llm.Usage{InputTokens: 500_000, OutputTokens: 100_000}}, nil, "m", "unpriced", "", "", func() bool { return false })
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if _, _, _, err := rec.Complete(wctx, llm.CompletionRequest{}); err != nil {
+				t.Errorf("Complete error: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+
+	if meter.Exhausted() || l.State().Spent.CostMicros != 0 || !l.State().Dispatch {
+		t.Fatalf("unpriced profile must count 0 cost and not block: spent=%+v exhausted=%v dispatch=%v",
+			l.State().Spent, meter.Exhausted(), l.State().Dispatch)
+	}
+	const wantMsg = `cost budget active but LLM profile "unpriced" has no prices configured`
+	if got := strings.Count(logBuf.String(), wantMsg); got != 1 {
+		t.Fatalf("unpriced warning logged %d times, want 1; log:\n%s", got, logBuf.String())
+	}
+}
+
+func TestEngineCostBudgetRestoresSpendFromUsage(t *testing.T) {
+	clearBudgetEnv(t)
+	// Task cap 1.00 (margin 0.05 -> 0.95 above reserve).
+	t.Setenv("ARTEX_TASK_BUDGET_USD", "1.00")
+
+	// Closed DB must fail closed when restoring cost spend.
+	closed, err := sql.Open("pgx", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed.Close()
+	failEng := NewEngine(&Manager{pg: &pgdb.DB{DB: closed}})
+	if _, err := failEng.budgetFor("closed-cost-task"); err == nil {
+		t.Fatal("expected closed DB to fail cost budget restore")
+	}
+
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		pgdb.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	profName := "budget-cost-prof-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	pid, err := m.pg.SaveProfile(&pgdb.LLMProfile{
+		Name:                profName,
+		Format:              "anthropic",
+		Model:               "m",
+		APIKey:              "k",
+		PriceInputPerM:      2.0,
+		PriceOutputPerM:     4.0,
+		PriceCacheReadPerM:  0.2,
+		PriceCacheWritePerM: 2.5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, pid) })
+
+	taskID := strconv.FormatInt(time.Now().UnixNano(), 10)
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, taskID) })
+
+	// 400k fresh input (0.80) + 37.5k output (0.15) = 0.95 = 950,000 micros (lands exactly at 0.05 reserve).
+	// Chat row (2.00) must be excluded.
+	for _, row := range []*pgdb.LLMUsage{
+		{TaskID: taskID, Worker: "planner", ProfileName: profName, InputTokens: 400_000, OutputTokens: 37_500, Status: "ok"},
+		{TaskID: taskID, Worker: "chat", ProfileName: profName, InputTokens: 1_000_000, Status: "ok"},
+	} {
+		if err := m.pg.InsertLLMUsage(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	e := NewEngine(m)
+	l := testBudgetLedger(t, e, taskID)
+	st := l.State()
+	if st.Spent.CostMicros != 950_000 || st.Remaining.CostMicros != 50_000 || !st.AtMargin || st.Dispatch || st.Plan {
+		t.Fatalf("restored cost state = %+v, want spent=950000 remaining=50000 AtMargin=true Dispatch=false Plan=false", st)
+	}
+	if !e.budgetBlocksClaim(taskID) {
+		t.Fatal("restored task at cost reserve must block worker claims")
+	}
 }

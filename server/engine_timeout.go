@@ -146,6 +146,7 @@ func (e *Engine) resetSettledRun(taskID string) {
 	mu.Lock()
 	e.settling.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.clearUnpricedWarnings(taskID)
 	mu.Unlock()
 	if e.m != nil && e.m.pg != nil {
 		if n, err := strconv.ParseInt(taskID, 10, 64); err == nil {
@@ -435,7 +436,7 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool,
 	fctx := e.clockCtx(ctx, t, !budget)
 	label := "task timeout settle"
 	if budget {
-		fctx = budgetRoundCtx(fctx, ledger, true)
+		fctx = e.budgetRoundCtx(fctx, t.ID, ledger, true)
 		label = "task budget settle"
 	}
 	if !e.beginTaskOperation(t.ID) {
