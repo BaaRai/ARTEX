@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
 
@@ -15,9 +16,9 @@ type toolUsageRecorder interface {
 	InsertToolUsage(*db.ToolUsage) error
 }
 
-// meteredTool records one row immediately before a catalog tool is invoked. It
-// embeds the resolved tool so schema overrides, defaults and permission behavior
-// remain unchanged.
+// meteredTool records one ledger row after a tool is invoked, with its outcome
+// and latency. It embeds the resolved tool so schema overrides, defaults and
+// permission behavior remain unchanged.
 type meteredTool struct {
 	actool.CoreTool
 	recorder toolUsageRecorder
@@ -42,15 +43,19 @@ func (m *meteredTool) AcceptsRawInput() bool {
 }
 
 func (m *meteredTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	if err := m.recorder.InsertToolUsage(&db.ToolUsage{
+	start := time.Now()
+	res, err := m.CoreTool.Call(ctx, input, tc)
+	if ierr := m.recorder.InsertToolUsage(&db.ToolUsage{
 		ToolKey:       m.toolKey,
 		AgentKey:      m.agentKey,
 		TaskID:        m.ri.TaskID,
 		ExplorationID: m.ri.ExplorationID,
 		IntentID:      m.ri.IntentID,
 		SessionID:     m.ri.SessionID,
-	}); err != nil {
-		log.Printf("[toolusage] insert %s: %v", m.toolKey, err)
+		IsError:       err != nil || res.IsError,
+		DurationMs:    int(time.Since(start).Milliseconds()),
+	}); ierr != nil {
+		log.Printf("[toolusage] insert %s: %v", m.toolKey, ierr)
 	}
-	return m.CoreTool.Call(ctx, input, tc)
+	return res, err
 }

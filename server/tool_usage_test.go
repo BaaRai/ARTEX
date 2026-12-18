@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
 
@@ -50,6 +51,42 @@ func TestMeterToolRecordsAttributionAndDelegates(t *testing.T) {
 	if got.ToolKey != "record_fact" || got.AgentKey != "worker" || got.TaskID != 42 ||
 		got.ExplorationID != 8 || got.IntentID != 9 || got.SessionID != "session-1" {
 		t.Fatalf("unexpected attribution: %+v", got)
+	}
+}
+
+// A tool call's outcome and latency are recorded after it returns, so the
+// ledger can tell a successful MCP call from a failing one (F10).
+func TestMeterToolRecordsOutcomeAndLatency(t *testing.T) {
+	recorder := &recordingToolUsage{}
+	ri := agent.RunInfo{TaskID: 5, ExplorationID: 7, IntentID: 6, SessionID: "sess"}
+	ok := actool.Build(actool.Spec{
+		Name: "mcp__srv__read",
+		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+			time.Sleep(2 * time.Millisecond)
+			return actool.Text("ok"), nil
+		},
+	})
+	if _, err := meterTool(ok, recorder, "mcp__srv__read", "worker", ri).Call(context.Background(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorder.rows) != 1 {
+		t.Fatalf("rows = %+v", recorder.rows)
+	}
+	if row := recorder.rows[0]; row.ToolKey != "mcp__srv__read" || row.AgentKey != "worker" || row.TaskID != 5 || row.IntentID != 6 || row.IsError || row.DurationMs < 1 {
+		t.Fatalf("success row = %+v", row)
+	}
+
+	failing := actool.Build(actool.Spec{
+		Name: "mcp__srv__fail",
+		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+			return actool.Errorf("boom"), nil
+		},
+	})
+	if _, err := meterTool(failing, recorder, "mcp__srv__fail", "worker", ri).Call(context.Background(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(recorder.rows) != 2 || !recorder.rows[1].IsError {
+		t.Fatalf("error row = %+v", recorder.rows)
 	}
 }
 

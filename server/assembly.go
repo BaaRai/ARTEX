@@ -205,7 +205,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						desc += sharedBrowserToolNote
 						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
 					}
-					extra = append(extra, agent.DecorateTool(tool, desc, nil))
+					extra = append(extra, meterTool(agent.DecorateTool(tool, desc, nil), pg, t.Name(), a.Key, agent.RunInfoFrom(ctx)))
 					allNames = append(allNames, t.Name())
 					serverTools[m.Name] = append(serverTools[m.Name], t.Name())
 					if directVisible && !skillGated {
