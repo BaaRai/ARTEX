@@ -88,7 +88,9 @@ type Client struct {
 	streamCancel context.CancelFunc
 	streamDone   chan struct{}
 	legacyMu     sync.Mutex
-	pendingMu    sync.Mutex
+	// requestTimeout bounds each legacy POST (0 = bounded only by the caller ctx).
+	requestTimeout time.Duration
+	pendingMu      sync.Mutex
 	pending      map[int]chan *rpcResponse
 	streamErr    chan error
 	protocol     string
@@ -107,9 +109,34 @@ func normalizeHeaders(headers map[string]string) (map[string]string, error) {
 		if clean == "" || strings.ContainsAny(clean, "\r\n") {
 			return nil, fmt.Errorf("invalid HTTP header name %q", key)
 		}
+		for i := 0; i < len(clean); i++ {
+			if !headerTokenByte(clean[i]) {
+				return nil, fmt.Errorf("invalid HTTP header name %q", key)
+			}
+		}
+		// A header value is operator input, not a place to smuggle a second
+		// header line: Go's transport would reject it, but fail with our own
+		// clear error at save/connect time.
+		if strings.ContainsAny(value, "\r\n") {
+			return nil, fmt.Errorf("invalid HTTP header value for %q: must not contain CR or LF", key)
+		}
 		out[clean] = value
 	}
 	return out, nil
+}
+
+// headerTokenByte follows RFC 7230's token rule: a header name is a token, so
+// spaces and control characters are refused before Go's transport refuses the
+// whole request.
+func headerTokenByte(c byte) bool {
+	if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+		return true
+	}
+	switch c {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
+	return false
 }
 
 // applyHeaders attaches configured headers to a request. Go's HTTP transport
@@ -222,6 +249,12 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 // announces a per-session POST /message endpoint, while JSON-RPC responses are
 // delivered asynchronously as SSE message events.
 func NewSSE(ctx context.Context, server, sseURL string, headers map[string]string, insecure bool) (*Client, error) {
+	return NewSSEWithTimeout(ctx, server, sseURL, headers, insecure, 0)
+}
+
+// NewSSEWithTimeout is NewSSE with a per-request timeout (seconds, 0 = none)
+// applied to the POSTs; the long-lived SSE stream itself stays unbounded.
+func NewSSEWithTimeout(ctx context.Context, server, sseURL string, headers map[string]string, insecure bool, timeoutSeconds int) (*Client, error) {
 	cleanHeaders, err := normalizeHeaders(headers)
 	if err != nil {
 		return nil, err
@@ -275,12 +308,17 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		cancel()
 		return nil, ctx.Err()
 	}
+	requestTimeout := time.Duration(0)
+	if timeoutSeconds > 0 {
+		requestTimeout = time.Duration(timeoutSeconds) * time.Second
+	}
 	c := &Client{
-		server:       server,
-		url:          sseURL,
-		headers:      cleanHeaders,
-		http:         hc,
-		legacySSE:    true,
+		server:         server,
+		url:            sseURL,
+		headers:        cleanHeaders,
+		http:           hc,
+		requestTimeout: requestTimeout,
+		legacySSE:      true,
 		messageURL:   endpoint,
 		streamBody:   resp.Body,
 		streamCtx:    streamCtx,
@@ -841,6 +879,11 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	}
 	postCtx, postCancel := context.WithCancel(ctx)
 	defer postCancel()
+	if c.requestTimeout > 0 {
+		var timeoutCancel context.CancelFunc
+		postCtx, timeoutCancel = context.WithTimeout(postCtx, c.requestTimeout)
+		defer timeoutCancel()
+	}
 	if c.streamCtx != nil {
 		stopPost := context.AfterFunc(c.streamCtx, postCancel)
 		defer stopPost()
