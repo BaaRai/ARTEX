@@ -1,0 +1,77 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	actool "github.com/Autumn-27/norma/tool"
+)
+
+// A proxy refusal in a Bash result must be explained to the agent as a proxy
+// decision, never left looking like an outage or a target response.
+func TestBashEgressRefusalDiagnostic(t *testing.T) {
+	tests := []struct {
+		name       string
+		result     actool.Result
+		wantMarker string
+	}{
+		{
+			name:       "curl CONNECT 403",
+			result:     actool.Errorf("curl: (56) CONNECT tunnel failed, response 403"),
+			wantMarker: "egress_refused",
+		},
+		{
+			name:       "curl CONNECT 502",
+			result:     actool.Errorf("curl: (56) CONNECT tunnel failed, response 502"),
+			wantMarker: "egress_upstream",
+		},
+		{
+			name:       "wget proxy code",
+			result:     actool.Errorf("Received HTTP code 403 from proxy after CONNECT"),
+			wantMarker: "egress_refused",
+		},
+		{
+			name:       "proxy body",
+			result:     actool.Errorf("egress denied: domain \"www.onm.nat.tn\" is not in task scope"),
+			wantMarker: "egress_refused",
+		},
+		{
+			name:   "target 403 body is not a proxy refusal",
+			result: actool.Errorf("HTTP/1.1 403 Forbidden\nserver: nginx"),
+		},
+		{
+			name:   "ordinary failure",
+			result: actool.Errorf("tool failed\n\n[exit code 1]"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base := actool.Build(actool.Spec{
+				Name: "Bash",
+				Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+					return tt.result, nil
+				},
+			})
+			got, err := diagnoseBashTool(base).Call(context.Background(), nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := got.Flatten()
+			if tt.wantMarker == "" {
+				if strings.Contains(text, "[ARTEX diagnostic:") {
+					t.Fatalf("unexpected diagnostic: %s", text)
+				}
+				return
+			}
+			if !strings.Contains(text, "[ARTEX diagnostic: "+tt.wantMarker+"]") {
+				t.Fatalf("missing %s diagnostic: %s", tt.wantMarker, text)
+			}
+			if !got.IsError {
+				t.Fatalf("diagnosed result is not an error: %s", text)
+			}
+		})
+	}
+}
