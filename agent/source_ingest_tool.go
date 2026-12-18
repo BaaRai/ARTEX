@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,7 +33,7 @@ const (
 type sourceIngestBackend interface {
 	HostInDeclaredScope(taskID int64, host string) (bool, error)
 	TaskCoverageConfig(taskID int64) (mode, profile string, classes []string, err error)
-	IngestSourceSurfaceCells(taskID int64, targetHost string, cells []db.SourceFrontierCell, evidence string, candidatesOmitted bool) (added, ledgerAdded int, capped bool, err error)
+	IngestSourceSurfaceCells(taskID int64, targetHost string, cells []db.SourceFrontierCell, evidence string, candidatesOmitted bool) (added, ledgerAdded int, frontierFull, omitted bool, err error)
 	ListFactNodes() ([]*db.Node, error)
 	RecordFacts(facts []factItem) (written, existing int, errs []string, err error)
 }
@@ -49,7 +50,7 @@ func (b *toolSetSourceBackend) TaskCoverageConfig(taskID int64) (string, string,
 	return b.t.as.TaskCoverageConfig(taskID)
 }
 
-func (b *toolSetSourceBackend) IngestSourceSurfaceCells(taskID int64, targetHost string, cells []db.SourceFrontierCell, evidence string, candidatesOmitted bool) (int, int, bool, error) {
+func (b *toolSetSourceBackend) IngestSourceSurfaceCells(taskID int64, targetHost string, cells []db.SourceFrontierCell, evidence string, candidatesOmitted bool) (int, int, bool, bool, error) {
 	return b.t.as.IngestSourceSurfaceCells(taskID, targetHost, cells, evidence, candidatesOmitted)
 }
 
@@ -275,8 +276,16 @@ func sourceSurfaceCells(s *sourceintel.Surface, baseURL, actor string) ([]db.Sou
 		}
 	}
 
+	// Keep high-signal static sink cells strictly ahead of route cells so when
+	// the database applies MaxFrontierCellsPerTask, sinks are never displaced
+	// by earlier-sorting route URLs.
 	sort.SliceStable(cells, func(i, j int) bool {
 		a, b := cells[i], cells[j]
+		aSink := strings.HasPrefix(a.Vector, "source:")
+		bSink := strings.HasPrefix(b.Vector, "source:")
+		if aSink != bSink {
+			return aSink
+		}
 		if a.Surface != b.Surface {
 			return a.Surface < b.Surface
 		}
@@ -292,26 +301,38 @@ func sourceSurfaceCells(s *sourceintel.Surface, baseURL, actor string) ([]db.Sou
 }
 
 func sourceFrontierCellsHash(cells []db.SourceFrontierCell) string {
+	ordered := append([]db.SourceFrontierCell(nil), cells...)
+	sort.Slice(ordered, func(i, j int) bool {
+		a, b := ordered[i], ordered[j]
+		if a.Surface != b.Surface {
+			return a.Surface < b.Surface
+		}
+		if a.Vector != b.Vector {
+			return a.Vector < b.Vector
+		}
+		if a.RiskArea != b.RiskArea {
+			return a.RiskArea < b.RiskArea
+		}
+		return a.Actor < b.Actor
+	})
 	h := sha256.New()
-	for _, c := range cells {
-		fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\n", c.Surface, c.Vector, c.RiskArea, c.Actor)
+	for _, c := range ordered {
+		fmt.Fprintf(h, "%d:%s;%d:%s;%d:%s;%d:%s;\n",
+			len(c.Surface), c.Surface,
+			len(c.Vector), c.Vector,
+			len(c.RiskArea), c.RiskArea,
+			len(c.Actor), c.Actor)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
 // sourceHashesForFact decides which hashes to persist on the ingest fact.
-// When the frontier was capped, frontier_hash is never persisted (so a later
-// call does not short-circuit against an incomplete frontier). Moreover, when
-// the frontier was capped with 0 cells added despite non-empty candidates,
-// surface_hash is also omitted so re-ingestion can retry once capacity opens.
-func sourceHashesForFact(frontierSeeded, frontierCapped bool, frontierAdded, candidateCount int, surfaceHash, frontierHash string) (recordedSurfaceHash, recordedFrontierHash string) {
-	if frontierCapped {
-		if frontierAdded == 0 && candidateCount > 0 {
-			return "", ""
-		}
-		return surfaceHash, ""
-	}
-	if !frontierSeeded {
+// surfaceHash is always preserved so distinct surfaces keep distinct fact
+// identities even when the frontier adds zero cells. Frontier completion is
+// tracked separately via frontier_hash, which is persisted only when seeding
+// ran without omitting any candidates.
+func sourceHashesForFact(frontierSeeded, frontierOmitted bool, surfaceHash, frontierHash string) (recordedSurfaceHash, recordedFrontierHash string) {
+	if !frontierSeeded || frontierOmitted {
 		return surfaceHash, ""
 	}
 	return surfaceHash, frontierHash
@@ -354,7 +375,7 @@ func priorSourceIngestBetter(candidate, current sourceSurfaceIngestMeta, wantedF
 	return candidate.FrontierCandidates > current.FrontierCandidates
 }
 
-func matchPriorSourceSurfaceIngest(nodes []*db.Node, targetHost, surfaceHash, actor, wantedFrontierHash string) (sourceSurfaceIngestMeta, bool) {
+func matchPriorSourceSurfaceIngest(nodes []*db.Node, targetHost, baseURL, surfaceHash, actor, wantedFrontierHash string) (sourceSurfaceIngestMeta, bool) {
 	var best sourceSurfaceIngestMeta
 	found := false
 	for _, n := range nodes {
@@ -380,6 +401,9 @@ func matchPriorSourceSurfaceIngest(nodes []*db.Node, targetHost, surfaceHash, ac
 			continue
 		}
 		if !strings.EqualFold(strings.TrimSpace(meta.TargetHost), targetHost) {
+			continue
+		}
+		if strings.TrimSpace(meta.BaseURL) != baseURL {
 			continue
 		}
 		if meta.SurfaceHash == "" || !strings.EqualFold(strings.TrimSpace(meta.SurfaceHash), surfaceHash) {
@@ -415,76 +439,92 @@ func shouldShortCircuitSourceIngest(prior sourceSurfaceIngestMeta, matched, cove
 	return true
 }
 
-func resolveSourceDirInBase(base, workingDir, rel string) (string, error) {
-	rel = strings.TrimSpace(rel)
-	if rel == "" {
-		return "", errors.New("source_dir is empty")
+// extractSourceDirInBase opens the validated workspace root and target
+// source_dir as confined os.Root handles under the configured file tool
+// identity, then walks and reads files exclusively through that handle so
+// containment validation, directory traversal, and file reads share the same
+// root and executor permissions without TOCTOU races.
+func extractSourceDirInBase(base, workingDir, rel string, opts sourceintel.ExtractOptions) (*sourceintel.Surface, error) {
+	if strings.TrimSpace(rel) == "" {
+		return nil, errors.New("source_dir is empty")
+	}
+	if strings.ContainsRune(rel, 0) {
+		return nil, errors.New("source_dir contains null byte")
 	}
 	if filepath.IsAbs(rel) {
-		return "", errors.New("source_dir must be relative to the working directory")
+		return nil, errors.New("source_dir must be relative to the working directory")
 	}
-	cleanRel := filepath.Clean(rel)
-	if cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
-		return "", errors.New("source_dir escapes working directory")
+	if slices.Contains(strings.Split(filepath.ToSlash(rel), "/"), "..") {
+		return nil, errors.New("source_dir escapes working directory")
 	}
-	rootDir := strings.TrimSpace(workingDir)
-	if rootDir == "" {
-		rootDir = strings.TrimSpace(base)
+	if strings.TrimSpace(workingDir) == "" {
+		return nil, errors.New("source_dir requires an active working directory")
 	}
-	if rootDir == "" {
-		return "", errors.New("source_dir requires an active working directory")
-	}
-	absRoot, err := filepath.Abs(rootDir)
-	if err != nil {
-		return "", fmt.Errorf("resolve working directory: %w", err)
-	}
-	realRoot, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
-		return "", fmt.Errorf("resolve working directory symlinks: %w", err)
-	}
-	if strings.TrimSpace(base) != "" {
-		absBase, err := filepath.Abs(base)
-		if err != nil {
-			return "", fmt.Errorf("resolve work base: %w", err)
-		}
-		realBase, err := filepath.EvalSymlinks(absBase)
-		if err != nil {
-			return "", fmt.Errorf("resolve work base symlinks: %w", err)
-		}
-		if !isPathWithinRoot(realBase, realRoot) {
-			return "", errors.New("working directory is outside work base")
-		}
-	}
-	candidate := filepath.Join(realRoot, cleanRel)
-	realTarget, err := filepath.EvalSymlinks(candidate)
-	if err != nil {
-		return "", fmt.Errorf("resolve source_dir: %w", err)
-	}
-	if !isPathWithinRoot(realRoot, realTarget) {
-		return "", errors.New("source_dir resolves outside working directory")
-	}
-	info, err := os.Stat(realTarget)
-	if err != nil {
-		return "", fmt.Errorf("stat source_dir: %w", err)
-	}
-	if !info.IsDir() {
-		return "", errors.New("source_dir must be a directory")
-	}
-	return realTarget, nil
-}
 
-func isPathWithinRoot(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
-		return false
+	var surf *sourceintel.Surface
+	var err error
+	idErr := RunAsFileToolIdentity(func() {
+		var w *workRoot
+		if strings.TrimSpace(base) != "" {
+			w, err = openWorkRoot(base, workingDir)
+			if err != nil {
+				return
+			}
+		} else {
+			absRoot, aerr := filepath.Abs(workingDir)
+			if aerr != nil {
+				err = fmt.Errorf("resolve working directory: %w", aerr)
+				return
+			}
+			r, oerr := os.OpenRoot(absRoot)
+			if oerr != nil {
+				err = fmt.Errorf("open working directory: %w", oerr)
+				return
+			}
+			w = &workRoot{Root: r, dir: absRoot}
+		}
+		defer w.Close()
+
+		cleanRel, rerr := w.rel(rel)
+		if rerr != nil {
+			err = errors.New("source_dir escapes working directory")
+			return
+		}
+		var targetRoot *os.Root
+		if cleanRel == "." {
+			targetRoot = w.Root
+		} else {
+			fi, serr := w.Stat(cleanRel)
+			if serr != nil {
+				err = fmt.Errorf("resolve source_dir: %w", serr)
+				return
+			}
+			if !fi.IsDir() {
+				err = errors.New("source_dir must be a directory")
+				return
+			}
+			sub, oerr := w.OpenRoot(cleanRel)
+			if oerr != nil {
+				err = fmt.Errorf("open source_dir: %w", oerr)
+				return
+			}
+			defer sub.Close()
+			targetRoot = sub
+		}
+
+		if strings.TrimSpace(opts.RepoName) == "" {
+			if cleanRel == "." {
+				opts.RepoName = filepath.Base(w.dir)
+			} else {
+				opts.RepoName = filepath.Base(cleanRel)
+			}
+		}
+		surf, err = sourceintel.ExtractRoot(targetRoot, opts)
+	})
+	if idErr != nil {
+		return nil, idErr
 	}
-	if rel == "." {
-		return true
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return false
-	}
-	return true
+	return surf, err
 }
 
 // ingestSourceSurface ingests a grey-box artex.source_surface.v1 JSON document
@@ -500,8 +540,8 @@ func (t *ToolSet) ingestSourceSurface() actool.CoreTool {
 		Description: "Ingest a grey-box web application source surface (schema artex.source_surface.v1) for an in-scope target_host.\n" +
 			"Provide target_host (hostname or http(s) base URL already in the task's declared scope; out-of-scope hosts are refused fail-closed and scope is never expanded) and exactly one source input: surface_json (inline artex.source_surface.v1 JSON, preferred from sandboxed workers), path (workspace-relative JSON file), or source_dir (workspace-relative source directory when directly accessible).\n" +
 			"Records a framed source_surface fact summarizing discovered routes, auth-unprotected routes, and bounded secret-redacted file:line sinks, and seeds coverage_frontier cells mapped to canonical ARTEX risk areas (respecting MaxFrontierCellsPerTask and preserving existing completed outcomes).\n" +
-			"Idempotent per (target_host, surface_hash, actor): re-ingesting an identical seeded surface short-circuits cleanly with already_ingested=true.\n" +
-			"Returns: {target_host, base_url, repo_name, surface_hash, already_ingested, languages, routes_total, routes_unprotected, sinks_total, sinks_by_kind, frontier_candidates, frontier_cells_added, ledger_entries_added, frontier_capped, frontier_skipped, coverage_mode, facts_written, facts_existing, fact_errors}",
+			"Idempotent per (target_host, base_url, surface_hash, actor): re-ingesting an identical fully seeded surface short-circuits cleanly with already_ingested=true.\n" +
+			"Returns: {target_host, base_url, repo_name, surface_hash, already_ingested, languages, routes_total, routes_unprotected, sinks_total, sinks_by_kind, frontier_candidates, frontier_cells_added, ledger_entries_added, frontier_capped, frontier_omitted, frontier_skipped, coverage_mode, facts_written, facts_existing, fact_errors}",
 		Schema: obj(map[string]any{
 			"target_host": str("hostname or http(s) base URL of the running web target (must already be in declared task scope)"),
 			"surface_json": map[string]any{
@@ -614,11 +654,7 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 			return actool.Errorf(err.Error()), nil
 		}
 	default:
-		resolvedDir, dirErr := resolveSourceDirInBase(t.workBase, workingDir, a.SourceDir)
-		if dirErr != nil {
-			return actool.Errorf(dirErr.Error()), nil
-		}
-		surf, err = sourceintel.ExtractDir(resolvedDir, sourceintel.ExtractOptions{
+		surf, err = extractSourceDirInBase(t.workBase, workingDir, a.SourceDir, sourceintel.ExtractOptions{
 			RootHint: filepath.ToSlash(filepath.Clean(a.SourceDir)),
 		})
 		if err != nil {
@@ -663,7 +699,7 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 	factNodes, listErr := backend.ListFactNodes()
 	prior, matched := sourceSurfaceIngestMeta{}, false
 	if listErr == nil {
-		prior, matched = matchPriorSourceSurfaceIngest(factNodes, host, surfaceHash, actor, candidateHash)
+		prior, matched = matchPriorSourceSurfaceIngest(factNodes, host, baseURL, surfaceHash, actor, candidateHash)
 	}
 	if listErr == nil && shouldShortCircuitSourceIngest(prior, matched, coverageMode, len(candidateCells), candidateHash, candidateCellsCapped) {
 		out := map[string]any{
@@ -681,6 +717,7 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 			"frontier_cells_added": 0,
 			"ledger_entries_added": 0,
 			"frontier_capped":      false,
+			"frontier_omitted":     false,
 			"coverage_mode":        coverageMode,
 			"facts_written":        0,
 			"facts_existing":       1,
@@ -691,7 +728,8 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 		return jsonResult(out)
 	}
 
-	frontierAdded, ledgerAdded, frontierCapped, frontierSeeded := 0, 0, false, false
+	frontierAdded, ledgerAdded := 0, 0
+	frontierFull, frontierOmitted, frontierSeeded := false, false, false
 	frontierSkipped := ""
 	switch {
 	case len(candidateCells) == 0:
@@ -700,7 +738,7 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 		frontierSkipped = "task is not in coverage mode"
 	default:
 		evidence := "source_surface sha256=" + surfaceHash
-		frontierAdded, ledgerAdded, frontierCapped, err = backend.IngestSourceSurfaceCells(
+		frontierAdded, ledgerAdded, frontierFull, frontierOmitted, err = backend.IngestSourceSurfaceCells(
 			t.taskID, host, candidateCells, evidence, candidateCellsCapped,
 		)
 		if errors.Is(err, db.ErrSourceHostNotInDeclaredScope) {
@@ -711,12 +749,13 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 		}
 		frontierSeeded = true
 		if candidateCellsCapped {
-			frontierCapped = true
+			frontierOmitted = true
+			frontierFull = true
 		}
 	}
 
 	recordedSurfaceHash, recordedFrontierHash := sourceHashesForFact(
-		frontierSeeded, frontierCapped, frontierAdded, len(candidateCells), surfaceHash, candidateHash,
+		frontierSeeded, frontierOmitted, surfaceHash, candidateHash,
 	)
 
 	seededFlag := frontierSeeded
@@ -763,7 +802,8 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 		"frontier_candidates":  len(candidateCells),
 		"frontier_cells_added": frontierAdded,
 		"ledger_entries_added": ledgerAdded,
-		"frontier_capped":      frontierCapped,
+		"frontier_capped":      frontierFull,
+		"frontier_omitted":     frontierOmitted,
 		"coverage_mode":        coverageMode,
 		"facts_written":        written,
 		"facts_existing":       existing,

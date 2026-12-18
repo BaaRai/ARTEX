@@ -58,31 +58,32 @@ func (f *fakeSourceIngestBackend) TaskCoverageConfig(_ int64) (string, string, [
 	return f.taskMode, "web_api", []string{"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig"}, nil
 }
 
-func (f *fakeSourceIngestBackend) IngestSourceSurfaceCells(_ int64, targetHost string, cells []db.SourceFrontierCell, _ string, candidatesOmitted bool) (int, int, bool, error) {
+func (f *fakeSourceIngestBackend) IngestSourceSurfaceCells(_ int64, targetHost string, cells []db.SourceFrontierCell, _ string, candidatesOmitted bool) (int, int, bool, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ingestCalls++
 	if !f.inScopeHosts[strings.ToLower(strings.TrimSpace(targetHost))] {
-		return 0, 0, false, db.ErrSourceHostNotInDeclaredScope
+		return 0, 0, false, false, db.ErrSourceHostNotInDeclaredScope
 	}
 	if f.taskMode != db.TaskModeCoverage {
-		return 0, 0, false, nil
+		return 0, 0, false, false, nil
 	}
 	added := 0
-	capped := candidatesOmitted || len(f.frontier) >= f.maxCells
+	omitted := candidatesOmitted
 	for _, c := range cells {
 		k := fakeFrontierKey{c.Surface, c.Vector, c.RiskArea, c.Actor}
 		if _, exists := f.frontier[k]; exists {
 			continue
 		}
 		if len(f.frontier) >= f.maxCells {
-			capped = true
+			omitted = true
 			break
 		}
 		f.frontier[k] = db.FrontierStateUntested
 		added++
 	}
-	return added, added, capped, nil
+	frontierFull := len(f.frontier) >= f.maxCells || omitted
+	return added, added, frontierFull, omitted, nil
 }
 
 func (f *fakeSourceIngestBackend) ListFactNodes() ([]*db.Node, error) {
@@ -224,24 +225,39 @@ func TestSourceSurfaceCellsMappingAndCap(t *testing.T) {
 	if !foundRCE {
 		t.Fatal("high-signal RCE sink cell was crowded out by route cells at cap")
 	}
+	// Verify sinks stay ahead of routes even when a route URL sorts lexicographically earlier.
+	prioSurf := &sourceintel.Surface{
+		Schema: sourceintel.SchemaVersion,
+		Routes: []sourceintel.SourceRoute{
+			{Method: "GET", Path: "/a-early-route", File: "a.go", Line: 1, AuthHint: sourceintel.AuthHintUnknown},
+			{Method: "POST", Path: "/z-sink-route", File: "z.go", Line: 1, AuthHint: sourceintel.AuthHintUnknown},
+		},
+		Sinks: []sourceintel.SourceSink{
+			{Kind: sourceintel.SinkRCE, File: "z.go", Line: 5, Symbol: "exec.Command", Snippet: "exec.Command(x)"},
+		},
+	}
+	prioCells, _ := sourceSurfaceCells(prioSurf, "https://app.example.test", "")
+	if len(prioCells) == 0 || prioCells[0].Vector != "source:rce" || !strings.HasSuffix(prioCells[0].Surface, "/z-sink-route") {
+		t.Fatalf("expected sink cell at /z-sink-route ahead of /a-early-route, got: %+v", prioCells)
+	}
 }
 
 func TestSourceHashesForFactCappedRules(t *testing.T) {
-	sh, fh := sourceHashesForFact(true, false, 5, 5, "surfhash", "fronthash")
+	sh, fh := sourceHashesForFact(true, false, "surfhash", "fronthash")
 	if sh != "surfhash" || fh != "fronthash" {
 		t.Fatalf("uncapped seeded = (%q, %q), want (surfhash, fronthash)", sh, fh)
 	}
 
-	// Capped with >0 cells added omits frontier_hash so reconciliation can retry.
-	sh, fh = sourceHashesForFact(true, true, 3, 10, "surfhash", "fronthash")
+	// Omitted candidates keep stable surface_hash on the fact while omitting frontier_hash.
+	sh, fh = sourceHashesForFact(true, true, "surfhash", "fronthash")
 	if sh != "surfhash" || fh != "" {
-		t.Fatalf("capped partial = (%q, %q), want (surfhash, empty)", sh, fh)
+		t.Fatalf("omitted candidates = (%q, %q), want (surfhash, empty)", sh, fh)
 	}
 
-	// Capped with 0 cells added despite candidates omits BOTH surface_hash and frontier_hash.
-	sh, fh = sourceHashesForFact(true, true, 0, 10, "surfhash", "fronthash")
-	if sh != "" || fh != "" {
-		t.Fatalf("capped 0 added = (%q, %q), want (empty, empty)", sh, fh)
+	// Unseeded (goal mode) keeps surface_hash and omits frontier_hash.
+	sh, fh = sourceHashesForFact(false, false, "surfhash", "fronthash")
+	if sh != "surfhash" || fh != "" {
+		t.Fatalf("unseeded = (%q, %q), want (surfhash, empty)", sh, fh)
 	}
 }
 
@@ -356,7 +372,7 @@ func TestIngestSourceSurfaceIdempotentSecretRedactionAndPreserveCompleted(t *tes
 	}
 }
 
-func TestIngestSourceSurfaceCappedZeroAddedOmitsSurfaceHash(t *testing.T) {
+func TestIngestSourceSurfaceCappedZeroAddedPreservesFactIdentityAndRetries(t *testing.T) {
 	backend := newFakeSourceIngestBackend("app.example.test")
 	backend.maxCells = 2
 	// Fill frontier to cap before ingesting so 0 cells can be added.
@@ -366,15 +382,22 @@ func TestIngestSourceSurfaceCappedZeroAddedOmitsSurfaceHash(t *testing.T) {
 	ts := NewToolSet(nil, "worker-1")
 	ts.SetTaskID(12)
 
-	in, _ := json.Marshal(map[string]any{
+	in1, _ := json.Marshal(map[string]any{
 		"target_host": "app.example.test",
 		"surface_json": `{
 			"schema": "artex.source_surface.v1",
-			"routes": [{"method": "POST", "path": "/api/pay", "file": "pay.go", "line": 7, "auth_hint": "unknown"}]
+			"routes": [{"method": "GET", "path": "/admin/one", "file": "admin.go", "line": 7, "auth_hint": "protected"}]
+		}`,
+	})
+	in2, _ := json.Marshal(map[string]any{
+		"target_host": "app.example.test",
+		"surface_json": `{
+			"schema": "artex.source_surface.v1",
+			"routes": [{"method": "GET", "path": "/admin/two", "file": "admin.go", "line": 7, "auth_hint": "protected"}]
 		}`,
 	})
 
-	res1, err := ts.runIngestSourceSurfaceWithBackend(context.Background(), in, nil, backend)
+	res1, err := ts.runIngestSourceSurfaceWithBackend(context.Background(), in1, nil, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,11 +406,11 @@ func TestIngestSourceSurfaceCappedZeroAddedOmitsSurfaceHash(t *testing.T) {
 	}
 	var out1 map[string]any
 	_ = json.Unmarshal([]byte(res1.Flatten()), &out1)
-	if out1["frontier_capped"] != true || out1["frontier_cells_added"].(float64) != 0 {
-		t.Fatalf("expected frontier_capped=true and 0 added, got: %s", res1.Flatten())
+	if out1["frontier_capped"] != true || out1["frontier_omitted"] != true || out1["frontier_cells_added"].(float64) != 0 {
+		t.Fatalf("expected frontier_capped=true, frontier_omitted=true, 0 added, got: %s", res1.Flatten())
 	}
 
-	// Verify fact detail omitted surface_hash and frontier_hash.
+	// Verify fact detail preserved surface_hash for stable identity while omitting frontier_hash.
 	if len(backend.facts) != 1 {
 		t.Fatalf("expected 1 fact recorded, got %d", len(backend.facts))
 	}
@@ -395,20 +418,118 @@ func TestIngestSourceSurfaceCappedZeroAddedOmitsSurfaceHash(t *testing.T) {
 		Detail string `json:"detail"`
 	}
 	_ = json.Unmarshal(backend.facts[0].Payload, &payload)
-	if strings.Contains(payload.Detail, `"surface_hash"`) || strings.Contains(payload.Detail, `"frontier_hash"`) {
-		t.Fatalf("capped ingest with 0 cells added must not record surface_hash or frontier_hash: %s", payload.Detail)
+	if !strings.Contains(payload.Detail, `surface_hash`) {
+		t.Fatalf("capped ingest must keep stable surface_hash in fact: %s", payload.Detail)
+	}
+	if strings.Contains(payload.Detail, `frontier_hash`) {
+		t.Fatalf("capped ingest with omissions must omit frontier_hash: %s", payload.Detail)
 	}
 
-	// Free up capacity and re-ingest: must NOT short-circuit and MUST seed now!
+	// A second surface differing ONLY in a protected route path must record a distinct fact.
+	resOther, err := ts.runIngestSourceSurfaceWithBackend(context.Background(), in2, nil, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outOther map[string]any
+	_ = json.Unmarshal([]byte(resOther.Flatten()), &outOther)
+	if outOther["facts_written"].(float64) != 1 || outOther["facts_existing"].(float64) != 0 {
+		t.Fatalf("distinct protected-route surface collided with existing fact: %s", resOther.Flatten())
+	}
+
+	// Exact retry of in1 while still full must NOT short-circuit and must reuse its own fact.
+	resRetryFull, err := ts.runIngestSourceSurfaceWithBackend(context.Background(), in1, nil, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outRetryFull map[string]any
+	_ = json.Unmarshal([]byte(resRetryFull.Flatten()), &outRetryFull)
+	if outRetryFull["already_ingested"] != false || outRetryFull["facts_existing"].(float64) != 1 || outRetryFull["facts_written"].(float64) != 0 {
+		t.Fatalf("exact retry while full should reuse its own fact: %s", resRetryFull.Flatten())
+	}
+
+	// Free up capacity and re-ingest in1: must NOT short-circuit and MUST seed now!
 	backend.maxCells = 100
+	res2, err := ts.runIngestSourceSurfaceWithBackend(context.Background(), in1, nil, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out2 map[string]any
+	_ = json.Unmarshal([]byte(res2.Flatten()), &out2)
+	if out2["already_ingested"] != false || out2["frontier_cells_added"].(float64) == 0 || out2["frontier_omitted"] != false {
+		t.Fatalf("expected retry after cap cleared to seed cells instead of short-circuiting, got: %s", res2.Flatten())
+	}
+
+	// Now that seeding completed, a subsequent retry of in1 MUST short-circuit cleanly.
+	res3, err := ts.runIngestSourceSurfaceWithBackend(context.Background(), in1, nil, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out3 map[string]any
+	_ = json.Unmarshal([]byte(res3.Flatten()), &out3)
+	if out3["already_ingested"] != true {
+		t.Fatalf("expected short-circuit after complete seeding, got: %s", res3.Flatten())
+	}
+}
+
+func TestIngestSourceSurfaceExactFillAndBaseURLDistinction(t *testing.T) {
+	// 1. Exact fill: 1 slot left and 1 new candidate fills the frontier without omissions.
+	backend := newFakeSourceIngestBackend("app.example.test")
+	backend.maxCells = 2
+	backend.frontier[fakeFrontierKey{"https://app.example.test/existing", "", "misconfig", ""}] = db.FrontierStateUntested
+
+	ts := NewToolSet(nil, "worker-1")
+	ts.SetTaskID(13)
+	in, _ := json.Marshal(map[string]any{
+		"target_host": "https://app.example.test",
+		"surface_json": `{
+			"schema": "artex.source_surface.v1",
+			"routes": [{"method": "GET", "path": "/healthz", "file": "h.go", "line": 1, "auth_hint": "public"}]
+		}`,
+	})
+	res1, err := ts.runIngestSourceSurfaceWithBackend(context.Background(), in, nil, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out1 map[string]any
+	_ = json.Unmarshal([]byte(res1.Flatten()), &out1)
+	if out1["frontier_cells_added"].(float64) != 1 || out1["frontier_capped"] != true || out1["frontier_omitted"] != false {
+		t.Fatalf("exact fill should report added=1, frontier_capped=true, frontier_omitted=false, got: %s", res1.Flatten())
+	}
+	// Repeat must short-circuit because nothing was omitted.
 	res2, err := ts.runIngestSourceSurfaceWithBackend(context.Background(), in, nil, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out2 map[string]any
 	_ = json.Unmarshal([]byte(res2.Flatten()), &out2)
-	if out2["already_ingested"] != false || out2["frontier_cells_added"].(float64) == 0 {
-		t.Fatalf("expected retry after cap cleared to seed cells instead of short-circuiting, got: %s", res2.Flatten())
+	if out2["already_ingested"] != true {
+		t.Fatalf("repeat after exact non-omitted fill should short-circuit, got: %s", res2.Flatten())
+	}
+
+	// 2. Goal-mode prior-fact match must distinguish normalized baseURL (/v1 vs /v2).
+	goalBackend := newFakeSourceIngestBackend("app.example.test")
+	goalBackend.taskMode = db.TaskModeGoal
+	surf := `{"schema":"artex.source_surface.v1","routes":[{"method":"GET","path":"/users","file":"u.go","line":1,"auth_hint":"unknown"}]}`
+	inV1, _ := json.Marshal(map[string]any{"target_host": "https://app.example.test/v1", "surface_json": surf})
+	inV2, _ := json.Marshal(map[string]any{"target_host": "https://app.example.test/v2", "surface_json": surf})
+
+	r1, _ := ts.runIngestSourceSurfaceWithBackend(context.Background(), inV1, nil, goalBackend)
+	var o1 map[string]any
+	_ = json.Unmarshal([]byte(r1.Flatten()), &o1)
+	if o1["already_ingested"] != false {
+		t.Fatalf("first /v1 ingest should not be already_ingested: %s", r1.Flatten())
+	}
+	r2, _ := ts.runIngestSourceSurfaceWithBackend(context.Background(), inV2, nil, goalBackend)
+	var o2 map[string]any
+	_ = json.Unmarshal([]byte(r2.Flatten()), &o2)
+	if o2["already_ingested"] != false || o2["facts_written"].(float64) != 1 {
+		t.Fatalf("/v2 must not reuse /v1 fact in goal mode: %s", r2.Flatten())
+	}
+	r1Again, _ := ts.runIngestSourceSurfaceWithBackend(context.Background(), inV1, nil, goalBackend)
+	var o1Again map[string]any
+	_ = json.Unmarshal([]byte(r1Again.Flatten()), &o1Again)
+	if o1Again["already_ingested"] != true {
+		t.Fatalf("exact retry of /v1 should short-circuit: %s", r1Again.Flatten())
 	}
 }
 
@@ -433,7 +554,24 @@ def run_cmd(cmd):
 	ts.SetTaskID(15)
 	tc := &actool.ToolContext{WorkingDir: dir}
 
-	// Reject directory traversal in source_dir.
+	// Reject directory traversal, absolute paths, and symlink escapes in source_dir.
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "leak.go"), []byte(`package p
+func f() { http.HandleFunc("/escaped", h) }
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "esc_link")); err == nil {
+		linkIn, _ := json.Marshal(map[string]any{
+			"target_host": "target.example.test",
+			"source_dir":  "esc_link",
+		})
+		linkRes, _ := ts.runIngestSourceSurfaceWithBackend(context.Background(), linkIn, tc, backend)
+		if !linkRes.IsError {
+			t.Fatalf("expected escaping symlink source_dir to fail, got: %s", linkRes.Flatten())
+		}
+	}
+
 	badIn, _ := json.Marshal(map[string]any{
 		"target_host": "target.example.test",
 		"source_dir":  "../outside",
@@ -441,6 +579,19 @@ def run_cmd(cmd):
 	badRes, _ := ts.runIngestSourceSurfaceWithBackend(context.Background(), badIn, tc, backend)
 	if !badRes.IsError {
 		t.Fatalf("expected traversal source_dir to fail, got: %s", badRes.Flatten())
+	}
+
+	// Reject workingDir outside configured workBase.
+	tsScoped := NewToolSet(nil, "worker-1")
+	tsScoped.SetTaskID(15)
+	tsScoped.workBase = t.TempDir()
+	outBaseIn, _ := json.Marshal(map[string]any{
+		"target_host": "target.example.test",
+		"source_dir":  "repo",
+	})
+	outBaseRes, _ := tsScoped.runIngestSourceSurfaceWithBackend(context.Background(), outBaseIn, tc, backend)
+	if !outBaseRes.IsError {
+		t.Fatalf("expected workingDir outside workBase to fail, got: %s", outBaseRes.Flatten())
 	}
 
 	// Goal mode ingestion via source_dir skips frontier seeding.
@@ -483,8 +634,8 @@ func TestIngestSourceSurfaceToolRegistration(t *testing.T) {
 	for _, sd := range BuiltinToolSeeds() {
 		if sd.Key == "ingest_source_surface" {
 			foundSeed = true
-			if !slices.Contains(sd.Agents, "worker") || !slices.Contains(sd.Agents, "pentest") {
-				t.Fatalf("ingest_source_surface agents = %v, want worker and pentest", sd.Agents)
+			if !slices.Contains(sd.Agents, "worker") || slices.Contains(sd.Agents, "pentest") {
+				t.Fatalf("ingest_source_surface agents = %v, want worker only (not pentest)", sd.Agents)
 			}
 			break
 		}

@@ -9,6 +9,7 @@ symlink escape protection. Zero third-party dependencies (Python 3 stdlib only).
 from __future__ import annotations
 
 import argparse
+import heapq
 import json
 import os
 import posixpath
@@ -24,6 +25,7 @@ DEFAULT_MAX_FILE_BYTES = 512 * 1024
 DEFAULT_MAX_ROUTES = 500
 DEFAULT_MAX_SINKS = 200
 DEFAULT_MAX_SNIPPET_CHARS = 160
+MAX_SURFACE_JSON_BYTES = 8 * 1024 * 1024
 
 SKIPPED_DIRS = {
     ".git",
@@ -73,19 +75,19 @@ RE_AUTH_HEADER = re.compile(
     r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE
 )
 RE_URL_CREDS = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)")
-RE_SECRET_ASSIGN_REDACT = re.compile(
-    r"(\b[a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|"
-    r"auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|"
-    r"db[_-]?pass(?:word)?|token)[a-z0-9_.-]*\b[\"']?\s*(?::=|=|:)\s*)"
-    r"([\"'`])([^\"'`\r\n]{4,})([\"'`])",
-    re.IGNORECASE,
-)
-RE_SECRET_ASSIGN_DETECT = re.compile(
+RE_SECRET_ASSIGN_PREFIX = re.compile(
     r"\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|"
     r"auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|"
-    r"db[_-]?pass(?:word)?)[a-z0-9_.-]*)\b[\"']?\s*(?::=|=|:)\s*[\"'`]([^\"'`\r\n]{8,})[\"'`]",
+    r"db[_-]?pass(?:word)?|token)[a-z0-9_.-]*)\b[\"']?\s*(?::=|=|:)\s*",
     re.IGNORECASE,
 )
+RE_SECRET_DETECT_PREFIX = re.compile(
+    r"\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|"
+    r"auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|"
+    r"db[_-]?pass(?:word)?)[a-z0-9_.-]*)\b[\"']?\s*(?::=|=|:)\s*",
+    re.IGNORECASE,
+)
+RE_DJANGO_NAMED_GROUP = re.compile(r"\(\?P<([A-Za-z_][A-Za-z0-9_]*)>[^)]*\)")
 RE_PLACEHOLDER = re.compile(
     r"^(?:\$\{.*\}|<[^>]+>|\[REDACTED\]|changeme|example|placeholder|dummy|sample|"
     r"test[_-]?(?:key|secret|pass|token)?|your[_-].*|xxx+|000+|12345678|password|secret|localhost)$",
@@ -275,6 +277,87 @@ RE_XSS = re.compile(
 )
 
 
+def scan_quoted_literal(text: str, start: int) -> tuple[str, int, bool]:
+    quote = text[start]
+    i = start + 1
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c in ("\r", "\n"):
+            return quote, i, False
+        if c == "\\" and i + 1 < n and text[i + 1] not in ("\r", "\n"):
+            i += 2
+            continue
+        if c == quote:
+            return quote, i, True
+        i += 1
+    return quote, n, False
+
+
+def redact_secret_assignments(text: str) -> str:
+    parts: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        m = RE_SECRET_ASSIGN_PREFIX.search(text, pos)
+        if not m:
+            if not parts:
+                return text
+            parts.append(text[pos:])
+            break
+        val_start = m.end()
+        if val_start >= n:
+            if not parts:
+                return text
+            parts.append(text[pos:])
+            break
+        c = text[val_start]
+        if c not in ("\"", "'", "`"):
+            parts.append(text[pos:val_start])
+            pos = val_start
+            continue
+        q, close_idx, closed = scan_quoted_literal(text, val_start)
+        inner_len = close_idx - (val_start + 1)
+        if closed:
+            if inner_len >= 4:
+                parts.append(text[pos:val_start])
+                parts.append(f"{q}[REDACTED]{q}")
+            else:
+                parts.append(text[pos : close_idx + 1])
+            pos = close_idx + 1
+            continue
+        # Unclosed quoted literal: fail closed to end of line.
+        parts.append(text[pos:val_start])
+        parts.append(f"{q}[REDACTED]")
+        pos = close_idx
+    return "".join(parts)
+
+
+def find_secret_assignment(line: str, min_len: int = 8) -> tuple[str, str] | None:
+    pos = 0
+    n = len(line)
+    while pos < n:
+        m = RE_SECRET_DETECT_PREFIX.search(line, pos)
+        if not m:
+            return None
+        val_start = m.end()
+        if val_start >= n:
+            return None
+        c = line[val_start]
+        if c not in ("\"", "'", "`"):
+            pos = val_start
+            continue
+        _, close_idx, closed = scan_quoted_literal(line, val_start)
+        if not closed:
+            pos = close_idx
+            continue
+        inner = line[val_start + 1 : close_idx]
+        if len(inner) >= min_len:
+            return m.group(1), inner
+        pos = close_idx + 1
+    return None
+
+
 def redact_secrets(text: str) -> str:
     if not text:
         return ""
@@ -287,18 +370,27 @@ def redact_secrets(text: str) -> str:
     out = RE_JWT.sub("[REDACTED]", out)
     out = RE_AUTH_HEADER.sub(r"\1 [REDACTED]", out)
     out = RE_URL_CREDS.sub(r"\1[REDACTED]\3", out)
-    out = RE_SECRET_ASSIGN_REDACT.sub(r"\1\2[REDACTED]\4", out)
+    out = redact_secret_assignments(out)
     return out
 
 
 def bound_snippet(text: str, max_chars: int = DEFAULT_MAX_SNIPPET_CHARS) -> str:
     clean = redact_secrets(text)
     clean = re.sub(r"[\x00-\x1f\x7f\s]+", " ", clean).strip()
+    if max_chars == 0:
+        return ""
     if len(clean) <= max_chars:
         return clean
     if max_chars <= 3:
         return clean[:max_chars]
     return clean[: max_chars - 3] + "..."
+
+
+def sanitize_sink_snippet(kind: str, raw_line: str, max_chars: int) -> str:
+    snip = bound_snippet(raw_line, max_chars)
+    if kind == "hardcoded_secret" and snip and "[REDACTED]" not in snip:
+        return "[REDACTED]"
+    return snip
 
 
 def normalize_method(raw: str) -> str:
@@ -320,8 +412,6 @@ def normalize_route_path(raw: str) -> str:
         p = "/" + p
     while "//" in p:
         p = p.replace("//", "/")
-    if len(p) > 1:
-        p = p.rstrip("/")
     return p or "/"
 
 
@@ -332,7 +422,9 @@ def normalize_rel_file(raw: str) -> str:
     if not f:
         return ""
     cleaned = posixpath.normpath(f)
-    return "" if cleaned in (".", "/") else cleaned
+    if cleaned in (".", "/"):
+        return ""
+    return redact_secrets(cleaned)
 
 
 def extract_path_params(route_path: str) -> list[str]:
@@ -440,6 +532,101 @@ def php_auth_ctx(lines: list[str], idx: int) -> str:
         if ";" in lines[j]:
             break
     return "\n".join(lines[idx : end + 1])
+
+
+def is_js_import_line(trimmed: str) -> bool:
+    return (
+        trimmed.startswith("import ")
+        or trimmed.startswith("import{")
+        or trimmed.startswith("import(")
+        or "require(" in trimmed
+    )
+
+
+def filter_non_import_js_lines(lines: list[str]) -> str:
+    kept: list[str] = []
+    for line in lines:
+        tr = line.strip()
+        if not tr or tr.startswith(("//", "/*", "*")) or is_js_import_line(tr):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def brace_delta_outside_strings(line: str) -> tuple[int, int]:
+    opens = 0
+    closes = 0
+    in_single = False
+    in_double = False
+    in_backtick = False
+    i = 0
+    n = len(line)
+    while i < n:
+        c = line[i]
+        if in_single:
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == '"':
+                in_double = False
+            i += 1
+            continue
+        if in_backtick:
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == "`":
+                in_backtick = False
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and line[i + 1] == "/":
+            break
+        if c == "'":
+            in_single = True
+        elif c == '"':
+            in_double = True
+        elif c == "`":
+            in_backtick = True
+        elif c == "{":
+            opens += 1
+        elif c == "}":
+            closes += 1
+        i += 1
+    return opens, closes
+
+
+def js_block_slice(lines: list[str], start_idx: int, end_limit: int) -> str:
+    limit = min(end_limit, len(lines))
+    depth = 0
+    seen_open = False
+    block: list[str] = []
+    for j in range(start_idx, limit):
+        line = lines[j]
+        block.append(line)
+        opens, closes = brace_delta_outside_strings(line)
+        if opens > 0:
+            seen_open = True
+        depth += opens - closes
+        if seen_open and depth <= 0:
+            break
+    return filter_non_import_js_lines(block)
+
+
+def java_annotation_targets_class(lines: list[str], idx: int) -> bool:
+    for j in range(idx + 1, min(len(lines), idx + 11)):
+        tr = lines[j].strip()
+        if not tr or tr.startswith(("//", "/*", "*", "@")):
+            continue
+        return bool(RE_JAVA_CLASS.search(lines[j]))
+    return False
 
 
 def nextjs_route_path(rel_path: str) -> tuple[str, bool, bool]:
@@ -554,7 +741,9 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                 continue
             m = RE_PY_DJANGO.search(line)
             if m:
-                rpath = normalize_route_path(m.group(1).lstrip("^").rstrip("$"))
+                raw_pat = m.group(1).lstrip("^").rstrip("$")
+                raw_pat = RE_DJANGO_NAMED_GROUP.sub(r"{\1}", raw_pat)
+                rpath = normalize_route_path(raw_pat)
                 routes.append(
                     {
                         "method": "ANY",
@@ -568,25 +757,26 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
     elif lang in ("javascript", "typescript"):
         rpath, is_app, ok = nextjs_route_path(rel_path)
         if ok:
-            full = "\n".join(lines)
-            auth = classify_auth(rpath, full)
             if is_app:
-                found = False
+                exports: list[tuple[int, str, str]] = []
                 for i, line in enumerate(lines):
                     m = RE_NEXT_EXPORT.search(line)
                     if m:
-                        found = True
-                        routes.append(
-                            {
-                                "method": normalize_method(m.group(1)),
-                                "path": rpath,
-                                "file": rel_path,
-                                "line": i + 1,
-                                "handler": m.group(1),
-                                "auth_hint": auth,
-                            }
-                        )
-                if not found:
+                        exports.append((i, normalize_method(m.group(1)), m.group(1)))
+                for idx, (start_i, meth, name) in enumerate(exports):
+                    end_limit = exports[idx + 1][0] if idx + 1 < len(exports) else len(lines)
+                    body = js_block_slice(lines, start_i, end_limit)
+                    routes.append(
+                        {
+                            "method": meth,
+                            "path": rpath,
+                            "file": rel_path,
+                            "line": start_i + 1,
+                            "handler": name,
+                            "auth_hint": classify_auth(rpath, body),
+                        }
+                    )
+                if not exports:
                     routes.append(
                         {
                             "method": "ANY",
@@ -594,10 +784,11 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                             "file": rel_path,
                             "line": 1,
                             "handler": "route",
-                            "auth_hint": auth,
+                            "auth_hint": classify_auth(rpath, filter_non_import_js_lines(lines)),
                         }
                     )
             else:
+                branches: list[tuple[int, str]] = []
                 seen_methods: set[str] = set()
                 for i, line in enumerate(lines):
                     m = RE_NEXT_REQ_METHOD.search(line)
@@ -605,17 +796,23 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                         meth = normalize_method(m.group(1))
                         if meth not in seen_methods:
                             seen_methods.add(meth)
-                            routes.append(
-                                {
-                                    "method": meth,
-                                    "path": rpath,
-                                    "file": rel_path,
-                                    "line": i + 1,
-                                    "handler": "handler",
-                                    "auth_hint": auth,
-                                }
-                            )
-                if not seen_methods:
+                            branches.append((i, meth))
+                if branches:
+                    shared_header = filter_non_import_js_lines(lines[: branches[0][0]])
+                    for idx, (start_i, meth) in enumerate(branches):
+                        end_limit = branches[idx + 1][0] if idx + 1 < len(branches) else len(lines)
+                        body = js_block_slice(lines, start_i, end_limit)
+                        routes.append(
+                            {
+                                "method": meth,
+                                "path": rpath,
+                                "file": rel_path,
+                                "line": start_i + 1,
+                                "handler": "handler",
+                                "auth_hint": classify_auth(rpath, shared_header + "\n" + body),
+                            }
+                        )
+                else:
                     routes.append(
                         {
                             "method": "ANY",
@@ -623,7 +820,7 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                             "file": rel_path,
                             "line": 1,
                             "handler": "handler",
-                            "auth_hint": auth,
+                            "auth_hint": classify_auth(rpath, filter_non_import_js_lines(lines)),
                         }
                     )
         for i, line in enumerate(lines):
@@ -643,8 +840,11 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
                     }
                 )
     elif lang == "java":
-        class_prefix = ""
-        seen_class = False
+        class_stack: list[tuple[int, str]] = []
+        pending_class_prefix = ""
+        awaiting_class_brace = False
+        awaiting_class_depth = 0
+        brace_depth = 0
         ann_to_method = {
             "GetMapping": "GET",
             "PostMapping": "POST",
@@ -656,45 +856,67 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
             tr = line.strip()
             if tr.startswith(("//", "*")):
                 continue
-            if not seen_class and RE_JAVA_CLASS.search(line):
-                seen_class = True
+            opens, closes = brace_delta_outside_strings(line)
+            depth_before = brace_depth
+
+            if RE_JAVA_CLASS.search(line):
+                if opens > 0:
+                    class_stack.append((depth_before, pending_class_prefix))
+                    pending_class_prefix = ""
+                    awaiting_class_brace = False
+                else:
+                    awaiting_class_brace = True
+                    awaiting_class_depth = depth_before
+                brace_depth = max(0, brace_depth + opens - closes)
+                while class_stack and brace_depth <= class_stack[-1][0]:
+                    class_stack.pop()
                 continue
+
+            if awaiting_class_brace and opens > 0:
+                class_stack.append((awaiting_class_depth, pending_class_prefix))
+                pending_class_prefix = ""
+                awaiting_class_brace = False
+
             m = RE_JAVA_MAPPING.search(line)
-            if not m:
-                continue
-            ann, args = m.group(1), m.group(2) or ""
-            pa = RE_JAVA_PATH_ATTR.search(args)
-            sub_path = pa.group(1) if pa else (RE_JAVA_QUOTED.search(args).group(1) if RE_JAVA_QUOTED.search(args) else "")
-            if not seen_class and ann == "RequestMapping":
-                class_prefix = sub_path
-                continue
-            method = ann_to_method.get(ann, "ANY")
-            if ann == "RequestMapping":
-                rm = RE_JAVA_REQ_METHOD.search(args)
-                if rm:
-                    method = rm.group(1)
-            combined = class_prefix
-            if sub_path:
-                if combined and not combined.endswith("/") and not sub_path.startswith("/"):
-                    combined += "/"
-                combined += sub_path
-            rpath = normalize_route_path(combined)
-            handler = ""
-            for j in range(i + 1, min(len(lines), i + 7)):
-                mm = RE_JAVA_METHOD.search(lines[j])
-                if mm:
-                    handler = mm.group(1)
-                    break
-            routes.append(
-                {
-                    "method": method,
-                    "path": rpath,
-                    "file": rel_path,
-                    "line": i + 1,
-                    "handler": handler,
-                    "auth_hint": classify_auth(rpath, java_auth_ctx(lines, i)),
-                }
-            )
+            if m:
+                ann, args = m.group(1), m.group(2) or ""
+                pa = RE_JAVA_PATH_ATTR.search(args)
+                qm = RE_JAVA_QUOTED.search(args)
+                sub_path = pa.group(1) if pa else (qm.group(1) if qm else "")
+                if ann == "RequestMapping" and java_annotation_targets_class(lines, i):
+                    pending_class_prefix = sub_path
+                else:
+                    method = ann_to_method.get(ann, "ANY")
+                    if ann == "RequestMapping":
+                        rm = RE_JAVA_REQ_METHOD.search(args)
+                        if rm:
+                            method = rm.group(1)
+                    combined = class_stack[-1][1] if class_stack else ""
+                    if sub_path:
+                        if combined and not combined.endswith("/") and not sub_path.startswith("/"):
+                            combined += "/"
+                        combined += sub_path
+                    rpath = normalize_route_path(combined)
+                    handler = ""
+                    for j in range(i + 1, min(len(lines), i + 7)):
+                        mm = RE_JAVA_METHOD.search(lines[j])
+                        if mm:
+                            handler = mm.group(1)
+                            break
+                    routes.append(
+                        {
+                            "method": method,
+                            "path": rpath,
+                            "file": rel_path,
+                            "line": i + 1,
+                            "handler": handler,
+                            "auth_hint": classify_auth(rpath, java_auth_ctx(lines, i)),
+                        }
+                    )
+
+            brace_depth = max(0, brace_depth + opens - closes)
+            while class_stack and brace_depth <= class_stack[-1][0]:
+                class_stack.pop()
     elif lang == "php":
         for i, line in enumerate(lines):
             tr = line.strip()
@@ -729,16 +951,17 @@ def detect_secret(line: str) -> str:
         return "slack_token"
     if RE_GOOGLE_KEY.search(line):
         return "google_api_key"
-    m = RE_SECRET_ASSIGN_DETECT.search(line)
-    if m:
+    found = find_secret_assignment(line, 8)
+    if found:
         if any(
             tok in line
             for tok in ("os.Getenv", "os.environ", "process.env", "System.getenv", "getenv(")
         ):
             return ""
-        val = m.group(2).strip()
+        key, val = found
+        val = val.strip()
         if val and not RE_PLACEHOLDER.match(val):
-            return m.group(1).lower()
+            return key.lower()
     return ""
 
 
@@ -764,7 +987,7 @@ def extract_sinks(
                 "file": rel_path,
                 "line": line_num,
                 "symbol": symbol,
-                "snippet": bound_snippet(raw_line, max_snippet),
+                "snippet": sanitize_sink_snippet(kind, raw_line, max_snippet),
             }
         )
 
@@ -868,6 +1091,180 @@ def is_within_root(real_root: str, target: str) -> bool:
     return not (rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel))
 
 
+def has_skipped_dir_component(real_root: str, resolved_path: str, is_dir: bool) -> bool:
+    try:
+        rel = os.path.relpath(resolved_path, real_root)
+    except ValueError:
+        return True
+    if rel == ".":
+        return False
+    rel_slash = rel.replace("\\", "/")
+    if not is_dir:
+        rel_slash = posixpath.dirname(rel_slash)
+        if not rel_slash or rel_slash in (".", "/"):
+            return False
+    return any(part in SKIPPED_DIRS for part in rel_slash.split("/"))
+
+
+class _RevKey:
+    """Wrapper reversing comparison order so heapq acts as a max-heap."""
+
+    __slots__ = ("val",)
+
+    def __init__(self, val: tuple[Any, ...]) -> None:
+        self.val = val
+
+    def __lt__(self, other: _RevKey) -> bool:
+        return self.val > other.val
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _RevKey):
+            return NotImplemented
+        return self.val == other.val
+
+
+class _BoundedRouteCollector:
+    def __init__(self, max_items: int) -> None:
+        self.max_items = max_items
+        self.by_key: dict[tuple[str, str, str, int], dict[str, Any]] = {}
+        self.heap: list[tuple[_RevKey, tuple[str, str, str, int]]] = []
+        self.truncated = False
+
+    def _merge(self, dst: dict[str, Any], src: dict[str, Any]) -> None:
+        handler = src.get("handler", "")
+        if handler and (not dst["handler"] or handler < dst["handler"]):
+            dst["handler"] = handler
+        auth = src.get("auth_hint", "unknown")
+        if auth != "unknown":
+            if dst["auth_hint"] == "unknown" or auth < dst["auth_hint"]:
+                dst["auth_hint"] = auth
+        for p in src.get("params") or ():
+            if p:
+                dst["params"].add(p)
+        for rh in src.get("risk_hints") or ():
+            if rh:
+                dst["risk_hints"].add(rh)
+
+    def add(self, route: dict[str, Any]) -> None:
+        if self.max_items == 0:
+            self.truncated = True
+            return
+        dedupe_key = (route["method"], route["path"], route["file"], route["line"])
+        if dedupe_key in self.by_key:
+            self._merge(self.by_key[dedupe_key], route)
+            return
+
+        sort_key = (route["path"], route["method"], route["file"], route["line"])
+        if len(self.heap) >= self.max_items:
+            self.truncated = True
+            worst_rev, _ = self.heap[0]
+            if sort_key >= worst_rev.val:
+                return
+            _, evicted_key = heapq.heappop(self.heap)
+            self.by_key.pop(evicted_key, None)
+
+        entry = {
+            "method": route["method"],
+            "path": route["path"],
+            "file": route["file"],
+            "line": route["line"],
+            "handler": route.get("handler", ""),
+            "auth_hint": route.get("auth_hint", "unknown"),
+            "params": set(route.get("params") or ()),
+            "risk_hints": set(route.get("risk_hints") or ()),
+        }
+        self.by_key[dedupe_key] = entry
+        heapq.heappush(self.heap, (_RevKey(sort_key), dedupe_key))
+
+    def finalize(self) -> tuple[list[dict[str, Any]], bool]:
+        items: list[dict[str, Any]] = []
+        for entry in self.by_key.values():
+            rec: dict[str, Any] = {
+                "method": entry["method"],
+                "path": entry["path"],
+                "file": entry["file"],
+                "line": entry["line"],
+                "auth_hint": entry["auth_hint"],
+            }
+            if entry["handler"]:
+                rec["handler"] = entry["handler"]
+            if entry["params"]:
+                rec["params"] = sorted(entry["params"])
+            if entry["risk_hints"]:
+                rec["risk_hints"] = sorted(entry["risk_hints"])
+            items.append(rec)
+        items.sort(
+            key=lambda r: (r["path"], r["method"], r["file"], r["line"], r.get("handler", ""))
+        )
+        return items, self.truncated
+
+
+class _BoundedSinkCollector:
+    def __init__(self, max_items: int) -> None:
+        self.max_items = max_items
+        self.by_key: dict[tuple[str, str, int, str], dict[str, Any]] = {}
+        self.heap: list[tuple[_RevKey, tuple[str, str, int, str]]] = []
+        self.truncated = False
+
+    def add(self, sink: dict[str, Any]) -> None:
+        if self.max_items == 0:
+            self.truncated = True
+            return
+        dedupe_key = (sink["kind"], sink["file"], sink["line"], sink.get("symbol", ""))
+        snip = sink.get("snippet", "")
+        if dedupe_key in self.by_key:
+            cur = self.by_key[dedupe_key]
+            if snip and (not cur["snippet"] or snip < cur["snippet"]):
+                cur["snippet"] = snip
+            return
+
+        sort_key = dedupe_key
+        if len(self.heap) >= self.max_items:
+            self.truncated = True
+            worst_rev, _ = self.heap[0]
+            if sort_key >= worst_rev.val:
+                return
+            _, evicted_key = heapq.heappop(self.heap)
+            self.by_key.pop(evicted_key, None)
+
+        entry = {
+            "kind": sink["kind"],
+            "file": sink["file"],
+            "line": sink["line"],
+            "symbol": sink.get("symbol", ""),
+            "snippet": snip,
+        }
+        self.by_key[dedupe_key] = entry
+        heapq.heappush(self.heap, (_RevKey(sort_key), dedupe_key))
+
+    def finalize(self) -> tuple[list[dict[str, Any]], bool]:
+        items = list(self.by_key.values())
+        items.sort(
+            key=lambda sk: (
+                sk["kind"],
+                sk["file"],
+                sk["line"],
+                sk.get("symbol", ""),
+                sk.get("snippet", ""),
+            )
+        )
+        return items, self.truncated
+
+
+def encode_surface_json(doc: dict[str, Any], max_bytes: int = MAX_SURFACE_JSON_BYTES) -> str:
+    encoded = json.dumps(doc, indent=2, sort_keys=False) + "\n"
+    if len(encoded.encode("utf-8")) <= max_bytes:
+        return encoded
+    compact = json.dumps(doc, separators=(",", ":"), sort_keys=False) + "\n"
+    size = len(compact.encode("utf-8"))
+    if size <= max_bytes:
+        return compact
+    raise ValueError(
+        f"serialized source surface is {size} bytes, exceeding the {max_bytes} byte portable parser cap; "
+        "rerun with lower --max-routes or --max-sinks"
+    )
+
+
 def extract_dir(
     root: str,
     repo_name: str = "",
@@ -877,14 +1274,31 @@ def extract_dir(
     max_sinks: int = DEFAULT_MAX_SINKS,
     max_snippet: int = DEFAULT_MAX_SNIPPET_CHARS,
 ) -> dict[str, Any]:
+    if max_files < 0:
+        raise ValueError("max_files must be >= 0")
+    if max_file_bytes < 0:
+        raise ValueError("max_file_bytes must be >= 0")
+    if max_routes < 0:
+        raise ValueError("max_routes must be >= 0")
+    if max_sinks < 0:
+        raise ValueError("max_sinks must be >= 0")
+    if max_snippet < 0:
+        raise ValueError("max_snippet must be >= 0")
+
     real_root = os.path.realpath(root)
     if not os.path.isdir(real_root):
         raise ValueError(f"root path is not a directory: {root}")
 
-    repo = repo_name.strip() or os.path.basename(real_root)
+    try:
+        with os.scandir(real_root) as it:
+            root_entries = sorted(it, key=lambda e: e.name)
+    except OSError as exc:
+        raise OSError(f"cannot list root directory {root}: {exc}") from exc
+
+    repo = redact_secrets(repo_name.strip() or os.path.basename(real_root))
     languages: set[str] = set()
-    routes: list[dict[str, Any]] = []
-    sinks: list[dict[str, Any]] = []
+    route_collector = _BoundedRouteCollector(max_routes)
+    sink_collector = _BoundedSinkCollector(max_sinks)
     stats: dict[str, Any] = {
         "files_scanned": 0,
         "files_skipped": 0,
@@ -893,108 +1307,94 @@ def extract_dir(
     files_truncated = False
     visited_dirs: set[str] = {real_root}
 
-    def walk(cur_dir: str) -> None:
-        nonlocal symlinks_rejected, files_truncated
+    # Explicit stack avoids hitting Python's recursion limit on deep valid trees.
+    stack: list[tuple[list[os.DirEntry[str]], int]] = [(root_entries, 0)]
+    while stack and not files_truncated:
+        entries, idx = stack[-1]
+        if idx >= len(entries):
+            stack.pop()
+            continue
+        stack[-1] = (entries, idx + 1)
+        ent = entries[idx]
+        full_path = ent.path
         try:
-            entries = sorted(os.scandir(cur_dir), key=lambda e: e.name)
+            is_link = ent.is_symlink()
         except OSError:
             stats["files_skipped"] += 1
-            return
-        for ent in entries:
-            if files_truncated:
-                return
-            full_path = ent.path
+            continue
+        target_path = full_path
+        if is_link:
+            resolved = os.path.realpath(full_path)
+            if not os.path.exists(resolved) or not is_within_root(real_root, resolved):
+                symlinks_rejected += 1
+                stats["files_skipped"] += 1
+                continue
+            target_path = resolved
+        if os.path.isdir(target_path):
+            if (
+                ent.name in SKIPPED_DIRS
+                or has_skipped_dir_component(real_root, target_path, is_dir=True)
+                or target_path in visited_dirs
+            ):
+                continue
+            visited_dirs.add(target_path)
             try:
-                is_link = ent.is_symlink()
+                with os.scandir(full_path) as it:
+                    child_entries = sorted(it, key=lambda e: e.name)
             except OSError:
                 stats["files_skipped"] += 1
                 continue
-            target_path = full_path
-            if is_link:
-                resolved = os.path.realpath(full_path)
-                if not os.path.exists(resolved) or not is_within_root(real_root, resolved):
-                    symlinks_rejected += 1
-                    stats["files_skipped"] += 1
-                    continue
-                target_path = resolved
-            if os.path.isdir(target_path):
-                if ent.name in SKIPPED_DIRS or target_path in visited_dirs:
-                    continue
-                visited_dirs.add(target_path)
-                walk(full_path)
-                continue
-            if not os.path.isfile(target_path):
+            stack.append((child_entries, 0))
+            continue
+        if has_skipped_dir_component(real_root, target_path, is_dir=False):
+            continue
+        if not os.path.isfile(target_path):
+            stats["files_skipped"] += 1
+            continue
+        ext = os.path.splitext(ent.name)[1].lower()
+        lang = EXT_TO_LANG.get(ext)
+        if not lang:
+            continue
+        if stats["files_scanned"] >= max_files:
+            files_truncated = True
+            break
+        try:
+            size = os.path.getsize(target_path)
+            if size > max_file_bytes:
                 stats["files_skipped"] += 1
                 continue
-            ext = os.path.splitext(ent.name)[1].lower()
-            lang = EXT_TO_LANG.get(ext)
-            if not lang:
-                continue
-            if stats["files_scanned"] >= max_files:
-                files_truncated = True
-                return
-            try:
-                size = os.path.getsize(target_path)
-                if size > max_file_bytes:
-                    stats["files_skipped"] += 1
-                    continue
-                with open(target_path, "rb") as fh:
-                    raw = fh.read(max_file_bytes + 1)
-            except OSError:
-                stats["files_skipped"] += 1
-                continue
-            if len(raw) > max_file_bytes or b"\x00" in raw[:512]:
-                stats["files_skipped"] += 1
-                continue
+            with open(target_path, "rb") as fh:
+                raw = fh.read(max_file_bytes + 1)
+        except OSError:
+            stats["files_skipped"] += 1
+            continue
+        if len(raw) > max_file_bytes or b"\x00" in raw[:512]:
+            stats["files_skipped"] += 1
+            continue
 
-            stats["files_scanned"] += 1
-            languages.add(lang)
-            rel_path = normalize_rel_file(os.path.relpath(full_path, real_root))
-            text = raw.decode("utf-8", errors="replace")
-            lines = text.splitlines()
-            file_routes = extract_routes(lang, rel_path, lines)
-            file_sinks = extract_sinks(lang, rel_path, lines, max_snippet)
-            file_sink_kinds = [sk["kind"] for sk in file_sinks]
-            for r in file_routes:
-                params = extract_path_params(r["path"])
-                if params:
-                    r["params"] = params
-                hints = derive_risk_hints(r, file_sink_kinds)
-                if hints:
-                    r["risk_hints"] = hints
-                if not r.get("handler"):
-                    r.pop("handler", None)
-            routes.extend(file_routes)
-            sinks.extend(file_sinks)
+        stats["files_scanned"] += 1
+        languages.add(lang)
+        rel_path = normalize_rel_file(os.path.relpath(full_path, real_root))
+        text = raw.decode("utf-8", errors="replace")
+        lines = text.splitlines()
+        file_routes = extract_routes(lang, rel_path, lines)
+        file_sinks = extract_sinks(lang, rel_path, lines, max_snippet)
+        file_sink_kinds = [sk["kind"] for sk in file_sinks]
+        for r in file_routes:
+            params = extract_path_params(r["path"])
+            if params:
+                r["params"] = params
+            hints = derive_risk_hints(r, file_sink_kinds)
+            if hints:
+                r["risk_hints"] = hints
+            if not r.get("handler"):
+                r.pop("handler", None)
+            route_collector.add(r)
+        for sk in file_sinks:
+            sink_collector.add(sk)
 
-    walk(real_root)
-
-    # Deduplicate and sort deterministically.
-    seen_routes: dict[tuple[str, str, str, int], dict[str, Any]] = {}
-    for r in routes:
-        key = (r["method"], r["path"], r["file"], r["line"])
-        if key not in seen_routes:
-            seen_routes[key] = r
-    sorted_routes = sorted(
-        seen_routes.values(),
-        key=lambda r: (r["path"], r["method"], r["file"], r["line"], r.get("handler", "")),
-    )
-    routes_truncated = len(sorted_routes) > max_routes
-    if routes_truncated:
-        sorted_routes = sorted_routes[:max_routes]
-
-    seen_sinks: dict[tuple[str, str, int, str], dict[str, Any]] = {}
-    for sk in sinks:
-        key = (sk["kind"], sk["file"], sk["line"], sk.get("symbol", ""))
-        if key not in seen_sinks:
-            seen_sinks[key] = sk
-    sorted_sinks = sorted(
-        seen_sinks.values(),
-        key=lambda sk: (sk["kind"], sk["file"], sk["line"], sk.get("symbol", ""), sk.get("snippet", "")),
-    )
-    sinks_truncated = len(sorted_sinks) > max_sinks
-    if sinks_truncated:
-        sorted_sinks = sorted_sinks[:max_sinks]
+    sorted_routes, routes_truncated = route_collector.finalize()
+    sorted_sinks, sinks_truncated = sink_collector.finalize()
 
     if symlinks_rejected:
         stats["symlinks_rejected"] = symlinks_rejected
@@ -1039,11 +1439,11 @@ def main(argv: list[str] | None = None) -> int:
             max_routes=args.max_routes,
             max_sinks=args.max_sinks,
         )
+        encoded = encode_surface_json(doc)
     except Exception as exc:
         print(f"extract_source_surface: {exc}", file=sys.stderr)
         return 1
 
-    encoded = json.dumps(doc, indent=2, sort_keys=False) + "\n"
     if args.output:
         Path(args.output).write_text(encoded, encoding="utf-8")
     else:

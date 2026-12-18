@@ -76,71 +76,69 @@ func normalizeSourceFrontierCells(cells []SourceFrontierCell) ([]SourceFrontierC
 // and their ledger observations only when targetHost is covered by a declared
 // (non-auto) domain or IP scope root of the task. Existing frontier cells and
 // recorded ledger verdicts are never overwritten. Returns frontier cells added,
-// ledger observations added, and whether the per-task frontier cap was reached.
-func (s *AssetStore) IngestSourceSurfaceCells(taskID int64, targetHost string, cells []SourceFrontierCell, evidence string, candidatesOmitted bool) (added, ledgerAdded int, capped bool, err error) {
+// ledger observations added, whether the frontier count reached the per-task
+// cap (frontierFull), and whether any eligible candidate was omitted (omitted).
+func (s *AssetStore) IngestSourceSurfaceCells(taskID int64, targetHost string, cells []SourceFrontierCell, evidence string, candidatesOmitted bool) (added, ledgerAdded int, frontierFull, omitted bool, err error) {
 	if s == nil || s.db == nil || taskID <= 0 || len(cells) == 0 {
-		return 0, 0, false, nil
+		return 0, 0, false, false, nil
 	}
 	evidence = NormalizeCoverageField(evidence)
 	if utf8.RuneCountInString(evidence) > MaxCoverageEvidence {
-		return 0, 0, false, fmt.Errorf("%w: evidence too long (max %d)", ErrFrontierInvalidInput, MaxCoverageEvidence)
+		return 0, 0, false, false, fmt.Errorf("%w: evidence too long (max %d)", ErrFrontierInvalidInput, MaxCoverageEvidence)
 	}
 	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(targetHost)), ".")
 	if host == "" {
-		return 0, 0, false, ErrSourceHostNotInDeclaredScope
+		return 0, 0, false, false, ErrSourceHostNotInDeclaredScope
 	}
 	declared, err := s.HostInDeclaredScope(taskID, host)
 	if err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, false, err
 	}
 	if !declared {
-		return 0, 0, false, ErrSourceHostNotInDeclaredScope
+		return 0, 0, false, false, ErrSourceHostNotInDeclaredScope
 	}
 
 	clean, normCapped, err := normalizeSourceFrontierCells(cells)
 	if err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, false, err
 	}
-	capped = normCapped
-	omitted := candidatesOmitted || normCapped
+	omitted = candidatesOmitted || normCapped
 
 	mode, _, _, err := s.TaskCoverageConfig(taskID)
 	if err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, false, err
 	}
 	if mode != TaskModeCoverage {
-		return 0, 0, false, nil
+		return 0, 0, false, false, nil
 	}
 
 	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, false, err
 	}
 	defer tx.Rollback() //nolint:errcheck
 	if _, err := tx.Exec(`SELECT 1 FROM tasks WHERE id=$1 FOR UPDATE`, taskID); err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, false, err
 	}
 	var current int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM coverage_frontier WHERE task_id=$1`, taskID).Scan(&current); err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, false, err
 	}
 	var ledgerCurrent int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM coverage_ledger WHERE task_id=$1`, taskID).Scan(&ledgerCurrent); err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, false, err
 	}
-	capped = capped || current >= MaxFrontierCellsPerTask
 	for _, c := range clean {
 		if current+added >= MaxFrontierCellsPerTask {
 			var exists bool
 			if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM coverage_frontier
 WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor=$4 AND vector=$5)`,
 				taskID, c.Surface, c.RiskArea, c.Actor, c.Vector).Scan(&exists); err != nil {
-				return 0, 0, false, err
+				return 0, 0, false, false, err
 			}
 			if exists {
 				continue
 			}
-			capped = true
 			omitted = true
 			break
 		}
@@ -149,7 +147,7 @@ VALUES ($1, $2, $3, $4, $5, FALSE, 'untested', NULLIF($6, 0))
 ON CONFLICT (task_id, surface, risk_area, actor, vector) DO NOTHING`,
 			taskID, c.Surface, c.RiskArea, c.Actor, c.Vector, c.AssetID)
 		if err != nil {
-			return 0, 0, false, err
+			return 0, 0, false, false, err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			added++
@@ -158,7 +156,7 @@ ON CONFLICT (task_id, surface, risk_area, actor, vector) DO NOTHING`,
 		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM coverage_ledger
 WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND vector=$4)`,
 			taskID, c.Surface, c.RiskArea, c.Vector).Scan(&exists); err != nil {
-			return 0, 0, false, err
+			return 0, 0, false, false, err
 		}
 		if exists || ledgerCurrent >= MaxCoverageRowsPerTask {
 			continue
@@ -167,24 +165,25 @@ WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND vector=$4)`,
 		if _, err := tx.Exec(`INSERT INTO coverage_ledger_history(task_id, surface, risk_area, actor, vector, outcome, evidence, reason, worker, intent_id)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'',NULL)`,
 			taskID, c.Surface, c.RiskArea, c.Actor, c.Vector, OutcomeNeedsFollowUp, evidence, reason); err != nil {
-			return 0, 0, false, err
+			return 0, 0, false, false, err
 		}
 		if _, err := tx.Exec(`INSERT INTO coverage_ledger(task_id, surface, risk_area, actor, vector, outcome, evidence, reason, worker, intent_id)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'',NULL)
 ON CONFLICT (task_id, surface, risk_area, vector) DO NOTHING`,
 			taskID, c.Surface, c.RiskArea, c.Actor, c.Vector, OutcomeNeedsFollowUp, evidence, reason); err != nil {
-			return 0, 0, false, err
+			return 0, 0, false, false, err
 		}
 		ledgerCurrent++
 		ledgerAdded++
 	}
+	frontierFull = current+added >= MaxFrontierCellsPerTask || omitted
 	if omitted {
 		if _, err := tx.Exec(`UPDATE tasks SET coverage_candidates_omitted=TRUE WHERE id=$1`, taskID); err != nil {
-			return 0, 0, false, err
+			return 0, 0, false, false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, false, err
 	}
-	return added, ledgerAdded, capped || omitted, nil
+	return added, ledgerAdded, frontierFull, omitted, nil
 }

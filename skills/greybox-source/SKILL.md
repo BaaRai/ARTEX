@@ -19,15 +19,19 @@ document before reading files manually, then pass it to
    caps files/routes/sinks, and redacts matched secret literals to `[REDACTED]`:
 
 ```sh
-python3 scripts/extract_source_surface.py ./src -o source_surface.json
+python3 "${SKILL_DIR}/scripts/extract_source_surface.py" ./src -o source_surface.json
 jq '{repo_name, languages, stats, routes_count: (.routes | length), sinks_count: (.sinks | length)}' source_surface.json
 ```
 
 2. Call `ingest_source_surface` with the running target's `target_host`
-   (hostname or `http(s)` base URL already in declared task scope) and pass the
-   extracted document via `surface_json` (preferred when running in a worker
-   container where the panel host cannot read sandbox files directly) or
-   workspace-relative `path` / `source_dir` when accessible:
+   (hostname or `http(s)` base URL already in declared task scope) and exactly
+   one input:
+   - `surface_json` (preferred when running in a worker container where the
+     panel host cannot read sandbox files directly) or workspace-relative
+     `path` to consume the extracted `artex.source_surface.v1` JSON document.
+   - Or, as an alternative to running the Python script and producing the JSON
+     file, pass a workspace-relative `source_dir` when the source directory is
+     directly accessible to the tool host (runs the Go extractor directly).
 
    - `target_host` is checked fail-closed against the task's declared scope.
      `ingest_source_surface` never adds `task_scope` rows or expands scope.
@@ -38,9 +42,13 @@ jq '{repo_name, languages, stats, routes_count: (.routes | length), sinks_count:
      `business_logic`, `misconfig`, `secrets_leakage`) with `source:<kind>`
      vectors for static sinks and route-level cells for endpoints, while
      preserving all existing completed verdicts.
-   - Re-ingesting the exact same `(target_host, surface_hash, actor)`
-     short-circuits cleanly with `already_ingested: true`. Do not re-run unless
-     the source tree changed or a previous capped ingest added zero cells.
+   - Re-ingesting the same `(target_host, base_url, surface_hash, actor)`
+     short-circuits with `already_ingested: true` once its fact is recorded and
+     no pending frontier seeding remains. In coverage mode, if frontier
+     candidates remain unseeded (for example after an earlier non-coverage run
+     or a capped run that omitted candidates without recording `frontier_hash`),
+     calling the tool again will attempt to seed the remaining cells rather than
+     short-circuiting.
 
 3. Use the recorded `source_surface` fact and seeded frontier cells to focus
    code review and live verification:

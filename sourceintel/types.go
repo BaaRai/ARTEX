@@ -4,11 +4,13 @@
 package sourceintel
 
 import (
+	"container/heap"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"path"
 	"regexp"
 	"sort"
@@ -124,17 +126,128 @@ type ExtractStats struct {
 }
 
 var (
-	rePrivateKeyBlock = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`)
-	reAWSAccessKey    = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
-	reGitHubToken     = regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b`)
-	reStripeKey       = regexp.MustCompile(`\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}\b`)
-	reSlackToken      = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
-	reGoogleAPIKey    = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
-	reJWTToken        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
-	reAuthHeaderVal   = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
-	reURLCreds        = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)`)
-	reSecretAssignVal = regexp.MustCompile(`(?i)(\b[a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?|token)[a-z0-9_.-]*\b["']?\s*(?::=|=|:)\s*)(["'` + "`" + `])([^"'` + "`" + `\r\n]{4,})(["'` + "`" + `])`)
+	rePrivateKeyBlock      = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`)
+	reAWSAccessKey         = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
+	reGitHubToken          = regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b`)
+	reStripeKey            = regexp.MustCompile(`\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}\b`)
+	reSlackToken           = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
+	reGoogleAPIKey         = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
+	reJWTToken             = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	reAuthHeaderVal        = regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
+	reURLCreds             = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)`)
+	reSecretAssignPrefix   = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?|token)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
+	reSecretDetectKeyMatch = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|pwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*`)
 )
+
+// scanQuotedLiteral scans a single-line quoted literal starting at start (which
+// must point to `"`, `'`, or "`"). It matches the corresponding unescaped
+// closing quote delimiter so embedded different quotes (such as an apostrophe
+// inside a double-quoted password) or escaped quotes do not terminate early.
+// If closed is false, closeIdx is the end of the line (or len(s)).
+func scanQuotedLiteral(s string, start int) (quote byte, closeIdx int, closed bool) {
+	quote = s[start]
+	for i := start + 1; i < len(s); i++ {
+		c := s[i]
+		if c == '\r' || c == '\n' {
+			return quote, i, false
+		}
+		if c == '\\' && i+1 < len(s) && s[i+1] != '\r' && s[i+1] != '\n' {
+			i++
+			continue
+		}
+		if c == quote {
+			return quote, i, true
+		}
+	}
+	return quote, len(s), false
+}
+
+// redactSecretAssignments redacts quoted secret literal values following
+// secret-like assignment keys, matching the corresponding unescaped closing
+// delimiter. If a quoted literal is unclosed on the line (for example after
+// prior truncation or across lines), the remainder of the line is redacted so
+// raw credential suffixes never leak.
+func redactSecretAssignments(s string) string {
+	var b strings.Builder
+	pos := 0
+	for pos < len(s) {
+		loc := reSecretAssignPrefix.FindStringIndex(s[pos:])
+		if loc == nil {
+			if b.Len() == 0 {
+				return s
+			}
+			b.WriteString(s[pos:])
+			break
+		}
+		valStart := pos + loc[1]
+		if valStart >= len(s) {
+			if b.Len() == 0 {
+				return s
+			}
+			b.WriteString(s[pos:])
+			break
+		}
+		c := s[valStart]
+		if c != '"' && c != '\'' && c != '`' {
+			b.WriteString(s[pos:valStart])
+			pos = valStart
+			continue
+		}
+		q, closeIdx, closed := scanQuotedLiteral(s, valStart)
+		innerLen := closeIdx - (valStart + 1)
+		if closed {
+			if innerLen >= 4 {
+				b.WriteString(s[pos:valStart])
+				b.WriteByte(q)
+				b.WriteString("[REDACTED]")
+				b.WriteByte(q)
+			} else {
+				b.WriteString(s[pos : closeIdx+1])
+			}
+			pos = closeIdx + 1
+			continue
+		}
+		// Unclosed quoted secret literal: fail closed to end of line.
+		b.WriteString(s[pos:valStart])
+		b.WriteByte(q)
+		b.WriteString("[REDACTED]")
+		pos = closeIdx
+	}
+	return b.String()
+}
+
+// findSecretAssignment locates a secret-like assignment with a matching
+// single-line quoted literal value of at least minLen bytes.
+func findSecretAssignment(line string, minLen int) (key, val string, ok bool) {
+	pos := 0
+	for pos < len(line) {
+		loc := reSecretDetectKeyMatch.FindStringSubmatchIndex(line[pos:])
+		if loc == nil {
+			return "", "", false
+		}
+		keyStart, keyEnd := pos+loc[2], pos+loc[3]
+		valStart := pos + loc[1]
+		if valStart >= len(line) {
+			return "", "", false
+		}
+		c := line[valStart]
+		if c != '"' && c != '\'' && c != '`' {
+			pos = valStart
+			continue
+		}
+		_, closeIdx, closed := scanQuotedLiteral(line, valStart)
+		if !closed {
+			pos = closeIdx
+			continue
+		}
+		inner := line[valStart+1 : closeIdx]
+		if len(inner) >= minLen {
+			return line[keyStart:keyEnd], inner, true
+		}
+		pos = closeIdx + 1
+	}
+	return "", "", false
+}
 
 // RedactSecrets replaces matched credentials, tokens, private key headers, and
 // secret literal assignments with [REDACTED] so raw secrets never enter facts
@@ -152,16 +265,11 @@ func RedactSecrets(s string) string {
 	out = reJWTToken.ReplaceAllString(out, "[REDACTED]")
 	out = reAuthHeaderVal.ReplaceAllString(out, "$1 [REDACTED]")
 	out = reURLCreds.ReplaceAllString(out, "${1}[REDACTED]${3}")
-	out = reSecretAssignVal.ReplaceAllString(out, "${1}${2}[REDACTED]${4}")
+	out = redactSecretAssignments(out)
 	return out
 }
 
-// BoundSnippet redacts secrets, strips control characters, collapses
-// whitespace, and bounds the snippet to maxRunes runes.
-func BoundSnippet(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		maxRunes = DefaultMaxSnippetRunes
-	}
+func normalizeSnippet(s string, maxRunes int) string {
 	clean := RedactSecrets(s)
 	var b strings.Builder
 	b.Grow(len(clean))
@@ -178,7 +286,7 @@ func BoundSnippet(s string, maxRunes int) string {
 		prevSpace = false
 	}
 	res := strings.TrimSpace(b.String())
-	if utf8.RuneCountInString(res) <= maxRunes {
+	if maxRunes <= 0 || utf8.RuneCountInString(res) <= maxRunes {
 		return res
 	}
 	runes := []rune(res)
@@ -186,6 +294,29 @@ func BoundSnippet(s string, maxRunes int) string {
 		return string(runes[:maxRunes])
 	}
 	return string(runes[:maxRunes-3]) + "..."
+}
+
+// BoundSnippet redacts secrets, strips control characters, collapses
+// whitespace, and bounds the snippet to maxRunes runes.
+func BoundSnippet(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		maxRunes = DefaultMaxSnippetRunes
+	}
+	return normalizeSnippet(s, maxRunes)
+}
+
+func sanitizeSinkSnippet(kind, raw string, maxRunes int) string {
+	var snip string
+	if maxRunes > 0 {
+		snip = BoundSnippet(raw, maxRunes)
+	} else {
+		snip = normalizeSnippet(raw, 0)
+	}
+	if kind == SinkHardcodedSecret && snip != "" && !strings.Contains(snip, "[REDACTED]") {
+		// Fail closed if the secret literal boundary could not be matched.
+		return "[REDACTED]"
+	}
+	return snip
 }
 
 // ValidSinkKind reports whether kind is a recognized canonical sink kind.
@@ -261,12 +392,10 @@ func normalizeRoutePath(raw string) string {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
-	// Collapse duplicate slashes while preserving route parameter syntax.
+	// Collapse duplicate slashes while preserving significant trailing slashes
+	// (for example Go ServeMux subtree registrations like "/assets/").
 	for strings.Contains(p, "//") {
 		p = strings.ReplaceAll(p, "//", "/")
-	}
-	if len(p) > 1 {
-		p = strings.TrimRight(p, "/")
 	}
 	if p == "" {
 		return "/"
@@ -284,7 +413,7 @@ func normalizeRelFile(raw string) string {
 	if cleaned == "." || cleaned == "/" {
 		return ""
 	}
-	return cleaned
+	return RedactSecrets(cleaned)
 }
 
 func dedupeSortedStrings(in []string, lower bool) []string {
@@ -314,6 +443,361 @@ func dedupeSortedStrings(in []string, lower bool) []string {
 	return out
 }
 
+func sortedSetKeys(set map[string]struct{}) []string {
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+type routeKey struct {
+	method, path, file string
+	line               int
+}
+
+type routeAcc struct {
+	key       routeKey
+	handler   string
+	authHint  string
+	params    map[string]struct{}
+	riskHints map[string]struct{}
+}
+
+func routeKeyLess(a, b routeKey) bool {
+	if a.path != b.path {
+		return a.path < b.path
+	}
+	if a.method != b.method {
+		return a.method < b.method
+	}
+	if a.file != b.file {
+		return a.file < b.file
+	}
+	return a.line < b.line
+}
+
+// routeMaxHeap orders routes with the lexicographically largest key at index 0
+// so eviction removes the worst candidate in O(log K) time.
+type routeMaxHeap []*routeAcc
+
+func (h routeMaxHeap) Len() int           { return len(h) }
+func (h routeMaxHeap) Less(i, j int) bool { return routeKeyLess(h[j].key, h[i].key) }
+func (h routeMaxHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *routeMaxHeap) Push(x any)        { *h = append(*h, x.(*routeAcc)) }
+func (h *routeMaxHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	old[n-1] = nil
+	*h = old[:n-1]
+	return item
+}
+
+type boundedRouteCollector struct {
+	maxItems  int // <0: unlimited, 0: suppress all, >0: bounded top-K
+	byKey     map[routeKey]*routeAcc
+	maxHeap   routeMaxHeap
+	truncated bool
+}
+
+func newBoundedRouteCollector(maxItems int) *boundedRouteCollector {
+	capHint := 0
+	if maxItems > 0 {
+		capHint = min(maxItems, 64)
+	}
+	return &boundedRouteCollector{
+		maxItems: maxItems,
+		byKey:    make(map[routeKey]*routeAcc, capHint),
+	}
+}
+
+func mergeRouteField(dst *routeAcc, handler, authHint string, params, riskHints []string) {
+	if handler != "" && (dst.handler == "" || handler < dst.handler) {
+		dst.handler = handler
+	}
+	if authHint != AuthHintUnknown {
+		if dst.authHint == AuthHintUnknown || authHint < dst.authHint {
+			dst.authHint = authHint
+		}
+	}
+	for _, p := range params {
+		v := strings.TrimSpace(p)
+		if v == "" {
+			continue
+		}
+		if dst.params == nil {
+			dst.params = make(map[string]struct{})
+		}
+		dst.params[v] = struct{}{}
+	}
+	for _, rh := range riskHints {
+		v := strings.ToLower(strings.TrimSpace(rh))
+		if v == "" {
+			continue
+		}
+		if dst.riskHints == nil {
+			dst.riskHints = make(map[string]struct{})
+		}
+		dst.riskHints[v] = struct{}{}
+	}
+}
+
+func (c *boundedRouteCollector) add(r SourceRoute) {
+	if c.maxItems == 0 {
+		c.truncated = true
+		return
+	}
+	line := r.Line
+	if line < 0 {
+		line = 0
+	}
+	k := routeKey{
+		method: normalizeHTTPMethod(r.Method),
+		path:   normalizeRoutePath(r.Path),
+		file:   normalizeRelFile(r.File),
+		line:   line,
+	}
+	handler := BoundSnippet(r.Handler, 80)
+	authHint := normalizeAuthHint(r.AuthHint)
+
+	if existing, ok := c.byKey[k]; ok {
+		mergeRouteField(existing, handler, authHint, r.Params, r.RiskHints)
+		return
+	}
+
+	if c.maxItems > 0 && len(c.maxHeap) >= c.maxItems {
+		c.truncated = true
+		worst := c.maxHeap[0]
+		if !routeKeyLess(k, worst.key) {
+			return
+		}
+		evicted := heap.Pop(&c.maxHeap).(*routeAcc)
+		delete(c.byKey, evicted.key)
+	}
+
+	acc := &routeAcc{
+		key:      k,
+		authHint: AuthHintUnknown,
+	}
+	mergeRouteField(acc, handler, authHint, r.Params, r.RiskHints)
+	c.byKey[k] = acc
+	if c.maxItems > 0 {
+		heap.Push(&c.maxHeap, acc)
+	}
+}
+
+func (c *boundedRouteCollector) finalize() ([]SourceRoute, bool) {
+	if len(c.byKey) == 0 {
+		return nil, c.truncated
+	}
+	out := make([]SourceRoute, 0, len(c.byKey))
+	for _, acc := range c.byKey {
+		out = append(out, SourceRoute{
+			Method:    acc.key.method,
+			Path:      acc.key.path,
+			File:      acc.key.file,
+			Line:      acc.key.line,
+			Handler:   acc.handler,
+			AuthHint:  acc.authHint,
+			Params:    sortedSetKeys(acc.params),
+			RiskHints: sortedSetKeys(acc.riskHints),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		if a.Method != b.Method {
+			return a.Method < b.Method
+		}
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		return a.Handler < b.Handler
+	})
+	return out, c.truncated
+}
+
+type sinkKey struct {
+	kind, file, symbol string
+	line               int
+}
+
+type sinkAcc struct {
+	key     sinkKey
+	snippet string
+}
+
+func sinkKeyLess(a, b sinkKey) bool {
+	if a.kind != b.kind {
+		return a.kind < b.kind
+	}
+	if a.file != b.file {
+		return a.file < b.file
+	}
+	if a.line != b.line {
+		return a.line < b.line
+	}
+	return a.symbol < b.symbol
+}
+
+type sinkMaxHeap []*sinkAcc
+
+func (h sinkMaxHeap) Len() int           { return len(h) }
+func (h sinkMaxHeap) Less(i, j int) bool { return sinkKeyLess(h[j].key, h[i].key) }
+func (h sinkMaxHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *sinkMaxHeap) Push(x any)        { *h = append(*h, x.(*sinkAcc)) }
+func (h *sinkMaxHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	old[n-1] = nil
+	*h = old[:n-1]
+	return item
+}
+
+type boundedSinkCollector struct {
+	maxItems        int // <0: unlimited, 0: suppress all, >0: bounded top-K
+	maxSnippetRunes int // 0: unlimited
+	byKey           map[sinkKey]*sinkAcc
+	maxHeap         sinkMaxHeap
+	truncated       bool
+}
+
+func newBoundedSinkCollector(maxItems, maxSnippetRunes int) *boundedSinkCollector {
+	capHint := 0
+	if maxItems > 0 {
+		capHint = min(maxItems, 64)
+	}
+	return &boundedSinkCollector{
+		maxItems:        maxItems,
+		maxSnippetRunes: maxSnippetRunes,
+		byKey:           make(map[sinkKey]*sinkAcc, capHint),
+	}
+}
+
+func (c *boundedSinkCollector) add(sk SourceSink) {
+	kind := NormalizeSinkKind(sk.Kind)
+	if !ValidSinkKind(kind) {
+		return
+	}
+	if c.maxItems == 0 {
+		c.truncated = true
+		return
+	}
+	line := sk.Line
+	if line < 0 {
+		line = 0
+	}
+	k := sinkKey{
+		kind:   kind,
+		file:   normalizeRelFile(sk.File),
+		symbol: BoundSnippet(sk.Symbol, 80),
+		line:   line,
+	}
+	snip := sanitizeSinkSnippet(kind, sk.Snippet, c.maxSnippetRunes)
+
+	if existing, ok := c.byKey[k]; ok {
+		if snip != "" && (existing.snippet == "" || snip < existing.snippet) {
+			existing.snippet = snip
+		}
+		return
+	}
+
+	if c.maxItems > 0 && len(c.maxHeap) >= c.maxItems {
+		c.truncated = true
+		worst := c.maxHeap[0]
+		if !sinkKeyLess(k, worst.key) {
+			return
+		}
+		evicted := heap.Pop(&c.maxHeap).(*sinkAcc)
+		delete(c.byKey, evicted.key)
+	}
+
+	acc := &sinkAcc{
+		key:     k,
+		snippet: snip,
+	}
+	c.byKey[k] = acc
+	if c.maxItems > 0 {
+		heap.Push(&c.maxHeap, acc)
+	}
+}
+
+func (c *boundedSinkCollector) finalize() ([]SourceSink, bool) {
+	if len(c.byKey) == 0 {
+		return nil, c.truncated
+	}
+	out := make([]SourceSink, 0, len(c.byKey))
+	for _, acc := range c.byKey {
+		out = append(out, SourceSink{
+			Kind:    acc.key.kind,
+			File:    acc.key.file,
+			Line:    acc.key.line,
+			Symbol:  acc.key.symbol,
+			Snippet: acc.snippet,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Kind != b.Kind {
+			return a.Kind < b.Kind
+		}
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		if a.Symbol != b.Symbol {
+			return a.Symbol < b.Symbol
+		}
+		return a.Snippet < b.Snippet
+	})
+	return out, c.truncated
+}
+
+func (s *Surface) normalizeWithCaps(maxRoutes, maxSinks, maxSnippetRunes int) {
+	if s == nil {
+		return
+	}
+	if strings.TrimSpace(s.Schema) == "" {
+		s.Schema = SchemaVersion
+	}
+	s.RepoName = RedactSecrets(strings.TrimSpace(s.RepoName))
+	s.RootHint = RedactSecrets(strings.TrimSpace(s.RootHint))
+	s.Languages = dedupeSortedStrings(s.Languages, true)
+
+	rc := newBoundedRouteCollector(maxRoutes)
+	for _, r := range s.Routes {
+		rc.add(r)
+	}
+	routes, routesTrunc := rc.finalize()
+	if routesTrunc {
+		s.Stats.RoutesTruncated = true
+	}
+	s.Routes = routes
+
+	sc := newBoundedSinkCollector(maxSinks, maxSnippetRunes)
+	for _, sk := range s.Sinks {
+		sc.add(sk)
+	}
+	sinks, sinksTrunc := sc.finalize()
+	if sinksTrunc {
+		s.Stats.SinksTruncated = true
+	}
+	s.Sinks = sinks
+}
+
 // Normalize canonicalizes, redacts, deduplicates, sorts, and bounds the Surface
 // deterministically in place.
 func (s *Surface) Normalize(maxRoutes, maxSinks, maxSnippetRunes int) {
@@ -329,130 +813,28 @@ func (s *Surface) Normalize(maxRoutes, maxSinks, maxSnippetRunes int) {
 	if maxSnippetRunes <= 0 {
 		maxSnippetRunes = DefaultMaxSnippetRunes
 	}
-	if strings.TrimSpace(s.Schema) == "" {
-		s.Schema = SchemaVersion
-	}
-	s.RepoName = strings.TrimSpace(s.RepoName)
-	s.RootHint = strings.TrimSpace(s.RootHint)
-	s.Languages = dedupeSortedStrings(s.Languages, true)
-
-	type routeKey struct {
-		method, path, file string
-		line               int
-	}
-	seenRoutes := make(map[routeKey]int, len(s.Routes))
-	routes := make([]SourceRoute, 0, len(s.Routes))
-	for _, r := range s.Routes {
-		method := normalizeHTTPMethod(r.Method)
-		rpath := normalizeRoutePath(r.Path)
-		file := normalizeRelFile(r.File)
-		line := r.Line
-		if line < 0 {
-			line = 0
-		}
-		nr := SourceRoute{
-			Method:    method,
-			Path:      rpath,
-			File:      file,
-			Line:      line,
-			Handler:   BoundSnippet(r.Handler, 80),
-			AuthHint:  normalizeAuthHint(r.AuthHint),
-			Params:    dedupeSortedStrings(r.Params, false),
-			RiskHints: dedupeSortedStrings(r.RiskHints, true),
-		}
-		k := routeKey{method: nr.Method, path: nr.Path, file: nr.File, line: nr.Line}
-		if idx, dup := seenRoutes[k]; dup {
-			if routes[idx].Handler == "" && nr.Handler != "" {
-				routes[idx].Handler = nr.Handler
-			}
-			if routes[idx].AuthHint == AuthHintUnknown && nr.AuthHint != AuthHintUnknown {
-				routes[idx].AuthHint = nr.AuthHint
-			}
-			routes[idx].Params = dedupeSortedStrings(append(routes[idx].Params, nr.Params...), false)
-			routes[idx].RiskHints = dedupeSortedStrings(append(routes[idx].RiskHints, nr.RiskHints...), true)
-			continue
-		}
-		seenRoutes[k] = len(routes)
-		routes = append(routes, nr)
-	}
-	sort.Slice(routes, func(i, j int) bool {
-		a, b := routes[i], routes[j]
-		if a.Path != b.Path {
-			return a.Path < b.Path
-		}
-		if a.Method != b.Method {
-			return a.Method < b.Method
-		}
-		if a.File != b.File {
-			return a.File < b.File
-		}
-		if a.Line != b.Line {
-			return a.Line < b.Line
-		}
-		return a.Handler < b.Handler
-	})
-	if len(routes) > maxRoutes {
-		routes = routes[:maxRoutes]
-		s.Stats.RoutesTruncated = true
-	}
-	s.Routes = routes
-
-	type sinkKey struct {
-		kind, file, symbol string
-		line               int
-	}
-	seenSinks := make(map[sinkKey]struct{}, len(s.Sinks))
-	sinks := make([]SourceSink, 0, len(s.Sinks))
-	for _, sk := range s.Sinks {
-		kind := NormalizeSinkKind(sk.Kind)
-		if !ValidSinkKind(kind) {
-			continue
-		}
-		file := normalizeRelFile(sk.File)
-		line := sk.Line
-		if line < 0 {
-			line = 0
-		}
-		sym := BoundSnippet(sk.Symbol, 80)
-		snip := BoundSnippet(sk.Snippet, maxSnippetRunes)
-		k := sinkKey{kind: kind, file: file, symbol: sym, line: line}
-		if _, dup := seenSinks[k]; dup {
-			continue
-		}
-		seenSinks[k] = struct{}{}
-		sinks = append(sinks, SourceSink{
-			Kind:    kind,
-			File:    file,
-			Line:    line,
-			Symbol:  sym,
-			Snippet: snip,
-		})
-	}
-	sort.Slice(sinks, func(i, j int) bool {
-		a, b := sinks[i], sinks[j]
-		if a.Kind != b.Kind {
-			return a.Kind < b.Kind
-		}
-		if a.File != b.File {
-			return a.File < b.File
-		}
-		if a.Line != b.Line {
-			return a.Line < b.Line
-		}
-		if a.Symbol != b.Symbol {
-			return a.Symbol < b.Symbol
-		}
-		return a.Snippet < b.Snippet
-	})
-	if len(sinks) > maxSinks {
-		sinks = sinks[:maxSinks]
-		s.Stats.SinksTruncated = true
-	}
-	s.Sinks = sinks
+	s.normalizeWithCaps(maxRoutes, maxSinks, maxSnippetRunes)
 }
 
-// SurfaceHash returns a deterministic SHA-256 hex digest of the canonical
-// normalized routes and sinks for idempotent re-ingestion.
+func writeHashString(h hash.Hash, s string) {
+	fmt.Fprintf(h, "%d:%s;", len(s), s)
+}
+
+func writeHashInt(h hash.Hash, v int) {
+	fmt.Fprintf(h, "i%d;", v)
+}
+
+func writeHashStrings(h hash.Hash, ss []string) {
+	fmt.Fprintf(h, "[%d:", len(ss))
+	for _, s := range ss {
+		writeHashString(h, s)
+	}
+	_, _ = h.Write([]byte("]"))
+}
+
+// SurfaceHash returns a deterministic SHA-256 hex digest of the entire
+// canonicalized retained surface (routes and sinks) using an unambiguous
+// length-prefixed encoding for idempotent re-ingestion.
 func (s *Surface) SurfaceHash() string {
 	if s == nil {
 		return ""
@@ -460,18 +842,32 @@ func (s *Surface) SurfaceHash() string {
 	cp := *s
 	cp.Routes = append([]SourceRoute(nil), s.Routes...)
 	cp.Sinks = append([]SourceSink(nil), s.Sinks...)
-	cp.Normalize(DefaultMaxRoutes, DefaultMaxSinks, DefaultMaxSnippetRunes)
+	// Canonicalize identity and ordering across the full retained surface
+	// without applying a second set of output caps.
+	cp.normalizeWithCaps(-1, -1, 0)
 
 	h := sha256.New()
-	fmt.Fprintf(h, "schema=%s\n", cp.Schema)
+	writeHashString(h, cp.Schema)
+	writeHashInt(h, len(cp.Routes))
 	for _, r := range cp.Routes {
-		fmt.Fprintf(h, "R\x00%s\x00%s\x00%s\x00%d\x00%s\x00%s\x00%s\x00%s\n",
-			r.Method, r.Path, r.File, r.Line, r.Handler, r.AuthHint,
-			strings.Join(r.Params, ","), strings.Join(r.RiskHints, ","))
+		_, _ = h.Write([]byte("R"))
+		writeHashString(h, r.Method)
+		writeHashString(h, r.Path)
+		writeHashString(h, r.File)
+		writeHashInt(h, r.Line)
+		writeHashString(h, r.Handler)
+		writeHashString(h, r.AuthHint)
+		writeHashStrings(h, r.Params)
+		writeHashStrings(h, r.RiskHints)
 	}
+	writeHashInt(h, len(cp.Sinks))
 	for _, sk := range cp.Sinks {
-		fmt.Fprintf(h, "S\x00%s\x00%s\x00%d\x00%s\x00%s\n",
-			sk.Kind, sk.File, sk.Line, sk.Symbol, sk.Snippet)
+		_, _ = h.Write([]byte("S"))
+		writeHashString(h, sk.Kind)
+		writeHashString(h, sk.File)
+		writeHashInt(h, sk.Line)
+		writeHashString(h, sk.Symbol)
+		writeHashString(h, sk.Snippet)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

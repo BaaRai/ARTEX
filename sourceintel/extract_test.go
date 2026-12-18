@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -181,11 +182,11 @@ Route::post('/php/import', function () {
 		{"GET", "/login", AuthHintPublic, ""},
 		{"POST", "/login", AuthHintPublic, ""},
 		{"POST", "/api/v2/export", AuthHintProtected, ""},
-		{"ANY", "/accounts/<int:account_id>/profile", AuthHintUnknown, "account_id"},
+		{"ANY", "/accounts/<int:account_id>/profile/", AuthHintUnknown, "account_id"},
 		{"GET", "/api/items/:itemId", AuthHintProtected, "itemId"},
 		{"POST", "/api/webhook", AuthHintUnknown, ""},
 		{"GET", "/api/orders/[id]", AuthHintProtected, "id"},
-		{"DELETE", "/api/orders/[id]", AuthHintProtected, "id"},
+		{"DELETE", "/api/orders/[id]", AuthHintUnknown, "id"},
 		{"POST", "/api/admin/preview", AuthHintUnknown, ""},
 		{"GET", "/api/v1/users/{userId}", AuthHintProtected, "userId"},
 		{"POST", "/api/v1/users/import", AuthHintUnknown, ""},
@@ -383,7 +384,7 @@ func TestSurfaceHashDeterministicAndOrderIndependent(t *testing.T) {
 		RepoName: "repo-b",
 		RootHint: "/other/path",
 		Routes: []SourceRoute{
-			{Method: "get", Path: "api/users/{id}/", File: "./users.go", Line: 10, AuthHint: "", Params: []string{"id"}},
+			{Method: "get", Path: "api/users/{id}", File: "./users.go", Line: 10, AuthHint: "", Params: []string{"id"}},
 			{Method: "post", Path: "/api//orders", File: "orders.go", Line: 20, AuthHint: "PROTECTED"},
 		},
 		Sinks: []SourceSink{
@@ -436,5 +437,325 @@ func init() {
 	}
 	if !surf.Stats.SinksTruncated || len(surf.Sinks) != 1 {
 		t.Fatalf("expected sinks_truncated=true and 1 sink, got len=%d stats=%+v", len(surf.Sinks), surf.Stats)
+	}
+}
+
+func TestSecretRedactionCompleteQuotedCredentialsAndFileProvenance(t *testing.T) {
+	pwWithApostrophe := `abc'def_SuperSecretSuffix99`
+	pwWithEscapedQuote := `foo\"bar_AnotherSecret88`
+	pwSingleWithDouble := `xy"zw_SingleQuotedSecret77`
+	unclosedSecret := `unclosedSecretTail_123456`
+	awsInFile := "AKIA" + "IOSFODNN7EXAMPLE"
+
+	root := t.TempDir()
+	writeFixture(t, root, "keys/"+awsInFile+".py", `
+db_password = "`+pwWithApostrophe+`"
+api_key = "`+pwWithEscapedQuote+`"
+client_secret = '`+pwSingleWithDouble+`'
+@app.get("/check")
+def check():
+    return "ok"
+`)
+
+	surf, err := ExtractDir(root, ExtractOptions{RepoName: "repo-" + awsInFile})
+	if err != nil {
+		t.Fatalf("ExtractDir: %v", err)
+	}
+	raw, err := json.Marshal(surf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, leak := range []string{
+		pwWithApostrophe, "def_SuperSecretSuffix99",
+		pwWithEscapedQuote, "bar_AnotherSecret88",
+		pwSingleWithDouble, "zw_SingleQuotedSecret77",
+		awsInFile,
+	} {
+		if strings.Contains(text, leak) {
+			t.Fatalf("secret fragment %q leaked into serialized surface: %s", leak, text)
+		}
+	}
+	if len(surf.Sinks) < 3 {
+		t.Fatalf("expected >= 3 hardcoded_secret sinks, got %d: %+v", len(surf.Sinks), surf.Sinks)
+	}
+
+	// Unclosed truncated secret literal must redact to end-of-line (fail closed).
+	unclosedLine := `db_password = "` + unclosedSecret
+	redactedUnclosed := RedactSecrets(unclosedLine)
+	if strings.Contains(redactedUnclosed, unclosedSecret) || !strings.Contains(redactedUnclosed, "[REDACTED]") {
+		t.Fatalf("unclosed secret literal leaked: %q", redactedUnclosed)
+	}
+
+	// ParseSurfaceJSON must also fail closed for hardcoded_secret with unusual/unmatched syntax.
+	ext := `{
+		"schema": "artex.source_surface.v1",
+		"sinks": [
+			{"kind": "hardcoded_secret", "file": "cfg/` + awsInFile + `.go", "line": 1, "symbol": "raw", "snippet": "RAW_UNQUOTED_SECRET_VALUE_9999"}
+		]
+	}`
+	parsed, err := ParseSurfaceJSON([]byte(ext))
+	if err != nil {
+		t.Fatalf("ParseSurfaceJSON: %v", err)
+	}
+	pb, _ := json.Marshal(parsed)
+	if strings.Contains(string(pb), "RAW_UNQUOTED_SECRET_VALUE_9999") || strings.Contains(string(pb), awsInFile) {
+		t.Fatalf("unredacted secret or filename leaked through ParseSurfaceJSON: %s", string(pb))
+	}
+}
+
+func TestTrailingSlashDjangoRegexSpringControllersAndNextJSAuth(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "go/mux.go", `package main
+func routes() {
+	http.HandleFunc("/assets/", assetsHandler)
+	http.HandleFunc("/assets", exactAssetsHandler)
+}
+`)
+	writeFixture(t, root, "py/urls.py", `from django.urls import re_path
+urlpatterns = [
+    re_path(r"^items/(?P<item_id>[0-9]+)/$", views.item_detail),
+]
+`)
+	writeFixture(t, root, "java/Controllers.java", `package com.example;
+@RestController
+@RequestMapping("/a")
+public class FirstController {
+    @GetMapping("/one")
+    public void one() {}
+}
+
+@RestController
+@RequestMapping("/b")
+public class SecondController {
+    @GetMapping("/two")
+    public void two() {}
+}
+
+@RestController
+public class ThirdController {
+    @GetMapping("/three")
+    public void three() {}
+}
+`)
+	writeFixture(t, root, "pages/api/items.ts", `import { getServerSession } from "next-auth";
+export default async function handler(req, res) {
+  if (req.method === "GET") {
+    const s = await getServerSession(req, res);
+    return res.json({ s });
+  }
+  if (req.method === "DELETE") {
+    return res.json({ ok: true });
+  }
+}
+`)
+	writeFixture(t, root, "pages/api/guarded.ts", `import { getServerSession } from "next-auth";
+export default async function handler(req, res) {
+  const s = await getServerSession(req, res);
+  if (req.method === "GET") {
+    return res.json({ s });
+  }
+  if (req.method === "DELETE") {
+    return res.json({ ok: true });
+  }
+}
+`)
+
+	surf, err := ExtractDir(root, ExtractOptions{})
+	if err != nil {
+		t.Fatalf("ExtractDir: %v", err)
+	}
+	type rk struct{ method, path string }
+	got := map[rk]SourceRoute{}
+	for _, r := range surf.Routes {
+		got[rk{r.Method, r.Path}] = r
+	}
+
+	if _, ok := got[rk{"ANY", "/assets/"}]; !ok {
+		t.Fatalf("missing trailing-slash route /assets/: %+v", got)
+	}
+	if _, ok := got[rk{"ANY", "/assets"}]; !ok {
+		t.Fatalf("missing non-trailing-slash route /assets: %+v", got)
+	}
+	dj, ok := got[rk{"ANY", "/items/{item_id}/"}]
+	if !ok {
+		t.Fatalf("missing normalized Django re_path /items/{item_id}/: %+v", got)
+	}
+	if len(dj.Params) != 1 || dj.Params[0] != "item_id" {
+		t.Fatalf("Django re_path params = %v, want [item_id]", dj.Params)
+	}
+	for _, wantPath := range []string{"/a/one", "/b/two", "/three"} {
+		if _, ok := got[rk{"GET", wantPath}]; !ok {
+			t.Fatalf("missing Spring route GET %s (got: %+v)", wantPath, got)
+		}
+	}
+	if _, bad := got[rk{"GET", "/a/two"}]; bad {
+		t.Fatalf("first Spring controller prefix leaked onto second controller: %+v", got)
+	}
+	if got[rk{"GET", "/api/items"}].AuthHint != AuthHintProtected {
+		t.Fatalf("Pages GET /api/items auth = %q, want protected", got[rk{"GET", "/api/items"}].AuthHint)
+	}
+	if got[rk{"DELETE", "/api/items"}].AuthHint != AuthHintUnknown {
+		t.Fatalf("Pages DELETE /api/items auth = %q, want unknown", got[rk{"DELETE", "/api/items"}].AuthHint)
+	}
+	if got[rk{"GET", "/api/guarded"}].AuthHint != AuthHintProtected || got[rk{"DELETE", "/api/guarded"}].AuthHint != AuthHintProtected {
+		t.Fatalf("Pages shared guard should protect both GET and DELETE: %+v", got)
+	}
+}
+
+func TestExtractDirSkipsSymlinksIntoExcludedDirsAndAllowsNormalAliases(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "vendor/dep/routes.go", `package dep
+func f() { http.HandleFunc("/vendor-link-hidden", h) }
+`)
+	writeFixture(t, root, "real/app.go", `package app
+func f() { http.HandleFunc("/real-route", h) }
+`)
+	if err := os.Symlink("vendor/dep", filepath.Join(root, "alias_vendor_dir")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if err := os.Symlink("vendor/dep/routes.go", filepath.Join(root, "alias_vendor_file.go")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if err := os.Symlink("real", filepath.Join(root, "alias_real_dir")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	surf, err := ExtractDir(root, ExtractOptions{})
+	if err != nil {
+		t.Fatalf("ExtractDir: %v", err)
+	}
+	foundReal := false
+	for _, r := range surf.Routes {
+		if strings.Contains(r.Path, "vendor-link-hidden") {
+			t.Fatalf("symlink into vendor leaked route: %+v", r)
+		}
+		if r.Path == "/real-route" {
+			foundReal = true
+		}
+	}
+	if !foundReal {
+		t.Fatalf("expected /real-route to remain eligible: %+v", surf.Routes)
+	}
+}
+
+func TestBoundedCollectorCanonicalOrderAndOrderIndependentHash(t *testing.T) {
+	root := t.TempDir()
+	// Create files whose lexicographical filenames sort z -> a while routes
+	// inside z.go sort earlier (/a-route) than routes in a.go (/z-route).
+	writeFixture(t, root, "a.go", `package p
+func f() {
+	http.HandleFunc("/z-route", h)
+	http.HandleFunc("/y-route", h)
+}
+`)
+	writeFixture(t, root, "z.go", `package p
+func f() {
+	http.HandleFunc("/a-route", h)
+	http.HandleFunc("/b-route", h)
+}
+`)
+	surf, err := ExtractDir(root, ExtractOptions{MaxRoutes: 2})
+	if err != nil {
+		t.Fatalf("ExtractDir: %v", err)
+	}
+	if !surf.Stats.RoutesTruncated || len(surf.Routes) != 2 {
+		t.Fatalf("got len=%d truncated=%v, want 2 true", len(surf.Routes), surf.Stats.RoutesTruncated)
+	}
+	if surf.Routes[0].Path != "/a-route" || surf.Routes[1].Path != "/b-route" {
+		t.Fatalf("bounded retention lost canonical order: %+v", surf.Routes)
+	}
+
+	// Conflicting duplicates must resolve identically regardless of input order.
+	s1 := &Surface{
+		Schema: SchemaVersion,
+		Routes: []SourceRoute{
+			{Method: "GET", Path: "/dup", File: "f.go", Line: 1, Handler: "alpha", AuthHint: AuthHintPublic, Params: []string{"b"}},
+			{Method: "GET", Path: "/dup", File: "f.go", Line: 1, Handler: "beta", AuthHint: AuthHintProtected, Params: []string{"a"}},
+		},
+		Sinks: []SourceSink{
+			{Kind: SinkSQLi, File: "f.go", Line: 2, Symbol: "q", Snippet: "snip-b"},
+			{Kind: SinkSQLi, File: "f.go", Line: 2, Symbol: "q", Snippet: "snip-a"},
+		},
+	}
+	s2 := &Surface{
+		Schema: SchemaVersion,
+		Routes: []SourceRoute{s1.Routes[1], s1.Routes[0]},
+		Sinks:  []SourceSink{s1.Sinks[1], s1.Sinks[0]},
+	}
+	if s1.SurfaceHash() != s2.SurfaceHash() {
+		t.Fatal("reversed conflicting duplicates produced different SurfaceHash")
+	}
+
+	// Unambiguous list boundary encoding: ["a,b"] vs ["a", "b"].
+	u1 := &Surface{Schema: SchemaVersion, Routes: []SourceRoute{{Method: "GET", Path: "/p", File: "f.go", Line: 1, Params: []string{"a,b"}}}}
+	u2 := &Surface{Schema: SchemaVersion, Routes: []SourceRoute{{Method: "GET", Path: "/p", File: "f.go", Line: 1, Params: []string{"a", "b"}}}}
+	if u1.SurfaceHash() == u2.SurfaceHash() {
+		t.Fatal("SurfaceHash collided on [\"a,b\"] vs [\"a\",\"b\"]")
+	}
+
+	// Trailing slash produces distinct hash.
+	ts1 := &Surface{Schema: SchemaVersion, Routes: []SourceRoute{{Method: "GET", Path: "/assets", File: "f.go", Line: 1}}}
+	ts2 := &Surface{Schema: SchemaVersion, Routes: []SourceRoute{{Method: "GET", Path: "/assets/", File: "f.go", Line: 1}}}
+	if ts1.SurfaceHash() == ts2.SurfaceHash() {
+		t.Fatal("SurfaceHash collided on /assets vs /assets/")
+	}
+
+	// SurfaceHash hashes the entire retained surface even above DefaultMaxRoutes.
+	big1 := &Surface{Schema: SchemaVersion}
+	big2 := &Surface{Schema: SchemaVersion}
+	for i := 0; i <= DefaultMaxRoutes+5; i++ {
+		r := SourceRoute{Method: "GET", Path: "/r/" + strings.Repeat("a", 1) + "/" + string(rune('a'+(i%26))) + "/" + string(rune('a'+((i/26)%26))), File: "f.go", Line: i + 1}
+		big1.Routes = append(big1.Routes, r)
+		big2.Routes = append(big2.Routes, r)
+	}
+	big2.Routes[len(big2.Routes)-1].Path += "/changed"
+	if big1.SurfaceHash() == big2.SurfaceHash() {
+		t.Fatal("SurfaceHash ignored route past DefaultMaxRoutes")
+	}
+}
+
+func TestExtractDirPreservesRootWhitespaceAndErrorsOnUnreadableRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("trailing-space dir names and chmod 000 are POSIX-specific")
+	}
+	base := t.TempDir()
+	spaced := filepath.Join(base, "repo ")
+	if err := os.MkdirAll(spaced, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, spaced, "app.go", `package main
+func f() { http.HandleFunc("/spaced-ok", h) }
+`)
+	// Create a sibling without the trailing space that must NOT be scanned instead.
+	trimmedSibling := filepath.Join(base, "repo")
+	if err := os.MkdirAll(trimmedSibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, trimmedSibling, "wrong.go", `package main
+func f() { http.HandleFunc("/wrong-sibling", h) }
+`)
+
+	surf, err := ExtractDir(spaced, ExtractOptions{})
+	if err != nil {
+		t.Fatalf("ExtractDir(spaced): %v", err)
+	}
+	if len(surf.Routes) != 1 || surf.Routes[0].Path != "/spaced-ok" {
+		t.Fatalf("expected only /spaced-ok from trailing-space root, got: %+v", surf.Routes)
+	}
+
+	// Unreadable root must return an error rather than a silent empty surface.
+	if os.Geteuid() != 0 {
+		unreadable := filepath.Join(base, "unreadable")
+		if err := os.MkdirAll(unreadable, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(unreadable, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
+		if _, err := ExtractDir(unreadable, ExtractOptions{}); err == nil {
+			t.Fatal("expected error when scan root cannot be listed")
+		}
 	}
 }

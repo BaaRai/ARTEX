@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -47,49 +48,163 @@ func languageForExt(ext string) string {
 	}
 }
 
-func isWithinRoot(realRoot, target string) bool {
-	rel, err := filepath.Rel(realRoot, target)
-	if err != nil {
+func hasSkippedDirComponent(relSlash string, isDir bool) bool {
+	if relSlash == "" || relSlash == "." {
 		return false
 	}
-	if rel == "." {
-		return true
+	check := relSlash
+	if !isDir {
+		check = path.Dir(relSlash)
+		if check == "." || check == "/" {
+			return false
+		}
 	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return false
+	for _, part := range strings.Split(check, "/") {
+		if skippedDirs[part] {
+			return true
+		}
 	}
-	return true
+	return false
 }
 
-// ExtractDir walks root offline with strict caps and symlink escape rejection
-// to produce a deterministic artex.source_surface.v1 document.
+// resolveSymlinkInRoot resolves relSlash step-by-step through root.Lstat and
+// root.Readlink without ever leaving root. Absolute symlinks, escapes past
+// root, broken targets, and loops (>40 hops) return ("", nil, false).
+func resolveSymlinkInRoot(root *os.Root, relSlash string) (string, os.FileInfo, bool) {
+	const maxHops = 40
+	cur := relSlash
+	hops := 0
+	for {
+		parts := strings.Split(cur, "/")
+		prefix := ""
+		restarted := false
+		for i, part := range parts {
+			if part == "" || part == "." {
+				continue
+			}
+			if part == ".." {
+				return "", nil, false
+			}
+			next := part
+			if prefix != "" {
+				next = prefix + "/" + part
+			}
+			fi, err := root.Lstat(filepath.FromSlash(next))
+			if err != nil {
+				return "", nil, false
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				hops++
+				if hops > maxHops {
+					return "", nil, false
+				}
+				linkTarget, err := root.Readlink(filepath.FromSlash(next))
+				if err != nil {
+					return "", nil, false
+				}
+				if filepath.IsAbs(linkTarget) || strings.HasPrefix(linkTarget, "/") || strings.HasPrefix(linkTarget, "\\") {
+					return "", nil, false
+				}
+				joined := filepath.ToSlash(linkTarget)
+				if prefix != "" {
+					joined = prefix + "/" + joined
+				}
+				if i+1 < len(parts) {
+					joined = joined + "/" + strings.Join(parts[i+1:], "/")
+				}
+				cleaned := path.Clean(joined)
+				if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+					return "", nil, false
+				}
+				cur = cleaned
+				restarted = true
+				break
+			}
+			prefix = next
+		}
+		if !restarted {
+			if prefix == "" {
+				prefix = "."
+			}
+			fi, err := root.Stat(filepath.FromSlash(prefix))
+			if err != nil {
+				return "", nil, false
+			}
+			return prefix, fi, true
+		}
+	}
+}
+
+func readDirFromRoot(root *os.Root, dirRel string) ([]os.DirEntry, error) {
+	df, err := root.Open(filepath.FromSlash(dirRel))
+	if err != nil {
+		return nil, err
+	}
+	defer df.Close()
+	entries, err := df.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	return entries, nil
+}
+
+// ExtractDir walks root offline with strict caps and os.Root symlink escape
+// rejection to produce a deterministic artex.source_surface.v1 document.
 func ExtractDir(root string, opts ExtractOptions) (*Surface, error) {
-	opts = opts.withDefaults()
-	root = strings.TrimSpace(root)
-	if root == "" {
+	if strings.TrimSpace(root) == "" {
 		return nil, errors.New("root directory is required")
 	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return nil, fmt.Errorf("resolve root: %w", err)
-	}
-	realRoot, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
-		return nil, fmt.Errorf("resolve root symlinks: %w", err)
-	}
-	st, err := os.Stat(realRoot)
+	// Preserve root verbatim so a validated pathname is never altered before opening.
+	st, err := os.Stat(root)
 	if err != nil {
 		return nil, fmt.Errorf("stat root: %w", err)
 	}
 	if !st.IsDir() {
 		return nil, fmt.Errorf("root path %q is not a directory", root)
 	}
-
-	repoName := strings.TrimSpace(opts.RepoName)
-	if repoName == "" {
-		repoName = filepath.Base(realRoot)
+	osRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("open root: %w", err)
 	}
-	rootHint := strings.TrimSpace(opts.RootHint)
+	defer osRoot.Close()
+
+	if strings.TrimSpace(opts.RepoName) == "" {
+		if absRoot, aerr := filepath.Abs(root); aerr == nil {
+			opts.RepoName = filepath.Base(absRoot)
+		} else {
+			opts.RepoName = filepath.Base(root)
+		}
+	}
+	return ExtractRoot(osRoot, opts)
+}
+
+// ExtractRoot walks an already-opened os.Root handle offline with strict caps,
+// bounded in-memory candidate retention, and symlink confinement to produce a
+// deterministic artex.source_surface.v1 document.
+func ExtractRoot(root *os.Root, opts ExtractOptions) (*Surface, error) {
+	if root == nil {
+		return nil, errors.New("root handle is required")
+	}
+	opts = opts.withDefaults()
+	st, err := root.Stat(".")
+	if err != nil {
+		return nil, fmt.Errorf("stat root: %w", err)
+	}
+	if !st.IsDir() {
+		return nil, errors.New("root handle is not a directory")
+	}
+
+	rootEntries, err := readDirFromRoot(root, ".")
+	if err != nil {
+		return nil, fmt.Errorf("list root directory: %w", err)
+	}
+
+	repoName := RedactSecrets(strings.TrimSpace(opts.RepoName))
+	if repoName == "" {
+		repoName = RedactSecrets(filepath.Base(root.Name()))
+	}
+	rootHint := RedactSecrets(strings.TrimSpace(opts.RootHint))
 	if rootHint == "" {
 		rootHint = repoName
 	}
@@ -100,118 +215,134 @@ func ExtractDir(root string, opts ExtractOptions) (*Surface, error) {
 		RootHint: rootHint,
 	}
 	langSet := map[string]bool{}
-	visitedDirs := map[string]bool{realRoot: true}
+	visitedDirs := map[string]bool{".": true}
 
-	var walk func(dir string) error
-	walk = func(dir string) error {
-		entries, err := os.ReadDir(dir)
+	routeCollector := newBoundedRouteCollector(opts.MaxRoutes)
+	sinkCollector := newBoundedSinkCollector(opts.MaxSinks, opts.MaxSnippetRunes)
+
+	type walkFrame struct {
+		displayDir string
+		realDir    string
+		entries    []os.DirEntry
+		idx        int
+	}
+	stack := []walkFrame{{displayDir: ".", realDir: ".", entries: rootEntries, idx: 0}}
+
+	for len(stack) > 0 && !surf.Stats.FilesTruncated {
+		top := &stack[len(stack)-1]
+		if top.idx >= len(top.entries) {
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		ent := top.entries[top.idx]
+		top.idx++
+
+		name := ent.Name()
+		displayRel := name
+		if top.displayDir != "." {
+			displayRel = top.displayDir + "/" + name
+		}
+		realEntryRel := name
+		if top.realDir != "." {
+			realEntryRel = top.realDir + "/" + name
+		}
+
+		linfo, err := root.Lstat(filepath.FromSlash(realEntryRel))
 		if err != nil {
 			surf.Stats.FilesSkipped++
-			return nil
+			continue
 		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-		for _, ent := range entries {
-			if surf.Stats.FilesTruncated {
-				return nil
-			}
-			name := ent.Name()
-			fullPath := filepath.Join(dir, name)
-			linfo, err := os.Lstat(fullPath)
-			if err != nil {
-				surf.Stats.FilesSkipped++
-				continue
-			}
 
-			targetPath := fullPath
-			targetInfo := linfo
-			if linfo.Mode()&os.ModeSymlink != 0 {
-				resolved, err := filepath.EvalSymlinks(fullPath)
-				if err != nil || !isWithinRoot(realRoot, resolved) {
-					surf.Stats.SymlinksRejected++
-					surf.Stats.FilesSkipped++
-					continue
-				}
-				rinfo, err := os.Stat(resolved)
-				if err != nil {
-					surf.Stats.SymlinksRejected++
-					surf.Stats.FilesSkipped++
-					continue
-				}
-				targetPath = resolved
-				targetInfo = rinfo
-			}
-
-			if targetInfo.IsDir() {
-				if skippedDirs[name] {
-					continue
-				}
-				if visitedDirs[targetPath] {
-					continue
-				}
-				visitedDirs[targetPath] = true
-				if err := walk(fullPath); err != nil {
-					return err
-				}
-				continue
-			}
-
-			if !targetInfo.Mode().IsRegular() {
-				surf.Stats.FilesSkipped++
-				continue
-			}
-
-			lang := languageForExt(filepath.Ext(name))
-			if lang == "" {
-				continue
-			}
-
-			if surf.Stats.FilesScanned >= opts.MaxFiles {
-				surf.Stats.FilesTruncated = true
-				return nil
-			}
-			if targetInfo.Size() > opts.MaxFileBytes {
-				surf.Stats.FilesSkipped++
-				continue
-			}
-
-			data, ok := readBoundedFile(targetPath, opts.MaxFileBytes)
+		targetRel := realEntryRel
+		targetInfo := linfo
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			resolvedRel, rinfo, ok := resolveSymlinkInRoot(root, realEntryRel)
 			if !ok {
+				surf.Stats.SymlinksRejected++
 				surf.Stats.FilesSkipped++
 				continue
 			}
-			surf.Stats.FilesScanned++
-			langSet[lang] = true
-
-			relPath, err := filepath.Rel(realRoot, fullPath)
-			if err != nil {
-				relPath = name
-			}
-			relPath = normalizeRelFile(relPath)
-
-			fileRoutes, fileSinks := scanSourceFile(lang, relPath, string(data), opts.MaxSnippetRunes)
-			surf.Routes = append(surf.Routes, fileRoutes...)
-			surf.Sinks = append(surf.Sinks, fileSinks...)
+			targetRel = resolvedRel
+			targetInfo = rinfo
 		}
-		return nil
-	}
 
-	if err := walk(realRoot); err != nil {
-		return nil, err
+		if targetInfo.IsDir() {
+			if skippedDirs[name] || hasSkippedDirComponent(targetRel, true) {
+				continue
+			}
+			if visitedDirs[targetRel] {
+				continue
+			}
+			visitedDirs[targetRel] = true
+			childEntries, err := readDirFromRoot(root, targetRel)
+			if err != nil {
+				surf.Stats.FilesSkipped++
+				continue
+			}
+			stack = append(stack, walkFrame{displayDir: displayRel, realDir: targetRel, entries: childEntries, idx: 0})
+			continue
+		}
+
+		if hasSkippedDirComponent(targetRel, false) {
+			continue
+		}
+
+		if !targetInfo.Mode().IsRegular() {
+			surf.Stats.FilesSkipped++
+			continue
+		}
+
+		lang := languageForExt(filepath.Ext(name))
+		if lang == "" {
+			continue
+		}
+
+		if surf.Stats.FilesScanned >= opts.MaxFiles {
+			surf.Stats.FilesTruncated = true
+			break
+		}
+		if targetInfo.Size() > opts.MaxFileBytes {
+			surf.Stats.FilesSkipped++
+			continue
+		}
+
+		data, ok := readBoundedFileFromRoot(root, targetRel, opts.MaxFileBytes)
+		if !ok {
+			surf.Stats.FilesSkipped++
+			continue
+		}
+		surf.Stats.FilesScanned++
+		langSet[lang] = true
+
+		relPath := normalizeRelFile(displayRel)
+		fileRoutes, fileSinks := scanSourceFile(lang, relPath, string(data), opts.MaxSnippetRunes)
+		for _, r := range fileRoutes {
+			routeCollector.add(r)
+		}
+		for _, sk := range fileSinks {
+			sinkCollector.add(sk)
+		}
 	}
 
 	for lang := range langSet {
 		surf.Languages = append(surf.Languages, lang)
 	}
-	surf.Normalize(opts.MaxRoutes, opts.MaxSinks, opts.MaxSnippetRunes)
+	surf.Languages = dedupeSortedStrings(surf.Languages, true)
+	surf.Routes, surf.Stats.RoutesTruncated = routeCollector.finalize()
+	surf.Sinks, surf.Stats.SinksTruncated = sinkCollector.finalize()
 	return surf, nil
 }
 
-func readBoundedFile(p string, maxBytes int64) ([]byte, bool) {
-	f, err := os.Open(p)
+func readBoundedFileFromRoot(root *os.Root, relSlash string, maxBytes int64) ([]byte, bool) {
+	f, err := root.Open(filepath.FromSlash(relSlash))
 	if err != nil {
 		return nil, false
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxBytes {
+		return nil, false
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil || int64(len(data)) > maxBytes {
 		return nil, false
@@ -314,8 +445,8 @@ var (
 	reRedirect = regexp.MustCompile(`\b(?:http\.Redirect|res\.redirect|HttpResponseRedirect)\s*\(|\bredirect\s*\(\s*(?:request\.|req\.|[A-Za-z_][A-Za-z0-9_.]*)|\bheader\s*\(\s*["']Location:\s*["']\s*\.`)
 	reXSS      = regexp.MustCompile(`\bdangerouslySetInnerHTML\b|\.innerHTML\s*=|\bdocument\.write\s*\(|\btemplate\.HTML\s*\(|\b(?:Markup|mark_safe)\s*\(`)
 
-	reSecretAssignDetect = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:secret|password|passwd|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|signing[_-]?key|jwt[_-]?secret|db[_-]?pass(?:word)?)[a-z0-9_.-]*)\b["']?\s*(?::=|=|:)\s*["'` + "`" + `]([^"'` + "`" + `\r\n]{8,})["'` + "`" + `]`)
-	rePlaceholderSecret  = regexp.MustCompile(`(?i)^(?:\$\{.*\}|<[^>]+>|\[REDACTED\]|changeme|example|placeholder|dummy|sample|test[_-]?(?:key|secret|pass|token)?|your[_-].*|xxx+|000+|12345678|password|secret|localhost)$`)
+	reDjangoNamedGrp    = regexp.MustCompile(`\(\?P<([A-Za-z_][A-Za-z0-9_]*)>[^)]*\)`)
+	rePlaceholderSecret = regexp.MustCompile(`(?i)^(?:\$\{.*\}|<[^>]+>|\[REDACTED\]|changeme|example|placeholder|dummy|sample|test[_-]?(?:key|secret|pass|token)?|your[_-].*|xxx+|000+|12345678|password|secret|localhost)$`)
 )
 
 func scanSourceFile(lang, relPath, content string, maxSnippetRunes int) ([]SourceRoute, []SourceSink) {
@@ -601,6 +732,7 @@ func extractPythonRoutes(relPath string, lines []string) []SourceRoute {
 		if m := rePyDjangoURL.FindStringSubmatch(line); m != nil {
 			rpath := strings.TrimPrefix(m[1], "^")
 			rpath = strings.TrimSuffix(rpath, "$")
+			rpath = reDjangoNamedGrp.ReplaceAllString(rpath, "{$1}")
 			rpath = normalizeRoutePath(rpath)
 			routes = append(routes, SourceRoute{
 				Method:   "ANY",
@@ -641,63 +773,188 @@ func nextJSRoutePath(relPath string) (routePath string, isAppRouter bool, ok boo
 	return "", false, false
 }
 
+func isJSImportLine(trimmed string) bool {
+	return strings.HasPrefix(trimmed, "import ") ||
+		strings.HasPrefix(trimmed, "import{") ||
+		strings.HasPrefix(trimmed, "import(") ||
+		strings.Contains(trimmed, "require(")
+}
+
+func filterNonImportJSLines(lines []string) string {
+	var b strings.Builder
+	for _, line := range lines {
+		tr := strings.TrimSpace(line)
+		if tr == "" || strings.HasPrefix(tr, "//") || strings.HasPrefix(tr, "/*") || strings.HasPrefix(tr, "*") || isJSImportLine(tr) {
+			continue
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func braceDeltaOutsideStrings(line string) (opens, closes int) {
+	inSingle, inDouble, inBacktick := false, false, false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inSingle {
+			if c == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			if c == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inBacktick {
+			if c == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if c == '`' {
+				inBacktick = false
+			}
+			continue
+		}
+		switch c {
+		case '/':
+			if i+1 < len(line) && line[i+1] == '/' {
+				return opens, closes
+			}
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case '`':
+			inBacktick = true
+		case '{':
+			opens++
+		case '}':
+			closes++
+		}
+	}
+	return opens, closes
+}
+
+func jsBlockSlice(lines []string, startIdx, endLimit int) string {
+	if endLimit > len(lines) {
+		endLimit = len(lines)
+	}
+	depth := 0
+	seenOpen := false
+	var block []string
+	for j := startIdx; j < endLimit; j++ {
+		line := lines[j]
+		block = append(block, line)
+		opens, closes := braceDeltaOutsideStrings(line)
+		if opens > 0 {
+			seenOpen = true
+		}
+		depth += opens - closes
+		if seenOpen && depth <= 0 {
+			break
+		}
+	}
+	return filterNonImportJSLines(block)
+}
+
 func extractJSRoutes(relPath string, lines []string) []SourceRoute {
 	var routes []SourceRoute
-	fullContent := strings.Join(lines, "\n")
 
 	if rpath, isAppRouter, ok := nextJSRoutePath(relPath); ok {
-		authHint := classifyAuthHint(rpath, fullContent)
 		if isAppRouter {
-			found := false
+			type appExport struct {
+				idx    int
+				method string
+				name   string
+			}
+			var exports []appExport
 			for i, line := range lines {
 				if m := reNextAppExport.FindStringSubmatch(line); m != nil {
-					found = true
-					routes = append(routes, SourceRoute{
-						Method:   normalizeHTTPMethod(m[1]),
-						Path:     rpath,
-						File:     relPath,
-						Line:     i + 1,
-						Handler:  m[1],
-						AuthHint: authHint,
+					exports = append(exports, appExport{
+						idx:    i,
+						method: normalizeHTTPMethod(m[1]),
+						name:   m[1],
 					})
 				}
 			}
-			if !found {
+			for k, ex := range exports {
+				endLimit := len(lines)
+				if k+1 < len(exports) {
+					endLimit = exports[k+1].idx
+				}
+				body := jsBlockSlice(lines, ex.idx, endLimit)
+				routes = append(routes, SourceRoute{
+					Method:   ex.method,
+					Path:     rpath,
+					File:     relPath,
+					Line:     ex.idx + 1,
+					Handler:  ex.name,
+					AuthHint: classifyAuthHint(rpath, body),
+				})
+			}
+			if len(exports) == 0 {
 				routes = append(routes, SourceRoute{
 					Method:   "ANY",
 					Path:     rpath,
 					File:     relPath,
 					Line:     1,
 					Handler:  "route",
-					AuthHint: authHint,
+					AuthHint: classifyAuthHint(rpath, filterNonImportJSLines(lines)),
 				})
 			}
 		} else {
+			type methodBranch struct {
+				idx    int
+				method string
+			}
+			var branches []methodBranch
 			methodsSeen := map[string]bool{}
 			for i, line := range lines {
 				if m := reNextReqMethod.FindStringSubmatch(line); m != nil {
 					meth := normalizeHTTPMethod(m[1])
 					if !methodsSeen[meth] {
 						methodsSeen[meth] = true
-						routes = append(routes, SourceRoute{
-							Method:   meth,
-							Path:     rpath,
-							File:     relPath,
-							Line:     i + 1,
-							Handler:  "handler",
-							AuthHint: authHint,
-						})
+						branches = append(branches, methodBranch{idx: i, method: meth})
 					}
 				}
 			}
-			if len(methodsSeen) == 0 {
+			if len(branches) > 0 {
+				sharedHeader := filterNonImportJSLines(lines[:branches[0].idx])
+				for k, br := range branches {
+					endLimit := len(lines)
+					if k+1 < len(branches) {
+						endLimit = branches[k+1].idx
+					}
+					body := jsBlockSlice(lines, br.idx, endLimit)
+					routes = append(routes, SourceRoute{
+						Method:   br.method,
+						Path:     rpath,
+						File:     relPath,
+						Line:     br.idx + 1,
+						Handler:  "handler",
+						AuthHint: classifyAuthHint(rpath, sharedHeader+"\n"+body),
+					})
+				}
+			} else {
 				routes = append(routes, SourceRoute{
 					Method:   "ANY",
 					Path:     rpath,
 					File:     relPath,
 					Line:     1,
 					Handler:  "handler",
-					AuthHint: authHint,
+					AuthHint: classifyAuthHint(rpath, filterNonImportJSLines(lines)),
 				})
 			}
 		}
@@ -724,10 +981,28 @@ func extractJSRoutes(relPath string, lines []string) []SourceRoute {
 	return routes
 }
 
+func javaAnnotationTargetsClass(lines []string, idx int) bool {
+	for j := idx + 1; j < len(lines) && j <= idx+10; j++ {
+		tr := strings.TrimSpace(lines[j])
+		if tr == "" || strings.HasPrefix(tr, "//") || strings.HasPrefix(tr, "/*") || strings.HasPrefix(tr, "*") || strings.HasPrefix(tr, "@") {
+			continue
+		}
+		return reJavaClassDecl.MatchString(lines[j])
+	}
+	return false
+}
+
 func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 	var routes []SourceRoute
-	classPrefix := ""
-	seenClass := false
+	type javaClassScope struct {
+		startDepth int
+		prefix     string
+	}
+	var classStack []javaClassScope
+	pendingClassPrefix := ""
+	awaitingClassBrace := false
+	awaitingClassDepth := 0
+	braceDepth := 0
 
 	parseSpringPath := func(args string) string {
 		if m := reJavaPathAttrVal.FindStringSubmatch(args); m != nil {
@@ -748,63 +1023,103 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 		return ""
 	}
 
+	activePrefix := func() string {
+		if len(classStack) == 0 {
+			return ""
+		}
+		return classStack[len(classStack)-1].prefix
+	}
+
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
+		opens, closes := braceDeltaOutsideStrings(line)
+		depthBefore := braceDepth
+
 		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") {
 			continue
 		}
-		if !seenClass && reJavaClassDecl.MatchString(line) {
-			seenClass = true
-			continue
-		}
-		m := reJavaMapping.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		ann := m[1]
-		args := m[2]
-		subPath := parseSpringPath(args)
 
-		if !seenClass && ann == "RequestMapping" {
-			classPrefix = subPath
+		if reJavaClassDecl.MatchString(line) {
+			if opens > 0 {
+				classStack = append(classStack, javaClassScope{
+					startDepth: depthBefore,
+					prefix:     pendingClassPrefix,
+				})
+				pendingClassPrefix = ""
+				awaitingClassBrace = false
+			} else {
+				awaitingClassBrace = true
+				awaitingClassDepth = depthBefore
+			}
+			braceDepth += opens - closes
+			for len(classStack) > 0 && braceDepth <= classStack[len(classStack)-1].startDepth {
+				classStack = classStack[:len(classStack)-1]
+			}
 			continue
 		}
 
-		method := "ANY"
-		switch ann {
-		case "GetMapping":
-			method = "GET"
-		case "PostMapping":
-			method = "POST"
-		case "PutMapping":
-			method = "PUT"
-		case "DeleteMapping":
-			method = "DELETE"
-		case "PatchMapping":
-			method = "PATCH"
-		case "RequestMapping":
-			if rm := reJavaReqMethod.FindStringSubmatch(args); rm != nil {
-				method = rm[1]
+		if awaitingClassBrace && opens > 0 {
+			classStack = append(classStack, javaClassScope{
+				startDepth: awaitingClassDepth,
+				prefix:     pendingClassPrefix,
+			})
+			pendingClassPrefix = ""
+			awaitingClassBrace = false
+		}
+
+		if m := reJavaMapping.FindStringSubmatch(line); m != nil {
+			ann := m[1]
+			args := m[2]
+			subPath := parseSpringPath(args)
+
+			if ann == "RequestMapping" && javaAnnotationTargetsClass(lines, i) {
+				pendingClassPrefix = subPath
+			} else {
+				method := "ANY"
+				switch ann {
+				case "GetMapping":
+					method = "GET"
+				case "PostMapping":
+					method = "POST"
+				case "PutMapping":
+					method = "PUT"
+				case "DeleteMapping":
+					method = "DELETE"
+				case "PatchMapping":
+					method = "PATCH"
+				case "RequestMapping":
+					if rm := reJavaReqMethod.FindStringSubmatch(args); rm != nil {
+						method = rm[1]
+					}
+				}
+
+				combined := activePrefix()
+				if subPath != "" {
+					if combined != "" && !strings.HasSuffix(combined, "/") && !strings.HasPrefix(subPath, "/") {
+						combined += "/"
+					}
+					combined += subPath
+				}
+				rpath := normalizeRoutePath(combined)
+				ctx := javaRouteAuthContext(lines, i)
+				routes = append(routes, SourceRoute{
+					Method:   method,
+					Path:     rpath,
+					File:     relPath,
+					Line:     i + 1,
+					Handler:  findJavaHandler(i),
+					AuthHint: classifyAuthHint(rpath, ctx),
+				})
 			}
 		}
 
-		combined := classPrefix
-		if subPath != "" {
-			if combined != "" && !strings.HasSuffix(combined, "/") && !strings.HasPrefix(subPath, "/") {
-				combined += "/"
-			}
-			combined += subPath
+		braceDepth += opens - closes
+		if braceDepth < 0 {
+			braceDepth = 0
 		}
-		rpath := normalizeRoutePath(combined)
-		ctx := javaRouteAuthContext(lines, i)
-		routes = append(routes, SourceRoute{
-			Method:   method,
-			Path:     rpath,
-			File:     relPath,
-			Line:     i + 1,
-			Handler:  findJavaHandler(i),
-			AuthHint: classifyAuthHint(rpath, ctx),
-		})
+		for len(classStack) > 0 && braceDepth <= classStack[len(classStack)-1].startDepth {
+			classStack = classStack[:len(classStack)-1]
+		}
 	}
 	return routes
 }
@@ -854,7 +1169,7 @@ func extractSinks(lang, relPath string, lines []string, maxSnippetRunes int) []S
 			File:    relPath,
 			Line:    lineNum,
 			Symbol:  symbol,
-			Snippet: BoundSnippet(rawLine, maxSnippetRunes),
+			Snippet: sanitizeSinkSnippet(kind, rawLine, maxSnippetRunes),
 		})
 	}
 
@@ -1045,18 +1360,18 @@ func detectHardcodedSecret(line string) (string, bool) {
 	if reGoogleAPIKey.MatchString(line) {
 		return "google_api_key", true
 	}
-	if m := reSecretAssignDetect.FindStringSubmatch(line); m != nil {
+	if key, val, ok := findSecretAssignment(line, 8); ok {
 		// Ignore env lookups or obvious placeholder values.
 		if strings.Contains(line, "os.Getenv") || strings.Contains(line, "os.environ") ||
 			strings.Contains(line, "process.env") || strings.Contains(line, "System.getenv") ||
 			strings.Contains(line, "getenv(") {
 			return "", false
 		}
-		val := strings.TrimSpace(m[2])
-		if val == "" || rePlaceholderSecret.MatchString(val) {
+		trimmedVal := strings.TrimSpace(val)
+		if trimmedVal == "" || rePlaceholderSecret.MatchString(trimmedVal) {
 			return "", false
 		}
-		return strings.ToLower(m[1]), true
+		return strings.ToLower(key), true
 	}
 	return "", false
 }
