@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import * as React from "react";
 
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
@@ -31,6 +31,20 @@ function readPref<T extends string>(key: string, allowed: readonly T[], fallback
   return value && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
 }
 
+// Opt-in chromeless task detail: ?embed=1 on /function/tasks/detail hides the
+// application sidebar. The helper subscribes to the route AND the search params
+// so client-side navigation that adds/removes the flag updates the layout;
+// Suspense is required for useSearchParams in a static export.
+function EmbeddedViewSync({ onChange }: { onChange: (embedded: boolean) => void }) {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const embedded = isEmbeddedTaskPath(pathname) && isEmbeddedQuery(`?${searchParams.toString()}`);
+  React.useEffect(() => {
+    onChange(embedded);
+  }, [embedded, onChange]);
+  return null;
+}
+
 export default function Layout({ children }: Readonly<{ children: ReactNode }>) {
   // Client-side auth gate — replaces the Next proxy/middleware that static export
   // disables. No token → bounce to /login; render nothing until confirmed so no
@@ -48,16 +62,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
     }
   }, []);
 
-  // Opt-in chromeless task detail: ?embed=1 on /function/tasks/detail hides
-  // the application sidebar. Read at the client because the static export has
-  // no request search params at build time; the route prefix keeps the switch
-  // scoped to task detail.
-  const pathname = usePathname();
-  const onTaskDetail = isEmbeddedTaskPath(pathname ?? "");
   const [embeddedView, setEmbeddedView] = React.useState(false);
-  React.useEffect(() => {
-    setEmbeddedView(onTaskDetail && isEmbeddedQuery(window.location.search));
-  }, [onTaskDetail]);
 
   const defaultOpen = typeof document === "undefined" ? true : getClientCookie("sidebar_state") !== "false";
   const variant = readPref<SidebarVariant>(
@@ -74,27 +79,32 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
   if (!authed) return null;
 
   return (
-    <SidebarProvider
-      defaultOpen={defaultOpen}
-      style={
-        {
-          "--sidebar-width": "calc(var(--spacing) * 68)",
-        } as React.CSSProperties
-      }
-    >
-      {!embeddedView && <AppSidebar variant={variant} collapsible={collapsible} />}
-      <SidebarInset
-        className={cn(
-          "[html[data-content-layout=centered]_&>*]:mx-auto",
-          "[html[data-content-layout=centered]_&>*]:w-full",
-          "[html[data-content-layout=centered]_&>*]:max-w-screen-2xl",
-          "peer-data-[variant=inset]:border",
-          "[--dashboard-header-height:--spacing(12)]",
-          "min-w-0 overflow-x-hidden",
-        )}
+    <>
+      <React.Suspense fallback={null}>
+        <EmbeddedViewSync onChange={setEmbeddedView} />
+      </React.Suspense>
+      <SidebarProvider
+        defaultOpen={defaultOpen}
+        style={
+          {
+            "--sidebar-width": "calc(var(--spacing) * 68)",
+          } as React.CSSProperties
+        }
       >
-        <MainContent>{children}</MainContent>
-      </SidebarInset>
-    </SidebarProvider>
+        {!embeddedView && <AppSidebar variant={variant} collapsible={collapsible} />}
+        <SidebarInset
+          className={cn(
+            "[html[data-content-layout=centered]_&>*]:mx-auto",
+            "[html[data-content-layout=centered]_&>*]:w-full",
+            "[html[data-content-layout=centered]_&>*]:max-w-screen-2xl",
+            "peer-data-[variant=inset]:border",
+            "[--dashboard-header-height:--spacing(12)]",
+            "min-w-0 overflow-x-hidden",
+          )}
+        >
+          <MainContent>{children}</MainContent>
+        </SidebarInset>
+      </SidebarProvider>
+    </>
   );
 }
