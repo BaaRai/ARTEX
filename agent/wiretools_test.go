@@ -483,36 +483,29 @@ func TestWirePolicyDialRoutesThroughGlobalProxy(t *testing.T) {
 	}
 }
 
-func TestPlannerWireToolsRejectMutatingMethods(t *testing.T) {
-	hits := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
-		_, _ = io.WriteString(w, "ok")
-	}))
+type toggledWireRuntime struct {
+	rec   WireRecorder
+	proxy string
+}
+
+func (r *toggledWireRuntime) Recorder() WireRecorder { return r.rec }
+func (r *toggledWireRuntime) UpstreamProxy() string  { return r.proxy }
+
+func TestWireRuntimeRevokesRecorderMidRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }))
 	defer srv.Close()
 	rec := &fakeWireRecorder{}
-	ctx := withReadOnlyWireTools(wireTestContext("7", []string{"127.0.0.1/32"}, rec))
-	raw := NewToolSet(nil, "planner").rawHTTPTool()
-	in, _ := json.Marshal(map[string]any{"method": "POST", "url": srv.URL + "/change", "body": "x"})
-	res, err := raw.Call(ctx, in, &actool.ToolContext{})
-	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "restricted to read-only") || hits != 0 {
-		t.Fatalf("planner RawHTTP mutation = err=%v res=%s hits=%d", err, res.Flatten(), hits)
+	rt := &toggledWireRuntime{rec: rec}
+	ctx := WithWireRuntime(wireTestContext("7", []string{"127.0.0.1/32"}, nil), rt)
+	tool := NewToolSet(nil, "worker").rawHTTPTool()
+	in, _ := json.Marshal(map[string]any{"url": srv.URL + "/a"})
+	res, err := tool.Call(ctx, in, &actool.ToolContext{})
+	if err != nil || res.IsError {
+		t.Fatalf("enabled wire call failed: err=%v res=%s", err, res.Flatten())
 	}
-	race := NewToolSet(nil, "planner").raceHTTPTool()
-	raceIn, _ := json.Marshal(map[string]any{
-		"mode": "last_byte_h1",
-		"requests": []map[string]any{
-			{"method": "GET", "url": srv.URL + "/a"},
-			{"method": "DELETE", "url": srv.URL + "/b"},
-		},
-	})
-	res, err = race.Call(ctx, raceIn, &actool.ToolContext{})
-	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "restricted to read-only") || hits != 0 {
-		t.Fatalf("planner RaceHTTP mutation = err=%v res=%s hits=%d", err, res.Flatten(), hits)
-	}
-	getIn, _ := json.Marshal(map[string]any{"url": srv.URL + "/read"})
-	res, err = raw.Call(ctx, getIn, &actool.ToolContext{})
-	if err != nil || res.IsError || hits != 1 {
-		t.Fatalf("planner read-only RawHTTP failed = err=%v res=%s hits=%d", err, res.Flatten(), hits)
+	rt.rec = nil
+	res, err = tool.Call(ctx, in, &actool.ToolContext{})
+	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "requires task traffic recording") {
+		t.Fatalf("disabled runtime did not revoke wire tools: err=%v res=%s", err, res.Flatten())
 	}
 }

@@ -72,6 +72,7 @@ type Worker struct {
 	proxyCACert  string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
 	gateTraffic  GateTrafficLookup // optional traffic lookup for constant-gate detector
 	wireRecorder WireRecorder      // raw HTTP exchange recorder (nil = unavailable)
+	wireRuntime  WireRuntime       // live recorder/proxy resolver for wire tools (overrides static)
 	wireProxy    string            // operator global egress proxy for wire tools (empty = direct)
 	webSearch    WebSearchOpts     // web_search tool backend selection (off by default)
 	tx           *transcript.Store // raw LLM conversation persistence (nil = off)
@@ -231,6 +232,10 @@ func (w *Worker) SetWireRecorder(r WireRecorder) { w.wireRecorder = r }
 
 // SetWireUpstreamProxy sets the operator's global egress proxy for wire tools.
 func (w *Worker) SetWireUpstreamProxy(proxy string) { w.wireProxy = strings.TrimSpace(proxy) }
+
+// SetWireRuntime installs a live resolver so proxy/recorder changes revoke the
+// authority of a wire-enabled run without rebuilding the Worker instance.
+func (w *Worker) SetWireRuntime(rt WireRuntime) { w.wireRuntime = rt }
 
 // SetWebSearch selects the web_search backend for this worker (off by default).
 func (w *Worker) SetWebSearch(o WebSearchOpts) { w.webSearch = o }
@@ -681,7 +686,9 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 }
 
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
-	if w.wireRecorder != nil {
+	if w.wireRuntime != nil {
+		ctx = WithWireRuntime(ctx, w.wireRuntime)
+	} else if w.wireRecorder != nil {
 		ctx = WithWireRecorder(ctx, w.wireRecorder)
 		ctx = WithWireUpstreamProxy(ctx, w.wireProxy)
 	}

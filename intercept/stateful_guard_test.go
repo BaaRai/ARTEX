@@ -1037,3 +1037,15 @@ func TestCheckStatefulBaselineDoesNotAcquireWireLease(t *testing.T) {
 		t.Fatalf("baseline preflight acquired lease: %+v", leases)
 	}
 }
+
+func TestWireStatefulCustomMethodRequiresBaseline(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-custom", 7)
+	req := json.RawMessage(`{"method":"MOVE","url":"http://app.example.test/resource"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", req, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required") {
+		t.Fatalf("custom mutating method skipped baseline: %v", err)
+	}
+	if leases := g.LeaseStatuses("task-wire-custom", ""); len(leases) != 0 {
+		t.Fatalf("rejected custom method acquired lease: %+v", leases)
+	}
+}

@@ -424,3 +424,40 @@ func TestRawHTTPWriteProgressPreservedOnError(t *testing.T) {
 		t.Fatalf("closed pipe write = %d, %v", written, werr)
 	}
 }
+
+func TestRawHTTPResponseLostKeepsSendProgress(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_, _ = io.ReadAll(conn)
+		conn.Close()
+	}()
+	res, err := DoRawHTTP(context.Background(), RawHTTPRequest{URL: "http://" + ln.Addr().String() + "/"}, (&net.Dialer{}).DialContext)
+	if err == nil || !res.MaybeSent || res.RequestBytesSent <= 0 {
+		t.Fatalf("lost response send state = %+v err=%v", res, err)
+	}
+}
+
+func TestRacePerRequestSendCheckIsInvoked(t *testing.T) {
+	called := 0
+	check := func() error { called++; return errors.New("denied") }
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	reqs := []RawHTTPRequest{
+		{Method: "GET", URL: "http://" + ln.Addr().String() + "/a", SendCheck: check},
+		{Method: "GET", URL: "http://" + ln.Addr().String() + "/b"},
+	}
+	if _, err := RaceHTTP(context.Background(), RaceHTTPRequest{Requests: reqs}, (&net.Dialer{}).DialContext); err == nil || !strings.Contains(err.Error(), "denied") || called == 0 {
+		t.Fatalf("per-request SendCheck not enforced: err=%v called=%d", err, called)
+	}
+}

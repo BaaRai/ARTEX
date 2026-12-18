@@ -831,6 +831,22 @@ func (s *Server) invalidateTaskAgents() {
 	s.taskAgentMu.Unlock()
 }
 
+type liveWireRuntime struct{ s *Server }
+
+func (r liveWireRuntime) Recorder() agent.WireRecorder {
+	if r.s == nil || r.s.m == nil || r.s.m.traffic == nil || !r.s.m.TrafficEnabled() {
+		return nil
+	}
+	return r.s.m.traffic
+}
+
+func (r liveWireRuntime) UpstreamProxy() string {
+	if r.s == nil || r.s.m == nil {
+		return ""
+	}
+	return r.s.m.GlobalProxy()
+}
+
 func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	s.taskAgentMu.Lock()
 	defer s.taskAgentMu.Unlock()
@@ -856,8 +872,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	if s.m.traffic != nil {
 		wk.SetGateTraffic(s.m.traffic)
 		if s.m.TrafficEnabled() {
-			wk.SetWireRecorder(s.m.traffic)
-			wk.SetWireUpstreamProxy(s.m.GlobalProxy())
+			wk.SetWireRuntime(liveWireRuntime{s: s})
 		}
 	}
 	wk.SetWebSearch(s.webSearchFor("worker"))
@@ -874,10 +889,6 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetPassiveSignals(s.taskPassiveTrafficSignals) // zero-token passive leads from recorded traffic on declared scope hosts
 	pl.SetSteerWork(s.engine.SteerWork)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	if s.m.traffic != nil && s.m.TrafficEnabled() {
-		pl.SetWireRecorder(s.m.traffic)
-		pl.SetWireUpstreamProxy(s.m.GlobalProxy())
-	}
 	pl.SetWebSearch(s.webSearchFor("planner"))
 	pl.SetConstraintInject(s.constraintInjectPlanner) // operation-constraint injection into the planner (configurable, on by default)
 	// cold-digest §7: background compaction of cold nodes. This per-task planner set

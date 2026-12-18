@@ -35,7 +35,24 @@ func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) [
 
 type wireRecorderKey struct{}
 type wireUpstreamProxyKey struct{}
-type wireReadOnlyKey struct{}
+type wireRuntimeKey struct{}
+
+// WireRuntime resolves the live recorder and global proxy for wire-enabled runs.
+// Returning nil from Recorder revokes wire tools when capture is switched off.
+type WireRuntime interface {
+	Recorder() WireRecorder
+	UpstreamProxy() string
+}
+
+// WithWireRuntime attaches a live runtime resolver to ctx.
+func WithWireRuntime(ctx context.Context, rt WireRuntime) context.Context {
+	return context.WithValue(ctx, wireRuntimeKey{}, rt)
+}
+
+func wireRuntimeFrom(ctx context.Context) WireRuntime {
+	rt, _ := ctx.Value(wireRuntimeKey{}).(WireRuntime)
+	return rt
+}
 
 // WithWireRecorder attaches the task traffic store to a run context.
 func WithWireRecorder(ctx context.Context, r WireRecorder) context.Context {
@@ -44,6 +61,9 @@ func WithWireRecorder(ctx context.Context, r WireRecorder) context.Context {
 
 // WireRecorderFrom returns the traffic recorder attached to ctx, if any.
 func WireRecorderFrom(ctx context.Context) WireRecorder {
+	if rt := wireRuntimeFrom(ctx); rt != nil {
+		return rt.Recorder()
+	}
 	r, _ := ctx.Value(wireRecorderKey{}).(WireRecorder)
 	return r
 }
@@ -60,38 +80,11 @@ func WithWireUpstreamProxy(ctx context.Context, proxy string) context.Context {
 
 // WireUpstreamProxyFrom returns the global egress proxy configured for ctx.
 func WireUpstreamProxyFrom(ctx context.Context) string {
+	if rt := wireRuntimeFrom(ctx); rt != nil {
+		return strings.TrimSpace(rt.UpstreamProxy())
+	}
 	p, _ := ctx.Value(wireUpstreamProxyKey{}).(string)
 	return strings.TrimSpace(p)
-}
-
-// withReadOnlyWireTools restricts a planner's wire tools to non-mutating
-// methods. The planner carries no stateful intent actor, so it must not
-// mutate hosts outside the workers' baseline/lease ownership model.
-func withReadOnlyWireTools(ctx context.Context) context.Context {
-	return context.WithValue(ctx, wireReadOnlyKey{}, true)
-}
-
-func wireReadOnlyFrom(ctx context.Context) bool {
-	v, _ := ctx.Value(wireReadOnlyKey{}).(bool)
-	return v
-}
-
-func rejectReadOnlyWireMutation(ctx context.Context, toolName string, inputs ...rawHTTPInput) error {
-	if !wireReadOnlyFrom(ctx) {
-		return nil
-	}
-	for _, in := range inputs {
-		method := strings.ToUpper(strings.TrimSpace(in.Method))
-		if method == "" {
-			method = "GET"
-		}
-		switch method {
-		case "GET", "HEAD", "OPTIONS":
-		default:
-			return fmt.Errorf("%s from the planner is restricted to read-only methods (GET, HEAD, OPTIONS); mutating method %q requires a worker intent actor", toolName, strings.TrimSpace(in.Method))
-		}
-	}
-	return nil
 }
 
 type rawHTTPInput struct {
@@ -174,22 +167,17 @@ func validateWireRequests(ctx context.Context, toolName string, reqs []wire.RawH
 
 func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
 	_, scoped := intercept.TargetScopeFromContext(ctx)
-	gateDial := intercept.PinnedDialer(toolName, scoped)
-	var proxyErr error
-	if proxy := WireUpstreamProxyFrom(ctx); proxy != "" {
-		open, err := traffic.ProxyDialer(proxy)
-		if err != nil {
-			proxyErr = err
-		} else {
+	return func(dctx context.Context, network, addr string) (net.Conn, error) {
+		gateDial := intercept.PinnedDialer(toolName, scoped)
+		if proxy := WireUpstreamProxyFrom(dctx); proxy != "" {
+			open, err := traffic.ProxyDialer(proxy)
+			if err != nil {
+				return nil, fmt.Errorf("sandbox %s blocked: invalid global egress proxy", toolName)
+			}
 			// The operator's Global Proxy is the route for target traffic.
 			// Resolve and pin the target first, then open that exact address
 			// through the proxy so the proxy never resolves the name itself.
 			gateDial = intercept.PinnedDialerVia(toolName, scoped, open)
-		}
-	}
-	return func(dctx context.Context, network, addr string) (net.Conn, error) {
-		if proxyErr != nil {
-			return nil, fmt.Errorf("sandbox %s blocked: invalid global egress proxy", toolName)
 		}
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -283,9 +271,6 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			var in rawHTTPInput
 			if err := json.Unmarshal(input, &in); err != nil {
 				return actool.Errorf("invalid RawHTTP input: " + err.Error()), nil
-			}
-			if err := rejectReadOnlyWireMutation(ctx, "RawHTTP", in); err != nil {
-				return actool.Errorf(err.Error()), nil
 			}
 			req := in.toRequest()
 			if err := validateWireRequests(ctx, "RawHTTP", []wire.RawHTTPRequest{req}); err != nil {
@@ -402,13 +387,6 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			var in raceHTTPInput
 			if err := json.Unmarshal(input, &in); err != nil {
 				return actool.Errorf("invalid RaceHTTP input: " + err.Error()), nil
-			}
-			readOnlyInputs := append([]rawHTTPInput(nil), in.Requests...)
-			if in.Single != nil {
-				readOnlyInputs = append(readOnlyInputs, *in.Single)
-			}
-			if err := rejectReadOnlyWireMutation(ctx, "RaceHTTP", readOnlyInputs...); err != nil {
-				return actool.Errorf(err.Error()), nil
 			}
 			rr := wire.RaceHTTPRequest{Count: in.Count, Mode: in.Mode}
 			for _, r := range in.Requests {

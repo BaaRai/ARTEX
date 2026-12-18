@@ -396,6 +396,8 @@ func DoRawHTTP(ctx context.Context, req RawHTTPRequest, dial DialContext) (RawHT
 	res, err := readRawResponse(conn, requestMethod(req.Method))
 	res.RequestHead = append([]byte(nil), head...)
 	res.RequestBody = append([]byte(nil), body...)
+	res.RequestBytesSent = written
+	res.MaybeSent = written > 0
 	res.DurationMS = time.Since(start).Milliseconds()
 	if err != nil || res.Truncated {
 		// A response read failure or partial capture must not leave graceful

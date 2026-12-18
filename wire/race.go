@@ -38,11 +38,37 @@ const (
 // distinct requests released on one barrier. Single is the shortcut for Count
 // identical copies of one request.
 type RaceHTTPRequest struct {
-	Requests  []RawHTTPRequest `json:"requests,omitempty"`
-	Single    *RawHTTPRequest  `json:"single,omitempty"`
-	Count     int              `json:"count,omitempty"`
-	Mode      string           `json:"mode,omitempty"`
-	SendCheck func() error     `json:"-"`
+	Requests []RawHTTPRequest `json:"requests,omitempty"`
+	Single   *RawHTTPRequest  `json:"single,omitempty"`
+	Count    int              `json:"count,omitempty"`
+	Mode     string           `json:"mode,omitempty"`
+	// SendCheck is the batch-level authorization check invoked immediately
+	// before staged request frames are written; every per-request SendCheck
+	// in Requests/Single is also invoked in that check.
+	SendCheck func() error `json:"-"`
+}
+
+func combinedSendChecks(batch func() error, requests []RawHTTPRequest) func() error {
+	var checks []func() error
+	if batch != nil {
+		checks = append(checks, batch)
+	}
+	for _, r := range requests {
+		if r.SendCheck != nil {
+			checks = append(checks, r.SendCheck)
+		}
+	}
+	if len(checks) == 0 {
+		return nil
+	}
+	return func() error {
+		for _, check := range checks {
+			if err := check(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 // RaceHTTPResult is the compact race summary plus per-attempt details.
@@ -103,11 +129,12 @@ func RaceHTTP(ctx context.Context, req RaceHTTPRequest, dial DialContext) (RaceH
 	if mode == "" {
 		mode = ModeLastByteH1
 	}
+	sendCheck := combinedSendChecks(req.SendCheck, requests)
 	switch mode {
 	case ModeLastByteH1:
-		return raceLastByteH1(ctx, requests, dial, req.SendCheck)
+		return raceLastByteH1(ctx, requests, dial, sendCheck)
 	case ModeH2SinglePacket:
-		return raceH2SinglePacket(ctx, requests, dial, req.SendCheck)
+		return raceH2SinglePacket(ctx, requests, dial, sendCheck)
 	default:
 		return RaceHTTPResult{}, fmt.Errorf("unknown race mode %q (use %s or %s)", mode, ModeLastByteH1, ModeH2SinglePacket)
 	}
@@ -413,13 +440,19 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		return summary, errors.New(msg)
 	}
 
-	var initBuf bytes.Buffer
-	initBuf.WriteString(http2.ClientPreface)
-	initFramer := http2.NewFramer(&initBuf, nil)
-	if err := initFramer.WriteSettings(); err != nil {
+	var setupBuf bytes.Buffer
+	setupBuf.WriteString(http2.ClientPreface)
+	setupFramer := http2.NewFramer(&setupBuf, nil)
+	if err := setupFramer.WriteSettings(); err != nil {
 		graceful = false
 		return RaceHTTPResult{}, fmt.Errorf("h2 settings: %w", err)
 	}
+	// Stage every request-bearing frame (HEADERS, CONTINUATION, DATA and
+	// END_STREAM) for the authorized release; only connection setup goes out
+	// before the send-authorization check.
+	var requestBuf bytes.Buffer
+	requestFramer := http2.NewFramer(&requestBuf, nil)
+	frameEnds := make([]int, len(reqs))
 	var hpackBuf bytes.Buffer
 	enc := hpack.NewEncoder(&hpackBuf)
 	for i := range reqs {
@@ -435,20 +468,20 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		if first > maxH2FrameSize {
 			first = maxH2FrameSize
 		}
-		if err := initFramer.WriteHeaders(http2.HeadersFrameParam{
+		if err := requestFramer.WriteHeaders(http2.HeadersFrameParam{
 			StreamID: reqs[i].streamID, BlockFragment: block[:first], EndHeaders: first == len(block),
 		}); err != nil {
 			graceful = false
-			return RaceHTTPResult{}, fmt.Errorf("h2 headers: %w", err)
+			return failH2Batch(fmt.Sprintf("h2 headers: %v", err))
 		}
 		for rest := block[first:]; len(rest) > 0; {
 			n := len(rest)
 			if n > maxH2FrameSize {
 				n = maxH2FrameSize
 			}
-			if err := initFramer.WriteContinuation(reqs[i].streamID, n == len(rest), rest[:n]); err != nil {
+			if err := requestFramer.WriteContinuation(reqs[i].streamID, n == len(rest), rest[:n]); err != nil {
 				graceful = false
-				return RaceHTTPResult{}, fmt.Errorf("h2 continuation: %w", err)
+				return failH2Batch(fmt.Sprintf("h2 continuation: %v", err))
 			}
 			rest = rest[n:]
 		}
@@ -457,70 +490,58 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 			if end > len(reqs[i].body) {
 				end = len(reqs[i].body)
 			}
-			if err := initFramer.WriteData(reqs[i].streamID, false, reqs[i].body[off:end]); err != nil {
+			if err := requestFramer.WriteData(reqs[i].streamID, false, reqs[i].body[off:end]); err != nil {
 				graceful = false
-				return RaceHTTPResult{}, fmt.Errorf("h2 initial data: %w", err)
+				return failH2Batch(fmt.Sprintf("h2 request data: %v", err))
 			}
 			off = end
 		}
-	}
-	var finalBuf bytes.Buffer
-	finalFramer := http2.NewFramer(&finalBuf, nil)
-	frameEnds := make([]int, len(reqs))
-	for i := range reqs {
-		if err := finalFramer.WriteData(reqs[i].streamID, true, nil); err != nil {
+		if err := requestFramer.WriteData(reqs[i].streamID, true, nil); err != nil {
 			graceful = false
-			return failH2Batch(fmt.Sprintf("h2 final frame: %v", err))
+			return failH2Batch(fmt.Sprintf("h2 request end frame: %v", err))
 		}
-		frameEnds[i] = finalBuf.Len()
+		frameEnds[i] = requestBuf.Len()
 	}
-	if err := runSendCheck(sendCheck); err != nil {
+	if _, err := conn.Write(setupBuf.Bytes()); err != nil {
 		graceful = false
-		return failH2Batch(fmt.Sprintf("send authorization failed before initial frames: %v", err))
+		return failH2Batch(fmt.Sprintf("h2 setup frames write failed; no request frames were sent: %v", err))
 	}
-	if _, err := conn.Write(initBuf.Bytes()); err != nil {
-		graceful = false
-		return failH2Batch(fmt.Sprintf("h2 initial frames write failed; requests may have been partially sent: %v", err))
-	}
-	release := make(chan struct{})
-	close(release)
-	<-release
 	sendStart := time.Now()
 	if err := runSendCheck(sendCheck); err != nil {
 		graceful = false
 		for i := range results {
-			results[i].Error = "send authorization failed before final frames; initial frames were sent but END_STREAM was withheld: " + err.Error()
+			results[i].Error = "send authorization failed before request frames; no request-bearing frames were sent: " + err.Error()
 			results[i].Truncated = true
 		}
 		summary := buildRaceSummary(ModeH2SinglePacket, results)
-		return summary, fmt.Errorf("send authorization failed before final frames: %v", err)
+		return summary, fmt.Errorf("send authorization failed before request frames: %v", err)
 	}
-	n, err := conn.Write(finalBuf.Bytes())
+	n, err := conn.Write(requestBuf.Bytes())
 	releaseMS := time.Since(sendStart).Milliseconds()
-	if err != nil || n != finalBuf.Len() {
+	if err != nil || n != requestBuf.Len() {
 		graceful = false
 		cause := "short write"
 		if err != nil {
 			cause = err.Error()
 		} else {
-			cause = fmt.Sprintf("short write %d of %d bytes", n, finalBuf.Len())
+			cause = fmt.Sprintf("short write %d of %d bytes", n, requestBuf.Len())
 		}
 		prev := 0
 		for i, end := range frameEnds {
 			switch {
 			case n >= end:
-				results[i].Error = "h2 final frames write failed after this stream's END_STREAM frame was written; request may have been sent (do not resubmit blindly): " + cause
+				results[i].Error = "h2 request frames write failed after this stream's frames were written; request may have been sent (do not resubmit blindly): " + cause
 			case n > prev:
-				results[i].Error = "h2 final frames write failed partway through this stream's END_STREAM frame; send outcome unknown (do not resubmit blindly): " + cause
+				results[i].Error = "h2 request frames write failed partway through this stream's frames; send outcome unknown (do not resubmit blindly): " + cause
 			default:
-				results[i].Error = "h2 final frames write failed before this stream's END_STREAM frame; request headers were sent but completion is unknown: " + cause
+				results[i].Error = "h2 request frames write failed before this stream's frames; request was not sent: " + cause
 			}
 			results[i].Truncated = true
 			prev = end
 		}
 		summary := buildRaceSummary(ModeH2SinglePacket, results)
 		summary.TimeWindowMS = releaseMS
-		return summary, fmt.Errorf("h2 final frames write: %v", cause)
+		return summary, fmt.Errorf("h2 request frames write: %v", cause)
 	}
 	type streamState struct {
 		idx         int

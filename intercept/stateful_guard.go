@@ -1842,7 +1842,9 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 			return fmt.Errorf("%s request has an unreadable target host %q", toolName, rawURL)
 		}
 		action.addHost(t.Host)
-		if isMutatingHTTPMethod(method) {
+		switch method {
+		case "GET", "HEAD", "OPTIONS":
+		default:
 			action.addMutationHost(t.Host)
 		}
 		return nil
