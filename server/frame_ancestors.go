@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+
+	"golang.org/x/net/idna"
 )
 
 // ParseFrameAncestors parses ARTEX_FRAME_ANCESTORS: a comma-separated list of
@@ -11,8 +13,10 @@ import (
 // value returns "" and keeps the default (frame-ancestors 'self' and
 // X-Frame-Options: SAMEORIGIN).
 //
-// Only scheme://host[:port] is accepted: no path, query, fragment, credentials
-// or wildcard. The result is the space-separated CSP source list.
+// Only https://host[:port] is accepted (http://localhost and
+// http://127.0.0.1 are allowed for local development): no path, query,
+// fragment, credentials, wildcard or IPv6 literal. The result is the
+// space-separated CSP source list, with IDNA host names in ASCII form.
 func ParseFrameAncestors(raw string) (string, error) {
 	seen := make(map[string]bool)
 	origins := make([]string, 0)
@@ -25,13 +29,24 @@ func ParseFrameAncestors(raw string) (string, error) {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Opaque != "" {
 			return "", fmt.Errorf("invalid origin %q: use scheme://host[:port]", origin)
 		}
-		if u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		if u.Host == "" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 			return "", fmt.Errorf("invalid origin %q: use scheme://host[:port] with no path, query, fragment or credentials", origin)
 		}
-		if strings.ContainsAny(u.Host, "*;'\" \t\r\n%") {
-			return "", fmt.Errorf("invalid origin %q: wildcard and control characters are not allowed", origin)
+		if strings.ContainsAny(u.Host, "*;'\" \t\r\n%[]") {
+			return "", fmt.Errorf("invalid origin %q: wildcard, control characters and IPv6 literals are not allowed", origin)
 		}
-		normalized := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+		host, err := idna.Lookup.ToASCII(u.Hostname())
+		if err != nil {
+			return "", fmt.Errorf("invalid origin %q: hostname is not valid: %w", origin, err)
+		}
+		host = strings.ToLower(host)
+		if u.Scheme == "http" && host != "localhost" && host != "127.0.0.1" {
+			return "", fmt.Errorf("invalid origin %q: use https (http is only accepted for localhost/127.0.0.1)", origin)
+		}
+		if port := u.Port(); port != "" {
+			host += ":" + port
+		}
+		normalized := u.Scheme + "://" + host
 		if !seen[normalized] {
 			seen[normalized] = true
 			origins = append(origins, normalized)
