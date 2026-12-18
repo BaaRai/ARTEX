@@ -43,6 +43,9 @@ type RawHTTPRequest struct {
 	TLSRootCAs      *x509.CertPool    `json:"-"`
 	TLSCertificates []tls.Certificate `json:"-"`
 	TLSInsecure     bool              `json:"-"` // tests only; the tool never sets it
+	// SendCheck, when set, revalidates authorization immediately before the
+	// request bytes cross the network (stateful lease ownership, etc.).
+	SendCheck func() error `json:"-"`
 }
 
 // DialContext opens a TCP connection to addr. The agent tool supplies a
@@ -52,18 +55,20 @@ type DialContext func(ctx context.Context, network, addr string) (net.Conn, erro
 
 // RawHTTPResult is the raw response and request bytes of one exchange.
 type RawHTTPResult struct {
-	StatusLine   string   `json:"status_line,omitempty"`
-	StatusCode   int      `json:"status,omitempty"`
-	Headers      []Header `json:"headers,omitempty"`
-	Body         []byte   `json:"body,omitempty"`
-	RequestHead  []byte   `json:"-"`
-	RequestBody  []byte   `json:"-"`
-	ResponseHead []byte   `json:"-"`
-	ResponseBody []byte   `json:"-"`
-	DurationMS   int64    `json:"duration_ms"`
-	Truncated    bool     `json:"truncated,omitempty"`
-	Error        string   `json:"error,omitempty"`
-	ExchangeID   string   `json:"exchange_id,omitempty"`
+	StatusLine       string   `json:"status_line,omitempty"`
+	StatusCode       int      `json:"status,omitempty"`
+	Headers          []Header `json:"headers,omitempty"`
+	Body             []byte   `json:"body,omitempty"`
+	RequestHead      []byte   `json:"-"`
+	RequestBody      []byte   `json:"-"`
+	ResponseHead     []byte   `json:"-"`
+	ResponseBody     []byte   `json:"-"`
+	DurationMS       int64    `json:"duration_ms"`
+	Truncated        bool     `json:"truncated,omitempty"`
+	Error            string   `json:"error,omitempty"`
+	ExchangeID       string   `json:"exchange_id,omitempty"`
+	RequestBytesSent int      `json:"request_bytes_sent,omitempty"`
+	MaybeSent        bool     `json:"maybe_sent,omitempty"`
 }
 
 type targetInfo struct {
@@ -164,6 +169,9 @@ func (r RawHTTPRequest) BuildRequest() (head, body []byte, ti targetInfo, err er
 			return nil, nil, targetInfo{}, fmt.Errorf("header %s contains a line break", name)
 		}
 		if strings.EqualFold(name, "host") {
+			if err := validateHostHeaderValue(h.Value, ti); err != nil {
+				return nil, nil, targetInfo{}, err
+			}
 			hasHost = true
 		}
 		b.WriteString(name)
@@ -183,8 +191,80 @@ func (r RawHTTPRequest) BuildRequest() (head, body []byte, ti targetInfo, err er
 		b.WriteString(host)
 		b.WriteString("\r\n")
 	}
+	if err := validateTLSServerName(r.TLSServerName, ti); err != nil {
+		return nil, nil, targetInfo{}, err
+	}
 	b.WriteString("\r\n")
 	return b.Bytes(), append([]byte(nil), r.Body...), ti, nil
+}
+
+func defaultTargetPort(scheme string) int {
+	if scheme == "https" {
+		return 443
+	}
+	return 80
+}
+
+// validateHostHeaderValue keeps the Host authority the application receives
+// within the URL target that was approved: mismatch would let a shared ingress
+// route the request to a different virtual service.
+func validateHostHeaderValue(value string, ti targetInfo) error {
+	v := strings.TrimSpace(value)
+	if v == "" {
+		return errors.New("empty Host header")
+	}
+	host, port := v, ""
+	if strings.HasPrefix(v, "[") {
+		end := strings.IndexByte(v, ']')
+		if end < 0 {
+			return fmt.Errorf("invalid Host header %q", value)
+		}
+		host = v[1:end]
+		rest := v[end+1:]
+		if rest != "" {
+			if rest[0] != ':' {
+				return fmt.Errorf("invalid Host header %q", value)
+			}
+			port = rest[1:]
+		}
+	} else if strings.Count(v, ":") == 1 {
+		host, port, _ = strings.Cut(v, ":")
+	} else if strings.Contains(v, ":") {
+		return fmt.Errorf("invalid Host header %q", value)
+	}
+	if host == "" {
+		return fmt.Errorf("invalid Host header %q", value)
+	}
+	if !strings.EqualFold(strings.TrimSuffix(host, "."), strings.TrimSuffix(ti.host, ".")) {
+		return fmt.Errorf("Host header %q does not match URL host %q", value, ti.host)
+	}
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || n != ti.port {
+			return fmt.Errorf("Host header %q does not match URL port %d", value, ti.port)
+		}
+	} else if ti.port != defaultTargetPort(ti.scheme) {
+		return fmt.Errorf("Host header %q omits the non-default URL port %d", value, ti.port)
+	}
+	return nil
+}
+
+func validateTLSServerName(serverName string, ti targetInfo) error {
+	serverName = strings.TrimSpace(serverName)
+	if serverName == "" {
+		return nil
+	}
+	if !strings.EqualFold(strings.TrimSuffix(serverName, "."), strings.TrimSuffix(ti.host, ".")) {
+		return fmt.Errorf("tls_server_name %q does not match URL host %q", serverName, ti.host)
+	}
+	return nil
+}
+
+func runSendCheck(check func() error) error {
+	if check == nil {
+		return nil
+	}
+	return check()
 }
 
 func timeoutDuration(req RawHTTPRequest) time.Duration {
@@ -292,12 +372,25 @@ func DoRawHTTP(ctx context.Context, req RawHTTPRequest, dial DialContext) (RawHT
 		}
 	}()
 	_ = conn.SetDeadline(deadline)
+	if err := runSendCheck(req.SendCheck); err != nil {
+		graceful = false
+		return RawHTTPResult{}, err
+	}
 	full := make([]byte, 0, len(head)+len(body))
 	full = append(full, head...)
 	full = append(full, body...)
-	if err := writeAll(conn, full); err != nil {
+	written, werr := writeAllCount(conn, full)
+	if werr != nil {
 		graceful = false
-		return RawHTTPResult{}, fmt.Errorf("write request: %w", err)
+		res := RawHTTPResult{
+			RequestHead:      append([]byte(nil), head...),
+			RequestBody:      append([]byte(nil), body...),
+			RequestBytesSent: written,
+			MaybeSent:        written > 0,
+			DurationMS:       time.Since(start).Milliseconds(),
+			Error:            fmt.Sprintf("write request after %d of %d bytes: %v", written, len(full), werr),
+		}
+		return res, werr
 	}
 	closeWrite(conn)
 	res, err := readRawResponse(conn, requestMethod(req.Method))
@@ -312,18 +405,27 @@ func DoRawHTTP(ctx context.Context, req RawHTTPRequest, dial DialContext) (RawHT
 	return res, err
 }
 
-func writeAll(conn net.Conn, data []byte) error {
+func writeAllCount(conn net.Conn, data []byte) (int, error) {
+	written := 0
 	for len(data) > 0 {
 		n, err := conn.Write(data)
+		if n > 0 {
+			written += n
+			data = data[n:]
+		}
 		if err != nil {
-			return err
+			return written, err
 		}
 		if n <= 0 {
-			return io.ErrShortWrite
+			return written, io.ErrShortWrite
 		}
-		data = data[n:]
 	}
-	return nil
+	return written, nil
+}
+
+func writeAll(conn net.Conn, data []byte) error {
+	_, err := writeAllCount(conn, data)
+	return err
 }
 
 func closeWrite(conn net.Conn) {

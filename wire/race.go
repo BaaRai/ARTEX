@@ -38,10 +38,11 @@ const (
 // distinct requests released on one barrier. Single is the shortcut for Count
 // identical copies of one request.
 type RaceHTTPRequest struct {
-	Requests []RawHTTPRequest `json:"requests,omitempty"`
-	Single   *RawHTTPRequest  `json:"single,omitempty"`
-	Count    int              `json:"count,omitempty"`
-	Mode     string           `json:"mode,omitempty"`
+	Requests  []RawHTTPRequest `json:"requests,omitempty"`
+	Single    *RawHTTPRequest  `json:"single,omitempty"`
+	Count     int              `json:"count,omitempty"`
+	Mode      string           `json:"mode,omitempty"`
+	SendCheck func() error     `json:"-"`
 }
 
 // RaceHTTPResult is the compact race summary plus per-attempt details.
@@ -104,9 +105,9 @@ func RaceHTTP(ctx context.Context, req RaceHTTPRequest, dial DialContext) (RaceH
 	}
 	switch mode {
 	case ModeLastByteH1:
-		return raceLastByteH1(ctx, requests, dial)
+		return raceLastByteH1(ctx, requests, dial, req.SendCheck)
 	case ModeH2SinglePacket:
-		return raceH2SinglePacket(ctx, requests, dial)
+		return raceH2SinglePacket(ctx, requests, dial, req.SendCheck)
 	default:
 		return RaceHTTPResult{}, fmt.Errorf("unknown race mode %q (use %s or %s)", mode, ModeLastByteH1, ModeH2SinglePacket)
 	}
@@ -146,7 +147,7 @@ func h1SetupFailure(requests []RawHTTPRequest, prepared []h1Prepared, failedAt i
 	return buildRaceSummary(ModeLastByteH1, results)
 }
 
-func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialContext) (RaceHTTPResult, error) {
+func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialContext, sendCheck func() error) (RaceHTTPResult, error) {
 	prepared := make([]h1Prepared, len(requests))
 	for i, r := range requests {
 		head, body, ti, err := r.BuildRequest()
@@ -177,6 +178,11 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 	}
 	for i := range prepared {
 		p := &prepared[i]
+		if err := runSendCheck(sendCheck); err != nil {
+			cleanup()
+			msg := fmt.Sprintf("send authorization failed before pre-write: %v", err)
+			return h1SetupFailure(requests, prepared, i, false, msg), fmt.Errorf("%s", msg)
+		}
 		conn, err := dialRaw(ctx, p.req, p.ti, dial, "http/1.1")
 		if err != nil {
 			cleanup()
@@ -193,6 +199,20 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 		}
 	}
 
+	if err := runSendCheck(sendCheck); err != nil {
+		cleanup()
+		msg := fmt.Sprintf("send authorization failed before final byte: %v", err)
+		results := make([]RawHTTPResult, len(requests))
+		for i := range results {
+			results[i] = RawHTTPResult{
+				RequestHead: append([]byte(nil), prepared[i].head...),
+				RequestBody: append([]byte(nil), prepared[i].body...),
+				Error:       "batch send authorization failed before final byte; prewritten request bytes may have reached target: " + err.Error(),
+				Truncated:   true,
+			}
+		}
+		return buildRaceSummary(ModeLastByteH1, results), fmt.Errorf("%s", msg)
+	}
 	release := make(chan struct{})
 	results := make([]RawHTTPResult, len(prepared))
 	sent := make([]time.Time, len(prepared))
@@ -271,7 +291,7 @@ type h2Req struct {
 	streamID  uint32
 }
 
-func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial DialContext) (RaceHTTPResult, error) {
+func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial DialContext, sendCheck func() error) (RaceHTTPResult, error) {
 	start := time.Now()
 	reqs := make([]h2Req, len(requests))
 	var firstAuthority string
@@ -284,6 +304,9 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		}
 		if ti.scheme != "https" {
 			return RaceHTTPResult{}, fmt.Errorf("h2_single_packet requires https for request %d; use last_byte_h1 for plaintext", i)
+		}
+		if err := validateTLSServerName(r.TLSServerName, ti); err != nil {
+			return RaceHTTPResult{}, fmt.Errorf("request %d: %w", i, err)
 		}
 		authority := ti.scheme + "://" + net.JoinHostPort(strings.ToLower(ti.host), strconv.Itoa(ti.port))
 		timeout := timeoutDuration(r)
@@ -324,8 +347,8 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 			}
 			lname := strings.ToLower(name)
 			if lname == "host" {
-				if !strings.EqualFold(strings.TrimSpace(h.Value), u.Host) {
-					return RaceHTTPResult{}, fmt.Errorf("request %d: Host header %q differs from URL authority %q", i, h.Value, u.Host)
+				if err := validateHostHeaderValue(h.Value, ti); err != nil {
+					return RaceHTTPResult{}, fmt.Errorf("request %d: %w", i, err)
 				}
 				continue
 			}
@@ -451,6 +474,10 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		}
 		frameEnds[i] = finalBuf.Len()
 	}
+	if err := runSendCheck(sendCheck); err != nil {
+		graceful = false
+		return failH2Batch(fmt.Sprintf("send authorization failed before initial frames: %v", err))
+	}
 	if _, err := conn.Write(initBuf.Bytes()); err != nil {
 		graceful = false
 		return failH2Batch(fmt.Sprintf("h2 initial frames write failed; requests may have been partially sent: %v", err))
@@ -459,6 +486,15 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 	close(release)
 	<-release
 	sendStart := time.Now()
+	if err := runSendCheck(sendCheck); err != nil {
+		graceful = false
+		for i := range results {
+			results[i].Error = "send authorization failed before final frames; initial frames were sent but END_STREAM was withheld: " + err.Error()
+			results[i].Truncated = true
+		}
+		summary := buildRaceSummary(ModeH2SinglePacket, results)
+		return summary, fmt.Errorf("send authorization failed before final frames: %v", err)
+	}
 	n, err := conn.Write(finalBuf.Bytes())
 	releaseMS := time.Since(sendStart).Milliseconds()
 	if err != nil || n != finalBuf.Len() {

@@ -383,3 +383,44 @@ func TestRaceLastByteSetupFailurePreservesSentAttempts(t *testing.T) {
 	case <-time.After(time.Second):
 	}
 }
+
+func TestWireRoutingIdentityMustMatchApprovedURL(t *testing.T) {
+	if _, _, _, err := (RawHTTPRequest{URL: "http://app.example.test/", Headers: []Header{{Name: "Host", Value: "other.example.test"}}}).BuildRequest(); err == nil || !strings.Contains(err.Error(), "does not match URL host") {
+		t.Fatalf("mismatched Host header err=%v", err)
+	}
+	if _, _, _, err := (RawHTTPRequest{URL: "http://app.example.test:8080/", Headers: []Header{{Name: "Host", Value: "app.example.test"}}}).BuildRequest(); err == nil || !strings.Contains(err.Error(), "omits the non-default URL port") {
+		t.Fatalf("Host header omitting port err=%v", err)
+	}
+	if _, _, _, err := (RawHTTPRequest{URL: "https://app.example.test/", TLSServerName: "other.example.test"}).BuildRequest(); err == nil || !strings.Contains(err.Error(), "tls_server_name") {
+		t.Fatalf("mismatched SNI err=%v", err)
+	}
+	head, _, _, err := (RawHTTPRequest{URL: "https://app.example.test:8443/", Headers: []Header{{Name: "Host", Value: "APP.example.test:8443"}}, TLSServerName: "app.example.test"}).BuildRequest()
+	if err != nil || !strings.Contains(string(head), "Host: APP.example.test:8443\r\n") {
+		t.Fatalf("matching Host/SNI rejected: head=%q err=%v", head, err)
+	}
+}
+
+func TestRawHTTPWriteProgressPreservedOnError(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	// A tiny write buffer plus close can make the request write fail; exercise
+	// the helper directly for deterministic byte accounting.
+	client, server := net.Pipe()
+	_ = server.Close()
+	written, werr := writeAllCount(client, []byte("abcdef"))
+	if werr == nil || written != 0 {
+		t.Fatalf("closed pipe write = %d, %v", written, werr)
+	}
+}

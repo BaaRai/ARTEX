@@ -299,6 +299,11 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			stopHeartbeat := intercept.StartStatefulHeartbeat(ctx)
+			defer stopHeartbeat()
+			req.SendCheck = func() error {
+				return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
+			}
 			res, err := wire.DoRawHTTP(ctx, req, wirePolicyDial(ctx, "RawHTTP"))
 			if err != nil && len(res.RequestHead) == 0 {
 				return actool.Errorf(err.Error()), nil
@@ -325,6 +330,12 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				"duration_ms": res.DurationMS,
 				"truncated":   res.Truncated,
 			}
+			if res.RequestBytesSent > 0 {
+				out["request_bytes_sent"] = res.RequestBytesSent
+			}
+			if res.MaybeSent {
+				out["maybe_sent"] = true
+			}
 			if id != "" {
 				out["exchange_id"] = id
 			}
@@ -332,7 +343,11 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				out["recording_error"] = rerr.Error()
 			}
 			if err != nil {
-				out["error"] = err.Error()
+				msg := err.Error()
+				if res.Error != "" {
+					msg = res.Error
+				}
+				out["error"] = msg
 			}
 			b, _ := json.Marshal(out)
 			if err != nil || res.Truncated || res.Error != "" {
@@ -417,6 +432,11 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			// egress validation, so a rejected batch never holds host leases.
 			if err := intercept.CheckStatefulTool(ctx, "RaceHTTP", input, "", ""); err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			stopHeartbeat := intercept.StartStatefulHeartbeat(ctx)
+			defer stopHeartbeat()
+			rr.SendCheck = func() error {
+				return intercept.CheckStatefulTool(ctx, "RaceHTTP", input, "", "")
 			}
 			res, err := wire.RaceHTTP(ctx, rr, wirePolicyDial(ctx, "RaceHTTP"))
 			if err != nil && len(res.Attempts) == 0 {

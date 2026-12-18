@@ -519,6 +519,52 @@ func (g *StatefulTargetGuard) Heartbeat(taskID string, intentID int64) {
 	g.mu.Unlock()
 }
 
+// StartStatefulHeartbeat keeps the actor's mutation leases fresh while a long
+// operation is in flight. The returned stop function must be called when the
+// operation finishes; it does nothing when the guard or actor is absent.
+func StartStatefulHeartbeat(ctx context.Context) func() {
+	noop := func() {}
+	if !StatefulGuardEnabled() {
+		return noop
+	}
+	g := StatefulGuardFromContext(ctx)
+	actor, ok := StatefulActorFromContext(ctx)
+	if g == nil || !ok {
+		return noop
+	}
+	interval := g.EffectiveTTL() / 3
+	if interval <= 0 || interval > 30*time.Second {
+		interval = 30 * time.Second
+	}
+	if interval < 50*time.Millisecond {
+		interval = 50 * time.Millisecond
+	}
+	stopCh := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				g.Heartbeat(actor.TaskID, actor.IntentID)
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(stopCh)
+			<-done
+		})
+	}
+}
+
 // TouchStatefulHeartbeat refreshes the lease heartbeat for the actor on ctx if
 // both guard and actor are present and the stateful guard is enabled.
 func TouchStatefulHeartbeat(ctx context.Context) {
