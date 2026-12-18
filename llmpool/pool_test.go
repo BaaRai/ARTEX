@@ -863,3 +863,53 @@ func TestLLMPoolCustomRoundTripperEOFHandling(t *testing.T) {
 		}
 	})
 }
+
+// With every breaker open, the probe goes to the member that recovers first,
+// not blindly to the head (I1).
+func TestOrderProbesSoonestExpiringMember(t *testing.T) {
+	reg := NewRegistry(nil, nil)
+	now := time.Now()
+	reg.Restore(1, State{OpenUntil: now.Add(30 * time.Minute)})
+	reg.Restore(2, State{OpenUntil: now.Add(time.Minute)})
+	reg.Restore(3, State{OpenUntil: now.Add(10 * time.Minute)})
+	p := New([]*Member{
+		member(1, "a", 10, okProv("a", "a")),
+		member(2, "b", 5, okProv("b", "b")),
+		member(3, "c", 3, okProv("c", "c")),
+	}, reg)
+	order := p.order(llm.CompletionRequest{})
+	if len(order) != 1 || order[0].ID != 2 {
+		t.Fatalf("probe order = %v, want member 2 (soonest expiring)", order)
+	}
+}
+
+// Usage billed by attempts that never reached the caller is forwarded with the
+// terminal error (I1).
+func TestFailedAttemptUsageForwarded(t *testing.T) {
+	withUsage := &fakeProv{
+		name:   "a",
+		events: [][]llm.StreamEvent{{{Type: llm.SEMessageStart, Usage: llm.Usage{InputTokens: 11, OutputTokens: 3}}}},
+		errs:   []error{fmt.Errorf("anthropic: status 429: slow down")},
+	}
+	p := New([]*Member{
+		member(1, "a", 10, withUsage),
+		member(2, "b", 5, failProv("b", 429)),
+	}, NewRegistry(nil, nil))
+	var usage llm.Usage
+	var gotErr error
+	for ev, err := range p.Stream(context.Background(), llm.CompletionRequest{}) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+		if ev.Type == llm.SEMessageStart {
+			usage.Add(ev.Usage)
+		}
+	}
+	if gotErr == nil {
+		t.Fatal("want the exhausted-chain error")
+	}
+	if usage.InputTokens != 11 || usage.OutputTokens != 3 {
+		t.Fatalf("failed-attempt usage = %+v, want 11 in / 3 out", usage)
+	}
+}
