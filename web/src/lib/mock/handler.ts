@@ -280,8 +280,24 @@ function mockTaskArchiveBlocker(taskID: string): string | undefined {
   )?.id;
 }
 
+function mockActiveFindingCounts(taskID: string): NonNullable<Task["findings"]> {
+  const counts = { critical: 0, high: 0, medium: 0, low: 0 };
+  for (const finding of mockFindings) {
+    if (finding.task_id !== taskID || finding.archived) continue;
+    if (finding.severity === "critical") counts.critical++;
+    else if (finding.severity === "high") counts.high++;
+    else if (finding.severity === "medium") counts.medium++;
+    else if (finding.severity === "low") counts.low++;
+  }
+  return counts;
+}
+
+function mockTaskWithFindingCounts(task: Task): Task {
+  return { ...structuredClone(task), findings: mockActiveFindingCounts(task.id) };
+}
+
 function publicMockTask(task: Task): Task {
-  const item = structuredClone(task);
+  const item = mockTaskWithFindingCounts(task);
   const blocker = mockTaskArchiveBlocker(task.id);
   if (blocker) item.archive_blocked_by_task_id = blocker;
   else delete item.archive_blocked_by_task_id;
@@ -360,7 +376,7 @@ function mockArchiveTask(taskID: string): MockTaskArchive {
     requested_at: now,
     created_at: now,
     updated_at: now,
-    snapshot: { task: structuredClone(task), numericTaskID, assetIDs, assetSources },
+    snapshot: { task: mockTaskWithFindingCounts(task), numericTaskID, assetIDs, assetSources },
   };
   mockTaskArchives.unshift(archive);
   setTimeout(() => {
@@ -2246,10 +2262,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       finding.archived = archived;
       if (finding.task_id) {
         const owner = mockTasks.find((item) => item.id === finding.task_id);
-        const counts = owner?.findings;
-        if (counts && finding.severity in counts) {
-          counts[finding.severity] = Math.max(0, counts[finding.severity] + (archived ? -1 : 1));
-        }
+        if (owner) owner.findings = mockActiveFindingCounts(finding.task_id);
       }
     }
     const seedIndex = D.findings.findIndex((item) => item.id === finding.id);
