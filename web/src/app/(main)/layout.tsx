@@ -3,10 +3,13 @@
 import type { ReactNode } from "react";
 import * as React from "react";
 
+import { usePathname } from "next/navigation";
+
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { auth } from "@/lib/auth";
 import { getClientCookie } from "@/lib/cookie.client";
+import { isEmbeddedQuery, isEmbeddedTaskPath } from "@/lib/embed-mode";
 import {
   SIDEBAR_COLLAPSIBLE_VALUES,
   SIDEBAR_VARIANT_VALUES,
@@ -45,6 +48,17 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
     }
   }, []);
 
+  // Opt-in chromeless task detail: ?embed=1 on /function/tasks/detail hides
+  // the application sidebar. Read at the client because the static export has
+  // no request search params at build time; the route prefix keeps the switch
+  // scoped to task detail.
+  const pathname = usePathname();
+  const onTaskDetail = isEmbeddedTaskPath(pathname ?? "");
+  const [embeddedView, setEmbeddedView] = React.useState(false);
+  React.useEffect(() => {
+    setEmbeddedView(onTaskDetail && isEmbeddedQuery(window.location.search));
+  }, [onTaskDetail]);
+
   const defaultOpen = typeof document === "undefined" ? true : getClientCookie("sidebar_state") !== "false";
   const variant = readPref<SidebarVariant>(
     "sidebar_variant",
@@ -68,7 +82,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
         } as React.CSSProperties
       }
     >
-      <AppSidebar variant={variant} collapsible={collapsible} />
+      {!embeddedView && <AppSidebar variant={variant} collapsible={collapsible} />}
       <SidebarInset
         className={cn(
           "[html[data-content-layout=centered]_&>*]:mx-auto",
