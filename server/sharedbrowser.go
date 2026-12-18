@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -329,6 +331,11 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		"--no-default-browser-check",
 		"--password-store=basic",
 		"--disable-dev-shm-usage",
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-domain-reliability",
+		"--dns-prefetch-disable",
+		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		fmt.Sprintf("--window-size=%d,%d", sharedBrowserWidth, sharedBrowserHeight),
 	)
 	if goos == "linux" {
@@ -337,13 +344,40 @@ func sharedBrowserArgs(profileDir, proxy, caSPKI, goos string, headed bool) []st
 		args = append(args, "--no-sandbox")
 	}
 	if proxy != "" {
-		args = append(args, "--proxy-server="+proxy)
+		args = append(args, "--proxy-server="+proxy, "--proxy-bypass-list=<-loopback>")
+		rules := "MAP * ~NOTFOUND"
+		if host := proxyHostForResolver(proxy); host != "" {
+			rules += ", EXCLUDE " + host
+		}
+		args = append(args, "--host-resolver-rules="+rules)
 	}
 	if caSPKI != "" {
 		// Pin only ARTEX's recording-proxy CA public key; never disable TLS verification globally.
 		args = append(args, "--ignore-certificate-errors-spki-list="+caSPKI)
 	}
 	return append(args, "about:blank")
+}
+
+// proxyHostForResolver returns the proxy hostname Chromium itself must resolve
+// (it is excluded from the host-resolver rules that stop local target DNS).
+// IP literals need no resolution and return "".
+func proxyHostForResolver(proxy string) string {
+	raw := strings.TrimSpace(proxy)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	host := u.Hostname()
+	if host == "" || net.ParseIP(host) != nil {
+		return ""
+	}
+	return host
 }
 
 // Ensure starts the browser for the given isolated profile scope (task or

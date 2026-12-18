@@ -165,22 +165,17 @@ func newClient(rawURL, token string, timeout, pause time.Duration) (*client, err
 		return nil, err
 	}
 	tr := &http.Transport{
-		Proxy:               nil,
+		Proxy:               netproxy.ProxyFunc,
 		MaxIdleConns:        4,
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     60 * time.Second,
 		DisableCompression:  true,
 	}
 	if socket != "" {
+		tr.Proxy = nil
 		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", socket)
-		}
-	} else if netproxy.HasGlobal() {
-		if u, err := netproxy.GlobalURL(); err == nil {
-			tr.Proxy = http.ProxyURL(u)
-		} else {
-			tr.Proxy = netproxy.ProxyFunc
 		}
 	}
 	return &client{

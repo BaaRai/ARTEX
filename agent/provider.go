@@ -693,17 +693,10 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Clie
 	proxy = strings.TrimSpace(proxy)
 	if proxy == "" {
 		// Empty profile/ARTEX_LLM_PROXY falls back to the Global Proxy when one
-		// is configured; it never falls back to the *_PROXY env vars. An invalid
+		// is configured (read dynamically so a proxy change applies without a
+		// rebuild); it never falls back to the *_PROXY env vars. An invalid
 		// stored Global Proxy fails closed.
-		if global := netproxy.Global(); global != "" {
-			u, err := netproxy.Parse(global)
-			if err != nil {
-				return nil, errors.New("llm: global proxy address is invalid")
-			}
-			transport.Proxy = http.ProxyURL(u)
-		} else {
-			transport.Proxy = nil // empty = direct
-		}
+		transport.Proxy = netproxy.ProxyFunc
 	} else {
 		// Validation errors reach API responses and logs: never quote the
 		// proxy address, its scheme, or url.Parse's raw error (which quotes

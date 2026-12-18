@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -601,7 +602,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 				return nil, fmt.Errorf("apply global proxy to recording proxy: %w", err)
 			}
 			if scfg, ok := traffic.SOCKS5ConfigFromEnv(); ok {
-				scfg.DialContext = m.interceptor.DialSOCKS5
+				scfg.DialContext = m.egressDialContext()
 				scfg.ResolveUDP4 = m.interceptor.ResolveUDP4
 				if bound, serr := tr.StartSOCKS5(scfg); serr != nil {
 					log.Printf("[traffic/socks5] disabled: %v", serr)
@@ -612,7 +613,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 				}
 			}
 			if tcfg, ok := traffic.TransparentTCPConfigFromEnv(); ok {
-				tcfg.DialContext = m.interceptor.DialSOCKS5
+				tcfg.DialContext = m.egressDialContext()
 				if bound, terr := tr.StartTransparentTCP(tcfg); terr != nil {
 					log.Printf("[traffic/transparent] disabled: %v", terr)
 				} else {
@@ -904,10 +905,11 @@ func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 		return false, nil // user removed/renamed it — leave it alone
 	}
 
-	// "" when capture is off and no global proxy is set. The global proxy can
-	// carry user:password; the row is listed by GET /api/mcp and the address is
-	// logged below, so the credentials are left out of both.
-	proxy := proxyWithoutCredentials(m.ProxyAddr())
+	// "" when capture is off and no global proxy is set. Keep the proxy
+	// credentials in --proxy-server so Chromium/Playwright can authenticate to
+	// an authenticated Global Proxy; the log line uses the redacted form.
+	proxy := m.ProxyAddr()
+	logProxy := proxyWithoutCredentials(proxy)
 	cert := m.ProxyCACert() // "" when capture off
 
 	args := stripProxyArgs(decodeStrSlice(srv.Args))
@@ -926,7 +928,7 @@ func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 		return false, err
 	}
 	if proxy != "" {
-		log.Printf("[mcp] browser MCP now has the capture proxy %s attached (CA %s)", proxy, cert)
+		log.Printf("[mcp] browser MCP now has the capture proxy %s attached (CA %s)", logProxy, cert)
 	} else {
 		log.Printf("[mcp] browser MCP capture proxy configuration removed")
 	}
@@ -1006,6 +1008,22 @@ func (m *Manager) HostTools() []actool.CoreTool {
 func (m *Manager) Assets() *pgdb.AssetStore  { return m.assets }
 func (m *Manager) PG() *pgdb.DB              { return m.pg }
 func (m *Manager) Traffic() *traffic.Traffic { return m.traffic }
+
+// egressDialContext is the dialer of the opt-in SOCKS5 and transparent TCP
+// listeners. It enforces the target gate and then tunnels the connection
+// through the configured Global Proxy when one is set.
+func (m *Manager) egressDialContext() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if raw := strings.TrimSpace(m.GlobalProxy()); raw != "" {
+			u, err := netproxy.Parse(raw)
+			if err != nil {
+				return nil, err
+			}
+			return m.interceptor.DialSOCKS5Via(ctx, network, addr, netproxy.Dialer(u))
+		}
+		return m.interceptor.DialSOCKS5(ctx, network, addr)
+	}
+}
 
 // ProxyAddr returns the egress proxy address agents route target traffic through:
 //   - capture ON  → the recording MITM proxy (which itself exits via the global
