@@ -98,18 +98,19 @@ type Hooks struct {
 
 // Status is what the engine reports of itself. It never holds the token.
 type Status struct {
-	Mode      string   `json:"mode"`
-	Recording bool     `json:"recording"`
-	Service   string   `json:"service"` // off, closed, open or half_open
-	LastError string   `json:"last_error,omitempty"`
-	Failures  int64    `json:"failures"`
-	Model     string   `json:"model,omitempty"`
-	Trained   bool     `json:"trained"`
-	TimeoutMS int64    `json:"timeout_ms"`
-	Written   int64    `json:"transitions_written"`
-	Dropped   int64    `json:"transitions_dropped"`
-	Unread    int64    `json:"exchanges_dropped"`
-	Totals    Counters `json:"totals"`
+	Mode              string           `json:"mode"`
+	Recording         bool             `json:"recording"`
+	Service           string           `json:"service"` // off, closed, open or half_open
+	LastError         string           `json:"last_error,omitempty"`
+	Failures          int64            `json:"failures"`
+	Model             string           `json:"model,omitempty"`
+	Trained           bool             `json:"trained"`
+	TimeoutMS         int64            `json:"timeout_ms"`
+	Written           int64            `json:"transitions_written"`
+	Dropped           int64            `json:"transitions_dropped"`
+	Unread            int64            `json:"exchanges_dropped"`
+	Totals            Counters         `json:"totals"`
+	SuppressedReasons map[string]int64 `json:"suppressed_reasons,omitempty"`
 }
 
 // Engine reads what the capture chain recorded, keeps the archive the
@@ -131,12 +132,13 @@ type Engine struct {
 
 	lastHealth atomic.Int64
 
-	mu        sync.Mutex
-	tasks     map[int64]*taskState
-	total     Counters
-	held      map[string]time.Time // calls held back once, until when they are let through
-	evicted   map[int64]Delta      // unsaved counts of tasks the engine no longer follows
-	saveAfter time.Time            // the last save failed: the engine starts none of its own before
+	mu                sync.Mutex
+	tasks             map[int64]*taskState
+	total             Counters
+	suppressedReasons map[string]int64     // surprises held back, by hold reason
+	held              map[string]time.Time // calls held back once, until when they are let through
+	evicted           map[int64]Delta      // unsaved counts of tasks the engine no longer follows
+	saveAfter         time.Time            // the last save failed: the engine starts none of its own before
 }
 
 type savedDelta struct {
@@ -155,7 +157,11 @@ func newEngine(cfg Config, root *os.Root, hooks Hooks, now func() time.Time) (*E
 	e := &Engine{
 		cfg: cfg, hooks: hooks, now: now,
 		queue: make(chan Exchange, exchangeQueue), done: make(chan struct{}),
-		tasks: map[int64]*taskState{}, held: map[string]time.Time{}, evicted: map[int64]Delta{},
+		tasks: map[int64]*taskState{}, suppressedReasons: map[string]int64{},
+		held: map[string]time.Time{}, evicted: map[int64]Delta{},
+	}
+	for _, reason := range suppressReasons {
+		e.suppressedReasons[reason] = 0
 	}
 	if _, err := rand.Read(e.salt[:]); err != nil {
 		return nil, err
@@ -304,9 +310,10 @@ func (e *Engine) process(batch []Exchange) {
 		if out.Surprise < e.cfg.TauSurprise || out.Uncertainty > e.cfg.TauUncertain {
 			continue
 		}
-		if r.st.hold(r.key, r.c, r.in, now) != "" {
+		if reason := r.st.hold(r.key, r.c, r.in, now); reason != "" {
 			r.st.unsaved.Counters.Suppressed++
 			e.total.Suppressed++
+			e.suppressedReasons[reason]++
 			continue
 		}
 		r.st.spend(r.key, r.c, now)
@@ -459,6 +466,10 @@ func (e *Engine) Status(ctx context.Context) Status {
 	}
 	e.mu.Lock()
 	s.Totals = e.total
+	s.SuppressedReasons = make(map[string]int64, len(e.suppressedReasons))
+	for reason, n := range e.suppressedReasons {
+		s.SuppressedReasons[reason] = n
+	}
 	e.mu.Unlock()
 	return s
 }
