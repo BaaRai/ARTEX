@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"io"
 	"math"
 	"sync"
@@ -200,5 +201,42 @@ func BenchmarkLogSinkRecentOne(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		s.recent(0, 1)
+	}
+}
+
+// A resume cursor older than the ring produces an explicit gap line, and lost
+// lines are counted instead of vanishing (H1).
+func TestLogSinkGapAndDropCounters(t *testing.T) {
+	s := &logSinkT{cap: 2, subs: map[chan LogLine]struct{}{}, out: io.Discard}
+	for i := 0; i < 5; i++ {
+		s.add(LogLine{Text: fmt.Sprintf("line %d", i)})
+	}
+	first := s.ring[s.first].Seq
+	gap, ok := s.gap(first - 2)
+	if !ok || gap.Tag != "logsink" || gap.Seq != first-1 {
+		t.Fatalf("gap not reported: %+v ok=%v", gap, ok)
+	}
+	if _, ok := s.gap(first); ok {
+		t.Fatal("no gap expected inside the ring")
+	}
+
+	// A slow subscriber loses lines; the loss is counted.
+	_, unsub := s.subscribe()
+	for i := 0; i < 300; i++ {
+		s.add(LogLine{})
+	}
+	unsub()
+	if _, subs := s.drops(); subs == 0 {
+		t.Fatal("subscriber drops were not counted")
+	}
+	// A full persistence queue loses lines; the loss is counted.
+	s.mu.Lock()
+	s.dbCh = make(chan LogLine, 1)
+	s.mu.Unlock()
+	for i := 0; i < 5; i++ {
+		s.add(LogLine{})
+	}
+	if q, _ := s.drops(); q == 0 {
+		t.Fatal("persistence-queue drops were not counted")
 	}
 }

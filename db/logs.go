@@ -58,6 +58,28 @@ func (d *DB) ListLogsBeforeContext(ctx context.Context, beforeID int64, limit in
 		  LIMIT $2`, beforeID, limit)
 }
 
+// DeleteLogsBefore removes server_logs rows older than cutoff in bounded
+// batches and returns how many were deleted. A LIMIT keeps one sweep from
+// holding a long transaction; the id index keeps each batch cheap.
+func (d *DB) DeleteLogsBefore(ctx context.Context, cutoff time.Time, batch int) (int64, error) {
+	if batch <= 0 {
+		batch = 1000
+	}
+	var total int64
+	for {
+		res, err := d.ExecContext(ctx, `DELETE FROM server_logs WHERE id IN (
+			SELECT id FROM server_logs WHERE created_at < $1 ORDER BY id LIMIT $2)`, cutoff, batch)
+		if err != nil {
+			return total, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+		if n < int64(batch) || ctx.Err() != nil {
+			return total, ctx.Err()
+		}
+	}
+}
+
 func (d *DB) logsOldestFirst(ctx context.Context, q string, args ...any) ([]*DBLog, error) {
 	out, err := queryListContext(ctx, d, func(rows *sql.Rows) (*DBLog, error) {
 		l := &DBLog{}

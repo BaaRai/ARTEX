@@ -70,6 +70,10 @@ type logSinkT struct {
 	seq   int64
 	subs  map[chan LogLine]struct{}
 	out   io.Writer // passthrough (stderr)
+	// Loss accounting: lines dropped because the persistence queue or a
+	// subscriber buffer was full. Reported by /api/logs instead of vanishing.
+	dropQueue int64
+	dropSubs  int64
 
 	dbOnce sync.Once
 	dbCh   chan LogLine // buffered async channel; nil until SetDB is called
@@ -232,6 +236,7 @@ func (s *logSinkT) add(l LogLine) {
 		select {
 		case sub <- l:
 		default:
+			s.dropSubs++
 		}
 	}
 	// Enqueue under the same lock so concurrent writers preserve sequence
@@ -239,7 +244,18 @@ func (s *logSinkT) add(l LogLine) {
 	select {
 	case s.dbCh <- l:
 	default:
+		if s.dbCh != nil {
+			s.dropQueue++
+		}
 	}
+}
+
+// drops returns the lines lost to a full persistence queue or a slow
+// subscriber, so the API can report the loss instead of hiding it.
+func (s *logSinkT) drops() (queue, subscribers int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dropQueue, s.dropSubs
 }
 
 // recent returns ring lines with Seq > since (capped to limit), and the latest seq.
@@ -261,6 +277,29 @@ func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64
 	n := copy(lines, s.ring[s.slot(start):])
 	copy(lines[n:], s.ring)
 	return lines, s.seq
+}
+
+// gap returns a synthetic warning line when since predates the ring, so a
+// reconnecting client knows lines were lost instead of believing it has
+// everything; false when nothing is missing.
+func (s *logSinkT) gap(since int64) (LogLine, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if since <= 0 || len(s.ring) == 0 {
+		return LogLine{}, false
+	}
+	first := s.ring[s.first].Seq
+	if since+1 >= first {
+		return LogLine{}, false
+	}
+	return LogLine{
+		Seq:   first - 1,
+		TS:    time.Now().Format(time.RFC3339),
+		Level: "warn",
+		Tag:   "logsink",
+		Text: fmt.Sprintf("%d log line(s) between seq %d and %d fell out of the in-memory ring; older history is in the database",
+			first-since-1, since, first),
+	}, true
 }
 
 func (s *logSinkT) subscribe() (<-chan LogLine, func()) {

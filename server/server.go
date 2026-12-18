@@ -341,6 +341,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
+		go s.runServerLogRetention(s.ctx)
 		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
 		go newScheduler(s).Run(s.ctx) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
 		// Vulnerability IM push delivery engine. Sits beside the Scheduler but independent: push latency demands (3s)
@@ -1058,6 +1059,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/traffic/hosts", perm.Authenticated, s.deleteTrafficHosts)
 	s.handle(mux, "DELETE /api/traffic/all", perm.Authenticated, s.deleteAllTraffic)
 	s.handle(mux, "POST /api/traffic/retention/run", perm.Authenticated, s.pruneTrafficRetention)
+	s.handle(mux, "POST /api/logs/prune", perm.Authenticated, s.pruneServerLogRetention)
 	s.handle(mux, "GET /api/traffic/exchange", perm.Authenticated, s.getTrafficExchange)
 	s.handle(mux, "GET /api/traffic/stream", perm.Authenticated, s.getTrafficStream)
 	s.handle(mux, "GET /api/traffic/blob", perm.Authenticated, s.getTrafficBlob)
@@ -3895,7 +3897,16 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
 	limit := atoiDefault(r.URL.Query().Get("limit"), 500)
 	lines, cursor := logSink.recent(since, limit)
-	writeJSON(w, 200, map[string]any{"items": lines, "cursor": cursor})
+	if gap, ok := logSink.gap(since); ok {
+		lines = append([]LogLine{gap}, lines...)
+	}
+	queueDrops, subDrops := logSink.drops()
+	writeJSON(w, 200, map[string]any{
+		"items":  lines,
+		"cursor": cursor,
+		// Loss accounting: lines the sink could not persist or fan out.
+		"dropped": map[string]any{"persistence_queue": queueDrops, "subscribers": subDrops},
+	})
 }
 
 // getLogsHistory returns older log lines from the DB (before a given db_id).
@@ -3978,6 +3989,9 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 	lines, cursor := logSink.recent(since, 1000)
+	if gap, ok := logSink.gap(since); ok {
+		lines = append([]LogLine{gap}, lines...)
+	}
 	for _, l := range lines {
 		if !s.sessionOK(tok) {
 			return
@@ -4483,6 +4497,7 @@ func (s *Server) settingsPayload() map[string]any {
 	return map[string]any{
 		"traffic_capture":          s.m.TrafficEnabled(),
 		"traffic_retention_days":   trafficRetentionDays(s.m.pg),
+		"server_logs_retention_days": serverLogRetentionDays(s.m.pg),
 		"agent_traffic_binding":    s.m.pg.GetBool(settingAgentTrafficBinding, false),
 		"triage_profile_id":        s.triageProfileID(),
 		"triage_min_confidence":    s.triageMinConfidence(),
@@ -4568,7 +4583,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		TrafficCapture      *bool `json:"traffic_capture"`
 		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
 		// Traffic retention window in days; 0 keeps recorded traffic forever.
-		TrafficRetentionDays *int  `json:"traffic_retention_days"`
+		TrafficRetentionDays *int `json:"traffic_retention_days"`
+		// Server-log retention window in days; 0 keeps logs forever.
+		ServerLogsRetentionDays *int `json:"server_logs_retention_days"`
 		LLMRecord            *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
@@ -4673,6 +4690,16 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.m.pg.SetSetting(settingTrafficRetentionDays, strconv.Itoa(*req.TrafficRetentionDays)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.ServerLogsRetentionDays != nil {
+		if *req.ServerLogsRetentionDays < 0 || *req.ServerLogsRetentionDays > maxServerLogRetentionDays {
+			writeErr(w, 400, fmt.Sprintf("server_logs_retention_days must be between 0 and %d", maxServerLogRetentionDays))
+			return
+		}
+		if err := s.m.pg.SetSetting(settingServerLogRetentionDays, strconv.Itoa(*req.ServerLogsRetentionDays)); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
