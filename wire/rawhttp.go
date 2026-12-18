@@ -18,6 +18,12 @@ import (
 	"time"
 )
 
+const (
+	maxRawHeadBytes = 64 << 10
+	maxRawBodyBytes = 16 << 20
+	maxRawBuffered  = maxRawHeadBytes + maxRawBodyBytes
+)
+
 // Header is one raw header line. Order, casing and duplicates are kept.
 type Header struct {
 	Name  string `json:"name"`
@@ -167,6 +173,9 @@ func (r RawHTTPRequest) BuildRequest() (head, body []byte, ti targetInfo, err er
 	}
 	if !hasHost {
 		host := ti.host
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
 		if (ti.scheme == "http" && ti.port != 80) || (ti.scheme == "https" && ti.port != 443) {
 			host = net.JoinHostPort(ti.host, strconv.Itoa(ti.port))
 		}
@@ -185,11 +194,21 @@ func timeoutDuration(req RawHTTPRequest) time.Duration {
 	return time.Duration(req.TimeoutMS) * time.Millisecond
 }
 
+func requestDeadline(ctx context.Context, req RawHTTPRequest, start time.Time) time.Time {
+	deadline := start.Add(timeoutDuration(req))
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	return deadline
+}
+
 func dialRaw(ctx context.Context, req RawHTTPRequest, ti targetInfo, dial DialContext, alpn ...string) (net.Conn, error) {
 	if dial == nil {
 		return nil, errors.New("wire: no dialer configured")
 	}
-	conn, err := dial(ctx, "tcp", ti.addr)
+	opCtx, cancel := context.WithDeadline(ctx, requestDeadline(ctx, req, time.Now()))
+	defer cancel()
+	conn, err := dial(opCtx, "tcp", ti.addr)
 	if err != nil {
 		return nil, err
 	}
@@ -215,17 +234,31 @@ func dialRaw(ctx context.Context, req RawHTTPRequest, ti targetInfo, dial DialCo
 		cfg.NextProtos = []string{"http/1.1"}
 	}
 	tc := tls.Client(conn, cfg)
-	hctx := ctx
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		hctx, cancel = context.WithTimeout(ctx, timeoutDuration(req))
-		defer cancel()
-	}
-	if err := tc.HandshakeContext(hctx); err != nil {
+	if err := tc.HandshakeContext(opCtx); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("TLS handshake: %w", err)
 	}
 	return tc, nil
+}
+
+// interruptConnOnCancel sets an immediate deadline on conn if ctx is canceled
+// while the operation is active. The returned stop function detaches the hook.
+func interruptConnOnCancel(ctx context.Context, conn net.Conn) func() {
+	if ctx == nil || ctx.Done() == nil {
+		return func() {}
+	}
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+	})
+	return func() { stop() }
+}
+
+func abortConn(conn net.Conn) {
+	if tc, ok := conn.(*tls.Conn); ok {
+		_ = tc.NetConn().Close()
+		return
+	}
+	_ = conn.Close()
 }
 
 // DoRawHTTP sends one raw HTTP/1.1 request over a connection opened with dial
@@ -237,21 +270,27 @@ func DoRawHTTP(ctx context.Context, req RawHTTPRequest, dial DialContext) (RawHT
 		return RawHTTPResult{}, err
 	}
 	start := time.Now()
+	deadline := requestDeadline(ctx, req, start)
 	conn, err := dialRaw(ctx, req, ti, dial, "http/1.1")
 	if err != nil {
 		return RawHTTPResult{}, err
 	}
-	defer conn.Close()
-	timeout := timeoutDuration(req)
-	deadline := start.Add(timeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
+	graceful := true
+	stopCancel := interruptConnOnCancel(ctx, conn)
+	defer func() {
+		stopCancel()
+		if graceful {
+			_ = conn.Close()
+		} else {
+			abortConn(conn)
+		}
+	}()
 	_ = conn.SetDeadline(deadline)
 	full := make([]byte, 0, len(head)+len(body))
 	full = append(full, head...)
 	full = append(full, body...)
 	if err := writeAll(conn, full); err != nil {
+		graceful = false
 		return RawHTTPResult{}, fmt.Errorf("write request: %w", err)
 	}
 	closeWrite(conn)
@@ -260,6 +299,7 @@ func DoRawHTTP(ctx context.Context, req RawHTTPRequest, dial DialContext) (RawHT
 	res.RequestBody = append([]byte(nil), body...)
 	res.DurationMS = time.Since(start).Milliseconds()
 	if err != nil {
+		graceful = false
 		return res, err
 	}
 	return res, nil
@@ -290,29 +330,101 @@ func closeWrite(conn net.Conn) {
 	}
 }
 
-// readRawResponse reads until the response is complete or the deadline passes.
-// It preserves the response head bytes and raw body bytes; no header is
-// rewritten.
+type bodyFramingKind int
+
+const (
+	framingEOF bodyFramingKind = iota
+	framingChunked
+	framingLength
+)
+
+type responseFraming struct {
+	kind   bodyFramingKind
+	length int64
+	err    error
+}
+
+func framingForResponse(method string, status int, headers []Header) responseFraming {
+	if strings.EqualFold(method, "HEAD") || status == 204 || status == 304 || status == 101 || (status >= 100 && status < 200) {
+		return responseFraming{kind: framingLength, length: 0}
+	}
+	var teTokens []string
+	for _, h := range headers {
+		if !strings.EqualFold(h.Name, "transfer-encoding") {
+			continue
+		}
+		for _, token := range strings.Split(h.Value, ",") {
+			if v := strings.ToLower(strings.TrimSpace(token)); v != "" {
+				teTokens = append(teTokens, v)
+			}
+		}
+	}
+	if len(teTokens) > 0 {
+		if teTokens[len(teTokens)-1] == "chunked" {
+			return responseFraming{kind: framingChunked}
+		}
+		return responseFraming{kind: framingEOF}
+	}
+	var lengths []int64
+	for _, h := range headers {
+		if !strings.EqualFold(h.Name, "content-length") {
+			continue
+		}
+		for _, part := range strings.Split(h.Value, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			n, err := strconv.ParseInt(part, 10, 64)
+			if err != nil || n < 0 {
+				return responseFraming{err: fmt.Errorf("invalid Content-Length %q", h.Value)}
+			}
+			lengths = append(lengths, n)
+		}
+	}
+	if len(lengths) > 0 {
+		for _, n := range lengths[1:] {
+			if n != lengths[0] {
+				return responseFraming{err: errors.New("conflicting Content-Length headers")}
+			}
+		}
+		return responseFraming{kind: framingLength, length: lengths[0]}
+	}
+	return responseFraming{kind: framingEOF}
+}
+
 func readRawResponse(conn net.Conn, method string) (RawHTTPResult, error) {
 	var buf []byte
 	tmp := make([]byte, 32*1024)
 	var readErr error
+	limitHit := false
 	for {
-		headEnd, sepLen := findHeadEnd(buf)
-		complete := false
-		if headEnd >= 0 {
-			head := buf[:headEnd]
-			body := buf[headEnd+sepLen:]
-			first, headers := parseHead(head)
-			complete = responseBodyComplete(method, rawStatusFromLine(first), headers, body)
-			if complete {
+		if offset, headEnd, sepLen, _, headers, status, ok := findFinalResponseHead(buf); ok {
+			_ = offset
+			fr := framingForResponse(method, status, headers)
+			if fr.err != nil {
 				break
 			}
+			if responseBodyComplete(method, status, headers, buf[headEnd+sepLen:]) {
+				break
+			}
+		} else if len(buf) > maxRawHeadBytes {
+			return RawHTTPResult{}, fmt.Errorf("response head exceeds %d bytes", maxRawHeadBytes)
 		}
 		n, err := conn.Read(tmp)
 		if n > 0 {
+			if len(buf)+n > maxRawBuffered {
+				allowed := maxRawBuffered - len(buf)
+				if allowed > 0 {
+					buf = append(buf, tmp[:allowed]...)
+				}
+				if _, _, _, _, _, _, ok := findFinalResponseHead(buf); !ok {
+					return RawHTTPResult{}, fmt.Errorf("response head exceeds %d bytes", maxRawHeadBytes)
+				}
+				limitHit = true
+				break
+			}
 			buf = append(buf, tmp[:n]...)
-			continue
 		}
 		if err != nil {
 			readErr = err
@@ -320,20 +432,28 @@ func readRawResponse(conn net.Conn, method string) (RawHTTPResult, error) {
 		}
 	}
 	res, err := parseRawResponse(buf, method)
-	if err != nil && len(buf) == 0 {
+	if err != nil {
+		if len(res.ResponseHead) > 0 {
+			if limitHit {
+				res.Truncated = true
+			}
+			return res, err
+		}
 		return RawHTTPResult{}, readErrOr(err, readErr)
 	}
-	if err != nil {
-		return RawHTTPResult{}, err
-	}
-	if readErr != nil && !isEOF(readErr) && !isTimeout(readErr) {
-		return res, readErr
-	}
-	if !res.Truncated && readErr != nil && !isEOF(readErr) {
+	if limitHit {
 		res.Truncated = true
 	}
-	if readErr != nil && isTimeout(readErr) && res.ResponseHead == nil {
-		return RawHTTPResult{}, readErr
+	if readErr != nil && !isEOF(readErr) && !isTimeout(readErr) {
+		res.Truncated = true
+		return res, readErr
+	}
+	if readErr != nil && isTimeout(readErr) {
+		res.Truncated = true
+		if len(res.ResponseHead) == 0 {
+			return RawHTTPResult{}, readErr
+		}
+		return res, nil
 	}
 	return res, nil
 }
@@ -353,13 +473,35 @@ func isTimeout(err error) bool {
 }
 
 func findHeadEnd(buf []byte) (index, sepLen int) {
-	if i := bytes.Index(buf, []byte("\r\n\r\n")); i >= 0 {
-		return i, 4
+	crlf := bytes.Index(buf, []byte("\r\n\r\n"))
+	lf := bytes.Index(buf, []byte("\n\n"))
+	if crlf >= 0 && (lf < 0 || crlf < lf) {
+		return crlf, 4
 	}
-	if i := bytes.Index(buf, []byte("\n\n")); i >= 0 {
-		return i, 2
+	if lf >= 0 {
+		return lf, 2
 	}
 	return -1, 0
+}
+
+// findFinalResponseHead skips interim 1xx heads (except 101 Switching
+// Protocols) and returns the final response head and absolute offsets.
+func findFinalResponseHead(buf []byte) (offset, headEnd, sepLen int, first string, headers []Header, status int, ok bool) {
+	off := 0
+	for off < len(buf) {
+		he, sep := findHeadEnd(buf[off:])
+		if he < 0 {
+			return 0, 0, 0, "", nil, 0, false
+		}
+		line, hdrs := parseHead(buf[off : off+he])
+		st := rawStatusFromLine(line)
+		if st >= 100 && st < 200 && st != 101 {
+			off += he + sep
+			continue
+		}
+		return off, off + he, sep, line, hdrs, st, true
+	}
+	return 0, 0, 0, "", nil, 0, false
 }
 
 func parseHead(head []byte) (string, []Header) {
@@ -391,84 +533,56 @@ func rawStatusFromLine(line string) int {
 }
 
 func responseBodyComplete(method string, status int, headers []Header, body []byte) bool {
-	if strings.EqualFold(method, "HEAD") || status == 204 || status == 304 || (status >= 100 && status < 200) {
-		return true
-	}
-	te := ""
-	var clValues []string
-	for _, h := range headers {
-		switch strings.ToLower(h.Name) {
-		case "transfer-encoding":
-			if te != "" {
-				te += ","
-			}
-			te += strings.ToLower(h.Value)
-		case "content-length":
-			clValues = append(clValues, h.Value)
-		}
-	}
-	if strings.Contains(te, "chunked") {
-		return chunkedComplete(body)
-	}
-	if len(clValues) > 0 {
-		for _, v := range clValues {
-			n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-			if err != nil || n < 0 || int64(len(body)) < n {
-				return false
-			}
-			if int64(len(body)) >= n {
-				return true
-			}
-		}
+	fr := framingForResponse(method, status, headers)
+	if fr.err != nil {
 		return false
 	}
-	return false
+	switch fr.kind {
+	case framingChunked:
+		return chunkedComplete(body)
+	case framingLength:
+		return int64(len(body)) >= fr.length
+	default:
+		return false
+	}
 }
 
 func chunkedComplete(body []byte) bool {
 	i := 0
 	for {
-		idx := bytes.Index(body[i:], []byte("\r\n"))
-		if idx < 0 {
-			idx = bytes.IndexByte(body[i:], '\n')
-			if idx < 0 {
-				return false
-			}
-			line := strings.TrimSpace(string(body[i : i+idx]))
-			i += idx + 1
-			size, err := parseChunkSize(line)
-			if err != nil {
-				return false
-			}
-			if size == 0 {
-				return bytes.HasPrefix(body[i:], []byte("\r\n")) || bytes.HasPrefix(body[i:], []byte("\n")) || bytes.Contains(body[i:], []byte("\n\n"))
-			}
-			if int64(len(body)-i) < size {
-				return false
-			}
-			i += int(size)
-			continue
+		nl := bytes.IndexByte(body[i:], '\n')
+		if nl < 0 {
+			return false
 		}
-		line := strings.TrimSpace(string(body[i : i+idx]))
-		i += idx + 2
-		size, err := parseChunkSize(line)
-		if err != nil {
+		lineBytes := body[i : i+nl]
+		i += nl + 1
+		if len(lineBytes) > 0 && lineBytes[len(lineBytes)-1] == '\r' {
+			lineBytes = lineBytes[:len(lineBytes)-1]
+		}
+		size, err := parseChunkSize(string(lineBytes))
+		if err != nil || size < 0 {
 			return false
 		}
 		if size == 0 {
-			if bytes.HasPrefix(body[i:], []byte("\r\n")) {
+			if bytes.HasPrefix(body[i:], []byte("\r\n")) || bytes.HasPrefix(body[i:], []byte("\n")) {
 				return true
 			}
-			return bytes.Contains(body[i:], []byte("\r\n\r\n"))
+			if _, sep := findHeadEnd(body[i:]); sep > 0 {
+				return true
+			}
+			return false
 		}
-		if int64(len(body)-i) < size+2 {
+		if size > int64(len(body)-i) {
 			return false
 		}
 		i += int(size)
-		if !bytes.HasPrefix(body[i:], []byte("\r\n")) {
+		if bytes.HasPrefix(body[i:], []byte("\r\n")) {
+			i += 2
+		} else if bytes.HasPrefix(body[i:], []byte("\n")) {
+			i++
+		} else {
 			return false
 		}
-		i += 2
 	}
 }
 
@@ -476,29 +590,37 @@ func parseChunkSize(line string) (int64, error) {
 	if i := strings.IndexByte(line, ';'); i >= 0 {
 		line = line[:i]
 	}
-	return strconv.ParseInt(strings.TrimSpace(line), 16, 64)
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return 0, errors.New("empty chunk size")
+	}
+	n, err := strconv.ParseUint(line, 16, 63)
+	if err != nil {
+		return 0, err
+	}
+	return int64(n), nil
 }
 
 // parseRawResponse parses one raw HTTP/1.x response from buf without
-// normalizing header lines. The body is the exact bytes after the head.
+// normalizing header lines. The body is the exact bytes after the final head.
 func parseRawResponse(buf []byte, method string) (RawHTTPResult, error) {
-	headEnd, sepLen := findHeadEnd(buf)
-	if headEnd < 0 {
+	offset, headEnd, sepLen, first, headers, status, ok := findFinalResponseHead(buf)
+	if !ok {
 		return RawHTTPResult{}, errors.New("incomplete HTTP response head")
 	}
-	head := buf[:headEnd]
-	rawHead := append([]byte(nil), buf[:headEnd+sepLen]...)
-	first, headers := parseHead(head)
 	fields := strings.Fields(first)
 	if len(fields) < 2 || !strings.HasPrefix(strings.ToUpper(fields[0]), "HTTP/") {
 		return RawHTTPResult{}, fmt.Errorf("malformed HTTP status line")
 	}
-	status, err := strconv.Atoi(fields[1])
+	parsedStatus, err := strconv.Atoi(fields[1])
 	if err != nil {
 		return RawHTTPResult{}, fmt.Errorf("malformed HTTP status code")
 	}
+	status = parsedStatus
+	rawHead := append([]byte(nil), buf[offset:headEnd+sepLen]...)
 	body := append([]byte(nil), buf[headEnd+sepLen:]...)
-	if strings.EqualFold(method, "HEAD") || status == 204 || status == 304 || (status >= 100 && status < 200) {
+	noBody := strings.EqualFold(method, "HEAD") || status == 204 || status == 304 || status == 101 || (status >= 100 && status < 200)
+	if noBody {
 		body = nil
 	}
 	res := RawHTTPResult{
@@ -509,30 +631,22 @@ func parseRawResponse(buf []byte, method string) (RawHTTPResult, error) {
 		ResponseHead: rawHead,
 		ResponseBody: body,
 	}
-	if strings.EqualFold(method, "HEAD") || status == 204 || status == 304 || (status >= 100 && status < 200) {
+	if noBody {
 		return res, nil
 	}
-	// Determine truncation when the head announced a body that did not arrive.
-	te := ""
-	var cl int64 = -1
-	for _, h := range headers {
-		switch strings.ToLower(h.Name) {
-		case "transfer-encoding":
-			te += "," + strings.ToLower(h.Value)
-		case "content-length":
-			if cl < 0 {
-				if n, err := strconv.ParseInt(strings.TrimSpace(h.Value), 10, 64); err == nil && n >= 0 {
-					cl = n
-				}
-			}
-		}
+	fr := framingForResponse(method, status, headers)
+	if fr.err != nil {
+		return res, fr.err
 	}
-	if strings.Contains(te, "chunked") {
-		if !chunkedComplete(res.Body) && !bytes.Contains(res.Body, []byte("0\r\n\r\n")) {
+	switch fr.kind {
+	case framingChunked:
+		if !chunkedComplete(res.Body) {
 			res.Truncated = true
 		}
-	} else if cl > 0 && int64(len(res.Body)) < cl {
-		res.Truncated = true
+	case framingLength:
+		if int64(len(res.Body)) < fr.length {
+			res.Truncated = true
+		}
 	}
 	return res, nil
 }

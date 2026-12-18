@@ -251,11 +251,20 @@ func TestRaceH2RejectsHeterogeneousAuthority(t *testing.T) {
 }
 
 func TestRaceLastByteRejectsInvalidShape(t *testing.T) {
-	if _, err := RaceHTTP(context.Background(), RaceHTTPRequest{}, (&net.Dialer{}).DialContext); err == nil {
+	dialed := false
+	dial := func(context.Context, string, string) (net.Conn, error) {
+		dialed = true
+		return nil, fmt.Errorf("unexpected dial")
+	}
+	if _, err := RaceHTTP(context.Background(), RaceHTTPRequest{}, dial); err == nil {
 		t.Fatal("empty race request accepted")
 	}
 	single := RawHTTPRequest{URL: "http://127.0.0.1:1/"}
-	if _, err := RaceHTTP(context.Background(), RaceHTTPRequest{Single: &single, Count: 1}, (&net.Dialer{}).DialContext); err == nil {
-		t.Fatal("count 1 accepted")
+	_, err := RaceHTTP(context.Background(), RaceHTTPRequest{Single: &single, Count: 1}, dial)
+	if err == nil || !strings.Contains(err.Error(), "count must be 2..32") {
+		t.Fatalf("count 1 error = %v", err)
+	}
+	if dialed {
+		t.Fatal("invalid race shape reached the network")
 	}
 }

@@ -1752,6 +1752,51 @@ func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText str
 		return hosts, isMutatingHTTPMethod(explicitMethod)
 	}
 
+	if toolName == "RawHTTP" || toolName == "RaceHTTP" {
+		if len(input) > 0 {
+			for _, t := range ExtractTargets(toolName, input) {
+				addHost(t.Host)
+			}
+		}
+		if renderedText != "" {
+			extractHostsFromText(renderedText, addHost)
+		}
+		var raw struct {
+			Method   string `json:"method"`
+			URL      string `json:"url"`
+			Requests []struct {
+				Method string `json:"method"`
+				URL    string `json:"url"`
+			} `json:"requests"`
+			Single *struct {
+				Method string `json:"method"`
+				URL    string `json:"url"`
+			} `json:"single"`
+		}
+		if json.Unmarshal(input, &raw) != nil {
+			return hosts, textMatchesMutatingHTTP(string(input))
+		}
+		addWire := func(method, rawURL string) {
+			if t, ok := NormalizeTarget(rawURL); ok {
+				addHost(t.Host)
+			}
+			if isMutatingHTTPMethod(method) {
+				mutating = true
+			}
+		}
+		if toolName == "RawHTTP" {
+			addWire(raw.Method, raw.URL)
+		} else {
+			for _, r := range raw.Requests {
+				addWire(r.Method, r.URL)
+			}
+			if raw.Single != nil {
+				addWire(raw.Single.Method, raw.Single.URL)
+			}
+		}
+		return hosts, mutating
+	}
+
 	if toolName == "WebFetch" {
 		if len(input) > 0 {
 			for _, t := range ExtractTargets(toolName, input) {

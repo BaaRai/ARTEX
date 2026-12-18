@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -174,5 +175,89 @@ func TestRaceHTTPToolRefusesMixedOutOfScopeRequest(t *testing.T) {
 	res, err := tool.Call(ctx, in, &actool.ToolContext{})
 	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "egress denied") || len(rec.exchanges) != 0 {
 		t.Fatalf("race refusal = err=%v isError=%v res=%s rec=%d", err, res.IsError, res.Flatten(), len(rec.exchanges))
+	}
+}
+
+type failingWireRecorder struct {
+	failAt int
+	calls  int
+	ids    []string
+}
+
+func (f *failingWireRecorder) RecordWireExchange(e traffic.WireExchange) (string, error) {
+	f.calls++
+	if f.calls == f.failAt {
+		return "", errors.New("disk full")
+	}
+	id := fmt.Sprintf("1700000000-%04d", f.calls)
+	f.ids = append(f.ids, id)
+	return id, nil
+}
+
+func TestRawHTTPToolPreservesResponseWhenRecorderFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("response-body"))
+	}))
+	defer srv.Close()
+	rec := &failingWireRecorder{failAt: 1}
+	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	tool := NewToolSet(nil, "worker").rawHTTPTool()
+	in, _ := json.Marshal(map[string]any{"url": srv.URL + "/raw"})
+	res, err := tool.Call(ctx, in, &actool.ToolContext{})
+	if err != nil || res.IsError {
+		t.Fatalf("RawHTTP call failed: err=%v res=%s", err, res.Flatten())
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["body"] != "response-body" || out["status"] != float64(200) || out["recording_error"] == nil {
+		t.Fatalf("recorder failure lost response: %+v", out)
+	}
+	if _, has := out["exchange_id"]; has {
+		t.Fatalf("failed recording exposed exchange_id: %+v", out)
+	}
+}
+
+func TestRaceHTTPToolPreservesCommittedAttemptsOnPartialRecorderFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	rec := &failingWireRecorder{failAt: 1}
+	ctx := wireTestContext("11", []string{"127.0.0.1/32"}, rec)
+	tool := NewToolSet(nil, "worker").raceHTTPTool()
+	in, _ := json.Marshal(map[string]any{
+		"mode": "last_byte_h1",
+		"requests": []map[string]any{
+			{"url": srv.URL + "/one"},
+			{"url": srv.URL + "/two"},
+		},
+	})
+	res, err := tool.Call(ctx, in, &actool.ToolContext{})
+	if err != nil || res.IsError {
+		t.Fatalf("RaceHTTP call failed: err=%v res=%s", err, res.Flatten())
+	}
+	var out struct {
+		Count           int      `json:"count"`
+		ExchangeIDs     []string `json:"exchange_ids"`
+		RecordingErrors []string `json:"recording_errors"`
+		Attempts        []struct {
+			Status         int    `json:"status"`
+			ExchangeID     string `json:"exchange_id"`
+			RecordingError string `json:"recording_error"`
+		} `json:"attempts"`
+	}
+	if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Count != 2 || len(out.Attempts) != 2 || len(out.ExchangeIDs) != 1 || len(out.RecordingErrors) != 1 {
+		t.Fatalf("partial recorder summary = %+v raw=%s", out, res.Flatten())
+	}
+	if out.Attempts[0].RecordingError == "" || out.Attempts[0].Status != 200 {
+		t.Fatalf("failed attempt lost status/error: %+v", out.Attempts[0])
+	}
+	if out.Attempts[1].ExchangeID == "" {
+		t.Fatalf("committed attempt lost exchange id: %+v", out.Attempts[1])
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +23,15 @@ import (
 const (
 	ModeLastByteH1     = "last_byte_h1"
 	ModeH2SinglePacket = "h2_single_packet"
+)
+
+const (
+	maxH2FrameSize       = 16384
+	h2InitialWindow      = 65535
+	maxH2HeaderPerStream = 64 << 10
+	maxH2HeaderPerRace   = 256 << 10
+	maxH2BodyPerStream   = 8 << 20
+	maxH2BodyPerRace     = 16 << 20
 )
 
 // RaceHTTPRequest describes a synchronized burst. Requests holds 2..32
@@ -103,20 +113,25 @@ func RaceHTTP(ctx context.Context, req RaceHTTPRequest, dial DialContext) (RaceH
 }
 
 type h1Prepared struct {
-	req     RawHTTPRequest
-	conn    net.Conn
-	head    []byte
-	body    []byte
-	last    []byte
-	timeout time.Duration
+	req        RawHTTPRequest
+	conn       net.Conn
+	head       []byte
+	body       []byte
+	last       []byte
+	timeout    time.Duration
+	deadline   time.Time
+	stopCancel func()
 }
 
 func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialContext) (RaceHTTPResult, error) {
 	prepared := make([]h1Prepared, len(requests))
 	cleanup := func() {
 		for i := range prepared {
+			if prepared[i].stopCancel != nil {
+				prepared[i].stopCancel()
+			}
 			if prepared[i].conn != nil {
-				_ = prepared[i].conn.Close()
+				abortConn(prepared[i].conn)
 			}
 		}
 	}
@@ -134,6 +149,7 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 			return RaceHTTPResult{}, fmt.Errorf("request %d assembled to an empty request", i)
 		}
 		timeout := timeoutDuration(r)
+		deadline := requestDeadline(ctx, r, time.Now())
 		conn, err := dialRaw(ctx, r, ti, dial, "http/1.1")
 		if err != nil {
 			cleanup()
@@ -141,11 +157,8 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 		}
 		prepared[i] = h1Prepared{
 			req: r, conn: conn, head: append([]byte(nil), head...), body: append([]byte(nil), body...),
-			last: full[len(full)-1:], timeout: timeout,
-		}
-		deadline := time.Now().Add(timeout)
-		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-			deadline = d
+			last: full[len(full)-1:], timeout: timeout, deadline: deadline,
+			stopCancel: interruptConnOnCancel(ctx, conn),
 		}
 		_ = conn.SetDeadline(deadline)
 		if err := writeAll(conn, full[:len(full)-1]); err != nil {
@@ -163,7 +176,8 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 		go func(i int) {
 			defer wg.Done()
 			p := &prepared[i]
-			defer p.conn.Close()
+			defer p.stopCancel()
+			defer abortConn(p.conn)
 			<-release
 			sent[i] = time.Now()
 			if _, err := p.conn.Write(p.last); err != nil {
@@ -173,7 +187,7 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 				return
 			}
 			closeWrite(p.conn)
-			_ = p.conn.SetReadDeadline(time.Now().Add(p.timeout))
+			_ = p.conn.SetReadDeadline(p.deadline)
 			res, err := readRawResponse(p.conn, requestMethod(p.req.Method))
 			res.RequestHead = p.head
 			res.RequestBody = p.body
@@ -206,19 +220,35 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 	return summary, nil
 }
 
-func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial DialContext) (RaceHTTPResult, error) {
-	type h2Req struct {
-		req       RawHTTPRequest
-		ti        targetInfo
-		method    string
-		authority string
-		head      []byte
-		body      []byte
-		headers   []hpack.HeaderField
-		streamID  uint32
+func sameWireTLS(a, b RawHTTPRequest, aHost, bHost string) bool {
+	asni := a.TLSServerName
+	if asni == "" {
+		asni = aHost
 	}
+	bsni := b.TLSServerName
+	if bsni == "" {
+		bsni = bHost
+	}
+	return asni == bsni &&
+		a.TLSInsecure == b.TLSInsecure &&
+		a.TLSRootCAs == b.TLSRootCAs &&
+		reflect.DeepEqual(a.TLSCertificates, b.TLSCertificates)
+}
+
+type h2Req struct {
+	req       RawHTTPRequest
+	ti        targetInfo
+	authority string
+	head      []byte
+	body      []byte
+	headers   []hpack.HeaderField
+	streamID  uint32
+}
+
+func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial DialContext) (RaceHTTPResult, error) {
 	reqs := make([]h2Req, len(requests))
 	var firstAuthority string
+	var totalBody int64
 	for i, r := range requests {
 		ti, u, err := parseRequestURL(r.URL)
 		if err != nil {
@@ -230,8 +260,13 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		authority := ti.scheme + "://" + net.JoinHostPort(strings.ToLower(ti.host), strconv.Itoa(ti.port))
 		if i == 0 {
 			firstAuthority = authority
-		} else if authority != firstAuthority {
-			return RaceHTTPResult{}, fmt.Errorf("h2_single_packet requires all requests to share one scheme://host:port (got %s and %s); use last_byte_h1 for heterogeneous endpoints", firstAuthority, authority)
+		} else {
+			if authority != firstAuthority {
+				return RaceHTTPResult{}, fmt.Errorf("h2_single_packet requires all requests to share one scheme://host:port (got %s and %s); use last_byte_h1 for heterogeneous endpoints", firstAuthority, authority)
+			}
+			if !sameWireTLS(reqs[0].req, r, reqs[0].ti.host, ti.host) {
+				return RaceHTTPResult{}, fmt.Errorf("h2_single_packet requires identical effective TLS options for shared connections; request %d differs from request 0 (use last_byte_h1 for different TLS settings)", i)
+			}
 		}
 		method := requestMethod(r.Method)
 		if !validToken(method) {
@@ -274,8 +309,12 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		}
 		hb.WriteString("\r\n")
 		body := append([]byte(nil), r.Body...)
+		totalBody += int64(len(body))
+		if totalBody > h2InitialWindow {
+			return RaceHTTPResult{}, fmt.Errorf("h2_single_packet request bodies total %d bytes, exceeding the default %d-byte HTTP/2 flow-control window; use last_byte_h1", totalBody, h2InitialWindow)
+		}
 		reqs[i] = h2Req{
-			req: r, ti: ti, method: method, authority: u.Host, head: append([]byte(nil), hb.Bytes()...), body: body,
+			req: r, ti: ti, authority: u.Host, head: append([]byte(nil), hb.Bytes()...), body: body,
 			headers: fields, streamID: uint32(2*i + 1),
 		}
 	}
@@ -284,9 +323,19 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 	if err != nil {
 		return RaceHTTPResult{}, err
 	}
-	defer conn.Close()
+	graceful := true
+	stopCancel := interruptConnOnCancel(ctx, conn)
+	defer func() {
+		stopCancel()
+		if graceful {
+			_ = conn.Close()
+		} else {
+			abortConn(conn)
+		}
+	}()
 	if tc, ok := conn.(*tls.Conn); ok {
 		if got := tc.ConnectionState().NegotiatedProtocol; got != "h2" {
+			graceful = false
 			return RaceHTTPResult{}, fmt.Errorf("server did not negotiate HTTP/2 (ALPN %q)", got)
 		}
 	}
@@ -306,6 +355,7 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 	initBuf.WriteString(http2.ClientPreface)
 	initFramer := http2.NewFramer(&initBuf, nil)
 	if err := initFramer.WriteSettings(); err != nil {
+		graceful = false
 		return RaceHTTPResult{}, fmt.Errorf("h2 settings: %w", err)
 	}
 	var hpackBuf bytes.Buffer
@@ -314,21 +364,39 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		hpackBuf.Reset()
 		for _, f := range reqs[i].headers {
 			if err := enc.WriteField(f); err != nil {
+				graceful = false
 				return RaceHTTPResult{}, fmt.Errorf("h2 header encode: %w", err)
 			}
 		}
 		block := append([]byte(nil), hpackBuf.Bytes()...)
+		first := len(block)
+		if first > maxH2FrameSize {
+			first = maxH2FrameSize
+		}
 		if err := initFramer.WriteHeaders(http2.HeadersFrameParam{
-			StreamID: reqs[i].streamID, BlockFragment: block, EndHeaders: true,
+			StreamID: reqs[i].streamID, BlockFragment: block[:first], EndHeaders: first == len(block),
 		}); err != nil {
+			graceful = false
 			return RaceHTTPResult{}, fmt.Errorf("h2 headers: %w", err)
 		}
+		for rest := block[first:]; len(rest) > 0; {
+			n := len(rest)
+			if n > maxH2FrameSize {
+				n = maxH2FrameSize
+			}
+			if err := initFramer.WriteContinuation(reqs[i].streamID, n == len(rest), rest[:n]); err != nil {
+				graceful = false
+				return RaceHTTPResult{}, fmt.Errorf("h2 continuation: %w", err)
+			}
+			rest = rest[n:]
+		}
 		for off := 0; off < len(reqs[i].body); {
-			end := off + 16384
+			end := off + maxH2FrameSize
 			if end > len(reqs[i].body) {
 				end = len(reqs[i].body)
 			}
 			if err := initFramer.WriteData(reqs[i].streamID, false, reqs[i].body[off:end]); err != nil {
+				graceful = false
 				return RaceHTTPResult{}, fmt.Errorf("h2 initial data: %w", err)
 			}
 			off = end
@@ -338,10 +406,12 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 	finalFramer := http2.NewFramer(&finalBuf, nil)
 	for i := range reqs {
 		if err := finalFramer.WriteData(reqs[i].streamID, true, nil); err != nil {
+			graceful = false
 			return RaceHTTPResult{}, fmt.Errorf("h2 final frame: %w", err)
 		}
 	}
 	if _, err := conn.Write(initBuf.Bytes()); err != nil {
+		graceful = false
 		return RaceHTTPResult{}, fmt.Errorf("h2 initial frames: %w", err)
 	}
 	release := make(chan struct{})
@@ -349,10 +419,13 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 	<-release
 	sendStart := time.Now()
 	n, err := conn.Write(finalBuf.Bytes())
+	releaseMS := time.Since(sendStart).Milliseconds()
 	if err != nil {
+		graceful = false
 		return RaceHTTPResult{}, fmt.Errorf("h2 final frames write: %w", err)
 	}
 	if n != finalBuf.Len() {
+		graceful = false
 		return RaceHTTPResult{}, fmt.Errorf("h2 final frames short write: %d of %d bytes", n, finalBuf.Len())
 	}
 
@@ -364,12 +437,16 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		}
 	}
 	type streamState struct {
-		idx    int
-		status int
-		body   []byte
-		hdrs   []Header
-		done   bool
-		err    string
+		idx         int
+		status      int
+		body        []byte
+		hdrs        []Header
+		done        bool
+		err         string
+		gotHead     bool
+		settled     time.Time
+		headerBytes int
+		bodyBytes   int64
 	}
 	byStream := make(map[uint32]*streamState, len(reqs))
 	for i := range reqs {
@@ -379,86 +456,165 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 	fr := http2.NewFramer(nil, reader)
 	fr.ReadMetaHeaders = hpack.NewDecoder(4096, nil)
 	fr.MaxHeaderListSize = 1 << 20
+	out := http2.NewFramer(conn, nil)
 	remaining := len(reqs)
+	headerTotal := 0
+	var bodyTotal int64
+	finish := func(st *streamState, msg string) {
+		if st == nil || st.done {
+			return
+		}
+		st.done = true
+		st.settled = time.Now()
+		st.err = msg
+		remaining--
+	}
+	failUnfinished := func(msg string) {
+		for _, st := range byStream {
+			if !st.done {
+				finish(st, msg)
+			}
+		}
+	}
+readLoop:
 	for remaining > 0 {
 		frame, err := fr.ReadFrame()
 		if err != nil {
-			for _, st := range byStream {
-				if !st.done {
-					st.done = true
-					st.err = fmt.Sprintf("reading HTTP/2 response: %v", err)
-					remaining--
-				}
-			}
+			failUnfinished(fmt.Sprintf("reading HTTP/2 response: %v", err))
 			break
 		}
 		switch f := frame.(type) {
+		case *http2.SettingsFrame:
+			if !f.IsAck() {
+				if err := out.WriteSettingsAck(); err != nil {
+					failUnfinished(fmt.Sprintf("h2 settings ack: %v", err))
+					break readLoop
+				}
+			}
+		case *http2.PingFrame:
+			if !f.IsAck() {
+				if err := out.WritePing(true, f.Data); err != nil {
+					failUnfinished(fmt.Sprintf("h2 ping ack: %v", err))
+					break readLoop
+				}
+			}
 		case *http2.MetaHeadersFrame:
 			st := byStream[f.Header().StreamID]
 			if st == nil {
 				continue
 			}
-			if code := f.PseudoValue("status"); code != "" {
-				if v, err := strconv.Atoi(code); err == nil {
-					st.status = v
-				}
+			st.headerBytes += int(f.Header().Length)
+			headerTotal += int(f.Header().Length)
+			if st.headerBytes > maxH2HeaderPerStream || headerTotal > maxH2HeaderPerRace {
+				finish(st, "response headers exceed capture limit")
+				continue
 			}
+			code := f.PseudoValue("status")
+			if code == "" {
+				// Trailers or an informational block without status: trailers only
+				// finish the stream and never become final response headers.
+				if f.StreamEnded() {
+					finish(st, "")
+				}
+				continue
+			}
+			status, err := strconv.Atoi(code)
+			if err != nil {
+				finish(st, fmt.Sprintf("invalid HTTP/2 status %q", code))
+				continue
+			}
+			if status >= 100 && status < 200 && status != 101 {
+				// Interim headers: keep reading for the final header block.
+				continue
+			}
+			st.status = status
+			st.gotHead = true
+			st.hdrs = nil
 			for _, hf := range f.RegularFields() {
 				st.hdrs = append(st.hdrs, Header{Name: hf.Name, Value: hf.Value})
 			}
-			if f.StreamEnded() && !st.done {
-				st.done = true
-				remaining--
+			if f.StreamEnded() {
+				finish(st, "")
 			}
 		case *http2.DataFrame:
 			st := byStream[f.Header().StreamID]
-			if st == nil {
+			flow := int(f.Header().Length)
+			if flow > 0 {
+				if err := out.WriteWindowUpdate(0, uint32(flow)); err != nil {
+					failUnfinished(fmt.Sprintf("h2 window update: %v", err))
+					break readLoop
+				}
+				if !f.StreamEnded() {
+					if err := out.WriteWindowUpdate(f.Header().StreamID, uint32(flow)); err != nil {
+						failUnfinished(fmt.Sprintf("h2 stream window update: %v", err))
+						break readLoop
+					}
+				}
+			}
+			if st == nil || st.done {
 				continue
 			}
-			st.body = append(st.body, f.Data()...)
-			if f.StreamEnded() && !st.done {
-				st.done = true
-				remaining--
+			data := f.Data()
+			if st.bodyBytes+int64(len(data)) > maxH2BodyPerStream || bodyTotal+int64(len(data)) > maxH2BodyPerRace {
+				finish(st, "response body exceeds capture limit")
+				continue
+			}
+			st.body = append(st.body, data...)
+			st.bodyBytes += int64(len(data))
+			bodyTotal += int64(len(data))
+			if f.StreamEnded() {
+				finish(st, "")
 			}
 		case *http2.RSTStreamFrame:
 			st := byStream[f.Header().StreamID]
 			if st != nil && !st.done {
-				st.done = true
-				st.err = fmt.Sprintf("stream reset: %v", f.ErrCode)
-				remaining--
+				finish(st, fmt.Sprintf("stream reset: %v", f.ErrCode))
 			}
 		case *http2.GoAwayFrame:
-			for _, st := range byStream {
-				if !st.done {
-					st.done = true
-					st.err = fmt.Sprintf("GOAWAY: %v", f.ErrCode)
-					remaining--
+			if f.ErrCode == http2.ErrCodeNo {
+				for id, st := range byStream {
+					if !st.done && id > f.LastStreamID {
+						finish(st, "GOAWAY: stream not processed")
+					}
 				}
+				continue
 			}
+			failUnfinished(fmt.Sprintf("GOAWAY: %v", f.ErrCode))
+			break readLoop
 		}
 	}
+	end := time.Now()
 	for _, st := range byStream {
 		res := &results[st.idx]
-		res.StatusCode = st.status
-		res.StatusLine = fmt.Sprintf("HTTP/2 %d", st.status)
-		res.Headers = st.hdrs
-		res.Body = append([]byte(nil), st.body...)
-		res.ResponseBody = append([]byte(nil), st.body...)
-		var rh bytes.Buffer
-		fmt.Fprintf(&rh, "HTTP/2 %d\r\n", st.status)
-		for _, h := range st.hdrs {
-			fmt.Fprintf(&rh, "%s: %s\r\n", h.Name, h.Value)
+		settled := st.settled
+		if settled.IsZero() {
+			settled = end
 		}
-		rh.WriteString("\r\n")
-		res.ResponseHead = rh.Bytes()
-		res.DurationMS = time.Since(sendStart).Milliseconds()
+		res.DurationMS = settled.Sub(sendStart).Milliseconds()
+		if res.DurationMS < 0 {
+			res.DurationMS = 0
+		}
+		if st.gotHead {
+			res.StatusCode = st.status
+			res.StatusLine = fmt.Sprintf("HTTP/2 %d", st.status)
+			res.Headers = st.hdrs
+			res.Body = append([]byte(nil), st.body...)
+			res.ResponseBody = append([]byte(nil), st.body...)
+			var rh bytes.Buffer
+			fmt.Fprintf(&rh, "HTTP/2 %d\r\n", st.status)
+			for _, h := range st.hdrs {
+				fmt.Fprintf(&rh, "%s: %s\r\n", h.Name, h.Value)
+			}
+			rh.WriteString("\r\n")
+			res.ResponseHead = rh.Bytes()
+		}
 		res.Error = st.err
 		if st.err != "" {
 			res.Truncated = true
 		}
 	}
 	summary := buildRaceSummary(ModeH2SinglePacket, results)
-	summary.TimeWindowMS = time.Since(sendStart).Milliseconds()
+	summary.TimeWindowMS = releaseMS
 	return summary, nil
 }
 

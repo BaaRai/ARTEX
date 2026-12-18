@@ -855,7 +855,9 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	if s.m.traffic != nil {
 		wk.SetGateTraffic(s.m.traffic)
-		wk.SetWireRecorder(s.m.traffic)
+		if s.m.TrafficEnabled() {
+			wk.SetWireRecorder(s.m.traffic)
+		}
 	}
 	wk.SetWebSearch(s.webSearchFor("worker"))
 	wk.SetConstraintInject(s.constraintInjectWorker) // operation-constraint injection into the worker (configurable, on by default)
@@ -871,7 +873,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetPassiveSignals(s.taskPassiveTrafficSignals) // zero-token passive leads from recorded traffic on declared scope hosts
 	pl.SetSteerWork(s.engine.SteerWork)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	if s.m.traffic != nil {
+	if s.m.traffic != nil && s.m.TrafficEnabled() {
 		pl.SetWireRecorder(s.m.traffic)
 	}
 	pl.SetWebSearch(s.webSearchFor("planner"))

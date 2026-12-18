@@ -125,6 +125,8 @@ func validateWireRequests(ctx context.Context, toolName string, reqs []wire.RawH
 }
 
 func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
+	_, scoped := intercept.TargetScopeFromContext(ctx)
+	gateDial := intercept.PinnedDialer(toolName, scoped)
 	return func(dctx context.Context, network, addr string) (net.Conn, error) {
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -141,8 +143,12 @@ func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
 		if pol == nil {
 			return nil, fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName)
 		}
-		conn, _, err := pol.DialPinned(dctx, host, port, strings.ToLower(toolName))
-		return conn, err
+		pinned, err := pol.Check(dctx, host, port, strings.ToLower(toolName))
+		if err != nil {
+			return nil, fmt.Errorf("sandbox %s blocked: %w", toolName, err)
+		}
+		dctx = intercept.WithSandboxIdentity(dctx, host, pinned)
+		return gateDial(dctx, network, net.JoinHostPort(pinned.String(), strconv.Itoa(port)))
 	}
 }
 
@@ -204,6 +210,9 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			if err := json.Unmarshal(input, &in); err != nil {
 				return actool.Errorf("invalid RawHTTP input: " + err.Error()), nil
 			}
+			if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			req := in.toRequest()
 			if err := validateWireRequests(ctx, "RawHTTP", []wire.RawHTTPRequest{req}); err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -215,19 +224,27 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			if err != nil && len(res.RequestHead) == 0 {
 				return actool.Errorf(err.Error()), nil
 			}
-			id, rerr := recordWireExchange(ctx, req, res)
-			if rerr != nil {
-				return actool.Errorf("record RawHTTP exchange: " + rerr.Error()), nil
+			var id string
+			var rerr error
+			if len(res.ResponseHead) > 0 && res.StatusCode > 0 {
+				id, rerr = recordWireExchange(ctx, req, res)
+				if rerr == nil {
+					res.ExchangeID = id
+				}
 			}
-			res.ExchangeID = id
 			out := map[string]any{
-				"exchange_id": id,
 				"status":      res.StatusCode,
 				"status_line": res.StatusLine,
 				"headers":     res.Headers,
 				"body":        string(res.Body),
 				"duration_ms": res.DurationMS,
 				"truncated":   res.Truncated,
+			}
+			if id != "" {
+				out["exchange_id"] = id
+			}
+			if rerr != nil {
+				out["recording_error"] = rerr.Error()
 			}
 			if err != nil {
 				out["error"] = err.Error()
@@ -278,6 +295,9 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			if err := json.Unmarshal(input, &in); err != nil {
 				return actool.Errorf("invalid RaceHTTP input: " + err.Error()), nil
 			}
+			if err := intercept.CheckStatefulTool(ctx, "RaceHTTP", input, "", ""); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			rr := wire.RaceHTTPRequest{Count: in.Count, Mode: in.Mode}
 			for _, r := range in.Requests {
 				rr.Requests = append(rr.Requests, r.toRequest())
@@ -300,30 +320,35 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			attemptErr := []string{}
+			recordingErrors := []string{}
+			perAttemptRecording := make([]string, len(res.Attempts))
 			for i := range res.Attempts {
-				id, rerr := recordWireExchange(ctx, reqs[i], res.Attempts[i])
-				if rerr != nil {
-					attemptErr = append(attemptErr, fmt.Sprintf("attempt %d: %v", i, rerr))
+				a := &res.Attempts[i]
+				if len(a.ResponseHead) == 0 || a.StatusCode == 0 {
 					continue
 				}
-				res.Attempts[i].ExchangeID = id
+				id, rerr := recordWireExchange(ctx, reqs[i], *a)
+				if rerr != nil {
+					perAttemptRecording[i] = rerr.Error()
+					recordingErrors = append(recordingErrors, fmt.Sprintf("attempt %d: %v", i, rerr))
+					continue
+				}
+				a.ExchangeID = id
 				res.ExchangeIDs = append(res.ExchangeIDs, id)
 			}
-			if len(attemptErr) > 0 {
-				return actool.Errorf("record RaceHTTP exchanges: " + strings.Join(attemptErr, "; ")), nil
-			}
 			type attemptSummary struct {
-				Index      int    `json:"index"`
-				Status     int    `json:"status"`
-				ExchangeID string `json:"exchange_id"`
-				DurationMS int64  `json:"duration_ms"`
-				Error      string `json:"error,omitempty"`
+				Index          int    `json:"index"`
+				Status         int    `json:"status"`
+				ExchangeID     string `json:"exchange_id"`
+				DurationMS     int64  `json:"duration_ms"`
+				Error          string `json:"error,omitempty"`
+				RecordingError string `json:"recording_error,omitempty"`
 			}
 			attempts := make([]attemptSummary, 0, len(res.Attempts))
 			for i, a := range res.Attempts {
 				attempts = append(attempts, attemptSummary{
-					Index: i, Status: a.StatusCode, ExchangeID: a.ExchangeID, DurationMS: a.DurationMS, Error: a.Error,
+					Index: i, Status: a.StatusCode, ExchangeID: a.ExchangeID, DurationMS: a.DurationMS,
+					Error: a.Error, RecordingError: perAttemptRecording[i],
 				})
 			}
 			out := map[string]any{
@@ -334,6 +359,9 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 				"time_window_ms":      res.TimeWindowMS,
 				"exchange_ids":        res.ExchangeIDs,
 				"attempts":            attempts,
+			}
+			if len(recordingErrors) > 0 {
+				out["recording_errors"] = recordingErrors
 			}
 			b, _ := json.Marshal(out)
 			return actool.Text(string(b)), nil

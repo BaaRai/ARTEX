@@ -58,11 +58,29 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	}
 	taskID := strings.TrimSpace(w.TaskID)
 
+	reqHeader := rawHeadHeader(w.RequestHead)
+	respHeader := rawHeadHeader(w.ResponseHead)
+	reqIdx, reqDecoded := indexBody(reqHeader, w.RequestBody)
+	respIdx, respDecoded := indexBody(respHeader, w.ResponseBody)
+
 	t.wmu.Lock()
 	now := time.Now()
 	id := t.newExchangeID(now)
-	reqB := t.spill(w.RequestBody, rawContentType(w.RequestHead))
-	respB := t.spill(w.ResponseBody, contentType)
+	reqB := t.spill(w.RequestBody, reqHeader.Get("Content-Type"))
+	respB := t.spill(w.ResponseBody, respHeader.Get("Content-Type"))
+	if reqB.err != nil || respB.err != nil {
+		t.wmu.Unlock()
+		if reqB.err != nil {
+			return "", fmt.Errorf("spilling request body: %w", reqB.err)
+		}
+		return "", fmt.Errorf("spilling response body: %w", respB.err)
+	}
+	if reqDecoded {
+		reqB.index = reqIdx
+	}
+	if respDecoded {
+		respB.index = respIdx
+	}
 	var job *ftsJob
 	tx, err := t.db.Begin()
 	if err != nil {
@@ -127,6 +145,15 @@ VALUES(?,?,?,?,?,?,?)`,
 		}
 	}
 	return id, nil
+}
+
+func rawHeadHeader(head []byte) http.Header {
+	_, lines := parseRawHeadLines(head)
+	h := make(http.Header, len(lines))
+	for _, line := range lines {
+		h.Add(line.Name, line.Value)
+	}
+	return h
 }
 
 // rawRequestMethod reads the method from the first line of a raw request head.

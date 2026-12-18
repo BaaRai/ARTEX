@@ -1169,6 +1169,7 @@ type storedBody struct {
 	inline []byte
 	hash   string
 	index  string
+	err    error
 }
 
 // spill decides where one body lives. Small bodies stay inline. Large ones are
@@ -1236,7 +1237,7 @@ func (t *Traffic) spillAt(body []byte, contentType string, maxInline int) stored
 	blobDir := filepath.Join(t.dir, "_blobs", "sha256", h[:2])
 	if err := os.MkdirAll(blobDir, 0o700); err != nil {
 		slog.Error("[traffic] failed to create blob directory", "err", err)
-		return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
+		return storedBody{inline: clipBytes(body, blobPreview), index: indexText(), err: err}
 	}
 	if err := os.Chmod(blobDir, 0o700); err != nil {
 		slog.Error("[traffic] failed to restrict blob directory", "err", err)
@@ -1245,7 +1246,7 @@ func (t *Traffic) spillAt(body []byte, contentType string, maxInline int) stored
 	if _, err := os.Stat(blobPath); os.IsNotExist(err) {
 		if err := os.WriteFile(blobPath, body, 0o600); err != nil {
 			slog.Error("[traffic] failed to write blob", "hash", h, "err", err)
-			return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
+			return storedBody{inline: clipBytes(body, blobPreview), index: indexText(), err: err}
 		}
 	} else if err := os.Chmod(blobPath, 0o600); err != nil {
 		slog.Error("[traffic] failed to restrict blob", "hash", h, "err", err)
@@ -1925,7 +1926,9 @@ FROM exchange_bodies b JOIN exchanges e ON e.id=b.id WHERE b.id=?`, id).
 func assembleRaw(head string, body []byte, blob sql.NullString, total int) string {
 	var b strings.Builder
 	b.WriteString(head)
-	b.WriteByte('\n')
+	if !strings.HasSuffix(head, "\r\n\r\n") && !strings.HasSuffix(head, "\n\n") {
+		b.WriteByte('\n')
+	}
 	b.Write(body)
 	if blob.Valid && blob.String != "" {
 		fmt.Fprintf(&b, "\n…[truncated] @blob sha256:%s (len=%d)", blob.String, total)

@@ -938,3 +938,25 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckStatefulToolClassifiesWireToolRequests(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire", 7)
+
+	post := json.RawMessage(`{"method":"POST","url":"http://app.example.test/change","headers":[{"name":"Content-Length","value":"4"}],"body":"data"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", post, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required") {
+		t.Fatalf("RawHTTP POST without baseline = %v", err)
+	}
+	RecordStatefulReadOnly(ctx, "RawHTTP", json.RawMessage(`{"method":"GET","url":"http://app.example.test/"}`), "", "")
+	if err := CheckStatefulTool(ctx, "RawHTTP", post, "", ""); err != nil {
+		t.Fatalf("RawHTTP POST after baseline = %v", err)
+	}
+
+	// A mixed race with any mutating request is not read-only.
+	g2 := NewStatefulTargetGuard()
+	ctx2 := WithStatefulActor(WithStatefulGuard(context.Background(), g2), "task-wire", 8)
+	mixed := json.RawMessage(`{"mode":"last_byte_h1","requests":[{"method":"GET","url":"http://race.example.test/a"},{"method":"POST","url":"http://race.example.test/b"}]}`)
+	if err := CheckStatefulTool(ctx2, "RaceHTTP", mixed, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host race.example.test") {
+		t.Fatalf("RaceHTTP mixed without baseline = %v", err)
+	}
+}

@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -69,5 +70,48 @@ func TestRecordWireExchangeStoresAmbiguousFraming(t *testing.T) {
 	}
 	if _, err := tr.RecordWireExchange(WireExchange{URL: "not a url"}); err == nil {
 		t.Fatal("invalid URL accepted")
+	}
+}
+
+func TestRecordWireExchangeRefusesBlobFailure(t *testing.T) {
+	tr, _ := openTraffic(t)
+	// Make the blob parent path a regular file so creating the blob directory fails.
+	blobRoot := strings.TrimSuffix(tr.dir, "/") + "/_blobs"
+	if err := os.RemoveAll(blobRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blobRoot, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Repeat("x", maxInlineBody+1)
+	head := "POST /big HTTP/1.1\r\nHost: app.example\r\nContent-Length: 1\r\n\r\n"
+	if _, err := tr.RecordWireExchange(WireExchange{
+		TaskID: "5", URL: "http://app.example/big", RequestHead: []byte(head), RequestBody: []byte(body),
+		ResponseHead: []byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
+	}); err == nil {
+		t.Fatal("blob spill failure was hidden")
+	}
+}
+
+func TestGetWireExchangeDoesNotInsertExtraNewline(t *testing.T) {
+	tr, _ := openTraffic(t)
+	reqHead := "GET /raw HTTP/1.1\r\nHost: app.example\r\n\r\n"
+	respHead := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n"
+	id, err := tr.RecordWireExchange(WireExchange{
+		TaskID: "5", Method: "GET", URL: "http://app.example/raw",
+		RequestHead: []byte(reqHead), ResponseHead: []byte(respHead), ResponseBody: []byte("ok"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, resp, err := tr.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req != reqHead {
+		t.Fatalf("request reconstruction = %q, want %q", req, reqHead)
+	}
+	if !strings.HasSuffix(resp, "\r\n\r\nok") || strings.Contains(resp, "\r\n\r\n\nok") {
+		t.Fatalf("response reconstruction = %q", resp)
 	}
 }
