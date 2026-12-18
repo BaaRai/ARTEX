@@ -176,6 +176,13 @@ type ToolSet struct {
 	// egressDenials, if set, renders the sandbox proxy's recent refusals into
 	// the worker's launch message (the planner has the same source).
 	egressDenials func(taskID int64) []EgressDeniedHost
+	// stagnationEntries, if set, supplies the planner's current stagnation
+	// warnings so add_intent can refuse a re-dispatch of a flagged direction/
+	// host without new evidence (see stagnation_guard.go). stagnationSnapshot
+	// is graph_overview's own computation for the round, used when no source
+	// is wired.
+	stagnationEntries  func() []map[string]any
+	stagnationSnapshot []map[string]any
 	// frontierSummaryFn overrides DB frontier loading in unit tests.
 	frontierSummaryFn func(int64) (*db.CoverageFrontierReport, error)
 	// workBase is the data directory the run directories live in, the base of the
@@ -737,6 +744,9 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			ActiveIntents:  activeIntents,
 			ViewIncomplete: overviewIncomplete,
 		})
+		// Keep the round's guard in sync with what the planner is shown (see
+		// stagnation_guard.go); an explicitly wired source stays authoritative.
+		t.rememberStagnationSnapshot(stale)
 		if len(stale) > 0 {
 			out["stagnation_warning"] = map[string]any{
 				"directions":  stale,
@@ -1478,6 +1488,13 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	}
 	capWarn, err := t.checkIntentCapabilities(it)
 	if err != nil {
+		return 0, err
+	}
+	// Stagnation enforcement: the planner's prompt warns about repeated no-gain
+	// directions and exhausted hosts; this refuses a re-dispatch of exactly those
+	// unless the intent carries new evidence. Before anchor validation so a
+	// refusal creates no orphan intent.
+	if err := t.checkStagnationIntent(it); err != nil {
 		return 0, err
 	}
 	// Validate anchors first (before creating the node, so a bad anchor leaves no orphan intent).

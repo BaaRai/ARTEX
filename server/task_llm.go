@@ -868,6 +868,12 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetEgressDenials(s.taskEgressDenials)          // hosts the sandbox proxy refused, and which are approved since
 	wk.SetEgressDenials(s.taskEgressDenials)          // the worker needs the same context, not only the planner
+	pl.SetStagnationEntries(func() []map[string]any { // add_intent refuses re-dispatch of a flagged direction/host
+		if t.Store == nil {
+			return nil
+		}
+		return agent.PlannerStagnationEntries(context.Background(), t.Store)
+	})
 	pl.SetPassiveSignals(s.taskPassiveTrafficSignals) // zero-token passive leads from recorded traffic on declared scope hosts
 	pl.SetSteerWork(s.engine.SteerWork)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())

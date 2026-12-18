@@ -55,6 +55,11 @@ type Planner struct {
 	// egressDenials reports the hosts the sandbox egress proxy refused (nil = off).
 	egressDenials func(taskID int64) []EgressDeniedHost
 
+	// stagnationEntries supplies the add_intent stagnation guard with the
+	// planner's current warnings (nil = the guard uses graph_overview's own
+	// computation for the round). See stagnation_guard.go.
+	stagnationEntries func() []map[string]any
+
 	// passiveSignals reports deterministic passive leads from recorded traffic
 	// on declared scope hosts (nil = off). seenSignals tracks keys already shown
 	// per task so each planning round receives only new or escalated leads.
@@ -653,6 +658,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// runs in a detached goroutine so it never adds latency to this round.
 	// Compactor advances once in Plan, not on an internal retry.
 	tsx := NewToolSet(ts, "planner")
+	tsx.stagnationEntries = p.stagnationEntries // add_intent refuses re-dispatch of flagged directions/hosts
 	if turboFromContext(ctx) && !gateConstantEnvExplicit() {
 		tsx.SetGateConstantStrict(false)
 	}
