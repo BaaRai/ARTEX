@@ -33,6 +33,7 @@ RUN set -eux; \
 COPY go.mod go.sum ./
 COPY landlock/ ./landlock/
 COPY sandbox/ ./sandbox/
+COPY netproxy/ ./netproxy/
 COPY internal/managementnet/ ./internal/managementnet/
 COPY internal/clihelp/ ./internal/clihelp/
 COPY android/ ./android/

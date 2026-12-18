@@ -196,12 +196,15 @@ func TestNativeHTTPReceiptRequiresTaskAndRecorder(t *testing.T) {
 		{"conversation", intercept.WithConvID(bound, 42), spec},
 		{"noncanonical task", nativeReceiptTestContext("042", deny), spec},
 		{"rebound emitter", intercept.WithTargetScope(intercept.WithTaskContext(bound, "43", "worker", nil), intercept.TargetScope{TaskID: "43"}), spec},
-		{"direct route", bound, httpExec{URL: target.URL}},
 		{"operator proxy at same address", bound, httpExec{URL: target.URL, Proxy: s.m.traffic.ProxyAddr()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { runAssessmentHTTPTool(t, s, tc.ctx, tc.spec) })
 	}
-	s.m.trafficOn, s.m.globalProxy = false, s.m.traffic.ProxyAddr()
+	// With capture off and no Global Proxy, a direct tool has no recorder
+	// observer to emit a receipt.
+	s.m.trafficOn, s.m.globalProxy = false, ""
+	runAssessmentHTTPTool(t, s, bound, httpExec{URL: target.URL})
+	s.m.globalProxy = s.m.traffic.ProxyAddr()
 	runAssessmentHTTPTool(t, s, bound, spec)
 }
 
