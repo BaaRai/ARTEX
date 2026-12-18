@@ -1633,19 +1633,16 @@ func TestTurboHardDeniesApplyInsideOperatorScope(t *testing.T) {
 	}
 	defer d.Close()
 
-	// Legacy operator rows the API would refuse today, which still anchor.
-	coverAll := []string{
-		`INSERT INTO task_scope(task_id, kind, net, source, approved_by_operator) VALUES ($1, 'cidr', '0.0.0.0/0'::cidr, 'manual', TRUE)`,
-		`INSERT INTO task_scope(task_id, kind, net, source, approved_by_operator) VALUES ($1, 'cidr', '::/0'::cidr, 'manual', TRUE)`,
-		`INSERT INTO task_scope(task_id, kind, domain, source, approved_by_operator) VALUES ($1, 'root_domain', 'example.com', 'manual', TRUE)`,
-	}
+	// Operator scope that covers everything. AddOperatorScope accepts these
+	// ranges, so the hard denies are the only thing between Turbo and them.
+	coverAll := []struct{ kind, val string }{{"cidr", "0.0.0.0/0"}, {"cidr", "::/0"}, {"root_domain", "example.com"}}
 	newTask := func(name string, turbo bool) *Task {
 		task, err := d.CreateTaskWithOptions(name, "goal", TaskCreateOptions{Turbo: turbo})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, q := range coverAll {
-			if _, err := d.Exec(q, task.ID); err != nil {
+		for _, c := range coverAll {
+			if _, err := d.Assets().AddOperatorScope(task.ID, c.kind, c.val, "operator"); err != nil {
 				t.Fatal(err)
 			}
 		}
