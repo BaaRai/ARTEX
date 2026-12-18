@@ -120,11 +120,60 @@ func Validate(raw string) error {
 	return err
 }
 
+// EnvLLMPrivateEndpoints is an opt-in comma-separated allow-list of exact
+// host:port model endpoints (matching ARTEX_LLM_PRIVATE_ENDPOINTS) that stay
+// direct when the Global Proxy is set: a local or LAN model server is not
+// reachable from remote proxy exits. Requests to any other host keep using the
+// Global Proxy.
+const EnvLLMPrivateEndpoints = "ARTEX_LLM_PRIVATE_ENDPOINTS"
+
+func isLLMPrivateEndpoint(req *http.Request) bool {
+	if req == nil || req.URL == nil {
+		return false
+	}
+	raw := strings.TrimSpace(os.Getenv(EnvLLMPrivateEndpoints))
+	if raw == "" {
+		return false
+	}
+	host := strings.ToLower(req.URL.Hostname())
+	if host == "" {
+		return false
+	}
+	port := req.URL.Port()
+	if port == "" {
+		switch strings.ToLower(req.URL.Scheme) {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	hp := net.JoinHostPort(host, port)
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.ToLower(strings.TrimSpace(entry))
+		if entry == "" {
+			continue
+		}
+		if entry == hp {
+			return true
+		}
+		if h, p, err := net.SplitHostPort(entry); err == nil && h == host && p == port {
+			return true
+		}
+	}
+	return false
+}
+
 // ProxyFunc is an http.Transport.Proxy function for the process-wide Global
 // Proxy. It ignores *_PROXY environment variables and returns (nil, nil) only
 // when no Global Proxy is configured; an invalid stored value returns an error
-// so the request fails closed.
-func ProxyFunc(*http.Request) (*url.URL, error) {
+// so the request fails closed. Model endpoints allow-listed in
+// ARTEX_LLM_PRIVATE_ENDPOINTS stay direct so a local/LAN model server remains
+// reachable when the Global Proxy routes everything else through remote exits.
+func ProxyFunc(req *http.Request) (*url.URL, error) {
+	if isLLMPrivateEndpoint(req) {
+		return nil, nil
+	}
 	return GlobalURL()
 }
 
