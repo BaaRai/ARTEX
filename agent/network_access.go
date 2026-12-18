@@ -120,8 +120,21 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	}
 	if policy.HostInScope(target.Host) {
 		result["status"] = "in_scope"
+		result["granted_by"] = "task_scope"
 		result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
 		return jsonResult(result)
+	}
+	// An enabled operator allow rule widens the effective egress policy exactly
+	// like an approved scope row, so it is in scope here too.
+	if info.NetworkAllowRules != nil {
+		if allowRules, aerr := info.NetworkAllowRules(ctx); aerr == nil {
+			if _, _, hit := db.MatchAssetInterceptRules(allowRules, domains, ips, nil); hit {
+				result["status"] = "in_scope"
+				result["granted_by"] = "allow_rule"
+				result["next_action"] = "an operator allow rule grants this destination; execute task work - runtime IP checks still apply; this is not a connectivity test"
+				return jsonResult(result)
+			}
+		}
 	}
 	if isSandboxProxy(taskID, target.Host) {
 		result["status"] = "platform_proxy"

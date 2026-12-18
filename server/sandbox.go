@@ -155,6 +155,17 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		}
 		return append(rules, block...), nil
 	}
+	info.NetworkAllowRules = func(ctx context.Context) ([]db.AssetInterceptRule, error) {
+		if pg == nil {
+			return nil, errors.New("no database")
+		}
+		tid, err := strconv.ParseInt(taskID, 10, 64)
+		if err != nil || tid <= 0 {
+			return nil, fmt.Errorf("invalid task id %q", taskID)
+		}
+		_, allow, err := pg.Assets().TaskInterceptRulesSplit(tid)
+		return allow, err
+	}
 	return info
 }
 

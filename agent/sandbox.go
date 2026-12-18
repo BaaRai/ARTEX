@@ -83,6 +83,10 @@ type SandboxRunInfo struct {
 	RefreshScope func(context.Context) ([]string, []string, error)
 	// NetworkAccessRules only checks declarations. Existing target gates still enforce block rules.
 	NetworkAccessRules NetworkAccessRuleReader
+	// NetworkAllowRules returns the task's enabled allow rules: they widen the
+	// effective egress policy, so network_access must report them as in scope.
+	// nil = no allow-rule reader (scope only).
+	NetworkAllowRules NetworkAccessRuleReader
 	// ResolveDeny, when non-nil, refreshes DenyRules on each sandbox execution
 	// or policy check, so a block rule saved mid-task applies to calls already
 	// in flight instead of waiting for a new run. An error means the rules
