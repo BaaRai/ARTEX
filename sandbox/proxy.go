@@ -166,21 +166,32 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad CONNECT host", http.StatusBadRequest)
 		return
 	}
+	pol, err := p.Policy.current(r.Context())
+	if err != nil {
+		p.Policy.logDecision(host, port, "", p.proto("https-connect"), "deny", 0)
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	addr, err := pol.Check(r.Context(), host, port, p.proto("https-connect"))
+	if err != nil {
+		http.Error(w, err.Error(), egressErrorStatus(err))
+		return
+	}
+	if pol.IsADBEndpoint(addr, port) {
+		pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "deny_adb", 0)
+		http.Error(w, "egress denied: ADB endpoints are only reachable over filtered SOCKS5", http.StatusForbidden)
+		return
+	}
 	var up net.Conn
-	var addr netip.Addr
 	if p.Capture != nil {
 		// The policy decides first, exactly as for a direct tunnel; only an
 		// allowed target is handed to the recording proxy.
-		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("https-connect")); err != nil {
-			http.Error(w, err.Error(), egressErrorStatus(err))
-			return
-		}
 		if up, err = p.Capture.connect(r.Context(), net.JoinHostPort(host, strconv.Itoa(port))); err != nil {
-			p.Policy.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionError, 0)
+			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionError, 0)
 			http.Error(w, "traffic capture upstream unavailable: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-	} else if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("https-connect")); err != nil {
+	} else if up, err = pol.dialPinnedAddr(r.Context(), host, port, addr, p.proto("https-connect")); err != nil {
 		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
 	}
@@ -199,7 +210,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
 	n := relayBidirectional(clientConn, buf, up)
-	p.Policy.logDecision(host, port, addr.String(), p.proto("https-connect"), "allow", n)
+	pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "allow", n)
 }
 
 func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
@@ -349,17 +360,39 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 	}
 	port := int(binary.BigEndian.Uint16(portBuf))
 
-	up, addr, err := p.Policy.DialPinned(ctx, host, port, p.proto("socks5"))
+	pol, err := p.Policy.current(ctx)
+	if err != nil {
+		p.Policy.logDecision(host, port, "", p.proto("socks5"), "deny", 0)
+		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	up, addr, err := pol.DialPinned(ctx, host, port, p.proto("socks5"))
 	if err != nil {
 		_, _ = c.Write([]byte{0x05, socksReplyCode(err), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
 	defer up.Close()
 
+	if pol.IsADBEndpoint(addr, port) {
+		deadline := time.Now().Add(adbControlTimeout)
+		_ = c.SetDeadline(deadline)
+		_ = up.SetDeadline(deadline)
+		if _, err := c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
+			return
+		}
+		n, refused := relayADBFiltered(c, br, up, pol.ADBSerial)
+		decision := "allow_adb"
+		if refused {
+			decision = "deny_adb"
+		}
+		pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n)
+		return
+	}
+
 	_ = c.SetDeadline(time.Time{})
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 	n := relayBidirectional(c, br, up)
-	p.Policy.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", n)
+	pol.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", n)
 }
 
 func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {
