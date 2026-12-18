@@ -106,6 +106,14 @@ export default function MCPPage() {
   useQueryErrorToast(toolsQuery, (message) => t("Load failed: {error}", { error: message }));
   const tools = editing ? (toolsQuery.data ?? []) : [];
   const toolsLoading = editing !== null && toolsQuery.isPending;
+  // Per-tool call counts/latency for this server from the tool_usage ledger
+  // (the commands stats endpoint keys MCP tools by their full mcp__server__tool name).
+  const toolStatsQuery = useQuery({
+    queryKey: ["mcp-tool-stats", editing?.id, editing?.name],
+    queryFn: () => api.commandStats({ q: `mcp__${editing?.name}__` }),
+    enabled: open && editing !== null && editing.name !== "",
+  });
+  const toolStat = (name: string) => (toolStatsQuery.data?.stats ?? []).find((s) => s.tool === name);
 
   const reload = () => {
     void refreshQueries(queryClient, { queryKey: queryKeys.agents() });
@@ -552,6 +560,23 @@ export default function MCPPage() {
             {tools.map((tool) => (
               <div key={tool.name} className="py-2.5">
                 <code className="font-mono text-sm">{tool.name}</code>
+                {(() => {
+                  const stat = toolStat(tool.name);
+                  if (!stat) return null;
+                  return (
+                    <div className="text-muted-foreground mt-1 flex flex-wrap gap-2 text-[11px] tabular-nums">
+                      <span>{t("{count} calls", { count: stat.total })}</span>
+                      {stat.errors > 0 && (
+                        <span className="text-red-600 dark:text-red-400">{t("Failed {count}", { count: stat.errors })}</span>
+                      )}
+                      {stat.p50_ms !== undefined && (
+                        <span>
+                          p50 {stat.p50_ms}ms · p95 {stat.p95_ms ?? stat.p50_ms}ms
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
                 {tool.description && (
                   <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">{tool.description}</p>
                 )}
