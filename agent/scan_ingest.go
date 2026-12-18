@@ -36,14 +36,24 @@ const scanMaxItems = 50000
 type scanIngest struct {
 	Events, Ports, Skipped, Oversized, OverCap int
 	Truncated                                  bool
-	hosts, urls                                map[string]bool
-	Assets                                     []assetInputItem
-	Facts                                      []factItem
-	Notable                                    map[string][]string
+	// SkipReasons breaks Skipped down by why a record was dropped (invalid
+	// JSON, no target host, …), so an operator can tell a format mismatch from
+	// an empty file.
+	SkipReasons map[string]int
+	hosts, urls map[string]bool
+	Assets      []assetInputItem
+	Facts       []factItem
+	Notable     map[string][]string
 }
 
 func newScanIngest() *scanIngest {
-	return &scanIngest{hosts: map[string]bool{}, urls: map[string]bool{}, Notable: map[string][]string{}}
+	return &scanIngest{hosts: map[string]bool{}, urls: map[string]bool{}, Notable: map[string][]string{}, SkipReasons: map[string]int{}}
+}
+
+// skip counts one dropped record under reason.
+func (s *scanIngest) skip(reason string) {
+	s.Skipped++
+	s.SkipReasons[reason]++
 }
 
 func (s *scanIngest) note(kind, item string) {
@@ -315,7 +325,7 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		}
 	}
 	if ip == "" {
-		s.Skipped++
+		s.skip("unparsed_record")
 		return
 	}
 	s.hosts[ip] = true
@@ -513,7 +523,7 @@ func (s *scanIngest) addNuclei(line []byte) {
 		return
 	}
 	if json.Unmarshal(line, &r) != nil {
-		s.Skipped++
+		s.skip("unparsed_record")
 		return
 	}
 	host := scanHostOf(r.Host)
@@ -522,7 +532,7 @@ func (s *scanIngest) addNuclei(line []byte) {
 	}
 	tid := bbotToken(r.TemplateID)
 	if tid == "" || host == "" {
-		s.Skipped++
+		s.skip("unparsed_record")
 		return
 	}
 	sev := strings.ToLower(r.Info.Severity)
@@ -570,12 +580,12 @@ func (s *scanIngest) addHttpx(line []byte) {
 		return
 	}
 	if json.Unmarshal(line, &r) != nil {
-		s.Skipped++
+		s.skip("unparsed_record")
 		return
 	}
 	u, host := scanURL(r.URL)
 	if u == "" {
-		s.Skipped++
+		s.skip("unparsed_record")
 		return
 	}
 	s.Events++
@@ -663,12 +673,12 @@ func (s *scanIngest) addFfuf(raw json.RawMessage) {
 		return
 	}
 	if json.Unmarshal(raw, &r) != nil {
-		s.Skipped++
+		s.skip("unparsed_record")
 		return
 	}
 	u, host := scanURL(r.URL)
 	if u == "" {
-		s.Skipped++
+		s.skip("unparsed_record")
 		return
 	}
 	s.Events++
