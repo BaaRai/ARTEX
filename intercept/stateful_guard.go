@@ -1045,6 +1045,10 @@ func extractShellCommandText(toolName string, input json.RawMessage, renderedTex
 		var parts []string
 		if f.Text != "" {
 			parts = append(parts, f.Text)
+			if f.Submit {
+				// The tool presses Enter after text, before hex/paste.
+				parts = append(parts, "\n")
+			}
 		}
 		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
 			parts = append(parts, decoded)

@@ -131,6 +131,7 @@ type declaredInput struct {
 	Paste   string   `json:"paste"`
 	Code    string   `json:"code"`
 	Method  string   `json:"method"`
+	Submit  bool     `json:"submit"`
 	Hex     []string `json:"hex"`
 }
 
@@ -659,13 +660,19 @@ func namespaceURLIsData(s string, start int) bool {
 		return false
 	}
 	tail := strings.TrimSpace(attr[eq+1:])
-	tail = strings.TrimLeft(tail, "\\\"'")
+	opened := strings.TrimLeft(tail, "\\")
+	if !strings.HasPrefix(opened, "\"") && !strings.HasPrefix(opened, "'") {
+		// An unquoted xmlns/schemaLocation is attribute text that ran into a
+		// later command line; it is not a namespace declaration value.
+		return false
+	}
+	opened = opened[1:]
 	if schemaLocation {
 		// xsi:schemaLocation holds namespace/location pairs; the URL can follow
 		// another URI token. It is still one quoted attribute value.
-		return !strings.ContainsAny(tail, "\"'")
+		return !strings.ContainsAny(opened, "\"'")
 	}
-	return tail == ""
+	return opened == ""
 }
 
 // validURIScheme reports whether s conforms to RFC 3986 scheme syntax:

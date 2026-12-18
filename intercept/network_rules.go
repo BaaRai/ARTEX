@@ -165,7 +165,9 @@ func shellNetworkArguments(cmd string, depth int) ([]httpMethodUse, []string) {
 	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
 	if err != nil {
-		return nil, nil
+		// Bash can run complete commands before it reports a later syntax
+		// error. Read the raw text fail-closed instead of returning no action.
+		return fallbackShellNetworkArguments(cmd)
 	}
 	var methods []httpMethodUse
 	var urls []string
@@ -225,6 +227,34 @@ func shellNetworkArguments(cmd string, depth int) ([]httpMethodUse, []string) {
 // that matches every client family, and only direct HTTP client arguments
 // supply URLs. Echoed text is not a confirmed destination.
 func fallbackShellNetworkArguments(cmd string) ([]httpMethodUse, []string) {
+	// The parser bound may leave a chain of eval/shell -c wrappers. Peel them
+	// iteratively with a separate budget so a destination after the wrappers
+	// is still read, without recursion back into the bounded walk.
+	for i := 0; i < 4096 && strings.TrimSpace(cmd) != ""; i++ {
+		f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
+		if err != nil || len(f.Stmts) != 1 {
+			break
+		}
+		call, ok := f.Stmts[0].Cmd.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			break
+		}
+		words := make([]callWord, len(call.Args))
+		for j, a := range call.Args {
+			words[j] = callWordOf(a)
+			words[j].word = a
+		}
+		prog, rest := unwrapSimpleCommand(words)
+		if payload, ok := extractShellDashCPayload(prog, rest); ok {
+			cmd = payload
+			continue
+		}
+		if payload, ok := extractEvalPayload(prog, rest); ok {
+			cmd = payload
+			continue
+		}
+		break
+	}
 	var methods []httpMethodUse
 	if httpMethodFlagRe.MatchString(cmd) {
 		methods = append(methods, httpMethodUse{method: "DELETE", family: "any"})
@@ -563,6 +593,12 @@ func scriptHTTPMethods(payload string) []httpMethodUse {
 			if argsHaveMethodDelete(call.args) {
 				out = append(out, httpMethodUse{method: "DELETE", family: "js"})
 			}
+		case name == "got" || strings.HasPrefix(name, "got.") ||
+			strings.HasPrefix(name, "superagent.") ||
+			strings.HasPrefix(name, "http.") || strings.HasPrefix(name, "https."):
+			if argsHaveMethodDelete(call.args) {
+				out = append(out, httpMethodUse{method: "DELETE", family: "js"})
+			}
 		case name == "axios":
 			if argsHaveMethodDelete(call.args) {
 				out = append(out, httpMethodUse{method: "DELETE", family: "js"})
@@ -603,6 +639,19 @@ func scriptHTTPURLs(payload string) []string {
 			}
 		}
 	}
+	// addKeywordURL reads url="..." (Python keyword form), not a bare dict.
+	addKeywordURL := func(arg []scriptToken) {
+		if len(arg) < 3 || arg[0].kind != scriptIdent || arg[1].text != "=" {
+			return
+		}
+		for _, key := range []string{"url", "uri", "endpoint"} {
+			if strings.EqualFold(arg[0].text, key) {
+				if s, ok := singleString(arg[2:]); ok {
+					add(s)
+				}
+			}
+		}
+	}
 	for _, call := range scriptCalls(tokenizeScript(payload)) {
 		name := strings.ToLower(call.name)
 		if !isScriptHTTPCall(name) {
@@ -614,6 +663,7 @@ func scriptHTTPURLs(payload string) []string {
 			if len(call.args) > 0 {
 				addPropertyURL(call.args[0])
 			}
+			addPositionalURL(call.args, 0)
 		case strings.HasPrefix(name, "axios."):
 			addPositionalURL(call.args, 0)
 		case last == "fetch":
@@ -630,10 +680,11 @@ func scriptHTTPURLs(payload string) []string {
 			}
 			addPositionalURL(call.args, start)
 		default:
-			// requests.get/post and similar take the destination first; later
-			// arguments are query/body data and may contain a "url" field.
-			if len(call.args) > 0 {
-				addPropertyURL(call.args[0])
+			// Python HTTP clients take url= as a keyword argument, which may
+			// follow headers= or other keywords. Only top-level keyword values
+			// are read; a nested json/data object stays payload.
+			for _, arg := range call.args {
+				addKeywordURL(arg)
 			}
 			addPositionalURL(call.args, 0)
 		}
@@ -643,7 +694,15 @@ func scriptHTTPURLs(payload string) []string {
 
 func isPythonDeleteCall(name string) bool {
 	parts := strings.Split(strings.ToLower(name), ".")
-	if len(parts) < 2 || parts[len(parts)-1] != "delete" {
+	return len(parts) >= 2 && parts[len(parts)-1] == "delete" && hasPythonClientReceiver(name)
+}
+
+// hasPythonClientReceiver matches a Python HTTP client even when it is held
+// on an object (self.client.delete, requests.Session().get, ...). The receiver
+// must still name a known client or client variable; arbitrary objects do not.
+func hasPythonClientReceiver(name string) bool {
+	parts := strings.Split(strings.ToLower(name), ".")
+	if len(parts) < 2 {
 		return false
 	}
 	switch parts[len(parts)-2] {
@@ -661,10 +720,13 @@ func isPythonDeleteCall(name string) bool {
 
 func isScriptHTTPCall(name string) bool {
 	switch name {
-	case "request", "fetch", "axios":
+	case "request", "fetch", "axios", "got":
 		return true
 	}
-	prefixes := []string{"requests.", "httpx.", "aiohttp.", "urllib.request.", "urllib3.", "session.", "client.", "http.", "https.", "axios.", "got.", "superagent."}
+	if hasPythonClientReceiver(name) {
+		return true
+	}
+	prefixes := []string{"urllib.request.", "urllib3.", "http.", "https.", "axios.", "got.", "superagent."}
 	for _, p := range prefixes {
 		if strings.HasPrefix(name, p) {
 			return true

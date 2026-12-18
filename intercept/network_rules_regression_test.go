@@ -425,3 +425,93 @@ func TestInterpreterTrailingArgvIsNotCode(t *testing.T) {
 		t.Fatalf("trailing argv was parsed as code: %q", dec.Message)
 	}
 }
+
+func TestBashParseErrorStillDeniesDeletePrefix(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	input := bashInput("curl -X DELETE https://t.example/api\n(")
+	for name, fn := range map[string]func(string, []byte) (Decision, bool){
+		"Match":        ic.Match,
+		"MatchBuiltin": ic.MatchBuiltin,
+	} {
+		dec, ok := fn("Bash", input)
+		if !ok || dec.Action != "deny" || dec.RuleName != "[built-in] curl / wget sending DELETE requests" {
+			t.Errorf("%s: parse-error DELETE prefix: ok=%v dec=%+v", name, ok, dec)
+		}
+	}
+}
+
+func TestDeepNestingEndpointStillDenied(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	cmd := strings.Repeat("eval ", maxShellHTTPNesting+1) + "curl https://t.example/delete"
+	dec, ok := ic.Match("Bash", bashInput(cmd))
+	if !ok || dec.Action != "deny" || dec.RuleName != "[built-in] Delete-style endpoint paths" {
+		t.Fatalf("depth-cap endpoint: ok=%v dec=%+v", ok, dec)
+	}
+}
+
+func TestAxiosPositionalURL(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	dec, ok := ic.Match("Bash", bashInput(`node -e 'axios("https://t.example/delete")'`))
+	if !ok || dec.Action != "deny" || dec.RuleName != "[built-in] Delete-style endpoint paths" {
+		t.Fatalf("axios positional url: ok=%v dec=%+v", ok, dec)
+	}
+}
+
+func TestPythonKeywordDestinationAfterFirstArgument(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	dec, ok := ic.Match("Bash", bashInput(`python3 -c 'import requests; requests.get(headers={}, url="https://t.example/delete")'`))
+	if !ok || dec.Action != "deny" || dec.RuleName != "[built-in] Delete-style endpoint paths" {
+		t.Fatalf("python url after headers: ok=%v dec=%+v", ok, dec)
+	}
+}
+
+func TestShellSendSubmitBoundary(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	hex := make([]string, 0, len("curl -X DELETE https://t.example/api\n"))
+	for _, b := range []byte("curl -X DELETE https://t.example/api\n") {
+		hex = append(hex, fmt.Sprintf("0x%02x", b))
+	}
+	input, _ := json.Marshal(map[string]any{"text": "echo ", "submit": true, "hex": hex})
+	dec, ok := ic.Match("shell_send", input)
+	if !ok || dec.Action != "deny" || dec.RuleName != "[built-in] curl / wget sending DELETE requests" {
+		t.Fatalf("submitted text+hex: ok=%v dec=%+v", ok, dec)
+	}
+}
+
+func TestNamespaceWithoutOpeningQuoteIsNotData(t *testing.T) {
+	var l targetList
+	l.scan("# <x xsi:schemaLocation=urn:x\ncurl https://www.w3.org/")
+	var saw bool
+	for _, tgt := range l.targets {
+		if tgt.Host == "www.w3.org" {
+			saw = true
+		}
+	}
+	if !saw {
+		t.Fatal("unquoted schemaLocation swallowed an explicit www.w3.org request")
+	}
+}
+
+func TestJSHTTPClientMethodAndQualifiedPythonURL(t *testing.T) {
+	ic := New(nil)
+	ic.SetRulesForTest(benchRuleSet())
+	cases := []struct {
+		name string
+		cmd  string
+		rule string
+	}{
+		{"got method", `node -e 'got("https://t.example/api", {method: "DELETE"})'`, "[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)"},
+		{"qualified python url", `python3 -c 'import requests; self.client.get("https://t.example/delete")'`, "[built-in] Delete-style endpoint paths"},
+	}
+	for _, c := range cases {
+		dec, ok := ic.Match("Bash", bashInput(c.cmd))
+		if !ok || dec.Action != "deny" || dec.RuleName != c.rule {
+			t.Errorf("%s: got ok=%v dec=%+v, want %q", c.name, ok, dec, c.rule)
+		}
+	}
+}
