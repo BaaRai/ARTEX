@@ -483,7 +483,25 @@ func (g *Guard) Attributions() map[string]int {
 
 func (g *Guard) block(tool, reason, cmd string) hook.Result {
 	g.record(tool, "block", reason, cmd)
-	return hook.Result{Decision: "block", Message: reason}
+	return hook.Result{Decision: "block", Message: blockCode(reason) + " " + reason}
+}
+
+// blockCode derives a stable machine-readable code from a block reason so the
+// agent can react without parsing prose (lease, literal, approval, target).
+func blockCode(reason string) string {
+	l := strings.ToLower(reason)
+	switch {
+	case strings.Contains(l, "lease"):
+		return "[LEASE_BLOCKED]"
+	case strings.Contains(l, "approval") || strings.Contains(l, "pending"):
+		return "[APPROVAL_PENDING]"
+	case strings.Contains(l, "denied") || strings.Contains(l, "scope"):
+		return "[TARGET_DENIED]"
+	case strings.Contains(l, "resolve"):
+		return "[TARGET_RESOLVE_FAILED]"
+	default:
+		return "[PLATFORM_BLOCK]"
+	}
 }
 
 func (g *Guard) record(tool, action, reason, cmd string) {
