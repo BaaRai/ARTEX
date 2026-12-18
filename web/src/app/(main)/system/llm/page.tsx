@@ -90,6 +90,7 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
     "Only selectable for the openai format. The Responses API's field name is fixed as max_output_tokens.",
   ),
   ollama: t("Only selectable for the openai format. Ollama's field name is fixed as max_tokens."),
+  "claude-code": t("Only selectable for the openai format. Anthropic's field name is fixed as max_tokens."),
 };
 const OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1";
 const EFFORT_LEVELS: { value: string; label: string }[] = [
@@ -108,11 +109,11 @@ function cooldownText(secs: number) {
 }
 
 // The "healthy or not" badge a profile shows on its card. A profile without a Key cannot send any request at all — say that before the breaker;
-// the exception is Ollama, a keyless local server that IS callable without a key. The other states come from the pool's breaker
+// the exceptions are keyless formats: Ollama (local server) and Claude Code (subscription login). The other states come from the pool's breaker
 // records (with polling off no new records appear, so "healthy" = no known failure).
 type Health = { label: string; cls: string; hint?: string };
 function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
-  if (!p.api_key_hint && p.format !== "ollama") {
+  if (!p.api_key_hint && p.format !== "ollama" && p.format !== "claude-code") {
     return {
       label: t("No Key configured"),
       cls: "border-muted-foreground/40 text-muted-foreground",
@@ -359,7 +360,8 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
       profile?.format === "openai" ||
       profile?.format === "openai-responses" ||
       profile?.format === "ollama" ||
-      profile?.format === "bedrock-gateway"
+      profile?.format === "bedrock-gateway" ||
+      profile?.format === "claude-code"
         ? profile.format
         : "anthropic",
     // UI-only preset, never stored: re-derived from the saved base URL when a profile reopens.
@@ -673,6 +675,10 @@ function ProfileSheet({
     keyPlaceholder = t("optional — a local Ollama server runs keyless");
     keyLabel = t("API Key (optional for Ollama)");
     basePlaceholder = OLLAMA_DEFAULT_BASE_URL;
+  } else if (format === "claude-code") {
+    keyPlaceholder = "";
+    keyLabel = "";
+    basePlaceholder = "";
   } else if (format === "bedrock-gateway") {
     keyLabel = "Bearer token";
     baseLabel = "Gateway base URL (required)";
@@ -819,7 +825,10 @@ function ProfileSheet({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="auto">{t("Automatic")}</SelectItem>
-                <SelectItem value="session" disabled={format === "anthropic" || format === "bedrock-gateway"}>
+                <SelectItem
+                  value="session"
+                  disabled={format === "anthropic" || format === "bedrock-gateway" || format === "claude-code"}
+                >
                   {t("Use session key")}
                 </SelectItem>
                 <SelectItem value="off">{t("Off")}</SelectItem>
@@ -1152,6 +1161,7 @@ function ProfileSheet({
                   <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>Custom OpenAI-compatible</SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
+                  <SelectItem value="claude-code">{t("Claude Code (subscription, no key needed)")}</SelectItem>
                   <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
                 </SelectContent>
               </Select>
@@ -1164,7 +1174,7 @@ function ProfileSheet({
               <Input
                 id="p-model"
                 className="font-mono"
-                placeholder={format === "ollama" ? "llama3.2" : "claude-opus-4-8"}
+                placeholder={format === "ollama" ? "llama3.2" : format === "claude-code" ? "sonnet" : "claude-opus-4-8"}
                 value={model}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { model: e.target.value } })}
               />
@@ -1227,56 +1237,66 @@ function ProfileSheet({
             <ProfileWindowHint info={windowInfo} onUse={() => dispatch({ type: "useSuggestedContext" })} />
           </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-base-url">{baseLabel}</Label>
-            <Input
-              id="p-base-url"
-              className="font-mono"
-              placeholder={basePlaceholder}
-              value={baseUrl}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { baseUrl: e.target.value } })}
-            />
-            {(() => {
-              const suggestedUrl = suggestedBaseUrlFor(state.form);
-              if (!suggestedUrl) return null;
-              return (
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground text-xs">
-                  <Button
-                    type="button"
-                    variant="link"
-                    size="xs"
-                    className="h-auto max-w-full whitespace-normal break-all p-0 text-left font-mono text-xs"
-                    onClick={() => dispatch({ type: "formFieldChanged", patch: { baseUrl: suggestedUrl } })}
-                  >
-                    {t("Use {url}", { url: suggestedUrl })}
-                  </Button>
-                </div>
-              );
-            })()}
-            {compatPreset && (
-              <p className="text-muted-foreground text-xs">
-                {t("Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.")}
-              </p>
-            )}
-          </div>
+          {format === "claude-code" ? (
+            <p className="text-muted-foreground text-sm">
+              {t(
+                "Uses the installed Claude Code CLI and its signed-in account. In Docker, mount the CLI executable and Claude Code config directory.",
+              )}
+            </p>
+          ) : (
+            <div className="grid gap-2">
+              <Label htmlFor="p-base-url">{baseLabel}</Label>
+              <Input
+                id="p-base-url"
+                className="font-mono"
+                placeholder={basePlaceholder}
+                value={baseUrl}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { baseUrl: e.target.value } })}
+              />
+              {(() => {
+                const suggestedUrl = suggestedBaseUrlFor(state.form);
+                if (!suggestedUrl) return null;
+                return (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground text-xs">
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="xs"
+                      className="h-auto max-w-full whitespace-normal break-all p-0 text-left font-mono text-xs"
+                      onClick={() => dispatch({ type: "formFieldChanged", patch: { baseUrl: suggestedUrl } })}
+                    >
+                      {t("Use {url}", { url: suggestedUrl })}
+                    </Button>
+                  </div>
+                );
+              })()}
+              {compatPreset && (
+                <p className="text-muted-foreground text-xs">
+                  {t("Enter the OpenAI-compatible base URL from your provider or gateway, usually ending in /v1.")}
+                </p>
+              )}
+            </div>
+          )}
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-api-key">{keyLabel}</Label>
-            <Input
-              id="p-api-key"
-              type="password"
-              placeholder={keyPlaceholder}
-              value={apiKey}
-              onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
-              // A masked field with no autocomplete hint looks like this site's
-              // login password: password managers fill it and Save persists the
-              // wrong secret over the stored key. new-password keeps them out.
-              autoComplete="new-password"
-              spellCheck={false}
-              data-1p-ignore="true"
-              data-lpignore="true"
-            />
-          </div>
+          {format !== "claude-code" && (
+            <div className="grid gap-2">
+              <Label htmlFor="p-api-key">{keyLabel}</Label>
+              <Input
+                id="p-api-key"
+                type="password"
+                placeholder={keyPlaceholder}
+                value={apiKey}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { apiKey: e.target.value } })}
+                // A masked field with no autocomplete hint looks like this site's
+                // login password: password managers fill it and Save persists the
+                // wrong secret over the stored key. new-password keeps them out.
+                autoComplete="new-password"
+                spellCheck={false}
+                data-1p-ignore="true"
+                data-lpignore="true"
+              />
+            </div>
+          )}
 
           {advancedSettings}
         </div>
