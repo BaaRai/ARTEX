@@ -627,36 +627,16 @@ func (e *Engine) ControlWork(ctx context.Context, intentID int64, action string)
 }
 
 // ControlWorkWithCause requests a pause/cancel with an optional explicit AbortCause
-// (e.g. agent.AbortOperatorHandoff for ask_operator pauses).
+// (e.g. agent.AbortOperatorHandoff for ask_operator pauses) and waits until the
+// worker has fully stopped writing.
 func (e *Engine) ControlWorkWithCause(ctx context.Context, intentID int64, action string, customCause error) error {
-	if action != "pause" && action != "cancel" {
-		return fmt.Errorf("unsupported work action %q", action)
-	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	e.workMu.Lock()
-	run := e.work[intentID]
-	if run == nil {
-		e.workMu.Unlock()
-		return fmt.Errorf("%w: intent %d currently has no running work (it may have finished or was never claimed)", errWorkControlConflict, intentID)
+	run, done, err := e.beginWorkControl(intentID, action, customCause)
+	if err != nil {
+		return err
 	}
-	if run.action != "" {
-		e.workMu.Unlock()
-		return fmt.Errorf("%w: intent %d is executing the %s operation", errWorkControlConflict, intentID, run.action)
-	}
-	run.action = action
-	done := run.done
-	cause := customCause
-	if cause == nil {
-		cause = error(agent.AbortWorkPausedByUser)
-		if action == "cancel" {
-			cause = agent.AbortWorkCancelledByUser
-		}
-	}
-	run.cancel(cause)
-	e.workMu.Unlock()
-
 	timer := time.NewTimer(workControlWaitTimeout)
 	defer timer.Stop()
 	select {
@@ -669,6 +649,43 @@ func (e *Engine) ControlWorkWithCause(ctx context.Context, intentID int64, actio
 		e.releaseWorkControl(intentID, run, action)
 		return fmt.Errorf("waiting for intent %d %s to settle: %w", intentID, action, context.DeadlineExceeded)
 	}
+}
+
+// RequestWorkControl records a pause/cancel on the running work and cancels it
+// WITHOUT waiting for the run to unwind. It is for callers that execute inside
+// the work itself (ask_operator): run.done is only signalled after the tool call
+// returns and worker.Execute unwinds, so waiting there would stall until the
+// work-control timeout. The run's own settle path commits the paused state.
+func (e *Engine) RequestWorkControl(intentID int64, action string, cause error) error {
+	_, _, err := e.beginWorkControl(intentID, action, cause)
+	return err
+}
+
+// beginWorkControl reserves the action on the running work, cancels its context
+// with cause, and returns the work handle and the channel signalled once the
+// run has fully unwound.
+func (e *Engine) beginWorkControl(intentID int64, action string, cause error) (*workExecution, chan error, error) {
+	if action != "pause" && action != "cancel" {
+		return nil, nil, fmt.Errorf("unsupported work action %q", action)
+	}
+	e.workMu.Lock()
+	defer e.workMu.Unlock()
+	run := e.work[intentID]
+	if run == nil {
+		return nil, nil, fmt.Errorf("%w: intent %d currently has no running work (it may have finished or was never claimed)", errWorkControlConflict, intentID)
+	}
+	if run.action != "" {
+		return nil, nil, fmt.Errorf("%w: intent %d is executing the %s operation", errWorkControlConflict, intentID, run.action)
+	}
+	run.action = action
+	if cause == nil {
+		cause = error(agent.AbortWorkPausedByUser)
+		if action == "cancel" {
+			cause = agent.AbortWorkCancelledByUser
+		}
+	}
+	run.cancel(cause)
+	return run, run.done, nil
 }
 
 // releaseWorkControl drops only this caller's reservation after its wait is
