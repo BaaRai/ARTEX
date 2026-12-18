@@ -1,4 +1,4 @@
-import type { ProxyPoolApplied, ProxyPoolEntry } from "@/lib/types";
+import type { ProxyPoolApplied, ProxyPoolEntry, Settings } from "@/lib/types";
 
 // Pure helpers of the proxy pool card (#545). The server owns every rule;
 // these only mirror its refusals so the card disables what would be refused.
@@ -17,6 +17,15 @@ export function failedApplySteps(applied: ProxyPoolApplied | undefined): (keyof 
  */
 export function canActivate(e: ProxyPoolEntry): boolean {
   return e.enabled && e.address_set;
+}
+
+/**
+ * A Reapply may go ahead only if the entry is still the active one in a
+ * fresh read of the settings: activating it otherwise would switch away from
+ * a route another session chose, not retry the current one.
+ */
+export function reapplyStillCurrent(id: number, fresh: Pick<Settings, "global_proxy_pool_entry">): boolean {
+  return fresh.global_proxy_pool_entry?.id === id;
 }
 
 /** The server refuses to disable or delete the active entry. */

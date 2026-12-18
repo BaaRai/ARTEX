@@ -36,7 +36,15 @@ import { formatShortDateTime } from "@/lib/format";
 import { queryKeys } from "@/lib/query/keys";
 import type { ProxyCheckResult, ProxyPoolEntry, Settings } from "@/lib/types";
 
-import { canActivate, canDisableOrDelete, editPatch, failedApplySteps, isMasked, lastCheck } from "./_state/proxy-pool";
+import {
+  canActivate,
+  canDisableOrDelete,
+  editPatch,
+  failedApplySteps,
+  isMasked,
+  lastCheck,
+  reapplyStillCurrent,
+} from "./_state/proxy-pool";
 import {
   beginProxyWrite,
   globalProxyMutationKey,
@@ -174,6 +182,17 @@ export function ProxyPoolCard() {
 
   const activate = (e: ProxyPoolEntry) =>
     mutateOnRoute(async () => {
+      // Reapply retries the current route: read the settings fresh, under
+      // the write lock, and send nothing if another session switched away
+      // meanwhile. The refresh after this write then shows the new route.
+      if (e.active && !reapplyStillCurrent(e.id, await withDeadline(api.settingsFresh(), proxyRefreshTimeoutMs))) {
+        toast.error(
+          t("{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.", {
+            label: e.label,
+          }),
+        );
+        return;
+      }
       appliedToast(await api.proxyPoolActivate(e.id));
     });
 
