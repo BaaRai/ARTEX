@@ -16,17 +16,18 @@ const maxObservedBody = 64 << 10
 // and the bodies are copies that belong to the observer. A body is its first
 // maxObservedBody bytes, decoded when the proxy knows its Content-Encoding.
 type Observed struct {
-	ID         string // id of the recorded exchange
-	TaskID     string
-	Method     string
-	URL        string
-	Host       string // host of the URL, with its port when the URL names one
-	Template   string // path of the URL with its variable parts folded
-	Status     int
-	ReqHeader  http.Header
-	ReqBody    []byte
-	RespHeader http.Header
-	RespBody   []byte
+	ID                string // id of the recorded exchange
+	TaskID            string
+	Method            string
+	URL               string
+	Host              string // host of the URL, with its port when the URL names one
+	Template          string // path of the URL with its variable parts folded
+	Status            int
+	ReqHeader         http.Header
+	ReqBody           []byte
+	RespHeader        http.Header
+	RespBody          []byte
+	RespBodyTruncated bool
 }
 
 // SetObserver installs fn, called once for each exchange recorded for a
@@ -46,26 +47,74 @@ func (t *Traffic) SetObserver(fn func(Observed)) {
 
 // observe hands a recorded exchange to the observer. id is "" when the
 // exchange was not recorded.
+// AddObserver adds an observer without replacing the primary one. It runs on
+// the capture path after the primary observer and must return at once and
+// never block. Passing nil does nothing.
+func (t *Traffic) AddObserver(fn func(Observed)) {
+	if fn == nil {
+		return
+	}
+	t.observerMu.Lock()
+	t.extraObservers = append(t.extraObservers, fn)
+	t.observerMu.Unlock()
+}
+
 func (t *Traffic) observe(id, taskID string, rq requestView, rs responseView, lines []rewrite.TraceLine) {
-	fn := t.observer.Load()
-	if fn == nil || id == "" || taskID == "" || rq.url == nil || rq.unavailable {
+	if id == "" || taskID == "" || rq.url == nil || rq.unavailable {
 		return
 	}
 	if rewritten, _ := appliedRules(lines); rewritten {
 		return
 	}
-	(*fn)(Observed{
-		ID: id, TaskID: taskID, Method: rq.method, URL: rq.url.String(),
-		Host: rq.url.Host, Template: db.TemplatePath(rq.url.EscapedPath()), Status: rs.status,
-		ReqHeader: rq.header.Clone(), ReqBody: observedBody(rq.header, rq.body),
-		RespHeader: rs.header.Clone(), RespBody: observedBody(rs.header, rs.body),
-	})
+	makeObserved := func() Observed {
+		respBody, respTruncated := observedBodyWithTruncation(rs.header, rs.body)
+		return Observed{
+			ID: id, TaskID: taskID, Method: rq.method, URL: rq.url.String(),
+			Host: rq.url.Host, Template: db.TemplatePath(rq.url.EscapedPath()), Status: rs.status,
+			ReqHeader: reqHeaderClone(rq.header), ReqBody: observedBody(rq.header, rq.body),
+			RespHeader: respHeaderClone(rs.header), RespBody: respBody, RespBodyTruncated: respTruncated,
+		}
+	}
+	if fn := t.observer.Load(); fn != nil {
+		(*fn)(makeObserved())
+	}
+	t.observerMu.Lock()
+	extra := append([]func(Observed){}, t.extraObservers...)
+	t.observerMu.Unlock()
+	for _, fn := range extra {
+		fn(makeObserved())
+	}
+}
+
+func reqHeaderClone(h http.Header) http.Header {
+	if h == nil {
+		return nil
+	}
+	return h.Clone()
+}
+
+func respHeaderClone(h http.Header) http.Header {
+	if h == nil {
+		return nil
+	}
+	return h.Clone()
 }
 
 // observedBody copies the first bytes of a body, decoded when it is compressed.
 func observedBody(header http.Header, body []byte) []byte {
-	if out, ok := decodeBody(header, body, maxObservedBody); ok {
-		return out
+	out, _ := observedBodyWithTruncation(header, body)
+	return out
+}
+
+func observedBodyWithTruncation(header http.Header, body []byte) ([]byte, bool) {
+	if out, ok := decodeBody(header, body, maxObservedBody+1); ok {
+		if len(out) > maxObservedBody {
+			return out[:maxObservedBody], true
+		}
+		return out, false
 	}
-	return bytes.Clone(body[:min(len(body), maxObservedBody)])
+	if len(body) > maxObservedBody {
+		return bytes.Clone(body[:maxObservedBody]), true
+	}
+	return bytes.Clone(body), false
 }

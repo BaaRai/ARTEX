@@ -325,6 +325,10 @@ type Traffic struct {
 	// observer receives each exchange recorded for a task (observer.go). Nil
 	// when nobody observes.
 	observer atomic.Pointer[func(Observed)]
+	// extraObservers are additional observers (e.g. the stagnation detector)
+	// called after observer. Protected by observerMu.
+	observerMu     sync.Mutex
+	extraObservers []func(Observed)
 	// snaps keeps the original of each request a rule rewrote until its
 	// exchange is recorded (rewrite_flow.go). Nil on the zero value.
 	snaps *snapTable
