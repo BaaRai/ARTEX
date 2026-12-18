@@ -639,10 +639,9 @@ func TestSessionConfigOperationsAreNotRequests(t *testing.T) {
 }
 
 func TestNamespaceInInlineShellCommentIsNotData(t *testing.T) {
-	var l targetList
-	l.scan("echo x # <x xsi:schemaLocation=\"urn:x\ncurl https://www.w3.org/")
+	in := bashInput("echo x # <x xsi:schemaLocation=\"urn:x\ncurl https://www.w3.org/")
 	var saw bool
-	for _, tgt := range l.targets {
+	for _, tgt := range ExtractTargets("Bash", in) {
 		if tgt.Host == "www.w3.org" {
 			saw = true
 		}
