@@ -917,8 +917,12 @@ WHERE task_id = $1 AND state IN ('untested', 'running') FOR UPDATE`, taskID)
 	for _, id := range ids {
 		res, err := tx.ExecContext(ctx, `UPDATE coverage_frontier
 SET stagnation_count = stagnation_count + 1,
-    last_stagnation_exchange_id = $2,
-    last_stagnation_at = now(),
+    last_stagnation_exchange_id = CASE
+        WHEN $2 = '' OR COALESCE(last_stagnation_exchange_id, '') = '' OR $2 >= last_stagnation_exchange_id
+        THEN $2 ELSE last_stagnation_exchange_id END,
+    last_stagnation_at = CASE
+        WHEN $2 = '' OR COALESCE(last_stagnation_exchange_id, '') = '' OR $2 >= last_stagnation_exchange_id
+        THEN now() ELSE last_stagnation_at END,
     updated_at = now()
 WHERE id = $1`, id, strings.TrimSpace(exchangeID))
 		if err != nil {
@@ -950,7 +954,7 @@ func frontierCellMatchesStall(surface, host, hostOnly, template string) bool {
 			if _, p, splitErr := net.SplitHostPort(host); splitErr == nil {
 				trafficPort = p
 			}
-			if trafficPort != "" && u.Port() != "" && trafficPort != u.Port() {
+			if cellPort := u.Port(); cellPort != "" && cellPort != trafficPort {
 				return false
 			}
 			if template == "" {

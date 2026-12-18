@@ -122,4 +122,7 @@ func TestFrontierCellMatchesStallByHostAndPath(t *testing.T) {
 	if !frontierCellMatchesStall("https://api.example.test/api", "api.example.test:8443", "api.example.test", "/api") {
 		t.Fatal("portless cell stopped matching an explicit-port exchange")
 	}
+	if frontierCellMatchesStall("https://api.example.test:8443/api", "api.example.test", "api.example.test", "/api") {
+		t.Fatal("portless traffic marked an explicitly scoped port cell")
+	}
 }
