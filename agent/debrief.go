@@ -596,6 +596,9 @@ func latestWorkerOutputActivity(ts *db.ExplorationStore, id int64, withSources b
 			acts, cursor, err = ts.ActivityList(&id, since, 1000)
 		}
 		if err != nil {
+			if result != nil || text != nil {
+				return result, text, nil
+			}
 			return nil, nil, err
 		}
 		for i := range acts {

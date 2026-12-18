@@ -210,6 +210,23 @@ func TestRenderTriggersUsesOneCombinedWorkerResultLookup(t *testing.T) {
 	if !strings.Contains(out, "field=worker_debrief]]") {
 		t.Fatalf("missing combined debrief frame: %s", out)
 	}
+
+	// A completion carrying its exact result activity uses that snapshot even
+	// when a newer retry result exists by render time.
+	look.workerResult = func(int64) (string, string) {
+		t.Fatal("latest-result lookup used despite ResultActivityID")
+		return "", ""
+	}
+	look.workerResultByActivity = func(intentID, activityID int64) (string, string) {
+		if intentID != 5 || activityID != 77 {
+			t.Fatalf("activity lookup = intent %d activity %d", intentID, activityID)
+		}
+		return "exact output", "DEBRIEF\nFALSIFIED_CLAIMS:\n- claim: y | exchange_ids: 1700000000-0001"
+	}
+	out = renderTriggers([]TriggerEvent{{Kind: "done", IntentID: 5, ResultActivityID: 77}}, env, look)
+	if !strings.Contains(out, "exact output") {
+		t.Fatalf("missing exact output: %s", out)
+	}
 }
 
 func TestAttachDebriefMetadataAndWorkerOutputMap(t *testing.T) {

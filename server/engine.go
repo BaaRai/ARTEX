@@ -1566,7 +1566,13 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	e.stampFirstRun(t) // first real execution → stamp first_run_at + compute the deadline (only for tasks with a timeout)
 	e.touch(t.ID)
-	emit := func(r db.Activity) { e.emitActivity(t, r) }
+	var lastResultActivityID atomic.Int64
+	emit := func(r db.Activity) {
+		stored := e.emitActivity(t, r)
+		if r.Kind == "result" && stored.ID > 0 {
+			lastResultActivityID.Store(stored.ID)
+		}
+	}
 	ectx, workCtx, workCancel, ok := e.intentWorkContext(ctx, t)
 	if !ok {
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "open"); err != nil {
@@ -1882,7 +1888,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)
-	t.NotifyDone(intent.ID) // results changed the graph -> wake the planner (with the just-finished intent id)
+	t.NotifyDoneWithResult(intent.ID, lastResultActivityID.Load()) // results changed the graph -> wake the planner (with the just-finished intent + exact result)
 	return true
 }
 

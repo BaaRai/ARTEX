@@ -237,14 +237,15 @@ func plannerGoalAnchor(goal, constraints string) string {
 //	            HintOrigin = who wrote them: "human" via the main agent,
 //	            "orchestrator" for cross-task orchestration, otherwise an agent name).
 type TriggerEvent struct {
-	Kind     string
-	IntentID int64
-	Detail   string
-	Summary  string   // Kind=="cancelled" only: the intent summary captured before deletion (after a real delete the node no longer exists and can't be looked up)
-	Goals    []string // Kind=="goal" only: the goal texts added by this set_goals call (one or more)
-	OldGoal  string   // Kind=="goal_edited" only: the goal text before the edit
-	NewGoal  string   // Kind=="goal_edited" only: the goal text after the edit
-	Hints    []string // Kind=="hint" only: the hint texts added by this add_hint call (one or more)
+	Kind             string
+	IntentID         int64
+	ResultActivityID int64 // Kind=="done" only: exact result activity of this completion (0 = use latest)
+	Detail           string
+	Summary          string   // Kind=="cancelled" only: the intent summary captured before deletion (after a real delete the node no longer exists and can't be looked up)
+	Goals            []string // Kind=="goal" only: the goal texts added by this set_goals call (one or more)
+	OldGoal          string   // Kind=="goal_edited" only: the goal text before the edit
+	NewGoal          string   // Kind=="goal_edited" only: the goal text after the edit
+	Hints            []string // Kind=="hint" only: the hint texts added by this add_hint call (one or more)
 	// HintOrigin is the writer of the hints (Kind=="hint" only): the origin stored
 	// on the hint nodes. Empty when unknown.
 	HintOrigin string
@@ -332,7 +333,9 @@ func renderTriggers(evs []TriggerEvent, env dataEnvelope, look triggerLookup) st
 				env.wrap("intent_summary", sm)))
 		default: // "done"
 			var output, debrief string
-			if look.workerResult != nil {
+			if ev.ResultActivityID > 0 && look.workerResultByActivity != nil {
+				output, debrief = look.workerResultByActivity(ev.IntentID, ev.ResultActivityID)
+			} else if look.workerResult != nil {
 				output, debrief = look.workerResult(ev.IntentID)
 			} else {
 				if look.workerOutput != nil {
@@ -416,6 +419,10 @@ func workerOutputAndDebrief(ts *db.ExplorationStore, id int64) (string, string) 
 	if err != nil {
 		return "(failed to fetch output)", ""
 	}
+	return workerOutputFromActivity(ts, result, text)
+}
+
+func workerOutputFromActivity(ts *db.ExplorationStore, result, text *db.Activity) (string, string) {
 	pick := result
 	if pick == nil {
 		pick = text
@@ -432,6 +439,21 @@ func workerOutputAndDebrief(ts *db.ExplorationStore, id int64) (string, string) 
 		debrief = formatDebriefSummary(debriefFromMetadata(result.Metadata))
 	}
 	return truncOutput(out, 800), debrief
+}
+
+// workerOutputByActivityID returns the conclusion and debrief of the exact
+// result activity recorded for a completion, falling back to the latest result
+// only when that row is no longer available.
+func workerOutputByActivityID(ts *db.ExplorationStore, id, activityID int64) (string, string) {
+	if ts == nil || id <= 0 || activityID <= 0 {
+		return workerOutputAndDebrief(ts, id)
+	}
+	acts, _, err := ts.ActivityList(&id, activityID-1, 1)
+	if err == nil && len(acts) == 1 && acts[0].ID == activityID && acts[0].Kind == "result" {
+		act := acts[0]
+		return workerOutputFromActivity(ts, &act, nil)
+	}
+	return workerOutputAndDebrief(ts, id)
 }
 
 // truncOutput caps a worker-output blob so the trigger context doesn't bloat the
@@ -475,7 +497,11 @@ type triggerLookup struct {
 	// result activity. When set it takes precedence over the separate lookups
 	// so a concurrent retry cannot publish a second result between them.
 	workerResult func(int64) (string, string)
-	factIDs      func(int64) string
+	// workerResultByActivity returns the conclusion and debrief of the exact
+	// result activity named by a completion trigger, preserving event identity
+	// when a retry publishes a newer result before the trigger is rendered.
+	workerResultByActivity func(int64, int64) (string, string)
+	factIDs                func(int64) string
 	// factOnly renders the «proved but not registered» block: intents that produced
 	// facts and no finding. Nil in tests that do not care about it.
 	factOnly func(dataEnvelope) string
@@ -486,11 +512,12 @@ type triggerLookup struct {
 
 func storeTriggerLookup(ts *db.ExplorationStore) triggerLookup {
 	return triggerLookup{
-		intentSummary: func(id int64) string { return intentSummary(ts, id) },
-		workerResult:  func(id int64) (string, string) { return workerOutputAndDebrief(ts, id) },
-		factIDs:       func(id int64) string { return factIDsYielded(ts, id) },
-		factOnly:      func(env dataEnvelope) string { return factOnlyBlock(ts, env) },
-		blindspots:    func(env dataEnvelope) string { return observationBlindspotBlock(ts, env) },
+		intentSummary:          func(id int64) string { return intentSummary(ts, id) },
+		workerResult:           func(id int64) (string, string) { return workerOutputAndDebrief(ts, id) },
+		workerResultByActivity: func(id, activityID int64) (string, string) { return workerOutputByActivityID(ts, id, activityID) },
+		factIDs:                func(id int64) string { return factIDsYielded(ts, id) },
+		factOnly:               func(env dataEnvelope) string { return factOnlyBlock(ts, env) },
+		blindspots:             func(env dataEnvelope) string { return observationBlindspotBlock(ts, env) },
 	}
 }
 
