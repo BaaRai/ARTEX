@@ -169,3 +169,24 @@ func TestLookupHostViaProxyDoH(t *testing.T) {
 		t.Fatalf("ips = %v", ips)
 	}
 }
+
+func TestProxyFuncBypassesGlobalForLLMPrivateEndpoints(t *testing.T) {
+	t.Cleanup(func() { SetGlobal(""); t.Setenv(EnvLLMPrivateEndpoints, "") })
+	SetGlobal("http://127.0.0.1:8888")
+	t.Setenv(EnvLLMPrivateEndpoints, "192.168.1.2:8788, 10.0.0.5:443")
+	for _, raw := range []string{"http://192.168.1.2:8788/v1/chat/completions", "https://10.0.0.5/v1/models"} {
+		req, err := http.NewRequest(http.MethodPost, raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := ProxyFunc(req)
+		if err != nil || u != nil {
+			t.Fatalf("ProxyFunc(%s) = %v, %v; want nil, nil", raw, u, err)
+		}
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://api.openai.com/v1/models", nil)
+	u, err := ProxyFunc(req)
+	if err != nil || u == nil || u.String() != "http://127.0.0.1:8888" {
+		t.Fatalf("ProxyFunc(public) = %v, %v; want global proxy", u, err)
+	}
+}
