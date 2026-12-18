@@ -64,7 +64,7 @@ the runner, so each installation needs its own value. Paste what `openssl rand -
 `openssl` may be missing, the same two steps are:
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }   # keeps an existing .env
 $b = New-Object byte[] 32
 [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
 -join ($b | ForEach-Object { $_.ToString('x2') })   # paste the output after ARTEX_RUNNER_TOKEN=
@@ -145,6 +145,10 @@ Compose stops before it builds or starts anything because `.env` is missing or i
 the token as shown in [Option 2](#option-2-docker-compose-manual), which has the PowerShell commands
 for Windows. Paste the printed value itself: Compose runs no command it finds in `.env`, so a line
 such as `ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32)` is refused at start.
+
+If `.env` holds a token and the message stays, the shell has an empty `ARTEX_RUNNER_TOKEN` of its
+own, and Compose reads the shell before `.env`. Remove it with `unset ARTEX_RUNNER_TOKEN`, or
+`Remove-Item Env:ARTEX_RUNNER_TOKEN` in PowerShell.
 
 ### `http://localhost:8787` does not answer
 
