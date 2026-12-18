@@ -65,7 +65,11 @@ type EgressLogEntry struct {
 	ResolvedIP string `json:"resolved_ip"`
 	Protocol   string `json:"protocol"`
 	Decision   string `json:"decision"`
-	Bytes      int64  `json:"bytes"`
+	// Reason is the machine-readable cause of a non-allow decision
+	// (deny_rule, not_in_scope, never_allowed, management_network, dns_failure,
+	// upstream_error, adb_not_configured, invalid_port, denied). Empty = allowed.
+	Reason string `json:"reason,omitempty"`
+	Bytes  int64  `json:"bytes"`
 }
 
 // EgressLogger writes JSONL connection records to stdout and optionally a per-task file.
@@ -682,6 +686,50 @@ const (
 	EgressDecisionError         = "error"
 )
 
+// Egress audit reason codes (EgressLogEntry.Reason): the machine-readable
+// cause of a non-allow decision, so the panel and an agent can tell a scope
+// refusal from a DNS failure or an upstream outage without parsing prose.
+const (
+	EgressReasonDenyRule       = "deny_rule"
+	EgressReasonNotInScope     = "not_in_scope"
+	EgressReasonNeverAllowed   = "never_allowed"
+	EgressReasonManagement     = "management_network"
+	EgressReasonDNS            = "dns_failure"
+	EgressReasonUpstream       = "upstream_error"
+	EgressReasonADB            = "adb_not_configured"
+	EgressReasonPolicyUnavailable = "policy_unavailable"
+	EgressReasonInvalidPort    = "invalid_port"
+	EgressReasonDenied         = "denied"
+)
+
+// EgressReasonCode classifies a policy error into an audit reason code.
+func EgressReasonCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, ErrEgressDNS):
+		return EgressReasonDNS
+	case errors.Is(err, ErrEgressUpstream):
+		return EgressReasonUpstream
+	case errors.Is(err, errManagementNetwork):
+		return EgressReasonManagement
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "invalid port"):
+		return EgressReasonInvalidPort
+	case strings.Contains(msg, "not in task scope"):
+		return EgressReasonNotInScope
+	case strings.Contains(msg, "resolved only to disallowed"):
+		return EgressReasonNeverAllowed
+	case strings.Contains(msg, " is blocked") || strings.Contains(msg, "block rule") || strings.Contains(msg, "blocked by"):
+		return EgressReasonDenyRule
+	default:
+		return EgressReasonDenied
+	}
+}
+
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if p.Resolver != nil {
 		return p.Resolver(ctx, host)
@@ -791,7 +839,7 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 // resolve failure as DialPinned does and returns the address DialPinned would dial.
 func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protocol string) (netip.Addr, error) {
 	if port <= 0 || port > 65535 {
-		p.logDecision(host, port, "", protocol, "deny", 0)
+		p.logDecision(host, port, "", protocol, "deny", 0, EgressReasonInvalidPort)
 		return netip.Addr{}, fmt.Errorf("egress denied: invalid port %d", port)
 	}
 	addr, err := p.checkTarget(ctx, host, port, protocol)
@@ -804,7 +852,7 @@ func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protoco
 		if errors.Is(err, ErrEgressDNS) {
 			decision = EgressDecisionResolveFailed
 		}
-		p.logDecision(host, port, ipStr, protocol, decision, 0)
+		p.logDecision(host, port, ipStr, protocol, decision, 0, EgressReasonCode(err))
 		return addr, err
 	}
 	return addr, nil
@@ -870,13 +918,13 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 	}
 	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {
-		p.logDecision(host, port, addr.String(), protocol, EgressDecisionError, 0)
+		p.logDecision(host, port, addr.String(), protocol, EgressDecisionError, 0, EgressReasonUpstream)
 		return nil, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
 	}
 	return conn, nil
 }
 
-func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64) {
+func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision string, n int64, reason ...string) {
 	if p.Logger != nil {
 		p.Logger.Log(EgressLogEntry{
 			TaskID:     p.TaskID,
@@ -885,6 +933,7 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 			ResolvedIP: ip,
 			Protocol:   protocol,
 			Decision:   decision,
+			Reason:     strings.Join(reason, ","),
 			Bytes:      n,
 		})
 	}

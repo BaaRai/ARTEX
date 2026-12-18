@@ -179,6 +179,10 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		rs.writeBackendErr(w, err)
 		return
 	}
+	// Hand the dropped entries back with the result, not only to the log: the
+	// panel can warn the operator that the applied policy is narrower than the
+	// configured one.
+	res.DroppedScope = req.droppedScope
 	writeRunnerJSON(w, http.StatusOK, res)
 }
 

@@ -226,6 +226,10 @@ type ExecResponse struct {
 	Truncated  bool   `json:"truncated"`
 	TimedOut   bool   `json:"timed_out"`
 	DurationMS int64  `json:"duration_ms"`
+	// DroppedScope lists configured scope entries the runner refused as
+	// invalid, so the panel can tell the operator instead of silently
+	// narrowing the egress policy.
+	DroppedScope []string `json:"dropped_scope,omitempty"`
 	// ProxyHosts are the name and address the task's egress proxy answers on
 	// inside the task network: platform infrastructure, never a target.
 	ProxyHosts []string `json:"proxy_hosts,omitempty"`

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -199,6 +200,11 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
 		recordSandboxProxy(info.TaskID, resp.ProxyHosts...)
+		if len(resp.DroppedScope) > 0 {
+			// The runner narrowed the policy: say so, instead of letting the
+			// configured scope look fully applied.
+			log.Printf("[sandbox] task %s: runner dropped invalid scope entries: %v", info.TaskID, resp.DroppedScope)
+		}
 	}
 	// A run deadline or task cancellation says nothing about runner health.
 	// Keep this guard even for runner implementations that wrap cancellation.

@@ -309,6 +309,7 @@ export type TaskEgressEntry = {
   resolved_ip: string;
   protocol: string;
   decision: string;
+  reason?: string;
   bytes: number;
 };
 

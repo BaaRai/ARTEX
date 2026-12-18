@@ -1493,7 +1493,10 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
                 <span className="min-w-0 flex-1 truncate font-mono">
                   {entry.host}:{entry.port}
                 </span>
-                <Badge variant={egressDecisionVariant(entry.decision)}>{entry.decision}</Badge>
+                <Badge variant={egressDecisionVariant(entry.decision)} title={entry.reason}>
+                  {entry.decision}
+                  {entry.reason ? `: ${entry.reason}` : ""}
+                </Badge>
                 <span className="text-muted-foreground truncate font-mono">{entry.resolved_ip}</span>
                 <span className="text-muted-foreground shrink-0">{formatShortDateTime(entry.ts)}</span>
               </div>
