@@ -13,6 +13,7 @@ export type FormState = {
   insecure: boolean;
   timeoutSeconds: string;
   caCert: string;
+  eagerSchema: boolean;
   authMode: AuthMode;
   authHeader: string;
   authValue: string;
@@ -27,6 +28,7 @@ export const emptyForm: FormState = {
   insecure: false,
   timeoutSeconds: "",
   caCert: "",
+  eagerSchema: false,
   authMode: "none",
   authHeader: "X-API-Key",
   authValue: "",

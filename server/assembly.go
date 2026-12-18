@@ -206,7 +206,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
 					}
 					extra = append(extra, meterTool(agent.DecorateTool(tool, desc, nil), pg, t.Name(), a.Key, agent.RunInfoFrom(ctx)))
-					allNames = append(allNames, t.Name())
+					if mcpToolDeferred(m.EagerSchema, skillGated) {
+						allNames = append(allNames, t.Name())
+					}
 					serverTools[m.Name] = append(serverTools[m.Name], t.Name())
 					if directVisible && !skillGated {
 						// directly visible and not gated → available from session start
@@ -316,6 +318,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 func logMCPFailure(name, stage string, err error) {
 	log.Printf("[mcp] %s %s failed: %q", name, stage, err.Error())
 }
+
+// mcpToolDeferred reports whether an MCP tool's schema is withheld from the
+// prompt: skill-gated tools always are (they are locked until the skill loads);
+// a directly visible tool follows its server's eager-schema flag (default off,
+// which is the pre-existing deferred behaviour).
+func mcpToolDeferred(eager, skillGated bool) bool { return skillGated || !eager }
 
 func idSet(ids []int64) map[int64]bool {
 	m := make(map[int64]bool, len(ids))

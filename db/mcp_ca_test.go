@@ -49,7 +49,7 @@ func TestMCPServerCACertRoundTrip(t *testing.T) {
 		t.Fatal("invalid CA PEM was accepted")
 	}
 	ca := testCAPEM(t)
-	id, err := d.SaveMCP(&MCPServer{Name: "t-ca-mcp", Transport: "http", URL: "https://example.test/mcp", CACert: ca})
+	id, err := d.SaveMCP(&MCPServer{Name: "t-ca-mcp", Transport: "http", URL: "https://example.test/mcp", CACert: ca, EagerSchema: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +63,9 @@ func TestMCPServerCACertRoundTrip(t *testing.T) {
 		if m.ID == id {
 			if m.CACert != strings.TrimSpace(ca) { // SaveMCP trims the trailing newline
 				t.Fatalf("CA cert not round-tripped: got %d bytes", len(m.CACert))
+			}
+			if !m.EagerSchema {
+				t.Fatal("eager_schema not round-tripped")
 			}
 			return
 		}

@@ -177,6 +177,7 @@ export default function MCPPage() {
         insecure: s.insecure ?? false,
         timeoutSeconds: s.timeout_seconds ? String(s.timeout_seconds) : "",
         caCert: s.ca_cert ?? "",
+        eagerSchema: s.eager_schema ?? false,
         authMode,
         authHeader,
         authValue,
@@ -232,6 +233,7 @@ export default function MCPPage() {
             args: [] as string[],
             env: headers, // in remote mode env holds request headers
             insecure: form.insecure,
+            eager_schema: form.eagerSchema,
             ...(form.caCert.trim() ? { ca_cert: form.caCert.trim() } : {}),
             ...(Number.isFinite(Number(form.timeoutSeconds)) && Number(form.timeoutSeconds) > 0
               ? { timeout_seconds: Number(form.timeoutSeconds) }
@@ -424,6 +426,14 @@ export default function MCPPage() {
               value={form.caCert}
               onChange={(e) => setF({ caCert: e.target.value })}
             />
+            <div className="flex items-center gap-2 text-sm">
+              <Checkbox
+                aria-label={t("Eager tool schemas (include them in the prompt from the start)")}
+                checked={form.eagerSchema}
+                onCheckedChange={(v) => setF({ eagerSchema: v === true })}
+              />
+              {t("Eager tool schemas (include them in the prompt from the start)")}
+            </div>
             <Label>{t("Authentication")}</Label>
             <div className="flex flex-wrap gap-2">
               {(["none", "bearer", "apikey"] as const).map((mode) => (

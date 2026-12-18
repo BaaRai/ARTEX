@@ -952,6 +952,7 @@ ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS last_connect_ok BOOLEAN;
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS last_connect_err TEXT;
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS last_connect_ms INTEGER;
 ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS ca_cert TEXT;
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS eager_schema BOOLEAN NOT NULL DEFAULT FALSE;
 DROP TRIGGER IF EXISTS trg_mcp_upd ON mcp_servers;
 CREATE TRIGGER trg_mcp_upd BEFORE UPDATE ON mcp_servers
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();

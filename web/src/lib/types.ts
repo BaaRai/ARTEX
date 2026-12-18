@@ -1443,6 +1443,7 @@ export interface MCPServer {
   last_connect_err?: string | null; // failure reason when last_connect_ok is false
   last_connect_ms?: number | null; // latency of the last connect attempt in ms
   ca_cert?: string; // PEM root CA for an operator-owned endpoint
+  eager_schema?: boolean; // show tool schemas in the prompt from the start (default false = deferred)
   tools?: string[]; // mcp_tools_cache (names only, for the count)
 }
 
