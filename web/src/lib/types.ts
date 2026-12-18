@@ -857,6 +857,10 @@ export interface LogLine {
   level: "info" | "warn" | "error";
   tag: string;
   text: string;
+  // Correlation ids parsed from the live line (not persisted in server_logs).
+  task_id?: string;
+  session_id?: string;
+  trace_id?: string;
 }
 
 export type SessionRole = "mainagent" | "planner" | "worker" | "system";

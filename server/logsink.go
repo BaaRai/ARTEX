@@ -40,6 +40,11 @@ type LogLine struct {
 	Level string `json:"level"` // info | warn | error
 	Tag   string `json:"tag"`   // the leading [tag] (pg / planner / activity / …), if any
 	Text  string `json:"text"`
+	// Correlation ids parsed from the line itself (live ring only: the persisted
+	// server_logs row keeps level/tag/text).
+	TaskID    string `json:"task_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	TraceID   string `json:"trace_id,omitempty"`
 }
 
 // Keep the first sequence numbers available for history, even when startup
@@ -318,25 +323,71 @@ func (s *logSinkT) subscribe() (<-chan LogLine, func()) {
 	}
 }
 
+// Correlation ids a log line already carries in its text. The sink is an
+// io.Writer for the standard logger, so there is no context to read them from;
+// parsing the stable forms call sites print is the honest source.
+var (
+	reLogTaskID    = regexp.MustCompile(`(?i)\btasks?/([0-9]{1,18})\b|\btask(?:_id)?[ =#:]+([0-9]{1,18})\b`)
+	reLogSessionID = regexp.MustCompile(`(?i)\bsession(?:_id)?[=: ]+([A-Za-z0-9._:-]{1,64})`)
+	reLogTraceID   = regexp.MustCompile(`(?i)\btrace(?:_id)?[=: ]+([0-9a-f]{16,32})\b`)
+)
+
+// correlationIDs extracts task/session/trace ids from one log line.
+func correlationIDs(line string) (taskID, sessionID, traceID string) {
+	if m := reLogTaskID.FindStringSubmatch(line); m != nil {
+		taskID = m[1]
+		if taskID == "" {
+			taskID = m[2]
+		}
+	}
+	if m := reLogSessionID.FindStringSubmatch(line); m != nil {
+		sessionID = m[1]
+	}
+	if m := reLogTraceID.FindStringSubmatch(line); m != nil {
+		traceID = strings.ToLower(m[1])
+	}
+	return
+}
+
 // parseLog pulls a level + [tag] out of a standard-logger line; the timestamp is
 // the capture time (RFC3339). Lines written by the slog text handler carry the level
-// word right after the LstdFlags timestamp ("WARN [traffic] ..."): that word is the
-// level, and the tag after it is the tag. Lines without a level word keep the
-// keyword guess and the leading-tag rule.
+// word as level=INFO (or right after the LstdFlags timestamp, "WARN [traffic] ..."):
+// that word is the level, and the tag after it is the tag. Lines without a level
+// word keep the keyword guess and the leading-tag rule.
 func parseLog(line string) LogLine {
+	withIDs := func(l LogLine) LogLine {
+		l.TaskID, l.SessionID, l.TraceID = correlationIDs(line)
+		return l
+	}
 	msg := line
+	// slog's text handler: time=... level=INFO msg=...
+	if strings.HasPrefix(msg, "time=") {
+		if i := strings.IndexByte(msg, ' '); i > 0 {
+			msg = strings.TrimSpace(msg[i+1:])
+		}
+	}
+	if i := strings.Index(msg, "level="); i >= 0 {
+		word := msg[i+len("level="):]
+		if j := strings.IndexByte(word, ' '); j >= 0 {
+			word = word[:j]
+		}
+		if level := slogLevel(strings.ToUpper(strings.TrimSpace(word))); level != "" {
+			// A real level always wins over the keyword classifier.
+			return withIDs(LogLine{TS: time.Now().Format(time.RFC3339), Level: level, Text: msg})
+		}
+	}
 	// strip the "2006/01/02 15:04:05" LstdFlags prefix if present
 	if len(msg) >= 20 && msg[4] == '/' && msg[7] == '/' && msg[10] == ' ' {
 		msg = strings.TrimSpace(msg[19:])
 	}
 	if word, rest, ok := strings.Cut(msg, " "); ok {
-		if level := slogLevel(word); level != "" {
+		if level := slogLevel(strings.ToUpper(word)); level != "" {
 			tag, text := splitTag(rest)
-			return LogLine{TS: time.Now().Format(time.RFC3339), Level: level, Tag: tag, Text: text}
+			return withIDs(LogLine{TS: time.Now().Format(time.RFC3339), Level: level, Tag: tag, Text: text})
 		}
 	}
 	tag, _ := splitTag(msg)
-	return LogLine{TS: time.Now().Format(time.RFC3339), Level: levelOf(msg), Tag: tag, Text: msg}
+	return withIDs(LogLine{TS: time.Now().Format(time.RFC3339), Level: levelOf(msg), Tag: tag, Text: msg})
 }
 
 // slogLevel maps the slog level word to the sink's level, "" when word is not one.
