@@ -2810,13 +2810,7 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 			if detail == "" {
 				detail = pick.Summary
 			}
-			result := map[string]any{
-				"intent_id": id, "final_text": quoteHookRefusals(detail),
-				"summary": quoteHookRefusals(pick.Summary), "is_error": pick.IsError,
-			}
-			if intentNode.Inherited {
-				inheritedMap(result, intentNode.SourceTaskID)
-			}
+			result := workerOutputMap(id, intentNode, pick, detail)
 			return jsonResult(result)
 		})
 }
