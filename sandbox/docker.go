@@ -2087,7 +2087,18 @@ func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) (
 // refuses such workdirs at the runner door, so no legitimate caller passes
 // one, and rejecting here keeps this helper fail-closed on its own. An empty
 // workdir and /workspace itself need no mkdir and are skipped.
-func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID, workdir string) error {
+//
+// The mkdir runs through artex-exec-wrap with the same landlockMode and path
+// grants as the command it prepares for. It is a write performed on the
+// task's behalf, so it must honour the same filesystem boundary: a bare
+// mkdir would follow a task-writable symlink out of /workspace and create
+// the directory in worker-local storage the policy protects (for example
+// /dev/shm). Routing setup through the wrapper also makes required mode
+// fail before any mutation: when the policy cannot be enforced the wrapper
+// refuses without running mkdir, so no setup write is committed ahead of a
+// command that then never runs.
+func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID string, req ExecRequest, landlockMode string) error {
+	workdir := req.Workdir
 	if workdir == "" {
 		return nil
 	}
@@ -2107,7 +2118,11 @@ func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID, workdir
 		"Tty":          false,
 		"User":         fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
 		"WorkingDir":   "/workspace",
-		"Cmd":          []string{"mkdir", "-p", "--", workdir},
+		"Cmd": wrappedExecArgv(ExecRequest{
+			Argv:       []string{"mkdir", "-p", "--", workdir},
+			TimeoutMS:  8000,
+			PathGrants: req.PathGrants,
+		}, landlockMode),
 	})
 	if err != nil {
 		return fmt.Errorf("create workdir exec for %s: %w", workdir, err)
@@ -2130,7 +2145,11 @@ func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID, workdir
 	if err != nil {
 		return fmt.Errorf("start workdir exec for %s: %w", workdir, err)
 	}
-	_, _ = io.Copy(io.Discard, startResp.Body)
+	// Keep the setup stderr: when the wrapper refuses (required mode with no
+	// enforceable policy, an invalid grant) or the policy denies the mkdir,
+	// that line is the reason the exec fails closed, and a bare exit code
+	// would hide it.
+	_, setupStderr, _, _ := demuxDockerStream(startResp.Body, 4096)
 	startResp.Body.Close()
 	if startResp.StatusCode >= 300 {
 		return fmt.Errorf("start workdir exec for %s: HTTP %d", workdir, startResp.StatusCode)
@@ -2155,6 +2174,9 @@ func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID, workdir
 		if ins.ExitCode != nil {
 			code = *ins.ExitCode
 		}
+		if detail := strings.TrimSpace(setupStderr); detail != "" {
+			return fmt.Errorf("mkdir -p -- %s exited %d: %s", workdir, code, detail)
+		}
 		return fmt.Errorf("mkdir -p -- %s exited %d", workdir, code)
 	}
 	return nil
@@ -2166,7 +2188,7 @@ func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID, workdir
 // contain a wrapper that predates the flag, and are outside the worker policy.
 func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error, landlockMode string) (ExecResponse, error) {
 	start := time.Now()
-	if err := b.ensureExecWorkdir(ctx, workerID, req.Workdir); err != nil {
+	if err := b.ensureExecWorkdir(ctx, workerID, req, landlockMode); err != nil {
 		return ExecResponse{}, err
 	}
 	wrappedArgv := wrappedExecArgv(req, landlockMode)
