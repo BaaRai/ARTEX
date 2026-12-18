@@ -44,10 +44,17 @@ func isPlaywrightMCPInvocation(command string, args []string) bool {
 	if base != "npx" {
 		return false
 	}
+	// npx runs the first non-flag argument as the package: scan only that one,
+	// so `npx something-else @playwright/mcp` is not mistaken for Playwright.
 	for _, a := range args {
-		if a == "@playwright/mcp" || strings.HasPrefix(a, "@playwright/mcp@") {
-			return true
+		if a == "" || strings.HasPrefix(a, "-") {
+			continue
 		}
+		name := a
+		if i := strings.LastIndex(name, "@"); i > 0 {
+			name = name[:i] // strip @version, keeping a scoped name's leading @
+		}
+		return name == "@playwright/mcp" || name == "mcp-server-playwright"
 	}
 	return false
 }
