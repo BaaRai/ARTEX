@@ -168,7 +168,8 @@ func TestSharedBrowserOptInDefaultOff(t *testing.T) {
 // TestSharedBrowserArgsHardening verifies:
 //   - Linux uses --remote-debugging-pipe (never --remote-debugging-port)
 //   - --ignore-certificate-errors is never emitted
-//   - --disable-blink-features=AutomationControlled and --user-agent are never emitted
+//   - stealth flags (AutomationControlled disabled, realistic --user-agent, languages,
+//     background networking/DNS prefetch disabled) are emitted
 //   - Capture CA uses --ignore-certificate-errors-spki-list pinned to the CA PEM
 func TestSharedBrowserArgsHardening(t *testing.T) {
 	// Generate a real test CA certificate PEM and compute its SPKI pin.
@@ -203,6 +204,7 @@ func TestSharedBrowserArgsHardening(t *testing.T) {
 	args := sharedBrowserArgs("/data/browser-profiles/task-7", "http://127.0.0.1:8788", spki, "linux", false)
 	hasPipe := false
 	hasSPKI := false
+	hasStealth := map[string]bool{}
 	for _, a := range args {
 		if a == "--remote-debugging-pipe" {
 			hasPipe = true
@@ -216,8 +218,21 @@ func TestSharedBrowserArgsHardening(t *testing.T) {
 		if strings.HasPrefix(a, "--remote-debugging-port") || strings.HasPrefix(a, "--remote-debugging-address") {
 			t.Fatalf("Linux must not open a DevTools TCP port: %v", args)
 		}
-		if strings.Contains(a, "AutomationControlled") || strings.HasPrefix(a, "--user-agent") {
-			t.Fatalf("anti-bot stealth flag must not be emitted: %v", args)
+		for _, want := range []string{
+			"--disable-blink-features=AutomationControlled", "--lang=en-US",
+			"--accept-lang=en-US,en;q=0.9", "--disable-background-networking",
+			"--dns-prefetch-disable", "--window-size=1920,1080",
+		} {
+			if a == want {
+				hasStealth[want] = true
+			}
+		}
+		if strings.HasPrefix(a, "--user-agent=") {
+			ua := strings.TrimPrefix(a, "--user-agent=")
+			if !strings.HasPrefix(ua, "Mozilla/5.0 ") || strings.Contains(ua, "HeadlessChrome") {
+				t.Fatalf("headless-looking --user-agent: %q", ua)
+			}
+			hasStealth["--user-agent"] = true
 		}
 	}
 	if !hasPipe {
@@ -225,6 +240,15 @@ func TestSharedBrowserArgsHardening(t *testing.T) {
 	}
 	if !hasSPKI {
 		t.Fatalf("expected --ignore-certificate-errors-spki-list=%s, got %v", spki, args)
+	}
+	for _, want := range []string{
+		"--disable-blink-features=AutomationControlled", "--lang=en-US",
+		"--accept-lang=en-US,en;q=0.9", "--disable-background-networking",
+		"--dns-prefetch-disable", "--window-size=1920,1080", "--user-agent",
+	} {
+		if !hasStealth[want] {
+			t.Errorf("missing stealth flag %q in %v", want, args)
+		}
 	}
 }
 
@@ -255,8 +279,13 @@ func TestSharedBrowserHeadedMode(t *testing.T) {
 		}
 	}
 	for _, a := range headed {
-		if a == "--ignore-certificate-errors" || strings.Contains(a, "AutomationControlled") || strings.HasPrefix(a, "--user-agent") {
+		if a == "--ignore-certificate-errors" {
 			t.Fatalf("headed mode must keep hardening flags intact: %v", headed)
+		}
+	}
+	for _, want := range []string{"--disable-blink-features=AutomationControlled", "--lang=en-US", "--disable-background-networking", "--dns-prefetch-disable"} {
+		if !has(headed, want) {
+			t.Fatalf("headed mode missing stealth flag %q: %v", want, headed)
 		}
 	}
 
