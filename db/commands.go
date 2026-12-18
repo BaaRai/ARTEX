@@ -157,6 +157,26 @@ type LLMRecord struct {
 	RawResponse string `json:"raw_response,omitempty"`
 }
 
+// LLMCallMetrics is the global LLM call outcome aggregate for the metrics endpoint.
+type LLMCallMetrics struct {
+	Calls  int64 `json:"calls"`
+	Errors int64 `json:"errors"`
+	P50Ms  int   `json:"p50_ms"`
+	P95Ms  int   `json:"p95_ms"`
+}
+
+// LLMCallMetrics aggregates the recorded LLM calls: total, errors (a non-ok
+// status or a stored error), and p50/p95 latency in milliseconds.
+func (d *DB) LLMCallMetrics() (LLMCallMetrics, error) {
+	var m LLMCallMetrics
+	err := d.QueryRow(`SELECT count(*),
+       count(*) FILTER (WHERE COALESCE(status,'') NOT IN ('', 'ok') OR COALESCE(error,'') <> ''),
+       COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms), 0)::int,
+       COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms), 0)::int
+FROM llm_records`).Scan(&m.Calls, &m.Errors, &m.P50Ms, &m.P95Ms)
+	return m, err
+}
+
 // EnsureLLMRecordsTable creates the llm_records table if it does not exist, by
 // re-running the idempotent migration 0001_llm_records.sql. Open already applies
 // it through the migration runner; this stays for callers that want the table
