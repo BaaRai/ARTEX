@@ -15,6 +15,15 @@ from jepa_service import train
 from jepa_service.features import ACT_DIM, OBS_DIM
 
 
+def test_malformed_exchange_id_is_skipped(tmp_path, make_transitions):
+    records = make_transitions()
+    bad = dict(records[0], exchange_id=["not", "hashable"])
+    data = tmp_path / "bad"
+    write_archive(data, [bad])
+    got, files, skipped = train.read_archive(str(data))
+    assert files == 1 and skipped == 1 and got == []
+
+
 def write_archive(directory, transitions, name="transitions-20260101.jsonl", extra=()):
     directory.mkdir(parents=True, exist_ok=True)
     lines = [json.dumps(t) for t in transitions] + list(extra)
@@ -265,7 +274,7 @@ def test_eval_only_measures_a_checkpoint_and_writes_nothing(tmp_path, make_trans
     # The diagnostics are printed only: the checkpoint holds what it held before them.
     with safe_open(str(out), framework="pt") as f:
         ck = json.loads(f.metadata()[CHECKPOINT_META])
-    assert set(ck) == {"v", "model_id", "obs_dim", "act_dim", "calib", "metrics"}
+    assert set(ck) == {"v", "model_id", "gated_residual", "obs_dim", "act_dim", "calib", "metrics"}
     assert not DIAGNOSTICS & set(ck["metrics"])
 
     # The same checkpoint on the same archive and seed reads the same, and nothing is written.
@@ -318,3 +327,68 @@ def test_eval_only_emits_strict_json_when_checkpoint_has_nan(tmp_path, make_tran
     assert parsed["val_latent_loss"] is None
     assert parsed["model_id"]
 
+
+
+def test_gated_residual_flag_round_trip(tmp_path, make_transitions, capsys, serve_on, wire):
+    pytest.importorskip("torch")
+    pytest.importorskip("safetensors")
+    from safetensors import safe_open
+    from jepa_service.model import CHECKPOINT_META
+
+    records = make_transitions()
+    data = tmp_path / "jepa"
+    write_archive(data, records)
+    out = tmp_path / "gated.safetensors"
+    args = ["--data", str(data), "--out", str(out), "--epochs", "2", "--batch-size", "64", "--seed", "3",
+            "--gated-residual"]
+    assert train.main(args) == 0
+    trained = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert "val_latent_loss_noop" in trained
+    with safe_open(str(out), framework="pt") as f:
+        ck = json.loads(f.metadata()[CHECKPOINT_META])
+    assert ck["gated_residual"] is True and ck["obs_dim"] == OBS_DIM
+    assert "feature_version" not in ck
+
+    assert train.main(["--data", str(data), "--seed", "3", "--eval-only", str(out)]) == 0
+    measured = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert measured["val_latent_loss"] == pytest.approx(trained["val_latent_loss"], rel=1e-5)
+
+    call = serve_on(out)
+    status, body = call("POST", "/v1/observe", wire("observe_request.json"))
+    assert status == 200 and body["trained"] is True and len(body["results"]) == 1
+
+    resumed = tmp_path / "gated-resumed.safetensors"
+    assert train.main(["--data", str(data), "--resume", str(out), "--out", str(resumed),
+                       "--epochs", "1", "--batch-size", "64", "--seed", "3"]) == 0
+    capsys.readouterr()
+    with safe_open(str(resumed), framework="pt") as f:
+        rc = json.loads(f.metadata()[CHECKPOINT_META])
+    assert rc["v"] == 3 and rc["gated_residual"] is True
+
+
+def test_eval_all_uses_every_record_and_probe_data(tmp_path, make_transitions, capsys):
+    pytest.importorskip("torch")
+    records = make_transitions()
+    data = tmp_path / "jepa"
+    write_archive(data, records)
+    out = tmp_path / "model.safetensors"
+    args = ["--data", str(data), "--seed", "3"]
+    assert train.main(args + ["--out", str(out), "--epochs", "2", "--batch-size", "64"]) == 0
+    capsys.readouterr()
+    assert train.main(args + ["--eval-only", str(out), "--eval-all", "--probe-data", str(data)]) == 0
+    measured = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert measured["validation"] == len(records)
+    assert measured["val_latent_loss"] is not None
+    assert measured["baseline_in_sample"] is True
+    probe_dir = tmp_path / "probe"
+    probe_records = [dict(rec, task_id=rec.get("task_id", 0) + 1000) for rec in records]
+    write_archive(probe_dir, probe_records)
+    assert train.main(args + ["--eval-only", str(out), "--eval-all", "--probe-data", str(probe_dir)]) == 0
+    measured = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert measured["baseline_in_sample"] is False
+    assert train.main(args + ["--eval-only", str(out), "--eval-all"]) == 0
+    measured = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert measured["baseline_in_sample"] is True
+    with pytest.raises(SystemExit) as stop:
+        train.main(args + ["--eval-all", "--out", str(out)])
+    assert stop.value.code == 2
