@@ -60,6 +60,8 @@ func networkRuleKindFor(r compiledRule) networkRuleKind {
 		(strings.Contains(p, `delete|remove|unlink|erase|destroy`) ||
 			strings.Contains(p, `clear|wipe|flush|purge`)):
 		return networkRuleEndpointPath
+	case strings.Contains(p, `/`) && containsEndpointVerb(p):
+		return networkRuleEndpointPath
 	case strings.Contains(p, `DELETE`):
 		return networkRuleDeleteMethod
 	}
@@ -393,8 +395,11 @@ func deleteMethodFamily(r compiledRule) string {
 		strings.Contains(name, "generic") || strings.Contains(p, `axios`) ||
 		(strings.Contains(p, `method`) && !strings.Contains(p, `curl`)):
 		return "js"
-	default:
+	case strings.Contains(name, "curl") || strings.Contains(name, "wget") ||
+		strings.Contains(p, `curl`) || strings.Contains(p, `wget`):
 		return "curl"
+	default:
+		return "any"
 	}
 }
 
