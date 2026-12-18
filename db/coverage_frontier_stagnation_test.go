@@ -82,3 +82,23 @@ func TestMarkFrontierStalledPG(t *testing.T) {
 		t.Fatalf("second mark = %+v err=%v", rep.TopUncovered, err)
 	}
 }
+
+func TestFrontierCellMatchesStallByHostAndPath(t *testing.T) {
+	host := "api.example.test:8443"
+	hostOnly := "api.example.test"
+	if !frontierCellMatchesStall("https://api.example.test/", host, hostOnly, "/") {
+		t.Fatal("root URL cell on the matching host did not match")
+	}
+	if frontierCellMatchesStall("https://other.example.test/admin", host, hostOnly, "/") {
+		t.Fatal("root-path warning matched a different host")
+	}
+	if frontierCellMatchesStall("https://api.example.test/admin", host, hostOnly, "/") {
+		t.Fatal("root-path warning matched a different path")
+	}
+	if !frontierCellMatchesStall("api.example.test", host, hostOnly, "") {
+		t.Fatal("host-level cell did not match")
+	}
+	if frontierCellMatchesStall("other.example.test", host, hostOnly, "") {
+		t.Fatal("host-level cell matched a different host")
+	}
+}

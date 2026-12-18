@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -239,6 +240,9 @@ func CompactOKValues(prev, curr []byte, contentType string) ValueDelta {
 	trimmed := bytes.TrimSpace(curr)
 	if strings.Contains(ct, "json") || (hasJSONPrefix(bytes.TrimSpace(prev)) && hasJSONPrefix(trimmed)) {
 		if fields, truncated, ok := jsonValueDiff(prev, curr); ok {
+			if len(fields) == 0 && truncated && !jsonValuesEqual(prev, curr) {
+				fields = []string{"body:truncated_value"}
+			}
 			return ValueDelta{ChangedFields: fields, Truncated: truncated}
 		}
 	}
@@ -265,6 +269,12 @@ func decodeJSONValue(body []byte) (any, bool) {
 		return nil, false
 	}
 	return v, true
+}
+
+func jsonValuesEqual(prev, curr []byte) bool {
+	a, okA := decodeJSONValue(prev)
+	b, okB := decodeJSONValue(curr)
+	return okA && okB && reflect.DeepEqual(a, b)
 }
 
 func jsonValueDiff(prev, curr []byte) ([]string, bool, bool) {
@@ -457,41 +467,60 @@ func collectHTMLScalars(n *html.Node, path string, out map[string]htmlScalar) {
 	if n == nil {
 		return
 	}
-	nextPath := path
-	switch n.Type {
-	case html.ElementNode:
+	if n.Type == html.ElementNode {
 		tag := strings.ToLower(n.Data)
-		name := tag
+		nodePath := tag
 		if path != "" {
-			nextPath = path + ">" + name
-		} else {
-			nextPath = name
+			nodePath = path + ">" + tag
 		}
-		attrs := make([]string, 0, len(n.Attr))
-		vals := map[string]string{}
-		for _, a := range n.Attr {
-			name := strings.ToLower(a.Key)
-			attrs = append(attrs, name)
-			vals[name] = a.Val
-		}
-		sort.Strings(attrs)
-		for _, name := range attrs {
-			key := nextPath + "/@" + name
-			out[key] = htmlScalar{kind: "attr", text: vals[name]}
-		}
-	case html.TextNode:
-		text := strings.Join(strings.Fields(n.Data), " ")
-		if text != "" {
-			key := path + "/text()"
-			if existing, ok := out[key]; ok {
-				existing.text += " " + text
-				out[key] = existing
-			} else {
-				out[key] = htmlScalar{kind: "text", text: text}
-			}
-		}
+		collectHTMLNode(n, nodePath, out)
+		return
 	}
+	walkHTMLChildren(n, path, out)
+}
+
+func collectHTMLNode(n *html.Node, nodePath string, out map[string]htmlScalar) {
+	attrs := make([]string, 0, len(n.Attr))
+	vals := map[string]string{}
+	for _, a := range n.Attr {
+		name := strings.ToLower(a.Key)
+		attrs = append(attrs, name)
+		vals[name] = a.Val
+	}
+	sort.Strings(attrs)
+	for _, name := range attrs {
+		out[nodePath+"/@"+name] = htmlScalar{kind: "attr", text: vals[name]}
+	}
+	walkHTMLChildren(n, nodePath, out)
+}
+
+func walkHTMLChildren(n *html.Node, nodePath string, out map[string]htmlScalar) {
+	counts := map[string]int{}
+	textIdx := 0
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		collectHTMLScalars(c, nextPath, out)
+		switch c.Type {
+		case html.ElementNode:
+			tag := strings.ToLower(c.Data)
+			idx := counts[tag]
+			counts[tag]++
+			child := fmt.Sprintf("%s[%d]", tag, idx)
+			if nodePath != "" {
+				child = nodePath + ">" + child
+			}
+			collectHTMLNode(c, child, out)
+		case html.TextNode:
+			text := strings.Join(strings.Fields(c.Data), " ")
+			if text == "" {
+				continue
+			}
+			key := fmt.Sprintf("text()[%d]", textIdx)
+			if nodePath != "" {
+				key = nodePath + "/" + key
+			}
+			textIdx++
+			out[key] = htmlScalar{kind: "text", text: text}
+		default:
+			walkHTMLChildren(c, nodePath, out)
+		}
 	}
 }

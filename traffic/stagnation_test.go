@@ -147,3 +147,44 @@ func TestCompactOKValuesFieldsAndNoValues(t *testing.T) {
 		t.Fatalf("html delta has no paths: %q", hgot)
 	}
 }
+
+func TestCompactOKValuesDetectsChangesBeyondReportingLimits(t *testing.T) {
+	makeArray := func(last int) []byte {
+		parts := make([]string, 65)
+		for i := range parts {
+			parts[i] = "1"
+		}
+		parts[64] = string(rune('0' + last))
+		return []byte("[" + strings.Join(parts, ",") + "]")
+	}
+	delta := CompactOKValues(makeArray(1), makeArray(2), "application/json")
+	if len(delta.ChangedFields) == 0 || !delta.Truncated {
+		t.Fatalf("array tail change missed: %+v", delta)
+	}
+	same := CompactOKValues(makeArray(1), makeArray(1), "application/json")
+	if len(same.ChangedFields) != 0 {
+		t.Fatalf("equal large array changed: %+v", same)
+	}
+	deepA := strings.Repeat(`{"a":`, 10) + `1` + strings.Repeat(`}`, 10)
+	deepB := strings.Repeat(`{"a":`, 10) + `2` + strings.Repeat(`}`, 10)
+	deep := CompactOKValues([]byte(deepA), []byte(deepB), "application/json")
+	if len(deep.ChangedFields) == 0 {
+		t.Fatalf("deep value change missed: %+v", deep)
+	}
+}
+
+func TestCompactOKValuesKeepsRepeatedHTMLInputsDistinct(t *testing.T) {
+	delta := CompactOKValues(
+		[]byte(`<html><body><input value="1"><input value="fixed"></body></html>`),
+		[]byte(`<html><body><input value="2"><input value="fixed"></body></html>`),
+		"text/html",
+	)
+	if len(delta.ChangedFields) == 0 {
+		t.Fatalf("repeated input change missed: %+v", delta)
+	}
+	for _, field := range delta.ChangedFields {
+		if strings.Contains(field, `value="2"`) || strings.Contains(field, ">2<") {
+			t.Fatalf("delta leaked a value: %q", field)
+		}
+	}
+}

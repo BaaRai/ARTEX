@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -871,6 +872,9 @@ func (s *AssetStore) MarkFrontierStalled(ctx context.Context, taskID int64, host
 	if s == nil || s.db == nil || taskID <= 0 {
 		return 0, fmt.Errorf("valid task_id is required")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	host = strings.ToLower(strings.TrimSpace(host))
 	hostOnly := host
 	if h, _, err := net.SplitHostPort(host); err == nil {
@@ -880,23 +884,83 @@ func (s *AssetStore) MarkFrontierStalled(ctx context.Context, taskID int64, host
 	if hostOnly == "" && template == "" {
 		return 0, nil
 	}
-	args := []any{taskID, strings.TrimSpace(exchangeID), host, hostOnly, template}
-	res, err := s.db.ExecContext(ctx, `UPDATE coverage_frontier
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	rows, err := tx.QueryContext(ctx, `SELECT id, surface FROM coverage_frontier
+WHERE task_id = $1 AND state IN ('untested', 'running') FOR UPDATE`, taskID)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var surface string
+		if err := rows.Scan(&id, &surface); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if frontierCellMatchesStall(surface, host, hostOnly, template) {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	updated := 0
+	for _, id := range ids {
+		res, err := tx.ExecContext(ctx, `UPDATE coverage_frontier
 SET stagnation_count = stagnation_count + 1,
     last_stagnation_exchange_id = $2,
     last_stagnation_at = now(),
     updated_at = now()
-WHERE task_id = $1 AND state IN ('untested', 'running')
-  AND (
-    ($3 <> '' AND lower(surface) LIKE '%' || lower($3::text) || '%')
-    OR ($4 <> '' AND lower(surface) LIKE '%' || lower($4::text) || '%')
-    OR ($5 <> '' AND (lower(surface) = lower($5::text) OR lower(surface) LIKE '%' || lower($5::text) || '%'))
-  )`, args...)
-	if err != nil {
+WHERE id = $1`, id, strings.TrimSpace(exchangeID))
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		updated += int(n)
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
-	return int(n), nil
+	return updated, nil
+}
+
+// frontierCellMatchesStall matches URL-shaped surfaces by parsed host and path,
+// and host-level surfaces by exact host (with or without a port).
+func frontierCellMatchesStall(surface, host, hostOnly, template string) bool {
+	surface = strings.TrimSpace(surface)
+	if surface == "" {
+		return false
+	}
+	if strings.Contains(surface, "://") {
+		u, err := url.Parse(surface)
+		if err == nil && u.Host != "" {
+			if hostOnly == "" || !strings.EqualFold(u.Hostname(), hostOnly) {
+				return false
+			}
+			if template == "" {
+				return true
+			}
+			path := u.EscapedPath()
+			if path == "" {
+				path = "/"
+			}
+			if decoded, err := url.PathUnescape(path); err == nil {
+				path = decoded
+			}
+			return strings.EqualFold(path, template) || strings.EqualFold(TemplatePath(path), template)
+		}
+	}
+	if hostOnly == "" {
+		return false
+	}
+	return strings.EqualFold(surface, host) || strings.EqualFold(surface, hostOnly)
 }
 
 // WaiveFrontierCells marks one or more open frontier cells as waived by an

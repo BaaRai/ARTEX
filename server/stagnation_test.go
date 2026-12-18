@@ -35,7 +35,7 @@ func TestStagnationObserverWarnsAtTierAndHonorsOracleChange(t *testing.T) {
 	e.registerWorkForTask("7", 42, func(error) {})
 	m := &Manager{}
 	m.engine.Store(e)
-	l := &stagnationLink{m: m, tracker: traffic.NewStagnationTracker(25)}
+	l := newStagnationLink(m, traffic.NewStagnationTracker(25))
 	obs := traffic.Observed{
 		ID: "1700000000-0001", TaskID: "7", Method: "GET",
 		URL: "http://app.example.test/api", Host: "app.example.test", Template: "/api", Status: 404,
@@ -45,6 +45,7 @@ func TestStagnationObserverWarnsAtTierAndHonorsOracleChange(t *testing.T) {
 	for i := 0; i < 25; i++ {
 		l.observed(obs)
 	}
+	l.wait()
 	var msg string
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -72,6 +73,7 @@ func TestStagnationObserverWarnsAtTierAndHonorsOracleChange(t *testing.T) {
 		ok.RespBody = []byte(fmt.Sprintf(`{"count":%d}`, i))
 		l.observed(ok)
 	}
+	l.wait()
 	if msg, ok := e.drainWarn(42); ok {
 		t.Fatalf("changing 200 values raised a warning: %q", msg)
 	}

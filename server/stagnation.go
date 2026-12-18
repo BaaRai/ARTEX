@@ -6,6 +6,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/jepa"
@@ -17,6 +18,26 @@ import (
 type stagnationLink struct {
 	m       *Manager
 	tracker *traffic.StagnationTracker
+	mu      sync.Mutex
+	queue   chan traffic.StagnationEvent
+	wg      sync.WaitGroup
+}
+
+func newStagnationLink(m *Manager, tracker *traffic.StagnationTracker) *stagnationLink {
+	l := &stagnationLink{m: m, tracker: tracker, queue: make(chan traffic.StagnationEvent, 256)}
+	go l.run()
+	return l
+}
+
+func (l *stagnationLink) run() {
+	for ev := range l.queue {
+		l.handle(ev)
+		l.wg.Done()
+	}
+}
+
+func (l *stagnationLink) wait() {
+	l.wg.Wait()
 }
 
 // startStagnation attaches the detector to the traffic observer. It runs
@@ -25,7 +46,7 @@ func (m *Manager) startStagnation() {
 	if m.traffic == nil {
 		return
 	}
-	l := &stagnationLink{m: m, tracker: traffic.NewStagnationTracker(0)}
+	l := newStagnationLink(m, traffic.NewStagnationTracker(0))
 	m.stagnation = l
 	m.traffic.AddObserver(l.observed)
 }
@@ -43,14 +64,21 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 	}
 	contentType := o.RespHeader.Get("Content-Type")
 	sh := jepa.ShapeOf(o.Status, contentType, jepaHeaders(o.RespHeader), o.RespBody, nil)
+	l.mu.Lock()
 	ev := l.tracker.Observe(traffic.StagnationSample{
 		TaskID: o.TaskID, Host: host, Method: o.Method, Template: o.Template,
 		ExchangeID: o.ID, StatusCode: o.Status, Skeleton: sh.Skeleton, HeaderFP: sh.HeaderFP,
 		ContentType: contentType, Body: o.RespBody,
 	})
 	if ev.Warn {
-		go l.handle(ev)
+		l.wg.Add(1)
+		select {
+		case l.queue <- ev:
+		default:
+			l.wg.Done()
+		}
 	}
+	l.mu.Unlock()
 }
 
 func (l *stagnationLink) handle(ev traffic.StagnationEvent) {

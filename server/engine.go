@@ -603,11 +603,11 @@ func (e *Engine) detachWork(intentID int64) (action string, complete func(error)
 		action = run.action
 		run.cancel(agent.AbortWorkFinished) // release resources (no-op if already cancelled)
 	}
-	e.workMu.Unlock()
 	e.steerMu.Lock()
 	delete(e.steerBox, intentID) // drop any undelivered steering for a finished work
 	delete(e.warnBox, intentID)
 	e.steerMu.Unlock()
+	e.workMu.Unlock()
 	if run == nil {
 		return action, func(error) {}
 	}
@@ -721,9 +721,8 @@ func (e *Engine) WarnWork(intentID int64, msg string) error {
 		return fmt.Errorf("stagnation warning must not be empty")
 	}
 	e.workMu.Lock()
-	running := e.work[intentID] != nil
-	e.workMu.Unlock()
-	if !running {
+	if e.work[intentID] == nil {
+		e.workMu.Unlock()
 		return fmt.Errorf("intent %d currently has no running work", intentID)
 	}
 	e.steerMu.Lock()
@@ -734,6 +733,7 @@ func (e *Engine) WarnWork(intentID int64, msg string) error {
 		e.warnBox[intentID] = append(e.warnBox[intentID], msg)
 	}
 	e.steerMu.Unlock()
+	e.workMu.Unlock()
 	return nil
 }
 
