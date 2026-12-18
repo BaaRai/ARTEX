@@ -129,6 +129,8 @@ type declaredInput struct {
 	Command string   `json:"command"`
 	Text    string   `json:"text"`
 	Paste   string   `json:"paste"`
+	Code    string   `json:"code"`
+	Method  string   `json:"method"`
 	Hex     []string `json:"hex"`
 }
 
@@ -651,13 +653,18 @@ func namespaceURLIsData(s string, start int) bool {
 	if i := strings.LastIndexAny(name, " \t\r\n"); i >= 0 {
 		name = name[i+1:]
 	}
-	if !strings.HasPrefix(name, "xmlns") &&
-		name != "xsi:schemalocation" && name != "schemalocation" &&
+	schemaLocation := name == "xsi:schemalocation" || name == "schemalocation"
+	if !strings.HasPrefix(name, "xmlns") && !schemaLocation &&
 		name != "nonamespaceschemalocation" {
 		return false
 	}
 	tail := strings.TrimSpace(attr[eq+1:])
 	tail = strings.TrimLeft(tail, "\\\"'")
+	if schemaLocation {
+		// xsi:schemaLocation holds namespace/location pairs; the URL can follow
+		// another URI token. It is still one quoted attribute value.
+		return !strings.ContainsAny(tail, "\"'")
+	}
 	return tail == ""
 }
 

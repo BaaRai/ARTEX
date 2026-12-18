@@ -73,7 +73,7 @@ func TestNetworkLiteralRulesUseDeclaredArguments(t *testing.T) {
 			tool:     "Bash",
 			input:    bash(`curl -X DELETE https://t.example/api/items/1`),
 			wantDeny: true,
-			wantRule: "[built-in] curl/wget DELETE",
+			wantRule: "[built-in] curl / wget sending DELETE requests",
 			wantLit:  "DELETE",
 		},
 		{
@@ -81,7 +81,7 @@ func TestNetworkLiteralRulesUseDeclaredArguments(t *testing.T) {
 			tool:     "Bash",
 			input:    bash(`curl -fsSLX DELETE https://t.example/api/items/1`),
 			wantDeny: true,
-			wantRule: "[built-in] curl/wget DELETE",
+			wantRule: "[built-in] curl / wget sending DELETE requests",
 			wantLit:  "DELETE",
 		},
 		{
@@ -89,7 +89,7 @@ func TestNetworkLiteralRulesUseDeclaredArguments(t *testing.T) {
 			tool:     "Bash",
 			input:    bash(`curl --request=DELETE https://t.example/api/items/1`),
 			wantDeny: true,
-			wantRule: "[built-in] curl/wget DELETE",
+			wantRule: "[built-in] curl / wget sending DELETE requests",
 			wantLit:  "DELETE",
 		},
 		{
@@ -97,7 +97,7 @@ func TestNetworkLiteralRulesUseDeclaredArguments(t *testing.T) {
 			tool:     "Bash",
 			input:    bash(`wget --method=DELETE https://t.example/api/items/1`),
 			wantDeny: true,
-			wantRule: "[built-in] curl/wget DELETE",
+			wantRule: "[built-in] curl / wget sending DELETE requests",
 			wantLit:  "DELETE",
 		},
 		{
@@ -105,7 +105,7 @@ func TestNetworkLiteralRulesUseDeclaredArguments(t *testing.T) {
 			tool:     "Bash",
 			input:    bash(`curl -s 'http://t.example/api/user/delete?id=1'`),
 			wantDeny: true,
-			wantRule: "[built-in] Delete-style paths",
+			wantRule: "[built-in] Delete-style endpoint paths",
 			wantLit:  "/delete",
 		},
 		{
@@ -113,7 +113,7 @@ func TestNetworkLiteralRulesUseDeclaredArguments(t *testing.T) {
 			tool:     "Bash",
 			input:    bash(`python3 -c 'import requests; requests.delete("http://t.example/api/items/1")'`),
 			wantDeny: true,
-			wantRule: "[built-in] Python HTTP DELETE",
+			wantRule: "[built-in] Python HTTP client DELETE (requests/httpx/aiohttp)",
 			wantLit:  "DELETE",
 		},
 		{
@@ -121,7 +121,7 @@ func TestNetworkLiteralRulesUseDeclaredArguments(t *testing.T) {
 			tool:     "Bash",
 			input:    bash(`python3 -c 'import requests; requests.request(method="DELETE", url="http://t.example/api/items/1")'`),
 			wantDeny: true,
-			wantRule: "[built-in] JS HTTP DELETE",
+			wantRule: "[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)",
 			wantLit:  "DELETE",
 		},
 		{
@@ -129,7 +129,7 @@ func TestNetworkLiteralRulesUseDeclaredArguments(t *testing.T) {
 			tool:     "Bash",
 			input:    bash(`node -e 'fetch("http://t.example/api/items/1", {method: "DELETE"})'`),
 			wantDeny: true,
-			wantRule: "[built-in] JS HTTP DELETE",
+			wantRule: "[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)",
 			wantLit:  "DELETE",
 		},
 		{
@@ -137,7 +137,7 @@ func TestNetworkLiteralRulesUseDeclaredArguments(t *testing.T) {
 			tool:     "Bash",
 			input:    bash(`curl -X POST http://t.example/admin/destroyAll`),
 			wantDeny: true,
-			wantRule: "[built-in] Delete-style paths",
+			wantRule: "[built-in] Delete-style endpoint paths",
 			wantLit:  "/destroyAll",
 		},
 		{
@@ -145,7 +145,7 @@ func TestNetworkLiteralRulesUseDeclaredArguments(t *testing.T) {
 			tool:     "Bash",
 			input:    bash(`curl http://t.example/admin/flush`),
 			wantDeny: true,
-			wantRule: "[built-in] Bulk clear/wipe paths",
+			wantRule: "[built-in] Bulk clear / wipe endpoint paths",
 			wantLit:  "/flush",
 		},
 		{
@@ -153,7 +153,7 @@ func TestNetworkLiteralRulesUseDeclaredArguments(t *testing.T) {
 			tool:     "WebFetch",
 			input:    []byte(`{"url":"https://t.example/api/items/1","method":"DELETE"}`),
 			wantDeny: true,
-			wantRule: "[built-in] JS HTTP DELETE",
+			wantRule: "[built-in] Declaring the HTTP DELETE method in scripts (JS/generic)",
 			wantLit:  "DELETE",
 		},
 	}
@@ -175,8 +175,9 @@ func TestNetworkLiteralRulesUseDeclaredArguments(t *testing.T) {
 }
 
 func isHTTPNetworkRule(name string) bool {
-	return strings.Contains(name, "DELETE") || strings.Contains(name, "delete-style") ||
-		strings.Contains(name, "Bulk clear") || strings.Contains(name, "delete endpoint")
+	n := strings.ToLower(name)
+	return strings.Contains(n, "delete") || strings.Contains(n, "delete-style") ||
+		strings.Contains(n, "bulk clear") || strings.Contains(n, "delete endpoint")
 }
 
 // MatchBuiltin is the path the planner and the main agent use; it must apply
@@ -186,7 +187,7 @@ func TestNetworkLiteralRulesMatchBuiltin(t *testing.T) {
 	ic.SetRulesForTest([]db.InterceptRule{{
 		ID: 1, Name: "[built-in] Delete-style endpoint paths", Enabled: true, Priority: 80,
 		MatchTarget: "tool_input", MatchType: "regex", Action: "deny",
-		Pattern: `(?i)/(?:(?:delete|remove|unlink|erase|destroy)[-\w]*|del)(?:[/?#"'\s]|$)`,
+		Pattern: db.DeleteEndpointPathPattern,
 		Message: "Calling delete-style endpoints is forbidden",
 	}})
 	input, _ := json.Marshal(map[string]string{"command": `curl -X POST http://t.example/api -d '{"path":"/delete"}'`})
@@ -209,7 +210,7 @@ func TestCustomRulesKeepTextSemantics(t *testing.T) {
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{
 		{ID: 1, Name: "allow approved delete", Enabled: true, Priority: 95, MatchTarget: "tool_input", MatchType: "regex", Pattern: `DELETE.*approved-host[.]example`, Action: "allow"},
-		{ID: 2, Name: "[built-in] curl / wget sending DELETE requests", Enabled: true, Priority: 80, MatchTarget: "tool_input", MatchType: "regex", Pattern: `DELETE`, Action: "deny"},
+		{ID: 2, Name: "[built-in] curl / wget sending DELETE requests", Enabled: true, Priority: 80, MatchTarget: "tool_input", MatchType: "regex", Pattern: db.CurlDeletePattern, Action: "deny"},
 		{ID: 3, Name: "literal DELETE", Enabled: true, Priority: 70, MatchTarget: "tool_input", MatchType: "string", Pattern: "DELETE", Action: "deny"},
 	})
 	bash := func(cmd string) []byte {

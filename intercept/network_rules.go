@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Autumn-27/artex/db"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -23,29 +24,18 @@ const (
 	networkRuleEndpointPath
 )
 
-// networkRuleKindFor reports whether r is one of the built-in HTTP deny rules
-// whose subject is the declared network arguments. Only the seeded rule
-// identities take this path: a user rule or an allow rule keeps its ordinary
-// regex/string semantics.
+// networkRuleKindFor reports whether r is one of the seeded HTTP deny rules
+// whose subject is the declared network arguments. Identity needs both the
+// built-in name and the exact seed pattern: a user rule, an allow rule or an
+// operator-edited built-in row keeps its ordinary regex/string semantics.
 func networkRuleKindFor(r compiledRule) networkRuleKind {
 	if r.MatchTarget != "tool_input" || r.MatchType == "argv" || r.Action != "deny" {
 		return networkRuleNone
 	}
-	name := strings.ToLower(r.Name)
-	if !strings.HasPrefix(name, builtinRulePrefix) {
-		return networkRuleNone
-	}
-	switch {
-	case strings.Contains(name, "delete") &&
-		(strings.Contains(name, "curl") || strings.Contains(name, "wget") ||
-			strings.Contains(name, "python") || strings.Contains(name, "js") ||
-			strings.Contains(name, "script") || strings.Contains(name, "http client")):
+	switch db.BuiltinHTTPRuleKind(r.Name, r.Pattern) {
+	case "delete":
 		return networkRuleDeleteMethod
-	case strings.Contains(name, "delete-style") ||
-		strings.Contains(name, "delete endpoint") ||
-		strings.Contains(name, "bulk clear"):
-		return networkRuleEndpointPath
-	case strings.Contains(name, "bulk") && strings.Contains(name, "clear"):
+	case "endpoint":
 		return networkRuleEndpointPath
 	}
 	return networkRuleNone
@@ -109,6 +99,25 @@ func collectNetworkArguments(toolName string, input []byte) networkArguments {
 		methods, urls := shellNetworkArguments(cmd, 0)
 		out.methods = uniqueMethods(methods)
 		out.urls = urls
+	default:
+		// The custom-tool test endpoint runs a rendered command, script or
+		// request under the tool's own name. Read the same execution fields
+		// there so a built-in HTTP rule still guards what the endpoint runs.
+		f := declaredFields(input)
+		switch {
+		case f.Command != "":
+			methods, urls := shellNetworkArguments(f.Command, 0)
+			out.methods = uniqueMethods(methods)
+			out.urls = urls
+		case f.Code != "":
+			out.methods = uniqueMethods(scriptHTTPMethods(f.Code))
+			out.urls = scriptHTTPURLs(f.Code)
+		case f.URL != "":
+			out.urls = append(out.urls, f.URL)
+			if strings.TrimSpace(f.Method) != "" {
+				out.methods = []httpMethodUse{{method: strings.ToUpper(strings.TrimSpace(f.Method)), family: "js"}}
+			}
+		}
 	}
 	return out
 }
@@ -212,16 +221,54 @@ func shellNetworkArguments(cmd string, depth int) ([]httpMethodUse, []string) {
 }
 
 // fallbackShellNetworkArguments is the fail-closed reading once nesting passes
-// the parser bound: raw method flags and target-shaped URLs are still found.
+// the parser bound: a raw DELETE flag marks an unresolved DELETE observation
+// that matches every client family, and only direct HTTP client arguments
+// supply URLs. Echoed text is not a confirmed destination.
 func fallbackShellNetworkArguments(cmd string) ([]httpMethodUse, []string) {
 	var methods []httpMethodUse
 	if httpMethodFlagRe.MatchString(cmd) {
 		methods = append(methods, httpMethodUse{method: "DELETE", family: "any"})
 	}
 	methods = append(methods, scriptHTTPMethods(cmd)...)
-	var l targetList
-	l.scan(cmd)
-	return methods, l.urls
+	return methods, directShellHTTPURLs(cmd)
+}
+
+// directShellHTTPURLs reads URLs from HTTP client calls in one command level,
+// without following eval/shell wrappers again. It is the fallback's way to keep
+// a confirmed client argument without turning echoed text into a destination.
+func directShellHTTPURLs(cmd string) []string {
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
+	if err != nil {
+		return nil
+	}
+	var urls []string
+	syntax.Walk(f, func(n syntax.Node) bool {
+		stmt, ok := n.(*syntax.Stmt)
+		if !ok {
+			return true
+		}
+		call, ok := stmt.Cmd.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		words := make([]callWord, len(call.Args))
+		for i, a := range call.Args {
+			words[i] = callWordOf(a)
+			words[i].word = a
+		}
+		prog, rest := unwrapSimpleCommand(words)
+		p := normalizeProgram(prog)
+		if httpClientProgs[p] {
+			_, u := httpClientNetworkArguments(p, rest)
+			urls = append(urls, u...)
+		} else if isScriptInterpreter(p) {
+			for _, payload := range extractScriptPayloads(p, rest, stmt) {
+				urls = append(urls, scriptHTTPURLs(payload)...)
+			}
+		}
+		return true
+	})
+	return urls
 }
 
 // normalizeProgram lowercases a program basename and drops a Windows .exe
@@ -297,15 +344,42 @@ func httpClientNetworkArguments(prog string, rest []callWord) ([]httpMethodUse, 
 	return nil, nil
 }
 
+// httpieLongValueOptions are HTTPie options that consume the following word.
+// They must be skipped before the method and URL positions are read.
+var httpieLongValueOptions = map[string]bool{
+	"output": true, "session": true, "session-read-only": true, "auth": true,
+	"auth-type": true, "proxy": true, "verify": true, "cert": true,
+	"cert-key": true, "timeout": true, "style": true, "print": true,
+	"pretty": true, "format-options": true, "response-charset": true,
+	"response-mime": true, "history-print": true, "max-redirects": true,
+	"max-headers": true, "max-body": true,
+}
+
 func httpieNetworkArguments(rest []callWord) ([]httpMethodUse, []string) {
 	var method string
 	var urls []string
+	skipNext := false
 	for _, w := range rest {
+		if skipNext {
+			skipNext = false
+			continue
+		}
 		if !w.Literal {
 			continue
 		}
 		tok := w.Value
+		if strings.HasPrefix(tok, "--") {
+			name, _, hasValue := strings.Cut(tok[2:], "=")
+			if httpieLongValueOptions[strings.ToLower(name)] && !hasValue {
+				skipNext = true
+			}
+			continue
+		}
 		if strings.HasPrefix(tok, "-") {
+			switch tok {
+			case "-o", "-a", "-A", "-s", "-p":
+				skipNext = true
+			}
 			continue
 		}
 		if method == "" && isHTTPMethodToken(tok) {
@@ -319,7 +393,9 @@ func httpieNetworkArguments(rest []callWord) ([]httpMethodUse, []string) {
 	if method == "" {
 		return nil, urls
 	}
-	return []httpMethodUse{{method: method, family: "curl"}}, urls
+	// HTTPie is its own client family. The seeded curl/wget rule stays limited
+	// to curl and wget, so an operator can choose HTTPie policy separately.
+	return []httpMethodUse{{method: method, family: "httpie"}}, urls
 }
 
 // curlWgetNetworkArguments scans curl/wget argv positions. For curl the last
@@ -340,6 +416,15 @@ func curlWgetNetworkArguments(prog string, rest []callWord, opts commandOptionSe
 	for i := 0; i < len(rest); i++ {
 		w := rest[i]
 		if !w.Literal {
+			// A fixed scheme/host/path with only a query or fragment expansion
+			// is still a real URL operand. Render the literal parts so the path
+			// rule can see the destination before the expansion.
+			if w.word != nil {
+				rendered := strings.Trim(renderWordShallow(w.word), "\"'")
+				if looksLikeHTTPURL(rendered) {
+					urls = append(urls, rendered)
+				}
+			}
 			continue
 		}
 		tok := w.Value
@@ -488,7 +573,10 @@ func scriptHTTPMethods(payload string) []httpMethodUse {
 }
 
 // scriptHTTPURLs returns URL arguments of script HTTP client calls. A URL in
-// a print string, comment or request body stays data and is not returned.
+// a print string, comment or request body stays data and is not returned. The
+// destination-bearing argument depends on the client and call form: axios.post
+// takes the URL first and its body second, while axios({url: ...}) takes the
+// URL from the config object.
 func scriptHTTPURLs(payload string) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -499,41 +587,72 @@ func scriptHTTPURLs(payload string) []string {
 		seen[s] = true
 		out = append(out, s)
 	}
+	addPropertyURL := func(arg []scriptToken) {
+		for _, key := range []string{"url", "uri", "endpoint"} {
+			if v, ok := propertyValue(arg, key); ok {
+				if s, ok := singleString(v); ok {
+					add(s)
+				}
+			}
+		}
+	}
+	addPositionalURL := func(args [][]scriptToken, start int) {
+		if start < len(args) {
+			if s, ok := singleString(args[start]); ok {
+				add(s)
+			}
+		}
+	}
 	for _, call := range scriptCalls(tokenizeScript(payload)) {
 		name := strings.ToLower(call.name)
 		if !isScriptHTTPCall(name) {
 			continue
 		}
-		for _, arg := range call.args {
-			for _, key := range []string{"url", "uri", "endpoint"} {
-				if v, ok := propertyValue(arg, key); ok {
-					if s, ok := singleString(v); ok {
-						add(s)
-					}
-				}
+		last := lastNamePart(name)
+		switch {
+		case name == "axios":
+			if len(call.args) > 0 {
+				addPropertyURL(call.args[0])
 			}
-		}
-		if len(call.args) > 0 {
+		case strings.HasPrefix(name, "axios."):
+			addPositionalURL(call.args, 0)
+		case last == "fetch":
+			addPositionalURL(call.args, 0)
+		case last == "request":
+			for _, arg := range call.args {
+				addPropertyURL(arg)
+			}
 			start := 0
-			if lastNamePart(name) == "request" {
+			if len(call.args) > 0 {
 				if s, ok := singleString(call.args[0]); ok && isHTTPMethodToken(s) {
 					start = 1
 				}
 			}
-			if start < len(call.args) {
-				if s, ok := singleString(call.args[start]); ok {
-					add(s)
-				}
+			addPositionalURL(call.args, start)
+		default:
+			// requests.get/post and similar take the destination first; later
+			// arguments are query/body data and may contain a "url" field.
+			if len(call.args) > 0 {
+				addPropertyURL(call.args[0])
 			}
+			addPositionalURL(call.args, 0)
 		}
 	}
 	return out
 }
 
 func isPythonDeleteCall(name string) bool {
-	prefixes := []string{"requests.", "httpx.", "aiohttp.", "urllib.request.", "session.", "client."}
-	for _, p := range prefixes {
-		if name == p+"delete" {
+	parts := strings.Split(strings.ToLower(name), ".")
+	if len(parts) < 2 || parts[len(parts)-1] != "delete" {
+		return false
+	}
+	switch parts[len(parts)-2] {
+	case "requests", "httpx", "aiohttp", "urllib", "session", "client":
+		return true
+	}
+	for _, part := range parts[:len(parts)-1] {
+		switch part {
+		case "requests", "httpx", "aiohttp":
 			return true
 		}
 	}
@@ -562,13 +681,11 @@ func lastNamePart(name string) string {
 }
 
 func firstArgIsDeleteString(args [][]scriptToken) bool {
-	for _, arg := range args {
-		if len(arg) != 1 || arg[0].kind != scriptString {
-			continue
-		}
-		return strings.EqualFold(strings.TrimSpace(arg[0].text), "DELETE")
+	if len(args) == 0 {
+		return false
 	}
-	return false
+	s, ok := singleString(args[0])
+	return ok && strings.EqualFold(strings.TrimSpace(s), "DELETE")
 }
 
 func argsHaveMethodDelete(args [][]scriptToken) bool {
@@ -845,7 +962,7 @@ func matchNetworkRule(kind networkRuleKind, r compiledRule, ms *matchState) (str
 	case networkRuleDeleteMethod:
 		family := deleteMethodFamily(r)
 		for _, m := range args.methods {
-			if m.method == "DELETE" && (family == "any" || m.family == family) {
+			if m.method == "DELETE" && (family == "any" || m.family == "any" || m.family == family) {
 				return "DELETE", true
 			}
 		}
