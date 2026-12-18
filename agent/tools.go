@@ -2780,21 +2780,11 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 			if intentNode == nil || intentNode.Kind != db.KindIntent {
 				return actool.Errorf("intent_id does not belong to this task or its directly related tasks"), nil
 			}
-			acts, _, err := t.ts.ActivityListWithSources(id, 0, 1000)
+			resultAct, fallback, err := latestWorkerOutputActivity(t.ts, id, true)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			var chosen, fallback *db.Activity
-			for i := range acts {
-				switch acts[i].Kind {
-				case "result":
-					chosen = &acts[i]
-					fallback = &acts[i]
-				case "text":
-					fallback = &acts[i]
-				}
-			}
-			pick := chosen
+			pick := resultAct
 			if pick == nil {
 				pick = fallback
 			}
@@ -2810,13 +2800,7 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 			if detail == "" {
 				detail = pick.Summary
 			}
-			result := map[string]any{
-				"intent_id": id, "final_text": quoteHookRefusals(detail),
-				"summary": quoteHookRefusals(pick.Summary), "is_error": pick.IsError,
-			}
-			if intentNode.Inherited {
-				inheritedMap(result, intentNode.SourceTaskID)
-			}
+			result := workerOutputMap(id, intentNode, pick, detail)
 			return jsonResult(result)
 		})
 }
