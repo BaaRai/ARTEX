@@ -118,3 +118,14 @@ func TestRecordCoverageCoercedStringSliceWrites(t *testing.T) {
 		t.Fatalf("persisted coverage changed: %+v", ledger.Entries)
 	}
 }
+
+func TestDecodeCoverageInputIgnoresServerOwnedFields(t *testing.T) {
+	in := `{"surface":"/api","risk_area":"route_discovery","outcome":"needs_follow_up","intent_id":"710","worker":"worker-9"}`
+	got, err := decodeCoverageInput(json.RawMessage(in))
+	if err != nil {
+		t.Fatalf("decodeCoverageInput refused string intent_id: %v", err)
+	}
+	if got.Surface != "/api" || got.IntentID != 0 || got.Worker != "" {
+		t.Fatalf("unexpected decoded entry: %+v", got.CoverageEntry)
+	}
+}

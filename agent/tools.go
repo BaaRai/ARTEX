@@ -1729,6 +1729,11 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			if evidenceNode.Kind == db.KindFact && !isCap {
 				var fp map[string]any
 				_ = json.Unmarshal(evidenceNode.Payload, &fp)
+				subtypeRaw, _ := fp["subtype"].(string)
+				confRaw, _ := fp["confidence"].(string)
+				if evidenceNode.Origin == "system" && subtypeRaw == db.FactSubtypeDiscoveryCoverage && strings.ToLower(strings.TrimSpace(confRaw)) == "observed" && fp["artifact"] != nil {
+					goto evidenceVerified
+				}
 				provRaw, _ := fp["provenance"].(string)
 				prov := strings.ToLower(strings.TrimSpace(provRaw))
 				switch prov {
@@ -1806,6 +1811,7 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 					}
 				}
 			}
+			evidenceVerified:
 			if evidenceNode.Kind == db.KindFinding {
 				triage := findingPayloadStatus(evidenceNode)
 				if findingTriageBlocksGoal(triage) {

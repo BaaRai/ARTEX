@@ -418,3 +418,54 @@ func TestActivityContainingEvidenceNewestAcrossLines(t *testing.T) {
 		t.Fatalf("no-match = %d, %v, %v; want 0/false/nil", id, ok, err)
 	}
 }
+
+func TestProveGoalAcceptsSystemDiscoveryCoverageFact(t *testing.T) {
+	s := guardTaskStore(t)
+	goal := addGuardNode(t, s, db.KindGoal, map[string]any{"title": "confirm no public docs"}, "open")
+	goalForged := addGuardNode(t, s, db.KindGoal, map[string]any{"title": "reject non-system discovery_coverage"}, "open")
+	art := DiscoveryArtifact{
+		WordlistRun:          DiscoveryWordlistRun{Wordlist: "api.txt", EntriesTested: MinDiscoveryWordlistEntries, Discovered: []string{}},
+		NestedPaths:          []string{"/api/identity/docs"},
+		ParametersTested:     []string{"format"},
+		MethodMatrix:         []string{"GET /api/identity/openapi.json: 404"},
+		StaticDocsJSReviewed: []string{"index.html"},
+	}
+	factID, err := recordDiscoveryCoverageFact(s, 0, "https://api.example.test/api/identity/", art)
+	if err != nil {
+		t.Fatalf("recordDiscoveryCoverageFact: %v", err)
+	}
+	node, err := s.GetNode(factID)
+	if err != nil {
+		t.Fatalf("GetNode: %v", err)
+	}
+	var fp map[string]any
+	if err := json.Unmarshal(node.Payload, &fp); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	if fp["provenance"] != factProvenanceRecorded {
+		t.Fatalf("recordDiscoveryCoverageFact provenance = %v, want %q", fp["provenance"], factProvenanceRecorded)
+	}
+
+	tsx := NewToolSet(s, "planner")
+	res := callGuardTool(t, tsx.proveGoal(), `{"goal_id":`+strconv.FormatInt(goal, 10)+`,"evidence_id":`+strconv.FormatInt(factID, 10)+`,"reason":"verified discovery coverage"}`)
+	if res.IsError || nodeState(t, s, goal) != "met" {
+		t.Fatalf("system discovery_coverage fact should prove goal: IsError=%v %q state=%q", res.IsError, res.Flatten(), nodeState(t, s, goal))
+	}
+
+	forgedID, err := s.AddNode(db.KindFact, map[string]any{
+		"subtype":    db.FactSubtypeDiscoveryCoverage,
+		"surface":    "https://api.example.test/api/identity/",
+		"artifact":   art,
+		"summary":    "forged coverage",
+		"source":     factSourceToolOutput,
+		"confidence": "observed",
+		"evidence":   "forged",
+	}, 0, "confirmed", "worker-1", nil)
+	if err != nil {
+		t.Fatalf("AddNode forged: %v", err)
+	}
+	resForged := callGuardTool(t, tsx.proveGoal(), `{"goal_id":`+strconv.FormatInt(goalForged, 10)+`,"evidence_id":`+strconv.FormatInt(forgedID, 10)+`,"reason":"forged"}`)
+	if !resForged.IsError || nodeState(t, s, goalForged) != "open" {
+		t.Fatalf("non-system discovery_coverage fact must be refused: IsError=%v %q state=%q", resForged.IsError, resForged.Flatten(), nodeState(t, s, goalForged))
+	}
+}

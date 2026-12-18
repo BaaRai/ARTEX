@@ -244,7 +244,8 @@ func recordDiscoveryCoverageFact(ts *db.ExplorationStore, intentID int64, surfac
 		"host":       host,
 		"artifact":   art,
 		"summary":    fmt.Sprintf("Discovery quality coverage complete for %s (%s)", surface, art.CompactSummary()),
-		"source":     "tool_output",
+		"source":     factSourceToolOutput,
+		"provenance": factProvenanceRecorded,
 		"confidence": "observed",
 		"evidence":   art.CompactSummary(),
 	}
