@@ -88,7 +88,6 @@ if want_go; then
       GOFMT_CMD=gofmt.exe
     fi
   fi
-  require_cmd "$GOFMT_CMD"
 
   want=$(awk '/^go /{print $2; exit}' go.mod)
   got=$("$GO_CMD" env GOVERSION | sed 's/^go//')
