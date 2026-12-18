@@ -1564,6 +1564,8 @@ export const api = {
   deleteMcpServer: (id: number) => del<{ deleted: number }>(`/mcp/${id}`),
   mcpTools: (id: number) => get<{ tools: MCPTool[] }>(`/mcp/${id}/tools`).then((r) => arr(r.tools)),
   refreshMcpServer: (id: number) => post<{ tools: MCPTool[] }>(`/mcp/${id}/refresh`, {}).then((r) => arr(r.tools)),
+  testMcpServer: (id: number) =>
+    post<{ ok: boolean; latency_ms: number; tools: MCPTool[] }>(`/mcp/${id}/test`, {}),
 
   // ---- asset sync (ScopeSentry data source) ----
   ssStatus: () =>

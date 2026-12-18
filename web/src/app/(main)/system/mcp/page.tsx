@@ -262,6 +262,12 @@ export default function MCPPage() {
     onError: (e) => toast.error(t("Refresh failed: {error}", { error: e.message })),
   });
 
+  const testConnection = useMutation({
+    mutationFn: (id: number) => api.testMcpServer(id),
+    onSuccess: (r) => toast.success(t("Connected in {ms}ms: {count} tools", { ms: r.latency_ms, count: r.tools.length })),
+    onError: (e) => toast.error(t("Test failed: {error}", { error: e.message })),
+  });
+
   async function removeServer(s: MCPServer) {
     if (!serversRead.seen) return;
     try {
@@ -481,14 +487,24 @@ export default function MCPPage() {
       <div className="flex flex-col gap-3 py-4">
         <div className="flex items-center justify-between">
           <span className="text-muted-foreground text-sm">{t("{count} tools", { count: tools.length })}</span>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={refresh.isPending}
-            onClick={() => editing && refresh.mutate(editing.id)}
-          >
-            <RefreshCwIcon className={refresh.isPending ? "animate-spin" : ""} /> {t("Refresh")}
-          </Button>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!editing || testConnection.isPending}
+              onClick={() => editing && testConnection.mutate(editing.id)}
+            >
+              {t("Test connection")}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={refresh.isPending}
+              onClick={() => editing && refresh.mutate(editing.id)}
+            >
+              <RefreshCwIcon className={refresh.isPending ? "animate-spin" : ""} /> {t("Refresh")}
+            </Button>
+          </div>
         </div>
         {toolsLoading ? (
           <p className="text-muted-foreground text-sm">{t("Loading…")}</p>

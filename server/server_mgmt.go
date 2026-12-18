@@ -1089,16 +1089,23 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 			slog.Error("[mcp] reset cached state after update failed", "mcp", m.Name, "err", rerr)
 		}
 	}
-	// On initial add, auto-discover + cache the tool list so the UI shows it right
-	// away (bounded so a slow/broken server can't hang the request). Skipped on
-	// plain updates (e.g. enable toggles) to avoid re-spawning the server each time.
+	// On initial add, auto-discover + cache the tool list in the background so the
+	// UI shows it shortly after (bounded so a slow/broken server can't hang the
+	// request or leak a goroutine past shutdown). Skipped on plain updates (e.g.
+	// enable toggles) to avoid re-spawning the server each time.
 	if isNew && m.Enabled {
 		m.ID = id
-		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-		if derr := s.discoverAndCacheMCP(ctx, &m); derr != nil {
-			slog.Error("[mcp] tool discovery failed after adding mcp", "mcp", m.Name, "err", derr)
+		base := s.ctx
+		if base == nil {
+			base = context.Background()
 		}
-		cancel()
+		go func(m db.MCPServer) {
+			ctx, cancel := context.WithTimeout(base, 90*time.Second)
+			defer cancel()
+			if derr := s.discoverAndCacheMCP(ctx, &m); derr != nil {
+				slog.Error("[mcp] tool discovery failed after adding mcp", "mcp", m.Name, "err", derr)
+			}
+		}(m)
 	}
 	writeJSON(w, 200, map[string]any{"id": id})
 }
@@ -1148,6 +1155,56 @@ func (s *Server) pgRefreshMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	tools, _ := pg.MCPToolsDetailed(id)
 	writeJSON(w, 200, map[string]any{"tools": tools})
+}
+
+// pgTestMCP connects to one MCP and lists its tools WITHOUT writing the tool
+// cache or the health columns: a pure "does this configuration work" probe the
+// operator can run before saving or enabling a server.
+func (s *Server) pgTestMCP(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	id, _ := pathInt(r, "id")
+	all, err := pg.ListMCP()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	var target *db.MCPServer
+	for _, m := range all {
+		if m.ID == id {
+			target = m
+			break
+		}
+	}
+	if target == nil {
+		writeErr(w, 404, "MCP does not exist")
+		return
+	}
+	if sandboxBlocksStdioMCP(target) {
+		writeErr(w, http.StatusConflict, "stdio MCP servers are not started on the panel while ARTEX_SANDBOX=required; configure an administrator MCP runtime profile on the runner")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	start := time.Now()
+	cl, err := connectMCP(ctx, target, s.execPriv)
+	if err != nil {
+		writeErr(w, 502, "connect failed: "+err.Error())
+		return
+	}
+	defer cl.Close()
+	ts, err := cl.Tools(ctx)
+	if err != nil {
+		writeErr(w, 502, "tools/list failed: "+err.Error())
+		return
+	}
+	tools := make([]db.MCPTool, 0, len(ts))
+	for _, t := range ts {
+		tools = append(tools, db.MCPTool{Name: t.Name(), Description: t.Description()})
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "latency_ms": time.Since(start).Milliseconds(), "tools": tools})
 }
 
 // pgMCPTools returns one MCP's cached tools (name + description) for the detail UI.
