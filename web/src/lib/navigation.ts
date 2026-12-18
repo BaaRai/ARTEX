@@ -1,5 +1,5 @@
 // Only explicit navigation writes history. Rendering and polling never do.
-export const NAVIGATION_EVENT = "artex:navigation";
+export const NAVIGATION_EVENT = "console:navigation";
 
 export function updateQuery(values: Record<string, string | null>, mode: "push" | "replace" = "push") {
   const url = new URL(window.location.href);

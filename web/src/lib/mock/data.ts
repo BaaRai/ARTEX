@@ -57,8 +57,8 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
     id: "t-acme-web",
     name: "Acme external web & admin",
     category_id: 1,
-    category_name: "External assessment",
-    description: "External penetration of the Acme official site and admin (acme.com)",
+    category_name: "External review",
+    description: "External review of the Acme official site and admin (acme.com)",
     goal: "Gain admin access to acme.com and confirm user sensitive data can be read.",
     status: "running",
     target_gate: true,
@@ -146,7 +146,7 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
     id: "t-vpn-edge",
     name: "Perimeter recon",
     category_id: 1,
-    category_name: "External assessment",
+    category_name: "External review",
     description: "External attack surface reconnaissance (VPN / perimeter services)",
     goal: "Identify exploitable perimeter services exposed by acme.com.",
     status: "done",
@@ -178,7 +178,7 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
 export const taskCategories: TaskCategory[] = [
   {
     id: 1,
-    name: "External assessment",
+    name: "External review",
     task_count: 2,
     created_at: T("2026-11-06T08:00:00Z"),
     updated_at: T("2026-11-13T08:00:00Z"),
@@ -195,7 +195,7 @@ export const taskCategories: TaskCategory[] = [
 export const taskTemplates: TaskTemplate[] = [
   {
     id: 1,
-    name: "External web penetration",
+    name: "External web review",
     description:
       "Black-box penetration testing of the target's internet-facing exposure, covering sites, APIs and common admin entry points.",
     goal: "Identify and verify security issues that could lead to unauthorized access, sensitive data exposure or server compromise.",
@@ -617,7 +617,7 @@ export const findings: Finding[] = [
       "GET /search?q=1' AND 1=CONVERT(int,@@version)-- → returns an MSSQL version error; the schema can be read.",
     intent_id: "i-2",
     task_id: "t-acme-web",
-    task_description: "External penetration of the Acme official site and admin",
+    task_description: "External review of the Acme official site and admin",
     ts: T("2026-11-14T01:20:00Z"),
   },
   {
@@ -656,7 +656,7 @@ export const findings: Finding[] = [
     summary: "Search page does not escape the q parameter; reflected XSS",
     evidence: "q=<script>alert(document.domain)</script> is echoed verbatim in the result title.",
     task_id: "t-acme-web",
-    task_description: "External penetration of the Acme official site and admin",
+    task_description: "External review of the Acme official site and admin",
     ts: T("2026-11-13T22:10:00Z"),
   },
   {
@@ -669,7 +669,7 @@ export const findings: Finding[] = [
     evidence:
       "GET /.git/HEAD → 200; git-dumper recovered the backend source with a commented database connection string.",
     task_id: "t-acme-web",
-    task_description: "External penetration of the Acme official site and admin",
+    task_description: "External review of the Acme official site and admin",
     ts: T("2026-11-13T20:30:00Z"),
   },
   {
@@ -682,7 +682,7 @@ export const findings: Finding[] = [
     evidence: "Login succeeded, entered the admin console, and can manage users and orders.",
     intent_id: "i-3",
     task_id: "t-acme-web",
-    task_description: "External penetration of the Acme official site and admin",
+    task_description: "External review of the Acme official site and admin",
     ts: T("2026-11-14T03:50:00Z"),
   },
   {
@@ -694,7 +694,7 @@ export const findings: Finding[] = [
     summary: "The next parameter after login allows arbitrary redirects",
     evidence: "/login?next=https://evil.example redirects 302 to an external site after login.",
     task_id: "t-acme-web",
-    task_description: "External penetration of the Acme official site and admin",
+    task_description: "External review of the Acme official site and admin",
     ts: T("2026-11-13T19:12:00Z"),
   },
   {
@@ -706,7 +706,7 @@ export const findings: Finding[] = [
     summary: "Login endpoint has no rate limit and can be brute-forced",
     evidence: "1000 attempts/minute with no lockout and no captcha.",
     task_id: "t-acme-web",
-    task_description: "External penetration of the Acme official site and admin",
+    task_description: "External review of the Acme official site and admin",
     ts: T("2026-11-13T18:40:00Z"),
   },
   {
@@ -744,7 +744,7 @@ export const findings: Finding[] = [
       "git-dumper recovered www.acme.com/.git and obtained config.php containing a plaintext DB password, later confirmed to be reusable internally.",
     intent_id: "ig",
     task_id: "t-acme-web",
-    task_description: "External penetration of the Acme official site and admin",
+    task_description: "External review of the Acme official site and admin",
     ts: T("2026-11-13T20:36:00Z"),
   },
   {
@@ -761,7 +761,7 @@ export const findings: Finding[] = [
       "POST /api/import with a JNDI payload (@type:JdbcRowSetImpl) → calls back to dnslog and lands a reverse shell (www-data@dmz-web01).",
     intent_id: "i7",
     task_id: "t-acme-web",
-    task_description: "External penetration of the Acme official site and admin",
+    task_description: "External review of the Acme official site and admin",
     ts: T("2026-11-13T15:40:00Z"),
   },
   {
@@ -775,7 +775,7 @@ export const findings: Finding[] = [
       "sudo -l shows (ALL) NOPASSWD: /usr/bin/python3 → sudo python3 -c 'os.setuid(0);os.system(\"/bin/sh\")' gets root directly.",
     intent_id: "i8",
     task_id: "t-acme-web",
-    task_description: "External penetration of the Acme official site and admin",
+    task_description: "External review of the Acme official site and admin",
     ts: T("2026-11-13T16:20:00Z"),
   },
   {
@@ -789,7 +789,7 @@ export const findings: Finding[] = [
       "dmz-web01's second NIC is on 10.10.10.0/24 and can reach the domain controller/file server/Jenkins directly from the DMZ, bypassing network segmentation.",
     intent_id: "i9",
     task_id: "t-acme-web",
-    task_description: "External penetration of the Acme official site and admin",
+    task_description: "External review of the Acme official site and admin",
     ts: T("2026-11-13T21:00:00Z"),
   },
   {
@@ -803,7 +803,7 @@ export const findings: Finding[] = [
       "GET /script executes Groovy without login: 'whoami'.execute().text → SYSTEM; also exported the domain account acme\\svc_deploy from the credentials store.",
     intent_id: "i11",
     task_id: "t-acme-web",
-    task_description: "External penetration of the Acme official site and admin",
+    task_description: "External review of the Acme official site and admin",
     ts: T("2026-11-13T21:50:00Z"),
   },
   {
@@ -817,7 +817,7 @@ export const findings: Finding[] = [
       "GetUserSPNs requested svc_sql's TGS; hashcat -m 13100 cracked Sql@2020 offline; the account is in the SQL admin group.",
     intent_id: "i12",
     task_id: "t-acme-web",
-    task_description: "External penetration of the Acme official site and admin",
+    task_description: "External review of the Acme official site and admin",
     ts: T("2026-11-13T23:20:00Z"),
   },
   {
@@ -834,7 +834,7 @@ export const findings: Finding[] = [
       "svc_deploy belongs to Domain Admins; psexec.py logged into DC01 with it to get SYSTEM, and secretsdump exported the whole domain's NTLM hashes (including krbtgt), completing control of the target.",
     intent_id: "i13",
     task_id: "t-acme-web",
-    task_description: "External penetration of the Acme official site and admin",
+    task_description: "External review of the Acme official site and admin",
     ts: T("2026-11-14T00:20:00Z"),
   },
 ];
@@ -850,7 +850,7 @@ export const explorationGraph: { nodes: TaskNode[]; edges: Edge[] } = {
     {
       id: "root",
       type: "fact",
-      payload: P({ summary: "Root: acme.com external→internal in-depth penetration" }),
+      payload: P({ summary: "Root: acme.com external→internal in-depth review" }),
       priority: 0,
       state: "origin",
       origin: "system",
@@ -3010,7 +3010,7 @@ export const trafficDetail: TrafficDetail = {
   req: `GET /v1/orders?id=1002 HTTP/1.1
 Host: api.acme.com
 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9...
-User-Agent: ARTEX-worker/1.0
+User-Agent: worker/1.0
 Accept: application/json
 
 `,
@@ -3325,13 +3325,13 @@ const promptVersions: PromptVersion[] = [
     version: 3,
     ts: T("2026-11-13T10:00:00Z"),
     note: "Strengthen authorization bypass probing guidance",
-    template_text: "You are the ARTEX planner...",
+    template_text: "You are the planner...",
   },
   {
     version: 2,
     ts: T("2026-11-08T10:00:00Z"),
     note: "Initial minor tuning",
-    template_text: "You are the ARTEX planner (v2)...",
+    template_text: "You are the planner (v2)...",
   },
 ];
 
@@ -3339,7 +3339,7 @@ export function agentDetail(key: string): AgentDetail {
   const a = agents.find((x) => x.key === key) ?? agents[1];
   return {
     agent: a,
-    prompt: `You are the ARTEX "${a.name}".\nGoal: {{.Goal}}\nAsset overview: {{.AssetSummary}}\nRoute hint: {{.RouteHint}}\nProceed with the exploration based on the above and write the results back to the graph via tools.`,
+    prompt: `You are the "${a.name}".\nGoal: {{.Goal}}\nAsset overview: {{.AssetSummary}}\nRoute hint: {{.RouteHint}}\nProceed with the exploration based on the above and write the results back to the graph via tools.`,
     variables: promptVars,
     versions: promptVersions,
     visibility: { mcp: [1, 2], skill: ["api-recon", "playwright-cli"] },

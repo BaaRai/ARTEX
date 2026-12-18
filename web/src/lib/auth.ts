@@ -1,4 +1,5 @@
-const TOKEN_KEY = "artex_token";
+const TOKEN_KEY = "console_token";
+const LEGACY_TOKEN_KEY = "artex_token";
 const COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 days (seconds)
 
 export interface CurrentUser {
@@ -14,6 +15,7 @@ export interface CurrentUser {
 // setToken uses, so every path that ends a session leaves no cookie behind.
 function clearTokenCookie(): void {
   const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = `${LEGACY_TOKEN_KEY}=; path=/; max-age=0; SameSite=Lax${secure}`;
   document.cookie = `${TOKEN_KEY}=; path=/; max-age=0; SameSite=Lax${secure}`;
 }
 
@@ -22,6 +24,7 @@ function clearTokenCookie(): void {
 export function clearSession(): void {
   if (typeof window === "undefined") return;
   localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
   clearTokenCookie();
   window.location.href = "/login";
 }
@@ -30,11 +33,16 @@ export const auth = {
   getToken(): string | null {
     if (typeof window === "undefined") return null;
     // Mock demo: no real login; return a fake token so the route guard allows going straight into the main UI.
-    return localStorage.getItem(TOKEN_KEY) ?? (process.env.NEXT_PUBLIC_MOCK === "1" ? "mock-demo" : null);
+    return (
+      localStorage.getItem(TOKEN_KEY) ??
+      localStorage.getItem(LEGACY_TOKEN_KEY) ??
+      (process.env.NEXT_PUBLIC_MOCK === "1" ? "mock-demo" : null)
+    );
   },
 
   setToken(token: string): void {
     localStorage.setItem(TOKEN_KEY, token);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
     // Also write a cookie for the Next.js route guard (src/proxy.ts), which only
     // checks that it is present. It holds a marker, not the token: the API takes
     // the session from the Authorization header only, and a cookie the browser
@@ -45,6 +53,7 @@ export const auth = {
 
   clearToken(): void {
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
     clearTokenCookie();
   },
 
@@ -57,7 +66,7 @@ export const auth = {
       if (parts.length !== 3) return null;
       // base64url → base64
       const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
-      const username: string = payload.sub ?? "ARTEX";
+      const username: string = payload.sub ?? "admin";
       return { id: "1", name: username, username, email: "", avatar: "", role: "operator" };
     } catch {
       return null;

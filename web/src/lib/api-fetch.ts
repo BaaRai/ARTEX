@@ -3,7 +3,7 @@ import { clearSession } from "@/lib/auth";
 
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem("artex_token");
+  return localStorage.getItem("console_token") ?? localStorage.getItem("artex_token");
 }
 
 // ApiError is what http() throws for a non-2xx response: the message is the

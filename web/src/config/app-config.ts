@@ -5,11 +5,11 @@ import packageJson from "../../package.json";
 const currentYear = new Date().getFullYear();
 
 export const APP_CONFIG = {
-  name: "ARTEX",
+  name: "Console",
   version: packageJson.version,
-  copyright: `© ${currentYear}, ARTEX.`,
+  copyright: `© ${currentYear}, Console.`,
   meta: {
-    title: t("ARTEX — Autonomous Penetration Testing Console"),
-    description: t("Console for the LLM-driven autonomous penetration testing system"),
+    title: t("Web Console"),
+    description: t("Console for the LLM-driven autonomous agent platform"),
   },
 };
