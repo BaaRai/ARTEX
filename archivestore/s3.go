@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
+	"github.com/Autumn-27/artex/netproxy"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -110,6 +111,7 @@ func New(c Config) (*Store, error) {
 	// Load shared AWS settings (including custom CAs) for both credential modes.
 	httpClient := awshttp.NewBuildableClient().WithTransportOptions(func(t *http.Transport) {
 		t.ResponseHeaderTimeout = 60 * time.Second
+		t.Proxy = netproxy.EnvOrGlobalProxy
 	})
 	options := []func(*awsconfig.LoadOptions) error{
 		awsconfig.WithRegion(c.Region), awsconfig.WithHTTPClient(httpClient),

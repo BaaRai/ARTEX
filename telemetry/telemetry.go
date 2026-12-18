@@ -7,11 +7,14 @@ package telemetry
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
+	"github.com/Autumn-27/artex/netproxy"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -48,7 +51,8 @@ func Init(ctx context.Context, serviceVersion string) (shutdown func(context.Con
 		return noopShutdown, nil
 	}
 
-	exporter, err := otlptracehttp.New(ctx)
+	tr := netproxy.Transport(nil, true)
+	exporter, err := otlptracehttp.New(ctx, otlptracehttp.WithHTTPClient(&http.Client{Transport: tr, Timeout: 10 * time.Second}))
 	if err != nil {
 		return noopShutdown, err
 	}

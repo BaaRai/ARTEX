@@ -4822,8 +4822,9 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), wall)
 	defer cancel()
 	guard := newModelURLGuard(s)
-	if proxy != "" {
-		u, err := guard.validateModelURL(ctx, proxy, "proxy", true)
+	effectiveProxy := strings.TrimSpace(proxy)
+	if effectiveProxy != "" {
+		u, err := guard.validateModelURL(ctx, effectiveProxy, "proxy", true)
 		if err != nil {
 			fail("search proxy is invalid or not allowed")
 			return
@@ -4831,6 +4832,10 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 		// The probe cannot set a separate TLS server name. An HTTPS proxy
 		// must present a certificate valid for the pinned IP address.
 		cfg.Proxy = u.String()
+	} else if g := strings.TrimSpace(s.m.GlobalProxy()); g != "" {
+		// No dedicated search proxy: the platform Global Proxy is used (already
+		// validated when stored, and typically a loopback/LAN address).
+		cfg.Proxy = g
 	}
 	if backend == deepSeekWebSearchBackend {
 		var err error

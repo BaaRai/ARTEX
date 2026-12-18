@@ -26,6 +26,7 @@ import (
 
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/netproxy"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
@@ -691,7 +692,18 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Clie
 	ApplyLLMTransportTimeouts(transport)
 	proxy = strings.TrimSpace(proxy)
 	if proxy == "" {
-		transport.Proxy = nil // empty = direct; no fallback to the HTTP_PROXY/HTTPS_PROXY env vars
+		// Empty profile/ARTEX_LLM_PROXY falls back to the Global Proxy when one
+		// is configured; it never falls back to the *_PROXY env vars. An invalid
+		// stored Global Proxy fails closed.
+		if global := netproxy.Global(); global != "" {
+			u, err := netproxy.Parse(global)
+			if err != nil {
+				return nil, errors.New("llm: global proxy address is invalid")
+			}
+			transport.Proxy = http.ProxyURL(u)
+		} else {
+			transport.Proxy = nil // empty = direct
+		}
 	} else {
 		// Validation errors reach API responses and logs: never quote the
 		// proxy address, its scheme, or url.Parse's raw error (which quotes
@@ -701,11 +713,11 @@ func quotaAwareHTTPClient(proxy, sessionHeaderKey, userAgent string) (*http.Clie
 			return nil, errors.New("llm: proxy address is not a valid URL")
 		}
 		switch proxyURL.Scheme {
-		case "http", "https", "socks5":
+		case "http", "https", "socks5", "socks5h":
 		case "":
-			return nil, errors.New("llm: proxy address is missing a scheme (use http://, https://, or socks5://)")
+			return nil, errors.New("llm: proxy address is missing a scheme (use http://, https://, socks5://, or socks5h://)")
 		default:
-			return nil, errors.New("llm: unsupported proxy scheme (use http, https, or socks5)")
+			return nil, errors.New("llm: unsupported proxy scheme (use http, https, socks5, or socks5h)")
 		}
 		if proxyURL.Host == "" {
 			return nil, errors.New("llm: proxy address is missing a host")

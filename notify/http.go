@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/internal/managementnet"
+	"github.com/Autumn-27/artex/netproxy"
 )
 
 // allowLocalTargets decides whether delivering messages to loopback / link-local
@@ -190,11 +191,20 @@ var notifyTransport = func() *http.Transport {
 		t = &http.Transport{}
 	}
 	clone := t.Clone()
-	// Clone keeps ProxyFromEnvironment. The dial would then be to the proxy, so
-	// blockInternalDial would see the proxy address and a link-local target
-	// could still be reached through it. Notifications go direct.
-	clone.Proxy = nil
+	// Clone keeps ProxyFromEnvironment; replace it with the Global Proxy when
+	// one is configured, ignoring ambient *_PROXY variables otherwise. With a
+	// proxy in the path the connection goes to the proxy, so the delivery dial
+	// guard is skipped for that hop (the proxy resolves the target).
+	clone.Proxy = func(*http.Request) (*url.URL, error) {
+		if !netproxy.HasGlobal() {
+			return nil, nil
+		}
+		return netproxy.GlobalURL()
+	}
 	clone.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if netproxy.IsProxyAddress(address) {
+			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, address)
+		}
 		return deliveryDialer(address, 10*time.Second).DialContext(ctx, network, address)
 	}
 	return clone
@@ -202,11 +212,9 @@ var notifyTransport = func() *http.Transport {
 
 // httpClient is the client shared by all channel deliveries.
 //
-// It deliberately does **not** reuse the project's global egress proxy (the
-// server-side GlobalProxy): that proxy is for traffic to penetration-testing
-// targets, often an unstable tunnel, and notification availability should not be
-// hostage to jitter in the target network. IM pushes go direct. The timeout is
-// 15 seconds — a peer slower than that is effectively down.
+// It uses the project's Global Proxy when one is configured (through
+// notifyTransport) and ignores ambient *_PROXY variables otherwise. The
+// timeout is 15 seconds — a peer slower than that is effectively down.
 //
 // Cross-host redirects are refused: delivery targets in this feature all take
 // the shape of "one fixed endpoint" and would not normally redirect to another

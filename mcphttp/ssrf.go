@@ -1,6 +1,7 @@
 package mcphttp
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 	"net"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/netproxy"
 )
 
 // Remote MCP endpoints are configured by the operator, and persistence tools
@@ -104,8 +107,14 @@ func mcpTransport(insecure bool) *http.Transport {
 	} else {
 		t = t.Clone()
 	}
-	t.Proxy = nil
-	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext
+	t.Proxy = netproxy.ProxyFunc
+	t.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if netproxy.IsProxyAddress(address) {
+			// Proxy hop: the proxy resolves and dials the MCP endpoint.
+			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, address)
+		}
+		return (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext(ctx, network, address)
+	}
 	if insecure {
 		tc := &tls.Config{}
 		if t.TLSClientConfig != nil {

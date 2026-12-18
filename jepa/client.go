@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/Autumn-27/artex/netproxy"
 )
 
 // WireVersion is the version of the JSON exchanged with the service.
@@ -173,6 +175,12 @@ func newClient(rawURL, token string, timeout, pause time.Duration) (*client, err
 		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", socket)
+		}
+	} else if netproxy.HasGlobal() {
+		if u, err := netproxy.GlobalURL(); err == nil {
+			tr.Proxy = http.ProxyURL(u)
+		} else {
+			tr.Proxy = netproxy.ProxyFunc
 		}
 	}
 	return &client{

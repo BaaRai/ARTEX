@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/netproxy"
 	actool "github.com/Autumn-27/norma/tool"
 	"io"
 	"net"
@@ -180,7 +181,17 @@ func (s *dnslogService) request(ctx context.Context, cfg dnslogConfigValue, meth
 	}
 	transport := s.Transport
 	if transport == nil {
-		t := &http.Transport{DialContext: (&net.Dialer{Timeout: 10 * time.Second, Control: dnslogDialControl}).DialContext, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 10 * time.Second}
+		dial := (&net.Dialer{Timeout: 10 * time.Second, Control: dnslogDialControl}).DialContext
+		t := &http.Transport{DialContext: dial, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 10 * time.Second}
+		if netproxy.HasGlobal() {
+			t.Proxy = netproxy.ProxyFunc
+			t.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+				if netproxy.IsProxyAddress(address) {
+					return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, address)
+				}
+				return dial(ctx, network, address)
+			}
+		}
 		defer t.CloseIdleConnections()
 		transport = t
 	}

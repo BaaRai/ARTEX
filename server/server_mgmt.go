@@ -2782,8 +2782,17 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 		transport = &http.Transport{}
 	}
 	transport.Proxy = nil
-	if proxyURL != nil {
-		transport.Proxy = http.ProxyURL(proxyURL)
+	effectiveProxy := proxyURL
+	if effectiveProxy == nil && netproxy.HasGlobal() {
+		u, err := netproxy.GlobalURL()
+		if err == nil {
+			effectiveProxy = u
+		} else {
+			transport.Proxy = netproxy.ProxyFunc // fail closed on an invalid stored proxy
+		}
+	}
+	if effectiveProxy != nil {
+		transport.Proxy = http.ProxyURL(effectiveProxy)
 	}
 	if s.modelRootCAs != nil {
 		if transport.TLSClientConfig == nil {
@@ -2794,6 +2803,12 @@ func (s *Server) modelTransport(guard *modelURLGuard, proxyURL *url.URL) *http.T
 		transport.TLSClientConfig.RootCAs = s.modelRootCAs
 	}
 	dialCtx := (&net.Dialer{Timeout: 10 * time.Second, Control: guard.blockDial}).DialContext
+	if effectiveProxy != nil {
+		// With a proxy in the path the connection goes to the proxy (which may
+		// be loopback/private and resolves the target itself); URL validation
+		// above still guards the endpoint and proxy.
+		dialCtx = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	}
 	if s.modelDialContext != nil {
 		dialCtx = s.modelDialContext
 	}

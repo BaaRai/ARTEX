@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/netproxy"
 )
 
 // triageClient builds the advisory triage client from the configured profile, or
@@ -61,8 +62,18 @@ func (s *Server) triageHTTPClient(baseURL string) *http.Client {
 	} else {
 		tr = &http.Transport{}
 	}
-	tr.Proxy = nil // a proxy fetches the target itself and would bypass the dial guard
-	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: g.blockDial}).DialContext
+	tr.Proxy = nil
+	if netproxy.HasGlobal() {
+		u, err := netproxy.GlobalURL()
+		if err != nil {
+			return nil
+		}
+		tr.Proxy = http.ProxyURL(u)
+		// The proxy fetches the target; the dial guard sees only the proxy hop.
+		tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	} else {
+		tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: g.blockDial}).DialContext
+	}
 	return &http.Client{
 		Transport: tr,
 		Timeout:   agent.TriageHTTPTimeout,

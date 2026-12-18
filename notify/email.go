@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/netproxy"
 )
 
 // emailDialTimeout / emailSessionTimeout bound connection setup and the whole
@@ -165,13 +167,31 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 // can also be used to probe ports. The dial phase is the final enforcement
 // point and also covers DNS rebinding.
 func emailDial(ctx context.Context, addr, host string, implicitTLS bool) (*smtp.Client, error) {
-	d := deliveryDialer(addr, emailDialTimeout)
 	var conn net.Conn
 	var err error
-	if implicitTLS {
-		conn, err = tls.DialWithDialer(d, "tcp", addr, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+	if netproxy.HasGlobal() {
+		u, perr := netproxy.GlobalURL()
+		if perr != nil {
+			return nil, fmt.Errorf("failed to connect to the SMTP server: %w", perr)
+		}
+		dctx, cancel := context.WithTimeout(ctx, emailDialTimeout)
+		defer cancel()
+		conn, err = netproxy.Dialer(u)(dctx, "tcp", addr)
+		if err == nil && implicitTLS {
+			tc := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+			if herr := tc.HandshakeContext(dctx); herr != nil {
+				conn.Close()
+				return nil, fmt.Errorf("failed to connect to the SMTP server: %w", herr)
+			}
+			conn = tc
+		}
 	} else {
-		conn, err = d.DialContext(ctx, "tcp", addr)
+		d := deliveryDialer(addr, emailDialTimeout)
+		if implicitTLS {
+			conn, err = tls.DialWithDialer(d, "tcp", addr, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+		} else {
+			conn, err = d.DialContext(ctx, "tcp", addr)
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to the SMTP server: %w", err)

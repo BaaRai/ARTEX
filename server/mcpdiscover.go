@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/mcphttp"
+	"github.com/Autumn-27/artex/netproxy"
 	"github.com/Autumn-27/norma/mcp"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -78,7 +80,43 @@ func connectLocalStdioMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivile
 	if err != nil {
 		return nil, err
 	}
-	return mcp.NewStdioClient(ctx, m.Name, command, withExecKeep(priv, jsonStrMap(m.Env)), args...)
+	env := jsonStrMap(m.Env)
+	if netproxy.HasGlobal() {
+		env = withGlobalProxyEnv(env, !isSharedBrowserMCP(m))
+	}
+	return mcp.NewStdioClient(ctx, m.Name, command, withExecKeep(priv, env), args...)
+}
+
+// withGlobalProxyEnv adds the Global Proxy environment to a local stdio MCP
+// server when it has no explicit proxy variables of its own. ALL_PROXY is
+// skipped for the browser MCP because Chromium cannot parse socks5h URLs.
+func withGlobalProxyEnv(env map[string]string, withAllProxy bool) map[string]string {
+	raw := strings.TrimSpace(netproxy.Global())
+	if raw == "" {
+		return env
+	}
+	out := make(map[string]string, len(env)+8)
+	for k, v := range env {
+		out[k] = v
+	}
+	keys := []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"}
+	if withAllProxy {
+		keys = append(keys, "ALL_PROXY", "all_proxy")
+	}
+	for _, k := range keys {
+		if _, ok := out[k]; !ok {
+			out[k] = raw
+		}
+	}
+	if _, ok := out["NODE_USE_ENV_PROXY"]; !ok {
+		out["NODE_USE_ENV_PROXY"] = "1"
+	}
+	for _, k := range []string{"NO_PROXY", "no_proxy"} {
+		if _, ok := out[k]; !ok {
+			out[k] = "localhost,127.0.0.1"
+		}
+	}
+	return out
 }
 
 // discoverAndCacheMCP connects to one MCP, lists its tools, and persists the tool
