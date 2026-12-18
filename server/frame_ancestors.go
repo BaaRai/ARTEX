@@ -31,7 +31,7 @@ func ParseFrameAncestors(raw string) (string, error) {
 		if err != nil || u.Scheme != "https" || u.Opaque != "" {
 			return "", fmt.Errorf("invalid origin %q: use https://host[:port]", origin)
 		}
-		if u.Host == "" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		if u.Host == "" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(origin, "#") {
 			return "", fmt.Errorf("invalid origin %q: use scheme://host[:port] with no path, query, fragment or credentials", origin)
 		}
 		if strings.ContainsAny(u.Host, "*;'\" \t\r\n%[]") {
