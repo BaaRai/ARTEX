@@ -40,6 +40,14 @@ services:
       - keys:/app/keys
       - skills:/app/skills
 
+  artex-runner:
+    volumes: !override
+      - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
+      - data:/app/data
+    environment:
+      ARTEX_HOST_WORKSPACE_ROOT: /var/lib/docker/volumes/artex_data/_data/tasks
+      ARTEX_HOST_AUDIT_ROOT: /var/lib/docker/volumes/artex_data/_data/egress-audit
+
 volumes:
   data:
   keys:
