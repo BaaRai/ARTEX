@@ -208,7 +208,11 @@ func readNmapNormal(r io.Reader, s *scanIngest) error {
 		if len(fields) > 2 {
 			svc = bbotToken(fields[2])
 		}
-		s.addPort(host, port, pp[1])
+		if !s.addPort(host, port, pp[1]) {
+			// The item cap is reached: do not keep growing the per-host port
+			// list past it (the documented 50000-item bound counts these).
+			return
+		}
 		ports = append(ports, map[string]any{"port": port, "proto": pp[1], "service": svc})
 		if pp[1] == "tcp" && (svc == "http" || svc == "https" || svc == "http-proxy" || strings.Contains(line, "ssl/http")) {
 			scheme := "http"
@@ -406,6 +410,12 @@ func readSQLMap(r io.Reader, s *scanIngest) error {
 	target, param, typ, payload := "", "", "", ""
 	flush := func() {
 		if target == "" || param == "" {
+			return
+		}
+		if s.full() {
+			// The documented per-file cap counts facts too; without this check a
+			// long sqlmap log would keep appending facts past it.
+			param, typ, payload = "", "", ""
 			return
 		}
 		s.fact("sqlmap: parameter "+param+" on "+target+" reported "+typ+"; unverified scanner result",
