@@ -441,15 +441,16 @@ func enabledWord(b bool) string {
 // ---- MCP ----
 
 type mcpToolInput struct {
-	ID        int64           `json:"id"`
-	Name      string          `json:"name"`
-	Transport string          `json:"transport"`
-	Command   string          `json:"command"`
-	Args      json.RawMessage `json:"args"`
-	Env       json.RawMessage `json:"env"`
-	URL       string          `json:"url"`
-	Enabled   *bool           `json:"enabled"`
-	Insecure  *bool           `json:"insecure"`
+	ID             int64           `json:"id"`
+	Name           string          `json:"name"`
+	Transport      string          `json:"transport"`
+	Command        string          `json:"command"`
+	Args           json.RawMessage `json:"args"`
+	Env            json.RawMessage `json:"env"`
+	URL            string          `json:"url"`
+	Enabled        *bool           `json:"enabled"`
+	Insecure       *bool           `json:"insecure"`
+	TimeoutSeconds int             `json:"timeout_seconds"`
 }
 
 func mcpSchema(withID bool) map[string]any {
@@ -462,6 +463,7 @@ func mcpSchema(withID bool) map[string]any {
 		"url":       strParam("URL for http/sse"),
 		"enabled":   map[string]any{"type": "boolean", "description": "whether enabled (default true)"},
 		"insecure":  map[string]any{"type": "boolean", "description": "http: skip TLS certificate verification (set true for self-signed certificates, default false)"},
+		"timeout_seconds": map[string]any{"type": "integer", "description": "call timeout in seconds (http/sse; default 120; on update 0 keeps the current value)"},
 	}
 	required := []string{"name", "transport"}
 	if withID {
@@ -483,6 +485,7 @@ func (a mcpToolInput) toDB() *db.MCPServer {
 	return &db.MCPServer{
 		ID: a.ID, Name: a.Name, Transport: a.Transport, Command: a.Command,
 		Args: a.Args, Env: a.Env, URL: a.URL, Enabled: enabled, Insecure: insecure,
+		TimeoutSeconds: a.TimeoutSeconds,
 	}
 }
 
@@ -519,8 +522,23 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 			if sandboxBlocksStdioMCP(a.toDB()) {
 				return actool.Errorf("stdio MCP runtime profiles must be configured by an administrator while ARTEX_SANDBOX=required; use the MCP management page to register the profile name"), nil
 			}
+			// An omitted timeout keeps the stored one instead of resetting to 120.
+			if a.TimeoutSeconds <= 0 {
+				if servers, err := s.m.pg.ListMCP(); err == nil {
+					for _, m := range servers {
+						if m.ID == a.ID {
+							a.TimeoutSeconds = m.TimeoutSeconds
+							break
+						}
+					}
+				}
+			}
 			if _, err := s.m.pg.SaveMCP(a.toDB()); err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			// The old connection and tool list belong to the old configuration.
+			if err := s.m.pg.ResetMCPState(a.ID); err != nil {
+				return actool.Errorf("mcp updated, but its cached state could not be reset: " + err.Error()), nil
 			}
 			return actool.Text(fmt.Sprintf("mcp updated: id=%d", a.ID)), nil
 		})

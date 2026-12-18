@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -969,7 +970,24 @@ func (d *DB) UpdateMCPHealth(id int64, ok bool, errMsg string) error {
 	return err
 }
 
+// mcpServerNameRE matches the runner's container-name constraint
+// (sandbox/mcp.go mcpNameRE): a name the panel accepts must also be usable when
+// the MCP runs in a task container.
+var mcpServerNameRE = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+// ValidateMCPServerName rejects a name the runner cannot turn into a container
+// label, so a save fails at the panel instead of at task time.
+func ValidateMCPServerName(name string) error {
+	if !mcpServerNameRE.MatchString(name) {
+		return fmt.Errorf("mcp name %q must match ^[a-zA-Z0-9_-]{1,64}$", name)
+	}
+	return nil
+}
+
 func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
+	if err := ValidateMCPServerName(m.Name); err != nil {
+		return 0, err
+	}
 	args, env := string(m.Args), string(m.Env)
 	if args == "" {
 		args = "[]"
@@ -994,6 +1012,17 @@ func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
 	_, err = d.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9 WHERE id=$10`,
 		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.ID)
 	return m.ID, err
+}
+
+// ResetMCPState clears a server's last connect outcome and cached tools when
+// its configuration changed, so a stale "ok" or tool list cannot outlive an
+// edit. Discovery repopulates the cache.
+func (d *DB) ResetMCPState(id int64) error {
+	if _, err := d.Exec(`UPDATE mcp_servers SET last_connect_at=NULL, last_connect_ok=NULL, last_connect_err=NULL WHERE id=$1`, id); err != nil {
+		return err
+	}
+	_, err := d.Exec(`DELETE FROM mcp_tools_cache WHERE server_id=$1`, id)
+	return err
 }
 
 func (d *DB) DeleteMCP(id int64) error {

@@ -433,7 +433,15 @@ func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
 		return nil, err
 	}
 	out := make([]actool.CoreTool, 0, len(res.Tools))
+	seen := make(map[string]bool, len(res.Tools))
 	for _, rt := range res.Tools {
+		// An empty or "__"-containing name makes mcp__server__tool ambiguous,
+		// and a duplicate would silently shadow an earlier tool in the agent's
+		// tool set. The task path rejects the same shapes (server/mcp_sandbox.go).
+		if strings.TrimSpace(rt.Name) == "" || strings.Contains(rt.Name, "__") || seen[rt.Name] {
+			return nil, fmt.Errorf("mcp %s: invalid or duplicate tool name %q", c.server, rt.Name)
+		}
+		seen[rt.Name] = true
 		out = append(out, c.wrap(rt))
 	}
 	return out, nil

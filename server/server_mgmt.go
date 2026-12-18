@@ -1082,6 +1082,13 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	if !isNew {
+		// The configuration may have changed: drop the old outcome and tool list
+		// so the card cannot show a stale "ok" or tools from the previous setup.
+		if rerr := pg.ResetMCPState(id); rerr != nil {
+			slog.Error("[mcp] reset cached state after update failed", "mcp", m.Name, "err", rerr)
+		}
+	}
 	// On initial add, auto-discover + cache the tool list so the UI shows it right
 	// away (bounded so a slow/broken server can't hang the request). Skipped on
 	// plain updates (e.g. enable toggles) to avoid re-spawning the server each time.
