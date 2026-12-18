@@ -237,14 +237,15 @@ func plannerGoalAnchor(goal, constraints string) string {
 //	            HintOrigin = who wrote them: "human" via the main agent,
 //	            "orchestrator" for cross-task orchestration, otherwise an agent name).
 type TriggerEvent struct {
-	Kind     string
-	IntentID int64
-	Detail   string
-	Summary  string   // Kind=="cancelled" only: the intent summary captured before deletion (after a real delete the node no longer exists and can't be looked up)
-	Goals    []string // Kind=="goal" only: the goal texts added by this set_goals call (one or more)
-	OldGoal  string   // Kind=="goal_edited" only: the goal text before the edit
-	NewGoal  string   // Kind=="goal_edited" only: the goal text after the edit
-	Hints    []string // Kind=="hint" only: the hint texts added by this add_hint call (one or more)
+	Kind             string
+	IntentID         int64
+	ResultActivityID int64 // Kind=="done" only: exact result activity of this completion (0 = use latest)
+	Detail           string
+	Summary          string   // Kind=="cancelled" only: the intent summary captured before deletion (after a real delete the node no longer exists and can't be looked up)
+	Goals            []string // Kind=="goal" only: the goal texts added by this set_goals call (one or more)
+	OldGoal          string   // Kind=="goal_edited" only: the goal text before the edit
+	NewGoal          string   // Kind=="goal_edited" only: the goal text after the edit
+	Hints            []string // Kind=="hint" only: the hint texts added by this add_hint call (one or more)
 	// HintOrigin is the writer of the hints (Kind=="hint" only): the origin stored
 	// on the hint nodes. Empty when unknown.
 	HintOrigin string
@@ -331,8 +332,26 @@ func renderTriggers(evs []TriggerEvent, env dataEnvelope, look triggerLookup) st
 			b.WriteString(fmt.Sprintf("\n- Intent #%d was deleted by the user; the deletion reason: %s. The intent has been deleted (no longer executed); please re-plan accordingly.\n%s", ev.IntentID, ev.Detail,
 				env.wrap("intent_summary", sm)))
 		default: // "done"
+			var output, debrief string
+			if ev.ResultActivityID < 0 {
+				output = "(this completion's result was not stored)"
+			} else if ev.ResultActivityID > 0 && look.workerResultByActivity != nil {
+				output, debrief = look.workerResultByActivity(ev.IntentID, ev.ResultActivityID)
+			} else if look.workerResult != nil {
+				output, debrief = look.workerResult(ev.IntentID)
+			} else {
+				if look.workerOutput != nil {
+					output = look.workerOutput(ev.IntentID)
+				}
+				if look.workerDebrief != nil {
+					debrief = look.workerDebrief(ev.IntentID)
+				}
+			}
 			b.WriteString(fmt.Sprintf("\n- The worker of intent #%d finished; output conclusion:\n%s\n%s", ev.IntentID,
-				env.wrap("intent_summary", look.intentSummary(ev.IntentID)), env.wrap("worker_output", look.workerOutput(ev.IntentID))))
+				env.wrap("intent_summary", look.intentSummary(ev.IntentID)), env.wrap("worker_output", output)))
+			if debrief != "" {
+				b.WriteString(frameWorkerDebrief(env, debrief))
+			}
 			if fids := look.factIDs(ev.IntentID); fids != "" {
 				b.WriteString(fmt.Sprintf("; new fact ids produced by this intent: %s ", fids))
 			}
@@ -391,26 +410,53 @@ func intentSummary(ts *db.ExplorationStore, id int64) string {
 // workerOutput returns the finished worker's conclusion for an intent — the last
 // 'result' (else 'text') activity's full detail, truncated. Same source get_worker_output uses.
 func workerOutput(ts *db.ExplorationStore, id int64) string {
-	acts, _, err := ts.ActivityList(&id, 0, 1000)
+	out, _ := workerOutputAndDebrief(ts, id)
+	return out
+}
+
+// workerOutputAndDebrief returns the worker conclusion and formatted debrief
+// from one selected result activity, so both always describe the same result.
+func workerOutputAndDebrief(ts *db.ExplorationStore, id int64) (string, string) {
+	result, text, err := latestWorkerOutputActivity(ts, id, false)
 	if err != nil {
-		return "(failed to fetch output)"
+		return "(failed to fetch output)", ""
 	}
-	var pick *db.Activity
-	for i := range acts {
-		if acts[i].Kind == "result" {
-			pick = &acts[i]
-		} else if acts[i].Kind == "text" && pick == nil {
-			pick = &acts[i]
-		}
+	return workerOutputFromActivity(ts, result, text)
+}
+
+func workerOutputFromActivity(ts *db.ExplorationStore, result, text *db.Activity) (string, string) {
+	pick := result
+	if pick == nil {
+		pick = text
 	}
 	if pick == nil {
-		return "(this work has no output yet)"
+		return "(this work has no output yet)", ""
 	}
 	out, _ := ts.ActivityDetail(pick.ID)
 	if out == "" {
 		out = pick.Summary
 	}
-	return truncOutput(out, 800)
+	debrief := ""
+	if result != nil {
+		debrief = formatDebriefSummary(debriefFromMetadata(result.Metadata))
+	}
+	return truncOutput(out, 800), debrief
+}
+
+// workerOutputByActivityID returns the conclusion and debrief of the exact
+// result activity recorded for a completion, falling back to the latest result
+// only when that row is no longer available.
+func workerOutputByActivityID(ts *db.ExplorationStore, id, activityID int64) (string, string) {
+	if ts == nil || id <= 0 || activityID <= 0 {
+		return "(this completion's result is not available)", ""
+	}
+	acts, _, err := ts.ActivityList(&id, activityID-1, 1)
+	if err == nil && len(acts) == 1 && acts[0].ID == activityID && acts[0].Kind == "result" {
+		act := acts[0]
+		return workerOutputFromActivity(ts, &act, nil)
+	}
+	// Never substitute another run's conclusion/debrief for a pinned completion.
+	return "(this completion's result is not available)", ""
 }
 
 // truncOutput caps a worker-output blob so the trigger context doesn't bloat the
@@ -449,7 +495,16 @@ func renderGraphOverviewWithMode(data map[string]any, env dataEnvelope, compact 
 type triggerLookup struct {
 	intentSummary func(int64) string
 	workerOutput  func(int64) string
-	factIDs       func(int64) string
+	workerDebrief func(int64) string
+	// workerResult returns the conclusion and debrief from the same selected
+	// result activity. When set it takes precedence over the separate lookups
+	// so a concurrent retry cannot publish a second result between them.
+	workerResult func(int64) (string, string)
+	// workerResultByActivity returns the conclusion and debrief of the exact
+	// result activity named by a completion trigger, preserving event identity
+	// when a retry publishes a newer result before the trigger is rendered.
+	workerResultByActivity func(int64, int64) (string, string)
+	factIDs                func(int64) string
 	// factOnly renders the «proved but not registered» block: intents that produced
 	// facts and no finding. Nil in tests that do not care about it.
 	factOnly func(dataEnvelope) string
@@ -460,11 +515,12 @@ type triggerLookup struct {
 
 func storeTriggerLookup(ts *db.ExplorationStore) triggerLookup {
 	return triggerLookup{
-		intentSummary: func(id int64) string { return intentSummary(ts, id) },
-		workerOutput:  func(id int64) string { return workerOutput(ts, id) },
-		factIDs:       func(id int64) string { return factIDsYielded(ts, id) },
-		factOnly:      func(env dataEnvelope) string { return factOnlyBlock(ts, env) },
-		blindspots:    func(env dataEnvelope) string { return observationBlindspotBlock(ts, env) },
+		intentSummary:          func(id int64) string { return intentSummary(ts, id) },
+		workerResult:           func(id int64) (string, string) { return workerOutputAndDebrief(ts, id) },
+		workerResultByActivity: func(id, activityID int64) (string, string) { return workerOutputByActivityID(ts, id, activityID) },
+		factIDs:                func(id int64) string { return factIDsYielded(ts, id) },
+		factOnly:               func(env dataEnvelope) string { return factOnlyBlock(ts, env) },
+		blindspots:             func(env dataEnvelope) string { return observationBlindspotBlock(ts, env) },
 	}
 }
 
@@ -556,6 +612,7 @@ Task goal: {{.Goal}}
      · **exhausted (budget ran out mid-exploration, cut off halfway, only partially written back) / blocked (model or network failure, barely explored)**: both ended badly mid-way with incomplete information — first use get_worker_trace / get_worker_output to see how far it actually got and where it stuck, then choose from: cut off by budget near a breakthrough → dispatch "continue from last progress"; pure external failure that never ran (blocked often is) → re-dispatch the same direction directly; stuck at the same spot every time → change tactics/direction. The basis is always the real progress in the trace, not the state itself.
    - A brand-new direction with zero coverage by any intent → generate.
    - All known directions covered by still open/running intents → don't generate, finish directly (there is running/queued work; wait for it to advance); but if only recent_done covers them, no open/running remains, and the goal is unmet → per the hard floor at the top you must open a new one or re-dispatch.
+   - **Use worker debriefs before dispatching**: when a finished intent has a worker_debrief or get_worker_output returns a debrief, treat FALSIFIED_CLAIMS as worker-reported leads, not proof: only avoid re-dispatching a hypothesis when the entry cites verified exchange_ids and concrete evidence; an entry without exchange_ids or supporting evidence stays open and may be dispatched. Treat OBSERVED_DELTAS and their verified exchange_ids as the first leads, and prioritize ADJACENT_PIVOTS when choosing the next direction.
    - **Depth over coverage**: coverage is a floor/acceptance item, not the exploration goal itself; after finding a high-value entry point (possibly leading to RCE/privilege escalation/data exfiltration), prioritize intents that [drive that route deep], rather than spreading wide to flatten coverage by shallow-testing asset by asset.
    - **Keep routes diverse; don't converge too early**: while the goal is unmet, if existing intents all crowd onto one route/entry point and there is a [fundamentally different] uncovered direction (another entry surface / another asset class / another exploit chain), prioritize adding the divergent direction rather than piling synonymous intents onto the same line (judge substantive difference, not wording); if that divergent direction is already covered by an existing intent, still don't generate. The ideal is 2–3 routes with different mechanisms in parallel (e.g. "in via the upload chain" vs. "in via an auth bypass"), concentrating resources only after one produces evidence of [closing in on the goal]. **But diversity always yields to the [operation constraints] at the top**: for entry surfaces/ports/hosts/operations excluded by the constraints, never generate an intent, however fundamentally different they are.
 

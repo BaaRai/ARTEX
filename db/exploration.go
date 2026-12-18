@@ -1966,12 +1966,50 @@ func scanTerminalActivity(rows *sql.Rows) (Activity, error) {
 	return a, err
 }
 
+func scanTerminalActivityDebrief(rows *sql.Rows) (Activity, error) {
+	var a Activity
+	err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.Metadata, &a.CreatedAt,
+		&a.InputTokens, &a.OutputTokens, &a.CacheReadTokens, &a.CacheWriteTokens)
+	return a, err
+}
+
 func activityCursor(items []Activity, sinceID int64) int64 {
 	cursor := sinceID
 	for _, a := range items {
 		cursor = max(cursor, a.ID)
 	}
 	return cursor
+}
+
+// LatestWorkerOutput returns the newest result and newest text activity of one
+// node, using two bounded indexed queries instead of scanning the entire
+// activity history.
+func (s *ExplorationStore) LatestWorkerOutput(nodeID int64) (result, text *Activity, err error) {
+	if s == nil || s.db == nil || nodeID <= 0 {
+		return nil, nil, nil
+	}
+	const cols = `id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), metadata, created_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, main_seg`
+	queryKind := func(kind string) (*Activity, error) {
+		items, err := queryList(s.db, scanActivity, `SELECT `+cols+`
+FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind=$3
+ORDER BY id DESC LIMIT 1`, s.expID, nodeID, kind)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) == 0 {
+			return nil, nil
+		}
+		return &items[0], nil
+	}
+	result, err = queryKind("result")
+	if err != nil {
+		return nil, nil, err
+	}
+	text, err = queryKind("text")
+	if err != nil {
+		return nil, nil, err
+	}
+	return result, text, nil
 }
 
 // ActivityContainingEvidence returns the newest activity recorded for nodeID
@@ -2377,8 +2415,9 @@ func (s *ExplorationStore) ActivityListForTerminalIntent(nodeID, sinceID int64, 
 	if limit <= 0 {
 		limit = 300
 	}
-	out, err := queryList(s.db, scanTerminalActivity, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
+	out, err := queryList(s.db, scanTerminalActivityDebrief, `SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''),
 		COALESCE(a.tool,''), COALESCE(a.tool_use_id,''), a.is_error, COALESCE(a.summary,''),
+		CASE WHEN a.kind='result' AND a.metadata ? 'debrief' THEN jsonb_build_object('debrief', a.metadata->'debrief') ELSE '{}'::jsonb END,
 		a.created_at, a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
