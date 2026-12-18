@@ -227,6 +227,16 @@ func TestRenderTriggersUsesOneCombinedWorkerResultLookup(t *testing.T) {
 	if !strings.Contains(out, "exact output") {
 		t.Fatalf("missing exact output: %s", out)
 	}
+
+	// A completion that stored no result must not fall back to an older run.
+	look.workerResult = func(int64) (string, string) {
+		t.Fatal("latest-result lookup used for a completion with no stored result")
+		return "", ""
+	}
+	out = renderTriggers([]TriggerEvent{{Kind: "done", IntentID: 5, ResultActivityID: -1}}, env, look)
+	if !strings.Contains(out, "result was not stored") || strings.Contains(out, "exact output") {
+		t.Fatalf("unexpected no-result render: %s", out)
+	}
 }
 
 func TestAttachDebriefMetadataAndWorkerOutputMap(t *testing.T) {

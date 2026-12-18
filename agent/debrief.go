@@ -581,41 +581,30 @@ func formatDebriefSummary(d *Debrief) string {
 }
 
 // latestWorkerOutputActivity returns the newest result activity and newest
-// text fallback for an intent, paginating through the whole activity log.
+// text fallback for an intent. The local task uses two bounded indexed queries;
+// only an inherited source node falls back to one bounded source-aware page.
 func latestWorkerOutputActivity(ts *db.ExplorationStore, id int64, withSources bool) (result, text *db.Activity, err error) {
 	if ts == nil || id <= 0 {
 		return nil, nil, nil
 	}
-	since := int64(0)
-	for {
-		var acts []db.Activity
-		var cursor int64
-		if withSources {
-			acts, cursor, err = ts.ActivityListWithSources(id, since, 1000)
-		} else {
-			acts, cursor, err = ts.ActivityList(&id, since, 1000)
+	result, text, err = ts.LatestWorkerOutput(id)
+	if err != nil || result != nil || text != nil || !withSources {
+		return result, text, err
+	}
+	acts, _, err := ts.ActivityListWithSources(id, 0, 1000)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range acts {
+		a := acts[i]
+		switch a.Kind {
+		case "result":
+			cp := a
+			result = &cp
+		case "text":
+			cp := a
+			text = &cp
 		}
-		if err != nil {
-			if result != nil || text != nil {
-				return result, text, nil
-			}
-			return nil, nil, err
-		}
-		for i := range acts {
-			a := acts[i]
-			switch a.Kind {
-			case "result":
-				cp := a
-				result = &cp
-			case "text":
-				cp := a
-				text = &cp
-			}
-		}
-		if len(acts) == 0 || cursor <= since {
-			break
-		}
-		since = cursor
 	}
 	return result, text, nil
 }

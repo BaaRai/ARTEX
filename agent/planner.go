@@ -333,7 +333,9 @@ func renderTriggers(evs []TriggerEvent, env dataEnvelope, look triggerLookup) st
 				env.wrap("intent_summary", sm)))
 		default: // "done"
 			var output, debrief string
-			if ev.ResultActivityID > 0 && look.workerResultByActivity != nil {
+			if ev.ResultActivityID < 0 {
+				output = "(this completion's result was not stored)"
+			} else if ev.ResultActivityID > 0 && look.workerResultByActivity != nil {
 				output, debrief = look.workerResultByActivity(ev.IntentID, ev.ResultActivityID)
 			} else if look.workerResult != nil {
 				output, debrief = look.workerResult(ev.IntentID)
@@ -446,14 +448,15 @@ func workerOutputFromActivity(ts *db.ExplorationStore, result, text *db.Activity
 // only when that row is no longer available.
 func workerOutputByActivityID(ts *db.ExplorationStore, id, activityID int64) (string, string) {
 	if ts == nil || id <= 0 || activityID <= 0 {
-		return workerOutputAndDebrief(ts, id)
+		return "(this completion's result is not available)", ""
 	}
 	acts, _, err := ts.ActivityList(&id, activityID-1, 1)
 	if err == nil && len(acts) == 1 && acts[0].ID == activityID && acts[0].Kind == "result" {
 		act := acts[0]
 		return workerOutputFromActivity(ts, &act, nil)
 	}
-	return workerOutputAndDebrief(ts, id)
+	// Never substitute another run's conclusion/debrief for a pinned completion.
+	return "(this completion's result is not available)", ""
 }
 
 // truncOutput caps a worker-output blob so the trigger context doesn't bloat the
