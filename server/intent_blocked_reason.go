@@ -8,6 +8,11 @@ import (
 	"github.com/Autumn-27/norma/harness"
 )
 
+// pauseRollsBackIntent reports whether a pause-cancelled run should return its
+// intent to the frontier. A run that finished with no error keeps its result
+// even when the pause arrives in the settle window.
+func pauseRollsBackIntent(paused bool, err error) bool { return paused && err != nil }
+
 // intentTerminalState decides how a finished worker run is recorded. A run that
 // persisted nothing (no fact, finding or asset) is not "covered": it is
 // exhausted, so the planner inspects the trace instead of skipping the

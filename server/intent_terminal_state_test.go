@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -30,5 +31,19 @@ func TestIntentTerminalState(t *testing.T) {
 				t.Fatalf("intentTerminalState() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// A pause that lands after the run finished must keep the completed result;
+// one that cancelled a run mid-flight returns the intent to the frontier.
+func TestPauseRollsBackIntent(t *testing.T) {
+	if pauseRollsBackIntent(true, nil) {
+		t.Fatal("a pause after a successful run rolled the intent back")
+	}
+	if !pauseRollsBackIntent(true, errors.New("context canceled")) {
+		t.Fatal("a pause during a failed run must return it to the frontier")
+	}
+	if pauseRollsBackIntent(false, errors.New("x")) {
+		t.Fatal("without a pause nothing rolls back")
 	}
 }

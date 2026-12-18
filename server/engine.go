@@ -1812,7 +1812,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// if a pause cancelled this run mid-flight, return the intent to the frontier
 	// so it is re-claimed on resume — the worker will resume the prior LLM
 	// conversation from its transcript instead of restarting from scratch.
-	if ectx.Err() != nil && taskExecutionPaused(context.Cause(ectx)) {
+	// A pause that arrives after the run finished (err == nil) keeps the result:
+	// rolling back here used to discard a completed, evidenced run.
+	if pauseRollsBackIntent(ectx.Err() != nil && taskExecutionPaused(context.Cause(ectx)), err) {
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "open"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d task-pause rollback failed: %v", name, t.ID, intent.ID, err)
 		}
