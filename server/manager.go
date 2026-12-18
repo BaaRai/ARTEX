@@ -795,13 +795,17 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 	if on && backend == "tavily" && strings.TrimSpace(tavilyKey) == "" {
 		on = false
 	}
-	if strings.TrimSpace(proxy) == "" {
-		// No dedicated search proxy: route search through the Global Proxy.
-		proxy = m.GlobalProxy()
-	}
 	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, KeenableKey: keenableKey, Proxy: proxy}
 	if backend == deepSeekWebSearchBackend {
-		o.DeepSeekBaseURL, o.DeepSeekAPIKey, o.DeepSeekModel = m.deepSeekSearchCreds()
+		var profileProxy string
+		o.DeepSeekBaseURL, o.DeepSeekAPIKey, o.DeepSeekModel, profileProxy = m.deepSeekSearchCreds()
+		if strings.TrimSpace(o.Proxy) == "" && strings.TrimSpace(profileProxy) != "" {
+			o.Proxy = profileProxy
+		}
+	}
+	if strings.TrimSpace(o.Proxy) == "" {
+		// No dedicated search/profile proxy: route search through the Global Proxy.
+		o.Proxy = m.GlobalProxy()
 	}
 	return o
 }
@@ -813,12 +817,12 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 // states the requirement and the user decides. A profile that can't serve it
 // simply fails at search time (or at the settings page's Test button), which is
 // the same feedback every other backend gives for a bad key.
-func (m *Manager) deepSeekSearchCreds() (baseURL, apiKey, model string) {
+func (m *Manager) deepSeekSearchCreds() (baseURL, apiKey, model, proxy string) {
 	p, err := m.pg.ActiveProfile()
 	if err != nil || p == nil {
-		return "", "", ""
+		return "", "", "", ""
 	}
-	return p.BaseURL, p.APIKey, p.Model
+	return p.BaseURL, p.APIKey, p.Model, p.Proxy
 }
 
 // SetWebSearch persists and applies the web-search settings. braveKey, tavilyKey,

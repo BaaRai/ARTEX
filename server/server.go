@@ -4780,7 +4780,16 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		profile, err := s.m.pg.ActiveProfile()
-		if err != nil || profile == nil || proxy != strings.TrimSpace(profile.Proxy) {
+		if err != nil || profile == nil {
+			fail("an active profile with the same proxy is required")
+			return
+		}
+		if proxy == "" && strings.TrimSpace(profile.Proxy) != "" {
+			// No dedicated search proxy: DeepSeek follows the active profile's
+			// explicit proxy (or the Global Proxy below when that is empty too).
+			proxy = strings.TrimSpace(profile.Proxy)
+		}
+		if proxy != strings.TrimSpace(profile.Proxy) {
 			fail("an active profile with the same proxy is required")
 			return
 		}
