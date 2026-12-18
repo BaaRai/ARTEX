@@ -86,32 +86,101 @@ func (s *sink) run() {
 	defer ticker.Stop()
 
 	var (
-		f       *os.File
-		bw      *bufio.Writer
-		day     string
-		size    int64 // accepted bytes of the current file: flushed plus buffered
-		pending int64 // lines accepted into bw since its last successful flush
+		f           *os.File
+		bw          *bufio.Writer
+		day         string
+		badDay      string
+		size        int64 // accepted bytes of the current file: flushed plus buffered
+		flushed     int64 // bytes known to end on a complete record on disk
+		pending     []int // line lengths accepted into bw since the last flush
+		pendingSize int64
 	)
+	reset := func() {
+		if f != nil {
+			_ = f.Close()
+		}
+		f, bw, day, size, flushed = nil, nil, "", 0, 0
+		pending, pendingSize = nil, 0
+	}
 	flush := func() {
 		if bw == nil {
 			return
 		}
-		if err := bw.Flush(); err != nil {
-			// The buffer may hold lines written since the last flush. They are
-			// lost with the broken file, so count them as dropped and reopen
-			// the archive from its actual size on the next line.
-			s.dropped.Add(pending)
-			pending = 0
-			if f != nil {
-				_ = f.Close()
+		if err := bw.Flush(); err == nil {
+			if len(pending) > 0 {
+				s.written.Add(int64(len(pending)))
 			}
-			f, bw, day, size = nil, nil, "", 0
+			flushed += pendingSize
+			pending, pendingSize = nil, 0
 			return
 		}
-		if pending > 0 {
-			s.written.Add(pending)
-			pending = 0
+		// A failed flush may have written complete records followed by a
+		// partial record. Keep the complete prefix, truncate the trailing
+		// fragment, and count only the records that did not complete.
+		actual := flushed
+		if info, err := f.Stat(); err == nil && info.Size() > actual {
+			actual = info.Size()
 		}
+		written := actual - flushed
+		if written > pendingSize {
+			written = pendingSize
+		}
+		complete := 0
+		boundary := int64(0)
+		for _, n := range pending {
+			if boundary+int64(n) > written {
+				break
+			}
+			boundary += int64(n)
+			complete++
+		}
+		if complete > 0 {
+			s.written.Add(int64(complete))
+		}
+		if remaining := len(pending) - complete; remaining > 0 {
+			s.dropped.Add(int64(remaining))
+		}
+		safe := flushed + boundary
+		truncated := false
+		if f != nil {
+			truncated = f.Truncate(safe) == nil
+		}
+		if !truncated {
+			// Never append after a fragment whose removal failed.
+			badDay = day
+		}
+		reset()
+	}
+	ensureOpen := func(d string) bool {
+		if d == badDay {
+			s.dropped.Add(1)
+			return false
+		}
+		if f != nil && day == d {
+			return true
+		}
+		flush()
+		if f != nil && day != d {
+			reset()
+		}
+		if f != nil {
+			return true
+		}
+		if d == badDay {
+			s.dropped.Add(1)
+			return false
+		}
+		var err error
+		f, size, err = openArchive(s.root, "transitions-"+d+".jsonl")
+		if err != nil {
+			f = nil
+			s.dropped.Add(1)
+			return false
+		}
+		day = d
+		flushed = size
+		bw = bufio.NewWriterSize(f, sinkBufferSize)
+		return true
 	}
 	defer func() {
 		flush()
@@ -126,33 +195,48 @@ func (s *sink) run() {
 			return
 		}
 		line = append(line, '\n')
-		if d := s.now().UTC().Format("20060102"); d != day || f == nil {
-			flush()
-			if f != nil {
-				_ = f.Close()
-			}
-			f, bw, day, size = nil, nil, "", 0
-			f, size, err = openArchive(s.root, "transitions-"+d+".jsonl")
-			if err != nil {
-				f = nil
-				s.dropped.Add(1)
-				return
-			}
-			day = d
-			bw = bufio.NewWriterSize(f, sinkBufferSize)
+		d := s.now().UTC().Format("20060102")
+		if !ensureOpen(d) {
+			return
 		}
 		if size+int64(len(line)) > limit {
 			s.dropped.Add(1)
 			return
 		}
+		if len(line) > sinkBufferSize {
+			flush()
+			if !ensureOpen(d) {
+				return
+			}
+			n, err := f.Write(line)
+			if err != nil || n != len(line) {
+				s.dropped.Add(1)
+				if f.Truncate(flushed) != nil {
+					badDay = day
+				}
+				reset()
+				return
+			}
+			flushed += int64(n)
+			size += int64(len(line))
+			s.written.Add(1)
+			return
+		}
+		if bw.Available() < len(line) {
+			flush()
+			if !ensureOpen(d) {
+				return
+			}
+		}
 		n, err := bw.Write(line)
 		if err != nil || n != len(line) {
 			s.dropped.Add(1)
-			flush() // also drops lines pending in the failed writer
+			flush()
 			return
 		}
 		size += int64(len(line))
-		pending++
+		pending = append(pending, len(line))
+		pendingSize += int64(len(line))
 	}
 	for {
 		select {

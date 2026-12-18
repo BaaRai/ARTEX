@@ -215,7 +215,7 @@ func TestSinkBuffersAndFlushes(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		raw, _ := os.ReadFile(path)
-		if bytes.Count(raw, []byte("\n")) == 1 {
+		if bytes.Count(raw, []byte("\n")) == 1 && s.written.Load() == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
