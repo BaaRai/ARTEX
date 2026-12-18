@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/netproxy"
 )
 
 // Resolver turns a host name into its addresses. The gate compares what it
@@ -41,6 +43,9 @@ type systemResolver struct{}
 func (systemResolver) Name() string { return "system" }
 
 func (systemResolver) LookupIPs(ctx context.Context, host string) ([]netip.Addr, error) {
+	if netproxy.HasGlobal() {
+		return netproxy.LookupHostViaProxy(ctx, host)
+	}
 	return lookupBothFamilies(ctx, net.DefaultResolver.LookupNetIP, host)
 }
 

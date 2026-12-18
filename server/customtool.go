@@ -1108,25 +1108,31 @@ type httpToolProxy struct {
 }
 
 // chooseHTTPToolProxy chooses the proxy of an http tool call from its exec
-// and the operator's state: use_recording_proxy routes through the recording
-// proxy and trusts its CA while capture is on, else through the global proxy
-// when one is set. own is the tool's own exec.proxy when the call goes
-// through it, "" when the call is direct or goes through the recording or
-// global proxy, endpoints the gate exempts as configured.
+// and the operator's state. An explicit per-tool proxy takes precedence.
+// Otherwise the call uses the configured Global Proxy path: the recording
+// proxy while capture is on (which exits via the Global Proxy and trusts its
+// CA), or the Global Proxy itself. With no proxy configured it is direct.
+// own is the tool's own exec.proxy when the call goes through it, "" when the
+// call is direct or goes through the recording or global proxy, endpoints the
+// gate exempts as configured.
 func (s *Server) chooseHTTPToolProxy(spec httpExec) httpToolProxy {
-	if spec.UseRecordingProxy {
-		if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
-			return httpToolProxy{url: proxyURLString(tr.ProxyAddr()), caFile: tr.CACertPath()}
-		}
-		if addr := proxyURLString(s.m.GlobalProxy()); addr != "" {
-			return httpToolProxy{url: addr}
-		}
-	}
 	proxy := proxyURLString(spec.Proxy)
-	if _, err := url.Parse(proxy); err != nil {
-		return httpToolProxy{} // direct
+	if strings.TrimSpace(proxy) != "" {
+		if _, err := url.Parse(proxy); err != nil {
+			return httpToolProxy{} // invalid own proxy: direct
+		}
+		return httpToolProxy{url: proxy, own: proxy}
 	}
-	return httpToolProxy{url: proxy, own: proxy}
+	if s == nil || s.m == nil {
+		return httpToolProxy{}
+	}
+	if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
+		return httpToolProxy{url: proxyURLString(tr.ProxyAddr()), caFile: tr.CACertPath()}
+	}
+	if addr := proxyURLString(s.m.GlobalProxy()); addr != "" {
+		return httpToolProxy{url: addr}
+	}
+	return httpToolProxy{}
 }
 
 // httpProxyTransport builds a Transport for the call's proxy, or nil (direct).

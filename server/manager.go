@@ -1047,7 +1047,9 @@ func (m *Manager) toolUsesProxy(key string) bool {
 	if strings.TrimSpace(spec.Proxy) != "" {
 		return true
 	}
-	return spec.UseRecordingProxy && m.ProxyAddr() != ""
+	// With no per-tool proxy the call defaults to the configured proxy path
+	// (recording proxy while capture is on, else the Global Proxy).
+	return m.ProxyAddr() != ""
 }
 
 // ProxyCACert returns the CA cert path agents must trust to verify HTTPS through

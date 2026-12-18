@@ -31,6 +31,13 @@ func DoHURL() string {
 	return defaultDoHURL
 }
 
+// Records is the result of a proxy-side DNS lookup.
+type Records struct {
+	A     []string
+	AAAA  []string
+	CNAME []string
+}
+
 // LookupHost resolves host without leaking a local DNS query when the Global
 // Proxy is set: the DoH request goes through the Global Proxy. With no Global
 // Proxy it uses the system resolver.
@@ -53,18 +60,42 @@ func LookupHost(ctx context.Context, host string) ([]netip.Addr, error) {
 // It fails closed: an invalid Global Proxy or an unreachable DoH endpoint is an
 // error, never a direct local lookup.
 func LookupHostViaProxy(ctx context.Context, host string) ([]netip.Addr, error) {
+	rec, err := LookupRecordsViaProxy(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]netip.Addr, 0, len(rec.A)+len(rec.AAAA))
+	seen := map[netip.Addr]struct{}{}
+	for _, raw := range append(append([]string{}, rec.A...), rec.AAAA...) {
+		ip, perr := netip.ParseAddr(raw)
+		if perr != nil {
+			continue
+		}
+		ip = ip.Unmap()
+		if _, ok := seen[ip]; ok {
+			continue
+		}
+		seen[ip] = struct{}{}
+		out = append(out, ip)
+	}
+	return out, nil
+}
+
+// LookupRecordsViaProxy resolves A, AAAA and CNAME records through
+// DNS-over-HTTPS over the Global Proxy. It fails closed: an invalid Global
+// Proxy or an unreachable DoH endpoint is an error.
+func LookupRecordsViaProxy(ctx context.Context, host string) (Records, error) {
 	if _, err := GlobalURL(); err != nil {
-		return nil, fmt.Errorf("dns over global proxy: %w", err)
+		return Records{}, fmt.Errorf("dns over global proxy: %w", err)
 	}
 	tr := Transport(nil, false)
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
-	var out []netip.Addr
-	seen := map[netip.Addr]struct{}{}
+	var out Records
 	var lastErr error
 	notFound := 0
-	for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
-		addrs, nx, err := dohQuery(ctx, client, host, qtype)
+	for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA, dns.TypeCNAME} {
+		rrs, nx, err := dohQuery(ctx, client, host, qtype)
 		if err != nil {
 			lastErr = err
 			continue
@@ -72,28 +103,30 @@ func LookupHostViaProxy(ctx context.Context, host string) ([]netip.Addr, error) 
 		if nx {
 			notFound++
 		}
-		for _, a := range addrs {
-			a = a.Unmap()
-			if _, ok := seen[a]; ok {
-				continue
+		for _, ans := range rrs {
+			switch rr := ans.(type) {
+			case *dns.A:
+				out.A = append(out.A, rr.A.String())
+			case *dns.AAAA:
+				out.AAAA = append(out.AAAA, rr.AAAA.String())
+			case *dns.CNAME:
+				out.CNAME = append(out.CNAME, rr.Target)
 			}
-			seen[a] = struct{}{}
-			out = append(out, a)
 		}
 	}
-	if len(out) > 0 {
+	if len(out.A)+len(out.AAAA)+len(out.CNAME) > 0 {
 		return out, nil
 	}
 	if lastErr != nil {
-		return nil, lastErr
+		return out, lastErr
 	}
 	if notFound > 0 {
-		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+		return out, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
 	}
-	return nil, nil
+	return out, nil
 }
 
-func dohQuery(ctx context.Context, client *http.Client, host string, qtype uint16) ([]netip.Addr, bool, error) {
+func dohQuery(ctx context.Context, client *http.Client, host string, qtype uint16) ([]dns.RR, bool, error) {
 	msg := new(dns.Msg)
 	msg.SetQuestion(dns.Fqdn(host), qtype)
 	msg.RecursionDesired = true
@@ -129,18 +162,5 @@ func dohQuery(ctx context.Context, client *http.Client, host string, qtype uint1
 	if reply.Rcode != dns.RcodeSuccess {
 		return nil, false, fmt.Errorf("DoH resolver returned DNS rcode %d", reply.Rcode)
 	}
-	var out []netip.Addr
-	for _, ans := range reply.Answer {
-		switch rr := ans.(type) {
-		case *dns.A:
-			if ip, ok := netip.AddrFromSlice(rr.A.To4()); ok {
-				out = append(out, ip)
-			}
-		case *dns.AAAA:
-			if ip, ok := netip.AddrFromSlice(rr.AAAA.To16()); ok {
-				out = append(out, ip)
-			}
-		}
-	}
-	return out, false, nil
+	return reply.Answer, false, nil
 }

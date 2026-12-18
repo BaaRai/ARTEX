@@ -58,7 +58,7 @@ const EMPTY_EXEC: ExecState = {
   body: "",
   timeout_ms: "",
   proxy: "",
-  use_recording_proxy: false,
+  use_recording_proxy: true,
 };
 
 const EMPTY_FORM: CustomToolForm = {

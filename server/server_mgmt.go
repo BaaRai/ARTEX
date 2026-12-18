@@ -32,6 +32,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/netproxy"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
@@ -2606,6 +2607,9 @@ func (s *Server) isBlockedModelAddr(addr netip.Addr, allowPrivate bool) bool {
 func (s *Server) lookupModelIPs(ctx context.Context, host string) ([]netip.Addr, error) {
 	if s != nil && s.modelLookupIP != nil {
 		return s.modelLookupIP(ctx, host)
+	}
+	if netproxy.HasGlobal() {
+		return netproxy.LookupHostViaProxy(ctx, host)
 	}
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 }

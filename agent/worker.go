@@ -271,6 +271,7 @@ func proxyEnvForTask(proxyAddr, caCert string, taskID int64) []string {
 		"HTTP_PROXY=" + proxyAddr, "HTTPS_PROXY=" + proxyAddr,
 		"http_proxy=" + proxyAddr, "https_proxy=" + proxyAddr,
 		"ALL_PROXY=" + proxyAddr, "all_proxy=" + proxyAddr, // socks5 egress: curl reads only this
+		"NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1", // explicit: do not inherit ambient NO_PROXY
 		"NODE_USE_ENV_PROXY=1", // Node 24+: honor HTTP(S)_PROXY in built-in fetch/http
 	}
 	if caCert != "" {
