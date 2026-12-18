@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -21,11 +22,35 @@ const sharedBrowserToolNote = "\nThis browser is shared with the human operator,
 	"At a CAPTCHA, a \"verify you are human\" page, an email/SMS code or a 2FA prompt: do not try to solve or bypass it; " +
 	"call ask_operator (attach a screenshot) and the operator completes it in this same browser, then continue after their reply."
 
-// browserMCPSignatures are the executable/package forms the Playwright MCP is
-// launched as. Detection is by these, not by the row name: the name is cosmetic
-// and operators rename it. The prepared-endpoint check below stays the narrow
-// gate for what the shared browser may actually connect to.
-var browserMCPSignatures = []string{"playwright-mcp", "@playwright/mcp", "mcp-server-playwright"}
+// playwrightMCPBinaries are the executable names the Playwright MCP is
+// installed as. Detection is by the executable, not by the row name (the name
+// is cosmetic and operators rename it), and never by a substring of the whole
+// command line: a shell or interpreter whose arguments merely mention
+// Playwright must not inherit the shared browser's exception to the
+// required-mode panel-stdio ban. The prepared-endpoint check below stays the
+// narrow gate for what the shared browser may actually connect to.
+var playwrightMCPBinaries = map[string]bool{
+	"playwright-mcp":        true,
+	"mcp-server-playwright": true,
+}
+
+// isPlaywrightMCPInvocation reports whether command is the Playwright MCP
+// executable, directly or through npx with its package spec.
+func isPlaywrightMCPInvocation(command string, args []string) bool {
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(command)), ".exe"))
+	if playwrightMCPBinaries[base] {
+		return true
+	}
+	if base != "npx" {
+		return false
+	}
+	for _, a := range args {
+		if a == "@playwright/mcp" || strings.HasPrefix(a, "@playwright/mcp@") {
+			return true
+		}
+	}
+	return false
+}
 
 // isSharedBrowserMCP reports whether an MCP row runs the Playwright browser MCP
 // the shared browser can take over (stdio only, whatever the row is named).
@@ -33,13 +58,7 @@ func isSharedBrowserMCP(m *db.MCPServer) bool {
 	if m == nil || m.Transport != "stdio" {
 		return false
 	}
-	line := strings.ToLower(m.Command + " " + strings.Join(jsonStrSlice(m.Args), " "))
-	for _, sig := range browserMCPSignatures {
-		if strings.Contains(line, sig) {
-			return true
-		}
-	}
-	return false
+	return isPlaywrightMCPInvocation(m.Command, jsonStrSlice(m.Args))
 }
 
 // browserMCPProxy reads the proxy that syncBrowserMCPProxy put on the row, and

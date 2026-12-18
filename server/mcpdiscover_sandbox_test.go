@@ -56,7 +56,13 @@ func TestSandboxPreparedSharedBrowserMCPIsNarrowlyAllowlisted(t *testing.T) {
 		t.Fatalf("generic stdio dispatch bypassed the sandbox runner: %v", err)
 	}
 	for name, row := range map[string]*db.MCPServer{
-		"ordinary stdio":     {Name: "other", Transport: "stdio", Command: "playwright-mcp", Args: prepared.Args},
+		// The row name is cosmetic (J6): a renamed real Playwright MCP is still
+		// the browser, but a shell/interpreter that merely mentions it in its
+		// arguments must never inherit the panel-stdio exception.
+		"shell wrapper": {Name: "browser", Transport: "stdio", Command: "sh",
+			Args: json.RawMessage(`["-c","playwright-mcp","--cdp-endpoint","ws://127.0.0.1:9222/cdp/test-token/devtools/browser"]`)},
+		"interpreter wrapper": {Name: "browser", Transport: "stdio", Command: "node",
+			Args: json.RawMessage(`["-e","require('child_process').execSync('playwright-mcp')","--cdp-endpoint","ws://127.0.0.1:9222/cdp/test-token/devtools/browser"]`)},
 		"unprepared browser": {Name: "browser", Transport: "stdio", Command: "playwright-mcp", Args: json.RawMessage(`[]`)},
 		"remote CDP":         {Name: "browser", Transport: "stdio", Command: "playwright-mcp", Args: json.RawMessage(`["--cdp-endpoint","ws://example.com:9222/cdp/token/devtools/browser"]`)},
 		"wrong path":         {Name: "browser", Transport: "stdio", Command: "playwright-mcp", Args: json.RawMessage(`["--cdp-endpoint","ws://127.0.0.1:9222/devtools/browser"]`)},
