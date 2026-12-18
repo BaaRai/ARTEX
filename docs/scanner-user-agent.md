@@ -60,7 +60,7 @@ The User-Agent is self-declared metadata. Verify the engagement independently an
 
 ## Offline WAF log exercise
 
-Use the rows below as a tabletop exercise. They represent fictional WAF records, with reserved TEST-NET addresses. No requests are sent. `assessment` abbreviates `ARTEX-Assessment/1.0 (engagement=FS-17)`, and `—` means the log has no User-Agent value for that event. [RFC 5737](https://www.rfc-editor.org/rfc/rfc5737.html)
+Use the rows below as a tabletop exercise. They represent fictional WAF records, with reserved TEST-NET addresses. No requests are sent. `assessment` abbreviates `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36 (engagement=FS-17)`, and `—` means the log has no User-Agent value for that event. [RFC 5737](https://www.rfc-editor.org/rfc/rfc5737.html)
 
 The approved record for `FS-17` covers `shop.example.test` from `10:00` inclusive to `10:30` exclusive UTC on the same exercise day. The synthetic run record independently links defender-issued request IDs `W01`, `W02`, and `W03` to that window, host, and reference. Those three events are the exercise's known positives.
 

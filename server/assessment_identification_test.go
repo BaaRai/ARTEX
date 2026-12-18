@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,14 +18,22 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/stealth"
 	"github.com/Autumn-27/artex/traffic"
 )
 
-const (
-	assessmentTestUA = "ARTEX-Assessment/1.0 (engagement=FS-17)"
-	goTestUA         = "Go-http-client/1.1"
+var (
+	assessmentTestUA = stealth.AssessmentUserAgent() + " (engagement=FS-17)"
+	assessmentBaseUA = stealth.AssessmentUserAgent()
 	legacyTestUA     = "LegacyFixture/1.2"
 )
+
+func wantBrowserUA(t *testing.T, got, what string) {
+	t.Helper()
+	if !stealth.IsBrowserUserAgent(got) || strings.Contains(got, "ARTEX") {
+		t.Errorf("%s User-Agent = %q, want realistic browser UA", what, got)
+	}
+}
 
 func runAssessmentHTTPTool(t *testing.T, s *Server, ctx context.Context, spec httpExec) {
 	t.Helper()
@@ -52,6 +61,7 @@ func TestAssessmentHTTPToolUserAgent(t *testing.T) {
 	if !ok {
 		t.Fatal("balanced noise profile unavailable")
 	}
+	t.Setenv("ARTEX_TARGET_USER_AGENT", "")
 
 	received := make(chan string, 16)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -65,17 +75,18 @@ func TestAssessmentHTTPToolUserAgent(t *testing.T) {
 	untagged := gatedCtx(&Task{ID: "44"}, 0)
 	conversation := intercept.WithTargetScope(context.Background(), intercept.TargetScope{ConversationID: 42})
 	for _, tc := range []struct {
-		name    string
-		ctx     context.Context
-		headers map[string]string
-		legacy  bool
-		want    string
+		name        string
+		ctx         context.Context
+		headers     map[string]string
+		legacy      bool
+		want        string
+		wantBrowser bool
 	}{
 		{name: "tagged task, noise off", ctx: tagged, want: assessmentTestUA},
-		{name: "configured without reference", ctx: base, want: "ARTEX-Assessment/1.0"},
-		{name: "unconfigured task after tagged task", ctx: untagged, want: goTestUA},
-		{name: "unscoped editor test", ctx: context.Background(), want: goTestUA},
-		{name: "conversation ID equals configured task ID", ctx: conversation, want: goTestUA},
+		{name: "configured without reference", ctx: base, want: assessmentBaseUA},
+		{name: "unconfigured task after tagged task", ctx: untagged, wantBrowser: true},
+		{name: "unscoped editor test", ctx: context.Background(), wantBrowser: true},
+		{name: "conversation ID equals configured task ID", ctx: conversation, wantBrowser: true},
 		{name: "tagged task, legacy configured", ctx: tagged, legacy: true, want: assessmentTestUA},
 		{name: "unconfigured task, legacy configured", ctx: untagged, legacy: true, want: legacyTestUA},
 		{name: "explicit UA", ctx: tagged, headers: map[string]string{"user-agent": "RequiredFixture/2.0"}, legacy: true, want: "RequiredFixture/2.0"},
@@ -87,12 +98,17 @@ func TestAssessmentHTTPToolUserAgent(t *testing.T) {
 			profile := egress.Profile{Name: "off"}
 			if tc.legacy {
 				profile = legacy
+				t.Setenv("ARTEX_TARGET_USER_AGENT", legacyTestUA)
+			} else {
+				t.Setenv("ARTEX_TARGET_USER_AGENT", "")
 			}
 			egress.SetProfile(profile)
 			runAssessmentHTTPTool(t, &Server{}, tc.ctx, httpExec{URL: srv.URL, Headers: tc.headers})
 			select {
 			case got := <-received:
-				if got != tc.want {
+				if tc.wantBrowser {
+					wantBrowserUA(t, got, "wire")
+				} else if got != tc.want {
 					t.Errorf("wire User-Agent = %q, want %q", got, tc.want)
 				}
 			default:
@@ -106,6 +122,7 @@ func TestAssessmentHTTPToolRedirectIdentification(t *testing.T) {
 	prev := egress.CurrentProfile()
 	egress.SetProfile(egress.Profile{Name: "off"})
 	t.Cleanup(func() { egress.SetProfile(prev) })
+	t.Setenv("ARTEX_TARGET_USER_AGENT", "")
 
 	type observation struct{ path, ua string }
 	received := make(chan observation, 16)
@@ -135,14 +152,20 @@ func TestAssessmentHTTPToolRedirectIdentification(t *testing.T) {
 	for _, want := range []observation{
 		{"/start", assessmentTestUA},
 		{"/same", assessmentTestUA},
-		{"/cross", goTestUA},
-		{"/return", goTestUA},
-		{"/outside", goTestUA},
-		{"/return", goTestUA},
+		{"/cross", ""},
+		{"/return", ""},
+		{"/outside", ""},
+		{"/return", ""},
 	} {
 		select {
 		case got := <-received:
-			if got != want {
+			if got.path != want.path {
+				t.Errorf("observed path %q, want %q", got.path, want.path)
+				continue
+			}
+			if want.ua == "" {
+				wantBrowserUA(t, got.ua, want.path)
+			} else if got.ua != want.ua {
 				t.Errorf("observed %v, want %v", got, want)
 			}
 		default:
@@ -158,6 +181,7 @@ func TestAssessmentHTTPToolDoesNotLabelUnicodeOrigin(t *testing.T) {
 	prev := egress.CurrentProfile()
 	egress.SetProfile(egress.Profile{Name: "off"})
 	t.Cleanup(func() { egress.SetProfile(prev) })
+	t.Setenv("ARTEX_TARGET_USER_AGENT", "")
 
 	// The local HTTP proxy receives the request without resolving the target.
 	// Unicode case folding of the Kelvin sign must not expand k.example.test.
@@ -173,9 +197,7 @@ func TestAssessmentHTTPToolDoesNotLabelUnicodeOrigin(t *testing.T) {
 	})
 	select {
 	case got := <-received:
-		if got != goTestUA {
-			t.Errorf("wire User-Agent for Unicode origin = %q, want %q", got, goTestUA)
-		}
+		wantBrowserUA(t, got, "Unicode origin")
 	default:
 		t.Fatal("local proxy received no request")
 	}

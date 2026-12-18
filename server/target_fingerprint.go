@@ -20,6 +20,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/stealth"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -126,6 +127,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	reqCtx = intercept.WithTargetScope(reqCtx, t.targetScope(intercept.DefaultTargetWaitBound))
+	reqCtx = stealthContext(reqCtx)
 
 	rootHost := strings.ToLower(u.Hostname())
 	cleanRoot := *u
@@ -406,6 +408,7 @@ func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolic
 					}
 					return &fingerprintPinnedConn{Conn: conn, release: release}, nil
 				}
+				transport.rt = stealth.WrapTransport(tr)
 				return transport
 			}
 		}
@@ -417,10 +420,12 @@ func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolic
 					return nil, errors.New("target fingerprint: configured global proxy is invalid")
 				}
 			}
-			return &fingerprintProxyTransport{Transport: fingerprintTransportVia(policy, open)}
+			tr := fingerprintTransportVia(policy, open)
+			return &fingerprintProxyTransport{Transport: tr, rt: stealth.WrapTransport(tr)}
 		}
 	}
-	return &fingerprintProxyTransport{Transport: directFingerprintTransport(policy)}
+	tr := directFingerprintTransport(policy)
+	return &fingerprintProxyTransport{Transport: tr, rt: stealth.WrapTransport(tr)}
 }
 
 // fingerprintProxyTransport restores an error that the recording proxy had to
@@ -434,6 +439,19 @@ func (s *Server) fingerprintTransport(taskID string, policy *sandbox.EgressPolic
 // them.
 type fingerprintProxyTransport struct {
 	*http.Transport
+	rt http.RoundTripper
+}
+
+func (t *fingerprintProxyTransport) CloseIdleConnections() {
+	if t.rt != nil {
+		if c, ok := t.rt.(interface{ CloseIdleConnections() }); ok {
+			c.CloseIdleConnections()
+			return
+		}
+	}
+	if t.Transport != nil {
+		t.Transport.CloseIdleConnections()
+	}
 }
 
 type fingerprintUpstreamErrorKey struct{}
@@ -473,7 +491,11 @@ func (s *fingerprintUpstreamError) load() (dialErr, verificationErr error) {
 func (t *fingerprintProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	errorState := &fingerprintUpstreamError{}
 	req = req.Clone(context.WithValue(req.Context(), fingerprintUpstreamErrorKey{}, errorState))
-	resp, err := t.Transport.RoundTrip(req)
+	base := t.rt
+	if base == nil {
+		base = t.Transport
+	}
+	resp, err := base.RoundTrip(req)
 	upstreamErr, verificationErr := errorState.load()
 	if verificationErr != nil {
 		if resp != nil && resp.Body != nil {

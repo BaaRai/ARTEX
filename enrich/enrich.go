@@ -31,6 +31,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/netproxy"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/stealth"
 
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
@@ -236,7 +237,6 @@ func normalizeResolver(entry string) (string, error) {
 func buildClient(proxy func() string) *http.Client {
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
-		DisableKeepAlives:   true,
 		TLSHandshakeTimeout: httpTimeout,
 		DialContext:         intercept.PinnedDialer("enrich", true),
 	}
@@ -260,7 +260,7 @@ func buildClient(proxy func() string) *http.Client {
 		return netproxy.Parse(p)
 	}
 	return &http.Client{
-		Transport: egress.Dynamic("enrich", tr),
+		Transport: egress.Dynamic("enrich", stealth.WrapTransport(tr)),
 		Timeout:   httpTimeout,
 		// cap redirects; keep them within scope by re-checking at probe time
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -286,7 +286,6 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 	gate := intercept.PinnedDialer("enrich", true)
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
-		DisableKeepAlives:   true,
 		TLSHandshakeTimeout: httpTimeout,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, portStr, err := net.SplitHostPort(addr)
@@ -324,7 +323,7 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 		},
 	}
 	return &http.Client{
-		Transport:     egress.Dynamic("enrich", tr),
+		Transport:     egress.Dynamic("enrich", stealth.WrapTransport(tr)),
 		Timeout:       httpTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -493,6 +492,15 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 	host := hostOf(rawURL)
 	if host == "" {
 		return
+	}
+	if ctx != nil {
+		if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
+			if scope.TaskID != "" {
+				ctx = stealth.WithSession(ctx, "task:"+scope.TaskID)
+			} else if scope.ConversationID != 0 {
+				ctx = stealth.WithSession(ctx, "conv:"+strconv.FormatInt(scope.ConversationID, 10))
+			}
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {

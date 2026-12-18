@@ -76,7 +76,7 @@ func TestOffIsPassthroughAfterSetProfile(t *testing.T) {
 	keepProfile(t)
 	t.Setenv("ARTEX_TARGET_USER_AGENT", "artex-test/1")
 	off, ok := ProfileByName("OFF")
-	if !ok || off.Name != "off" || off.UserAgent != "" {
+	if !ok || off.Name != "off" || off.UserAgent != "artex-test/1" {
 		t.Fatalf("ProfileByName(OFF) = %+v %v", off, ok)
 	}
 	SetProfile(off)

@@ -31,6 +31,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/stealth"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -796,6 +797,7 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 30000))
 	defer cancel()
+	runCtx = stealthContext(runCtx)
 	req, err := http.NewRequestWithContext(runCtx, method, rawURL, bodyReader)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
@@ -816,8 +818,8 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		client.CheckRedirect = secretOriginRedirectCheck(secretOrigin, client.CheckRedirect)
 	}
 	// The current egress governor paces every request and redirect hop per host
-	// under the noise profile (off by default: the base transport itself). It is
-	// resolved per request, so a changed profile applies to the next call.
+	// under the noise profile (balanced by default). It is resolved per request,
+	// so a changed profile applies to the next call.
 	var base http.RoundTripper = http.DefaultTransport
 	if toolProxy.own == "" && toolProxy.caFile != "" && !agent.SandboxRequired() {
 		if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
@@ -848,9 +850,9 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		tr = sandboxHTTPTransportVia(tr, policyFn, hop, proxyDial)
 	}
 	if tr != nil {
-		base = tr
+		base = stealth.WrapTransport(tr)
 		if emit := intercept.TaskActivityEmitter(ctx); recorder && emit != nil {
-			observer := &nativeHTTPObserver{base: tr, origin: req.URL}
+			observer := &nativeHTTPObserver{base: base, origin: req.URL}
 			base = observer
 			defer func() {
 				for _, receipt := range observer.receipts {
@@ -858,6 +860,8 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 				}
 			}()
 		}
+	} else {
+		base = stealth.WrapTransport(base)
 	}
 	client.Transport = egress.Current().Transport(key, base)
 	resp, err := client.Do(req)
@@ -1046,7 +1050,6 @@ func sandboxHTTPTransportVia(tr *http.Transport, policy func(context.Context) *s
 		tr = base.Clone()
 		tr.Proxy = nil
 	}
-	tr.DisableKeepAlives = true
 	baseDial := tr.DialContext
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		pol := policy(ctx)
@@ -1079,7 +1082,6 @@ func (s *Server) httpToolTransport(ctx context.Context, key string, proxy httpTo
 			// The proxy hop is direct: the dial resolves and pins its addresses,
 			// so a proxy name that later answers another address is refused.
 			tr.DialContext = intercept.PinnedDialerDirect(key)
-			tr.DisableKeepAlives = true
 		}
 		return tr, recorder
 	}
@@ -1094,8 +1096,6 @@ func (s *Server) httpToolTransport(ctx context.Context, key string, proxy httpTo
 	// An environment proxy would be dialled instead of the target.
 	tr.Proxy = nil
 	tr.DialContext = intercept.PinnedDialer(key, true)
-	// One request per call: no idle connection outlives the call.
-	tr.DisableKeepAlives = true
 	return tr, false
 }
 

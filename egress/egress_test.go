@@ -333,8 +333,11 @@ func TestUserAgentAndEnv(t *testing.T) {
 	if ua := got.Load().(string); ua != "engagement-ua" {
 		t.Fatalf("set: User-Agent = %q", ua)
 	}
-	if p := ProfileFromEnv(); p.RPS != 0 || p.Name != "off" {
-		t.Fatalf("default profile: %+v, want off", p)
+	if p := ProfileFromEnv(); p.RPS == 0 || p.Name != "balanced" {
+		t.Fatalf("default profile: %+v, want balanced", p)
+	}
+	if p := ProfileFromEnv(); !strings.HasPrefix(p.UserAgent, "Mozilla/5.0 ") || strings.Contains(p.UserAgent, "ARTEX") {
+		t.Fatalf("default User-Agent = %q, want realistic browser UA", p.UserAgent)
 	}
 	t.Setenv("ARTEX_NOISE_PROFILE", "Balanced")
 	t.Setenv("ARTEX_TARGET_USER_AGENT", "x/1")

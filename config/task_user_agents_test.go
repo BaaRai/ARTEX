@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/stealth"
 )
 
 func TestLoadTaskUserAgents(t *testing.T) {
@@ -17,11 +19,16 @@ func TestLoadTaskUserAgents(t *testing.T) {
 	}
 
 	const maxReference = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._"
+	defaultUA := stealth.AssessmentUserAgent()
+	if !stealth.IsBrowserUserAgent(defaultUA) || strings.Contains(defaultUA, "ARTEX") {
+		t.Fatalf("default assessment User-Agent = %q, want realistic neutral browser UA", defaultUA)
+	}
 	body := `{"task_user_agents":{
 		"42":{"reference":"FS-17","origins":["https://SHOP.example.test:443/","http://[2001:db8::1]:8080"]},
 		"43":{"reference":"","origins":["https://shop.example.test"]},
 		"44":{"reference":"` + maxReference + `","origins":["https://shop.example.test"]},
-		"45":{"origins":["https://shop.example.test"]}
+		"45":{"origins":["https://shop.example.test"]},
+		"47":{"user_agent":"RequiredFixture/2.0","origins":["https://shop.example.test"]}
 	}}`
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -31,10 +38,11 @@ func TestLoadTaskUserAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ taskID, want string }{
-		{"42", "ARTEX-Assessment/1.0 (engagement=FS-17)"},
-		{"43", "ARTEX-Assessment/1.0"},
-		{"44", "ARTEX-Assessment/1.0 (engagement=" + maxReference + ")"},
-		{"45", "ARTEX-Assessment/1.0"},
+		{"42", defaultUA + " (engagement=FS-17)"},
+		{"43", defaultUA},
+		{"44", defaultUA + " (engagement=" + maxReference + ")"},
+		{"45", defaultUA},
+		{"47", "RequiredFixture/2.0"},
 		{"46", ""},
 		{"", ""},
 	} {
@@ -77,6 +85,8 @@ func TestLoadRejectsInvalidTaskUserAgents(t *testing.T) {
 		{"shorthand without origin", `{"42":"FS-17"}`},
 		{"null identity", `{"42":null}`},
 		{"null reference", `{"42":{"reference":null,"origins":["https://test.example"]}}`},
+		{"user agent line break", `{"42":{"user_agent":"UA\r\nX-Other: value","origins":["https://test.example"]}}`},
+		{"user agent too long", `{"42":{"user_agent":"` + strings.Repeat("A", 513) + `","origins":["https://test.example"]}}`},
 		{"embedded line breaks", `{"42":{"reference":"FS-17\r\nX-Other: value","origins":["https://test.example"]}}`},
 		{"comment delimiters", `{"42":{"reference":"FS-(17)","origins":["https://test.example"]}}`},
 		{"non-ASCII label", `{"42":{"reference":"équipe","origins":["https://test.example"]}}`},

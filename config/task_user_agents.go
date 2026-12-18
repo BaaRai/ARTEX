@@ -10,9 +10,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-)
+	"unicode"
 
-const assessmentUserAgent = "ARTEX-Assessment/1.0"
+	"github.com/Autumn-27/artex/stealth"
+)
 
 var (
 	assessmentReference = regexp.MustCompile(`^[A-Za-z0-9._-]{0,64}$`)
@@ -47,6 +48,7 @@ type AssessmentIdentity struct {
 func (a *AssessmentIdentity) UnmarshalJSON(data []byte) error {
 	var entry struct {
 		Reference json.RawMessage `json:"reference"`
+		UserAgent string          `json:"user_agent"`
 		Origins   []string        `json:"origins"`
 	}
 	if err := json.Unmarshal(data, &entry); err != nil {
@@ -55,7 +57,14 @@ func (a *AssessmentIdentity) UnmarshalJSON(data []byte) error {
 	if len(entry.Origins) == 0 {
 		return errors.New("each task requires a nonempty origins list")
 	}
-	ua := assessmentUserAgent
+	ua := strings.TrimSpace(entry.UserAgent)
+	if ua != "" {
+		if len(ua) > 512 || strings.ContainsFunc(ua, unicode.IsControl) {
+			return errors.New("user_agent must be at most 512 printable characters without control characters")
+		}
+	} else {
+		ua = stealth.AssessmentUserAgent()
+	}
 	if entry.Reference != nil {
 		var ref *string
 		if err := json.Unmarshal(entry.Reference, &ref); err != nil || ref == nil || !assessmentReference.MatchString(*ref) {
