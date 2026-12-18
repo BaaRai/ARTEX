@@ -40,6 +40,7 @@ type Planner struct {
 	steerWork         func(intentID int64, msg string) error // engine callback to steer a running work mid-run (nil = off)
 	proxyAddr         string                                 // recording proxy for WebFetch (empty = direct)
 	proxyCACert       string                                 // recording proxy's CA cert path (HTTPS verify)
+	wireRecorder      WireRecorder                           // raw HTTP exchange recorder (nil = unavailable)
 	webSearch         WebSearchOpts                          // web_search tool backend selection (off by default)
 	workDir           string                                 // shared work dir (surfaced in prompt as artifact-output target)
 	injectConstraints func() bool                            // resolver: inject task operation constraints into system prompt? (nil = yes)
@@ -115,6 +116,9 @@ func (p *Planner) compactionWindow() int {
 // SetProxy points the planner's WebFetch at the recording proxy plus the CA cert
 // it trusts to verify HTTPS through it (empty addr = direct).
 func (p *Planner) SetProxy(addr, caCert string) { p.proxyAddr, p.proxyCACert = addr, caCert }
+
+// SetWireRecorder wires the task traffic store used by RawHTTP and RaceHTTP.
+func (p *Planner) SetWireRecorder(r WireRecorder) { p.wireRecorder = r }
 
 // Deprecated: shared proxy captures cannot establish the source of a task fact.
 func (p *Planner) SetFactTraffic(FactTrafficLookup) {}
@@ -643,6 +647,9 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		return false, "", fmt.Errorf("%w: empty task goal and no goals", ErrPlannerEmptyContext)
 	}
 	goal = effectiveGoal
+	if p.wireRecorder != nil {
+		ctx = WithWireRecorder(ctx, p.wireRecorder)
+	}
 	before, err := ts.PlanningSnapshot(ctx)
 	if err != nil {
 		return false, "", err
@@ -680,6 +687,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Domain tools + the basic default tool set (Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash).
 	// When the asset-coverage feature is off, drop add_task_scope/list_untested_assets (not in the prompt).
 	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), defaultTools(p.workDir)...)
+	base = withWireTools(ctx, tsx, base)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, plannerToolQuery(goal, triggers)), "planner", base)
 	defer cleanup()
