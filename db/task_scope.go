@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -212,7 +213,11 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 		return nil
 	}
 	ts.Source = "auto"
-	if s.shouldTurboPromote(taskID, ts) {
+	promote, err := s.shouldTurboPromote(taskID, ts)
+	if err != nil {
+		return err
+	}
+	if promote {
 		ts.ApprovedByOperator = true
 		ts.Expanded = false
 		if ts.Kind == "ip" {
@@ -233,6 +238,9 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 // The task_scope row and a company grant's egress snapshot commit together.
 func (s *AssetStore) AddOperatorScope(taskID int64, kind, value, reason string) (TaskScope, error) {
 	if s.tx != nil {
+		if err := lockTaskRowForScopeWrite(s.tx, taskID); err != nil {
+			return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, err
+		}
 		return s.addScopeInternal(taskID, kind, value, reason, "manual", true, false)
 	}
 	tx, err := s.db.Begin()
@@ -240,12 +248,27 @@ func (s *AssetStore) AddOperatorScope(taskID int64, kind, value, reason string) 
 		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, err
 	}
 	defer tx.Rollback() //nolint:errcheck
+	if err := lockTaskRowForScopeWrite(tx, taskID); err != nil {
+		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, err
+	}
 	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
 	ts, err := scoped.addScopeInternal(taskID, kind, value, reason, "manual", true, false)
 	if err != nil {
 		return ts, err
 	}
 	return ts, tx.Commit()
+}
+
+// lockTaskRowForScopeWrite takes the tasks row FOR KEY SHARE before an operator
+// scope write locks any task_scope row. The write needs that row lock anyway
+// (the foreign keys of task_scope and task_scope_egress take it), and taking it
+// first keeps the order every other path uses: tasks row, then the per-task
+// decision lock, then task_scope rows. Otherwise an approval holding a scope
+// row could wait for a retarget or Turbo switch holding the tasks row, which
+// waits for a deletion holding the decision lock, which waits for that row.
+func lockTaskRowForScopeWrite(tx *sql.Tx, taskID int64) error {
+	_, err := tx.Exec(`SELECT 1 FROM tasks WHERE id=$1 FOR KEY SHARE`, taskID)
+	return err
 }
 
 // AddAgentScope parses a (kind,value) pair and records it as task scope. On
@@ -388,7 +411,14 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 	}
 	operatorApproved := approvedByOperator
 	turboPromoted := false
-	if !approvedByOperator && allowTurbo && s.shouldTurboPromote(taskID, ts) {
+	promote := false
+	if !approvedByOperator && allowTurbo {
+		var err error
+		if promote, err = s.shouldTurboPromote(taskID, ts); err != nil {
+			return ts, err
+		}
+	}
+	if promote {
 		approvedByOperator = true
 		turboPromoted = true
 		ts.ApprovedByOperator = true
@@ -589,7 +619,7 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	// A Turbo decision that read this row as a grant commits first.
-	if err := lockTaskScopeDecisions(tx, taskID); err != nil {
+	if err := lockTaskScopeDecisions(context.Background(), tx, taskID); err != nil {
 		return false, err
 	}
 	var kind string

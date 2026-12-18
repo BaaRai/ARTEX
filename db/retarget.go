@@ -111,7 +111,7 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 		return nil, err
 	}
 	// Retargeting deletes task_scope rows: order it after Turbo decisions.
-	if err := lockTaskScopeDecisions(tx, taskID); err != nil {
+	if err := lockTaskScopeDecisions(ctx, tx, taskID); err != nil {
 		return nil, err
 	}
 

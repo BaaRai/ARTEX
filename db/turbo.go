@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -499,8 +500,8 @@ const taskScopeTurboLockClass = 0x54535450
 // time per task:
 // a deleted grant is either seen as gone or deleted after Turbo's decision
 // commits, and Turbo writers never wait on each other's row locks.
-func lockTaskScopeDecisions(ex egressExecer, taskID int64) error {
-	_, err := ex.Exec(`SELECT pg_advisory_xact_lock($1::int4, ($2::bigint % 2147483647)::int4)`, taskScopeTurboLockClass, taskID)
+func lockTaskScopeDecisions(ctx context.Context, tx *sql.Tx, taskID int64) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::int4, ($2::bigint % 2147483647)::int4)`, taskScopeTurboLockClass, taskID)
 	return err
 }
 
@@ -509,22 +510,26 @@ func lockTaskScopeDecisions(ex egressExecer, taskID int64) error {
 // block rule refuses it, and the operator's scope covers it. The decision runs
 // under a savepoint: a failed read (a lock timeout, say) is rolled back and
 // counts as no approval, so the caller can still write the pending entry or
-// the pin. After a positive decision the locks are kept until commit.
-func turboCovers(tx *sql.Tx, taskID int64, ts TaskScope, resolvedIPs []string) bool {
+// the pin. The tasks row lock taken for the flag is kept until commit even when
+// Turbo is off, so a switch-on waits for this write and its bulk promotion
+// sees the pending row; after a positive decision the decision lock is kept
+// too. The error is non-nil only when the transaction cannot be recovered: it
+// is then the read error, or the savepoint statement's own.
+func turboCovers(tx *sql.Tx, taskID int64, ts TaskScope, resolvedIPs []string) (bool, error) {
 	if _, err := tx.Exec(`SAVEPOINT turbo_scope_decision`); err != nil {
-		return false
+		return false, err
 	}
 	ok, err := turboCoversLocked(tx, taskID, ts, resolvedIPs)
 	if err != nil {
-		if _, err := tx.Exec(`ROLLBACK TO SAVEPOINT turbo_scope_decision`); err != nil {
-			return false
+		if _, rbErr := tx.Exec(`ROLLBACK TO SAVEPOINT turbo_scope_decision`); rbErr != nil {
+			return false, err
 		}
 		ok = false
 	}
 	if _, err := tx.Exec(`RELEASE SAVEPOINT turbo_scope_decision`); err != nil {
-		return false
+		return false, err
 	}
-	return ok
+	return ok, nil
 }
 
 func turboCoversLocked(tx *sql.Tx, taskID int64, ts TaskScope, resolvedIPs []string) (bool, error) {
@@ -541,7 +546,7 @@ func turboCoversLocked(tx *sql.Tx, taskID int64, ts TaskScope, resolvedIPs []str
 	if err != nil || !turbo {
 		return false, err
 	}
-	if err := lockTaskScopeDecisions(tx, taskID); err != nil {
+	if err := lockTaskScopeDecisions(context.Background(), tx, taskID); err != nil {
 		return false, err
 	}
 	blockRules, err := loadTaskBlockRules(tx, taskID)
@@ -562,20 +567,25 @@ func turboCoversLocked(tx *sql.Tx, taskID int64, ts TaskScope, resolvedIPs []str
 	return grantsCoverScope(grants, ts.Kind, companyID, ts.Domain, ts.Net, ts.Value), nil
 }
 
-func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) bool {
-	q := s.scopeQuerier()
-	if !taskTurboEnabled(q, taskID) {
-		return false
-	}
+// shouldTurboPromote reports whether Turbo approves ts. Inside a transaction
+// (AddAgentScope and AddAutoScope always open one) the whole decision,
+// including the flag read, runs in turboCovers; its error means the
+// transaction cannot continue. A store without a transaction keeps the
+// unlocked check.
+func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) (bool, error) {
 	if s.tx != nil {
 		return turboCovers(s.tx, taskID, ts, nil)
 	}
+	q := s.scopeQuerier()
+	if !taskTurboEnabled(q, taskID) {
+		return false, nil
+	}
 	blockRules, err := loadTaskBlockRules(q, taskID)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	return taskScopeAllowedForTurbo(blockRules, ts.Kind, ts.Domain, ts.Net, ts.Value, nil) &&
-		turboWithinOperatorScope(q, taskID, ts)
+		turboWithinOperatorScope(q, taskID, ts), nil
 }
 
 func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (bool, error) {
@@ -671,8 +681,9 @@ func promoteTargetForTurboTx(tx *sql.Tx, taskID int64, t *InterceptTarget) error
 	if ts.Kind == "" {
 		return nil
 	}
-	if !turboCovers(tx, taskID, ts, t.ResolvedIPs) {
-		return nil
+	covered, err := turboCovers(tx, taskID, ts, t.ResolvedIPs)
+	if err != nil || !covered {
+		return err
 	}
 	if ts.Kind == "ip" {
 		promoted, err := promoteSingleHostIP(tx, taskID, ts.Net, DecidedByTurbo)
@@ -696,7 +707,7 @@ func promoteTaskScopeForTurboTx(tx *sql.Tx, taskID int64) error {
 	if taskID <= 0 {
 		return nil
 	}
-	if err := lockTaskScopeDecisions(tx, taskID); err != nil {
+	if err := lockTaskScopeDecisions(context.Background(), tx, taskID); err != nil {
 		return err
 	}
 	blockRules, err := loadTaskBlockRules(tx, taskID)
