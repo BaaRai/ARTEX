@@ -933,6 +933,19 @@ func (c *Client) replyToServer(id int, legacy bool) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	if !legacy {
+		// The Streamable HTTP server associates the reply with its session: a
+		// ping answer without these headers may be rejected as unknown.
+		c.mu.Lock()
+		sid, version := c.sessionID, c.protocol
+		c.mu.Unlock()
+		if sid != "" {
+			req.Header.Set("Mcp-Session-Id", sid)
+		}
+		if version != "" {
+			req.Header.Set("MCP-Protocol-Version", version)
+		}
+	}
 	applyHeaders(req, c.headers)
 	if resp, err := c.http.Do(req); err == nil {
 		resp.Body.Close()
