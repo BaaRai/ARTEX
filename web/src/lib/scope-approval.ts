@@ -404,13 +404,14 @@ export function pendingScopeApprovals(
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     const key = `${target.kind}:${target.value}`;
-    if (existing := byKey.get(key)) {
+    const existing = byKey.get(key);
+    if (existing) {
       if (row.task_id === ownTaskID) existing.ids.push(row.id);
       continue;
     }
     if (approved.has(key) || scopeGrantCovers(grants, row)) continue;
     if ((target.kind === "root_domain" || target.kind === "subdomain") && domainCovered(target.value, approvedDomains)) continue;
-    entry := {
+    const entry: ScopeApproval = {
       key,
       kind: target.kind,
       value: target.value,

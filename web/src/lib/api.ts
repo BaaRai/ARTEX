@@ -75,6 +75,7 @@ import type {
   LLMTask,
   MCPServer,
   MCPTool,
+  MCPToolOverride,
   MissingSkill,
   ModelTokenStat,
   NotificationChannel,

@@ -341,15 +341,15 @@ export default function MCPPage() {
     }
   }
 
-  const toolEnabled = (serverId: number, toolName: string, agentId: number) => {
-    const row = (toolOverrides[serverId] ?? []).find((o) => o.tool_name === toolName && o.agent_id === agentId);
+  const toolEnabled = (serverId: number, toolName: string, agentId: string) => {
+    const row = (toolOverrides[serverId] ?? []).find((o) => o.tool_name === toolName && String(o.agent_id) === agentId);
     return row ? row.enabled : true; // no row = allowed (default all tools)
   };
-  async function toggleToolVisibility(serverId: number, toolName: string, agentId: number, agentName: string) {
+  async function toggleToolVisibility(serverId: number, toolName: string, agentId: string, agentName: string) {
     if (!serversFresh) return;
     const on = toolEnabled(serverId, toolName, agentId);
     try {
-      await api.toggleMCPToolVisibility(String(agentId), serverId, toolName, !on);
+      await api.toggleMCPToolVisibility(agentId, serverId, toolName, !on);
       toast.success(
         on
           ? t('Disabled "{tool}" for "{agent}"', { tool: toolName, agent: agentName })
@@ -710,7 +710,7 @@ export default function MCPPage() {
                         <code className="font-mono text-xs">{tool}</code>
                         <div className="flex flex-wrap gap-x-4 gap-y-1">
                           {agents.map((a) => (
-                            <label key={a.key} className="flex items-center gap-1 text-xs">
+                            <div key={a.key} className="flex items-center gap-1 text-xs">
                               <Checkbox
                                 aria-label={`${tool} ${a.name}`}
                                 checked={toolEnabled(s.id, tool, a.id)}
@@ -718,7 +718,7 @@ export default function MCPPage() {
                                 onCheckedChange={() => toggleToolVisibility(s.id, tool, a.id, a.name)}
                               />
                               {a.name}
-                            </label>
+                            </div>
                           ))}
                         </div>
                       </div>

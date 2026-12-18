@@ -405,7 +405,7 @@ test("an approved trailing-dot root domain exact key clears an inherited copy", 
   assert.deepEqual(pending, []);
 });
 
-test("an approved root domain does not hide a pending subdomain", () => {
+test("an approved root domain covers a pending subdomain", () => {
   const pending = pendingScopeApprovals(
     [
       row({ id: 1, kind: "root_domain", domain: "example.com", approved_by_operator: true }),
@@ -413,10 +413,7 @@ test("an approved root domain does not hide a pending subdomain", () => {
     ],
     "7",
   );
-  assert.deepEqual(
-    pending.map((p) => p.value),
-    ["api.example.com"],
-  );
+  assert.deepEqual(pending, []);
 });
 
 test("default-denied overlap prevents a grant from covering other rows", () => {

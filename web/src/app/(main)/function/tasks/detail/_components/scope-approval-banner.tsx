@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ChevronDownIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -23,45 +23,39 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [loadError, setLoadError] = useState("");
-  const [retry, setRetry] = useState(0);
   const loadedTaskID = useRef<string | null>(null);
   const requestSeq = useRef(0);
 
+  const load = useCallback(() => {
+    const seq = ++requestSeq.current;
+    return api
+      .taskScope(taskId)
+      .then((result) => {
+        if (seq !== requestSeq.current) return;
+        setRows(Array.isArray(result.scope) ? result.scope : []);
+        setEgress(Array.isArray(result.egress) ? result.egress : []);
+        setLoadError("");
+      })
+      // A transient read error must not hide a known pending list: keep the
+      // last rows and offer a retry instead of rendering nothing.
+      .catch((e: unknown) => {
+        if (seq === requestSeq.current) {
+          setLoadError(e instanceof Error ? e.message : t("Scope refresh failed"));
+        }
+      });
+  }, [taskId]);
+
   useEffect(() => {
-    let live = true;
     if (loadedTaskID.current !== taskId) {
       loadedTaskID.current = taskId;
       setRows(null);
       setEgress([]);
       setLoadError("");
     }
-    const load = () => {
-      const seq = ++requestSeq.current;
-      return (
-        api
-          .taskScope(taskId)
-          .then((result) => {
-            if (!live || seq !== requestSeq.current) return;
-            setRows(Array.isArray(result.scope) ? result.scope : []);
-            setEgress(Array.isArray(result.egress) ? result.egress : []);
-            setLoadError("");
-          })
-          // A transient read error must not hide a known pending list: keep the
-          // last rows and offer a retry instead of rendering nothing.
-          .catch((e: unknown) => {
-            if (live && seq === requestSeq.current) {
-              setLoadError(e instanceof Error ? e.message : t("Scope refresh failed"));
-            }
-          })
-      );
-    };
     void load();
     const stop = setVisibleInterval(load, 15_000);
-    return () => {
-      live = false;
-      stop();
-    };
-  }, [taskId, retry]);
+    return stop;
+  }, [taskId, load]);
 
   const pending = rows ? pendingScopeApprovals(rows, taskId, egress) : [];
   if (!rows && !loadError) return null;
@@ -123,7 +117,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
       {loadError && (
         <span className="inline-flex items-center gap-1">
           {t("Scope refresh failed: {error}", { error: loadError })}
-          <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>
+          <Button size="xs" variant="outline" onClick={() => void load()}>
             {t("Retry")}
           </Button>
         </span>
