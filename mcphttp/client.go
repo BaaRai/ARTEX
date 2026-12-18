@@ -420,31 +420,49 @@ func isUnsupportedVersion(err error) bool {
 		strings.Contains(msg, "unsupported_protocol_version")
 }
 
-// Tools lists the server's tools and adapts them to CoreTools.
+// Tools lists the server's tools and adapts them to CoreTools. It follows
+// tools/list pagination (nextCursor) with a page cap and a no-progress guard:
+// a remote server is untrusted and could otherwise loop the client forever.
 func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
-	raw, err := c.call(ctx, "tools/list", map[string]any{})
-	if err != nil {
-		return nil, err
-	}
-	var res struct {
-		Tools []remoteTool `json:"tools"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, err
-	}
-	out := make([]actool.CoreTool, 0, len(res.Tools))
-	seen := make(map[string]bool, len(res.Tools))
-	for _, rt := range res.Tools {
-		// An empty or "__"-containing name makes mcp__server__tool ambiguous,
-		// and a duplicate would silently shadow an earlier tool in the agent's
-		// tool set. The task path rejects the same shapes (server/mcp_sandbox.go).
-		if strings.TrimSpace(rt.Name) == "" || strings.Contains(rt.Name, "__") || seen[rt.Name] {
-			return nil, fmt.Errorf("mcp %s: invalid or duplicate tool name %q", c.server, rt.Name)
+	const maxPages = 100
+	var out []actool.CoreTool
+	seen := map[string]bool{}
+	cursor := ""
+	for page := 0; page < maxPages; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
 		}
-		seen[rt.Name] = true
-		out = append(out, c.wrap(rt))
+		raw, err := c.call(ctx, "tools/list", params)
+		if err != nil {
+			return nil, err
+		}
+		var res struct {
+			Tools      []remoteTool `json:"tools"`
+			NextCursor string       `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil, err
+		}
+		for _, rt := range res.Tools {
+			// An empty or "__"-containing name makes mcp__server__tool ambiguous,
+			// and a duplicate would silently shadow an earlier tool in the agent's
+			// tool set. The task path rejects the same shapes (server/mcp_sandbox.go).
+			if strings.TrimSpace(rt.Name) == "" || strings.Contains(rt.Name, "__") || seen[rt.Name] {
+				return nil, fmt.Errorf("mcp %s: invalid or duplicate tool name %q", c.server, rt.Name)
+			}
+			seen[rt.Name] = true
+			out = append(out, c.wrap(rt))
+		}
+		if res.NextCursor == "" {
+			return out, nil
+		}
+		if res.NextCursor == cursor {
+			return nil, fmt.Errorf("mcp %s: tools/list cursor did not advance", c.server)
+		}
+		cursor = res.NextCursor
 	}
-	return out, nil
+	return nil, fmt.Errorf("mcp %s: tools/list did not finish after %d pages", c.server, maxPages)
 }
 
 type remoteTool struct {
