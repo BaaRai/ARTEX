@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -163,6 +164,12 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 		t.Fatal(err)
 	}
 
+	for _, op := range []struct{ kind, val string }{{"root_domain", "example.com"}, {"cidr", "10.20.30.0/24"}} {
+		if _, err := g.m.pg.Assets().AddOperatorScope(taskID, op.kind, op.val, "operator"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	srv, hits := canaryServer(t, "127.0.0.1", nil)
 	_, portText, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	port, _ := strconv.Atoi(portText)
@@ -188,6 +195,8 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 		{"cidr", "0.0.0.0/0"},
 		{"subdomain", "portal.gov"},
 		{"subdomain", "blocked.example.com"},
+		{"subdomain", "api.other-company.example"},
+		{"ip", "192.0.2.10"},
 	} {
 		if ts, err := g.m.pg.Assets().AddAgentScope(taskID, bad.kind, bad.val, "must stay blocked", "agent"); err != nil || ts.ApprovedByOperator {
 			t.Fatalf("AddAgentScope(%s, %s) should stay unapproved: %+v, %v", bad.kind, bad.val, ts, err)
@@ -237,10 +246,17 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 		t.Fatalf("loopback canary server received %d request(s)", n)
 	}
 
-	// 4. Toggling turbo: true via PATCH /api/tasks/{id} promotes safe pending rows and keeps blocked/loopback rows unapproved.
+	// 4. Toggling turbo: true via PATCH /api/tasks/{id} promotes pending rows inside the operator's scope and keeps
+	// out-of-scope, blocked and loopback rows unapproved.
 	plain := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: false})
 	plainID, _ := strconv.ParseInt(plain.ID, 10, 64)
+	if _, err := g.m.pg.Assets().AddOperatorScope(plainID, "root_domain", "example.com", "operator"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := g.m.pg.Assets().AddAgentScope(plainID, "subdomain", "pending.example.com", "agent", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.m.pg.Assets().AddAgentScope(plainID, "subdomain", "elsewhere.example.org", "agent", "agent"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.m.pg.Assets().AddAgentScope(plainID, "subdomain", "agency.gov", "agent", "agent"); err != nil {
@@ -253,8 +269,10 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 		t.Fatalf("PATCH turbo=true: %d %v", code, body)
 	}
 	plainInfo := taskSandboxRunInfo(g.m.pg, t.TempDir(), plain.ID)
-	if len(plainInfo.ScopeDomains) != 1 || plainInfo.ScopeDomains[0] != "pending.example.com" || len(plainInfo.ScopeCIDRs) != 0 {
-		t.Fatalf("after PATCH turbo=true, sandbox scope = domains:%v cidrs:%v; want only pending.example.com", plainInfo.ScopeDomains, plainInfo.ScopeCIDRs)
+	gotDomains := append([]string(nil), plainInfo.ScopeDomains...)
+	sort.Strings(gotDomains)
+	if strings.Join(gotDomains, ",") != "example.com,pending.example.com" || len(plainInfo.ScopeCIDRs) != 0 {
+		t.Fatalf("after PATCH turbo=true, sandbox scope = domains:%v cidrs:%v; want example.com and pending.example.com", plainInfo.ScopeDomains, plainInfo.ScopeCIDRs)
 	}
 }
 

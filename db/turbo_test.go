@@ -391,7 +391,18 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. AddAgentScope on a Turbo task promotes normal targets to approved_by_operator=true, source='turbo'.
+	// The operator's own scope: Turbo may approve only what falls inside it.
+	for _, op := range []struct{ kind, val string }{
+		{"root_domain", "example.com"},
+		{"cidr", "203.0.113.0/24"},
+		{"cidr", "10.20.30.0/24"},
+	} {
+		if _, err := d.Assets().AddOperatorScope(turboTask.ID, op.kind, op.val, "operator"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. AddAgentScope on a Turbo task promotes targets inside the operator's scope to approved_by_operator=true, source='turbo'.
 	if ts, err := d.Assets().AddAgentScope(turboTask.ID, "subdomain", "app.example.com", "agent", "agent"); err != nil || !ts.ApprovedByOperator || ts.Source != DecidedByTurbo {
 		t.Fatalf("AddAgentScope domain on turbo task = %+v, %v; want approved source=turbo", ts, err)
 	}
@@ -413,6 +424,35 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 	}
 	if autoSrc != "auto" || !autoApproved {
 		t.Fatalf("AddAutoScope on turbo task = (source=%q, approved=%v), want (auto, true)", autoSrc, autoApproved)
+	}
+
+	// 2b. Turbo never widens the scope: a host or range outside what the
+	// operator approved stays a proposal for the operator, on every path.
+	for _, tc := range []struct{ kind, val string }{
+		{"subdomain", "api.other-company.example"},
+		{"root_domain", "example.org"},
+		{"subdomain", "example.com.evil.example"},
+		{"ip", "192.0.2.10"},
+		{"cidr", "203.0.112.0/23"},
+		{"cidr", "10.0.0.0/8"},
+	} {
+		ts, err := d.Assets().AddAgentScope(turboTask.ID, tc.kind, tc.val, "injected", "agent")
+		if err != nil {
+			t.Fatalf("AddAgentScope(%s, %s): %v", tc.kind, tc.val, err)
+		}
+		if ts.ApprovedByOperator {
+			t.Fatalf("AddAgentScope(%s, %s) outside the operator's scope was auto-promoted: %+v", tc.kind, tc.val, ts)
+		}
+	}
+	if err := d.Assets().AddAutoScope(turboTask.ID, "subdomain", "placeholder.example.net", "", ""); err != nil {
+		t.Fatalf("AddAutoScope: %v", err)
+	}
+	var outAutoApproved bool
+	if err := d.QueryRow(`SELECT approved_by_operator FROM task_scope WHERE task_id=$1 AND domain='placeholder.example.net'`, turboTask.ID).Scan(&outAutoApproved); err != nil {
+		t.Fatalf("read auto scope row: %v", err)
+	}
+	if outAutoApproved {
+		t.Fatal("AddAutoScope outside the operator's scope was auto-promoted")
 	}
 
 	// 3. Hard-denied prefixes (loopback, IMDS, 0.0.0.0/0, managementnet) and block rules (.gov, task block) MUST NOT be promoted.
@@ -456,6 +496,9 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 	if _, ok, err := d.ResolveTargetRequestTurbo(openTgt("127.0.0.1", []string{"127.0.0.1"}), nil); err != nil || !ok {
 		t.Fatalf("ResolveTargetRequestTurbo loopback: ok=%v err=%v", ok, err)
 	}
+	if _, ok, err := d.ResolveTargetRequestTurbo(openTgt("api.other-company.example", []string{"192.0.2.30"}), nil); err != nil || !ok {
+		t.Fatalf("ResolveTargetRequestTurbo out of scope: ok=%v err=%v", ok, err)
+	}
 
 	grants, err := d.TaskEgressGrants(turboTask.ID)
 	if err != nil {
@@ -486,6 +529,13 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 		"domain:portal.gov",
 		"domain:blocked.example.com",
 		"cidr:198.51.100.42/32",
+		"domain:api.other-company.example",
+		"domain:example.org",
+		"domain:example.com.evil.example",
+		"domain:placeholder.example.net",
+		"cidr:192.0.2.10/32",
+		"cidr:203.0.112.0/23",
+		"cidr:10.0.0.0/8",
 	} {
 		if grantSet[forbid] {
 			t.Fatalf("forbidden grant %q leaked into Turbo egress grants: %+v", forbid, grants)
@@ -503,8 +553,11 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 	if _, err := d.Assets().AddOperatorScope(plainTask.ID, "subdomain", "manual.example.com", "operator"); err != nil {
 		t.Fatal(err)
 	}
-	if ts, err := d.Assets().AddAgentScope(plainTask.ID, "subdomain", "pending.example.com", "agent", "agent"); err != nil || ts.ApprovedByOperator {
+	if ts, err := d.Assets().AddAgentScope(plainTask.ID, "subdomain", "pending.manual.example.com", "agent", "agent"); err != nil || ts.ApprovedByOperator {
 		t.Fatalf("non-turbo AddAgentScope = %+v, %v; want unapproved", ts, err)
+	}
+	if _, err := d.Assets().AddAgentScope(plainTask.ID, "subdomain", "outside.example.org", "agent", "agent"); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := d.Assets().AddAgentScope(plainTask.ID, "subdomain", "nope.example.com", "agent", "agent"); err != nil {
 		t.Fatal(err)
@@ -530,8 +583,11 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 	if r := byKey["manual.example.com"]; !r.ApprovedByOperator || r.Source != "manual" {
 		t.Fatalf("manual row altered: %+v", r)
 	}
-	if r := byKey["pending.example.com"]; !r.ApprovedByOperator || r.Source != DecidedByTurbo || r.Expanded {
-		t.Fatalf("pending safe row not promoted on turbo toggle: %+v", r)
+	if r := byKey["pending.manual.example.com"]; !r.ApprovedByOperator || r.Source != DecidedByTurbo || r.Expanded {
+		t.Fatalf("pending row inside the operator's scope not promoted on turbo toggle: %+v", r)
+	}
+	if r := byKey["outside.example.org"]; r.ApprovedByOperator {
+		t.Fatalf("pending row outside the operator's scope promoted on turbo toggle: %+v", r)
 	}
 	if r := byKey["nope.example.com"]; r.ApprovedByOperator {
 		t.Fatalf("blocked domain promoted on turbo toggle: %+v", r)
@@ -577,15 +633,19 @@ func TestTurboAutoScopePreservesSourceAndExcludesOutOfRootCoverage(t *testing.T)
 		t.Fatal(err)
 	}
 
-	// Both auto rows keep source='auto' while approved_by_operator=true for egress.
-	for _, dom := range []string{"api.example.test", "outside.example.org"} {
+	// Both auto rows keep source='auto'; Turbo approves egress only for the one
+	// inside the declared root, the other stays a proposal for the operator.
+	for _, tc := range []struct {
+		dom      string
+		approved bool
+	}{{"api.example.test", true}, {"outside.example.org", false}} {
 		var src string
 		var approved bool
-		if err := d.QueryRow(`SELECT source, approved_by_operator FROM task_scope WHERE task_id=$1 AND domain=$2`, task.ID, dom).Scan(&src, &approved); err != nil {
-			t.Fatalf("read %s: %v", dom, err)
+		if err := d.QueryRow(`SELECT source, approved_by_operator FROM task_scope WHERE task_id=$1 AND domain=$2`, task.ID, tc.dom).Scan(&src, &approved); err != nil {
+			t.Fatalf("read %s: %v", tc.dom, err)
 		}
-		if src != "auto" || !approved {
-			t.Fatalf("%s: got (source=%q, approved=%v), want (auto, true)", dom, src, approved)
+		if src != "auto" || approved != tc.approved {
+			t.Fatalf("%s: got (source=%q, approved=%v), want (auto, %v)", tc.dom, src, approved, tc.approved)
 		}
 	}
 
@@ -608,6 +668,9 @@ func TestTurboAutoScopePreservesSourceAndExcludesOutOfRootCoverage(t *testing.T)
 	// Toggling a non-Turbo task with an existing auto row to Turbo must preserve source='auto'.
 	plain, err := d.CreateTaskWithOptions("toggle auto", "goal", TaskCreateOptions{TargetGate: &on, Turbo: false})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := as.AddOperatorScope(plain.ID, "root_domain", "example.org", "declared root"); err != nil {
 		t.Fatal(err)
 	}
 	if err := as.AddAutoScope(plain.ID, "subdomain", "pre-auto.example.org", "", ""); err != nil {
@@ -724,20 +787,21 @@ func TestTurboAgentRepeatDoesNotRefreshManualCompanySnapshot(t *testing.T) {
 		t.Fatalf("manual company snapshot was refreshed on agent repeat: got %+v, want only initial.example.test", grants)
 	}
 
-	// Newly adding an eligible company in Turbo mode still promotes and snapshots it.
+	// A company the operator did not grant stays a proposal even in Turbo mode:
+	// approving it would open all of its assets.
 	freshTS, err := as.AddAgentScope(task.ID, "company", strconv.FormatInt(newCoID, 10), "agent new", "agent")
 	if err != nil {
 		t.Fatalf("AddAgentScope fresh company: %v", err)
 	}
-	if freshTS.Source != DecidedByTurbo || !freshTS.ApprovedByOperator {
-		t.Fatalf("fresh company returned %+v, want source=turbo approved=true", freshTS)
+	if freshTS.ApprovedByOperator {
+		t.Fatalf("fresh company returned %+v, want it left for the operator", freshTS)
 	}
 	freshGrants, err := d.CompanyEgressForTask(task.ID, newCoID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(freshGrants) != 1 || freshGrants[0].Value != "fresh.example.test" {
-		t.Fatalf("fresh company snapshot = %+v, want fresh.example.test", freshGrants)
+	if len(freshGrants) != 0 {
+		t.Fatalf("fresh company snapshot = %+v, want none", freshGrants)
 	}
 }
 
@@ -761,13 +825,20 @@ func TestSpawnDoesNotInheritTurboPromotedCompanyGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var parentSrc string
+	// Turbo no longer approves a company the operator did not grant; a row it
+	// promoted before that change is still in older databases, so write one.
 	var parentApproved bool
-	if err := d.QueryRow(`SELECT source, approved_by_operator FROM task_scope WHERE task_id=$1 AND kind='company' AND company_id=$2`, turboParent.ID, coID).Scan(&parentSrc, &parentApproved); err != nil {
+	if err := d.QueryRow(`SELECT approved_by_operator FROM task_scope WHERE task_id=$1 AND kind='company' AND company_id=$2`, turboParent.ID, coID).Scan(&parentApproved); err != nil {
 		t.Fatal(err)
 	}
-	if parentSrc != DecidedByTurbo || !parentApproved {
-		t.Fatalf("turbo parent company scope = (source=%q, approved=%v), want (turbo, true)", parentSrc, parentApproved)
+	if parentApproved {
+		t.Fatal("Turbo approved a company the operator did not grant")
+	}
+	if _, err := d.Exec(`UPDATE task_scope SET source='turbo', approved_by_operator=TRUE WHERE task_id=$1 AND kind='company' AND company_id=$2`, turboParent.ID, coID); err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshotCompanyEgress(d, turboParent.ID, []int64{coID}); err != nil {
+		t.Fatal(err)
 	}
 
 	// Non-Turbo child spawned from turboParent MUST NOT inherit the Turbo-promoted grant.

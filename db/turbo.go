@@ -294,6 +294,150 @@ func taskScopeAllowedForTurbo(blockRules []AssetInterceptRule, kind, domain, net
 	}
 }
 
+// operatorScopeGrants returns the egress entries the operator approved for a
+// task: its approved 'manual' task_scope rows, the companies they grant (kind
+// "company", value the company id) and the entries frozen into
+// task_scope_egress by those company grants. Rows Turbo approved
+// (source 'turbo', or 'auto' rows it promoted) are left out, so one Turbo
+// decision can never become the ground for the next.
+func operatorScopeGrants(q scopeQuerier, taskID int64) ([]ScopeEgress, error) {
+	if q == nil || taskID <= 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(`
+SELECT CASE WHEN kind IN ('ip','cidr') THEN 'cidr' WHEN kind='company' THEN 'company' ELSE 'domain' END,
+       CASE WHEN kind IN ('ip','cidr') THEN COALESCE(net::text,'')
+            WHEN kind='company' THEN COALESCE(company_id,0)::text
+            ELSE COALESCE(NULLIF(domain,''), value, '') END
+FROM task_scope
+WHERE task_id=$1 AND approved_by_operator AND source='manual' AND NOT COALESCE(expanded,false)
+  AND kind IN ('root_domain','subdomain','ip','cidr','company')
+UNION ALL
+SELECT e.kind, e.value
+FROM task_scope_egress e
+JOIN task_scope c ON c.task_id=e.task_id AND c.kind='company' AND c.company_id=e.company_id
+WHERE e.task_id=$1 AND c.approved_by_operator AND c.source='manual' AND NOT COALESCE(c.expanded,false)`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ScopeEgress
+	for rows.Next() {
+		var g ScopeEgress
+		if err := rows.Scan(&g.Kind, &g.Value); err != nil {
+			return nil, err
+		}
+		if g.Kind == "domain" {
+			g.Value = normalizeGrantDomain(g.Value)
+		}
+		if g.Value != "" {
+			out = append(out, g)
+		}
+	}
+	return out, rows.Err()
+}
+
+func normalizeGrantDomain(d string) string {
+	d = strings.ToLower(strings.TrimSpace(d))
+	d = strings.TrimSuffix(d, ".")
+	d = strings.TrimPrefix(d, "*.")
+	return strings.TrimPrefix(d, ".")
+}
+
+// unmapPrefix turns an IPv4-mapped IPv6 prefix into its IPv4 form and masks it.
+func unmapPrefix(p netip.Prefix) netip.Prefix {
+	if p.Addr().Is4In6() && p.Bits() >= 96 {
+		return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).Masked()
+	}
+	return p.Masked()
+}
+
+// grantsCoverScope reports whether a task_scope entry falls inside the given
+// grants, with the sandbox proxy's matching rules: a domain is covered by a
+// granted domain or any parent of it, and an address or range only when the
+// whole of it sits inside one granted CIDR. Entries that open no egress
+// (icp, keyword, app) are always covered; a company only when the operator
+// granted that same company, since approving one opens all of its assets.
+func grantsCoverScope(grants []ScopeEgress, kind string, companyID int64, domain, netStr, value string) bool {
+	switch kind {
+	case "company":
+		want := strconv.FormatInt(companyID, 10)
+		for _, g := range grants {
+			if companyID > 0 && g.Kind == "company" && g.Value == want {
+				return true
+			}
+		}
+		return false
+	case "root_domain", "subdomain", "domain":
+		d := domain
+		if strings.TrimSpace(d) == "" {
+			d = value
+		}
+		d = normalizeGrantDomain(d)
+		if d == "" {
+			return false
+		}
+		for _, g := range grants {
+			if g.Kind == "domain" && (d == g.Value || strings.HasSuffix(d, "."+g.Value)) {
+				return true
+			}
+		}
+		return false
+	case "ip", "cidr":
+		raw := strings.TrimSpace(netStr)
+		if raw == "" {
+			raw = strings.TrimSpace(value)
+		}
+		if raw != "" && !strings.Contains(raw, "/") {
+			raw = ipToHostCIDR(raw)
+		}
+		pfx, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return false
+		}
+		pfx = unmapPrefix(pfx)
+		for _, g := range grants {
+			if g.Kind != "cidr" {
+				continue
+			}
+			gp, err := netip.ParsePrefix(g.Value)
+			if err != nil {
+				a, aerr := netip.ParseAddr(g.Value)
+				if aerr != nil {
+					continue
+				}
+				gp = netip.PrefixFrom(a, a.BitLen())
+			}
+			gp = unmapPrefix(gp)
+			if gp.Bits() <= pfx.Bits() && gp.Contains(pfx.Addr()) {
+				return true
+			}
+		}
+		return false
+	case "icp", "keyword", "app":
+		return true
+	default:
+		return false
+	}
+}
+
+// turboWithinOperatorScope reports whether a task_scope entry Turbo is about
+// to approve already falls inside the scope the operator approved. Turbo
+// saves the operator a click for such entries; anything else stays a proposal
+// the operator decides on, because the agent reads attacker-controlled content
+// and must not be able to widen the engagement's scope on its own.
+func turboWithinOperatorScope(q scopeQuerier, taskID int64, ts TaskScope) bool {
+	grants, err := operatorScopeGrants(q, taskID)
+	if err != nil {
+		return false
+	}
+	var companyID int64
+	if ts.CompanyID != nil {
+		companyID = *ts.CompanyID
+	}
+	return grantsCoverScope(grants, ts.Kind, companyID, ts.Domain, ts.Net, ts.Value)
+}
+
 func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) bool {
 	q := s.scopeQuerier()
 	if !taskTurboEnabled(q, taskID) {
@@ -303,7 +447,8 @@ func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) bool {
 	if err != nil {
 		return false
 	}
-	return taskScopeAllowedForTurbo(blockRules, ts.Kind, ts.Domain, ts.Net, ts.Value, nil)
+	return taskScopeAllowedForTurbo(blockRules, ts.Kind, ts.Domain, ts.Net, ts.Value, nil) &&
+		turboWithinOperatorScope(q, taskID, ts)
 }
 
 func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (bool, error) {
@@ -351,8 +496,8 @@ func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (boo
 }
 
 // promoteTargetForTurboTx records an approved Turbo target in task_scope so
-// sandbox egress allows it on the next refresh, while refusing hard-deny ranges
-// and asset block rules.
+// sandbox egress allows it on the next refresh, while refusing hard-deny ranges,
+// asset block rules and any target outside the scope the operator approved.
 func promoteTargetForTurboTx(tx *sql.Tx, taskID int64, t *InterceptTarget) error {
 	if taskID <= 0 || t == nil {
 		return nil
@@ -403,6 +548,9 @@ func promoteTargetForTurboTx(tx *sql.Tx, taskID int64, t *InterceptTarget) error
 	if !taskScopeAllowedForTurbo(blockRules, ts.Kind, ts.Domain, ts.Net, ts.Value, t.ResolvedIPs) {
 		return nil
 	}
+	if !turboWithinOperatorScope(tx, taskID, ts) {
+		return nil
+	}
 	if ts.Kind == "ip" {
 		promoted, err := promoteSingleHostIP(tx, taskID, ts.Net, DecidedByTurbo)
 		if err != nil {
@@ -419,7 +567,8 @@ func promoteTargetForTurboTx(tx *sql.Tx, taskID int64, t *InterceptTarget) error
 // promoteTaskScopeForTurboTx promotes existing unapproved or expanded
 // task_scope rows on a Turbo task to approved_by_operator=true (preserving
 // 'manual' and 'auto' provenance and setting 'turbo' on agent rows), skipping
-// any row covered by hard-deny ranges or active asset block rules.
+// any row covered by hard-deny ranges or active asset block rules and any row
+// outside the scope the operator approved.
 func promoteTaskScopeForTurboTx(tx *sql.Tx, taskID int64) error {
 	if taskID <= 0 {
 		return nil
@@ -460,10 +609,17 @@ ORDER BY id FOR UPDATE`, taskID)
 	if err := rows.Close(); err != nil {
 		return err
 	}
+	grants, err := operatorScopeGrants(tx, taskID)
+	if err != nil {
+		return err
+	}
 	var promotedCompanies []int64
 	seenCompany := map[int64]bool{}
 	for _, r := range list {
 		if !taskScopeAllowedForTurbo(blockRules, r.kind, r.domain, r.netStr, r.value, nil) {
+			continue
+		}
+		if !grantsCoverScope(grants, r.kind, r.companyID, r.domain, r.netStr, r.value) {
 			continue
 		}
 		if (r.kind == "ip" || r.kind == "cidr") && hostPrefixKind(r.kind, r.netStr) == "ip" {
