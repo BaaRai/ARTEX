@@ -2107,6 +2107,14 @@ func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) (
 // never starts (for example Docker rejects its exec create), so no wrapper
 // of the command's own ever gets to warn.
 //
+// A setup process proven stopped with the wrapper's own policy refusal
+// (exit 126 and its refusal marker at the start of stderr) never ran the
+// mkdir, so nothing was mutated. That returns ErrWorkerPolicy: the caller
+// surfaces it as the exit 126 exec result the command itself would have
+// produced, instead of a backend error the runner maps to HTTP 500 and
+// the panel treats as an outage that pauses the whole task. Every other
+// setup failure stays a backend error.
+//
 // Once the setup start has been sent, a lost acknowledgement, a broken
 // stream, or an inspect that cannot prove the process stopped (Running
 // still true, or either field missing: Docker reports ExitCode 0 for a
@@ -2209,7 +2217,13 @@ func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID string, 
 		return ambiguous(setupStderr, fmt.Errorf("cannot prove workdir exec for %s completed (running=%v, exit code present=%v)", workdir, ins.Running != nil && *ins.Running, ins.ExitCode != nil))
 	}
 	if *ins.ExitCode != 0 {
-		// Proven stopped: the worker is left alone.
+		// Proven stopped: the worker is left alone. A confirmed policy
+		// refusal is distinguished from a backend failure, as above: the
+		// marker must open the stderr, so a mkdir failure that merely
+		// echoes the marker text in a crafted path is not reclassified.
+		if detail := strings.TrimSpace(setupStderr); *ins.ExitCode == 126 && strings.HasPrefix(detail, "artex-exec-wrap: "+landlock.RefusedNotice+":") {
+			return setupStderr, fmt.Errorf("%w: %s", ErrWorkerPolicy, detail)
+		}
 		if detail := strings.TrimSpace(setupStderr); detail != "" {
 			return setupStderr, fmt.Errorf("mkdir -p -- %s exited %d: %s", workdir, *ins.ExitCode, detail)
 		}
@@ -2246,6 +2260,17 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	start := time.Now()
 	setupStderr, err := b.ensureExecWorkdir(ctx, workerID, req, landlockMode, cleanup)
 	if err != nil {
+		if errors.Is(err, ErrWorkerPolicy) {
+			// The wrapper refused the setup mkdir before any mutation, so
+			// the command never ran. Report the same exit 126 result the
+			// command's own wrapper would have returned, not a backend
+			// outage that pauses the task.
+			return ApplyLandlockHint(ExecResponse{
+				ExitCode:   126,
+				Stderr:     setupStderr,
+				DurationMS: time.Since(start).Milliseconds(),
+			}, landlockMode), nil
+		}
 		return ExecResponse{}, err
 	}
 	// The setup write already happened. If the command then never starts,

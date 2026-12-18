@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -230,8 +231,12 @@ func TestExecWorkdirMkdirRunsUnderLandlockPolicy(t *testing.T) {
 // With ARTEX_LANDLOCK=required and no enforceable policy, artex-exec-wrap
 // refuses before running its argv. Because the mkdir itself goes through
 // the wrapper, that refusal happens before any directory is created: the
-// setup write is never committed and the real command never runs. The
-// wrapper's refusal must reach the caller, not a bare exit code.
+// setup write is never committed and the real command never runs. It must
+// surface exactly as the same refusal would from the command itself, an
+// exit 126 exec result, not as a backend error: the runner maps a backend
+// error to HTTP 500, the client labels that runner unavailability, and the
+// panel pauses the whole task, including independent work that never
+// needed the nested workdir.
 func TestExecWorkdirMkdirRequiredRefusalFailsBeforeCommand(t *testing.T) {
 	refusal := "artex-exec-wrap: refusing to run the command: cannot enforce the filesystem policy (landlock: not supported by this kernel)\n"
 	var stream bytes.Buffer
@@ -243,22 +248,98 @@ func TestExecWorkdirMkdirRequiredRefusalFailsBeforeCommand(t *testing.T) {
 	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
 	tc.scopeHash = scopeFingerprint(nil, nil, nil)
 
-	_, err := b.Exec(context.Background(), "t1", ExecRequest{
+	res, err := b.Exec(context.Background(), "t1", ExecRequest{
 		Argv:      []string{"true"},
 		Workdir:   "/workspace/i8",
 		TimeoutMS: 1000,
 	})
-	if err == nil {
-		t.Fatal("Exec reported success although the required policy refused the mkdir")
+	if err != nil {
+		t.Fatalf("a confirmed policy refusal must be a command result, not a backend error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "refusing to run the command") {
-		t.Fatalf("error does not carry the wrapper refusal: %v", err)
+	if res.ExitCode != 126 || res.Stderr != refusal {
+		t.Fatalf("result = %+v, want exit 126 with the wrapper refusal as stderr", res)
 	}
 	if len(f.execCreates) != 1 {
 		t.Fatalf("real command ran after the policy refused the mkdir: %d exec creates", len(f.execCreates))
 	}
 	if got := strings.Join(execCmd(f.execCreates[0]), " "); !strings.Contains(got, "--landlock=required") {
 		t.Fatalf("mkdir exec Cmd = %q, want it wrapped with --landlock=required", got)
+	}
+	// The setup process was proven stopped before any mutation, so the
+	// worker is left alone for independent work.
+	if tc.workerID != "worker-1" || f.seen("DELETE /containers/worker-1") {
+		t.Fatal("refused mkdir removed or lost the worker")
+	}
+}
+
+// The same contract at the HTTP boundary the panel uses: 200 with exit 126,
+// not a 500 that IsUnavailable would turn into a paused task.
+func TestRunnerClientReportsWorkdirPolicyRefusalAsCommandFailure(t *testing.T) {
+	refusal := "artex-exec-wrap: refusing to run the command: cannot enforce the filesystem policy (landlock: not supported by this kernel)\n"
+	f := &fakeDocker{execExitCode: 126, execStream: dockerStderrFrame(refusal)}
+	b := newFakeDockerBackendWithConfig(t, DockerConfig{Landlock: LandlockRequired}, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+	rs, err := NewRunnerServer("tok", "test", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(rs.Handler())
+	defer hs.Close()
+
+	res, err := NewClient(hs.URL, "tok").Exec(context.Background(), "t1", ExecRequest{
+		Argv:      []string{"true"},
+		Workdir:   "/workspace/i8",
+		TimeoutMS: 1000,
+	})
+	if err != nil {
+		t.Fatalf("client.Exec: %v (IsUnavailable=%v)", err, IsUnavailable(err))
+	}
+	if res.ExitCode != 126 || !strings.Contains(res.Stderr, "cannot enforce the filesystem policy") {
+		t.Fatalf("result = %+v, want exit 126 with the cause", res)
+	}
+	if len(f.execCreates) != 1 {
+		t.Fatalf("real command ran after the policy refused the mkdir: %d exec creates", len(f.execCreates))
+	}
+}
+
+// Only a confirmed wrapper policy refusal becomes a command result. Any
+// other proven-stopped setup failure stays a backend error, so a broken
+// mkdir is never dressed up as the command's own exit code: an exit 126
+// without the wrapper's refusal marker, a mkdir failure whose stderr
+// merely contains the marker text (for example echoed back in a crafted
+// path), and an ordinary mkdir denial all fail closed as errors.
+func TestExecWorkdirSetupFailureWithoutPolicyRefusalStaysError(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		code   int
+		stderr string
+	}{
+		{"exit 126 without refusal marker", 126, "bash: /usr/local/bin/helper: cannot execute\n"},
+		{"mkdir failure echoing refusal text", 1, "mkdir: cannot create directory '/workspace/artex-exec-wrap: refusing to run the command': Permission denied\n"},
+		{"ordinary mkdir denial", 1, "mkdir: cannot create directory '/workspace/i8': Permission denied\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeDocker{execExitCode: tc.code, execStream: dockerStderrFrame(tc.stderr)}
+			b := newFakeDockerBackendWithConfig(t, DockerConfig{Landlock: LandlockRequired}, f)
+			seeded := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+			seeded.scopeHash = scopeFingerprint(nil, nil, nil)
+
+			res, err := b.Exec(context.Background(), "t1", ExecRequest{
+				Argv:      []string{"true"},
+				Workdir:   "/workspace/i8",
+				TimeoutMS: 1000,
+			})
+			if err == nil {
+				t.Fatalf("setup failure became a command result: %+v", res)
+			}
+			if len(f.execCreates) != 1 {
+				t.Fatalf("real command ran after a failed mkdir: %d exec creates", len(f.execCreates))
+			}
+			if seeded.workerID != "worker-1" || f.seen("DELETE /containers/worker-1") {
+				t.Fatal("proven-stopped setup removed or lost the worker")
+			}
+		})
 	}
 }
 
