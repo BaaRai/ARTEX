@@ -171,7 +171,19 @@ type targetList struct {
 	urls    []string // the URLs that name a target, as written
 }
 
+// namespaceHosts are URIs that identify a schema/namespace rather than name a
+// network target; a command carrying them (XML namespaces, Android schemas) must
+// not be gated on them.
+var namespaceHosts = map[string]bool{
+	"www.w3.org": true, "xml.apache.org": true, "purl.org": true,
+	"schemas.android.com": true, "schemas.microsoft.com": true,
+	"www.opengroup.org": true, "oasis-open.org": true, "whatwg.org": true,
+}
+
 func (l *targetList) add(t Target) {
+	if namespaceHosts[t.Host] {
+		return
+	}
 	if l.seen[t] {
 		return
 	}
