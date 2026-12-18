@@ -59,13 +59,13 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 					return actool.Errorf(err.Error()), nil
 				}
 			}
+			if err := t.as.RecordCoverage(t.taskID, e); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			if needDiscoveryFact {
 				if _, ferr := recordDiscoveryCoverageFact(t.ts, t.ownerNode, e.Surface, *raw.DiscoveryArtifact); ferr != nil {
 					return actool.Errorf(ferr.Error()), nil
 				}
-			}
-			if err := t.as.RecordCoverage(t.taskID, e); err != nil {
-				return actool.Errorf(err.Error()), nil
 			}
 			gaps := db.BuildCoverageLedger([]db.CoverageEntry{e}, nil, db.CoverageCompleteness{}).Gaps
 			if len(gaps) > 0 {

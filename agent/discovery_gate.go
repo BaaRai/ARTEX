@@ -245,9 +245,15 @@ func recordDiscoveryCoverageFact(ts *db.ExplorationStore, intentID int64, surfac
 		"artifact":   art,
 		"summary":    fmt.Sprintf("Discovery quality coverage complete for %s (%s)", surface, art.CompactSummary()),
 		"source":     factSourceToolOutput,
-		"provenance": factProvenanceRecorded,
 		"confidence": "observed",
 		"evidence":   art.CompactSummary(),
+	}
+	// The artifact is model-supplied, so the fact is recorded provenance only when
+	// the owning intent has an authoritative tool_result activity to tie it to.
+	// Without one it stays without provenance and prove_goal refuses it.
+	if actID, err := ts.LatestAuthoritativeToolActivity(intentID); err == nil && actID > 0 {
+		payload["provenance"] = factProvenanceRecorded
+		payload["provenance_activity_id"] = actID
 	}
 	id, err := ts.AddNode(db.KindFact, payload, 0, "confirmed", "system", nil)
 	if err != nil {

@@ -1729,11 +1729,6 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			if evidenceNode.Kind == db.KindFact && !isCap {
 				var fp map[string]any
 				_ = json.Unmarshal(evidenceNode.Payload, &fp)
-				subtypeRaw, _ := fp["subtype"].(string)
-				confRaw, _ := fp["confidence"].(string)
-				if evidenceNode.Origin == "system" && subtypeRaw == db.FactSubtypeDiscoveryCoverage && strings.ToLower(strings.TrimSpace(confRaw)) == "observed" && fp["artifact"] != nil {
-					goto evidenceVerified
-				}
 				provRaw, _ := fp["provenance"].(string)
 				prov := strings.ToLower(strings.TrimSpace(provRaw))
 				switch prov {
@@ -1786,7 +1781,12 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 				// Every evidence line of a tool_output fact must be in the tool
 				// result it is tied to, checked again here so a fact stored
 				// before that rule, or by any other path, cannot carry free text.
-				if !wantOperator {
+				// A system discovery_coverage fact carries a server-built summary, not
+				// quoted tool output, so the verbatim quote check does not apply to it;
+				// its provenance_activity_id was still verified above.
+				subtypeRaw, _ := fp["subtype"].(string)
+				systemDiscoveryCoverage := evidenceNode.Origin == "system" && subtypeRaw == db.FactSubtypeDiscoveryCoverage && fp["artifact"] != nil
+				if !wantOperator && !systemDiscoveryCoverage {
 					evidenceRaw, _ := fp["evidence"].(string)
 					quoted, fits := factQuotedLines(evidenceRaw)
 					holds, err := t.ts.ToolResultContainsQuotedLines(actID, quoted)
@@ -1811,7 +1811,6 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 					}
 				}
 			}
-			evidenceVerified:
 			if evidenceNode.Kind == db.KindFinding {
 				triage := findingPayloadStatus(evidenceNode)
 				if findingTriageBlocksGoal(triage) {

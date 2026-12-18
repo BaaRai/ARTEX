@@ -129,3 +129,14 @@ func TestDecodeCoverageInputIgnoresServerOwnedFields(t *testing.T) {
 		t.Fatalf("unexpected decoded entry: %+v", got.CoverageEntry)
 	}
 }
+
+func TestDecodeCoverageInputIgnoresServerOwnedFieldsAnyCase(t *testing.T) {
+	in := `{"surface":"/api","risk_area":"route_discovery","outcome":"needs_follow_up","Intent_ID":"710","Worker":"w-1"}`
+	got, err := decodeCoverageInput(json.RawMessage(in))
+	if err != nil {
+		t.Fatalf("decodeCoverageInput refused mixed-case server-owned fields: %v", err)
+	}
+	if got.Surface != "/api" || got.IntentID != 0 || got.Worker != "" {
+		t.Fatalf("unexpected decoded entry: %+v", got.CoverageEntry)
+	}
+}
