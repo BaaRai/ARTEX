@@ -43,7 +43,7 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	b.mu.Unlock()
 	// The request's block rules are part of the proxy policy, as for Exec: a
 	// call without them would replace the task's proxy by one with no rule.
-	if _, err := b.ensureTaskState(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch); err != nil {
+	if _, err := b.ensureTaskStateProxy(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch, req.GlobalProxy); err != nil {
 		return out, err
 	}
 	// The rules are the proxy's; the bridge in the MCP container has no use
@@ -116,7 +116,7 @@ func mcpContainerEnv(proxy string) []string {
 	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
 		env = append(env, key+"=http://"+proxy+":3128")
 	}
-	return append(env, "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1")
+	return append(env, "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1", "NODE_USE_ENV_PROXY=1")
 }
 func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name string, m *mcpContainer, p MCPProfile, epoch uint64) (string, error) {
 	tc.cleanupMu.Lock()

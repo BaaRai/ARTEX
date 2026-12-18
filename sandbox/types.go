@@ -65,6 +65,9 @@ const (
 	// EnvCaptureToken carries the recording proxy's capture token to a
 	// chained egress proxy (ExecCapture.Token).
 	EnvCaptureToken = "ARTEX_CAPTURE_TOKEN"
+	// EnvGlobalProxy carries the configured Global Proxy to the per-task egress
+	// proxy, which tunnels every target connection through it.
+	EnvGlobalProxy = "ARTEX_GLOBAL_PROXY"
 	// DefaultCaptureDirectPort is the egress proxy's direct leg: the recording
 	// proxy sends a chained connection back here, and it is checked, pinned
 	// and dialled like any other connection of the proxy.
@@ -201,6 +204,10 @@ type ExecRequest struct {
 	// worker trusts the recording CA; otherwise it only drops the panel's CA
 	// variables, whose paths do not exist in the worker.
 	Capture *ExecCapture `json:"capture,omitempty"`
+	// GlobalProxy is the configured Global Proxy (http/https/socks5/socks5h,
+	// optional credentials). When non-empty the task's egress proxy tunnels
+	// every target connection through it instead of dialing directly.
+	GlobalProxy string `json:"global_proxy,omitempty"`
 
 	// droppedScope holds the scope entries ValidateExecRequest dropped as
 	// invalid, for the runner's log.

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Autumn-27/artex/netproxy"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -73,6 +74,14 @@ func main() {
 	}
 	if err := policy.SetDeny(deny); err != nil {
 		log.Fatalf("[egress-proxy] invalid deny policy: %v", err)
+	}
+	if raw := strings.TrimSpace(os.Getenv(sandbox.EnvGlobalProxy)); raw != "" {
+		u, err := netproxy.Parse(raw)
+		if err != nil {
+			log.Fatalf("[egress-proxy] invalid %s: %v", sandbox.EnvGlobalProxy, err)
+		}
+		policy.Upstream = u
+		netproxy.SetGlobal(raw)
 	}
 	proxy := sandbox.NewEgressProxy(policy)
 

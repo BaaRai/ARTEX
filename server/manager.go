@@ -1107,6 +1107,7 @@ func (m *Manager) loadGlobalProxy(g globalProxyReader) error {
 	m.globalProxy = raw
 	m.mu.Unlock()
 	netproxy.SetGlobal(raw)
+	agent.SetSandboxGlobalProxy(raw)
 	return nil
 }
 
@@ -1168,6 +1169,7 @@ func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
 	m.globalProxy = raw
 	m.mu.Unlock()
 	netproxy.SetGlobal(raw)
+	agent.SetSandboxGlobalProxy(raw)
 	if m.traffic != nil {
 		st.Recorder = applyOK
 		if err := m.traffic.SetUpstreamProxy(raw); err != nil {

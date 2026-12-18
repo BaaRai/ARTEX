@@ -91,8 +91,9 @@ type DockerConfig struct {
 
 // captureRequest is the capture state one exec request asks for.
 type captureRequest struct {
-	on    bool
-	token string // ExecCapture.Token
+	on          bool
+	token       string // ExecCapture.Token
+	globalProxy string // GlobalProxy
 }
 
 // labelCaptureCA marks a worker created with the capture CA mount.
@@ -1306,6 +1307,13 @@ func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers,
 	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil)
 }
 
+// ensureTaskStateProxy is ensureTaskState for a caller that also carries the
+// configured Global Proxy (MCP requests). A change of the Global Proxy
+// recreates the task's egress proxy.
+func (b *DockerBackend) ensureTaskStateProxy(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, globalProxy string) (*taskContainers, error) {
+	return b.ensureTaskStateCaptureProxy(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil, globalProxy)
+}
+
 func canonicalExtraHost(mapping string) string {
 	host, address, ok := strings.Cut(mapping, ":")
 	if !ok {
@@ -1356,6 +1364,15 @@ func workerKVMSpec(gid int) (devices []map[string]string, groups []string) {
 }
 
 func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
+	globalProxy := ""
+	if capture != nil {
+		globalProxy = capture.globalProxy
+	}
+	return b.ensureTaskStateCaptureProxy(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, capture, globalProxy)
+}
+
+func (b *DockerBackend) ensureTaskStateCaptureProxy(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest, globalProxy string) (*taskContainers, error) {
+	globalProxy = strings.TrimSpace(globalProxy)
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	// Delete may have completed while this request waited for the lifecycle lock.
@@ -1379,6 +1396,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 	// that never turns capture on is not recreated. A new capture token (the
 	// panel restarted) recreates a chained proxy, which holds the old one.
 	sh := scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+	if globalProxy != "" {
+		sh += "|global=" + globalProxy
+	}
 	extraHostsHash := extraHostsFingerprint(b.cfg.TaskExtraHosts)
 	if tc.capture {
 		sh += "|capture=" + b.cfg.CaptureUpstream + "|" + b.cfg.CaptureNet + "|" + tc.captureToken
@@ -1500,6 +1520,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				EnvCaptureToken+"="+tc.captureToken,
 				fmt.Sprintf("ARTEX_CAPTURE_DIRECT_PORT=%d", DefaultCaptureDirectPort))
 		}
+		if globalProxy != "" {
+			proxyEnv = append(proxyEnv, EnvGlobalProxy+"="+globalProxy)
+		}
 		proxySpec := map[string]any{
 			"Image": b.cfg.ProxyImage,
 			"User":  fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
@@ -1590,6 +1613,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			"HTTPS_PROXY=" + proxyURL,
 			"ALL_PROXY=" + socksURL,
 			"NO_PROXY=localhost,127.0.0.1",
+			"NODE_USE_ENV_PROXY=1",
 			"http_proxy=" + proxyURL,
 			"https_proxy=" + proxyURL,
 			"all_proxy=" + socksURL,
@@ -1744,7 +1768,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 			return ExecResponse{}, fmt.Errorf("write capture CA: %w", err)
 		}
 	}
-	state := &captureRequest{on: capture}
+	state := &captureRequest{on: capture, globalProxy: req.GlobalProxy}
 	if capture {
 		state.token = req.Capture.Token
 	}

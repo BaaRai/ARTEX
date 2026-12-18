@@ -249,6 +249,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			OnUnavailable: s.pauseTaskForSandboxFailure,
 			CaptureCACert: m.ProxyCACert,
 			CaptureToken:  m.ProxyCaptureToken,
+			GlobalProxy:   m.GlobalProxy,
 		})
 	}
 	s.initSetupToken()
