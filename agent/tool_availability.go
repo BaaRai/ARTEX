@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 )
 
 // toolAvailabilityHeader starts the code-owned runtime-tools block. The block is
@@ -41,17 +42,38 @@ var toolSubstitutes = map[string][]string{
 	"dnsrecon":    {"dig", "bbot"},
 }
 
-const toolAvailabilityProbeTimeoutMS = 5000
+// toolAvailabilityProbeTimeoutMS is the runner-side timeout for the probe
+// command. toolAvailabilityProbeGraceMS lets the runner answer after the probe
+// itself times out; the caller applies the sum as a context deadline because the
+// runner client has no HTTP timeout of its own and a stalled runner would
+// otherwise block worker prompt construction indefinitely.
+const (
+	toolAvailabilityProbeTimeoutMS = 5000
+	toolAvailabilityProbeGraceMS   = 1000
+)
+
+// toolAvailabilityCacheMaxTasks bounds the per-task sandbox probe cache. Worker
+// starts are the only readers, so the oldest entry is evicted first once the
+// cache is full and the map cannot grow with the number of tasks a long-lived
+// server has seen.
+const toolAvailabilityCacheMaxTasks = 128
+
+type toolAvailabilityEntry struct {
+	block    string
+	cachedAt uint64
+}
 
 // toolAvailabilityCache holds the local probe result for the life of the
 // process and the successful sandbox probes per task ID. A failed sandbox probe
-// is not cached so a transient runner failure can retry on the next worker start.
+// (including a context deadline) is not cached so a transient runner failure
+// can retry on the next worker start.
 var toolAvailabilityCache = struct {
 	sync.Mutex
-	sandbox map[string]string
-	localOK bool
-	local   string
-}{sandbox: map[string]string{}}
+	sandbox   map[string]toolAvailabilityEntry
+	nextStamp uint64
+	localOK   bool
+	local     string
+}{sandbox: map[string]toolAvailabilityEntry{}}
 
 // toolAvailabilityBlock returns the worker-prompt block for the task's actual
 // executor: the worker container through the runner in required sandbox mode,
@@ -66,10 +88,10 @@ func toolAvailabilityBlock(ctx context.Context) string {
 		return ""
 	}
 	toolAvailabilityCache.Lock()
-	block, cached := toolAvailabilityCache.sandbox[info.TaskID]
+	entry, cached := toolAvailabilityCache.sandbox[info.TaskID]
 	toolAvailabilityCache.Unlock()
 	if cached {
-		return block
+		return entry.block
 	}
 	// Probe without holding the cache lock: a slow runner must not serialize
 	// prompt construction for other tasks. Concurrent probes for the same task
@@ -78,11 +100,31 @@ func toolAvailabilityBlock(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	block = renderToolAvailability(present)
-	toolAvailabilityCache.Lock()
-	toolAvailabilityCache.sandbox[info.TaskID] = block
-	toolAvailabilityCache.Unlock()
+	block := renderToolAvailability(present)
+	cacheSandboxToolAvailability(info.TaskID, block)
 	return block
+}
+
+// cacheSandboxToolAvailability stores a successful probe result, evicting the
+// oldest task entry when the cache is already at its bound.
+func cacheSandboxToolAvailability(taskID, block string) {
+	toolAvailabilityCache.Lock()
+	defer toolAvailabilityCache.Unlock()
+	if _, cached := toolAvailabilityCache.sandbox[taskID]; !cached && len(toolAvailabilityCache.sandbox) >= toolAvailabilityCacheMaxTasks {
+		oldestID := ""
+		var oldestStamp uint64
+		for id, entry := range toolAvailabilityCache.sandbox {
+			if oldestID == "" || entry.cachedAt < oldestStamp {
+				oldestID, oldestStamp = id, entry.cachedAt
+			}
+		}
+		delete(toolAvailabilityCache.sandbox, oldestID)
+	}
+	toolAvailabilityCache.nextStamp++
+	toolAvailabilityCache.sandbox[taskID] = toolAvailabilityEntry{
+		block:    block,
+		cachedAt: toolAvailabilityCache.nextStamp,
+	}
 }
 
 func localToolAvailability() string {
@@ -96,8 +138,10 @@ func localToolAvailability() string {
 }
 
 func probeSandboxTools(ctx context.Context) (map[string]bool, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(toolAvailabilityProbeTimeoutMS+toolAvailabilityProbeGraceMS)*time.Millisecond)
+	defer cancel()
 	argv := []string{"sh", "-c", toolAvailabilityProbeCommand()}
-	resp, err := execInSandbox(ctx, argv, "", toolAvailabilityProbeTimeoutMS, nil, false)
+	resp, err := execInSandbox(probeCtx, argv, "", toolAvailabilityProbeTimeoutMS, nil, false)
 	if err != nil {
 		return nil, err
 	}
