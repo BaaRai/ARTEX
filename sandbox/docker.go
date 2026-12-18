@@ -2011,6 +2011,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	tc.cleanupMu.Lock()
 	workerID := tc.workerID
 	workerCapture := tc.workerCapture
+	epoch := tc.mcpEpoch
 	tc.cleanupMu.Unlock()
 	callToken := ""
 	if req.Capture != nil {
@@ -2020,6 +2021,25 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	if workerID == "" {
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
 	}
+	// Admission is rechecked at the setup-to-command handoff. Pause cancels
+	// the task context and separately calls Kill, whose sweep bumps the
+	// lifecycle epoch under cleanupMu and, on success, leaves the same
+	// worker available. Without the recheck, a sweep that finishes after
+	// the workdir setup stops but before the command starts would not
+	// fence this exec: it would launch on the captured worker ID after
+	// the sweep, before cancellation is observed. A changed epoch or a
+	// replaced worker means the task was stopped or deleted meanwhile.
+	admit := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		tc.cleanupMu.Lock()
+		defer tc.cleanupMu.Unlock()
+		if tc.mcpEpoch != epoch || tc.workerID != workerID {
+			return fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, taskID)
+		}
+		return nil
+	}
 
 	// The worker always asks for a policy; MCP containers below pass "" instead,
 	// which keeps the argv an administrator's older MCP image was built for.
@@ -2028,7 +2048,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		gone, err := b.removeExecWorker(ctx, tc, workerID)
 		replaced = replaced || gone
 		return err
-	}, b.LandlockMode())
+	}, b.LandlockMode(), admit)
 	// Read the address after the command: another exec may have recreated the
 	// proxy meanwhile, and the panel keeps the address of the last response.
 	tc.proxyMu.Lock()
@@ -2076,6 +2096,11 @@ func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) (
 	return info.NetworkSettings.Networks[netName].IPAddress, started
 }
 
+// errWorkdirSetup marks a workdir setup process proven stopped with a
+// nonzero exit that is not a confirmed policy refusal. The caller reports
+// it as an exit 126 exec result, like ErrWorkerPolicy, not a backend error.
+var errWorkdirSetup = errors.New("workdir setup failed")
+
 // ensureExecWorkdir creates req.Workdir inside the worker before the real exec
 // runs. Per-intent directories under /workspace are created lazily: nothing
 // else in the exec path makes them, so Docker would fail the exec create with
@@ -2107,13 +2132,19 @@ func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) (
 // never starts (for example Docker rejects its exec create), so no wrapper
 // of the command's own ever gets to warn.
 //
-// A setup process proven stopped with the wrapper's own policy refusal
-// (exit 126 and its refusal marker at the start of stderr) never ran the
-// mkdir, so nothing was mutated. That returns ErrWorkerPolicy: the caller
-// surfaces it as the exit 126 exec result the command itself would have
-// produced, instead of a backend error the runner maps to HTTP 500 and
-// the panel treats as an outage that pauses the whole task. Every other
-// setup failure stays a backend error.
+// A setup process proven stopped with a nonzero exit never started the
+// command, whatever the cause: the wrapper's own policy refusal (exit 126
+// and its refusal marker at the start of stderr, ErrWorkerPolicy), a
+// worker image that cannot resolve mkdir at all (exit 127, even when the
+// directory already exists), or an ordinary mkdir denial
+// (errWorkdirSetup). The caller surfaces all of these as an exit 126 exec
+// result naming the setup failure, instead of a backend error the runner
+// maps to HTTP 500 and the panel treats as an outage that pauses the
+// whole task, including independent root-workdir work. The setup runs
+// with the command's request environment, so it does not depend on the
+// image's default environment alone; that environment is validated (PATH
+// and loader or shell hooks are reserved) and reaches the same worker as
+// the same user the command would run as.
 //
 // Once the setup start has been sent, a lost acknowledgement, a broken
 // stream, or an inspect that cannot prove the process stopped (Running
@@ -2144,6 +2175,7 @@ func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID string, 
 		"Tty":          false,
 		"User":         fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
 		"WorkingDir":   "/workspace",
+		"Env":          execEnvList(req.Env),
 		"Cmd": wrappedExecArgv(ExecRequest{
 			Argv:       []string{"mkdir", "-p", "--", workdir},
 			TimeoutMS:  8000,
@@ -2217,17 +2249,21 @@ func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID string, 
 		return ambiguous(setupStderr, fmt.Errorf("cannot prove workdir exec for %s completed (running=%v, exit code present=%v)", workdir, ins.Running != nil && *ins.Running, ins.ExitCode != nil))
 	}
 	if *ins.ExitCode != 0 {
-		// Proven stopped: the worker is left alone. A confirmed policy
-		// refusal is distinguished from a backend failure, as above: the
-		// marker must open the stderr, so a mkdir failure that merely
-		// echoes the marker text in a crafted path is not reclassified.
+		// Proven stopped: the worker is left alone and the command never
+		// ran. A confirmed policy refusal keeps the wrapper's own stderr:
+		// the marker must open it, so a mkdir failure that merely echoes
+		// the marker text in a crafted path is not reclassified as one.
+		// Every other proven-stopped failure returns a stderr naming the
+		// setup, so the exit 126 result is not mistaken for the command's
+		// own exit code.
 		if detail := strings.TrimSpace(setupStderr); *ins.ExitCode == 126 && strings.HasPrefix(detail, "artex-exec-wrap: "+landlock.RefusedNotice+":") {
 			return setupStderr, fmt.Errorf("%w: %s", ErrWorkerPolicy, detail)
 		}
-		if detail := strings.TrimSpace(setupStderr); detail != "" {
-			return setupStderr, fmt.Errorf("mkdir -p -- %s exited %d: %s", workdir, *ins.ExitCode, detail)
+		detail := fmt.Sprintf("workdir setup failed: mkdir -p -- %s exited %d", workdir, *ins.ExitCode)
+		if cause := strings.TrimSpace(setupStderr); cause != "" {
+			detail += ": " + cause
 		}
-		return setupStderr, fmt.Errorf("mkdir -p -- %s exited %d", workdir, *ins.ExitCode)
+		return detail + "\n", fmt.Errorf("%w: %s", errWorkdirSetup, detail)
 	}
 	return setupStderr, nil
 }
@@ -2252,19 +2288,32 @@ func prependSetupStderr(stderr, setupStderr string) (string, bool) {
 	return combined, false
 }
 
+// execEnvList renders a request environment for the Docker exec API in a
+// stable order. The workdir setup and the command get the same list.
+func execEnvList(env map[string]string) []string {
+	out := make([]string, 0, len(env))
+	for k, v := range env {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // execContainer runs one command in a container. landlockMode is the filesystem
 // policy mode for this call; the empty string omits the flag entirely, which is
 // what an MCP container gets: those images are administrator-supplied, may
 // contain a wrapper that predates the flag, and are outside the worker policy.
-func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error, landlockMode string) (ExecResponse, error) {
+// admit, when set, rechecks task admission after the workdir setup and again
+// immediately before the command starts, so a Pause sweep that finished
+// during setup fences the launch instead of the command starting after it.
+func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error, landlockMode string, admit func() error) (ExecResponse, error) {
 	start := time.Now()
 	setupStderr, err := b.ensureExecWorkdir(ctx, workerID, req, landlockMode, cleanup)
 	if err != nil {
-		if errors.Is(err, ErrWorkerPolicy) {
-			// The wrapper refused the setup mkdir before any mutation, so
-			// the command never ran. Report the same exit 126 result the
-			// command's own wrapper would have returned, not a backend
-			// outage that pauses the task.
+		if errors.Is(err, ErrWorkerPolicy) || errors.Is(err, errWorkdirSetup) {
+			// The setup process was proven stopped and the command never
+			// ran. Report an exit 126 result naming the cause, not a
+			// backend outage that pauses the whole task.
 			return ApplyLandlockHint(ExecResponse{
 				ExitCode:   126,
 				Stderr:     setupStderr,
@@ -2283,13 +2332,13 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		}
 		return err
 	}
-	wrappedArgv := wrappedExecArgv(req, landlockMode)
-
-	envList := make([]string, 0, len(req.Env))
-	for k, v := range req.Env {
-		envList = append(envList, k+"="+v)
+	if admit != nil {
+		if err := admit(); err != nil {
+			return ExecResponse{}, withSetupStderr(err)
+		}
 	}
-	sort.Strings(envList)
+	wrappedArgv := wrappedExecArgv(req, landlockMode)
+	envList := execEnvList(req.Env)
 
 	createResp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(workerID)+"/exec", map[string]any{
 		"AttachStdout": true,
@@ -2337,6 +2386,14 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		return res, nil
 	}
 
+	// Recheck admission immediately before launching: a sweep that
+	// finished while the exec was being created must still fence it.
+	// Nothing has started yet, so the worker is left alone.
+	if admit != nil {
+		if err := admit(); err != nil {
+			return ExecResponse{}, withSetupStderr(err)
+		}
+	}
 	execStart := time.Now()
 	startResp, err := b.dockerExecStart(execCtx, created.ID)
 	if err != nil {

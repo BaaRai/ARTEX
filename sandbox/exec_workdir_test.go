@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -303,18 +306,24 @@ func TestRunnerClientReportsWorkdirPolicyRefusalAsCommandFailure(t *testing.T) {
 	}
 }
 
-// Only a confirmed wrapper policy refusal becomes a command result. Any
-// other proven-stopped setup failure stays a backend error, so a broken
-// mkdir is never dressed up as the command's own exit code: an exit 126
-// without the wrapper's refusal marker, a mkdir failure whose stderr
-// merely contains the marker text (for example echoed back in a crafted
-// path), and an ordinary mkdir denial all fail closed as errors.
-func TestExecWorkdirSetupFailureWithoutPolicyRefusalStaysError(t *testing.T) {
+// A setup process proven stopped with a nonzero exit is a command result,
+// not a backend error, policy refusal or not: the runner maps a backend
+// error to HTTP 500, the client labels that runner unavailability, and the
+// panel pauses the whole task, including independent root-workdir work.
+// That holds when the worker image cannot resolve mkdir at all (exit 127,
+// even if the directory already exists) and for an ordinary mkdir denial.
+// The result is exit 126 with the setup failure named in stderr, so it is
+// never dressed up as the command's own exit code, and the real command
+// never runs. Failures that cannot prove the setup stopped (a lost start
+// acknowledgement, a broken stream, a lost inspect) stay backend errors
+// with worker cleanup, as the tests below pin.
+func TestExecWorkdirSetupFailureWithoutPolicyRefusalIsExecResult(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		code   int
 		stderr string
 	}{
+		{"mkdir not resolvable in worker image", 127, "artex-exec-wrap: exec mkdir: executable file not found in $PATH\n"},
 		{"exit 126 without refusal marker", 126, "bash: /usr/local/bin/helper: cannot execute\n"},
 		{"mkdir failure echoing refusal text", 1, "mkdir: cannot create directory '/workspace/artex-exec-wrap: refusing to run the command': Permission denied\n"},
 		{"ordinary mkdir denial", 1, "mkdir: cannot create directory '/workspace/i8': Permission denied\n"},
@@ -330,8 +339,14 @@ func TestExecWorkdirSetupFailureWithoutPolicyRefusalStaysError(t *testing.T) {
 				Workdir:   "/workspace/i8",
 				TimeoutMS: 1000,
 			})
-			if err == nil {
-				t.Fatalf("setup failure became a command result: %+v", res)
+			if err != nil {
+				t.Fatalf("proven-stopped setup failure must be a command result, not a backend error: %v", err)
+			}
+			if res.ExitCode != 126 {
+				t.Fatalf("exit code = %d, want 126 for a command that never started", res.ExitCode)
+			}
+			if !strings.Contains(res.Stderr, "workdir setup") || !strings.Contains(res.Stderr, strings.TrimSpace(tc.stderr)) {
+				t.Fatalf("stderr does not name the setup failure and its cause: %q", res.Stderr)
 			}
 			if len(f.execCreates) != 1 {
 				t.Fatalf("real command ran after a failed mkdir: %d exec creates", len(f.execCreates))
@@ -340,6 +355,92 @@ func TestExecWorkdirSetupFailureWithoutPolicyRefusalStaysError(t *testing.T) {
 				t.Fatal("proven-stopped setup removed or lost the worker")
 			}
 		})
+	}
+}
+
+// The setup mkdir runs with the command's request environment, the same
+// environment the command itself would get: setup must not depend on the
+// worker image's default environment alone when the request carries one
+// that makes the difference. The environment is already validated (PATH,
+// loader and shell hooks are reserved), and it reaches the same worker as
+// the same user, so forwarding it grants setup nothing new.
+func TestExecWorkdirSetupGetsCommandEnv(t *testing.T) {
+	f := &fakeDocker{}
+	b := newFakeDockerBackend(t, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+	if _, err := b.Exec(context.Background(), "t1", ExecRequest{
+		Argv:      []string{"true"},
+		Workdir:   "/workspace/i8",
+		TimeoutMS: 1000,
+		Env:       map[string]string{"FOO": "bar", "BAZ": "qux"},
+	}); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if len(f.execCreates) != 2 {
+		t.Fatalf("expected a mkdir exec plus the real exec, got %d exec creates", len(f.execCreates))
+	}
+	envOf := func(create map[string]any) string {
+		raw, _ := create["Env"].([]any)
+		parts := make([]string, 0, len(raw))
+		for _, v := range raw {
+			s, _ := v.(string)
+			parts = append(parts, s)
+		}
+		return strings.Join(parts, " ")
+	}
+	if got, want := envOf(f.execCreates[0]), envOf(f.execCreates[1]); got != want || got != "BAZ=qux FOO=bar" {
+		t.Fatalf("mkdir Env = %q, real exec Env = %q, want both to carry the request environment", got, want)
+	}
+}
+
+// Pause cancels the task context and separately calls Kill. If the Kill
+// sweep finishes after the setup mkdir has stopped but before the real
+// command starts, the sweep leaves the same worker available, so the
+// runner must recheck admission at the handoff instead of launching the
+// command on its captured worker ID after the sweep. The sweep here runs
+// while the setup inspect is in flight, the ordering where setup is done
+// and the requested command is still pending.
+func TestExecDoesNotStartCommandAfterKillSweepDuringSetup(t *testing.T) {
+	f := &fakeDocker{}
+	var b *DockerBackend
+	var swept atomic.Bool
+	var killErr error
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/exec/") && swept.CompareAndSwap(false, true) {
+			killErr = b.Kill(context.Background(), "t1")
+		}
+		f.ServeHTTP(w, r)
+	})
+	b = newFakeDockerBackend(t, handler)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+	_, err := b.Exec(context.Background(), "t1", ExecRequest{
+		Argv:      []string{"true"},
+		Workdir:   "/workspace/i8",
+		TimeoutMS: 1000,
+	})
+	if killErr != nil {
+		t.Fatalf("Kill sweep: %v", killErr)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Exec error = %v, want ErrNotFound for a task stopped during setup", err)
+	}
+	// Only the mkdir and the kill sweep may have created execs; the real
+	// command must never be created, let alone started, after the sweep.
+	if len(f.execCreates) != 2 {
+		t.Fatalf("exec creates = %d, want mkdir plus kill sweep only: %v", len(f.execCreates), f.execCreates)
+	}
+	for _, create := range f.execCreates {
+		if cmd := execCmd(create); len(cmd) > 0 && cmd[len(cmd)-1] == "true" {
+			t.Fatalf("real command was created after the Kill sweep: %v", cmd)
+		}
+	}
+	// A successful sweep leaves the worker available for the next exec.
+	if tc.workerID != "worker-1" || f.seen("DELETE /containers/worker-1") {
+		t.Fatal("successful Kill sweep removed or lost the worker")
 	}
 }
 
