@@ -14,8 +14,9 @@ import (
 	"syscall"
 )
 
-// RestrictCAKey sets the MITM CA private key root/dirs.../mitmproxy-ca.pem to
-// 0600. The server runs as root, so a path-based chmod would follow a symlink in
+// RestrictCAKey sets the MITM CA private key (the active neutral or legacy
+// filename) root/dirs.../ca.pem to 0600. The server runs as root, so a
+// path-based chmod would follow a symlink in
 // any component, or change the inode a hard link shares with a file elsewhere.
 // Here every step stays under root and is checked on what was opened:
 //   - each directory of dirs must be a real directory, not a symlink, and the one
@@ -48,7 +49,18 @@ func RestrictCAKey(root *os.Root, dirs ...string) error {
 		defer sub.Close()
 		r = sub
 	}
-	return restrictFile(r, caKeyName, filepath.Join(filepath.Join(dirs...), caKeyName), 0o600)
+	var lastErr error
+	for _, name := range []string{caFileSetFromEnv().key, legacyCAKeyName} {
+		err := restrictFile(r, name, filepath.Join(filepath.Join(dirs...), name), 0o600)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		lastErr = err
+	}
+	return lastErr
 }
 
 // restrictFile sets r/file to perm, with the checks RestrictCAKey describes for
@@ -157,8 +169,21 @@ func RestrictFile(root *os.Root, name string, perm os.FileMode) error {
 	return restrictFile(root, name, name, perm)
 }
 
-// caFiles are the CA files under _ca (loadCA).
-var caFiles = []string{caKeyName, caCertName, caCerName}
+// caFileCandidates returns every CA filename loadCA may read or create: the
+// configured/neutral names and the legacy go-mitmproxy names.
+func caFileCandidates() []string {
+	current, legacy := caFileSetFromEnv(), legacyCAFileSet()
+	seen := map[string]bool{}
+	var out []string
+	for _, name := range []string{current.key, current.cert, current.cer, legacy.key, legacy.cert, legacy.cer} {
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
 
 // checkCATree refuses, before anything is created under it, a traffic directory
 // dir that would lead the writes of Open out of dir: dir and dir/_ca must each
@@ -181,7 +206,7 @@ func checkCATree(dir string) error {
 		return err
 	}
 	defer ca.Close()
-	for _, f := range caFiles {
+	for _, f := range caFileCandidates() {
 		fi, err := ca.Lstat(f)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -210,19 +235,19 @@ func openCADir(dir string) (*os.Root, error) {
 	return openRealDir(root, "_ca", filepath.Join(dir, "_ca"))
 }
 
-// readCAKey reads the CA key under the _ca root ca. It must be a regular file
-// with a single link, not a symlink (go-mitmproxy's load() followed one), and the
-// file read must be the one checked. A missing key returns an error that wraps
-// fs.ErrNotExist.
-func readCAKey(ca *os.Root) ([]byte, error) {
-	want, err := ca.Lstat(caKeyName)
+// readCAKey reads the CA key named name under the _ca root ca. It must be a
+// regular file with a single link, not a symlink (go-mitmproxy's load() followed
+// one), and the file read must be the one checked. A missing key returns an
+// error that wraps fs.ErrNotExist.
+func readCAKey(ca *os.Root, name string) ([]byte, error) {
+	want, err := ca.Lstat(name)
 	if err != nil {
 		return nil, err
 	}
-	if err := singleLinkRegular(caKeyName, want); err != nil {
+	if err := singleLinkRegular(name, want); err != nil {
 		return nil, err
 	}
-	f, err := ca.OpenFile(caKeyName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	f, err := ca.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +257,7 @@ func readCAKey(ca *os.Root) ([]byte, error) {
 		return nil, err
 	}
 	if !os.SameFile(want, fi) {
-		return nil, fmt.Errorf("%s changed while it was opened", caKeyName)
+		return nil, fmt.Errorf("%s changed while it was opened", name)
 	}
 	return io.ReadAll(f)
 }

@@ -56,7 +56,7 @@ func TestOpenRefusesSymlinkedCAKey(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "_ca"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(victim, filepath.Join(dir, "_ca", "mitmproxy-ca.pem")); err != nil {
+	if err := os.Symlink(victim, filepath.Join(dir, "_ca", caKeyName)); err != nil {
 		t.Fatal(err)
 	}
 	openRefuses(t, dir, victim, "a symlinked CA key")
@@ -69,7 +69,7 @@ func TestOpenRefusesHardlinkedCAKey(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "_ca"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Link(victim, filepath.Join(dir, "_ca", "mitmproxy-ca.pem")); err != nil {
+	if err := os.Link(victim, filepath.Join(dir, "_ca", caKeyName)); err != nil {
 		t.Skipf("hard link: %v", err)
 	}
 	openRefuses(t, dir, victim, "a hard-linked CA key")
@@ -108,7 +108,7 @@ func TestOpenCreatesNoCAThroughSymlinkedCADir(t *testing.T) {
 	} else {
 		t.Logf("refused: %v", err)
 	}
-	for _, f := range []string{"mitmproxy-ca.pem", "mitmproxy-ca-cert.pem", "mitmproxy-ca-cert.cer"} {
+	for _, f := range caFileCandidates() {
 		wantAbsent(t, filepath.Join(outside, f))
 	}
 }
@@ -116,7 +116,7 @@ func TestOpenCreatesNoCAThroughSymlinkedCADir(t *testing.T) {
 // A dangling symlink in place of the key (or of a certificate): go-mitmproxy's
 // os.Create would create its target outside the traffic directory.
 func TestOpenCreatesNoCAThroughDanglingSymlink(t *testing.T) {
-	for _, name := range []string{"mitmproxy-ca.pem", "mitmproxy-ca-cert.pem"} {
+	for _, name := range []string{caKeyName, caCertName} {
 		t.Run(name, func(t *testing.T) {
 			dir, outside := t.TempDir(), t.TempDir()
 			target := filepath.Join(outside, "created-by-the-proxy")
@@ -147,10 +147,10 @@ func TestOpenRefusesSymlinkedTrafficDir(t *testing.T) {
 	if err := os.MkdirAll(caDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(victim, filepath.Join(caDir, "mitmproxy-ca.pem")); err != nil {
+	if err := os.Rename(victim, filepath.Join(caDir, caKeyName)); err != nil {
 		t.Fatal(err)
 	}
-	victim = filepath.Join(caDir, "mitmproxy-ca.pem")
+	victim = filepath.Join(caDir, caKeyName)
 	link := filepath.Join(t.TempDir(), "traffic")
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)

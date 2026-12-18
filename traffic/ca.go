@@ -12,6 +12,8 @@ import (
 	"io/fs"
 	"math/big"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,12 +21,118 @@ import (
 )
 
 // The MITM CA files under the traffic directory's _ca, in go-mitmproxy's format
-// (cert/self_sign_ca.go): a CA either side wrote loads on the other.
+// (cert/self_sign_ca.go): a CA either side wrote loads on the other. The default
+// names and subject are neutral (no "mitmproxy" string); the legacy go-mitmproxy
+// filenames are still loaded from existing data directories.
 const (
-	caKeyName  = "mitmproxy-ca.pem"      // the PKCS#8 key, then the certificate, in PEM
-	caCertName = "mitmproxy-ca-cert.pem" // the certificate in PEM (CACertPath)
-	caCerName  = "mitmproxy-ca-cert.cer" // the same certificate, for clients that want .cer
+	caKeyName  = "ca.pem"      // the PKCS#8 key, then the certificate, in PEM
+	caCertName = "ca-cert.pem" // the certificate in PEM (CACertPath)
+	caCerName  = "ca-cert.cer" // the same certificate, for clients that want .cer
+
+	legacyCAKeyName  = "mitmproxy-ca.pem"
+	legacyCACertName = "mitmproxy-ca-cert.pem"
+	legacyCACerName  = "mitmproxy-ca-cert.cer"
+
+	defaultCACN  = "Local CA"
+	defaultCAOrg = "Local"
 )
+
+// caFileSet is the three CA file names in use (or to create).
+type caFileSet struct {
+	key  string
+	cert string
+	cer  string
+}
+
+// caFileSetFromEnv returns the configured (or default neutral) CA file names.
+// ARTEX_CA_KEY_FILE, ARTEX_CA_CERT_FILE and ARTEX_CA_CER_FILE override them;
+// values must be plain basenames (no path separators).
+func caFileSetFromEnv() caFileSet {
+	set := caFileSet{key: caKeyName, cert: caCertName, cer: caCerName}
+	if v := validCAFileName(os.Getenv("ARTEX_CA_KEY_FILE")); v != "" {
+		set.key = v
+	}
+	if v := validCAFileName(os.Getenv("ARTEX_CA_CERT_FILE")); v != "" {
+		set.cert = v
+	}
+	if v := validCAFileName(os.Getenv("ARTEX_CA_CER_FILE")); v != "" {
+		set.cer = v
+	}
+	return set
+}
+
+func legacyCAFileSet() caFileSet {
+	return caFileSet{key: legacyCAKeyName, cert: legacyCACertName, cer: legacyCACerName}
+}
+
+func validCAFileName(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "." || raw == ".." || strings.ContainsAny(raw, `/\`) || strings.ContainsRune(raw, 0) {
+		return ""
+	}
+	return raw
+}
+
+func caSubjectFromEnv() pkix.Name {
+	cn := strings.TrimSpace(os.Getenv("ARTEX_CA_COMMON_NAME"))
+	if cn == "" {
+		cn = defaultCACN
+	}
+	org := strings.TrimSpace(os.Getenv("ARTEX_CA_ORGANIZATION"))
+	if org == "" {
+		org = defaultCAOrg
+	}
+	return pkix.Name{CommonName: cn, Organization: []string{org}}
+}
+
+// activeCAFileSet picks the file names to use: the configured/neutral names
+// when that key exists, the legacy go-mitmproxy names when an old data
+// directory has them, otherwise the neutral names (to create).
+func activeCAFileSet(ca *os.Root) (caFileSet, error) {
+	current := caFileSetFromEnv()
+	exists, err := caEntryExists(ca, current.key)
+	if err != nil {
+		return caFileSet{}, err
+	}
+	if exists {
+		return current, nil
+	}
+	legacy := legacyCAFileSet()
+	exists, err = caEntryExists(ca, legacy.key)
+	if err != nil {
+		return caFileSet{}, err
+	}
+	if exists {
+		return legacy, nil
+	}
+	return current, nil
+}
+
+func caEntryExists(ca *os.Root, name string) (bool, error) {
+	_, err := ca.Lstat(name)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return false, err
+}
+
+// caCertPath returns the CA certificate path clients trust, preferring the
+// neutral name and falling back to the legacy filename of an existing CA.
+func caCertPath(dir string) string {
+	base := filepath.Join(dir, "_ca")
+	current := caFileSetFromEnv()
+	if _, err := os.Lstat(filepath.Join(base, current.key)); err == nil {
+		return filepath.Join(base, current.cert)
+	}
+	legacy := legacyCAFileSet()
+	if _, err := os.Lstat(filepath.Join(base, legacy.key)); err == nil {
+		return filepath.Join(base, legacy.cert)
+	}
+	return filepath.Join(base, current.cert)
+}
 
 // loadCA returns the MITM CA kept under dir/_ca, creating it first if there is
 // no key.
@@ -46,18 +154,25 @@ func loadCA(dir string) (cert.CA, error) {
 		return nil, err
 	}
 	defer ca.Close()
-	data, err := readCAKey(ca)
+	names, err := activeCAFileSet(ca)
+	if err != nil {
+		return nil, err
+	}
+	data, err := readCAKey(ca, names.key)
 	created := false
 	if errors.Is(err, fs.ErrNotExist) {
-		for _, name := range []string{caCertName, caCerName} {
-			if _, err := ca.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
-				return nil, fmt.Errorf("%s exists without %s: remove it, or restore the key", name, caKeyName)
+		for _, candidate := range caFileCandidates() {
+			if candidate == names.key {
+				continue
+			}
+			if _, err := ca.Lstat(candidate); !errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("%s exists without %s: remove it, or restore the key", candidate, names.key)
 			}
 		}
 		if data, err = newCAFile(); err != nil {
 			return nil, err
 		}
-		if err := createFile(ca, caKeyName, data, 0o600); err != nil {
+		if err := createFile(ca, names.key, data, 0o600); err != nil {
 			return nil, err
 		}
 		created = true
@@ -66,10 +181,10 @@ func loadCA(dir string) (cert.CA, error) {
 	}
 	c, err := parseCA(data)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", caKeyName, err)
+		return nil, fmt.Errorf("%s: %w", names.key, err)
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.RootCert.Raw})
-	for _, name := range []string{caCertName, caCerName} {
+	for _, name := range []string{names.cert, names.cer} {
 		err := createFile(ca, name, certPEM, 0o644)
 		if errors.Is(err, fs.ErrExist) && !created {
 			continue // the existing key's certificate: kept as it is
@@ -113,11 +228,8 @@ func newCAFile() ([]byte, error) {
 		return nil, err
 	}
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(time.Now().UnixNano() / 100000),
-		Subject: pkix.Name{
-			CommonName:   "mitmproxy",
-			Organization: []string{"mitmproxy"},
-		},
+		SerialNumber:          big.NewInt(time.Now().UnixNano() / 100000),
+		Subject:               caSubjectFromEnv(),
 		NotBefore:             time.Now().Add(-time.Hour * 48),
 		NotAfter:              time.Now().Add(time.Hour * 24 * 365 * 3),
 		BasicConstraintsValid: true,

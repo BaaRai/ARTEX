@@ -741,7 +741,7 @@ func ValidateProxyURL(raw string) (*url.URL, error) {
 // CACertPath returns the PEM CA cert clients must trust to verify HTTPS through
 // the MITM proxy (loadCA writes it here on first start).
 func (t *Traffic) CACertPath() string {
-	return filepath.Join(t.dir, "_ca", "mitmproxy-ca-cert.pem")
+	return caCertPath(t.dir)
 }
 
 // Start runs the proxy and returns http.ErrServerClosed when Close stops it.
