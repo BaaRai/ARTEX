@@ -853,8 +853,9 @@ func (b *DockerBackend) reclaimNameHolder(ctx context.Context, name string, spec
 }
 
 // mountPair is one mount of the runner's own container. Type is the Docker mount
-// type ("bind", "volume", "tmpfs"); only a bind maps a real host path, so callers
-// that resolve a host path from a destination must require Type == "bind".
+// type ("bind", "volume", "tmpfs"). A bind maps a real host path directly; a
+// named volume's Source is its mountpoint on the daemon host, which the daemon
+// can bind into a worker as well (used by the Docker Desktop overlay).
 type mountPair struct {
 	Source      string `json:"Source"`
 	Destination string `json:"Destination"`
@@ -886,18 +887,41 @@ func (b *DockerBackend) selfMounts(ctx context.Context) []mountPair {
 	return info.Mounts
 }
 
-// hostPathForDest returns the host Source of the runner's own bind mount whose
-// Destination equals dest (cleaned), or "" if there is none. Only bind mounts are
-// considered: a volume or tmpfs Source is not a host path the daemon would bind the
-// same way for a worker.
+// hostPathForDest returns the host path backing dest inside the runner, or "" if
+// there is none. An exact bind mount match wins. Otherwise a named volume mounted
+// at dest or at a parent of dest is used, so a runner that mounts the whole data
+// volume (the Docker Desktop overlay) resolves /app/data/tasks and
+// /app/data/egress-audit to the active project's volume regardless of the Compose
+// project name. The most specific volume wins. tmpfs mounts are never used.
 func (b *DockerBackend) hostPathForDest(ctx context.Context, dest string) string {
 	clean := filepath.Clean(dest)
-	for _, m := range b.selfMounts(ctx) {
+	mounts := b.selfMounts(ctx)
+	for _, m := range mounts {
 		if m.Type == "bind" && filepath.Clean(m.Destination) == clean && m.Source != "" {
 			return m.Source
 		}
 	}
-	return ""
+	best, bestDest := "", ""
+	for _, m := range mounts {
+		if m.Type != "volume" || m.Source == "" {
+			continue
+		}
+		destClean := filepath.Clean(m.Destination)
+		rel, err := filepath.Rel(destClean, clean)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			continue
+		}
+		if best != "" && len(destClean) <= len(bestDest) {
+			continue
+		}
+		bestDest = destClean
+		if rel == "." {
+			best = m.Source
+		} else {
+			best = filepath.Join(m.Source, rel)
+		}
+	}
+	return best
 }
 
 func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
