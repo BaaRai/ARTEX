@@ -1891,6 +1891,17 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if errors.Is(stateErr, db.ErrIntentClaimLost) {
 			return true // taken over: the intent is not finished, its new claimer reports the result
 		}
+	} else {
+		// Persist what the run wrote back onto the intent so the planner's
+		// recent_done_intents shows why a direction ended (done vs exhausted with
+		// zero writes) instead of only the terminal state.
+		if werr := t.Store.MergeIntentPayload(intent.ID, map[string]any{
+			"write_counts": map[string]any{
+				"facts": wrote.Facts, "assets": wrote.Assets, "findings": wrote.Findings, "total": wrote.Total(),
+			},
+		}); werr != nil {
+			log.Printf("[worker %s] task %s intent #%d failed to persist write counts: %v", name, t.ID, intent.ID, werr)
+		}
 	}
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)

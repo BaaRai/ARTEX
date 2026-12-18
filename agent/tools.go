@@ -118,6 +118,11 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 		if n.BlockedReason != "" {
 			m["blocked_reason"] = n.BlockedReason
 		}
+		// Per-run write breakdown persisted at settle: facts/assets/findings/
+		// total. A finished intent with total=0 was exhausted, not covered.
+		if wc, ok := p["write_counts"]; ok && wc != nil {
+			m["write_counts"] = wc
+		}
 		if n.Inherited {
 			m["source_task_id"] = n.SourceTaskID
 			m["inherited"] = true

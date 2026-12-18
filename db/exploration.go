@@ -1457,6 +1457,22 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND uncl
 	return s.settleIntentClaimResult(id, token, res, err)
 }
 
+// MergeIntentPayload merges fields into an intent's payload in one statement.
+// The engine uses it to persist per-run metadata (write counts) after the
+// claim has settled, without rewriting the payload the worker built.
+func (s *ExplorationStore) MergeIntentPayload(id int64, fields map[string]any) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE exploration_nodes SET payload = payload || $3::jsonb
+WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, id, s.expID, string(raw))
+	return err
+}
+
 // settleIntentClaimResult turns a fenced settle that matched no row into the
 // explicit rejection: claim lost unless the token is still the current one.
 func (s *ExplorationStore) settleIntentClaimResult(id int64, token string, res sql.Result, err error) error {
