@@ -61,6 +61,20 @@ func TestAPIClientRefusesRedirectsAndRedactsToken(t *testing.T) {
 	}
 }
 
+func TestNegotiateProtocol(t *testing.T) {
+	for _, tc := range []struct{ requested, want string }{
+		{"2024-11-05", "2024-11-05"},
+		{"2025-03-26", "2025-03-26"},
+		{"2025-06-18", "2025-06-18"},
+		{"2030-01-01", protocolVersion},
+		{"", protocolVersion},
+	} {
+		if got := negotiateProtocol(tc.requested); got != tc.want {
+			t.Errorf("negotiateProtocol(%q) = %q, want %q", tc.requested, got, tc.want)
+		}
+	}
+}
+
 func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	const token = "bearer-test-token-123"
 	var seenAuth []string
@@ -129,7 +143,7 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	}
 
 	// Verify initialize.
-	if !strings.Contains(lines[0], `"protocolVersion":"2024-11-05"`) {
+	if !strings.Contains(lines[0], `"protocolVersion":"2025-06-18"`) || !strings.Contains(lines[0], `"instructions"`) {
 		t.Errorf("bad initialize response: %s", lines[0])
 	}
 	// Verify tools/list exposes read/operator tools and never exposes approval bypass.
