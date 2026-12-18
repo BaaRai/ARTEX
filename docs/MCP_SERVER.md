@@ -1,11 +1,11 @@
-# ARTEX MCP Stdio Server (`artex-mcp-server`)
+# ARTEX MCP Stdio Server (`mcp-server`)
 
 `cmd/artex-mcp-server` exposes a running ARTEX instance over the Model Context Protocol (MCP) JSON-RPC 2.0 stdio transport so external MCP clients and IDEs can inspect tasks, coverage, findings, egress posture, and reports, or start tasks and finding retests via ARTEX's authenticated HTTP API.
 
 ## Build
 
 ```bash
-go build -trimpath -o artex-mcp-server ./cmd/artex-mcp-server
+go build -trimpath -o mcp-server ./cmd/artex-mcp-server
 ```
 
 ## Configuration
@@ -24,5 +24,5 @@ go build -trimpath -o artex-mcp-server ./cmd/artex-mcp-server
 
 ## Available Tools
 
-- Read-only: `artex_health`, `artex_list_tasks`, `artex_get_task`, `artex_list_findings`, `artex_get_task_coverage`, `artex_get_task_frontier`, `artex_get_task_egress`, `artex_get_task_report`
-- Operator actions: `artex_create_task`, `artex_start_finding_retest`
+- Read-only: `health`, `list_tasks`, `get_task`, `list_findings`, `get_task_coverage`, `get_task_frontier`, `get_task_egress`, `get_task_report`
+- Operator actions: `create_task`, `start_finding_retest`

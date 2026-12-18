@@ -12,7 +12,7 @@ this optional runtime; it returns an explicit error without a panel fallback.
 Build on the Docker engine used by the runner:
 
 ```sh
-docker build -f Dockerfile.mcp-rea --target rea -t artex-mcp-rea:local .
+docker build -f Dockerfile.mcp-rea --target rea -t mcp-rea:local .
 ```
 
 This installs the lockfile-pinned REA 6.8.0 dependency tree with lifecycle scripts
@@ -29,7 +29,7 @@ Create a runner-administrator file, e.g. `mcp-profiles.json`:
 ```json
 {
   "rea": {
-    "image": "artex-mcp-rea:local",
+    "image": "mcp-rea:local",
     "command": "/usr/local/bin/rea-task",
     "args": ["mcp"],
     "env": {
@@ -46,11 +46,11 @@ override (the absolute host path below is an example):
 
 ```yaml
 services:
-  artex-runner:
+  runner:
     environment:
       ARTEX_MCP_PROFILES_FILE: /etc/artex/mcp-profiles.json
     volumes:
-      - /srv/artex/mcp-profiles.json:/etc/artex/mcp-profiles.json:ro
+      - /srv/app/mcp-profiles.json:/etc/app/mcp-profiles.json:ro
 ```
 
 Recreate the runner to reload profiles. Missing/invalid files fail runner startup;
@@ -72,8 +72,8 @@ profiles; an operator registers the server through the management page.
 
 The `runtime` target of `Dockerfile.mcp-rea` supplies the bridge, exec wrapper,
 Node and Python. Derive an administrator-built image from it and install the
-chosen stdio server. Images must include `/usr/local/bin/artex-mcp-bridge` and
-`/usr/local/bin/artex-exec-wrap`, support uid/gid 10001 and a read-only rootfs,
+chosen stdio server. Images must include `/usr/local/bin/mcp-bridge` and
+`/usr/local/bin/exec-wrap`, support uid/gid 10001 and a read-only rootfs,
 and must not declare additional `VOLUME`s. Executables should live in the image,
 not a writable task directory. Profile environment is explicit (no panel env
 inheritance) and follows the runner's existing forbidden-name validation.
@@ -118,13 +118,13 @@ cgroup OOM telemetry remain separate work (see issue #945).
 The live fixture test uses temporary workspaces and unique container names:
 
 ```sh
-docker build -f Dockerfile.mcp-rea --target runtime -t artex-mcp-runtime:test .
-docker build -f Dockerfile.egress-proxy -t artex-egress-proxy:local .
-ARTEX_MCP_TEST_IMAGE=artex-mcp-runtime:test go test -race ./sandbox -run TestDockerMCPIsolation -count=1 -v
+docker build -f Dockerfile.mcp-rea --target runtime -t mcp-runtime:test .
+docker build -f Dockerfile.egress-proxy -t egress-proxy:local .
+ARTEX_MCP_TEST_IMAGE=mcp-runtime:test go test -race ./sandbox -run TestDockerMCPIsolation -count=1 -v
 ```
 
 It checks state reuse/recovery, task separation, workspace visibility, concurrent
 calls, large inputs, proxy denial, resource limits and timeout/crash/OOM/pause/delete
 cleanup. It makes no requests to a business target. To verify the optional REA
-image, run `ARTEX_REA_TEST_IMAGE=artex-mcp-rea:local go test ./sandbox -run TestDockerREAImage -count=1 -v`;
+image, run `ARTEX_REA_TEST_IMAGE=mcp-rea:local go test ./sandbox -run TestDockerREAImage -count=1 -v`;
 this inspects a synthetic resource-only APK twice using the bundled JDK/JADX.

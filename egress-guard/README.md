@@ -56,7 +56,7 @@ docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress
 ```
 
 - **Same source as the sandbox egress proxy.** The export runs the derivation the
-  per-task `artex-egress-proxy` policy is built from (see `docs/SANDBOX.md`):
+  per-task `egress-proxy` policy is built from (see `docs/SANDBOX.md`):
   operator-approved task scope (`approved_by_operator = true`), the company grants
   frozen at approval, and enabled operator task allow rules. Agent-added,
   auto-added and expanded rows are coverage-only and are never exported.
@@ -76,7 +76,7 @@ docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress
 - **IPv4 only.** IPv6 scope entries are reported and skipped (see Known gaps). A
   domain is allowed for whatever it resolves to, including a private address the
   proxy would refuse.
-- The script runs `docker compose exec -T artex /app/artex -export-egress-guard-scope`.
+- The script runs `docker compose exec -T panel /app/artex -export-egress-guard-scope`.
   Pass another command after `--` for a different compose invocation or a
   binary outside the container (with `ARTEX_PG_DSN` set). The command opens the
   database the way the server does, which applies the schema and migrations, so

@@ -16,7 +16,7 @@ git -C "$VEDAS_CHECKOUT" archive "$revision" LICENSE NOTICE nuclei suricata |
   find nuclei suricata -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.rules' \) -print |
     LC_ALL=C sort | xargs -r -d '\n' sha256sum > SHA256SUMS
 )
-artex -vedas-catalog-root "$CATALOG_ROOT" -vedas-revision "$revision" \
+panel -vedas-catalog-root "$CATALOG_ROOT" -vedas-revision "$revision" \
   -vedas-query CVE-2026 -vedas-limit 20
 ```
 

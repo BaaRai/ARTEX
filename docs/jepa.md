@@ -1,6 +1,6 @@
-# World model sidecar (artex-jepa)
+# World model sidecar (jepa)
 
-`artex-jepa` is an optional control-plane sidecar that holds a small predictive "world model" (a JEPA-style network in PyTorch). For a task, the panel sends it secret-free canonical descriptions of the HTTP exchanges its recording proxy captured, and receives numbers back: how surprising an answer was, how uncertain the model was, how likely a request is to change nothing or to be refused. It is a scorer only.
+`jepa` is an optional control-plane sidecar that holds a small predictive "world model" (a JEPA-style network in PyTorch). For a task, the panel sends it secret-free canonical descriptions of the HTTP exchanges its recording proxy captured, and receives numbers back: how surprising an answer was, how uncertain the model was, how likely a request is to change nothing or to be refused. It is a scorer only.
 
 This is an optional service, and it is off by default. Without it ARTEX runs exactly as before: with `ARTEX_JEPA_MODE` unset or `off` the panel never calls the service.
 
@@ -8,7 +8,7 @@ This is an optional service, and it is off by default. Without it ARTEX runs exa
 
 ## Trust boundaries
 
-- **Beside the panel only.** The service runs next to the panel, never inside a worker or a sandbox container. Only the panel talks to it. It must not be reachable from `runner-net`, `egress-net`, `capture-net` or any `artex-task-*` network, and it needs no outbound network access at all. Downloading published weights is a separate one-off command, in a container or pod of its own: the service never runs it and stays without egress.
+- **Beside the panel only.** The service runs next to the panel, never inside a worker or a sandbox container. Only the panel talks to it. It must not be reachable from `runner-net`, `egress-net`, `capture-net` or any `task-*` network, and it needs no outbound network access at all. Downloading published weights is a separate one-off command, in a container or pod of its own: the service never runs it and stays without egress.
 - **A checkpoint is data, never code.** Checkpoints are [safetensors](https://github.com/huggingface/safetensors) files. Neither the service nor the trainer unpickles anything, so loading weights someone else published cannot run code (see [Checkpoints](#checkpoints)).
 - **Bearer token on every route.** Every request carries `Authorization: Bearer <token>`. The panel and the service are given the same secret as `ARTEX_JEPA_TOKEN`, and the service compares it in constant time on every route, health included. The panel removes the token from the environment of every child process and never logs it or returns it from the API.
 - **No secrets reach the model.** The model never sees a URL, a header value, a cookie, a token, a password or body text: only structural hashes, bucketed sizes, enums and numbers.
@@ -56,7 +56,7 @@ An invalid value is a startup error.
 
 `Dockerfile.jepa` installs the Python dependencies from `jepa_service/requirements.lock` with `pip install --require-hashes --only-binary :all:`: every file is checked against a pinned hash and nothing is compiled. That file is the export of `jepa_service/uv.lock`, in which PyTorch is the CPU build on Linux. [jepa_service/README.md](../jepa_service/README.md#dependencies-and-locks) says how to change a dependency.
 
-The overlay builds that image as `artex-jepa:local`, the way `docker-compose.yml` builds its own. Releases also publish it as `ghcr.io/baarai/artex-jepa`, starting with the first release that has the sidecar, with the tags of the panel image. To pull it instead of building, set `ARTEX_JEPA_IMAGE` in `.env` and start without `--build`, for example on the released images:
+The overlay builds that image as `jepa:local`, the way `docker-compose.yml` builds its own. Releases also publish it as `ghcr.io/baarai/artex-jepa`, starting with the first release that has the sidecar, with the tags of the panel image. To pull it instead of building, set `ARTEX_JEPA_IMAGE` in `.env` and start without `--build`, for example on the released images:
 
 ```bash
 # .env: ARTEX_JEPA_IMAGE=ghcr.io/baarai/artex-jepa:<tag>
@@ -126,13 +126,13 @@ docker compose -f docker-compose.yml -f docker-compose.jepa.yml restart jepa
 or ask it to load the new checkpoint with `POST /v1/reload` and the bearer token, from the panel container (the only one that reaches it):
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.jepa.yml exec artex \
+docker compose -f docker-compose.yml -f docker-compose.jepa.yml exec panel \
   sh -c 'curl -fsS -X POST -H "Authorization: Bearer $ARTEX_JEPA_TOKEN" http://jepa:8790/v1/reload'
 ```
 
 ## Checkpoints
 
-A checkpoint is one safetensors file: the tensors of the model, and one metadata entry, `artex_jepa`, a small JSON text with the format version, the model id, the two input sizes, the calibration constants and the training diagnostics. The trainer writes that format and the service reads only that format. There is no `torch.load`, no `torch.save` and no pickle anywhere in the package, and no fallback to them: a file in any other format, a pickle or an older PyTorch archive included, is refused without being interpreted. The version, the sizes, the model id and the calibration constants are checked, the tensors must be exactly those of the model, and a file over 512 MiB is not opened.
+A checkpoint is one safetensors file: the tensors of the model, and one metadata entry, `jepa` (legacy `artex_jepa` is also accepted), a small JSON text with the format version, the model id, the two input sizes, the calibration constants and the training diagnostics. The trainer writes that format and the service reads only that format. There is no `torch.load`, no `torch.save` and no pickle anywhere in the package, and no fallback to them: a file in any other format, a pickle or an older PyTorch archive included, is refused without being interpreted. The version, the sizes, the model id and the calibration constants are checked, the tensors must be exactly those of the model, and a file over 512 MiB is not opened.
 
 When a checkpoint is refused, the service starts anyway and answers "untrained", and `POST /v1/reload` keeps the model that was loaded.
 

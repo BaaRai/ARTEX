@@ -1,39 +1,39 @@
 # ARTEX Sandbox MVP (`docker-compose.sandbox.yml`)
 
-The sandbox overlay separates the privileged **panel** (`artex`, holding
+The sandbox overlay separates the privileged **panel** (`panel`, holding
 PostgreSQL credentials, `jwt.key`, `secret.key`, `config.json`, and LLM keys)
-from disposable per-task **worker** containers (`artex-worker:local`).
+from disposable per-task **worker** containers (`worker:local`).
 
 See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its scope.
 
 ## Components
 
-1. **`artex` (panel)**: API, UI, DB-only tools (`report_finding`, `insert_assets`,
+1. **`panel` (panel)**: API, UI, DB-only tools (`report_finding`, `insert_assets`,
    `record_fact`). Never mounts `/var/run/docker.sock` and never executes agent
    commands locally when `ARTEX_SANDBOX=required` (default).
-2. **`artex-runner` (`:8789` on internal `runner-net`)**: The **only** service
+2. **`runner` (`:8789` on internal `runner-net`)**: The **only** service
    mounting an engine socket. The host side comes from `ARTEX_DOCKER_SOCK` (default
    `/var/run/docker.sock`, set automatically for rootless Podman), and it is always
    mounted at `/var/run/docker.sock` inside the runner so that path is the only one
    the runner ever dials. Requires `Authorization: Bearer $ARTEX_RUNNER_TOKEN`
    on every endpoint including `GET /v1/health`. Creates and tracks one worker +
-   one egress proxy per task by Docker label (`artex.task=<id>`).
-3. **`artex-worker-<id>` (`artex-worker:local`)**: Runs as `10001:10001`,
+   one egress proxy per task by Docker label (`task=<id>`).
+3. **`worker-<id>` (`worker:local`)**: Runs as `10001:10001`,
    `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`,
    `--pids-limit 512`, `--memory 2g` by default ([configurable](#worker-memory-limits)), `--cpus 2`, bounded `tmpfs` on `/tmp` and
    `/home/exec`, mounted **only** with `/app/data/tasks/<id>:/workspace:rw` (plus
    optional operator-allowlisted read-only binds strictly under `/mnt/extra/<subpath>`,
    a root-owned prefix on the read-only rootfs outside `/workspace`, when
    `ARTEX_WORKER_EXTRA_BINDS` and `ARTEX_WORKER_EXTRA_BIND_ROOTS` are configured), and
-   attached **only** to the per-task `internal: true` network `artex-task-<id>`.
+   attached **only** to the per-task `internal: true` network `task-<id>`.
    Task bridges require Docker Engine 28 or later. The runner requests isolated
    IPv4 and IPv6 gateway modes and inhibits the bridge IPv4 address. A daemon
    rejection or a legacy task bridge with missing isolation stops setup. Before
    upgrading, stop existing tasks and detach their containers, then remove the
    old per-task bridges so the runner can recreate them. Workspaces are separate
    from these networks. [Docker Engine 28 release notes](https://docs.docker.com/engine/release-notes/28/)
-4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
-   `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR
+4. **`egress-<id>` (`egress-proxy:local`)**: Attached to
+   `task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR
    allowlists (deny by default, blocking RFC1918, loopback, link-local, metadata
    endpoints `169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`, `100.100.100.200`,
    and non-public/special-use IPv6 outside global unicast `2000::/3` unless explicitly in `ARTEX_SCOPE_CIDRS`) on both HTTP/HTTPS CONNECT
@@ -80,8 +80,8 @@ Manual, from a source checkout. Put `ARTEX_RUNNER_TOKEN` in `.env` once by pasti
 and the runner refuse to start with a token that holds `$(` or `${`. Then build and start:
 
 ```bash
-docker compose build artex artex-runner
-docker compose --profile build-only build artex-worker artex-egress-proxy
+docker compose build panel runner
+docker compose --profile build-only build worker egress-proxy
 docker compose up -d
 ```
 
@@ -98,7 +98,7 @@ required.
 ## Breaking change: `ARTEX_SANDBOX=required` by default
 
 Starting with this release, `ARTEX_SANDBOX` defaults to **`required`**. If
-`artex-runner` is unavailable, ARTEX refuses to start new tasks and pauses
+`runner` is unavailable, ARTEX refuses to start new tasks and pauses
 running tasks rather than falling back to local execution on the panel.
 
 To opt out explicitly in development (degraded mode — logs a prominent startup
@@ -145,7 +145,7 @@ the configured device is unreachable, close the device cells with recorded
 outcomes or have an operator waive them.
 
 The worker and REA MCP images install a pinned platform-tools `adb` shim
-(`/usr/local/bin/adb`, Linux/amd64) and `artex-adb-broker`. On first use the
+(`/usr/local/bin/adb`, Linux/amd64) and `adb-broker`. On first use the
 shim starts the broker on worker loopback; the real adb client talks to
 `ADB_SERVER_SOCKET=tcp:127.0.0.1:5037`. The broker tunnels every connection
 through the task SOCKS5 proxy to the exact endpoint, pins the serial, refuses
@@ -254,9 +254,9 @@ cleanup test with:
 ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetachedChild -v
 ```
 
-- **Tamper-proof egress audit log**: `artex-egress-<id>` writes JSONL connection logs to a proxy-only bind mount (`/app/data/egress-audit/<id>/egress.jsonl`, mounted at `/audit:rw` inside the proxy) and stdout. The worker container only mounts `/app/data/tasks/<id>:/workspace:rw` and cannot read, truncate, or forge the egress audit log.
+- **Tamper-proof egress audit log**: `egress-<id>` writes JSONL connection logs to a proxy-only bind mount (`/app/data/egress-audit/<id>/egress.jsonl`, mounted at `/audit:rw` inside the proxy) and stdout. The worker container only mounts `/app/data/tasks/<id>:/workspace:rw` and cannot read, truncate, or forge the egress audit log.
 - **Worker filesystem policy (Linux Landlock)**. In releases with [#1394](https://github.com/BaaRai/ARTEX/pull/1394), the [worker policy](LANDLOCK.md#what-is-enforced) can restrict filesystem access for commands and their descendants. Mount options and file permissions can further limit access. Keep sensitive data out of worker mounts. [Runner health](LANDLOCK.md#runner-health) cannot confirm isolation for an individual worker. See [policy modes](LANDLOCK.md#modes) for behavior when enforcement is unavailable.
-- **Kernel-backed kill-switch (no agent-writable state)**: `artex-worker-<id>` runs `/usr/local/bin/artex-exec-wrap --init` as PID 1 (reaping all orphaned children). On `POST /v1/tasks/{id}/kill`, `artex-runner` executes `/usr/local/bin/artex-exec-wrap --kill-uid 10001` as uid `10001` (preserving `--cap-drop ALL`) scanning `/proc` directly (defeating `setsid`, `nohup`, nested double-forked daemons, `trap '' TERM`, and `/tmp` tampering), verifies zero non-PID-1 uid-10001 processes remain, and falls back to force-removing the worker container if any check fails.
+- **Kernel-backed kill-switch (no agent-writable state)**: `worker-<id>` runs `/usr/local/bin/exec-wrap --init` as PID 1 (reaping all orphaned children). On `POST /v1/tasks/{id}/kill`, `runner` executes `/usr/local/bin/exec-wrap --kill-uid 10001` as uid `10001` (preserving `--cap-drop ALL`) scanning `/proc` directly (defeating `setsid`, `nohup`, nested double-forked daemons, `trap '' TERM`, and `/tmp` tampering), verifies zero non-PID-1 uid-10001 processes remain, and falls back to force-removing the worker container if any check fails.
 - **Browser & `WebFetch` containment**: In `ARTEX_SANDBOX=required` mode, local stdio MCP servers (including the default private browser MCP) are skipped on the panel; `WebFetch` enforces the task's `sandbox.EgressPolicy` on every URL, redirect hop, and pinned dial (with direct retry disabled); and the opt-in panel-hosted shared browser MCP is only attached when `target_gate` is enabled or an explicit egress proxy is configured, with every browser navigation URL gated against the task's `sandbox.EgressPolicy` (execution containment + scope-gated panel fetch/browser; full subresource browser network isolation requires running the shared browser behind `egress-guard` in `EGRESS_MODE=enforce`).
 
 - **Traffic capture and the panel tools**: with traffic capture on, `WebFetch` and http tools with `use_recording_proxy` go through the recording proxy (`traffic.ProxyAddr()`, `127.0.0.1:8788` by default). The sandbox dialer opens exactly that `host:port` as a proxy hop, registered by the panel at startup (`agent.SetSandboxRecordingProxy`), and only for a call whose proxy it is; the target URL and every redirect hop are checked against the task's `sandbox.EgressPolicy` before the proxy is asked for them, as behind any proxy. The recording proxy has no destination check and would resolve the name again, so the dialer also pins each connection it opens to the proxy (`traffic.PinUpstream`): the proxy sends every upstream connection of that client connection to a loopback leg of the panel, where the same policy (the task's current one at each connection) resolves, checks and dials the target. The address it approves is opened the way the recording proxy leaves the panel: through the global egress proxy when one is set, directly otherwise. A name that rebinds to loopback or a metadata address between the URL check and the dial is refused there. Without a registered pin there is no hop. Loopback is not added to the task scope, and any other loopback address, port or proxy is still checked as a target.
@@ -265,7 +265,7 @@ ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetac
 
 ### Worker memory limits
 
-Each Docker worker defaults to **2048 MiB (2 GiB)**. At startup, `artex-runner`
+Each Docker worker defaults to **2048 MiB (2 GiB)**. At startup, `runner`
 reads `ARTEX_WORKER_MEMORY_MIB` as an integer from **512 to 32768**. An empty
 value keeps the default. Invalid values log a warning and fall back to 2048 MiB.
 
@@ -283,11 +283,11 @@ With traffic capture on and `ARTEX_CAPTURE_UPSTREAM` set on the runner (the comp
 `artex:8788` and attach the panel to the internal `capture-net`, `ARTEX_CAPTURE_NET`), the HTTP(S)
 traffic of a sandboxed worker's commands lands in the traffic store, as a local Bash command's does:
 
-1. The worker's `HTTP_PROXY` / `HTTPS_PROXY` stay `artex-egress-<id>:3128`. The egress proxy checks
+1. The worker's `HTTP_PROXY` / `HTTPS_PROXY` stay `egress-<id>:3128`. The egress proxy checks
    each plain-HTTP request and each `CONNECT` against the task policy (scope, never-list), with the
    same denial and the same audit entry (`http`, `https-connect`) as without capture.
 2. An allowed request is handed to the recording proxy at `ARTEX_CAPTURE_UPSTREAM` with the
-   `Proxy-Authorization` marker `artex-capture:<direct port>:<capture token>[:<task id>]` (the task id attributes the recorded exchanges; it is not part of the authenticated secret); the recording proxy
+   `Proxy-Authorization` marker `capture:<direct port>:<capture token>[:<task id>]` (the task id attributes the recorded exchanges; it is not part of the authenticated secret); the recording proxy
    records it (and paces it under the noise profile, as it paces local Bash). The token is a secret
    the recording proxy makes at startup; the panel sends it with each exec request and the runner
    gives it to the task's egress proxy only. The recording proxy opens the chain for a marker with
@@ -314,7 +314,7 @@ deployment that keeps an older compose file still attaches the panel to `egress-
 file when upgrading.
 
 The runner writes the recording CA (certificates only; the request is refused otherwise) to
-`<audit root>/_capture-ca/<id>/ca.pem` and mounts that directory read-only at `/etc/artex-capture`
+`<audit root>/_capture-ca/<id>/ca.pem` and mounts that directory read-only at `/etc/capture`
 in the worker; while capture is on each command gets `SSL_CERT_FILE`, `CURL_CA_BUNDLE`,
 `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS` pointing at it, in place of the
 panel's own CA path. Turning capture on or off recreates the task's egress proxy (not the worker),
@@ -353,7 +353,7 @@ This behavior is surfaced explicitly rather than failing silently:
 
 ### Reading the Enforced Egress View
 
-`GET /api/tasks/{id}/egress` (operator auth) returns what the per-task proxy was started with and what it decided lately, so an operator can tell a blocked host from a host nothing approved: the sandbox mode, the allowlist as it was handed to `artex-egress-<id>` (`domains` and `cidrs`, derived exactly as the proxy derives them — operator-approved task scope, frozen company grants and operator task allow rules), the count of task allow rules that also grant egress, whether `/app/data/egress-audit/<id>/egress.jsonl` exists (`audit_written`, with `audit_size` and `audit_mtime`), and the most recent decision lines from it (`entries`: task, time, host, port, resolved address, protocol, decision, bytes), with `entries_truncated` when older lines were cut. Degraded reads stay `200`: an audit file that does not exist yet returns `audit_written=false` with no entries, and an unavailable PostgreSQL scope read returns a non-empty `scope_error` instead of failing the request. The task Overview tab renders this in its `Task egress` card.
+`GET /api/tasks/{id}/egress` (operator auth) returns what the per-task proxy was started with and what it decided lately, so an operator can tell a blocked host from a host nothing approved: the sandbox mode, the allowlist as it was handed to `egress-<id>` (`domains` and `cidrs`, derived exactly as the proxy derives them — operator-approved task scope, frozen company grants and operator task allow rules), the count of task allow rules that also grant egress, whether `/app/data/egress-audit/<id>/egress.jsonl` exists (`audit_written`, with `audit_size` and `audit_mtime`), and the most recent decision lines from it (`entries`: task, time, host, port, resolved address, protocol, decision, bytes), with `entries_truncated` when older lines were cut. Degraded reads stay `200`: an audit file that does not exist yet returns `audit_written=false` with no entries, and an unavailable PostgreSQL scope read returns a non-empty `scope_error` instead of failing the request. The task Overview tab renders this in its `Task egress` card.
 
 ### Upgrade Notes (Migration `0023`)
 
