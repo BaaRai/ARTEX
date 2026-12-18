@@ -131,8 +131,11 @@ export function taskTemplateManagerReducer(
       if (state.editor === action.submitted) return edit(state, action.template);
       // Keep in-flight metadata edits, but once the saved goals are the current
       // draft goals clear goalsDirty so a later metadata save does not resend
-      // them over concurrent goal edits from another editor.
+      // them over concurrent goal edits from another editor. Only clear it when
+      // the request actually sent goals: a metadata-only update did not save them.
+      const goalsSaved = action.type === "templateCreated" || action.submitted.goalsDirty;
       if (
+        goalsSaved &&
         state.editor.selectedID === action.submitted.selectedID &&
         state.editor.goalsDirty &&
         sameGoals(state.editor.draft.goals, action.submitted.draft.goals)

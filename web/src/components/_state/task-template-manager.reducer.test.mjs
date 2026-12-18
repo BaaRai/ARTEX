@@ -105,6 +105,21 @@ test("an in-flight metadata edit clears goalsDirty once the saved goals match th
   assert.equal(saved.editor.goalsDirty, false);
 });
 
+test("a metadata-only save does not clear goalsDirty when goals match again", () => {
+  const selected = reduce([{ type: "templateSelected", template: tpl(9, [{ text: "a" }]) }]);
+  const metadataEdited = reduce([{ type: "draftChanged", patch: { name: "renamed" } }], selected);
+  assert.equal(metadataEdited.editor.goalsDirty, false);
+  const goalsEdited = reduce([{ type: "draftChanged", patch: { goals: [{ text: "b" }] } }], metadataEdited);
+  const goalsReverted = reduce([{ type: "draftChanged", patch: { goals: [{ text: "a" }] } }], goalsEdited);
+  assert.equal(goalsReverted.editor.goalsDirty, true);
+  const saved = reduce(
+    [{ type: "templateUpdated", template: tpl(9, [{ text: "a" }]), submitted: metadataEdited.editor }],
+    goalsReverted,
+  );
+  assert.equal(saved.editor.goalsDirty, true);
+  assert.deepEqual(saved.editor.draft.goals, [{ text: "a" }]);
+});
+
 test("goal edits made during a save stay dirty after the response arrives", () => {
   const selected = reduce([{ type: "templateSelected", template: tpl(9, [{ text: "a" }]) }]);
   const goalsEdited = reduce([{ type: "draftChanged", patch: { goals: [{ text: "b" }] } }], selected);
