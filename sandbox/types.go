@@ -241,6 +241,19 @@ type DeleteResponse struct {
 	Deleted bool `json:"deleted"`
 }
 
+// TaskStateResponse is the response body for GET /v1/tasks/{id}/state: the
+// egress policy the task's containers are actually running, for the panel's
+// applied-vs-approved view. ScopePolicy is the canonical fingerprint text
+// (empty when unknown, e.g. recovered containers), ScopeAppliedAt is when it
+// was last reconciled.
+type TaskStateResponse struct {
+	TaskID         string `json:"task_id"`
+	ScopePolicy    string `json:"scope_policy,omitempty"`
+	ScopeAppliedAt string `json:"scope_applied_at,omitempty"`
+	ProxyRunning   bool   `json:"proxy_running"`
+	WorkerRunning  bool   `json:"worker_running"`
+}
+
 // HealthResponse is the response body for GET /v1/health.
 type HealthResponse struct {
 	// Configured mode only. An empty value means the backend did not report it.

@@ -54,6 +54,7 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	}
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/mcp", rs.withAuth(rs.handleMCP))
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
+	rs.mux.HandleFunc("GET /v1/tasks/{id}/state", rs.withAuth(rs.handleTaskState))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
@@ -81,6 +82,31 @@ func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 
 type taskIDLister interface {
 	TaskIDs() []string
+}
+
+// taskStateReporter is the optional backend view of the policy a task's
+// containers are actually running (the panel's applied-vs-approved display).
+type taskStateReporter interface {
+	TaskState(taskID string) (TaskStateResponse, bool)
+}
+
+func (rs *RunnerServer) handleTaskState(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if err := ValidateTaskID(taskID); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	reporter, ok := rs.backend.(taskStateReporter)
+	if !ok {
+		writeRunnerErr(w, http.StatusNotFound, "task state is not available on this runner")
+		return
+	}
+	state, found := reporter.TaskState(taskID)
+	if !found {
+		writeRunnerErr(w, http.StatusNotFound, "task not found")
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, state)
 }
 
 // landlockManifest describes the base policy in this build. It contains no

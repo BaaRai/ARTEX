@@ -206,3 +206,14 @@ func (c *Client) Delete(ctx context.Context, taskID string) (DeleteResponse, err
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID), nil, &out)
 	return out, err
 }
+
+// TaskState calls GET /v1/tasks/{id}/state: the egress policy the task's
+// containers are actually running (for the applied-vs-approved view).
+func (c *Client) TaskState(ctx context.Context, taskID string) (TaskStateResponse, error) {
+	if err := ValidateTaskID(taskID); err != nil {
+		return TaskStateResponse{}, err
+	}
+	var out TaskStateResponse
+	err := c.doJSON(ctx, http.MethodGet, "/v1/tasks/"+url.PathEscape(taskID)+"/state", nil, &out)
+	return out, err
+}

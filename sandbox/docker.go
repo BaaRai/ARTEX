@@ -121,6 +121,11 @@ type taskContainers struct {
 	proxyAddr       string
 	netName         string
 	scopeHash       string
+	// scopePolicy is the canonical scope fingerprint text applied to the proxy
+	// (empty when recovered from a container without it), scopeAppliedAt when it
+	// was applied. Read by TaskState.
+	scopePolicy    string
+	scopeAppliedAt string
 	proxyExtraHosts string
 	// capture is the traffic capture state the last exec request asked for,
 	// when the runner has a capture upstream, and captureToken the capture
@@ -1241,6 +1246,12 @@ func captureExecEnv(env map[string]string, capture, chained, mounted bool) map[s
 	return out
 }
 
+// ScopeFingerprint is the canonical text of an egress scope policy: the runner
+// reports the applied value and the panel compares it with the approved scope.
+func ScopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
+	return scopeFingerprint(domains, cidrs, deny)
+}
+
 // scopeFingerprint identifies the egress policy a proxy was built for. Fields
 // are length-prefixed: joining with "," and "|" let two different policies
 // (["a,b"] and ["a","b"], or a pattern containing the separator) hash the same,
@@ -1560,6 +1571,8 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		tc.proxyID = pid
 		tc.proxyAddr = b.containerAddr(ctx, pid, netName)
 		tc.scopeHash = sh
+		tc.scopePolicy = scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+		tc.scopeAppliedAt = time.Now().UTC().Format(time.RFC3339)
 		tc.proxyExtraHosts = extraHostsHash
 	}
 
@@ -1981,6 +1994,26 @@ func (b *DockerBackend) Kill(ctx context.Context, taskID string) error {
 	b.mu.Unlock()
 	mcpErr := b.removeMCPs(ctx, tc)
 	return errors.Join(mcpErr, b.killCaptured(ctx, tc))
+}
+
+// TaskState reports the egress policy the task's containers are running, for
+// the panel's applied-vs-approved view. It never creates or changes anything.
+func (b *DockerBackend) TaskState(taskID string) (TaskStateResponse, bool) {
+	b.mu.Lock()
+	tc := b.tasks[taskID]
+	b.mu.Unlock()
+	if tc == nil {
+		return TaskStateResponse{}, false
+	}
+	tc.cleanupMu.Lock()
+	defer tc.cleanupMu.Unlock()
+	return TaskStateResponse{
+		TaskID:         taskID,
+		ScopePolicy:    tc.scopePolicy,
+		ScopeAppliedAt: tc.scopeAppliedAt,
+		ProxyRunning:   tc.proxyID != "",
+		WorkerRunning:  tc.workerID != "",
+	}, true
 }
 
 // killCaptured runs the kill sequence for the worker recorded in tc. It must be

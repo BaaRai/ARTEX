@@ -1373,6 +1373,26 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
     void load();
   }, [load]);
 
+  // Reconcile is destructive to in-flight connections when the policy changed,
+  // so the first click only arms the button and the second one executes it.
+  const [confirmReconcile, setConfirmReconcile] = React.useState(false);
+  const reconcile = async () => {
+    if (!confirmReconcile) {
+      setConfirmReconcile(true);
+      return;
+    }
+    setConfirmReconcile(false);
+    setBusy(true);
+    setErr("");
+    try {
+      await api.taskEgressReconcile(taskId);
+      await load();
+    } catch (e) {
+      setErr((e as Error).message);
+      setBusy(false);
+    }
+  };
+
   // Until the first answer arrives, every field is unknown: rendering defaults here would warn about an
   // empty allowlist and a missing audit file that the response has not denied yet.
   if (!view && !err) return null;
@@ -1401,6 +1421,33 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
       <CardContent className="flex flex-col gap-3">
         {err ? <p className="text-xs text-red-500">{err}</p> : null}
         {view?.scope_error ? <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p> : null}
+
+        <div className="flex flex-col gap-1.5">
+          <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
+            {t("Applied policy")}
+            {view?.scope_in_sync === true ? <Badge variant="secondary">{t("in sync")}</Badge> : null}
+            {view?.scope_in_sync === false ? <Badge variant="destructive">{t("out of sync")}</Badge> : null}
+            {view?.applied_scope_fingerprint && view?.scope_in_sync == null ? (
+              <Badge variant="outline">{t("not comparable")}</Badge>
+            ) : null}
+            {!view?.applied_scope_fingerprint && !view?.applied_scope_error ? (
+              <Badge variant="outline">{t("not reported")}</Badge>
+            ) : null}
+          </div>
+          {view?.applied_scope_at ? (
+            <span className="text-muted-foreground text-xs">
+              {t("Applied at {time}", { time: new Date(view.applied_scope_at).toLocaleString(intlLocale) })}
+            </span>
+          ) : null}
+          {view?.applied_scope_error ? (
+            <span className="text-xs text-amber-600 dark:text-amber-400">{view.applied_scope_error}</span>
+          ) : null}
+          {view?.scope_in_sync === false ? (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void reconcile()}>
+              {confirmReconcile ? t("Confirm reconcile (cuts in-flight connections)") : t("Reconcile now")}
+            </Button>
+          ) : null}
+        </div>
 
         <div className="flex flex-col gap-1.5">
           <div className="text-muted-foreground text-xs">{t("Enforced allowlist")}</div>

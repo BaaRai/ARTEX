@@ -318,6 +318,13 @@ export type TaskEgressView = {
   cidrs: string[] | null;
   allow_rule_count: number;
   scope_error: string;
+  // Applied-vs-approved: fingerprints of the policy the runner is enforcing and
+  // of the scope the panel would hand it; in_sync is null when either is unknown.
+  approved_scope_fingerprint?: string;
+  applied_scope_fingerprint?: string;
+  applied_scope_at?: string;
+  scope_in_sync?: boolean | null;
+  applied_scope_error?: string;
   audit_written: boolean;
   audit_size: number;
   audit_mtime: string;
@@ -655,6 +662,7 @@ export const api = {
   taskScope: (id: string) => get<{ scope: TaskScopeRow[]; egress: TaskEgressGrant[] }>(`/tasks/${id}/scope`),
   // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
   taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
+  taskEgressReconcile: (id: string) => post<{ ok: boolean }>(`/tasks/${id}/egress/reconcile`, { confirm: true }),
   // World model status, counters, calibration and latest surprises of this task (read-only, always 200).
   taskJepa: (id: string) => get<TaskJepaView>(`/tasks/${id}/jepa`),
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).

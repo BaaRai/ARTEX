@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func newEgressTestServer(dir string) *Server {
@@ -204,5 +206,53 @@ func TestTaskEgressBadID(t *testing.T) {
 func TestTaskEgressUnknownTask(t *testing.T) {
 	if rec := callTaskEgress(newEgressTestServer(t.TempDir()), "8"); rec.Code != http.StatusNotFound {
 		t.Errorf("status=%d, want 404", rec.Code)
+	}
+}
+
+// The egress card reports the runner's applied policy; with an unreadable
+// approved scope it must not claim "in sync" (G3).
+func TestTaskEgressReportsAppliedScope(t *testing.T) {
+	s := newEgressTestServer(t.TempDir())
+	s.sandboxClient = &stubSandboxClient{taskState: sandbox.TaskStateResponse{
+		ScopePolicy: "applied-policy", ScopeAppliedAt: "2026-12-18T00:00:00Z", ProxyRunning: true,
+	}}
+	resp := decodeTaskEgress(t, callTaskEgress(s, "7"))
+	if resp.AppliedScopeFP != "applied-policy" || resp.AppliedScopeAt == "" {
+		t.Fatalf("applied scope not reported: %+v", resp)
+	}
+	if resp.ScopeInSync != nil {
+		t.Fatalf("claimed a sync decision without a readable approved scope: %v", *resp.ScopeInSync)
+	}
+}
+
+// Reconcile is an explicit operator action: it requires confirmation and then
+// triggers one no-op sandbox exec carrying the approved scope (G3).
+func TestTaskEgressReconcileRequiresConfirmAndExecs(t *testing.T) {
+	s, _, _ := trafficEvidenceServer(t)
+	task, err := s.m.CreateTask("egress reconcile", "reconcile scope", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = s.m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	stub := &stubSandboxClient{}
+	s.sandboxClient = stub
+	call := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/tasks/"+task.ID+"/egress/reconcile", strings.NewReader(body))
+		req.SetPathValue("id", task.ID)
+		rec := httptest.NewRecorder()
+		s.taskEgressReconcile(rec, req)
+		return rec
+	}
+	if rec := call(`{}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unconfirmed reconcile status = %d, want 400", rec.Code)
+	}
+	if len(stub.execs) != 0 {
+		t.Fatalf("unconfirmed reconcile executed: %+v", stub.execs)
+	}
+	if rec := call(`{"confirm":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("reconcile status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(stub.execs) != 1 || len(stub.execs[0].Argv) != 1 || stub.execs[0].Argv[0] != "true" {
+		t.Fatalf("reconcile exec = %+v", stub.execs)
 	}
 }
