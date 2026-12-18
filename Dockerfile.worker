@@ -143,6 +143,12 @@ RUN chmod 0755 /usr/local/bin/artex-android-surface
 # Bundled ffuf binary + wordlists: the agent runs in this image, not in the panel.
 COPY --from=wrap-build /out/ffuf /usr/local/bin/ffuf
 RUN chmod 0755 /usr/local/bin/ffuf
+# Neutral browser-like User-Agent wrappers for the scanners/curl/wget present in
+# this image. Existing binaries move to /usr/local/libexec/stealth-bin and the
+# PATH names become thin wrappers (see scripts/stealth-scanner-wrappers.sh).
+COPY scripts/stealth-scanner-wrappers.sh /usr/local/libexec/stealth-scanner-wrappers.sh
+RUN chmod 0755 /usr/local/libexec/stealth-scanner-wrappers.sh \
+    && /usr/local/libexec/stealth-scanner-wrappers.sh --install /usr/local/bin /usr/local/libexec/stealth-bin
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 

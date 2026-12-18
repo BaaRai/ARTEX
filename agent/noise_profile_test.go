@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/stealth"
 )
 
 func TestRenderNoiseProfileOff(t *testing.T) {
@@ -31,17 +32,18 @@ func TestRenderNoiseProfileTable(t *testing.T) {
 		{"aggressive", 20, 4, 50, "-T4", "1", "0.05"},
 	} {
 		got := renderNoiseProfile(egress.Profiles[c.name])
+		ua := stealth.DefaultUserAgent()
 		for _, want := range []string{
 			noiseProfileHeader + c.name,
 			fmt.Sprintf("- nmap: %s --max-rate %d --max-retries %s", c.timing, c.rps, c.retries),
-			fmt.Sprintf("- nuclei: -rate-limit %d -c %d", c.rps, c.conc),
-			fmt.Sprintf("- httpx: -rl %d -t %d", c.rps, c.conc),
-			fmt.Sprintf("- katana: -rl %d -c %d", c.rps, c.conc),
-			fmt.Sprintf("- ffuf: -rate %d -t %d", c.rps, c.conc),
-			fmt.Sprintf("- dalfox scan: --rate-limit %d --workers %d", c.rps, c.conc),
-			fmt.Sprintf("- sqlmap: --delay=%s --threads=1", c.sql),
+			fmt.Sprintf("- nuclei: -rate-limit %d -c %d -H \"User-Agent: %s\"", c.rps, c.conc, ua),
+			fmt.Sprintf("- httpx: -rl %d -t %d -H \"User-Agent: %s\"", c.rps, c.conc, ua),
+			fmt.Sprintf("- katana: -rl %d -c %d -H \"User-Agent: %s\"", c.rps, c.conc, ua),
+			fmt.Sprintf("- ffuf: -rate %d -t %d -H \"User-Agent: %s\"", c.rps, c.conc, ua),
+			fmt.Sprintf("- dalfox scan: --rate-limit %d --workers %d --user-agent \"%s\"", c.rps, c.conc, ua),
+			fmt.Sprintf("- sqlmap: --delay=%s --threads=1 --user-agent=\"%s\"", c.sql, ua),
 			fmt.Sprintf("at least %d ms between requests", c.delay),
-			"ARTEX paces its own WebFetch, http custom tool and enrich traffic with this profile. With traffic capture on, Bash commands that use the capture proxy (curl, wget, python-requests) are paced too, by rate and jitter; raw scanners such as nmap and commands that bypass the proxy are not. These flags remain the brake: do not rely on the proxy.",
+			"The platform paces its own WebFetch, http custom tool and enrich traffic with this profile. With traffic capture on, Bash commands that use the capture proxy (curl, wget, python-requests) are paced too, by rate and jitter; raw scanners such as nmap and commands that bypass the proxy are not. These flags remain the brake: do not rely on the proxy.",
 		} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s: missing %q in:\n%s", c.name, want, got)

@@ -313,6 +313,12 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
 # directory (server/execpriv_unix.go); the browsers installed above stay in root's
 # cache, which /root's 0711 lets the executor reach.
 ENV PLAYWRIGHT_BROWSERS_PATH=/root/.cache/ms-playwright
+# Neutral browser-like User-Agent wrappers for the shipped scanners (nuclei, httpx,
+# katana, ffuf, dalfox, sqlmap, bbot, curl, wget). Existing binaries move to
+# /usr/local/libexec/stealth-bin and the PATH names become thin wrappers.
+COPY scripts/stealth-scanner-wrappers.sh /usr/local/libexec/stealth-scanner-wrappers.sh
+RUN chmod 0755 /usr/local/libexec/stealth-scanner-wrappers.sh \
+    && /usr/local/libexec/stealth-scanner-wrappers.sh --install /usr/local/bin /usr/local/libexec/stealth-bin
 WORKDIR /app
 # A passwd and group entry for the agent executor (the default -exec-uid and
 # -exec-gid, 10001). Agent processes and stdio MCP servers run as that uid, and

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/stealth"
 )
 
 // noiseProfileHeader starts the code-owned noise block. The block is appended to
@@ -46,18 +47,23 @@ func renderNoiseProfile(p egress.Profile) string {
 		retries = "1"
 	}
 
+	ua := strings.TrimSpace(p.UserAgent)
+	if ua == "" {
+		ua = stealth.DefaultUserAgent()
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s%s. Operator setting, not a target fact.]\n", noiseProfileHeader, p.Name)
 	b.WriteString("Scan at a reduced rate. When you run one of these scanners, use the flags exactly:\n")
 	fmt.Fprintf(&b, "- nmap: %s --max-rate %d --max-retries %s\n", timing, rps, retries)
-	fmt.Fprintf(&b, "- nuclei: -rate-limit %d -c %d\n", rps, conc)
-	fmt.Fprintf(&b, "- httpx: -rl %d -t %d\n", rps, conc)
-	fmt.Fprintf(&b, "- katana: -rl %d -c %d\n", rps, conc)
-	fmt.Fprintf(&b, "- ffuf: -rate %d -t %d\n", rps, conc)
-	fmt.Fprintf(&b, "- dalfox scan: --rate-limit %d --workers %d\n", rps, conc)
-	fmt.Fprintf(&b, "- sqlmap: --delay=%s --threads=1\n", delaySec)
-	fmt.Fprintf(&b, "For any other tool, stay at or below %d requests per second per host, at most %s in flight, and at least %d ms between requests, using the tool's own rate or delay flag. Keep bbot within the same limits with its own rate settings, and do not enable active modules the program policy does not allow.\n", rps, inFlight, delayMS)
+	fmt.Fprintf(&b, "- nuclei: -rate-limit %d -c %d -H \"User-Agent: %s\"\n", rps, conc, ua)
+	fmt.Fprintf(&b, "- httpx: -rl %d -t %d -H \"User-Agent: %s\"\n", rps, conc, ua)
+	fmt.Fprintf(&b, "- katana: -rl %d -c %d -H \"User-Agent: %s\"\n", rps, conc, ua)
+	fmt.Fprintf(&b, "- ffuf: -rate %d -t %d -H \"User-Agent: %s\"\n", rps, conc, ua)
+	fmt.Fprintf(&b, "- dalfox scan: --rate-limit %d --workers %d --user-agent \"%s\"\n", rps, conc, ua)
+	fmt.Fprintf(&b, "- sqlmap: --delay=%s --threads=1 --user-agent=\"%s\"\n", delaySec, ua)
+	fmt.Fprintf(&b, "- curl: -A \"%s\"; wget: --user-agent=\"%s\"\n", ua, ua)
+	fmt.Fprintf(&b, "For any other tool, stay at or below %d requests per second per host, at most %s in flight, and at least %d ms between requests, using the tool's own rate or delay flag. Keep bbot within the same limits with its own rate settings (-c web.user_agent=\"%s\"), and do not enable active modules the program policy does not allow. Use the same browser-like User-Agent for every scanner unless the program requires another; subfinder's passive sources may not accept a User-Agent option.\n", rps, inFlight, delayMS, ua)
 	b.WriteString("Prefer passive and read-only checks; test one host at a time; do not run two scanners against the same host in parallel; on 429 or 503 stop and back off; never raise the rate to meet a deadline.\n")
-	b.WriteString("ARTEX paces its own WebFetch, http custom tool and enrich traffic with this profile. With traffic capture on, Bash commands that use the capture proxy (curl, wget, python-requests) are paced too, by rate and jitter; raw scanners such as nmap and commands that bypass the proxy are not. These flags remain the brake: do not rely on the proxy.\n")
+	b.WriteString("The platform paces its own WebFetch, http custom tool and enrich traffic with this profile. With traffic capture on, Bash commands that use the capture proxy (curl, wget, python-requests) are paced too, by rate and jitter; raw scanners such as nmap and commands that bypass the proxy are not. These flags remain the brake: do not rely on the proxy.\n")
 	return b.String()
 }
