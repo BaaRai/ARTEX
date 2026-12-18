@@ -172,9 +172,6 @@ type targetList struct {
 }
 
 func (l *targetList) add(t Target) {
-	if namespaceHosts[t.Host] {
-		return
-	}
 	if l.seen[t] {
 		return
 	}
@@ -339,7 +336,10 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 				for _, host := range urlHosts(string(b[m[4]:m[5]])) {
 					// A host that is not a name ($HOST, a glob) is what the shell or the
 					// client will make of it, which the gate cannot read.
-					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) && !namespaceHosts[t.Host] {
+					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) {
+						if namespaceHosts[t.Host] && namespaceURLIsData(s, m[0]) {
+							continue
+						}
 						l.add(t)
 						found = true
 					}
@@ -626,6 +626,39 @@ func (l *targetList) scanIntent(full, authority, rest string, depth int) bool {
 		}
 	}
 	return authorityFound
+}
+
+// namespaceURLIsData reports whether the URL at s[start:] is an XML namespace
+// declaration value in a payload (xmlns="...", xmlns:prefix="...",
+// xsi:schemaLocation="..."). The host name alone is not enough: an explicit
+// request to the same host is a real destination and stays a target.
+func namespaceURLIsData(s string, start int) bool {
+	if start <= 0 || start > len(s) {
+		return false
+	}
+	prefix := s[:start]
+	lt := strings.LastIndexByte(prefix, '<')
+	if lt < 0 || start-lt > 256 {
+		return false
+	}
+	attr := strings.TrimSpace(prefix[lt+1:])
+	attr = strings.TrimRight(attr, " \t\r\n\\")
+	eq := strings.LastIndexByte(attr, '=')
+	if eq < 0 {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(attr[:eq]))
+	if i := strings.LastIndexAny(name, " \t\r\n"); i >= 0 {
+		name = name[i+1:]
+	}
+	if !strings.HasPrefix(name, "xmlns") &&
+		name != "xsi:schemalocation" && name != "schemalocation" &&
+		name != "nonamespaceschemalocation" {
+		return false
+	}
+	tail := strings.TrimSpace(attr[eq+1:])
+	tail = strings.TrimLeft(tail, "\\\"'")
+	return tail == ""
 }
 
 // validURIScheme reports whether s conforms to RFC 3986 scheme syntax:

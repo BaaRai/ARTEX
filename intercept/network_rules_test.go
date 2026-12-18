@@ -200,36 +200,52 @@ func TestNetworkLiteralRulesMatchBuiltin(t *testing.T) {
 	}
 }
 
-// A literal (match_type "string") rule is evaluated on the same network
-// arguments: a literal DELETE is the method, a literal /delete is a URL path.
-func TestLiteralStringRulesUseDeclaredArguments(t *testing.T) {
+// User rules keep their ordinary text semantics: only the seeded built-in
+// deny identities take the network-argument path. A custom regex allow rule
+// that names an approved host still sees the raw command, and cannot turn a
+// DELETE on another host into an allow just because its pattern contains the
+// word DELETE.
+func TestCustomRulesKeepTextSemantics(t *testing.T) {
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{
-		{ID: 1, Name: "literal DELETE", Enabled: true, Priority: 90, MatchTarget: "tool_input", MatchType: "string", Pattern: "DELETE", Action: "deny"},
-		{ID: 2, Name: "literal /delete", Enabled: true, Priority: 80, MatchTarget: "tool_input", MatchType: "string", Pattern: "/delete", Action: "deny"},
+		{ID: 1, Name: "allow approved delete", Enabled: true, Priority: 95, MatchTarget: "tool_input", MatchType: "regex", Pattern: `DELETE.*approved-host[.]example`, Action: "allow"},
+		{ID: 2, Name: "[built-in] curl / wget sending DELETE requests", Enabled: true, Priority: 80, MatchTarget: "tool_input", MatchType: "regex", Pattern: `DELETE`, Action: "deny"},
+		{ID: 3, Name: "literal DELETE", Enabled: true, Priority: 70, MatchTarget: "tool_input", MatchType: "string", Pattern: "DELETE", Action: "deny"},
 	})
 	bash := func(cmd string) []byte {
 		b, _ := json.Marshal(map[string]string{"command": cmd})
 		return b
 	}
-	if dec, ok := ic.Match("Bash", bash(`curl -X POST http://t.example/api -d 'DELETE /delete'`)); ok {
-		t.Fatalf("payload matched a literal rule: %q", dec.Message)
+	if dec, ok := ic.Match("Bash", bash(`curl -X DELETE https://other.example/api`)); !ok || dec.Action != "deny" || dec.RuleName != "[built-in] curl / wget sending DELETE requests" {
+		t.Fatalf("custom allow rule changed a DELETE on another host: ok=%v dec=%+v", ok, dec)
 	}
-	if dec, ok := ic.Match("Bash", bash(`curl 'http://t.example/api/user/delete?id=1'`)); !ok || !strings.Contains(dec.Message, "/delete") {
-		t.Fatalf("URL path did not name its literal: ok=%v dec=%+v", ok, dec)
+	if dec, ok := ic.Match("Bash", bash(`curl -X DELETE https://approved-host.example/api`)); !ok || dec.Action != "allow" {
+		t.Fatalf("custom allow regex did not see the raw command: ok=%v dec=%+v", ok, dec)
 	}
-	if dec, ok := ic.Match("Bash", bash(`curl -X DELETE http://t.example/api/items/1`)); !ok || !strings.Contains(dec.Message, "DELETE") {
-		t.Fatalf("DELETE method did not name its literal: ok=%v dec=%+v", ok, dec)
+	// A user's literal rule is deliberately raw text, including a payload.
+	if dec, ok := ic.Match("Bash", bash(`curl -X POST http://t.example/api -d 'DELETE'`)); !ok || dec.RuleName != "literal DELETE" {
+		t.Fatalf("custom literal rule did not keep its text semantics: ok=%v dec=%+v", ok, dec)
 	}
 }
 
-// Schema and namespace URIs are literals in a command or a payload, not
-// network destinations: they must not open a target approval by themselves.
-func TestExtractTargetsSkipsSchemaNamespaces(t *testing.T) {
-	in := []byte(`{"command":"curl -s https://www.w3.org/2001/XMLSchema -o /dev/null; echo http://xml.apache.org/xslt"}`)
-	for _, tgt := range ExtractTargets("Bash", in) {
+// A namespace host in XML request data is a literal, not a destination. An
+// explicit request to the same host is a real destination and stays a target,
+// so the target gate can check it like any other host.
+func TestExtractTargetsNamespaceHostsOnlySkippedInData(t *testing.T) {
+	explicit := []byte(`{"command":"curl -s https://www.w3.org/2001/XMLSchema -o /dev/null"}`)
+	var sawW3 bool
+	for _, tgt := range ExtractTargets("Bash", explicit) {
+		if tgt.Host == "www.w3.org" {
+			sawW3 = true
+		}
+	}
+	if !sawW3 {
+		t.Fatal("explicit request to www.w3.org was not extracted as a target")
+	}
+	data := []byte(`{"command":"curl -s -d '<x xmlns=\"http://www.w3.org/2001/XMLSchema\">' https://t.example/api"}`)
+	for _, tgt := range ExtractTargets("Bash", data) {
 		if namespaceHosts[tgt.Host] {
-			t.Fatalf("namespace host %q should not be a target", tgt.Host)
+			t.Fatalf("namespace host %q in request data should not be a target", tgt.Host)
 		}
 	}
 }

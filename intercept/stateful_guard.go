@@ -1073,7 +1073,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 					break
 				}
 				if tok == "-u" || tok == "-C" || tok == "--unset" || tok == "--chdir" {
-					i += 2
+					i = min(i+2, len(rest))
 					continue
 				}
 				if strings.HasPrefix(tok, "-") {
@@ -1092,7 +1092,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 					break
 				}
 				if tok == "-k" || tok == "-s" || tok == "--kill-after" || tok == "--signal" {
-					i += 2
+					i = min(i+2, len(rest))
 					continue
 				}
 				if strings.HasPrefix(tok, "-") {
@@ -1121,7 +1121,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 			for i < len(rest) && rest[i].Literal {
 				tok := rest[i].Value
 				if tok == "-n" || tok == "--adjustment" {
-					i += 2
+					i = min(i+2, len(rest))
 					continue
 				}
 				if strings.HasPrefix(tok, "-") {
@@ -1140,7 +1140,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 					break
 				}
 				if tok == "-u" || tok == "-g" || tok == "-C" || tok == "-p" || tok == "-h" {
-					i += 2
+					i = min(i+2, len(rest))
 					continue
 				}
 				if strings.HasPrefix(tok, "-") {
@@ -1155,7 +1155,7 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 			for i < len(rest) && rest[i].Literal {
 				tok := rest[i].Value
 				if tok == "-i" || tok == "-o" || tok == "-e" {
-					i += 2
+					i = min(i+2, len(rest))
 					continue
 				}
 				if strings.HasPrefix(tok, "-") {
@@ -1240,7 +1240,7 @@ func adbShellRemoteWords(args []callWord) (isShell bool, remote []callWord) {
 		}
 		switch tok {
 		case "-s", "-t", "-H", "-P", "-L", "--one-device":
-			i += 2
+			i = min(i+2, len(args))
 			continue
 		case "-a", "-d", "-e", "-v", "--version":
 			i++
@@ -1268,7 +1268,7 @@ func adbShellRemoteWords(args []callWord) (isShell bool, remote []callWord) {
 			break
 		}
 		if tok == "-e" {
-			j += 2
+			j = min(j+2, len(args))
 			continue
 		}
 		if tok == "-n" || tok == "-T" || tok == "-t" || tok == "-x" {

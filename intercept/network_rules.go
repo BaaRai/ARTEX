@@ -23,58 +23,32 @@ const (
 	networkRuleEndpointPath
 )
 
-// networkRuleKindFor reports whether r is one of the built-in HTTP rules whose
-// subject is the declared network arguments. The name catches every seeded
-// spelling; the pattern catch keeps rules created by tests or copied from the
-// seed in the same contract.
+// networkRuleKindFor reports whether r is one of the built-in HTTP deny rules
+// whose subject is the declared network arguments. Only the seeded rule
+// identities take this path: a user rule or an allow rule keeps its ordinary
+// regex/string semantics.
 func networkRuleKindFor(r compiledRule) networkRuleKind {
-	if r.MatchTarget != "tool_input" || r.MatchType == "argv" {
+	if r.MatchTarget != "tool_input" || r.MatchType == "argv" || r.Action != "deny" {
 		return networkRuleNone
 	}
 	name := strings.ToLower(r.Name)
-	if strings.HasPrefix(name, builtinRulePrefix) {
-		switch {
-		case strings.Contains(name, "delete") &&
-			(strings.Contains(name, "curl") || strings.Contains(name, "wget") ||
-				strings.Contains(name, "python") || strings.Contains(name, "js") ||
-				strings.Contains(name, "script") || strings.Contains(name, "http client")):
-			return networkRuleDeleteMethod
-		case strings.Contains(name, "delete-style") || strings.Contains(name, "delete-style path") ||
-			strings.Contains(name, "delete endpoint") || strings.Contains(name, "bulk clear"):
-			return networkRuleEndpointPath
-		case strings.Contains(name, "bulk") && strings.Contains(name, "clear"):
-			return networkRuleEndpointPath
-		}
-	}
-	p := strings.TrimSpace(r.Pattern)
-	if r.MatchType == "string" {
-		switch {
-		case strings.EqualFold(p, "DELETE"):
-			return networkRuleDeleteMethod
-		case strings.HasPrefix(p, "/") && containsEndpointVerb(p):
-			return networkRuleEndpointPath
-		}
+	if !strings.HasPrefix(name, builtinRulePrefix) {
+		return networkRuleNone
 	}
 	switch {
-	case strings.Contains(p, `/(?:`) &&
-		(strings.Contains(p, `delete|remove|unlink|erase|destroy`) ||
-			strings.Contains(p, `clear|wipe|flush|purge`)):
-		return networkRuleEndpointPath
-	case strings.Contains(p, `/`) && containsEndpointVerb(p):
-		return networkRuleEndpointPath
-	case strings.Contains(p, `DELETE`):
+	case strings.Contains(name, "delete") &&
+		(strings.Contains(name, "curl") || strings.Contains(name, "wget") ||
+			strings.Contains(name, "python") || strings.Contains(name, "js") ||
+			strings.Contains(name, "script") || strings.Contains(name, "http client")):
 		return networkRuleDeleteMethod
+	case strings.Contains(name, "delete-style") ||
+		strings.Contains(name, "delete endpoint") ||
+		strings.Contains(name, "bulk clear"):
+		return networkRuleEndpointPath
+	case strings.Contains(name, "bulk") && strings.Contains(name, "clear"):
+		return networkRuleEndpointPath
 	}
 	return networkRuleNone
-}
-
-func containsEndpointVerb(p string) bool {
-	for _, verb := range []string{"delete", "remove", "unlink", "erase", "destroy", "clear", "wipe", "flush", "purge", "truncate", "drop"} {
-		if strings.Contains(strings.ToLower(p), verb) {
-			return true
-		}
-	}
-	return false
 }
 
 // httpMethodUse is one HTTP method a call declares, with the client family
@@ -102,10 +76,10 @@ func (m *matchState) networkArguments() *networkArguments {
 }
 
 // collectNetworkArguments extracts the URLs and HTTP methods a call declares.
-// The URL scan reuses extractDeclared, which already blanks curl/wget request
-// body values and knows which tools name no network target (Write, Edit,
-// MultiEdit, web_search, ...). Script interpreters are read for their real
-// client calls, never for a verb that merely appears in a payload string.
+// Only arguments of an actual HTTP client call are read: a URL echoed by
+// echo, printed in a script string or written into a file is data. Script
+// interpreters are read for their real client calls, never for a verb that
+// merely appears in a payload string.
 func collectNetworkArguments(toolName string, input []byte) networkArguments {
 	inner, innerInput, ok := UnwrapExtraTool(toolName, input)
 	if ok {
@@ -115,70 +89,47 @@ func collectNetworkArguments(toolName string, input []byte) networkArguments {
 	if toolName == "Write" || toolName == "Edit" || toolName == "MultiEdit" {
 		return out
 	}
-	d := extractDeclared(toolName, input)
-	for _, raw := range d.urls {
-		if isNamespaceURL(raw) {
-			continue
+	switch toolName {
+	case "WebFetch":
+		u := strings.TrimSpace(declaredFields(input).URL)
+		if u != "" {
+			out.urls = append(out.urls, u)
 		}
-		out.urls = append(out.urls, raw)
+		var in struct {
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(input, &in) == nil && strings.TrimSpace(in.Method) != "" {
+			out.methods = []httpMethodUse{{method: strings.ToUpper(strings.TrimSpace(in.Method)), family: "js"}}
+		}
+	case "Bash", "shell_open", "Monitor", "shell_send":
+		cmd, ok := extractShellCommandText(toolName, input, "")
+		if !ok {
+			return out
+		}
+		methods, urls := shellNetworkArguments(cmd, 0)
+		out.methods = uniqueMethods(methods)
+		out.urls = urls
 	}
-	out.methods = declaredHTTPMethods(toolName, input)
 	return out
 }
 
 // namespaceHosts are schema/namespace URIs. They name a vocabulary, not a
-// destination, so a rule must not read a path segment from one.
+// destination, so an XML namespace attribute in request data must not become
+// a target. A host name alone is not enough to skip: an explicit request to
+// the same host is still a destination and is checked by the target gate.
 var namespaceHosts = map[string]bool{
 	"www.w3.org": true, "xml.apache.org": true, "purl.org": true,
 	"schemas.android.com": true, "schemas.microsoft.com": true,
 	"www.opengroup.org": true, "oasis-open.org": true, "whatwg.org": true,
 }
 
-func isNamespaceURL(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	return err == nil && namespaceHosts[strings.ToLower(u.Hostname())]
-}
+// httpMethodFlagRe is only the fail-closed fallback for a payload nested past
+// the parser bound. Normal method parsing reads argv positions instead.
+var httpMethodFlagRe = regexp.MustCompile(`(?i)(?:^|\s)(?:(?-i:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X)|--request|--method)\s*=*\s*\\?["']?(POST|PUT|PATCH|DELETE|GET|HEAD|OPTIONS)\b`)
 
-var (
-	// httpMethodFlagRe reads the method of curl/wget-style flags after request
-	// data values were removed: -X DELETE, -sXDELETE, --request=DELETE,
-	// --method DELETE.
-	httpMethodFlagRe = regexp.MustCompile(`(?i)(?:^|\s)(?:(?-i:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X)|--request|--method)\s*=*\s*\\?["']?(POST|PUT|PATCH|DELETE|GET|HEAD|OPTIONS)\b`)
-	// scriptPythonDeleteCallRe is a delete call on a known Python HTTP client.
-	scriptPythonDeleteCallRe = regexp.MustCompile(`(?i)\b(?:requests|httpx|aiohttp|urllib\.request|session|client)\.delete\s*\(`)
-	// scriptJSAxiosDeleteRe is axios.delete(...).
-	scriptJSAxiosDeleteRe = regexp.MustCompile(`(?i)\baxios\.delete\s*\(`)
-	// scriptRequestFirstArgDeleteRe is request("DELETE", ...) on any receiver.
-	scriptRequestFirstArgDeleteRe = regexp.MustCompile(`(?i)\brequest\s*\(\s*\\?["']DELETE\\?["']`)
-	// scriptRequestMethodDeleteRe is request(method="DELETE", ...). The
-	// method keyword must be the first argument: a later `method` key inside a
-	// JSON body is data, not the request method.
-	scriptRequestMethodDeleteRe = regexp.MustCompile(`(?i)\brequest\s*\(\s*method\s*[=:]\s*\\?["']DELETE\\?["']`)
-	// scriptFetchMethodDeleteRe is fetch(url, {method: "DELETE", ...}). The
-	// method must be the first property of the options object.
-	scriptFetchMethodDeleteRe = regexp.MustCompile(`(?i)\bfetch\s*\([^)]*\{\s*method\s*:\s*\\?["']DELETE\\?["']`)
-)
-
-func declaredHTTPMethods(toolName string, input []byte) []httpMethodUse {
-	switch toolName {
-	case "WebFetch":
-		var in struct {
-			Method string `json:"method"`
-		}
-		if json.Unmarshal(input, &in) == nil && strings.TrimSpace(in.Method) != "" {
-			return []httpMethodUse{{method: strings.ToUpper(strings.TrimSpace(in.Method)), family: "js"}}
-		}
-		return nil
-	case "Bash", "shell_open", "Monitor", "shell_send":
-		cmd, ok := extractShellCommandText(toolName, input, "")
-		if !ok {
-			return nil
-		}
-		return uniqueMethods(shellHTTPMethods(cmd, 0))
-	default:
-		return nil
-	}
-}
+// maxShellHTTPNesting bounds recursive shell/eval parsing. Practical nesting
+// is far below it; at the bound the raw text is read fail-closed instead.
+const maxShellHTTPNesting = 32
 
 func uniqueMethods(in []httpMethodUse) []httpMethodUse {
 	out := make([]httpMethodUse, 0, len(in))
@@ -192,18 +143,23 @@ func uniqueMethods(in []httpMethodUse) []httpMethodUse {
 	return out
 }
 
-// shellHTTPMethods reads the methods of the HTTP requests a shell command
-// declares. Request-data values are skipped before the method flags are read,
-// and script payloads are inspected for their own client calls.
-func shellHTTPMethods(cmd string, depth int) []httpMethodUse {
-	if depth > 3 || strings.TrimSpace(cmd) == "" {
-		return nil
+// shellNetworkArguments reads the HTTP methods and URLs a shell command
+// declares. Only a real HTTP client's own arguments are read; wrapper
+// payloads (sh -c, eval, ssh, adb shell) are followed, and script payloads
+// are inspected for their own client calls.
+func shellNetworkArguments(cmd string, depth int) ([]httpMethodUse, []string) {
+	if strings.TrimSpace(cmd) == "" {
+		return nil, nil
+	}
+	if depth > maxShellHTTPNesting {
+		return fallbackShellNetworkArguments(cmd)
 	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	var out []httpMethodUse
+	var methods []httpMethodUse
+	var urls []string
 	syntax.Walk(f, func(n syntax.Node) bool {
 		stmt, ok := n.(*syntax.Stmt)
 		if !ok {
@@ -220,61 +176,276 @@ func shellHTTPMethods(cmd string, depth int) []httpMethodUse {
 		}
 		prog, rest := unwrapSimpleCommand(words)
 		if payload, ok := extractShellDashCPayload(prog, rest); ok {
-			out = append(out, shellHTTPMethods(payload, depth+1)...)
+			m, u := shellNetworkArguments(payload, depth+1)
+			methods = append(methods, m...)
+			urls = append(urls, u...)
 			return true
 		}
 		if payload, ok := extractEvalPayload(prog, rest); ok {
-			out = append(out, shellHTTPMethods(payload, depth+1)...)
+			m, u := shellNetworkArguments(payload, depth+1)
+			methods = append(methods, m...)
+			urls = append(urls, u...)
 			return true
 		}
-		p := strings.ToLower(strings.TrimSpace(prog))
+		p := normalizeProgram(prog)
+		if remote := remoteCommandWords(p, rest); len(remote) > 0 {
+			m, u := shellNetworkArguments(joinRemoteWords(remote), depth+1)
+			methods = append(methods, m...)
+			urls = append(urls, u...)
+			return true
+		}
 		if httpClientProgs[p] {
-			out = append(out, httpClientMethods(p, rest)...)
+			m, u := httpClientNetworkArguments(p, rest)
+			methods = append(methods, m...)
+			urls = append(urls, u...)
 			return true
 		}
 		if isScriptInterpreter(p) {
 			for _, payload := range extractScriptPayloads(p, rest, stmt) {
-				out = append(out, scriptHTTPMethods(payload)...)
+				methods = append(methods, scriptHTTPMethods(payload)...)
+				urls = append(urls, scriptHTTPURLs(payload)...)
 			}
 		}
 		return true
 	})
-	return out
+	return methods, urls
 }
 
-// httpClientMethods returns the method flags of one HTTP client command.
-// Values of curl/wget request-body flags are removed first, so a payload such
-// as -d '{"method":"DELETE"}' is never read as the request method.
-func httpClientMethods(prog string, rest []callWord) []httpMethodUse {
+// fallbackShellNetworkArguments is the fail-closed reading once nesting passes
+// the parser bound: raw method flags and target-shaped URLs are still found.
+func fallbackShellNetworkArguments(cmd string) ([]httpMethodUse, []string) {
+	var methods []httpMethodUse
+	if httpMethodFlagRe.MatchString(cmd) {
+		methods = append(methods, httpMethodUse{method: "DELETE", family: "any"})
+	}
+	methods = append(methods, scriptHTTPMethods(cmd)...)
+	var l targetList
+	l.scan(cmd)
+	return methods, l.urls
+}
+
+// normalizeProgram lowercases a program basename and drops a Windows .exe
+// suffix, so curl.exe and python.exe follow the same client classification.
+func normalizeProgram(prog string) string {
 	p := strings.ToLower(strings.TrimSpace(prog))
-	if httpieClientProgs[p] {
-		for _, w := range rest {
-			if !w.Literal {
-				continue
-			}
-			tok := w.Value
-			if strings.HasPrefix(tok, "-") {
-				continue
-			}
-			if isHTTPMethodToken(tok) {
-				return []httpMethodUse{{method: strings.ToUpper(tok), family: "curl"}}
-			}
+	return strings.TrimSuffix(p, ".exe")
+}
+
+// remoteCommandWords returns the command a recognized remote wrapper runs:
+// ssh's command tail or adb's shell/exec-out arguments.
+func remoteCommandWords(prog string, rest []callWord) []callWord {
+	switch prog {
+	case "ssh":
+		return sshRemoteCommandWords(rest)
+	case "adb":
+		if isShell, remote := adbShellRemoteWords(rest); isShell {
+			return remote
+		}
+	}
+	return nil
+}
+
+// sshRemoteCommandWords skips ssh's own options and destination and returns
+// the remote command words. The destination is the first non-option word;
+// the rest is the command ssh sends to the remote shell.
+func sshRemoteCommandWords(args []callWord) []callWord {
+	i := 0
+	for i < len(args) {
+		if !args[i].Literal {
+			return nil
+		}
+		tok := args[i].Value
+		if tok == "--" {
+			i++
 			break
 		}
+		if !strings.HasPrefix(tok, "-") || tok == "-" {
+			break
+		}
+		switch tok {
+		case "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l",
+			"-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w":
+			i += 2
+		default:
+			i++
+		}
+	}
+	if i >= len(args) || !args[i].Literal {
 		return nil
 	}
-	words := rest
+	i++ // destination (host or user@host)
+	if i >= len(args) {
+		return nil
+	}
+	return args[i:]
+}
+
+// httpClientNetworkArguments reads one HTTP client command's method flags and
+// URL operands. Method options are read at argv positions, so option values
+// such as a header containing "-X DELETE" are never mistaken for a request.
+func httpClientNetworkArguments(prog string, rest []callWord) ([]httpMethodUse, []string) {
+	p := normalizeProgram(prog)
+	if httpieClientProgs[p] {
+		return httpieNetworkArguments(rest)
+	}
 	switch p {
-	case "curl", "curl.exe":
-		words = filterRequestDataWords(rest, curlOptions)
-	case "wget", "wget.exe":
-		words = filterRequestDataWords(rest, wgetOptions)
+	case "curl":
+		return curlWgetNetworkArguments(p, rest, curlOptions)
+	case "wget":
+		return curlWgetNetworkArguments(p, rest, wgetOptions)
 	}
-	var out []httpMethodUse
-	for _, m := range httpMethodFlagRe.FindAllStringSubmatch(joinRemoteWords(words), -1) {
-		out = append(out, httpMethodUse{method: strings.ToUpper(m[1]), family: "curl"})
+	return nil, nil
+}
+
+func httpieNetworkArguments(rest []callWord) ([]httpMethodUse, []string) {
+	var method string
+	var urls []string
+	for _, w := range rest {
+		if !w.Literal {
+			continue
+		}
+		tok := w.Value
+		if strings.HasPrefix(tok, "-") {
+			continue
+		}
+		if method == "" && isHTTPMethodToken(tok) {
+			method = strings.ToUpper(tok)
+			continue
+		}
+		if looksLikeHTTPURL(tok) {
+			urls = append(urls, tok)
+		}
 	}
-	return out
+	if method == "" {
+		return nil, urls
+	}
+	return []httpMethodUse{{method: method, family: "curl"}}, urls
+}
+
+// curlWgetNetworkArguments scans curl/wget argv positions. For curl the last
+// method in each transfer wins (curl stores the last -X value), and --next (or
+// -:) starts a new transfer so a method set before it still reaches its own
+// URL.
+func curlWgetNetworkArguments(prog string, rest []callWord, opts commandOptionSet) ([]httpMethodUse, []string) {
+	var methods []httpMethodUse
+	var urls []string
+	currentMethod := ""
+	flush := func() {
+		if currentMethod != "" {
+			methods = append(methods, httpMethodUse{method: currentMethod, family: "curl"})
+			currentMethod = ""
+		}
+	}
+	optionsDone := false
+	for i := 0; i < len(rest); i++ {
+		w := rest[i]
+		if !w.Literal {
+			continue
+		}
+		tok := w.Value
+		if optionsDone {
+			if looksLikeHTTPURL(tok) {
+				urls = append(urls, tok)
+			}
+			continue
+		}
+		if tok == "--" {
+			optionsDone = true
+			continue
+		}
+		if tok == "-" || !strings.HasPrefix(tok, "-") {
+			if looksLikeHTTPURL(tok) {
+				urls = append(urls, tok)
+			}
+			continue
+		}
+		if strings.HasPrefix(tok, "--") {
+			name, val, hasValue := strings.Cut(tok[2:], "=")
+			name = strings.ToLower(name)
+			switch {
+			case prog == "curl" && name == "next":
+				flush()
+			case prog == "curl" && name == "request",
+				name == "method":
+				if hasValue {
+					currentMethod = strings.ToUpper(strings.TrimSpace(val))
+				} else if i+1 < len(rest) && rest[i+1].Literal {
+					i++
+					currentMethod = strings.ToUpper(strings.TrimSpace(rest[i].Value))
+				}
+			case name == "url":
+				if hasValue {
+					if looksLikeHTTPURL(val) {
+						urls = append(urls, val)
+					}
+				} else if i+1 < len(rest) && rest[i+1].Literal {
+					i++
+					if looksLikeHTTPURL(rest[i].Value) {
+						urls = append(urls, rest[i].Value)
+					}
+				}
+			case opts.longData[name]:
+				if !hasValue && i+1 < len(rest) {
+					i++
+				}
+			case opts.longArgs[name]:
+				if !hasValue && i+1 < len(rest) {
+					i++
+				}
+			}
+			continue
+		}
+		cluster := tok[1:]
+		for j := 0; j < len(cluster); j++ {
+			c := cluster[j]
+			attached := cluster[j+1:]
+			hasAttached := j+1 < len(cluster)
+			switch {
+			case prog == "curl" && c == ':':
+				flush()
+			case prog == "curl" && c == 'X':
+				val := attached
+				if !hasAttached && i+1 < len(rest) && rest[i+1].Literal {
+					i++
+					val = rest[i].Value
+				}
+				currentMethod = strings.ToUpper(strings.TrimSpace(val))
+				j = len(cluster)
+			case opts.shortData[c]:
+				if !hasAttached && i+1 < len(rest) {
+					i++
+				}
+				j = len(cluster)
+			case opts.shortArgs[c]:
+				if !hasAttached && i+1 < len(rest) {
+					i++
+				}
+				j = len(cluster)
+			}
+		}
+	}
+	flush()
+	return methods, urls
+}
+
+// looksLikeHTTPURL reports whether a word names an HTTP request target. A
+// bare file operand is not treated as a URL.
+func looksLikeHTTPURL(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.HasPrefix(s, "-") {
+		return false
+	}
+	if strings.Contains(s, "://") || strings.HasPrefix(s, "//") {
+		return true
+	}
+	if strings.ContainsAny(s, " \t\r\n") {
+		return false
+	}
+	if strings.Contains(s, "/") {
+		host := s[:strings.IndexByte(s, '/')]
+		return strings.Contains(host, ".") || strings.EqualFold(host, "localhost")
+	}
+	return false
 }
 
 func isHTTPMethodToken(s string) bool {
@@ -285,99 +456,362 @@ func isHTTPMethodToken(s string) bool {
 	return false
 }
 
-// filterRequestDataWords removes the value words of curl/wget request-data
-// options while keeping the other options and their values. It mirrors the
-// option tables used by target extraction, so a payload passed to -d, -F,
-// --data*, --json, --form*, --post-data or --post-file cannot be read as a
-// method flag.
-func filterRequestDataWords(rest []callWord, opts commandOptionSet) []callWord {
-	out := make([]callWord, 0, len(rest))
-	skipData := false
-	consumeArg := false
-	optionsDone := false
-	for _, w := range rest {
-		if skipData {
-			skipData = false
-			continue
-		}
-		if consumeArg {
-			out = append(out, w)
-			consumeArg = false
-			continue
-		}
-		if !w.Literal {
-			out = append(out, w)
-			continue
-		}
-		if optionsDone {
-			out = append(out, w)
-			continue
-		}
-		tok := w.Value
-		if tok == "--" {
-			optionsDone = true
-			out = append(out, w)
-			continue
-		}
-		if tok == "-" || !strings.HasPrefix(tok, "-") {
-			out = append(out, w)
-			continue
-		}
-		if strings.HasPrefix(tok, "--") {
-			name, _, hasValue := strings.Cut(tok[2:], "=")
-			switch {
-			case opts.longData[name]:
-				if !hasValue {
-					skipData = true
-				}
-			case opts.longArgs[name]:
-				out = append(out, w)
-				if !hasValue {
-					consumeArg = true
-				}
-			case opts.longFlags[name]:
-				out = append(out, w)
-			default:
-				out = append(out, w)
+func scriptHTTPMethods(payload string) []httpMethodUse {
+	toks := tokenizeScript(payload)
+	var out []httpMethodUse
+	for _, call := range scriptCalls(toks) {
+		name := strings.ToLower(call.name)
+		last := lastNamePart(name)
+		switch {
+		case isPythonDeleteCall(name):
+			out = append(out, httpMethodUse{method: "DELETE", family: "python"})
+		case last == "request":
+			if firstArgIsDeleteString(call.args) {
+				out = append(out, httpMethodUse{method: "DELETE", family: "python"})
 			}
-			continue
-		}
-		cluster := tok[1:]
-		nextIsData, nextIsArg := false, false
-		for i := 0; i < len(cluster); i++ {
-			c := cluster[i]
-			switch {
-			case opts.shortData[c]:
-				nextIsData = i == len(cluster)-1
-				i = len(cluster)
-			case opts.shortArgs[c]:
-				nextIsArg = i == len(cluster)-1
-				i = len(cluster)
+			if argsHaveMethodDelete(call.args) {
+				out = append(out, httpMethodUse{method: "DELETE", family: "js"})
 			}
-		}
-		if nextIsData {
-			skipData = true
-			continue
-		}
-		out = append(out, w)
-		if nextIsArg {
-			consumeArg = true
+		case last == "delete" && (name == "axios.delete" || strings.HasSuffix(name, ".axios.delete")):
+			out = append(out, httpMethodUse{method: "DELETE", family: "js"})
+		case last == "fetch":
+			if argsHaveMethodDelete(call.args) {
+				out = append(out, httpMethodUse{method: "DELETE", family: "js"})
+			}
+		case name == "axios":
+			if argsHaveMethodDelete(call.args) {
+				out = append(out, httpMethodUse{method: "DELETE", family: "js"})
+			}
 		}
 	}
 	return out
 }
 
-func scriptHTTPMethods(payload string) []httpMethodUse {
-	var out []httpMethodUse
-	if scriptPythonDeleteCallRe.MatchString(payload) || scriptRequestFirstArgDeleteRe.MatchString(payload) {
-		out = append(out, httpMethodUse{method: "DELETE", family: "python"})
+// scriptHTTPURLs returns URL arguments of script HTTP client calls. A URL in
+// a print string, comment or request body stays data and is not returned.
+func scriptHTTPURLs(payload string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		if !looksLikeHTTPURL(s) || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
 	}
-	if scriptJSAxiosDeleteRe.MatchString(payload) ||
-		scriptRequestMethodDeleteRe.MatchString(payload) ||
-		scriptFetchMethodDeleteRe.MatchString(payload) {
-		out = append(out, httpMethodUse{method: "DELETE", family: "js"})
+	for _, call := range scriptCalls(tokenizeScript(payload)) {
+		name := strings.ToLower(call.name)
+		if !isScriptHTTPCall(name) {
+			continue
+		}
+		for _, arg := range call.args {
+			for _, key := range []string{"url", "uri", "endpoint"} {
+				if v, ok := propertyValue(arg, key); ok {
+					if s, ok := singleString(v); ok {
+						add(s)
+					}
+				}
+			}
+		}
+		if len(call.args) > 0 {
+			start := 0
+			if lastNamePart(name) == "request" {
+				if s, ok := singleString(call.args[0]); ok && isHTTPMethodToken(s) {
+					start = 1
+				}
+			}
+			if start < len(call.args) {
+				if s, ok := singleString(call.args[start]); ok {
+					add(s)
+				}
+			}
+		}
 	}
 	return out
+}
+
+func isPythonDeleteCall(name string) bool {
+	prefixes := []string{"requests.", "httpx.", "aiohttp.", "urllib.request.", "session.", "client."}
+	for _, p := range prefixes {
+		if name == p+"delete" {
+			return true
+		}
+	}
+	return false
+}
+
+func isScriptHTTPCall(name string) bool {
+	switch name {
+	case "request", "fetch", "axios":
+		return true
+	}
+	prefixes := []string{"requests.", "httpx.", "aiohttp.", "urllib.request.", "urllib3.", "session.", "client.", "http.", "https.", "axios.", "got.", "superagent."}
+	for _, p := range prefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func lastNamePart(name string) string {
+	if i := strings.LastIndexByte(name, '.'); i >= 0 {
+		return name[i+1:]
+	}
+	return name
+}
+
+func firstArgIsDeleteString(args [][]scriptToken) bool {
+	for _, arg := range args {
+		if len(arg) != 1 || arg[0].kind != scriptString {
+			continue
+		}
+		return strings.EqualFold(strings.TrimSpace(arg[0].text), "DELETE")
+	}
+	return false
+}
+
+func argsHaveMethodDelete(args [][]scriptToken) bool {
+	for _, arg := range args {
+		if v, ok := propertyValue(arg, "method"); ok {
+			if s, ok := singleString(v); ok && strings.EqualFold(strings.TrimSpace(s), "DELETE") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func singleString(toks []scriptToken) (string, bool) {
+	if len(toks) == 1 && toks[0].kind == scriptString {
+		return toks[0].text, true
+	}
+	return "", false
+}
+
+// propertyValue returns the value of a top-level property or keyword argument:
+// method="DELETE", method: "DELETE" or {"method": "DELETE"}. Nested objects
+// are not read, so a body such as {"body": {"method": "DELETE"}} stays data.
+func propertyValue(arg []scriptToken, key string) ([]scriptToken, bool) {
+	ts := arg
+	if len(ts) >= 2 && ts[0].text == "{" && ts[len(ts)-1].text == "}" {
+		ts = ts[1 : len(ts)-1]
+	}
+	for _, part := range splitTopLevel(ts, ",") {
+		if len(part) < 3 {
+			continue
+		}
+		if part[0].kind != scriptIdent && part[0].kind != scriptString {
+			continue
+		}
+		if !strings.EqualFold(part[0].text, key) {
+			continue
+		}
+		if part[1].text != "=" && part[1].text != ":" {
+			continue
+		}
+		return part[2:], true
+	}
+	return nil, false
+}
+
+func splitTopLevel(ts []scriptToken, sep string) [][]scriptToken {
+	var out [][]scriptToken
+	var cur []scriptToken
+	depth := 0
+	for _, t := range ts {
+		if t.kind == scriptPunct {
+			switch t.text {
+			case "(", "[", "{":
+				depth++
+			case ")", "]", "}":
+				if depth > 0 {
+					depth--
+				}
+			}
+			if t.text == sep && depth == 0 {
+				out = append(out, cur)
+				cur = nil
+				continue
+			}
+		}
+		cur = append(cur, t)
+	}
+	out = append(out, cur)
+	return out
+}
+
+type scriptTokenKind int
+
+const (
+	scriptIdent scriptTokenKind = iota
+	scriptString
+	scriptPunct
+)
+
+type scriptToken struct {
+	kind scriptTokenKind
+	text string
+}
+
+type scriptCall struct {
+	name string
+	args [][]scriptToken
+}
+
+// tokenizeScript splits a JavaScript/Python-style payload into identifiers,
+// string values and punctuation, dropping comments. Detection therefore sees
+// executable calls and not call spellings inside strings or comments.
+func tokenizeScript(src string) []scriptToken {
+	var toks []scriptToken
+	for i := 0; i < len(src); {
+		c := src[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
+			i++
+		case c == '#':
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+		case c == '/' && i+1 < len(src) && src[i+1] == '/':
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+		case c == '/' && i+1 < len(src) && src[i+1] == '*':
+			i += 2
+			for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+				i++
+			}
+			if i+1 < len(src) {
+				i += 2
+			}
+		case c == '\'' || c == '"' || c == '`':
+			quote := c
+			i++
+			triple := false
+			if (c == '\'' || c == '"') && i+1 < len(src) && src[i] == quote && src[i+1] == quote {
+				triple = true
+				i += 2
+			}
+			var b strings.Builder
+			closed := false
+			for i < len(src) {
+				if triple {
+					if i+2 < len(src) && src[i] == quote && src[i+1] == quote && src[i+2] == quote {
+						i += 3
+						closed = true
+						break
+					}
+				} else if src[i] == quote {
+					i++
+					closed = true
+					break
+				}
+				if src[i] == '\\' && i+1 < len(src) {
+					next := src[i+1]
+					switch next {
+					case 'n':
+						b.WriteByte('\n')
+					case 't':
+						b.WriteByte('\t')
+					case 'r':
+						b.WriteByte('\r')
+					default:
+						b.WriteByte(next)
+					}
+					i += 2
+					continue
+				}
+				b.WriteByte(src[i])
+				i++
+			}
+			if closed {
+				toks = append(toks, scriptToken{kind: scriptString, text: b.String()})
+			}
+		case isScriptIdentStart(c):
+			start := i
+			for i < len(src) && isScriptIdentPart(src[i]) {
+				i++
+			}
+			toks = append(toks, scriptToken{kind: scriptIdent, text: src[start:i]})
+		default:
+			toks = append(toks, scriptToken{kind: scriptPunct, text: string(c)})
+			i++
+		}
+	}
+	return toks
+}
+
+func isScriptIdentStart(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '$'
+}
+
+func isScriptIdentPart(c byte) bool {
+	return isScriptIdentStart(c) || c >= '0' && c <= '9'
+}
+
+// scriptCalls returns every call expression in the token stream with its
+// top-level arguments. Nested calls remain visible because the outer scan
+// keeps walking after closing a call.
+func scriptCalls(toks []scriptToken) []scriptCall {
+	var out []scriptCall
+	for i := 0; i < len(toks); i++ {
+		if toks[i].kind != scriptIdent || i+1 >= len(toks) || toks[i+1].text != "(" {
+			continue
+		}
+		parts := []string{toks[i].text}
+		j := i - 1
+		for j >= 1 && toks[j].text == "." && toks[j-1].kind == scriptIdent {
+			parts = append([]string{toks[j-1].text}, parts...)
+			j -= 2
+		}
+		var args [][]scriptToken
+		var cur []scriptToken
+		depth := 0
+		k := i + 2
+		closed := false
+		for ; k < len(toks); k++ {
+			t := toks[k]
+			if t.kind == scriptPunct && t.text == ")" && depth == 0 {
+				closed = true
+				k++
+				break
+			}
+			if t.kind == scriptPunct {
+				switch t.text {
+				case "(", "[", "{":
+					depth++
+				case ")", "]", "}":
+					if depth > 0 {
+						depth--
+					}
+				case ",":
+					if depth == 0 {
+						args = append(args, trimScriptTokens(cur))
+						cur = nil
+						continue
+					}
+				}
+			}
+			cur = append(cur, t)
+		}
+		if !closed {
+			continue
+		}
+		args = append(args, trimScriptTokens(cur))
+		if len(args) > 0 && len(args[len(args)-1]) == 0 {
+			args = args[:len(args)-1]
+		}
+		out = append(out, scriptCall{name: strings.Join(parts, "."), args: args})
+	}
+	return out
+}
+
+func trimScriptTokens(ts []scriptToken) []scriptToken {
+	for len(ts) > 0 && ts[0].kind == scriptPunct && (ts[0].text == " " || ts[0].text == "\n") {
+		ts = ts[1:]
+	}
+	return ts
 }
 
 // deleteMethodFamily names the client family a DELETE-method rule is about.
