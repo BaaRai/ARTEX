@@ -1,6 +1,7 @@
 package jepa
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +13,10 @@ import (
 )
 
 const (
-	sinkQueue      = 1024      // transitions waiting for the writer
-	maxArchiveFile = 256 << 20 // bytes of one day of archive
+	sinkQueue      = 1024                   // transitions waiting for the writer
+	sinkBufferSize = 64 << 10               // bytes buffered before a disk write
+	sinkFlushEvery = 250 * time.Millisecond // longest an accepted line waits in memory
+	maxArchiveFile = 256 << 20              // bytes of one day of archive
 )
 
 // Transition is one line of the archive the trainer reads: what a cell
@@ -38,12 +41,14 @@ type Transition struct {
 // never waits for the disk: with a full queue a transition is dropped and
 // counted.
 type sink struct {
-	root    *os.Root
-	ch      chan Transition
-	wg      sync.WaitGroup
-	written atomic.Int64
-	dropped atomic.Int64
-	now     func() time.Time
+	root       *os.Root
+	ch         chan Transition
+	wg         sync.WaitGroup
+	written    atomic.Int64
+	dropped    atomic.Int64
+	now        func() time.Time
+	maxFile    int64         // zero means maxArchiveFile; tests may lower it
+	flushEvery time.Duration // zero means sinkFlushEvery
 }
 
 func newSink(root *os.Root, now func() time.Time) *sink {
@@ -69,43 +74,100 @@ func (s *sink) close() {
 
 func (s *sink) run() {
 	defer s.wg.Done()
+	limit := s.maxFile
+	if limit <= 0 {
+		limit = maxArchiveFile
+	}
+	every := s.flushEvery
+	if every <= 0 {
+		every = sinkFlushEvery
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+
 	var (
-		f    *os.File
-		day  string
-		size int64
+		f       *os.File
+		bw      *bufio.Writer
+		day     string
+		size    int64 // accepted bytes of the current file: flushed plus buffered
+		pending int64 // lines accepted into bw since its last successful flush
 	)
+	flush := func() {
+		if bw == nil {
+			return
+		}
+		if err := bw.Flush(); err != nil {
+			// The buffer may hold lines written since the last flush. They are
+			// lost with the broken file, so count them as dropped and reopen
+			// the archive from its actual size on the next line.
+			s.dropped.Add(pending)
+			pending = 0
+			if f != nil {
+				_ = f.Close()
+			}
+			f, bw, day, size = nil, nil, "", 0
+			return
+		}
+		if pending > 0 {
+			s.written.Add(pending)
+			pending = 0
+		}
+	}
 	defer func() {
+		flush()
 		if f != nil {
-			f.Close()
+			_ = f.Close()
 		}
 	}()
-	for t := range s.ch {
+	write := func(t Transition) {
 		line, err := json.Marshal(t)
 		if err != nil {
 			s.dropped.Add(1)
-			continue
+			return
 		}
 		line = append(line, '\n')
 		if d := s.now().UTC().Format("20060102"); d != day || f == nil {
+			flush()
 			if f != nil {
-				f.Close()
+				_ = f.Close()
+			}
+			f, bw, day, size = nil, nil, "", 0
+			f, size, err = openArchive(s.root, "transitions-"+d+".jsonl")
+			if err != nil {
+				f = nil
+				s.dropped.Add(1)
+				return
 			}
 			day = d
-			if f, size, err = openArchive(s.root, "transitions-"+d+".jsonl"); err != nil {
-				f = nil
+			bw = bufio.NewWriterSize(f, sinkBufferSize)
+		}
+		if size+int64(len(line)) > limit {
+			s.dropped.Add(1)
+			return
+		}
+		n, err := bw.Write(line)
+		if err != nil || n != len(line) {
+			s.dropped.Add(1)
+			flush() // also drops lines pending in the failed writer
+			return
+		}
+		size += int64(len(line))
+		pending++
+	}
+	for {
+		select {
+		case t, ok := <-s.ch:
+			if !ok {
+				flush()
+				return
 			}
+			write(t)
+			if len(s.ch) == 0 {
+				flush()
+			}
+		case <-ticker.C:
+			flush()
 		}
-		if f == nil || size+int64(len(line)) > maxArchiveFile {
-			s.dropped.Add(1)
-			continue
-		}
-		n, err := f.Write(line)
-		size += int64(n)
-		if err != nil {
-			s.dropped.Add(1)
-			continue
-		}
-		s.written.Add(1)
 	}
 }
 
