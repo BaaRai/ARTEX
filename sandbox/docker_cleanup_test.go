@@ -27,6 +27,8 @@ type fakeDocker struct {
 	execExitCode         int
 	execRunning          bool
 	execStream           []byte
+	execStreams          [][]byte // per-start streams, in order; overrides execStream
+	execStarts           int
 	execStartCode        int
 	inspectCode          int
 	inspectBody          string
@@ -82,7 +84,14 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-r.Context().Done()
 			return
 		}
-		_, _ = w.Write(f.execStream)
+		stream := f.execStream
+		f.mu.Lock()
+		if f.execStarts < len(f.execStreams) {
+			stream = f.execStreams[f.execStarts]
+		}
+		f.execStarts++
+		f.mu.Unlock()
+		_, _ = w.Write(stream)
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/exec/"):
 		if f.inspectBody != "" {
 			if f.inspectCode != 0 {

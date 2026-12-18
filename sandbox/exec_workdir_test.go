@@ -186,6 +186,11 @@ func TestExecMkdirInspectErrorReportsHTTPStatus(t *testing.T) {
 	if len(f.execCreates) != 1 {
 		t.Fatalf("real command ran after a failed mkdir inspect: %d exec creates", len(f.execCreates))
 	}
+	// The inspect was lost, so the setup process cannot be proven stopped:
+	// the captured worker must be cleaned up, as on the command path.
+	if tc.workerID != "" || !f.seen("DELETE /containers/worker-1") {
+		t.Fatal("lost mkdir inspect did not clean up the captured worker")
+	}
 }
 
 // The mkdir that prepares the workdir is a write performed on the task's
@@ -254,5 +259,155 @@ func TestExecWorkdirMkdirRequiredRefusalFailsBeforeCommand(t *testing.T) {
 	}
 	if got := strings.Join(execCmd(f.execCreates[0]), " "); !strings.Contains(got, "--landlock=required") {
 		t.Fatalf("mkdir exec Cmd = %q, want it wrapped with --landlock=required", got)
+	}
+}
+
+func dockerStderrFrame(payload string) []byte {
+	var stream bytes.Buffer
+	stream.Write([]byte{2, 0, 0, 0})
+	_ = binary.Write(&stream, binary.BigEndian, uint32(len(payload)))
+	stream.WriteString(payload)
+	return stream.Bytes()
+}
+
+const degradedSetupWarning = "artex-exec-wrap: WARNING: landlock policy not applied (landlock: not supported by this kernel); the command runs without filesystem confinement. Set ARTEX_LANDLOCK=required to fail closed instead.\n"
+
+// In the default enforce mode a worker that cannot install Landlock warns
+// and still runs the mkdir unconfined. That warning is the only record that
+// the setup write was unconfined, so it must survive a zero setup exit: if
+// Docker then rejects the real command's exec create, no command wrapper
+// ever runs to emit its own warning.
+func TestExecSetupDegradationWarningSurvivesCommandCreateFailure(t *testing.T) {
+	f := &fakeDocker{execStream: dockerStderrFrame(degradedSetupWarning), failExecCreateAt: 2}
+	b := newFakeDockerBackend(t, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+	_, err := b.Exec(context.Background(), "t1", ExecRequest{
+		Argv:      []string{"true"},
+		Workdir:   "/workspace/i8",
+		TimeoutMS: 1000,
+	})
+	if err == nil {
+		t.Fatal("Exec reported success although the command exec create failed")
+	}
+	if !strings.Contains(err.Error(), "landlock policy not applied") {
+		t.Fatalf("error lost the setup degradation warning: %v", err)
+	}
+	// The setup process was proven stopped, so the worker is left alone.
+	if tc.workerID != "worker-1" || f.seen("DELETE /containers/worker-1") {
+		t.Fatal("proven-stopped setup removed or lost the worker")
+	}
+}
+
+// On success the setup warning reaches the caller too, exactly once: the
+// command wrapper normally emits the same warning, and duplicating it would
+// bury the command's own stderr.
+func TestExecSetupDegradationWarningSurfacedOnceOnSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		cmdStream  []byte
+		wantCopies int
+	}{
+		{"command silent", nil, 1},
+		{"command warns too", dockerStderrFrame(degradedSetupWarning), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeDocker{execStreams: [][]byte{dockerStderrFrame(degradedSetupWarning), tc.cmdStream}}
+			b := newFakeDockerBackend(t, f)
+			seeded := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+			seeded.scopeHash = scopeFingerprint(nil, nil, nil)
+
+			res, err := b.Exec(context.Background(), "t1", ExecRequest{
+				Argv:      []string{"true"},
+				Workdir:   "/workspace/i8",
+				TimeoutMS: 1000,
+			})
+			if err != nil {
+				t.Fatalf("Exec: %v", err)
+			}
+			if got := strings.Count(res.Stderr, "landlock policy not applied"); got != tc.wantCopies {
+				t.Fatalf("stderr carries the degradation warning %d times, want %d: %q", got, tc.wantCopies, res.Stderr)
+			}
+		})
+	}
+}
+
+// If Docker accepts the setup start but the acknowledgement is lost, the
+// runner cannot prove the mkdir stopped. Like the command path, it must
+// clean up the captured worker instead of returning and letting a retry or
+// a replacement worker observe writes from a launch reported as failed.
+func TestExecSetupStartFailureCleansUpWorker(t *testing.T) {
+	f := &fakeDocker{execStartCode: 500}
+	b := newFakeDockerBackend(t, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+	_, err := b.Exec(context.Background(), "t1", ExecRequest{
+		Argv:      []string{"true"},
+		Workdir:   "/workspace/i8",
+		TimeoutMS: 1000,
+	})
+	if err == nil {
+		t.Fatal("Exec reported success although the setup start failed")
+	}
+	if len(f.execCreates) != 1 {
+		t.Fatalf("real command ran after a failed setup start: %d exec creates", len(f.execCreates))
+	}
+	if tc.workerID != "" || !f.seen("DELETE /containers/worker-1") {
+		t.Fatal("failed setup start did not clean up the captured worker")
+	}
+}
+
+// A setup stream that breaks mid-frame leaves completion ambiguous: the
+// mkdir may still be running. The stream error must not be ignored, and
+// the captured worker must be cleaned up.
+func TestExecSetupStreamErrorCleansUpWorker(t *testing.T) {
+	// Header promises 100 stderr bytes, then the stream ends after one.
+	broken := []byte{2, 0, 0, 0, 0, 0, 0, 100, 'x'}
+	f := &fakeDocker{execStream: broken}
+	b := newFakeDockerBackend(t, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+	_, err := b.Exec(context.Background(), "t1", ExecRequest{
+		Argv:      []string{"true"},
+		Workdir:   "/workspace/i8",
+		TimeoutMS: 1000,
+	})
+	if err == nil {
+		t.Fatal("Exec reported success although the setup stream broke")
+	}
+	if len(f.execCreates) != 1 {
+		t.Fatalf("real command ran after a broken setup stream: %d exec creates", len(f.execCreates))
+	}
+	if tc.workerID != "" || !f.seen("DELETE /containers/worker-1") {
+		t.Fatal("broken setup stream did not clean up the captured worker")
+	}
+}
+
+// Docker reports ExitCode 0 for an exec that is still running, so checking
+// ExitCode alone can wave a live setup process through as a finished
+// mkdir. Running must be checked too, and a setup that cannot be proven
+// stopped cleans up the captured worker.
+func TestExecSetupStillRunningCleansUpWorker(t *testing.T) {
+	f := &fakeDocker{execRunning: true, execExitCode: 0}
+	b := newFakeDockerBackend(t, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+	_, err := b.Exec(context.Background(), "t1", ExecRequest{
+		Argv:      []string{"true"},
+		Workdir:   "/workspace/i8",
+		TimeoutMS: 1000,
+	})
+	if err == nil {
+		t.Fatal("Exec reported success although the setup exec was still running")
+	}
+	if len(f.execCreates) != 1 {
+		t.Fatalf("real command ran while the setup exec was still running: %d exec creates", len(f.execCreates))
+	}
+	if tc.workerID != "" || !f.seen("DELETE /containers/worker-1") {
+		t.Fatal("still-running setup did not clean up the captured worker")
 	}
 }
