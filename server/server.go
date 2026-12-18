@@ -5399,10 +5399,79 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Provenance appendix (H5): what the run cost and touched. Every read is
+	// best-effort; a failed source is omitted rather than turning the report
+	// into an error or a false zero.
+	prov := &report.Provenance{}
+	if t.CreatedAt > 0 {
+		end := time.Now()
+		if lifecycle := t.lifecycleSnapshot(); lifecycle.CompletedAt > 0 {
+			end = time.Unix(lifecycle.CompletedAt, 0)
+		}
+		prov.WallTime = end.Sub(time.Unix(t.CreatedAt, 0))
+	}
+	if total, terr := t.Store.TokenTotal(); terr == nil {
+		prov.InputTokens, prov.OutputTokens = total.InputTokens, total.OutputTokens
+		prov.CacheReadTokens, prov.CacheWriteTokens = total.CacheReadTokens, total.CacheWriteTokens
+	}
+	if s.m.pg != nil {
+		if models, merr := s.m.pg.TokenByModel(t.ID); merr == nil {
+			for _, m := range models {
+				prov.Models = append(prov.Models, m.Model)
+			}
+		}
+		if latency, lerr := s.m.pg.ToolLatencyStats(&taskID, ""); lerr == nil {
+			for _, l := range latency {
+				prov.ToolCalls += l.Calls
+				prov.ToolErrors += l.Errors
+			}
+		}
+		if servers, serr := s.m.pg.ListMCP(); serr == nil {
+			for _, m := range servers {
+				if !m.Enabled {
+					continue
+				}
+				state := "never connected"
+				switch {
+				case m.LastConnectOK != nil && *m.LastConnectOK:
+					state = "ok"
+				case m.LastConnectOK != nil && !*m.LastConnectOK:
+					state = "down"
+					if m.LastConnectErr != nil && strings.TrimSpace(*m.LastConnectErr) != "" {
+						state += " (" + firstLine(*m.LastConnectErr, 120) + ")"
+					}
+				}
+				prov.MCPHealth = append(prov.MCPHealth, m.Name+": "+state)
+			}
+		}
+	}
+	for _, d := range s.taskEgressDenials(taskID) {
+		prov.EgressDeniedHosts = append(prov.EgressDeniedHosts, d.Host)
+	}
+	if err := t.Store.PopulateFindingTrafficIDs(findings); err == nil && s.m.pg != nil {
+		for _, n := range findings {
+			if n.TrafficCount == 0 {
+				continue
+			}
+			ft, ferr := s.m.pg.GetFindingTraffic(r.Context(), n.FindingID)
+			if ferr != nil {
+				continue
+			}
+			var ids []string
+			for _, b := range ft.Bindings {
+				if id := strings.TrimSpace(b.Snapshot.SourceTrafficID); id != "" {
+					ids = append(ids, id)
+				}
+			}
+			if len(ids) > 0 {
+				prov.BoundEvidence = append(prov.BoundEvidence, fmt.Sprintf("finding #%d: %s", n.ID, strings.Join(ids, ", ")))
+			}
+		}
+	}
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
-		Quality: quality,
+		Quality: quality, Provenance: prov,
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)

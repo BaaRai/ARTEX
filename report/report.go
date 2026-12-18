@@ -33,7 +33,28 @@ type Input struct {
 	// row exists. Collapsing failure into absence would turn a database error into a
 	// statement about the finding.
 	Quality map[int64]db.FindingQuality
+
+	// Provenance, when set, renders the run-provenance appendix: models, wall
+	// time, tokens, tool errors, egress denials, MCP health and bound evidence.
+	Provenance *Provenance
 }
+
+// Provenance is the optional appendix data: what the run cost and touched, so a
+// deliverable can be audited without the live panel. Every list is bounded when
+// rendered.
+type Provenance struct {
+	Models                                  []string
+	WallTime                                time.Duration
+	InputTokens, OutputTokens               int
+	CacheReadTokens, CacheWriteTokens       int
+	ToolCalls, ToolErrors                   int
+	EgressDeniedHosts                       []string
+	MCPHealth                               []string // preformatted "name: state"
+	BoundEvidence                           []string // preformatted "finding #id: traffic ids"
+}
+
+// reportMaxProvenanceItems caps each provenance list in the rendered report.
+const reportMaxProvenanceItems = 50
 
 // reportMaxGaps caps the coverage gap list of the report; the rest is counted.
 const reportMaxGaps = 200
@@ -237,7 +258,66 @@ func Markdown(in Input) string {
 		b.WriteString("\n")
 	}
 
+	if p := in.Provenance; p != nil {
+		writeProvenance(&b, p)
+	}
+
 	return b.String()
+}
+
+// writeProvenance renders the run-provenance appendix. It is bounded: each list
+// is capped and the remainder is counted, so a report of a huge task stays
+// readable.
+func writeProvenance(b *strings.Builder, p *Provenance) {
+	b.WriteString("## Run provenance\n\n")
+	if len(p.Models) > 0 {
+		fmt.Fprintf(b, "- **Models**: %s\n", strings.Join(capStrings(p.Models, reportMaxProvenanceItems), ", "))
+	}
+	if p.WallTime > 0 {
+		fmt.Fprintf(b, "- **Wall time**: %s\n", p.WallTime.Round(time.Second))
+	}
+	fmt.Fprintf(b, "- **Tokens**: input %d, output %d, cache read %d, cache write %d\n",
+		p.InputTokens, p.OutputTokens, p.CacheReadTokens, p.CacheWriteTokens)
+	fmt.Fprintf(b, "- **Tool calls**: %d (%d failed)\n", p.ToolCalls, p.ToolErrors)
+	if len(p.EgressDeniedHosts) > 0 {
+		fmt.Fprintf(b, "- **Egress denials**: %d host(s)%s\n", len(p.EgressDeniedHosts), cappedList(p.EgressDeniedHosts))
+	}
+	if len(p.MCPHealth) > 0 {
+		fmt.Fprintf(b, "- **MCP health at report time**: %s%s\n", strings.Join(capStrings(p.MCPHealth, reportMaxProvenanceItems), "; "), moreSuffix(len(p.MCPHealth)))
+	}
+	if len(p.BoundEvidence) > 0 {
+		b.WriteString("- **Bound evidence**:\n")
+		for _, line := range capStrings(p.BoundEvidence, reportMaxProvenanceItems) {
+			fmt.Fprintf(b, "  - %s\n", line)
+		}
+		if len(p.BoundEvidence) > reportMaxProvenanceItems {
+			fmt.Fprintf(b, "  - and %d more\n", len(p.BoundEvidence)-reportMaxProvenanceItems)
+		}
+	}
+	b.WriteString("\n")
+}
+
+// cappedList renders a short inline list with its overflow count.
+func cappedList(items []string) string {
+	if len(items) == 0 {
+		return ""
+	}
+	shown := capStrings(items, 10)
+	return ": " + strings.Join(shown, ", ") + moreSuffix(len(items) - len(shown))
+}
+
+func moreSuffix(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (+%d more)", n)
+}
+
+func capStrings(items []string, n int) []string {
+	if len(items) > n {
+		return items[:n]
+	}
+	return items
 }
 
 func nz(s, d string) string {
