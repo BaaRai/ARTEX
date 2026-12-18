@@ -145,6 +145,11 @@ func (l *stagnationLink) handle(ev traffic.StagnationEvent) {
 			return
 		}
 	}
+	if l.tracker != nil && !l.tracker.EventCurrent(ev) {
+		// Progress or a changing oracle arrived after the tier event was
+		// queued; do not veto a later call with a stale warning.
+		return
+	}
 	if e := l.m.engine.Load(); e != nil {
 		e.WarnTask(ev.Key.TaskID, msg)
 	}

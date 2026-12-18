@@ -204,3 +204,25 @@ func TestStagnationDoesNotTreatTruncatedEqualPrefixAsStagnant(t *testing.T) {
 		}
 	}
 }
+
+func TestStagnationEventCurrentBecomesStaleAfterOracleChange(t *testing.T) {
+	tr := NewStagnationTracker(3)
+	sample := func(status int, body string, id string) StagnationEvent {
+		return tr.Observe(StagnationSample{
+			TaskID: "7", Host: "app.example.test", Method: "GET", Template: "/api",
+			ExchangeID: id, StatusCode: status, ContentType: "application/json",
+			Body: []byte(body),
+		})
+	}
+	var ev StagnationEvent
+	for i := 0; i < 3; i++ {
+		ev = sample(200, `{"count":1}`, "1700000000-0001")
+	}
+	if !ev.Warn || !tr.EventCurrent(ev) {
+		t.Fatalf("tier event = %+v current=%v", ev, tr.EventCurrent(ev))
+	}
+	sample(200, `{"count":2}`, "1700000000-0002")
+	if tr.EventCurrent(ev) {
+		t.Fatal("queued tier event stayed current after oracle changed")
+	}
+}

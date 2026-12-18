@@ -879,6 +879,8 @@ func (s *AssetStore) MarkFrontierStalled(ctx context.Context, taskID int64, host
 	hostOnly := host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		hostOnly = strings.ToLower(h)
+	} else if strings.HasPrefix(hostOnly, "[") && strings.HasSuffix(hostOnly, "]") {
+		hostOnly = strings.TrimSuffix(strings.TrimPrefix(hostOnly, "["), "]")
 	}
 	template = strings.TrimSpace(template)
 	if hostOnly == "" && template == "" {
@@ -942,6 +944,13 @@ func frontierCellMatchesStall(surface, host, hostOnly, template string) bool {
 		u, err := url.Parse(surface)
 		if err == nil && u.Host != "" {
 			if hostOnly == "" || !strings.EqualFold(u.Hostname(), hostOnly) {
+				return false
+			}
+			trafficPort := ""
+			if _, p, splitErr := net.SplitHostPort(host); splitErr == nil {
+				trafficPort = p
+			}
+			if trafficPort != "" && u.Port() != "" && trafficPort != u.Port() {
 				return false
 			}
 			if template == "" {

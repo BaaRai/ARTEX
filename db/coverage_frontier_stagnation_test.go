@@ -110,4 +110,16 @@ func TestFrontierCellMatchesStallByHostAndPath(t *testing.T) {
 	if !frontierCellMatchesStall("https://api.example.test/Admin", host, hostOnly, "/Admin") {
 		t.Fatal("exact case path cell did not match")
 	}
+	if !frontierCellMatchesStall("https://[::1]/api", "[::1]", "::1", "/api") {
+		t.Fatal("bracketed IPv6 URL cell did not match")
+	}
+	if frontierCellMatchesStall("https://api.example.test:8443/api", "api.example.test:443", "api.example.test", "/api") {
+		t.Fatal("cell with a different explicit port matched")
+	}
+	if !frontierCellMatchesStall("https://api.example.test:8443/api", "api.example.test:8443", "api.example.test", "/api") {
+		t.Fatal("same explicit port cell did not match")
+	}
+	if !frontierCellMatchesStall("https://api.example.test/api", "api.example.test:8443", "api.example.test", "/api") {
+		t.Fatal("portless cell stopped matching an explicit-port exchange")
+	}
 }

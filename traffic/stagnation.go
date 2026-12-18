@@ -133,6 +133,19 @@ func NewStagnationTracker(base int) *StagnationTracker {
 	return &StagnationTracker{base: base, endpoints: map[EndpointKey]*stagnationEndpoint{}}
 }
 
+// EventCurrent reports whether ev still describes the endpoint's current
+// stagnation streak. A later novel response or changed 200 oracle resets the
+// endpoint and makes a queued warning stale before it can veto the next call.
+func (t *StagnationTracker) EventCurrent(ev StagnationEvent) bool {
+	if t == nil {
+		return true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	ep := t.endpoints[ev.Key]
+	return ep != nil && ep.level > 0 && ep.streak >= ev.Tier
+}
+
 // Observe records one response and returns its stagnation event.
 func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 	if t == nil {
