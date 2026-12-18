@@ -6,11 +6,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func execCmd(create map[string]any) []string {
@@ -591,5 +593,182 @@ func TestExecSetupStillRunningCleansUpWorker(t *testing.T) {
 	}
 	if tc.workerID != "" || !f.seen("DELETE /containers/worker-1") {
 		t.Fatal("still-running setup did not clean up the captured worker")
+	}
+}
+
+// A Kill that takes the lifecycle lock in the gap between admission and
+// Exec's epoch/worker snapshot must fence the exec that admitted before it.
+// If the snapshot is read in a separate lock section after admission, it
+// reads the post-Kill state and the later admission checks compare that
+// state with itself and pass. The fence goroutine stands in for that Kill:
+// bumping mcpEpoch under cleanupMu is Kill's first action there, and a
+// successful sweep leaves the same worker in place. It polls TryLock from
+// inside admission, so it takes the lock the moment admission releases it,
+// which is the ordering a queued Kill can also win.
+func TestExecKillInAdmissionGapFencesCommand(t *testing.T) {
+	f := &fakeDocker{}
+	var b *DockerBackend
+	var tc *taskContainers
+	var fenceArmed atomic.Bool
+	fenceDone := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/containers/proxy-1/start" && fenceArmed.CompareAndSwap(false, true) {
+			go func() {
+				for !tc.cleanupMu.TryLock() {
+				}
+				b.mu.Lock()
+				tc.mcpEpoch++
+				b.mu.Unlock()
+				tc.cleanupMu.Unlock()
+				close(fenceDone)
+			}()
+		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/exec") && r.Body != nil {
+			raw, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			if bytes.Contains(raw, []byte(`"mkdir"`)) {
+				// Setup must not complete before the fence has run, so
+				// the post-setup admission check is the one on trial.
+				select {
+				case <-fenceDone:
+				case <-time.After(5 * time.Second):
+				}
+			}
+		}
+		f.ServeHTTP(w, r)
+	})
+	b = newFakeDockerBackend(t, handler)
+	tc = seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+	_, err := b.Exec(context.Background(), "t1", ExecRequest{
+		Argv:      []string{"true"},
+		Workdir:   "/workspace/i8",
+		TimeoutMS: 1000,
+	})
+	select {
+	case <-fenceDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fence never ran")
+	}
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Exec error = %v, want ErrNotFound for a task fenced in the admission gap", err)
+	}
+	for _, create := range f.execCreates {
+		if cmd := execCmd(create); len(cmd) > 0 && cmd[len(cmd)-1] == "true" {
+			t.Fatalf("real command was created after the fence: %v", cmd)
+		}
+	}
+	if tc.workerID != "worker-1" || f.seen("DELETE /containers/worker-1") {
+		t.Fatal("fence removed or lost the worker")
+	}
+}
+
+// The final admission check must hold the lifecycle lock through the exec
+// start request. Otherwise a Kill can bump the epoch and finish its sweep
+// between the check and the start, and the command then starts on the swept
+// worker where the sweep can no longer reach it.
+func TestExecKillWaitsForFinalAdmissionAndStart(t *testing.T) {
+	f := &fakeDocker{}
+	var b *DockerBackend
+	var startBlocked atomic.Bool
+	startEntered := make(chan struct{})
+	releaseStart := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/exec/") && strings.HasSuffix(r.URL.Path, "/start") && startBlocked.CompareAndSwap(false, true) {
+			close(startEntered)
+			<-releaseStart
+		}
+		f.ServeHTTP(w, r)
+	})
+	b = newFakeDockerBackend(t, handler)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+	type execResult struct {
+		res ExecResponse
+		err error
+	}
+	execDone := make(chan execResult, 1)
+	go func() {
+		res, err := b.Exec(context.Background(), "t1", ExecRequest{
+			Argv:      []string{"true"},
+			Workdir:   "/workspace",
+			TimeoutMS: 1000,
+		})
+		execDone <- execResult{res, err}
+	}()
+	select {
+	case <-startEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("exec start never reached Docker")
+	}
+	killDone := make(chan error, 1)
+	go func() { killDone <- b.Kill(context.Background(), "t1") }()
+	select {
+	case err := <-killDone:
+		close(releaseStart)
+		t.Fatalf("Kill completed (%v) while the admitted exec start was still in flight; its sweep cannot fence that command", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(releaseStart)
+	select {
+	case got := <-execDone:
+		if got.err != nil || got.res.ExitCode != 0 {
+			t.Fatalf("Exec = %+v, %v, want a clean exit 0", got.res, got.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Exec never completed after the start was released")
+	}
+	select {
+	case err := <-killDone:
+		if err != nil {
+			t.Fatalf("Kill after start: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Kill never completed after the start returned")
+	}
+	if tc.workerID != "worker-1" || f.seen("DELETE /containers/worker-1") {
+		t.Fatal("successful Kill sweep removed or lost the worker")
+	}
+}
+
+// The setup stream reader caps stderr at 4096 bytes. A setup failure whose
+// diagnostic was cut by that cap must say so: returning the shortened
+// stderr as complete hides part of the reason the command never ran.
+func TestExecSetupFailurePreservesStderrTruncation(t *testing.T) {
+	long := strings.Repeat("x", 5000) + "\n"
+	for _, tc := range []struct {
+		name   string
+		code   int
+		stderr string
+	}{
+		{"ordinary mkdir denial", 1, "mkdir: cannot create directory: " + long},
+		{"policy refusal", 126, "artex-exec-wrap: refusing to run the command: " + long},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeDocker{execExitCode: tc.code, execStream: dockerStderrFrame(tc.stderr)}
+			b := newFakeDockerBackendWithConfig(t, DockerConfig{Landlock: LandlockRequired}, f)
+			seeded := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+			seeded.scopeHash = scopeFingerprint(nil, nil, nil)
+
+			res, err := b.Exec(context.Background(), "t1", ExecRequest{
+				Argv:      []string{"true"},
+				Workdir:   "/workspace/i8",
+				TimeoutMS: 1000,
+			})
+			if err != nil {
+				t.Fatalf("proven-stopped setup failure must be a command result, not a backend error: %v", err)
+			}
+			if res.ExitCode != 126 {
+				t.Fatalf("exit code = %d, want 126", res.ExitCode)
+			}
+			if !res.Truncated {
+				t.Fatalf("setup stderr was capped at 4096 bytes but Truncated is false (stderr %d bytes)", len(res.Stderr))
+			}
+			if len(f.execCreates) != 1 {
+				t.Fatalf("real command ran after a failed mkdir: %d exec creates", len(f.execCreates))
+			}
+		})
 	}
 }
