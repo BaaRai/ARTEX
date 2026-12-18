@@ -482,8 +482,16 @@ func (g *Guard) Attributions() map[string]int {
 }
 
 func (g *Guard) block(tool, reason, cmd string) hook.Result {
-	g.record(tool, "block", reason, cmd)
-	return hook.Result{Decision: "block", Message: blockCode(reason) + " " + reason}
+	// A message that already carries the platform banner keeps it first: the
+	// refusal matcher in agent/platform_voice.go anchors on the banner right
+	// after "Blocked by hook:", and such a message already carries its typed
+	// code. The audit entry records exactly what the agent sees.
+	msg := reason
+	if !strings.HasPrefix(reason, "[ARTEX platform control, not target defense] ") {
+		msg = blockCode(reason) + " " + reason
+	}
+	g.record(tool, "block", msg, cmd)
+	return hook.Result{Decision: "block", Message: msg}
 }
 
 // blockCode derives a stable machine-readable code from a block reason so the
