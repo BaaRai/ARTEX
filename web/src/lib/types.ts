@@ -426,6 +426,10 @@ export interface TaskScopeRow {
   reason?: string;
   approved_by_operator: boolean;
   expanded?: boolean; // omitted when false (json omitempty)
+  // Approval provenance (G6): who promoted the row, when, and what promoted it.
+  approved_by?: string;
+  approved_at?: string;
+  promoted_from?: string;
 }
 
 // One operator-approved egress entry of a task: an approved unexpanded task_scope

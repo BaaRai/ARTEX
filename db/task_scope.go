@@ -620,6 +620,28 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 	return true, nil
 }
 
+// OperatorScopeTarget returns the (kind, value) an operator approval writes for
+// a scope row, or ok=false for kinds that never grant egress (icp, keyword,
+// app) or rows missing their key. The server derives it from the stored row, so
+// a bulk approval never trusts a client-supplied value.
+func OperatorScopeTarget(row TaskScope) (kind, value string, ok bool) {
+	switch row.Kind {
+	case "company":
+		if row.CompanyID != nil && *row.CompanyID > 0 {
+			return row.Kind, strconv.FormatInt(*row.CompanyID, 10), true
+		}
+	case "root_domain", "subdomain":
+		if row.Domain != "" {
+			return row.Kind, row.Domain, true
+		}
+	case "ip", "cidr":
+		if row.Net != "" {
+			return row.Kind, row.Net, true
+		}
+	}
+	return "", "", false
+}
+
 // ListTaskScope returns all scope rows for a task.
 func (s *AssetStore) ListTaskScope(taskID int64) ([]TaskScope, error) {
 	rows, err := s.db.Query(`

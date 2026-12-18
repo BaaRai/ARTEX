@@ -317,6 +317,21 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
+  const approveScopeRow = async (row: TaskScopeRow) => {
+    dispatch({ type: "request/started", key: "scope" });
+    try {
+      const result = await api.approveTaskScopeBulk(taskId, [row.id]);
+      if (result.approved === 0) {
+        throw new Error(result.failed[0]?.error ?? t("Scope is no longer pending"));
+      }
+      await loadScope();
+    } catch (e) {
+      dispatch({ type: "request/failed", key: "scope", error: e instanceof Error ? e.message : t("Failed to approve") });
+    } finally {
+      dispatch({ type: "request/finished", key: "scope" });
+    }
+  };
+
   // Re-run one: set back to open (optimistic local state update, 3s poll as backstop); a worker re-claims it and runs from scratch.
   const rerunOne = async (id: string) => {
     dispatch({ type: "rerunMarked", key: id, on: true });
@@ -1083,7 +1098,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           {/* Add form */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div id="test-scope-add" className="flex flex-wrap items-center gap-2">
             <NativeSelect
               size="sm"
               value={scopeKind}
@@ -1139,6 +1154,21 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   </span>
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row)}</span>
                   <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
+                  {row.approved_by_operator && !row.expanded ? (
+                    <Badge variant="secondary" className="shrink-0">
+                      {t("Approved")}
+                    </Badge>
+                  ) : row.task_id.toString() === taskId ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-6 shrink-0 px-1.5"
+                      disabled={scopeBusy}
+                      onClick={() => void approveScopeRow(row)}
+                    >
+                      {t("Approve")}
+                    </Button>
+                  ) : null}
                   {row.task_id.toString() === taskId ? (
                     <Button
                       size="sm"

@@ -671,6 +671,9 @@ export const api = {
     post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
   // Delete one test scope row of this task.
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
+  // Approve pending scope rows in one request; the server revalidates each id.
+  approveTaskScopeBulk: (id: string, ids: number[]) =>
+    post<{ approved: number; ids: number[]; failed: { id: number; error: string }[] }>(`/tasks/${id}/scope/approve`, { ids }),
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
 

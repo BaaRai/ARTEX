@@ -697,3 +697,16 @@ test("domain containment de-duplicates the approval banner", () => {
     ["globex.test"],
   );
 });
+
+test("pending entries carry the own-task row ids for bulk approval", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 11, kind: "subdomain", domain: "api.acme.test" }),
+      row({ id: 12, kind: "subdomain", domain: "api.acme.test" }),
+      row({ id: 13, task_id: 3, kind: "subdomain", domain: "api.acme.test" }),
+    ],
+    "7",
+  );
+  assert.equal(pending.length, 1);
+  assert.deepEqual(pending[0].ids, [11, 12]);
+});

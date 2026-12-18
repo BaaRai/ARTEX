@@ -978,6 +978,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
+	s.handle(mux, "POST /api/tasks/{id}/scope/approve", perm.Authenticated, s.taskScopeApproveBulk)
 	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Authenticated, s.taskScopeDelete)
 	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.listGoals)                       // goal management: list all goals of this task
 	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
@@ -2691,6 +2692,81 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, 200, ts)
+}
+
+// taskScopeApproveBulk approves pending scope rows by id in one request. The
+// server re-reads every row and re-derives its target from the stored value
+// (never from the client), then runs the same validated write path as a manual
+// add. Rows that no longer exist or cannot grant egress are reported, not
+// approved.
+func (s *Server) taskScopeApproveBulk(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store not enabled")
+		return
+	}
+	var body struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	if len(body.IDs) == 0 || len(body.IDs) > 200 {
+		writeErr(w, 400, "ids must contain 1-200 scope row ids")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	rows, err := as.ListTaskScope(taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	byID := make(map[int64]db.TaskScope, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	approver := ""
+	if p, ok := requestPrincipal(r); ok {
+		approver = p.Username
+	}
+	approved := make([]int64, 0, len(body.IDs))
+	failed := []map[string]any{}
+	for _, sid := range body.IDs {
+		row, exists := byID[sid]
+		if !exists {
+			failed = append(failed, map[string]any{"id": sid, "error": "scope row not found in this task"})
+			continue
+		}
+		if row.ApprovedByOperator && !row.Expanded {
+			approved = append(approved, sid) // idempotent: already an effective grant
+			continue
+		}
+		kind, value, grantable := db.OperatorScopeTarget(row)
+		if !grantable {
+			failed = append(failed, map[string]any{"id": sid, "error": "this scope kind does not grant egress"})
+			continue
+		}
+		if _, err := as.AddOperatorScopeBy(taskID, kind, value, "bulk scope approval", approver); err != nil {
+			failed = append(failed, map[string]any{"id": sid, "error": err.Error()})
+			continue
+		}
+		approved = append(approved, sid)
+	}
+	if len(approved) > 0 && !isTerminalStatus(t.lifecycleSnapshot().Status) && s.taskRuntimeAvailable(t, "planner", "worker") {
+		if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
+			log.Printf("[scope] task %s: reopen egress-blocked intents failed: %v", t.ID, reopenErr)
+		} else if n > 0 {
+			log.Printf("[scope] task %s: reopened %d egress-blocked intent(s) after bulk scope approval", t.ID, n)
+			t.Notify()
+		}
+	}
+	writeJSON(w, 200, map[string]any{"approved": len(approved), "ids": approved, "failed": failed})
 }
 
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {

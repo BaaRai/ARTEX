@@ -8,6 +8,9 @@ export type ScopeApproval = {
   value: string;
   label: string;
   inherited: boolean;
+  // ids are the own-task scope rows this entry stands for (bulk approval takes
+  // them server-side and revalidates each). Empty for inherited-only entries.
+  ids: number[];
 };
 
 // hostMask returns the bare address of a single-host CIDR: IPv4 /32 or IPv6 /128.
@@ -394,23 +397,29 @@ export function pendingScopeApprovals(
     const grant = enforceableGrant(entry.value);
     if (grant !== null) grants.push(grant);
   }
-  const seen = new Set<string>();
+  const byKey = new Map<string, ScopeApproval>();
   const pending: ScopeApproval[] = [];
   for (const row of rows) {
     if (row.approved_by_operator === true) continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     const key = `${target.kind}:${target.value}`;
-    if (approved.has(key) || scopeGrantCovers(grants, row) || seen.has(key)) continue;
+    if (existing := byKey.get(key)) {
+      if (row.task_id === ownTaskID) existing.ids.push(row.id);
+      continue;
+    }
+    if (approved.has(key) || scopeGrantCovers(grants, row)) continue;
     if ((target.kind === "root_domain" || target.kind === "subdomain") && domainCovered(target.value, approvedDomains)) continue;
-    seen.add(key);
-    pending.push({
+    entry := {
       key,
       kind: target.kind,
       value: target.value,
       label: [row.domain, row.net, row.value, row.company_name].find(Boolean) ?? target.value,
       inherited: row.task_id !== ownTaskID,
-    });
+      ids: row.task_id === ownTaskID ? [row.id] : [],
+    };
+    byKey.set(key, entry);
+    pending.push(entry);
   }
   // Keep only the widest pending domain grant: a narrower row adds no egress
   // once a broader one is in the banner, whichever order they arrived in.
