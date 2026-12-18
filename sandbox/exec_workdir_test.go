@@ -1,7 +1,9 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"strings"
 	"testing"
@@ -42,8 +44,8 @@ func TestExecCreatesPerIntentWorkdirBeforeCommand(t *testing.T) {
 		t.Fatalf("expected a mkdir exec plus the real exec, got %d exec creates", len(f.execCreates))
 	}
 	mkdir := f.execCreates[0]
-	if got := strings.Join(execCmd(mkdir), " "); got != "mkdir -p -- /workspace/i8" {
-		t.Fatalf("first exec Cmd = %q, want mkdir -p -- /workspace/i8", got)
+	if got := strings.Join(execCmd(mkdir), " "); got != "/usr/local/bin/artex-exec-wrap --landlock=enforce 8000 -- mkdir -p -- /workspace/i8" {
+		t.Fatalf("first exec Cmd = %q, want the mkdir wrapped under the default enforce policy", got)
 	}
 	if mkdir["WorkingDir"] != "/workspace" {
 		t.Fatalf("mkdir WorkingDir = %v, want /workspace", mkdir["WorkingDir"])
@@ -154,8 +156,8 @@ func TestExecMkdirUsesCleanedWorkdir(t *testing.T) {
 	if len(f.execCreates) != 2 {
 		t.Fatalf("expected a mkdir exec plus the real exec, got %d exec creates", len(f.execCreates))
 	}
-	if got := strings.Join(execCmd(f.execCreates[0]), " "); got != "mkdir -p -- /workspace/i8/sub2" {
-		t.Fatalf("first exec Cmd = %q, want mkdir -p -- /workspace/i8/sub2", got)
+	if got := strings.Join(execCmd(f.execCreates[0]), " "); got != "/usr/local/bin/artex-exec-wrap --landlock=enforce 8000 -- mkdir -p -- /workspace/i8/sub2" {
+		t.Fatalf("first exec Cmd = %q, want the wrapped mkdir of the cleaned path", got)
 	}
 }
 
@@ -183,5 +185,74 @@ func TestExecMkdirInspectErrorReportsHTTPStatus(t *testing.T) {
 	}
 	if len(f.execCreates) != 1 {
 		t.Fatalf("real command ran after a failed mkdir inspect: %d exec creates", len(f.execCreates))
+	}
+}
+
+// The mkdir that prepares the workdir is a write performed on the task's
+// behalf, so it must run under the same filesystem policy as the command
+// itself: a bare mkdir would follow a task-writable symlink out of
+// /workspace and create the directory in worker-local storage the policy
+// protects (for example /dev/shm). The setup exec therefore goes through
+// artex-exec-wrap with the same mode and path grants as the real exec.
+func TestExecWorkdirMkdirRunsUnderLandlockPolicy(t *testing.T) {
+	for _, mode := range []string{LandlockEnforce, LandlockRequired, LandlockOff} {
+		f := &fakeDocker{}
+		b := newFakeDockerBackendWithConfig(t, DockerConfig{Landlock: mode}, f)
+		tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+		tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+		if _, err := b.Exec(context.Background(), "t1", ExecRequest{
+			Argv:       []string{"true"},
+			Workdir:    "/workspace/i8",
+			TimeoutMS:  1000,
+			PathGrants: []PathGrant{{Path: "/srv/data", Access: PathGrantWrite}},
+		}); err != nil {
+			t.Fatalf("mode %s: Exec: %v", mode, err)
+		}
+		if len(f.execCreates) != 2 {
+			t.Fatalf("mode %s: expected a mkdir exec plus the real exec, got %d exec creates", mode, len(f.execCreates))
+		}
+		want := "/usr/local/bin/artex-exec-wrap --landlock=" + mode + " --allow-write=/srv/data 8000 -- mkdir -p -- /workspace/i8"
+		if got := strings.Join(execCmd(f.execCreates[0]), " "); got != want {
+			t.Fatalf("mode %s: mkdir exec Cmd = %q, want %q", mode, got, want)
+		}
+		if got := strings.Join(execCmd(f.execCreates[1]), " "); !strings.Contains(got, "--landlock="+mode+" --allow-write=/srv/data") {
+			t.Fatalf("mode %s: real exec Cmd = %q, want the same policy flags as the mkdir", mode, got)
+		}
+	}
+}
+
+// With ARTEX_LANDLOCK=required and no enforceable policy, artex-exec-wrap
+// refuses before running its argv. Because the mkdir itself goes through
+// the wrapper, that refusal happens before any directory is created: the
+// setup write is never committed and the real command never runs. The
+// wrapper's refusal must reach the caller, not a bare exit code.
+func TestExecWorkdirMkdirRequiredRefusalFailsBeforeCommand(t *testing.T) {
+	refusal := "artex-exec-wrap: refusing to run the command: cannot enforce the filesystem policy (landlock: not supported by this kernel)\n"
+	var stream bytes.Buffer
+	stream.Write([]byte{2, 0, 0, 0})
+	_ = binary.Write(&stream, binary.BigEndian, uint32(len(refusal)))
+	stream.WriteString(refusal)
+	f := &fakeDocker{execExitCode: 126, execStream: stream.Bytes()}
+	b := newFakeDockerBackendWithConfig(t, DockerConfig{Landlock: LandlockRequired}, f)
+	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
+	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+
+	_, err := b.Exec(context.Background(), "t1", ExecRequest{
+		Argv:      []string{"true"},
+		Workdir:   "/workspace/i8",
+		TimeoutMS: 1000,
+	})
+	if err == nil {
+		t.Fatal("Exec reported success although the required policy refused the mkdir")
+	}
+	if !strings.Contains(err.Error(), "refusing to run the command") {
+		t.Fatalf("error does not carry the wrapper refusal: %v", err)
+	}
+	if len(f.execCreates) != 1 {
+		t.Fatalf("real command ran after the policy refused the mkdir: %d exec creates", len(f.execCreates))
+	}
+	if got := strings.Join(execCmd(f.execCreates[0]), " "); !strings.Contains(got, "--landlock=required") {
+		t.Fatalf("mkdir exec Cmd = %q, want it wrapped with --landlock=required", got)
 	}
 }
