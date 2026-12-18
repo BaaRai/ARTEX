@@ -385,7 +385,7 @@ var targetGuidance = map[string]string{
 // deniedTargetSuggestion is the structured hint appended to a TARGET_DENIED
 // block message so the worker corrects the call on the first retry instead of
 // repeating the same denied one (issue #1688).
-const deniedTargetSuggestion = ` SUGGESTION: {"do_not":"repeat_this_call","fix":"use the full host name with its domain and request approval again, or drop the target"}`
+const deniedTargetSuggestion = ` SUGGESTION: {"do_not":"repeat_this_call","fix":"if the target lacks its full host name with domain, use that shape and request approval again; if it already has that shape, stop and consult the operator"}`
 
 // TargetBlockMessage is systemBlockMessage for the target gate: the block code,
 // the reason and the target, then what to do about it. A target block is not
@@ -401,9 +401,10 @@ func TargetBlockMessage(res intercept.TargetResult) string {
 		reason = "target " + target + ": " + reason
 	}
 	msg := "[ARTEX platform control, not target defense] " + res.Code + ": " + reason + ". " + targetGuidance[res.Code]
-	if res.Code == intercept.TargetDenied {
+	if res.Code == intercept.TargetDenied && !strings.Contains(res.Reason, "timed out") && !strings.Contains(res.Reason, "wait bound") {
 		// A structured hint so the worker corrects the call on the first retry
-		// instead of repeating the same denied one (issue #1688).
+		// instead of repeating the same denied one (issue #1688). Timeout and
+		// gate-off denials are not operator decisions and carry no suggestion.
 		msg += deniedTargetSuggestion
 	}
 	return msg
