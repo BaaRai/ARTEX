@@ -1,4 +1,4 @@
-"""HTTP scoring service of artex-jepa (wire version 1). Inference only.
+"""HTTP scoring service of jepa (wire version 1). Inference only.
 
 Run as: python -m jepa_service.serve, configured by the environment only.
 The service answers with numbers and opens no outbound connection. Without
@@ -21,7 +21,7 @@ import numpy as np
 
 from .features import encode_act, encode_obs, parse_json, validate_act, validate_obs
 
-LOG = logging.getLogger("artex-jepa")
+LOG = logging.getLogger("jepa")
 
 WIRE_VERSION = 1
 MAX_ITEMS = 32
@@ -198,7 +198,7 @@ ROUTES = {
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "artex-jepa"
+    server_version = "jepa"
     sys_version = ""
     timeout = 10  # seconds a client may take to send its request
 
@@ -355,7 +355,7 @@ def _single_thread():
 
 
 def main():
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s artex-jepa %(message)s", stream=sys.stderr)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s jepa %(message)s", stream=sys.stderr)
     token = os.environ.get("ARTEX_JEPA_TOKEN", "").strip()
     if len(token) < MIN_TOKEN:
         LOG.error("ARTEX_JEPA_TOKEN must be set, with at least %d characters", MIN_TOKEN)

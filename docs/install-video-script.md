@@ -9,7 +9,7 @@ script in the same pull request.
 
 - Use a clean terminal, dark theme, font size 16 or larger, and a neutral prompt such as
   `~/artex-demo`.
-- Use the placeholder password `change-me-please`. Never show a real setup token, API key, cookie
+- Use the placeholder password in `.env` until set. Never show a real setup token, API key, cookie
   or target data. Replace the token with `SETUP-TOKEN` in post if needed.
 - Pre-pull the base images so the build does not dominate the video.
 - Keep the cursor movements deliberate. Cut dead time; do not speed up text the viewer must read.
@@ -34,7 +34,7 @@ script in the same pull request.
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
 cp .env.example .env
-# edit .env: POSTGRES_PASSWORD=change-me-please, and after ARTEX_RUNNER_TOKEN= paste what
+# edit .env: POSTGRES_PASSWORD=set-a-password, and after ARTEX_RUNNER_TOKEN= paste what
 # `openssl rand -hex 32` prints in a shell (Compose runs no command it finds in .env)
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy

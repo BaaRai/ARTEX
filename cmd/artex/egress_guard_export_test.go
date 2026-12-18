@@ -106,7 +106,7 @@ func assertNoStagedEgressFiles(t *testing.T, listsDir string) {
 }
 
 func TestExportScopeScriptReplacesLists(t *testing.T) {
-	export := "# artex egress-guard scope export v1\n# tasks: 3,7\n" +
+	export := "# egress-guard scope export v1\n# tasks: 3,7\n" +
 		"domain app.example.org\ndomain example.net\ncidr 198.51.100.0/24\n" +
 		"# skipped \"2001:db8::/32\": IPv6, egress-guard is IPv4-only\n" +
 		"# end domains=2 cidrs=1\n"
@@ -138,7 +138,7 @@ func TestExportScopeScriptReplacesLists(t *testing.T) {
 // A failed or damaged export must leave both lists byte-for-byte as they were:
 // a partial list would silently widen or narrow what the overlay enforces.
 func TestExportScopeScriptLeavesListsOnFailure(t *testing.T) {
-	good := "# artex egress-guard scope export v1\n# tasks: 3\ndomain new.example.org\ncidr 198.51.100.0/24\n"
+	good := "# egress-guard scope export v1\n# tasks: 3\ndomain new.example.org\ncidr 198.51.100.0/24\n"
 	cases := []struct {
 		name   string
 		export string
@@ -150,10 +150,10 @@ func TestExportScopeScriptLeavesListsOnFailure(t *testing.T) {
 		{"trailer count mismatch", good + "# end domains=2 cidrs=1\n", 0, "truncated or inconsistent"},
 		{"no output", "", 0, "truncated or inconsistent"},
 		{"data after trailer", good + "# end domains=1 cidrs=1\ndomain late.example.org\n", 0, "data after the export trailer"},
-		{"domain with dnsmasq syntax", "domain evil.test/artex_allow\n# end domains=1 cidrs=0\n", 0, "malformed domain entry"},
+		{"domain with dnsmasq syntax", "domain evil.test/egress_allow\n# end domains=1 cidrs=0\n", 0, "malformed domain entry"},
 		{"cidr that is not IPv4", "cidr 2001:db8::/32\n# end domains=0 cidrs=1\n", 0, "malformed cidr entry"},
 		{"unknown line", "allow everything\n# end domains=0 cidrs=0\n", 0, "unexpected line"},
-		{"empty export", "# artex egress-guard scope export v1\n# tasks: \n# end domains=0 cidrs=0\n", 0, "fall back to monitor"},
+		{"empty export", "# egress-guard scope export v1\n# tasks: \n# end domains=0 cidrs=0\n", 0, "fall back to monitor"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -214,7 +214,7 @@ func TestExportScopeScriptRefusesDirectoryTarget(t *testing.T) {
 }
 
 func TestExportScopeScriptAllowEmpty(t *testing.T) {
-	export := "# artex egress-guard scope export v1\n# tasks: \n# end domains=0 cidrs=0\n"
+	export := "# egress-guard scope export v1\n# tasks: \n# end domains=0 cidrs=0\n"
 	listsDir, out, err := runExportScopeScript(t, export, 0, "--allow-empty")
 	if err != nil {
 		t.Fatalf("export-scope.sh --allow-empty failed: %v\n%s", err, out)

@@ -65,7 +65,7 @@ func TestDreamerCandidateProvenance(t *testing.T) {
 func TestDreamerMarkerCitationMatchesDisplayedSnapshot(t *testing.T) {
 	snapshot := dreamerSnapshot()
 	snapshot.Sources = snapshot.Sources[:1]
-	snapshot.Sources[0].Text = "The record contains ARTEX_DATA."
+	snapshot.Sources[0].Text = "The record contains ENVELOPE_DATA."
 	d := Dreamer{Enabled: true, Provider: dreamerProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		if !strings.Contains(req.Messages[0].Text(), "The record contains data-marker-removed.") {
 			t.Fatal("marker neutralization missing from model input")
@@ -79,7 +79,7 @@ func TestDreamerMarkerCitationMatchesDisplayedSnapshot(t *testing.T) {
 	if result.Sources[0].Text != "The record contains data-marker-removed." || result.Proposals[0].Evidence[0].Quote != "The record contains data-marker-removed." {
 		t.Fatalf("display snapshot differs from model input: %+v", result)
 	}
-	if snapshot.Sources[0].Text != "The record contains ARTEX_DATA." {
+	if snapshot.Sources[0].Text != "The record contains ENVELOPE_DATA." {
 		t.Fatal("caller source was mutated")
 	}
 }

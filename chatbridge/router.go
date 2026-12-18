@@ -133,7 +133,7 @@ func (r *Router) Route(ctx context.Context, kind string, acc Access, u Update) (
 		return DecisionStale, ""
 	}
 	if !contains(acc.Chats, u.ChatID) {
-		return r.refuse(u.ChatID, "This chat is not allowed to use this ARTEX bot. If it is yours, add chat ID "+u.ChatID+" to the allowlist in ARTEX (System → Chat bot).")
+		return r.refuse(u.ChatID, "This chat is not allowed to use this bot. If it is yours, add chat ID "+u.ChatID+" to the allowlist in the console (System → Chat bot).")
 	}
 	if u.ChatType != ChatTypePrivate && (u.UserID == "" || !contains(acc.Users, u.UserID)) {
 		// The chat is allowed but it is shared: serve only listed senders.
@@ -141,7 +141,7 @@ func (r *Router) Route(ctx context.Context, kind string, acc Access, u Update) (
 		if u.UserID == "" {
 			return DecisionIgnored, ""
 		}
-		return r.refuse(u.ChatID+"/"+u.UserID, "You are not allowed to use this ARTEX bot in this group. If you should be, add user ID "+u.UserID+" to the allowed users in ARTEX (System → Chat bot).")
+		return r.refuse(u.ChatID+"/"+u.UserID, "You are not allowed to use this bot in this group. If you should be, add user ID "+u.UserID+" to the allowed users in the console (System → Chat bot).")
 	}
 
 	name, args, forOther := parseCommand(u.Text, r.BotUserName)
@@ -176,10 +176,10 @@ func (r *Router) RouteCallback(ctx context.Context, kind string, acc Access, u U
 		return DecisionIgnored, CallbackReply{}
 	}
 	if !contains(acc.Chats, u.ChatID) {
-		return DecisionRefused, CallbackReply{Toast: "This chat is not allowed to use this ARTEX bot."}
+		return DecisionRefused, CallbackReply{Toast: "This chat is not allowed to use this bot."}
 	}
 	if u.ChatType != ChatTypePrivate && (u.UserID == "" || !contains(acc.Users, u.UserID)) {
-		return DecisionRefused, CallbackReply{Toast: "You are not allowed to use this ARTEX bot in this group. Your user ID is " + u.UserID + "."}
+		return DecisionRefused, CallbackReply{Toast: "You are not allowed to use this bot in this group. Your user ID is " + u.UserID + "."}
 	}
 	if r.Callback == nil {
 		return DecisionIgnored, CallbackReply{Toast: "This button no longer works."}
@@ -232,7 +232,7 @@ func (r *Router) KeepRefusals(prev *Router) {
 
 func (r *Router) help() string {
 	var b strings.Builder
-	b.WriteString("ARTEX bot commands:\n/help - this list")
+	b.WriteString("Bot commands:\n/help - this list")
 	cmds := append([]Command(nil), r.Commands...)
 	sort.Slice(cmds, func(i, j int) bool { return cmds[i].Name < cmds[j].Name })
 	for _, c := range cmds {

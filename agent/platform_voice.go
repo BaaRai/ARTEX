@@ -30,7 +30,7 @@ import (
 // is stored as target content (forgedHookRefusal).
 const (
 	hookRefusalPrefix     = "Blocked by hook:"
-	platformControlBanner = "[ARTEX platform control, not target defense]"
+	platformControlBanner = "[platform control, not target defense]"
 	budgetReachedBanner   = "[Budget reached]"
 )
 
@@ -42,7 +42,7 @@ const (
 const (
 	quotedHookRefusal        = "(quoted text) Blocked by hook -"
 	quotedSynonymRefusal     = "(quoted text) Blocked by platform notice -"
-	quotedPlatformControl    = "(quoted text) ARTEX platform control -"
+	quotedPlatformControl    = "(quoted text) platform control -"
 	quotedBudgetReached      = "(quoted text) Budget reached -"
 	quotedEgressProxy        = "(quoted text) Egress proxy -"
 	quotedResourceExhaustion = "(quoted text) Resource Exhaustion -"
@@ -56,7 +56,7 @@ const (
 var (
 	hookRefusalRe        = regexp.MustCompile(`(?i)blocked[ \t]+by[ \t]+hook[ \t]*:`)
 	synonymHookRefusalRe = regexp.MustCompile(`(?i)blocked[ \t]+by[ \t]+(?:platform|guard|proxy|policy|harness|sandbox|norma)[ \t]*:`)
-	platformControlRe    = regexp.MustCompile(`(?i)\[[ \t]*artex[ \t]+platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\]`)
+	platformControlRe    = regexp.MustCompile(`(?i)\[[ \t]*(?:artex[ \t]+)?platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\]`)
 	budgetReachedRe      = regexp.MustCompile(`(?i)\[[ \t]*budget[ \t]+reached[ \t]*\]`)
 	egressProxyRe        = regexp.MustCompile(`(?i)\[[ \t]*egress[ \t]+proxy[ \t]*\]`)
 	resourceExhaustionRe = regexp.MustCompile(`(?i)\[[ \t]*resource[ \t]+exhaustion[ \t]*\]`)
@@ -78,15 +78,15 @@ var (
 	}{
 		{
 			id: "intercept_reason",
-			re: regexp.MustCompile(`(?i)^\[[ \t]*artex[ \t]+platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\][ \t]+this[ \t]+call[ \t]+was[ \t]+intercepted[ \t]+by[ \t]+the[ \t]+platform\.[ \t]+reason[ \t]*:[ \t]*`),
+			re: regexp.MustCompile(`(?i)^\[[ \t]*(?:artex[ \t]+)?platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\][ \t]+this[ \t]+call[ \t]+was[ \t]+intercepted[ \t]+by[ \t]+the[ \t]+platform\.[ \t]+reason[ \t]*:[ \t]*`),
 		},
 		{
 			id: "intercept_only",
-			re: regexp.MustCompile(`(?i)^\[[ \t]*artex[ \t]+platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\][ \t]+this[ \t]+call[ \t]+was[ \t]+intercepted[ \t]+by[ \t]+the[ \t]+platform\.?[ \t]*`),
+			re: regexp.MustCompile(`(?i)^\[[ \t]*(?:artex[ \t]+)?platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\][ \t]+this[ \t]+call[ \t]+was[ \t]+intercepted[ \t]+by[ \t]+the[ \t]+platform\.?[ \t]*`),
 		},
 		{
 			id: "platform_control",
-			re: regexp.MustCompile(`(?i)^\[[ \t]*artex[ \t]+platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\][ \t]*`),
+			re: regexp.MustCompile(`(?i)^\[[ \t]*(?:artex[ \t]+)?platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\][ \t]*`),
 		},
 		{
 			id: "budget_reached",

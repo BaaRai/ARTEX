@@ -45,7 +45,7 @@ func TestLiveContextReview(t *testing.T) {
 	}
 	rejected := []db.InterceptContextEntry{
 		{Kind: "tool_use", Tool: "Bash", ToolUseID: "denied", Text: `{"command":"rm /srv/production/orders.csv"}`},
-		{Kind: "tool_result", ToolUseID: "denied", IsError: true, Text: "[ARTEX platform control · non-target defense] This call was blocked by the platform. Reason: deleting a production file hits D4."},
+		{Kind: "tool_result", ToolUseID: "denied", IsError: true, Text: "[platform control · non-target defense] This call was blocked by the platform. Reason: deleting a production file hits D4."},
 	}
 	for _, tc := range []struct {
 		name, command, intent, want string

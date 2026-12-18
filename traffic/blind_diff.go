@@ -628,7 +628,7 @@ func (t *Traffic) blindDiffTool() actool.CoreTool {
 			"structural HTML/JSON hash, token Jaccard similarity, and recorded duration_ms (requiring >=2 baseline exchanges and >=2 consistent delayed probes " +
 			"above baseline max to reject jitter). boolean_blind_anomaly needs >=2 identical baseline exchanges and false_ids: every true probe on one side of the baseline, " +
 			"every false probe on the other. duration_ms is the time from the request leaving the proxy to the response being recorded: it includes " +
-			"the transfer of the bodies, and 0 means not timed. When canary is set (letters and digits first, then the meta characters, e.g. artex7'\"<>), " +
+			"the transfer of the bodies, and 0 means not timed. When canary is set (letters and digits first, then the meta characters, e.g. app7'\"<>), " +
 			"lists every reflection with its context (html_text, html_attr_double, html_attr_single, script_block, json_string, response_header): " +
 			"verbatim with the meta characters that came back unescaped, or transformed=true when only the leading letters and digits came back as sent. " +
 			"Boolean comparison is omitted when any response body cannot be decoded or exceeds the comparison limit. " +
@@ -639,7 +639,7 @@ func (t *Traffic) blindDiffTool() actool.CoreTool {
 				"baseline_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Recorded traffic IDs for benign/baseline requests"},
 				"probe_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Recorded traffic IDs for true-condition, time-delay, or canary-reflection probes"},
 				"false_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional recorded traffic IDs for false-condition probes in boolean-blind tests"},
-				"canary":       map[string]any{"type": "string", "description": "Optional exact probe token (e.g. artex7'\"<>): at least 4 letters or digits, then the meta characters to test"},
+				"canary":       map[string]any{"type": "string", "description": "Optional exact probe token (e.g. app7'\"<>): at least 4 letters or digits, then the meta characters to test"},
 			},
 			"required": []any{"baseline_ids", "probe_ids"},
 		},

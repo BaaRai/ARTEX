@@ -307,8 +307,12 @@ func (s *Server) principalForToken(token string) (Principal, error) {
 	if !ok || claims.IssuedAt == nil {
 		return Principal{}, errInvalidSession
 	}
+	sub := claims.Subject
+	if strings.EqualFold(sub, legacyUsername) {
+		sub = artexUsername
+	}
 	p := Principal{
-		Username:  claims.Subject,
+		Username:  sub,
 		SessionID: claims.ID,
 		Method:    AuthPassword,
 		IssuedAt:  claims.IssuedAt.Time,
@@ -322,7 +326,7 @@ func (s *Server) principalForToken(token string) (Principal, error) {
 		p.UserID, p.Method = userID, AuthLegacyToken
 		return p, nil
 	}
-	userID, active, err := s.sessionActive(claims.ID, claims.Subject)
+	userID, active, err := s.sessionActive(claims.ID, sub)
 	if err != nil {
 		return Principal{}, err
 	}
@@ -355,7 +359,7 @@ var legacyTokenLog sync.Once
 // here forces them to sign in again (#790, question 4); once jwtTTL has
 // passed after the upgrade, this can go.
 func legacyTokenOK(c *sessionClaims) bool {
-	if c.Subject != artexUsername || c.IssuedAt == nil || c.ExpiresAt == nil ||
+	if (c.Subject != artexUsername && !strings.EqualFold(c.Subject, legacyUsername)) || c.IssuedAt == nil || c.ExpiresAt == nil ||
 		!c.IssuedAt.Before(legacyIssuedBefore) || c.ExpiresAt.Sub(c.IssuedAt.Time) > jwtTTL {
 		return false
 	}
@@ -365,9 +369,13 @@ func legacyTokenOK(c *sessionClaims) bool {
 	return true
 }
 
-// artexUsername is the break-glass account that migration 0029 seeds: the
-// first-time setup sets its password, and /api/auth/status reports on it.
-const artexUsername = "ARTEX"
+// artexUsername is the break-glass account that migration 0029 seeds and
+// migration 0042 renames to the neutral admin username. The old name is
+// still accepted for existing login clients and legacy tokens.
+const (
+	artexUsername  = "admin"
+	legacyUsername = "ARTEX"
+)
 
 // sessionStore is the part of *db.DB that backs session tokens. A field on
 // Server so tests can run login without PostgreSQL.
@@ -728,7 +736,7 @@ func (s *Server) approver(r *http.Request) string {
 // carry reusable session credentials, including for SSE. A cookie is never a
 // session either: the browser attaches cookies to requests a foreign page makes,
 // while a bearer token is put there by the caller. The console sends the bearer
-// header on every API call; its artex_token cookie only tells the Next.js
+// header on every API call; its console_token cookie only tells the Next.js
 // route guard (web/src/proxy.ts) that a login happened.
 func extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
@@ -1228,13 +1236,30 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 503, errDataSourceUnavailable)
 			return
 		}
+		if u == nil {
+			// Accept both the neutral name and the pre-0042 legacy name.
+			alt := ""
+			switch {
+			case strings.EqualFold(name, legacyUsername):
+				alt = artexUsername
+			case strings.EqualFold(name, artexUsername):
+				alt = legacyUsername
+			}
+			if alt != "" {
+				if u, err = store.GetUserByUsername(alt); err != nil {
+					logSessionStoreError("user lookup", err)
+					writeErr(w, 503, errDataSourceUnavailable)
+					return
+				}
+			}
+		}
 	}
 	hash := dummyPasswordHash
 	if u != nil && u.PasswordHash != "" {
 		hash = u.PasswordHash
 	}
 	match := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) == nil
-	if u != nil && u.PasswordHash == "" && strings.EqualFold(u.Username, artexUsername) {
+	if u != nil && u.PasswordHash == "" && (strings.EqualFold(u.Username, artexUsername) || strings.EqualFold(u.Username, legacyUsername)) {
 		writeErr(w, 403, "Password not initialized; set a password first")
 		return
 	}

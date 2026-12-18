@@ -49,7 +49,7 @@ def test_auth_comes_before_any_other_check(call):
 
 
 def test_logs_hold_neither_token_nor_body(call, token, caplog):
-    caplog.set_level(logging.INFO, logger="artex-jepa")
+    caplog.set_level(logging.INFO, logger="jepa")
     marker = "BODY-MARKER-55aa"
     call("POST", "/v1/score_batch", {"v": 1, "items": [marker]}, token=token)
     call("POST", "/v1/score_batch", {"v": 1, "items": [marker]}, token=token + "x")
@@ -94,7 +94,7 @@ def test_main_refuses_to_start_with_an_unexpanded_token(monkeypatch, caplog):
     monkeypatch.setattr(serve, "make_server", listen)
     for bad in UNEXPANDED:
         monkeypatch.setenv("ARTEX_JEPA_TOKEN", bad)
-        with caplog.at_level(logging.ERROR, logger="artex-jepa"):
+        with caplog.at_level(logging.ERROR, logger="jepa"):
             assert serve.main() == 2
         assert "unexpanded" in caplog.text
         assert bad not in caplog.text

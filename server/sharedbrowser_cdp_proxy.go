@@ -205,7 +205,7 @@ func (p *cdpProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		wsURL := fmt.Sprintf("ws://%s/cdp/%s/devtools/browser", p.addr, token)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"Browser":              "ARTEX-Shared-Browser",
+			"Browser":              "Shared-Browser",
 			"Protocol-Version":     "1.3",
 			"webSocketDebuggerUrl": wsURL,
 		})

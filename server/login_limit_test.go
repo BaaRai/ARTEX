@@ -31,7 +31,7 @@ func loginServer(t *testing.T, clk *fakeClock) (*Server, func(remote, password s
 		t.Fatal(err)
 	}
 	store := newMemSessions()
-	store.users["artex"].PasswordHash = string(hash)
+	store.users[strings.ToLower(artexUsername)].PasswordHash = string(hash)
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(clk.now), pwdLimit: newLoginLimiter(clk.now), sessions: store}
 	post := func(remote, password string, hdr map[string]string) *httptest.ResponseRecorder {
 		body := fmt.Sprintf(`{"username":"ARTEX","password":%q}`, password)
@@ -319,7 +319,7 @@ func TestHealthHidesVersionWithoutToken(t *testing.T) {
 	w = httptest.NewRecorder()
 	s.health(w, r)
 	var body map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["version"] != BuildVersion || body["service"] != "artex" {
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["version"] != BuildVersion || body["service"] != "console" {
 		t.Fatalf("valid token: body=%s want service and version", w.Body.String())
 	}
 }

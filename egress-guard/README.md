@@ -12,11 +12,11 @@ edits the host firewall, so read this before enabling it.
 1. ARTEX uses `172.31.250.1` (this service's dnsmasq) as its DNS. DNS queries to
    any other server (dnsx, bbot, `dig @8.8.8.8`) are redirected here.
 2. Names matching a suffix in `lists/base-domains.txt` or `lists/scope-domains.txt`
-   have their resolved IPs added to the `artex_allow` ipset (they expire 6 h after
+   have their resolved IPs added to the `egress_allow` ipset (they expire 6 h after
    the last query).
 3. In the `DOCKER-USER` chain, new outbound connections from the ARTEX network are
-   allowed only if the destination is in `artex_allow` or in `lists/scope-cidrs.txt`.
-   Everything else is logged (`ARTEX-EGRESS-*` in the kernel log) and, in
+   allowed only if the destination is in `egress_allow` or in `lists/scope-cidrs.txt`.
+   Everything else is logged (`EGRESS-GUARD-*` in the kernel log) and, in
    `enforce`, rejected.
 
 ## Modes (`EGRESS_MODE` in `.env`)
@@ -86,7 +86,7 @@ docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress
 - **IPv6 is not filtered.** The allowlist is IPv4-only (ipset `hash:ip`/`hash:net`).
   Keep the ARTEX network IPv4-only (do not set `enable_ipv6` on it) — then the
   container has no IPv6 address and the gap is latent. If you do enable IPv6, set
-  `ARTEX_SUBNET6` so `enforce` installs an `ip6tables` deny for it; the guard logs
+  `EGRESS_SUBNET6` so `enforce` installs an `ip6tables` deny for it; the guard logs
   a warning when IPv6 is left unfiltered.
 - **Traffic to the host/gateway bypasses the filter.** Container→gateway traffic
   goes through the host `INPUT` chain, not `DOCKER-USER` (`FORWARD`), so a proxy

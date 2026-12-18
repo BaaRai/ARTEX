@@ -590,9 +590,9 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	}
 	var surf android.Surface
 	if err := json.Unmarshal(raw, &surf); err != nil {
-		return actool.Errorf("the file could not be read as an artex.android_surface.v1 document"), nil
+		return actool.Errorf("the file could not be read as an app.android_surface.v1 document"), nil
 	}
-	if surf.Schema != android.SchemaVersion {
+	if surf.Schema != android.SchemaVersion && surf.Schema != android.LegacySchemaVersion {
 		return actool.Errorf(fmt.Sprintf("unsupported surface schema %q (want %s)", surf.Schema, android.SchemaVersion)), nil
 	}
 	pkg, err := db.NormalizeAndroidPackage(surf.App.Package)

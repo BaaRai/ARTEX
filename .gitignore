@@ -72,6 +72,8 @@ Thumbs.db
 
 # scripts/backup.sh output (database dumps, data archives)
 backups/
+app-db-*.sql.gz
+app-data-*.tar.gz
 artex-db-*.sql.gz
 artex-data-*.tar.gz
 

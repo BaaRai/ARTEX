@@ -62,7 +62,7 @@ type memSessions struct {
 
 func newMemSessions() *memSessions {
 	return &memSessions{rows: map[string]*db.UserSession{},
-		users: map[string]*db.User{"artex": {ID: 1, Username: artexUsername, Source: db.UserSourceLocal, IsBreakGlass: true}}}
+		users: map[string]*db.User{strings.ToLower(artexUsername): {ID: 1, Username: artexUsername, Source: db.UserSourceLocal, IsBreakGlass: true}}}
 }
 
 // addUser adds a local user with a bcrypt.MinCost hash of password, or no
@@ -417,7 +417,7 @@ func TestLoginRacingPasswordChangeGetsOldVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := newMemSessions()
-	store.users["artex"].PasswordHash = string(hash)
+	store.users[strings.ToLower(artexUsername)].PasswordHash = string(hash)
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now), sessions: store}
 	s.applyPasswordVersion(1)
 	store.onUser = func(string) {

@@ -109,7 +109,7 @@ func TestReplayThroughProxy(t *testing.T) {
 }
 
 // Replay sends a realistic browser User-Agent when no User-Agent was supplied,
-// keeps an explicitly empty one, and never leaks internal X-ARTEX-* headers or
+// keeps an explicitly empty one, and never leaks internal X-Replay-Nonce headers or
 // X-Forwarded-For to the target.
 func TestReplayDefaultUserAgentAndNoInternalHeaders(t *testing.T) {
 	tr, _, _ := startProxy(t)
@@ -129,7 +129,7 @@ func TestReplayDefaultUserAgentAndNoInternalHeaders(t *testing.T) {
 	}
 	for k := range h {
 		lk := strings.ToLower(k)
-		if strings.HasPrefix(lk, "x-artex") || lk == "x-forwarded-for" || lk == "x-real-ip" {
+		if lk == "x-replay-nonce" || lk == "x-forwarded-for" || lk == "x-real-ip" {
 			t.Errorf("target received internal/local header %s: %q", k, h.Get(k))
 		}
 	}

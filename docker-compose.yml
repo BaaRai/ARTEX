@@ -11,10 +11,10 @@ services:
   postgres:
     image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-artex}
+      POSTGRES_USER: ${POSTGRES_USER:-app}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
-      POSTGRES_DB: ${POSTGRES_DB:-artex}
-      # Password (SCRAM) for every TCP connection from another container, artex's
+      POSTGRES_DB: ${POSTGRES_DB:-app}
+      # Password (SCRAM) for every TCP connection from another container, the panel's
       # included; the server's isolation self-test checks that the agent cannot
       # connect without it. Applied when the database is first initialised (a new
       # pgdata volume); the image keeps trust for connections from inside this
@@ -23,7 +23,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-artex} -d ${POSTGRES_DB:-artex}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-app} -d ${POSTGRES_DB:-app}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -65,9 +65,9 @@ services:
       # would override these and is responsible for its own escaping.
       ARTEX_PG_HOST: postgres
       ARTEX_PG_PORT: "5432"
-      ARTEX_PG_USER: ${POSTGRES_USER:-artex}
+      ARTEX_PG_USER: ${POSTGRES_USER:-app}
       ARTEX_PG_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
-      ARTEX_PG_DBNAME: ${POSTGRES_DB:-artex}
+      ARTEX_PG_DBNAME: ${POSTGRES_DB:-app}
       ARTEX_PG_SSLMODE: disable
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

@@ -146,7 +146,7 @@ func TestJepaHoldMessage(t *testing.T) {
 		jepa.CodePredictedBlock: "the target to refuse this request",
 	} {
 		msg := jepaHoldMessage(jepa.Advice{Hold: true, Code: code, Score: jepa.Score{Uncertainty: 0.1, PBlock: 0.25, PNoop: 0.9}})
-		if !plain.MatchString(msg) || !strings.HasPrefix(msg, "[ARTEX platform advisory, not target defense] ") {
+		if !plain.MatchString(msg) || !strings.HasPrefix(msg, "[platform advisory, not target defense] ") {
 			t.Fatalf("%s: %q", code, msg)
 		}
 		for _, want := range []string{expects, "code " + code, "p_noop 0.90", "p_block 0.25", "uncertainty 0.10", "The call was not sent", "send the same call again and it runs"} {
@@ -377,7 +377,7 @@ func TestJepaAdviceReadsWebFetchOnly(t *testing.T) {
 	m := &Manager{jepa: l}
 	g := guard.New()
 	block, msg, _ := g.Hooks().PreToolUse(m.withJepaAdvisor(ctx, "7"), "WebFetch", []byte(`{"url":"https://app.example.test/api/users/12"}`))
-	if !block || !strings.HasPrefix(msg, "[ARTEX platform advisory, not target defense] ") {
+	if !block || !strings.HasPrefix(msg, "[platform advisory, not target defense] ") {
 		t.Fatalf("through the guard: block=%v msg=%q", block, msg)
 	}
 	if audit := g.Audit(); len(audit) != 1 || audit[0].Action != "block" || audit[0].Reason != msg {

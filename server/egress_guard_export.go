@@ -128,7 +128,7 @@ func (s EgressGuardScope) Render(w io.Writer) error {
 	for _, id := range s.TaskIDs {
 		ids = append(ids, strconv.FormatInt(id, 10))
 	}
-	b.WriteString("# artex egress-guard scope export v1\n")
+	b.WriteString("# egress-guard scope export v1\n")
 	fmt.Fprintf(&b, "# tasks: %s\n", strings.Join(ids, ","))
 	for _, d := range s.Domains {
 		fmt.Fprintf(&b, "domain %s\n", d)

@@ -44,7 +44,7 @@ func (t *diagnosedShellTool) Call(ctx context.Context, input json.RawMessage, tc
 			continue
 		}
 		diagnosed := actool.Errorf(fmt.Sprintf(
-			"%s\n\n[ARTEX diagnostic: missing_executable]\nThe shell could not find executable %q in this runtime's PATH. This invocation failed and is not assessment evidence. Do not retry this executable; report the missing dependency instead.",
+			"%s\n\n[diagnostic: missing_executable]\nThe shell could not find executable %q in this runtime's PATH. This invocation failed and is not assessment evidence. Do not retry this executable; report the missing dependency instead.",
 			output, match[1],
 		))
 		diagnosed.Extra = result.Extra

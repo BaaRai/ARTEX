@@ -16,7 +16,7 @@ from jepa_service import fetch_weights as fw
 
 BODY = b"weights " * 4096
 DIGEST = hashlib.sha256(BODY).hexdigest()
-URL = "https://weights.example/artex-jepa-base.safetensors?sig=secret-part"
+URL = "https://weights.example/jepa-base.safetensors?sig=secret-part"
 
 
 class Response:
@@ -276,6 +276,6 @@ def test_main_exit_codes_and_messages(tmp_path, monkeypatch, capsys):
     out.unlink()
     assert fw.main(["--url", URL, "--sha256", "0" * 64, "--out", str(out)]) == 1
     captured = capsys.readouterr()
-    assert captured.err.startswith("artex-jepa fetch: ") and "SHA-256" in captured.err
+    assert captured.err.startswith("jepa fetch: ") and "SHA-256" in captured.err
     assert "secret-part" not in captured.out + captured.err
     assert not out.exists()
