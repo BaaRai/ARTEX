@@ -94,22 +94,25 @@ func UsageCostMicros(inputTokens, outputTokens, cacheRead, cacheWrite int64, p *
 	return int64(rounded), true
 }
 
-// TaskLLMSpendCostMicros returns the task's total spent cost in micro-units
-// across the same worker lanes as TaskLLMSpend, using each profile's configured
-// per-1M-token prices and clamping fresh input per row at 0. Rows whose profile
-// has no prices or is missing contribute 0.
-func (d *DB) TaskLLMSpendCostMicros(taskID string) (int64, error) {
+// TaskLLMSpendWithCost returns the task's spent tokens, turns, and cost (in
+// micro-units) from a single query over llm_usage across the same worker lanes
+// as TaskLLMSpend, so all three counters observe one consistent snapshot. Each
+// call's cost is rounded to the nearest micro-unit before summing to match live
+// per-call metering in UsageCostMicros. Rows whose profile has no prices or is
+// missing contribute 0 cost while still counting toward tokens and turns.
+func (d *DB) TaskLLMSpendWithCost(taskID string) (tokens, turns, costMicros int64, err error) {
 	if d == nil || taskID == "" {
-		return 0, nil
+		return 0, 0, 0, nil
 	}
-	var micros int64
-	err := d.QueryRow(`
-SELECT COALESCE(ROUND(SUM(
-    GREATEST(u.input_tokens::bigint - GREATEST(u.cache_read::bigint, 0) - GREATEST(u.cache_write::bigint, 0), 0)::numeric * GREATEST(COALESCE(p.price_input_per_m, 0), 0) +
-    GREATEST(u.output_tokens::bigint, 0)::numeric * GREATEST(COALESCE(p.price_output_per_m, 0), 0) +
-    GREATEST(u.cache_read::bigint, 0)::numeric * GREATEST(COALESCE(p.price_cache_read_per_m, 0), 0) +
-    GREATEST(u.cache_write::bigint, 0)::numeric * GREATEST(COALESCE(p.price_cache_write_per_m, 0), 0)
-)), 0)::bigint
+	err = d.QueryRow(`
+SELECT COALESCE(SUM(u.input_tokens::bigint + u.output_tokens::bigint), 0),
+       COUNT(*),
+       COALESCE(SUM(ROUND(
+           GREATEST(u.input_tokens::bigint - GREATEST(u.cache_read::bigint, 0) - GREATEST(u.cache_write::bigint, 0), 0)::numeric * GREATEST(COALESCE(p.price_input_per_m, 0), 0) +
+           GREATEST(u.output_tokens::bigint, 0)::numeric * GREATEST(COALESCE(p.price_output_per_m, 0), 0) +
+           GREATEST(u.cache_read::bigint, 0)::numeric * GREATEST(COALESCE(p.price_cache_read_per_m, 0), 0) +
+           GREATEST(u.cache_write::bigint, 0)::numeric * GREATEST(COALESCE(p.price_cache_write_per_m, 0), 0)
+       )), 0)::bigint
 FROM llm_usage u
 LEFT JOIN (
     SELECT DISTINCT ON (name)
@@ -121,7 +124,16 @@ LEFT JOIN (
     FROM llm_profiles
     ORDER BY name, id
 ) p ON p.name = u.profile_name
-WHERE u.task_id = $1 AND u.worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&micros)
+WHERE u.task_id = $1 AND u.worker IN ('planner', 'worker', 'judge', 'compactor')`, taskID).Scan(&tokens, &turns, &costMicros)
+	return tokens, turns, costMicros, err
+}
+
+// TaskLLMSpendCostMicros returns the task's total spent cost in micro-units
+// across the same worker lanes as TaskLLMSpend, using each profile's configured
+// per-1M-token prices and rounding each row before summing. Rows whose profile
+// has no prices or is missing contribute 0.
+func (d *DB) TaskLLMSpendCostMicros(taskID string) (int64, error) {
+	_, _, micros, err := d.TaskLLMSpendWithCost(taskID)
 	return micros, err
 }
 

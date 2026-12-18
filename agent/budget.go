@@ -463,6 +463,21 @@ func (m *IntentMeter) RecordWithCost(u llm.Usage, costMicros int64) {
 	m.spent, m.l.spent = addUsage(m.spent, u, costMicros), addUsage(m.l.spent, u, costMicros)
 }
 
+// AddCostMicros reconciles previously unresolved cost into this intent and the
+// task ledger without adding extra tokens or turns.
+func (m *IntentMeter) AddCostMicros(costMicros int64) {
+	if m == nil || m.l == nil || costMicros <= 0 {
+		return
+	}
+	m.l.mu.Lock()
+	defer m.l.mu.Unlock()
+	m.spent.CostMicros += costMicros
+	m.l.spent.CostMicros += costMicros
+	if m.finished && m.spent.Turns > 0 {
+		m.l.workerSpent.CostMicros += costMicros
+	}
+}
+
 // Remaining is zero once the run finishes or task wrap-up starts.
 func (m *IntentMeter) Remaining() Budget {
 	l := m.l
@@ -534,6 +549,21 @@ func (m *PlannerMeter) RecordWithCost(u llm.Usage, costMicros int64) {
 	m.l.mu.Lock()
 	defer m.l.mu.Unlock()
 	m.spent, m.l.spent = addUsage(m.spent, u, costMicros), addUsage(m.l.spent, u, costMicros)
+}
+
+// AddCostMicros reconciles previously unresolved cost into this planner round
+// and the task ledger without adding extra tokens or turns.
+func (m *PlannerMeter) AddCostMicros(costMicros int64) {
+	if m == nil || m.l == nil || costMicros <= 0 {
+		return
+	}
+	m.l.mu.Lock()
+	defer m.l.mu.Unlock()
+	m.spent.CostMicros += costMicros
+	m.l.spent.CostMicros += costMicros
+	if m.finished && !m.wrapup && m.spent.Turns > 0 {
+		m.l.plannerSpent.CostMicros += costMicros
+	}
 }
 
 // Remaining is this planner round's effective remaining budget. Normal rounds

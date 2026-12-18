@@ -117,6 +117,10 @@ func TestTaskLLMSpendCostMicros(t *testing.T) {
 		{Worker: "judge", ProfileName: pricedName, InputTokens: 100_000, CacheRead: 200_000, CacheWrite: 300_000},
 		// compactor counts too: 50k*2.0 = 100,000 micros (0.10)
 		{Worker: "compactor", ProfileName: pricedName, InputTokens: 50_000},
+		// Fractional-micro per-call rounding: 1,003 cached input tokens at 0.2 = 200.6 -> 201 micros each.
+		// Two calls sum to 402 micros when rounded per call (matching live UsageCostMicros), vs 401 if rounded after summing.
+		{Worker: "worker", ProfileName: pricedName, InputTokens: 1_003, CacheRead: 1_003},
+		{Worker: "worker", ProfileName: pricedName, InputTokens: 1_003, CacheRead: 1_003},
 		// unpriced and missing profiles contribute 0
 		{Worker: "worker", ProfileName: unpricedName, InputTokens: 500_000, OutputTokens: 100_000},
 		{Worker: "worker", ProfileName: "missing-profile", InputTokens: 500_000, OutputTokens: 100_000},
@@ -124,15 +128,19 @@ func TestTaskLLMSpendCostMicros(t *testing.T) {
 		{Worker: "chat", ProfileName: pricedName, InputTokens: 1_000_000, OutputTokens: 500_000},
 	}
 
-	var want int64
+	var wantTokens, wantTurns, wantCost int64
 	for _, r := range rows {
 		r.TaskID, r.Model, r.Status = taskID, "m", "ok"
 		if err := d.InsertLLMUsage(&r); err != nil {
 			t.Fatal(err)
 		}
-		if r.Worker != "chat" && r.ProfileName == pricedName {
-			m, _ := UsageCostMicros(int64(r.InputTokens), int64(r.OutputTokens), int64(r.CacheRead), int64(r.CacheWrite), pricedProfile)
-			want += m
+		if r.Worker != "chat" {
+			wantTokens += int64(r.InputTokens + r.OutputTokens)
+			wantTurns++
+			if r.ProfileName == pricedName {
+				m, _ := UsageCostMicros(int64(r.InputTokens), int64(r.OutputTokens), int64(r.CacheRead), int64(r.CacheWrite), pricedProfile)
+				wantCost += m
+			}
 		}
 	}
 
@@ -140,7 +148,16 @@ func TestTaskLLMSpendCostMicros(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != want || want != 3_080_000 {
-		t.Fatalf("TaskLLMSpendCostMicros = %d, want %d (3.08)", got, want)
+	if got != wantCost || wantCost != 3_080_402 {
+		t.Fatalf("TaskLLMSpendCostMicros = %d, want %d", got, wantCost)
+	}
+
+	gotTokens, gotTurns, gotCost, err := d.TaskLLMSpendWithCost(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotTokens != wantTokens || gotTurns != wantTurns || gotCost != wantCost {
+		t.Fatalf("TaskLLMSpendWithCost = (%d, %d, %d), want (%d, %d, %d)",
+			gotTokens, gotTurns, gotCost, wantTokens, wantTurns, wantCost)
 	}
 }

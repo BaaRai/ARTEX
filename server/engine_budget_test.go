@@ -598,3 +598,249 @@ func TestEngineCostBudgetRestoresSpendFromUsage(t *testing.T) {
 		t.Fatal("restored task at cost reserve must block worker claims")
 	}
 }
+
+func TestEngineCostBudgetPricingFailureReconcilesWithoutFalseUnpricedWarning(t *testing.T) {
+	clearBudgetEnv(t)
+	// Task cap 0.30 (reserve 0.02 -> 0.28 above reserve), intent cap 0.25.
+	t.Setenv("ARTEX_TASK_BUDGET_COST", "0.30")
+	t.Setenv("ARTEX_INTENT_BUDGET_COST", "0.25")
+
+	var mu sync.Mutex
+	failLookup := true
+	e := NewEngine(nil)
+	e.priceListFn = func() ([]*pgdb.LLMProfile, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if failLookup {
+			return nil, errors.New("db temporarily unavailable")
+		}
+		return []*pgdb.LLMProfile{{
+			Name:            "priced",
+			PriceInputPerM:  2.0,
+			PriceOutputPerM: 4.0,
+		}}, nil
+	}
+
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	task := &Task{ID: "cost-lookup-fail-1"}
+	l := testBudgetLedger(t, e, task.ID)
+	wctx, meter := e.budgetIntent(context.Background(), task.ID, l)
+	// 100k input (0.20) + 25k output (0.10) = 0.30 = 300,000 micros.
+	rec := llmrec.Wrap(usageEchoProvider{usage: llm.Usage{InputTokens: 100_000, OutputTokens: 25_000}}, nil, "m", "priced", "", "", func() bool { return false })
+
+	if _, _, _, err := rec.Complete(wctx, llm.CompletionRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logBuf.String(), "has no prices configured") {
+		t.Fatalf("pricing lookup failure falsely logged unpriced warning:\n%s", logBuf.String())
+	}
+	if !strings.Contains(logBuf.String(), "failed to load LLM profiles for cost metering") {
+		t.Fatalf("pricing lookup failure was not logged:\n%s", logBuf.String())
+	}
+	// While DB lookup continues to fail, budgetFor must fail closed instead of
+	// treating unresolved spend as 0.
+	if _, err := e.budgetFor(task.ID); err == nil {
+		t.Fatal("budgetFor succeeded while unresolved cost spend could not be reconciled")
+	}
+	if !e.budgetBlocksClaim(task.ID) {
+		t.Fatal("budgetBlocksClaim must fail closed while unresolved cost spend cannot be reconciled")
+	}
+
+	// Recover pricing lookup; budgetFor reconciles the deferred spend into both
+	// the task ledger and the intent meter without adding duplicate tokens/turns.
+	mu.Lock()
+	failLookup = false
+	mu.Unlock()
+
+	gotLedger, err := e.budgetFor(task.ID)
+	if err != nil {
+		t.Fatalf("budgetFor after pricing recovery failed: %v", err)
+	}
+	if gotLedger != l {
+		t.Fatal("budgetFor replaced existing ledger during reconciliation")
+	}
+	st := l.State()
+	if st.Spent.CostMicros != 300_000 || st.Spent.Tokens != 125_000 || st.Spent.Turns != 1 {
+		t.Fatalf("reconciled spend = %+v, want cost=300000 tokens=125000 turns=1", st.Spent)
+	}
+	if !meter.Exhausted() || !e.budgetBlocksClaim(task.ID) {
+		t.Fatalf("reconciled spend did not enforce cost cap: exhausted=%v blocksClaim=%v",
+			meter.Exhausted(), e.budgetBlocksClaim(task.ID))
+	}
+}
+
+func TestEngineProfilePricingRejectsStaleSnapshotAfterInvalidation(t *testing.T) {
+	e := NewEngine(nil)
+	inFirstFetch := make(chan struct{})
+	releaseFirstFetch := make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	e.priceListFn = func() ([]*pgdb.LLMProfile, error) {
+		mu.Lock()
+		calls++
+		callNum := calls
+		mu.Unlock()
+		if callNum == 1 {
+			close(inFirstFetch)
+			<-releaseFirstFetch
+			return []*pgdb.LLMProfile{{Name: "p", PriceInputPerM: 1.0}}, nil
+		}
+		return []*pgdb.LLMProfile{{Name: "p", PriceInputPerM: 10.0}}, nil
+	}
+
+	done := make(chan *pgdb.LLMProfile, 1)
+	go func() {
+		p, err := e.profileForPricing("p")
+		if err != nil {
+			t.Errorf("profileForPricing: %v", err)
+		}
+		done <- p
+	}()
+
+	<-inFirstFetch
+	e.invalidateProfilePricing()
+	close(releaseFirstFetch)
+
+	first := <-done
+	if first == nil || first.PriceInputPerM != 10.0 {
+		t.Fatalf("concurrent reader returned stale profile after invalidation: %+v, want PriceInputPerM=10.0", first)
+	}
+	second, err := e.profileForPricing("p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second == nil || second.PriceInputPerM != 10.0 {
+		t.Fatalf("cached profile after invalidation = %+v, want PriceInputPerM=10.0", second)
+	}
+}
+
+type deadlineBudgetProbeProvider struct {
+	mu          sync.Mutex
+	calls       int
+	prompts     []string
+	firstUsage  llm.Usage
+	secondUsage llm.Usage
+}
+
+func (p *deadlineBudgetProbeProvider) recordReq(req llm.CompletionRequest) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls++
+	for _, m := range req.Messages {
+		for _, b := range m.Content {
+			if b.Text != "" {
+				p.prompts = append(p.prompts, b.Text)
+			}
+		}
+	}
+	return p.calls
+}
+
+func (p *deadlineBudgetProbeProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return accumulateStreamForTest(ctx, p.Stream, req)
+}
+
+func (p *deadlineBudgetProbeProvider) Stream(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	n := p.recordReq(req)
+	events := []llm.StreamEvent{
+		{Type: llm.SEMessageStart, Usage: p.secondUsage},
+		{Type: llm.SETextDelta, Text: "done"},
+		{Type: llm.SEMessageDelta, StopReason: "end_turn"},
+		{Type: llm.SEMessageStop, StopReason: "end_turn"},
+	}
+	if n == 1 {
+		events = []llm.StreamEvent{
+			{Type: llm.SEMessageStart, Usage: p.firstUsage},
+			{Type: llm.SEToolUseStart, ToolID: "call_1", ToolName: "graph_overview"},
+			{Type: llm.SEToolInputJSON, Text: `{}`},
+			{Type: llm.SEMessageDelta, StopReason: "tool_use"},
+			{Type: llm.SEMessageStop, StopReason: "tool_use"},
+		}
+	}
+	return func(yield func(llm.StreamEvent, error) bool) {
+		for _, ev := range events {
+			if !yield(ev, nil) {
+				return
+			}
+		}
+	}
+}
+
+func TestDeadlineFinalPlannerRoundMetersCostAndEnforcesHardCeiling(t *testing.T) {
+	clearBudgetEnv(t)
+	// Task cap 0.10 (reserve 0.02 -> hard ceiling at 0.12 = 120,000 micros).
+	t.Setenv("ARTEX_TASK_BUDGET_COST", "0.10")
+
+	f := newTargetScopeFixture(t)
+	task := f.newTask(t)
+	f.e.priceListFn = func() ([]*pgdb.LLMProfile, error) {
+		return []*pgdb.LLMProfile{{
+			Name:            "priced",
+			PriceInputPerM:  2.0,
+			PriceOutputPerM: 4.0,
+		}}, nil
+	}
+
+	// First LLM response spends 70k fresh input (0.14 = 140,000 micros), which
+	// breaches the 0.12 hard ceiling and requests a tool call so the planner
+	// harness would normally issue a second LLM request.
+	probe := &deadlineBudgetProbeProvider{
+		firstUsage:  llm.Usage{InputTokens: 70_000},
+		secondUsage: llm.Usage{InputTokens: 10_000},
+	}
+	wrapped := llmrec.Wrap(probe, nil, "test-model", "priced", "", "", func() bool { return false })
+	f.usePlanner(wrapped)
+
+	ledger := testBudgetLedger(t, f.e, task.ID)
+	f.e.runFinalPlannerRound(context.Background(), task, false, ledger)
+
+	st := ledger.State()
+	if st.Spent.CostMicros != 140_000 || st.Spent.Turns != 1 || !st.HardExhausted {
+		t.Fatalf("deadline final round did not meter cost into ledger: spent=%+v hardExhausted=%v", st.Spent, st.HardExhausted)
+	}
+	probe.mu.Lock()
+	gotCalls := probe.calls
+	joinedPrompts := strings.Join(probe.prompts, "\n")
+	probe.mu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("deadline final round sent %d LLM requests after breaching hard ceiling, want 1", gotCalls)
+	}
+	if !strings.Contains(joinedPrompts, "Task endgame wrap-up") {
+		t.Fatalf("deadline final round missing timeout endgame instruction")
+	}
+	if strings.Contains(joinedPrompts, "Task budget wrap-up") {
+		t.Fatalf("deadline final round should not inject budget wrap-up instruction")
+	}
+}
+
+func TestDeadlineFinalPlannerRoundCtxMetersWithoutBudgetWrapup(t *testing.T) {
+	clearBudgetEnv(t)
+	// Task cap 0.10 (reserve 0.02 -> hard ceiling at 0.12 = 120,000 micros).
+	t.Setenv("ARTEX_TASK_BUDGET_COST", "0.10")
+
+	e := NewEngine(nil)
+	e.priceListFn = func() ([]*pgdb.LLMProfile, error) {
+		return []*pgdb.LLMProfile{{
+			Name:           "priced",
+			PriceInputPerM: 2.0,
+		}}, nil
+	}
+	task := &Task{ID: "deadline-ctx-1"}
+	ledger := testBudgetLedger(t, e, task.ID)
+
+	// Deadline-triggered final round (budget=false) with active ledger must attach
+	// the priced usage sink and meter without switching to budget wrap-up mode.
+	fctx := e.finalPlannerRoundCtx(context.Background(), task, false, ledger)
+	rec := llmrec.Wrap(usageEchoProvider{usage: llm.Usage{InputTokens: 70_000}}, nil, "m", "priced", "", "", func() bool { return false })
+	if _, _, _, err := rec.Complete(fctx, llm.CompletionRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	st := ledger.State()
+	if st.Spent.CostMicros != 140_000 || st.Spent.Turns != 1 || !st.HardExhausted {
+		t.Fatalf("deadline final round ctx did not meter cost: spent=%+v hardExhausted=%v", st.Spent, st.HardExhausted)
+	}
+}

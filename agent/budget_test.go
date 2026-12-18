@@ -618,3 +618,30 @@ func TestCostBudgetHierarchyMarginWrapupAndLine(t *testing.T) {
 		t.Fatal("expected HardExhausted at task + reserve (5.25)")
 	}
 }
+
+func TestMeterAddCostMicrosReconcilesBeforeAndAfterFinish(t *testing.T) {
+	l := NewBudgetLedger(NewBudgetWithCost(0, 0, 1_000_000), NewBudgetWithCost(0, 0, 500_000))
+
+	im := l.StartIntent()
+	im.RecordWithCost(llm.Usage{InputTokens: 100}, 0)
+	im.AddCostMicros(200_000)
+	if got := l.State().Spent; got.CostMicros != 200_000 || got.Turns != 1 || got.Tokens != 100 {
+		t.Fatalf("intent reconcile before finish = %+v, want cost=200000 turns=1 tokens=100", got)
+	}
+	im.Finish()
+	// Reconciling additional deferred cost after Finish keeps worker average synced.
+	im.AddCostMicros(100_000)
+	if st := l.State(); st.Spent.CostMicros != 300_000 || st.Estimate.CostMicros != 300_000 {
+		t.Fatalf("intent reconcile after finish: spent=%d estimate=%d, want 300000/300000",
+			st.Spent.CostMicros, st.Estimate.CostMicros)
+	}
+
+	pm := l.StartPlannerRound(false)
+	pm.RecordWithCost(llm.Usage{InputTokens: 50}, 0)
+	pm.Finish()
+	pm.AddCostMicros(75_000)
+	if st := l.State(); st.Spent.CostMicros != 375_000 || st.PlannerEstimate.CostMicros != 75_000 {
+		t.Fatalf("planner reconcile after finish: spent=%d plannerEstimate=%d, want 375000/75000",
+			st.Spent.CostMicros, st.PlannerEstimate.CostMicros)
+	}
+}

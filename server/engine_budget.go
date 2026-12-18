@@ -22,7 +22,12 @@ const profilePricingCacheTTL = 30 * time.Second
 // nil when no budget is configured (passthrough).
 func (e *Engine) budgetFor(taskID string) (*agent.BudgetLedger, error) {
 	if v, ok := e.budgets.Load(taskID); ok {
-		return v.(*agent.BudgetLedger), nil
+		l := v.(*agent.BudgetLedger)
+		if err := e.reconcilePendingCost(taskID, l); err != nil {
+			log.Printf("[budget] task %s: failed to reconcile pending cost spend: %v", taskID, err)
+			return nil, err
+		}
+		return l, nil
 	}
 	created := agent.NewBudgetLedger(agent.BudgetsFromEnv())
 	if err := e.seedBudget(taskID, created); err != nil {
@@ -30,32 +35,38 @@ func (e *Engine) budgetFor(taskID string) (*agent.BudgetLedger, error) {
 		log.Printf("[budget] task %s: %v", taskID, err)
 		return nil, err
 	}
-	v, _ := e.budgets.LoadOrStore(taskID, created)
-	return v.(*agent.BudgetLedger), nil
+	v, loaded := e.budgets.LoadOrStore(taskID, created)
+	l := v.(*agent.BudgetLedger)
+	if loaded {
+		if err := e.reconcilePendingCost(taskID, l); err != nil {
+			log.Printf("[budget] task %s: failed to reconcile pending cost spend: %v", taskID, err)
+			return nil, err
+		}
+	}
+	return l, nil
 }
 
 // seedBudget rebuilds spent tokens, turns, and (when a cost cap is active) cost
-// from llm_usage for every new ledger. budgetFor calls it on first use, and
-// again after resetSettledRun or StopTask deletes the ledger in this same
-// process. The in-memory sink runs before the row is inserted, so a call that
-// happens after this seed is counted once. A nil ledger means no budget is
-// configured and nothing is read. The restore does not rebuild per-worker
-// averages, so the next worker estimate starts from the defaults until a worker
-// finishes against this ledger.
+// from llm_usage for every new ledger in a single query. budgetFor calls it on
+// first use, and again after resetSettledRun or StopTask deletes the ledger in
+// this same process. The in-memory sink runs before the row is inserted, so a
+// call that happens after this seed is counted once. A nil ledger means no
+// budget is configured and nothing is read. The restore does not rebuild
+// per-worker averages, so the next worker estimate starts from the defaults
+// until a worker finishes against this ledger.
 func (e *Engine) seedBudget(taskID string, ledger *agent.BudgetLedger) error {
 	if ledger == nil || e == nil || e.m == nil || e.m.pg == nil || taskID == "" {
 		return nil
 	}
-	tokens, turns, err := e.m.pg.TaskLLMSpend(taskID)
+	var tokens, turns, costMicros int64
+	var err error
+	if ledger.HasCostBudget() {
+		tokens, turns, costMicros, err = e.m.pg.TaskLLMSpendWithCost(taskID)
+	} else {
+		tokens, turns, err = e.m.pg.TaskLLMSpend(taskID)
+	}
 	if err != nil {
 		return fmt.Errorf("cannot restore spend from llm_usage: %w", err)
-	}
-	var costMicros int64
-	if ledger.HasCostBudget() {
-		costMicros, err = e.m.pg.TaskLLMSpendCostMicros(taskID)
-		if err != nil {
-			return fmt.Errorf("cannot restore cost spend from llm_usage: %w", err)
-		}
 	}
 	if tokens == 0 && turns == 0 && costMicros == 0 {
 		return nil
@@ -70,13 +81,119 @@ func (e *Engine) seedBudget(taskID string, ledger *agent.BudgetLedger) error {
 	return nil
 }
 
-// invalidateProfilePricing clears the cached profile price table so updated
-// profile prices take effect on the next metered LLM call.
+type pendingCostUsage struct {
+	ledger      *agent.BudgetLedger
+	profileName string
+	usage       llm.Usage
+	applyCost   func(int64)
+}
+
+func (e *Engine) queuePendingCost(taskID string, item pendingCostUsage) {
+	if e == nil || taskID == "" || item.ledger == nil || item.applyCost == nil {
+		return
+	}
+	e.pendingCostMu.Lock()
+	if e.pendingCost == nil {
+		e.pendingCost = map[string][]pendingCostUsage{}
+	}
+	e.pendingCost[taskID] = append(e.pendingCost[taskID], item)
+	e.pendingCostCount.Add(1)
+	e.pendingCostMu.Unlock()
+}
+
+// clearPendingCost drops queued unresolved cost records once a task resets or stops.
+func (e *Engine) clearPendingCost(taskID string) {
+	if e == nil || taskID == "" || e.pendingCostCount.Load() == 0 {
+		return
+	}
+	e.pendingCostMu.Lock()
+	if n := len(e.pendingCost[taskID]); n > 0 {
+		delete(e.pendingCost, taskID)
+		e.pendingCostCount.Add(-int64(n))
+	}
+	e.pendingCostMu.Unlock()
+}
+
+func (e *Engine) reconcilePendingCost(taskID string, l *agent.BudgetLedger) error {
+	if e == nil || taskID == "" || l == nil || !l.HasCostBudget() || e.pendingCostCount.Load() == 0 {
+		return nil
+	}
+	e.pendingCostMu.Lock()
+	items := e.pendingCost[taskID]
+	if len(items) == 0 {
+		e.pendingCostMu.Unlock()
+		return nil
+	}
+	probeProfile := items[0].profileName
+	e.pendingCostMu.Unlock()
+
+	// Warm/verify pricing lookup before popping so concurrent callers still see
+	// unresolved spend if profile loading continues to fail.
+	if _, err := e.profileForPricing(probeProfile); err != nil {
+		return err
+	}
+
+	e.pendingCostMu.Lock()
+	items = e.pendingCost[taskID]
+	if len(items) == 0 {
+		e.pendingCostMu.Unlock()
+		return nil
+	}
+	delete(e.pendingCost, taskID)
+	e.pendingCostCount.Add(-int64(len(items)))
+	e.pendingCostMu.Unlock()
+
+	var stillPending []pendingCostUsage
+	var firstErr error
+	for _, item := range items {
+		if item.ledger != l {
+			continue
+		}
+		p, err := e.profileForPricing(item.profileName)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			stillPending = append(stillPending, item)
+			continue
+		}
+		micros, priced := db.UsageCostMicros(
+			int64(item.usage.InputTokens),
+			int64(item.usage.OutputTokens),
+			int64(item.usage.CacheReadTokens),
+			int64(item.usage.CacheWriteTokens),
+			p,
+		)
+		if !priced {
+			e.warnUnpricedOnce(taskID, item.profileName)
+			continue
+		}
+		if micros > 0 {
+			item.applyCost(micros)
+		}
+	}
+	if len(stillPending) > 0 {
+		e.pendingCostMu.Lock()
+		if e.pendingCost == nil {
+			e.pendingCost = map[string][]pendingCostUsage{}
+		}
+		e.pendingCost[taskID] = append(stillPending, e.pendingCost[taskID]...)
+		e.pendingCostCount.Add(int64(len(stillPending)))
+		e.pendingCostMu.Unlock()
+		return firstErr
+	}
+	return nil
+}
+
+// invalidateProfilePricing clears the cached profile price table and advances
+// its generation so an in-flight read started before invalidation cannot publish
+// stale prices.
 func (e *Engine) invalidateProfilePricing() {
 	if e == nil {
 		return
 	}
 	e.priceCacheMu.Lock()
+	e.priceCacheGen++
 	e.priceCacheAt = time.Time{}
 	e.priceCacheByName = nil
 	e.priceCacheMu.Unlock()
@@ -97,42 +214,72 @@ func (e *Engine) clearUnpricedWarnings(taskID string) {
 	})
 }
 
-func (e *Engine) profileForPricing(profileName string) *db.LLMProfile {
-	if e == nil || profileName == "" {
-		return nil
+func (e *Engine) listProfilesForPricing() ([]*db.LLMProfile, error) {
+	if e == nil {
+		return nil, nil
 	}
-	e.priceCacheMu.Lock()
-	if e.priceCacheByName != nil && time.Since(e.priceCacheAt) < profilePricingCacheTTL {
-		p := e.priceCacheByName[profileName]
-		e.priceCacheMu.Unlock()
-		return p
+	if e.priceListFn != nil {
+		return e.priceListFn()
 	}
-	e.priceCacheMu.Unlock()
-
 	if e.m == nil || e.m.pg == nil {
-		return nil
+		return nil, nil
 	}
-	profiles, err := e.m.pg.ListProfiles()
-	if err != nil {
-		log.Printf("[budget] failed to load LLM profiles for cost metering: %v", err)
-		return nil
+	return e.m.pg.ListProfiles()
+}
+
+func (e *Engine) profileForPricing(profileName string) (*db.LLMProfile, error) {
+	if e == nil || profileName == "" {
+		return nil, nil
 	}
-	byName := make(map[string]*db.LLMProfile, len(profiles))
-	for _, p := range profiles {
-		if p == nil {
+	const maxAttempts = 2
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		e.priceCacheMu.Lock()
+		if e.priceCacheByName != nil && time.Since(e.priceCacheAt) < profilePricingCacheTTL {
+			p := e.priceCacheByName[profileName]
+			e.priceCacheMu.Unlock()
+			return p, nil
+		}
+		gen := e.priceCacheGen
+		e.priceCacheMu.Unlock()
+
+		if e.priceListFn == nil && (e.m == nil || e.m.pg == nil) {
+			return nil, nil
+		}
+		profiles, err := e.listProfilesForPricing()
+		if err != nil {
+			return nil, err
+		}
+		byName := make(map[string]*db.LLMProfile, len(profiles))
+		for _, p := range profiles {
+			if p == nil {
+				continue
+			}
+			// First matching profile by id wins, matching ListProfiles and TaskLLMSpendCostMicros.
+			if _, exists := byName[p.Name]; !exists {
+				byName[p.Name] = p
+			}
+		}
+		e.priceCacheMu.Lock()
+		if e.priceCacheGen != gen {
+			if attempt == maxAttempts-1 {
+				if e.priceCacheByName != nil && time.Since(e.priceCacheAt) < profilePricingCacheTTL {
+					p := e.priceCacheByName[profileName]
+					e.priceCacheMu.Unlock()
+					return p, nil
+				}
+				e.priceCacheMu.Unlock()
+				return byName[profileName], nil
+			}
+			e.priceCacheMu.Unlock()
 			continue
 		}
-		// First matching profile by id wins, matching ListProfiles and TaskLLMSpendCostMicros.
-		if _, exists := byName[p.Name]; !exists {
-			byName[p.Name] = p
-		}
+		e.priceCacheByName = byName
+		e.priceCacheAt = time.Now()
+		p := byName[profileName]
+		e.priceCacheMu.Unlock()
+		return p, nil
 	}
-	e.priceCacheMu.Lock()
-	e.priceCacheByName = byName
-	e.priceCacheAt = time.Now()
-	p := byName[profileName]
-	e.priceCacheMu.Unlock()
-	return p
+	return nil, nil
 }
 
 func (e *Engine) warnUnpricedOnce(taskID, profileName string) {
@@ -149,11 +296,24 @@ func (e *Engine) warnUnpricedOnce(taskID, profileName string) {
 	}
 }
 
-func (e *Engine) meterCostMicros(taskID string, l *agent.BudgetLedger, profileName string, u llm.Usage) int64 {
+func (e *Engine) meterCostMicros(taskID string, l *agent.BudgetLedger, profileName string, u llm.Usage, applyCost func(int64)) int64 {
 	if !l.HasCostBudget() {
 		return 0
 	}
-	p := e.profileForPricing(profileName)
+	p, err := e.profileForPricing(profileName)
+	if err != nil {
+		log.Printf("[budget] task %s: failed to load LLM profiles for cost metering: %v", taskID, err)
+		e.queuePendingCost(taskID, pendingCostUsage{
+			ledger:      l,
+			profileName: profileName,
+			usage:       u,
+			applyCost:   applyCost,
+		})
+		return 0
+	}
+	if recErr := e.reconcilePendingCost(taskID, l); recErr != nil {
+		log.Printf("[budget] task %s: failed to reconcile pending cost spend: %v", taskID, recErr)
+	}
 	micros, priced := db.UsageCostMicros(
 		int64(u.InputTokens),
 		int64(u.OutputTokens),
@@ -211,7 +371,7 @@ func (e *Engine) budgetRoundCtx(ctx context.Context, taskID string, l *agent.Bud
 	m := l.StartPlannerRound(wrapup)
 	ctx = agent.WithBudgetRound(ctx, agent.BudgetRound{Line: l.State().Line(), WrapUp: wrapup, Meter: m})
 	return llmrec.WithProfileUsageSink(ctx, func(profileName string, u llm.Usage) {
-		m.RecordWithCost(u, e.meterCostMicros(taskID, l, profileName, u))
+		m.RecordWithCost(u, e.meterCostMicros(taskID, l, profileName, u, m.AddCostMicros))
 	})
 }
 
@@ -247,7 +407,7 @@ func (e *Engine) budgetIntent(ctx context.Context, taskID string, l *agent.Budge
 	m := l.StartIntent()
 	ctx = agent.WithIntentMeter(ctx, m)
 	ctx = llmrec.WithProfileUsageSink(ctx, func(profileName string, u llm.Usage) {
-		m.RecordWithCost(u, e.meterCostMicros(taskID, l, profileName, u))
+		m.RecordWithCost(u, e.meterCostMicros(taskID, l, profileName, u, m.AddCostMicros))
 	})
 	return ctx, m
 }
