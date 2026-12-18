@@ -829,6 +829,24 @@ func (e *Engine) KillWork(intentID int64) error {
 // Broadcaster exposes the engine's live activity pub/sub (used by the SSE handler).
 func (e *Engine) Broadcaster() *Broadcaster { return e.bc }
 
+// flushActivityOutbox drains a task's queued activities (rows a live append
+// could not store) at natural boundaries: after a worker run settles and after
+// a planner round. Best effort: failures are logged, rows stay queued with
+// their attempt count, and the startup flush remains the last resort.
+func (e *Engine) flushActivityOutbox(t *Task) {
+	if t == nil || t.Store == nil {
+		return
+	}
+	n, err := t.Store.FlushActivityOutbox()
+	if err != nil {
+		log.Printf("[activity] task %s outbox flush: %v", t.ID, err)
+		return
+	}
+	if n > 0 {
+		log.Printf("[activity] task %s stored %d queued activities", t.ID, n)
+	}
+}
+
 // emitActivity persists one captured step AND fans it out to live subscribers,
 // from a single point so storage and the SSE stream never diverge.
 func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
@@ -1183,6 +1201,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 						summary = fmt.Sprintf("%d goal(s) were settled by operator sign-off (waived) rather than met; the direct-injected intents have finished executing, and the task is over", waived)
 					}
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
+					e.flushActivityOutbox(t) // the settlement's own activity may be queued
 				}
 			}
 			return // the goalless branch never enters planner.Plan
@@ -1280,6 +1299,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if ledger != nil && !ledger.State().Plan {
 			t.Notify() // this round crossed the budget: settle on the next round, not at the next heartbeat
 		}
+		e.flushActivityOutbox(t) // replay anything the round's appends could not store
 		e.touch(t.ID)
 	}
 
@@ -1562,6 +1582,10 @@ func (e *Engine) intentFrontierTargets(intent *db.Node) ([]int64, []string) {
 // worker is busy (its lease counted from claimedAt), and every intent state write below is fenced on it,
 // so a worker whose claim was taken over cannot overwrite the new claimer.
 func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, token string, claimedAt time.Time, requestID, message string) bool {
+	// A run boundary is the right time to replay activities a transient store
+	// failure queued in the outbox; waiting for a restart would lose them from
+	// the live session and the trace pairing.
+	defer e.flushActivityOutbox(t)
 	hasChatMessage := message != ""
 	ledger, budgetErr := e.budgetFor(t.ID)
 	if budgetErr != nil {
