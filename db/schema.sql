@@ -1714,6 +1714,9 @@ CREATE TABLE IF NOT EXISTS coverage_frontier (
     evidence        TEXT NOT NULL DEFAULT '',
     waiver_reason   TEXT NOT NULL DEFAULT '',
     waived_by       TEXT NOT NULL DEFAULT '',
+    stagnation_count INTEGER NOT NULL DEFAULT 0,
+    last_stagnation_exchange_id TEXT NOT NULL DEFAULT '',
+    last_stagnation_at TIMESTAMPTZ,
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE coverage_frontier ADD COLUMN IF NOT EXISTS vector TEXT NOT NULL DEFAULT '';
