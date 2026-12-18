@@ -43,9 +43,15 @@ ON CONFLICT DO NOTHING`
 
 // snapshotCompanyEgress records the current inventory of every given company as
 // task egress. Call it only from an operator-approval path.
+// It reconciles instead of appending: a revoked company_scope entry, or a
+// re-approval after the inventory shrank, must stop being usable. The delete is
+// scoped by company, so another company's identical grant keeps its own row.
 func snapshotCompanyEgress(ex egressExecer, taskID int64, companyIDs []int64) error {
 	if taskID <= 0 || len(companyIDs) == 0 {
 		return nil
+	}
+	if _, err := ex.Exec(`DELETE FROM task_scope_egress WHERE task_id=$1 AND company_id = ANY($2::bigint[])`, taskID, companyIDs); err != nil {
+		return err
 	}
 	_, err := ex.Exec(snapshotCompanyEgressSQL, taskID, companyIDs)
 	return err
