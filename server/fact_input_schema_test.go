@@ -214,7 +214,14 @@ func TestRefreshRecordFactContract(t *testing.T) {
 		if items["confidence"].(map[string]any)["description"] != "operator confidence note" || items["confidence"].(map[string]any)["default"] != "inferred" {
 			t.Fatalf("operator annotation lost: %v", items["confidence"])
 		}
-		if enum, _ := items["source"].(map[string]any)["enum"].([]any); len(enum) != 5 {
+		var canonSourceLen int
+		switch e := canonItems["source"].(map[string]any)["enum"].(type) {
+		case []string:
+			canonSourceLen = len(e)
+		case []any:
+			canonSourceLen = len(e)
+		}
+		if enum, _ := items["source"].(map[string]any)["enum"].([]any); len(enum) != canonSourceLen || canonSourceLen == 0 {
 			t.Fatalf("source enum missing on the items: %v", items["source"])
 		}
 		if v, _, _ := m.pg.GetSetting("tool_schema_refresh_record_fact_evidence_lines"); v != "true" {
