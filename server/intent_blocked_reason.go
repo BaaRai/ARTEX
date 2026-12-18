@@ -3,8 +3,27 @@ package server
 import (
 	"strings"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/harness"
 )
+
+// intentTerminalState decides how a finished worker run is recorded. A run that
+// persisted nothing (no fact, finding or asset) is not "covered": it is
+// exhausted, so the planner inspects the trace instead of skipping the
+// direction forever. max_turns and timeouts are never completion, and an error
+// is blocked whatever it wrote.
+func intentTerminalState(err error, reason harness.TerminalReason, wrote agent.WriteCounts) string {
+	switch {
+	case err != nil:
+		return "blocked"
+	case reason == harness.ReasonMaxTurns || reason == harness.ReasonTimeout:
+		return "exhausted"
+	case wrote.Total() == 0:
+		return "exhausted"
+	}
+	return "done"
+}
 
 // blockedReasonFromError returns a short, sanitized reason for a blocked run so
 // the planner, the wait validator and the UI see why instead of an anonymous

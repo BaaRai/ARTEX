@@ -1859,17 +1859,16 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		log.Printf("[worker %s] intent %d: %v", name, intent.ID, err)
 	}
 	// Terminal routing: hitting the turn cap is not completion. max_turns → exhausted
-	// (so the planner knows this direction was tried but not truly finished and needs a different angle, instead of skipping it forever as covered); error → blocked; normal → done.
-	state := "done"
+	// (so the planner knows this direction was tried but not truly finished and needs a different angle, instead of skipping it forever as covered); error → blocked; a run that persisted nothing (no fact, finding or asset) → exhausted too: it tested nothing the planner can rely on; normal → done.
+	state := intentTerminalState(err, reason, wrote)
 	switch {
 	case err != nil:
-		state = "blocked"
 	case reason == harness.ReasonMaxTurns:
-		state = "exhausted"
 		log.Printf("[worker %s] intent %d hit the turn cap (exhausted), wrote back %s", name, intent.ID, wrote)
 	case reason == harness.ReasonTimeout:
-		state = "exhausted"
 		log.Printf("[worker %s] intent %d ran out of time (exhausted), wrote back %s after settling", name, intent.ID, wrote)
+	case state == "exhausted":
+		log.Printf("[worker %s] intent %d finished without persisting anything (exhausted): the direction is not covered", name, intent.ID)
 	}
 	var stateErr error
 	if state == "blocked" {
