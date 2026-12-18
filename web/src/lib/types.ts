@@ -583,6 +583,7 @@ export interface Finding {
   confidence_rationale?: string; // why the conclusion holds; optional, omitted when empty
   id: string;
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
+  parent_finding_id?: string; // parent finding id for derived findings
   vulnclass: string;
   name?: string; // vulnerability name; display falls back to vulnclass when empty
   severity: Severity;
@@ -676,6 +677,8 @@ export interface FindingQuery {
   assetScope?: string;
   // company id from the sidebar switcher; also narrows the asset tree. Empty = all companies.
   company?: string;
+  // parent finding id filter; "__none__" = root findings only.
+  parentFindingId?: string;
 }
 
 // ---- Findings by asset (asset view) ----

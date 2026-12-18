@@ -3051,18 +3051,19 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Status      *string `json:"status"`
-		ReportState *string `json:"report_state"`
-		Severity    *string `json:"severity"`
-		Name        *string `json:"name"`
-		VulnClass   *string `json:"vulnclass"`
+		Status          *string `json:"status"`
+		ReportState     *string `json:"report_state"`
+		Severity        *string `json:"severity"`
+		Name            *string `json:"name"`
+		VulnClass       *string `json:"vulnclass"`
+		ParentFindingID *string `json:"parent_finding_id"` // ""/null clears; numeric sets
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
 		return
 	}
-	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil {
-		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state")
+	if body.Status == nil && body.ReportState == nil && body.Severity == nil && body.Name == nil && body.VulnClass == nil && body.ParentFindingID == nil {
+		writeErr(w, 400, "nothing to update: provide status/severity/name/vulnclass/report_state/parent_finding_id")
 		return
 	}
 	if body.Status != nil {
@@ -3134,6 +3135,35 @@ func (s *Server) patchFinding(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if n == 0 {
+			writeErr(w, 404, "finding not found")
+			return
+		}
+	}
+	if body.ParentFindingID != nil {
+		var pfid *int64
+		v := strings.TrimSpace(*body.ParentFindingID)
+		if v != "" {
+			parsedPFID, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || parsedPFID <= 0 {
+				writeErr(w, 400, "bad parent_finding_id")
+				return
+			}
+			if parsedPFID == id {
+				writeErr(w, 400, "finding cannot be its own parent")
+				return
+			}
+			pfid = &parsedPFID
+		}
+		affected, err := s.m.pg.SetFindingParent(id, pfid)
+		if err != nil {
+			if errors.Is(err, db.ErrFindingParentNotFound) {
+				writeErr(w, 400, "parent finding not found")
+				return
+			}
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if affected == 0 {
 			writeErr(w, 404, "finding not found")
 			return
 		}
