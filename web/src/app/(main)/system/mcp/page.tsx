@@ -146,6 +146,24 @@ export default function MCPPage() {
 
   function openEdit(s: MCPServer) {
     if (!serversFresh) return;
+    // Structured auth view over the stored header map: a bearer token or an
+    // API-key header is edited as its own field instead of raw text.
+    const headers = s.env ?? {};
+    let authMode: FormState["authMode"] = "none";
+    let authHeader = "X-API-Key";
+    let authValue = "";
+    const auth = Object.entries(headers).find(([k]) => k.toLowerCase() === "authorization");
+    if (auth && auth[1].toLowerCase().startsWith("bearer ")) {
+      authMode = "bearer";
+      authValue = auth[1].slice(7);
+    } else {
+      const key = Object.entries(headers).find(([k]) => /api[-_]?key/i.test(k));
+      if (key) {
+        authMode = "apikey";
+        authHeader = key[0];
+        authValue = String(key[1]);
+      }
+    }
     dispatch({
       type: "editServerOpened",
       server: s,
@@ -158,6 +176,10 @@ export default function MCPPage() {
         env: envToText(s.env),
         insecure: s.insecure ?? false,
         timeoutSeconds: s.timeout_seconds ? String(s.timeout_seconds) : "",
+        caCert: s.ca_cert ?? "",
+        authMode,
+        authHeader,
+        authValue,
       },
     });
   }
@@ -192,6 +214,15 @@ export default function MCPPage() {
     }
     const current = editing ? servers.find((s) => s.id === editing.id) : undefined;
     if (editing && (!serversFresh || !current)) return;
+    // The structured auth fields are applied on top of the raw header text.
+    let headers = parseEnv(form.env);
+    if (form.transport !== "stdio") {
+      if (form.authMode === "bearer" && form.authValue.trim()) {
+        headers = { ...headers, Authorization: `Bearer ${form.authValue.trim()}` };
+      } else if (form.authMode === "apikey" && form.authValue.trim() && form.authHeader.trim()) {
+        headers = { ...headers, [form.authHeader.trim()]: form.authValue.trim() };
+      }
+    }
     const base =
       form.transport !== "stdio"
         ? {
@@ -199,8 +230,9 @@ export default function MCPPage() {
             url: form.url.trim(),
             command: "",
             args: [] as string[],
-            env: parseEnv(form.env), // in remote mode env holds request headers
+            env: headers, // in remote mode env holds request headers
             insecure: form.insecure,
+            ...(form.caCert.trim() ? { ca_cert: form.caCert.trim() } : {}),
             ...(Number.isFinite(Number(form.timeoutSeconds)) && Number(form.timeoutSeconds) > 0
               ? { timeout_seconds: Number(form.timeoutSeconds) }
               : {}),
@@ -378,6 +410,52 @@ export default function MCPPage() {
               value={form.timeoutSeconds}
               onChange={(e) => setF({ timeoutSeconds: e.target.value })}
             />
+            <Label htmlFor="m-ca">{t("Custom CA certificate (PEM, optional)")}</Label>
+            <Textarea
+              id="m-ca"
+              className="font-mono"
+              placeholder={"-----BEGIN CERTIFICATE-----\n..."}
+              value={form.caCert}
+              onChange={(e) => setF({ caCert: e.target.value })}
+            />
+            <Label>{t("Authentication")}</Label>
+            <div className="flex flex-wrap gap-2">
+              {(["none", "bearer", "apikey"] as const).map((mode) => (
+                <Button
+                  key={mode}
+                  type="button"
+                  size="sm"
+                  variant={form.authMode === mode ? "default" : "outline"}
+                  onClick={() => setF({ authMode: mode })}
+                >
+                  {mode === "none" ? t("None") : mode === "bearer" ? t("Bearer token") : t("API key")}
+                </Button>
+              ))}
+            </div>
+            {form.authMode !== "none" && (
+              <div className="grid gap-2">
+                {form.authMode === "apikey" && (
+                  <Input
+                    aria-label={t("Header name")}
+                    className="font-mono"
+                    placeholder="X-API-Key"
+                    value={form.authHeader}
+                    onChange={(e) => setF({ authHeader: e.target.value })}
+                  />
+                )}
+                <Input
+                  aria-label={t("Credential value")}
+                  type="password"
+                  className="font-mono"
+                  placeholder={form.authMode === "bearer" ? "eyJ..." : "key"}
+                  value={form.authValue}
+                  onChange={(e) => setF({ authValue: e.target.value })}
+                />
+              </div>
+            )}
+            <p className="text-muted-foreground text-xs">
+              {t("Panel MCP connections go directly to the configured URL; they are not routed through the task egress proxy or its scope.")}
+            </p>
           </div>
         )}
         <div className="grid gap-2">

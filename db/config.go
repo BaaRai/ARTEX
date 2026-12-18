@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -881,6 +882,7 @@ type MCPServer struct {
 	Enabled        bool            `json:"enabled"`
 	Insecure       bool            `json:"insecure"`        // http: skip TLS cert verification (self-signed servers, issue #108)
 	TimeoutSeconds int             `json:"timeout_seconds"` // http: per-request timeout in seconds; 0 = default 120
+	CACert         string          `json:"ca_cert,omitempty"` // http/sse: PEM root CA for an operator-owned endpoint
 	LastConnectAt  *time.Time      `json:"last_connect_at,omitempty"`
 	LastConnectOK  *bool           `json:"last_connect_ok,omitempty"`
 	LastConnectErr *string         `json:"last_connect_err,omitempty"`
@@ -889,7 +891,7 @@ type MCPServer struct {
 }
 
 func (d *DB) ListMCP() ([]*MCPServer, error) {
-	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err,last_connect_ms FROM mcp_servers ORDER BY id`)
+	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err,last_connect_ms,COALESCE(ca_cert,'') FROM mcp_servers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -897,7 +899,7 @@ func (d *DB) ListMCP() ([]*MCPServer, error) {
 	for rows.Next() {
 		var m MCPServer
 		var args, env []byte
-		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure, &m.TimeoutSeconds, &m.LastConnectAt, &m.LastConnectOK, &m.LastConnectErr, &m.LastConnectMs); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure, &m.TimeoutSeconds, &m.LastConnectAt, &m.LastConnectOK, &m.LastConnectErr, &m.LastConnectMs, &m.CACert); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1020,6 +1022,14 @@ func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
 	if err := ValidateMCPServerName(m.Name); err != nil {
 		return 0, err
 	}
+	// A CA the operator pasted is validated here, so a malformed PEM fails at
+	// save time instead of as an opaque TLS error at connect time.
+	m.CACert = strings.TrimSpace(m.CACert)
+	if m.CACert != "" {
+		if pool := x509.NewCertPool(); !pool.AppendCertsFromPEM([]byte(m.CACert)) {
+			return 0, fmt.Errorf("ca_cert contains no valid PEM certificate")
+		}
+	}
 	args, env := string(m.Args), string(m.Env)
 	if args == "" {
 		args = "[]"
@@ -1037,12 +1047,12 @@ func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
 	}
 	if m.ID == 0 {
 		var id int64
-		err := d.QueryRow(`INSERT INTO mcp_servers(name,transport,command,args,env,url,enabled,insecure,timeout_seconds) VALUES ($1,$2,NULLIF($3,''),$4,$5,NULLIF($6,''),$7,$8,$9) RETURNING id`,
-			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout).Scan(&id)
+		err := d.QueryRow(`INSERT INTO mcp_servers(name,transport,command,args,env,url,enabled,insecure,timeout_seconds,ca_cert) VALUES ($1,$2,NULLIF($3,''),$4,$5,NULLIF($6,''),$7,$8,$9,NULLIF($10,'')) RETURNING id`,
+			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert).Scan(&id)
 		return id, err
 	}
-	_, err = d.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9 WHERE id=$10`,
-		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.ID)
+	_, err = d.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9,ca_cert=NULLIF($10,'') WHERE id=$11`,
+		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.ID)
 	return m.ID, err
 }
 
@@ -1050,7 +1060,7 @@ func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
 // its configuration changed, so a stale "ok" or tool list cannot outlive an
 // edit. Discovery repopulates the cache.
 func (d *DB) ResetMCPState(id int64) error {
-	if _, err := d.Exec(`UPDATE mcp_servers SET last_connect_at=NULL, last_connect_ok=NULL, last_connect_err=NULL WHERE id=$1`, id); err != nil {
+	if _, err := d.Exec(`UPDATE mcp_servers SET last_connect_at=NULL, last_connect_ok=NULL, last_connect_err=NULL, last_connect_ms=NULL WHERE id=$1`, id); err != nil {
 		return err
 	}
 	_, err := d.Exec(`DELETE FROM mcp_tools_cache WHERE server_id=$1`, id)

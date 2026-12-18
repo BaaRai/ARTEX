@@ -38,15 +38,20 @@ func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpCl
 			return nil, fmt.Errorf("http transport is missing a URL")
 		}
 		// env map doubles as HTTP headers (e.g. Authorization).
-		return mcphttp.New(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure, m.TimeoutSeconds)
+		return mcphttp.NewWithOptions(ctx, m.Name, m.URL, jsonStrMap(m.Env), mcpOptions(m))
 	case "sse":
 		if m.URL == "" {
 			return nil, fmt.Errorf("sse transport is missing a URL")
 		}
-		return mcphttp.NewSSEWithTimeout(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure, m.TimeoutSeconds)
+		return mcphttp.NewSSEWithOptions(ctx, m.Name, m.URL, jsonStrMap(m.Env), mcpOptions(m))
 	default:
 		return nil, fmt.Errorf("unknown transport %q", m.Transport)
 	}
+}
+
+// mcpOptions maps the stored MCP row onto the client's TLS/timeout options.
+func mcpOptions(m *db.MCPServer) mcphttp.Options {
+	return mcphttp.Options{Insecure: m.Insecure, TimeoutSeconds: m.TimeoutSeconds, CACert: m.CACert}
 }
 
 // sandboxBlocksStdioMCP reports whether this stdio MCP must not run on the

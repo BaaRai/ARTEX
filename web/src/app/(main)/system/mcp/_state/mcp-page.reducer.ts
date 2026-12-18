@@ -2,6 +2,7 @@ import { mergePatch, setSlice } from "@/lib/reducers/slice";
 import type { MCPServer } from "@/lib/types";
 
 export type Transport = "stdio" | "http" | "sse";
+export type AuthMode = "none" | "bearer" | "apikey";
 export type FormState = {
   name: string;
   transport: Transport;
@@ -11,6 +12,10 @@ export type FormState = {
   env: string;
   insecure: boolean;
   timeoutSeconds: string;
+  caCert: string;
+  authMode: AuthMode;
+  authHeader: string;
+  authValue: string;
 };
 export const emptyForm: FormState = {
   name: "",
@@ -21,6 +26,10 @@ export const emptyForm: FormState = {
   env: "",
   insecure: false,
   timeoutSeconds: "",
+  caCert: "",
+  authMode: "none",
+  authHeader: "X-API-Key",
+  authValue: "",
 };
 
 export type MCPEditorTab = "config" | "tools";

@@ -12,6 +12,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -211,6 +212,17 @@ func parseMCPURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// Options configures one MCP connection.
+type Options struct {
+	// Insecure skips TLS certificate verification (self-signed servers).
+	Insecure bool
+	// TimeoutSeconds bounds each request; 0 means the transport default
+	// (120s for Streamable HTTP, no bound on the long-lived SSE stream).
+	TimeoutSeconds int
+	// CACert is a PEM root CA to trust in addition to the system pool.
+	CACert string
+}
+
 // New connects to a remote MCP endpoint and performs the initialize handshake.
 // headers are sent on every request (Authorization, custom API keys, …).
 // When insecure is true, TLS certificate verification is skipped so servers that
@@ -219,19 +231,31 @@ func parseMCPURL(raw string) (*url.URL, error) {
 // falls back to the 120s default. Analysis servers with minutes-long tool calls
 // raise it per server.
 func New(ctx context.Context, server, url string, headers map[string]string, insecure bool, timeoutSeconds int) (*Client, error) {
+	return NewWithOptions(ctx, server, url, headers, Options{Insecure: insecure, TimeoutSeconds: timeoutSeconds})
+}
+
+// NewWithOptions is New with TLS/CA and timeout options in one value.
+func NewWithOptions(ctx context.Context, server, url string, headers map[string]string, opts Options) (*Client, error) {
 	cleanHeaders, err := normalizeHeaders(headers)
 	if err != nil {
 		return nil, err
 	}
 	timeout := 120 * time.Second
-	if timeoutSeconds > 0 {
-		timeout = time.Duration(timeoutSeconds) * time.Second
+	if opts.TimeoutSeconds > 0 {
+		timeout = time.Duration(opts.TimeoutSeconds) * time.Second
 	}
 	base, err := parseMCPURL(url)
 	if err != nil {
 		return nil, err
 	}
-	hc := &http.Client{Timeout: timeout, CheckRedirect: redirectPolicy(base), Transport: mcpTransport(insecure)}
+	var roots *x509.CertPool
+	if opts.CACert != "" {
+		roots, err = ParseCACert(opts.CACert)
+		if err != nil {
+			return nil, err
+		}
+	}
+	hc := &http.Client{Timeout: timeout, CheckRedirect: redirectPolicy(base), Transport: mcpTransport(opts.Insecure, roots)}
 	c := &Client{
 		server:   server,
 		url:      url,
@@ -255,6 +279,11 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 // NewSSEWithTimeout is NewSSE with a per-request timeout (seconds, 0 = none)
 // applied to the POSTs; the long-lived SSE stream itself stays unbounded.
 func NewSSEWithTimeout(ctx context.Context, server, sseURL string, headers map[string]string, insecure bool, timeoutSeconds int) (*Client, error) {
+	return NewSSEWithOptions(ctx, server, sseURL, headers, Options{Insecure: insecure, TimeoutSeconds: timeoutSeconds})
+}
+
+// NewSSEWithOptions is the legacy SSE client with TLS/CA and timeout options.
+func NewSSEWithOptions(ctx context.Context, server, sseURL string, headers map[string]string, opts Options) (*Client, error) {
 	cleanHeaders, err := normalizeHeaders(headers)
 	if err != nil {
 		return nil, err
@@ -263,7 +292,14 @@ func NewSSEWithTimeout(ctx context.Context, server, sseURL string, headers map[s
 	if err != nil {
 		return nil, err
 	}
-	hc := &http.Client{CheckRedirect: redirectPolicy(base), Transport: mcpTransport(insecure)} // the SSE stream is intentionally long-lived.
+	var roots *x509.CertPool
+	if opts.CACert != "" {
+		roots, err = ParseCACert(opts.CACert)
+		if err != nil {
+			return nil, err
+		}
+	}
+	hc := &http.Client{CheckRedirect: redirectPolicy(base), Transport: mcpTransport(opts.Insecure, roots)} // the SSE stream is intentionally long-lived.
 	streamCtx, cancel := context.WithCancel(context.Background())
 	// Honor ctx during the initial GET /sse + endpoint handshake without
 	// tying the long-lived SSE stream lifetime to the handshake context.
@@ -309,8 +345,8 @@ func NewSSEWithTimeout(ctx context.Context, server, sseURL string, headers map[s
 		return nil, ctx.Err()
 	}
 	requestTimeout := time.Duration(0)
-	if timeoutSeconds > 0 {
-		requestTimeout = time.Duration(timeoutSeconds) * time.Second
+	if opts.TimeoutSeconds > 0 {
+		requestTimeout = time.Duration(opts.TimeoutSeconds) * time.Second
 	}
 	c := &Client{
 		server:         server,
