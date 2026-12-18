@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/idna"
@@ -13,10 +14,11 @@ import (
 // value returns "" and keeps the default (frame-ancestors 'self' and
 // X-Frame-Options: SAMEORIGIN).
 //
-// Only https://host[:port] is accepted (http://localhost and
-// http://127.0.0.1 are allowed for local development): no path, query,
-// fragment, credentials, wildcard or IPv6 literal. The result is the
-// space-separated CSP source list, with IDNA host names in ASCII form.
+// Only https://host[:port] is accepted: no path, query, fragment, credentials,
+// wildcard or IPv6 literal. HTTPS is required because CSP's http source also
+// matches the HTTPS origin on the same host (scheme upgrade), which would
+// grant more than an exact origin. The result is the space-separated CSP
+// source list, with IDNA host names in ASCII form.
 func ParseFrameAncestors(raw string) (string, error) {
 	seen := make(map[string]bool)
 	origins := make([]string, 0)
@@ -26,8 +28,8 @@ func ParseFrameAncestors(raw string) (string, error) {
 			continue
 		}
 		u, err := url.Parse(origin)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Opaque != "" {
-			return "", fmt.Errorf("invalid origin %q: use scheme://host[:port]", origin)
+		if err != nil || u.Scheme != "https" || u.Opaque != "" {
+			return "", fmt.Errorf("invalid origin %q: use https://host[:port]", origin)
 		}
 		if u.Host == "" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 			return "", fmt.Errorf("invalid origin %q: use scheme://host[:port] with no path, query, fragment or credentials", origin)
@@ -39,11 +41,18 @@ func ParseFrameAncestors(raw string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("invalid origin %q: hostname is not valid: %w", origin, err)
 		}
+		if host == "" {
+			return "", fmt.Errorf("invalid origin %q: hostname is empty after IDNA conversion", origin)
+		}
 		host = strings.ToLower(host)
-		if u.Scheme == "http" && host != "localhost" && host != "127.0.0.1" {
-			return "", fmt.Errorf("invalid origin %q: use https (http is only accepted for localhost/127.0.0.1)", origin)
+		if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+			return "", fmt.Errorf("invalid origin %q: hostname has an empty label", origin)
 		}
 		if port := u.Port(); port != "" {
+			n, err := strconv.Atoi(port)
+			if err != nil || n > 65535 {
+				return "", fmt.Errorf("invalid origin %q: port must be at most 65535", origin)
+			}
 			host += ":" + port
 		}
 		normalized := u.Scheme + "://" + host

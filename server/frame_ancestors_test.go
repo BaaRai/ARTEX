@@ -15,9 +15,9 @@ func TestParseFrameAncestors(t *testing.T) {
 	}{
 		{name: "empty keeps default", raw: "", want: ""},
 		{name: "one origin", raw: " https://console.example.com ", want: "https://console.example.com"},
-		{name: "multiple normalized and deduplicated", raw: "HTTPS://Console.Example.com/, http://localhost:5173, https://console.example.com", want: "https://console.example.com http://localhost:5173"},
+		{name: "multiple normalized and deduplicated", raw: "HTTPS://Console.Example.com/, https://console.example.com", want: "https://console.example.com"},
 		{name: "idna host becomes ascii", raw: "https://bücher.example", want: "https://xn--bcher-kva.example"},
-		{name: "loopback http allowed", raw: "http://127.0.0.1:5173", want: "http://127.0.0.1:5173"},
+		{name: "highest valid port", raw: "https://console.example.com:65535", want: "https://console.example.com:65535"},
 		{name: "no scheme", raw: "console.example.com", wantErr: true},
 		{name: "path not allowed", raw: "https://console.example.com/appsec", wantErr: true},
 		{name: "query not allowed", raw: "https://console.example.com?x=1", wantErr: true},
@@ -28,7 +28,14 @@ func TestParseFrameAncestors(t *testing.T) {
 		{name: "empty hostname", raw: "https://:443", wantErr: true},
 		{name: "empty port", raw: "https://console.example.com:", wantErr: true},
 		{name: "ipv6 literal not allowed", raw: "https://[::1]:8443", wantErr: true},
-		{name: "http outside loopback not allowed", raw: "http://console.example.com", wantErr: true},
+		{name: "http not allowed", raw: "http://console.example.com", wantErr: true},
+		{name: "loopback http not allowed", raw: "http://127.0.0.1:5173", wantErr: true},
+		{name: "localhost http not allowed", raw: "http://localhost:5173", wantErr: true},
+		{name: "port above 65535", raw: "https://example.com:99999", wantErr: true},
+		{name: "empty label", raw: "https://a..b.com", wantErr: true},
+		{name: "trailing dot", raw: "https://example.com.", wantErr: true},
+		{name: "lone dot", raw: "https://.", wantErr: true},
+		{name: "empty after idna", raw: "https://\u00ad", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
