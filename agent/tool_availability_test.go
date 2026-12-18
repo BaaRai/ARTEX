@@ -5,11 +5,35 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/sandbox"
 )
+
+// ctxShellRunner is a SandboxRunner that hands the caller's context to fn so
+// tests can assert the probe's caller-side deadline and react to cancellation.
+type ctxShellRunner struct {
+	mu    sync.Mutex
+	calls int
+	fn    func(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error)
+}
+
+func (f *ctxShellRunner) Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	f.mu.Lock()
+	f.calls++
+	f.mu.Unlock()
+	return f.fn(ctx, taskID, req)
+}
+
+func (f *ctxShellRunner) recordedCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
 
 func resetToolAvailability(taskIDs ...string) {
 	toolAvailabilityCache.Lock()
@@ -268,5 +292,111 @@ func TestToolAvailabilitySandboxRequiresContext(t *testing.T) {
 	}
 	if got := len(runner.recorded()); got != 0 {
 		t.Fatalf("runner got %d probe(s), want 0", got)
+	}
+}
+
+// The runner client has no HTTP timeout, so the advisory probe must carry its
+// own caller-side deadline; otherwise a runner that accepts the request and
+// stalls blocks worker prompt construction forever.
+func TestToolAvailabilityProbeSetsCallerDeadline(t *testing.T) {
+	const taskID = "tool-avail-deadline"
+	t.Cleanup(func() { SetSandboxExecutor(nil); resetToolAvailability(taskID) })
+	resetToolAvailability(taskID)
+
+	var hasDeadline bool
+	var deadline time.Time
+	runner := &ctxShellRunner{fn: func(ctx context.Context, _ string, _ sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+		deadline, hasDeadline = ctx.Deadline()
+		return sandbox.ExecResponse{Stdout: "nmap\n"}, nil
+	}}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+	before := time.Now()
+	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: taskID})
+	if got := toolAvailabilityBlock(ctx); !strings.Contains(got, "Installed here: nmap.") {
+		t.Fatalf("block = %q, want nmap", got)
+	}
+	if !hasDeadline {
+		t.Fatal("probe ran without a caller-side context deadline")
+	}
+	want := time.Duration(toolAvailabilityProbeTimeoutMS+toolAvailabilityProbeGraceMS) * time.Millisecond
+	if remaining := deadline.Sub(before); remaining < want || remaining > want+2*time.Second {
+		t.Fatalf("probe deadline is %v after start, want about %v", remaining, want)
+	}
+}
+
+// A probe that hits its own or the caller's deadline returns no block and is
+// not cached, so the next worker start retries instead of pinning an empty
+// block for the task.
+func TestToolAvailabilityProbeDeadlineNotCached(t *testing.T) {
+	const taskID = "tool-avail-deadline-retry"
+	t.Cleanup(func() { SetSandboxExecutor(nil); resetToolAvailability(taskID) })
+	resetToolAvailability(taskID)
+
+	runner := &ctxShellRunner{fn: func(ctx context.Context, _ string, _ sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+		<-ctx.Done()
+		return sandbox.ExecResponse{}, ctx.Err()
+	}}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+	expiredCtx, cancel := context.WithTimeout(WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: taskID}), 20*time.Millisecond)
+	defer cancel()
+	if got := toolAvailabilityBlock(expiredCtx); got != "" {
+		t.Fatalf("deadline probe = %q, want empty", got)
+	}
+
+	runner.fn = func(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+		return sandbox.ExecResponse{Stdout: "nmap\n"}, nil
+	}
+	before := runner.recordedCalls()
+	retryCtx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: taskID})
+	if got := toolAvailabilityBlock(retryCtx); !strings.Contains(got, "Installed here: nmap.") {
+		t.Fatalf("retry block = %q, want nmap", got)
+	}
+	if got := runner.recordedCalls() - before; got != 1 {
+		t.Fatalf("retry ran %d probe(s), want 1", got)
+	}
+	_ = toolAvailabilityBlock(retryCtx)
+	if got := runner.recordedCalls() - before; got != 1 {
+		t.Fatalf("successful retry was not cached: %d probe(s)", got)
+	}
+}
+
+// The per-task cache must stay bounded over long server uptime: a new task
+// evicts the oldest entry once the cache is full, and updating an already
+// cached task never evicts anyone.
+func TestToolAvailabilityCacheBoundsSandboxEntries(t *testing.T) {
+	toolAvailabilityCache.Lock()
+	origSandbox := toolAvailabilityCache.sandbox
+	origStamp := toolAvailabilityCache.nextStamp
+	toolAvailabilityCache.sandbox = map[string]toolAvailabilityEntry{}
+	toolAvailabilityCache.nextStamp = 0
+	toolAvailabilityCache.Unlock()
+	t.Cleanup(func() {
+		toolAvailabilityCache.Lock()
+		toolAvailabilityCache.sandbox = origSandbox
+		toolAvailabilityCache.nextStamp = origStamp
+		toolAvailabilityCache.Unlock()
+	})
+
+	for i := 0; i <= toolAvailabilityCacheMaxTasks; i++ {
+		cacheSandboxToolAvailability("tool-avail-bound-"+strconv.Itoa(i), "block-"+strconv.Itoa(i))
+	}
+	newest := "tool-avail-bound-" + strconv.Itoa(toolAvailabilityCacheMaxTasks)
+	// Refreshing an existing task keeps the map at the bound without evicting
+	// the next-oldest entry.
+	cacheSandboxToolAvailability(newest, "refreshed")
+
+	toolAvailabilityCache.Lock()
+	defer toolAvailabilityCache.Unlock()
+	if got := len(toolAvailabilityCache.sandbox); got != toolAvailabilityCacheMaxTasks {
+		t.Fatalf("cache holds %d entries, want %d", got, toolAvailabilityCacheMaxTasks)
+	}
+	if _, cached := toolAvailabilityCache.sandbox["tool-avail-bound-0"]; cached {
+		t.Fatal("oldest entry was not evicted")
+	}
+	if _, cached := toolAvailabilityCache.sandbox["tool-avail-bound-1"]; !cached {
+		t.Fatal("refreshing a cached task evicted another entry")
+	}
+	if entry, cached := toolAvailabilityCache.sandbox[newest]; !cached || entry.block != "refreshed" {
+		t.Fatalf("newest entry = %+v (cached=%v), want its refreshed block", entry, cached)
 	}
 }
