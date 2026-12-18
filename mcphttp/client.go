@@ -88,7 +88,6 @@ type Client struct {
 	streamCtx    context.Context
 	streamCancel context.CancelFunc
 	streamDone   chan struct{}
-	legacyMu     sync.Mutex
 	// requestTimeout bounds each legacy POST (0 = bounded only by the caller ctx).
 	requestTimeout time.Duration
 	pendingMu      sync.Mutex
@@ -430,16 +429,91 @@ func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
 
 func (c *Client) readLegacySSE(r *bufio.Reader) {
 	defer close(c.streamDone)
+	attempt := 0
+	for {
+		_ = c.readLegacyStream(r)
+		if c.streamCtx.Err() != nil {
+			return
+		}
+		// The server closed the stream: reconnect with capped backoff instead
+		// of leaving every later call on a dead transport. Pending calls fail
+		// through their own context if the endpoint never comes back.
+		select {
+		case <-c.streamCtx.Done():
+			return
+		case <-time.After(legacyReconnectDelay(attempt)):
+		}
+		next, err := c.reconnectLegacySSE()
+		if err != nil {
+			attempt++
+			continue
+		}
+		attempt = 0
+		r = next
+	}
+}
+
+// legacyReconnectMaxBackoff caps the SSE reconnect delay.
+const legacyReconnectMaxBackoff = 30 * time.Second
+
+// legacyReconnectDelay is the capped exponential backoff for attempt (0-based):
+// 1s, 2s, 4s … up to the cap.
+func legacyReconnectDelay(attempt int) time.Duration {
+	d := time.Second
+	for i := 0; i < attempt && d < legacyReconnectMaxBackoff; i++ {
+		d *= 2
+	}
+	return min(d, legacyReconnectMaxBackoff)
+}
+
+// reconnectLegacySSE re-opens the SSE stream after it ended, re-reads the
+// endpoint event (the server may announce a new message URL) and swaps the
+// stream body. The old body is closed.
+func (c *Client) reconnectLegacySSE() (*bufio.Reader, error) {
+	base, err := parseMCPURL(c.url)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(c.streamCtx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	applyHeaders(req, c.headers)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		snippet := readSnippet(resp.Body)
+		resp.Body.Close()
+		return nil, fmt.Errorf("mcp sse http %d: %s", resp.StatusCode, snippet)
+	}
+	reader := bufio.NewReader(resp.Body)
+	endpoint, err := readSSEEndpoint(reader, base)
+	if err != nil {
+		resp.Body.Close()
+		return nil, err
+	}
+	c.mu.Lock()
+	old := c.streamBody
+	c.streamBody = resp.Body
+	c.messageURL = endpoint
+	c.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	return reader, nil
+}
+
+// readLegacyStream consumes frames until the stream ends.
+func (c *Client) readLegacyStream(r *bufio.Reader) error {
 	for {
 		line, err := readLimitedLine(r, mcpMaxRPCBytes)
 		if err != nil {
-			if !errors.Is(err, context.Canceled) {
-				select {
-				case c.streamErr <- err:
-				default:
-				}
-			}
-			return
+			return err
 		}
 		line = strings.TrimRight(line, "\r\n")
 		if !strings.HasPrefix(line, "data:") {
@@ -701,8 +775,12 @@ func (c *Client) Close() error {
 		if c.streamCancel != nil {
 			c.streamCancel()
 		}
-		if c.streamBody != nil {
-			_ = c.streamBody.Close()
+		c.mu.Lock()
+		body := c.streamBody
+		c.streamBody = nil
+		c.mu.Unlock()
+		if body != nil {
+			_ = body.Close()
 		}
 		select {
 		case <-c.streamDone:
@@ -880,12 +958,9 @@ func decodeRPC(r io.Reader) (*rpcResponse, error) {
 
 // legacyRoundTrip posts to the endpoint announced by GET /sse. The HTTP POST
 // only acknowledges receipt; the JSON-RPC response arrives on the SSE stream.
+// Calls run concurrently: the pending map is keyed by request id and the stream
+// reader dispatches each response to its own call.
 func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectResp bool) (*rpcResponse, error) {
-	// Serializing calls keeps the first implementation deterministic while the
-	// shared SSE reader still handles asynchronous delivery.
-	c.legacyMu.Lock()
-	defer c.legacyMu.Unlock()
-
 	select {
 	case <-c.streamDone:
 		select {
@@ -924,7 +999,10 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 		stopPost := context.AfterFunc(c.streamCtx, postCancel)
 		defer stopPost()
 	}
-	req, err := http.NewRequestWithContext(postCtx, http.MethodPost, c.messageURL, bytes.NewReader(data))
+	c.mu.Lock()
+	messageURL := c.messageURL
+	c.mu.Unlock()
+	req, err := http.NewRequestWithContext(postCtx, http.MethodPost, messageURL, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
