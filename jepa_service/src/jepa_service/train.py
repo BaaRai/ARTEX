@@ -252,6 +252,7 @@ def evaluate(net, data, device):
 
     n = len(data["obs"])
     zs, loss_sum = [], 0.0
+    noop_sum, noop_n = 0.0, 0
     raw = {k: [] for k in ("shift", "uncertainty", "p_block", "p_noop", "surprise")}
     net.eval()
     with torch.no_grad():
@@ -259,7 +260,12 @@ def evaluate(net, data, device):
             obs, act, nxt = (torch.from_numpy(data[k][s:s + EVAL_CHUNK]).to(device) for k in ("obs", "act", "next"))
             z, preds, _ = net(obs, act)
             zs.append(z.cpu())
-            loss_sum += float(latent_loss(preds, net.encode_target(nxt))) * len(obs)
+            per = latent_distance(preds, net.encode_target(nxt)).mean(0)
+            loss_sum += float(per.sum().item())
+            noop = torch.from_numpy(data["noop"][s:s + EVAL_CHUNK]).to(device) > 0.5
+            if noop.any():
+                noop_sum += float(per[noop].sum().item())
+                noop_n += int(noop.sum().item())
             for k, v in net.raw_scores(obs, act, nxt).items():
                 raw[k].append(v.cpu().numpy())
     net.train()
@@ -267,6 +273,7 @@ def evaluate(net, data, device):
     return {
         "min_dim_std": float(torch.cat(zs).std(0).min()),
         "val_latent_loss": loss_sum / n,
+        "val_latent_loss_noop": noop_sum / noop_n if noop_n else None,
         "auroc_block": auroc(raw["p_block"], data["blocked"]),
         "auroc_noop": auroc(raw["p_noop"], data["noop"]),
         "shift_p50": _floor(float(np.median(raw["shift"]))),
@@ -399,6 +406,7 @@ def checkpoint_of(net, metrics):
     return {
         "v": CHECKPOINT_VERSION,
         "model_id": f"ck-{datetime.now(timezone.utc):%Y%m%d}-{h.hexdigest()[:8]}",
+        "gated_residual": bool(getattr(net, "gated_residual", False)),
         "obs_dim": OBS_DIM,
         "act_dim": ACT_DIM,
         "state": state,
@@ -443,11 +451,22 @@ def _parser():
         "--eval-only", metavar="CHECKPOINT",
         help="measure this checkpoint on the validation split of --data, train nothing and write nothing",
     )
+    p.add_argument(
+        "--eval-all", action="store_true",
+        help="with --eval-only, evaluate every transition of --data (for a pure OOD directory) instead of the 10%% cell split",
+    )
+    p.add_argument(
+        "--probe-data", help="with --eval-all, directory used to fit the linear-probe baseline (defaults to --data)",
+    )
     p.add_argument("--epochs", type=int, default=30)
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--per-host-cap", type=int, default=20000)
+    p.add_argument(
+        "--gated-residual", action="store_true",
+        help="scale each head's predicted residual by (1 - p_noop) while keeping uncertainty on raw heads",
+    )
     p.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), default="cpu", help="auto is cuda, else mps, else cpu")
     p.add_argument("--allow-collapsed", action="store_true", help="write the checkpoint even if the latents collapsed")
     return p
@@ -464,6 +483,10 @@ def main(argv=None):
         parser.error("--epochs and --per-host-cap must be at least 1, --batch-size at least 2, --lr positive")
     if args.eval_only and args.resume:
         parser.error("--eval-only and --resume do not go together")
+    if args.eval_all and not args.eval_only:
+        parser.error("--eval-all requires --eval-only")
+    if args.probe_data and not args.eval_all:
+        parser.error("--probe-data requires --eval-all")
     if not args.eval_only and not args.out:
         parser.error("--out is required unless --eval-only is given")
     rng = np.random.default_rng(args.seed)
@@ -473,13 +496,34 @@ def main(argv=None):
         _fail("cannot read the data directory")
         return 2
     records = cap_per_host(records, args.per_host_cap, rng)
-    train_recs, val_recs = split(records)
-    if len(train_recs) < MIN_TRAIN or len(val_recs) < MIN_VAL:
-        _fail(
-            f"too few transitions to split: {len(train_recs)} for training and {len(val_recs)} "
-            f"for validation, at least {MIN_TRAIN} and {MIN_VAL} are needed"
-        )
-        return 2
+    if args.eval_all:
+        train_recs, val_recs = [], records
+        probe_recs = val_recs
+        if args.probe_data:
+            try:
+                probe_all, _, _ = read_archive(args.probe_data)
+            except OSError:
+                _fail("cannot read the probe data directory")
+                return 2
+            probe_all = cap_per_host(probe_all, args.per_host_cap, np.random.default_rng(args.seed))
+            probe_recs, _ = split(probe_all)
+            if len(probe_recs) < MIN_TRAIN:
+                _fail(
+                    f"too few transitions for the probe baseline: {len(probe_recs)}, at least {MIN_TRAIN} are needed"
+                )
+                return 2
+        if len(val_recs) < MIN_VAL:
+            _fail(f"too few transitions to evaluate: {len(val_recs)}, at least {MIN_VAL} are needed")
+            return 2
+    else:
+        train_recs, val_recs = split(records)
+        probe_recs = train_recs
+        if len(train_recs) < MIN_TRAIN or len(val_recs) < MIN_VAL:
+            _fail(
+                f"too few transitions to split: {len(train_recs)} for training and {len(val_recs)} "
+                f"for validation, at least {MIN_TRAIN} and {MIN_VAL} are needed"
+            )
+            return 2
 
     import torch
 
@@ -491,13 +535,16 @@ def main(argv=None):
         net, _, model_id = load_checkpoint(args.eval_only, device)
     elif args.resume:
         net = load_checkpoint(args.resume, device)[0]
+        if args.gated_residual and not getattr(net, "gated_residual", False):
+            net.gated_residual = True
+            net.predictor.gated_residual = True
     else:
-        net = WorldModel().to(device)
-    train_data, val_data = to_arrays(train_recs), to_arrays(val_recs)
+        net = WorldModel(gated_residual=args.gated_residual).to(device)
+    train_data, val_data = to_arrays(probe_recs), to_arrays(val_recs)
     if not args.eval_only:
         fit(net, train_data, args.epochs, args.batch_size, args.lr, rng, device)
     metrics = evaluate(net, val_data, device)
-    metrics.update(files=files, skipped_lines=skipped, train=len(train_recs), validation=len(val_recs))
+    metrics.update(files=files, skipped_lines=skipped, train=len(probe_recs), validation=len(val_recs))
     if not args.eval_only:
         payload = checkpoint_of(net, metrics)
         model_id = payload["model_id"]
