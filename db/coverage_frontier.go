@@ -880,7 +880,7 @@ func (s *AssetStore) MarkFrontierStalled(ctx context.Context, taskID int64, host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		hostOnly = strings.ToLower(h)
 	}
-	template = strings.ToLower(strings.TrimSpace(template))
+	template = strings.TrimSpace(template)
 	if hostOnly == "" && template == "" {
 		return 0, nil
 	}
@@ -951,10 +951,7 @@ func frontierCellMatchesStall(surface, host, hostOnly, template string) bool {
 			if path == "" {
 				path = "/"
 			}
-			if decoded, err := url.PathUnescape(path); err == nil {
-				path = decoded
-			}
-			return strings.EqualFold(path, template) || strings.EqualFold(TemplatePath(path), template)
+			return path == template || TemplatePath(path) == template
 		}
 	}
 	if hostOnly == "" {

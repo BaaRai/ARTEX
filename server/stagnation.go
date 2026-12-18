@@ -21,19 +21,38 @@ type stagnationLink struct {
 	mu      sync.Mutex
 	queue   chan traffic.StagnationEvent
 	wg      sync.WaitGroup
+	done    chan struct{}
+	closed  bool
 }
 
 func newStagnationLink(m *Manager, tracker *traffic.StagnationTracker) *stagnationLink {
-	l := &stagnationLink{m: m, tracker: tracker, queue: make(chan traffic.StagnationEvent, 256)}
+	l := &stagnationLink{m: m, tracker: tracker, queue: make(chan traffic.StagnationEvent, 256), done: make(chan struct{})}
 	go l.run()
 	return l
 }
 
 func (l *stagnationLink) run() {
+	defer close(l.done)
 	for ev := range l.queue {
 		l.handle(ev)
 		l.wg.Done()
 	}
+}
+
+func (l *stagnationLink) stop() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		<-l.done
+		return
+	}
+	l.closed = true
+	close(l.queue)
+	l.mu.Unlock()
+	<-l.done
 }
 
 func (l *stagnationLink) wait() {
@@ -65,10 +84,14 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 	contentType := o.RespHeader.Get("Content-Type")
 	sh := jepa.ShapeOf(o.Status, contentType, jepaHeaders(o.RespHeader), o.RespBody, nil)
 	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return
+	}
 	ev := l.tracker.Observe(traffic.StagnationSample{
 		TaskID: o.TaskID, Host: host, Method: o.Method, Template: o.Template,
 		ExchangeID: o.ID, StatusCode: o.Status, Skeleton: sh.Skeleton, HeaderFP: sh.HeaderFP,
-		ContentType: contentType, Body: o.RespBody,
+		ContentType: contentType, Body: o.RespBody, BodyTruncated: o.RespBodyTruncated,
 	})
 	if ev.Warn {
 		l.wg.Add(1)

@@ -101,4 +101,13 @@ func TestFrontierCellMatchesStallByHostAndPath(t *testing.T) {
 	if frontierCellMatchesStall("other.example.test", host, hostOnly, "") {
 		t.Fatal("host-level cell matched a different host")
 	}
+	if !frontierCellMatchesStall("https://api.example.test/files/a%20b", host, hostOnly, "/files/a%20b") {
+		t.Fatal("escaped path cell did not match its traffic template")
+	}
+	if frontierCellMatchesStall("https://api.example.test/Admin", host, hostOnly, "/admin") {
+		t.Fatal("case-different path cell matched")
+	}
+	if !frontierCellMatchesStall("https://api.example.test/Admin", host, hostOnly, "/Admin") {
+		t.Fatal("exact case path cell did not match")
+	}
 }

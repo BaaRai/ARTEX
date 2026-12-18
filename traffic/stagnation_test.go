@@ -188,3 +188,19 @@ func TestCompactOKValuesKeepsRepeatedHTMLInputsDistinct(t *testing.T) {
 		}
 	}
 }
+
+func TestStagnationDoesNotTreatTruncatedEqualPrefixAsStagnant(t *testing.T) {
+	tr := NewStagnationTracker(25)
+	body := strings.Repeat("a", 128)
+	for i := 0; i < 40; i++ {
+		s := stagnationSample(200, "sk1", body, "100-0001")
+		s.BodyTruncated = true
+		ev := tr.Observe(s)
+		if i > 0 && ev.Warn {
+			t.Fatalf("truncated prefix counted as stagnant at %d: %+v", i, ev)
+		}
+		if i > 0 && !ev.OracleChanged {
+			t.Fatalf("truncated prefix did not reset oracle at %d: %+v", i, ev)
+		}
+	}
+}

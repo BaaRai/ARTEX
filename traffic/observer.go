@@ -16,17 +16,18 @@ const maxObservedBody = 64 << 10
 // and the bodies are copies that belong to the observer. A body is its first
 // maxObservedBody bytes, decoded when the proxy knows its Content-Encoding.
 type Observed struct {
-	ID         string // id of the recorded exchange
-	TaskID     string
-	Method     string
-	URL        string
-	Host       string // host of the URL, with its port when the URL names one
-	Template   string // path of the URL with its variable parts folded
-	Status     int
-	ReqHeader  http.Header
-	ReqBody    []byte
-	RespHeader http.Header
-	RespBody   []byte
+	ID                string // id of the recorded exchange
+	TaskID            string
+	Method            string
+	URL               string
+	Host              string // host of the URL, with its port when the URL names one
+	Template          string // path of the URL with its variable parts folded
+	Status            int
+	ReqHeader         http.Header
+	ReqBody           []byte
+	RespHeader        http.Header
+	RespBody          []byte
+	RespBodyTruncated bool
 }
 
 // SetObserver installs fn, called once for each exchange recorded for a
@@ -66,11 +67,12 @@ func (t *Traffic) observe(id, taskID string, rq requestView, rs responseView, li
 		return
 	}
 	makeObserved := func() Observed {
+		respBody, respTruncated := observedBodyWithTruncation(rs.header, rs.body)
 		return Observed{
 			ID: id, TaskID: taskID, Method: rq.method, URL: rq.url.String(),
 			Host: rq.url.Host, Template: db.TemplatePath(rq.url.EscapedPath()), Status: rs.status,
 			ReqHeader: reqHeaderClone(rq.header), ReqBody: observedBody(rq.header, rq.body),
-			RespHeader: respHeaderClone(rs.header), RespBody: observedBody(rs.header, rs.body),
+			RespHeader: respHeaderClone(rs.header), RespBody: respBody, RespBodyTruncated: respTruncated,
 		}
 	}
 	if fn := t.observer.Load(); fn != nil {
@@ -100,8 +102,19 @@ func respHeaderClone(h http.Header) http.Header {
 
 // observedBody copies the first bytes of a body, decoded when it is compressed.
 func observedBody(header http.Header, body []byte) []byte {
-	if out, ok := decodeBody(header, body, maxObservedBody); ok {
-		return out
+	out, _ := observedBodyWithTruncation(header, body)
+	return out
+}
+
+func observedBodyWithTruncation(header http.Header, body []byte) ([]byte, bool) {
+	if out, ok := decodeBody(header, body, maxObservedBody+1); ok {
+		if len(out) > maxObservedBody {
+			return out[:maxObservedBody], true
+		}
+		return out, false
 	}
-	return bytes.Clone(body[:min(len(body), maxObservedBody)])
+	if len(body) > maxObservedBody {
+		return bytes.Clone(body[:maxObservedBody]), true
+	}
+	return bytes.Clone(body), false
 }

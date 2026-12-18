@@ -1208,6 +1208,9 @@ func (m *Manager) Close() error {
 	if m.jepa != nil {
 		m.jepa.close()
 	}
+	if m.stagnation != nil {
+		m.stagnation.stop()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.traffic != nil {

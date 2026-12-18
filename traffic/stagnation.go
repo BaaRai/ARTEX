@@ -67,16 +67,17 @@ type Signature struct {
 
 // StagnationSample is one captured response handed to a tracker.
 type StagnationSample struct {
-	TaskID      string
-	Host        string
-	Method      string
-	Template    string
-	ExchangeID  string
-	StatusCode  int
-	Skeleton    string
-	HeaderFP    string
-	ContentType string
-	Body        []byte
+	TaskID        string
+	Host          string
+	Method        string
+	Template      string
+	ExchangeID    string
+	StatusCode    int
+	Skeleton      string
+	HeaderFP      string
+	ContentType   string
+	Body          []byte
+	BodyTruncated bool
 }
 
 // ValueDelta records scalar/type/length changes between two 200 responses
@@ -104,14 +105,15 @@ type StagnationEvent struct {
 }
 
 type stagnationEndpoint struct {
-	current         Signature
-	hasCurrent      bool
-	streak          int
-	level           int // warning tiers already crossed
-	lastStatus      int
-	lastBody        []byte
-	lastContentType string
-	lastExchangeID  string
+	current           Signature
+	hasCurrent        bool
+	streak            int
+	level             int // warning tiers already crossed
+	lastStatus        int
+	lastBody          []byte
+	lastContentType   string
+	lastBodyTruncated bool
+	lastExchangeID    string
 }
 
 // StagnationTracker counts consecutive responses without a new
@@ -179,6 +181,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 		ep.lastStatus = s.StatusCode
 		ep.lastBody = append([]byte(nil), s.Body...)
 		ep.lastContentType = s.ContentType
+		ep.lastBodyTruncated = s.BodyTruncated
 		ep.lastExchangeID = s.ExchangeID
 		ev.Novelty = true
 		ev.Consecutive = ep.streak
@@ -190,9 +193,15 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 		delta := CompactOKValues(ep.lastBody, s.Body, s.ContentType)
 		delta.PreviousExchangeID = ep.lastExchangeID
 		ev.Delta = delta
-		if len(delta.ChangedFields) > 0 {
-			// A changing 200 value is a live oracle: reset the streak and let
-			// the worker continue instead of blocking it.
+		if len(delta.ChangedFields) == 0 && (s.BodyTruncated || ep.lastBodyTruncated) {
+			// The observer only saw a bounded prefix; identical prefixes cannot
+			// prove the full responses are equal. Treat the response as live and
+			// do not advance the streak or block the worker.
+			delta.Truncated = true
+		}
+		if len(delta.ChangedFields) > 0 || delta.Truncated {
+			// A changing or incompletely comparable 200 value is a live oracle:
+			// reset the streak and let the worker continue instead of blocking it.
 			ev.OracleChanged = true
 			ep.streak = 0
 			ep.level = 0
@@ -200,6 +209,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 			ep.lastStatus = s.StatusCode
 			ep.lastBody = append([]byte(nil), s.Body...)
 			ep.lastContentType = s.ContentType
+			ep.lastBodyTruncated = s.BodyTruncated
 			ep.lastExchangeID = s.ExchangeID
 			return ev
 		}
@@ -210,6 +220,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 	ep.lastStatus = s.StatusCode
 	ep.lastBody = append([]byte(nil), s.Body...)
 	ep.lastContentType = s.ContentType
+	ep.lastBodyTruncated = s.BodyTruncated
 	ep.lastExchangeID = s.ExchangeID
 	ev.Consecutive = ep.streak
 	advanceStagnationTier(ep, &ev, t.base)
