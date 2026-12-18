@@ -286,6 +286,8 @@ type Manager struct {
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 	jepa        *jepaLink              // world model, nil while it is off (jepa.go); set once by NewManager
+	stagnation  *stagnationLink        // traffic stagnation detector (stagnation.go); set once by NewManager
+	engine      atomic.Pointer[Engine] // running engine, set by NewEngine
 
 	taskUserAgents config.TaskUserAgents // existing tasks verified at startup
 
@@ -669,6 +671,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// restart with capture already on keeps Playwright routed through the proxy.
 	m.syncBrowserMCPProxy()
 	m.startJepa(jepaCfg)
+	m.startStagnation()
 	return m, nil
 }
 

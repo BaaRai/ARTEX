@@ -46,20 +46,56 @@ func (t *Traffic) SetObserver(fn func(Observed)) {
 
 // observe hands a recorded exchange to the observer. id is "" when the
 // exchange was not recorded.
+// AddObserver adds an observer without replacing the primary one. It runs on
+// the capture path after the primary observer and must return at once and
+// never block. Passing nil does nothing.
+func (t *Traffic) AddObserver(fn func(Observed)) {
+	if fn == nil {
+		return
+	}
+	t.observerMu.Lock()
+	t.extraObservers = append(t.extraObservers, fn)
+	t.observerMu.Unlock()
+}
+
 func (t *Traffic) observe(id, taskID string, rq requestView, rs responseView, lines []rewrite.TraceLine) {
-	fn := t.observer.Load()
-	if fn == nil || id == "" || taskID == "" || rq.url == nil || rq.unavailable {
+	if id == "" || taskID == "" || rq.url == nil || rq.unavailable {
 		return
 	}
 	if rewritten, _ := appliedRules(lines); rewritten {
 		return
 	}
-	(*fn)(Observed{
-		ID: id, TaskID: taskID, Method: rq.method, URL: rq.url.String(),
-		Host: rq.url.Host, Template: db.TemplatePath(rq.url.EscapedPath()), Status: rs.status,
-		ReqHeader: rq.header.Clone(), ReqBody: observedBody(rq.header, rq.body),
-		RespHeader: rs.header.Clone(), RespBody: observedBody(rs.header, rs.body),
-	})
+	makeObserved := func() Observed {
+		return Observed{
+			ID: id, TaskID: taskID, Method: rq.method, URL: rq.url.String(),
+			Host: rq.url.Host, Template: db.TemplatePath(rq.url.EscapedPath()), Status: rs.status,
+			ReqHeader: reqHeaderClone(rq.header), ReqBody: observedBody(rq.header, rq.body),
+			RespHeader: respHeaderClone(rs.header), RespBody: observedBody(rs.header, rs.body),
+		}
+	}
+	if fn := t.observer.Load(); fn != nil {
+		(*fn)(makeObserved())
+	}
+	t.observerMu.Lock()
+	extra := append([]func(Observed){}, t.extraObservers...)
+	t.observerMu.Unlock()
+	for _, fn := range extra {
+		fn(makeObserved())
+	}
+}
+
+func reqHeaderClone(h http.Header) http.Header {
+	if h == nil {
+		return nil
+	}
+	return h.Clone()
+}
+
+func respHeaderClone(h http.Header) http.Header {
+	if h == nil {
+		return nil
+	}
+	return h.Clone()
 }
 
 // observedBody copies the first bytes of a body, decoded when it is compressed.
