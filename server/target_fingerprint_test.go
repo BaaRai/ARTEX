@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ func TestProbeHeadThenGetDrainsFingerprintRecordLimit(t *testing.T) {
 		return resp, nil
 	})}
 
-	if got := probeHeadThenGet(context.Background(), client, "http://target.example/login"); got != http.StatusOK {
+	if got := probeHeadThenGet(context.Background(), client, "http://target.example/login", 1); got != http.StatusOK {
 		t.Fatalf("probe status = %d, want %d", got, http.StatusOK)
 	}
 	if body.read != traffic.FingerprintRecordBodyLimit {
@@ -48,6 +49,69 @@ func TestProbeHeadThenGetDrainsFingerprintRecordLimit(t *testing.T) {
 	if !body.closed {
 		t.Fatal("fallback GET body was not closed")
 	}
+}
+
+func TestProbeHeadThenGetSlowDrainDoesNotStarveFollowingProbe(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	slowBody := newBlockingReadCloser(ctx)
+	client := &http.Client{Transport: fingerprintRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+		status := http.StatusNoContent
+		body := io.ReadCloser(http.NoBody)
+		if req.URL.Path == "/login" {
+			status = http.StatusMethodNotAllowed
+			if req.Method == http.MethodGet {
+				status = http.StatusOK
+				body = slowBody
+			}
+		}
+		return &http.Response{
+			StatusCode: status,
+			Header:     make(http.Header),
+			Body:       body,
+			Request:    req,
+		}, nil
+	})}
+
+	if got := probeHeadThenGet(ctx, client, "http://target.example/login", 2); got != http.StatusOK {
+		t.Fatalf("slow fallback probe status = %d, want %d", got, http.StatusOK)
+	}
+	if got := slowBody.closeCalls.Load(); got != 1 {
+		t.Fatalf("slow fallback body Close calls = %d, want 1", got)
+	}
+	if got := probeHeadThenGet(ctx, client, "http://target.example/signup", 1); got != http.StatusNoContent {
+		t.Fatalf("following probe status = %d, want %d", got, http.StatusNoContent)
+	}
+}
+
+type blockingReadCloser struct {
+	ctx        context.Context
+	closed     chan struct{}
+	closeCalls atomic.Int32
+}
+
+func newBlockingReadCloser(ctx context.Context) *blockingReadCloser {
+	return &blockingReadCloser{ctx: ctx, closed: make(chan struct{})}
+}
+
+func (r *blockingReadCloser) Read([]byte) (int, error) {
+	select {
+	case <-r.closed:
+		return 0, io.ErrClosedPipe
+	case <-r.ctx.Done():
+		return 0, r.ctx.Err()
+	}
+}
+
+func (r *blockingReadCloser) Close() error {
+	if r.closeCalls.Add(1) == 1 {
+		close(r.closed)
+	}
+	return nil
 }
 
 type countingReadCloser struct {
