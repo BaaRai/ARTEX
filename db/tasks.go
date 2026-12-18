@@ -628,6 +628,14 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	if patch.Turbo != nil {
+		// A Turbo switch also orders itself after in-flight Turbo scope
+		// decisions on this task (turboCovers); the row lock above comes first,
+		// as on every path that takes both.
+		if err := lockTaskScopeDecisions(tx, id); err != nil {
+			return nil, err
+		}
+	}
 	task, err := updateTask(tx, id, patch)
 	if err != nil || task == nil {
 		return nil, err

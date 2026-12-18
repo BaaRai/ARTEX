@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"strconv"
@@ -1109,8 +1108,8 @@ func TestTurboGrandfatheredCompanyEgressIsNotAnAnchor(t *testing.T) {
 	}
 }
 
-// Turbo reads the operator's grants and publishes its approval in one
-// transaction. An operator deleting a grant meanwhile waits for that
+// Turbo decides under the per-task decision lock and publishes its approval in
+// the same transaction. An operator deleting a grant meanwhile waits for that
 // transaction, so Turbo never commits an approval on a grant whose deletion
 // has already been reported; upserts on the same grant row do not wait.
 func TestTurboGrantReadHoldsOffOperatorDelete(t *testing.T) {
@@ -1138,12 +1137,8 @@ func TestTurboGrantReadHoldsOffOperatorDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	grants, err := operatorScopeGrants(tx, task.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !grantsCoverScope(grants, "subdomain", 0, "api.example.com", "", "") {
-		t.Fatalf("grants %+v do not cover api.example.com", grants)
+	if !turboCovers(tx, task.ID, TaskScope{Kind: "subdomain", Domain: "api.example.com"}, nil) {
+		t.Fatal("Turbo does not cover api.example.com under the operator's example.com")
 	}
 
 	// The operator re-saving the same grant is not held off.
@@ -1190,7 +1185,7 @@ func TestTurboGrantReadHoldsOffOperatorDelete(t *testing.T) {
 	}
 
 	// With the grant gone, a fresh read no longer covers the subdomain.
-	grants, err = operatorScopeGrants(d, task.ID)
+	grants, err := operatorScopeGrants(d, task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1296,83 +1291,284 @@ func TestTurboGrantReadHoldsOffCompanyRuleReplacement(t *testing.T) {
 	}
 }
 
-// Two Turbo writers repeating an operator company both hold the grant FOR KEY
-// SHARE; the row lock each then takes must not wait for the other's KEY SHARE.
-func TestTurboCompanyRepeatLockDoesNotDeadlock(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_company_upgrade"))
+// Turbo scope decisions on one task run one at a time: a writer waits while
+// another holds the decision lock, a writer on another task does not, and a
+// Turbo switch waits as well, so a switch-off is never followed by a decision
+// that read the old flag.
+func TestTurboScopeDecisionsSerializePerTask(t *testing.T) {
+	d, err := Open(scratchDSN(t, "turbo_decision_lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer d.Close()
 
-	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Upgrade Co", "", []ScopeInput{{Kind: "domain", Value: "up.example.test"}}, "test", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	task, err := d.CreateTaskWithOptions("turbo company upgrade", "goal", TaskCreateOptions{Turbo: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Assets().AddOperatorScope(task.ID, "company", strconv.FormatInt(coID, 10), "operator grant"); err != nil {
-		t.Fatal(err)
-	}
-	ts := TaskScope{TaskID: task.ID, Kind: "company", CompanyID: &coID}
-
-	txA, err := d.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer txA.Rollback() //nolint:errcheck
-	txB, err := d.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer txB.Rollback() //nolint:errcheck
-	if _, err := txB.Exec(`SET LOCAL lock_timeout = '5s'`); err != nil {
-		t.Fatal(err)
-	}
-	for _, tx := range []*sql.Tx{txA, txB} {
-		if _, err := operatorScopeGrants(tx, task.ID); err != nil {
-			t.Fatal(err)
-		}
-	}
-	a := &AssetStore{db: d, company: d.Companies(), tx: txA}
-	b := &AssetStore{db: d, company: d.Companies(), tx: txB}
-
-	lockedA := make(chan error, 1)
-	go func() {
-		_, _, _, _, err := a.lookupTaskScope(ts, true)
-		lockedA <- err
-	}()
-	select {
-	case err := <-lockedA:
+	as := d.Assets()
+	var tasks [2]*Task
+	for i := range tasks {
+		task, err := d.CreateTaskWithOptions(fmt.Sprintf("turbo lock %d", i), "goal", TaskCreateOptions{Turbo: true})
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the row lock waited for another writer's KEY SHARE on the grant")
+		if _, err := as.AddOperatorScope(task.ID, "root_domain", "example.com", "operator"); err != nil {
+			t.Fatal(err)
+		}
+		tasks[i] = task
 	}
-	lockedB := make(chan error, 1)
-	go func() {
-		_, _, _, _, err := b.lookupTaskScope(ts, true)
-		lockedB <- err
-	}()
-	if err := txA.Commit(); err != nil {
+
+	tx, err := d.Begin()
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer tx.Rollback() //nolint:errcheck
+	if !turboCovers(tx, tasks[0].ID, TaskScope{Kind: "subdomain", Domain: "held.example.com"}, nil) {
+		t.Fatal("the held decision does not cover held.example.com")
+	}
+
+	other := make(chan error, 1)
+	go func() {
+		_, err := as.AddAgentScope(tasks[1].ID, "subdomain", "other.example.com", "agent", "agent")
+		other <- err
+	}()
 	select {
-	case err := <-lockedB:
+	case err := <-other:
 		if err != nil {
-			t.Fatalf("second writer: %v", err)
+			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the second writer did not get the row after the first committed")
+	case <-time.After(5 * time.Second):
+		t.Fatal("a Turbo write on another task waited for this task's decision lock")
+	}
+
+	same := make(chan TaskScope, 1)
+	sameErr := make(chan error, 1)
+	go func() {
+		ts, err := as.AddAgentScope(tasks[0].ID, "subdomain", "same.example.com", "agent", "agent")
+		sameErr <- err
+		same <- ts
+	}()
+	off := false
+	switched := make(chan error, 1)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_, err := d.UpdateTask(tasks[0].ID, TaskPatch{Turbo: &off, ChangedBy: "tester"})
+		switched <- err
+	}()
+	select {
+	case err := <-sameErr:
+		t.Fatalf("a Turbo write on the same task did not wait for the decision lock (err=%v)", err)
+	case err := <-switched:
+		t.Fatalf("a Turbo switch-off did not wait for the decision lock (err=%v)", err)
+	case <-time.After(700 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []chan error{sameErr, switched} {
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a waiting writer did not proceed after the decision committed")
+		}
+	}
+	// Whichever of the write and the switch-off ran first, the write's Turbo
+	// decision matches the flag it saw under the lock.
+	ts := <-same
+	var turbo bool
+	if err := d.QueryRow(`SELECT turbo FROM tasks WHERE id=$1`, tasks[0].ID).Scan(&turbo); err != nil {
+		t.Fatal(err)
+	}
+	if turbo {
+		t.Fatal("the switch-off did not commit")
+	}
+	if ts.ApprovedByOperator && ts.Source != DecidedByTurbo {
+		t.Fatalf("same.example.com = %+v", ts)
 	}
 }
 
-// A Turbo writer waits for the pending row before it locks any grant, the
-// order the bulk promotion uses, so the bulk promotion can still delete a
-// legacy cidr twin while the writer waits for the pending ip row it holds.
+// Two Turbo writers confirming different hosts, each with a legacy approved
+// cidr /32 twin of a pending ip row, both complete: each deletes its own twin
+// and neither holds a lock the other one needs.
+func TestTurboWritersOnLegacyTwinsDoNotDeadlock(t *testing.T) {
+	d, err := Open(scratchDSN(t, "turbo_twin_pairs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	for round := 0; round < 5; round++ {
+		task, err := d.CreateTaskWithOptions(fmt.Sprintf("twin pairs %d", round), "goal", TaskCreateOptions{Turbo: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hosts := []string{"192.0.2.21", "192.0.2.22"}
+		for _, h := range hosts {
+			for _, q := range []string{
+				`INSERT INTO task_scope(task_id, kind, net, source, approved_by_operator) VALUES ($1, 'cidr', ($2 || '/32')::cidr, 'manual', TRUE)`,
+				`INSERT INTO task_scope(task_id, kind, net, source, approved_by_operator) VALUES ($1, 'ip', ($2 || '/32')::cidr, 'agent', FALSE)`,
+			} {
+				if _, err := d.Exec(q, task.ID, h); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		var wg sync.WaitGroup
+		errs := make(chan error, len(hosts))
+		for _, h := range hosts {
+			wg.Add(1)
+			go func(h string) {
+				defer wg.Done()
+				_, err := d.Assets().AddAgentScope(task.ID, "ip", h, "agent", "agent")
+				errs <- err
+			}(h)
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+		var pending int
+		if err := d.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1 AND NOT approved_by_operator`, task.ID).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		if pending != 0 {
+			t.Fatalf("round %d: %d host rows left pending", round, pending)
+		}
+	}
+}
+
+// A failed read inside the Turbo decision (here the company rules cannot be
+// read) is rolled back to the decision's savepoint: Turbo approves nothing and
+// the caller's transaction stays usable for the pending write.
+func TestTurboFailedDecisionLeavesTransactionUsable(t *testing.T) {
+	d, err := Open(scratchDSN(t, "turbo_decision_savepoint"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTaskWithOptions("turbo savepoint", "goal", TaskCreateOptions{Turbo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Assets().AddOperatorScope(task.ID, "root_domain", "example.com", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`ALTER TABLE company_scope RENAME TO company_scope_unavailable`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := d.Exec(`ALTER TABLE company_scope_unavailable RENAME TO company_scope`); err != nil {
+			t.Errorf("restore company_scope: %v", err)
+		}
+	}()
+	ts, err := d.Assets().AddAgentScope(task.ID, "subdomain", "api.example.com", "agent", "agent")
+	if err != nil {
+		t.Fatalf("the pending write failed after a failed Turbo decision: %v", err)
+	}
+	if ts.ApprovedByOperator {
+		t.Fatalf("Turbo approved %+v without reading the grants", ts)
+	}
+	var n int
+	if err := d.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1 AND domain='api.example.com' AND NOT approved_by_operator`, task.ID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("pending rows for api.example.com = %d, want 1", n)
+	}
+}
+
+// When the company rules cannot be read for the expansion check, an agent
+// proposal on a task without Turbo is still stored, marked expanded.
+func TestAgentScopeCompanyCoverageErrorMarksExpanded(t *testing.T) {
+	d, err := Open(scratchDSN(t, "scope_company_cov_err"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Cov Co", "", []ScopeInput{{Kind: "domain", Value: "cov.example.test"}}, "test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.CreateTaskWithOptions("company coverage error", "goal", TaskCreateOptions{Turbo: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "company", strconv.FormatInt(coID, 10), "operator grant"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`ALTER TABLE company_scope RENAME TO company_scope_unavailable`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := d.Exec(`ALTER TABLE company_scope_unavailable RENAME TO company_scope`); err != nil {
+			t.Errorf("restore company_scope: %v", err)
+		}
+	}()
+	ts, err := as.AddAgentScope(task.ID, "subdomain", "api.elsewhere.example.test", "agent", "agent")
+	if err != nil {
+		t.Fatalf("the proposal was not stored after a failed coverage read: %v", err)
+	}
+	if !ts.Expanded || ts.ApprovedByOperator {
+		t.Fatalf("proposal = %+v, want stored as an unapproved expansion", ts)
+	}
+}
+
+// A repeat of an entry Turbo approved earlier reports the stored row, even
+// when Turbo no longer covers it and the repeat writes nothing.
+func TestAgentRepeatReportsStoredTurboRow(t *testing.T) {
+	d, err := Open(scratchDSN(t, "turbo_repeat_readback"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTaskWithOptions("turbo repeat", "goal", TaskCreateOptions{Turbo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", "example.com", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := as.AddAgentScope(task.ID, "subdomain", "api.example.com", "agent", "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.ApprovedByOperator || first.Source != DecidedByTurbo {
+		t.Fatalf("first = %+v, want approved by Turbo", first)
+	}
+	var rootID int64
+	if err := d.QueryRow(`SELECT id FROM task_scope WHERE task_id=$1 AND kind='root_domain' AND domain='example.com'`, task.ID).Scan(&rootID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := as.DeleteTaskScope(task.ID, rootID); err != nil || !ok {
+		t.Fatalf("DeleteTaskScope: %v %v", ok, err)
+	}
+	again, err := as.AddAgentScope(task.ID, "subdomain", "api.example.com", "agent", "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !again.ApprovedByOperator || again.Source != DecidedByTurbo {
+		t.Fatalf("repeat = %+v, want the stored row (source turbo, approved)", again)
+	}
+	fresh, err := as.AddAgentScope(task.ID, "subdomain", "x.api.example.com", "agent", "agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.ApprovedByOperator {
+		t.Fatalf("a fresh host under the Turbo row = %+v, want pending", fresh)
+	}
+}
+
+// A Turbo writer holds no lock on the operator's grants while it waits for a
+// pending row, so a transaction holding that pending row (as the bulk
+// promotion does) can still delete the legacy cidr twin.
 func TestTurboWriterLocksPendingRowBeforeGrants(t *testing.T) {
 	d, err := Open(scratchDSN(t, "turbo_twin_order"))
 	if err != nil {

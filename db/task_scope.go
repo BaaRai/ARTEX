@@ -287,11 +287,7 @@ WHERE task_id=$1
   AND COALESCE(company_id,0)=$5
   AND COALESCE(value,'')=$6`
 	if forUpdate && s.tx != nil {
-		// NO KEY UPDATE, not UPDATE: the row may be an operator grant this
-		// transaction already holds FOR KEY SHARE (operatorScopeGrants), and a
-		// concurrent writer holding the same KEY SHARE would otherwise deadlock
-		// with this one on the upgrade.
-		q += ` FOR NO KEY UPDATE`
+		q += ` FOR UPDATE`
 	}
 	err = s.scopeQuerier().QueryRow(q, ts.TaskID, ts.Kind, ts.Domain, ts.Net, companyID, ts.Value).Scan(&source, &approved, &expanded)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -442,10 +438,15 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		// do not refresh/expand an already-approved grant when the agent repeats it.
 		shouldSnapshotCompany = !found || !existingApproved
 	}
-	if err := s.upsertTaskScope(ts); err != nil {
+	wrote, err := s.upsertTaskScopeResult(ts)
+	if err != nil {
 		return ts, err
 	}
-	if turboPromoted {
+	// Read the row back after a Turbo write, and when the write changed nothing:
+	// a repeat of an entry that is already stored reports its stored state
+	// (for one Turbo approved earlier, source turbo and approved), not the
+	// pending state of the insert that conflicted.
+	if turboPromoted || !wrote {
 		if found, persistedSrc, persistedApproved, persistedExpanded, err := s.lookupTaskScope(ts, false); err != nil {
 			return ts, err
 		} else if found {
@@ -534,6 +535,11 @@ func (s *AssetStore) isScopeExpansion(taskID int64, candidate TaskScope) (bool, 
 				if err == nil && matched == 1 {
 					return false, nil
 				}
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					// Report it: inside a transaction the failed query has
+					// aborted it, and scopeExpansionTolerant must roll back.
+					return true, err
+				}
 			}
 		}
 	}
@@ -582,6 +588,10 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// A Turbo decision that read this row as a grant commits first.
+	if err := lockTaskScopeDecisions(tx, taskID); err != nil {
+		return false, err
+	}
 	var kind string
 	var companyID sql.NullInt64
 	err = tx.QueryRow(`DELETE FROM task_scope WHERE id=$1 AND task_id=$2 RETURNING kind, company_id`, scopeID, taskID).

@@ -304,13 +304,12 @@ func taskScopeAllowedForTurbo(blockRules []AssetInterceptRule, kind, domain, net
 // the next. Entries migration 0024 grandfathered from company assets or from
 // company_scope rules nobody approved keep their egress but anchor nothing.
 //
-// The grant rows, and the company_scope rules that qualify a snapshot entry,
-// are read FOR KEY SHARE. Inside the caller's transaction that holds off an
-// operator deleting a grant or replacing a company rule until Turbo's decision
-// commits, and a delete that commits first leaves the row out of this read, so
-// Turbo never publishes an approval on a grant the operator has already
-// withdrawn. KEY SHARE does not block the non-key upserts Turbo and the
-// operator make on the same rows.
+// The task's own grants are protected by the per-task decision lock
+// (lockTaskScopeDecisions), which every Turbo decision and every operator
+// withdrawal of a task_scope row take. The company_scope rules that qualify a
+// snapshot entry belong to the company, not the task, so they are read FOR KEY
+// SHARE: an operator replacing them waits for Turbo's decision to commit, and
+// a replacement that commits first is not seen.
 func operatorScopeGrants(q scopeQuerier, taskID int64) ([]ScopeEgress, error) {
 	if q == nil || taskID <= 0 {
 		return nil, nil
@@ -347,8 +346,7 @@ SELECT CASE WHEN kind IN ('ip','cidr') THEN 'cidr' WHEN kind IN ('root_domain','
             ELSE COALESCE(value,'') END
 FROM task_scope
 WHERE task_id=$1 AND approved_by_operator AND source='manual' AND NOT COALESCE(expanded,false)
-  AND kind IN ('root_domain','subdomain','ip','cidr','company','icp','keyword','app')
-FOR KEY SHARE`); err != nil {
+  AND kind IN ('root_domain','subdomain','ip','cidr','company','icp','keyword','app')`); err != nil {
 		return nil, err
 	}
 	if err := read(`
@@ -359,7 +357,7 @@ JOIN company_scope cs ON cs.company_id=e.company_id AND cs.approved_by_operator
  AND ((e.kind='domain' AND cs.kind='domain' AND lower(trim(cs.domain))=e.value)
    OR (e.kind='cidr' AND cs.kind IN ('ip','cidr') AND cs.net::text=e.value))
 WHERE e.task_id=$1 AND c.approved_by_operator AND c.source='manual' AND NOT COALESCE(c.expanded,false)
-FOR KEY SHARE OF c, cs`); err != nil {
+FOR KEY SHARE OF cs`); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -487,31 +485,81 @@ func turboWithinOperatorScope(q scopeQuerier, taskID int64, ts TaskScope) bool {
 	return grantsCoverScope(grants, ts.Kind, companyID, ts.Domain, ts.Net, ts.Value)
 }
 
-// lockPendingTurboCandidate locks the pending task_scope rows a Turbo write of
-// ts may touch: the row itself and, for a single host, its legacy ip/cidr
-// twins. It runs before operatorScopeGrants, the same order as
-// promoteTaskScopeForTurboTx (pending rows FOR UPDATE, then the grants), so a
-// Turbo writer never holds a grant lock while it waits for a pending row that
-// the bulk promotion holds while it waits to delete that grant's twin.
-func lockPendingTurboCandidate(q scopeQuerier, taskID int64, ts TaskScope) error {
+// taskScopeTurboLockClass is the first key of the per-task advisory lock that
+// orders Turbo scope decisions against each other and against the operator's
+// withdrawals. The two-int4 key space does not overlap the bigint keys used by
+// the other advisory locks.
+const taskScopeTurboLockClass = 0x54535450
+
+// lockTaskScopeDecisions takes the per-task decision lock until the end of the
+// transaction. Turbo decisions (agent and auto scope, target-gate promotion,
+// switching Turbo on or off) and the operator's deletions of task_scope rows
+// take it, always after their lock on the tasks row if they take one (a
+// task_scope insert takes it through the foreign key), so they run one at a
+// time per task:
+// a deleted grant is either seen as gone or deleted after Turbo's decision
+// commits, and Turbo writers never wait on each other's row locks.
+func lockTaskScopeDecisions(ex egressExecer, taskID int64) error {
+	_, err := ex.Exec(`SELECT pg_advisory_xact_lock($1::int4, ($2::bigint % 2147483647)::int4)`, taskScopeTurboLockClass, taskID)
+	return err
+}
+
+// turboCovers decides, inside tx and under the per-task decision lock, whether
+// Turbo may approve ts: the task is still in Turbo mode, no hard-deny range or
+// block rule refuses it, and the operator's scope covers it. The decision runs
+// under a savepoint: a failed read (a lock timeout, say) is rolled back and
+// counts as no approval, so the caller can still write the pending entry or
+// the pin. After a positive decision the locks are kept until commit.
+func turboCovers(tx *sql.Tx, taskID int64, ts TaskScope, resolvedIPs []string) bool {
+	if _, err := tx.Exec(`SAVEPOINT turbo_scope_decision`); err != nil {
+		return false
+	}
+	ok, err := turboCoversLocked(tx, taskID, ts, resolvedIPs)
+	if err != nil {
+		if _, err := tx.Exec(`ROLLBACK TO SAVEPOINT turbo_scope_decision`); err != nil {
+			return false
+		}
+		ok = false
+	}
+	if _, err := tx.Exec(`RELEASE SAVEPOINT turbo_scope_decision`); err != nil {
+		return false
+	}
+	return ok
+}
+
+func turboCoversLocked(tx *sql.Tx, taskID int64, ts TaskScope, resolvedIPs []string) (bool, error) {
+	// Read the flag FOR KEY SHARE, before the decision lock: the task_scope
+	// write that follows takes this same row lock through its foreign key, and
+	// every other path takes the tasks row before the decision lock. A Turbo
+	// switch (FOR UPDATE on the row) either commits first and is seen here or
+	// waits for this decision to commit.
+	var turbo bool
+	err := tx.QueryRow(`SELECT turbo FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR KEY SHARE`, taskID).Scan(&turbo)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || !turbo {
+		return false, err
+	}
+	if err := lockTaskScopeDecisions(tx, taskID); err != nil {
+		return false, err
+	}
+	blockRules, err := loadTaskBlockRules(tx, taskID)
+	if err != nil {
+		return false, err
+	}
+	if !taskScopeAllowedForTurbo(blockRules, ts.Kind, ts.Domain, ts.Net, ts.Value, resolvedIPs) {
+		return false, nil
+	}
+	grants, err := operatorScopeGrants(tx, taskID)
+	if err != nil {
+		return false, err
+	}
 	var companyID int64
 	if ts.CompanyID != nil {
 		companyID = *ts.CompanyID
 	}
-	rows, err := q.Query(`SELECT id FROM task_scope
-WHERE task_id=$1 AND (NOT approved_by_operator OR COALESCE(expanded, false))
-  AND ((kind=$2
-        AND COALESCE(domain,'')=$3
-        AND COALESCE(net::text,'')=COALESCE(NULLIF($4,'')::cidr::text,'')
-        AND COALESCE(company_id,0)=$5
-        AND COALESCE(value,'')=$6)
-    OR ($2 IN ('ip','cidr') AND NULLIF($4,'') IS NOT NULL
-        AND kind IN ('ip','cidr') AND net=NULLIF($4,'')::cidr))
-ORDER BY id FOR UPDATE`, taskID, ts.Kind, ts.Domain, ts.Net, companyID, ts.Value)
-	if err != nil {
-		return err
-	}
-	return rows.Close()
+	return grantsCoverScope(grants, ts.Kind, companyID, ts.Domain, ts.Net, ts.Value), nil
 }
 
 func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) bool {
@@ -520,9 +568,7 @@ func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) bool {
 		return false
 	}
 	if s.tx != nil {
-		if err := lockPendingTurboCandidate(q, taskID, ts); err != nil {
-			return false
-		}
+		return turboCovers(s.tx, taskID, ts, nil)
 	}
 	blockRules, err := loadTaskBlockRules(q, taskID)
 	if err != nil {
@@ -590,10 +636,6 @@ func promoteTargetForTurboTx(tx *sql.Tx, taskID int64, t *InterceptTarget) error
 	if rawHost == "" {
 		return nil
 	}
-	blockRules, err := loadTaskBlockRules(tx, taskID)
-	if err != nil {
-		return err
-	}
 	var ts TaskScope
 	if strings.Contains(rawHost, "/") {
 		if _, ipnet, err := net.ParseCIDR(rawHost); err == nil {
@@ -629,10 +671,7 @@ func promoteTargetForTurboTx(tx *sql.Tx, taskID int64, t *InterceptTarget) error
 	if ts.Kind == "" {
 		return nil
 	}
-	if !taskScopeAllowedForTurbo(blockRules, ts.Kind, ts.Domain, ts.Net, ts.Value, t.ResolvedIPs) {
-		return nil
-	}
-	if !turboWithinOperatorScope(tx, taskID, ts) {
+	if !turboCovers(tx, taskID, ts, t.ResolvedIPs) {
 		return nil
 	}
 	if ts.Kind == "ip" {
@@ -656,6 +695,9 @@ func promoteTargetForTurboTx(tx *sql.Tx, taskID int64, t *InterceptTarget) error
 func promoteTaskScopeForTurboTx(tx *sql.Tx, taskID int64) error {
 	if taskID <= 0 {
 		return nil
+	}
+	if err := lockTaskScopeDecisions(tx, taskID); err != nil {
+		return err
 	}
 	blockRules, err := loadTaskBlockRules(tx, taskID)
 	if err != nil {
