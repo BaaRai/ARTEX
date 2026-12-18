@@ -152,7 +152,14 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					ts = filterSharedBrowserTools(ts)
 				}
 				syncMCPToolCache(pg.SaveMCPTools, m, ts)
+				// Per-tool overrides are an operator decision on top of the
+				// server-level visibility: a tool explicitly turned off for this
+				// agent is never attached (default stays "all tools allowed").
+				toolOverrides, _ := pg.MCPToolVisibility(a.ID, m.ID)
 				for _, t := range ts {
+					if allowed, explicit := toolOverrides[t.Name()]; explicit && !allowed {
+						continue
+					}
 					// MCP tools return target-influenced content (browser pages, remote
 					// analyses). Flag it in the description (cached prompt + on-demand
 					// schema) so the model treats their output as data, not instructions.

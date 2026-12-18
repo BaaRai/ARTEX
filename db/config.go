@@ -1136,18 +1136,19 @@ func (d *DB) ResourceAgents(kind string, resourceID int64) ([]int64, error) {
 
 // SetAgentVisibilityKind replaces the full set of visible resources of a kind for
 // an agent (agent-side bulk write). Bidirectional with the resource-side view —
-// both read/write the same agent_visibility rows.
+// both read/write the same agent_visibility rows. Per-tool MCP overrides are a
+// separate dimension (mcp_tool_name) and are preserved.
 func (d *DB) SetAgentVisibilityKind(agentID int64, kind string, resourceIDs []int64) error {
 	tx, err := d.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2`, agentID, kind); err != nil {
+	if _, err := tx.Exec(`DELETE FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2 AND mcp_tool_name=''`, agentID, kind); err != nil {
 		return err
 	}
 	for _, rid := range resourceIDs {
-		if _, err := tx.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled) VALUES ($1,$2,$3,true)
+		if _, err := tx.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,mcp_tool_name,enabled) VALUES ($1,$2,$3,'',true)
 ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET enabled=true`, agentID, kind, rid); err != nil {
 			return err
 		}
@@ -1156,12 +1157,73 @@ ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET ena
 }
 
 // ToggleVisibility sets one (agent, kind, resource) visibility on/off (idempotent).
+// For MCP the row without a tool name is the server-level switch: turning it off
+// must not wipe the operator's per-tool overrides.
 func (d *DB) ToggleVisibility(agentID int64, kind string, resourceID int64, on bool) error {
 	if on {
-		_, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled) VALUES ($1,$2,$3,true)
+		_, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,mcp_tool_name,enabled) VALUES ($1,$2,$3,'',true)
 ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET enabled=true`, agentID, kind, resourceID)
 		return err
 	}
-	_, err := d.Exec(`DELETE FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2 AND resource_id=$3`, agentID, kind, resourceID)
+	_, err := d.Exec(`DELETE FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2 AND resource_id=$3 AND mcp_tool_name=''`, agentID, kind, resourceID)
 	return err
+}
+
+// ToggleMCPToolVisibility sets one agent's per-tool override for an MCP server.
+// The override is explicit state (enabled=false is remembered), so toggling it
+// back on is a real decision rather than a missing row.
+func (d *DB) ToggleMCPToolVisibility(agentID, serverID int64, toolName string, on bool) error {
+	if strings.TrimSpace(toolName) == "" {
+		return fmt.Errorf("tool name is required")
+	}
+	_, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,mcp_tool_name,enabled) VALUES ($1,'mcp',$2,$3,$4)
+ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET enabled=$4`, agentID, serverID, toolName, on)
+	return err
+}
+
+// MCPToolVisibility returns the agent's explicit per-tool overrides for one MCP
+// server: tool_name -> enabled. Tools without a row stay visible by default.
+func (d *DB) MCPToolVisibility(agentID, serverID int64) (map[string]bool, error) {
+	rows, err := d.Query(`SELECT mcp_tool_name, enabled FROM agent_visibility
+WHERE agent_id=$1 AND resource_kind='mcp' AND resource_id=$2 AND mcp_tool_name<>''`, agentID, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		var on bool
+		if err := rows.Scan(&name, &on); err != nil {
+			return nil, err
+		}
+		out[name] = on
+	}
+	return out, rows.Err()
+}
+
+// MCPToolOverrides lists every explicit per-tool override row for one server,
+// for the management API: agent_id, tool_name, enabled.
+type MCPToolOverride struct {
+	AgentID  int64  `json:"agent_id"`
+	ToolName string `json:"tool_name"`
+	Enabled  bool   `json:"enabled"`
+}
+
+func (d *DB) ListMCPToolOverrides(serverID int64) ([]MCPToolOverride, error) {
+	rows, err := d.Query(`SELECT agent_id, mcp_tool_name, enabled FROM agent_visibility
+WHERE resource_kind='mcp' AND resource_id=$1 AND mcp_tool_name<>'' ORDER BY agent_id, mcp_tool_name`, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MCPToolOverride{}
+	for rows.Next() {
+		var o MCPToolOverride
+		if err := rows.Scan(&o.AgentID, &o.ToolName, &o.Enabled); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
 }

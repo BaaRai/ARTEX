@@ -1637,9 +1637,20 @@ export const api = {
 
   // ---- visibility (MCP resource side) ---- (agent ids are strings per spec)
   resourceVisibility: (kind: string, id: number) =>
-    get<{ agents: string[] }>(`/visibility/${kind}/${id}`).then((r) => arr(r.agents)),
+    get<{ agents: string[]; tool_visibility?: MCPToolOverride[] }>(`/visibility/${kind}/${id}`).then((r) => ({
+      agents: arr(r.agents),
+      toolVisibility: arr(r.tool_visibility),
+    })),
   toggleVisibility: (agentId: string, kind: string, resourceId: number, visible: boolean) =>
     post<{ ok: boolean }>("/visibility/toggle", { agent_id: agentId, kind, resource_id: resourceId, visible }),
+  toggleMCPToolVisibility: (agentId: string, serverId: number, toolName: string, visible: boolean) =>
+    post<{ ok: boolean }>("/visibility/toggle", {
+      agent_id: agentId,
+      kind: "mcp",
+      resource_id: serverId,
+      tool_name: toolName,
+      visible,
+    }),
 
   // ---- visibility (Skill, by name) ----
   skillVisibility: (name: string) => get<{ agents: string[] }>(`/visibility/skill/${name}`).then((r) => arr(r.agents)),

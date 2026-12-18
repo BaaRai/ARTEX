@@ -23,7 +23,7 @@ import { type ReadState, watchFreshRead } from "@/lib/query/fresh-read";
 import { queryKeys } from "@/lib/query/keys";
 import { retryToast, useReadState } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
-import type { MCPServer } from "@/lib/types";
+import type { MCPServer, MCPToolOverride } from "@/lib/types";
 
 import { type FormState, initialMCPPageState, type MCPEditorTab, mcpPageReducer } from "./_state/mcp-page.reducer";
 
@@ -48,8 +48,10 @@ export default function MCPPage() {
     })),
   });
   const visibility: Record<number, string[]> = {};
+  const toolOverrides: Record<number, MCPToolOverride[]> = {};
   servers.forEach((s, i) => {
-    visibility[s.id] = visibilityQueries[i]?.data ?? [];
+    visibility[s.id] = visibilityQueries[i]?.data?.agents ?? [];
+    toolOverrides[s.id] = visibilityQueries[i]?.data?.toolVisibility ?? [];
   });
   const [visibilityRead, setVisibilityRead] = React.useState<Record<number, ReadState>>({});
   const [visibilityFailed, setVisibilityFailed] = React.useState<Record<number, string>>({});
@@ -261,6 +263,26 @@ export default function MCPPage() {
         on
           ? t('Revoked visibility from "{agent}"', { agent: agentName })
           : t('Granted visibility to "{agent}"', { agent: agentName }),
+      );
+      reload();
+    } catch (e) {
+      toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
+    }
+  }
+
+  const toolEnabled = (serverId: number, toolName: string, agentId: number) => {
+    const row = (toolOverrides[serverId] ?? []).find((o) => o.tool_name === toolName && o.agent_id === agentId);
+    return row ? row.enabled : true; // no row = allowed (default all tools)
+  };
+  async function toggleToolVisibility(serverId: number, toolName: string, agentId: number, agentName: string) {
+    if (!serversFresh) return;
+    const on = toolEnabled(serverId, toolName, agentId);
+    try {
+      await api.toggleMCPToolVisibility(String(agentId), serverId, toolName, !on);
+      toast.success(
+        on
+          ? t('Disabled "{tool}" for "{agent}"', { tool: toolName, agent: agentName })
+          : t('Enabled "{tool}" for "{agent}"', { tool: toolName, agent: agentName }),
       );
       reload();
     } catch (e) {
@@ -507,6 +529,31 @@ export default function MCPPage() {
                   ))}
                 </div>
               </div>
+              {s.tools && s.tools.length > 0 && (
+                <details className="grid gap-2" data-card-click-ignore>
+                  <summary className="text-muted-foreground cursor-pointer text-xs">{t("Per-tool visibility")}</summary>
+                  <div className="mt-2 grid gap-2">
+                    {s.tools.map((tool) => (
+                      <div key={tool} className="grid gap-1">
+                        <code className="font-mono text-xs">{tool}</code>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1">
+                          {agents.map((a) => (
+                            <label key={a.key} className="flex items-center gap-1 text-xs">
+                              <Checkbox
+                                aria-label={`${tool} ${a.name}`}
+                                checked={toolEnabled(s.id, tool, a.id)}
+                                disabled={!serversFresh}
+                                onCheckedChange={() => toggleToolVisibility(s.id, tool, a.id, a.name)}
+                              />
+                              {a.name}
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
             </CardContent>
           </Card>
         ))}

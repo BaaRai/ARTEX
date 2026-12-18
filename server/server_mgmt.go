@@ -2098,7 +2098,15 @@ func (s *Server) pgResourceVisibility(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"agents": idStrings(agents)})
+	resp := map[string]any{"agents": idStrings(agents)}
+	// Per-tool MCP overrides ride along with the server-level visibility so the
+	// UI can render the nested switches without a second round trip.
+	if r.PathValue("kind") == "mcp" {
+		if overrides, err := pg.ListMCPToolOverrides(id); err == nil {
+			resp["tool_visibility"] = overrides
+		}
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (s *Server) pgToggleVisibility(w http.ResponseWriter, r *http.Request) {
@@ -2110,10 +2118,19 @@ func (s *Server) pgToggleVisibility(w http.ResponseWriter, r *http.Request) {
 		AgentID    int64  `json:"agent_id,string"`
 		Kind       string `json:"kind"`
 		ResourceID int64  `json:"resource_id"`
+		ToolName   string `json:"tool_name"`
 		Visible    bool   `json:"visible"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if body.Kind == "mcp" && body.ToolName != "" {
+		if err := pg.ToggleMCPToolVisibility(body.AgentID, body.ResourceID, body.ToolName, body.Visible); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
 	if err := pg.ToggleVisibility(body.AgentID, body.Kind, body.ResourceID, body.Visible); err != nil {

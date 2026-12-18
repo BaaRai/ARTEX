@@ -1441,6 +1441,14 @@ export interface MCPTool {
   description: string;
 }
 
+// Per-agent override of one MCP tool. A missing row means visible (all tools
+// are allowed by default); enabled=false is an explicit operator opt-out.
+export interface MCPToolOverride {
+  agent_id: number;
+  tool_name: string;
+  enabled: boolean;
+}
+
 // ---- Skills ----
 // Fields align with the agentskills.io open specification.
 // description covers both "what the skill does" and "when to use it".
