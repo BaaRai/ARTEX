@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -3013,7 +3014,7 @@ func (t *ToolSet) searchAllWorkerTraces() actool.CoreTool {
 				return actool.Errorf("q is required"), nil
 			}
 			// Exclude the caller's own intent's steps (a worker's own trace is already in its context).
-			acts, err := t.ts.ActivityTraceSearchAllWithSources(t.ownerNode, a.Q, a.Limit)
+			acts, err := t.ts.ActivityTraceSearchAllWithSources(t.ownerNode, a.Q, a.Limit, t.workerTraceSpillRoots()...)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -3035,6 +3036,27 @@ func (t *ToolSet) searchAllWorkerTraces() actool.CoreTool {
 			}
 			return jsonResult(map[string]any{"query": a.Q, "hits": hits})
 		})
+}
+
+// workerTraceSpillRoots returns the trusted directories a spilled tool output
+// of this task family can live in: the server-owned spill dir and the run
+// directories (cmd-output) of the task and its direct sources. Empty when the
+// data directory or task id is unknown, which disables spill searching.
+func (t *ToolSet) workerTraceSpillRoots() []string {
+	if t == nil || t.ts == nil || t.workBase == "" || t.taskID <= 0 {
+		return nil
+	}
+	forTask := func(taskID int64) []string {
+		id := strconv.FormatInt(taskID, 10)
+		return []string{TaskSpillDir(t.workBase, id), filepath.Join(t.workBase, "tasks", id)}
+	}
+	out := forTask(t.taskID)
+	if sources, err := t.ts.DirectSourceStores(); err == nil {
+		for _, src := range sources {
+			out = append(out, forTask(src.Task.TaskID)...)
+		}
+	}
+	return out
 }
 
 // listWorkerTraces gives a worker (which has no graph_overview and can't see the

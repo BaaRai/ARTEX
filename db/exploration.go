@@ -9,6 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -2603,6 +2606,136 @@ func scanTrace(rows *sql.Rows) ([]Activity, error) {
 
 const traceCols = `id, node_id, COALESCE(worker,''), COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(summary,'')`
 
+// traceSearchCols adds the detail column: the keyword search must inspect how a
+// spilled tool output is referenced there.
+const traceSearchCols = traceCols + `, COALESCE(detail,'')`
+
+// Spilled-output search. An oversized tool output is stored in a spill file and
+// the activity detail keeps a head plus a "<persisted-output>...Full output
+// saved to  <absolute path> </persisted-output>" pointer. Searching only the
+// detail therefore misses matches that live in the spilled part. The pointer
+// text is derived from tool output (untrusted), so a file is read only when its
+// path is inside one of the caller-supplied spill roots, and the total bytes
+// read per search are bounded.
+const (
+	spillPointerClose        = " </persisted-output>"
+	spillPointerSavedMarker  = "Full output saved to  "
+	spillSearchCandidateMul  = 4
+	spillSearchMaxCandidates = 400
+	spillSearchMaxFileBytes  = 8 << 20
+	spillSearchByteBudget    = 64 << 20
+)
+
+// traceSearchBounds returns the SQL row cap and the extra spill-pointer
+// predicate for a search. Without spill roots nothing changes.
+func traceSearchBounds(limit int, spill bool) (int, string) {
+	if !spill {
+		return limit, ""
+	}
+	n := limit * spillSearchCandidateMul
+	if n > spillSearchMaxCandidates {
+		n = spillSearchMaxCandidates
+	}
+	return n, ` OR detail LIKE '%<persisted-output>%'`
+}
+
+// spillPointerPath extracts the spill file path from a persisted-output notice.
+func spillPointerPath(detail string) string {
+	i := strings.Index(detail, "<persisted-output>")
+	if i < 0 {
+		return ""
+	}
+	rest := detail[i:]
+	j := strings.Index(rest, spillPointerSavedMarker)
+	if j < 0 {
+		return ""
+	}
+	rest = rest[j+len(spillPointerSavedMarker):]
+	if k := strings.Index(rest, spillPointerClose); k >= 0 {
+		return strings.TrimSpace(rest[:k])
+	}
+	return ""
+}
+
+// spillPathAllowed reports whether path is inside one of roots (the trusted
+// spill / run directories of this task family), never a path the pointer text
+// alone can choose.
+func spillPathAllowed(path string, roots []string) bool {
+	if path == "" || !filepath.IsAbs(path) {
+		return false
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	for _, root := range roots {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		r, err := filepath.Abs(root)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(r, abs)
+		if err != nil || rel == "." || filepath.IsAbs(rel) {
+			continue
+		}
+		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// spillFileContains reports whether the bounded content of path contains
+// needle (already lower-cased), consuming the shared byte budget.
+func spillFileContains(path, needle string, budget *int64) bool {
+	if budget == nil || *budget <= 0 || needle == "" {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	max := *budget
+	if max > spillSearchMaxFileBytes {
+		max = spillSearchMaxFileBytes
+	}
+	data, _ := io.ReadAll(io.LimitReader(f, max))
+	*budget -= int64(len(data))
+	return strings.Contains(strings.ToLower(string(data)), needle)
+}
+
+// scanTraceSearch reads search candidates (summary + detail) and keeps the
+// matches: summary/detail hits, plus, when spill roots are given, rows whose
+// spilled full output contains q. Order is preserved and at most limit rows
+// are returned.
+func scanTraceSearch(rows *sql.Rows, q string, limit int, spillRoots []string) ([]Activity, error) {
+	out := []Activity{}
+	budget := int64(spillSearchByteBudget)
+	lowerQ := strings.ToLower(q)
+	for rows.Next() {
+		var a Activity
+		var detail string
+		if err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.IsError, &a.Summary, &detail); err != nil {
+			return nil, err
+		}
+		switch {
+		case strings.Contains(strings.ToLower(a.Summary), lowerQ) || strings.Contains(strings.ToLower(detail), lowerQ):
+			out = append(out, a)
+		case len(spillRoots) > 0:
+			if path := spillPointerPath(detail); path != "" && spillPathAllowed(path, spillRoots) && spillFileContains(path, lowerQ, &budget) {
+				out = append(out, a)
+			}
+		}
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, rows.Err()
+}
+
 // ActivityTrace lists one work's steps (by intent/node id) for the trace tools:
 // summaries only (detail is lazy — fetch via ActivityByIDs). thinking/usage rows
 // are dropped so the caller sees the work's actions + observations, not the
@@ -2645,27 +2778,28 @@ func (s *ExplorationStore) ActivityTraceForTerminalIntent(nodeID int64, limit in
 // (case-insensitive), returning summaries only. nodeID != nil scopes to one work;
 // nil searches across ALL works (node_id IS NOT NULL — planner/main steps have no
 // node_id, so this cleanly means "worker traces"). thinking/usage rows dropped.
-func (s *ExplorationStore) ActivityTraceSearch(nodeID *int64, q string, limit int) ([]Activity, error) {
+func (s *ExplorationStore) ActivityTraceSearch(nodeID *int64, q string, limit int, spillRoots ...string) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	like := "%" + q + "%"
+	sqlLimit, spillCond := traceSearchBounds(limit, len(spillRoots) > 0)
 	var rows *sql.Rows
 	var err error
 	if nodeID != nil {
-		rows, err = s.db.Query(`SELECT `+traceCols+`
+		rows, err = s.db.Query(`SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $3 OR detail ILIKE $3) ORDER BY id LIMIT $4`, s.expID, *nodeID, like, limit)
+AND (summary ILIKE $3 OR detail ILIKE $3`+spillCond+`) ORDER BY id LIMIT $4`, s.expID, *nodeID, like, sqlLimit)
 	} else {
-		rows, err = s.db.Query(`SELECT `+traceCols+`
+		rows, err = s.db.Query(`SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $2 OR detail ILIKE $2) ORDER BY id LIMIT $3`, s.expID, like, limit)
+AND (summary ILIKE $2 OR detail ILIKE $2`+spillCond+`) ORDER BY id LIMIT $3`, s.expID, like, sqlLimit)
 	}
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanTrace(rows)
+	return scanTraceSearch(rows, q, limit, spillRoots)
 }
 
 // ActivityTraceSearchForTerminalIntent is the scoped inherited search variant;
@@ -2692,24 +2826,25 @@ func (s *ExplorationStore) ActivityTraceSearchForTerminalIntent(nodeID int64, q 
 
 // ActivityTraceSearchTerminalIntents searches inherited worker history without
 // exposing planner/main rows or work that is still open/running in the source.
-func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit int) ([]Activity, error) {
+func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit int, spillRoots ...string) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	like := "%" + q + "%"
-	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,'')
+	sqlLimit, spillCond := traceSearchBounds(limit, len(spillRoots) > 0)
+	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,''), COALESCE(a.detail,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 	WHERE a.exploration_id=$1 AND n.kind='intent'
 	  AND n.state IN ('done','blocked','exhausted','stopped')
 	  AND a.kind NOT IN ('thinking','usage')
-	  AND (a.summary ILIKE $2 OR a.detail ILIKE $2)
-	ORDER BY a.id LIMIT $3`, s.expID, like, limit)
+	  AND (a.summary ILIKE $2 OR a.detail ILIKE $2`+spillCond+`)
+	ORDER BY a.id LIMIT $3`, s.expID, like, sqlLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanTrace(rows)
+	return scanTraceSearch(rows, q, limit, spillRoots)
 }
 
 // AssetRef is a compact exploration node (intent/fact/finding) that references an
@@ -2799,23 +2934,24 @@ WHERE ea.asset_id = ANY($1::bigint[]) AND en.exploration_id = $2 AND en.kind IN 
 // exploration EXCEPT one node's own (excludeNodeID) — so a worker's
 // search_all_worker_traces doesn't return its own in-progress trace (which is
 // already in its context). excludeNodeID<=0 → no exclusion (searches all nodes).
-func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q string, limit int) ([]Activity, error) {
+func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q string, limit int, spillRoots ...string) ([]Activity, error) {
 	if excludeNodeID <= 0 {
-		return s.ActivityTraceSearch(nil, q, limit)
+		return s.ActivityTraceSearch(nil, q, limit, spillRoots...)
 	}
 	if limit <= 0 {
 		limit = 100
 	}
 	like := "%" + q + "%"
-	rows, err := s.db.Query(`SELECT `+traceCols+`
+	sqlLimit, spillCond := traceSearchBounds(limit, len(spillRoots) > 0)
+	rows, err := s.db.Query(`SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND node_id <> $2
 AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $3 OR detail ILIKE $3) ORDER BY id LIMIT $4`, s.expID, excludeNodeID, like, limit)
+AND (summary ILIKE $3 OR detail ILIKE $3`+spillCond+`) ORDER BY id LIMIT $4`, s.expID, excludeNodeID, like, sqlLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanTrace(rows)
+	return scanTraceSearch(rows, q, limit, spillRoots)
 }
 
 // ActivityByIDs loads full detail for specific step ids (the trace drill-down),

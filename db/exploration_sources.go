@@ -324,12 +324,14 @@ func (s *ExplorationStore) ActivityTraceSearchWithSources(nodeID int64, q string
 
 // ActivityTraceSearchAllWithSources searches local worker traces plus every
 // direct source. The local owner is excluded only from the current exploration;
-// inherited traces are immutable historical context.
-func (s *ExplorationStore) ActivityTraceSearchAllWithSources(excludeNodeID int64, q string, limit int) ([]Activity, error) {
+// inherited traces are immutable historical context. spillRoots, when given,
+// also searches the full output spilled behind <persisted-output> pointers
+// (only files inside those roots are read).
+func (s *ExplorationStore) ActivityTraceSearchAllWithSources(excludeNodeID int64, q string, limit int, spillRoots ...string) ([]Activity, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	out, err := s.ActivityTraceSearchExcluding(excludeNodeID, q, limit)
+	out, err := s.ActivityTraceSearchExcluding(excludeNodeID, q, limit, spillRoots...)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +340,7 @@ func (s *ExplorationStore) ActivityTraceSearchAllWithSources(excludeNodeID int64
 		return nil, err
 	}
 	for _, source := range sources {
-		acts, err := source.Store.ActivityTraceSearchTerminalIntents(q, limit)
+		acts, err := source.Store.ActivityTraceSearchTerminalIntents(q, limit, spillRoots...)
 		if err != nil {
 			return nil, err
 		}
