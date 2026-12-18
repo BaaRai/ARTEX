@@ -81,12 +81,12 @@ var (
 	debriefBulletRe     = regexp.MustCompile(`^\s*(?:[-*•]|\d+[.)])\s+(.*)$`)
 	debriefKeyRe        = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9 _-]{0,30}):\s*(.*)$`)
 	debriefExchangeIDRe = regexp.MustCompile(`\b[0-9]{10}-[0-9]{4}\b`)
-	debriefIDTokenRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+	debriefIDTokenRe    = regexp.MustCompile(`^[0-9]{10}-[0-9]{4}$`)
 	debriefPrivKeyRe    = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 	debriefJWTRe        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?`)
 	debriefAPIKeyRe     = regexp.MustCompile(`\b(?:(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}|(?:sk|pk|rk|ak|ek)[_-][A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|xox[abposr]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{8,}|npm_[A-Za-z0-9]{8,}|pypi-[A-Za-z0-9_-]{8,}|SG\.[A-Za-z0-9_-]{8,}|artex_[A-Za-z0-9_-]{8,})\b`)
-	debriefAuthRe       = regexp.MustCompile(`(?i)\b(?:authorization|proxy-authorization|(?:set-)?cookie|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))\s*[:=]\s*[^|\n]+`)
-	debriefKVRe         = regexp.MustCompile(`(?i)\b[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|credential|session[_-]?id|sessid|jwt)\s*[:=]\s*[^\s|]+`)
+	debriefAuthRe       = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?(?:authorization|proxy-authorization|(?:set-)?cookie|x-(?:api-key|auth-token|access-token|session-token|csrf-token|secret|token))["']?\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^|\n]+)`)
+	debriefKVRe         = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|credential|session[_-]?id|sessid|jwt|bearer|auth|cookie)["']?\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,|}\]&]+)`)
 	debriefBearerRe     = regexp.MustCompile(`(?i)\b(?:bearer|basic|digest)\s+[A-Za-z0-9._~+/=-]{8,}`)
 	debriefUserinfoRe   = regexp.MustCompile(`[^\s/?#@:]+:[^\s/?#@]+@`)
 	debriefLongHexRe    = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
@@ -137,11 +137,12 @@ func redactDebriefText(s string) string {
 	if strings.Contains(s, "PRIVATE KEY") && debriefPrivKeyRe.MatchString(s) {
 		return "[redacted]"
 	}
+	for _, re := range []*regexp.Regexp{debriefAuthRe, debriefKVRe} {
+		s = re.ReplaceAllString(s, "${1}[redacted]")
+	}
 	for _, re := range []*regexp.Regexp{
 		debriefJWTRe,
 		debriefAPIKeyRe,
-		debriefAuthRe,
-		debriefKVRe,
 		debriefBearerRe,
 		debriefUserinfoRe,
 		debriefLongHexRe,
@@ -169,9 +170,13 @@ func parseDebriefIDs(value string) (ids []string, invalid bool) {
 			invalid = true
 			continue
 		}
+		before := len(ids)
 		ids = appendDebriefUnique(ids, token)
-		if len(ids) >= debriefMaxIDs {
-			break
+		if len(ids) > debriefMaxIDs {
+			ids = ids[:debriefMaxIDs]
+			invalid = true
+		} else if len(ids) == before {
+			// Duplicate token: nothing new to retain.
 		}
 	}
 	return ids, invalid
@@ -289,9 +294,14 @@ func parseDebriefItem(section, raw string) (text, field, evidence, reason string
 	}
 	for _, id := range debriefExchangeIDRe.FindAllString(raw, -1) {
 		ids = appendDebriefUnique(ids, id)
+		if len(ids) > debriefMaxIDs {
+			ids = ids[:debriefMaxIDs]
+			invalid = true
+		}
 	}
 	if len(ids) > debriefMaxIDs {
 		ids = ids[:debriefMaxIDs]
+		invalid = true
 	}
 	return text, field, evidence, reason, ids, invalid
 }
@@ -358,6 +368,11 @@ func ParseDebrief(text string) (Debrief, bool) {
 		if section == "" {
 			continue
 		}
+		isBullet := debriefBulletRe.MatchString(trimmed)
+		if !isBullet && (strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "```") || debriefKeyRe.MatchString(normalized)) {
+			section = ""
+			continue
+		}
 		if m := debriefBulletRe.FindStringSubmatch(trimmed); m != nil {
 			content := strings.TrimSpace(m[1])
 			if !isDebriefEmptyMarker(content) {
@@ -404,7 +419,6 @@ func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRec
 	}
 	verified := map[string]bool{}
 	rejectedIDs := map[string]struct{}{}
-	rejectedInvalid := 0
 	check := func(id string) bool {
 		if ok, seen := verified[id]; seen {
 			return ok
@@ -420,16 +434,12 @@ func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRec
 		return ok
 	}
 	verify := func(ids []string, invalid bool) ([]string, bool) {
-		if invalid {
-			rejectedInvalid++
-			return nil, true
-		}
 		if len(ids) == 0 {
-			return nil, false
+			return nil, invalid
 		}
-		allOK := true
+		allOK := !invalid
 		for _, id := range ids {
-			if !check(id) {
+			if invalid || !check(id) {
 				allOK = false
 				rejectedIDs[id] = struct{}{}
 			}
@@ -471,7 +481,7 @@ func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRec
 		p.ExchangeIDs = ids
 		out.AdjacentPivots = append(out.AdjacentPivots, p)
 	}
-	out.ExcludedExchangeIDs = len(rejectedIDs) + rejectedInvalid
+	out.ExcludedExchangeIDs = len(rejectedIDs)
 	return out
 }
 
@@ -570,26 +580,51 @@ func formatDebriefSummary(d *Debrief) string {
 	return b.String()
 }
 
+// latestWorkerOutputActivity returns the newest result activity and newest
+// text fallback for an intent, paginating through the whole activity log.
+func latestWorkerOutputActivity(ts *db.ExplorationStore, id int64, withSources bool) (result, text *db.Activity, err error) {
+	if ts == nil || id <= 0 {
+		return nil, nil, nil
+	}
+	since := int64(0)
+	for {
+		var acts []db.Activity
+		var cursor int64
+		if withSources {
+			acts, cursor, err = ts.ActivityListWithSources(id, since, 1000)
+		} else {
+			acts, cursor, err = ts.ActivityList(&id, since, 1000)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := range acts {
+			a := acts[i]
+			switch a.Kind {
+			case "result":
+				cp := a
+				result = &cp
+			case "text":
+				cp := a
+				text = &cp
+			}
+		}
+		if len(acts) == 0 || cursor <= since {
+			break
+		}
+		since = cursor
+	}
+	return result, text, nil
+}
+
 // workerDebriefSummary returns the formatted debrief stored on the latest
 // KindResult activity for an intent, or empty when none was recorded.
 func workerDebriefSummary(ts *db.ExplorationStore, id int64) string {
-	if ts == nil || id <= 0 {
+	result, _, err := latestWorkerOutputActivity(ts, id, false)
+	if err != nil || result == nil {
 		return ""
 	}
-	acts, _, err := ts.ActivityList(&id, 0, 1000)
-	if err != nil {
-		return ""
-	}
-	var pick *db.Activity
-	for i := range acts {
-		if acts[i].Kind == "result" {
-			pick = &acts[i]
-		}
-	}
-	if pick == nil {
-		return ""
-	}
-	return formatDebriefSummary(debriefFromMetadata(pick.Metadata))
+	return formatDebriefSummary(debriefFromMetadata(result.Metadata))
 }
 
 // workerOutputMap builds the JSON payload returned by get_worker_output. It is

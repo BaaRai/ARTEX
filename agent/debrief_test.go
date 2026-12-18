@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -148,7 +149,7 @@ FALSIFIED_CLAIMS:
 `
 	d, _ := ParseDebrief(text)
 	got := verifyDebriefTraffic(context.Background(), 7, rec, d)
-	if len(got.FalsifiedClaims) != 0 || got.ExcludedEntries != 1 || got.ExcludedExchangeIDs != 1 {
+	if len(got.FalsifiedClaims) != 0 || got.ExcludedEntries != 1 || got.ExcludedExchangeIDs != 0 {
 		t.Fatalf("invalid token result = %+v", got)
 	}
 	raw, _ := json.Marshal(got)
@@ -162,14 +163,14 @@ func TestDebriefRedactsSecrets(t *testing.T) {
 FALSIFIED_CLAIMS:
 - claim: Authorization: Bearer SECRETBEARER123456 rejected | evidence: password=SECRETPASS77 token=SECRETTOKEN99 | exchange_ids: 1700000000-0001
 OBSERVED_DELTAS:
-- delta: JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk seen | field: header:x-request-id | exchange_ids: 1700000000-0001
+- delta: JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk seen | evidence: {"token":"JSONSECRET123456","password":"JSONPASS789"} | exchange_ids: 1700000000-0001
 `
 	d, found := ParseDebrief(text)
 	if !found {
 		t.Fatal("debrief not detected")
 	}
 	raw, _ := json.Marshal(d)
-	for _, secret := range []string{"SECRETBEARER123456", "SECRETPASS77", "SECRETTOKEN99", "eyJhbGciOiJIUzI1NiJ9"} {
+	for _, secret := range []string{"SECRETBEARER123456", "SECRETPASS77", "SECRETTOKEN99", "JSONSECRET123456", "JSONPASS789", "eyJhbGciOiJIUzI1NiJ9"} {
 		if strings.Contains(string(raw), secret) {
 			t.Fatalf("secret %q survived debrief parsing: %s", secret, raw)
 		}
@@ -314,4 +315,59 @@ func TestWorkerAndPlannerPromptsCarryFalsificationAndDebrief(t *testing.T) {
 	if !strings.Contains(untrustedDataRules, "worker debriefs") {
 		t.Fatal("untrusted data rules do not mention worker debriefs")
 	}
+}
+
+func TestParseDebriefResetsSectionOnUnknownHeader(t *testing.T) {
+	d, found := ParseDebrief(`DEBRIEF
+FALSIFIED_CLAIMS:
+- claim: kept claim
+## Next steps
+- this is not a falsified claim
+`)
+	if !found {
+		t.Fatal("debrief not detected")
+	}
+	if len(d.FalsifiedClaims) != 1 || d.FalsifiedClaims[0].Claim != "kept claim" {
+		t.Fatalf("claims = %+v", d.FalsifiedClaims)
+	}
+}
+
+func TestVerifyDebriefCountsAllCitedIDsOfDroppedEntry(t *testing.T) {
+	rec := &fakeDebriefRecorder{allowed: map[string]bool{"1234567890-0001": true, "1234567890-0002": true}, task: 7}
+	d, _ := ParseDebrief(`DEBRIEF
+FALSIFIED_CLAIMS:
+- claim: mixed citation | exchange_ids: 1234567890-0001, bad token!, 1234567890-0002
+`)
+	got := verifyDebriefTraffic(context.Background(), 7, rec, d)
+	if len(got.FalsifiedClaims) != 0 || got.ExcludedEntries != 1 || got.ExcludedExchangeIDs != 2 {
+		t.Fatalf("mixed citation result = %+v", got)
+	}
+	if strings.Contains(string(mustJSON(got)), "bad token!") {
+		t.Fatalf("malformed token stored: %+v", got)
+	}
+}
+
+func TestParseDebriefRejectsTruncatedCitationOverflow(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("DEBRIEF\nFALSIFIED_CLAIMS:\n- claim: many ids | exchange_ids: ")
+	for i := 1; i <= debriefMaxIDs+1; i++ {
+		if i > 1 {
+			b.WriteString(", ")
+		}
+		b.WriteString("1700000000-")
+		b.WriteString(fmt.Sprintf("%04d", i))
+	}
+	d, _ := ParseDebrief(b.String())
+	if len(d.FalsifiedClaims) != 1 || !d.FalsifiedClaims[0].invalid {
+		t.Fatalf("overflow citation should be invalid: %+v", d.FalsifiedClaims)
+	}
+	got := verifyDebriefTraffic(context.Background(), 7, &fakeDebriefRecorder{allowed: map[string]bool{}, task: 7}, d)
+	if len(got.FalsifiedClaims) != 0 || got.ExcludedEntries != 1 || got.ExcludedExchangeIDs != debriefMaxIDs {
+		t.Fatalf("overflow verify = %+v", got)
+	}
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
 }
