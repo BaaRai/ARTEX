@@ -635,6 +635,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedAutoPrompt()              // auto prompt hardened with explicit spawn_task(seed_first_intent=true) dispatch rules (one-time)
 	s.reseedPlannerPrompt()           // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
 	s.reseedWorkerPrompt()            // worker prompt: evidence quotes output lines only, the command goes in detail (one-time)
+	s.reseedWorkerBlockedPrompt()     // worker prompt: how to conclude blocked/incomplete work with checkpoint + revisit_condition (one-time)
 	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
@@ -945,6 +946,36 @@ func (s *Server) reseedWorkerPrompt() {
 		return
 	}
 	log.Printf("[prompts] worker prompt: appended a new default version (evidence quotes output lines only, the command goes in detail, one-time)")
+}
+
+// reseedWorkerBlockedPrompt refreshes the worker prompt to [the current code
+// default] once more: the default body gained the "concluding blocked /
+// incomplete work" rule (outcome=blocked + checkpoint + revisit_condition), and
+// SeedPromptIfEmpty is first-insert-only. A new version is appended and made
+// current (ResetPromptToDefault); old versions stay in history. Flag-guarded so
+// it runs once. Fresh DBs need nothing (they seed the latest default).
+func (s *Server) reseedWorkerBlockedPrompt() {
+	const flag = "worker_prompt_blocked_outcome_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }()
+	a, err := s.m.pg.GetAgentByKey("worker")
+	if err != nil || a == nil {
+		return
+	}
+	tmpl := agent.BuiltinPromptSeeds()["worker"]
+	if tmpl == "" {
+		return
+	}
+	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+		return
+	}
+	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
+		log.Printf("[prompts] failed to refresh worker prompt to the new default: %v", err)
+		return
+	}
+	log.Printf("[prompts] worker prompt: appended a new default version (blocked conclusion rules, one-time)")
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.

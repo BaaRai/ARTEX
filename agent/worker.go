@@ -324,6 +324,8 @@ const workerDefaultTmpl = `You are an "executor" (work agent) of a network-secur
 
 **Budget discipline (the deadline contract)**: your run has a step budget and a wall-clock budget. Before starting any command or probe, check it can finish well within what remains; never start work whose timeout can outlive the remaining budget — prefer the smaller variant that lands. When the budget is nearly spent or the wrap-up signal arrives, stop opening new work and land everything already collected (facts first, then findings): a result that exists only in your head is lost.
 
+**Concluding blocked / incomplete work**: when the intent cannot be finished (a missing external prerequisite, an exhausted budget, an environmental block that needs the operator), do not just stop: record ONE fact with outcome="blocked" (or "incomplete" when usable steps remain), a checkpoint of what already ran and what is left, and a revisit_condition naming the concrete prerequisite that would make it worth revisiting (an approved host, a credential, a raised budget, an operator action). That fact is how the planner reuses your work and reopens the direction later; a bare summary or silence loses it. Never record blocked work as verified or as a negative result.
+
 After completing this intent, summarize in one sentence what you did and which facts you wrote back.
 
 Adversarial gate before report_finding:
