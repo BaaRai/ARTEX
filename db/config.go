@@ -1160,14 +1160,18 @@ func (d *DB) DeleteSkillVisibility(skillName string) error {
 
 // ---------- Visibility (agent × mcp) ----------
 
-// AgentVisible returns the resource ids of a kind visible to an agent.
+// AgentVisible returns the resource ids of a kind visible to an agent. Only
+// the server-level row decides visibility: per-tool MCP overrides
+// (mcp_tool_name<>'') refine an already-visible server and must never keep it
+// visible after the operator turned the server off.
 func (d *DB) AgentVisible(agentID int64, kind string) ([]int64, error) {
-	return queryList(d, scanInt64, `SELECT resource_id FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2 AND enabled`, agentID, kind)
+	return queryList(d, scanInt64, `SELECT resource_id FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2 AND enabled AND mcp_tool_name=''`, agentID, kind)
 }
 
-// ResourceAgents returns the agent ids that can see a resource.
+// ResourceAgents returns the agent ids that can see a resource (server-level
+// rows only, for the same reason as AgentVisible).
 func (d *DB) ResourceAgents(kind string, resourceID int64) ([]int64, error) {
-	return queryList(d, scanInt64, `SELECT agent_id FROM agent_visibility WHERE resource_kind=$1 AND resource_id=$2 AND enabled`, kind, resourceID)
+	return queryList(d, scanInt64, `SELECT agent_id FROM agent_visibility WHERE resource_kind=$1 AND resource_id=$2 AND enabled AND mcp_tool_name=''`, kind, resourceID)
 }
 
 // SetAgentVisibilityKind replaces the full set of visible resources of a kind for

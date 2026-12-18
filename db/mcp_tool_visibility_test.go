@@ -65,4 +65,28 @@ func TestMCPToolVisibilitySurvivesServerToggle(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].AgentID != ag.ID || !list[0].Enabled {
 		t.Fatalf("list overrides = %+v err=%v", list, err)
 	}
+	// A per-tool override never grants server visibility by itself: turning the
+	// server off hides it from the agent even though the enabled override row
+	// stays (the server toggle must not be bypassed by leftover tool rows).
+	if err := d.ToggleVisibility(ag.ID, "mcp", mid, false); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := d.AgentVisible(ag.ID, "mcp"); containsID(ids, mid) {
+		t.Fatalf("an enabled per-tool override kept the disabled server visible: %v", ids)
+	}
+	if ids, _ := d.ResourceAgents("mcp", mid); containsID(ids, ag.ID) {
+		t.Fatalf("an enabled per-tool override kept the agent on the disabled server: %v", ids)
+	}
+	if o, _ := d.MCPToolVisibility(ag.ID, mid); o["dangerous_tool"] != true {
+		t.Fatalf("the server toggle wiped the tool override: %+v", o)
+	}
+}
+
+func containsID(ids []int64, want int64) bool {
+	for _, id := range ids {
+		if id == want {
+			return true
+		}
+	}
+	return false
 }
