@@ -58,6 +58,8 @@ def _parse_line(line):
         validate_obs(t["obs"])
         validate_act(t["act"])
         validate_obs(t["next"])
+        if "exchange_id" in t and type(t["exchange_id"]) is not str:
+            return None
     except (ValueError, KeyError, RecursionError):
         return None
     return t
@@ -102,13 +104,15 @@ def records_overlap(left, right):
     keys = set()
     for t in left:
         eid = t.get("exchange_id")
-        if eid:
-            keys.add((t.get("task_id"), eid))
+        task_id = t.get("task_id")
+        if type(eid) is str and eid and type(task_id) is int:
+            keys.add((task_id, eid))
     if not keys:
         return False
     for t in right:
         eid = t.get("exchange_id")
-        if eid and (t.get("task_id"), eid) in keys:
+        task_id = t.get("task_id")
+        if type(eid) is str and eid and type(task_id) is int and (task_id, eid) in keys:
             return True
     return False
 

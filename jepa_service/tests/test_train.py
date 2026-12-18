@@ -15,6 +15,15 @@ from jepa_service import train
 from jepa_service.features import ACT_DIM, OBS_DIM
 
 
+def test_malformed_exchange_id_is_skipped(tmp_path, make_transitions):
+    records = make_transitions()
+    bad = dict(records[0], exchange_id=["not", "hashable"])
+    data = tmp_path / "bad"
+    write_archive(data, [bad])
+    got, files, skipped = train.read_archive(str(data))
+    assert files == 1 and skipped == 1 and got == []
+
+
 def write_archive(directory, transitions, name="transitions-20260101.jsonl", extra=()):
     directory.mkdir(parents=True, exist_ok=True)
     lines = [json.dumps(t) for t in transitions] + list(extra)
