@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +14,58 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic"
 )
+
+type fingerprintRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f fingerprintRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestProbeHeadThenGetDrainsFingerprintRecordLimit(t *testing.T) {
+	body := &countingReadCloser{Reader: bytes.NewReader(make([]byte, traffic.FingerprintRecordBodyLimit+1))}
+	client := &http.Client{Transport: fingerprintRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp := &http.Response{
+			StatusCode: http.StatusMethodNotAllowed,
+			Header:     make(http.Header),
+			Body:       http.NoBody,
+			Request:    req,
+		}
+		if req.Method == http.MethodGet {
+			resp.StatusCode = http.StatusOK
+			resp.Body = body
+		}
+		return resp, nil
+	})}
+
+	if got := probeHeadThenGet(context.Background(), client, "http://target.example/login"); got != http.StatusOK {
+		t.Fatalf("probe status = %d, want %d", got, http.StatusOK)
+	}
+	if body.read != traffic.FingerprintRecordBodyLimit {
+		t.Fatalf("fallback GET read %d bytes, want traffic recorder limit %d", body.read, traffic.FingerprintRecordBodyLimit)
+	}
+	if !body.closed {
+		t.Fatal("fallback GET body was not closed")
+	}
+}
+
+type countingReadCloser struct {
+	io.Reader
+	read   int
+	closed bool
+}
+
+func (r *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.read += n
+	return n, err
+}
+
+func (r *countingReadCloser) Close() error {
+	r.closed = true
+	return nil
+}
 
 func TestAsyncFingerprintParticipatesInTaskDeleteBarrier(t *testing.T) {
 	skipWithoutDSN(t)

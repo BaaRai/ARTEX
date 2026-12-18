@@ -198,7 +198,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	if err != nil {
 		return nil, 0, err
 	}
-	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, traffic.FingerprintRecordBodyLimit))
 	resp.Body.Close()
 	if readErr != nil {
 		return nil, 0, fmt.Errorf("target fingerprint response body: %w", readErr)
@@ -549,7 +549,7 @@ func probeHeadThenGet(ctx context.Context, client *http.Client, target string) i
 	if err != nil {
 		return 0
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(respGet.Body, 4096))
+	_, _ = io.Copy(io.Discard, io.LimitReader(respGet.Body, traffic.FingerprintRecordBodyLimit))
 	respGet.Body.Close()
 	return respGet.StatusCode
 }
