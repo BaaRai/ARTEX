@@ -185,13 +185,14 @@ func TestFingerprintTransportReturnsRecorderOriginFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = origin.Close() })
-	go func() {
-		conn, err := origin.Accept()
-		if err == nil {
-			_ = conn.Close()
-		}
-	}()
+	// Close the listener before the request. An accepted-then-closed
+	// connection can reach the recorder as a reachable-origin 502 instead of
+	// the dial failure this test covers, which made the assertion timing
+	// dependent.
+	originAddr := origin.Addr().String()
+	if err := origin.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	addr := recordingProxyTestAddr(t)
 	recorder, err := traffic.Open(t.TempDir(), addr)
@@ -217,7 +218,7 @@ func TestFingerprintTransportReturnsRecorderOriginFailure(t *testing.T) {
 
 	tr := (&Server{m: &Manager{traffic: recorder, trafficOn: true}}).fingerprintTransport("42", nil)
 	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return false }})
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+origin.Addr().String()+"/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+originAddr+"/", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
