@@ -681,3 +681,19 @@ test("an equivalent mapped IPv6 spelling is one cidr host", () => {
     value: "::ffff:192.0.2.1/128",
   });
 });
+
+test("domain containment de-duplicates the approval banner", () => {
+  const pending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "root_domain", domain: "acme.test", approved_by_operator: true }),
+      row({ id: 2, kind: "subdomain", domain: "api.acme.test" }),
+      row({ id: 3, kind: "subdomain", domain: "deep.globex.test" }),
+      row({ id: 4, kind: "root_domain", domain: "globex.test" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pending.map((p) => p.value),
+    ["globex.test"],
+  );
+});

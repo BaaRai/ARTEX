@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/netip"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -308,6 +309,12 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		// Never expose partial grants if reading or validating the policy failed.
 		info.ScopeDomains = nil
 		info.ScopeCIDRs = nil
+	} else {
+		// De-duplicate by containment: the egress policy matches domain suffixes
+		// and CIDR prefixes, so api.example.com adds nothing next to example.com,
+		// nor does a /24 inside an approved /16. The DB rows stay for audit.
+		info.ScopeDomains = dedupeDomainsByContainment(info.ScopeDomains)
+		info.ScopeCIDRs = dedupeCIDRsByContainment(info.ScopeCIDRs)
 	}
 	if ignoredDenyKinds > 0 {
 		log.Printf("[sandbox] task %s: %d block rule(s) have no network-layer equivalent; target gate still enforces them", taskID, ignoredDenyKinds)
@@ -319,6 +326,66 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		return info.DenyRules[i].Pattern < info.DenyRules[j].Pattern
 	})
 	return info, errors.Join(errs...)
+}
+
+// dedupeDomainsByContainment drops a domain already covered by an ancestor in
+// the list (api.example.com next to example.com), keeping the original order.
+// Normalization (lowercase, leading dot/*.) happened in addDom.
+func dedupeDomainsByContainment(domains []string) []string {
+	out := make([]string, 0, len(domains))
+	for i, d := range domains {
+		covered := false
+		for j, other := range domains {
+			if i == j || other == "" || other == d {
+				continue
+			}
+			if strings.HasSuffix(d, "."+other) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// dedupeCIDRsByContainment drops a prefix already covered by a wider prefix in
+// the list. Unparseable values are kept: the policy validator reports them.
+func dedupeCIDRsByContainment(cidrs []string) []string {
+	parsed := make([]netip.Prefix, len(cidrs))
+	for i, c := range cidrs {
+		if p, err := netip.ParsePrefix(strings.TrimSpace(c)); err == nil {
+			parsed[i] = p.Masked()
+		}
+	}
+	out := make([]string, 0, len(cidrs))
+	for i, c := range cidrs {
+		covered := false
+		if parsed[i].IsValid() {
+			for j := range cidrs {
+				if i == j || !parsed[j].IsValid() {
+					continue
+				}
+				if parsed[j] == parsed[i] {
+					if j < i { // same network spelled differently: keep the first
+						covered = true
+						break
+					}
+					continue
+				}
+				if parsed[j].Bits() < parsed[i].Bits() && parsed[j].Contains(parsed[i].Addr()) {
+					covered = true
+					break
+				}
+			}
+		}
+		if !covered {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // emptyEgressScopeWarning describes the chat-spawn scope trap (#830): the task

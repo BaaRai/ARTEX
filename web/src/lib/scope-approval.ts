@@ -350,6 +350,22 @@ function scopeGrantCovers(grants: ScopeNetwork[], pending: TaskScopeRow): boolea
   return pendingNet !== null && grants.some((grant) => networkContains(grant, pendingNet));
 }
 
+// domainCovered reports whether host is the same as, or a subdomain of, one of
+// domains: the egress allowlist matches suffixes, so the narrower row adds no
+// egress and must not clutter the approval banner.
+function domainCovered(host: string, domains: string[]): boolean {
+  const h = host.trim().toLowerCase().replace(/\.$/, "");
+  if (!h) return false;
+  return domains.some((d) => {
+    const grant = d
+      .trim()
+      .toLowerCase()
+      .replace(/^(\*\.|\.)/, "")
+      .replace(/\.$/, "");
+    return grant !== "" && (h === grant || h.endsWith(`.${grant}`));
+  });
+}
+
 // Egress is granted only by an approved, unexpanded row of THIS task (db/task_scope_egress.go),
 // or by a CIDR frozen there from an approved company grant (egress, as db.TaskEgressGrants
 // reports it); an approved row inherited from a source task grants nothing, so it must not
@@ -361,12 +377,14 @@ export function pendingScopeApprovals(
 ): ScopeApproval[] {
   const ownTaskID = Number(taskId);
   const approved = new Set<string>();
+  const approvedDomains: string[] = [];
   const grants: ScopeNetwork[] = [];
   for (const row of rows) {
     if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     approved.add(`${target.kind}:${target.value}`);
+    if (target.kind === "root_domain" || target.kind === "subdomain") approvedDomains.push(target.value);
     if (row.kind !== "ip" && row.kind !== "cidr") continue;
     const grant = enforceableGrant(row.net ?? "");
     if (grant !== null) grants.push(grant);
@@ -384,6 +402,7 @@ export function pendingScopeApprovals(
     if (!target) continue;
     const key = `${target.kind}:${target.value}`;
     if (approved.has(key) || scopeGrantCovers(grants, row) || seen.has(key)) continue;
+    if ((target.kind === "root_domain" || target.kind === "subdomain") && domainCovered(target.value, approvedDomains)) continue;
     seen.add(key);
     pending.push({
       key,
@@ -393,5 +412,13 @@ export function pendingScopeApprovals(
       inherited: row.task_id !== ownTaskID,
     });
   }
-  return pending;
+  // Keep only the widest pending domain grant: a narrower row adds no egress
+  // once a broader one is in the banner, whichever order they arrived in.
+  const pendingDomains = pending
+    .filter((p) => p.kind === "root_domain" || p.kind === "subdomain")
+    .map((p) => p.value);
+  return pending.filter((p) => {
+    if (p.kind !== "root_domain" && p.kind !== "subdomain") return true;
+    return !pendingDomains.some((other) => other !== p.value && domainCovered(p.value, [other]));
+  });
 }
