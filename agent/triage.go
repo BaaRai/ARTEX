@@ -302,7 +302,7 @@ func triageFirstLine(b []byte) string {
 		s = s[:i]
 	}
 	if len(s) > 200 {
-		s = s[:200]
+		s = cutRunes(s, 200)
 	}
 	return s
 }
