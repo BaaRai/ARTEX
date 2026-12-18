@@ -45,7 +45,13 @@ func syncMCPToolCache(save func(int64, []db.MCPTool) error, m *db.MCPServer, ts 
 	tools := make([]db.MCPTool, 0, len(ts))
 	liveNames := make([]string, 0, len(ts))
 	for _, t := range ts {
-		tools = append(tools, db.MCPTool{Name: t.Name(), Description: t.Description()})
+		entry := db.MCPTool{Name: t.Name(), Description: t.Description()}
+		if schema := t.InputSchema(); len(schema) > 0 {
+			if raw, err := json.Marshal(schema); err == nil {
+				entry.Schema = raw
+			}
+		}
+		tools = append(tools, entry)
 		liveNames = append(liveNames, t.Name())
 	}
 	slices.Sort(liveNames)

@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -73,7 +74,7 @@ func TestListMCPAttachesCachedTools(t *testing.T) {
 	if err := d.SaveMCPTools(a, []MCPTool{{Name: "z_tool"}, {Name: "y_tool"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.SaveMCPTools(b, []MCPTool{{Name: "x_tool"}}); err != nil {
+	if err := d.SaveMCPTools(b, []MCPTool{{Name: "x_tool", Description: "x", Schema: json.RawMessage(`{"type":"object","properties":{"q":{"type":"string"}}}`)}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -90,5 +91,13 @@ func TestListMCPAttachesCachedTools(t *testing.T) {
 	}
 	if want := []string{"x_tool"}; strings.Join(got[b], ",") != strings.Join(want, ",") {
 		t.Fatalf("server b tools = %v, want %v", got[b], want)
+	}
+	// The cached schema is served with the tool (the MCP page's schema viewer).
+	detailed, err := d.MCPToolsDetailed(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detailed) != 1 || !strings.Contains(string(detailed[0].Schema), `"properties"`) {
+		t.Fatalf("detailed = %+v", detailed)
 	}
 }

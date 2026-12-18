@@ -953,19 +953,26 @@ func (d *DB) MCPToolNames(serverID int64) ([]string, error) {
 	return queryList(d, scanString, `SELECT tool_name FROM mcp_tools_cache WHERE server_id=$1 ORDER BY tool_name`, serverID)
 }
 
-// MCPTool is one cached tool of an MCP server (name + description).
+// MCPTool is one cached tool of an MCP server (name, description, schema).
 type MCPTool struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Schema      json.RawMessage `json:"schema,omitempty"`
 }
 
-// MCPToolsDetailed returns the cached tools (name + description) for a server.
+// MCPToolsDetailed returns the cached tools (name, description, schema) for a server.
 func (d *DB) MCPToolsDetailed(serverID int64) ([]MCPTool, error) {
 	return queryList(d, func(rows *sql.Rows) (MCPTool, error) {
 		var t MCPTool
-		err := rows.Scan(&t.Name, &t.Description)
-		return t, err
-	}, `SELECT tool_name, COALESCE(description,'') FROM mcp_tools_cache WHERE server_id=$1 ORDER BY tool_name`, serverID)
+		var schema string
+		if err := rows.Scan(&t.Name, &t.Description, &schema); err != nil {
+			return t, err
+		}
+		if strings.TrimSpace(schema) != "" {
+			t.Schema = json.RawMessage(schema)
+		}
+		return t, nil
+	}, `SELECT tool_name, COALESCE(description,''), COALESCE(schema::text,'') FROM mcp_tools_cache WHERE server_id=$1 ORDER BY tool_name`, serverID)
 }
 
 // SaveMCPTools replaces the cached tool list for a server (called after discovery).
@@ -979,8 +986,12 @@ func (d *DB) SaveMCPTools(serverID int64, tools []MCPTool) error {
 		return err
 	}
 	for _, t := range tools {
-		if _, err := tx.Exec(`INSERT INTO mcp_tools_cache(server_id, tool_name, description) VALUES ($1,$2,$3)
-ON CONFLICT (server_id, tool_name) DO UPDATE SET description=EXCLUDED.description`, serverID, t.Name, t.Description); err != nil {
+		schema := ""
+		if len(t.Schema) > 0 {
+			schema = string(t.Schema)
+		}
+		if _, err := tx.Exec(`INSERT INTO mcp_tools_cache(server_id, tool_name, description, schema) VALUES ($1,$2,$3,NULLIF($4,'')::jsonb)
+ON CONFLICT (server_id, tool_name) DO UPDATE SET description=EXCLUDED.description, schema=COALESCE(EXCLUDED.schema, mcp_tools_cache.schema)`, serverID, t.Name, t.Description, schema); err != nil {
 			return err
 		}
 	}

@@ -1450,6 +1450,7 @@ export interface MCPServer {
 export interface MCPTool {
   name: string;
   description: string;
+  schema?: Record<string, unknown>; // cached input schema (mcp_tools_cache.schema)
 }
 
 // Per-agent override of one MCP tool. A missing row means visible (all tools

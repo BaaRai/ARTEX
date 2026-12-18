@@ -188,6 +188,22 @@ export default function MCPPage() {
     });
   }
 
+  // Inline validation: the same rules the save path enforces, shown next to the
+  // field instead of only as a toast.
+  const nameError =
+    form.name.trim() && !/^[A-Za-z0-9_-]{1,64}$/.test(form.name.trim())
+      ? t("1-64 characters: letters, digits, - or _")
+      : "";
+  const urlError =
+    form.transport !== "stdio" && form.url.trim() && !/^https?:\/\//i.test(form.url.trim())
+      ? t("The URL must start with http:// or https://")
+      : "";
+  const caError =
+    form.caCert.trim() && !form.caCert.includes("-----BEGIN CERTIFICATE-----")
+      ? t("Paste a PEM certificate (BEGIN CERTIFICATE)")
+      : "";
+  const commandError = form.transport === "stdio" && !form.command.trim() ? t("Command is required") : "";
+
   const save = useMutation({
     mutationFn: (server: Parameters<typeof api.saveMcpServer>[0]) => api.saveMcpServer(server),
     gcTime: 0,
@@ -214,6 +230,10 @@ export default function MCPPage() {
     }
     if (form.transport !== "stdio" && !form.url.trim()) {
       toast.error(t("Please fill in the remote URL"));
+      return;
+    }
+    if (nameError || urlError || caError) {
+      toast.error(t("Fix the highlighted fields"));
       return;
     }
     const current = editing ? servers.find((s) => s.id === editing.id) : undefined;
@@ -370,6 +390,7 @@ export default function MCPPage() {
             value={form.name}
             onChange={(e) => setF({ name: e.target.value })}
           />
+          {nameError && <span className="text-xs text-red-500">{nameError}</span>}
         </div>
         {form.transport === "stdio" ? (
           <>
@@ -382,6 +403,7 @@ export default function MCPPage() {
                 value={form.command}
                 onChange={(e) => setF({ command: e.target.value })}
               />
+              {commandError && <span className="text-xs text-red-500">{commandError}</span>}
             </div>
             <div className="grid gap-2">
               <Label htmlFor="m-args">{t("Arguments (space-separated)")}</Label>
@@ -404,6 +426,7 @@ export default function MCPPage() {
               value={form.url}
               onChange={(e) => setF({ url: e.target.value })}
             />
+            {urlError && <span className="text-xs text-red-500">{urlError}</span>}
             <div className="flex items-center gap-2 text-sm">
               <Checkbox
                 aria-label={t("Skip TLS certificate verification (self-signed certs)")}
@@ -429,6 +452,7 @@ export default function MCPPage() {
               value={form.caCert}
               onChange={(e) => setF({ caCert: e.target.value })}
             />
+            {caError && <span className="text-xs text-red-500">{caError}</span>}
             <div className="flex items-center gap-2 text-sm">
               <Checkbox
                 aria-label={t("Eager tool schemas (include them in the prompt from the start)")}
@@ -530,6 +554,14 @@ export default function MCPPage() {
                 <code className="font-mono text-sm">{tool.name}</code>
                 {tool.description && (
                   <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">{tool.description}</p>
+                )}
+                {tool.schema && (
+                  <details className="mt-1">
+                    <summary className="text-muted-foreground cursor-pointer text-xs">{t("Input schema")}</summary>
+                    <pre className="bg-muted mt-1 max-h-64 overflow-auto rounded-md p-2 text-[11px]">
+                      {JSON.stringify(tool.schema, null, 2)}
+                    </pre>
+                  </details>
                 )}
               </div>
             ))}
