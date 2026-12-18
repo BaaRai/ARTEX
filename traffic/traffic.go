@@ -309,7 +309,7 @@ type Traffic struct {
 	// proxy (CaptureToken).
 	captureToken string
 	// taskAuthKey signs per-task local attribution credentials (TaskProxyURL),
-	// kept distinct from captureToken so local Bash cannot forge artex-capture
+	// kept distinct from captureToken so local Bash cannot forge capture
 	// chains or another task's task_id.
 	taskAuthKey []byte
 	// The loopback leg of PinUpstream, started on first use.

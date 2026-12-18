@@ -67,16 +67,16 @@ func TestDreamerMarkerCitationMatchesDisplayedSnapshot(t *testing.T) {
 	snapshot.Sources = snapshot.Sources[:1]
 	snapshot.Sources[0].Text = "The record contains ARTEX_DATA."
 	d := Dreamer{Enabled: true, Provider: dreamerProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-		if !strings.Contains(req.Messages[0].Text(), "The record contains artex-data-marker-removed.") {
+		if !strings.Contains(req.Messages[0].Text(), "The record contains data-marker-removed.") {
 			t.Fatal("marker neutralization missing from model input")
 		}
-		return dreamerMessage(`{"proposals":[{"kind":"candidate_fact","text":"The log includes a marker.","evidence":[{"kind":"activity","id":11,"quote":"The record contains artex-data-marker-removed."}]}]}`), "end_turn", llm.Usage{}, nil
+		return dreamerMessage(`{"proposals":[{"kind":"candidate_fact","text":"The log includes a marker.","evidence":[{"kind":"activity","id":11,"quote":"The record contains data-marker-removed."}]}]}`), "end_turn", llm.Usage{}, nil
 	}}}
 	result, _, err := d.Reflect(context.Background(), snapshot)
 	if err != nil {
 		t.Fatalf("literal quote from the model input was rejected: %v", err)
 	}
-	if result.Sources[0].Text != "The record contains artex-data-marker-removed." || result.Proposals[0].Evidence[0].Quote != "The record contains artex-data-marker-removed." {
+	if result.Sources[0].Text != "The record contains data-marker-removed." || result.Proposals[0].Evidence[0].Quote != "The record contains data-marker-removed." {
 		t.Fatalf("display snapshot differs from model input: %+v", result)
 	}
 	if snapshot.Sources[0].Text != "The record contains ARTEX_DATA." {

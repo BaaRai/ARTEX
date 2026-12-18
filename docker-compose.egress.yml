@@ -4,7 +4,7 @@
 # It needs NET_ADMIN and edits the host firewall (DOCKER-USER chain). Without
 # this overlay the main compose file is unchanged, so this is fully opt-in.
 services:
-  artex:
+  panel:
     # Route DNS through egress-guard's dnsmasq (on the network gateway), which
     # feeds the allowlist. depends_on merges with the base file's postgres entry.
     dns:
@@ -16,7 +16,7 @@ services:
   egress-guard:
     build:
       context: ./egress-guard
-    image: artex-egress-guard:local
+    image: egress-guard:local
     network_mode: host
     cap_add:
       - NET_ADMIN

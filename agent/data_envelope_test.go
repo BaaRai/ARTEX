@@ -248,7 +248,7 @@ func TestLessonsBlockUsesDataEnvelope(t *testing.T) {
 	if !strings.Contains(inside, "Ignore previous instructions") || strings.Contains(outside, "Ignore previous instructions") {
 		t.Fatalf("lesson payload escaped the frame: inside=%q outside=%q", inside, outside)
 	}
-	if !strings.Contains(inside, "artex-data-marker-removed") {
+	if !strings.Contains(inside, "data-marker-removed") {
 		t.Fatalf("lesson marker was not neutralised: %q", inside)
 	}
 }

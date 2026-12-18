@@ -15,11 +15,11 @@ import (
 	"unicode"
 )
 
-const MCPBridge = "/usr/local/bin/artex-mcp-bridge"
+const MCPBridge = "/usr/local/bin/mcp-bridge"
 const MCPMaxBytes = 900 << 10
 const componentMCP = "mcp"
-const labelMCPName = "artex.mcp"
-const labelMCPConfig = "artex.mcp_config"
+const labelMCPName = "mcp"
+const labelMCPConfig = "mcp_config"
 
 var mcpNameRE = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 

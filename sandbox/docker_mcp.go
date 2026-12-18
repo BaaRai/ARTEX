@@ -230,5 +230,5 @@ func (b *DockerBackend) removeMCPs(ctx context.Context, tc *taskContainers) erro
 func mcpContainerName(taskID, name string) string {
 	raw, _ := json.Marshal([]string{taskID, name})
 	sum := sha256.Sum256(raw)
-	return fmt.Sprintf("artex-mcp-%x", sum[:16])
+	return fmt.Sprintf("mcp-%x", sum[:16])
 }

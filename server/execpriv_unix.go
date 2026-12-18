@@ -699,7 +699,7 @@ func InstallBashShim(p ExecPrivilege) error {
 	if self, err = filepath.EvalSymlinks(self); err != nil {
 		return fmt.Errorf("resolve the server binary: %w", err)
 	}
-	dir, err := os.MkdirTemp("", "artex-exec-")
+	dir, err := os.MkdirTemp("", "exec-")
 	if err != nil {
 		return fmt.Errorf("create the shim directory: %w", err)
 	}
@@ -723,7 +723,7 @@ func InstallBashShim(p ExecPrivilege) error {
 }
 
 // RunExecShimIfRequested makes the process a privilege-drop shim when it was started
-// as one: as bash through the PATH shim, or as artex __artex-exec-drop for an MCP
+// as one: as bash through the PATH shim, or as panel __exec-drop for an MCP
 // stdio command; or the isolation self-test probe (isolation_unix.go). It exits or
 // execs the target; it returns only for an ordinary start.
 func RunExecShimIfRequested(argv []string) {
@@ -850,6 +850,6 @@ func shimExec(target string, argv []string) {
 }
 
 func shimFail(err error) {
-	fmt.Fprintf(os.Stderr, "artex: agent process not started: %v\n", err)
+	fmt.Fprintf(os.Stderr, "exec: agent process not started: %v\n", err)
 	os.Exit(126)
 }

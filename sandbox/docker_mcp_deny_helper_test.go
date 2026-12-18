@@ -24,10 +24,10 @@ func (f *denyDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode([]map[string]any{
 			{"Name": DefaultEgressNet, "Driver": "bridge", "IPAM": map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/24", "Gateway": "172.30.0.1"}}}},
 		})
-	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/artex-task-"):
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/task-"):
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"Internal": true,
-			"Driver":   "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: strings.TrimPrefix(p, "/networks/artex-task-")},
+			"Driver":   "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: strings.TrimPrefix(p, "/networks/task-")},
 		})
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
@@ -36,12 +36,12 @@ func (f *denyDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&spec)
 		name := r.URL.Query().Get("name")
 		switch {
-		case strings.HasPrefix(name, "artex-egress-"):
+		case strings.HasPrefix(name, "egress-"):
 			f.mu.Lock()
 			f.proxies = append(f.proxies, spec.Env)
 			f.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
-		case strings.HasPrefix(name, "artex-worker-"):
+		case strings.HasPrefix(name, "worker-"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
 		default:
 			http.Error(w, "no MCP container on this fake", http.StatusInternalServerError)

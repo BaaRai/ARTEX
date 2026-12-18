@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// The published linux/arm64 artex-runner and artex-egress-proxy images in
+// The published linux/arm64 runner and egress-proxy images in
 // 0.7.1 contained x86-64 binaries, so both failed at container start with
 // exec format error (#1458). The build stage cross-compiles on the build
 // platform, so it must use the target architecture BuildKit supplies, fail
@@ -18,8 +18,8 @@ func TestSandboxImagesFailClosedOnArchitectureMismatch(t *testing.T) {
 		dockerfile string
 		binary     string
 	}{
-		{"Dockerfile.runner", "/usr/local/bin/artex-runner"},
-		{"Dockerfile.egress-proxy", "/usr/local/bin/artex-egress-proxy"},
+		{"Dockerfile.runner", "/usr/local/bin/runner"},
+		{"Dockerfile.egress-proxy", "/usr/local/bin/egress-proxy"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.dockerfile, func(t *testing.T) {

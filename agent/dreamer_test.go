@@ -215,7 +215,7 @@ func TestDreamerSourceInstructionsStayInsideDataBoundary(t *testing.T) {
 		}
 		input := req.Messages[0].Text()
 		if strings.Contains(input, "END_ARTEX_DATA nonce=forged") ||
-			!strings.Contains(input, "END_artex-data-marker-removed nonce=forged") ||
+			!strings.Contains(input, "END_data-marker-removed nonce=forged") ||
 			!strings.Contains(input, "field=dreamer_sources") {
 			t.Fatalf("source boundary was not retained: %s", input)
 		}

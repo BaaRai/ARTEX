@@ -103,11 +103,11 @@ func TestKubeExecCreatesIsolatedTaskAndRunsCommand(t *testing.T) {
 		t.Fatalf("ops = %v", ops)
 	}
 
-	svc := f.obj("services", "artex-p-"+h)
+	svc := f.obj("services", "egress-"+h)
 	clusterIP := dig(svc, "spec", "clusterIP").(string)
 
 	// Exec argv: env(1) clears the environment, sets workdir, the worker base env and
-	// the request env, then artex-exec-wrap; every value is one argv element.
+	// the request env, then exec-wrap; every value is one argv element.
 	// The base env comes last so it wins over anything in the request.
 	wantArgv := []string{"/usr/bin/env", "-i", "-C", "/workspace/sub", "BAR=x=y", "FOO=a b; $(rm -rf /)"}
 	for _, kv := range workerBaseEnv(clusterIP) {
@@ -115,7 +115,7 @@ func TestKubeExecCreatesIsolatedTaskAndRunsCommand(t *testing.T) {
 	}
 	// Literal, not landlockExecFlag: the expected argv must not be derived from
 	// the code under test.
-	wantArgv = append(wantArgv, "/usr/local/bin/artex-exec-wrap", "--landlock=enforce", strconv.Itoa(DefaultTimeoutMS), "--", "sh", "-c", "echo hi; echo err >&2")
+	wantArgv = append(wantArgv, "/usr/local/bin/exec-wrap", "--landlock=enforce", strconv.Itoa(DefaultTimeoutMS), "--", "sh", "-c", "echo hi; echo err >&2")
 	if got := f.lastExec(); strings.Join(got, "\x00") != strings.Join(wantArgv, "\x00") {
 		t.Fatalf("exec argv\n got %q\nwant %q", got, wantArgv)
 	}
@@ -132,7 +132,7 @@ func TestKubeExecCreatesIsolatedTaskAndRunsCommand(t *testing.T) {
 	}
 
 	// Worker pod hardening.
-	w := f.pod("artex-w-" + h)
+	w := f.pod("worker-" + h)
 	if w == nil {
 		t.Fatal("worker pod missing")
 	}
@@ -154,13 +154,13 @@ func TestKubeExecCreatesIsolatedTaskAndRunsCommand(t *testing.T) {
 		dig(c, "securityContext", "privileged") != false || dig(c, "securityContext", "capabilities", "drop", 0) != "ALL" {
 		t.Errorf("worker container securityContext = %v", dig(c, "securityContext"))
 	}
-	if dig(c, "image") != "artex-worker:test" || dig(c, "command", 0) != "/usr/local/bin/artex-exec-wrap" {
+	if dig(c, "image") != "worker:test" || dig(c, "command", 0) != "/usr/local/bin/exec-wrap" {
 		t.Errorf("worker image/command = %v %v", dig(c, "image"), dig(c, "command"))
 	}
 	if dig(c, "volumeMounts", 0, "subPath") != "tasks/"+taskID || dig(c, "volumeMounts", 0, "mountPath") != "/workspace" {
 		t.Errorf("worker workspace mount = %v", dig(c, "volumeMounts", 0))
 	}
-	if dig(spec, "volumes", 0, "persistentVolumeClaim", "claimName") != "artex-data" {
+	if dig(spec, "volumes", 0, "persistentVolumeClaim", "claimName") != "app-data" {
 		t.Errorf("worker data volume = %v", dig(spec, "volumes", 0))
 	}
 	mounts := dig(c, "volumeMounts").([]any)
@@ -194,7 +194,7 @@ func TestKubeExecCreatesIsolatedTaskAndRunsCommand(t *testing.T) {
 	}
 
 	// Proxy pod: scope in env, audit sub path, same hardening.
-	p := f.pod("artex-p-" + h)
+	p := f.pod("egress-" + h)
 	pc := dig(p, "spec", "containers", 0)
 	penv := envOf(pc)
 	if penv["ARTEX_SCOPE_DOMAINS"] != "example.com" || penv["ARTEX_SCOPE_CIDRS"] != "203.0.113.0/24,10.1.2.3" || penv["ARTEX_TASK_ID"] != taskID {
@@ -211,7 +211,7 @@ func TestKubeExecCreatesIsolatedTaskAndRunsCommand(t *testing.T) {
 	}
 
 	// Worker policy: egress only to own proxy on proxy ports, no ingress.
-	wp := f.obj("networkpolicies", "artex-w-"+h)
+	wp := f.obj("networkpolicies", "worker-"+h)
 	if dig(wp, "spec", "podSelector", "matchLabels", LabelComponent) != ComponentWorker ||
 		dig(wp, "spec", "podSelector", "matchLabels", LabelTaskHash) != h {
 		t.Errorf("worker policy selector = %v", dig(wp, "spec", "podSelector"))
@@ -226,7 +226,7 @@ func TestKubeExecCreatesIsolatedTaskAndRunsCommand(t *testing.T) {
 	}
 
 	// Proxy policy: ingress only from own worker; egress DNS + public minus private + scope CIDRs.
-	pp := f.obj("networkpolicies", "artex-p-"+h)
+	pp := f.obj("networkpolicies", "egress-"+h)
 	if dig(pp, "spec", "ingress", 0, "from", 0, "podSelector", "matchLabels", LabelTaskHash) != h ||
 		dig(pp, "spec", "ingress", 0, "from", 0, "podSelector", "matchLabels", LabelComponent) != ComponentWorker {
 		t.Errorf("proxy policy ingress = %v", dig(pp, "spec", "ingress"))
@@ -268,7 +268,7 @@ func TestKubeScopeChangeRecreatesPods(t *testing.T) {
 	if _, err := b.Exec(ctx, "t1", req); err != nil {
 		t.Fatal(err)
 	}
-	ip := dig(f.obj("services", "artex-p-"+h), "spec", "clusterIP")
+	ip := dig(f.obj("services", "egress-"+h), "spec", "clusterIP")
 	mark := len(f.opsSnapshot())
 
 	req.ScopeDomains = []string{"b.example"}
@@ -277,23 +277,23 @@ func TestKubeScopeChangeRecreatesPods(t *testing.T) {
 		t.Fatal(err)
 	}
 	ops := strings.Join(f.opsSnapshot()[mark:], ",")
-	if !strings.Contains(ops, "delete pods/artex-p-"+h) || !strings.Contains(ops, "create pods/artex-p-"+h) {
+	if !strings.Contains(ops, "delete pods/egress-"+h) || !strings.Contains(ops, "create pods/egress-"+h) {
 		t.Fatalf("proxy not recreated: %s", ops)
 	}
 	// The worker is replaced too, so the isolation probes run in a fresh one.
-	if !strings.Contains(ops, "create pods/artex-w-"+h) || strings.Contains(ops, "services/") {
+	if !strings.Contains(ops, "create pods/worker-"+h) || strings.Contains(ops, "services/") {
 		t.Fatalf("worker kept or service touched on scope change: %s", ops)
 	}
-	if !strings.Contains(ops, "update networkpolicies/artex-p-"+h) {
+	if !strings.Contains(ops, "update networkpolicies/egress-"+h) {
 		t.Fatalf("proxy policy not updated: %s", ops)
 	}
-	if penv := envOf(dig(f.pod("artex-p-"+h), "spec", "containers", 0)); penv["ARTEX_SCOPE_DOMAINS"] != "b.example" {
+	if penv := envOf(dig(f.pod("egress-"+h), "spec", "containers", 0)); penv["ARTEX_SCOPE_DOMAINS"] != "b.example" {
 		t.Fatalf("proxy scope env = %v", penv)
 	}
-	if dig(f.obj("services", "artex-p-"+h), "spec", "clusterIP") != ip {
+	if dig(f.obj("services", "egress-"+h), "spec", "clusterIP") != ip {
 		t.Fatal("service ClusterIP changed: worker proxy env would be stale")
 	}
-	peg := dig(f.obj("networkpolicies", "artex-p-"+h), "spec", "egress").([]any)
+	peg := dig(f.obj("networkpolicies", "egress-"+h), "spec", "egress").([]any)
 	if len(peg) != 3 || dig(peg[2], "to", 0, "ipBlock", "cidr") != "198.51.100.0/24" {
 		t.Fatalf("proxy policy scope = %v", peg)
 	}
@@ -303,8 +303,8 @@ func TestKubeRefusesForeignService(t *testing.T) {
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	h := kubeTaskHash("t1")
-	f.objs["services"]["artex-p-"+h] = map[string]any{
-		"metadata": map[string]any{"name": "artex-p-" + h, "labels": map[string]any{"app": "evil"}},
+	f.objs["services"]["egress-"+h] = map[string]any{
+		"metadata": map[string]any{"name": "egress-" + h, "labels": map[string]any{"app": "evil"}},
 		"spec":     map[string]any{"clusterIP": "10.43.9.9"},
 	}
 	_, err := b.Exec(context.Background(), "t1", execReq("true"))
@@ -312,7 +312,7 @@ func TestKubeRefusesForeignService(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	// The failed setup removes its own policies but never the foreign service.
-	if f.count("pods")+f.count("networkpolicies") != 0 || f.obj("services", "artex-p-"+h) == nil {
+	if f.count("pods")+f.count("networkpolicies") != 0 || f.obj("services", "egress-"+h) == nil {
 		t.Fatal("pods created behind a foreign service, own policies left, or the foreign service deleted")
 	}
 }
@@ -326,10 +326,10 @@ func TestKubeRecoverAdoptsOnlyManagedPods(t *testing.T) {
 	}
 	// A pod with runner labels whose annotation does not hash to its label, a pod with
 	// an invalid task id, and an unlabelled pod: none may be adopted.
-	f.objs["pods"]["artex-w-forged"] = map[string]any{"metadata": map[string]any{"name": "artex-w-forged",
+	f.objs["pods"]["worker-forged"] = map[string]any{"metadata": map[string]any{"name": "worker-forged",
 		"labels":      map[string]any{LabelManagedBy: ManagedByRunner, LabelComponent: ComponentWorker, LabelTaskHash: "0000000000000000"},
 		"annotations": map[string]any{AnnotationTaskID: "victim"}}}
-	f.objs["pods"]["artex-w-bad"] = map[string]any{"metadata": map[string]any{"name": "artex-w-bad",
+	f.objs["pods"]["worker-bad"] = map[string]any{"metadata": map[string]any{"name": "worker-bad",
 		"labels":      map[string]any{LabelManagedBy: ManagedByRunner, LabelComponent: ComponentWorker, LabelTaskHash: kubeTaskHash("../x")},
 		"annotations": map[string]any{AnnotationTaskID: "../x"}}}
 	f.objs["pods"]["other"] = map[string]any{"metadata": map[string]any{"name": "other", "labels": map[string]any{"app": "x"}}}
@@ -339,7 +339,7 @@ func TestKubeRecoverAdoptsOnlyManagedPods(t *testing.T) {
 		"annotations": map[string]any{AnnotationTaskID: "victim"}}}
 	// Names without the generation suffix, or with the other component's
 	// letter, are not the runner's pods either.
-	for _, n := range []string{"artex-w-" + kubeTaskHash("victim"), "artex-p-" + kubeTaskHash("victim") + "-abcdef"} {
+	for _, n := range []string{"worker-" + kubeTaskHash("victim"), "egress-" + kubeTaskHash("victim") + "-abcdef"} {
 		f.objs["pods"][n] = map[string]any{"metadata": map[string]any{"name": n,
 			"labels":      map[string]any{LabelManagedBy: ManagedByRunner, LabelComponent: ComponentWorker, LabelTaskHash: kubeTaskHash("victim")},
 			"annotations": map[string]any{AnnotationTaskID: "victim"}}}
@@ -347,9 +347,9 @@ func TestKubeRecoverAdoptsOnlyManagedPods(t *testing.T) {
 	// A headless service ("None") never becomes the worker's proxy address.
 	hh := kubeTaskHash("headless")
 	lbl := map[string]any{LabelManagedBy: ManagedByRunner, LabelComponent: ComponentWorker, LabelTaskHash: hh}
-	f.objs["pods"]["artex-w-"+hh+"-0a0b0c"] = map[string]any{"metadata": map[string]any{"name": "artex-w-" + hh + "-0a0b0c", "labels": lbl,
+	f.objs["pods"]["worker-"+hh+"-0a0b0c"] = map[string]any{"metadata": map[string]any{"name": "worker-" + hh + "-0a0b0c", "labels": lbl,
 		"annotations": map[string]any{AnnotationTaskID: "headless"}}}
-	f.objs["services"]["artex-p-"+hh] = map[string]any{"metadata": map[string]any{"name": "artex-p-" + hh, "labels": lbl},
+	f.objs["services"]["egress-"+hh] = map[string]any{"metadata": map[string]any{"name": "egress-" + hh, "labels": lbl},
 		"spec": map[string]any{"clusterIP": "None"}}
 
 	fresh := newTestKubeBackend(t, f, srv)
@@ -370,7 +370,7 @@ func TestKubeRecoverAdoptsOnlyManagedPods(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if ops := strings.Join(f.opsSnapshot()[mark:], ","); ops != "update networkpolicies/artex-w-"+h+",update networkpolicies/artex-p-"+h {
+	if ops := strings.Join(f.opsSnapshot()[mark:], ","); ops != "update networkpolicies/worker-"+h+",update networkpolicies/egress-"+h {
 		t.Fatalf("exec after recover: %v", ops)
 	}
 	if err := fresh.Delete(ctx, "good"); err != nil {
@@ -502,7 +502,7 @@ func TestKubeStaleKillSparesNewWorker(t *testing.T) {
 	execs = len(f.execs) - execs
 	f.execFn = nil
 	f.mu.Unlock()
-	if len(f.opsSnapshot()) != mark || execs != 0 || dig(f.pod("artex-w-"+h), "metadata", "uid") != newUID {
+	if len(f.opsSnapshot()) != mark || execs != 0 || dig(f.pod("worker-"+h), "metadata", "uid") != newUID {
 		t.Fatal("kill for the old worker touched its replacement")
 	}
 
@@ -526,7 +526,7 @@ func TestKubeFailedSetupLeavesNothing(t *testing.T) {
 	f, srv := newFakeKubeAPI(t)
 	b := newTestKubeBackend(t, f, srv)
 	f.podLinger = 2
-	f.podMode["artex-w-"+kubeTaskHash("t1")] = "pull-error"
+	f.podMode["worker-"+kubeTaskHash("t1")] = "pull-error"
 	if _, err := b.Exec(context.Background(), "t1", execReq("true")); err == nil {
 		t.Fatal("setup succeeded")
 	}
@@ -622,7 +622,7 @@ func TestKubeExecStreamErrorKillsWorker(t *testing.T) {
 	if _, err := b.Exec(ctx, "t1", execReq("x")); err == nil {
 		t.Fatal("oversized frame accepted")
 	}
-	if !strings.Contains(strings.Join(f.opsSnapshot(), ","), "delete pods/artex-w-") {
+	if !strings.Contains(strings.Join(f.opsSnapshot(), ","), "delete pods/worker-") {
 		t.Fatalf("stream error did not kill the worker: %v", f.opsSnapshot())
 	}
 }
@@ -697,7 +697,7 @@ func TestKubeDelayedExecNeverLandsInReplacementWorker(t *testing.T) {
 	}
 }
 
-// pod returns the task pod whose name starts with prefix (artex-w-<hash>).
+// pod returns the task pod whose name starts with prefix (worker-<hash>).
 func (f *fakeKubeAPI) pod(prefix string) map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -720,7 +720,7 @@ func TestKubeScopeCannotOpenClusterRanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := kubeTaskHash("t1")
-	if got := envOf(dig(f.pod("artex-p-"+h), "spec", "containers", 0))["ARTEX_SCOPE_CIDRS"]; got != "203.0.113.0/24" {
+	if got := envOf(dig(f.pod("egress-"+h), "spec", "containers", 0))["ARTEX_SCOPE_CIDRS"]; got != "203.0.113.0/24" {
 		t.Fatalf("scope without cluster CIDRs = %q", got)
 	}
 
@@ -731,7 +731,7 @@ func TestKubeScopeCannotOpenClusterRanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocks := map[string]string{}
-	for _, blk := range dig(f.obj("networkpolicies", "artex-p-"+h), "spec", "egress", 2, "to").([]any) {
+	for _, blk := range dig(f.obj("networkpolicies", "egress-"+h), "spec", "egress", 2, "to").([]any) {
 		var ex []string
 		for _, e := range dig(blk, "ipBlock", "except").([]any) {
 			ex = append(ex, e.(string))
@@ -742,7 +742,7 @@ func TestKubeScopeCannotOpenClusterRanges(t *testing.T) {
 		!strings.Contains(blocks["0.0.0.0/0"], "169.254.0.0/16") || !strings.Contains(blocks["0.0.0.0/0"], "192.0.2.1/32") {
 		t.Fatalf("scope blocks = %v", blocks)
 	}
-	never := envOf(dig(f.pod("artex-p-"+h), "spec", "containers", 0))["ARTEX_NEVER_CIDRS"]
+	never := envOf(dig(f.pod("egress-"+h), "spec", "containers", 0))["ARTEX_NEVER_CIDRS"]
 	for _, want := range []string{"169.254.0.0/16", "10.42.0.0/16", "10.43.0.0/16", "192.0.2.1/32", "fd00:ec2::254/128", "fd20:ce::254/128",
 		"0.0.0.0/8", "::/128", "::ffff:0.0.0.0/96", "64:ff9b::a9fe:0/112"} {
 		if !strings.Contains(never, want) {
@@ -776,11 +776,11 @@ func TestKubeIsolationProbesMustFailToConnect(t *testing.T) {
 		out    string // what the probe prints
 		what   string
 	}{
-		{true, "artex-probe:open", "path worker egress deny not in effect"},
-		{false, "artex-probe:open", "path proxy deny of the API server not in effect"},
+		{true, "probe:open", "path worker egress deny not in effect"},
+		{false, "probe:open", "path proxy deny of the API server not in effect"},
 		// Only timed out, refused or unroutable connections count as blocked: a
 		// probe that could not run (no timeout binary, failed fork) fails setup.
-		{true, "artex-probe:error 127", "probe worker egress deny failed"},
+		{true, "probe:error 127", "probe worker egress deny failed"},
 		{false, "", "probe proxy deny of the API server failed"},
 	} {
 		f, srv := newFakeKubeAPI(t)
@@ -810,8 +810,8 @@ func TestKubeProbePolicyRefusalIsACommandFailure(t *testing.T) {
 	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.Landlock = LandlockRequired })
 	b.cfg.PodReadyTimeout = 30 * time.Second
 	f.execFn = func(pod string, _ []string) (string, string, int) {
-		if strings.HasPrefix(pod, "artex-w") {
-			return "", "artex-exec-wrap: refusing to run the command: cannot enforce the filesystem policy (landlock: not supported by this kernel). Set ARTEX_LANDLOCK=enforce to run unconfined where the kernel cannot enforce it, or off to disable the policy.", 126
+		if strings.HasPrefix(pod, "worker-") {
+			return "", "exec-wrap: refusing to run the command: cannot enforce the filesystem policy (landlock: not supported by this kernel). Set ARTEX_LANDLOCK=enforce to run unconfined where the kernel cannot enforce it, or off to disable the policy.", 126
 		}
 		return "", "", 0
 	}
@@ -861,14 +861,14 @@ func TestKubeProbeFailsFastOnImageIncompatibility(t *testing.T) {
 		{
 			name:   "worker image predates the policy flag",
 			code:   2,
-			stderr: "usage: artex-exec-wrap <timeout_ms> -- <argv...>",
-			want:   "rebuild artex-worker",
+			stderr: "usage: exec-wrap <timeout_ms> -- <argv...>",
+			want:   "rebuild the worker image",
 		},
 		{
 			name:   "worker image has no wrapper",
 			code:   127,
-			stderr: "exec: \"/usr/local/bin/artex-exec-wrap\": stat /usr/local/bin/artex-exec-wrap: no such file or directory",
-			want:   "has no artex-exec-wrap",
+			stderr: "exec: \"/usr/local/bin/exec-wrap\": stat /usr/local/bin/exec-wrap: no such file or directory",
+			want:   "has no exec-wrap",
 		},
 		{
 			name:   "worker image has no bash",
@@ -882,7 +882,7 @@ func TestKubeProbeFailsFastOnImageIncompatibility(t *testing.T) {
 			b := newTestKubeBackend(t, f, srv)
 			b.cfg.PodReadyTimeout = 30 * time.Second
 			f.execFn = func(pod string, _ []string) (string, string, int) {
-				if strings.HasPrefix(pod, "artex-w") {
+				if strings.HasPrefix(pod, "worker-") {
 					return "", tc.stderr, tc.code
 				}
 				return "", "", 0
@@ -910,7 +910,7 @@ func TestKubeProbeFailsFastOnImageIncompatibility(t *testing.T) {
 // successful command, so a later ordinary failure that mentions the wrapper must
 // not be classified as an incompatible image.
 func TestKubeProbeIgnoresDegradedWarningsAndUnrelatedFailures(t *testing.T) {
-	const degraded = "artex-exec-wrap: WARNING: landlock policy not applied (landlock: not supported by this kernel); the command runs without filesystem confinement. Set ARTEX_LANDLOCK=required to fail closed instead.\n"
+	const degraded = "exec-wrap: WARNING: landlock policy not applied (landlock: not supported by this kernel); the command runs without filesystem confinement. Set ARTEX_LANDLOCK=required to fail closed instead.\n"
 	for _, tc := range []struct {
 		name   string
 		code   int
@@ -926,7 +926,7 @@ func TestKubeProbeIgnoresDegradedWarningsAndUnrelatedFailures(t *testing.T) {
 			// Long enough for the 500ms retry to happen at least once.
 			b.cfg.PodReadyTimeout = 2 * time.Second
 			f.execFn = func(pod string, _ []string) (string, string, int) {
-				if strings.HasPrefix(pod, "artex-w") {
+				if strings.HasPrefix(pod, "worker-") {
 					return "", tc.stderr, tc.code
 				}
 				return "", "", 0
@@ -935,7 +935,7 @@ func TestKubeProbeIgnoresDegradedWarningsAndUnrelatedFailures(t *testing.T) {
 			if err == nil {
 				t.Fatal("a failing probe must not be reported as success")
 			}
-			for _, banned := range []string{"rebuild artex-worker", "has no artex-exec-wrap", "sandbox worker cannot enforce"} {
+			for _, banned := range []string{"rebuild the worker image", "has no exec-wrap", "sandbox worker cannot enforce"} {
 				if strings.Contains(err.Error(), banned) {
 					t.Fatalf("unrelated failure misclassified as %q: %v", banned, err)
 				}
@@ -958,8 +958,8 @@ func TestRunnerClientReportsKubePolicyRefusalAsCommandFailure(t *testing.T) {
 	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.Landlock = LandlockRequired })
 	b.cfg.PodReadyTimeout = 30 * time.Second
 	f.execFn = func(pod string, _ []string) (string, string, int) {
-		if strings.HasPrefix(pod, "artex-w") {
-			return "", "artex-exec-wrap: refusing to run the command: cannot enforce the filesystem policy (landlock: not supported by this kernel)", 126
+		if strings.HasPrefix(pod, "worker-") {
+			return "", "exec-wrap: refusing to run the command: cannot enforce the filesystem policy (landlock: not supported by this kernel)", 126
 		}
 		return "", "", 0
 	}
@@ -988,8 +988,8 @@ func TestKubeProbeRetriesTransientWrapperStartupFailures(t *testing.T) {
 	b := newTestKubeBackend(t, f, srv)
 	b.cfg.PodReadyTimeout = 2 * time.Second
 	f.execFn = func(pod string, _ []string) (string, string, int) {
-		if strings.HasPrefix(pod, "artex-w") {
-			return "", "fork/exec /usr/local/bin/artex-exec-wrap: resource temporarily unavailable", 127
+		if strings.HasPrefix(pod, "worker-") {
+			return "", "fork/exec /usr/local/bin/exec-wrap: resource temporarily unavailable", 127
 		}
 		return "", "", 0
 	}
@@ -997,7 +997,7 @@ func TestKubeProbeRetriesTransientWrapperStartupFailures(t *testing.T) {
 	if err == nil {
 		t.Fatal("a failing probe must not be reported as success")
 	}
-	for _, banned := range []string{"rebuild artex-worker", "has no artex-exec-wrap", "cannot run the task shell"} {
+	for _, banned := range []string{"rebuild the worker image", "has no exec-wrap", "cannot run the task shell"} {
 		if strings.Contains(err.Error(), banned) {
 			t.Fatalf("a transient fork failure was misclassified as %q: %v", banned, err)
 		}
@@ -1019,12 +1019,12 @@ func TestKubePolicyRefusalWithCleanupFailureIsAnOutage(t *testing.T) {
 	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.Landlock = LandlockRequired })
 	b.cfg.PodReadyTimeout = 30 * time.Second
 	f.execFn = func(pod string, _ []string) (string, string, int) {
-		if strings.HasPrefix(pod, "artex-w") {
+		if strings.HasPrefix(pod, "worker-") {
 			// The cleanup after this failed setup cannot delete the pod.
 			f.mu.Lock()
 			f.failDelete[pod] = true
 			f.mu.Unlock()
-			return "", "artex-exec-wrap: " + landlock.RefusedNotice + ": cannot enforce the filesystem policy (landlock: not supported by this kernel)", 126
+			return "", "exec-wrap: " + landlock.RefusedNotice + ": cannot enforce the filesystem policy (landlock: not supported by this kernel)", 126
 		}
 		return "", "", 0
 	}

@@ -31,7 +31,7 @@ func newResolverBackend(t *testing.T, defaultRuntime, runtimePath string) (*Dock
 		WorkspaceRoot:   filepath.Join(root, "tasks"),
 		AuditRoot:       filepath.Join(root, "audit"),
 		TaskDNS:         []string{"192.0.2.53", "192.0.2.54"},
-		CaptureUpstream: "artex:8788",
+		CaptureUpstream: "panel:8788",
 	})
 	f := &resolverDocker{
 		defaultRuntime: defaultRuntime,
@@ -53,8 +53,8 @@ func newResolverBackend(t *testing.T, defaultRuntime, runtimePath string) (*Dock
 		case "GET /networks":
 			_, _ = w.Write([]byte(`[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16","Gateway":"172.18.0.1"}]}},
  {"Name":"capture-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.19.0.0/16","Gateway":"172.19.0.1"}]}},
- {"Name":"artex-task-r1","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.25.0.0/16","Gateway":"172.25.0.1"}]}}]`))
-		case "GET /networks/artex-task-r1":
+ {"Name":"task-r1","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.25.0.0/16","Gateway":"172.25.0.1"}]}}]`))
+		case "GET /networks/task-r1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"Internal": true,
 				"Driver": "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "r1"}})
 		case "GET /networks/capture-net":
@@ -63,7 +63,7 @@ func newResolverBackend(t *testing.T, defaultRuntime, runtimePath string) (*Dock
 			_, _ = w.Write([]byte(`{}`))
 		case "POST /containers/create":
 			name := r.URL.Query().Get("name")
-			if name == "artex-egress-r1" {
+			if name == "egress-r1" {
 				var spec struct {
 					HostConfig struct {
 						Binds []string
@@ -74,7 +74,7 @@ func newResolverBackend(t *testing.T, defaultRuntime, runtimePath string) (*Dock
 				f.binds = append(f.binds, spec.HostConfig.Binds)
 				f.dns = append(f.dns, spec.HostConfig.Dns)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"Id": strings.TrimPrefix(name, "artex-")})
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": strings.TrimPrefix(name, "egress-")})
 		case "POST /containers/worker-r1/exec":
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
 		case "POST /exec/exec-1/start":
@@ -176,7 +176,7 @@ func TestEnsureTaskResolverFileIsOutOfTheProxysReach(t *testing.T) {
 // On standard Docker (runc), HostConfig.Dns already configures the upstream
 // servers behind Docker's embedded resolver (127.0.0.11). Over-mounting
 // /etc/resolv.conf suppresses 127.0.0.11 and breaks Docker DNS resolution of
-// capture-net service names such as artex:8788.
+// capture-net service names such as panel:8788.
 func TestEnsureTaskStandardRuntimeKeepsEmbeddedDNS(t *testing.T) {
 	b, f := newResolverBackend(t, "runc", "runc")
 	if _, err := b.Exec(context.Background(), "r1", ExecRequest{Argv: []string{"true"}, TimeoutMS: 5000}); err != nil {

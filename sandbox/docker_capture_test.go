@@ -62,10 +62,10 @@ func (f *captureDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.connects = append(f.connects, strings.TrimSuffix(strings.TrimPrefix(p, "/networks/"), "/connect"))
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
-	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/artex-task-"):
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/task-"):
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"Internal": true,
-			"Driver":   "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: strings.TrimPrefix(p, "/networks/artex-task-")},
+			"Driver":   "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: strings.TrimPrefix(p, "/networks/task-")},
 		})
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
@@ -81,7 +81,7 @@ func (f *captureDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&spec)
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if strings.HasPrefix(r.URL.Query().Get("name"), "artex-worker-") {
+		if strings.HasPrefix(r.URL.Query().Get("name"), "worker-") {
 			f.workers = append(f.workers, captureWorker{Binds: spec.HostConfig.Binds, Labels: spec.Labels, ExtraHosts: spec.HostConfig.ExtraHosts})
 			f.workerID++
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-" + string(rune('0'+f.workerID))})
@@ -151,7 +151,7 @@ func hasEnv(env []string, prefix string) bool {
 // set the state (MCP) keeps it.
 func TestDockerCaptureChainsProxyAndMountsCA(t *testing.T) {
 	f := &captureDocker{}
-	b, au := newCaptureBackend(t, f, "artex:8788")
+	b, au := newCaptureBackend(t, f, "panel:8788")
 	on, off := &captureRequest{on: true, token: "token-1"}, &captureRequest{}
 	ctx := context.Background()
 
@@ -159,7 +159,7 @@ func TestDockerCaptureChainsProxyAndMountsCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	proxies, workers, _ := f.snapshot()
-	if len(proxies) != 1 || !slices.Contains(proxies[0], EnvCaptureUpstream+"=artex:8788") || !slices.Contains(proxies[0], "ARTEX_CAPTURE_DIRECT_PORT=3129") ||
+	if len(proxies) != 1 || !slices.Contains(proxies[0], EnvCaptureUpstream+"=panel:8788") || !slices.Contains(proxies[0], "ARTEX_CAPTURE_DIRECT_PORT=3129") ||
 		!slices.Contains(proxies[0], EnvCaptureToken+"=token-1") {
 		t.Fatalf("proxy env = %v, want the capture upstream, token and direct port", proxies)
 	}
@@ -241,8 +241,8 @@ func TestDockerCaptureWithoutUpstreamUnchanged(t *testing.T) {
 // A worker created without the capture mount is replaced when capture turns on.
 func TestDockerCaptureReplacesWorkerWithoutMount(t *testing.T) {
 	f := &captureDocker{}
-	b, _ := newCaptureBackend(t, f, "artex:8788")
-	tc := seedTask(b, "t3", "old-worker", "proxy-1", "artex-task-t3")
+	b, _ := newCaptureBackend(t, f, "panel:8788")
+	tc := seedTask(b, "t3", "old-worker", "proxy-1", "task-t3")
 	tc.scopeHash = scopeFingerprint(nil, nil, nil)
 	if _, err := b.ensureTaskCapture(context.Background(), "t3", nil, nil, nil, &captureRequest{on: true, token: "token-1"}); err != nil {
 		t.Fatal(err)
@@ -334,7 +334,7 @@ func TestValidateCaptureAcceptsOnlyCACertificates(t *testing.T) {
 
 func TestWriteCaptureCA(t *testing.T) {
 	f := &captureDocker{}
-	b, au := newCaptureBackend(t, f, "artex:8788")
+	b, au := newCaptureBackend(t, f, "panel:8788")
 	ca, _ := testCert(t, true)
 	if err := b.writeCaptureCA("t4", ca); err != nil {
 		t.Fatal(err)
@@ -360,7 +360,7 @@ func TestWriteCaptureCA(t *testing.T) {
 // holds the old one; the same token keeps it.
 func TestDockerCaptureTokenChangeRecreatesProxy(t *testing.T) {
 	f := &captureDocker{}
-	b, _ := newCaptureBackend(t, f, "artex:8788")
+	b, _ := newCaptureBackend(t, f, "panel:8788")
 	ctx := context.Background()
 	for i, token := range []string{"token-1", "token-1", "token-2"} {
 		if _, err := b.ensureTaskCapture(ctx, "t5", nil, nil, nil, &captureRequest{on: true, token: token}); err != nil {
@@ -385,7 +385,7 @@ func TestDockerCaptureRefusesOpenOrUnlistedCaptureNet(t *testing.T) {
 		"no subnet":    {noCaptureSubnet: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			b, _ := newCaptureBackend(t, f, "artex:8788")
+			b, _ := newCaptureBackend(t, f, "panel:8788")
 			_, err := b.ensureTaskCapture(context.Background(), "t6", nil, nil, nil, &captureRequest{on: true, token: "token-1"})
 			if err == nil || !strings.Contains(err.Error(), DefaultCaptureNet) {
 				t.Fatalf("err = %v, want a refusal naming %s", err, DefaultCaptureNet)

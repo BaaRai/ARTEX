@@ -1,4 +1,4 @@
-// Command artex-adb-relay is the worker-side TCP relay for Android Debug
+// Command adb-relay is the worker-side TCP relay for Android Debug
 // Bridge traffic. It listens on a loopback address inside the task worker and,
 // for every accepted connection, opens one SOCKS5 CONNECT through the task
 // egress proxy (ALL_PROXY) to a single configured ADB endpoint (ip:port). An
@@ -38,22 +38,22 @@ func main() {
 	flag.Parse()
 
 	if err := validateListen(*listen); err != nil {
-		fmt.Fprintln(os.Stderr, "artex-adb-relay:", err)
+		fmt.Fprintln(os.Stderr, "adb-relay:", err)
 		os.Exit(2)
 	}
 	endpoint, err := parseEndpoint(*endpointArg)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "artex-adb-relay:", err)
+		fmt.Fprintln(os.Stderr, "adb-relay:", err)
 		os.Exit(2)
 	}
 	proxyAddr, err := resolveProxy(*proxyArg, os.Getenv)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "artex-adb-relay:", err)
+		fmt.Fprintln(os.Stderr, "adb-relay:", err)
 		os.Exit(2)
 	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "artex-adb-relay: listen:", err)
+		fmt.Fprintln(os.Stderr, "adb-relay: listen:", err)
 		os.Exit(1)
 	}
 	defer ln.Close()
@@ -64,7 +64,7 @@ func main() {
 		<-ctx.Done()
 		_ = ln.Close()
 	}()
-	fmt.Fprintf(os.Stderr, "artex-adb-relay: listening on %s -> %s via %s\n", ln.Addr(), endpoint, proxyAddr)
+	fmt.Fprintf(os.Stderr, "adb-relay: listening on %s -> %s via %s\n", ln.Addr(), endpoint, proxyAddr)
 	acceptLoop(ln, endpoint, proxyAddr)
 }
 
@@ -139,7 +139,7 @@ func handleConn(client net.Conn, endpoint netip.AddrPort, proxyAddr string) {
 	defer client.Close()
 	up, err := sandbox.ADBDialSOCKS5(proxyAddr, endpoint, dialTimeout)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "artex-adb-relay: connect %s via %s: %v\n", endpoint, proxyAddr, err)
+		fmt.Fprintf(os.Stderr, "adb-relay: connect %s via %s: %v\n", endpoint, proxyAddr, err)
 		return
 	}
 	defer up.Close()

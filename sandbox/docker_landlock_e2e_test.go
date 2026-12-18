@@ -18,8 +18,8 @@ import (
 // worker filesystem policy. It covers the normal path, the three denial paths,
 // inheritance by a detached process, the "a retry changes nothing" property and
 // the per-backend opt-out. Enable it with ARTEX_SANDBOX_DOCKER_TEST=1 after
-// building artex-worker:local (and artex-egress-proxy:local) from this checkout:
-// an image with the old artex-exec-wrap fails the normal-path step with its
+// building worker:local (and egress-proxy:local) from this checkout:
+// an image with the old exec-wrap fails the normal-path step with its
 // usage message.
 func TestDockerSandboxLandlockPolicy(t *testing.T) {
 	if os.Getenv("ARTEX_SANDBOX_DOCKER_TEST") != "1" {
@@ -38,8 +38,8 @@ func TestDockerSandboxLandlockPolicy(t *testing.T) {
 		HostWorkspaceRoot: wsRoot,
 		AuditRoot:         auditRoot,
 		HostAuditRoot:     auditRoot,
-		TaskNetPrefix:     "artex-test-task-",
-		EgressNet:         "artex-test-egress-net",
+		TaskNetPrefix:     "test-task-",
+		EgressNet:         "test-egress-net",
 		Landlock:          LandlockEnforce,
 	}
 	backend := NewDockerBackend(cfg)
@@ -57,7 +57,7 @@ func TestDockerSandboxLandlockPolicy(t *testing.T) {
 	t.Cleanup(func() {
 		_ = backend.Delete(context.Background(), taskA)
 		_ = offBackend.Delete(context.Background(), taskOff)
-		backend.removeNetwork(context.Background(), "artex-test-egress-net")
+		backend.removeNetwork(context.Background(), "test-egress-net")
 	})
 	for _, id := range []string{taskA, taskOff} {
 		dir := filepath.Join(wsRoot, id)
@@ -76,8 +76,8 @@ func TestDockerSandboxLandlockPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("exec %q: %v", argv, err)
 		}
-		if res.ExitCode == 2 && strings.Contains(res.Stderr, "usage: artex-exec-wrap") {
-			t.Fatalf("the worker image has no Landlock-aware artex-exec-wrap; rebuild artex-worker:local from this checkout (stderr: %s)", res.Stderr)
+		if res.ExitCode == 2 && strings.Contains(res.Stderr, "usage: exec-wrap") {
+			t.Fatalf("the worker image has no Landlock-aware exec-wrap; rebuild worker:local from this checkout (stderr: %s)", res.Stderr)
 		}
 		return res
 	}
@@ -226,7 +226,7 @@ func TestDockerLandlockModesOnUnsupportedKernel(t *testing.T) {
 			"--tmpfs", "/home/exec:rw,nosuid,size=64m,uid=10001,gid=10001,mode=0700",
 			"-v", ws + ":/workspace:rw", "--user", "10001:10001", "-w", "/workspace",
 			DefaultWorkerImage,
-			"/usr/local/bin/artex-exec-wrap", "--landlock=" + mode, "5000", "--", "bash", "-c", probeScript,
+			"/usr/local/bin/exec-wrap", "--landlock=" + mode, "5000", "--", "bash", "-c", probeScript,
 		}
 		cmd := exec.Command("docker", args...)
 		var out, errBuf strings.Builder
@@ -252,7 +252,7 @@ func TestDockerLandlockModesOnUnsupportedKernel(t *testing.T) {
 	if !strings.Contains(errOut, landlock.DegradedNotice) || !strings.Contains(errOut, "WARNING") {
 		t.Fatalf("enforce must mark the degradation:\n%s", errOut)
 	}
-	if strings.Count(errOut, "artex-exec-wrap:") != 1 {
+	if strings.Count(errOut, "exec-wrap:") != 1 {
 		t.Fatalf("enforce must print exactly one wrapper line:\n%s", errOut)
 	}
 
@@ -267,7 +267,7 @@ func TestDockerLandlockModesOnUnsupportedKernel(t *testing.T) {
 
 	// off: no policy, no warning.
 	out, errOut, code = run(LandlockOff)
-	if code != 0 || !strings.Contains(out, "SHM_OK") || strings.Contains(errOut, "artex-exec-wrap") {
+	if code != 0 || !strings.Contains(out, "SHM_OK") || strings.Contains(errOut, "exec-wrap") {
 		t.Fatalf("off must be silent (exit %d)\nstdout: %s\nstderr: %s", code, out, errOut)
 	}
 }

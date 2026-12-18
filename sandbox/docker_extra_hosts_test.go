@@ -31,7 +31,7 @@ func TestApplyTaskExtraHostsEmpty(t *testing.T) {
 
 func TestEnsureTaskStateCaptureEmitsExtraHosts(t *testing.T) {
 	fake := &captureDocker{}
-	backend, _ := newCaptureBackend(t, fake, "artex:8788")
+	backend, _ := newCaptureBackend(t, fake, "panel:8788")
 	want := []string{"host.docker.internal:host-gateway", "db.test:192.0.2.10"}
 	backend.cfg.TaskExtraHosts = want
 	tc := &taskContainers{taskID: "extra-hosts"}

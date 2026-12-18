@@ -41,7 +41,7 @@ func TestKillAcceptsInFlightWorkerRemoval(t *testing.T) {
 		}
 	})
 	b := newFakeDockerBackend(t, h)
-	tc := seedTask(b, "t1", "dead-worker", "proxy-1", "artex-task-t1")
+	tc := seedTask(b, "t1", "dead-worker", "proxy-1", "task-t1")
 
 	if err := b.Kill(context.Background(), "t1"); err != nil {
 		t.Fatalf("Kill: %v (status in progress must wait, not fail)", err)

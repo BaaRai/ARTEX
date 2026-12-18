@@ -1,10 +1,10 @@
 //go:build unix
 
-// Command artex-exec-wrap serves four roles inside artex-worker containers:
+// Command exec-wrap serves four roles inside worker containers:
 //  1. `--init`: runs as PID 1 inside the worker container, reaping all orphaned
 //     children (including setsid/nohup/double-fork descendants) on SIGCHLD until
 //     SIGTERM/SIGINT.
-//  2. `--kill-uid <uid>`: executed as uid 10001 by artex-runner on Kill() (keeps --cap-drop ALL intact without CAP_KILL); scans /proc
+//  2. `--kill-uid <uid>`: executed as uid 10001 by runner on Kill() (keeps --cap-drop ALL intact without CAP_KILL); scans /proc
 //     directly (trusting zero agent-writable state), sends SIGTERM then SIGKILL to
 //     every process owned by <uid> other than PID 1 and the killer itself, and
 //     exits 0 only when verified zero matching processes remain.
@@ -43,7 +43,7 @@ import (
 const (
 	// landlockFlag lets the runner select the policy mode per exec. The flag is
 	// not a security boundary: it is only read by the supervising stage that
-	// artex-runner starts, and a policy can never be widened once applied, so a
+	// runner starts, and a policy can never be widened once applied, so a
 	// nested copy of this command cannot gain access by passing it.
 	landlockFlag = "--landlock="
 	// landlockEnforce confines the command with WorkerPolicy, and degrades to
@@ -83,7 +83,7 @@ func run() int {
 	if len(os.Args) == 3 && os.Args[1] == "--kill-uid" {
 		uid, err := strconv.Atoi(strings.TrimSpace(os.Args[2]))
 		if err != nil || uid <= 0 || uid != os.Geteuid() {
-			fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap --kill-uid <uid>")
+			fmt.Fprintln(os.Stderr, "usage: exec-wrap --kill-uid <uid>")
 			return 2
 		}
 		if err := killUID(uid); err != nil {
@@ -104,7 +104,7 @@ func run() int {
 	mode, grants, timeoutMS, argv, err := parseExecArgs(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
-		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap ["+landlockFlag+"enforce|required|off] [--allow-read=<dir>|--allow-write=<dir>]... <timeout_ms> -- <argv...>")
+		fmt.Fprintln(os.Stderr, "usage: exec-wrap ["+landlockFlag+"enforce|required|off] [--allow-read=<dir>|--allow-write=<dir>]... <timeout_ms> -- <argv...>")
 		return 2
 	}
 
@@ -115,7 +115,7 @@ func run() int {
 		// exec, keeping both the process-group leadership and the domain.
 		self, err := os.Executable()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "artex-exec-wrap: locate the wrapper: %v\n", err)
+			fmt.Fprintf(os.Stderr, "exec-wrap: locate the wrapper: %v\n", err)
 			return exitPolicyFailure
 		}
 		target = append([]string{self, "--lockdown=" + mode}, grantArgs(grants)...)
@@ -418,18 +418,18 @@ func parseLockdownArgs(args []string) (mode string, grants []landlock.Rule, argv
 // fail closed.
 func runLockdown(mode string, grants []landlock.Rule, argv []string) int {
 	if mode != landlockEnforce && mode != landlockRequired {
-		fmt.Fprintf(os.Stderr, "artex-exec-wrap: invalid --lockdown=%s (want %s or %s)\n", mode, landlockEnforce, landlockRequired)
+		fmt.Fprintf(os.Stderr, "exec-wrap: invalid --lockdown=%s (want %s or %s)\n", mode, landlockEnforce, landlockRequired)
 		return 2
 	}
 	if len(argv) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap --lockdown=<enforce|required> [--allow-read=<dir>|--allow-write=<dir>]... -- <argv...>")
+		fmt.Fprintln(os.Stderr, "usage: exec-wrap --lockdown=<enforce|required> [--allow-read=<dir>|--allow-write=<dir>]... -- <argv...>")
 		return 2
 	}
 	policy, err := landlock.WorkerPolicyWith(grants)
 	if err != nil {
 		// A grant the runner sent does not validate: refuse in every mode,
 		// because the alternative is enforcing a policy nobody approved.
-		fmt.Fprintf(os.Stderr, "artex-exec-wrap: %s: invalid filesystem grant: %v\n", landlock.RefusedNotice, err)
+		fmt.Fprintf(os.Stderr, "exec-wrap: %s: invalid filesystem grant: %v\n", landlock.RefusedNotice, err)
 		return exitPolicyFailure
 	}
 	// Resolve before restricting so "command not found" is reported as such
@@ -447,7 +447,7 @@ func runLockdown(mode string, grants []landlock.Rule, argv []string) int {
 		// A failed grant lookup (including a symlink) must never trigger
 		// the optional mode's fallback to an unrestricted command.
 		if len(grants) > 0 && !errors.Is(err, landlock.ErrUnsupported) {
-			fmt.Fprintf(os.Stderr, "artex-exec-wrap: %s: invalid filesystem grant or policy failure: %v\n", landlock.RefusedNotice, err)
+			fmt.Fprintf(os.Stderr, "exec-wrap: %s: invalid filesystem grant or policy failure: %v\n", landlock.RefusedNotice, err)
 			return exitPolicyFailure
 		}
 		// Restrict applies nothing when it returns an error, so the command
@@ -458,7 +458,7 @@ func runLockdown(mode string, grants []landlock.Rule, argv []string) int {
 		}
 	}
 	if err := syscall.Exec(path, argv, os.Environ()); err != nil {
-		fmt.Fprintf(os.Stderr, "artex-exec-wrap: exec %s: %v\n", path, err)
+		fmt.Fprintf(os.Stderr, "exec-wrap: exec %s: %v\n", path, err)
 		return exitPolicyFailure
 	}
 	return 0
@@ -469,9 +469,9 @@ func runLockdown(mode string, grants []landlock.Rule, argv []string) int {
 // or a runtime without Landlock must not break the task); required fails closed.
 func unenforceablePolicy(mode string, err error) string {
 	if mode == landlockRequired {
-		return fmt.Sprintf("artex-exec-wrap: %s: cannot enforce the filesystem policy (%v). Set ARTEX_LANDLOCK=enforce to run unconfined where the kernel cannot enforce it, or off to disable the policy.", landlock.RefusedNotice, err)
+		return fmt.Sprintf("exec-wrap: %s: cannot enforce the filesystem policy (%v). Set ARTEX_LANDLOCK=enforce to run unconfined where the kernel cannot enforce it, or off to disable the policy.", landlock.RefusedNotice, err)
 	}
-	return fmt.Sprintf("artex-exec-wrap: WARNING: %s (%v); the command runs without filesystem confinement. Set ARTEX_LANDLOCK=required to fail closed instead.", landlock.DegradedNotice, err)
+	return fmt.Sprintf("exec-wrap: WARNING: %s (%v); the command runs without filesystem confinement. Set ARTEX_LANDLOCK=required to fail closed instead.", landlock.DegradedNotice, err)
 }
 
 func exitCodeFrom(err error) int {

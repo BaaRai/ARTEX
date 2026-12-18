@@ -45,7 +45,7 @@ func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {
 }
 
 // WithSandbox configures the panel's sandbox execution mode ("required" or "off")
-// and its artex-runner client (CONTRACT.md §6).
+// and its runner client (CONTRACT.md §6).
 func WithSandbox(client SandboxClient, mode string) Option {
 	return func(s *Server) {
 		s.sandboxClient = client
@@ -64,7 +64,7 @@ func LogSandboxOffBanner() {
 	log.Print("[sandbox] " + bar)
 }
 
-// checkSandboxReady verifies artex-runner is reachable and connected to Docker
+// checkSandboxReady verifies runner is reachable and connected to Docker
 // before starting a task in ARTEX_SANDBOX=required mode.
 func (s *Server) checkSandboxReady(ctx context.Context) error {
 	if s.sandboxMode != sandbox.ModeRequired {

@@ -58,7 +58,7 @@ func newCaptureExecBackend(t *testing.T, f *captureExecDocker, upstream string) 
 // proxy) whenever deny rules change.
 func TestDockerCaptureExecPreservesDenyRules(t *testing.T) {
 	f := &captureExecDocker{}
-	b := newCaptureExecBackend(t, f, "artex:8788")
+	b := newCaptureExecBackend(t, f, "panel:8788")
 	ca, _ := testCert(t, true)
 	ctx := context.Background()
 
@@ -81,7 +81,7 @@ func TestDockerCaptureExecPreservesDenyRules(t *testing.T) {
 	if len(proxies) != 1 {
 		t.Fatalf("got %d proxy creates, want 1", len(proxies))
 	}
-	if !slices.Contains(proxies[0], EnvCaptureUpstream+"=artex:8788") ||
+	if !slices.Contains(proxies[0], EnvCaptureUpstream+"=panel:8788") ||
 		!slices.Contains(proxies[0], EnvCaptureToken+"=token-1") ||
 		!slices.Contains(proxies[0], "ARTEX_CAPTURE_DIRECT_PORT=3129") {
 		t.Fatalf("first proxy env = %v, want capture upstream, token, and direct port", proxies[0])
@@ -98,7 +98,7 @@ func TestDockerCaptureExecPreservesDenyRules(t *testing.T) {
 		t.Fatalf("first ARTEX_DENY_RULES = %+v, want %+v", gotFirst, firstRules)
 	}
 	firstHash := b.tasks["t-cap-deny"].scopeHash
-	wantFirstHash := scopeFingerprint([]string{"allowed.example"}, nil, firstRules) + "|capture=artex:8788|" + DefaultCaptureNet + "|token-1"
+	wantFirstHash := scopeFingerprint([]string{"allowed.example"}, nil, firstRules) + "|capture=panel:8788|" + DefaultCaptureNet + "|token-1"
 	if firstHash != wantFirstHash {
 		t.Fatalf("first scopeHash = %q, want %q", firstHash, wantFirstHash)
 	}
@@ -125,7 +125,7 @@ func TestDockerCaptureExecPreservesDenyRules(t *testing.T) {
 	if secondHash == firstHash {
 		t.Fatalf("scopeHash did not change after deny rule update: %q", secondHash)
 	}
-	wantSecondHash := scopeFingerprint([]string{"allowed.example"}, nil, secondRules) + "|capture=artex:8788|" + DefaultCaptureNet + "|token-1"
+	wantSecondHash := scopeFingerprint([]string{"allowed.example"}, nil, secondRules) + "|capture=panel:8788|" + DefaultCaptureNet + "|token-1"
 	if secondHash != wantSecondHash {
 		t.Fatalf("second scopeHash = %q, want %q", secondHash, wantSecondHash)
 	}
@@ -134,7 +134,7 @@ func TestDockerCaptureExecPreservesDenyRules(t *testing.T) {
 	if len(proxies) != 2 {
 		t.Fatalf("got %d proxy creates after deny rule update, want 2", len(proxies))
 	}
-	if !slices.Contains(proxies[1], EnvCaptureUpstream+"=artex:8788") ||
+	if !slices.Contains(proxies[1], EnvCaptureUpstream+"=panel:8788") ||
 		!slices.Contains(proxies[1], EnvCaptureToken+"=token-1") {
 		t.Fatalf("second proxy env = %v, lost capture chain settings", proxies[1])
 	}

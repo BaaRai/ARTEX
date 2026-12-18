@@ -1,4 +1,4 @@
-// Command artex-mcp-server exposes a running ARTEX instance over the Model
+// Command mcp-server exposes a running ARTEX instance over the Model
 // Context Protocol (MCP) JSON-RPC 2.0 stdio transport so external MCP clients
 // and IDEs can inspect tasks, coverage, findings, and reports or launch tasks
 // and finding retests through ARTEX's authenticated HTTP API.
@@ -24,7 +24,7 @@ import (
 
 const (
 	protocolVersion  = "2024-11-05"
-	serverName       = "artex-mcp-server"
+	serverName       = "mcp-server"
 	serverVersion    = "0.1.0"
 	maxRPCRequest    = 1 << 20 // 1 MiB
 	maxHTTPBodyBytes = 512 << 10

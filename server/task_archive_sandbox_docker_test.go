@@ -29,7 +29,7 @@ func TestTaskArchiveSandboxDocker(t *testing.T) {
 			// runner on this daemon. Refuse to reuse or clean up its containers.
 			assertNoContainers := func() {
 				t.Helper()
-				for _, name := range []string{"artex-worker-" + task.ID, "artex-egress-" + task.ID} {
+				for _, name := range []string{"worker-" + task.ID, "egress-" + task.ID} {
 					out, err := exec.Command("docker", "container", "ls", "-aq", "--filter", "name=^/"+name+"$").CombinedOutput()
 					if err != nil || len(out) != 0 {
 						t.Fatalf("sandbox container still present: %s: %s %v", name, out, err)

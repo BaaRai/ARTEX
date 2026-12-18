@@ -1,4 +1,4 @@
-// Command artex-android-surface extracts a deterministic static surface from an
+// Command android-surface extracts a deterministic static surface from an
 // Android application package for ARTEX workers. It reads only the APK file
 // given on the command line and writes a versioned JSON document to stdout or
 // the path given with -o. It never executes code from the package and makes no
@@ -29,7 +29,7 @@ func main() {
 	}
 	surface, err := android.ParseAPK(flag.Arg(0))
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "artex-android-surface:", err)
+		fmt.Fprintln(os.Stderr, "android-surface:", err)
 		os.Exit(1)
 	}
 	var raw []byte
@@ -39,19 +39,19 @@ func main() {
 		raw, err = json.Marshal(surface)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "artex-android-surface: encode:", err)
+		fmt.Fprintln(os.Stderr, "android-surface: encode:", err)
 		os.Exit(1)
 	}
 	raw = append(raw, '\n')
 	if *out != "" {
 		if err := os.WriteFile(*out, raw, 0o644); err != nil {
-			fmt.Fprintln(os.Stderr, "artex-android-surface: write:", err)
+			fmt.Fprintln(os.Stderr, "android-surface: write:", err)
 			os.Exit(1)
 		}
 		return
 	}
 	if _, err := os.Stdout.Write(raw); err != nil {
-		fmt.Fprintln(os.Stderr, "artex-android-surface: write:", err)
+		fmt.Fprintln(os.Stderr, "android-surface: write:", err)
 		os.Exit(1)
 	}
 }

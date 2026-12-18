@@ -254,7 +254,7 @@ func TestSandboxShellFullLifecycleUsesExactTargetsAndHexSend(t *testing.T) {
 			if taskID != "task-7" {
 				t.Errorf("unexpected taskID %q", taskID)
 			}
-			if len(req.Argv) < 4 || req.Argv[0] != "tmux" || req.Argv[1] != "-S" || req.Argv[2] != "/tmp/artex-shell-task-7.sock" {
+			if len(req.Argv) < 4 || req.Argv[0] != "tmux" || req.Argv[1] != "-S" || req.Argv[2] != "/tmp/shell-task-7.sock" {
 				t.Errorf("unexpected tmux prefix argv: %#v", req.Argv)
 			}
 			switch {
@@ -270,7 +270,7 @@ func TestSandboxShellFullLifecycleUsesExactTargetsAndHexSend(t *testing.T) {
 			case slices.Contains(req.Argv, "new-session"):
 				idx := slices.Index(req.Argv, "-s")
 				sessions[req.Argv[idx+1]] = true
-				return sandbox.ExecResponse{Stderr: "artex-exec-wrap: WARNING: landlock policy not applied (fixture detail)"}, nil
+				return sandbox.ExecResponse{Stderr: "exec-wrap: WARNING: landlock policy not applied (fixture detail)"}, nil
 			case req.Argv[3] == "has-session":
 				sid := strings.TrimPrefix(req.Argv[5], "=")
 				if !strings.HasPrefix(req.Argv[5], "=") {

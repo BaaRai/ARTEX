@@ -5,7 +5,7 @@
 # Usage:
 #   docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
 services:
-  artex:
+  panel:
     volumes: !override
       - ./data:/app/data:Z
       - ./keys:/app/keys:Z

@@ -63,10 +63,10 @@ func TestResolveHostKeysRootDerivesFromWorkspace(t *testing.T) {
 		AuditRoot:     "/app/data/egress-audit",
 		KeysRoot:      "/app/keys",
 	}, selfMountsHandlerFunc([]mountPair{
-		{Type: "bind", Source: "/opt/artex/data/tasks", Destination: "/app/data/tasks"},
+		{Type: "bind", Source: "/opt/app/data/tasks", Destination: "/app/data/tasks"},
 	}))
-	if got := b.resolveHostKeysRoot(context.Background()); got != "/opt/artex/keys" {
-		t.Fatalf("derived host keys root = %q, want /opt/artex/keys", got)
+	if got := b.resolveHostKeysRoot(context.Background()); got != "/opt/app/keys" {
+		t.Fatalf("derived host keys root = %q, want /opt/app/keys", got)
 	}
 }
 
@@ -119,7 +119,7 @@ func TestBuildExtraBindPolicyIdentityAndRefused(t *testing.T) {
 		AuditRoot:     "/app/data/egress-audit",
 		KeysRoot:      "/app/keys",
 	}, selfMountsHandlerFunc([]mountPair{
-		{Type: "bind", Source: "/opt/artex/data/tasks", Destination: "/app/data/tasks"},
+		{Type: "bind", Source: "/opt/app/data/tasks", Destination: "/app/data/tasks"},
 		{Type: "bind", Source: "/srv/kb", Destination: "/srv/kb"},                             // identity bind => allowed
 		{Type: "volume", Source: "/var/lib/docker/volumes/x/_data", Destination: "/data/vol"}, // not a bind => ignored
 		// /srv/notmounted has no mount at all => refused
@@ -137,11 +137,11 @@ func TestBuildExtraBindPolicyIdentityAndRefused(t *testing.T) {
 		t.Fatalf("an un-mounted allowlisted root must be refused, not in allowRootsInRunner")
 	}
 	// ARTEX's own dirs are refused, including the keys dir derived from the workspace.
-	if !pathInSlice(p.refusedHostRoots, "/opt/artex/data/tasks") {
+	if !pathInSlice(p.refusedHostRoots, "/opt/app/data/tasks") {
 		t.Fatalf("refusedHostRoots missing the host workspace root: %v", p.refusedHostRoots)
 	}
-	if !pathInSlice(p.refusedHostRoots, "/opt/artex/keys") {
-		t.Fatalf("refusedHostRoots missing the derived keys dir /opt/artex/keys: %v", p.refusedHostRoots)
+	if !pathInSlice(p.refusedHostRoots, "/opt/app/keys") {
+		t.Fatalf("refusedHostRoots missing the derived keys dir /opt/app/keys: %v", p.refusedHostRoots)
 	}
 }
 
@@ -276,7 +276,7 @@ func ensureTaskBindsHandler(mounts []mountPair, workerBinds *[]string) http.Hand
 			w.WriteHeader(http.StatusNotFound) // nothing to remove
 		case r.Method == http.MethodPost && r.URL.Path == "/containers/create":
 			name := r.URL.Query().Get("name")
-			if strings.HasPrefix(name, "artex-worker-") {
+			if strings.HasPrefix(name, "worker-") {
 				var spec struct {
 					HostConfig struct{ Binds []string }
 				}

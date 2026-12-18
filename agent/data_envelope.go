@@ -30,7 +30,7 @@ const (
 // character that is not in the stem and contains no uppercase 'A', so the
 // rewritten text cannot form a new stem with its neighbours: the data can
 // neither open nor close a frame, whatever nonce it guesses.
-var dataMarkerNeutraliser = strings.NewReplacer(dataMarkerStem, "artex-data-marker-removed")
+var dataMarkerNeutraliser = strings.NewReplacer(dataMarkerStem, "data-marker-removed")
 
 // dataEnvelope frames derived fields for one user message. Build one per
 // message with newDataEnvelope; every frame in that message shares its nonce.

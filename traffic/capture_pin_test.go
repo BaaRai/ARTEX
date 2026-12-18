@@ -666,7 +666,7 @@ func TestTaskProxyURLAttributesLocalRequestsAndRejectsForgery(t *testing.T) {
 	tr, _, proxyURL := startProxy(t)
 	ctx := context.Background()
 
-	// Paced local Bash URL (artex-pace) and unpaced local WebFetch URL (artex-task).
+	// Paced local Bash URL (pace) and unpaced local WebFetch URL (task).
 	for _, tc := range []struct {
 		name  string
 		paced bool
@@ -716,8 +716,8 @@ func TestTaskProxyURLAttributesLocalRequestsAndRejectsForgery(t *testing.T) {
 		path string
 	}{
 		{"forged_task_sig", TaskMarkerUser, "77.00000000000000000000000000000000", "/forged-task"},
-		{"forged_pace_sig", "artex-pace", "77.deadbeef", "/forged-pace"},
-		{"plain_pace_marker", "artex-pace", "artex-pace", "/plain-pace"},
+		{"forged_pace_sig", "pace", "77.deadbeef", "/forged-pace"},
+		{"plain_pace_marker", "pace", "pace", "/plain-pace"},
 	} {
 		fu := *u
 		fu.User = url.UserPassword(tc.user, tc.pass)

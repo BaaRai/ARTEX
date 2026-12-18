@@ -90,8 +90,8 @@ func helmTemplate(helm string, values []string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"template", "rel", "../deploy/helm/artex", "-n", "artex", "--kube-version", "1.31.0",
-		"--set", "images.tag=test", "--set", "existingSecret=artex-secrets"}
+	args := []string{"template", "rel", "../deploy/helm/artex", "-n", "app", "--kube-version", "1.31.0",
+		"--set", "images.tag=test", "--set", "existingSecret=app-secrets"}
 	for _, v := range values {
 		args = append(args, "--set-json", v)
 	}
@@ -138,7 +138,7 @@ func renderChartPolicy(t *testing.T, helm string, values []string) chartPolicy {
 			for _, v := range doc.Spec.Variables {
 				exprs[v.Name] = v.Expression
 			}
-		case doc.Kind == "Deployment" && doc.Metadata.Name == "rel-artex-runner":
+		case doc.Kind == "Deployment" && doc.Metadata.Name == "rel-console-runner":
 			for _, e := range doc.Spec.Template.Spec.Containers[0].Env {
 				p.runnerEnv[e.Name] = e.Value
 			}
@@ -193,11 +193,15 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 	pods := map[string]map[string]any{}
 	f.mu.Lock()
 	for name, o := range f.objs["pods"] {
-		pods[name[:len("artex-w")]] = o
+		if strings.HasPrefix(name, "worker-") {
+			pods["worker"] = o
+		} else if strings.HasPrefix(name, "egress-") {
+			pods["egress"] = o
+		}
 	}
 	execs, containers := f.execs, f.execContainers
 	f.mu.Unlock()
-	worker, proxy := pods["artex-w"], pods["artex-p"]
+	worker, proxy := pods["worker"], pods["egress"]
 	if worker == nil || proxy == nil {
 		t.Fatalf("pods created: %v", f.opsSnapshot())
 	}
@@ -347,7 +351,7 @@ func TestKubeChartRefuses(t *testing.T) {
 			}
 		}
 	}
-	raw, err := json.Marshal((&KubernetesBackend{}).workerPodObj("artex-w-x", &kubeTask{taskID: "t"}))
+	raw, err := json.Marshal((&KubernetesBackend{}).workerPodObj("worker-x", &kubeTask{taskID: "t"}))
 	if err == nil {
 		err = json.Unmarshal(raw, &pod)
 	}

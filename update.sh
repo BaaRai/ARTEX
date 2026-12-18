@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ARTEX update script: (1) Docker update (rebuild the image from this checkout)  (2) local build update (rebuild the binary)
+# Panel update script: (1) Docker update (rebuild the image from this checkout)  (2) local build update (rebuild the binary)
 # Counterpart of install.sh: install handles the first-time setup, update upgrades to a new version.
 # No manual DB migration needed — artex idempotently re-runs schema.sql on every start (with ADD COLUMN/CREATE
 # INDEX IF NOT EXISTS), so "restart equals migrate". Data (pgdata volume, ./data, ./skills) is not affected.
@@ -236,17 +236,17 @@ update_docker(){
   normalize_env
   ensure_runner_token
   persist_docker_sock
-  # Touch only artex and artex-runner: postgres is pinned to 16-alpine and does not
+  # Touch only panel and runner: postgres is pinned to 16-alpine and does not
   # need upgrading along (pulling it wastes bandwidth, and a major version bump
   # risks compatibility). The worker and proxy images are built locally because the
   # runner creates one container of each per task.
   info "Building the panel and the sandbox images from this checkout…"
-  "${COMPOSE_CMD[@]}" build artex artex-runner
-  "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
-  info "Recreating artex and artex-runner (schema migrates automatically on restart)…"
-  "${COMPOSE_CMD[@]}" up -d artex artex-runner
+  "${COMPOSE_CMD[@]}" build panel runner
+  "${COMPOSE_CMD[@]}" --profile build-only build worker egress-proxy
+  info "Recreating panel and runner (schema migrates automatically on restart)…"
+  "${COMPOSE_CMD[@]}" up -d panel runner
   ok "Update complete → http://localhost:8787"
-  info "View logs: ${COMPOSE_CMD[*]} logs -f artex"
+  info "View logs: ${COMPOSE_CMD[*]} logs -f panel"
   info "Clean up old images (optional): docker image prune -f"
 }
 
@@ -263,17 +263,17 @@ update_local(){
     ( cd web && npm ci --ignore-scripts && npm run build:static )
     rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
     info "Recompiling the embedded single binary (version ${BUILD_VERSION})…"
-    CGO_ENABLED=0 go build -tags embedui -trimpath -ldflags "${LDFLAGS}" -o artex ./cmd/artex
+    CGO_ENABLED=0 go build -tags embedui -trimpath -ldflags "${LDFLAGS}" -o panel ./cmd/artex
   else
     warn "npm not detected: building a backend **without the embedded frontend** (run the frontend separately with npm run dev)"
-    CGO_ENABLED=0 go build -ldflags "${LDFLAGS}" -o artex ./cmd/artex
+    CGO_ENABLED=0 go build -ldflags "${LDFLAGS}" -o panel ./cmd/artex
   fi
-  ok "Build complete → ./artex"
-  warn "Restart the running artex process to take effect (schema migrates automatically on restart)"
+  ok "Build complete → ./panel"
+  warn "Restart the running panel process to take effect (schema migrates automatically on restart)"
 }
 
 echo "=============================="
-echo "  ARTEX Update"
+echo "  Panel Update"
 echo "  1) Docker update (pull new image and rebuild)"
 echo "  2) Local update (rebuild with go)"
 echo "=============================="

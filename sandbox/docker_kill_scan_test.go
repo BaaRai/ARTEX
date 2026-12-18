@@ -38,7 +38,7 @@ func TestProcScanRequiresCompletedExec(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
 						t.Error(err)
 					}
-					if c.User != fmt.Sprintf("%d:%d", WorkerUID, WorkerGID) || c.Privileged || !slices.Equal(c.Cmd, []string{"/usr/local/bin/artex-exec-wrap", "--kill-uid", strconv.Itoa(WorkerUID)}) {
+					if c.User != fmt.Sprintf("%d:%d", WorkerUID, WorkerGID) || c.Privileged || !slices.Equal(c.Cmd, []string{"/usr/local/bin/exec-wrap", "--kill-uid", strconv.Itoa(WorkerUID)}) {
 						t.Errorf("unexpected scan identity or command: %+v", c)
 					}
 					fmt.Fprint(w, `{"Id":"scan"}`)

@@ -77,7 +77,7 @@ func restoreSealedEnv(raw string) error {
 	if err != nil || fd < 0 {
 		return fmt.Errorf("bad descriptor %q", raw)
 	}
-	f := os.NewFile(uintptr(fd), "artex-sealed-env")
+	f := os.NewFile(uintptr(fd), "sealed-env")
 	data, err := io.ReadAll(f)
 	f.Close()
 	if err != nil {

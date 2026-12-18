@@ -30,7 +30,7 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
-  artex:
+  panel:
     # Built from this checkout. The previous reference was a third-party
     # namespace whose repository is gone: whoever controls that name could
     # publish the tag this file would pull.
@@ -41,7 +41,7 @@ services:
         ARTEX_REVISION: ${ARTEX_REVISION:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    image: artex:local
+    image: panel:local
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
     # or file capability may raise them back to root.
     security_opt:
@@ -49,7 +49,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      artex-runner:
+      runner:
         condition: service_healthy
     networks:
       - default
@@ -120,7 +120,7 @@ services:
       # Note: container isolation, egress proxy, and target gate remain active, but Bash-only
       # argv rules and the built-in "Pipe into a shell" rule do not inspect shell_send input.
       ARTEX_SANDBOX_INTERACTIVE_SHELL: ${ARTEX_SANDBOX_INTERACTIVE_SHELL:-}
-      ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
+      ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
@@ -138,11 +138,11 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
-  artex-runner:
+  runner:
     build:
       context: .
       dockerfile: Dockerfile.runner
-    image: artex-runner:local
+    image: runner:local
     # The runner dials the engine socket (it is the one service that holds it)
     # and chowns each task's workspace and audit directories to the worker
     # (sandbox/docker.go), so it keeps CHOWN only, as the Helm runner does,
@@ -173,8 +173,8 @@ services:
     environment:
       DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
-      ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-artex-worker:local}
-      ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-artex-egress-proxy:local}
+      ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-worker:local}
+      ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-egress-proxy:local}
       # Extra operator bind mounts added to every worker (HOST:/mnt/extra/<subpath>[:ro], read-only, strictly under /mnt/extra outside /workspace); see .env.example.
       ARTEX_WORKER_EXTRA_BINDS: ${ARTEX_WORKER_EXTRA_BINDS:-}
       # Allowlist of host roots (comma-separated absolute paths) extra-bind sources
@@ -189,7 +189,7 @@ services:
       # resolve into it. Unset => derived from the host data dir (keys/ is a sibling
       # of data/). Set this only if your keys live outside the compose install dir.
       ARTEX_HOST_KEYS_ROOT: ${ARTEX_HOST_KEYS_ROOT:-}
-      ARTEX_TASK_NET_PREFIX: ${ARTEX_TASK_NET_PREFIX:-artex-task-}
+      ARTEX_TASK_NET_PREFIX: ${ARTEX_TASK_NET_PREFIX:-task-}
       # Worker filesystem policy (Linux Landlock): "enforce" (default) confines
       # every agent command and degrades with a stderr warning where the kernel
       # or runtime cannot enforce it; "required" fails such an exec closed;
@@ -208,7 +208,7 @@ services:
       # first, then sends it through here to be recorded. Set to an empty value
       # to keep worker traffic out of the recording (the proxy then dials
       # targets directly).
-      ARTEX_CAPTURE_UPSTREAM: ${ARTEX_CAPTURE_UPSTREAM-artex:8788}
+      ARTEX_CAPTURE_UPSTREAM: ${ARTEX_CAPTURE_UPSTREAM-panel:8788}
       ARTEX_CAPTURE_NET: ${ARTEX_CAPTURE_NET:-capture-net}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -H \"Authorization: Bearer $$ARTEX_RUNNER_TOKEN\" http://127.0.0.1:8789/v1/health"]
@@ -218,18 +218,18 @@ services:
     logging: *default-logging
     restart: unless-stopped
 
-  artex-worker:
+  worker:
     build:
       context: .
       dockerfile: Dockerfile.worker
-    image: artex-worker:local
+    image: worker:local
     profiles: ["build-only"]
 
-  artex-egress-proxy:
+  egress-proxy:
     build:
       context: .
       dockerfile: Dockerfile.egress-proxy
-    image: artex-egress-proxy:local
+    image: egress-proxy:local
     profiles: ["build-only"]
 
 networks:

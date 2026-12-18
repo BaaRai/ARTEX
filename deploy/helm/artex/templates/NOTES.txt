@@ -1,5 +1,5 @@
 {{- $full := include "artex.fullname" . -}}
-ARTEX is deployed in namespace {{ .Release.Namespace }}.
+Panel is deployed in namespace {{ .Release.Namespace }}.
 
 1. Open the console:
 
@@ -13,11 +13,11 @@ ARTEX is deployed in namespace {{ .Release.Namespace }}.
 
 3. Agent commands run in per-task pods the runner creates in this namespace:
 
-   kubectl -n {{ .Release.Namespace }} get pods -l artex.managed_by=artex-runner
+   kubectl -n {{ .Release.Namespace }} get pods -l managed_by=runner
 
    Helm does not track them. Before `helm uninstall`, delete them:
 
-   kubectl -n {{ .Release.Namespace }} delete pods,services,networkpolicies -l artex.managed_by=artex-runner
+   kubectl -n {{ .Release.Namespace }} delete pods,services,networkpolicies -l managed_by=runner
 
    The runner proves each task's NetworkPolicies in effect before the first
    command: without a CNI that enforces NetworkPolicy, tasks fail instead of

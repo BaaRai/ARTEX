@@ -66,7 +66,7 @@ func composeNetworkInternal(t *testing.T, file, name string) bool {
 // reaches the chained proxies on an internal capture network instead.
 func TestComposePanelIsOffTheEgressNetwork(t *testing.T) {
 	for _, file := range []string{"../docker-compose.yml", "../docker-compose.ghcr.yml", "../docker-compose.sandbox.yml"} {
-		nets := composeServiceNetworks(t, file, "artex")
+		nets := composeServiceNetworks(t, file, "panel")
 		if len(nets) == 0 {
 			t.Fatalf("%s: no networks read for the artex service", file)
 		}

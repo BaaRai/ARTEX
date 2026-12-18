@@ -25,9 +25,9 @@ func newTestKubeBackend(t *testing.T, f *fakeKubeAPI, srv *httptest.Server, mods
 		APIServer:       srv.URL,
 		TokenPath:       tok,
 		Namespace:       f.ns,
-		DataClaim:       "artex-data",
-		WorkerImage:     "artex-worker:test",
-		ProxyImage:      "artex-egress-proxy:test",
+		DataClaim:       "app-data",
+		WorkerImage:     "worker:test",
+		ProxyImage:      "egress-proxy:test",
 		WorkspaceRoot:   filepath.Join(dir, "tasks"),
 		AuditRoot:       filepath.Join(dir, "audit"),
 		PodReadyTimeout: 3 * time.Second,
@@ -79,7 +79,7 @@ func TestKubeDeleteRemovesPoliciesOnlyAfterPodsAreGone(t *testing.T) {
 			}
 		}
 	}
-	if firstPol < 0 || f.obj("networkpolicies", "artex-p-"+h) != nil || f.count("pods") != 2 {
+	if firstPol < 0 || f.obj("networkpolicies", "egress-"+h) != nil || f.count("pods") != 2 {
 		t.Fatalf("delete incomplete: %v", ops)
 	}
 
@@ -90,7 +90,7 @@ func TestKubeDeleteRemovesPoliciesOnlyAfterPodsAreGone(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "etcd") {
 		t.Fatalf("failed pod delete = %v (want error without the API body)", err)
 	}
-	if f.obj("networkpolicies", "artex-w-"+h2) == nil || f.obj("networkpolicies", "artex-p-"+h2) == nil || b.WorkerCount() != 1 {
+	if f.obj("networkpolicies", "worker-"+h2) == nil || f.obj("networkpolicies", "egress-"+h2) == nil || b.WorkerCount() != 1 {
 		t.Fatal("policies removed although the worker pod is still running")
 	}
 	f.failDelete = map[string]bool{}
@@ -120,15 +120,15 @@ func TestKubeApplyPolicyUpdatesWithResourceVersionOnlyOwnPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The fake enforces the API server rule: an update without resourceVersion is 422.
-	pol := b.workerPolicyObj("artex-w-"+h, &kubeTask{taskID: "t1", hash: h})
-	if err := b.do(ctx, http.MethodPut, b.nsPath("networkpolicies")+"/artex-w-"+h, pol, nil); !isKubeStatus(err, http.StatusUnprocessableEntity) {
+	pol := b.workerPolicyObj("worker-"+h, &kubeTask{taskID: "t1", hash: h})
+	if err := b.do(ctx, http.MethodPut, b.nsPath("networkpolicies")+"/worker-"+h, pol, nil); !isKubeStatus(err, http.StatusUnprocessableEntity) {
 		t.Fatalf("PUT without resourceVersion = %v", err)
 	}
-	rv := dig(f.obj("networkpolicies", "artex-w-"+h), "metadata", "resourceVersion")
+	rv := dig(f.obj("networkpolicies", "worker-"+h), "metadata", "resourceVersion")
 	if err := b.applyPolicy(ctx, pol); err != nil {
 		t.Fatalf("409 -> PUT: %v", err)
 	}
-	if got := dig(f.obj("networkpolicies", "artex-w-"+h), "metadata", "resourceVersion"); got == rv {
+	if got := dig(f.obj("networkpolicies", "worker-"+h), "metadata", "resourceVersion"); got == rv {
 		t.Fatal("policy not replaced")
 	}
 
@@ -136,15 +136,15 @@ func TestKubeApplyPolicyUpdatesWithResourceVersionOnlyOwnPolicy(t *testing.T) {
 	// failed setup leaves nothing of its own behind.
 	h2 := kubeTaskHash("t2")
 	f.mu.Lock()
-	f.objs["networkpolicies"]["artex-p-"+h2] = map[string]any{
-		"metadata": map[string]any{"name": "artex-p-" + h2, "labels": map[string]any{"app": "x"}, "resourceVersion": "1"},
+	f.objs["networkpolicies"]["egress-"+h2] = map[string]any{
+		"metadata": map[string]any{"name": "egress-" + h2, "labels": map[string]any{"app": "x"}, "resourceVersion": "1"},
 		"spec":     map[string]any{"podSelector": map[string]any{"foreign": true}}}
 	f.mu.Unlock()
 	_, err := b.Exec(ctx, "t2", execReq("true"))
 	if err == nil || !strings.Contains(err.Error(), "not managed by the runner") {
 		t.Fatalf("foreign policy = %v", err)
 	}
-	if dig(f.obj("networkpolicies", "artex-p-"+h2), "spec", "podSelector", "foreign") != true || f.obj("networkpolicies", "artex-w-"+h2) != nil {
+	if dig(f.obj("networkpolicies", "egress-"+h2), "spec", "podSelector", "foreign") != true || f.obj("networkpolicies", "worker-"+h2) != nil {
 		t.Fatal("foreign policy replaced or own policy left behind")
 	}
 }
@@ -195,7 +195,7 @@ func TestKubeIPv6ScopeHasNoMappedExcept(t *testing.T) {
 	b := newTestKubeBackend(t, f, srv)
 	kt := &kubeTask{taskID: "t1", hash: kubeTaskHash("t1")}
 	for _, scope := range []string{"::/0", "::/1", "::/8", "::/80"} {
-		eg := dig(b.proxyPolicyObj("artex-p-"+kt.hash, kt, []string{scope}), "spec", "egress").([]any)
+		eg := dig(b.proxyPolicyObj("egress-"+kt.hash, kt, []string{scope}), "spec", "egress").([]any)
 		blk := dig(eg[len(eg)-1], "to", 0, "ipBlock").(map[string]any)
 		if blk["cidr"] != scope {
 			t.Fatalf("scope %s: block %v", scope, blk)
@@ -288,7 +288,7 @@ func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
 		{"203.0.113.0/24", true, nil, []string{"203.0.113.10"}, []string{"64:ff9b::cb00:710a"}},
 		{"127.0.0.0/8", false, nil, nil, []string{"127.0.0.1"}},
 	} {
-		pol := b.proxyPolicyObj("artex-p-"+kt.hash, kt, []string{c.scope})
+		pol := b.proxyPolicyObj("egress-"+kt.hash, kt, []string{c.scope})
 		eg := dig(pol, "spec", "egress").([]any)
 		var blk map[string]any
 		if len(eg) == 3 {
@@ -339,7 +339,7 @@ func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
 	if got := d.scopeForCluster([]string{"64:ff9b::/96"}); len(got) != 1 {
 		t.Fatalf("scope without cluster CIDRs = %v", got)
 	}
-	pol := d.proxyPolicyObj("artex-p-"+kt.hash, kt, []string{"64:ff9b::/96"})
+	pol := d.proxyPolicyObj("egress-"+kt.hash, kt, []string{"64:ff9b::/96"})
 	if !policyAdmits(pol, netip.MustParseAddr(pub)) || policyAdmits(pol, netip.MustParseAddr("64:ff9b::a00:1")) ||
 		policyAdmits(pol, netip.MustParseAddr("64:ff9b::7f00:1")) {
 		t.Fatalf("64:ff9b::/96 without cluster CIDRs: %v", dig(pol, "spec", "egress", 2))
@@ -353,7 +353,7 @@ func TestKubeWorkerPythonBytecodeEnvAndPycacheMounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"PYTHONPYCACHEPREFIX":     "/usr/local/lib/artex-pycache",
+		"PYTHONPYCACHEPREFIX":     "/usr/local/lib/pycache",
 		"PYTHONDONTWRITEBYTECODE": "1",
 		"PYTHONNOUSERSITE":        "1",
 	}
@@ -381,7 +381,7 @@ func TestKubeWorkerPythonBytecodeEnvAndPycacheMounts(t *testing.T) {
 		mounts[m.(map[string]any)["mountPath"].(string)] = m.(map[string]any)["name"].(string)
 	}
 	for _, sub := range []string{"/workspace", "/tmp", "/home/exec"} {
-		name, ok := mounts["/usr/local/lib/artex-pycache"+sub]
+		name, ok := mounts["/usr/local/lib/pycache"+sub]
 		if !ok {
 			t.Errorf("no writable mount at the pycache %s subtree", sub)
 			continue
@@ -390,7 +390,7 @@ func TestKubeWorkerPythonBytecodeEnvAndPycacheMounts(t *testing.T) {
 			t.Errorf("pycache %s volume = %v", sub, vols[name])
 		}
 	}
-	if _, ok := mounts["/usr/local/lib/artex-pycache"]; ok {
+	if _, ok := mounts["/usr/local/lib/pycache"]; ok {
 		t.Error("the whole pycache prefix is writable")
 	}
 }

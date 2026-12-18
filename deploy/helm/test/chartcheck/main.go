@@ -526,7 +526,7 @@ func (c *checker) replay(reqs []recorded, svcOut bool) {
 			c.result(false, label, "operation the check does not know")
 			continue
 		}
-		if svcOut && rq.Op == "CREATE" && strings.HasPrefix(rq.Name, "artex-p-") && rq.Resource == "pods" {
+		if svcOut && rq.Op == "CREATE" && strings.HasPrefix(rq.Name, "egress-") && rq.Resource == "pods" {
 			why := strings.Join(c.admit(r), " | ")
 			c.result(strings.Contains(why, "ARTEX_NEVER_CIDRS"), "deny  "+label+" (Service IP outside the CIDRs)", why)
 			continue
@@ -545,7 +545,7 @@ func created(reqs []recorded, task, resource, component string) json.RawMessage 
 			}
 		}
 		if rq.Op == "CREATE" && rq.Resource == resource && json.Unmarshal(rq.Object, &m) == nil &&
-			m.Metadata.Annotations["artex.task"] == task && (component == "" || m.Metadata.Labels["artex.component"] == component) {
+			m.Metadata.Annotations["task"] == task && (component == "" || m.Metadata.Labels["component"] == component) {
 			return rq.Object
 		}
 	}
@@ -616,9 +616,9 @@ func (c *checker) variations(reqs []recorded) {
 	create("worker: LimitRanger annotation", true, podGVR, p)
 	w("name without generation", func(p *corev1.Pod) { p.Name = p.Name[:40] })
 	w("extra label", func(p *corev1.Pod) { p.Labels["app.kubernetes.io/component"] = "panel" })
-	w("proxy component label", func(p *corev1.Pod) { p.Labels["artex.component"] = "egress-proxy" })
+	w("proxy component label", func(p *corev1.Pod) { p.Labels["component"] = "egress-proxy" })
 	w("multus annotation", func(p *corev1.Pod) { p.Annotations["k8s.v1.cni.cncf.io/networks"] = "mgmt" })
-	w("scope_hash annotation", func(p *corev1.Pod) { p.Annotations["artex.scope_hash"] = "x" })
+	w("scope_hash annotation", func(p *corev1.Pod) { p.Annotations["scope_hash"] = "x" })
 	w("other service account", func(p *corev1.Pod) { p.Spec.ServiceAccountName = "default" })
 	w("token mounted", func(p *corev1.Pod) { p.Spec.AutomountServiceAccountToken = &tr })
 	w("service links", func(p *corev1.Pod) { p.Spec.EnableServiceLinks = &tr })
@@ -660,7 +660,7 @@ func (c *checker) variations(reqs []recorded) {
 	w("container SELinux options", func(p *corev1.Pod) { sc(p).SELinuxOptions = &corev1.SELinuxOptions{Type: "spc_t"} })
 	w("env from a Secret key", func(p *corev1.Pod) {
 		c0(p).Env = append(c0(p).Env, corev1.EnvVar{Name: "T", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: "artex-secrets"}, Key: "ARTEX_RUNNER_TOKEN"}}})
+			LocalObjectReference: corev1.LocalObjectReference{Name: "app-secrets"}, Key: "ARTEX_RUNNER_TOKEN"}}})
 	})
 	w("hostIP", func(p *corev1.Pod) { c0(p).Ports = []corev1.ContainerPort{{ContainerPort: 80, HostIP: "0.0.0.0"}} })
 	w("block device", func(p *corev1.Pod) { c0(p).VolumeDevices = []corev1.VolumeDevice{{Name: "data", DevicePath: "/dev/x"}} })
@@ -680,11 +680,11 @@ func (c *checker) variations(reqs []recorded) {
 	w("topology spread", func(p *corev1.Pod) {
 		p.Spec.TopologySpreadConstraints = []corev1.TopologySpreadConstraint{{MaxSkew: 1, TopologyKey: "x", WhenUnsatisfiable: "DoNotSchedule"}}
 	})
-	w("no task annotation", func(p *corev1.Pod) { delete(p.Annotations, "artex.task") })
-	w("missing label", func(p *corev1.Pod) { delete(p.Labels, "artex.component") })
-	w("without the artex.managed_by label", func(p *corev1.Pod) { delete(p.Labels, "artex.managed_by") })
+	w("no task annotation", func(p *corev1.Pod) { delete(p.Annotations, "task") })
+	w("missing label", func(p *corev1.Pod) { delete(p.Labels, "component") })
+	w("without the managed_by label", func(p *corev1.Pod) { delete(p.Labels, "managed_by") })
 	w("without labels", func(p *corev1.Pod) { p.Labels = nil })
-	px("without the artex.managed_by label", false, func(p *corev1.Pod) { delete(p.Labels, "artex.managed_by") })
+	px("without the managed_by label", false, func(p *corev1.Pod) { delete(p.Labels, "managed_by") })
 	px("without labels", false, func(p *corev1.Pod) { p.Labels = nil })
 	w("procMount unmasked", func(p *corev1.Pod) { u := corev1.UnmaskedProcMount; c0(p).SecurityContext.ProcMount = &u })
 	w("fsGroup 0", func(p *corev1.Pod) { p.Spec.SecurityContext.FSGroup = &zero })
@@ -692,7 +692,7 @@ func (c *checker) variations(reqs []recorded) {
 		p.Spec.SecurityContext.Sysctls = []corev1.Sysctl{{Name: "net.ipv4.ip_unprivileged_port_start", Value: "0"}}
 	})
 	w("env from a Secret", func(p *corev1.Pod) {
-		c0(p).EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "artex-secrets"}}}}
+		c0(p).EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "app-secrets"}}}}
 	})
 	w("hostPort", func(p *corev1.Pod) { c0(p).Ports = []corev1.ContainerPort{{ContainerPort: 80, HostPort: 80}} })
 	w("liveness probe to a host", func(p *corev1.Pod) {
@@ -710,9 +710,9 @@ func (c *checker) variations(reqs []recorded) {
 	w("hostAliases", func(p *corev1.Pod) {
 		p.Spec.HostAliases = []corev1.HostAlias{{IP: "10.0.0.1", Hostnames: []string{"example.com"}}}
 	})
-	w("pull secret", func(p *corev1.Pod) { p.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "artex-secrets"}} })
+	w("pull secret", func(p *corev1.Pod) { p.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "app-secrets"}} })
 	w("owner reference", func(p *corev1.Pod) {
-		p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Secret", Name: "artex-secrets", UID: "1"}}
+		p.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Secret", Name: "app-secrets", UID: "1"}}
 	})
 	w("nodeName", func(p *corev1.Pod) { p.Spec.NodeName = "control-plane" })
 	w("control plane toleration", func(p *corev1.Pod) {
@@ -733,9 +733,9 @@ func (c *checker) variations(reqs []recorded) {
 		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}})
 	})
 	w("Secret volume", func(p *corev1.Pod) {
-		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "tmp2", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "artex-secrets"}}})
+		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "tmp2", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "app-secrets"}}})
 	})
-	w("panel data claim", func(p *corev1.Pod) { p.Spec.Volumes[0].PersistentVolumeClaim.ClaimName = "rel-artex-data" })
+	w("panel data claim", func(p *corev1.Pod) { p.Spec.Volumes[0].PersistentVolumeClaim.ClaimName = "rel-console-data" })
 	w("tmp on disk", func(p *corev1.Pod) { p.Spec.Volumes[1].EmptyDir.Medium = "" })
 	w("tmp 4Gi", func(p *corev1.Pod) { s := q("4Gi"); p.Spec.Volumes[1].EmptyDir.SizeLimit = &s })
 	w("home 512Mi", func(p *corev1.Pod) { s := q("512Mi"); p.Spec.Volumes[2].EmptyDir.SizeLimit = &s })
@@ -765,7 +765,7 @@ func (c *checker) variations(reqs []recorded) {
 	w("pycache-tmp from the sandbox claim", func(p *corev1.Pod) {
 		p.Spec.Volumes[4].VolumeSource = p.Spec.Volumes[0].VolumeSource
 	})
-	w("pycache-tmp at the cache root", func(p *corev1.Pod) { c0(p).VolumeMounts[4].MountPath = "/usr/local/lib/artex-pycache" })
+	w("pycache-tmp at the cache root", func(p *corev1.Pod) { c0(p).VolumeMounts[4].MountPath = "/usr/local/lib/pycache" })
 	w("pycache-home over /usr/local/bin", func(p *corev1.Pod) { c0(p).VolumeMounts[5].MountPath = "/usr/local/bin" })
 	w("pycache-workspace with a sub path", func(p *corev1.Pod) { c0(p).VolumeMounts[3].SubPath = "x" })
 	w("pycache-home read-only", func(p *corev1.Pod) { c0(p).VolumeMounts[5].ReadOnly = true })
@@ -780,7 +780,7 @@ func (c *checker) variations(reqs []recorded) {
 	w("extra memory emptyDir", func(p *corev1.Pod) {
 		s := q("64Mi")
 		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: "pycache-extra", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: "Memory", SizeLimit: &s}}})
-		c0(p).VolumeMounts = append(c0(p).VolumeMounts, corev1.VolumeMount{Name: "pycache-extra", MountPath: "/usr/local/lib/artex-pycache/extra"})
+		c0(p).VolumeMounts = append(c0(p).VolumeMounts, corev1.VolumeMount{Name: "pycache-extra", MountPath: "/usr/local/lib/pycache/extra"})
 	})
 	// The kubelet bind-mounts a writable file at terminationMessagePath.
 	w("terminationMessagePath /etc/ld.so.preload", func(p *corev1.Pod) { c0(p).TerminationMessagePath = "/etc/ld.so.preload" })
@@ -800,7 +800,7 @@ func (c *checker) variations(reqs []recorded) {
 		c0(p).Env = append([]corev1.EnvVar{{Name: "LD_PRELOAD", Value: "/workspace/x.so"}}, c0(p).Env...)
 	})
 	w("PYTHONPYCACHEPREFIX in /workspace", func(p *corev1.Pod) { setEnv(p, "PYTHONPYCACHEPREFIX", "/workspace/.pyc") })
-	w("PYTHONPYCACHEPREFIX with a suffix", func(p *corev1.Pod) { setEnv(p, "PYTHONPYCACHEPREFIX", "/usr/local/lib/artex-pycache/x") })
+	w("PYTHONPYCACHEPREFIX with a suffix", func(p *corev1.Pod) { setEnv(p, "PYTHONPYCACHEPREFIX", "/usr/local/lib/pycache/x") })
 	w("without PYTHONNOUSERSITE", func(p *corev1.Pod) {
 		c0(p).Env = slices.DeleteFunc(c0(p).Env, func(e corev1.EnvVar) bool { return e.Name == "PYTHONNOUSERSITE" })
 	})
@@ -909,7 +909,7 @@ func (c *checker) variations(reqs []recorded) {
 	}
 	meta("finalizer", func(o metav1.Object) { o.SetFinalizers([]string{"x/y"}) })
 	meta("owner reference", func(o metav1.Object) {
-		o.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "Secret", Name: "artex-secrets", UID: "1"}})
+		o.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "Secret", Name: "app-secrets", UID: "1"}})
 	})
 	meta("extra label", func(o metav1.Object) { o.GetLabels()["app.kubernetes.io/component"] = "panel" })
 	meta("extra annotation", func(o metav1.Object) { o.GetAnnotations()["x"] = "y" })
@@ -1073,8 +1073,8 @@ func (c *checker) variations(reqs []recorded) {
 	exec("proxy, DNS probe with stdin", pp.Name, &corev1.PodExecOptions{Container: "egress-proxy", Command: []string{"getent", "hosts", "kubernetes.default.svc"}, Stdin: true})
 	exec("proxy pod, worker container", pp.Name, &corev1.PodExecOptions{Container: "worker", Command: []string{"getent", "hosts", "kubernetes.default.svc"}})
 	exec("proxy, no container named", pp.Name, &corev1.PodExecOptions{Command: []string{"getent", "hosts", "kubernetes.default.svc"}})
-	exec("panel pod", "rel-artex-panel-7d9f8c6b5-abcde", &corev1.PodExecOptions{Container: "panel", Command: []string{"true"}})
-	exec("the DNS probe in a pod that is not a task pod", "rel-artex-panel-7d9f8c6b5-abcde",
+	exec("panel pod", "rel-console-panel-7d9f8c6b5-abcde", &corev1.PodExecOptions{Container: "panel", Command: []string{"true"}})
+	exec("the DNS probe in a pod that is not a task pod", "rel-console-panel-7d9f8c6b5-abcde",
 		&corev1.PodExecOptions{Container: "egress-proxy", Command: []string{"getent", "hosts", "kubernetes.default.svc"}})
 	for _, x := range []struct{ name, pod string }{{"worker", wp.Name}, {"proxy", pp.Name}} {
 		for _, s := range []struct {
@@ -1094,12 +1094,12 @@ func (c *checker) variations(reqs []recorded) {
 	c.expect(false, "services/proxy: proxy service", req{gvr: svcGVR, gvk: gvk(svcGVR, "ServiceProxyOptions"), sub: "proxy", op: admission.Connect, obj: &corev1.ServiceProxyOptions{Path: "/"}, name: svc().Name})
 	// Labelled as the runner's, for the hash in its name, but not named as a task pod.
 	fo := pod("worker")
-	fo.Name = "xxxxxxxx" + fo.Labels["artex.task_hash"]
+	fo.Name = "xxxxxxxx" + fo.Labels["task_hash"]
 	c.expect(false, "delete: pod with the runner's labels and another name", req{gvr: podGVR, gvk: gvk(podGVR, "Pod"), op: admission.Delete, old: fo, name: fo.Name})
 	fw := pod("worker")
 	fw.Labels = map[string]string{"app": "other"}
 	c.expect(false, "delete: pod with a task name, not the runner's labels", req{gvr: podGVR, gvk: gvk(podGVR, "Pod"), op: admission.Delete, old: fw, name: fw.Name})
-	for _, x := range []struct{ name, resource string }{{"rel-artex-panel", "services"}, {"rel-artex-runner", "networkpolicies"}, {"rel-artex-postgres-0", "pods"}} {
+	for _, x := range []struct{ name, resource string }{{"rel-console-panel", "services"}, {"rel-console-runner", "networkpolicies"}, {"rel-console-postgres-0", "pods"}} {
 		old := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: x.name, Namespace: c.ns}}
 		c.expect(false, "delete: "+x.resource+"/"+x.name, req{gvr: gvrs[x.resource], gvk: gvk(gvrs[x.resource], kinds[x.resource]), op: admission.Delete, old: old, name: x.name})
 	}
@@ -1254,7 +1254,7 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 	c.result(slices.Equal(gotNP, wantNP), "rendered: exactly the release's NetworkPolicies", strings.Join(gotNP, " "))
 
 	dd := find[netv1.NetworkPolicy](docs, "NetworkPolicy", "-tasks-default-deny")
-	c.result(both(dd) && len(dd.Spec.PodSelector.MatchLabels) == 1 && dd.Spec.PodSelector.MatchLabels["artex.managed_by"] == "artex-runner" &&
+	c.result(both(dd) && len(dd.Spec.PodSelector.MatchLabels) == 1 && dd.Spec.PodSelector.MatchLabels["managed_by"] == "runner" &&
 		len(dd.Spec.PodSelector.MatchExpressions) == 0 && dd.Spec.Ingress == nil && dd.Spec.Egress == nil,
 		"rendered: task pods default-deny", "")
 

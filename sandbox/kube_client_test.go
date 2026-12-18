@@ -37,7 +37,7 @@ func TestKubeClientRefusesRedirects(t *testing.T) {
 	var hits atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	defer target.Close()
-	redir := httptest.NewServer(http.RedirectHandler(target.URL+"/api/v1/namespaces/artex/pods", http.StatusFound))
+	redir := httptest.NewServer(http.RedirectHandler(target.URL+"/api/v1/namespaces/app/pods", http.StatusFound))
 	defer redir.Close()
 	f, _ := newFakeKubeAPI(t)
 	c := newTestKubeClient(t, f, redir)

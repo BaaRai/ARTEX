@@ -28,11 +28,11 @@
 # Named volumes persist across rebuilds. /app/skills is seeded from the image's
 # baked skills the first time the volume is created; later image skill updates do
 # not overwrite it. Inspect or refresh the volumes from the host with, e.g.:
-#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp artex:/app/data ./data
-#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. artex:/app/skills
+#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp panel:/app/data ./data
+#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml cp ./skills/. panel:/app/skills
 services:
-  artex:
-    # Overrides the base artex bind mounts by container path: these three named
+  panel:
+    # Overrides the base panel bind mounts by container path: these three named
     # volumes replace ./data, ./keys and ./skills. pgdata and everything else are
     # inherited from the base file unchanged.
     volumes:

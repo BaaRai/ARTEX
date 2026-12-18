@@ -30,7 +30,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	limits := exportverify.DefaultLimits()
-	fs := flag.NewFlagSet("artex-evidence-verify", flag.ContinueOnError)
+	fs := flag.NewFlagSet("evidence-verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	expected := fs.String("sha256", "", clihelp.T("SHA-256 of the ZIP the sender gave you through a channel you trust", "SHA-256 dari ZIP yang diberikan pengirim melalui kanal yang Anda percayai"))
 	asJSON := fs.Bool("json", false, clihelp.T("print the result as JSON", "cetak hasil sebagai JSON"))
@@ -40,7 +40,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Int64Var(&limits.MaxManifestBytes, "max-manifest-bytes", limits.MaxManifestBytes, clihelp.T("fail a binding whose manifest.json is larger than this", "gagalkan binding dengan manifest.json lebih besar dari nilai ini"))
 	fs.Int64Var(&limits.MaxExpandedBytes, "max-expanded-bytes", limits.MaxExpandedBytes, clihelp.T("refuse a ZIP whose entries expand past this in total", "tolak ZIP yang total ukuran entri setelah ekspansi melebihi nilai ini"))
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, clihelp.T("usage: artex-evidence-verify [flags] findings.zip", "penggunaan: artex-evidence-verify [flags] findings.zip"))
+		fmt.Fprintln(stderr, clihelp.T("usage: evidence-verify [flags] findings.zip", "penggunaan: evidence-verify [flags] findings.zip"))
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -51,7 +51,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if _, err := exportverify.ParsePin(*expected); err != nil {
-		fmt.Fprintln(stderr, "artex-evidence-verify: -sha256:", err)
+		fmt.Fprintln(stderr, "evidence-verify: -sha256:", err)
 		return 2
 	}
 

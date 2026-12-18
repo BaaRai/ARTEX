@@ -91,7 +91,7 @@ func (t *affinityTransport) rotate(key, previous string) string {
 		}
 		delete(t.routes, oldest)
 	}
-	id := "artex-" + uuid.NewString()
+	id := "sess-" + uuid.NewString()
 	t.routes[key] = routeBinding{id, time.Now().Add(affinityIdleTTL)}
 	return id
 }
