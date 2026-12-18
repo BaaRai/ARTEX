@@ -233,6 +233,52 @@ func TestDreamerBackgroundPublishesOnlyCurrentResults(t *testing.T) {
 	}
 }
 
+func TestDreamerCompletedTaskPass(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	id := mustTaskID(t, task.ID)
+	if err := s.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if !s.dreamerTaskEligible(task) {
+		t.Fatal("completed task was not Dreamer-eligible")
+	}
+	ctx := context.Background()
+	profile, _, err := s.m.pg.DreamerModel(ctx, id)
+	if err != nil || profile == nil {
+		t.Fatal("completed task model", profile, err)
+	}
+	record, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Summary: "completed task record"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.m.pg.ClaimDreamerPass(ctx, id)
+	if err != nil || claim == nil {
+		t.Fatal("completed task claim", claim, err)
+	}
+	body := fmt.Sprintf(`{"proposals":[{"kind":"candidate_fact","text":"Recovered completed task record.","evidence":[{"kind":"activity","id":%d,"quote":"completed task record"}]}]}`, record)
+	provider := dreamerFixtureProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(body)}}, "end_turn", llm.Usage{InputTokens: 7, OutputTokens: 5}, nil
+	}}
+	s.runDreamerPass(s.dreamerPassContext(ctx, task), task, *claim, provider)
+	batches, _, err := s.m.pg.DreamerBatches(ctx, id, 0, 10)
+	if err != nil || len(batches) != 1 {
+		t.Fatal("completed task candidate batch", batches, err)
+	}
+	state, err := s.m.pg.DreamerSettings(ctx, id)
+	if err != nil || state.Cursor != record || state.InputTokens != 7 || state.OutputTokens != 5 {
+		t.Fatal("completed task cursor or usage", state, err)
+	}
+	if err := s.m.SetTaskStatus(task.ID, "failed"); err != nil {
+		t.Fatal(err)
+	}
+	if s.dreamerTaskEligible(task) {
+		t.Fatal("failed task was Dreamer-eligible")
+	}
+}
+
 func TestDreamerSourceProjection(t *testing.T) {
 	s, task, _ := dreamerFixture(t)
 	id := mustTaskID(t, task.ID)

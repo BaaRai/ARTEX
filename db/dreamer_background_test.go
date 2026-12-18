@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -186,14 +187,14 @@ func TestDreamerLeaseBudgetAndPublication(t *testing.T) {
 	if err := d.SetStatus(task.ID, "running"); err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"paused", "queued", "terminal"} {
+	for _, kind := range []string{"paused", "queued", "failed", "timeout"} {
 		switch kind {
 		case "paused":
 			d.SetPaused(task.ID, true)
 		case "queued":
 			d.SetQueued(task.ID, true)
-		case "terminal":
-			d.SetStatus(task.ID, "done")
+		default:
+			d.SetStatus(task.ID, kind)
 		}
 		if c, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || c != nil {
 			t.Fatalf("%s task claimed: %+v %v", kind, c, err)
@@ -291,6 +292,62 @@ func TestDreamerLeaseBudgetAndPublication(t *testing.T) {
 	state, err = d.DreamerSettings(ctx, task.ID)
 	if err != nil || state.InputTokens != 11 || state.OutputTokens != 13 || state.PassesToday != 1 {
 		t.Fatal("wrong separate usage ledger", state, err)
+	}
+}
+
+func TestDreamerCompletedTaskPass(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	ctx := context.Background()
+	if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	due, err := d.DreamerDueTaskIDs(ctx)
+	if err != nil || slices.Contains(due, task.ID) {
+		t.Fatal("completed task without activity was due", due, err)
+	}
+	record, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Summary: "completed task record"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetStatus(task.ID, "failed"); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || slices.Contains(due, task.ID) {
+		t.Fatal("failed task was due", due, err)
+	}
+	if err := d.SetStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	due, err = d.DreamerDueTaskIDs(ctx)
+	if err != nil || !slices.Contains(due, task.ID) {
+		t.Fatal("completed task with activity was not due", due, err)
+	}
+	claim, err := d.ClaimDreamerPass(ctx, task.ID)
+	if err != nil || claim == nil {
+		t.Fatal("completed task was not claimed", claim, err)
+	}
+	claim.ActivityIDs = []int64{record}
+	claim.InputTokens, claim.OutputTokens = 5, 6
+	payload := json.RawMessage(fmt.Sprintf(`{"task_id":%d,"origin":"dreamer","status":"candidate","proposals":[]}`, task.ID))
+	if ok, err := d.PublishDreamerPass(ctx, *claim, record, strings.Repeat("c", 64), payload, nil); err != nil || !ok {
+		t.Fatal("completed task publication", ok, err)
+	}
+	state, err := d.DreamerSettings(ctx, task.ID)
+	if err != nil || state.Cursor != record || state.InputTokens != 5 || state.OutputTokens != 6 {
+		t.Fatal("completed task cursor or usage not committed", state, err)
+	}
+	rows, _, err := d.DreamerBatches(ctx, task.ID, 0, 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatal("completed task batch", rows, err)
+	}
+	if _, err := d.Exec(`UPDATE task_dreamer_state SET next_at=now()-interval '1 minute' WHERE task_id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || slices.Contains(due, task.ID) {
+		t.Fatal("consumed activity left completed task due", due, err)
 	}
 }
 
