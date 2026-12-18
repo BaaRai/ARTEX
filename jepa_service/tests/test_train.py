@@ -348,6 +348,14 @@ def test_gated_residual_flag_round_trip(tmp_path, make_transitions, capsys, serv
     status, body = call("POST", "/v1/observe", wire("observe_request.json"))
     assert status == 200 and body["trained"] is True and len(body["results"]) == 1
 
+    resumed = tmp_path / "gated-resumed.safetensors"
+    assert train.main(["--data", str(data), "--resume", str(out), "--out", str(resumed),
+                       "--epochs", "1", "--batch-size", "64", "--seed", "3"]) == 0
+    capsys.readouterr()
+    with safe_open(str(resumed), framework="pt") as f:
+        rc = json.loads(f.metadata()[CHECKPOINT_META])
+    assert rc["v"] == 3 and rc["gated_residual"] is True
+
 
 def test_eval_all_uses_every_record_and_probe_data(tmp_path, make_transitions, capsys):
     pytest.importorskip("torch")
@@ -362,6 +370,10 @@ def test_eval_all_uses_every_record_and_probe_data(tmp_path, make_transitions, c
     measured = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert measured["validation"] == len(records)
     assert measured["val_latent_loss"] is not None
+    assert measured["baseline_in_sample"] is False
+    assert train.main(args + ["--eval-only", str(out), "--eval-all"]) == 0
+    measured = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert measured["baseline_in_sample"] is True
     with pytest.raises(SystemExit) as stop:
         train.main(args + ["--eval-all", "--out", str(out)])
     assert stop.value.code == 2

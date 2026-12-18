@@ -13,7 +13,8 @@ from .features import ACT_DIM, OBS_DIM, parse_json
 LATENT_DIM = 256
 ACT_EMB_DIM = 64
 HEADS = 4
-CHECKPOINT_VERSION = 2
+CHECKPOINT_VERSION = 3
+CHECKPOINT_LEGACY_VERSION = 2
 CALIB_KEYS = ("shift_p50", "uncertainty_p50", "surprise_p95")
 # A checkpoint is a safetensors file: the weights as raw tensors, and one
 # metadata entry holding the JSON description of the model. Nothing in it is
@@ -171,10 +172,12 @@ def _describe(meta):
         info = parse_json(meta[CHECKPOINT_META])
         if type(info) is not dict:
             raise ValueError
+        version = info["v"]
         gated_residual = info.get("gated_residual", False)
         if (
-            type(info["v"]) is not int or info["v"] != CHECKPOINT_VERSION
+            type(version) is not int or version not in (CHECKPOINT_LEGACY_VERSION, CHECKPOINT_VERSION)
             or type(gated_residual) is not bool
+            or (version == CHECKPOINT_LEGACY_VERSION and gated_residual)
             or type(info["obs_dim"]) is not int or info["obs_dim"] != OBS_DIM
             or type(info["act_dim"]) is not int or info["act_dim"] != ACT_DIM
             or type(info["model_id"]) is not str or not MODEL_ID.fullmatch(info["model_id"])

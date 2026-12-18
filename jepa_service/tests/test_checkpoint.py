@@ -57,10 +57,22 @@ def test_legacy_metadata_defaults_gated_residual(tmp_path):
     net = model.WorldModel()
     out = tmp_path / "legacy.safetensors"
     payload = train.checkpoint_of(net, dict(CALIB, min_dim_std=0.3, val_latent_loss=1.0))
+    payload["v"] = model.CHECKPOINT_LEGACY_VERSION
     payload.pop("gated_residual")
     train.write_checkpoint(str(out), payload)
     loaded, _, _ = model.load_checkpoint(str(out))
     assert loaded.gated_residual is False and loaded.predictor.gated_residual is False
+
+
+def test_legacy_version_rejects_gated_flag(tmp_path):
+    torch.manual_seed(0)
+    net = model.WorldModel(gated_residual=True)
+    out = tmp_path / "badlegacy.safetensors"
+    payload = train.checkpoint_of(net, dict(CALIB, min_dim_std=0.3, val_latent_loss=1.0))
+    payload["v"] = model.CHECKPOINT_LEGACY_VERSION
+    train.write_checkpoint(str(out), payload)
+    with pytest.raises(ValueError, match="does not match"):
+        model.load_checkpoint(str(out))
 
 
 def test_round_trip(tmp_path, net):
@@ -114,6 +126,7 @@ def test_pickle_is_refused_and_never_run(tmp_path, net, serve_on):
     json.dumps(info_of(v=2.0)),
     json.dumps(info_of(v=True)),
     json.dumps(info_of(obs_dim=OBS_DIM + 1)),
+    json.dumps(info_of(v=model.CHECKPOINT_LEGACY_VERSION, gated_residual=True)),
     json.dumps(info_of(gated_residual="yes")),
     json.dumps(info_of(act_dim=str(ACT_DIM))),
     json.dumps(info_of(model_id="two words")),

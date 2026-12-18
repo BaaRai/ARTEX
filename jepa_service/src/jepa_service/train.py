@@ -549,6 +549,7 @@ def main(argv=None):
         payload = checkpoint_of(net, metrics)
         model_id = payload["model_id"]
     report = dict(metrics, **diagnostics(net, train_data, val_data, args.seed, device))
+    report["baseline_in_sample"] = bool(args.eval_all and not args.probe_data)
     line = {
         k: (None if isinstance(v, float) and not math.isfinite(v) else v)
         for k, v in dict(report, model_id=model_id, device=device).items()
