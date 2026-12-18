@@ -58,6 +58,18 @@ docker compose up -d
 docker compose logs artex | grep "Setup token"
 ```
 
+`ARTEX_RUNNER_TOKEN` is empty in `.env.example` on purpose: it is a secret shared by the panel and
+the runner, so each installation needs its own value. Paste what `openssl rand -hex 32` prints after
+`ARTEX_RUNNER_TOKEN=` before the first `docker compose` command. In PowerShell, where `cp` and
+`openssl` may be missing, the same two steps are:
+
+```powershell
+Copy-Item .env.example .env
+$b = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+-join ($b | ForEach-Object { $_.ToString('x2') })   # paste the output after ARTEX_RUNNER_TOKEN=
+```
+
 The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
 services the runner instantiates per task, and a plain `docker compose up -d --build` skips them
 (the first task then fails with `No such image: artex-egress-proxy:local`, #900).
@@ -124,6 +136,15 @@ not the console afterwards.
   [Compose stack from the prebuilt image](README.md#compose-stack-from-the-prebuilt-image).
 
 ## Troubleshooting
+
+### `required variable ARTEX_RUNNER_TOKEN is missing a value`
+
+Compose stops before it builds or starts anything because `.env` is missing or its
+`ARTEX_RUNNER_TOKEN=` line is empty. `.env.example` ships no token, and only `install.sh` and
+`update.sh` generate one. Run Compose from the checkout, create `.env` if it does not exist, and set
+the token as shown in [Option 2](#option-2-docker-compose-manual), which has the PowerShell commands
+for Windows. Paste the printed value itself: Compose runs no command it finds in `.env`, so a line
+such as `ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32)` is refused at start.
 
 ### `http://localhost:8787` does not answer
 
