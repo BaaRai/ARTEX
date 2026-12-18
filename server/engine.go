@@ -116,6 +116,7 @@ type Engine struct {
 	// completed planning round, per task. Edge-triggered rounds are skipped
 	// while it is unchanged and work is still in flight.
 	goalFP       sync.Map // taskID -> string (sorted open-goal ids joined)
+	attention    sync.Map // taskID -> string, last announced needs_attention fingerprint
 	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
 	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
 	killDataDir  string
@@ -1198,6 +1199,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			return
 		}
 		if !allowed {
+			e.notePlanningHeld(ctx, t)
 			return
 		}
 		// quiet-mode (#79): an edge round is redundant while work is in flight
