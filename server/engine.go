@@ -2011,6 +2011,14 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	if token == "" {
 		return fmt.Errorf("%w: intent is no longer in the paused state", db.ErrIntentStateConflict)
 	}
+	// Deliver every operator message queued for this intent (this request and
+	// anything a restart left behind). Taking after the claim means one run
+	// delivers them, at most once; a run that cannot start leaves them queued.
+	if pending, perr := t.Store.TakeIntentMessages(intentID); perr != nil {
+		log.Printf("[messages] task %s intent #%d: could not take queued operator messages: %v", t.ID, intentID, perr)
+	} else if len(pending) > 0 {
+		message, agentMessage, requestID = mergeQueuedIntentMessages(pending, requestID, message, agentMessage)
+	}
 	node.State, node.Owner = "running", "chat"
 	// Record the human turn as a visible activity BEFORE the run starts, so it is
 	// ordered ahead of any worker step and never appears without the run happening.

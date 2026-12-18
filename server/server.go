@@ -442,6 +442,16 @@ func (s *Server) restoreTaskRuntimes() {
 			}
 		}
 	}
+	// Operator messages accepted before the restart are replayed once their
+	// task is admitted again; paused/queued tasks keep them until the operator
+	// acts (see replayQueuedIntentMessages).
+	for _, t := range m.List() {
+		lifecycle := t.lifecycleSnapshot()
+		if lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) || s.engine.IsPaused(t.ID) {
+			continue
+		}
+		s.replayQueuedIntentMessages(t)
+	}
 }
 
 // Wait blocks until task and conversation runs (including sandbox cleanup),

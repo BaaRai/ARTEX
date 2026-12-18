@@ -1460,6 +1460,78 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='running' AND uncl
 	return s.settleIntentClaimResult(id, token, res, err)
 }
 
+// IntentMessage is one operator message queued for an intent. It is stored in
+// the intent's payload so a process restart does not lose it.
+type IntentMessage struct {
+	RequestID    string `json:"request_id"`
+	Message      string `json:"message"`
+	AgentMessage string `json:"agent_message,omitempty"`
+	QueuedAt     string `json:"queued_at,omitempty"`
+}
+
+// QueueIntentMessage appends an operator message to the intent's pending queue
+// (payload.pending_operator_messages). A message with the same request_id is
+// queued once: the request id is the client's idempotency token.
+func (s *ExplorationStore) QueueIntentMessage(id int64, msg IntentMessage) error {
+	raw, err := json.Marshal([]IntentMessage{msg})
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE exploration_nodes
+SET payload = jsonb_set(payload, '{pending_operator_messages}',
+  COALESCE(payload->'pending_operator_messages','[]'::jsonb) || $3::jsonb)
+WHERE id=$1 AND exploration_id=$2 AND kind='intent'
+  AND NOT EXISTS (
+    SELECT 1 FROM jsonb_array_elements(COALESCE(payload->'pending_operator_messages','[]'::jsonb)) m
+    WHERE m->>'request_id' = $4)`, id, s.expID, string(raw), msg.RequestID)
+	return err
+}
+
+// PendingIntentMessages lists the intent's queued operator messages without
+// consuming them.
+func (s *ExplorationStore) PendingIntentMessages(id int64) ([]IntentMessage, error) {
+	var raw []byte
+	err := s.db.QueryRow(`SELECT COALESCE(payload->'pending_operator_messages','[]'::jsonb)
+FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, id, s.expID).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []IntentMessage
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// TakeIntentMessages atomically removes and returns the intent's queued
+// operator messages, so a message is delivered at most once.
+func (s *ExplorationStore) TakeIntentMessages(id int64) ([]IntentMessage, error) {
+	var raw []byte
+	err := s.db.QueryRow(`WITH old AS (
+  SELECT payload->'pending_operator_messages' AS msgs
+  FROM exploration_nodes
+  WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND payload ? 'pending_operator_messages'
+), upd AS (
+  UPDATE exploration_nodes SET payload = payload - 'pending_operator_messages'
+  WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND payload ? 'pending_operator_messages'
+)
+SELECT msgs FROM old`, id, s.expID).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []IntentMessage
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // MergeIntentPayload merges fields into an intent's payload in one statement.
 // The engine uses it to persist per-run metadata (write counts) after the
 // claim has settled, without rewriting the payload the worker built.

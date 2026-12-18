@@ -3,9 +3,11 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -32,9 +34,10 @@ func validWorkerMessageRequestID(id string) bool {
 // so this reuses the existing pause/resume machinery rather than a bespoke protocol.
 // The run happens in a dedicated goroutine outside the worker pool (runDetachedIntent),
 // so the message is picked up immediately even when every pool slot is busy — the same
-// way the main-agent chat handler starts its run directly. In-memory only: a process
-// restart re-runs the intent from its transcript without the message, which is
-// acceptable for this rare interrupt-then-continue action.
+// way the main-agent chat handler starts its run directly. The message is
+// persisted on the intent before the run starts (payload
+// pending_operator_messages) and taken once the run has claimed the intent, so a
+// process restart replays it instead of losing it (at-most-once delivery).
 func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
@@ -127,6 +130,15 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 	// runDetachedIntent transitions paused->running, emits the user turn and starts a
 	// dedicated run. Root the run at s.ctx so a disconnected browser cannot strand it
 	// while task pause/delete/shutdown still stop it.
+	// Persist first: if the process dies before the run claims the intent, the
+	// queued message is replayed after restart instead of being lost.
+	if err := t.Store.QueueIntentMessage(iid, db.IntentMessage{
+		RequestID: requestID, Message: message, AgentMessage: agentMessage,
+		QueuedAt: time.Now().UTC().Format(time.RFC3339),
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "could not persist the Worker message: "+err.Error())
+		return
+	}
 	if err := s.engine.runDetachedIntent(s.ctx, t, iid, requestID, message, agentMessage); err != nil {
 		switch {
 		case errors.Is(err, db.ErrIntentStateConflict):
@@ -143,4 +155,50 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 		"accepted":   true,
 		"request_id": requestID,
 	})
+}
+
+// mergeQueuedIntentMessages folds every queued operator message into the run's
+// next input, in queue order. The latest request id identifies the run.
+func mergeQueuedIntentMessages(pending []db.IntentMessage, requestID, message, agentMessage string) (string, string, string) {
+	var msgs, agentMsgs []string
+	for _, m := range pending {
+		if m := strings.TrimSpace(m.Message); m != "" {
+			msgs = append(msgs, m)
+		}
+		if m := strings.TrimSpace(m.AgentMessage); m != "" {
+			agentMsgs = append(agentMsgs, m)
+		}
+		if m.RequestID != "" {
+			requestID = m.RequestID
+		}
+	}
+	if len(msgs) > 0 {
+		message = strings.Join(msgs, "\n\n")
+	}
+	if len(agentMsgs) > 0 {
+		agentMessage = strings.Join(agentMsgs, "\n\n")
+	}
+	return message, agentMessage, requestID
+}
+
+// replayQueuedIntentMessages re-delivers operator messages that were queued for
+// paused intents before a restart. It is called only for tasks that are running
+// again (a paused or queued task keeps its messages until the operator acts). A
+// run that cannot start leaves the queue untouched, so the message is retried
+// later rather than lost.
+func (s *Server) replayQueuedIntentMessages(t *Task) {
+	paused, _, err := t.Store.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"paused"}}, 1, 100)
+	if err != nil {
+		log.Printf("[messages] task %s: could not list paused intents for queued messages: %v", t.ID, err)
+		return
+	}
+	for _, n := range paused {
+		msgs, err := t.Store.PendingIntentMessages(n.ID)
+		if err != nil || len(msgs) == 0 {
+			continue
+		}
+		if err := s.engine.runDetachedIntent(s.ctx, t, n.ID, msgs[len(msgs)-1].RequestID, "", ""); err != nil {
+			log.Printf("[messages] task %s intent #%d: queued operator message kept for later: %v", t.ID, n.ID, err)
+		}
+	}
 }
