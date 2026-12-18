@@ -84,9 +84,11 @@ var errWorkControlConflict = errors.New("work control conflict")
 // In particular, a quota error after partial streaming advances the task cursor
 // for the next LLM call but must not replay this whole intent on the backup.
 // A NOA budget refusal is deterministic and never reached the provider, so a
-// rerun would only fail the same way.
+// rerun would only fail the same way. Deterministic provider rejections
+// (context too long, 400/401/403/404/413/422) are not retried either: the
+// stream classifier already knows how to tell them from transient breaks.
 func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
-	return reason == harness.ReasonModelError && !isTaskLLMRuntimeError(err) && !errors.Is(err, agent.ErrNoaBudget)
+	return reason == harness.ReasonModelError && !isTaskLLMRuntimeError(err) && !errors.Is(err, agent.ErrNoaBudget) && isRetryableStreamError(err)
 }
 
 // Engine drives the event-driven exploration loop with real LLM agents
