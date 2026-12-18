@@ -181,6 +181,22 @@ func TestAndroidDeviceSkillVisibilitySeedAndToggleOff(t *testing.T) {
 	testSkillVisibilitySeedAndToggleOff(t, "android-device")
 }
 
+func TestBuiltinSkillVisibilityIncludesGreyboxSource(t *testing.T) {
+	agents, ok := builtinSkillVisibility["greybox-source"]
+	if !ok {
+		t.Fatalf("builtinSkillVisibility missing greybox-source: %v", builtinSkillVisibility)
+	}
+	for _, want := range []string{"pentest", "worker"} {
+		if !slices.Contains(agents, want) {
+			t.Fatalf("builtinSkillVisibility[greybox-source] = %v, want %q", agents, want)
+		}
+	}
+}
+
+func TestGreyboxSourceSkillVisibilitySeedAndToggleOff(t *testing.T) {
+	testSkillVisibilitySeedAndToggleOff(t, "greybox-source")
+}
+
 // testSkillVisibilitySeedAndToggleOff checks, for one built-in skill, that
 // startup seeding binds it to pentest and worker and that an explicit
 // toggle-off survives the next seed.
