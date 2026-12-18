@@ -91,8 +91,11 @@ func TestIsSharedBrowserMCP(t *testing.T) {
 	if isSharedBrowserMCP(row("browser", "stdio", "my-own-browser-mcp")) {
 		t.Error("a custom browser MCP must be left alone")
 	}
-	if isSharedBrowserMCP(row("other", "stdio", "playwright-mcp")) {
-		t.Error("only the seeded name is taken over")
+	if !isSharedBrowserMCP(row("other", "stdio", "playwright-mcp")) {
+		t.Error("detection must be by signature, not by the row name")
+	}
+	if !isSharedBrowserMCP(row("renamed", "stdio", "npx", "mcp-server-playwright")) {
+		t.Error("mcp-server-playwright form not recognized")
 	}
 	if isSharedBrowserMCP(row("browser", "http", "playwright-mcp")) {
 		t.Error("only stdio rows are taken over")

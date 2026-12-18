@@ -21,14 +21,25 @@ const sharedBrowserToolNote = "\nThis browser is shared with the human operator,
 	"At a CAPTCHA, a \"verify you are human\" page, an email/SMS code or a 2FA prompt: do not try to solve or bypass it; " +
 	"call ask_operator (attach a screenshot) and the operator completes it in this same browser, then continue after their reply."
 
-// isSharedBrowserMCP reports whether an MCP row is the browser MCP the shared
-// browser takes over: the seeded "browser" server running Playwright MCP.
+// browserMCPSignatures are the executable/package forms the Playwright MCP is
+// launched as. Detection is by these, not by the row name: the name is cosmetic
+// and operators rename it. The prepared-endpoint check below stays the narrow
+// gate for what the shared browser may actually connect to.
+var browserMCPSignatures = []string{"playwright-mcp", "@playwright/mcp", "mcp-server-playwright"}
+
+// isSharedBrowserMCP reports whether an MCP row runs the Playwright browser MCP
+// the shared browser can take over (stdio only, whatever the row is named).
 func isSharedBrowserMCP(m *db.MCPServer) bool {
-	if m == nil || m.Name != browserMCPName || m.Transport != "stdio" {
+	if m == nil || m.Transport != "stdio" {
 		return false
 	}
-	line := m.Command + " " + strings.Join(jsonStrSlice(m.Args), " ")
-	return strings.Contains(line, "playwright-mcp") || strings.Contains(line, "@playwright/mcp")
+	line := strings.ToLower(m.Command + " " + strings.Join(jsonStrSlice(m.Args), " "))
+	for _, sig := range browserMCPSignatures {
+		if strings.Contains(line, sig) {
+			return true
+		}
+	}
+	return false
 }
 
 // browserMCPProxy reads the proxy that syncBrowserMCPProxy put on the row, and
