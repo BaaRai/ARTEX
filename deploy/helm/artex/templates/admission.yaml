@@ -45,9 +45,9 @@ esac; done; echo probe:blocked` }}
       (list "PATH" "^/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin$") (list "HOME" "^/home/exec$")
       (list "LANG" "^C[.]UTF-8$") (list "TERM" "^xterm$") (list "PYTHONPYCACHEPREFIX" (printf "^%s$" $pycache))
       (list "PYTHONDONTWRITEBYTECODE" "^1$") (list "PYTHONNOUSERSITE" "^1$")
-      (list "HTTP_PROXY" $http) (list "HTTPS_PROXY" $http) (list "ALL_PROXY" $socks) (list "NO_PROXY" $noProxy)
+      (list "HTTP_PROXY" $http) (list "HTTPS_PROXY" $http) (list "ALL_PROXY" $socks) (list "NO_PROXY" $noProxy) (list "NODE_USE_ENV_PROXY" "^1$")
       (list "http_proxy" $http) (list "https_proxy" $http) (list "all_proxy" $socks) (list "no_proxy" $noProxy) }}
-{{- $proxyEnv := list "ARTEX_TASK_ID" "ARTEX_SCOPE_DOMAINS" "ARTEX_SCOPE_CIDRS" "ARTEX_PROXY_PORT" "ARTEX_SOCKS_PORT" "ARTEX_EGRESS_LOG_PATH" "ARTEX_NEVER_CIDRS" "ARTEX_DENY_RULES" }}
+{{- $proxyEnv := list "ARTEX_TASK_ID" "ARTEX_SCOPE_DOMAINS" "ARTEX_SCOPE_CIDRS" "ARTEX_PROXY_PORT" "ARTEX_SOCKS_PORT" "ARTEX_EGRESS_LOG_PATH" "ARTEX_NEVER_CIDRS" "ARTEX_DENY_RULES" "ARTEX_GLOBAL_PROXY" }}
 {{- $defaultToleration := "has(t.key) && t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] && has(t.effect) && t.effect == 'NoExecute'" }}
 {{- $taskLabels := "{'managed_by': 'runner', 'task_hash': %s.substring(7, 39), 'component': %s.startsWith('worker-') ? 'worker' : 'egress-proxy'}" }}
 apiVersion: admissionregistration.k8s.io/v1
@@ -122,8 +122,8 @@ spec:
     # nothing can switch off its checks or preload code. The task ID must be
     # the pod's; the scope (the task's allowlist) is per task, so only its
     # characters are checked.
-    - expression: "variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.proxyEnv &&variables.c.env.all(e, has(e.value) || e.name in ['ARTEX_SCOPE_DOMAINS', 'ARTEX_SCOPE_CIDRS']) && variables.c.env[0].value == object.metadata.annotations['task'] && (!has(variables.c.env[1].value) || variables.c.env[1].value.matches(r'^[\\p{L}\\p{N}_.*,-]*$')) && (!has(variables.c.env[2].value) || variables.c.env[2].value.matches('^[0-9a-f.:/,]*$')) && variables.c.env[3].value == '3128' && variables.c.env[4].value == '1080' && variables.c.env[5].value == '/audit/egress.jsonl')"
-      message: the egress proxy has exactly the environment the runner sets (task ID, scope, ports 3128/1080, /audit/egress.jsonl, ARTEX_NEVER_CIDRS, ARTEX_DENY_RULES)
+    - expression: "variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.proxyEnv &&variables.c.env.all(e, has(e.value) || e.name in ['ARTEX_SCOPE_DOMAINS', 'ARTEX_SCOPE_CIDRS', 'ARTEX_GLOBAL_PROXY']) && variables.c.env[0].value == object.metadata.annotations['task'] && (!has(variables.c.env[1].value) || variables.c.env[1].value.matches(r'^[\\p{L}\\p{N}_.*,-]*$')) && (!has(variables.c.env[2].value) || variables.c.env[2].value.matches('^[0-9a-f.:/,]*$')) && variables.c.env[3].value == '3128' && variables.c.env[4].value == '1080' && variables.c.env[5].value == '/audit/egress.jsonl')"
+      message: the egress proxy has exactly the environment the runner sets (task ID, scope, ports 3128/1080, /audit/egress.jsonl, ARTEX_NEVER_CIDRS, ARTEX_DENY_RULES, ARTEX_GLOBAL_PROXY)
     - expression: "variables.isWorker || variables.c.env.exists(e, e.name == 'ARTEX_NEVER_CIDRS' && has(e.value) && e.value == variables.never)"
       message: the egress proxy's ARTEX_NEVER_CIDRS is the list the chart computes from the same values (the kubernetes Service IP must lie in networkPolicy.apiServerCIDRs or sandbox.clusterCIDRs)
     # The kubelet runs probes and hooks from the node: a host there would bypass

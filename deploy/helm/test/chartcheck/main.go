@@ -836,7 +836,15 @@ func (c *checker) variations(reqs []recorded) {
 		p.Spec.DNSConfig.Options = append(p.Spec.DNSConfig.Options, corev1.PodDNSConfigOption{Name: "edns0"})
 	})
 	px("DNS search domain", false, func(p *corev1.Pod) { p.Spec.DNSConfig.Searches = []string{"svc.cluster.local"} })
-	px("without ARTEX_NEVER_CIDRS", false, func(p *corev1.Pod) { c0(p).Env = c0(p).Env[:len(c0(p).Env)-1] })
+	px("without ARTEX_NEVER_CIDRS", false, func(p *corev1.Pod) {
+		env := c0(p).Env[:0]
+		for _, e := range c0(p).Env {
+			if e.Name != "ARTEX_NEVER_CIDRS" {
+				env = append(env, e)
+			}
+		}
+		c0(p).Env = env
+	})
 	px("ARTEX_NEVER_CIDRS empty", false, func(p *corev1.Pod) { setEnv(p, "ARTEX_NEVER_CIDRS", "") })
 	px("ARTEX_NEVER_CIDRS without the NAT64 forms", false, func(p *corev1.Pod) {
 		setEnv(p, "ARTEX_NEVER_CIDRS", never[:strings.Index(never, ",64:ff9b::")])
@@ -871,7 +879,7 @@ func (c *checker) variations(reqs []recorded) {
 	// task, and they only narrow what the proxy allows.
 	for _, comp := range []string{"worker", "egress-proxy"} {
 		for _, e := range c0(pod(comp)).Env {
-			if e.Name == "ARTEX_DENY_RULES" {
+			if e.Name == "ARTEX_DENY_RULES" || e.Name == "ARTEX_GLOBAL_PROXY" {
 				continue
 			}
 			for _, v := range []string{e.Value + " x", "x " + e.Value} {
