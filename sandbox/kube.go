@@ -24,8 +24,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/gitpolicy"
+	"github.com/Autumn-27/artex/landlock"
 )
 
 // Kubernetes-specific labels and annotations. Task IDs may contain characters or

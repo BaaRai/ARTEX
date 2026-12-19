@@ -37,8 +37,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/gitpolicy"
+	"github.com/Autumn-27/artex/landlock"
 )
 
 const (
