@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
-	"unicode/utf8"
 )
 
 // lineTextLimit is where a LINE text message is cut, in characters. The LINE
@@ -63,8 +63,38 @@ func (lineChannel) Validate(cfg map[string]any) error {
 		if err := validateHTTPURL(base); err != nil {
 			return fmt.Errorf("invalid API URL: %w", err)
 		}
+		if err := lineRequireTLS(base); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// lineRequireTLS rejects an http:// base_url for any non-loopback host. The
+// channel access token travels in the Authorization header, so a cleartext
+// endpoint would expose it to a network observer (CWE-319). http is allowed
+// only for loopback hosts (localhost, 127.0.0.1, ::1) — e.g. a local reverse
+// proxy. validateHTTPURL has already confirmed the scheme is http or https.
+func lineRequireTLS(base string) error {
+	u, err := url.Parse(base)
+	if err != nil {
+		return fmt.Errorf("invalid API URL (%s)", redactRequestTarget(base))
+	}
+	if u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
+		return nil
+	}
+	return errors.New("invalid API URL: https is required (http is allowed only for localhost)")
+}
+
+// isLoopbackHost reports whether host is localhost or a loopback IP literal.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
 }
 
 func (c lineChannel) Send(ctx context.Context, cfg map[string]any, m Message) (int, error) {
@@ -125,7 +155,7 @@ func lineText(m Message) (string, int) {
 		}
 		// Lines are measured as written, so the digest cannot outgrow the budget
 		// and drop items that were counted as sent.
-		kept := packItemCount(m.Items, lineTextLimit, lineReservedRunes, footer, runeSize, func(it Item, idx int) string {
+		kept := packItemCount(m.Items, lineTextLimit, lineReservedRunes, footer, utf16Size, func(it Item, idx int) string {
 			return "\n" + lineBatchLine(it, idx+1, lim)
 		})
 		items := m.Items[:kept]
@@ -161,10 +191,54 @@ func lineText(m Message) (string, int) {
 	return lineFit(b.String(), link), 1
 }
 
-// lineFit cuts body so that body+tail fits lineTextLimit, then appends tail. The
-// tail (a detail or "view all" link) is never cut.
+// lineFit cuts body so that body+tail fits lineTextLimit — measured in UTF-16
+// code units, the way the LINE Messaging API counts a text message — then
+// appends tail. The tail (a detail or "view all" link) is normally kept whole;
+// but when the tail alone would use the entire budget it is dropped rather than
+// starving the body to an empty stub, so the message still identifies the
+// finding that the caller will mark as delivered.
 func lineFit(body, tail string) string {
-	return TruncateRunes(body, lineTextLimit-utf8.RuneCountInString(tail)) + tail
+	budget := lineTextLimit - utf16Size(tail)
+	if budget <= 0 {
+		return truncateUTF16(body, lineTextLimit)
+	}
+	return truncateUTF16(body, budget) + tail
+}
+
+// utf16Size returns the number of UTF-16 code units in s, which is how the LINE
+// Messaging API measures a text message. A rune outside the Basic Multilingual
+// Plane (e.g. an emoji) is two units, so this can exceed the rune count.
+func utf16Size(s string) int {
+	n := 0
+	for _, r := range s {
+		if r > 0xFFFF {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
+// truncateUTF16 returns the longest prefix of s, cut at a rune boundary, whose
+// UTF-16 size is at most max. Unlike TruncateRunes, a nonpositive max yields ""
+// (not the whole string), so an oversized tail cannot leave the body untrimmed.
+func truncateUTF16(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	n := 0
+	for i, r := range s {
+		if r > 0xFFFF {
+			n += 2
+		} else {
+			n++
+		}
+		if n > max {
+			return s[:i]
+		}
+	}
+	return s
 }
 
 // lineBatchLine renders one digest entry, flattened to one line so a newline in
