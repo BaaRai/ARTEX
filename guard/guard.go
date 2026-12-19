@@ -418,8 +418,8 @@ func TargetBlockMessage(res intercept.TargetResult) string {
 // Audit/history rows keep the raw reason (see Interceptor.Log); only the
 // model-facing tool_result carries this framing.
 func systemBlockMessage(reason string) string {
-	return "[ARTEX platform control, not target defense] This call was intercepted by the platform. " +
-		"Reason: " + capBlockReason(reason) + ". This operation is forbidden."
+	return codedMessage("[ARTEX platform control, not target defense] This call was intercepted by the platform. " +
+		"Reason: " + capBlockReason(reason) + ". This operation is forbidden.")
 }
 
 // BlockMessage is systemBlockMessage for a caller outside the hook (the custom
@@ -482,24 +482,34 @@ func (g *Guard) Attributions() map[string]int {
 }
 
 func (g *Guard) block(tool, reason, cmd string) hook.Result {
-	// A message that already carries the platform banner keeps it first: the
-	// refusal matcher in agent/platform_voice.go anchors on the banner right
-	// after "Blocked by hook:", and such a message already carries its typed
-	// code. The audit entry records exactly what the agent sees.
-	msg := reason
-	if strings.HasPrefix(reason, "[ARTEX platform control, not target defense] ") {
-		// The banner stays first; a message that carries no typed code yet
-		// (systemBlockMessage blocks: lease, literal rules, guard errors,
-		// cancelled work, rejected approvals) gets one right behind it.
-		if !hasTypedBlockCode(reason) {
-			msg = "[ARTEX platform control, not target defense] " + blockCode(reason) + " " +
-				strings.TrimPrefix(reason, "[ARTEX platform control, not target defense] ")
-		}
-	} else {
-		msg = blockCode(reason) + " " + reason
-	}
+	// The audit entry records exactly what the agent sees.
+	msg := codedMessage(reason)
 	g.record(tool, "block", msg, cmd)
 	return hook.Result{Decision: "block", Message: msg}
+}
+
+// codedMessage puts the typed block code on a block message. A message that
+// already carries a platform banner keeps the banner first: the refusal matcher
+// in agent/platform_voice.go anchors on it, so the code goes right behind it.
+// A message with the target gate or advisory banner already carries its code
+// where it belongs and is left as it is.
+func codedMessage(reason string) string {
+	const control = "[ARTEX platform control, not target defense] "
+	const advisory = "[ARTEX platform advisory, not target defense] "
+	switch {
+	case strings.HasPrefix(reason, control):
+		if hasTypedBlockCode(reason) {
+			return reason
+		}
+		return control + blockCode(reason) + " " + strings.TrimPrefix(reason, control)
+	case strings.HasPrefix(reason, advisory):
+		if hasTypedBlockCode(reason) {
+			return reason
+		}
+		return advisory + blockCode(reason) + " " + strings.TrimPrefix(reason, advisory)
+	default:
+		return blockCode(reason) + " " + reason
+	}
 }
 
 // hasTypedBlockCode reports whether a block message already carries one of

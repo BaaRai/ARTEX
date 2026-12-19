@@ -83,9 +83,7 @@ func TestAdvisorNeverSeesABlockedCall(t *testing.T) {
 	}})
 	g := NewWithInterceptor(ic)
 	block, msg := pre(g, WithAdvisor(context.Background(), adv.advise), "Bash", `{"command":"nmap -sV x"}`)
-	want := "[ARTEX platform control, not target defense] [PLATFORM_BLOCK] " +
-		strings.TrimPrefix(systemBlockMessage("no nmap"), "[ARTEX platform control, not target defense] ")
-	if !block || msg != want {
+	if !block || msg != systemBlockMessage("no nmap") {
 		t.Fatalf("deny rule: block=%v msg=%q", block, msg)
 	}
 
@@ -185,7 +183,7 @@ func TestAdvisorIsNotAskedAboutAnApprovedAsk(t *testing.T) {
 	if adv.asked() != 0 {
 		t.Fatal("the advisor was asked about a call a person approved")
 	}
-	if block, msg := pre(guard, ctx, "Bash", `{"command":"id"}`); !block || msg != heldByTest || adv.asked() != 1 {
+	if block, msg := pre(guard, ctx, "Bash", `{"command":"id"}`); !block || msg != blockCode(heldByTest)+" "+heldByTest || adv.asked() != 1 {
 		t.Fatalf("unmatched call: block=%v msg=%q asked=%d, want the hold", block, msg, adv.asked())
 	}
 }
