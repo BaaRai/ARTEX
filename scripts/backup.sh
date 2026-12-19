@@ -35,15 +35,184 @@ done
 # leading zeros, which $((KEEP + 1)) would read as octal.
 case "$KEEP" in (*[!0-9]*|''|0*) echo "--keep must be a positive integer" >&2; exit 2 ;; esac
 
-# Compose reads .env for credentials; source it for the dump command too.
-if [ -f .env ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . ./.env
-  set +a
+# Load POSTGRES_USER and POSTGRES_DB from a Docker Compose .env file without
+# executing it as shell. Single-quoted values stay literal; unquoted and
+# double-quoted values support $$, simple escapes (\\ and \" in double quotes),
+# and $VAR / ${VAR} / ${VAR:-default} references against the environment and
+# earlier .env entries. Existing environment variables always win.
+dotenv_keys=()
+dotenv_vals=()
+
+dotenv_lookup() {
+  local name="$1" i
+  case "$name" in
+    ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) return 1 ;;
+  esac
+  if [ -n "${!name+x}" ]; then
+    printf '%s' "${!name}"
+    return 0
+  fi
+  for ((i = ${#dotenv_keys[@]} - 1; i >= 0; i--)); do
+    if [ "${dotenv_keys[i]}" = "$name" ]; then
+      printf '%s' "${dotenv_vals[i]}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+dotenv_expand_value() {
+  local raw="$1" dquoted="$2"
+  local out="" i=0 len=${#raw} ch next ref expr default val
+  while ((i < len)); do
+    ch="${raw:i:1}"
+    if [ "$dquoted" -eq 1 ] && [ "$ch" = '\' ] && ((i + 1 < len)); then
+      next="${raw:i+1:1}"
+      case "$next" in
+        '\'|'"'|'$')
+          out+="$next"
+          i=$((i + 2))
+          continue
+          ;;
+      esac
+    fi
+    if [ "$ch" = '$' ] && ((i + 1 < len)); then
+      next="${raw:i+1:1}"
+      if [ "$next" = '$' ]; then
+        out+='$'
+        i=$((i + 2))
+        continue
+      fi
+      if [ "$next" = '{' ]; then
+        expr="${raw:i+2}"
+        case "$expr" in
+          *'}'*)
+            expr="${expr%%'}'*}"
+            i=$((i + 3 + ${#expr}))
+            case "$expr" in
+              *':-'*)
+                ref="${expr%%':-'*}"
+                default="${expr#*':-'}"
+                if val="$(dotenv_lookup "$ref")" && [ -n "$val" ]; then
+                  out+="$val"
+                else
+                  out+="$default"
+                fi
+                ;;
+              *)
+                if val="$(dotenv_lookup "$expr")"; then
+                  out+="$val"
+                fi
+                ;;
+            esac
+            continue
+            ;;
+        esac
+      elif [[ "$next" =~ [A-Za-z_] ]]; then
+        expr="${raw:i+1}"
+        if [[ "$expr" =~ ^([A-Za-z_][A-Za-z0-9_]*) ]]; then
+          ref="${BASH_REMATCH[1]}"
+          i=$((i + 1 + ${#ref}))
+          if val="$(dotenv_lookup "$ref")"; then
+            out+="$val"
+          fi
+          continue
+        fi
+      fi
+    fi
+    out+="$ch"
+    i=$((i + 1))
+  done
+  printf '%s' "$out"
+}
+
+dotenv_parse_rhs() {
+  local raw="$1"
+  local i=0 len=${#raw} ch next buf=""
+  raw="${raw#"${raw%%[![:space:]]*}"}"
+  len=${#raw}
+  case "$raw" in
+    \"*)
+      i=1
+      while ((i < len)); do
+        ch="${raw:i:1}"
+        if [ "$ch" = '\' ] && ((i + 1 < len)); then
+          next="${raw:i+1:1}"
+          buf+="$ch$next"
+          i=$((i + 2))
+          continue
+        fi
+        if [ "$ch" = '"' ]; then
+          dotenv_expand_value "$buf" 1
+          return 0
+        fi
+        buf+="$ch"
+        i=$((i + 1))
+      done
+      dotenv_expand_value "$buf" 1
+      ;;
+    \'*)
+      raw="${raw#\'}"
+      buf="${raw%%\'*}"
+      printf '%s' "$buf"
+      ;;
+    *)
+      buf="${raw%%[[:space:]]#*}"
+      buf="${buf%"${buf##*[![:space:]]}"}"
+      dotenv_expand_value "$buf" 0
+      ;;
+  esac
+}
+
+load_dotenv_pg_vars() {
+  local line key raw parsed
+  [ -f .env ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in
+      ''|'#'*) continue ;;
+    esac
+    if [[ "$line" =~ ^export[[:space:]]+(.*) ]]; then
+      line="${BASH_REMATCH[1]}"
+      line="${line#"${line%%[![:space:]]*}"}"
+    fi
+    case "$line" in
+      *=*)
+        key="${line%%=*}"
+        raw="${line#*=}"
+        ;;
+      *) continue ;;
+    esac
+    key="${key%"${key##*[![:space:]]}"}"
+    case "$key" in
+      ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) continue ;;
+    esac
+    case "$key" in
+      POSTGRES_USER|POSTGRES_DB)
+        parsed="$(dotenv_parse_rhs "$raw")"
+        dotenv_keys+=("$key")
+        dotenv_vals+=("$parsed")
+        ;;
+    esac
+  done < .env
+}
+
+if [ -z "${POSTGRES_USER+x}" ] || [ -z "${POSTGRES_DB+x}" ]; then
+  load_dotenv_pg_vars
 fi
-PGUSER_NAME="${POSTGRES_USER:-artex}"
-PGDATABASE_NAME="${POSTGRES_DB:-artex}"
+
+PGUSER_NAME="${POSTGRES_USER:-}"
+if [ -z "${POSTGRES_USER+x}" ]; then
+  PGUSER_NAME="$(dotenv_lookup POSTGRES_USER || true)"
+fi
+PGUSER_NAME="${PGUSER_NAME:-artex}"
+
+PGDATABASE_NAME="${POSTGRES_DB:-}"
+if [ -z "${POSTGRES_DB+x}" ]; then
+  PGDATABASE_NAME="$(dotenv_lookup POSTGRES_DB || true)"
+fi
+PGDATABASE_NAME="${PGDATABASE_NAME:-artex}"
 
 mkdir -p "$OUTPUT_DIR"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
