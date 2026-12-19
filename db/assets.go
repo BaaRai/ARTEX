@@ -443,7 +443,9 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 		} else if companyID != nil {
 			observationOwner = *companyID
 		}
-		observationStale = "(assets.company_id IS DISTINCT FROM $7::bigint)"
+		// An unowned derived IP row may still accept DNS bindings from an
+		// approved parent domain; ownership stays NULL (keepOwner above).
+		observationStale = "(assets.company_id IS NOT NULL AND assets.company_id IS DISTINCT FROM $7::bigint)"
 	}
 	var id int64
 	ipArgs := []any{req.IP, csegVal, boundDomains, openPortsJSON, companyID, taskIDs}

@@ -262,9 +262,9 @@ func (l *stagnationLink) handleTargetHealth(ev traffic.TargetHealthEvent) {
 		persisted = false
 		log.Printf("[target-health] task %d: write planner hint: %v", taskID, err)
 	}
-	if !persisted && l.health != nil && !l.health.EventCurrent(ev) {
-		// The host recovered while the failed hint write was waiting; do not
-		// deliver the stale outage warning to the planner.
+	if l.health != nil && !l.health.EventCurrent(ev) {
+		// The host recovered while the hint write was waiting; do not deliver
+		// the stale outage warning to the planner in either path.
 		return
 	}
 	if persisted {
