@@ -133,7 +133,7 @@ func telegramHTML(m Message) (string, int) {
 			b.WriteString("\n" + telegramEscape(telegramBatchLine(it, i+1, lim)))
 		}
 		// The first item is sent even if it exceeds the packing budget.
-		return TruncateHTML(b.String(), telegramTextLimit-runeSize(footer)) + footer, kept
+		return telegramFit(b.String(), footer), kept
 	}
 	if len(m.Items) == 0 {
 		return b.String(), 0
@@ -153,7 +153,24 @@ func telegramHTML(m Message) (string, int) {
 		b.WriteString("\n<b>Summary</b>: " + telegramEscape(s))
 	}
 	footer := telegramFooter(it.DetailURL, "View details")
-	return TruncateHTML(b.String(), telegramTextLimit-runeSize(footer)) + footer, 1
+	return telegramFit(b.String(), footer), 1
+}
+
+// The escaped body uses only non-nested bold tags. TruncateHTML avoids
+// partial tags and entities, but a cut can still leave a complete <b> open.
+func telegramFit(body, footer string) string {
+	budget := telegramTextLimit - runeSize(footer)
+	cut := TruncateHTML(body, budget)
+	if open := strings.LastIndex(cut, "<b>"); open > strings.LastIndex(cut, "</b>") {
+		if open == 0 {
+			// The title alone exceeds the budget. Leave room to close it.
+			cut = TruncateHTML(body, budget-len("</b>")) + "</b>"
+		} else {
+			// Omit a partial field label and its leading newline.
+			cut = strings.TrimSuffix(cut[:open], "\n")
+		}
+	}
+	return cut + footer
 }
 
 // telegramReservedRunes is reserved for the message title and a possible

@@ -169,6 +169,24 @@ func TestTelegramTruncationKeepsLinks(t *testing.T) {
 	}
 }
 
+func TestTelegramTruncationBalancesBoldTags(t *testing.T) {
+	m := singleMsg()
+	m.Items[0].Severity = ""
+	// Move the cut through the title, its closing tag and the field labels.
+	const link = "\n\n" + `<a href="https://artex.local/function/findings/detail?id=42">View details</a>`
+	for n := 3900; n <= 4030; n++ {
+		m.Items[0].Name = strings.Repeat("界", n)
+		text, _ := telegramHTML(m)
+		body, ok := strings.CutSuffix(text, link)
+		if !ok || runeSize(text) > telegramTextLimit {
+			t.Fatalf("title length %d: link missing or message too long", n)
+		}
+		if !strings.Contains(body, "</b>") || strings.Count(body, "<b>") != strings.Count(body, "</b>") {
+			t.Errorf("title length %d: unbalanced bold tags", n)
+		}
+	}
+}
+
 func TestTelegramOmitsOversizedLink(t *testing.T) {
 	// The URL fits on its own, but the escaped link leaves no room for a header.
 	url := "https://example.com/" + strings.Repeat("x", telegramTextLimit-100)
