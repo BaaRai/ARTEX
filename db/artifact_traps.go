@@ -71,6 +71,13 @@ VALUES ($1, $2, $3)
 ON CONFLICT (task_id, sha256) DO NOTHING
 RETURNING sha256`, taskID, sha256, fact).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
+		if factID > 0 {
+			if _, err := tx.Exec(`
+UPDATE task_artifact_traps SET fact_id=$3
+WHERE task_id=$1 AND sha256=$2 AND fact_id IS NULL`, taskID, sha256, factID); err != nil {
+				return false, err
+			}
+		}
 		return false, nil
 	}
 	if err != nil {

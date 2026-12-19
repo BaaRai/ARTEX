@@ -1685,6 +1685,9 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        ELSE end_reason
 	    END
 	WHERE id=$1 AND deleted_at IS NULL AND status=$6
+	  AND ($2 IN ('done','failed','timeout') OR NOT EXISTS (
+	      SELECT 1 FROM task_traps WHERE task_id=$1 AND NOT cleared
+	  ))
 	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
 		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1928,6 +1931,41 @@ func (m *Manager) NoteTrapTerminal(id string) {
 	m.notifyTerminal(id)
 }
 
+// RecordTaskTrapAndStop serializes the trap transaction with every lifecycle
+// writer that uses taskStateMu. The database terminal transition and the
+// in-memory mirror therefore cannot be split by a planner SetTaskStatus call.
+func (m *Manager) RecordTaskTrapAndStop(id string, artifactHash, artifactPath, reason, reportedBy string, factNodeID *int64) (bool, error) {
+	m.taskStateMu.Lock()
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		m.taskStateMu.Unlock()
+		return false, err
+	}
+	_, stopped, err := m.pg.RecordTaskTrapAndStop(n, artifactHash, artifactPath, reason, reportedBy, factNodeID)
+	if err != nil {
+		m.taskStateMu.Unlock()
+		return false, err
+	}
+	if stopped {
+		m.mu.Lock()
+		if t := m.tasks[id]; t != nil {
+			t.updateLifecycle(func(state *taskLifecycleState) {
+				state.Status = "timeout"
+				if state.CompletedAt == 0 {
+					state.CompletedAt = time.Now().Unix()
+				}
+			})
+		}
+		m.mu.Unlock()
+	}
+	m.taskStateMu.Unlock()
+	if stopped {
+		m.extractLessons(n)
+		m.notifyTerminal(id)
+	}
+	return stopped, nil
+}
+
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
 func (m *Manager) SetTaskStatus(id, status string) error {
@@ -1936,6 +1974,13 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
 		return err
+	}
+	pending, err := m.pg.TaskTrapPending(n)
+	if err != nil {
+		return err
+	}
+	if pending {
+		return fmt.Errorf("task %s has a pending trap and its terminal status cannot be overwritten", id)
 	}
 	if err := m.pg.SetStatus(n, status); err != nil {
 		return err

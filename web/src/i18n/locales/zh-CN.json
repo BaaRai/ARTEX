@@ -3002,5 +3002,8 @@
   "Traffic IDs": "流量 ID",
   "Fact IDs": "事实 ID",
   "View the full value in Raw.": "切换到原始视图以查看完整内容。",
-  "PoE L{level}": "PoE 等级 {level}"
+  "PoE L{level}": "PoE 等级 {level}",
+  "Trap cleared; task resumed": "陷阱已清除，任务已恢复",
+  "Artifact trap pending operator review": "制品陷阱等待操作员审核",
+  "Clear trap and resume task": "清除陷阱并恢复任务"
 }

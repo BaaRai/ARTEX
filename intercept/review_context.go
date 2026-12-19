@@ -38,6 +38,30 @@ type reviewEnvironment struct {
 	background ReviewBackground
 }
 
+type artifactWorkspaceKey struct{}
+
+type artifactWorkspace struct {
+	hostRoot    string
+	virtualRoot string
+}
+
+// WithArtifactWorkspace maps the executor's container-visible workspace onto
+// the host directory the guard can inspect. Shell commands use the virtual root
+// while file tools continue to resolve relative to the run directory.
+func WithArtifactWorkspace(ctx context.Context, hostRoot, virtualRoot string) context.Context {
+	if strings.TrimSpace(hostRoot) == "" || strings.TrimSpace(virtualRoot) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, artifactWorkspaceKey{}, artifactWorkspace{
+		hostRoot: hostRoot, virtualRoot: strings.TrimSpace(virtualRoot),
+	})
+}
+
+func artifactWorkspaceFrom(ctx context.Context) (artifactWorkspace, bool) {
+	ws, ok := ctx.Value(artifactWorkspaceKey{}).(artifactWorkspace)
+	return ws, ok && ws.hostRoot != "" && ws.virtualRoot != ""
+}
+
 // WithReviewContext explicitly binds the permitted background for one run. Never
 // fall back to the raw turn transcript: it may contain the full scheduler prompt.
 // This is application wiring, not a model-callable tool.

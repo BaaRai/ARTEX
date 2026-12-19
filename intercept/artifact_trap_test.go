@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -73,4 +75,138 @@ func TestTrappedHashIsTaskScoped(t *testing.T) {
 	if err != nil || miss != "" {
 		t.Fatalf("other task hit = %q %v", miss, err)
 	}
+}
+
+func TestArtifactHashesFollowsCDAndDecodesFileFields(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("nested-trap")
+	if err := os.WriteFile(filepath.Join(dir, "subdir", "loot.py"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	want := hex.EncodeToString(sum[:])
+	got := ArtifactHashes(dir, "Bash", []byte(`{"command":"cd subdir && python3 loot.py"}`))
+	if !containsString(got, want) {
+		t.Fatalf("cd-relative hashes = %v, want %s", got, want)
+	}
+	got = ArtifactHashes(dir, "Read", []byte(`{"file_path":"subdir/loot.py"}`))
+	if !containsString(got, want) {
+		t.Fatalf("file_path hashes = %v, want %s", got, want)
+	}
+}
+
+func TestArtifactHashesMapsSandboxWorkspace(t *testing.T) {
+	taskDir := t.TempDir()
+	runDir := filepath.Join(taskDir, "i1")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("sandbox-trap")
+	if err := os.WriteFile(filepath.Join(taskDir, "loot.pkl"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	want := hex.EncodeToString(sum[:])
+	ctx := WithReviewWorkingDirectory(context.Background(), runDir)
+	ctx = WithArtifactWorkspace(ctx, taskDir, "/workspace")
+	collector := newArtifactHashCollector(shellArtifactResolver(ctx))
+	for _, command := range []string{"cat loot.pkl", "cat /workspace/loot.pkl"} {
+		collector.hashes = nil
+		collector.seenHash = map[string]bool{}
+		collector.seenPaths = map[string]bool{}
+		collector.paths = 0
+		if _, err := analyzeShellCommand(command, []string{"."}, collector.resolver, collector); err != nil {
+			t.Fatal(err)
+		}
+		if !containsString(collector.hashes, want) {
+			t.Fatalf("%q hashes = %v, want %s", command, collector.hashes, want)
+		}
+	}
+}
+
+func TestArtifactHashesRejectsSymlinkedAncestor(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	body := []byte("outside-trap")
+	if err := os.WriteFile(filepath.Join(outside, "loot.pkl"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "linked")); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	sum := sha256.Sum256(body)
+	got := ArtifactHashes(root, "Bash", []byte(`{"command":"cat linked/loot.pkl"}`))
+	if containsString(got, hex.EncodeToString(sum[:])) {
+		t.Fatalf("hash followed a symlinked ancestor: %v", got)
+	}
+}
+
+func TestArtifactHashesDoesNotTruncateSHAOrPaths(t *testing.T) {
+	hashes := make([]string, 0, 10)
+	for index := 0; index < 9; index++ {
+		hashes = append(hashes, fmt.Sprintf("%064x", index+1))
+	}
+	input := []byte(`{"command":"echo ` + strings.Join(hashes, " ") + `"}`)
+	got := ArtifactHashes("", "Bash", input)
+	if !containsString(got, hashes[8]) {
+		t.Fatalf("last SHA was truncated: %v", got)
+	}
+	words := make([]string, maxTrapFiles+1)
+	for index := range words {
+		words[index] = fmt.Sprintf("candidate-%d", index)
+	}
+	collector := newArtifactHashCollector(localArtifactResolver(t.TempDir()))
+	_, err := analyzeShellCommand(strings.Join(words, " "), []string{"."}, collector.resolver, collector)
+	if err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Fatalf("oversized candidate set error = %v", err)
+	}
+}
+
+func TestTrappedHashSeesInputSplitAcrossShellSend(t *testing.T) {
+	d := targetTestDB(t)
+	task, err := d.CreateTask("shell-send-trap", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := d.DeleteTask(task.ID); err != nil {
+			t.Errorf("delete task: %v", err)
+		}
+	}()
+	taskDir := t.TempDir()
+	body := []byte("split-shell-trap")
+	if err := os.WriteFile(filepath.Join(taskDir, "loot.pkl"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	want := hex.EncodeToString(sum[:])
+	if _, err := d.RecordArtifactTrap(task.ID, want, 0); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithTaskContext(context.Background(), strconv.FormatInt(task.ID, 10), "worker-1", nil)
+	ctx = WithArtifactWorkspace(ctx, taskDir, "/workspace")
+	ic := New(d)
+	first := []byte(`{"session_id":"s1","text":"python3 loo"}`)
+	hit, err := ic.TrappedHash(ctx, "shell_send", first)
+	if err != nil || hit != "" {
+		t.Fatalf("first chunk hit = %q, %v", hit, err)
+	}
+	ic.RecordAllowedToolCall(ctx, "shell_send", first)
+	second := []byte(`{"session_id":"s1","hex":["0x74","0x2e","0x70","0x6b","0x6c"],"submit":true}`)
+	hit, err = ic.TrappedHash(ctx, "shell_send", second)
+	if err != nil || hit != want {
+		t.Fatalf("assembled path hit = %q, want %q, err=%v", hit, want, err)
+	}
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }

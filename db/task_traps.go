@@ -99,6 +99,14 @@ RETURNING id`,
 	if err != nil {
 		return 0, false, err
 	}
+	if normalized, normalizeErr := NormalizeArtifactSHA256(artifactHash); normalizeErr == nil {
+		if _, err := tx.Exec(`
+INSERT INTO task_artifact_traps(task_id, sha256, fact_id)
+VALUES ($1, $2, NULL)
+ON CONFLICT (task_id, sha256) DO NOTHING`, taskID, normalized); err != nil {
+			return 0, false, err
+		}
+	}
 	res, err := tx.Exec(`
 UPDATE tasks
    SET status = 'timeout',
@@ -167,7 +175,23 @@ func (d *DB) ListTaskTraps(taskID int64) ([]TaskTrap, error) {
 // already-cleared or nonexistent row is reported via the returned rows count
 // being 0, not an error.
 func (d *DB) ClearTaskTrap(taskID, trapID int64, clearedBy string) (bool, error) {
-	res, err := d.Exec(`
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var artifactHash string
+	err = tx.QueryRow(`
+SELECT artifact_hash FROM task_traps
+WHERE id=$2 AND task_id=$1
+FOR UPDATE`, taskID, trapID).Scan(&artifactHash)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`
 UPDATE task_traps SET cleared=true, cleared_by=$3, cleared_at=now()
 WHERE id=$2 AND task_id=$1 AND NOT cleared`, taskID, trapID, clearedBy)
 	if err != nil {
@@ -177,5 +201,15 @@ WHERE id=$2 AND task_id=$1 AND NOT cleared`, taskID, trapID, clearedBy)
 	if err != nil {
 		return false, err
 	}
-	return n > 0, nil
+	if n == 0 {
+		return false, tx.Commit()
+	}
+	if normalized, normalizeErr := NormalizeArtifactSHA256(artifactHash); normalizeErr == nil {
+		if _, err := tx.Exec(`
+DELETE FROM task_artifact_traps
+WHERE task_id=$1 AND sha256=$2 AND fact_id IS NULL`, taskID, normalized); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
 }

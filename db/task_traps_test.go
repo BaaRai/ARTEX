@@ -149,6 +149,61 @@ func TestRecordTaskTrapAndStopCommitsTerminalStatus(t *testing.T) {
 	}
 }
 
+func TestReportTrapFeedsGuardAndClearRemovesOnlyReportHash(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("trap-guard-link", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteTrapTestTask(t, d, task.ID)
+	reportHash := strings.Repeat("e", 64)
+	trapID, stopped, err := d.RecordTaskTrapAndStop(task.ID, reportHash, "/workspace/a.pkl", "poisoned", "worker-1", nil)
+	if err != nil || !stopped {
+		t.Fatalf("record report trap: id=%d stopped=%v err=%v", trapID, stopped, err)
+	}
+	if hit, err := d.MatchingArtifactTrap(task.ID, []string{reportHash}); err != nil || hit != reportHash {
+		t.Fatalf("guard lookup = %q, %v; want report hash", hit, err)
+	}
+	if cleared, err := d.ClearTaskTrap(task.ID, trapID, "operator"); err != nil || !cleared {
+		t.Fatalf("clear report trap = %v, %v", cleared, err)
+	}
+	if hit, err := d.MatchingArtifactTrap(task.ID, []string{reportHash}); err != nil || hit != "" {
+		t.Fatalf("cleared report hash still blocked = %q, %v", hit, err)
+	}
+
+	factHash := strings.Repeat("f", 64)
+	_, _, err = d.Exploration(task.ExplorationID).AddArtifactTrapFact(map[string]any{
+		"summary": "explicit fact trap", "trap_sha256": factHash,
+	}, "worker-2", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedHash := strings.Repeat("1", 64)
+	sharedTrapID, _, err := d.RecordTaskTrapAndStop(task.ID, sharedHash, "", "report first", "worker-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.Exploration(task.ExplorationID).AddArtifactTrapFact(map[string]any{
+		"summary": "fact follows report", "trap_sha256": sharedHash,
+	}, "worker-2", nil); err != nil {
+		t.Fatal(err)
+	}
+	if cleared, err := d.ClearTaskTrap(task.ID, sharedTrapID, "operator"); err != nil || !cleared {
+		t.Fatalf("clear shared report trap = %v, %v", cleared, err)
+	}
+	if hit, err := d.MatchingArtifactTrap(task.ID, []string{sharedHash}); err != nil || hit != sharedHash {
+		t.Fatalf("clearing report removed fact-backed trap = %q, %v", hit, err)
+	}
+	var linked int64
+	if err := d.QueryRow(`SELECT fact_id FROM task_artifact_traps WHERE task_id=$1 AND sha256=$2`, task.ID, sharedHash).Scan(&linked); err != nil || linked == 0 {
+		t.Fatalf("fact-backed link = %d, %v", linked, err)
+	}
+}
+
 func TestRecordTaskTrapAndStopRollsBackWhenStatusWriteFails(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

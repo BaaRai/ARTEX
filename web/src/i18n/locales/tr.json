@@ -3002,5 +3002,8 @@
   "Traffic IDs": "Trafik kimlikleri",
   "Fact IDs": "Olgu kimlikleri",
   "View the full value in Raw.": "Değerin tamamını ham görünümde inceleyin.",
-  "PoE L{level}": "PoE düzeyi {level}"
+  "PoE L{level}": "PoE düzeyi {level}",
+  "Trap cleared; task resumed": "Tuzak temizlendi; görev sürdürüldü",
+  "Artifact trap pending operator review": "Yapay nesne tuzağı operatör incelemesi bekliyor",
+  "Clear trap and resume task": "Tuzağı temizle ve görevi sürdür"
 }

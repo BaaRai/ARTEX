@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -18,10 +19,12 @@ const maxBatchControlIDs = 100
 var errLocalPauseIncomplete = errors.New("local pause is incomplete; retry pause before resuming")
 
 type taskControlResult struct {
-	ID     string `json:"id"`
-	Paused bool   `json:"paused"`
-	Queued bool   `json:"queued"`
-	Status string `json:"status"`
+	ID           string `json:"id"`
+	Paused       bool   `json:"paused"`
+	Queued       bool   `json:"queued"`
+	Status       string `json:"status"`
+	TrapCleared  bool   `json:"trap_cleared,omitempty"`
+	PendingTraps int    `json:"pending_traps,omitempty"`
 }
 
 type intentControlResult struct {
@@ -205,6 +208,89 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 	}
 	slog.Info("[task] task state changed", "task_id", t.ID, "action", map[string]string{"pause": "paused", "resume": "resumed", "resume_planning": "planning resumed"}[action])
 	return out, nil
+}
+
+// clearTaskTrap is the operator review-and-clear path for a report_trap. The
+// audit identity is "operator"; clearing the last pending trap releases the
+// scheduler hold and, by default, admits the task again so the operator does
+// not need a direct database update or a second hidden recovery action.
+func (s *Server) clearTaskTrap(t *Task, trapID int64, resume bool) (taskControlResult, error) {
+	if t == nil {
+		return taskControlResult{}, fmt.Errorf("task not found")
+	}
+	out := taskControlResult{ID: t.ID}
+	if trapID <= 0 {
+		return out, fmt.Errorf("trap_id must be positive")
+	}
+	n, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil {
+		return out, fmt.Errorf("bad task id")
+	}
+	if !s.engine.beginTaskOperation(t.ID) {
+		return out, fmt.Errorf("task is being deleted, control unavailable")
+	}
+	defer s.engine.decInflight(t.ID)
+	traps, err := s.m.pg.ListTaskTraps(n)
+	if err != nil {
+		return out, err
+	}
+	found := false
+	for _, trap := range traps {
+		if trap.ID == trapID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return out, fmt.Errorf("trap %d does not belong to task %s", trapID, t.ID)
+	}
+	if _, err := s.m.pg.ClearTaskTrap(n, trapID, "operator"); err != nil {
+		return out, err
+	}
+	out.TrapCleared = true
+	pending, err := s.m.pg.TaskTrapPending(n)
+	if err != nil {
+		return out, fmt.Errorf("trap cleared, but pending-trap state is unavailable: %w", err)
+	}
+	if pending {
+		out.Status = t.lifecycleSnapshot().Status
+		out.PendingTraps = 1
+		return out, nil
+	}
+	s.engine.releaseTaskTrapHold(t.ID)
+	if !resume {
+		out.Status = t.lifecycleSnapshot().Status
+		return out, nil
+	}
+	queued, err := s.admitTask(t, "resume")
+	if err != nil {
+		return out, fmt.Errorf("trap cleared, but task resume failed: %w", err)
+	}
+	out.Queued = queued
+	out.Status = map[bool]string{true: "queued", false: "running"}[queued]
+	return out, nil
+}
+
+func (s *Server) listTaskTraps(w http.ResponseWriter, r *http.Request) {
+	t := s.m.ResolveTask(r.PathValue("id"))
+	if t == nil {
+		writeErr(w, http.StatusNotFound, "task not found")
+		return
+	}
+	n, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad task id")
+		return
+	}
+	traps, err := s.m.pg.ListTaskTraps(n)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if traps == nil {
+		traps = []db.TaskTrap{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"traps": traps})
 }
 
 // intentSummaryOf extracts the summary from the intent payload so the deletion notification has a record before the intent node disappears (hard delete).

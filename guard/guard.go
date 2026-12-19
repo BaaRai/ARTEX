@@ -132,6 +132,22 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 			}
 		}
 	}
+	// Approval and advisor waits can overlap a report from another worker.
+	// Re-read the task's trap set before allowing the call to execute.
+	if res.Decision != "block" {
+		if sha, err := g.trappedHash(ctx, ev); err != nil {
+			res = g.block(ev.ToolName, "artifact trap lookup failed: "+err.Error(), cmd)
+		} else if sha != "" {
+			res = g.block(ev.ToolName, intercept.ArtifactTrapBlockMessage(sha), cmd)
+		}
+	}
+	if res.Decision != "block" && g.interceptor != nil {
+		toolName, input := ev.ToolName, ev.Input
+		if innerTool, innerInput, wrapped := intercept.UnwrapExtraTool(toolName, input); wrapped {
+			toolName, input = innerTool, innerInput
+		}
+		g.interceptor.RecordAllowedToolCall(ctx, toolName, input)
+	}
 	if g.targetOnly {
 		// Not recorded on a pass: the audit ring is for the gated worker and chat
 		// calls. A block still writes through block().
@@ -458,6 +474,13 @@ var reBlocked = regexp.MustCompile(`(?i)\b(403|forbidden|waf|blocked|rate.?limit
 // of giving up at a WAF.
 func (g *Guard) postToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
+	if g.interceptor != nil {
+		toolName, input := ev.ToolName, ev.Input
+		if innerTool, innerInput, wrapped := intercept.UnwrapExtraTool(toolName, input); wrapped {
+			toolName, input = innerTool, innerInput
+		}
+		g.interceptor.RecordToolResult(ctx, toolName, input, string(ev.Result), ev.IsError)
+	}
 	if !ev.IsError {
 		intercept.RecordStatefulReadOnly(ctx, ev.ToolName, ev.Input, "", "")
 	}
@@ -489,6 +512,16 @@ func (g *Guard) Attributions() map[string]int {
 func (g *Guard) trappedHash(ctx context.Context, ev hook.Event) (string, error) {
 	if g.interceptor == nil {
 		return "", nil
+	}
+	if ev.ToolName == "report_trap" {
+		return "", nil
+	}
+	innerTool, innerInput, wrapped := intercept.UnwrapExtraTool(ev.ToolName, ev.Input)
+	if wrapped {
+		if innerTool == "report_trap" {
+			return "", nil
+		}
+		return g.interceptor.TrappedHash(ctx, innerTool, innerInput)
 	}
 	return g.interceptor.TrappedHash(ctx, ev.ToolName, ev.Input)
 }

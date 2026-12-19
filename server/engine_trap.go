@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -40,6 +42,26 @@ func (e *Engine) trapBlocksRevive(taskID string) bool {
 	return pending
 }
 
+func (e *Engine) holdTaskTrap(taskID string) {
+	if e != nil && taskID != "" {
+		e.trapHold.Store(taskID, true)
+	}
+}
+
+func (e *Engine) releaseTaskTrapHold(taskID string) {
+	if e != nil {
+		e.trapHold.Delete(taskID)
+	}
+}
+
+func (e *Engine) isTaskTrapHeld(taskID string) bool {
+	if e == nil {
+		return false
+	}
+	_, held := e.trapHold.Load(taskID)
+	return held
+}
+
 // trapTask persists one worker's report_trap call (agent.TrapReport) and stops
 // the WHOLE task immediately: every worker/planner running under it is
 // cancelled (agent.AbortTrapped) exactly like a user pause, and the task is
@@ -48,45 +70,49 @@ func (e *Engine) trapBlocksRevive(taskID string) bool {
 // the reporting worker's tool call: the stop must be in effect before that
 // call returns, so a sibling worker cannot win a race to load the same
 // artifact in the gap between the report and the task actually pausing.
-func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string) error {
+func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string, selfAdmitted bool) error {
 	if e == nil || t == nil {
 		return fmt.Errorf("trapTask: task unavailable")
 	}
 	if e.m == nil || e.m.pg == nil {
 		return fmt.Errorf("trapTask: no database")
 	}
-	taskID, err := strconv.ParseInt(t.ID, 10, 64)
-	if err != nil {
-		return fmt.Errorf("trapTask: bad task id %q: %w", t.ID, err)
-	}
 	var factNodeID *int64
 	// The hash and the terminal status commit together. A crash after this
 	// returns cannot leave the trap recorded on a task that restart would run.
-	_, stopped, err := e.m.pg.RecordTaskTrapAndStop(taskID, r.ArtifactHash, r.ArtifactPath, r.Reason, reportedBy, factNodeID)
+	stopped, err := e.m.RecordTaskTrapAndStop(t.ID, r.ArtifactHash, r.ArtifactPath, r.Reason, reportedBy, factNodeID)
 	if err != nil {
 		return fmt.Errorf("trapTask: record trap: %w", err)
 	}
+	e.holdTaskTrap(t.ID)
 	log.Printf("[trap] task %s: worker %q flagged artifact hash=%s as malicious (%s); stopping the task", t.ID, reportedBy, r.ArtifactHash, r.Reason)
-	// Stop every running planner/worker under this task right away, same
-	// mechanism as a user pause — but do not mark it "paused" (that would make
-	// it eligible for the ordinary resume path). The terminal status committed
-	// above, plus trapBlocksRevive, is what keeps it stopped.
+	// Install the execution barrier before cancelling. A claim that reaches
+	// execContextFor after this point sees the barrier and cannot start work.
+	e.paused.Store(t.ID, true)
 	e.cancelExec(t.ID, agent.AbortTrapped)
+	var cleanupErr error
 	if e.sandboxMode == sandbox.ModeRequired {
-		e.killSandboxTask(t.ID)
+		cleanupErr = e.killSandboxTask(t.ID)
 	} else {
-		e.killLocalTask(t.ID)
-	}
-	if stopped {
-		e.m.NoteTrapTerminal(t.ID)
+		cleanupErr = e.killLocalTask(t.ID)
 	}
 	if !e.markSettling(t.ID) {
 		// Already settling (e.g. a concurrent timeout/budget settle). The trap
 		// and, when this call won the status, the terminal row are committed.
+		if cleanupErr != nil {
+			return fmt.Errorf("trapTask: stop execution: %w", cleanupErr)
+		}
 		return nil
 	}
 	hardStop := time.Now().Add(settleDrainGrace)
-	for e.inflightCount(t.ID) > 0 {
+	otherInflight := func() int64 {
+		n := e.inflightCount(t.ID)
+		if selfAdmitted && n > 0 {
+			n--
+		}
+		return n
+	}
+	for otherInflight() > 0 {
 		if time.Now().After(hardStop) {
 			e.cancelExec(t.ID, agent.AbortSettleDrainTimeout)
 			time.Sleep(3 * time.Second)
@@ -94,10 +120,34 @@ func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string) error 
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+	if remaining := otherInflight(); remaining > 0 {
+		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("%d execution operation(s) are still in flight after the drain deadline", remaining))
+	}
 	if stopped {
 		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: fmt.Sprintf("Task stopped: artifact hash=%s flagged malicious by %s (%s). Pending operator review; the task cannot resume until the trap is cleared.", r.ArtifactHash, reportedBy, r.Reason)})
 	} else {
 		log.Printf("[trap] task %s: was already terminal when the trap was recorded, keeping the original state", t.ID)
 	}
+	if cleanupErr != nil {
+		return fmt.Errorf("trapTask: containment incomplete: %w", cleanupErr)
+	}
 	return nil
+}
+
+// withArtifactTrapPause wires the pause that follows an explicit trap_sha256
+// fact. The fact transaction already persisted paused=true; this callback
+// installs the execution barrier and cancels the current planner/worker/main
+// agent run without waiting for another tool call.
+func (e *Engine) withArtifactTrapPause(ctx context.Context, t *Task) context.Context {
+	if e == nil || t == nil {
+		return ctx
+	}
+	return agent.WithTrapPause(ctx, func() {
+		e.Pause(t.ID, agent.AbortArtifactTrap)
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Paused = true
+			state.Queued = false
+			state.QueuedAt = 0
+		})
+	})
 }
