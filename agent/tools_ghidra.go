@@ -77,10 +77,11 @@ func ghidraUnavailable(err error) (actool.Result, error) {
 // hiding that it was cut: the model is told how to narrow the query instead of
 // silently reading a truncated document as complete.
 func clipToolJSON(raw json.RawMessage) string {
-	if len(raw) <= ghidraMaxToolBytes {
-		return string(raw)
+	s := strings.ToValidUTF8(string(raw), "�")
+	if len(s) <= ghidraMaxToolBytes {
+		return s
 	}
-	return string(raw[:ghidraMaxToolBytes]) + "\n... result truncated at " + strconv.Itoa(ghidraMaxToolBytes) + " bytes; narrow the query with offset/limit or a search term"
+	return cutRunes(s, ghidraMaxToolBytes) + "\n... result truncated at " + strconv.Itoa(ghidraMaxToolBytes) + " bytes; narrow the query with offset/limit or a search term"
 }
 
 func (t *ToolSet) ghidraStatus() actool.CoreTool {
