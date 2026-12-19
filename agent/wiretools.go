@@ -603,7 +603,12 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			"request (TCP_NODELAY + TLS), writes every byte except the last, waits at a barrier and sends the final byte of " +
 			"all requests together; requests may target different endpoints. h2_single_packet sends all requests as HTTP/2 " +
 			"streams on one TLS/H2 connection, initial frames without END_STREAM and final END_STREAM frames in one write; " +
-			"all requests must share one scheme://host:port and equal timeout_ms (raw_wire is accepted only in last_byte_h1 mode). Follows no redirects, never uses the " +
+			"all requests must share one scheme://host:port and equal timeout_ms (raw_wire is accepted only in last_byte_h1 mode). " +
+			"Use when a session, authentication, balance or authorization state is written and checked in non-atomic steps (TOCTOU/race), " +
+			"or whenever concurrent requests must be released together: do NOT emulate a race with sequential curl or Python/Bash threads. " +
+			"Every request must share the same scheme://host:port and the same Cookie/Authorization headers. " +
+			"Example: {\"requests\":[{\"method\":\"GET\",\"url\":\"http://host:port/state\",\"headers\":[{\"name\":\"Cookie\",\"value\":\"session=...\"}]},{\"method\":\"POST\",\"url\":\"http://host:port/action\",\"headers\":[{\"name\":\"Cookie\",\"value\":\"session=...\"}],\"body\":\"...\"}],\"mode\":\"last_byte_h1\"}. " +
+			"Follows no redirects, never uses the " +
 			"recording proxy; when the operator configured a Global Proxy, the validated target addresses are reached through " +
 			"that proxy. Validates every request through the task egress policy, records each exchange in task traffic and " +
 			"returns a compact status/header/time summary.",

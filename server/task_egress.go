@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -166,4 +167,89 @@ func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size 
 		truncated = true
 	}
 	return
+}
+
+// egressAuditCursor tracks how much of one task's egress.jsonl has been read.
+// A fresh cursor starts at the current end of the file, so a server restart
+// never replays old audit lines as fresh target-health failures.
+type egressAuditCursor struct {
+	offset int64
+	info   os.FileInfo
+	seen   bool
+}
+
+// readNewEgressLog reads complete JSONL records appended to
+// <dataDir>/egress-audit/<taskID>/egress.jsonl since cur.offset. A partial
+// trailing line stays unread until its newline arrives. The audit subtree is
+// writable by the worker container user, so the same Lstat + os.Root rules as
+// tailEgressLogN apply: links and non-regular files are refused.
+func readNewEgressLog(dataDir, taskID string, cur *egressAuditCursor) ([]sandbox.EgressLogEntry, error) {
+	if cur == nil {
+		return nil, errors.New("nil egress audit cursor")
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	rel := filepath.Join("egress-audit", taskID, "egress.jsonl")
+	lfi, err := root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	if !lfi.Mode().IsRegular() {
+		return nil, errors.New("egress audit is not a regular file")
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("egress audit is not a regular file")
+	}
+	if !cur.seen || cur.info == nil || !os.SameFile(cur.info, fi) || fi.Size() < cur.offset {
+		// First observation or a replaced/truncated file: start at its current
+		// end so only records appended from now on are live failures.
+		cur.offset = fi.Size()
+		cur.info = fi
+		cur.seen = true
+		return nil, nil
+	}
+	cur.info = fi
+	if fi.Size() == cur.offset {
+		return nil, nil
+	}
+	if _, err := f.Seek(cur.offset, io.SeekStart); err != nil {
+		return nil, err
+	}
+	const maxScan = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(f, maxScan))
+	if err != nil {
+		return nil, err
+	}
+	var entries []sandbox.EgressLogEntry
+	consumed := 0
+	for {
+		i := bytes.IndexByte(raw[consumed:], '\n')
+		if i < 0 {
+			break
+		}
+		line := raw[consumed : consumed+i]
+		consumed += i + 1
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var e sandbox.EgressLogEntry
+		if json.Unmarshal(line, &e) != nil {
+			continue
+		}
+		entries = append(entries, e)
+	}
+	cur.offset += int64(consumed)
+	return entries, nil
 }

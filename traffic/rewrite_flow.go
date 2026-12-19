@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"io"
@@ -661,25 +662,116 @@ func (s *sink) applyStreamResponse(f *mproxy.Flow, res rewrite.Result) {
 // and the rules, never the URL or the error text.
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
 	fingerprint := false
+	taskID := ""
+	rewritten := false
 	if f != nil {
 		s.bypass.Delete(keyOf(f))
 		if s.t != nil {
+			// Capture the task before forgetFlowTask and before any early return:
+			// this failure counts toward target health even though no exchange is
+			// recorded for it.
+			taskID = s.t.peekFlowTaskID(f)
 			fingerprint = s.t.reportFingerprintOriginFailure(f, err)
-			s.t.forgetFlowTask(f)
-		}
-		if snap := s.t.snaps.take(keyOf(f)); snap != nil && snap.requestRewritten() {
-			ids := snap.appliedRuleIDs()
-			for _, id := range ids {
-				snap.rules.NoteError(id, rewrite.ErrClassTransport)
+			if snap := s.t.snaps.take(keyOf(f)); snap != nil && snap.requestRewritten() {
+				ids := snap.appliedRuleIDs()
+				for _, id := range ids {
+					snap.rules.NoteError(id, rewrite.ErrClassTransport)
+				}
+				slog.Warn("[traffic] rewritten request failed, host stays intercepted", "host", snap.host, "rules", ids, "class", rewrite.ErrClassTransport)
+				rewritten = true
 			}
-			slog.Warn("[traffic] rewritten request failed, host stays intercepted", "host", snap.host, "rules", ids, "class", rewrite.ErrClassTransport)
-			return
 		}
 	}
-	if fingerprint {
+	if s.t != nil && f != nil {
+		if taskID != "" && !rewritten && reportableTransportError(err) {
+			s.t.observeFlowTransportFailure(f, taskID, http.StatusBadGateway, "proxy")
+		}
+		s.t.forgetFlowTask(f)
+	}
+	if rewritten || fingerprint {
 		return
 	}
-	s.t.maybePassthrough(f, err)
+	if s.t != nil {
+		s.t.maybePassthrough(f, err)
+	}
+}
+
+// HTTPConnectError fires when go-mitmproxy fails to establish an upstream
+// CONNECT tunnel and answers the client with its synthetic 502. The flow never
+// reaches Response, so this hook reports the transport failure directly and
+// releases the captured task id.
+func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) {
+	if s == nil || s.t == nil || f == nil {
+		return
+	}
+	taskID := s.t.peekFlowTaskID(f)
+	if taskID != "" && reportableTransportError(err) {
+		s.t.observeFlowTransportFailure(f, taskID, http.StatusBadGateway, "proxy")
+	}
+	s.t.forgetFlowTask(f)
+}
+
+// reportableTransportError excludes client-side cancellation/timeout errors,
+// which are not target failures and must not move the target-health counter.
+func reportableTransportError(err error) bool {
+	return err == nil || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded))
+}
+
+// observeFlowTransportFailure reports one proxy transport failure attributed to
+// taskID. The flow is still intact: callers invoke this before forgetFlowTask.
+func (t *Traffic) observeFlowTransportFailure(f *mproxy.Flow, taskID string, status int, source string) {
+	if t == nil || f == nil || taskID == "" {
+		return
+	}
+	method, rawURL, ok := flowTransportRequest(f)
+	if !ok {
+		return
+	}
+	id := f.Id.String()
+	t.ObserveTransportFailure(taskID, method, rawURL, status, source, id, time.Now())
+}
+
+// flowTransportRequest builds the URL and method of a failing proxy flow,
+// including a CONNECT flow whose URL carries only the target authority.
+func flowTransportRequest(f *mproxy.Flow) (method, rawURL string, ok bool) {
+	if f == nil || f.Request == nil {
+		return "", "", false
+	}
+	method = strings.TrimSpace(f.Request.Method)
+	if method == "" {
+		method = http.MethodGet
+	}
+	if u := f.Request.URL; u != nil {
+		cp := *u
+		if cp.Host == "" {
+			if raw := f.Request.Raw(); raw != nil {
+				cp.Host = strings.TrimSpace(raw.Host)
+			}
+		}
+		if cp.Host != "" {
+			if cp.Scheme == "" {
+				if strings.EqualFold(method, http.MethodConnect) {
+					cp.Scheme = "https"
+				} else {
+					cp.Scheme = "http"
+				}
+			}
+			if cp.Path == "" {
+				cp.Path = "/"
+			}
+			return method, cp.String(), true
+		}
+	}
+	if raw := f.Request.Raw(); raw != nil {
+		if host := strings.TrimSpace(raw.Host); host != "" {
+			scheme := "http"
+			if strings.EqualFold(method, http.MethodConnect) {
+				scheme = "https"
+			}
+			return method, scheme + "://" + host + "/", true
+		}
+	}
+	return "", "", false
 }
 
 // StreamResponseModifier passes ordinary bodies through as received, nil

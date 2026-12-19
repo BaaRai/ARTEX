@@ -368,41 +368,196 @@ func (m *Manager) withJepaAdvisor(ctx context.Context, taskID string) context.Co
 	})
 }
 
-// advise asks the model about a call the guard is about to let through. Only
-// WebFetch is read: it is the one built-in tool whose input is the request
-// itself, a GET of one URL. A shell command is not a request the model can
-// score, and its traffic is only read once it was recorded.
+// Structured HTTP tool inputs the advisor can read. RawHTTP and RaceHTTP share
+// the same request shape; Bash commands are intentionally not parsed here.
+type jepaHTTPHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+type jepaHTTPInput struct {
+	Method  string           `json:"method"`
+	URL     string           `json:"url"`
+	Headers []jepaHTTPHeader `json:"headers"`
+	Body    string           `json:"body"`
+	RawWire string           `json:"raw_wire"`
+}
+
+type jepaRawHTTPInput struct {
+	jepaHTTPInput
+	Requests []jepaHTTPInput `json:"requests"`
+}
+
+type jepaRaceHTTPInput struct {
+	Requests []jepaHTTPInput `json:"requests"`
+	Single   *jepaHTTPInput  `json:"single"`
+}
+
+// advise asks the model about a call the guard is about to let through. It
+// reads the structured HTTP tools: WebFetch (one GET URL), RawHTTP and
+// RaceHTTP (their structured request fields, with the first request of a
+// sequence/race used as the scored call). A shell command is not parsed: its
+// traffic is only read once it was recorded.
 //
 // The asset comes from what resolve remembered, never from the database: the
-// path of a tool call makes one bounded call to the service and nothing
-// else. A host without a remembered in-scope asset gets no advice.
+// path of a tool call makes one bounded call to the service and nothing else.
+// A host without a remembered in-scope asset gets no advice.
 func (l *jepaLink) advise(ctx context.Context, task int64, tool string, input []byte) (message string, hold bool) {
-	if tool != "WebFetch" {
+	if l == nil || l.engine == nil {
 		return "", false
 	}
-	var in struct {
-		URL string `json:"url"`
-	}
-	if json.Unmarshal(input, &in) != nil {
+	var call jepa.Call
+	var ok bool
+	switch strings.TrimSpace(tool) {
+	case "WebFetch":
+		var in struct {
+			URL string `json:"url"`
+		}
+		if json.Unmarshal(input, &in) != nil {
+			return "", false
+		}
+		u, err := url.Parse(strings.TrimSpace(in.URL))
+		if err != nil || u.Host == "" {
+			return "", false
+		}
+		call, ok = l.callForRequest(task, http.MethodGet, u, nil, nil)
+	case "RawHTTP":
+		var in jepaRawHTTPInput
+		if json.Unmarshal(input, &in) != nil {
+			return "", false
+		}
+		req := in.jepaHTTPInput
+		if len(in.Requests) > 0 {
+			req = in.Requests[0]
+		}
+		call, ok = l.httpToolCall(task, req)
+	case "RaceHTTP":
+		var in jepaRaceHTTPInput
+		if json.Unmarshal(input, &in) != nil {
+			return "", false
+		}
+		var req jepaHTTPInput
+		switch {
+		case len(in.Requests) > 0:
+			req = in.Requests[0]
+		case in.Single != nil:
+			req = *in.Single
+		default:
+			return "", false
+		}
+		call, ok = l.httpToolCall(task, req)
+	default:
 		return "", false
 	}
-	u, err := url.Parse(in.URL)
-	if err != nil {
+	if !ok {
 		return "", false
 	}
-	host := jepaHost(u)
-	asset, ok := l.cached(task, host)
-	if !ok || asset <= 0 {
-		return "", false
-	}
-	adv, ok := l.engine.Advise(ctx, jepa.Call{
-		Task: task, Asset: asset, Host: host, Template: db.TemplatePath(u.EscapedPath()),
-		Request: jepa.Request{Method: http.MethodGet, URL: in.URL},
-	})
+	adv, ok := l.engine.Advise(ctx, call)
 	if !ok || !adv.Hold {
 		return "", false
 	}
 	return jepaHoldMessage(adv), true
+}
+
+func (l *jepaLink) callForRequest(task int64, method string, u *url.URL, headers []jepa.Header, body []byte) (jepa.Call, bool) {
+	if l == nil || u == nil || u.Host == "" {
+		return jepa.Call{}, false
+	}
+	host := jepaHost(u)
+	if host == "" {
+		return jepa.Call{}, false
+	}
+	asset, ok := l.cached(task, host)
+	if !ok || asset <= 0 {
+		return jepa.Call{}, false
+	}
+	if strings.TrimSpace(method) == "" {
+		method = http.MethodGet
+	}
+	return jepa.Call{
+		Task: task, Asset: asset, Host: host,
+		Template: db.TemplatePath(u.EscapedPath()),
+		Request:  jepa.Request{Method: strings.ToUpper(strings.TrimSpace(method)), URL: u.String(), Headers: headers, Body: body},
+	}, true
+}
+
+func (l *jepaLink) httpToolCall(task int64, in jepaHTTPInput) (jepa.Call, bool) {
+	rawURL := strings.TrimSpace(in.URL)
+	if rawURL == "" {
+		return jepa.Call{}, false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return jepa.Call{}, false
+	}
+	method := strings.TrimSpace(in.Method)
+	headers := make([]jepa.Header, 0, len(in.Headers))
+	for _, h := range in.Headers {
+		headers = append(headers, jepa.Header{Name: h.Name, Value: h.Value})
+	}
+	body := []byte(in.Body)
+	if strings.TrimSpace(in.RawWire) != "" {
+		rawMethod, rawTarget, rawHeaders, rawBody, ok := parseRawWireAdvice(in.RawWire)
+		if !ok {
+			return jepa.Call{}, false
+		}
+		if rawMethod != "" {
+			method = rawMethod
+		}
+		if strings.HasPrefix(rawTarget, "/") {
+			if ref, err := url.ParseRequestURI(rawTarget); err == nil && !ref.IsAbs() && ref.Host == "" {
+				u.Path = ref.Path
+				u.RawPath = ref.RawPath
+				u.RawQuery = ref.RawQuery
+				u.Fragment = ""
+			}
+		}
+		headers = rawHeaders
+		body = rawBody
+	}
+	if method == "" {
+		method = http.MethodGet
+	}
+	return l.callForRequest(task, method, u, headers, body)
+}
+
+// parseRawWireAdvice reads the request line, headers and body of a raw_wire
+// value so the advisor scores the bytes the worker will send rather than the
+// ignored structured fields. It is deliberately small and side-effect free.
+func parseRawWireAdvice(raw string) (method, target string, headers []jepa.Header, body []byte, ok bool) {
+	if raw == "" {
+		return "", "", nil, nil, false
+	}
+	head := raw
+	switch {
+	case strings.Contains(raw, "\r\n\r\n"):
+		parts := strings.SplitN(raw, "\r\n\r\n", 2)
+		head, body = parts[0], []byte(parts[1])
+	case strings.Contains(raw, "\n\n"):
+		parts := strings.SplitN(raw, "\n\n", 2)
+		head, body = parts[0], []byte(parts[1])
+	}
+	head = strings.TrimLeft(head, "\r\n")
+	head = strings.TrimRight(head, "\r\n")
+	lines := strings.Split(head, "\n")
+	first := strings.TrimSuffix(lines[0], "\r")
+	fields := strings.Fields(first)
+	if len(fields) < 2 {
+		return "", "", nil, nil, false
+	}
+	method, target = fields[0], fields[1]
+	for _, line := range lines[1:] {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" {
+			continue
+		}
+		name, value, found := strings.Cut(line, ":")
+		if !found {
+			continue
+		}
+		headers = append(headers, jepa.Header{Name: strings.TrimSpace(name), Value: strings.TrimSpace(value)})
+	}
+	return method, target, headers, body, true
 }
 
 // jepaHoldMessage is what a worker reads in place of the result of a call

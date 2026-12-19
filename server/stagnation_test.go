@@ -209,13 +209,11 @@ func TestTargetHealthObserverWarnsOnTransportFailures(t *testing.T) {
 		RespBody:   []byte("<html>ok</html>"),
 	}
 	l.observed(healthy)
-	for i := 0; i < 15; i++ {
+	for i := 0; i < 5; i++ {
 		tr := traffic.Observed{
-			TaskID: "7", Method: "GET", URL: "http://app.example.test:8080/login",
-			Host: "app.example.test:8080", Template: "/login",
-		}
-		if i%2 == 1 {
-			tr.Template = "/dashboard"
+			ID: fmt.Sprintf("1700000000-%04d", 410+i), TaskID: "7", Method: "GET",
+			URL: "http://app.example.test:8080/login", Host: "app.example.test:8080", Template: "/login",
+			Status: 502, Transport: true, Source: "proxy",
 		}
 		l.observedTransport(tr)
 	}
@@ -223,7 +221,7 @@ func TestTargetHealthObserverWarnsOnTransportFailures(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		if msg, ok := e.drainWarn(42); ok {
-			for _, want := range []string{"[Target health]", "15 consecutive", "2 distinct routes", "transport error"} {
+			for _, want := range []string{"[Target health]", "app.example.test:8080", "5 transport failures", "30s", "HTTP 502"} {
 				if !strings.Contains(msg, want) {
 					t.Fatalf("target health transport warning %q missing %q", msg, want)
 				}
