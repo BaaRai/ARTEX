@@ -37,6 +37,7 @@ func TestProfileExtraBodySaveRouteSemantics(t *testing.T) {
 		{"omitted on same route", nil, "", "openai-responses", blueExtraBody, http.StatusOK},
 		{"masked proxy on same route", map[string]any{"proxy": "__masked__"}, fake.URL, "openai-responses", blueExtraBody, http.StatusOK},
 		{"explicit empty clears", map[string]any{"extra_body": ""}, "", "openai-responses", "{}", http.StatusOK},
+		{"provider default clears raw cyber", map[string]any{"cyber_access_program": ""}, "", "openai-responses", "{}", http.StatusOK},
 		{"format switch clears", map[string]any{"format": "openai", "api_key": "new-key"}, "", "openai", "{}", http.StatusOK},
 		{"base URL change clears", map[string]any{"base_url": fake.URL + "/v2", "api_key": "new-key"}, "", "openai-responses", "{}", http.StatusOK},
 		{"proxy change clears", map[string]any{"proxy": fake.URL, "api_key": "new-key"}, "", "openai-responses", "{}", http.StatusOK},
@@ -130,6 +131,7 @@ func TestLLMTestExtraBodyRouteSemantics(t *testing.T) {
 	}{
 		{"omitted on same route", nil, true, "endpoint", "/v1/responses"},
 		{"explicit empty clears", map[string]any{"extra_body": ""}, false, "endpoint", "/v1/responses"},
+		{"provider default clears raw cyber", map[string]any{"cyber_access_program": ""}, false, "endpoint", "/v1/responses"},
 		{"format switch clears", map[string]any{"provider": "openai", "api_key": "new-key"}, false, "endpoint", "/v1/chat/completions"},
 		{"base URL change clears", map[string]any{"base_url": fake.URL + "/v2", "api_key": "new-key"}, false, "endpoint", "/v2/responses"},
 		{"proxy change clears", map[string]any{"proxy": proxy.URL, "api_key": "new-key"}, false, "proxy", "/v1/responses"},
@@ -173,5 +175,78 @@ func TestLLMTestExtraBodyRouteSemantics(t *testing.T) {
 		if rec.Code != http.StatusBadRequest || after != before {
 			t.Fatalf("conflicting extra arguments %q accepted or sent: HTTP %d %s requests=%d", raw, rec.Code, rec.Body, after-before)
 		}
+	}
+}
+
+func TestClearRawCyberAccessProgram(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{`{"access_programs":{"cyber":"daybreak_blue","other":"<keep>&"},"temperature":0.2,"large_integer":9007199254740993}`, `{"access_programs":{"other":"<keep>&"},"large_integer":9007199254740993,"temperature":0.2}`},
+		{`{"access_programs":{"cyber":"daybreak_blue"}}`, `{}`},
+		{`{"access_programs":[],"other":"<keep>&","large_integer":9007199254740993}`, `{"large_integer":9007199254740993,"other":"<keep>&"}`},
+	} {
+		if got := clearRawCyberAccessProgram(tc.input); got != tc.want {
+			t.Errorf("clearRawCyberAccessProgram(%s)=%s, want %s", tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestTypedCyberProgramDoesNotFollowChangedRouteWhenOmitted(t *testing.T) {
+	m, s := runtimeGuardServer(t)
+	s.allowLoopbackModels = true
+	var wireMu sync.Mutex
+	var wire map[string]any
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode wire request: %v", err)
+		}
+		wireMu.Lock()
+		wire = body
+		wireMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}`))
+	}))
+	defer fake.Close()
+	oldBase, newBase := fake.URL+"/old/v1", fake.URL+"/new/v1"
+	name := fmt.Sprintf("t-cyber-route-%d", time.Now().UnixNano())
+	id, err := m.pg.SaveProfile(&db.LLMProfile{
+		Name: name, Format: "openai-responses", Model: "probe-model", BaseURL: oldBase,
+		APIKey: "old-key", CyberAccessProgram: "daybreak_blue", Streaming: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) }()
+
+	test := postJSON(t, s.testLLM, "/api/llm/test", map[string]any{
+		"profile_id": id, "provider": "openai-responses", "model": "probe-model",
+		"base_url": newBase, "api_key": "new-key", "streaming": false,
+	})
+	if test["ok"] != true {
+		t.Fatalf("connection test failed: %v", test)
+	}
+	wireMu.Lock()
+	_, hasAccessPrograms := wire["access_programs"]
+	wireMu.Unlock()
+	if hasAccessPrograms {
+		t.Fatal("changed-route test inherited typed program")
+	}
+
+	form := map[string]any{
+		"id": id, "name": name, "format": "openai-responses", "model": "probe-model",
+		"base_url": newBase, "api_key": "new-key", "streaming": false,
+	}
+	if rec := saveProfileRequest(s, form); rec.Code != http.StatusOK {
+		t.Fatalf("save status=%d body=%s", rec.Code, rec.Body)
+	}
+	saved, err := m.pg.ProfileByID(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.CyberAccessProgram != "" {
+		t.Fatalf("changed-route save inherited typed program %q", saved.CyberAccessProgram)
 	}
 }

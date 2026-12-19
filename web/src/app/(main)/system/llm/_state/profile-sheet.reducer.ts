@@ -48,6 +48,10 @@ export type ProfileForm = {
   maxTokensField: string;
   /** Additional top-level OpenAI Responses arguments as a JSON object. */
   extraBody: string;
+  /** Responses API access_programs.cyber; the "none" sentinel omits it. */
+  cyberAccessProgram: string;
+  /** True only after the operator changes the selector; otherwise Extra arguments may provide it. */
+  cyberAccessProgramTouched: boolean;
   sessionHeaderMode: NonNullable<LLMProfile["session_header_mode"]>;
   sessionRecoveryMode: NonNullable<LLMProfile["session_recovery_mode"]>;
   promptCacheKeyMode: NonNullable<LLMProfile["prompt_cache_key_mode"]>;
@@ -108,6 +112,12 @@ export function profileSheetReducer(state: ProfileSheetState, action: ProfileShe
       const form = { ...state.form, ...patch };
       if (patch.cw !== undefined) form.contextMode = "manual";
       if (form.model !== state.form.model) form.catalogFormat = undefined;
+      const cyberRouteChanged =
+        form.format !== state.form.format || form.baseUrl !== state.form.baseUrl || form.proxy !== state.form.proxy;
+      if (cyberRouteChanged) {
+        form.cyberAccessProgram = "none";
+        form.cyberAccessProgramTouched = false;
+      }
       if (form.contextMode === "catalog" && (form.model !== state.form.model || form.format !== state.form.format)) {
         form.contextMode = "detect";
       }
