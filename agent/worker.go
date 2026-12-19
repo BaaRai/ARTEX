@@ -650,8 +650,10 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 
 // writeIntentAutoScope records the intent's target assets as auto scope when
 // coverage is on. coverageEnabled is fail-open: a failed flag read is true, so
-// an outage still writes, including when the stored flag is off.
-func writeIntentAutoScope(as *db.AssetStore, taskID int64, assets []*db.Asset, coverageEnabled bool) {
+// an outage still writes, including when the stored flag is off. A row this
+// inserts carries a reason that names the target asset and intentID, the intent
+// that targets it.
+func writeIntentAutoScope(as *db.AssetStore, taskID, intentID int64, assets []*db.Asset, coverageEnabled bool) {
 	if as == nil || !coverageEnabled {
 		return
 	}
@@ -660,7 +662,8 @@ func writeIntentAutoScope(as *db.AssetStore, taskID int64, assets []*db.Asset, c
 		if a == nil {
 			continue
 		}
-		_ = as.AddAutoScope(taskID, a.Type, notSandboxProxy(taskID, a.Domain), notSandboxProxy(taskID, a.URL), notSandboxProxy(taskID, a.IP))
+		_ = as.AddAutoScopeWithReason(taskID, a.Type, notSandboxProxy(taskID, a.Domain), notSandboxProxy(taskID, a.URL), notSandboxProxy(taskID, a.IP),
+			intentTargetScopeReason(a.Type, a.ID, intentID))
 		if a.ID > 0 {
 			frontierAssetIDs = append(frontierAssetIDs, a.ID)
 		}
@@ -813,7 +816,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 				// When the asset-coverage feature is off, the test scope (denominator) is no
 				// longer accumulated. A failed flag read is treated as on, so an outage
 				// still writes, including for a task whose stored flag is off.
-				writeIntentAutoScope(as, taskID, assets, coverageEnabled)
+				writeIntentAutoScope(as, taskID, intent.ID, assets, coverageEnabled)
 			}
 		}
 	}
