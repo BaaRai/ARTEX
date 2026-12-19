@@ -2658,6 +2658,10 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// The edit is committed, so a failed refresh only leaves the filter stale.
+	if err := s.m.refreshTaskCompanies(t); err != nil {
+		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
+	}
 	writeJSON(w, 200, ts)
 }
 
@@ -2686,6 +2690,9 @@ func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
 	if !deleted {
 		writeErr(w, 404, "scope row not found")
 		return
+	}
+	if err := s.m.refreshTaskCompanies(t); err != nil {
+		log.Printf("[tasks] refresh companies of task %s: %v", t.ID, err)
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
