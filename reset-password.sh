@@ -225,8 +225,11 @@ if [[ "$MODE" == "local" ]]; then
     PSQL_ARGS=("$DSN")
     target="$DSN"
   else
-    # Like pgx on the server, fall back to libpq's own variables.
-    USER="${USER:-${PGUSER:-}}"; DBNAME="${DBNAME:-${PGDATABASE:-}}"
+    # Like pgx on the server, fall back to libpq's own variables, but only once
+    # some source gave a connection: the server refuses to start without one.
+    if [[ -n "$HOST$USER$DBNAME" ]] || has_pg_env_parts; then
+      USER="${USER:-${PGUSER:-}}"; DBNAME="${DBNAME:-${PGDATABASE:-}}"
+    fi
     [[ -n "$USER"   ]] || die "missing database user (-U, ARTEX_PG_USER or PGUSER) or a valid config.json/DSN"
     [[ -n "$DBNAME" ]] || die "missing database name (-d, ARTEX_PG_DBNAME or PGDATABASE) or a valid config.json/DSN"
     HOST="${HOST:-127.0.0.1}"; PORT="${PORT:-5432}"; SSLMODE="${SSLMODE:-disable}"

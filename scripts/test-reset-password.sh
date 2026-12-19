@@ -161,4 +161,16 @@ run_reset "$tmp/env" "${pg_env[@]}" PGUSER=pguser PGDATABASE=pgdb -- -m local ||
 expect "ARTEX_PG_* over PGUSER and PGDATABASE" \
   'args=-h env.internal -p 6543 -U envuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=envdb'
 
+# 12. PGUSER and PGDATABASE alone are not a database config: the server stops
+# with "no database config found", so the script must not reset anything.
+status=0
+run_reset "$tmp/env" ARTEX_CONFIG="$tmp/etc/missing.json" PGUSER=pguser PGDATABASE=pgdb || status=$?
+if [ "$status" -ne 0 ] && [ ! -f "$tmp/psql.log" ]; then
+  echo "PASS: PGUSER and PGDATABASE without a config source"
+else
+  echo "FAIL: PGUSER and PGDATABASE without a config source (status $status)"
+  sed 's/^/  log: /' "$tmp/log"
+  fail=1
+fi
+
 exit "$fail"
