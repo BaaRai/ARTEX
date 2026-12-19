@@ -70,3 +70,36 @@ export function mcpPageReducer(state: MCPPageState, action: MCPPageAction): MCPP
       return { ...state, editor: { ...state.editor, form: { ...state.editor.form, ...action.patch } } };
   }
 }
+
+/** What the MCP card says about one server's reachability. */
+export type MCPConnectionState = "agent_access" | "down" | "ok" | "unknown";
+
+/**
+ * runningSandboxMode is the mode this process actually runs now (a stored
+ * choice only applies after a restart), falling back to the stored choice and
+ * then the secure default. An empty string means "never set".
+ */
+export function runningSandboxMode(s: { sandbox_mode?: string; sandbox_mode_effective?: string }): string {
+  if (s.sandbox_mode_effective) return s.sandbox_mode_effective;
+  if (s.sandbox_mode) return s.sandbox_mode;
+  return "required";
+}
+
+/**
+ * mcpConnectionState decides the health badge of one MCP server.
+ *
+ * While the sandbox is required the panel deliberately never starts a stdio
+ * MCP (the task runner does, inside tasks), so its health columns are not a
+ * connection state and "not connected" would be misleading: the honest label
+ * is agent access. With the sandbox off the panel connects directly, so the
+ * recorded attempt is shown as before.
+ */
+export function mcpConnectionState(
+  server: Pick<MCPServer, "transport" | "last_connect_ok">,
+  sandboxRequired: boolean,
+): MCPConnectionState {
+  if (sandboxRequired && server.transport === "stdio") return "agent_access";
+  if (server.last_connect_ok === false) return "down";
+  if (server.last_connect_ok === true) return "ok";
+  return "unknown";
+}

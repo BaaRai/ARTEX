@@ -25,7 +25,14 @@ import { retryToast, useReadState } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { MCPServer, MCPToolOverride } from "@/lib/types";
 
-import { type FormState, initialMCPPageState, type MCPEditorTab, mcpPageReducer } from "./_state/mcp-page.reducer";
+import {
+  type FormState,
+  initialMCPPageState,
+  type MCPEditorTab,
+  mcpConnectionState,
+  mcpPageReducer,
+  runningSandboxMode,
+} from "./_state/mcp-page.reducer";
 import { argsToText, parseArgsText } from "./_state/args-text";
 
 const VISIBILITY_TOAST = "mcp-visibility-failed";
@@ -42,6 +49,10 @@ export default function MCPPage() {
   const servers = serversQuery.data ?? [];
   const serversRead = useReadState(queryKeys.mcpServers());
   const serversFresh = serversRead.fresh;
+  // The sandbox mode decides what the browser/stdio MCP health badge means: in
+  // required mode the panel never connects them (agents do, through the runner).
+  const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
+  const sandboxRequired = runningSandboxMode(settingsQuery.data ?? {}) === "required";
   const visibilityQueries = useQueries({
     queries: servers.map((s) => ({
       queryKey: queryKeys.resourceVisibility("mcp", s.id),
@@ -656,27 +667,49 @@ export default function MCPPage() {
                 <Badge variant="outline" className="uppercase" lang="en">
                   {s.transport}
                 </Badge>
-                {s.last_connect_ok === false ? (
-                  <Badge
-                    variant="destructive"
-                    className="max-w-full truncate font-normal"
-                    title={s.last_connect_err ?? t("connect failed")}
-                  >
-                    {t("down: {error}", {
-                      error: s.last_connect_err ? s.last_connect_err.slice(0, 60) : t("connect failed"),
-                    })}
-                  </Badge>
-                ) : s.last_connect_ok === true ? (
-                  <Badge variant="secondary" className="font-normal">
-                    {t("ok {time}", {
-                      time: s.last_connect_at ? new Date(s.last_connect_at).toLocaleTimeString(intlLocale) : "",
-                    })}
-                  </Badge>
-                ) : (
-                  <Badge variant="outline" className="text-muted-foreground font-normal">
-                    {t("not connected yet")}
-                  </Badge>
-                )}
+                {(() => {
+                  const conn = mcpConnectionState(s, sandboxRequired);
+                  if (conn === "agent_access") {
+                    return (
+                      <Badge
+                        variant="secondary"
+                        className="font-normal"
+                        title={t(
+                          "The panel does not start this stdio MCP while the sandbox is required; agents use it inside tasks through artex-runner.",
+                        )}
+                      >
+                        {t("agent access")}
+                      </Badge>
+                    );
+                  }
+                  if (conn === "down") {
+                    return (
+                      <Badge
+                        variant="destructive"
+                        className="max-w-full truncate font-normal"
+                        title={s.last_connect_err ?? t("connect failed")}
+                      >
+                        {t("down: {error}", {
+                          error: s.last_connect_err ? s.last_connect_err.slice(0, 60) : t("connect failed"),
+                        })}
+                      </Badge>
+                    );
+                  }
+                  if (conn === "ok") {
+                    return (
+                      <Badge variant="secondary" className="font-normal">
+                        {t("ok {time}", {
+                          time: s.last_connect_at ? new Date(s.last_connect_at).toLocaleTimeString(intlLocale) : "",
+                        })}
+                      </Badge>
+                    );
+                  }
+                  return (
+                    <Badge variant="outline" className="text-muted-foreground font-normal">
+                      {t("not connected yet")}
+                    </Badge>
+                  );
+                })()}
               </div>
             </CardHeader>
             <CardContent className="grid gap-3">
