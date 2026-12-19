@@ -12,6 +12,17 @@ import (
 // scoped by the bridge kind, and the state changes are single statements, so
 // a button press and the server closing the same message cannot both win.
 
+const (
+	// chatBridgeApprovalMaxSendAttempts bounds the sends of one push. A
+	// send that fails is retried until this many attempts, then the pair
+	// is left alone, so a chat that can never be reached is not retried
+	// on every tick forever.
+	chatBridgeApprovalMaxSendAttempts = 5
+	// chatBridgeApprovalSendRetryBackoff is the pause before a failed
+	// send is retried.
+	chatBridgeApprovalSendRetryBackoff = 30 * time.Second
+)
+
 // ChatBridgePush is one pending approval request to push to one chat: the
 // pending request belongs to the task the chat selected.
 type ChatBridgePush struct {
@@ -29,10 +40,12 @@ type ChatBridgePush struct {
 }
 
 // ChatBridgeApprovalsToPush lists pending requests of the tasks chats of kind
-// selected that were not pushed to that chat yet, oldest first. Only chats in
-// allowedChats are considered, and shared chats (any type but private) only
-// when groups is set, so chats that cannot act on a push never fill the
-// batch.
+// selected that were not pushed to that chat yet, oldest first. A push whose
+// send failed before any message was stored is listed again once the retry
+// backoff has passed and attempts remain, so one transient send failure does
+// not lose the push for good. Only chats in allowedChats are considered, and
+// shared chats (any type but private) only when groups is set, so chats that
+// cannot act on a push never fill the batch.
 func (d *DB) ChatBridgeApprovalsToPush(ctx context.Context, kind string, allowedChats []string, groups bool, limit int) ([]ChatBridgePush, error) {
 	if len(allowedChats) == 0 {
 		return nil, nil
@@ -49,9 +62,11 @@ JOIN chat_bridge_chats c ON c.kind=$1 AND p.task_id = c.task_id::text
 WHERE p.status='pending'
   AND c.chat_id IN (SELECT jsonb_array_elements_text($3::jsonb))
   AND (c.chat_type='private' OR $4)
-  AND NOT EXISTS (SELECT 1 FROM chat_bridge_approvals a WHERE a.kind=c.kind AND a.chat_id=c.chat_id AND a.pending_id=p.id)
+  AND NOT EXISTS (SELECT 1 FROM chat_bridge_approvals a WHERE a.kind=c.kind AND a.chat_id=c.chat_id AND a.pending_id=p.id
+    AND NOT (a.closed_by='send-failed' AND a.message_id='' AND a.closed_at IS NOT NULL
+             AND a.send_attempts < $5 AND a.closed_at < NOW() - ($6 * INTERVAL '1 second')))
 ORDER BY p.id, c.chat_id
-LIMIT $2`, kind, limit, string(chats), groups)
+LIMIT $2`, kind, limit, string(chats), groups, chatBridgeApprovalMaxSendAttempts, chatBridgeApprovalSendRetryBackoff.Seconds())
 	if err != nil {
 		return nil, err
 	}
@@ -85,13 +100,35 @@ type ChatBridgeApproval struct {
 
 // CreateChatBridgeApproval records a push before it is sent, so a second
 // pusher (or a restart) cannot send the same request to the same chat twice.
-// created is false when the row already exists.
+// A row whose send failed before any message was stored is re-armed for the
+// retry: the nonce rotates, so buttons of an earlier attempt that did land
+// stop working, and created_at restarts, so the close loop does not treat
+// the retry as a stale send. The re-arm re-checks every eligibility
+// condition ChatBridgeApprovalsToPush applied, in the statement itself:
+// the request is still pending, the retry backoff has passed and attempts
+// remain. A caller holding a stale listing therefore cannot re-claim a row
+// that was decided, re-closed inside its backoff, or spent its last attempt
+// after the listing was read. Any other existing row (open, sent, spent,
+// decided or expired) is left untouched and created is false.
 func (d *DB) CreateChatBridgeApproval(ctx context.Context, kind, chatID string, pendingID int64, nonceHash, text string, expires time.Time) (id int64, created bool, err error) {
 	err = d.QueryRowContext(ctx, `
 INSERT INTO chat_bridge_approvals(kind, chat_id, pending_id, nonce_hash, message_text, expires_at)
 VALUES($1, $2, $3, $4, $5, $6)
-ON CONFLICT (kind, chat_id, pending_id) DO NOTHING
-RETURNING id`, kind, chatID, pendingID, nonceHash, text, expires).Scan(&id)
+ON CONFLICT (kind, chat_id, pending_id) DO UPDATE SET
+  nonce_hash=EXCLUDED.nonce_hash,
+  message_text=EXCLUDED.message_text,
+  expires_at=EXCLUDED.expires_at,
+  closed_at=NULL,
+  closed_by='',
+  created_at=NOW(),
+  send_attempts=chat_bridge_approvals.send_attempts+1
+WHERE chat_bridge_approvals.closed_by='send-failed'
+  AND chat_bridge_approvals.message_id=''
+  AND chat_bridge_approvals.closed_at IS NOT NULL
+  AND chat_bridge_approvals.send_attempts < $7
+  AND chat_bridge_approvals.closed_at < NOW() - ($8 * INTERVAL '1 second')
+  AND EXISTS (SELECT 1 FROM intercept_pending p WHERE p.id=chat_bridge_approvals.pending_id AND p.status='pending')
+RETURNING id`, kind, chatID, pendingID, nonceHash, text, expires, chatBridgeApprovalMaxSendAttempts, chatBridgeApprovalSendRetryBackoff.Seconds()).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
