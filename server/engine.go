@@ -1249,7 +1249,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// goalless (human direct-inject) branch: when the task has no open goals the
 		// planner does not run — running it would re-judge met→cancelExec and kill intents
 		// the user injected directly via the main agent. Whether to end is decided by the
-		// frontier instead: open/running intents remain → stay running and wait silently; intents all drained → land in done. The whole branch is pure Go, triggers no LLM calls, and writes no planning-round marker.
+		// frontier instead: open/running/paused intents remain → stay running and wait silently; intents all drained → land in done. The whole branch is pure Go, triggers no LLM calls, and writes no planning-round marker.
 		open, err := t.Store.HasOpenGoal()
 		if err == nil && !open {
 			// Coverage mode: an uncovered frontier cell keeps the task open the way an
@@ -1263,7 +1263,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if err == nil && !open {
 			t.drainTriggers() // discard accumulated done/finding triggers to avoid unbounded growth in long goalless sessions
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
-				// Frontier drained and no running intents → settle. Use the Guarded variant for
+				// Frontier drained and no running or paused intents → settle. Use the Guarded variant for
 				// the CAS, to avoid stepping on concurrent pause/delete/timeout-settlement state transitions.
 				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", ""); err != nil {
 					log.Printf("[goalless] task %s failed to settle into done: %v", t.ID, err)
@@ -1840,12 +1840,15 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
-		e.emitSweepLoopOperatorHandoff(t, name, intent.ID)
+		// Settle before emitting, as for the failure loop below: a run that lost
+		// its claim did not pause the intent and must not ask for a reply to it.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after sweep loop: %v", name, t.ID, intent.ID, perr)
+			return true
 		}
+		e.emitSweepLoopOperatorHandoff(t, name, intent.ID)
 		e.touch(t.ID)
-		t.Notify()
+		t.Notify() // let the planner switch approach while the operator is asked
 		return true
 	}
 	if errors.Is(err, agent.ErrPollLoopDetected) || errors.Is(workCause, agent.ErrPollLoopDetected) {
@@ -1866,10 +1869,12 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
-		e.emitPollLoopOperatorHandoff(t, name, intent.ID)
+		// Settle before emitting, as for the failure loop below.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after poll loop: %v", name, t.ID, intent.ID, perr)
+			return true
 		}
+		e.emitPollLoopOperatorHandoff(t, name, intent.ID)
 		e.touch(t.ID)
 		return true
 	}
@@ -1902,9 +1907,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		// Settle before emitting: when the fenced claim write fails (e.g. the
 		// claim was lost to another worker) the intent is not paused by this
 		// run, and the handoff below would be a phantom activity. No
-		// t.Notify() here, like the operator-pause path: on a goalless task a
-		// notify lets plannerLoop see no active intent (paused is excluded)
-		// and mark the task done, stranding the operator request.
+		// t.Notify() here, like the operator-pause path: the operator's reply
+		// moves this intent on, not a planning round.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after failure loop: %v", name, t.ID, intent.ID, perr)
 			return true
