@@ -1,20 +1,20 @@
-import { CONVERSATION_LIST_PAGE, chatPageReducer, initChatPageState } from "./chat-page.reducer.ts";
+import {
+  CONVERSATION_LIST_PAGE,
+  chatPageReducer,
+  initChatPageState,
+  withStartedConversation,
+} from "./chat-page.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
 const conv = (id, agent_key = "auto", pinned = false) => ({ id, agent_key, pinned });
 const reduce = (actions, state = initChatPageState()) => actions.reduce(chatPageReducer, state);
-const loaded = (items) => [{ type: "list/loaded", items }, { type: "list/loadFinished" }];
-
 test("a started conversation is inserted above the first unpinned row", () => {
-  const s = reduce([
-    ...loaded([conv(1, "auto", true), conv(2), conv(3)]),
-    { type: "conversationStarted", conversation: conv(9), pending: { input: "hi" } },
-  ]);
   assert.deepEqual(
-    s.list.items.map((c) => c.id),
+    withStartedConversation([conv(1, "auto", true), conv(2), conv(3)], conv(9)).map((c) => c.id),
     [1, 9, 2, 3],
   );
+  const s = reduce([{ type: "conversationStarted", conversation: conv(9), pending: { input: "hi" } }]);
   assert.deepEqual(s.pendingByConv[9], { input: "hi" });
 });
 
@@ -28,7 +28,6 @@ test("a started conversation clears a filter that would hide it", () => {
 
 test("changing the agent filter resets paging, selection, dialog and rename", () => {
   const s = reduce([
-    ...loaded([conv(1), conv(2)]),
     { type: "moreConversationsShown" },
     { type: "selection/set", ids: [1, 2] },
     { type: "bulkDeleteOpenChanged", open: true },
@@ -64,16 +63,4 @@ test("bulk delete keeps selection mode only when some deletes failed", () => {
   const full = chatPageReducer(base, { type: "bulkDeleteSettled", deleted: [1, 2, 3], allSucceeded: true });
   assert.equal(full.selectionMode, false);
   assert.equal(full.selection.size, 0);
-});
-
-test("an unchanged list poll keeps the same state; a changed row is updated", () => {
-  const s = reduce(loaded([conv(1), conv(2)]));
-  assert.equal(reduce(loaded([conv(1), conv(2)]), s), s);
-  const renamed = reduce(loaded([conv(1), { ...conv(2), title: "renamed" }]), s);
-  assert.equal(renamed.list.items[1].title, "renamed");
-  assert.equal(renamed.list.items[0].id, 1);
-});
-
-test("an empty first load still marks the list loaded", () => {
-  assert.equal(reduce(loaded([])).list.loaded, true);
 });
