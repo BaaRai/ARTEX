@@ -199,7 +199,10 @@ func TestFindingFingerprintBracketedIPv6URLs(t *testing.T) {
 	if got := canonicalFindingEndpointKey("GET https://[2001:db8::1]/admin?user=a"); got == "" {
 		t.Fatal("endpoint key must be extracted from bracketed IPv6 URL")
 	}
-	if got := canonicalFindingAssetKey(nil, "https://[fe80::1%25eth0]:8080/status"); got != "host:[fe80::1%25eth0]:8080" {
+	if got := canonicalFindingAssetKey(nil, "https://[fe80::1%25eth0]:8080/status"); got != "host:[fe80::1%eth0]:8080" {
 		t.Fatalf("IPv6 zone-ID URL must preserve host and port: got %q", got)
+	}
+	if got := canonicalFindingAssetKey(nil, "https://[fe80::1%25%65th0]:8080/status"); got != "host:[fe80::1%eth0]:8080" {
+		t.Fatalf("percent-encoded IPv6 zone-ID URL must preserve host and port: got %q", got)
 	}
 }
