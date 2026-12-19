@@ -32,12 +32,37 @@ esac
 STUB
 cp bin/npm bin/npx
 chmod +x bin/npm bin/npx
+cat > bin/node <<'STUB'
+#!/usr/bin/env bash
+grep -o '"test:[^"]*"[[:space:]]*:' web/package.json | sed 's/^"\([^"]*\)".*/\1/'
+STUB
+chmod +x bin/node
 
 verify() {
   local expected=$1 status=0
   shift
   : > steps
-  bash scripts/verify.sh "$@" > log 2>&1 || status=$?
+  env -u GO_CMD -u GOFMT_CMD bash scripts/verify.sh "$@" > log 2>&1 || status=$?
+  if [ "$status" -ne "$expected" ]; then
+    cat log >&2
+    echo "Expected exit $expected for $*, got $status" >&2
+    exit 1
+  fi
+}
+
+verify_without_go_overrides() {
+  local expected=$1 status=0
+  shift
+  : > steps
+  local hostbin="$tmp/hostbin" cmd p name
+  mkdir -p "$hostbin"
+  for cmd in awk bash dirname env git sed xargs; do
+    p=$(command -v "$cmd" 2>/dev/null) || continue
+    name=${p##*/}
+    ln -sf "$p" "$hostbin/$name"
+  done
+  PATH="$tmp/bin:$hostbin" env -u GO_CMD -u GOFMT_CMD \
+    bash scripts/verify.sh "$@" > log 2>&1 || status=$?
   if [ "$status" -ne "$expected" ]; then
     cat log >&2
     echo "Expected exit $expected for $*, got $status" >&2
@@ -77,11 +102,33 @@ echo '{"scripts":{}}' > web/package.json
 verify 1 --web-only --keep-going
 grep -Fq 'No test:* scripts found' log
 
-printf '#!/usr/bin/env bash\necho go1.99.0\n' > bin/go
+cat > bin/go <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> go-default-steps
+if [[ "$*" == 'env GOVERSION' ]]; then
+  echo go1.99.0
+fi
+STUB
 chmod +x bin/go
 
 # Exercise working-tree file selection with Git itself.
 git init -q
+
+# WSL may expose a Windows Go installation as go.exe/gofmt.exe instead of go/gofmt.
+cat > bin/go.exe <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> go-exe-steps
+if [[ "$*" == 'env GOVERSION' ]]; then
+  echo go1.99.0
+fi
+STUB
+printf '#!/usr/bin/env bash\nexit 0\n' > bin/gofmt.exe
+chmod +x bin/go.exe bin/gofmt.exe
+mv bin/go bin/go.default
+verify_without_go_overrides 0 --go-only
+mv bin/go.default bin/go
+grep -Fxq 'env GOVERSION' go-exe-steps
+
 printf '*.gen.go\n' > .gitignore
 touch removed.go 'new file.go' ignored.gen.go
 git add removed.go
@@ -93,6 +140,7 @@ printf '%s\n' "$3"
 STUB
 chmod +x bin/gofmt
 verify 1 --go-only
+grep -Fxq 'env GOVERSION' go-default-steps
 grep -Fxq 'gofmt required:' log
 grep -Fxq 'new file.go' log
 

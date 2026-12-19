@@ -75,6 +75,7 @@ type DBFinding struct {
 	ID                 int64
 	TaskID             *int64
 	NodeID             *int64
+	ParentFindingID    *int64
 	VulnClass          string
 	Name               string // vulnerability name (readable title); when empty the frontend falls back to VulnClass
 	Severity           string
@@ -160,30 +161,38 @@ func ValidSeverity(s string) bool {
 // nodeID may be 0 (stored as NULL). name may be "" (frontend falls back to
 // vulnclass). Returns the new finding id.
 func (d *DB) AddFinding(taskID, nodeID int64, vulnclass, name, severity, summary, evidence, worker string, assetIDs []int64) (int64, error) {
+	return d.AddFindingWithParent(taskID, nodeID, 0, vulnclass, name, severity, summary, evidence, worker, assetIDs)
+}
+
+// AddFindingWithParent inserts a finding with an optional parent_finding_id (0 = none).
+func (d *DB) AddFindingWithParent(taskID, nodeID, parentFindingID int64, vulnclass, name, severity, summary, evidence, worker string, assetIDs []int64) (int64, error) {
 	name = ResolveFindingName(name, summary, vulnclass)
 	aidsJSON, _ := json.Marshal(assetIDs)
 	if assetIDs == nil {
 		aidsJSON = []byte("[]")
 	}
-	var tid, nid *int64
+	var tid, nid, pfid *int64
 	if taskID > 0 {
 		tid = &taskID
 	}
 	if nodeID > 0 {
 		nid = &nodeID
 	}
+	if parentFindingID > 0 {
+		pfid = &parentFindingID
+	}
 	var id int64
 	err := d.QueryRow(
-		`INSERT INTO findings (task_id, node_id, vulnclass, name, severity, summary, evidence, worker, asset_ids)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-		tid, nid, vulnclass, name, severity, summary, evidence, worker, string(aidsJSON),
+		`INSERT INTO findings (task_id, node_id, parent_finding_id, vulnclass, name, severity, summary, evidence, worker, asset_ids)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+		tid, nid, pfid, vulnclass, name, severity, summary, evidence, worker, string(aidsJSON),
 	).Scan(&id)
 	return id, err
 }
 
 // findingSelectCols is the column list (with task_description join) every finding
 // list query selects, so scanFinding stays in sync across callers.
-const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.name, ''), f.severity, f.summary,
+const findingSelectCols = `f.id, f.task_id, f.node_id, f.parent_finding_id, f.vulnclass, COALESCE(f.name, ''), f.severity, f.summary,
 	       f.evidence, f.worker, f.asset_ids, COALESCE(f.status, 'pending'), COALESCE(f.report_state, 'none'), f.created_at,
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
 	       f.poe_level, COALESCE(f.verification_status, 'unverified'), COALESCE(f.verification_note, ''),
@@ -200,7 +209,7 @@ func scanFindings(rows interface {
 	for rows.Next() {
 		f := &DBFinding{}
 		var aidsJSON string
-		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
+		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.ParentFindingID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount); err != nil {
 			return nil, err
 		}
@@ -240,6 +249,7 @@ type FindingFilter struct {
 	VerificationStatus string // verified | unverified | blocked | not_assessed | false_positive
 	VulnClass          string
 	TaskID             string // task id (in string form; empty/invalid = do not filter by task)
+	ParentFindingID    string // finding id (string); "__none__" = roots only
 	Query              string // fuzzy search keyword over name/class/summary/evidence/report body
 	Sort               string // "severity" | "time"
 	// AssetScope is a node key of the asset tree (a:<id> / c:<id> / r:<domain> /
@@ -297,6 +307,13 @@ func (f FindingFilter) where() (string, []any) {
 	} else if tid, err := strconv.ParseInt(f.TaskID, 10, 64); err == nil && tid > 0 {
 		args = append(args, tid)
 		conds = append(conds, fmt.Sprintf("f.task_id = $%d", len(args)))
+	}
+	// parent_finding_id: "__none__" = root findings only; numeric = children of that parent.
+	if f.ParentFindingID == "__none__" {
+		conds = append(conds, "f.parent_finding_id IS NULL")
+	} else if pid, err := strconv.ParseInt(f.ParentFindingID, 10, 64); err == nil && pid > 0 {
+		args = append(args, pid)
+		conds = append(conds, fmt.Sprintf("f.parent_finding_id = $%d", len(args)))
 	}
 	// Asset filter: asset_ids is a jsonb array; @> ANY(...) can use
 	// idx_findings_asset_ids.
@@ -672,7 +689,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 	for rows.Next() {
 		f := &DBFinding{}
 		var aidsJSON string
-		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
+		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.ParentFindingID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
 			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Report); err != nil {
 			return nil, err
@@ -826,7 +843,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
 		WHERE f.id = $1`, id).Scan(
-		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
+		&f.ID, &f.TaskID, &f.NodeID, &f.ParentFindingID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
 		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Report)
 	if err == sql.ErrNoRows {
@@ -873,6 +890,28 @@ func (d *DB) DeleteFinding(id int64) (n int64, err error) {
 // exploration subgraph is dropped. Returns rows deleted.
 func (d *DB) DeleteFindingsByTask(taskID int64) (int64, error) {
 	res, err := d.Exec(`DELETE FROM findings WHERE task_id=$1`, taskID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// ErrFindingParentNotFound is returned when setting a parent to a non-existent finding.
+var ErrFindingParentNotFound = errors.New("parent finding not found")
+
+// SetFindingParent sets or clears a finding's parent. parentID nil clears.
+// Returns rows affected (0 = finding not found).
+func (d *DB) SetFindingParent(id int64, parentID *int64) (int64, error) {
+	if parentID != nil {
+		var ok bool
+		if err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM findings WHERE id=$1)`, *parentID).Scan(&ok); err != nil {
+			return 0, err
+		}
+		if !ok {
+			return 0, ErrFindingParentNotFound
+		}
+	}
+	res, err := d.Exec(`UPDATE findings SET parent_finding_id=$1 WHERE id=$2`, parentID, id)
 	if err != nil {
 		return 0, err
 	}

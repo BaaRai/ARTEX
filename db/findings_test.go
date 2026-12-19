@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,6 +76,60 @@ func TestDeleteFinding(t *testing.T) {
 	// deleting a non-existent finding is a no-op (0 rows), not an error
 	if n, err := d.DeleteFinding(fid); err != nil || n != 0 {
 		t.Fatalf("re-delete: want (0,nil), got (%d,%v)", n, err)
+	}
+}
+
+func TestRecordFindingTxParentFinding(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	task, err := d.CreateTask("parent finding", "record derived finding", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+
+	parent, err := d.Exploration(task.ExplorationID).RecordFinding(t.Context(), RecordFindingInput{
+		TaskID: task.ID, ExplorationID: task.ExplorationID, Worker: "test",
+		VulnClass: "sqli", Name: "parent", Severity: "high", Summary: "parent", Evidence: "proof",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var child *RecordedFinding
+	err = d.WithEvidenceTx(t.Context(), func(tx *sql.Tx) error {
+		var err error
+		child, err = RecordFindingTx(t.Context(), tx, RecordFindingInput{
+			TaskID: task.ID, ExplorationID: task.ExplorationID, ParentFindingID: parent.FindingID,
+			Worker: "test", VulnClass: "sqli", Name: "derived", Severity: "high",
+			Summary: "derived", Evidence: "proof",
+		}, nil)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got int64
+	if err := d.QueryRow(`SELECT parent_finding_id FROM findings WHERE id=$1`, child.FindingID).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != parent.FindingID {
+		t.Fatalf("parent_finding_id = %d, want %d", got, parent.FindingID)
+	}
+
+	err = d.WithEvidenceTx(t.Context(), func(tx *sql.Tx) error {
+		_, err := RecordFindingTx(t.Context(), tx, RecordFindingInput{
+			TaskID: task.ID, ExplorationID: task.ExplorationID, ParentFindingID: 922337203685477,
+			Worker: "test", VulnClass: "sqli", Name: "orphan", Severity: "high", Summary: "orphan", Evidence: "proof",
+		}, nil)
+		return err
+	})
+	if err == nil || !strings.Contains(err.Error(), "parent_finding_id does not exist") {
+		t.Fatalf("missing parent error = %v", err)
 	}
 }
 
