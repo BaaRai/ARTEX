@@ -91,6 +91,15 @@ func TestFindDuplicateIntentNearWording(t *testing.T) {
 	if dup := findDuplicateIntent("Fuzz login form for XSS", []int64{8}, nil, existing, nil); dup != nil {
 		t.Fatalf("different vulnerability class refused as duplicate of #%d", dup.ID)
 	}
+	// Equal-length classes sit exactly at the similarity threshold, so the
+	// class check, not the threshold, must keep them apart.
+	equalLength := []*db.Node{testIntentNode(202, "open", "Fuzz login form for SQLi", []int64{8})}
+	if dup := findDuplicateIntent("Fuzz login form for XSS", []int64{8}, nil, equalLength, nil); dup != nil {
+		t.Fatalf("equal-length different class refused as duplicate of #%d", dup.ID)
+	}
+	if dup := findDuplicateIntent("Fuzz login form for SQLi", []int64{8}, nil, equalLength, nil); dup == nil || dup.ID != 202 {
+		t.Fatalf("same class should stay a near duplicate, got %+v", dup)
+	}
 	// Near-duplicate wording on a different host is a different target.
 	if dup := findDuplicateIntent("Enumerate subdomains of other.com", nil, nil, existing, nil); dup != nil {
 		t.Fatalf("near duplicate on another host refused as duplicate of #%d", dup.ID)

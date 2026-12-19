@@ -30,13 +30,16 @@ func newSSETestServer(t *testing.T) (url string, posted chan string, closeFirst 
 			gets++
 			n := gets
 			mu.Unlock()
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprintf(w, "event: endpoint\ndata: /message-%d\n\n", n)
-			w.(http.Flusher).Flush()
+			// Publish the stream before the endpoint: the client may POST
+			// initialize as soon as it reads the flushed endpoint, and the POST
+			// handler indexes the newest stream.
 			out := make(sseStream, 16)
 			mu.Lock()
 			streams = append(streams, out)
 			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: endpoint\ndata: /message-%d\n\n", n)
+			w.(http.Flusher).Flush()
 			var stop <-chan struct{} // generation 1 is closed by the test; nil never selects
 			if n == 1 {
 				stop = first

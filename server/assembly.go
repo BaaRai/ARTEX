@@ -183,7 +183,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				if shared {
 					ts = filterSharedBrowserTools(ts)
 				}
-				syncMCPToolCache(pg.SaveMCPTools, m, ts)
+				if cachedTools, cerr := pg.MCPToolsDetailed(m.ID); cerr != nil {
+					logMCPFailure(m.Name, "tool cache", cerr)
+				} else {
+					syncMCPToolCache(pg.SaveMCPTools, m.ID, cachedTools, ts)
+				}
 				// The server's initialize instructions are advisory context for the
 				// model; attach them to the first tool of the server (bounded) since
 				// the tool surface is the only prompt channel assembly owns.

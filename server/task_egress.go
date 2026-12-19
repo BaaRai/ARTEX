@@ -99,7 +99,7 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 			} else {
 				resp.AppliedScopeFP = state.ScopePolicy
 				resp.AppliedScopeAt = state.ScopeAppliedAt
-				if scopeErr == nil && state.ScopePolicy != "" {
+				if scopeErr == nil && state.ProxyRunning && state.ScopePolicy != "" {
 					inSync := state.ScopePolicy == resp.ApprovedScopeFP
 					resp.ScopeInSync = &inSync
 				}

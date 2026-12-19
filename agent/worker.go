@@ -812,13 +812,6 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			overview += brief
 		}
 	}
-	if block := tsx.egressDenialsBlock(taskID, workerEnv); block != "" {
-		if strings.TrimSpace(overview) == "" {
-			overview = workerEnv.intro() + block
-		} else {
-			overview += block
-		}
-	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
 	dynamicTail += frameLessonsBlock(w.lessonsBlock)
 	if w.wantConstraints() {
@@ -997,6 +990,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			input += "\n\n" + workerChatMarker(requestID) + "\n[New intent entered via human conversation]\n" + message +
 				"\n\nExecute this human input first."
 		}
+	}
+
+	// Appended last so every branch above that replaces input (a resumed
+	// transcript, an operator message) still carries it: a host approved
+	// mid-run must reach the worker automatically, not only through an explicit
+	// egress_status call.
+	if block := tsx.egressDenialsBlock(taskID, workerEnv); block != "" {
+		input += "\n\n" + block
 	}
 
 	// Budgets + settlement are owned by the SDK (MaxTurns/MaxDuration + Settlement):

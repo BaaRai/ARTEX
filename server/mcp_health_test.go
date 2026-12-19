@@ -134,35 +134,56 @@ func TestSyncMCPToolCacheUpdatesWhenChanged(t *testing.T) {
 		return nil
 	}
 
-	m := &db.MCPServer{ID: 9, Name: "rea", Transport: "stdio", Enabled: true}
 	live := []actool.CoreTool{
 		stubCoreTool("mcp__rea__decompile", "decompile class"),
 		stubCoreTool("mcp__rea__strings", "extract strings"),
 	}
 
 	// First connect populates an empty cache (0 -> 2).
-	if !syncMCPToolCache(save, m, live) {
+	if !syncMCPToolCache(save, 9, nil, live) {
 		t.Fatal("expected first sync to persist discovered tools")
 	}
 	if saveCalls != 1 || savedID != 9 || len(savedTools) != 2 {
 		t.Fatalf("saveCalls=%d id=%d tools=%+v", saveCalls, savedID, savedTools)
 	}
 
-	// Subsequent connects with matching cached names skip redundant DB writes.
-	m.Tools = []string{"mcp__rea__decompile", "mcp__rea__strings"}
-	if syncMCPToolCache(save, m, live) {
+	// Subsequent connects with matching metadata skip redundant DB writes.
+	cached := []db.MCPTool{
+		{Name: "mcp__rea__strings", Description: "extract strings"},
+		{Name: "mcp__rea__decompile", Description: "decompile class"},
+	}
+	if syncMCPToolCache(save, 9, cached, live) {
 		t.Fatal("expected matching tool cache to skip write")
 	}
 	if saveCalls != 1 {
 		t.Fatalf("saveCalls=%d, want 1", saveCalls)
 	}
 
+	// A cached names-only row is refreshed even when the names match, so older
+	// installations gain the schema.
+	withSchema := []actool.CoreTool{
+		actool.Build(actool.Spec{
+			Name: "mcp__rea__decompile", Description: "decompile class",
+			Schema: map[string]any{"type": "object"},
+			Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+				return actool.Text("ok"), nil
+			},
+		}),
+		stubCoreTool("mcp__rea__strings", "extract strings"),
+	}
+	if !syncMCPToolCache(save, 9, cached, withSchema) {
+		t.Fatal("expected a schema difference to update the cache")
+	}
+	if saveCalls != 2 {
+		t.Fatalf("saveCalls=%d, want 2", saveCalls)
+	}
+
 	// When tool set changes, cache updates again.
 	live = append(live, stubCoreTool("mcp__rea__manifest", "inspect manifest"))
-	if !syncMCPToolCache(save, m, live) {
+	if !syncMCPToolCache(save, 9, cached, live) {
 		t.Fatal("expected changed tool set to update cache")
 	}
-	if saveCalls != 2 || len(savedTools) != 3 {
+	if saveCalls != 3 || len(savedTools) != 3 {
 		t.Fatalf("saveCalls=%d tools=%+v", saveCalls, savedTools)
 	}
 }

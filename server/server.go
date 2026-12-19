@@ -4003,6 +4003,10 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	tok := extractToken(r) // checked again on every line and keep-alive
 	since := logResumeCursor(r.URL.Query().Get("since"), r.Header.Get("Last-Event-ID"))
+	// A cursor from an earlier server process can exceed this sink's sequence
+	// (ids restart low): normalize it before selecting the replay, or the
+	// retained startup lines would be skipped as already seen.
+	since = logSink.normalizeCursor(since)
 	filter, ferr := parseLogFilters(r.URL.Query())
 	if ferr != nil {
 		writeErr(w, 400, ferr.Error())
@@ -4041,9 +4045,9 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		send(l)
 	}
-	// Adopt the sink cursor in both directions: a Last-Event-ID from an
-	// earlier server process can exceed this sink's sequence (it restarts
-	// low), and keeping it would discard every new line as already seen.
+	// Adopt the sink cursor: the replay may have advanced it past the
+	// requested since, and the live loop must start after the last replayed
+	// line. A cursor from an earlier process was already normalized above.
 	since = cursor
 	flusher.Flush()
 
@@ -5500,6 +5504,8 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 				prov.ToolCalls += l.Calls
 				prov.ToolErrors += l.Errors
 			}
+		} else {
+			prov.ToolStatsUnavailable = true
 		}
 		if servers, serr := s.m.pg.ListMCP(); serr == nil {
 			for _, m := range servers {

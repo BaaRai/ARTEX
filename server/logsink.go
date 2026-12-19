@@ -341,6 +341,19 @@ func (s *logSinkT) gap(since int64) (LogLine, bool) {
 	}, true
 }
 
+// normalizeCursor maps a resume cursor that exceeds this sink's sequence (it
+// came from an earlier server process, whose ids restarted low) back to zero,
+// so the replay still delivers the retained startup lines instead of skipping
+// them. A cursor within this sink is returned unchanged.
+func (s *logSinkT) normalizeCursor(since int64) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if since > s.seq {
+		return 0
+	}
+	return since
+}
+
 func (s *logSinkT) subscribe() (<-chan LogLine, func()) {
 	ch := make(chan LogLine, 256)
 	s.mu.Lock()
@@ -400,8 +413,11 @@ func parseLog(line string) LogLine {
 			msg = strings.TrimSpace(msg[i+1:])
 		}
 	}
-	if i := strings.Index(msg, "level="); i >= 0 {
-		word := msg[i+len("level="):]
+	// Only the structured prefix counts: in a standard-logger line a URL or
+	// message may contain "level=INFO", and that must not override the leading
+	// level and tag.
+	if strings.HasPrefix(msg, "level=") {
+		word := msg[len("level="):]
 		if j := strings.IndexByte(word, ' '); j >= 0 {
 			word = word[:j]
 		}

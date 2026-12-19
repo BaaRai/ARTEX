@@ -39,10 +39,12 @@ func (s *Server) pgToolStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Latency and outcome come from the usage ledger (the activity table has no
-	// duration). Merge by tool name so the summary row carries p50/p95 when the
-	// tool has metered calls; the ledger is best-effort, so a read failure only
-	// drops the percentiles.
-	if latency, lerr := pg.ToolLatencyStats(commandTaskFilter(q.Get("task")), q.Get("q")); lerr == nil {
+	// duration). The keyword is not passed here: it searches activity detail,
+	// which the ledger does not store, so filtering it by tool key would drop
+	// rows the summary kept (a hostname in a Bash command, for example). Merge
+	// the unfiltered ledger into the already-filtered stats by tool name; the
+	// ledger is best-effort, so a read failure only drops the percentiles.
+	if latency, lerr := pg.ToolLatencyStats(commandTaskFilter(q.Get("task")), ""); lerr == nil {
 		byTool := make(map[string]db.ToolLatencyStat, len(latency))
 		for _, l := range latency {
 			byTool[l.ToolKey] = l

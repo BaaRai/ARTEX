@@ -55,8 +55,8 @@ func TestSandboxModeSettingRoundTrip(t *testing.T) {
 	if rec := put(`{"sandbox_mode":"off"}`); rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
-	if v, ok := SandboxModeFromSetting(pg); !ok || v != sandbox.ModeOff {
-		t.Fatalf("stored mode = %q, %v", v, ok)
+	if v, ok, err := SandboxModeFromSetting(pg); err != nil || !ok || v != sandbox.ModeOff {
+		t.Fatalf("stored mode = %q, %v, %v", v, ok, err)
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(put(`{}`).Body.Bytes(), &payload); err != nil {
@@ -73,21 +73,21 @@ func TestSandboxModeSettingRoundTrip(t *testing.T) {
 	if rec := put(`{"sandbox_mode":"loose"}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid mode status = %d, want 400", rec.Code)
 	}
-	if v, _ := SandboxModeFromSetting(pg); v != sandbox.ModeOff {
+	if v, _, _ := SandboxModeFromSetting(pg); v != sandbox.ModeOff {
 		t.Fatalf("an invalid request changed the stored mode to %q", v)
 	}
 
 	if rec := put(`{"sandbox_mode":"required"}`); rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
-	if v, ok := SandboxModeFromSetting(pg); !ok || v != sandbox.ModeRequired {
-		t.Fatalf("stored mode = %q, %v", v, ok)
+	if v, ok, err := SandboxModeFromSetting(pg); err != nil || !ok || v != sandbox.ModeRequired {
+		t.Fatalf("stored mode = %q, %v, %v", v, ok, err)
 	}
 	// An invalid stored value is ignored, never trusted.
 	if _, err := pg.Exec(`UPDATE settings SET value='broken' WHERE key=$1`, SettingSandboxMode); err != nil {
 		t.Fatal(err)
 	}
-	if v, ok := SandboxModeFromSetting(pg); ok || v != "" {
-		t.Fatalf("invalid stored mode accepted: %q, %v", v, ok)
+	if v, ok, err := SandboxModeFromSetting(pg); err != nil || ok || v != "" {
+		t.Fatalf("invalid stored mode accepted: %q, %v, %v", v, ok, err)
 	}
 }

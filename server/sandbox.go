@@ -52,26 +52,33 @@ func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {
 // unsynchronized throughout a task's lifetime.
 const SettingSandboxMode = "sandbox_mode"
 
-// SandboxModeFromSetting returns the stored mode when it is valid.
-func SandboxModeFromSetting(pg *db.DB) (string, bool) {
+// SandboxModeFromSetting returns the stored mode when it is valid. A read
+// error is returned as such, never folded into "not set": a saved required mode
+// must not silently fall back to ARTEX_SANDBOX=off because the read failed.
+func SandboxModeFromSetting(pg *db.DB) (string, bool, error) {
 	if pg == nil {
-		return "", false
+		return "", false, nil
 	}
 	v, ok, err := pg.GetSetting(SettingSandboxMode)
-	if err != nil || !ok {
-		return "", false
+	if err != nil {
+		return "", false, err
+	}
+	if !ok {
+		return "", false, nil
 	}
 	v = strings.ToLower(strings.TrimSpace(v))
 	if v != sandbox.ModeRequired && v != sandbox.ModeOff {
-		return "", false
+		return "", false, nil
 	}
-	return v, true
+	return v, true, nil
 }
 
 // sandboxModeSettingValue is the stored sandbox mode for the settings payload
-// ("" when never set, so the UI can show the effective env/default value).
+// ("" when never set, so the UI can show the effective env/default value). A
+// read error degrades to "" here: the settings page is a display, not the
+// startup decision.
 func sandboxModeSettingValue(pg *db.DB) string {
-	v, _ := SandboxModeFromSetting(pg)
+	v, _, _ := SandboxModeFromSetting(pg)
 	return v
 }
 

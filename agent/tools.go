@@ -2217,7 +2217,11 @@ func (t *ToolSet) factProvenance(source, evidence string, intent int64) (status 
 		}
 		return factProvenanceOperator, id, ""
 	}
-	if source == factSourceToolOutput {
+	// platform_environment content is runtime output (a proxy refusal, a missing
+	// binary), so it is corroborated the same way as a tool result. It keeps its
+	// own source, and prove_goal accepts only tool_output/operator_input, so a
+	// platform observation still cannot prove a goal.
+	if source == factSourceToolOutput || source == factSourcePlatformEnv {
 		quoted, fits := factQuotedLines(evidence)
 		if !fits {
 			return factProvenanceUnverified, 0, fmt.Sprintf("evidence has more than %d lines; quote only the few output lines that prove the fact, each exactly as the tool printed it", factEvidenceMaxLines)

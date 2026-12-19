@@ -115,6 +115,12 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 			if otherHost := extractIntentHost(nil, other); newHost != "" && otherHost != "" && !strings.EqualFold(newHost, otherHost) {
 				continue
 			}
+			// Conflicting vulnerability classes are different work even when the
+			// wording is nearly identical: "fuzz login for SQLi" is not "fuzz
+			// login for XSS". Only a known, differing class on both sides counts.
+			if a, b := classifyVulnText(strings.ToLower(summary)), classifyVulnText(strings.ToLower(other)); a != "" && b != "" && a != b {
+				continue
+			}
 		}
 		otherAssets := intentPayloadAssets(n)
 		if sharesAny(assets, otherAssets) {

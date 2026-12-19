@@ -33,13 +33,20 @@ func TestBashEgressRefusalDiagnostic(t *testing.T) {
 			wantMarker: "egress_refused",
 		},
 		{
-			name:       "proxy body",
+			name:       "proxy body without a proxy marker stays conditional",
 			result:     actool.Errorf("egress denied: domain \"www.onm.nat.tn\" is not in task scope"),
-			wantMarker: "egress_refused",
+			wantMarker: "possible_egress_refusal",
 		},
 		{
 			name:   "target 403 body is not a proxy refusal",
 			result: actool.Errorf("HTTP/1.1 403 Forbidden\nserver: nginx"),
+		},
+		{
+			// A target (or a captured log) can quote our refusal wording; the
+			// substring alone must not be reported as a proxy decision.
+			name:       "target response quoting the refusal text",
+			result:     actool.Errorf("HTTP/1.1 500 Internal Server Error\nbody: egress denied: maintenance window"),
+			wantMarker: "possible_egress_refusal",
 		},
 		{
 			name:   "ordinary failure",

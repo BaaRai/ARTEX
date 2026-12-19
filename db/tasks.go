@@ -421,6 +421,13 @@ SELECT count(*) FROM inserted`, taskID, companyIDs, src, approvedByOperator, gra
 	if inserted != len(companyIDs) {
 		return fmt.Errorf("%w: one or more companies do not exist", ErrTaskCompanyNotFound)
 	}
+	// The rows promoted at creation carry the same provenance an operator
+	// approval records; without it the approval history reads as anonymous.
+	if _, err := tx.Exec(`
+UPDATE task_scope SET approved_by='task_create', approved_at=now(), promoted_from='task_create'
+WHERE task_id=$1 AND kind='company' AND approved_by_operator AND COALESCE(approved_by,'')=''`, taskID); err != nil {
+		return err
+	}
 
 	// Updating task_ids fires sync_task_asset_links, which first creates generic
 	// source rows. The provenance upsert must therefore run afterwards so the

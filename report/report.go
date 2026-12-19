@@ -49,7 +49,10 @@ type Provenance struct {
 	CacheReadTokens, CacheWriteTokens int
 	// TokensUnavailable is set when the token totals could not be read: the
 	// appendix then says so instead of printing zeros as if they were measured.
-	TokensUnavailable     bool
+	TokensUnavailable bool
+	// ToolStatsUnavailable is set when the tool usage ledger could not be read:
+	// zero calls is a measurement, an unread ledger is not.
+	ToolStatsUnavailable  bool
 	ToolCalls, ToolErrors int
 	EgressDeniedHosts     []string
 	MCPHealth             []string // preformatted "name: state"
@@ -285,7 +288,11 @@ func writeProvenance(b *strings.Builder, p *Provenance) {
 		fmt.Fprintf(b, "- **Tokens**: input %d, output %d, cache read %d, cache write %d\n",
 			p.InputTokens, p.OutputTokens, p.CacheReadTokens, p.CacheWriteTokens)
 	}
-	fmt.Fprintf(b, "- **Tool calls**: %d (%d failed)\n", p.ToolCalls, p.ToolErrors)
+	if p.ToolStatsUnavailable {
+		b.WriteString("- **Tool calls**: unavailable\n")
+	} else {
+		fmt.Fprintf(b, "- **Tool calls**: %d (%d failed)\n", p.ToolCalls, p.ToolErrors)
+	}
 	if len(p.EgressDeniedHosts) > 0 {
 		fmt.Fprintf(b, "- **Egress denials**: %d host(s)%s\n", len(p.EgressDeniedHosts), cappedList(p.EgressDeniedHosts))
 	}

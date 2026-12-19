@@ -20,28 +20,35 @@ type emittingCompactor struct {
 	emit  func(db.Activity)
 }
 
-// report emits one compaction activity when the message list actually shrank.
-func (c emittingCompactor) report(before, after int) {
-	if c.emit == nil || after >= before {
+// report emits one compaction activity when the model-visible context shrank.
+// The raw slice is not a good measure: the SDK retains the original history and
+// inserts a boundary plus summary, so len grows even on a successful
+// compaction. MessagesForAPI returns what the model actually sees.
+func (c emittingCompactor) report(before, after []llm.Message) {
+	if c.emit == nil {
+		return
+	}
+	b, a := len(llm.MessagesForAPI(before)), len(llm.MessagesForAPI(after))
+	if a >= b {
 		return
 	}
 	c.emit(db.Activity{
 		Worker:  "system",
 		Kind:    "text",
-		Summary: fmt.Sprintf("context compacted: %d → %d messages", before, after),
+		Summary: fmt.Sprintf("context compacted: %d → %d messages", b, a),
 	})
 }
 
 func (c emittingCompactor) Pre(ctx context.Context, msgs []llm.Message, lastInputTokens int) []llm.Message {
 	out := c.inner.Pre(ctx, msgs, lastInputTokens)
-	c.report(len(msgs), len(out))
+	c.report(msgs, out)
 	return out
 }
 
 func (c emittingCompactor) Reactive(ctx context.Context, msgs []llm.Message) ([]llm.Message, bool) {
 	out, ok := c.inner.Reactive(ctx, msgs)
 	if ok {
-		c.report(len(msgs), len(out))
+		c.report(msgs, out)
 	}
 	return out, ok
 }

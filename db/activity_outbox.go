@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -56,56 +57,63 @@ func (s *ExplorationStore) FlushActivityOutbox() (int, error) {
 	if s == nil || s.db == nil {
 		return 0, fmt.Errorf("activity outbox: no store")
 	}
-	rows, err := s.db.Query(`SELECT id, payload, attempts FROM activity_outbox WHERE exploration_id=$1 ORDER BY id`, s.expID)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	type item struct {
-		id       int64
-		payload  []byte
-		attempts int
-	}
-	var items []item
-	for rows.Next() {
-		var it item
-		if err := rows.Scan(&it.id, &it.payload, &it.attempts); err != nil {
-			return 0, err
-		}
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
 	stored := 0
-	for _, it := range items {
-		a, err := unmarshalActivity(it.payload)
-		if err != nil {
-			if _, delErr := s.db.Exec(`DELETE FROM activity_outbox WHERE id=$1`, it.id); delErr != nil {
-				return stored, delErr
-			}
-			continue
-		}
+	after := int64(0) // each row gets one attempt per flush, in id order
+	for {
+		// Claim the oldest queued row under FOR UPDATE SKIP LOCKED: a
+		// concurrent flusher then gets nothing instead of reading the same row,
+		// so one queued activity is appended at most once. Only the oldest row
+		// is claimed, which keeps the replay order.
 		tx, err := s.db.Begin()
 		if err != nil {
 			return stored, err
 		}
-		if _, err := s.appendActivity(tx, a); err != nil {
+		var (
+			id       int64
+			payload  []byte
+			attempts int
+		)
+		err = tx.QueryRow(`SELECT id, payload, attempts FROM activity_outbox
+WHERE id = (SELECT min(id) FROM activity_outbox WHERE exploration_id=$1 AND id > $2)
+FOR UPDATE SKIP LOCKED`, s.expID, after).Scan(&id, &payload, &attempts)
+		if err == sql.ErrNoRows {
 			_ = tx.Rollback()
-			next := it.attempts + 1
+			return stored, nil
+		}
+		if err != nil {
+			_ = tx.Rollback()
+			return stored, err
+		}
+		after = id
+		a, aerr := unmarshalActivity(payload)
+		if aerr != nil {
+			if _, err := tx.Exec(`DELETE FROM activity_outbox WHERE id=$1`, id); err != nil {
+				_ = tx.Rollback()
+				return stored, err
+			}
+			if err := tx.Commit(); err != nil {
+				return stored, err
+			}
+			continue
+		}
+		if _, err := s.appendActivity(tx, a); err != nil {
+			// The failed statement may have aborted the transaction: roll back
+			// before recording the attempt outside of it.
+			_ = tx.Rollback()
+			next := attempts + 1
 			if next >= activityOutboxMaxAttempts {
-				slog.Error("[activity] outbox entry dropped", "outbox_id", it.id, "exploration_id", s.expID, "attempts", next, "err", err)
-				if _, delErr := s.db.Exec(`DELETE FROM activity_outbox WHERE id=$1`, it.id); delErr != nil {
+				slog.Error("[activity] outbox entry dropped", "outbox_id", id, "exploration_id", s.expID, "attempts", next, "err", err)
+				if _, delErr := s.db.Exec(`DELETE FROM activity_outbox WHERE id=$1`, id); delErr != nil {
 					return stored, delErr
 				}
 				continue
 			}
-			if _, updErr := s.db.Exec(`UPDATE activity_outbox SET attempts=$2, last_error=$3 WHERE id=$1`, it.id, next, err.Error()); updErr != nil {
+			if _, updErr := s.db.Exec(`UPDATE activity_outbox SET attempts=$2, last_error=$3 WHERE id=$1`, id, next, err.Error()); updErr != nil {
 				return stored, updErr
 			}
 			continue
 		}
-		if _, err := tx.Exec(`DELETE FROM activity_outbox WHERE id=$1`, it.id); err != nil {
+		if _, err := tx.Exec(`DELETE FROM activity_outbox WHERE id=$1`, id); err != nil {
 			_ = tx.Rollback()
 			return stored, err
 		}
@@ -114,5 +122,4 @@ func (s *ExplorationStore) FlushActivityOutbox() (int, error) {
 		}
 		stored++
 	}
-	return stored, nil
 }

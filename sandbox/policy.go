@@ -277,6 +277,12 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 			if err != nil {
 				return nil, fmt.Errorf("invalid scope CIDR %q: %w", raw, err)
 			}
+			// A mapped IPv4 prefix is stored and checked as native IPv4:
+			// addresses are unmapped before the containment check, and a
+			// 4-in-6 prefix never contains a plain IPv4 address.
+			if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+				pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+			}
 			p.CIDRs = append(p.CIDRs, pfx.Masked())
 		} else {
 			addr, err := netip.ParseAddr(raw)
@@ -702,6 +708,11 @@ const (
 	EgressReasonDenied            = "denied"
 )
 
+// errADBNotConfigured is the shared refusal for an ADB endpoint when the task
+// has no valid serial: both checkTarget paths return it, so the audit reason is
+// adb_not_configured instead of a generic deny.
+var errADBNotConfigured = errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+
 // EgressReasonCode classifies a policy error into an audit reason code.
 func EgressReasonCode(err error) string {
 	if err == nil {
@@ -714,6 +725,8 @@ func EgressReasonCode(err error) string {
 		return EgressReasonUpstream
 	case errors.Is(err, errManagementNetwork):
 		return EgressReasonManagement
+	case errors.Is(err, errADBNotConfigured):
+		return EgressReasonADB
 	}
 	msg := strings.ToLower(err.Error())
 	switch {
@@ -883,7 +896,7 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, p
 			}
 			if p.IsADBEndpoint(addr, port) {
 				if !ValidADBSerial(p.ADBSerial) {
-					return addr, errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+					return addr, errADBNotConfigured
 				}
 				return addr, nil
 			}
@@ -891,7 +904,7 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, p
 	}
 	addr, err := p.ResolveAndCheck(ctx, host)
 	if err == nil && strings.HasSuffix(protocol, "socks5") && p.IsADBEndpoint(addr, port) && !ValidADBSerial(p.ADBSerial) {
-		return addr, errors.New("egress denied: ARTEX_ADB_SERIAL is not configured for this task")
+		return addr, errADBNotConfigured
 	}
 	return addr, err
 }

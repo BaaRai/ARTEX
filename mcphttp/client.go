@@ -100,7 +100,13 @@ type Client struct {
 	// toolsDirty records a notifications/tools/list_changed from the server so
 	// a later Tools() call knows the cached list is stale.
 	toolsDirty atomic.Bool
+	// replySem bounds the ping replies in flight: answering the server must not
+	// block the reader that dispatches call responses, nor grow without bound.
+	replySem chan struct{}
 }
+
+// mcpMaxConcurrentReplies bounds outstanding ping replies per client.
+const mcpMaxConcurrentReplies = 4
 
 func normalizeHeaders(headers map[string]string) (map[string]string, error) {
 	out := make(map[string]string, len(headers))
@@ -261,6 +267,7 @@ func NewWithOptions(ctx context.Context, server, url string, headers map[string]
 		headers:  cleanHeaders,
 		http:     hc,
 		protocol: protocolVersion,
+		replySem: make(chan struct{}, mcpMaxConcurrentReplies),
 	}
 	if err := c.initialize(ctx); err != nil {
 		return nil, err
@@ -362,6 +369,7 @@ func NewSSEWithOptions(ctx context.Context, server, sseURL string, headers map[s
 		pending:        make(map[int]chan *rpcResponse),
 		streamErr:      make(chan error, 1),
 		protocol:       legacySSEProtocolVersion,
+		replySem:       make(chan struct{}, mcpMaxConcurrentReplies),
 	}
 	go c.readLegacySSE(reader)
 	if err := c.initialize(ctx); err != nil {
@@ -523,23 +531,25 @@ func (c *Client) readLegacyStream(r *bufio.Reader) error {
 		if !strings.HasPrefix(line, "data:") {
 			continue
 		}
+		payload := []byte(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
 		var frame struct {
-			rpcResponse
-			Method string `json:"method"`
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
 		}
-		if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &frame); err != nil {
+		if err := json.Unmarshal(payload, &frame); err != nil {
 			continue
 		}
 		// Server-initiated traffic (ping, list_changed) has a method, not a
-		// response to one of our pending calls.
+		// response to one of our pending calls. Its id is a RequestId, which
+		// may be a string or zero: decode it separately from our own ids.
 		if frame.Method != "" {
 			c.handleServerMessage(frame.ID, frame.Method, true)
 			continue
 		}
-		if frame.ID == 0 {
+		var response rpcResponse
+		if err := json.Unmarshal(payload, &response); err != nil || response.ID == 0 {
 			continue
 		}
-		response := frame.rpcResponse
 		c.pendingMu.Lock()
 		ch := c.pending[response.ID]
 		delete(c.pending, response.ID)
@@ -895,7 +905,7 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 		return nil, nil // notification — no JSON-RPC body to parse
 	}
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		return parseSSEWithHandler(resp.Body, body.ID, func(id int, method string) {
+		return parseSSEWithHandler(resp.Body, body.ID, func(id json.RawMessage, method string) {
 			c.handleServerMessage(id, method, false)
 		})
 	}
@@ -906,54 +916,92 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 // stream: a ping request gets an empty result; tools/list_changed invalidates
 // the cached tool list (picked up by the next Tools call); everything else is
 // ignored. legacy selects the SSE message endpoint for replies.
-func (c *Client) handleServerMessage(id int, method string, legacy bool) {
+func (c *Client) handleServerMessage(id json.RawMessage, method string, legacy bool) {
 	switch method {
 	case "ping":
-		if id != 0 {
-			c.replyToServer(id, legacy)
+		// The spec's RequestId is a string or a number, zero included; a
+		// missing or null id is the only case with nothing to answer.
+		if v, ok := serverRequestID(id); ok {
+			c.replyToServer(v, legacy)
 		}
 	case "notifications/tools/list_changed":
 		c.toolsDirty.Store(true)
 	}
 }
 
+// serverRequestID decodes a server RequestId, keeping its original JSON type.
+func serverRequestID(raw json.RawMessage) (any, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil, false
+	}
+	var v any
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return nil, false
+	}
+	switch v.(type) {
+	case string, float64:
+		return v, true
+	}
+	return nil, false
+}
+
 // replyToServer posts the empty JSON-RPC result for a server request (ping).
 // It never takes the legacy call lock: the reader may be answering a ping while
-// a call is waiting for the server's response.
-func (c *Client) replyToServer(id int, legacy bool) {
+// a call is waiting for the server's response. The POST runs asynchronously
+// with bounded concurrency, so a slow reply cannot stall the reader that also
+// dispatches call responses.
+func (c *Client) replyToServer(id any, legacy bool) {
 	payload, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}})
 	if err != nil {
 		return
+	}
+	if c.replySem == nil {
+		return
+	}
+	select {
+	case c.replySem <- struct{}{}:
+	default:
+		return // reply backlog: the ping answer is dropped rather than blocking
 	}
 	target := c.url
 	if legacy {
 		target = c.messageURL
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	if !legacy {
-		// The Streamable HTTP server associates the reply with its session: a
-		// ping answer without these headers may be rejected as unknown.
-		c.mu.Lock()
-		sid, version := c.sessionID, c.protocol
-		c.mu.Unlock()
-		if sid != "" {
-			req.Header.Set("Mcp-Session-Id", sid)
+	go func() {
+		defer func() { <-c.replySem }()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if legacy && c.streamCtx != nil {
+			// A reply belongs to the stream that asked for it: closing the
+			// stream cancels the POST instead of letting it outlive the reader.
+			stop := context.AfterFunc(c.streamCtx, cancel)
+			defer stop()
 		}
-		if version != "" {
-			req.Header.Set("MCP-Protocol-Version", version)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
+		if err != nil {
+			return
 		}
-	}
-	applyHeaders(req, c.headers)
-	if resp, err := c.http.Do(req); err == nil {
-		resp.Body.Close()
-	}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		if !legacy {
+			// The Streamable HTTP server associates the reply with its session: a
+			// ping answer without these headers may be rejected as unknown.
+			c.mu.Lock()
+			sid, version := c.sessionID, c.protocol
+			c.mu.Unlock()
+			if sid != "" {
+				req.Header.Set("Mcp-Session-Id", sid)
+			}
+			if version != "" {
+				req.Header.Set("MCP-Protocol-Version", version)
+			}
+		}
+		applyHeaders(req, c.headers)
+		if resp, err := c.http.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
 }
 
 // decodeRPC reads one JSON-RPC response, refusing a body larger than
@@ -1073,7 +1121,7 @@ func parseSSE(r io.Reader, wantID int) (*rpcResponse, error) {
 // parseSSEWithHandler is parseSSE with a hook for server-initiated frames
 // (requests such as ping, notifications such as tools/list_changed), which are
 // handled and skipped rather than mistaken for the wanted response.
-func parseSSEWithHandler(r io.Reader, wantID int, onServer func(id int, method string)) (*rpcResponse, error) {
+func parseSSEWithHandler(r io.Reader, wantID int, onServer func(id json.RawMessage, method string)) (*rpcResponse, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	var dataBuf strings.Builder
@@ -1084,22 +1132,25 @@ func parseSSEWithHandler(r io.Reader, wantID int, onServer func(id int, method s
 		payload := dataBuf.String()
 		dataBuf.Reset()
 		var frame struct {
-			rpcResponse
-			Method string `json:"method"`
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
 		}
 		if err := json.Unmarshal([]byte(payload), &frame); err != nil {
 			return nil, false
 		}
 		if frame.Method != "" {
+			// A server request's id is a RequestId (string or number, zero
+			// included), not one of our pending ids.
 			if onServer != nil {
 				onServer(frame.ID, frame.Method)
 			}
 			return nil, false
 		}
-		if frame.ID != wantID {
+		var resp rpcResponse
+		if err := json.Unmarshal([]byte(payload), &resp); err != nil || resp.ID != wantID {
 			return nil, false
 		}
-		return &frame.rpcResponse, true
+		return &resp, true
 	}
 	for sc.Scan() {
 		line := sc.Text()

@@ -53,3 +53,23 @@ func TestEmittingCompactorReportsSizes(t *testing.T) {
 		t.Fatalf("unchanged history emitted %+v", got)
 	}
 }
+
+// The SDK retains the original history and inserts a boundary plus summary, so
+// the raw slice grows on a successful compaction. The activity must follow the
+// model-visible list, not the raw one.
+func TestEmittingCompactorMeasuresModelVisibleMessages(t *testing.T) {
+	var got []db.Activity
+	c := emittingCompactor{
+		inner: stubCompactor{preOut: []llm.Message{
+			llm.UserText("1"), llm.UserText("2"), llm.UserText("3"),
+			llm.BoundaryMessage(llm.BoundaryMeta{Trigger: "auto"}),
+			llm.UserText("summary"),
+		}},
+		emit: func(a db.Activity) { got = append(got, a) },
+	}
+	before := []llm.Message{llm.UserText("1"), llm.UserText("2"), llm.UserText("3"), llm.UserText("4")}
+	c.Pre(context.Background(), before, 0)
+	if len(got) != 1 || !strings.Contains(got[0].Summary, "4 → 1") {
+		t.Fatalf("activity = %+v", got)
+	}
+}

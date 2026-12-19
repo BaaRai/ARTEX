@@ -187,18 +187,20 @@ func mergeQueuedIntentMessages(pending []db.IntentMessage, requestID, message, a
 // run that cannot start leaves the queue untouched, so the message is retried
 // later rather than lost.
 func (s *Server) replayQueuedIntentMessages(t *Task) {
-	paused, _, err := t.Store.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"paused"}}, 1, 100)
+	// Query the intents that actually have queued messages: paging the newest
+	// paused intents would miss an older one whose queue is still pending.
+	ids, err := t.Store.PausedIntentsWithPendingMessages()
 	if err != nil {
 		log.Printf("[messages] task %s: could not list paused intents for queued messages: %v", t.ID, err)
 		return
 	}
-	for _, n := range paused {
-		msgs, err := t.Store.PendingIntentMessages(n.ID)
+	for _, id := range ids {
+		msgs, err := t.Store.PendingIntentMessages(id)
 		if err != nil || len(msgs) == 0 {
 			continue
 		}
-		if err := s.engine.runDetachedIntent(s.ctx, t, n.ID, msgs[len(msgs)-1].RequestID, "", ""); err != nil {
-			log.Printf("[messages] task %s intent #%d: queued operator message kept for later: %v", t.ID, n.ID, err)
+		if err := s.engine.runDetachedIntent(s.ctx, t, id, msgs[len(msgs)-1].RequestID, "", ""); err != nil {
+			log.Printf("[messages] task %s intent #%d: queued operator message kept for later: %v", t.ID, id, err)
 		}
 	}
 }

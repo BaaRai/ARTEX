@@ -399,16 +399,17 @@ func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool) {
 	if e.m == nil {
 		return
 	}
-	won, err := e.m.SetTaskStatusGuarded(t.ID, status, endReason)
+	// The stop runs while the terminal write lock is still held: releasing it
+	// first lets a revive commit running and then be cancelled by this stop,
+	// leaving the revived task running with no planner or worker routines.
+	won, err := e.m.SetTaskStatusGuarded(t.ID, status, endReason, func() { e.StopTaskLoops(t.ID) })
 	switch {
 	case err != nil:
 		log.Printf("[deadline] task %s failed to settle the terminal state: %v", t.ID, err)
 	case won:
 		log.Printf("[deadline] task %s settle complete, terminal state=%s", t.ID, status)
-		e.StopTaskLoops(t.ID) // terminal: release the planner/worker loops
 	default:
 		log.Printf("[deadline] task %s was already terminal when settling, keeping the original state", t.ID)
-		e.StopTaskLoops(t.ID)
 	}
 }
 

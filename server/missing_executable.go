@@ -34,6 +34,14 @@ const egressUpstreamNote = "[ARTEX diagnostic: egress_upstream]\n" +
 	"The proxy could not resolve or reach the target (HTTP %s from the proxy). " +
 	"Check the host name and whether the target is up; this is not target evidence. If the host is not in Task Scope, ask the operator to approve it."
 
+// egressTextOnlyNote is used when the output merely contains egress-refusal
+// wording: a target response or a captured log can quote the same words, so the
+// attribution stays conditional.
+const egressTextOnlyNote = "[ARTEX diagnostic: possible_egress_refusal]\n" +
+	"The output contains text matching an ARTEX proxy refusal, but nothing establishes that the proxy produced it: a target response can quote the same words. " +
+	"If the proxy did refuse the request, worker egress is deny-by-default and this is normally a scope refusal, not a platform outage: call network_access for the host or ask the operator to approve it in Task Scope. " +
+	"Either way this is not assessment evidence."
+
 func diagnoseBashTool(t actool.CoreTool) actool.CoreTool {
 	if t.Name() != "Bash" {
 		return t
@@ -82,17 +90,27 @@ func (t *diagnosedShellTool) Call(ctx context.Context, input json.RawMessage, tc
 // target response.
 func egressRefusalNote(output string) (string, bool) {
 	code := ""
+	fromProxy := false
 	if m := connectTunnelFailed.FindStringSubmatch(output); len(m) == 2 {
-		code = m[1]
+		code, fromProxy = m[1], true
 	} else if m := proxyAfterConnect.FindStringSubmatch(output); len(m) == 2 {
-		code = m[1]
+		code, fromProxy = m[1], true
 	}
 	detail := ""
 	if m := egressDeniedText.FindStringSubmatch(output); len(m) == 2 {
 		detail = strings.TrimSpace(m[1])
-		if code == "" {
-			code = "403"
+	}
+	if !fromProxy {
+		// No proxy-generated marker: the wording alone could be target output,
+		// so explain it conditionally instead of asserting a proxy refusal.
+		if detail == "" {
+			return "", false
 		}
+		note := egressTextOnlyNote
+		if detail != "" {
+			note += "\nQuoted text: " + detail
+		}
+		return note, true
 	}
 	var note string
 	switch code {

@@ -537,23 +537,27 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 			// Omitted values keep the stored configuration instead of clearing
 			// it: a timeout update must not drop an operator CA, disable eager
 			// schemas or reset the timeout to 120.
-			if servers, err := s.m.pg.ListMCP(); err == nil {
-				for _, m := range servers {
-					if m.ID != a.ID {
-						continue
-					}
-					if a.TimeoutSeconds <= 0 {
-						a.TimeoutSeconds = m.TimeoutSeconds
-					}
-					if strings.TrimSpace(a.CACert) == "" {
-						a.CACert = m.CACert
-					}
-					if a.EagerSchema == nil {
-						eager := m.EagerSchema
-						a.EagerSchema = &eager
-					}
-					break
+			servers, err := s.m.pg.ListMCP()
+			if err != nil {
+				// Saving blind would write the defaults for every omitted field
+				// (timeout 120, no CA, deferred schemas) over the stored ones.
+				return actool.Errorf("cannot read the stored MCP configuration, so the update was not saved: " + err.Error()), nil
+			}
+			for _, m := range servers {
+				if m.ID != a.ID {
+					continue
 				}
+				if a.TimeoutSeconds <= 0 {
+					a.TimeoutSeconds = m.TimeoutSeconds
+				}
+				if strings.TrimSpace(a.CACert) == "" {
+					a.CACert = m.CACert
+				}
+				if a.EagerSchema == nil {
+					eager := m.EagerSchema
+					a.EagerSchema = &eager
+				}
+				break
 			}
 			if _, err := s.m.pg.SaveMCP(a.toDB()); err != nil {
 				return actool.Errorf(err.Error()), nil

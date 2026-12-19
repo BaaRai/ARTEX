@@ -103,6 +103,11 @@ func TestStreamableClientAnswersPingAndTracksListChanged(t *testing.T) {
 	if _, err := c.Tools(ctx); err != nil {
 		t.Fatalf("tools/list: %v", err)
 	}
+	// The reply POST runs asynchronously so it cannot stall the reader.
+	deadline := time.Now().Add(2 * time.Second)
+	for atomic.LoadInt32(&pingReplies) != 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if got := atomic.LoadInt32(&pingReplies); got != 1 {
 		t.Fatalf("ping replies = %d, want 1", got)
 	}
@@ -114,6 +119,29 @@ func TestStreamableClientAnswersPingAndTracksListChanged(t *testing.T) {
 	}
 	if c.ToolsChanged() {
 		t.Fatal("a fresh listing must clear the list_changed flag")
+	}
+}
+
+// A server RequestId is a string or a number, zero included; only a missing or
+// null id has nothing to answer.
+func TestServerRequestID(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want any
+		ok   bool
+	}{
+		{`"ping-1"`, "ping-1", true},
+		{`0`, float64(0), true},
+		{`99`, float64(99), true},
+		{``, nil, false},
+		{`null`, nil, false},
+		{`true`, nil, false},
+	}
+	for _, c := range cases {
+		got, ok := serverRequestID(json.RawMessage(c.raw))
+		if ok != c.ok || got != c.want {
+			t.Errorf("serverRequestID(%s) = %v, %v; want %v, %v", c.raw, got, ok, c.want, c.ok)
+		}
 	}
 }
 

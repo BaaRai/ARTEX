@@ -52,11 +52,16 @@ func (t *ToolSet) currentStagnationEntries() []map[string]any {
 // a task's exploration graph with the same perceptor and context graph_overview
 // uses. The server uses it as the add_intent guard's source so the guard works
 // even before (or without) an overview call in the round.
-func PlannerStagnationEntries(ctx context.Context, ts *db.ExplorationStore) []map[string]any {
+func PlannerStagnationEntries(ctx context.Context, ts *db.ExplorationStore, taskID int64) []map[string]any {
 	if ts == nil {
 		return nil
 	}
-	overview := NewToolSet(ts, "planner").graphOverviewDataFor(ctx, true)
+	// The overview reads task credentials and other task-scoped facts: without
+	// the task id this callback would judge the same graph with less context
+	// than the planner's own overview and could give it a different verdict.
+	tsx := NewToolSet(ts, "planner")
+	tsx.SetTaskID(taskID)
+	overview := tsx.graphOverviewDataFor(ctx, true)
 	warn, _ := overview["stagnation_warning"].(map[string]any)
 	dirs, _ := warn["directions"].([]map[string]any)
 	return dirs

@@ -1877,7 +1877,11 @@ func (m *Manager) StampTaskFirstRun(id string) (int64, error) {
 // (resolves the completed↔timeout race — first terminal writer wins). Reflects the
 // won status on the live handle. won=false means another terminal already stuck.
 // endReason is persisted with the status (empty or db.EndReasonBudget).
-func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, err error) {
+// onTerminal, when given, runs while taskStateMu is still held, so work tied to
+// the terminal state (stopping the task loops) cannot interleave with a revive
+// that commits a new running state. It runs on both outcomes: the task is
+// terminal either way.
+func (m *Manager) SetTaskStatusGuarded(id, status, endReason string, onTerminal ...func()) (won bool, err error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -1885,8 +1889,14 @@ func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, 
 		return false, err
 	}
 	won, err = m.pg.SetTerminalStatusGuarded(n, status, endReason)
-	if err != nil || !won {
-		return won, err
+	if err != nil {
+		return false, err
+	}
+	if !won {
+		if len(onTerminal) > 0 && onTerminal[0] != nil {
+			onTerminal[0]()
+		}
+		return false, nil
 	}
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
@@ -1900,6 +1910,9 @@ func (m *Manager) SetTaskStatusGuarded(id, status, endReason string) (won bool, 
 	m.mu.Unlock()
 	m.extractLessons(n)
 	m.notifyTerminal(id)
+	if len(onTerminal) > 0 && onTerminal[0] != nil {
+		onTerminal[0]()
+	}
 	return true, nil
 }
 

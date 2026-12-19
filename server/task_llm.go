@@ -868,7 +868,11 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 		if t.Store == nil {
 			return nil
 		}
-		return agent.PlannerStagnationEntries(context.Background(), t.Store)
+		taskID, err := parseTaskID(t.ID)
+		if err != nil {
+			return nil
+		}
+		return agent.PlannerStagnationEntries(context.Background(), t.Store, taskID)
 	})
 	pl.SetPassiveSignals(s.taskPassiveTrafficSignals) // zero-token passive leads from recorded traffic on declared scope hosts
 	pl.SetSteerWork(s.engine.SteerWork)

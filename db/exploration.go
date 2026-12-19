@@ -1516,6 +1516,29 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent'
 	return err
 }
 
+// PausedIntentsWithPendingMessages lists every paused intent that still has
+// queued operator messages. A replay must find all of them, not just the
+// newest page of paused intents.
+func (s *ExplorationStore) PausedIntentsWithPendingMessages() ([]int64, error) {
+	rows, err := s.db.Query(`SELECT id FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND state='paused'
+  AND jsonb_array_length(COALESCE(payload->'pending_operator_messages','[]'::jsonb)) > 0
+ORDER BY id`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // PendingIntentMessages lists the intent's queued operator messages without
 // consuming them.
 func (s *ExplorationStore) PendingIntentMessages(id int64) ([]IntentMessage, error) {
@@ -2816,17 +2839,21 @@ const (
 	spillSearchByteBudget    = 64 << 20
 )
 
-// traceSearchBounds returns the SQL row cap and the extra spill-pointer
-// predicate for a search. Without spill roots nothing changes.
-func traceSearchBounds(limit int, spill bool) (int, string) {
+// traceSearchBounds returns the SQL row cap, the extra spill-pointer predicate
+// and the order clause for a search. Without spill roots nothing changes. With
+// spill roots, inline matches sort before spill-pointer-only rows: otherwise
+// earlier spill candidates that turn out to hold no keyword could fill the row
+// cap and hide a later inline match.
+func traceSearchBounds(limit int, spill bool, alias string) (int, string, string) {
 	if !spill {
-		return limit, ""
+		return limit, "", " ORDER BY " + alias + "id"
 	}
 	n := limit * spillSearchCandidateMul
 	if n > spillSearchMaxCandidates {
 		n = spillSearchMaxCandidates
 	}
-	return n, ` OR detail LIKE '%<persisted-output>%'`
+	ptr := alias + "detail LIKE '%<persisted-output>%'"
+	return n, ` OR ` + ptr, ` ORDER BY (` + ptr + `), ` + alias + `id`
 }
 
 // spillPointerPath extracts the spill file path from a persisted-output notice.
@@ -2987,17 +3014,17 @@ func (s *ExplorationStore) ActivityTraceSearch(nodeID *int64, q string, limit in
 		limit = 100
 	}
 	like := "%" + q + "%"
-	sqlLimit, spillCond := traceSearchBounds(limit, len(spillRoots) > 0)
+	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "")
 	var rows *sql.Rows
 	var err error
 	if nodeID != nil {
 		rows, err = s.db.Query(`SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $3 OR detail ILIKE $3`+spillCond+`) ORDER BY id LIMIT $4`, s.expID, *nodeID, like, sqlLimit)
+AND (summary ILIKE $3 OR detail ILIKE $3`+spillCond+`)`+orderBy+` LIMIT $4`, s.expID, *nodeID, like, sqlLimit)
 	} else {
 		rows, err = s.db.Query(`SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $2 OR detail ILIKE $2`+spillCond+`) ORDER BY id LIMIT $3`, s.expID, like, sqlLimit)
+AND (summary ILIKE $2 OR detail ILIKE $2`+spillCond+`)`+orderBy+` LIMIT $3`, s.expID, like, sqlLimit)
 	}
 	if err != nil {
 		return nil, err
@@ -3035,15 +3062,14 @@ func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit in
 		limit = 100
 	}
 	like := "%" + q + "%"
-	sqlLimit, spillCond := traceSearchBounds(limit, len(spillRoots) > 0)
+	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "a.")
 	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,''), COALESCE(a.detail,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
 	WHERE a.exploration_id=$1 AND n.kind='intent'
 	  AND n.state IN ('done','blocked','exhausted','stopped')
 	  AND a.kind NOT IN ('thinking','usage')
-	  AND (a.summary ILIKE $2 OR a.detail ILIKE $2`+spillCond+`)
-	ORDER BY a.id LIMIT $3`, s.expID, like, sqlLimit)
+	  AND (a.summary ILIKE $2 OR a.detail ILIKE $2`+spillCond+`)`+orderBy+` LIMIT $3`, s.expID, like, sqlLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -3146,11 +3172,11 @@ func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q s
 		limit = 100
 	}
 	like := "%" + q + "%"
-	sqlLimit, spillCond := traceSearchBounds(limit, len(spillRoots) > 0)
+	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "")
 	rows, err := s.db.Query(`SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND node_id <> $2
 AND kind NOT IN ('thinking','usage')
-AND (summary ILIKE $3 OR detail ILIKE $3`+spillCond+`) ORDER BY id LIMIT $4`, s.expID, excludeNodeID, like, sqlLimit)
+AND (summary ILIKE $3 OR detail ILIKE $3`+spillCond+`)`+orderBy+` LIMIT $4`, s.expID, excludeNodeID, like, sqlLimit)
 	if err != nil {
 		return nil, err
 	}

@@ -143,13 +143,16 @@ DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE
 WHERE NOT task_scope.approved_by_operator OR task_scope.source <> 'manual' OR task_scope.expanded`
 		} else {
 			query = `
-INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator)
-VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true)
+INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator, approved_by, approved_at, promoted_from)
+VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true,'turbo',now(),'turbo')
 ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
 DO UPDATE SET
 	approved_by_operator = TRUE,
 	source = CASE WHEN task_scope.source IN ('manual', 'auto') THEN task_scope.source ELSE 'turbo' END,
-	expanded = FALSE
+	expanded = FALSE,
+	approved_by = COALESCE(NULLIF(task_scope.approved_by,''), 'turbo'),
+	approved_at = COALESCE(task_scope.approved_at, now()),
+	promoted_from = COALESCE(NULLIF(task_scope.promoted_from,''), 'turbo')
 WHERE NOT task_scope.approved_by_operator OR task_scope.expanded`
 		}
 	}
@@ -261,18 +264,24 @@ func (s *AssetStore) AddOperatorScopeBy(taskID int64, kind, value, reason, appro
 	}
 	var id int64
 	var approvedAt time.Time
-	err = s.db.QueryRow(`UPDATE task_scope SET approved_by=$2, approved_at=now(),
+	var approvedBy, promotedFrom string
+	// A no-op re-approval must not overwrite the original promotion: the upsert
+	// above skips an already-approved row, so this update would otherwise
+	// replace its approver and time with whoever submitted the same grant next.
+	err = s.db.QueryRow(`UPDATE task_scope SET
+  approved_by=COALESCE(NULLIF(approved_by,''), $2),
+  approved_at=COALESCE(approved_at, now()),
   promoted_from=COALESCE(NULLIF(promoted_from,''), 'operator')
 WHERE task_id=$1 AND kind=$3
   AND COALESCE(domain,'')=COALESCE($4,'')
   AND COALESCE(net::text,'')=COALESCE($5,'')
   AND COALESCE(company_id,0)=$6
   AND COALESCE(value,'')=COALESCE($7,'')
-RETURNING id, approved_at`, taskID, approver, storedKind, ts.Domain, ts.Net, companyVal, ts.Value).Scan(&id, &approvedAt)
+RETURNING id, approved_at, approved_by, promoted_from`, taskID, approver, storedKind, ts.Domain, ts.Net, companyVal, ts.Value).Scan(&id, &approvedAt, &approvedBy, &promotedFrom)
 	if err != nil {
 		return ts, err
 	}
-	ts.ID, ts.ApprovedBy, ts.ApprovedAt, ts.PromotedFrom = id, approver, &approvedAt, "operator"
+	ts.ID, ts.ApprovedBy, ts.ApprovedAt, ts.PromotedFrom = id, approvedBy, &approvedAt, promotedFrom
 	return ts, nil
 }
 

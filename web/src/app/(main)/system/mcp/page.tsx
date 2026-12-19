@@ -234,17 +234,38 @@ export default function MCPPage() {
       : "";
   const commandError = form.transport === "stdio" && !form.command.trim() ? t("Command is required") : "";
 
+  // A new MCP is discovered in the background for up to 90 s, while the list
+  // query has no polling: watch that one row briefly so its tools and health
+  // outcome appear without a manual reload. Bounded and stopped as soon as the
+  // row reports a connect outcome.
+  const [discovery, setDiscovery] = React.useState<{ id: number; until: number } | null>(null);
+  const [discoveryTick, setDiscoveryTick] = React.useState(0);
+  React.useEffect(() => {
+    if (!discovery) return;
+    const row = servers.find((s) => s.id === discovery.id);
+    if ((row && row.last_connect_at) || Date.now() > discovery.until) {
+      setDiscovery(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void refreshQueries(queryClient, { queryKey: queryKeys.mcpServers() });
+      setDiscoveryTick((n) => n + 1);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [discovery, discoveryTick, servers, queryClient]);
+
   const save = useMutation({
     mutationFn: (server: Parameters<typeof api.saveMcpServer>[0]) => api.saveMcpServer(server),
     gcTime: 0,
     onSettled: () => {
       save.reset();
     },
-    onSuccess: (_, server) => {
+    onSuccess: (data, server) => {
       toast.success(server.id !== undefined ? t("Saved") : t("MCP server added"));
       if (server.id === undefined) draft.current = null;
       if (server.id === undefined) dispatch({ type: "editorChanged", patch: { open: false } });
       reload();
+      if (server.id === undefined && data.id) setDiscovery({ id: data.id, until: Date.now() + 95_000 });
     },
     onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
   });
