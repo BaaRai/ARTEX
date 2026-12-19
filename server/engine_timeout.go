@@ -68,6 +68,15 @@ func (e *Engine) clearSettling(taskID string, owner any) {
 	}
 }
 
+// ownsSettling reports whether owner still holds the task's settling barrier.
+func (e *Engine) ownsSettling(taskID string, owner any) bool {
+	mu := e.taskTimeoutMu(taskID)
+	mu.Lock()
+	defer mu.Unlock()
+	current, ok := e.settling.Load(taskID)
+	return ok && current == owner
+}
+
 // ---------- in-flight count (worker.Execute + planner.Plan), used for drain ----------
 
 func (e *Engine) inflightCounter(taskID string) *int64 {
@@ -350,6 +359,14 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 }
 
 func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool, owner any) {
+	defer func() {
+		// Clear the barrier on every return path once the task is terminal, even
+		// if the terminal write reported an error after another writer committed
+		// the terminal state.
+		if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
+			e.clearSettling(t.ID, owner)
+		}
+	}()
 	if budget {
 		log.Printf("[budget] task %s run budget exhausted, entering the settle sequence", t.ID)
 	} else {
@@ -423,12 +440,26 @@ func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool, own
 	if e.m == nil {
 		return
 	}
-	won, err := e.m.SetTaskStatusGuarded(t.ID, status, endReason)
+	if !e.ownsSettling(t.ID, owner) {
+		log.Printf("[deadline] task %s settlement superseded before terminal write", t.ID)
+		return
+	}
+	var won bool
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		won, err = e.m.SetTaskStatusGuarded(t.ID, status, endReason)
+		if err == nil {
+			break
+		}
+		if sleepCtx(ctx, 100*time.Millisecond) {
+			break
+		}
+	}
 	switch {
 	case err != nil:
 		log.Printf("[deadline] task %s failed to settle the terminal state: %v", t.ID, err)
-		// Keep the settling barrier: the task is still non-terminal, so ordinary
-		// work must not resume just because the terminal write failed.
+		// Keep the settling barrier while the task is still non-terminal so
+		// ordinary work cannot resume just because the terminal write failed.
 	case won:
 		log.Printf("[deadline] task %s settle complete, terminal state=%s", t.ID, status)
 		e.clearSettling(t.ID, owner)
