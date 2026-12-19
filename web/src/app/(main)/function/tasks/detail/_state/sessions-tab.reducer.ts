@@ -319,9 +319,13 @@ export function sessionsTabReducer(state: SessionsTabState, action: SessionsTabA
 
     case "mainSegmentsResolved": {
       const next = patchSession(state, action.key, (s) => ({ ...s, loading: true }));
+      // Point the selection at the current main segment, but never override an
+      // explicit non-main selection (a worker/planner/system session chosen by the
+      // user or seeded from the URL ?session= deep link), which resolves after boot.
+      const keepSelection = !next.nav.selectedSessionId.startsWith("s-main-");
       return {
         ...next,
-        nav: { ...next.nav, selectedSessionId: action.id },
+        nav: { ...next.nav, selectedSessionId: keepSelection ? next.nav.selectedSessionId : action.id },
         main: { ...next.main, segs: action.segs, currentSeg: action.current },
       };
     }

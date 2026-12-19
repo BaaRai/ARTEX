@@ -3001,5 +3001,7 @@
   "Traffic IDs": "Trafik kimlikleri",
   "Fact IDs": "Olgu kimlikleri",
   "View the full value in Raw.": "Değerin tamamını ham görünümde inceleyin.",
-  "PoE L{level}": "PoE düzeyi {level}"
+  "PoE L{level}": "PoE düzeyi {level}",
+  "Session": "Oturum",
+  "View session logs": "Oturum günlüklerini görüntüle"
 }

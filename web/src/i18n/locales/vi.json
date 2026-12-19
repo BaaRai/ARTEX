@@ -3001,5 +3001,7 @@
   "Traffic IDs": "ID lưu lượng",
   "Fact IDs": "ID dữ kiện",
   "View the full value in Raw.": "Xem giá trị đầy đủ ở chế độ thô.",
-  "PoE L{level}": "PoE cấp {level}"
+  "PoE L{level}": "PoE cấp {level}",
+  "Session": "Phiên",
+  "View session logs": "Xem nhật ký phiên"
 }

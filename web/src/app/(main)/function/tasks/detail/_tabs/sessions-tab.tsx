@@ -53,12 +53,14 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { useQueryState } from "@/hooks/use-query-state";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { api, openSSE } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatDurationMs, formatTokens } from "@/lib/format";
 import { MOCK } from "@/lib/mock/enabled";
+import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
@@ -244,6 +246,25 @@ const SYSTEM_SESSION: Session = {
   live: false,
   last_activity: "",
 };
+
+// The fixed, non-worker session ids (main segments, planner, system). A ?session=
+// deep link whose value isn't one of these is treated as a worker (intent) id.
+const FIXED_SESSION_ID = /^s-(main-\d+|planner|system)$/;
+
+// Build a minimal worker Session for a deep-linked intent id that may not be on the
+// first page of the intent list, so it stays selectable and its transcript loads
+// (keyed intent:<id>). A real list entry, when present, is preferred over this.
+function syntheticWorkerSession(intentId: string): Session {
+  return {
+    id: intentId,
+    role: "worker",
+    intent_id: intentId,
+    title: t("Worker #{id}", { id: intentId }),
+    status: "running",
+    live: false,
+    last_activity: "",
+  };
+}
 
 // keyForSession maps a UI Session → its stable store key (main:<seg> | plan | intent:<id>).
 function keyForSession(s: Session): string {
@@ -464,6 +485,9 @@ export function SessionsTab({
   const [state, dispatch] = React.useReducer(sessionsTabReducer, MAIN_ID, initSessionsTabState);
   const { store } = state;
   const { selectedSessionId, locatedSession, listOpen } = state.nav;
+  // The active session is mirrored in the URL (?session=<id>) so a particular session
+  // is linkable — e.g. the exploration-graph node drawer links an intent here.
+  const [sessionParam] = useQueryState("session", "");
   const { segs: mainSegs, currentSeg, confirmNew: confirmNewMain, chatRunning: mainChatRunning } = state.main;
   const {
     intents,
@@ -909,6 +933,23 @@ export function SessionsTab({
       esRef.current = null;
     };
   }, [taskId]);
+
+  // URL → selection: apply a ?session= deep link (initial open, a graph-node link, or
+  // back/forward). Runs after the boot effect, so its selection wins over the main
+  // session that boot resolves; mainSegmentsResolved is guarded to not clobber it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: selectedSessionId is read as a guard, not a trigger.
+  React.useEffect(() => {
+    if (!sessionParam || sessionParam === selectedSessionId) return;
+    dispatch({ type: "sessionSelected", id: sessionParam });
+    // A deep-linked worker (intent) may sit beyond the first page of the list; retain
+    // a minimal session so it stays selectable and its transcript loads.
+    if (!FIXED_SESSION_ID.test(sessionParam)) {
+      dispatch({
+        type: "navChanged",
+        patch: { locatedSession: { taskId, session: syntheticWorkerSession(sessionParam) } },
+      });
+    }
+  }, [sessionParam, taskId]);
 
   React.useEffect(() => {
     let active = true;
@@ -1558,6 +1599,9 @@ export function SessionsTab({
                             approvalFocus.close();
                             // On mobile this also collapses the list to give the height back to the transcript.
                             dispatch({ type: "sessionSelected", id: s.id });
+                            // Mirror into the URL so the session is linkable; the default
+                            // main session stays paramless to keep the URL clean.
+                            updateQuery({ session: s.id === MAIN_ID ? null : s.id }, "replace");
                           }}
                           controlling={controllingIntent === s.intent_id}
                           deleted={meta?.deleted}
