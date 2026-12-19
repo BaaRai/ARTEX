@@ -288,7 +288,11 @@ func (b *DockerBackend) dockerExecStart(ctx context.Context, execID string) (*ht
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "tcp")
-	req.Close = true
+	// Do not set req.Close: it adds "Connection: close" next to the upgrade,
+	// and a Docker socket served through a proxy (OrbStack) honors it, cutting
+	// the stream right after the 101 before the command starts, so every exec
+	// fails with "cannot prove exec completed". DisableKeepAlives below keeps
+	// the connection unpooled without that header for an upgrade request.
 	// Clone the pooled transport with keep-alives off, so this connection is
 	// dialed fresh, never pooled, and never handed to another call.
 	client := b.http
