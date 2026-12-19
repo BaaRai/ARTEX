@@ -3001,5 +3001,7 @@
   "Traffic IDs": "IDs de tráfego",
   "Fact IDs": "IDs de fatos",
   "View the full value in Raw.": "Confira o valor completo na visualização bruta.",
-  "PoE L{level}": "PoE N{level}"
+  "PoE L{level}": "PoE N{level}",
+  "Session": "Sessão",
+  "View session logs": "Ver registros da sessão"
 }

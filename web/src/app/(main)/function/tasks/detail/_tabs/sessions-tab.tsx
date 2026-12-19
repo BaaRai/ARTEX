@@ -53,12 +53,14 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { useQueryState } from "@/hooks/use-query-state";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { api, openSSE } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatDurationMs, formatTokens } from "@/lib/format";
 import { MOCK } from "@/lib/mock/enabled";
+import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
@@ -245,6 +247,26 @@ const SYSTEM_SESSION: Session = {
   last_activity: "",
 };
 
+// The fixed, non-worker session ids (main segments, planner, system). A ?session=
+// deep link whose value isn't one of these is treated as a worker (intent) id.
+const FIXED_SESSION_ID = /^s-(main-\d+|planner|system)$/;
+
+// Build a minimal worker Session for a deep-linked intent id that may not be on the
+// first page of the intent list, so it stays selectable and its transcript loads
+// (keyed intent:<id>). A real list entry, when present, is preferred over this.
+function syntheticWorkerSession(intentId: string): Session {
+  return {
+    id: intentId,
+    role: "worker",
+    intent_id: intentId,
+    title: t("Worker #{id}", { id: intentId }),
+    status: "running",
+    live: false,
+    last_activity: "",
+    synthetic: true,
+  };
+}
+
 // keyForSession maps a UI Session → its stable store key (main:<seg> | plan | intent:<id>).
 function keyForSession(s: Session): string {
   if (s.role === "mainagent") return `main:${s.seg ?? 0}`;
@@ -328,6 +350,7 @@ function SessionItem({
   const cancellable =
     s.role === "worker" &&
     !s.inherited &&
+    !s.synthetic &&
     !deleted &&
     // pending = open (unclaimed) intent; running and paused ones are also deletable.
     (s.status === "running" || s.status === "paused" || s.status === "pending");
@@ -464,6 +487,9 @@ export function SessionsTab({
   const [state, dispatch] = React.useReducer(sessionsTabReducer, MAIN_ID, initSessionsTabState);
   const { store } = state;
   const { selectedSessionId, locatedSession, listOpen } = state.nav;
+  // The active session is mirrored in the URL (?session=<id>) so a particular session
+  // is linkable — e.g. the exploration-graph node drawer links an intent here.
+  const [sessionParam] = useQueryState("session", "");
   const { segs: mainSegs, currentSeg, confirmNew: confirmNewMain, chatRunning: mainChatRunning } = state.main;
   const {
     intents,
@@ -544,6 +570,10 @@ export function SessionsTab({
         key: mainSessionKey(r.seq),
         id: mainSessionId(r.seq),
       });
+      // Mirror the new session into the URL so a reload or share reopens it rather than
+      // the worker the URL may still name.
+      const createdId = mainSessionId(r.seq);
+      updateQuery({ session: createdId === MAIN_ID && (r.current ?? r.seq) === 0 ? null : createdId }, "replace");
     } catch (e) {
       toast.error(t("Failed to create session: {error}", { error: (e as Error).message }));
     } finally {
@@ -557,7 +587,7 @@ export function SessionsTab({
 
   const controlWorker = React.useCallback(
     async (session: Session, action: "pause" | "resume" | "cancel", reason?: string, mode?: "soft" | "hard") => {
-      if (!session.intent_id || session.inherited || controllingIntent) return;
+      if (!session.intent_id || session.inherited || session.synthetic || controllingIntent) return;
       if (action === "cancel" && !reason?.trim()) {
         toast.error(t("Please provide a deletion reason"));
         return;
@@ -909,6 +939,32 @@ export function SessionsTab({
       esRef.current = null;
     };
   }, [taskId]);
+
+  // appliedSessionRef records the (taskId, session) last applied, so the URL value is
+  // applied once per task even when it equals the previous task's selection (back or
+  // forward between two tasks that name the same session).
+  const appliedSessionRef = React.useRef<{ taskId: string; session: string }>({ taskId: "", session: "" });
+  // URL → selection: apply a ?session= deep link (initial open, a graph-node link, or
+  // back/forward). Runs after the boot effect, so its selection wins over the main
+  // session that boot resolves; mainSegmentsResolved is guarded to not clobber it.
+  React.useEffect(() => {
+    if (appliedSessionRef.current.taskId === taskId && appliedSessionRef.current.session === sessionParam) return;
+    appliedSessionRef.current = { taskId, session: sessionParam };
+    if (!sessionParam) return;
+    const isFixed = FIXED_SESSION_ID.test(sessionParam);
+    // A non-fixed deep link is a worker (intent) id, always numeric. Ignore anything
+    // else so a crafted ?session= value can't reach a control call as a path segment.
+    if (!isFixed && !/^\d+$/.test(sessionParam)) return;
+    dispatch({ type: "sessionSelected", id: sessionParam });
+    // A deep-linked worker (intent) may sit beyond the first page of the list; retain
+    // a minimal session so it stays selectable and its transcript loads.
+    if (!isFixed) {
+      dispatch({
+        type: "navChanged",
+        patch: { locatedSession: { taskId, session: syntheticWorkerSession(sessionParam) } },
+      });
+    }
+  }, [sessionParam, taskId]);
 
   React.useEffect(() => {
     let active = true;
@@ -1558,6 +1614,10 @@ export function SessionsTab({
                             approvalFocus.close();
                             // On mobile this also collapses the list to give the height back to the transcript.
                             dispatch({ type: "sessionSelected", id: s.id });
+                            // Mirror into the URL so the session is linkable. Keep the
+                            // default main session paramless only while it is the current
+                            // segment, so a reload reopens the segment that is selected.
+                            updateQuery({ session: s.id === MAIN_ID && currentSeg === 0 ? null : s.id }, "replace");
                           }}
                           controlling={controllingIntent === s.intent_id}
                           deleted={meta?.deleted}
@@ -1891,6 +1951,7 @@ export function SessionsTab({
               </div>
             ) : active.role === "worker" &&
               !active.inherited &&
+              !active.synthetic &&
               (active.status === "running" || active.status === "paused") ? (
               <div className="border-t p-3">
                 <InputGroup className="min-h-9 has-disabled:opacity-100">

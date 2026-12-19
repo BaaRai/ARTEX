@@ -3001,5 +3001,7 @@
   "Traffic IDs": "流量 ID",
   "Fact IDs": "事實 ID",
   "View the full value in Raw.": "切換至原始檢視以查看完整內容。",
-  "PoE L{level}": "PoE 等級 {level}"
+  "PoE L{level}": "PoE 等級 {level}",
+  "Session": "會話",
+  "View session logs": "查看會話日誌"
 }
