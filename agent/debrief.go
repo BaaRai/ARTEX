@@ -322,7 +322,11 @@ func parseDebriefLine(d *Debrief, section, raw string) {
 			return
 		}
 		claim := DebriefClaim{Claim: text, Evidence: evidence, ExchangeIDs: ids, invalid: invalid}
-		if audit := AuditNegationClaim(strings.TrimSpace(claim.Claim + " " + claim.Evidence)); audit.Overbroad {
+		audit := AuditNegationClaim(claim.Claim)
+		if !audit.Overbroad && claim.Evidence != "" {
+			audit = AuditNegationClaim(claim.Evidence)
+		}
+		if audit.Overbroad {
 			claim.ScopeWarning = audit.ScopeNote
 		}
 		d.FalsifiedClaims = append(d.FalsifiedClaims, claim)

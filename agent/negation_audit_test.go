@@ -428,3 +428,63 @@ func TestRecordFactNegationAuditEndToEnd(t *testing.T) {
 		t.Fatalf("scoped fact must not emit scope_audit_warning: %s", scopedRes.Flatten())
 	}
 }
+
+func TestAuditNegationClaimProtectionPolarityPassiveNotObservedAndClauseRiskClass(t *testing.T) {
+	t.Parallel()
+
+	// 1. Negated protection statements assert missing protection, not dismissal.
+	for _, text := range []string{
+		"The application is not protected against SQL injection",
+		"Endpoint isn't protected against CSRF",
+		"Service is not hardened against SSRF",
+		"Target is not safe from XSS",
+		"Target is not properly protected against SQL injection",
+	} {
+		if got := AuditNegationClaim(text); got.Overbroad {
+			t.Errorf("negated protection statement %q should not be overbroad, got %+v", text, got)
+		}
+	}
+	// Affirmative protection statement without a concrete locus remains auditable.
+	if got := AuditNegationClaim("The application is protected against SQL injection"); !got.Overbroad || got.RiskClass != "sqli" {
+		t.Fatalf("affirmative protection statement should be overbroad/sqli, got %+v", got)
+	}
+
+	// 2. Passive "not detected/found" patterns.
+	if got := AuditNegationClaim("SQL injection was not detected anywhere"); !got.Overbroad || got.RiskClass != "sqli" || got.Reason != negationReasonUniversalQuantifier {
+		t.Fatalf("passive universal negation = %+v, want overbroad sqli universal_quantifier", got)
+	}
+	if got := AuditNegationClaim("SSRF was not found"); !got.Overbroad || got.RiskClass != "ssrf" || got.Reason != negationReasonUnscopedUniversal {
+		t.Fatalf("passive unscoped negation = %+v, want overbroad ssrf unscoped", got)
+	}
+	if got := AuditNegationClaim("SQL injection was not found on /login"); got.Overbroad {
+		t.Fatalf("passive negation with concrete locus should stay neutral, got %+v", got)
+	}
+
+	// 3. Risk class derived from the negative clause, not earlier unrelated findings.
+	if got := AuditNegationClaim("Confirmed SQL injection; no SSRF anywhere"); !got.Overbroad || got.RiskClass != "ssrf" {
+		t.Fatalf("clause risk class = %+v, want overbroad ssrf", got)
+	}
+	if got := AuditNegationClaim("Confirmed SQL injection on /login; SSRF was not detected anywhere"); !got.Overbroad || got.RiskClass != "ssrf" {
+		t.Fatalf("passive clause risk class = %+v, want overbroad ssrf", got)
+	}
+	if got := AuditNegationClaim("Confirmed SQL injection on /login; no vulnerabilities found anywhere"); !got.Overbroad || got.RiskClass != "" {
+		t.Fatalf("generic no-vulns clause should not borrow sqli from earlier finding, got %+v", got)
+	}
+
+	// Verify open frontier cell count uses the negative clause's class (ssrf=1, not sqli=2).
+	openFrontier := db.BuildFrontierSummary(db.TaskModeCoverage, "web_api", []string{"injection", "ssrf"}, []db.FrontierCell{
+		{Surface: "https://api.example.com/login", RiskArea: "injection", State: db.FrontierStateUntested},
+		{Surface: "https://api.example.com/search", RiskArea: "sqli", State: db.FrontierStateRunning},
+		{Surface: "https://api.example.com/webhook", RiskArea: "ssrf", State: db.FrontierStateUntested},
+	}, db.MaxFrontierCellsPerTask)
+	tools := &ToolSet{
+		taskID: 42,
+		frontierSummaryFn: func(int64) (*db.CoverageFrontierReport, error) {
+			return openFrontier, nil
+		},
+	}
+	audit := tools.auditFactNegation("Confirmed SQL injection; no SSRF anywhere")
+	if !audit.Result.Overbroad || audit.Result.RiskClass != "ssrf" || audit.OpenCellsForClass != 1 {
+		t.Fatalf("auditFactNegation = %+v, want overbroad ssrf with 1 open cell", audit)
+	}
+}

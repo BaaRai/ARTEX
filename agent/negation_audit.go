@@ -82,7 +82,9 @@ var (
 
 	// Broad negation patterns over security classes or target/CVE exploitability.
 	negationNotVulnerableClassRe = regexp.MustCompile(`(?i)\b(?:not\s+(?:be\s+)?vulnerable\s+to|invulnerable\s+to|immune\s+(?:to|from|against)|safe\s+(?:from|against)|secure\s+against|protected\s+against|hardened\s+against)\s+(?:any\s+|known\s+|possible\s+|all\s+)?(?:[a-z0-9_-]+\s+){0,2}` + negationRiskClassPhrase + `\b`)
+	negationPolarityInvertRe     = regexp.MustCompile(`(?i)(?:^|\s)(?:not|isn'?t|aren'?t|wasn'?t|weren'?t|never|hardly|barely|no\s+longer|not\s+(?:yet|fully|adequately|properly|completely|effectively|sufficiently))$`)
 	negationClassDismissedRe     = regexp.MustCompile(`(?i)\b` + negationRiskClassPhrase + `\b(?:\s+(?:vuln(?:erabilit(?:y|ies))?|attacks?|vectors?|flaws?|bugs?|issues?))?\s+(?:(?:is|are|was|were)\s+(?:not\s+possible|not\s+present|not\s+vulnerable|not\s+exploitable|unexploitable|non[- ]?exploitable|infeasible|impossible|ruled\s+out|eliminated|absent|non[- ]?existent|mitigated|patched)|(?:does|do)\s+not\s+exist)\b`)
+	negationNotObservedClassRe   = regexp.MustCompile(`(?i)\b` + negationRiskClassPhrase + `\b(?:\s+(?:vuln(?:erabilit(?:y|ies))?|attacks?|vectors?|flaws?|bugs?|issues?))?\s+(?:was|were|is|are)\s+not\s+(?:detected|found|observed|identified|reproduced|confirmed)\b`)
 	negationRuledOutClassRe      = regexp.MustCompile(`(?i)\b(?:ruled\s+out|eliminated|disproved|falsified)\s+(?:all\s+|any\s+)?(?:[a-z0-9_-]+\s+){0,2}` + negationRiskClassPhrase + `\b`)
 	negationAbsoluteUnexploitRe  = regexp.MustCompile(`(?i)\b(?:wholly|completely|totally|entirely|absolutely|categorically|provably|definitively|fundamentally)\s+(?:unexploitable|non[- ]?exploitable|not\s+exploitable|infeasible|impossible(?:\s+to\s+exploit)?|immune|invulnerable|safe|secure|protected|patched|mitigated|ruled\s+out)\b`)
 	negationAllTechniquesRe      = regexp.MustCompile(`(?i)\b(?:all|every)\s+[\w/+.-]+(?:\s+[\w/+.-]+){0,3}\s+(?:techniques?|vectors?|attacks?|methods?|payloads?|paths?|variants?|chains?|bypasses?|exploits?)\s+(?:(?:are|were|is|proved|appear|seem)\s+)?(?:infeasible|impossible|unexploitable|non[- ]?exploitable|not\s+exploitable|ruled\s+out|eliminated|do\s+not\s+work|don'?t\s+work|non[- ]?viable|not\s+viable|fail(?:ed)?\s+(?:everywhere|completely|entirely))\b`)
@@ -175,8 +177,9 @@ func detectNegationRiskClass(norm string) string {
 	return ""
 }
 
-func hasBareNoClassNegation(norm string) bool {
+func findBareNoClassClauses(norm string) []string {
 	matches := negationBareNoClassRe.FindAllStringSubmatch(norm, -1)
+	var out []string
 	for _, m := range matches {
 		nextWord := ""
 		if len(m) > 1 {
@@ -185,9 +188,64 @@ func hasBareNoClassNegation(norm string) bool {
 		if nextWord != "" && negationNonVulnerabilityNouns[nextWord] {
 			continue
 		}
-		return true
+		out = append(out, m[0])
 	}
-	return false
+	return out
+}
+
+func findNotVulnerableClassClauses(norm string) []string {
+	indices := negationNotVulnerableClassRe.FindAllStringIndex(norm, -1)
+	var out []string
+	for _, idx := range indices {
+		clause := norm[idx[0]:idx[1]]
+		lowClause := strings.ToLower(clause)
+		if !strings.HasPrefix(lowClause, "not ") {
+			prefix := strings.TrimRight(norm[:idx[0]], " \t")
+			if negationPolarityInvertRe.MatchString(prefix) {
+				continue
+			}
+		}
+		out = append(out, clause)
+	}
+	return out
+}
+
+// extractClauseAt returns the semicolon- or sentence-bounded clause containing
+// the byte span [start, end) so risk-class extraction stays scoped to the
+// negative statement instead of unrelated earlier findings in the summary.
+func extractClauseAt(norm string, start, end int) string {
+	left := 0
+	for i := start - 1; i >= 0; i-- {
+		if norm[i] == ';' || norm[i] == '\n' {
+			left = i + 1
+			break
+		}
+		if norm[i] == '.' && i+1 < len(norm) && norm[i+1] == ' ' {
+			left = i + 1
+			break
+		}
+	}
+	right := len(norm)
+	for i := end; i < len(norm); i++ {
+		if norm[i] == ';' || norm[i] == '\n' {
+			right = i
+			break
+		}
+		if norm[i] == '.' && (i+1 == len(norm) || norm[i+1] == ' ') {
+			right = i
+			break
+		}
+	}
+	return strings.TrimSpace(norm[left:right])
+}
+
+func detectNegationRiskClassFromClauses(clauses []string) string {
+	for _, clause := range clauses {
+		if rc := detectNegationRiskClass(clause); rc != "" {
+			return rc
+		}
+	}
+	return ""
 }
 
 func hasConcreteTestedLocus(norm string) bool {
@@ -214,21 +272,52 @@ func AuditNegationClaim(text string) NegationAuditResult {
 		return NegationAuditResult{}
 	}
 
-	bareNoClass := hasBareNoClassNegation(norm)
+	bareNoClauses := findBareNoClassClauses(norm)
+	bareNoClass := len(bareNoClauses) > 0
+	notVulnClauses := findNotVulnerableClassClauses(norm)
+	classDismissedClauses := negationClassDismissedRe.FindAllString(norm, -1)
+	notObservedClauses := negationNotObservedClassRe.FindAllString(norm, -1)
+	ruledOutClauses := negationRuledOutClassRe.FindAllString(norm, -1)
+	allTechClauses := negationAllTechniquesRe.FindAllString(norm, -1)
+	absUnexploitSpans := negationAbsoluteUnexploitRe.FindAllStringIndex(norm, -1)
+	cveDismissSpans := negationCVEOrTargetDismissRe.FindAllStringIndex(norm, -1)
+	noVulnsSpans := negationNoVulnsRe.FindAllStringIndex(norm, -1)
+
 	hasBroadNegation := bareNoClass ||
-		negationNotVulnerableClassRe.MatchString(norm) ||
-		negationClassDismissedRe.MatchString(norm) ||
-		negationRuledOutClassRe.MatchString(norm) ||
-		negationAbsoluteUnexploitRe.MatchString(norm) ||
-		negationAllTechniquesRe.MatchString(norm) ||
-		negationCVEOrTargetDismissRe.MatchString(norm) ||
-		negationNoVulnsRe.MatchString(norm)
+		len(notVulnClauses) > 0 ||
+		len(classDismissedClauses) > 0 ||
+		len(notObservedClauses) > 0 ||
+		len(ruledOutClauses) > 0 ||
+		len(allTechClauses) > 0 ||
+		len(absUnexploitSpans) > 0 ||
+		len(cveDismissSpans) > 0 ||
+		len(noVulnsSpans) > 0
 
 	if !hasBroadNegation {
 		return NegationAuditResult{}
 	}
 
-	riskClass := detectNegationRiskClass(norm)
+	var negClauses []string
+	negClauses = append(negClauses, bareNoClauses...)
+	negClauses = append(negClauses, notVulnClauses...)
+	negClauses = append(negClauses, classDismissedClauses...)
+	negClauses = append(negClauses, notObservedClauses...)
+	negClauses = append(negClauses, ruledOutClauses...)
+	negClauses = append(negClauses, allTechClauses...)
+	riskClass := detectNegationRiskClassFromClauses(negClauses)
+	if riskClass == "" {
+		var spanClauses []string
+		for _, sp := range absUnexploitSpans {
+			spanClauses = append(spanClauses, extractClauseAt(norm, sp[0], sp[1]))
+		}
+		for _, sp := range cveDismissSpans {
+			spanClauses = append(spanClauses, extractClauseAt(norm, sp[0], sp[1]))
+		}
+		for _, sp := range noVulnsSpans {
+			spanClauses = append(spanClauses, extractClauseAt(norm, sp[0], sp[1]))
+		}
+		riskClass = detectNegationRiskClassFromClauses(spanClauses)
+	}
 	hasUniversal := negationUniversalQuantifierRe.MatchString(norm)
 	hasLocus := hasConcreteTestedLocus(norm)
 

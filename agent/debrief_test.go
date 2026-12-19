@@ -505,6 +505,38 @@ ADJACENT_PIVOTS: []
 	}
 }
 
+func TestParseDebriefEvidenceLocusDoesNotMaskUnscopedClaim(t *testing.T) {
+	t.Parallel()
+
+	text := `DEBRIEF
+falsified_claims:
+- claim: not vulnerable to SQL injection | evidence: probe on /login returned 400 | exchange_ids: 1700000000-0010
+- claim: /login param q is not vulnerable to error-based SQL injection | evidence: probe on /login returned 400 | exchange_ids: 1700000000-0011
+- claim: /login param q returned 400 | evidence: no SQL injection anywhere | exchange_ids: 1700000000-0012
+observed_deltas: []
+adjacent_pivots: []`
+
+	d, ok := ParseDebrief(text)
+	if !ok || len(d.FalsifiedClaims) != 3 {
+		t.Fatalf("ParseDebrief ok=%v len=%d claims=%+v", ok, len(d.FalsifiedClaims), d.FalsifiedClaims)
+	}
+	if d.FalsifiedClaims[0].ScopeWarning == "" {
+		t.Fatalf("evidence locus must not clear ScopeWarning on unscoped claim: %+v", d.FalsifiedClaims[0])
+	}
+	if d.FalsifiedClaims[1].ScopeWarning != "" {
+		t.Fatalf("properly scoped claim must not receive ScopeWarning: %+v", d.FalsifiedClaims[1])
+	}
+	if d.FalsifiedClaims[2].ScopeWarning == "" {
+		t.Fatalf("overbroad universal negation in evidence must still set ScopeWarning: %+v", d.FalsifiedClaims[2])
+	}
+	rendered := formatDebriefSummary(&d)
+	for _, line := range strings.Split(rendered, "\n") {
+		if strings.Contains(line, "not vulnerable to SQL injection |") && !strings.Contains(line, debriefLocalOnlyTag) {
+			t.Fatalf("rendered unscoped claim missing %q: %s", debriefLocalOnlyTag, line)
+		}
+	}
+}
+
 func mustJSON(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b
