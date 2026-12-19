@@ -1821,12 +1821,20 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
-		e.emitSweepLoopOperatorHandoff(t, name, intent.ID)
+		// Settle before emitting, as for the failure loop below: a run that lost
+		// its claim did not pause the intent and must not ask for a reply to it.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after sweep loop: %v", name, t.ID, intent.ID, perr)
+			return true
 		}
+		e.emitSweepLoopOperatorHandoff(t, name, intent.ID)
 		e.touch(t.ID)
-		t.Notify()
+		// Let the planner switch approach, but only if it has something to plan.
+		// Otherwise the wake-up would mark the task done (a paused intent does
+		// not count as active) and the operator could no longer reply.
+		if e.hasPlanningWork(t) {
+			t.Notify()
+		}
 		return true
 	}
 	if errors.Is(err, agent.ErrPollLoopDetected) || errors.Is(workCause, agent.ErrPollLoopDetected) {
@@ -1847,10 +1855,12 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
-		e.emitPollLoopOperatorHandoff(t, name, intent.ID)
+		// Settle before emitting, as for the failure loop below.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
 			log.Printf("[worker %s] task %s intent #%d failed to pause after poll loop: %v", name, t.ID, intent.ID, perr)
+			return true
 		}
+		e.emitPollLoopOperatorHandoff(t, name, intent.ID)
 		e.touch(t.ID)
 		return true
 	}
@@ -2082,6 +2092,22 @@ func (e *Engine) statefulGuardForTask() *intercept.StatefulTargetGuard {
 		e.statefulGuard = intercept.NewStatefulTargetGuard()
 	})
 	return e.statefulGuard
+}
+
+// hasPlanningWork reports whether a planner wake-up would plan: a goal is open
+// or, in coverage mode, a frontier cell is uncovered. Without either, plannerLoop
+// settles the task done once no intent is active. An unreadable state reports
+// false; the planner heartbeat still looks again later.
+func (e *Engine) hasPlanningWork(t *Task) bool {
+	open, err := t.Store.HasOpenGoal()
+	if err == nil && !open {
+		open, err = e.coverageFrontierOpen(t)
+	}
+	if err != nil {
+		log.Printf("[engine] task %s planning work check failed, planner not woken: %v", t.ID, err)
+		return false
+	}
+	return open
 }
 
 func (e *Engine) emitPollLoopOperatorHandoff(t *Task, workerName string, intentID int64) {
