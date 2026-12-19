@@ -426,6 +426,85 @@ func TestParseDebriefRejectsTruncatedCitationOverflow(t *testing.T) {
 	}
 }
 
+func TestParseDebriefAuditsOverbroadFalsifiedClaims(t *testing.T) {
+	text := `Finished testing.
+
+DEBRIEF
+FALSIFIED_CLAIMS:
+- claim: not vulnerable to SQL injection anywhere | evidence: single-quote probe on /login returned 400 | exchange_ids: 1700000000-0001
+- claim: POST /wifi_settings tested with 10 concurrent requests; returned 429 rate limit | evidence: all 10 requests throttled | exchange_ids: 1700000000-0002
+OBSERVED_DELTAS: []
+ADJACENT_PIVOTS: []
+`
+	d, found := ParseDebrief(text)
+	if !found {
+		t.Fatal("debrief not detected")
+	}
+	if len(d.FalsifiedClaims) != 2 {
+		t.Fatalf("falsified claims = %+v", d.FalsifiedClaims)
+	}
+
+	overbroad := d.FalsifiedClaims[0]
+	if overbroad.Claim != "not vulnerable to SQL injection anywhere" {
+		t.Fatalf("original claim text must be preserved verbatim, got %q", overbroad.Claim)
+	}
+	if overbroad.Evidence != "single-quote probe on /login returned 400" {
+		t.Fatalf("original evidence text must be preserved verbatim, got %q", overbroad.Evidence)
+	}
+	if overbroad.ScopeWarning == "" {
+		t.Fatalf("expected ScopeWarning on overbroad falsified claim, got %+v", overbroad)
+	}
+
+	scoped := d.FalsifiedClaims[1]
+	if scoped.ScopeWarning != "" {
+		t.Fatalf("scoped falsified claim must not carry ScopeWarning, got %+v", scoped)
+	}
+
+	rendered := formatDebriefSummary(&d)
+	lines := strings.Split(rendered, "\n")
+	var overbroadLine, scopedLine string
+	for _, line := range lines {
+		if strings.Contains(line, "not vulnerable to SQL injection anywhere") {
+			overbroadLine = line
+		}
+		if strings.Contains(line, "POST /wifi_settings") {
+			scopedLine = line
+		}
+	}
+	if !strings.Contains(overbroadLine, debriefLocalOnlyTag) {
+		t.Fatalf("overbroad claim missing %q in rendered summary:\n%s", debriefLocalOnlyTag, rendered)
+	}
+	if strings.Contains(scopedLine, debriefLocalOnlyTag) {
+		t.Fatalf("scoped claim must not carry %q in rendered summary:\n%s", debriefLocalOnlyTag, rendered)
+	}
+
+	// Verify attachDebriefMetadata + workerOutputMap preserve ScopeWarning and
+	// frameWorkerDebrief keeps the rendered tag cleanly inside the data envelope.
+	rec := &fakeDebriefRecorder{
+		allowed: map[string]bool{"1700000000-0001": true, "1700000000-0002": true},
+		task:    7,
+	}
+	act := attachDebriefMetadata(context.Background(), 7, rec, db.Activity{
+		Kind:    "result",
+		Detail:  text,
+		Summary: "Finished testing.",
+	})
+	stored := debriefFromMetadata(act.Metadata)
+	if stored == nil || len(stored.FalsifiedClaims) != 2 || stored.FalsifiedClaims[0].ScopeWarning == "" || stored.FalsifiedClaims[1].ScopeWarning != "" {
+		t.Fatalf("attached debrief metadata lost ScopeWarning: %+v", stored)
+	}
+	outMap := workerOutputMap(11, &db.Node{}, &act, "Finished testing.")
+	embedded, ok := outMap["debrief"].(Debrief)
+	if !ok || len(embedded.FalsifiedClaims) != 2 || embedded.FalsifiedClaims[0].ScopeWarning == "" {
+		t.Fatalf("workerOutputMap debrief = %#v", outMap["debrief"])
+	}
+	env := newDataEnvelope()
+	framed := frameWorkerDebrief(env, formatDebriefSummary(stored))
+	if !strings.Contains(framed, dataOpenPrefix+env.nonce+" field=worker_debrief]]") || !strings.Contains(framed, debriefLocalOnlyTag) {
+		t.Fatalf("framed debrief missing envelope or local-only tag: %s", framed)
+	}
+}
+
 func mustJSON(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b
