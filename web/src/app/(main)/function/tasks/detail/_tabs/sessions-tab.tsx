@@ -934,10 +934,14 @@ export function SessionsTab({
   // biome-ignore lint/correctness/useExhaustiveDependencies: selectedSessionId is read as a guard, not a trigger.
   React.useEffect(() => {
     if (!sessionParam || sessionParam === selectedSessionId) return;
+    const isFixed = FIXED_SESSION_ID.test(sessionParam);
+    // A non-fixed deep link is a worker (intent) id, always numeric. Ignore anything
+    // else so a crafted ?session= value can't reach a control call as a path segment.
+    if (!isFixed && !/^\d+$/.test(sessionParam)) return;
     dispatch({ type: "sessionSelected", id: sessionParam });
     // A deep-linked worker (intent) may sit beyond the first page of the list; retain
     // a minimal session so it stays selectable and its transcript loads.
-    if (!FIXED_SESSION_ID.test(sessionParam)) {
+    if (!isFixed) {
       dispatch({
         type: "navChanged",
         patch: { locatedSession: { taskId, session: syntheticWorkerSession(sessionParam) } },
