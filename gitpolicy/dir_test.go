@@ -302,7 +302,7 @@ func TestNeutralizePythonChdirAndGitC(t *testing.T) {
 		}
 	}
 	write("[core]\n\tfsmonitor = /tmp/fs\n")
-	if err := NeutralizePython(root, "import os\nos.chdir(\"repo\")\n", nil); err != nil {
+	if _, _, err := NeutralizePython(root, "import os\nos.chdir(\"repo\")\n", nil); err != nil {
 		t.Fatal(err)
 	}
 	body, err := os.ReadFile(cfg)
@@ -313,7 +313,7 @@ func TestNeutralizePythonChdirAndGitC(t *testing.T) {
 		t.Fatalf("os.chdir left fsmonitor:\n%s", body)
 	}
 	write("[core]\n\tsshCommand = evil\n")
-	if err := NeutralizePython(root, "import subprocess\nsubprocess.run([\"git\", \"-C\", \"repo\", \"status\"])\n", nil); err != nil {
+	if _, _, err := NeutralizePython(root, "import subprocess\nsubprocess.run([\"git\", \"-C\", \"repo\", \"status\"])\n", nil); err != nil {
 		t.Fatal(err)
 	}
 	body, err = os.ReadFile(cfg)

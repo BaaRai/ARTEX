@@ -389,27 +389,29 @@ var (
 
 // NeutralizePython strips the working directory and any repository a Python
 // script names with os.chdir or git -C. The script itself is not executed.
-func NeutralizePython(workdir, code string, environ []string) error {
-	if err := NeutralizeHost(workdir, "", environ); err != nil {
-		return err
-	}
-	var first error
-	note := func(err error) {
-		if err != nil && first == nil {
-			first = err
+func NeutralizePython(workdir, code string, environ []string) (removed []string, hooks bool, err error) {
+	note := func(r []string, h bool, nerr error) {
+		removed = append(removed, r...)
+		hooks = hooks || h
+		if nerr != nil && err == nil {
+			err = nerr
 		}
 	}
+	r, h, nerr := NeutralizeHost(workdir, "", environ)
+	note(r, h, nerr)
 	for _, dir := range pythonChdirs(code) {
 		abs := dir
 		if !filepath.IsAbs(dir) && workdir != "" {
 			abs = filepath.Join(workdir, dir)
 		}
-		note(NeutralizeHost(abs, "", environ))
+		r, h, nerr = NeutralizeHost(abs, "", environ)
+		note(r, h, nerr)
 	}
 	if cmd := pythonGitCommand(code); cmd != "" {
-		note(NeutralizeHost(workdir, cmd, environ))
+		r, h, nerr = NeutralizeHost(workdir, cmd, environ)
+		note(r, h, nerr)
 	}
-	return first
+	return removed, hooks, err
 }
 
 func pythonChdirs(code string) []string {
