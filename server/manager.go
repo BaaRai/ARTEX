@@ -1529,6 +1529,34 @@ func (m *Manager) DeleteCompanyWithAssets(id int64, deleteAssets bool) (int64, e
 	return assetsDeleted, nil
 }
 
+// refreshTaskCompanies copies a task's committed company scope rows onto its live
+// handle, which GET /api/tasks?company= filters on. It reads every company row,
+// approved or not, as ListTasks does at startup: the list is a label for the
+// operator, not an authorization, and an agent-linked company stays listed. Call it
+// after the scope edit commits; companyMu orders it with company deletion.
+func (m *Manager) refreshTaskCompanies(task *Task) error {
+	id, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		return err
+	}
+	m.companyMu.Lock()
+	defer m.companyMu.Unlock()
+	rows, err := m.Assets().ListTaskScope(id)
+	if err != nil {
+		return err
+	}
+	var companyIDs []int64
+	for _, row := range rows {
+		if row.Kind == "company" && row.CompanyID != nil {
+			companyIDs = append(companyIDs, *row.CompanyID)
+		}
+	}
+	task.updateLifecycle(func(state *taskLifecycleState) {
+		state.CompanyIDs = companyIDs
+	})
+	return nil
+}
+
 // ReplaceTaskLLMProfiles resets a task's ordered provider chain and mirrors the
 // committed state onto the live task handle. Terminal tasks are editable too —
 // their main-agent conversation keeps running on the chain after the task finishes.
