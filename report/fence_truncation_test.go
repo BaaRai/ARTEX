@@ -22,6 +22,7 @@ func TestTaskReportTruncationPreservesFenceDelimiters(t *testing.T) {
 		{"noninitial ordered marker after prose", "paragraph\n2. ~~~text\n   code\n   ~~~\n", "~~~"},
 		{"list padding with tab", "- \t~~~text\n    sample\n  ~~~\n", "~~~"},
 		{"heading in list then top-level fence", "- item\n  ---\ntext\n\n  ~~~text\n", "~~~"},
+		{"literal list content then top-level fence", "- ```\n  example\ntext\n\n  ~~~text\n", "~~~"},
 		{"five backticks", "`````text\n", "`````"},
 		{"windows line endings", "````text\r\n```\r\n", "````"},
 		{"carriage-return line endings", "````text\r```\r", "````"},
@@ -70,6 +71,10 @@ func TestEmbeddedReportFenceBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, suffix string
 	}{
+		{"opener at EOF", "   ````", "\n````"},
+		{"empty closed block", "~~~\n~~~", ""},
+		{"blank first content line", "text\n\n  ~~~~md\n\n  sample", "\n~~~~"},
+		{"blockquote ends the block", "> ~~~text\n> sample", ""},
 		{"short report", "~~~text\nsample", "\n~~~"},
 		{"shorter inner run", "````md\r\n```\r\nsample", "\n````"},
 		{"closed fence", "~~~text\nsample\n~~~~", ""},
@@ -91,6 +96,7 @@ func TestEmbeddedReportFenceBoundary(t *testing.T) {
 		{"block HTML", "<div>\n~~~\n</div>\n\ntext", ""},
 		{"after block HTML", "<div>\n~~~\n</div>\n\n~~~text\nsample", "\n~~~"},
 		{"autolink in list", "- item\n<https://example.com>\n\n  ~~~text\n  sample", ""},
+		{"invalid opener in list", "- item\n  ```not`fence\ntext\n\n  ~~~text\n  sample", ""},
 		{"hash in list", "- item\n#notheading\n\n  ~~~text\n  sample", ""},
 		{"ordered list following bullet", "- a\n2. b\n  ```\nx", "\n```"},
 		{"quoted angle bracket", "<custom title=\"a>b\">\n~~~\n</custom>\n\ntext", ""},
@@ -106,6 +112,7 @@ func TestEmbeddedReportFenceBoundary(t *testing.T) {
 		{"list marker in code", "~~~text\n- example\n  ~~~", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			task := Markdown(Input{
 				Findings: []*db.Node{reportNode(1, "high", "first"), reportNode(2, "low", "second")},
 				Quality:  map[int64]db.FindingQuality{1: {Report: tc.body}},
