@@ -7,6 +7,8 @@ This folder is the Windows suite. The rest of this repository is the separate,
 self-hosted ARTEX platform (Go/Next.js); the two live side by side and do not
 share code.
 
+![Start screen](docs/ui-start.png)
+
 ## What it does
 
 Pick what you have, type its address or folder, tick the permission box, and the
