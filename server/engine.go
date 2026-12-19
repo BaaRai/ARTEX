@@ -835,6 +835,10 @@ func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (
 	}
 	if h.warn != nil {
 		if msg, ok := h.warn(); ok {
+			if strings.HasPrefix(msg, "[Target health]") {
+				return true, msg +
+					"\n(This is an automatic target-health warning for this intent; the tool call was not executed — verify the target is reachable before continuing.)", nil
+			}
 			return true, "[Stagnation detector] " + msg +
 				"\n(This is an automatic warning for this intent; the tool call was not executed — vary the probe or record the negative result before continuing.)", nil
 		}
@@ -1306,6 +1310,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// what fired this round (worker done / finding; may be several — debounce
 		// coalesces a burst; empty for time/heartbeat wakes).
 		triggers := t.drainTriggers()
+		triggers = e.filterStaleTransientHints(triggers)
 		if src == "recovery" {
 			if state, err := t.Store.PlanningProgress(ectx); err == nil && state.State == "stalled" {
 				triggers = append(triggers, agent.TriggerEvent{Kind: "planning_recovery", Detail: state.Reason})
@@ -1330,6 +1335,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
+			t.RequeueTransientHints(triggers)
 		case met:
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).

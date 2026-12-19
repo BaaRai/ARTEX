@@ -331,6 +331,10 @@ type Traffic struct {
 	// called after observer. Protected by observerMu.
 	observerMu     sync.Mutex
 	extraObservers []func(Observed)
+	// transportObservers receive task-attributed transport failures that
+	// produced no HTTP response (wire tool dial/read errors). Protected by
+	// observerMu.
+	transportObservers []func(Observed)
 	// snaps keeps the original of each request a rule rewrote until its
 	// exchange is recorded (rewrite_flow.go). Nil on the zero value.
 	snaps *snapTable

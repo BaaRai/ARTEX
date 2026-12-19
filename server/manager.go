@@ -2456,13 +2456,13 @@ func (t *Task) hasPendingOOB() bool {
 }
 
 // drainTriggersIfNoOOB atomically clears pending triggers and returns true
-// unless an asynchronous oob_callback trigger is queued, in which case all
-// pending triggers are preserved and it returns false.
+// unless an asynchronous oob_callback or target-health trigger is queued, in
+// which case all pending triggers are preserved and it returns false.
 func (t *Task) drainTriggersIfNoOOB() bool {
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
 	for _, ev := range t.pendingTriggers {
-		if ev.Kind == "oob_callback" {
+		if ev.Kind == "oob_callback" || (ev.Kind == "hint" && ev.HintOrigin == "target_health") {
 			return false
 		}
 	}
@@ -2493,13 +2493,54 @@ func (t *Task) NotifyGoal(texts []string) {
 // new hint folded into the graph overview.
 // One call → one trigger event (a batched add_hint counts as one, not one per hint).
 func (t *Task) NotifyHint(origin string, texts []string) {
+	t.notifyHint(origin, texts, false)
+}
+
+// NotifyTransientHealthHint records a target-health warning that reached the
+// planner trigger text without being persisted as an exploration graph node,
+// retaining the outage identity so a replayed warning can be dropped after
+// recovery or a newer outage.
+func (t *Task) NotifyTransientHealthHint(origin string, texts []string, taskID, host string, outage uint64) {
 	if len(texts) == 0 {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin})
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{
+		Kind: "hint", Hints: texts, HintOrigin: origin, HintTransient: true,
+		HealthTaskID: taskID, HealthHost: host, HealthOutage: outage,
+	})
 	t.trigMu.Unlock()
 	t.Notify()
+}
+
+func (t *Task) notifyHint(origin string, texts []string, transient bool) {
+	if len(texts) == 0 {
+		return
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin, HintTransient: transient})
+	t.trigMu.Unlock()
+	t.Notify()
+}
+
+// RequeueTransientHints puts unpersisted hint triggers back in the queue after
+// a failed planning round so a transient warning is not lost on a snapshot or
+// provider error before the planner sees it. It does not wake the planner: the
+// failed round must not immediately start another round on the same error; the
+// queued warning rides the next normal heartbeat/recovery trigger.
+func (t *Task) RequeueTransientHints(evs []agent.TriggerEvent) {
+	var keep []agent.TriggerEvent
+	for _, ev := range evs {
+		if ev.Kind == "hint" && ev.HintTransient && len(ev.Hints) > 0 {
+			keep = append(keep, ev)
+		}
+	}
+	if len(keep) == 0 {
+		return
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(keep, t.pendingTriggers...)
+	t.trigMu.Unlock()
 }
 
 // NotifyGoalDeleted records that the human deleted a goal (via overview goal management), then
