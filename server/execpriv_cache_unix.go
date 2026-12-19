@@ -84,7 +84,10 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 		return err
 	}
 	if signature == "" { // Files and links immediately inside old task roots.
-		return migrate()
+		if err := migrate(); !errors.Is(err, errExecPermissionTreeChanged) {
+			return err
+		}
+		return nil // Changed during the walk: nothing is recorded for a file anyway.
 	}
 	rel, err := filepath.Rel(c.dataDir, path)
 	if err != nil || !filepath.IsLocal(rel) {
