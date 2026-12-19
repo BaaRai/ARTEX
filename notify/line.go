@@ -150,14 +150,18 @@ func lineEndpoint(cfg map[string]any) (string, error) {
 		// not echoed into an error string.
 		return "", fmt.Errorf("failed to build API URL (base URL: %s)", redactRequestTarget(base))
 	}
-	// Append the push path to the parsed path, not to the raw string, so a stray
-	// query or fragment on base_url cannot be read as part of the appended path
-	// and send the request to "/". Validate already rejects a query or fragment;
-	// building the path this way (and clearing both, which the push endpoint
-	// never takes) is the robust backstop.
-	u.Path = strings.TrimSuffix(u.Path, "/") + "/v2/bot/message/push"
-	u.RawQuery, u.Fragment = "", ""
-	return u.String(), nil
+	// Build the push URL from the scheme, host and escaped path only. Appending
+	// to the escaped path (not u.Path, which is decoded) preserves an escaped
+	// separator such as %2F in a proxy path prefix; dropping the query and
+	// fragment keeps a stray delimiter on base_url from being read as part of
+	// the appended path. Validate already rejects a query or fragment; this is
+	// the robust backstop. Re-parsing confirms the result is a valid URL.
+	raw := u.Scheme + "://" + u.Host + strings.TrimSuffix(u.EscapedPath(), "/") + "/v2/bot/message/push"
+	endpoint, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("failed to build API URL (base URL: %s)", redactRequestTarget(base))
+	}
+	return endpoint.String(), nil
 }
 
 // lineText renders the plain-text body and returns it together with the number

@@ -153,6 +153,8 @@ func TestLineEndpointBuildsPushPath(t *testing.T) {
 		"https://proxy.example.com":     "https://proxy.example.com/v2/bot/message/push",
 		"https://proxy.example.com/":    "https://proxy.example.com/v2/bot/message/push",
 		"https://proxy.example.com/api": "https://proxy.example.com/api/v2/bot/message/push",
+		// an escaped separator in the path prefix is preserved (not decoded to "/").
+		"https://proxy.example.com/tenant%2Fblue": "https://proxy.example.com/tenant%2Fblue/v2/bot/message/push",
 	}
 	for base, want := range cases {
 		got, err := lineEndpoint(map[string]any{"base_url": base})
