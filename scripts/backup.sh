@@ -447,8 +447,22 @@ PGDATABASE_NAME="${PGDATABASE_NAME:-artex}"
 mkdir -p "$OUTPUT_DIR"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 DB_OUT="$OUTPUT_DIR/artex-db-$TS.sql.gz"
-if [ -e "$DB_OUT" ]; then
+DATA_OUT="$OUTPUT_DIR/artex-data-$TS.tar.gz"
+
+# Reserve this timestamp before checking either destination. The staging
+# directory is on the same filesystem and outside both rotation globs.
+stage="$OUTPUT_DIR/.artex-backup-$TS"
+if ! mkdir -m 700 "$stage"; then
+  echo "cannot reserve backup timestamp $TS in $OUTPUT_DIR" >&2
+  exit 1
+fi
+trap 'rm -rf -- "$stage"' EXIT
+if [ -e "$DB_OUT" ] || [ -L "$DB_OUT" ]; then
   echo "refusing to overwrite $DB_OUT" >&2
+  exit 1
+fi
+if [ "$WITH_DATA" -eq 1 ] && { [ -e "$DATA_OUT" ] || [ -L "$DATA_OUT" ]; }; then
+  echo "refusing to overwrite $DATA_OUT" >&2
   exit 1
 fi
 
@@ -469,16 +483,13 @@ detect_compose() {
 }
 detect_compose || { echo "Compose v2 ('docker compose' or standalone 'docker-compose' v2) not found" >&2; exit 1; }
 
-if ! "${COMPOSE_CMD[@]}" exec -T postgres pg_dump -U "$PGUSER_NAME" "$PGDATABASE_NAME" | gzip > "$DB_OUT"; then
-  rm -f "$DB_OUT"
+if ! "${COMPOSE_CMD[@]}" exec -T postgres pg_dump -U "$PGUSER_NAME" "$PGDATABASE_NAME" | gzip > "$stage/dump.sql.gz"; then
   echo "pg_dump failed (is the stack running?)" >&2
   exit 1
 fi
-gzip -t "$DB_OUT"
-echo "wrote $DB_OUT ($(du -h "$DB_OUT" | cut -f1))"
+gzip -t "$stage/dump.sql.gz"
 
 if [ "$WITH_DATA" -eq 1 ]; then
-  DATA_OUT="$OUTPUT_DIR/artex-data-$TS.tar.gz"
   # data/ contains files written by the container (root); unreadable ones make
   # tar exit 2. Fail loudly rather than ship a partial archive.
   # Note: with docker-compose.desktop.yml, data lives in a named Docker volume
@@ -487,14 +498,27 @@ if [ "$WITH_DATA" -eq 1 ]; then
   # or archive the Compose project's data volume (check names with
   # `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes`):
   #   docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/artex-data.tar.gz -C /from .
-  if ! tar -czf "$DATA_OUT" data 2>"$OUTPUT_DIR/.tar.err"; then
-    rm -f "$DATA_OUT"
+  if ! tar -czf "$stage/data.tar.gz" data 2>"$stage/tar.err"; then
     echo "data archive failed (run as root so container-written files are readable):" >&2
-    head -5 "$OUTPUT_DIR/.tar.err" >&2
-    rm -f "$OUTPUT_DIR/.tar.err"
+    head -5 "$stage/tar.err" >&2
     exit 1
   fi
-  rm -f "$OUTPUT_DIR/.tar.err"
+  gzip -t "$stage/data.tar.gz"
+  # Rotation orders both lists by mtime. A slow tar must not make an
+  # older run's data outrank a newer run's dump.
+  touch -r "$stage/dump.sql.gz" "$stage/data.tar.gz"
+  mv "$stage/data.tar.gz" "$DATA_OUT"
+fi
+# Publish the dump last so a --with-data run never advertises a dump
+# while its matching archive is still being written.
+if ! mv "$stage/dump.sql.gz" "$DB_OUT"; then
+  if [ "$WITH_DATA" -eq 1 ]; then
+    rm -f "$DATA_OUT"
+  fi
+  exit 1
+fi
+echo "wrote $DB_OUT ($(du -h "$DB_OUT" | cut -f1))"
+if [ "$WITH_DATA" -eq 1 ]; then
   echo "wrote $DATA_OUT ($(du -h "$DATA_OUT" | cut -f1))"
 fi
 

@@ -66,6 +66,12 @@ scripts/backup.sh                       # database dump only, 14 rotations
 scripts/backup.sh --with-data --keep 30 # also archive the data/ bind mount
 ```
 
+The script checks the compressed files in a hidden staging directory under the
+output directory. With `--with-data` it publishes the data archive first and the
+database dump last. Use the dump's timestamp to select a matching pair. After a
+hard stop, an unfinished `.artex-backup-<ts>` directory or an archive without a
+matching dump can remain. Check that the run has stopped before removing these.
+
 The dump runs inside the `postgres` compose service, so no host `psql` is needed. Restore into an empty database:
 
 ```bash
