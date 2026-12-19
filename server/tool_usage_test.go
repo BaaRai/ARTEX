@@ -16,12 +16,25 @@ import (
 type recordingToolUsage struct {
 	rows []*db.ToolUsage
 	err  error
+	// execs records the RecordToolExecution calls the metered tool makes.
+	execs []execRecord
+}
+
+type execRecord struct {
+	key     string
+	success bool
+	errMsg  string
 }
 
 func (r *recordingToolUsage) InsertToolUsage(row *db.ToolUsage) error {
 	copy := *row
 	r.rows = append(r.rows, &copy)
 	return r.err
+}
+
+func (r *recordingToolUsage) RecordToolExecution(key string, success bool, errMsg string) error {
+	r.execs = append(r.execs, execRecord{key: key, success: success, errMsg: errMsg})
+	return nil
 }
 
 func TestMeterToolRecordsAttributionAndDelegates(t *testing.T) {
@@ -50,6 +63,11 @@ func TestMeterToolRecordsAttributionAndDelegates(t *testing.T) {
 	if got.ToolKey != "record_fact" || got.AgentKey != "worker" || got.TaskID != 42 ||
 		got.ExplorationID != 8 || got.IntentID != 9 || got.SessionID != "session-1" {
 		t.Fatalf("unexpected attribution: %+v", got)
+	}
+	// The completed call also updates registry execution telemetry, as a success.
+	if len(recorder.execs) != 1 || recorder.execs[0].key != "record_fact" ||
+		!recorder.execs[0].success || recorder.execs[0].errMsg != "" {
+		t.Fatalf("want one successful exec record for record_fact, got %+v", recorder.execs)
 	}
 }
 

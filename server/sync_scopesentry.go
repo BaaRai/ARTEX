@@ -136,12 +136,20 @@ func (s *Server) syncSSDatasource(w http.ResponseWriter, r *http.Request) {
 	if m == nil {
 		m = &db.MCPServer{Name: scopeSentryMCPName, Transport: "http", Env: json.RawMessage(`{"X-API-Key":""}`)}
 	}
+	oldURL := m.URL
 	if body.URL != "" {
 		m.URL = body.URL
 	}
+	urlChanged := m.URL != oldURL
 	if body.APIKey != "" {
 		env, _ := json.Marshal(map[string]string{"X-API-Key": body.APIKey})
 		m.Env = env
+	} else if urlChanged {
+		// Never carry a previously stored API key over to a new destination
+		// (CWE-201): changing the URL without re-supplying the key would send
+		// the stored key to the new host. Clear it; the key must be re-entered
+		// for the new URL, which also leaves the integration disabled below.
+		m.Env = json.RawMessage(`{"X-API-Key":""}`)
 	}
 	// Enable only once it can actually be used.
 	m.Enabled = m.URL != "" && envHasValue(m.Env)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/notify"
+	"github.com/Autumn-27/artex/redact"
 )
 
 // Global setting keys (stored in the settings key-value table, no dedicated table needed).
@@ -339,6 +340,9 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 	// all remaining channels in this round.
 	sendCtx, cancel := context.WithTimeout(ctx, notifySendTimeout)
 	defer cancel()
+	// Strip discovered secrets from finding content before it leaves ARTEX for a
+	// third-party channel (spec P0.4): never send discovered credentials onward.
+	msg = msg.Sanitized(redact.String)
 	delivered, err := channel.Send(sendCtx, cfg, msg)
 	if err == nil && delivered > 0 {
 		if delivered > len(deliveries) {

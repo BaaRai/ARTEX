@@ -30,6 +30,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/toolregistry"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
@@ -242,6 +243,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	// Let the engine cancel a task's main-agent chat turn when it stops a task
+	// (emergency stop, target-health auto-suspend); chat runs are Server-owned.
+	s.engine.cancelChat = s.cancelTaskChat
 	if s.sandboxMode != "" {
 		agent.SetSandboxExecutor(&agent.SandboxExecutor{
 			Mode:          s.sandboxMode,
@@ -330,6 +334,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
 		domainReg := s.buildDomainReg()
 		wireTools(m.pg, domainReg)   // built-in tools table: filter per agent + override description/schema + inject defaults
+		if err := toolregistry.New(m.pg).SeedBuiltinDefaults(); err != nil {
+			log.Printf("[tools] seed registry defaults failed: %v", err) // non-fatal: enrichment only
+		}
 		seedPrompts(m.pg)            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
 		warnBrokenSkills(s.skillDir) // surface skills whose frontmatter silently failed to parse
 		if err := s.seedDNSLog(); err != nil {
@@ -917,6 +924,12 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}/dreamer/settings", perm.Authenticated, s.taskDreamerSettings)
 	s.handle(mux, "PUT /api/tasks/{id}/dreamer/settings", perm.Authenticated, s.taskDreamerSettings)
 	s.handle(mux, "POST /api/tasks/{id}/lessons/extract", perm.Authenticated, s.extractTaskLessons)
+	s.handle(mux, "GET /api/tasks/{id}/authorization", perm.Authenticated, s.taskAuthorization)
+	s.handle(mux, "PUT /api/tasks/{id}/authorization", perm.Authenticated, s.taskAuthorization)
+	s.handle(mux, "POST /api/tasks/{id}/estop", perm.Authenticated, s.taskEmergencyStop)
+	s.handle(mux, "GET /api/estop", perm.Authenticated, s.emergencyStopGlobal)
+	s.handle(mux, "POST /api/estop", perm.Authenticated, s.emergencyStopGlobal)
+	s.handle(mux, "POST /api/estop/clear", perm.Authenticated, s.emergencyStopClear)
 	s.handle(mux, "PATCH /api/tasks/{id}", perm.Authenticated, s.updateTaskMetadata)
 	s.handle(mux, "PATCH /api/tasks/{id}/category", perm.Authenticated, s.updateTaskCategory)
 	// task-level asset interception/allow rules
@@ -983,6 +996,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/llm", perm.Authenticated, s.setLLM)
 	s.handle(mux, "POST /api/llm/test", perm.Authenticated, s.testLLM)
 	s.handle(mux, "POST /api/llm/policy", perm.Authenticated, s.previewLLMPolicy)
+	s.handle(mux, "GET /api/llm/provider-presets", perm.Authenticated, s.listModelProviderPresets)
 
 	// asset system
 	s.handle(mux, "GET /api/assets", perm.Authenticated, s.listAssets)
@@ -1130,6 +1144,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/tools/custom/{key}", perm.Authenticated, s.pgDeleteCustomTool)
 	s.handle(mux, "POST /api/settings/python/detect", perm.Authenticated, s.pgDetectPython)
 	s.handle(mux, "POST /api/tools/{key}/reset", perm.Authenticated, s.pgResetTool)
+	s.handle(mux, "GET /api/tools/registry", perm.Authenticated, s.listToolRegistry)
+	s.handle(mux, "PUT /api/tools/registry/{key}", perm.Authenticated, s.updateToolRegistry)
 	// MCP CRUD
 	s.handle(mux, "GET /api/mcp", perm.Authenticated, s.pgListMCP)
 	s.handle(mux, "POST /api/mcp", perm.Authenticated, s.pgSaveMCP)
