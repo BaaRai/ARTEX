@@ -63,7 +63,7 @@ var shellSignals = []riskSignal{
 	{"writes files (redirection or tee)", 15, writesFile},
 }
 
-var teeRE = regexp.MustCompile(`(?m)(^|[|;&]\s*)tee\b`)
+var teeRE = regexp.MustCompile(`(?m)(^\s*|[|;&]\s*)tee\b`)
 
 // writesFile reports an output redirection to a file, or tee. "2>&1" and
 // redirections to /dev/null are not writes.
