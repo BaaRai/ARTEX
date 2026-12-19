@@ -168,7 +168,7 @@ function neutralize(txt, n) {
     // forward real request, then rewrite the unauthorized code field
     try {
       const headers = Object.assign({}, req.headers());
-      if (cfg.cookies) headers.cookie = cfg.cookies.map(c => `${c.name}=${cookieValue(c.value)}`).join('; ');
+      if (Array.isArray(cfg.cookies) && cfg.cookies.length > 0) headers.cookie = cfg.cookies.map(c => `${c.name}=${cookieValue(c.value)}`).join('; ');
       const r = await fetch(u, { method: m, headers, body: (m !== 'GET' && m !== 'HEAD') ? req.postData() : undefined });
       const t = await r.text();
       if (cfg.captureResponses) { entry.resp = t.slice(0, cfg.respMax); entry.ct = r.headers.get('content-type') || ''; }
@@ -196,11 +196,17 @@ function neutralize(txt, n) {
   if (shell.loginForm) console.log('[!] still on login — recheck render-gate facts (cookies/localStorage) in config');
 
   // discovered menu links extend the route list
-  const routes = [...new Set([...cfg.routes, ...shell.links.filter(h => h && h.length > 1)])];
+  const routes = [...new Set([...cfg.routes, ...shell.links.filter(h => h && h.length > 1 && !h.startsWith('//'))])];
   const perRoute = {};
   for (const rt of routes) {
     const before = rec.length;
-    try { await page.goto(origin + rt, { waitUntil: cfg.waitUntil, timeout: cfg.routeTimeout }); } catch (e) {}
+    let targetUrl;
+    try {
+      const parsed = new URL(rt, origin);
+      if (parsed.origin !== origin) continue;
+      targetUrl = parsed.href;
+    } catch (e) { continue; }
+    try { await page.goto(targetUrl, { waitUntil: cfg.waitUntil, timeout: cfg.routeTimeout }); } catch (e) {}
     await new Promise(r => setTimeout(r, cfg.perRouteMs));
     const fresh = [...new Set(rec.slice(before).map(r => r.m + ' ' + r.u))];
     perRoute[rt] = fresh;
