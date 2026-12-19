@@ -555,7 +555,9 @@ func decodeShellSendStream(in artifactToolInput) string {
 	}
 	for _, raw := range in.Hex {
 		s := strings.TrimSpace(raw)
-		s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+		if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+			s = s[2:]
+		}
 		if len(s) == 0 || len(s) > 2 {
 			continue
 		}
