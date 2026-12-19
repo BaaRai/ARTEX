@@ -493,7 +493,8 @@ func extractTitle(body []byte) string {
 	if m == nil {
 		return ""
 	}
-	title := strings.ToValidUTF8(string(m[1]), "\uFFFD")
+	title := strings.ReplaceAll(string(m[1]), "\x00", "")
+	title = strings.ToValidUTF8(title, "\uFFFD")
 	return strings.TrimSpace(html.UnescapeString(title))
 }
 
