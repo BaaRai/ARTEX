@@ -173,4 +173,15 @@ else
   fail=1
 fi
 
+# 13. When the user comes from PGUSER the server's URL has no user info, so it
+# drops ARTEX_PG_PASSWORD and pgx keeps the inherited PGPASSWORD.
+run_reset "$tmp/env" ARTEX_PG_HOST=env.internal ARTEX_PG_PASSWORD=envpass \
+  PGUSER=pguser PGDATABASE=pgdb PGPASSWORD=inherited -- -m local || true
+expect "PGPASSWORD kept when the user comes from PGUSER" 'PGPASSWORD=inherited'
+
+# 14. An explicit -W still wins.
+run_reset "$tmp/env" ARTEX_PG_HOST=env.internal ARTEX_PG_PASSWORD=envpass \
+  PGUSER=pguser PGDATABASE=pgdb PGPASSWORD=inherited -- -m local -W clipass || true
+expect "-W over PGPASSWORD" 'PGPASSWORD=clipass'
+
 exit "$fail"

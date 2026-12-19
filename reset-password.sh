@@ -69,6 +69,7 @@ while [[ $# -gt 0 ]]; do
     *) die "unknown argument: $1 (see -h for usage)" ;;
   esac
 done
+ARG_DBPASS="$DBPASS"
 
 # ---- Read database.* from config.json (local mode only, and only when no explicit connection is given) -----
 # Prefer python3 for parsing (robust); fall back to grep when python3 is missing (config.json is a flat per-key file).
@@ -228,7 +229,12 @@ if [[ "$MODE" == "local" ]]; then
     # Like pgx on the server, fall back to libpq's own variables, but only once
     # some source gave a connection: the server refuses to start without one.
     if [[ -n "$HOST$USER$DBNAME" ]] || has_pg_env_parts; then
-      USER="${USER:-${PGUSER:-}}"; DBNAME="${DBNAME:-${PGDATABASE:-}}"
+      if [[ -z "$USER" ]]; then
+        # With no user the server's URL has no user info either, so it drops the
+        # ARTEX_PG_*/config password and pgx keeps the inherited PGPASSWORD.
+        USER="${PGUSER:-}"; DBPASS="$ARG_DBPASS"
+      fi
+      DBNAME="${DBNAME:-${PGDATABASE:-}}"
     fi
     [[ -n "$USER"   ]] || die "missing database user (-U, ARTEX_PG_USER or PGUSER) or a valid config.json/DSN"
     [[ -n "$DBNAME" ]] || die "missing database name (-d, ARTEX_PG_DBNAME or PGDATABASE) or a valid config.json/DSN"
