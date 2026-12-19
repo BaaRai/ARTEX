@@ -62,8 +62,9 @@ type targetHealthState struct {
 // behind a proxy returning 502). It is keyed by (task, host:port) and warns
 // once per outage until the host answers normally again.
 type TargetHealthTracker struct {
-	mu    sync.Mutex
-	hosts map[targetHealthKey]*targetHealthState
+	mu         sync.Mutex
+	hosts      map[targetHealthKey]*targetHealthState
+	nextOutage uint64
 }
 
 // NewTargetHealthTracker builds an empty target-health tracker.
@@ -142,7 +143,8 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 		return TargetHealthEvent{}, false
 	}
 	st.warned = true
-	st.outage++
+	t.nextOutage++
+	st.outage = t.nextOutage
 	routes := make([]string, 0, len(st.routes))
 	for r := range st.routes {
 		routes = append(routes, r)

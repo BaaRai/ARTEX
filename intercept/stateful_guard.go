@@ -1808,15 +1808,49 @@ func (a *statefulAction) addMutationHost(host string) {
 	a.mutationHosts = append(a.mutationHosts, h)
 }
 
+type wireHeaderShape struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 type wireRequestShape struct {
-	Method  string `json:"method"`
-	URL     string `json:"url"`
-	RawWire string `json:"raw_wire"`
+	Method  string            `json:"method"`
+	URL     string            `json:"url"`
+	RawWire string            `json:"raw_wire"`
+	Headers []wireHeaderShape `json:"headers"`
+	Body    string            `json:"body"`
 }
 
 // wireRawRequestLineRe finds request-line shaped runs anywhere in raw bytes,
 // including a method hidden after another HTTP/1.1 token on the same line.
-var wireRawRequestLineRe = regexp.MustCompile(`(?i)(?:^|[[:space:]])([A-Za-z][A-Za-z0-9_-]*)[[:space:]]+[^[:space:]]+[[:space:]]+HTTP/[0-9]+\.[0-9]+`)
+var wireRawRequestLineRe = regexp.MustCompile(`(?i)(?:^|[[:space:]])([^[:space:]]+)[[:space:]]+[^[:space:]]+[[:space:]]+HTTP/[0-9]+\.[0-9]+`)
+
+// structuredWireBoundaryVerified reports whether a structured RawHTTP/RaceHTTP
+// request is safely read-only: no body and no framing header that can hide or
+// smuggle additional request bytes.
+func structuredWireBoundaryVerified(r wireRequestShape) bool {
+	if r.Body != "" {
+		return false
+	}
+	contentLengths := 0
+	for _, h := range r.Headers {
+		name := strings.ToLower(strings.TrimSpace(h.Name))
+		switch name {
+		case "transfer-encoding":
+			return false
+		case "content-length":
+			contentLengths++
+			if contentLengths > 1 {
+				return false
+			}
+			n, err := strconv.ParseUint(strings.TrimSpace(h.Value), 10, 63)
+			if err != nil || n != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // rawWireBoundaryVerified reports whether raw contains one request whose header
 // block and body framing have an unambiguous boundary. Any Transfer-Encoding,
@@ -1887,21 +1921,26 @@ func inspectRawWire(raw string) ([]string, bool) {
 		return nil, true
 	}
 	var methods []string
-	for _, match := range wireRawRequestLineRe.FindAllStringSubmatch(raw, -1) {
-		if len(match) < 2 {
-			continue
-		}
-		if m := strings.ToUpper(strings.TrimSpace(match[1])); m != "" {
+	seen := map[string]bool{}
+	addMethod := func(m string) {
+		m = strings.ToUpper(strings.TrimSpace(m))
+		if m != "" && !seen[m] {
+			seen[m] = true
 			methods = append(methods, m)
 		}
 	}
-	if len(methods) == 0 {
-		line := raw
-		if i := strings.IndexAny(raw, "\r\n"); i >= 0 {
-			line = raw[:i]
-		}
-		if fields := strings.Fields(line); len(fields) > 0 {
-			methods = append(methods, strings.ToUpper(strings.TrimSpace(fields[0])))
+	// Always classify the actual first request line, including custom method
+	// tokens that the broader scanner below cannot spell.
+	line := raw
+	if i := strings.IndexAny(raw, "\r\n"); i >= 0 {
+		line = raw[:i]
+	}
+	if fields := strings.Fields(line); len(fields) > 0 {
+		addMethod(fields[0])
+	}
+	for _, match := range wireRawRequestLineRe.FindAllStringSubmatch(raw, -1) {
+		if len(match) >= 2 {
+			addMethod(match[1])
 		}
 	}
 	return methods, rawWireBoundaryVerified(raw)
@@ -1963,7 +2002,20 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 		if method == "" && strings.TrimSpace(r.RawWire) != "" {
 			return fmt.Errorf("%s raw_wire has no readable request method", toolName)
 		}
-		return addRequest(method, r.URL)
+		if err := addRequest(method, r.URL); err != nil {
+			return err
+		}
+		upper := strings.ToUpper(strings.TrimSpace(method))
+		if upper == "" || upper == "GET" || upper == "HEAD" || upper == "OPTIONS" {
+			if !structuredWireBoundaryVerified(r) {
+				// Structured headers/body carry the same smuggling surface as
+				// raw_wire bytes; ambiguous shapes require a mutation lease.
+				if err := addRequest("AMBIGUOUS", r.URL); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 	if toolName == "RawHTTP" {
 		var raw struct {

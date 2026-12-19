@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -1076,16 +1075,30 @@ func TestWireStatefulClassifiesRawWireAndRequestSequences(t *testing.T) {
 	// Ambiguous framing (Transfer-Encoding, duplicate/mismatched Content-Length)
 	// is treated as mutating even when the visible method is GET.
 	for name, payload := range map[string]string{
-		"chunked":         `GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n`,
-		"duplicate-cl":    `GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nContent-Length: 1\r\n\r\n`,
-		"cl-mismatch":     `GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nxx`,
-		"trailing-bytes":  `GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\nEXTRA`,
-		"missing-newline": `GET / HTTP/1.1\r\nHost: x\r\n`,
+		"chunked":         "GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+		"duplicate-cl":    "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nContent-Length: 1\r\n\r\n",
+		"cl-mismatch":     "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nxx",
+		"trailing-bytes":  "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\nEXTRA",
+		"missing-newline": "GET / HTTP/1.1\r\nHost: x\r\n",
 	} {
-		raw := json.RawMessage(fmt.Sprintf(`{"url":"http://ambig.example.test/","raw_wire":%q}`, payload))
-		if err := CheckStatefulTool(ctx, "RawHTTP", raw, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host ambig.example.test") {
+		data, _ := json.Marshal(map[string]any{"url": "http://ambig.example.test/", "raw_wire": payload})
+		if err := CheckStatefulTool(ctx, "RawHTTP", json.RawMessage(data), "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host ambig.example.test") {
 			t.Fatalf("%s ambiguous raw_wire not treated as mutating = %v", name, err)
 		}
+	}
+
+	// A custom first-line method must be retained even when the payload also
+	// carries a read-only-looking request line in a header value.
+	customMethod := json.RawMessage(`{"url":"http://custom.example.test/","raw_wire":"FOO.BAR / HTTP/1.1\r\nHost: x\r\nX-Note: GET / HTTP/1.1\r\n\r\n"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", customMethod, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host custom.example.test") {
+		t.Fatalf("custom first-line method inside raw_wire = %v", err)
+	}
+
+	// Structured requests with a body or framing headers are inspected too;
+	// a GET with a body containing a POST request must require the baseline.
+	structuredSmuggle := json.RawMessage(`{"requests":[{"method":"GET","url":"http://structured.example.test/","headers":[{"name":"Content-Length","value":"0"}],"body":"POST /change HTTP/1.1\r\nHost: structured.example.test\r\nContent-Length: 0\r\n\r\n"}]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", structuredSmuggle, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host structured.example.test") {
+		t.Fatalf("structured GET body smuggle = %v", err)
 	}
 
 	// A RawHTTP request sequence classifies every item: GET + raw_wire POST on

@@ -414,9 +414,6 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if req.ObservationOnly && req.OriginCompanyID != nil {
-		companyID = req.OriginCompanyID
-	}
 
 	var taskIDs string
 	if req.TaskID > 0 {
@@ -438,11 +435,21 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 
 	companyUpdate, ownerChanged := upsertCompanyKeepExplicit, upsertOwnerChanged
 	observationStale := "FALSE"
+	var observationOwner any
 	if req.ObservationOnly {
 		companyUpdate, ownerChanged = upsertCompanyKeepOwner, "FALSE"
-		observationStale = observationOwnerMismatch
+		if req.OriginCompanyID != nil {
+			observationOwner = *req.OriginCompanyID
+		} else if companyID != nil {
+			observationOwner = *companyID
+		}
+		observationStale = "(assets.company_id IS DISTINCT FROM $7::bigint)"
 	}
 	var id int64
+	ipArgs := []any{req.IP, csegVal, boundDomains, openPortsJSON, companyID, taskIDs}
+	if req.ObservationOnly {
+		ipArgs = append(ipArgs, observationOwner)
+	}
 	err = s.tx.QueryRow(`
 INSERT INTO assets(type, ip, c_segment, bound_domains, open_ports, company_id, company_source, task_ids)
 VALUES ('ip', $1, $2::cidr, $3::text[], $4::jsonb[], $5, 'scope', $6::bigint[])
@@ -466,7 +473,7 @@ ON CONFLICT (ip) WHERE type = 'ip' DO UPDATE SET
     task_ids   = CASE WHEN `+observationStale+` THEN assets.task_ids
         ELSE (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))) END,
     last_seen  = CASE WHEN `+observationStale+` THEN assets.last_seen ELSE now() END
-RETURNING id`, req.IP, csegVal, boundDomains, openPortsJSON, companyID, taskIDs).Scan(&id)
+RETURNING id`, ipArgs...).Scan(&id)
 	return id, err
 }
 
@@ -564,9 +571,6 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 	if err != nil {
 		return 0, err
 	}
-	if req.ObservationOnly && req.OriginCompanyID != nil {
-		companyID = req.OriginCompanyID
-	}
 
 	if !req.ObservationOnly {
 		// side effect 1: ensure root domain exists
@@ -619,10 +623,20 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 	companyUpdate, ownerChanged := upsertCompanyKeepExplicit, upsertOwnerChanged
 	preserveAttribution := "FALSE"
 	observationStale := "FALSE"
+	var observationOwner any
 	if req.ObservationOnly {
 		companyUpdate, ownerChanged = upsertCompanyKeepOwner, "FALSE"
 		preserveAttribution = "(assets.company_id IS NOT NULL)"
-		observationStale = observationOwnerMismatch
+		if req.OriginCompanyID != nil {
+			observationOwner = *req.OriginCompanyID
+		} else if companyID != nil {
+			observationOwner = *companyID
+		}
+		observationStale = "(assets.company_id IS DISTINCT FROM $10::bigint)"
+	}
+	subArgs := []any{domain, rootDomain, recordType, recordValueArr, ipVal, csegVal, icpVal, companyID, taskIDs}
+	if req.ObservationOnly {
+		subArgs = append(subArgs, observationOwner)
 	}
 	err = s.tx.QueryRow(`
 INSERT INTO assets(type, domain, root_domain, record_type, record_value, ip, c_segment, icp, company_id, company_source, task_ids)
@@ -640,7 +654,7 @@ ON CONFLICT (domain, COALESCE(record_type,'')) WHERE type = 'subdomain' DO UPDAT
     extra        = CASE WHEN `+observationStale+` THEN assets.extra
         WHEN `+ownerChanged+` THEN EXCLUDED.extra ELSE assets.extra || EXCLUDED.extra END,
     last_seen    = CASE WHEN `+observationStale+` THEN assets.last_seen ELSE now() END
-RETURNING id`, domain, rootDomain, recordType, recordValueArr, ipVal, csegVal, icpVal, companyID, taskIDs).Scan(&id)
+RETURNING id`, subArgs...).Scan(&id)
 	return id, err
 }
 
@@ -786,9 +800,6 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	if err != nil {
 		return 0, err
 	}
-	if req.ObservationOnly && req.OriginCompanyID != nil {
-		companyID = req.OriginCompanyID
-	}
 
 	var taskIDs string
 	if req.TaskID > 0 {
@@ -823,12 +834,26 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	companyUpdate, ownerChanged := upsertCompanyKeepExplicit, upsertOwnerChanged
 	preserveAttribution := "FALSE"
 	observationStale := "FALSE"
+	var observationOwner any
 	if req.ObservationOnly {
 		companyUpdate, ownerChanged = upsertCompanyKeepOwner, "FALSE"
 		preserveAttribution = "(assets.company_id IS NOT NULL)"
-		observationStale = observationOwnerMismatch
+		if req.OriginCompanyID != nil {
+			observationOwner = *req.OriginCompanyID
+		} else if companyID != nil {
+			observationOwner = *companyID
+		}
+		observationStale = "(assets.company_id IS DISTINCT FROM $16::bigint)"
 	}
 	var id int64
+	svcArgs := []any{
+		normURL, serviceName, domainVal, ipVal, nullableInt(port), rootDomain,
+		csegVal, faviconVal, techsArr, req.StatusCode, req.ContentLength, titleVal,
+		authJSON, companyID, taskIDs,
+	}
+	if req.ObservationOnly {
+		svcArgs = append(svcArgs, observationOwner)
+	}
 	err = s.tx.QueryRow(`
 INSERT INTO assets(
     type, url, service_type, service_name, domain, ip, port, root_domain,
@@ -860,11 +885,7 @@ ON CONFLICT (url) WHERE type = 'service' AND service_type = 'http' DO UPDATE SET
         ELSE (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))) END,
     `+companyUpdate+`
     last_seen      = CASE WHEN `+observationStale+` THEN assets.last_seen ELSE now() END
-RETURNING id`,
-		normURL, serviceName, domainVal, ipVal, nullableInt(port), rootDomain,
-		csegVal, faviconVal, techsArr, req.StatusCode, req.ContentLength, titleVal,
-		authJSON, companyID, taskIDs,
-	).Scan(&id)
+RETURNING id`, svcArgs...).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
@@ -1581,21 +1602,11 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 
 const upsertOwnerChanged = `(assets.company_source <> 'explicit' AND assets.company_id IS NOT NULL AND EXCLUDED.company_id IS NOT NULL AND assets.company_id <> EXCLUDED.company_id)`
 
-// observationOwnerMismatch identifies a delayed observation (for example an
-// enrichment probe queued before an ownership transfer) whose writing task now
-// resolves to a different company than the stored row owner. Such a write must
-// not mutate the successor company's observations or task list.
-const observationOwnerMismatch = `(assets.company_id IS NOT NULL AND EXCLUDED.company_id IS NOT NULL AND assets.company_id <> EXCLUDED.company_id)`
-
-const upsertCompanyKeepOwner = `company_id = CASE
-        WHEN assets.company_id IS NOT NULL THEN assets.company_id
-        ELSE COALESCE(EXCLUDED.company_id, assets.company_id)
-    END,
-    company_source = CASE
-        WHEN assets.company_id IS NOT NULL THEN assets.company_source
-        WHEN EXCLUDED.company_id IS NOT NULL THEN 'scope'
-        ELSE assets.company_source
-    END,`
+// upsertCompanyKeepOwner preserves the existing observation owner exactly.
+// Enrichment never assigns or restores company ownership on an existing row;
+// attribution belongs to the synchronous insert and recomputation paths.
+const upsertCompanyKeepOwner = `company_id = assets.company_id,
+    company_source = assets.company_source,`
 
 const upsertCompanyKeepExplicit = `company_id = CASE
         WHEN assets.company_source = 'explicit' AND assets.company_id IS NOT NULL THEN assets.company_id
