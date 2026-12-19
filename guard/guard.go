@@ -418,8 +418,8 @@ func TargetBlockMessage(res intercept.TargetResult) string {
 // Audit/history rows keep the raw reason (see Interceptor.Log); only the
 // model-facing tool_result carries this framing.
 func systemBlockMessage(reason string) string {
-	return "[ARTEX platform control, not target defense] This call was intercepted by the platform. " +
-		"Reason: " + capBlockReason(reason) + ". This operation is forbidden."
+	return codedMessage("[ARTEX platform control, not target defense] This call was intercepted by the platform. " +
+		"Reason: " + capBlockReason(reason) + ". This operation is forbidden.")
 }
 
 // BlockMessage is systemBlockMessage for a caller outside the hook (the custom
@@ -482,8 +482,68 @@ func (g *Guard) Attributions() map[string]int {
 }
 
 func (g *Guard) block(tool, reason, cmd string) hook.Result {
-	g.record(tool, "block", reason, cmd)
-	return hook.Result{Decision: "block", Message: reason}
+	// The audit entry records exactly what the agent sees.
+	msg := codedMessage(reason)
+	g.record(tool, "block", msg, cmd)
+	return hook.Result{Decision: "block", Message: msg}
+}
+
+// codedMessage puts the typed block code on a block message. A message that
+// already carries a platform banner keeps the banner first: the refusal matcher
+// in agent/platform_voice.go anchors on it, so the code goes right behind it.
+// A message with the target gate or advisory banner already carries its code
+// where it belongs and is left as it is.
+func codedMessage(reason string) string {
+	const control = "[ARTEX platform control, not target defense] "
+	const advisory = "[ARTEX platform advisory, not target defense] "
+	switch {
+	case strings.HasPrefix(reason, control):
+		if hasTypedBlockCode(reason) {
+			return reason
+		}
+		return control + blockCode(reason) + " " + strings.TrimPrefix(reason, control)
+	case strings.HasPrefix(reason, advisory):
+		if hasTypedBlockCode(reason) {
+			return reason
+		}
+		return advisory + blockCode(reason) + " " + strings.TrimPrefix(reason, advisory)
+	default:
+		return blockCode(reason) + " " + reason
+	}
+}
+
+// hasTypedBlockCode reports whether a block message already carries one of
+// the typed codes, in bracketed or bare form.
+func hasTypedBlockCode(msg string) bool {
+	for _, c := range []string{
+		"[LEASE_BLOCKED]", "[APPROVAL_PENDING]", "[TARGET_DENIED]",
+		"[TARGET_RESOLVE_FAILED]", "[PLATFORM_BLOCK]", "TARGET_APPROVAL_PENDING:",
+		"TARGET_DENIED:", "TARGET_RULE_BLOCKED:", "TARGET_RESOLVE_FAILED:",
+		"TARGET_GATE_UNAVAILABLE:", "TARGET_TOO_MANY:",
+	} {
+		if strings.Contains(msg, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// blockCode derives a stable machine-readable code from a block reason so the
+// agent can react without parsing prose (lease, literal, approval, target).
+func blockCode(reason string) string {
+	l := strings.ToLower(reason)
+	switch {
+	case strings.Contains(l, "lease"):
+		return "[LEASE_BLOCKED]"
+	case strings.Contains(l, "approval") || strings.Contains(l, "pending"):
+		return "[APPROVAL_PENDING]"
+	case strings.Contains(l, "denied") || strings.Contains(l, "scope"):
+		return "[TARGET_DENIED]"
+	case strings.Contains(l, "resolve"):
+		return "[TARGET_RESOLVE_FAILED]"
+	default:
+		return "[PLATFORM_BLOCK]"
+	}
 }
 
 func (g *Guard) record(tool, action, reason, cmd string) {
