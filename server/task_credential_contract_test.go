@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 )
 
 func TestUpgradeCredentialToolContract(t *testing.T) {
@@ -74,6 +75,37 @@ func TestUpgradeCredentialToolContract(t *testing.T) {
 	desc, _, changed, err = upgradeCredentialToolContract("operator list", raw, oldListTaskCredentialsDescription, list.Desc, list.Schema, false)
 	if err != nil || changed || desc != "operator list" {
 		t.Fatalf("operator list description overwritten: %q changed=%v", desc, changed)
+	}
+}
+
+func TestApplyCredentialToolContractRepairsStaleCatalogRow(t *testing.T) {
+	seeds := credentialToolContractSeeds()
+	row := &db.Tool{
+		Key:         "save_task_credential",
+		System:      true,
+		Kind:        "builtin",
+		Description: oldSaveTaskCredentialDescription,
+		Schema: json.RawMessage(`{
+			"type":"object",
+			"properties":{"domain":{"type":"string"},"username":{"type":"string"},"password":{"type":"string"}},
+			"required":["domain","username","password"]
+		}`),
+	}
+	applyCredentialToolContract(row, seeds)
+	if row.Description == oldSaveTaskCredentialDescription {
+		t.Fatal("stale description survived resolution")
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(row.Schema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	props, _ := schema["properties"].(map[string]any)
+	if _, ok := props["recovered"]; !ok {
+		t.Fatalf("stale schema survived resolution: %s", row.Schema)
+	}
+	req, _ := schema["required"].([]any)
+	if len(req) != 3 || req[2] != "password" {
+		t.Fatalf("required fields changed: %#v", schema["required"])
 	}
 }
 
