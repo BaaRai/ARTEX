@@ -238,18 +238,43 @@ func TestDreamerCompletedSettlementClearsSettling(t *testing.T) {
 	if err := s.m.SetTaskStatus(task.ID, "done"); err != nil {
 		t.Fatal(err)
 	}
-	s.engine.settling.Store(task.ID, true)
+	owner, marked := s.engine.markSettling(task.ID)
+	if !marked {
+		t.Fatal("could not mark settling")
+	}
 	if s.dreamerTaskEligible(task) {
 		t.Fatal("actively settling task was Dreamer-eligible")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	s.engine.settleTaskMarked(ctx, task, false)
+	s.engine.settleTaskMarked(ctx, task, false, owner)
 	if s.engine.isSettling(task.ID) {
 		t.Fatal("finished settlement left the settling marker set")
 	}
 	if !s.dreamerTaskEligible(task) {
 		t.Fatal("completed task after settlement was not Dreamer-eligible")
+	}
+}
+
+func TestSettlingOwnershipSurvivesRevival(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	oldOwner, marked := s.engine.markSettling(task.ID)
+	if !marked {
+		t.Fatal("could not mark settling")
+	}
+	// A revival clears the old barrier and a new settlement claims its own.
+	s.engine.resetSettledRun(task.ID)
+	newOwner, marked := s.engine.markSettling(task.ID)
+	if !marked || newOwner == oldOwner {
+		t.Fatal("new settlement did not get a distinct owner")
+	}
+	s.engine.clearSettling(task.ID, oldOwner)
+	if !s.engine.isSettling(task.ID) {
+		t.Fatal("stale settlement cleared the successor's barrier")
+	}
+	s.engine.clearSettling(task.ID, newOwner)
+	if s.engine.isSettling(task.ID) {
+		t.Fatal("owner could not clear its barrier")
 	}
 }
 

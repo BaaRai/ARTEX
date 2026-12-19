@@ -36,15 +36,36 @@ func (e *Engine) taskTimeoutMu(taskID string) *sync.Mutex {
 }
 
 func (e *Engine) isSettling(taskID string) bool {
-	v, _ := e.settling.Load(taskID)
-	b, _ := v.(bool)
-	return b
+	v, ok := e.settling.Load(taskID)
+	if !ok {
+		return false
+	}
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	return true
 }
 
-// markSettling flips settling on; returns true only for the first caller.
-func (e *Engine) markSettling(taskID string) bool {
-	_, loaded := e.settling.LoadOrStore(taskID, true)
-	return !loaded
+// markSettling flips settling on; returns a unique ownership token and true
+// only for the first caller. The token lets a finishing settlement clear only
+// its own barrier, never a successor's after a revival.
+func (e *Engine) markSettling(taskID string) (any, bool) {
+	token := new(struct{})
+	_, loaded := e.settling.LoadOrStore(taskID, token)
+	if loaded {
+		return nil, false
+	}
+	return token, true
+}
+
+// clearSettling releases the barrier only when the caller still owns it.
+func (e *Engine) clearSettling(taskID string, owner any) {
+	mu := e.taskTimeoutMu(taskID)
+	mu.Lock()
+	defer mu.Unlock()
+	if current, ok := e.settling.Load(taskID); ok && current == owner {
+		e.settling.Delete(taskID)
+	}
 }
 
 // ---------- in-flight count (worker.Execute + planner.Plan), used for drain ----------
@@ -264,14 +285,14 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			}
 			continue
 		}
-		start, retry := e.tryBeginDeadlineSettle(t)
+		owner, start, retry := e.tryBeginDeadlineSettle(t)
 		if retry {
 			continue
 		}
 		if !start {
 			return
 		}
-		e.settleTaskMarked(ctx, t, false)
+		e.settleTaskMarked(ctx, t, false, owner)
 		return
 	}
 }
@@ -280,21 +301,21 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 // marks settling under the per-task timeout lock so a concurrent timeout
 // removal or extension cannot race past the settle entry decision. The lock is
 // released before waiting for in-flight operations to drain.
-func (e *Engine) tryBeginDeadlineSettle(t *Task) (start bool, retry bool) {
+func (e *Engine) tryBeginDeadlineSettle(t *Task) (owner any, start bool, retry bool) {
 	mu := e.taskTimeoutMu(t.ID)
 	mu.Lock()
 	defer mu.Unlock()
 
 	if e.m != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
-		return false, false
+		return nil, false, false
 	}
 	snap := t.lifecycleSnapshot()
 	if snap.TimeoutSeconds <= 0 {
 		e.deadline.Delete(t.ID)
-		return false, false
+		return nil, false, false
 	}
 	if snap.Paused {
-		return false, true
+		return nil, false, true
 	}
 	dl := e.taskDeadlineLocked(t)
 	if snap.DeadlineAt > 0 && snap.DeadlineAt > dl {
@@ -303,12 +324,13 @@ func (e *Engine) tryBeginDeadlineSettle(t *Task) (start bool, retry bool) {
 		e.deadline.Store(t.ID, dl)
 	}
 	if dl <= 0 || time.Until(time.Unix(dl, 0)) > 0 {
-		return false, true
+		return nil, false, true
 	}
-	if !e.markSettling(t.ID) {
-		return false, false
+	owner, marked := e.markSettling(t.ID)
+	if !marked {
+		return nil, false, false
 	}
-	return true, false
+	return owner, true, false
 }
 
 // settleTask runs the ordered settle sequence once (§4 steps ①–⑥). budget = the
@@ -317,25 +339,15 @@ func (e *Engine) tryBeginDeadlineSettle(t *Task) (start bool, retry bool) {
 func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 	mu := e.taskTimeoutMu(t.ID)
 	mu.Lock()
-	marked := e.markSettling(t.ID)
+	owner, marked := e.markSettling(t.ID)
 	mu.Unlock()
 	if !marked {
 		return
 	}
-	e.settleTaskMarked(ctx, t, budget)
+	e.settleTaskMarked(ctx, t, budget, owner)
 }
 
-func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool) {
-	// The settling barrier covers the settle sequence itself. Once the sequence
-	// returns, a terminal task (for example done after a successful final
-	// judgment) is no longer actively settling, so other optional work such as
-	// Dreamer can treat it as completed.
-	defer func() {
-		mu := e.taskTimeoutMu(t.ID)
-		mu.Lock()
-		e.settling.Delete(t.ID)
-		mu.Unlock()
-	}()
+func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool, owner any) {
 	if budget {
 		log.Printf("[budget] task %s run budget exhausted, entering the settle sequence", t.ID)
 	} else {
@@ -413,10 +425,14 @@ func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool) {
 	switch {
 	case err != nil:
 		log.Printf("[deadline] task %s failed to settle the terminal state: %v", t.ID, err)
+		// Keep the settling barrier: the task is still non-terminal, so ordinary
+		// work must not resume just because the terminal write failed.
 	case won:
 		log.Printf("[deadline] task %s settle complete, terminal state=%s", t.ID, status)
+		e.clearSettling(t.ID, owner)
 	default:
 		log.Printf("[deadline] task %s was already terminal when settling, keeping the original state", t.ID)
+		e.clearSettling(t.ID, owner)
 	}
 }
 
