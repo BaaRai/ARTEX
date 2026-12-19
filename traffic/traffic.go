@@ -1834,6 +1834,12 @@ func statusFilter(s string) (cond string, args []any, ok bool) {
 	return "", nil, false
 }
 
+// likeContains turns s into a LIKE pattern matching it as a literal substring,
+// for use with ESCAPE '\', so % and _ in a filter are not wildcards.
+func likeContains(s string) string {
+	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s) + "%"
+}
+
 // pageWhere builds the SQL WHERE clause and bound arguments for PageQuery.
 // Page and ExportHAR share this so list queries and HAR exports honor the exact
 // same filter semantics.
@@ -1848,7 +1854,7 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		args = append(args, vs...)
 	}
 	if h := strings.TrimSpace(f.Host); h != "" {
-		add("host LIKE ?", "%"+h+"%")
+		add(`host LIKE ? ESCAPE '\'`, likeContains(h))
 	}
 	if f.MatchNone {
 		add("1=0")
@@ -1868,7 +1874,7 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		add("method=?", strings.ToUpper(m))
 	}
 	if p := strings.TrimSpace(f.Path); p != "" {
-		add("url_template LIKE ?", "%"+p+"%")
+		add(`url_template LIKE ? ESCAPE '\'`, likeContains(p))
 	}
 	if cond, sargs, ok := statusFilter(f.Status); ok {
 		add(cond, sargs...)
@@ -1889,8 +1895,8 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		add("ts<=?", *f.Until)
 	}
 	if s := strings.TrimSpace(f.Query); s != "" {
-		like := "%" + s + "%"
-		const meta = "host LIKE ? OR url LIKE ? OR url_template LIKE ? OR method LIKE ? OR content_type LIKE ? OR CAST(status AS TEXT) LIKE ?"
+		like := likeContains(s)
+		const meta = `host LIKE ? ESCAPE '\' OR url LIKE ? ESCAPE '\' OR url_template LIKE ? ESCAPE '\' OR method LIKE ? ESCAPE '\' OR content_type LIKE ? ESCAPE '\' OR CAST(status AS TEXT) LIKE ? ESCAPE '\'`
 		// Metadata match OR full-text match: one search box, widest recall. Terms
 		// too short for trigram silently fall back to metadata only.
 		if cond, arg, ok := t.ftsFilter(s); ok {
