@@ -745,6 +745,9 @@ readLoop:
 		res.Error = st.err
 		if st.err != "" {
 			res.Truncated = true
+			if len(res.ResponseHead) == 0 {
+				res.TransportError = true
+			}
 			graceful = false
 		}
 	}

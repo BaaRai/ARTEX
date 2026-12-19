@@ -122,6 +122,35 @@ func TestTargetHealthEventCurrentTracksOutageGeneration(t *testing.T) {
 	}
 }
 
+func TestTargetHealthQueuedEventSurvives500(t *testing.T) {
+	tr := NewTargetHealthTracker()
+	healthy := TargetHealthSample{TaskID: "7", Host: "app.example.test:80", Template: "/a", Method: "GET", StatusCode: 200}
+	tr.Observe(healthy)
+	var ev TargetHealthEvent
+	var warn bool
+	for i := 0; i < 15; i++ {
+		s := healthy
+		s.StatusCode = 502
+		if i%2 == 1 {
+			s.Template = "/b"
+		}
+		ev, warn = tr.Observe(s)
+	}
+	if !warn || !tr.EventCurrent(ev) {
+		t.Fatalf("warning not current: warn=%v ev=%+v", warn, ev)
+	}
+	reset := healthy
+	reset.StatusCode = 500
+	tr.Observe(reset)
+	if !tr.EventCurrent(ev) {
+		t.Fatal("queued warning became stale after a 500 before publication")
+	}
+	tr.Observe(healthy)
+	if tr.EventCurrent(ev) {
+		t.Fatal("queued warning stayed current after healthy recovery")
+	}
+}
+
 func TestTargetHealthDoesNotRearmWarningOn500(t *testing.T) {
 	tr := NewTargetHealthTracker()
 	healthy := TargetHealthSample{TaskID: "7", Host: "app.example.test:80", Template: "/a", Method: "GET", StatusCode: 200}

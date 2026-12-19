@@ -368,6 +368,13 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						if svcIP == "" {
 							svcIP = item.IP
 						}
+						if svcIP == "" {
+							if u, uErr := url.Parse(strings.TrimSpace(item.URL)); uErr == nil {
+								if h := strings.TrimSpace(u.Hostname()); net.ParseIP(h) != nil {
+									svcIP = h
+								}
+							}
+						}
 						id, err = t.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 							URL:           item.URL,
 							Technologies:  item.Technologies,

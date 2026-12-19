@@ -287,9 +287,12 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 		}
 		head, body = h, b
 	}
-	method := strings.TrimSpace(req.Method)
-	if method == "" && len(head) > 0 {
+	method := ""
+	if len(req.RawWire) > 0 && len(head) > 0 {
 		method = rawWireMethodFromHead(head)
+	}
+	if method == "" {
+		method = strings.TrimSpace(req.Method)
 	}
 	if method == "" {
 		method = "GET"

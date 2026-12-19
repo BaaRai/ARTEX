@@ -124,9 +124,6 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 		return TargetHealthEvent{}, false
 	}
 
-	if st.failures == 0 {
-		st.outage++
-	}
 	st.failures++
 	route := strings.TrimSpace(s.Template)
 	if route == "" {
@@ -145,6 +142,7 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 		return TargetHealthEvent{}, false
 	}
 	st.warned = true
+	st.outage++
 	routes := make([]string, 0, len(st.routes))
 	for r := range st.routes {
 		routes = append(routes, r)
@@ -171,5 +169,5 @@ func (t *TargetHealthTracker) EventCurrent(ev TargetHealthEvent) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	st := t.hosts[targetHealthKey{taskID: ev.TaskID, host: ev.Host}]
-	return st != nil && st.outage == ev.Outage && st.warned && st.failures >= TargetHealthMinFailures
+	return st != nil && st.outage == ev.Outage && st.warned
 }

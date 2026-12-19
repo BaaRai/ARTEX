@@ -463,34 +463,38 @@ func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
 	// Upsert resolved IPs into the asset store.
 	for _, ip := range ips {
 		_, _ = e.as.UpsertIP(db.UpsertIPReq{
-			IP:           ip,
-			BoundDomains: []string{host},
-			TaskID:       taskID,
+			IP:              ip,
+			BoundDomains:    []string{host},
+			TaskID:          taskID,
+			ObservationOnly: true,
 		})
 	}
 	// Record A records as subdomains if host looks like a subdomain.
 	for _, a := range data.A {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
-			Domain:      host,
-			RecordType:  "A",
-			RecordValue: []string{a},
-			TaskID:      taskID,
+			Domain:          host,
+			RecordType:      "A",
+			RecordValue:     []string{a},
+			TaskID:          taskID,
+			ObservationOnly: true,
 		})
 	}
 	for _, aaaa := range data.AAAA {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
-			Domain:      host,
-			RecordType:  "AAAA",
-			RecordValue: []string{aaaa},
-			TaskID:      taskID,
+			Domain:          host,
+			RecordType:      "AAAA",
+			RecordValue:     []string{aaaa},
+			TaskID:          taskID,
+			ObservationOnly: true,
 		})
 	}
 	for _, cname := range data.CNAME {
 		_, _ = e.as.UpsertSubdomain(db.UpsertSubdomainReq{
-			Domain:      host,
-			RecordType:  "CNAME",
-			RecordValue: []string{cname},
-			TaskID:      taskID,
+			Domain:          host,
+			RecordType:      "CNAME",
+			RecordValue:     []string{cname},
+			TaskID:          taskID,
+			ObservationOnly: true,
 		})
 	}
 }
@@ -529,12 +533,13 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 	bodyLen := int64(len(body))
 	title := extractTitle(body)
 	_, _ = e.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
-		URL:           rawURL,
-		StatusCode:    &statusCode,
-		ContentLength: &bodyLen,
-		PageTitle:     title,
-		IP:            attributionIPFromContext(ctx),
-		TaskID:        taskIDFromContext(ctx),
+		URL:             rawURL,
+		StatusCode:      &statusCode,
+		ContentLength:   &bodyLen,
+		PageTitle:       title,
+		IP:              attributionIPFromContext(ctx),
+		TaskID:          taskIDFromContext(ctx),
+		ObservationOnly: true,
 	})
 }
 

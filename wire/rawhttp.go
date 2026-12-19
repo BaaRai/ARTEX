@@ -893,6 +893,22 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 		}
 		if len(r.buf) >= maxRawBuffered {
 			if hasHead {
+				if fr := framingForResponse(method, status, headers); fr.err == nil && fr.kind == framingEOF && !r.eof {
+					// A close-delimited body can end exactly at the cap; probe
+					// one byte for the clean EOF that completes it before
+					// marking the capture truncated.
+					probe := r.tmp[:1]
+					n, perr := r.conn.Read(probe)
+					if n == 0 && isEOF(perr) {
+						r.eof = true
+						r.readErr = perr
+						return r.take(headOff, len(r.buf), method)
+					}
+					if perr != nil {
+						r.eof = true
+						r.readErr = perr
+					}
+				}
 				res, _ := parseRawResponse(append([]byte(nil), r.buf[headOff:]...), method)
 				res.Truncated = true
 				r.buf = nil
