@@ -343,6 +343,9 @@ install_docker(){
 install_local(){
   # The binary refuses to start (fail-closed isolation self-test) unless it can run
   # agent processes as the unprivileged executor, which needs Linux and root.
+  if [ "$DOCKER_HOST_OS" != Linux ]; then
+    die "a local build only runs on Linux (the agent isolation self-test needs it); on $DOCKER_HOST_OS choose 1) All-Docker, or run this script inside WSL2"
+  fi
   if [ "$(id -u)" != "0" ]; then
     warn "not running as root: ./artex will stop at start-up with 'agent isolation self-test failed'; rerun with sudo (see INSTALL.md, Troubleshooting)"
   fi
@@ -352,11 +355,18 @@ install_local(){
   case "$(ask 'Choose' 1)" in
     2)
       ensure_docker 0
-      local pw; pw="$(ask 'Postgres password (press Enter for random)' "$(rand)")"
-      docker run -d --name artex-pg -p 127.0.0.1:5432:5432 \
+      local pw port
+      pw="$(ask 'Postgres password (press Enter for random)' "$(rand)")"
+      port="$(ask 'Host port for PostgreSQL (pick another if 5432 is taken)' 5432)"
+      case "$port" in (*[!0-9]*|'') die "port must be a number: $port" ;; esac
+      if ! docker run -d --name artex-pg -p "127.0.0.1:${port}:5432" \
         -e POSTGRES_USER=artex -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=artex \
-        -v artex-pg:/var/lib/postgresql/data postgres:16-alpine
-      DB_HOST=127.0.0.1 DB_PORT=5432 DB_USER=artex DB_PASS="$pw" DB_NAME=artex DB_SSL=disable ;;
+        -v artex-pg:/var/lib/postgresql/data postgres:16-alpine; then
+        # A failed start (port in use) leaves a created container that blocks the rerun.
+        [ "$(docker inspect -f '{{.State.Status}}' artex-pg 2>/dev/null)" = created ] && docker rm artex-pg >/dev/null
+        die "could not start PostgreSQL; if port ${port} is in use, rerun and pick another, or remove an existing artex-pg container"
+      fi
+      DB_HOST=127.0.0.1 DB_PORT="$port" DB_USER=artex DB_PASS="$pw" DB_NAME=artex DB_SSL=disable ;;
     *)
       DB_HOST="$(ask 'Database host' 127.0.0.1)"
       DB_PORT="$(ask 'Port' 5432)"
