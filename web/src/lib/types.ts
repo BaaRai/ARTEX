@@ -1562,7 +1562,7 @@ export type TaskCredentialInput = {
 export type TaskCredential = TaskCredentialInput & {
   id: number;
   task_id: number;
-  source: "user" | "agent";
+  source: "user" | "agent" | "target";
   note: string;
   created_at: string;
   updated_at: string;
