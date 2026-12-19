@@ -16,6 +16,7 @@ func TestReplaceHostCaseInsensitiveMatchesWholeHostOnly(t *testing.T) {
 		{"target fe80::1: scan", "fe80::1", "fe80::2", "target fe80::2: scan"},
 		{"node:fe80::1 and fe80::1:dead-end", "fe80::1", "fe80::2", "node:fe80::2 and fe80::2:dead-end"},
 		{"2001:fe80::1 and fe80::1:5: scan", "fe80::1", "fe80::2", "2001:fe80::1 and fe80::1:5: scan"},
+		{"id 12345:fe80::1", "fe80::1", "fe80::2", "id 12345:fe80::2"},
 	}
 	for _, c := range cases {
 		got, _ := replaceHostCaseInsensitive(c.text, c.old, c.new)

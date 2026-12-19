@@ -55,6 +55,10 @@ var (
 	v6GroupAfter  = regexp.MustCompile(`(?i)^:[0-9a-f]{1,4}(?:[^0-9a-z_-]|$)`)
 )
 
+// v6GroupBeforeLen is the most v6GroupBefore can match: a boundary byte, four
+// digits and the colon. Matching the whole prefix would rescan it every time.
+const v6GroupBeforeLen = 6
+
 // wholeHostMatches returns the case-insensitive matches of host in text that
 // are a whole host: 10.0.0.1 must not match in 10.0.0.10, nor example.com in
 // notexample.com or example.com.evil.net. A subdomain (api.example.com)
@@ -77,7 +81,7 @@ func wholeHostMatches(text, host string) [][]int {
 		before, after := text[:start], text[end:]
 		// A rejected match can overlap a good one: test.test in test.test.test.
 		from = start + 1
-		if before != "" && (hostLabelByte(before[start-1]) || ip && before[start-1] == '.') || v6 && v6GroupBefore.MatchString(before) {
+		if before != "" && (hostLabelByte(before[start-1]) || ip && before[start-1] == '.') || v6 && v6GroupBefore.MatchString(before[max(0, start-v6GroupBeforeLen):]) {
 			continue
 		}
 		if after != "" && (hostLabelByte(after[0]) || after[0] == '.' && len(after) > 1 && hostLabelByte(after[1])) || v6 && v6GroupAfter.MatchString(after) {
