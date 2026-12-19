@@ -68,7 +68,7 @@ var teeRE = regexp.MustCompile(`(?m)(^\s*|[|;&]\s*)tee\b`)
 // writesFile reports an output redirection to a file, or tee. "2>&1" and
 // redirections to /dev/null are not writes.
 func writesFile(cmd string) bool {
-	if teeRE.MatchString(cmd) {
+	if teeRE.MatchString(strings.ReplaceAll(cmd, "\\\n", "")) {
 		return true
 	}
 	for i := 0; i < len(cmd); i++ {
