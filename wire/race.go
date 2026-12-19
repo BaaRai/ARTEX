@@ -269,7 +269,7 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 			}
 			closeWrite(p.conn)
 			_ = p.conn.SetReadDeadline(p.deadline)
-			res, err := readRawResponse(p.conn, requestMethod(p.req.Method))
+			res, err := readRawResponse(p.conn, requestMethodForWire(p.req, p.head))
 			res.RequestHead = p.head
 			res.RequestBody = p.body
 			res.DurationMS = time.Since(sent[i]).Milliseconds()

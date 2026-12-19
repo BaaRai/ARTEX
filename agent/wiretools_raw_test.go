@@ -201,6 +201,43 @@ func TestRecordingWireURLUsesRawTargetPath(t *testing.T) {
 	if got := recordingWireURL(req, head); got != "http://app.example.test:8080/actual/path?q=1" {
 		t.Fatalf("recording URL = %q", got)
 	}
+	doubleSlash := wire.RawHTTPRequest{
+		URL:     "http://app.example.test:8080/declared",
+		RawWire: []byte("GET //actual/path?q=1 HTTP/1.1\r\nHost: internal.router\r\n\r\n"),
+	}
+	head, _, _, err = doubleSlash.BuildRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := recordingWireURL(doubleSlash, head); got != "http://app.example.test:8080//actual/path?q=1" {
+		t.Fatalf("double-slash recording URL = %q", got)
+	}
+}
+
+func TestRawHTTPToolNotifiesTransportFailureWithRawTarget(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	rec := &fakeTransportRecorder{}
+	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	in, _ := json.Marshal(map[string]any{
+		"url":      "http://" + addr + "/declared",
+		"raw_wire": "GET /actual/path?q=1 HTTP/1.1\r\nHost: internal.router\r\n\r\n",
+	})
+	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError {
+		t.Fatalf("closed-port RawHTTP should fail: %s", res.Flatten())
+	}
+	want := "7|GET|http://" + addr + "/actual/path?q=1"
+	if len(rec.transport) != 1 || rec.transport[0] != want {
+		t.Fatalf("transport notifications = %v, want %q", rec.transport, want)
+	}
 }
 
 func TestRawHTTPToolNotifiesTransportFailure(t *testing.T) {

@@ -249,6 +249,9 @@ type TriggerEvent struct {
 	// HintOrigin is the writer of the hints (Kind=="hint" only): the origin stored
 	// on the hint nodes. Empty when unknown.
 	HintOrigin string
+	// HintTransient marks a hint delivered only in the trigger text because it
+	// could not be persisted as a node in the exploration graph.
+	HintTransient bool
 }
 
 // hintAuthor names the writer of a hint for the planner, from its stored origin.
@@ -300,10 +303,16 @@ func renderTriggers(evs []TriggerEvent, env dataEnvelope, look triggerLookup) st
 			} else {
 				text = "\n" + env.wrap("hints", text) + "\n"
 			}
+			attached := "already attached to the exploration graph"
+			attachedPlural := "all are attached to the exploration graph"
+			if ev.HintTransient {
+				attached = "delivered as a transient warning because it could not be persisted to the exploration graph"
+				attachedPlural = "all delivered as transient warnings because they could not be persisted to the exploration graph"
+			}
 			if len(ev.Hints) == 1 {
-				b.WriteString(fmt.Sprintf("\n- %s%s added a strategic hint: %s — already attached to the exploration graph; please adjust/add exploration directions accordingly (if no corresponding intent exists yet).", label, hintAuthor(ev.HintOrigin), text))
+				b.WriteString(fmt.Sprintf("\n- %s%s added a strategic hint: %s — %s; please adjust/add exploration directions accordingly (if no corresponding intent exists yet).", label, hintAuthor(ev.HintOrigin), text, attached))
 			} else {
-				b.WriteString(fmt.Sprintf("\n- %s%s added %d strategic hints: %s — all are attached to the exploration graph; please adjust/add exploration directions accordingly, one by one.", label, hintAuthor(ev.HintOrigin), len(ev.Hints), text))
+				b.WriteString(fmt.Sprintf("\n- %s%s added %d strategic hints: %s — %s; please adjust/add exploration directions accordingly, one by one.", label, hintAuthor(ev.HintOrigin), len(ev.Hints), text, attachedPlural))
 			}
 		case "goal_deleted":
 			b.WriteString(fmt.Sprintf("\n- The human deleted this goal: %s — the goal has been removed; re-judge the remaining goals/directions accordingly (no need to dispatch intents for it anymore).", ev.Detail))

@@ -50,7 +50,11 @@ func notifyWireTransportError(ctx context.Context, req wire.RawHTTPRequest) {
 	if !ok {
 		return
 	}
-	obs.ObserveTransportError(wireTaskID(ctx), wireRequestMethod(req), req.URL)
+	rawURL := req.URL
+	if head, _, _, err := req.BuildRequest(); err == nil {
+		rawURL = recordingWireURL(req, head)
+	}
+	obs.ObserveTransportError(wireTaskID(ctx), wireRequestMethod(req), rawURL)
 }
 
 // withWireTools adds RawHTTP and RaceHTTP to an agent's tool list when a task
@@ -300,7 +304,7 @@ func recordingWireURL(req wire.RawHTTPRequest, head []byte) string {
 	if err != nil || base.Scheme == "" || base.Host == "" {
 		return req.URL
 	}
-	ref, err := url.Parse(target)
+	ref, err := url.ParseRequestURI(target)
 	if err != nil || ref.IsAbs() || ref.Host != "" {
 		return req.URL
 	}

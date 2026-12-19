@@ -298,6 +298,29 @@ func TestLocalDialFailureIsNotTransport(t *testing.T) {
 	}
 }
 
+func TestRaceLastByteUsesRawWireMethodForFraming(t *testing.T) {
+	addr, _, cleanup := rawRaceServer(t, 2)
+	defer cleanup()
+	base := "http://" + addr
+	req := RawHTTPRequest{
+		Method:  "HEAD",
+		URL:     base + "/declared",
+		RawWire: []byte("GET /raw HTTP/1.1\r\nHost: internal.router\r\n\r\n"),
+	}
+	res, err := RaceHTTP(context.Background(), RaceHTTPRequest{
+		Mode:     ModeLastByteH1,
+		Requests: []RawHTTPRequest{req, req},
+	}, (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, a := range res.Attempts {
+		if a.StatusCode != 200 || string(a.Body) != "ok" || a.Truncated || a.Error != "" {
+			t.Fatalf("attempt %d = %+v body=%q", i, a, a.Body)
+		}
+	}
+}
+
 func TestDoRawHTTPTimeoutOnCloseDelimitedResponseIsTruncated(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -242,15 +242,26 @@ func (l *stagnationLink) handleTargetHealth(ev traffic.TargetHealthEvent) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	persisted := true
 	if _, err := t.Store.AddNodeContext(ctx, db.KindHint, map[string]any{
 		"text": msg, "source": "target_health",
 	}, 0, "active", "target_health", nil); err != nil {
 		// Still wake the planner with the warning text when persistence failed;
 		// the worker warning is already queued and retrying on every outage
 		// warning would duplicate it.
+		persisted = false
 		log.Printf("[target-health] task %d: write planner hint: %v", taskID, err)
 	}
-	t.NotifyHint("target_health", []string{msg})
+	if !persisted && l.health != nil && !l.health.EventCurrent(ev) {
+		// The host recovered while the failed hint write was waiting; do not
+		// deliver the stale outage warning to the planner.
+		return
+	}
+	if persisted {
+		t.NotifyHint("target_health", []string{msg})
+	} else {
+		t.NotifyTransientHint("target_health", []string{msg})
+	}
 }
 
 func stagnationWarningText(ev traffic.StagnationEvent) string {

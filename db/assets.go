@@ -415,17 +415,21 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 	}
 
 	companyUpdate, ownerChanged := upsertCompanyKeepExplicit, upsertOwnerChanged
+	observationStale := "FALSE"
 	if req.ObservationOnly {
 		companyUpdate, ownerChanged = upsertCompanyKeepOwner, "FALSE"
+		observationStale = observationOwnerMismatch
 	}
 	var id int64
 	err = s.tx.QueryRow(`
 INSERT INTO assets(type, ip, c_segment, bound_domains, open_ports, company_id, company_source, task_ids)
 VALUES ('ip', $1, $2::cidr, $3::text[], $4::jsonb[], $5, 'scope', $6::bigint[])
 ON CONFLICT (ip) WHERE type = 'ip' DO UPDATE SET
-    bound_domains = CASE WHEN `+ownerChanged+` THEN EXCLUDED.bound_domains
+    bound_domains = CASE WHEN `+observationStale+` THEN assets.bound_domains
+        WHEN `+ownerChanged+` THEN EXCLUDED.bound_domains
         ELSE (SELECT ARRAY(SELECT DISTINCT unnest(assets.bound_domains || EXCLUDED.bound_domains))) END,
-    open_ports    = CASE WHEN `+ownerChanged+` THEN EXCLUDED.open_ports
+    open_ports    = CASE WHEN `+observationStale+` THEN assets.open_ports
+        WHEN `+ownerChanged+` THEN EXCLUDED.open_ports
         ELSE (
             SELECT ARRAY(
                 SELECT DISTINCT ON ((elem->>'port')::int) elem
@@ -434,10 +438,12 @@ ON CONFLICT (ip) WHERE type = 'ip' DO UPDATE SET
                          CASE WHEN elem->>'service' IS NOT NULL AND elem->>'service' <> '' THEN 0 ELSE 1 END
             )
         ) END,
-    c_segment  = CASE WHEN `+ownerChanged+` THEN EXCLUDED.c_segment ELSE COALESCE(assets.c_segment, EXCLUDED.c_segment) END,
+    c_segment  = CASE WHEN `+observationStale+` THEN assets.c_segment
+        WHEN `+ownerChanged+` THEN EXCLUDED.c_segment ELSE COALESCE(assets.c_segment, EXCLUDED.c_segment) END,
     `+companyUpdate+`
-    task_ids   = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
-    last_seen  = now()
+    task_ids   = CASE WHEN `+observationStale+` THEN assets.task_ids
+        ELSE (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))) END,
+    last_seen  = CASE WHEN `+observationStale+` THEN assets.last_seen ELSE now() END
 RETURNING id`, req.IP, csegVal, boundDomains, openPortsJSON, companyID, taskIDs).Scan(&id)
 	return id, err
 }
@@ -584,23 +590,28 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 
 	companyUpdate, ownerChanged := upsertCompanyKeepExplicit, upsertOwnerChanged
 	preserveAttribution := "FALSE"
+	observationStale := "FALSE"
 	if req.ObservationOnly {
 		companyUpdate, ownerChanged = upsertCompanyKeepOwner, "FALSE"
 		preserveAttribution = "(assets.company_id IS NOT NULL)"
+		observationStale = observationOwnerMismatch
 	}
 	err = s.tx.QueryRow(`
 INSERT INTO assets(type, domain, root_domain, record_type, record_value, ip, c_segment, icp, company_id, company_source, task_ids)
 VALUES ('subdomain', $1, $2, $3, $4::text[], $5, $6::cidr, $7, $8, 'scope', $9::bigint[])
 ON CONFLICT (domain, COALESCE(record_type,'')) WHERE type = 'subdomain' DO UPDATE SET
-    ip           = CASE WHEN `+preserveAttribution+` THEN COALESCE(assets.ip, EXCLUDED.ip) WHEN `+ownerChanged+` THEN EXCLUDED.ip ELSE COALESCE(EXCLUDED.ip, assets.ip) END,
-    c_segment    = CASE WHEN `+preserveAttribution+` THEN COALESCE(assets.c_segment, EXCLUDED.c_segment) WHEN `+ownerChanged+` THEN EXCLUDED.c_segment ELSE COALESCE(EXCLUDED.c_segment, assets.c_segment) END,
-    icp          = CASE WHEN `+ownerChanged+` THEN EXCLUDED.icp ELSE COALESCE(EXCLUDED.icp, assets.icp) END,
+    ip           = CASE WHEN `+observationStale+` THEN assets.ip WHEN `+preserveAttribution+` THEN COALESCE(assets.ip, EXCLUDED.ip) WHEN `+ownerChanged+` THEN EXCLUDED.ip ELSE COALESCE(EXCLUDED.ip, assets.ip) END,
+    c_segment    = CASE WHEN `+observationStale+` THEN assets.c_segment WHEN `+preserveAttribution+` THEN COALESCE(assets.c_segment, EXCLUDED.c_segment) WHEN `+ownerChanged+` THEN EXCLUDED.c_segment ELSE COALESCE(EXCLUDED.c_segment, assets.c_segment) END,
+    icp          = CASE WHEN `+observationStale+` THEN assets.icp WHEN `+ownerChanged+` THEN EXCLUDED.icp ELSE COALESCE(EXCLUDED.icp, assets.icp) END,
     `+companyUpdate+`
-    task_ids     = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
-    record_value = CASE WHEN `+ownerChanged+` THEN EXCLUDED.record_value
+    task_ids     = CASE WHEN `+observationStale+` THEN assets.task_ids
+        ELSE (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))) END,
+    record_value = CASE WHEN `+observationStale+` THEN assets.record_value
+        WHEN `+ownerChanged+` THEN EXCLUDED.record_value
         ELSE (SELECT ARRAY(SELECT DISTINCT unnest(assets.record_value || EXCLUDED.record_value))) END,
-    extra        = CASE WHEN `+ownerChanged+` THEN EXCLUDED.extra ELSE assets.extra || EXCLUDED.extra END,
-    last_seen    = now()
+    extra        = CASE WHEN `+observationStale+` THEN assets.extra
+        WHEN `+ownerChanged+` THEN EXCLUDED.extra ELSE assets.extra || EXCLUDED.extra END,
+    last_seen    = CASE WHEN `+observationStale+` THEN assets.last_seen ELSE now() END
 RETURNING id`, domain, rootDomain, recordType, recordValueArr, ipVal, csegVal, icpVal, companyID, taskIDs).Scan(&id)
 	return id, err
 }
@@ -777,9 +788,11 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 
 	companyUpdate, ownerChanged := upsertCompanyKeepExplicit, upsertOwnerChanged
 	preserveAttribution := "FALSE"
+	observationStale := "FALSE"
 	if req.ObservationOnly {
 		companyUpdate, ownerChanged = upsertCompanyKeepOwner, "FALSE"
 		preserveAttribution = "(assets.company_id IS NOT NULL)"
+		observationStale = observationOwnerMismatch
 	}
 	var id int64
 	err = s.tx.QueryRow(`
@@ -794,24 +807,25 @@ VALUES (
     $13::jsonb[], $14, 'scope', $15::bigint[]
 )
 ON CONFLICT (url) WHERE type = 'service' AND service_type = 'http' DO UPDATE SET
-    status_code    = CASE WHEN `+ownerChanged+` THEN EXCLUDED.status_code ELSE COALESCE(EXCLUDED.status_code, assets.status_code) END,
-    content_length = CASE WHEN `+ownerChanged+` THEN EXCLUDED.content_length ELSE COALESCE(EXCLUDED.content_length, assets.content_length) END,
-    page_title     = CASE WHEN `+ownerChanged+` THEN EXCLUDED.page_title ELSE COALESCE(EXCLUDED.page_title, assets.page_title) END,
-    favicon_mmh3   = CASE WHEN `+ownerChanged+` THEN EXCLUDED.favicon_mmh3 ELSE COALESCE(EXCLUDED.favicon_mmh3, assets.favicon_mmh3) END,
-    ip             = CASE WHEN `+preserveAttribution+` THEN COALESCE(assets.ip, EXCLUDED.ip) WHEN `+ownerChanged+` THEN EXCLUDED.ip ELSE COALESCE(EXCLUDED.ip, assets.ip) END,
-    c_segment      = CASE WHEN `+preserveAttribution+` THEN COALESCE(assets.c_segment, EXCLUDED.c_segment) WHEN `+ownerChanged+` THEN EXCLUDED.c_segment ELSE COALESCE(EXCLUDED.c_segment, assets.c_segment) END,
-    technologies   = CASE WHEN `+ownerChanged+` THEN EXCLUDED.technologies
+    status_code    = CASE WHEN `+observationStale+` THEN assets.status_code WHEN `+ownerChanged+` THEN EXCLUDED.status_code ELSE COALESCE(EXCLUDED.status_code, assets.status_code) END,
+    content_length = CASE WHEN `+observationStale+` THEN assets.content_length WHEN `+ownerChanged+` THEN EXCLUDED.content_length ELSE COALESCE(EXCLUDED.content_length, assets.content_length) END,
+    page_title     = CASE WHEN `+observationStale+` THEN assets.page_title WHEN `+ownerChanged+` THEN EXCLUDED.page_title ELSE COALESCE(EXCLUDED.page_title, assets.page_title) END,
+    favicon_mmh3   = CASE WHEN `+observationStale+` THEN assets.favicon_mmh3 WHEN `+ownerChanged+` THEN EXCLUDED.favicon_mmh3 ELSE COALESCE(EXCLUDED.favicon_mmh3, assets.favicon_mmh3) END,
+    ip             = CASE WHEN `+observationStale+` THEN assets.ip WHEN `+preserveAttribution+` THEN COALESCE(assets.ip, EXCLUDED.ip) WHEN `+ownerChanged+` THEN EXCLUDED.ip ELSE COALESCE(EXCLUDED.ip, assets.ip) END,
+    c_segment      = CASE WHEN `+observationStale+` THEN assets.c_segment WHEN `+preserveAttribution+` THEN COALESCE(assets.c_segment, EXCLUDED.c_segment) WHEN `+ownerChanged+` THEN EXCLUDED.c_segment ELSE COALESCE(EXCLUDED.c_segment, assets.c_segment) END,
+    technologies   = CASE WHEN `+observationStale+` THEN assets.technologies WHEN `+ownerChanged+` THEN EXCLUDED.technologies
         ELSE (SELECT ARRAY(SELECT DISTINCT unnest(assets.technologies || EXCLUDED.technologies))) END,
-    auth           = CASE WHEN `+ownerChanged+` THEN EXCLUDED.auth
+    auth           = CASE WHEN `+observationStale+` THEN assets.auth WHEN `+ownerChanged+` THEN EXCLUDED.auth
         ELSE (
             SELECT ARRAY(
                 SELECT DISTINCT ON (elem::text) elem
                 FROM unnest(assets.auth || EXCLUDED.auth) AS elem
             )
         ) END,
-    task_ids       = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
+    task_ids       = CASE WHEN `+observationStale+` THEN assets.task_ids
+        ELSE (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))) END,
     `+companyUpdate+`
-    last_seen      = now()
+    last_seen      = CASE WHEN `+observationStale+` THEN assets.last_seen ELSE now() END
 RETURNING id`,
 		normURL, serviceName, domainVal, ipVal, nullableInt(port), rootDomain,
 		csegVal, faviconVal, techsArr, req.StatusCode, req.ContentLength, titleVal,
@@ -1532,6 +1546,12 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 }
 
 const upsertOwnerChanged = `(assets.company_source <> 'explicit' AND assets.company_id IS NOT NULL AND EXCLUDED.company_id IS NOT NULL AND assets.company_id <> EXCLUDED.company_id)`
+
+// observationOwnerMismatch identifies a delayed observation (for example an
+// enrichment probe queued before an ownership transfer) whose writing task now
+// resolves to a different company than the stored row owner. Such a write must
+// not mutate the successor company's observations or task list.
+const observationOwnerMismatch = `(assets.company_id IS NOT NULL AND EXCLUDED.company_id IS NOT NULL AND assets.company_id <> EXCLUDED.company_id)`
 
 const upsertCompanyKeepOwner = `company_id = CASE
         WHEN assets.company_id IS NOT NULL THEN assets.company_id

@@ -174,6 +174,36 @@ func TestFreshCompanyTaskDoesNotInheritReusedIPAssets(t *testing.T) {
 		t.Fatalf("company A credential leaked to company B after ownership transfer: %s", authJSON)
 	}
 
+	// A delayed enrichment observation queued by company A's task must not
+	// mutate the row now owned by company B.
+	staleStatus := 201
+	staleLength := int64(999)
+	if _, err := assets.UpsertHTTPService(UpsertHTTPServiceReq{
+		URL: sharedURL, IP: ip, TaskID: taskA.ID, ObservationOnly: true,
+		StatusCode: &staleStatus, ContentLength: &staleLength, PageTitle: "stale-a-title",
+		Technologies: []string{"stale-a-tech"},
+		Auth:         []map[string]any{{"type": "bearer", "token": "stale-probe-credential"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gotAfterStale, err := assets.GetByIDsInScope(taskB.ID, []int64{sharedA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotAfterStale) != 1 {
+		t.Fatalf("task B lost its transferred service: %+v", gotAfterStale)
+	}
+	after := gotAfterStale[0]
+	techJSON, _ := json.Marshal(after.Technologies)
+	authAfterJSON, _ := json.Marshal(after.Auth)
+	if after.StatusCode != nil || after.ContentLength != nil || after.PageTitle != "" ||
+		strings.Contains(string(techJSON), "stale-a-tech") || strings.Contains(string(authAfterJSON), "stale-probe-credential") {
+		t.Fatalf("stale company A observation mutated company B service: %+v tech=%s auth=%s", after, techJSON, authAfterJSON)
+	}
+	if got := companyOf(sharedA); got != companyB {
+		t.Fatalf("stale observation changed service owner to %d, want %d", got, companyB)
+	}
+
 	// Task B sees its own assets and still cannot see company A's old endpoint.
 	gotB, err := assets.QueryDSLInScope("ip=="+ip, "", taskB.ID, 50, 0)
 	if err != nil {

@@ -58,10 +58,11 @@ const (
 )
 
 type job struct {
-	kind jobKind
-	id   int64           // asset id (domain for DNS, site for HTTP)
-	arg  string          // host (DNS) or url (HTTP)
-	ctx  context.Context // carries the target scope the lookup or the probe runs under
+	kind   jobKind
+	id     int64           // asset id (domain for DNS, site for HTTP)
+	arg    string          // host (DNS) or url (HTTP)
+	taskID int64           // writing task id, scopes the cooldown across ownership changes
+	ctx    context.Context // carries the target scope the lookup or the probe runs under
 }
 
 type taskIDContextKey struct{}
@@ -348,19 +349,22 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 // runs only if that scope approves host when the job runs (see lookupAllowed).
 // No-op for an empty engine.
 func (e *Engine) ResolveDomain(ctx context.Context, id int64, host string) {
-	e.enqueue(job{jobDNS, id, host, ctx})
+	e.enqueue(job{kind: jobDNS, id: id, arg: host, taskID: taskIDFromContext(ctx), ctx: ctx})
 }
 
 // ProbeSite enqueues an HTTP probe for a web-asset (site). rawURL is the site URL.
 // ctx carries the target scope of the call that asks for the probe: the probe
 // connects under that scope (see buildClient).
 func (e *Engine) ProbeSite(ctx context.Context, id int64, rawURL string) {
-	e.enqueue(job{jobHTTP, id, rawURL, ctx})
+	e.enqueue(job{kind: jobHTTP, id: id, arg: rawURL, taskID: taskIDFromContext(ctx), ctx: ctx})
 }
 
 func (e *Engine) enqueue(j job) {
 	if e == nil || id0(j.id) || j.arg == "" {
 		return
+	}
+	if j.taskID == 0 {
+		j.taskID = taskIDFromContext(j.ctx)
 	}
 	if j.ctx != nil {
 		// The job runs after the call that queued it, usually a tool call of a
@@ -411,9 +415,14 @@ func (e *Engine) worker() {
 	}
 }
 
-// onCooldown returns true (skip) if this (kind,id) ran within the cooldown window.
+// onCooldown returns true (skip) if this (kind,id[,task]) ran within the
+// cooldown window. The writing task scopes the key so a new owner's fresh
+// enrichment request is not dropped by the previous owner's attempt.
 func (e *Engine) onCooldown(j job) bool {
 	key := string(rune(j.kind)) + ":" + itoa(j.id)
+	if j.taskID > 0 {
+		key += ":" + itoa(j.taskID)
+	}
 	if v, ok := e.cool.Load(key); ok {
 		if t, ok := v.(time.Time); ok && time.Since(t) < cooldown {
 			return true

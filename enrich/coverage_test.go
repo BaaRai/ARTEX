@@ -220,6 +220,24 @@ func TestOnCooldown(t *testing.T) {
 	}
 }
 
+func TestOnCooldownScopesByTaskID(t *testing.T) {
+	e := &Engine{jobs: make(chan job, 8), closed: make(chan struct{})}
+	jA := job{kind: jobHTTP, id: 77, arg: "http://example.test/a", taskID: 1}
+	jB := job{kind: jobHTTP, id: 77, arg: "http://example.test/a", taskID: 2}
+	if e.onCooldown(jA) {
+		t.Fatal("first task should not be on cooldown")
+	}
+	if !e.onCooldown(jA) {
+		t.Fatal("same task should be on cooldown")
+	}
+	if e.onCooldown(jB) {
+		t.Fatal("a different task should not inherit the previous task's cooldown")
+	}
+	if !e.onCooldown(jB) {
+		t.Fatal("second task should be on cooldown after its own run")
+	}
+}
+
 func TestOnCooldownExpires(t *testing.T) {
 	e := &Engine{jobs: make(chan job, 8), closed: make(chan struct{})}
 	j := job{kind: jobDNS, id: 1, arg: "test.com"}

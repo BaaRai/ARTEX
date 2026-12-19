@@ -2493,11 +2493,41 @@ func (t *Task) NotifyGoal(texts []string) {
 // new hint folded into the graph overview.
 // One call → one trigger event (a batched add_hint counts as one, not one per hint).
 func (t *Task) NotifyHint(origin string, texts []string) {
+	t.notifyHint(origin, texts, false)
+}
+
+// NotifyTransientHint records a warning that reached the planner trigger text
+// without being persisted as an exploration graph node. The trigger renderer
+// labels it as transient instead of claiming it was attached to the graph.
+func (t *Task) NotifyTransientHint(origin string, texts []string) {
+	t.notifyHint(origin, texts, true)
+}
+
+func (t *Task) notifyHint(origin string, texts []string, transient bool) {
 	if len(texts) == 0 {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin})
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin, HintTransient: transient})
+	t.trigMu.Unlock()
+	t.Notify()
+}
+
+// RequeueTransientHints puts unpersisted hint triggers back in the queue after
+// a failed planning round so a transient warning is not lost on a snapshot or
+// provider error before the planner sees it.
+func (t *Task) RequeueTransientHints(evs []agent.TriggerEvent) {
+	var keep []agent.TriggerEvent
+	for _, ev := range evs {
+		if ev.Kind == "hint" && ev.HintTransient && len(ev.Hints) > 0 {
+			keep = append(keep, ev)
+		}
+	}
+	if len(keep) == 0 {
+		return
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(keep, t.pendingTriggers...)
 	t.trigMu.Unlock()
 	t.Notify()
 }
