@@ -1279,3 +1279,323 @@ func TestRenderWorkerIntentProjectionFramesForgedDebriefMarkers(t *testing.T) {
 		})
 	}
 }
+
+func TestHostMatchesBoundaryRejectsPartialIPv6Matches(t *testing.T) {
+	tests := []struct {
+		name  string
+		hosts []string
+		text  string
+		want  bool
+	}{
+		{
+			name:  "rejects longer bare IPv6 with trailing colon hextet",
+			hosts: []string{"2001:db8::1"},
+			text:  "Test admin endpoint on 2001:db8::1:2/admin",
+			want:  false,
+		},
+		{
+			name:  "rejects longer bare IPv6 hex digit suffix",
+			hosts: []string{"2001:db8::1"},
+			text:  "Test admin endpoint on 2001:db8::10/admin",
+			want:  false,
+		},
+		{
+			name:  "rejects loopback suffix inside link-local address",
+			hosts: []string{"::1"},
+			text:  "Probe fe80::1/health",
+			want:  false,
+		},
+		{
+			name:  "rejects loopback prefix of longer IPv6 address",
+			hosts: []string{"::1"},
+			text:  "Probe ::1:2/health",
+			want:  false,
+		},
+		{
+			name:  "matches exact bare IPv6 address",
+			hosts: []string{"2001:db8::1"},
+			text:  "Test admin endpoint on 2001:db8::1/admin",
+			want:  true,
+		},
+		{
+			name:  "matches bracketed IPv6 with port",
+			hosts: []string{"2001:db8::1"},
+			text:  "Test admin endpoint on [2001:db8::1]:8443/admin",
+			want:  true,
+		},
+		{
+			name:  "matches equivalent non-compressed IPv6 address",
+			hosts: []string{"2001:db8::1"},
+			text:  "Test admin endpoint on 2001:0db8::1.",
+			want:  true,
+		},
+		{
+			name:  "matches bracketed loopback with port",
+			hosts: []string{"::1"},
+			text:  "Check [::1]:8080/status",
+			want:  true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hostMatchesBoundary(tc.hosts, tc.text); got != tc.want {
+				t.Fatalf("hostMatchesBoundary(%v, %q) = %v, want %v", tc.hosts, tc.text, got, tc.want)
+			}
+		})
+	}
+
+	// Verify projectPriorHostDebriefs excludes a prior debrief on a distinct bare IPv6 host.
+	doneIntents := []*db.Node{
+		makeProjectionIntentNode(t, 30, "done", "Probe 2001:db8::1:2/admin without scheme", nil, false),
+		makeProjectionIntentNode(t, 31, "done", "Probe [2001:db8::1]:8443/admin", nil, false),
+	}
+	debriefs := map[int64]*Debrief{
+		30: {FalsifiedClaims: []DebriefClaim{{Claim: "OTHER_IPV6_HOST_CLAIM"}}},
+		31: {FalsifiedClaims: []DebriefClaim{{Claim: "SAME_IPV6_HOST_CLAIM"}}},
+	}
+	tools := NewToolSet(nil, "worker")
+	claims, _ := projectPriorHostDebriefs(
+		doneIntents,
+		99,
+		[]string{"2001:db8::1"},
+		nil,
+		nil,
+		tools.extractIntentHostsFromNode,
+		func(id int64) *Debrief { return debriefs[id] },
+	)
+	if len(claims) != 1 || claims[0].Claim != "SAME_IPV6_HOST_CLAIM" {
+		t.Fatalf("expected only exact IPv6 host debrief, got %+v", claims)
+	}
+}
+
+func TestIsStateBearingFactExcludesInferredAndFailureWordedFacts(t *testing.T) {
+	inferredVerified := makeProjectionFactNode(t, 1, 5, "confirmed", "worker-1", map[string]any{
+		"summary":    "Inferred admin foothold on https://api.alpha.test",
+		"outcome":    "verified",
+		"confidence": "inferred",
+		"source":     factSourceToolOutput,
+		"provenance": factProvenanceRecorded,
+	})
+	if isStateBearingFact(inferredVerified) {
+		t.Fatal("expected inferred confidence fact to be excluded even when outcome=verified")
+	}
+
+	for _, summary := range []string{
+		"Auth bypass attempt failed on https://api.alpha.test/admin",
+		"No valid session cookie returned on https://api.alpha.test/login",
+		"Not authenticated on https://api.alpha.test/admin",
+		"Login did not succeed with guest credentials",
+	} {
+		failedFact := makeProjectionFactNode(t, 2, 5, "confirmed", "worker-1", map[string]any{
+			"summary":    summary,
+			"confidence": "observed",
+			"source":     factSourceToolOutput,
+			"provenance": factProvenanceRecorded,
+		})
+		if isStateBearingFact(failedFact) {
+			t.Fatalf("expected failure-worded fact with empty outcome to be excluded: %q", summary)
+		}
+	}
+
+	// Explicit outcome=verified with observed confidence remains promoted even if summary contains "no".
+	verifiedNoAuth := makeProjectionFactNode(t, 3, 5, "confirmed", "worker-1", map[string]any{
+		"summary":    "Verified no auth check required on https://api.alpha.test/admin",
+		"outcome":    "verified",
+		"confidence": "observed",
+		"source":     factSourceToolOutput,
+		"provenance": factProvenanceRecorded,
+	})
+	if !isStateBearingFact(verifiedNoAuth) {
+		t.Fatal("expected explicit verified+observed fact to remain state-bearing")
+	}
+}
+
+func TestSelectWorkerProjectionFactsReservesStateSlotsAgainstLineageAndCountsCapabilityOverflow(t *testing.T) {
+	t.Run("lineage respects state reservation and backfills unused slots", func(t *testing.T) {
+		facts := make([]*db.Node, 0, 20)
+		refSet := map[int64]bool{}
+		for i := 12; i >= 1; i-- {
+			id := int64(300 + i)
+			refSet[id] = true
+			facts = append(facts, makeProjectionFactNode(t, id, 5, "confirmed", "worker-1", map[string]any{
+				"summary": fmt.Sprintf("Linked recon fact #%d on https://api.alpha.test", i),
+			}))
+		}
+		// 6 verified state facts compete against 12 non-state lineage facts.
+		for i := 6; i >= 1; i-- {
+			facts = append(facts, makeProjectionFactNode(t, int64(50+i), 5, "confirmed", "worker-1", map[string]any{
+				"summary":    fmt.Sprintf("Verified session state #%d on https://api.alpha.test", i),
+				"outcome":    "verified",
+				"confidence": "observed",
+				"source":     factSourceToolOutput,
+				"provenance": factProvenanceRecorded,
+			}))
+		}
+
+		got, _, omitted := selectWorkerProjectionFacts(facts, []string{"api.alpha.test"}, nil, refSet, nil)
+		if len(got) != workerProjectionMaxFacts || omitted != 6 {
+			t.Fatalf("got %d facts / %d omitted, want %d / 6", len(got), omitted, workerProjectionMaxFacts)
+		}
+		// First 6 are lineage (312..307), next 6 are reserved state facts (56..51).
+		wantOrder := []int64{312, 311, 310, 309, 308, 307, 56, 55, 54, 53, 52, 51}
+		gotOrder := make([]int64, 0, len(got))
+		for _, item := range got {
+			gotOrder = append(gotOrder, item["id"].(int64))
+		}
+		if !slices.Equal(gotOrder, wantOrder) {
+			t.Fatalf("order = %v, want %v", gotOrder, wantOrder)
+		}
+
+		// With only 2 state facts, 10 lineage facts + 2 state facts fit (4 lineage backfilled).
+		twoStateFacts := append(facts[:12], facts[12:14]...)
+		gotTwo, _, omittedTwo := selectWorkerProjectionFacts(twoStateFacts, []string{"api.alpha.test"}, nil, refSet, nil)
+		if len(gotTwo) != workerProjectionMaxFacts || omittedTwo != 2 {
+			t.Fatalf("two-state got %d facts / %d omitted, want %d / 2", len(gotTwo), omittedTwo, workerProjectionMaxFacts)
+		}
+		wantTwo := []int64{312, 311, 310, 309, 308, 307, 56, 55, 306, 305, 304, 303}
+		gotTwoOrder := make([]int64, 0, len(gotTwo))
+		for _, item := range gotTwo {
+			gotTwoOrder = append(gotTwoOrder, item["id"].(int64))
+		}
+		if !slices.Equal(gotTwoOrder, wantTwo) {
+			t.Fatalf("two-state order = %v, want %v", gotTwoOrder, wantTwo)
+		}
+	})
+
+	t.Run("held capabilities beyond cap are counted as omitted", func(t *testing.T) {
+		facts := make([]*db.Node, 0, 12)
+		for i := 10; i >= 1; i-- {
+			facts = append(facts, makeProjectionFactNode(t, int64(400+i), 7, "confirmed", "worker-1", map[string]any{
+				"subtype":    db.FactSubtypeCapability,
+				"status":     "held",
+				"holder":     fmt.Sprintf("user_%d", i),
+				"verb":       "read",
+				"object":     "reports",
+				"confidence": "observed",
+				"verified":   true,
+			}))
+		}
+		// Closed capability is ignored, not counted as omitted.
+		facts = append(facts, makeProjectionFactNode(t, 400, 5, "confirmed", "worker-1", map[string]any{
+			"subtype":    db.FactSubtypeCapability,
+			"status":     "closed",
+			"holder":     "anon",
+			"verb":       "write",
+			"object":     "admin",
+			"confidence": "observed",
+		}))
+
+		_, caps, omitted := selectWorkerProjectionFacts(facts, []string{"api.alpha.test"}, nil, nil, nil)
+		if len(caps) != workerProjectionMaxCapabilities {
+			t.Fatalf("len(caps) = %d, want %d", len(caps), workerProjectionMaxCapabilities)
+		}
+		if omitted != 2 {
+			t.Fatalf("omitted = %d, want 2 overflow held capabilities", omitted)
+		}
+	})
+}
+
+func TestWorkerIntentProjectionLoadsStateFactsBeyondNewest200(t *testing.T) {
+	t.Run("db projection retains verified state fact older than 200 recon facts", func(t *testing.T) {
+		ts := guardTaskStore(t)
+		tools := NewToolSet(ts, "worker")
+
+		oldStateID, err := ts.AddNode(db.KindFact, map[string]any{
+			"summary":    "Verified admin session cookie works on https://api.alpha.test/admin",
+			"outcome":    "verified",
+			"confidence": "observed",
+			"source":     factSourceToolOutput,
+			"provenance": factProvenanceRecorded,
+		}, 5, "confirmed", "worker-1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 210; i++ {
+			if _, err := ts.AddNode(db.KindFact, map[string]any{
+				"summary":    fmt.Sprintf("GET https://api.alpha.test/recon/%d returned 200", i),
+				"confidence": "observed",
+				"source":     factSourceToolOutput,
+				"provenance": factProvenanceRecorded,
+			}, 5, "confirmed", "worker-2", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		proj := tools.buildWorkerIntentProjection(context.Background(), workerProjectionIntent(t, ts))
+		if len(proj.TargetFacts) != workerProjectionMaxFacts {
+			t.Fatalf("len(TargetFacts) = %d, want %d", len(proj.TargetFacts), workerProjectionMaxFacts)
+		}
+		// 211 total facts, 12 retained => 199 omitted.
+		if proj.OmittedFacts != 199 {
+			t.Fatalf("OmittedFacts = %d, want 199", proj.OmittedFacts)
+		}
+		found := false
+		for _, f := range proj.TargetFacts {
+			if f["id"].(int64) == oldStateID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("older verified state fact %d beyond 200 newest rows was lost: %+v", oldStateID, proj.TargetFacts)
+		}
+	})
+
+	t.Run("paged collector bounds scan pages and counts unloaded rows", func(t *testing.T) {
+		all := make([]*db.Node, 0, 35)
+		for id := int64(35); id >= 1; id-- {
+			payload := map[string]any{
+				"summary":    fmt.Sprintf("GET https://api.alpha.test/p/%d returned 200", id),
+				"confidence": "observed",
+				"source":     factSourceToolOutput,
+				"provenance": factProvenanceRecorded,
+			}
+			if id == 18 {
+				payload["summary"] = "Verified admin cookie on https://api.alpha.test/admin"
+				payload["outcome"] = "verified"
+			}
+			all = append(all, makeProjectionFactNode(t, id, 5, "confirmed", "worker-1", payload))
+		}
+		fetchPage := func(before int64, limit int) ([]*db.Node, bool, error) {
+			var filtered []*db.Node
+			for _, n := range all {
+				if before <= 0 || n.ID < before {
+					filtered = append(filtered, n)
+				}
+			}
+			if len(filtered) > limit {
+				return filtered[:limit], true, nil
+			}
+			return filtered, false, nil
+		}
+		facts, extraOmitted, err := collectWorkerProjectionFacts(
+			fetchPage,
+			func() (int, error) { return len(all), nil },
+			[]string{"api.alpha.test"},
+			nil,
+			nil,
+			nil,
+			10,
+			2,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Page 1 has 10 rows (35..26), page 2 scans 10 rows (25..16) keeping only state fact #18 (9 omitted),
+		// and 15 rows remain unloaded beyond maxPages=2 => extraOmitted = 9 + 15 = 24.
+		if len(facts) != 11 {
+			t.Fatalf("len(facts) = %d, want 11 (10 newest + 1 older state fact)", len(facts))
+		}
+		if extraOmitted != 24 {
+			t.Fatalf("extraOmitted = %d, want 24", extraOmitted)
+		}
+		targetFacts, _, selOmitted := selectWorkerProjectionFacts(facts, []string{"api.alpha.test"}, nil, nil, nil)
+		if len(targetFacts) != 11 || targetFacts[0]["id"].(int64) != 18 {
+			t.Fatalf("expected older state fact #18 retained first, got %+v", targetFacts)
+		}
+		if selOmitted+extraOmitted != 24 {
+			t.Fatalf("total omitted = %d, want 24", selOmitted+extraOmitted)
+		}
+	})
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -35,6 +36,8 @@ const (
 	workerProjectionFallbackFacts        = 5
 	workerProjectionMaxDebriefItems      = 6
 	workerProjectionDebriefIntentScanCap = 40
+	workerProjectionFactPageSize         = 200
+	workerProjectionMaxFactScanPages     = 10
 )
 
 // ProjectedDebriefClaim is one bounded, redacted falsified hypothesis from a
@@ -159,16 +162,48 @@ func isHostTokenChar(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.'
 }
 
+func isIPv6TokenChar(b byte) bool {
+	return isHostTokenChar(b) || b == ':' || b == '%'
+}
+
+func ipv6AddrMatchesText(target netip.Addr, lower string) bool {
+	for i := 0; i < len(lower); {
+		if !isIPv6TokenChar(lower[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(lower) && isIPv6TokenChar(lower[j]) {
+			j++
+		}
+		tok := strings.TrimRight(lower[i:j], ".")
+		if strings.ContainsRune(tok, ':') {
+			if addr, err := netip.ParseAddr(tok); err == nil && addr.Is6() && addr == target {
+				return true
+			}
+		}
+		i = j
+	}
+	return false
+}
+
 // hostMatchesBoundary checks whether any target host appears in text bounded by
 // non-hostname characters, preventing substring collisions such as matching
-// api.alpha.test inside evil-api.alpha.test.
+// api.alpha.test inside evil-api.alpha.test or 2001:db8::1 inside 2001:db8::1:2.
 func hostMatchesBoundary(hosts []string, text string) bool {
 	if len(hosts) == 0 || text == "" {
 		return false
 	}
 	lower := strings.ToLower(text)
-	for _, h := range hosts {
+	for _, rawHost := range hosts {
+		h := strings.Trim(strings.ToLower(strings.TrimSpace(rawHost)), "[]")
 		if h == "" {
+			continue
+		}
+		if targetAddr, err := netip.ParseAddr(h); err == nil && targetAddr.Is6() {
+			if ipv6AddrMatchesText(targetAddr, lower) {
+				return true
+			}
 			continue
 		}
 		for idx := 0; idx < len(lower); {
@@ -190,6 +225,8 @@ func hostMatchesBoundary(hosts []string, text string) bool {
 }
 
 var stateBearingFactRe = regexp.MustCompile(`(?i)\b(?:auth(?:enticat(?:ed|ion)|oriz(?:ed|ation))|credential(?:s)?|session(?:s)?|cookie(?:s)?|jwt|bearer|token(?:s)?|role(?:s)?|privilege(?:d|s)?|logged[\s_-]+in|login\s+succeed(?:ed|s)?|foothold|webshell|shell\s+(?:access|obtained|spawned)|rce|whoami|uid=[0-9]+|prerequisite(?:s)?|precondition(?:s)?|impersonat(?:e|ed|ion)|bypass(?:ed)?|escalat(?:ed|ion)|elevat(?:ed|ion)|access\s+(?:granted|obtained|confirmed|verified)|confirmed\s+delta|state\s+(?:change|delta|constraint)|api[\s_-]?key|csrf|ssh\s+(?:key|access|login)|account\s+takeover)\b`)
+
+var stateBearingFailureRe = regexp.MustCompile(`(?i)\b(?:fail(?:ed|s|ure)?|unsuccessful|denied|rejected|unable\s+to|cannot|can't|couldn't|didn't|doesn't|isn't|wasn't|not|no)\b`)
 
 func payloadPositiveInt(v any) bool {
 	switch n := v.(type) {
@@ -214,7 +251,8 @@ func payloadPositiveInt(v any) bool {
 // chain state (auth/session/role context, footholds, prerequisites, checkpoints,
 // operator constraints, or finding links) that should be protected from
 // eviction by high-volume recon facts. Untrusted target_response, dnslog,
-// negative, and explicitly unverified facts are never promoted.
+// negative, inferred, and explicitly unverified facts are never promoted via
+// outcome or text heuristics.
 func isStateBearingFact(f *db.Node) bool {
 	if f == nil || isInactiveChainNode(f) {
 		return false
@@ -239,7 +277,9 @@ func isStateBearingFact(f *db.Node) bool {
 	if outcome == "negative" {
 		return false
 	}
-	if outcome == "verified" {
+	conf, _ := p["confidence"].(string)
+	conf = strings.ToLower(strings.TrimSpace(conf))
+	if outcome == "verified" && conf != "inferred" {
 		return true
 	}
 	source, _ := p["source"].(string)
@@ -256,8 +296,6 @@ func isStateBearingFact(f *db.Node) bool {
 	if f.FindingID > 0 || f.FindingNodeID > 0 || payloadPositiveInt(p["finding_id"]) || payloadPositiveInt(p["finding_node_id"]) {
 		return true
 	}
-	conf, _ := p["confidence"].(string)
-	conf = strings.ToLower(strings.TrimSpace(conf))
 	if conf == "inferred" {
 		return false
 	}
@@ -270,7 +308,11 @@ func isStateBearingFact(f *db.Node) bool {
 	}
 	summ, _ := p["summary"].(string)
 	dim, _ := p["test_dimension"].(string)
-	return stateBearingFactRe.MatchString(summ + " " + dim)
+	text := summ + " " + dim
+	if outcome == "" && stateBearingFailureRe.MatchString(text) {
+		return false
+	}
+	return stateBearingFactRe.MatchString(text)
 }
 
 func sanitizeDebriefExchangeIDs(ids []string) []string {
@@ -428,6 +470,7 @@ func selectWorkerProjectionFacts(
 		compact map[string]any
 	}
 	var lineage, stateFacts, gateConsts, matched, fallback []factEntry
+	seenCapIDs := map[int64]struct{}{}
 	for _, f := range facts {
 		if f == nil || f.State == "origin" {
 			continue
@@ -436,8 +479,16 @@ func selectWorkerProjectionFacts(
 			continue
 		}
 		if capNode, ok := isCapabilityNode(f); ok {
-			if capNode.Status == "held" && len(heldCapabilities) < workerProjectionMaxCapabilities {
-				heldCapabilities = append(heldCapabilities, compactHeldCapability(f, capNode))
+			if capNode.Status == "held" {
+				if _, dup := seenCapIDs[f.ID]; dup {
+					continue
+				}
+				seenCapIDs[f.ID] = struct{}{}
+				if len(heldCapabilities) < workerProjectionMaxCapabilities {
+					heldCapabilities = append(heldCapabilities, compactHeldCapability(f, capNode))
+				} else {
+					omitted++
+				}
 			}
 			continue
 		}
@@ -494,11 +545,14 @@ func selectWorkerProjectionFacts(
 	}
 
 	var extraDrop int
-	_, extraDrop = appendBounded(lineage, -1, workerProjectionMaxFacts)
-	omitted += extraDrop
 	if hasTargetScope {
-		var stateOverflow []factEntry
+		lineageCap := workerProjectionMaxFacts - workerProjectionMaxStateFacts
+		var lineageOverflow, stateOverflow []factEntry
+		lineageOverflow, extraDrop = appendBounded(lineage, lineageCap, workerProjectionMaxFacts)
+		omitted += extraDrop
 		stateOverflow, extraDrop = appendBounded(stateFacts, workerProjectionMaxStateFacts, workerProjectionMaxFacts)
+		omitted += extraDrop
+		_, extraDrop = appendBounded(lineageOverflow, -1, workerProjectionMaxFacts)
 		omitted += extraDrop
 		_, extraDrop = appendBounded(gateConsts, -1, workerProjectionMaxFacts)
 		omitted += extraDrop
@@ -507,25 +561,140 @@ func selectWorkerProjectionFacts(
 		_, extraDrop = appendBounded(stateOverflow, -1, workerProjectionMaxFacts)
 		omitted += extraDrop
 	} else {
-		_, extraDrop = appendBounded(gateConsts, -1, workerProjectionMaxFacts)
-		omitted += extraDrop
-		fallbackLimit := len(targetFacts) + workerProjectionFallbackFacts
-		if fallbackLimit > workerProjectionMaxFacts {
-			fallbackLimit = workerProjectionMaxFacts
-		}
 		stateCap := workerProjectionFallbackFacts / 2
 		if stateCap < 1 {
 			stateCap = 1
 		}
-		var stateOverflow []factEntry
-		stateOverflow, extraDrop = appendBounded(stateFacts, stateCap, fallbackLimit)
+		lineageCap := workerProjectionMaxFacts - stateCap
+		var lineageOverflow, stateOverflow []factEntry
+		lineageOverflow, extraDrop = appendBounded(lineage, lineageCap, workerProjectionMaxFacts)
 		omitted += extraDrop
+		beforeState := len(targetFacts)
+		stateLimit := beforeState + workerProjectionFallbackFacts
+		if stateLimit > workerProjectionMaxFacts {
+			stateLimit = workerProjectionMaxFacts
+		}
+		stateOverflow, extraDrop = appendBounded(stateFacts, stateCap, stateLimit)
+		omitted += extraDrop
+		stateAdded := len(targetFacts) - beforeState
+		_, extraDrop = appendBounded(lineageOverflow, -1, workerProjectionMaxFacts)
+		omitted += extraDrop
+		_, extraDrop = appendBounded(gateConsts, -1, workerProjectionMaxFacts)
+		omitted += extraDrop
+		fallbackLimit := len(targetFacts) + (workerProjectionFallbackFacts - stateAdded)
+		if fallbackLimit > workerProjectionMaxFacts {
+			fallbackLimit = workerProjectionMaxFacts
+		}
 		_, extraDrop = appendBounded(fallback, -1, fallbackLimit)
 		omitted += extraDrop
 		_, extraDrop = appendBounded(stateOverflow, -1, fallbackLimit)
 		omitted += extraDrop
 	}
 	return targetFacts, heldCapabilities, omitted
+}
+
+// collectWorkerProjectionFacts loads the newest page of facts in full, then
+// scans older pages up to maxPages to retain older lineage references, held
+// capabilities, and verified state-bearing facts without holding unbounded
+// recon history in memory. Non-retained older facts and any facts beyond
+// maxPages are counted in extraOmitted.
+func collectWorkerProjectionFacts(
+	fetchPage func(before int64, limit int) ([]*db.Node, bool, error),
+	countTotal func() (int, error),
+	targetHosts []string,
+	targetAssetSet map[int64]struct{},
+	refSet map[int64]bool,
+	anchoredNodes map[int64]bool,
+	pageSize int,
+	maxPages int,
+) ([]*db.Node, int, error) {
+	if fetchPage == nil {
+		return nil, 0, nil
+	}
+	if pageSize <= 0 {
+		pageSize = workerProjectionFactPageSize
+	}
+	if maxPages <= 0 {
+		maxPages = workerProjectionMaxFactScanPages
+	}
+	page, hasMore, err := fetchPage(0, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	facts := make([]*db.Node, 0, len(page))
+	facts = append(facts, page...)
+	scanned := len(page)
+	if !hasMore || len(page) == 0 {
+		return facts, 0, nil
+	}
+
+	hasTargetScope := len(targetHosts) > 0 || len(targetAssetSet) > 0
+	extraOmitted := 0
+	olderStateKept := 0
+	olderCapsKept := 0
+	var before int64
+	if len(page) > 0 {
+		before = page[len(page)-1].ID
+	}
+
+	for pageNum := 2; hasMore && pageNum <= maxPages && before > 0; pageNum++ {
+		nextPage, nextHasMore, perr := fetchPage(before, pageSize)
+		if perr != nil {
+			break
+		}
+		hasMore = nextHasMore
+		if len(nextPage) == 0 {
+			break
+		}
+		scanned += len(nextPage)
+		for _, f := range nextPage {
+			if f == nil || f.State == "origin" {
+				continue
+			}
+			if _, ok := isHypothesisNode(f); ok {
+				continue
+			}
+			if capNode, ok := isCapabilityNode(f); ok {
+				if capNode.Status == "held" {
+					if olderCapsKept < workerProjectionMaxCapabilities {
+						facts = append(facts, f)
+						olderCapsKept++
+					} else {
+						extraOmitted++
+					}
+				}
+				continue
+			}
+			if refSet[f.ID] {
+				facts = append(facts, f)
+				continue
+			}
+			if _, ok := isGateConstantNode(f); ok {
+				extraOmitted++
+				continue
+			}
+			assetHit := anchoredNodes[f.ID] || assetIDsOverlap(f.Anchors, targetAssetSet)
+			inScope := !hasTargetScope || assetHit || hostMatchesText(targetHosts, string(f.Payload))
+			if inScope && isStateBearingFact(f) && olderStateKept < workerProjectionMaxFacts {
+				facts = append(facts, f)
+				olderStateKept++
+			} else {
+				extraOmitted++
+			}
+		}
+		nextBefore := nextPage[len(nextPage)-1].ID
+		if nextBefore <= 0 || nextBefore >= before {
+			break
+		}
+		before = nextBefore
+	}
+
+	if hasMore && countTotal != nil {
+		if total, cerr := countTotal(); cerr == nil && total > scanned {
+			extraOmitted += total - scanned
+		}
+	}
+	return facts, extraOmitted, nil
 }
 
 func compactHeldCapability(n *db.Node, cap capabilityPayload) map[string]any {
@@ -596,10 +765,22 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 	// state remains visible without pulling in unrelated host facts. When no
 	// target hosts or assets can be extracted, fall back to a small bounded
 	// window of the latest facts.
-	if facts, err := t.ts.ListByKind(db.KindFact, 200); err == nil {
-		proj.TargetFacts, proj.HeldCapabilities, proj.OmittedFacts = selectWorkerProjectionFacts(
+	if facts, extraOmitted, err := collectWorkerProjectionFacts(
+		func(before int64, limit int) ([]*db.Node, bool, error) {
+			return t.ts.ListByKindPage(db.KindFact, before, limit)
+		},
+		func() (int, error) {
+			_, total, err := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindFact}}, 1, 1)
+			return total, err
+		},
+		proj.TargetHosts, targetAssetSet, refSet, anchoredNodes,
+		workerProjectionFactPageSize, workerProjectionMaxFactScanPages,
+	); err == nil {
+		var omitted int
+		proj.TargetFacts, proj.HeldCapabilities, omitted = selectWorkerProjectionFacts(
 			facts, proj.TargetHosts, targetAssetSet, refSet, anchoredNodes,
 		)
+		proj.OmittedFacts = omitted + extraOmitted
 	}
 
 	// 2. Findings: retain findings matching target hosts or asset anchors
