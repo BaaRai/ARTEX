@@ -2502,6 +2502,7 @@
   "Traffic": "Lưu lượng",
   "traffic capture": "ghi lưu lượng",
   "Traffic capture": "Ghi lưu lượng",
+  "Traffic capture saved, but the browser MCP could not be updated and does not follow it. See the server log.": "Đã lưu cài đặt ghi lưu lượng, nhưng không thể cập nhật MCP trình duyệt nên nó không theo cài đặt này. Xem nhật ký máy chủ.",
   "Traffic capture is disabled": "Ghi lưu lượng đã tắt",
   "Traffic evidence {count}": "Bằng chứng lưu lượng {count}",
   "Traffic evidence #{id}": "Bằng chứng lưu lượng #{id}",
