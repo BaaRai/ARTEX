@@ -80,8 +80,19 @@ func TestAgentFillsEmptyOperatorCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filled.Source != TaskCredentialSourceUser || filled.Password == "" || filled.Note != "register this" {
+	if filled.Source != TaskCredentialSourceUser || filled.SecretSource != TaskCredentialSourceAgent || filled.Password == "" || filled.Note != "register this" {
 		t.Fatalf("agent did not fill the empty operator credential: %+v", filled)
+	}
+	rotatedPassword := "rotated-test-pass"
+	rotated, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "target.example", Username: "placeholder", Password: rotatedPassword,
+		Source: TaskCredentialSourceAgent, Note: "agent rotation",
+	})
+	if err != nil {
+		t.Fatalf("agent could not rotate the secret it filled: %v", err)
+	}
+	if rotated.Source != TaskCredentialSourceUser || rotated.SecretSource != TaskCredentialSourceAgent || rotated.Password != rotatedPassword || rotated.Note != "register this" {
+		t.Fatalf("agent rotation lost operator ownership or note: %+v", rotated)
 	}
 	replaced, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
 		Domain: "target.example", Username: "placeholder", Password: "target-must-not-replace",
@@ -90,7 +101,7 @@ func TestAgentFillsEmptyOperatorCredential(t *testing.T) {
 	if !errors.Is(err, ErrTaskCredentialKept) {
 		t.Fatalf("target observation after the agent filled the row: err=%v", err)
 	}
-	if replaced.Source != TaskCredentialSourceUser || replaced.Password != filled.Password || replaced.Note != "register this" {
+	if replaced.Source != TaskCredentialSourceUser || replaced.SecretSource != TaskCredentialSourceAgent || replaced.Password != rotated.Password || replaced.Note != "register this" {
 		t.Fatalf("target observation replaced the filled operator credential: %+v", replaced)
 	}
 }
@@ -142,5 +153,49 @@ func TestTaskCredentialSource(t *testing.T) {
 	}
 	if AgentWrittenCredentialSource(TaskCredentialSourceUser) || !AgentWrittenCredentialSource(TaskCredentialSourceTarget) {
 		t.Fatal("target-supplied rows must be framed with agent-written credentials")
+	}
+	if !CredentialSecretNeedsFraming(TaskCredentialSourceUser, TaskCredentialSourceAgent) {
+		t.Fatal("an agent-filled operator placeholder lost its agent-written framing")
+	}
+	if CredentialSecretNeedsFraming(TaskCredentialSourceUser, TaskCredentialSourceUser) {
+		t.Fatal("an operator-written secret was framed as agent-written")
+	}
+}
+
+func TestOperatorCanRepairUnreadableCredential(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("repair credential", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := d.DeleteTask(task.ID); err != nil {
+			t.Errorf("delete credential test task: %v", err)
+		}
+	}()
+	repairedPassword := "repaired-test-pass"
+	stored, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "target.example", Username: "operator", Password: repairedPassword,
+		Source: TaskCredentialSourceUser,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE task_credentials SET password='corrupt-ciphertext' WHERE id=$1`, stored.ID); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := d.UpsertTaskCredential(task.ID, TaskCredentialInput{
+		Domain: "target.example", Username: "operator", Password: repairedPassword,
+		Source: TaskCredentialSourceUser, Note: "operator recovery",
+	})
+	if err != nil {
+		t.Fatalf("operator could not repair the unreadable row: %v", err)
+	}
+	if repaired.Password != repairedPassword || repaired.Note != "operator recovery" || repaired.SecretSource != TaskCredentialSourceUser {
+		t.Fatalf("repaired credential = %+v", repaired)
 	}
 }

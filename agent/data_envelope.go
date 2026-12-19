@@ -144,7 +144,9 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 			cs, _ := v.([]map[string]any)
 			own := make([]map[string]any, 0, len(cs))
 			for _, c := range cs {
-				if src, _ := c["source"].(string); db.AgentWrittenCredentialSource(src) {
+				src, _ := c["source"].(string)
+				secretSource, _ := c["secret_source"].(string)
+				if db.CredentialSecretNeedsFraming(src, secretSource) {
 					agentCreds = append(agentCreds, c)
 				} else {
 					own = append(own, c)

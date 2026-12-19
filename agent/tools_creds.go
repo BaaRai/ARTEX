@@ -148,6 +148,9 @@ func (t *ToolSet) taskCredentialOverview() []map[string]any {
 		} else {
 			m["password"] = c.Password
 		}
+		if c.SecretSource != "" && c.SecretSource != c.Source {
+			m["secret_source"] = c.SecretSource
+		}
 		if c.Source == db.TaskCredentialSourceTarget {
 			m["use_limit"] = TargetCredentialUseLimit
 		}
