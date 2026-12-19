@@ -3,6 +3,7 @@ package report
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -57,5 +58,72 @@ func TestTaskReportTruncationPreservesFenceDelimiters(t *testing.T) {
 				t.Fatal("following finding was lost")
 			}
 		})
+	}
+}
+
+// A fence can already be open at the end of a short report. The next heading
+// must be outside that block in both documents that combine findings.
+func TestEmbeddedReportFenceBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, suffix string
+	}{
+		{"short report", "~~~text\nsample", "\n~~~"},
+		{"shorter inner run", "````md\r\n```\r\nsample", "\n````"},
+		{"closed fence", "~~~text\nsample\n~~~~", ""},
+		{"bullet with fence", "- ~~~text\n  sample\n  ~~~", ""},
+		{"ordered item with fence", "1. ```text\n   sample\n   ```", ""},
+		{"list ends the block", "- example\n\n  ~~~text\n  sample", ""},
+		{"dedented fence", "- example\n\n ~~~text\nsample", "\n~~~"},
+		{"nested list", "- parent\n  - child\n\n    ~~~text\n    sample", ""},
+		{"lazy continuation", "- item\nmore text\n\n  ~~~text\n  sample", ""},
+		{"new paragraph", "- item\n\nmore text\n\n  ~~~text\nsample", "\n~~~"},
+		{"thematic break", "- - -\n\n  ~~~text\nsample", "\n~~~"},
+		{"paragraph after list block", "- ~~~text\n  sample\n  ~~~\ntext\n\n  ~~~text\ncode\n~~~", ""},
+		{"blank line with spaces", "- note\n    \ntext\n\n  ~~~text\ncode\n~~~", ""},
+		{"inline code in continuation", "- See\n`example` below\n\n  ~~~text\n  sample\n    ~~~", ""},
+		{"HTML comment", "<!--\n~~~text\n-->", ""},
+		{"preformatted example", "<pre>\n~~~text\n</pre>", ""},
+		{"comment in code", "~~~text\n<!--\n~~~", ""},
+		{"list marker in code", "~~~text\n- example\n  ~~~", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := Markdown(Input{
+				Findings: []*db.Node{reportNode(1, "high", "first"), reportNode(2, "low", "second")},
+				Quality:  map[int64]db.FindingQuality{1: {Report: tc.body}},
+			})
+			first := &db.DBFinding{Name: "first", Severity: "high", Report: tc.body}
+			bulk := FindingsMarkdown([]*db.DBFinding{first, {Name: "second", Severity: "low"}}, time.Time{})
+			want := "**Detailed report:**\n\n" + tc.body + tc.suffix + "\n\n---\n\n### 2. [LOW] second"
+			for label, md := range map[string]string{"task": task, "combined export": bulk} {
+				if !strings.Contains(md, want) {
+					t.Errorf("%s: expected boundary %q", label, want)
+				}
+			}
+			if md := SingleFindingMarkdown(first, time.Time{}); !strings.HasSuffix(md, tc.body+"\n\n") {
+				t.Error("standalone export changed the original body")
+			}
+		})
+	}
+}
+
+func TestUncappedReportFenceAfterTaskLimit(t *testing.T) {
+	body := strings.Repeat("x", reportMaxReportBytes) + "\n\n~~~text\nsample"
+	md := FindingsMarkdown([]*db.DBFinding{
+		{Name: "first", Severity: "high", Report: body},
+		{Name: "second", Severity: "low"},
+	}, time.Time{})
+	if !strings.Contains(md, body+"\n~~~\n\n---\n\n### 2. [LOW] second") {
+		t.Error("combined export should keep the full body and close its last fence")
+	}
+}
+
+func TestOpenFenceBeforeCoverage(t *testing.T) {
+	md := Markdown(Input{
+		Findings: []*db.Node{reportNode(1, "high", "first")},
+		Quality:  map[int64]db.FindingQuality{1: {Report: "~~~text\nsample"}},
+		Coverage: &db.CoverageLedger{},
+	})
+	if !strings.Contains(md, "sample\n~~~\n\n## Coverage gaps") {
+		t.Error("the last finding's code block should end before coverage")
 	}
 }
