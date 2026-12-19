@@ -21,6 +21,23 @@ import zhTW from "./locales/zh-TW.json";
 
 export type Locale = "tr" | "en" | "es" | "fr" | "id" | "pt-BR" | "zh-CN" | "zh-TW" | "vi";
 
+export type Direction = "ltr" | "rtl";
+
+// Writing direction of each locale. Every locale shipped today is left-to-right;
+// a future RTL locale (for example Arabic or Hebrew) sets "rtl" here, and the
+// document and Radix primitives follow it.
+const DIRECTIONS: Record<Locale, Direction> = {
+  tr: "ltr",
+  en: "ltr",
+  es: "ltr",
+  fr: "ltr",
+  id: "ltr",
+  "pt-BR": "ltr",
+  "zh-CN": "ltr",
+  "zh-TW": "ltr",
+  vi: "ltr",
+};
+
 // Used when nothing is saved and the browser language is not one of LOCALES,
 // and for the static prerender, which has no browser.
 export const DEFAULT_LOCALE: Locale = "en";
@@ -91,7 +108,13 @@ function detectLocale(): Locale {
 
 export const locale: Locale = detectLocale();
 
-if (typeof document !== "undefined") document.documentElement.lang = locale;
+/** Active writing direction; Radix primitives read it through DirectionProvider. */
+export const direction: Direction = DIRECTIONS[locale];
+
+if (typeof document !== "undefined") {
+  document.documentElement.lang = locale;
+  document.documentElement.dir = direction;
+}
 
 /** BCP 47 tag for Intl / toLocaleString calls, e.g. date.toLocaleString(intlLocale). */
 export const intlLocale = INTL_LOCALES[locale];

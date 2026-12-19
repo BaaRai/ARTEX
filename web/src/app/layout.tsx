@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import type { Metadata } from "next";
 
+import { AppDirectionProvider } from "@/components/app-direction-provider";
 import { QueryProvider } from "@/components/query-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -24,6 +25,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
   return (
     <html
       lang="en"
+      dir="ltr"
       data-theme-mode={theme_mode}
       data-theme-preset={theme_preset}
       data-content-layout={content_layout}
@@ -38,20 +40,22 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
         <ThemeBootScript />
       </head>
       <body className={`${fontVars} min-h-screen antialiased`}>
-        <QueryProvider>
-          <TooltipProvider>
-            <PreferencesStoreProvider
-              themeMode={theme_mode}
-              themePreset={theme_preset}
-              contentLayout={content_layout}
-              navbarStyle={navbar_style}
-              font={font}
-            >
-              {children}
-              <Toaster />
-            </PreferencesStoreProvider>
-          </TooltipProvider>
-        </QueryProvider>
+        <AppDirectionProvider>
+          <QueryProvider>
+            <TooltipProvider>
+              <PreferencesStoreProvider
+                themeMode={theme_mode}
+                themePreset={theme_preset}
+                contentLayout={content_layout}
+                navbarStyle={navbar_style}
+                font={font}
+              >
+                {children}
+                <Toaster />
+              </PreferencesStoreProvider>
+            </TooltipProvider>
+          </QueryProvider>
+        </AppDirectionProvider>
       </body>
     </html>
   );
