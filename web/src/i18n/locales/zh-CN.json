@@ -3040,7 +3040,7 @@
   "Cleared the echo URL (checks test reachability only)": "已清除回显 URL（检查仅测试可达性）",
   "Proxy pool": "代理池",
   "Stored candidates for the global proxy. Activating an entry makes its address the global proxy, so the pool covers exactly the traffic the global proxy covers, and nothing more. Saving the global proxy by hand deactivates the pool.": "全局代理的候选列表。激活某个条目会把它的地址设为全局代理，因此代理池覆盖的流量与全局代理完全相同，不多也不少。手动保存全局代理会停用代理池。",
-  "Switching drains: connections and tunnels already open keep the proxy they started with. With traffic capture off, a running browser takes the new proxy only when it restarts. Addresses are write-only and never shown after saving.": "切换是渐进的：已打开的连接和隧道继续使用开始时的代理。关闭流量捕获时，正在运行的浏览器只有在重启后才使用新代理。地址只写不读，保存后不会再显示。",
+  "Switching drains: connections and tunnels already open keep the proxy they started with. With traffic capture off, a running browser takes the new proxy only when it restarts, and it gets the address without the username and password: an entry that needs them can pass Check and still leave the browser unable to connect. With capture on, the recording proxy signs in upstream for it. Addresses are write-only and never shown after saving.": "切换是渐进的：已经打开的连接和隧道会继续使用它们开始时的代理。关闭流量捕获时，正在运行的浏览器只有在重启后才会使用新代理，而且它拿到的地址不含用户名和密码：需要它们的条目可能通过检查，但浏览器仍然无法连接。开启捕获时，由录制代理代它向上游登录。地址只能写入，保存后不会再显示。",
   "Entries": "条目",
   "Failed to load the proxy pool: {error}": "加载代理池失败：{error}",
   "Proxy pool entries": "代理池条目",

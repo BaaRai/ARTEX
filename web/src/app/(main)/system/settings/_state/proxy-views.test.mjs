@@ -301,9 +301,23 @@ test("takeProxyFields copies only the proxy fields of a proxy save's response", 
 });
 
 test("withDeadline rejects a read that takes too long and passes a fast one through", async () => {
-  await assert.rejects(withDeadline(new Promise(() => undefined), 10), /timed out/);
-  assert.equal(await withDeadline(Promise.resolve(7), 1000), 7);
-  await assert.rejects(withDeadline(Promise.reject(new Error("503")), 1000), /503/);
+  let aborted = false;
+  const hung = (signal) =>
+    new Promise(() => {
+      signal.addEventListener("abort", () => {
+        aborted = true;
+      });
+    });
+  await assert.rejects(withDeadline(hung, 10), /timed out/);
+  // The late request is cancelled, not left running.
+  assert.equal(aborted, true);
+  assert.equal(await withDeadline(async () => 7, 1000), 7);
+  await assert.rejects(
+    withDeadline(async () => {
+      throw new Error("503");
+    }, 1000),
+    /503/,
+  );
 });
 
 test("a read in progress does not lift a disagreement between the views", async () => {

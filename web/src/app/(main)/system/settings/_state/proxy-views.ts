@@ -197,10 +197,16 @@ export function beginProxyWrite(client: QueryClient) {
 }
 
 /** Rejects when promise takes longer than ms: a read that hangs counts as failed. */
-export function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
+export function withDeadline<T>(read: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
+  // The read gets a signal that aborts at the deadline, so a hung request is
+  // cancelled, not left running after the caller has given up on it.
+  const controller = new AbortController();
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("the read timed out")), ms);
-    promise.then(
+    const timer = setTimeout(() => {
+      reject(new Error("the read timed out"));
+      controller.abort();
+    }, ms);
+    read(controller.signal).then(
       (v) => {
         clearTimeout(timer);
         resolve(v);

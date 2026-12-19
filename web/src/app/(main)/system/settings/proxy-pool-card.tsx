@@ -126,7 +126,7 @@ export function ProxyPoolCard() {
   // Refresh is usable again.
   const pool = useQuery({
     queryKey: queryKeys.proxyPool(),
-    queryFn: () => withDeadline(api.proxyPool(), proxyRefreshTimeoutMs),
+    queryFn: () => withDeadline((signal) => api.proxyPool(signal), proxyRefreshTimeoutMs),
   });
   const settings = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings }).data;
   const checkURLSet = !!settings?.proxy_check_url_set;
@@ -185,7 +185,10 @@ export function ProxyPoolCard() {
       // Reapply retries the current route: read the settings fresh, under
       // the write lock, and send nothing if another session switched away
       // meanwhile. The refresh after this write then shows the new route.
-      if (e.active && !reapplyStillCurrent(e.id, await withDeadline(api.settingsFresh(), proxyRefreshTimeoutMs))) {
+      if (
+        e.active &&
+        !reapplyStillCurrent(e.id, await withDeadline((signal) => api.settingsFresh(signal), proxyRefreshTimeoutMs))
+      ) {
         toast.error(
           t("{label} is no longer the active entry, so nothing was changed. Activate it if you want to switch to it.", {
             label: e.label,
@@ -280,7 +283,7 @@ export function ProxyPoolCard() {
           )}
           <br />
           {t(
-            "Switching drains: connections and tunnels already open keep the proxy they started with. With traffic capture off, a running browser takes the new proxy only when it restarts. Addresses are write-only and never shown after saving.",
+            "Switching drains: connections and tunnels already open keep the proxy they started with. With traffic capture off, a running browser takes the new proxy only when it restarts, and it gets the address without the username and password: an entry that needs them can pass Check and still leave the browser unable to connect. With capture on, the recording proxy signs in upstream for it. Addresses are write-only and never shown after saving.",
           )}
         </CardDescription>
       </CardHeader>

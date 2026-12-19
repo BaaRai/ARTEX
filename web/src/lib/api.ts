@@ -1242,7 +1242,7 @@ export const api = {
   setSSRFVerification: (url: string) => put<{ url: string }>(`/settings/ssrf-verification`, { url }),
   settings: () => get<Settings>(`/settings`),
   // A read that must reach the server, never the HTTP cache.
-  settingsFresh: () => http<Settings>(`/settings`, { cache: "no-store" }),
+  settingsFresh: (signal?: AbortSignal) => http<Settings>(`/settings`, { cache: "no-store", signal }),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
   noiseStatus: () => get<import("@/lib/types").NoiseStatus>(`/settings/noise`),
   // Run a real "test" search with the given (or saved) config to verify it works.
@@ -1261,7 +1261,8 @@ export const api = {
 
   // ---- Proxy pool (#545): stored candidates for the global proxy ----
   // Addresses are write-only: entries come back with address masked. On update, omit address to keep it.
-  proxyPool: () => get<{ entries: ProxyPoolEntry[] }>(`/proxy-pool`).then((r) => arr(r.entries)),
+  proxyPool: (signal?: AbortSignal) =>
+    http<{ entries: ProxyPoolEntry[] }>(`/proxy-pool`, { signal }).then((r) => arr(r.entries)),
   proxyPoolCreate: (body: { label: string; address: string; enabled?: boolean }) =>
     post<ProxyPoolEntry>(`/proxy-pool`, body),
   proxyPoolUpdate: (id: number, body: { label?: string; address?: string; enabled?: boolean }) =>
