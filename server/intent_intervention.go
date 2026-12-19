@@ -157,6 +157,28 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// mergePendingIntoRun folds the taken operator-message queue into a run's next
+// input, in queue order: each entry contributes its server-resolved agent text
+// (or the raw text when it has none), and the latest request id identifies the
+// run. The caller's message stays only when the queue is empty.
+func mergePendingIntoRun(pending []db.IntentMessage, requestID, message string) (string, string) {
+	var parts []string
+	for _, m := range pending {
+		if s := strings.TrimSpace(m.AgentMessage); s != "" {
+			parts = append(parts, s)
+		} else if s := strings.TrimSpace(m.Message); s != "" {
+			parts = append(parts, s)
+		}
+		if m.RequestID != "" {
+			requestID = m.RequestID
+		}
+	}
+	if len(parts) == 0 {
+		return requestID, message
+	}
+	return requestID, strings.Join(parts, "\n\n")
+}
+
 // mergeQueuedIntentMessages folds every queued operator message into the run's
 // next input, in queue order. The latest request id identifies the run.
 func mergeQueuedIntentMessages(pending []db.IntentMessage, requestID, message, agentMessage string) (string, string, string) {
@@ -182,21 +204,36 @@ func mergeQueuedIntentMessages(pending []db.IntentMessage, requestID, message, a
 }
 
 // replayQueuedIntentMessages re-delivers operator messages that were queued for
-// paused intents before a restart. It is called only for tasks that are running
-// again (a paused or queued task keeps its messages until the operator acts). A
-// run that cannot start leaves the queue untouched, so the message is retried
-// later rather than lost.
+// intents before a restart or admission. It is called only for tasks that are
+// running again (a paused or queued task keeps its messages until the operator
+// acts). A paused intent is continued through the message path; an open one is
+// left to the next pool claim, which folds its messages into the run. A run that
+// cannot start leaves the queue untouched, so the message is retried later
+// rather than lost.
 func (s *Server) replayQueuedIntentMessages(t *Task) {
 	// Query the intents that actually have queued messages: paging the newest
 	// paused intents would miss an older one whose queue is still pending.
-	ids, err := t.Store.PausedIntentsWithPendingMessages()
+	ids, err := t.Store.IntentsWithPendingMessages()
 	if err != nil {
-		log.Printf("[messages] task %s: could not list paused intents for queued messages: %v", t.ID, err)
+		log.Printf("[messages] task %s: could not list intents with queued messages: %v", t.ID, err)
 		return
 	}
 	for _, id := range ids {
 		msgs, err := t.Store.PendingIntentMessages(id)
 		if err != nil || len(msgs) == 0 {
+			continue
+		}
+		node, err := t.Store.GetNode(id)
+		if err != nil || node == nil {
+			continue
+		}
+		if node.State == "open" {
+			// A claim recovered from an expired running lease: the next pool
+			// claim delivers the messages through ExecuteWithMessage.
+			t.Notify()
+			continue
+		}
+		if node.State != "paused" {
 			continue
 		}
 		if err := s.engine.runDetachedIntent(s.ctx, t, id, msgs[len(msgs)-1].RequestID, "", ""); err != nil {

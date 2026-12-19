@@ -22,12 +22,13 @@ const (
 )
 
 // serverLogRetentionDays reads the stored window. Missing, unparseable or
-// out-of-range values disable retention rather than guess.
-func serverLogRetentionDays(pg *db.DB) int {
+// out-of-range values disable retention rather than guess. ctx bounds the
+// setting read so a saturated pool cannot pin the caller past its deadline.
+func serverLogRetentionDays(ctx context.Context, pg *db.DB) int {
 	if pg == nil {
 		return 0
 	}
-	v, ok, err := pg.GetSetting(settingServerLogRetentionDays)
+	v, ok, err := pg.GetSettingContext(ctx, settingServerLogRetentionDays)
 	if err != nil || !ok {
 		return 0
 	}
@@ -39,18 +40,19 @@ func serverLogRetentionDays(pg *db.DB) int {
 }
 
 // sweepServerLogs applies the stored window once; a no-op when retention is
-// off or the database is unavailable.
-func (s *Server) sweepServerLogs(now time.Time) {
+// off or the database is unavailable. ctx is the run loop's (or request's)
+// context, so shutdown and disconnects stop the sweep.
+func (s *Server) sweepServerLogs(ctx context.Context, now time.Time) {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return
 	}
-	days := serverLogRetentionDays(s.m.pg)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	days := serverLogRetentionDays(ctx, s.m.pg)
 	if days <= 0 {
 		return
 	}
 	cutoff := now.Add(-time.Duration(days) * 24 * time.Hour)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 	n, err := s.m.pg.DeleteLogsBefore(ctx, cutoff, serverLogRetentionBatch)
 	if err != nil {
 		slog.Error("[logs] retention sweep failed", "days", days, "err", err)
@@ -67,7 +69,7 @@ func (s *Server) runServerLogRetention(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	s.sweepServerLogs(time.Now())
+	s.sweepServerLogs(ctx, time.Now())
 	ticker := time.NewTicker(serverLogRetentionInterval)
 	defer ticker.Stop()
 	for {
@@ -75,7 +77,7 @@ func (s *Server) runServerLogRetention(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			s.sweepServerLogs(now)
+			s.sweepServerLogs(ctx, now)
 		}
 	}
 }
@@ -86,14 +88,14 @@ func (s *Server) pruneServerLogRetention(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 503, "database unavailable")
 		return
 	}
-	days := serverLogRetentionDays(s.m.pg)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	days := serverLogRetentionDays(ctx, s.m.pg)
 	if days <= 0 {
 		writeErr(w, 400, "server log retention is disabled (set server_logs_retention_days)")
 		return
 	}
 	cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
 	n, err := s.m.pg.DeleteLogsBefore(ctx, cutoff, serverLogRetentionBatch)
 	if err != nil {
 		writeErr(w, 500, err.Error())

@@ -218,12 +218,20 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	return resp, err
 }
 
+// SandboxCaptureForExec returns the capture state the next exec request should
+// carry, nil while capture is off. Panel-side exec calls outside a sandboxed
+// agent run (egress reconciliation) use it to preserve the task's capture chain
+// instead of silently turning traffic capture off.
+func SandboxCaptureForExec() *sandbox.ExecCapture {
+	return sandboxCapture(CurrentSandboxExecutor())
+}
+
 // sandboxCapture is the capture state of an exec request: nil while capture is
 // off. A CA that cannot be read, or a missing capture token, sends no capture
 // state, so the runner keeps the proxy unchained instead of failing the
 // command.
 func sandboxCapture(ex *SandboxExecutor) *sandbox.ExecCapture {
-	if ex.CaptureCACert == nil || ex.CaptureToken == nil {
+	if ex == nil || ex.CaptureCACert == nil || ex.CaptureToken == nil {
 		return nil
 	}
 	path, token := ex.CaptureCACert(), ex.CaptureToken()

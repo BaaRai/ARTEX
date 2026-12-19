@@ -72,7 +72,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		var reg *skill.Registry
 		var closers []io.Closer
 		serverTools := map[string][]string{} // server name → its tool names
-		var allNames, globalNames []string
+		var allNames, globalNames, deferredGlobal []string
 		globalSet := map[string]bool{}
 		if agentKey != "auto" {
 			if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
@@ -225,6 +225,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						// directly visible and not gated → available from session start
 						globalNames = append(globalNames, t.Name())
 						globalSet[t.Name()] = true
+						if mcpToolDeferred(m.EagerSchema, skillGated) {
+							// Only withheld schemas belong in the prompt's deferred
+							// block; an eager tool is already in the prompt.
+							deferredGlobal = append(deferredGlobal, t.Name())
+						}
 					}
 					// skill-gated tools stay out of globalNames; unlocked via unlockSkill()
 				}
@@ -285,6 +290,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				}
 				allNames = append(allNames, name)       // schema withheld from the prompt
 				globalNames = append(globalNames, name) // advertised in the deferred block
+				deferredGlobal = append(deferredGlobal, name)
 				globalSet[name] = true
 				if unlock != nil {
 					unlock.Add(name) // global deferred → callable from the start
@@ -311,10 +317,11 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		}
 		slices.Sort(allNames)
 		slices.Sort(globalNames)
+		slices.Sort(deferredGlobal)
 		def := agent.DeferredInfo{
 			SSRFVerificationGuidance: ssrfGuidance,
 			Deferred:                 allNames,
-			GlobalNames:              globalNames,
+			GlobalNames:              deferredGlobal,
 			Unlock:                   unlock,
 			UnlockSkill:              unlockSkill,
 			SkillIndex:               agent.SkillIndexBlock(skillNames),

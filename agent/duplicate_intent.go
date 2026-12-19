@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -97,12 +98,23 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 	}
 	tokens := directionTokens(summary)
 	newHost := extractIntentHost(nil, summary)
+	newMethods := intentExplicitMethods(summary)
+	newPaths := intentExplicitPaths(summary)
 	for _, n := range existing {
 		if !isInFlightIntentState(n.State) {
 			continue
 		}
 		other := intentPayloadSummary(n)
 		if other == "" {
+			continue
+		}
+		// Explicit differences in HTTP method or route are different work even
+		// when wording and digit-collapsed fingerprints agree ("GET /login" vs
+		// "POST /login", "/v1/status" vs "/v2/status").
+		if explicitMethodsConflict(newMethods, intentExplicitMethods(other)) {
+			continue
+		}
+		if explicitPathsConflict(newPaths, intentExplicitPaths(other)) {
 			continue
 		}
 		exact := normalizeDirection(other) == fp
@@ -138,6 +150,56 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 	}
 	return nil
 }
+
+// intentMethodRe matches explicit HTTP verbs named in an intent summary.
+var intentMethodRe = regexp.MustCompile(`(?i)\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\b`)
+
+// intentExplicitMethods returns the upper-cased HTTP verbs named in s.
+func intentExplicitMethods(s string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, m := range intentMethodRe.FindAllStringSubmatch(s, -1) {
+		out[strings.ToUpper(m[1])] = struct{}{}
+	}
+	return out
+}
+
+// intentExplicitPaths returns the normalized explicit URL paths named in s,
+// excluding the root path (which does not distinguish routes).
+func intentExplicitPaths(s string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, m := range urlPathExtractRe.FindAllStringSubmatch(s, -1) {
+		p := m[2]
+		if p == "" && len(m) > 3 {
+			p = m[3]
+		}
+		p = strings.ToLower(strings.TrimRight(strings.TrimSpace(p), "/"))
+		if p == "" {
+			continue
+		}
+		if !strings.HasPrefix(p, "/") {
+			p = "/" + p
+		}
+		out[p] = struct{}{}
+	}
+	return out
+}
+
+// explicitSetsConflict reports whether two sides both name a non-empty set of
+// explicit methods or paths and share none of them.
+func explicitSetsConflict(a, b map[string]struct{}) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	for v := range a {
+		if _, ok := b[v]; ok {
+			return false
+		}
+	}
+	return true
+}
+
+func explicitMethodsConflict(a, b map[string]struct{}) bool { return explicitSetsConflict(a, b) }
+func explicitPathsConflict(a, b map[string]struct{}) bool   { return explicitSetsConflict(a, b) }
 
 // nearDuplicateSimilarity is the token Dice coefficient at which two intent
 // summaries count as the same direction worded differently. High on purpose:

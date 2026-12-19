@@ -63,22 +63,30 @@ func (s *Server) probeStaleMCPHealth(ctx context.Context) {
 	}
 }
 
-// probeOneMCP connects, lists tools, closes, and records outcome + latency.
+// probeOneMCP connects, lists tools, closes, and records outcome + latency. The
+// outcome is fenced on the configuration revision that was probed: an edit made
+// while the probe ran drops the stale result instead of mislabeling the new
+// configuration.
 func (s *Server) probeOneMCP(ctx context.Context, m *db.MCPServer) {
 	pctx, cancel := context.WithTimeout(ctx, mcpConnectTimeout)
 	defer cancel()
 	start := time.Now()
+	record := func(ok bool, errMsg string) {
+		if _, err := s.m.pg.UpdateMCPHealthTimedAt(m.ID, m.UpdatedAt, ok, errMsg, time.Since(start)); err != nil {
+			log.Printf("[mcp] health probe %s: could not record the outcome: %v", m.Name, err)
+		}
+	}
 	cl, err := connectMCP(pctx, m, s.execPriv)
 	if err != nil {
-		_ = s.m.pg.UpdateMCPHealthTimed(m.ID, false, "probe: "+err.Error(), time.Since(start))
+		record(false, "probe: "+err.Error())
 		return
 	}
 	_, terr := cl.Tools(pctx)
 	_ = cl.Close()
 	if terr != nil {
-		_ = s.m.pg.UpdateMCPHealthTimed(m.ID, false, "probe tools/list: "+terr.Error(), time.Since(start))
+		record(false, "probe tools/list: "+terr.Error())
 		return
 	}
-	_ = s.m.pg.UpdateMCPHealthTimed(m.ID, true, "", time.Since(start))
+	record(true, "")
 	log.Printf("[mcp] health probe %s: ok in %s", m.Name, time.Since(start).Round(time.Millisecond))
 }

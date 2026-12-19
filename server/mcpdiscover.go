@@ -130,9 +130,10 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 	return nil
 }
 
-// mcpStillConfigured reports whether the stored row still has the endpoint
-// fields this discovery connected with. An unreadable list counts as changed:
-// no stale write without proof of the current configuration.
+// mcpStillConfigured reports whether the stored row still has the configuration
+// this discovery connected with (endpoint, credentials, transport options). An
+// unreadable list counts as changed: no stale write without proof of the
+// current configuration.
 func (s *Server) mcpStillConfigured(m *db.MCPServer) bool {
 	servers, err := s.m.pg.ListMCP()
 	if err != nil {
@@ -142,10 +143,17 @@ func (s *Server) mcpStillConfigured(m *db.MCPServer) bool {
 		if stored.ID != m.ID {
 			continue
 		}
-		return stored.Transport == m.Transport && stored.Command == m.Command &&
-			stored.URL == m.URL && canonicalMCPArgs(stored.Args) == canonicalMCPArgs(m.Args)
+		return sameMCPConfig(stored, m)
 	}
 	return false // deleted
+}
+
+// sameMCPConfig compares every field that decides what a discovery connects to.
+func sameMCPConfig(a, b *db.MCPServer) bool {
+	return a.Name == b.Name && a.Transport == b.Transport && a.Command == b.Command &&
+		a.URL == b.URL && canonicalMCPArgs(a.Args) == canonicalMCPArgs(b.Args) &&
+		canonicalMCPArgs(a.Env) == canonicalMCPArgs(b.Env) &&
+		a.CACert == b.CACert && a.Insecure == b.Insecure && a.TimeoutSeconds == b.TimeoutSeconds
 }
 
 // recordMCPDiscoveryHealth writes a discovery outcome only for the

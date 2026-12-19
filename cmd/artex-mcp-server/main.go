@@ -481,18 +481,54 @@ func (s *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) erro
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 64*1024), maxRPCRequest)
 	enc := json.NewEncoder(out)
+	writeParseError := func() error {
+		return enc.Encode(rpcResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   &rpcError{Code: -32700, Message: "parse error"},
+		})
+	}
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {
 			continue
 		}
+		// JSON-RPC batch: the 2025-03-26 revision requires receiving arrays.
+		// Notifications produce no response and are dropped from the batch reply.
+		if line[0] == '[' {
+			var batch []json.RawMessage
+			if err := json.Unmarshal(line, &batch); err != nil || len(batch) == 0 {
+				if writeErr := writeParseError(); writeErr != nil {
+					return writeErr
+				}
+				continue
+			}
+			responses := make([]rpcResponse, 0, len(batch))
+			for _, raw := range batch {
+				var req rpcRequest
+				if err := json.Unmarshal(raw, &req); err != nil {
+					responses = append(responses, rpcResponse{
+						JSONRPC: "2.0",
+						ID:      json.RawMessage("null"),
+						Error:   &rpcError{Code: -32700, Message: "parse error"},
+					})
+					continue
+				}
+				if resp := s.handleRequest(ctx, req); resp != nil {
+					responses = append(responses, *resp)
+				}
+			}
+			if len(responses) == 0 {
+				continue
+			}
+			if writeErr := enc.Encode(responses); writeErr != nil {
+				return writeErr
+			}
+			continue
+		}
 		var req rpcRequest
 		if err := json.Unmarshal(line, &req); err != nil {
-			if writeErr := enc.Encode(rpcResponse{
-				JSONRPC: "2.0",
-				ID:      json.RawMessage("null"),
-				Error:   &rpcError{Code: -32700, Message: "parse error"},
-			}); writeErr != nil {
+			if writeErr := writeParseError(); writeErr != nil {
 				return writeErr
 			}
 			continue

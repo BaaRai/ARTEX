@@ -63,10 +63,11 @@ func (s *Server) startTaskEngine(t *Task) {
 			Summary: "Goal decomposition failed: " + err.Error(),
 			Detail:  err.Error(),
 		})
-		if won, ferr := s.m.SetTaskStatusGuarded(t.ID, "failed", ""); ferr != nil {
+		// The stop runs inside the guarded terminal write: doing it after the
+		// call returned could cancel loops a revive has just admitted.
+		if won, ferr := s.m.SetTaskStatusGuarded(t.ID, "failed", "", func() { s.engine.StopTaskLoops(t.ID) }); ferr != nil {
 			log.Printf("[goals] task %s failed to persist failed status: %v", t.ID, ferr)
 		} else if won {
-			s.engine.StopTaskLoops(t.ID) // terminal: the loops started for this task are done
 			go s.reconcileConcurrency()
 		}
 		return
@@ -285,6 +286,7 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 			defer s.engine.decInflight(t.ID)
 			s.startTaskEngine(t)
 		}()
+		s.replayQueuedIntentMessages(t)
 		return
 	}
 	s.engine.Run(s.ctx, t)
@@ -293,6 +295,9 @@ func (s *Server) startAdmittedTask(t *Task, mode string) {
 	// coordinator exists after resume; resetTimeoutRevival cleared the completed
 	// coordinator's marker and the next real call will stamp a fresh deadline.
 	s.engine.startDeadlineCoordinator(s.ctx, t)
+	// Messages persisted while the task was paused or queued wait for this
+	// admission; delivery starts detached runs, so it does not depend on the pool.
+	s.replayQueuedIntentMessages(t)
 }
 
 func (s *Server) reconcileConcurrency() {

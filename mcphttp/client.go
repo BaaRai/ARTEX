@@ -483,41 +483,62 @@ func (c *Client) reconnectLegacySSE() (*bufio.Reader, error) {
 		return nil, err
 	}
 	// The GET context must outlive this function: it also controls reads from
-	// the stream body. Only the endpoint handshake is bounded, by closing the
-	// body on a timer instead of cancelling the request.
-	req, err := http.NewRequestWithContext(c.streamCtx, http.MethodGet, c.url, nil)
+	// the stream body. The handshake deadline therefore CANCELS that context
+	// instead of only closing the body: with a server that never answers the
+	// GET, http.Do itself must be unblocked too. On success the context stays
+	// alive (a cancel would kill the stream) and is cancelled when the body
+	// closes.
+	hctx, hcancel := context.WithCancel(c.streamCtx)
+	req, err := http.NewRequestWithContext(hctx, http.MethodGet, c.url, nil)
 	if err != nil {
+		hcancel()
 		return nil, err
 	}
 	req.Header.Set("Accept", "text/event-stream")
 	applyHeaders(req, c.headers)
+	handshake := time.AfterFunc(30*time.Second, hcancel)
+	defer handshake.Stop()
 	resp, err := c.http.Do(req)
 	if err != nil {
+		hcancel()
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snippet := readSnippet(resp.Body)
 		resp.Body.Close()
+		hcancel()
 		return nil, fmt.Errorf("mcp sse http %d: %s", resp.StatusCode, snippet)
 	}
-	handshake := time.AfterFunc(30*time.Second, func() { _ = resp.Body.Close() })
-	defer handshake.Stop()
 	reader := bufio.NewReader(resp.Body)
 	endpoint, err := readSSEEndpoint(reader, base)
 	if err != nil {
 		resp.Body.Close()
+		hcancel()
 		return nil, err
 	}
 	handshake.Stop()
 	c.mu.Lock()
 	old := c.streamBody
-	c.streamBody = resp.Body
+	c.streamBody = &cancelOnClose{ReadCloser: resp.Body, cancel: hcancel}
 	c.messageURL = endpoint
 	c.mu.Unlock()
 	if old != nil {
 		_ = old.Close()
 	}
 	return reader, nil
+}
+
+// cancelOnClose releases the context that owns an SSE stream when the stream
+// body is closed.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnClose) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
 }
 
 // readLegacyStream consumes frames until the stream ends.
@@ -929,19 +950,23 @@ func (c *Client) handleServerMessage(id json.RawMessage, method string, legacy b
 	}
 }
 
-// serverRequestID decodes a server RequestId, keeping its original JSON type.
-func serverRequestID(raw json.RawMessage) (any, bool) {
+// serverRequestID validates a server RequestId (a string or a number, zero
+// included) and returns it as raw JSON so a reply echoes the exact value: a
+// numeric id must not be rounded through float64.
+func serverRequestID(raw json.RawMessage) (json.RawMessage, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
 		return nil, false
 	}
 	var v any
-	if err := json.Unmarshal(trimmed, &v); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
 		return nil, false
 	}
 	switch v.(type) {
-	case string, float64:
-		return v, true
+	case string, json.Number:
+		return trimmed, true
 	}
 	return nil, false
 }

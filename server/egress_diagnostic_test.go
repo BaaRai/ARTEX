@@ -18,14 +18,16 @@ func TestBashEgressRefusalDiagnostic(t *testing.T) {
 		wantMarker string
 	}{
 		{
-			name:       "curl CONNECT 403",
+			// curl's own CONNECT wording can be quoted by a target body: only
+			// the strong proxy marker below establishes who produced it.
+			name:       "curl CONNECT 403 stays conditional",
 			result:     actool.Errorf("curl: (56) CONNECT tunnel failed, response 403"),
-			wantMarker: "egress_refused",
+			wantMarker: "possible_egress_refusal",
 		},
 		{
-			name:       "curl CONNECT 502",
+			name:       "curl CONNECT 502 stays conditional",
 			result:     actool.Errorf("curl: (56) CONNECT tunnel failed, response 502"),
-			wantMarker: "egress_upstream",
+			wantMarker: "possible_egress_refusal",
 		},
 		{
 			name:       "wget proxy code",

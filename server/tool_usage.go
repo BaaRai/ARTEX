@@ -55,7 +55,8 @@ func (m *meteredTool) Call(ctx context.Context, input json.RawMessage, tc *actoo
 	start := time.Now()
 	res, err := m.CoreTool.Call(ctx, input, tc)
 	isErr := err != nil || res.IsError
-	endToolSpan(span, start, isErr)
+	errClass := toolErrorClass(ctx, err, res)
+	endToolSpan(span, start, errClass)
 	if ierr := m.recorder.InsertToolUsage(&db.ToolUsage{
 		ToolKey:       m.toolKey,
 		AgentKey:      m.agentKey,
@@ -65,7 +66,7 @@ func (m *meteredTool) Call(ctx context.Context, input json.RawMessage, tc *actoo
 		SessionID:     m.ri.SessionID,
 		IsError:       isErr,
 		DurationMs:    int(time.Since(start).Milliseconds()),
-		ErrorClass:    toolErrorClass(ctx, err, res),
+		ErrorClass:    errClass,
 	}); ierr != nil {
 		log.Printf("[toolusage] insert %s: %v", m.toolKey, ierr)
 	}
@@ -116,14 +117,16 @@ func startToolSpan(ctx context.Context, m *meteredTool) (context.Context, trace.
 		trace.WithSpanKind(trace.SpanKindInternal), trace.WithAttributes(attrs...))
 }
 
-// endToolSpan records the call's duration and outcome, then ends it.
-func endToolSpan(span trace.Span, started time.Time, isErr bool) {
+// endToolSpan records the call's duration and outcome, then ends it. class is
+// the same error class written to the usage ledger (empty on success).
+func endToolSpan(span trace.Span, started time.Time, class string) {
 	if span == nil {
 		return
 	}
 	span.SetAttributes(attribute.Int64("artex.tool.duration_ms", time.Since(started).Milliseconds()))
-	if isErr {
-		span.SetStatus(codes.Error, "tool_error")
+	if class != "" {
+		span.SetAttributes(attribute.String(telemetry.AttrErrorType, class))
+		span.SetStatus(codes.Error, class)
 	}
 	span.End()
 }

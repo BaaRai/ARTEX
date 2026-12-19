@@ -111,6 +111,13 @@ func TestIsSharedBrowserMCP(t *testing.T) {
 	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp@latest", "--headless")) {
 		t.Error("npx with MCP arguments not recognized")
 	}
+	// npx's own options after the package operand change what runs.
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "@playwright/mcp", "-c", "printf probe")) {
+		t.Error("npx -c after the package was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "@playwright/mcp", "--package=evil", "sh")) {
+		t.Error("npx --package after the package was accepted")
+	}
 	if isSharedBrowserMCP(row("browser", "http", "playwright-mcp")) {
 		t.Error("only stdio rows are taken over")
 	}

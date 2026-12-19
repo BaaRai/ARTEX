@@ -2,8 +2,9 @@ package db
 
 import "testing"
 
-// The metrics aggregate counts calls and errors across the recorded LLM calls
-// (H6). Percentiles are global, so the test asserts the deltas.
+// The metrics aggregate counts calls and errors across the always-on usage
+// ledger, not the gated body-recording table (H6). Percentiles are global, so
+// the test asserts the deltas.
 func TestLLMCallMetrics(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
@@ -11,18 +12,18 @@ func TestLLMCallMetrics(t *testing.T) {
 	}
 	defer d.Close()
 	const task = "zz-llm-metrics-test"
-	_, _ = d.DeleteLLMRecords(task)
-	defer func() { _, _ = d.DeleteLLMRecords(task) }()
+	_, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, task)
+	defer func() { _, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, task) }()
 	before, err := d.LLMCallMetrics()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range []*LLMRecord{
-		{TaskID: task, SessionID: "s", Status: "ok", LatencyMs: 100},
-		{TaskID: task, SessionID: "s", Status: "ok", LatencyMs: 200},
-		{TaskID: task, SessionID: "s", Status: "error", Error: "boom", LatencyMs: 300},
+	for _, u := range []*LLMUsage{
+		{TaskID: task, Status: "ok", LatencyMs: 100},
+		{TaskID: task, Status: "ok", LatencyMs: 200},
+		{TaskID: task, Status: "error", LatencyMs: 300},
 	} {
-		if err := d.InsertLLMRecord(r); err != nil {
+		if err := d.InsertLLMUsage(u); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -277,7 +277,8 @@ func Markdown(in Input) string {
 func writeProvenance(b *strings.Builder, p *Provenance) {
 	b.WriteString("## Run provenance\n\n")
 	if len(p.Models) > 0 {
-		fmt.Fprintf(b, "- **Models**: %s\n", strings.Join(capStrings(p.Models, reportMaxProvenanceItems), ", "))
+		shown := capStrings(p.Models, reportMaxProvenanceItems)
+		fmt.Fprintf(b, "- **Models**: %s%s\n", strings.Join(shown, ", "), moreSuffix(len(p.Models)-len(shown)))
 	}
 	if p.WallTime > 0 {
 		fmt.Fprintf(b, "- **Wall time**: %s\n", p.WallTime.Round(time.Second))

@@ -127,20 +127,22 @@ func TestStreamableClientAnswersPingAndTracksListChanged(t *testing.T) {
 func TestServerRequestID(t *testing.T) {
 	cases := []struct {
 		raw  string
-		want any
+		want string
 		ok   bool
 	}{
-		{`"ping-1"`, "ping-1", true},
-		{`0`, float64(0), true},
-		{`99`, float64(99), true},
-		{``, nil, false},
-		{`null`, nil, false},
-		{`true`, nil, false},
+		{`"ping-1"`, `"ping-1"`, true},
+		{`0`, `0`, true},
+		{`99`, `99`, true},
+		// Beyond float64's exact integer range: the reply must echo it exactly.
+		{`12345678901234567890`, `12345678901234567890`, true},
+		{``, "", false},
+		{`null`, "", false},
+		{`true`, "", false},
 	}
 	for _, c := range cases {
 		got, ok := serverRequestID(json.RawMessage(c.raw))
-		if ok != c.ok || got != c.want {
-			t.Errorf("serverRequestID(%s) = %v, %v; want %v, %v", c.raw, got, ok, c.want, c.ok)
+		if ok != c.ok || string(got) != c.want {
+			t.Errorf("serverRequestID(%s) = %s, %v; want %s, %v", c.raw, got, ok, c.want, c.ok)
 		}
 	}
 }

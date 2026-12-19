@@ -124,8 +124,14 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	// gate for HTTP tools, not at the socket layer, so they must not
 	// short-circuit the approval request.
 	allowRuleHit := false
+	allowRuleKnown := true
 	if info.NetworkAllowRules != nil {
-		if allowRules, aerr := info.NetworkAllowRules(ctx); aerr == nil {
+		allowRules, aerr := info.NetworkAllowRules(ctx)
+		if aerr != nil {
+			// The runtime scope may already include an allow rule, so a
+			// successful HostInScope below cannot be attributed to task scope.
+			allowRuleKnown = false
+		} else {
 			effective := make([]db.AssetInterceptRule, 0, len(allowRules))
 			for _, rule := range allowRules {
 				if !rule.Enabled {
@@ -142,14 +148,20 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	inScope := policy.HostInScope(target.Host)
 	if inScope || allowRuleHit {
 		result["status"] = "in_scope"
-		if allowRuleHit {
+		switch {
+		case allowRuleHit:
 			// Checked first: an allow rule can be folded into the policy's scope,
 			// so HostInScope alone cannot tell the two grants apart.
 			result["granted_by"] = "allow_rule"
 			result["next_action"] = "an operator allow rule grants this destination; execute task work - runtime IP checks still apply; this is not a connectivity test"
-		} else {
+		case allowRuleKnown:
 			result["granted_by"] = "task_scope"
 			result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
+		default:
+			// Operator-approved grant, possibly opened by an allow rule that
+			// could not be read: do not claim a source that is not established.
+			result["granted_by"] = "operator_grant"
+			result["next_action"] = "an operator grant covers this destination; execute task work - runtime IP checks still apply; this is not a connectivity test"
 		}
 		return jsonResult(result)
 	}

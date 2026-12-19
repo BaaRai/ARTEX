@@ -249,14 +249,48 @@ func (s *AssetStore) AddOperatorScope(taskID int64, kind, value, reason string) 
 
 // AddOperatorScopeBy is AddOperatorScope recording who approved the row (the
 // authenticated operator), when, and that an operator promoted it. An empty
-// approver keeps the legacy behavior.
+// approver keeps the legacy behavior. The grant and its provenance commit in
+// one transaction, so a crash cannot leave an approved grant with no approver.
 func (s *AssetStore) AddOperatorScopeBy(taskID int64, kind, value, reason, approver string) (TaskScope, error) {
-	ts, err := s.addOperatorScope(taskID, kind, value, reason)
-	if err != nil || strings.TrimSpace(approver) == "" {
+	if strings.TrimSpace(approver) == "" {
+		return s.addOperatorScope(taskID, kind, value, reason)
+	}
+	if s.tx != nil {
+		ts, err := s.addOperatorScope(taskID, kind, value, reason)
+		if err != nil {
+			return ts, err
+		}
+		return s.recordScopeApprover(s.tx, taskID, ts, approver)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return TaskScope{TaskID: taskID, Kind: kind, Source: "manual", Reason: reason, ApprovedByOperator: true}, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
+	ts, err := scoped.addOperatorScope(taskID, kind, value, reason)
+	if err != nil {
 		return ts, err
 	}
-	// The upsert does not return the row id, so locate the row by the same
-	// unique key it wrote (kind is normalized exactly as the upsert does).
+	ts, err = scoped.recordScopeApprover(tx, taskID, ts, approver)
+	if err != nil {
+		return ts, err
+	}
+	return ts, tx.Commit()
+}
+
+// scopeRowQuerier is satisfied by *DB and *sql.Tx.
+type scopeRowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// recordScopeApprover stamps the approver provenance on the just-upserted row.
+// The upsert does not return the row id, so the row is located by the same
+// unique key it wrote (kind is normalized exactly as the upsert does). A no-op
+// re-approval must not overwrite the original promotion: the upsert skips an
+// already-approved row, so this update would otherwise replace its approver and
+// time with whoever submitted the same grant next.
+func (s *AssetStore) recordScopeApprover(q scopeRowQuerier, taskID int64, ts TaskScope, approver string) (TaskScope, error) {
 	storedKind := hostPrefixKind(ts.Kind, ts.Net)
 	companyVal := int64(0)
 	if ts.CompanyID != nil {
@@ -265,10 +299,7 @@ func (s *AssetStore) AddOperatorScopeBy(taskID int64, kind, value, reason, appro
 	var id int64
 	var approvedAt time.Time
 	var approvedBy, promotedFrom string
-	// A no-op re-approval must not overwrite the original promotion: the upsert
-	// above skips an already-approved row, so this update would otherwise
-	// replace its approver and time with whoever submitted the same grant next.
-	err = s.db.QueryRow(`UPDATE task_scope SET
+	err := q.QueryRow(`UPDATE task_scope SET
   approved_by=COALESCE(NULLIF(approved_by,''), $2),
   approved_at=COALESCE(approved_at, now()),
   promoted_from=COALESCE(NULLIF(promoted_from,''), 'operator')

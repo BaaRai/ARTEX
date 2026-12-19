@@ -7,9 +7,11 @@ import (
 )
 
 // The log retention sweep deletes only rows older than the cutoff, in batches,
-// and leaves newer rows alone (H1).
+// and leaves newer rows alone (H1). It runs against a disposable database: the
+// sweep deletes by age across the whole table, so on the shared test database
+// it would remove unrelated expired rows.
 func TestDeleteLogsBefore(t *testing.T) {
-	d, err := Open(testDSN(t))
+	d, err := Open(scratchDSN(t, "logs_retention"))
 	if err != nil {
 		SkipPGUnavailable(t, err)
 	}

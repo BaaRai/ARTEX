@@ -141,16 +141,29 @@ Two mechanisms exist:
   edits are kept verbatim. It runs once at startup and records
   `worker_prompt_egress_rule_v1=true`.
 
-To keep the old worker prompt, set the flag to `skip` before upgrading:
+To skip only the A5 egress-rule migration, set its flag to `skip` before upgrading:
 
 ```sql
 INSERT INTO settings(key, value) VALUES ('worker_prompt_egress_rule_v1', 'skip')
 ON CONFLICT (key) DO UPDATE SET value = 'skip';
 ```
 
-The prompt's version history keeps every previous text (`agent_prompts`); the
-UI's prompt editor restores one. The migration never touches task data or the
-database beyond the prompt row and the flag.
+This flag does not keep the whole worker prompt unchanged: the other one-time
+startup reseeds still run when their own flags are unset. To preserve the
+complete prompt across an upgrade, mark those as already applied too:
+
+```sql
+INSERT INTO settings(key, value) VALUES
+  ('worker_prompt_compact_v7', 'true'),          -- no default-version reseed
+  ('worker_prompt_blocked_outcome_v1', 'true'),  -- no blocked-work guidance append
+  ('worker_prompt_egress_rule_v1', 'skip')
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+```
+
+Any of these can also be reverted afterwards from the UI's prompt editor, which
+restores a previous text from the prompt version history (`agent_prompts`).
+The migration never touches task data or the database beyond the prompt row and
+the flag.
 
 ## Rotating `jwt.key` and `secret.key`
 

@@ -242,9 +242,13 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 	if err := json.Unmarshal(in, &a); err != nil {
 		return actool.Errorf("invalid input: " + err.Error()), nil
 	}
-	read := scanReaders[a.Format]
-	if read == nil {
-		return actool.Errorf("format must be one of " + strings.Join(scanFormatNames, ", ")), nil
+	format := a.Format
+	var read func(io.Reader, *scanIngest) error
+	if format != "" && format != "auto" {
+		read = scanReaders[format]
+		if read == nil {
+			return actool.Errorf("format must be one of " + strings.Join(scanFormatNames, ", ")), nil
+		}
 	}
 	root := ""
 	if tc != nil {
@@ -255,19 +259,21 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 		return actool.Errorf(err.Error()), nil
 	}
 	defer f.Close()
-	format := a.Format
 	// One bounded reader for both the detection peek and parsing: the Stat
 	// check above rejects an oversized file, but cannot stop one that grows
 	// after it. The extra byte distinguishes "exactly at the cap" from "cut".
 	limited := &cappedReader{r: f, n: scanMaxFileBytes + 1}
 	var reader io.Reader = limited
-	if format == "auto" || format == "" {
+	if read == nil {
 		// Peek without consuming: the chosen reader gets the same stream.
 		br := bufio.NewReaderSize(limited, 64*1024)
 		head, _ := br.Peek(8192)
 		format = detectScanFormat(head, a.Path)
 		read = scanReaders[format]
 		reader = br
+		if read == nil {
+			return actool.Errorf("format must be one of " + strings.Join(scanFormatNames, ", ")), nil
+		}
 	}
 	s := newScanIngest()
 	if err := read(reader, s); err != nil {

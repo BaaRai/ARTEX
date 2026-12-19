@@ -703,6 +703,8 @@ const (
 	EgressReasonDNS               = "dns_failure"
 	EgressReasonUpstream          = "upstream_error"
 	EgressReasonADB               = "adb_not_configured"
+	EgressReasonADBSOCKS5Only     = "adb_socks5_only"
+	EgressReasonADBRefused        = "adb_command_refused"
 	EgressReasonPolicyUnavailable = "policy_unavailable"
 	EgressReasonInvalidPort       = "invalid_port"
 	EgressReasonDenied            = "denied"

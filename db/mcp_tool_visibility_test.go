@@ -11,7 +11,9 @@ func TestMCPToolVisibilitySurvivesServerToggle(t *testing.T) {
 	if err != nil {
 		SkipPGUnavailable(t, err)
 	}
-	defer d.Close()
+	// Registered first so it runs LAST: the fixture cleanup below needs the
+	// connection still open.
+	t.Cleanup(func() { _ = d.Close() })
 	ag, err := d.GetAgentByKey("planner")
 	if err != nil || ag == nil {
 		t.Fatalf("planner agent: %v", err)

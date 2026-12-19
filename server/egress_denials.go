@@ -49,7 +49,7 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 // last decision is a deny or a resolve_failed and marks the ones the grants cover.
 func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []agent.EgressDeniedHost {
 	type last struct {
-		decision, ts string
+		decision, reason, ts string
 	}
 	latest := map[string]last{}
 	for _, e := range entries {
@@ -59,15 +59,18 @@ func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []
 		if !ok {
 			continue
 		}
-		latest[h] = last{decision: e.Decision, ts: e.TS}
+		latest[h] = last{decision: e.Decision, reason: e.Reason, ts: e.TS}
 	}
 	var out []agent.EgressDeniedHost
 	for h, l := range latest {
+		// An operator block rule outranks a scope grant: the host would be
+		// refused again, so it must not be advertised as approved_now.
+		approved := !strings.Contains(l.reason, sandbox.EgressReasonDenyRule) && egressGranted(h, grants)
 		switch l.decision {
 		case "deny":
-			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: egressGranted(h, grants)})
+			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: approved})
 		case sandbox.EgressDecisionResolveFailed:
-			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: egressGranted(h, grants), Unresolved: true})
+			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: approved, Unresolved: true})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

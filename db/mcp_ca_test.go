@@ -43,7 +43,9 @@ func TestMCPServerCACertRoundTrip(t *testing.T) {
 	if err != nil {
 		SkipPGUnavailable(t, err)
 	}
-	defer d.Close()
+	// Registered first so it runs LAST: the fixture cleanups below need the
+	// connection still open.
+	t.Cleanup(func() { _ = d.Close() })
 	_, _ = d.Exec(`DELETE FROM mcp_servers WHERE name='t-ca-mcp'`)
 	if _, err := d.SaveMCP(&MCPServer{Name: "t-ca-mcp", Transport: "http", URL: "https://example.test/mcp", CACert: "not a certificate"}); err == nil {
 		t.Fatal("invalid CA PEM was accepted")

@@ -138,6 +138,9 @@ func (e *Engine) resetTimeoutRevival(taskID string) {
 // resetSettledRun clears the settle state of a finished run (settling and the
 // budget ledger) so a revived task can plan and claim again. The next ledger
 // is seeded from llm_usage, so the spend already recorded still counts.
+// coordStarted is cleared too: a terminal stop cancelled the deadline
+// coordinator that owned it, and a revive must register a fresh one (otherwise
+// the revived task runs without deadline supervision until a process restart).
 // It also clears the persisted end_reason of the previous run (ApplyTaskAdmission
 // already did in the same UPDATE as the revive; this is idempotent and never
 // touches a task that is terminal again).
@@ -146,6 +149,7 @@ func (e *Engine) resetSettledRun(taskID string) {
 	mu.Lock()
 	e.settling.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.coordStarted.Delete(taskID)
 	mu.Unlock()
 	if e.m != nil && e.m.pg != nil {
 		if n, err := strconv.ParseInt(taskID, 10, 64); err == nil {

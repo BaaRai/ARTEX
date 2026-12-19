@@ -440,7 +440,9 @@ func (s *Server) restoreTaskRuntimes() {
 		case lifecycle.Paused || s.engine.IsPaused(t.ID):
 			s.engine.Run(s.ctx, t)
 		default:
-			if _, err := s.admitTask(t, "resume"); err != nil {
+			// blockTimeoutRevive: a task the deadline coordinator timed out after
+			// the snapshot above must not be revived automatically by restore.
+			if _, err := s.admitTaskWhen(t, "resume", false, true); err != nil {
 				log.Printf("[engine] task %s failed to re-admit after restore: %v", t.ID, err)
 			}
 		}
@@ -4022,8 +4024,9 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	send := func(l LogLine) {
 		b, _ := json.Marshal(l)
 		// id: lets EventSource resume with Last-Event-ID after a reconnect
-		// instead of replaying the whole ring from zero.
-		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", l.Seq, b)
+		// instead of replaying the whole ring from zero. It carries the process
+		// generation so a cursor from an earlier run is not reused.
+		fmt.Fprintf(w, "id: %s\ndata: %s\n\n", logEventID(l.Seq), b)
 		flusher.Flush()
 	}
 	var lines []LogLine
@@ -4532,10 +4535,14 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 // is returned as a boolean presence flag (brave_key_set), never the value itself,
 // so the UI can show "configured" without echoing the secret back.
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.settingsPayload())
+	writeJSON(w, 200, s.settingsPayloadContext(r.Context()))
 }
 
 func (s *Server) settingsPayload() map[string]any {
+	return s.settingsPayloadContext(context.Background())
+}
+
+func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
 	on, backend, braveKey, tavilyKey, keenableKey, proxy := s.m.WebSearch()
 	globalProxy, poolEntry := s.globalProxyView()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
@@ -4548,7 +4555,7 @@ func (s *Server) settingsPayload() map[string]any {
 	return map[string]any{
 		"traffic_capture":            s.m.TrafficEnabled(),
 		"traffic_retention_days":     trafficRetentionDays(s.m.pg),
-		"server_logs_retention_days": serverLogRetentionDays(s.m.pg),
+		"server_logs_retention_days": serverLogRetentionDays(ctx, s.m.pg),
 		// sandbox_mode is the stored operator choice ("" = unset, env/default
 		// applies); sandbox_mode_effective is what this process runs until a
 		// restart applies a change.
@@ -4942,7 +4949,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, 200, s.settingsPayload())
+	writeJSON(w, 200, s.settingsPayloadContext(r.Context()))
 }
 
 // testWebSearch probes the form settings. Saved credentials are only used

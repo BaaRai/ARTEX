@@ -44,6 +44,13 @@ var npxBooleanFlags = map[string]bool{
 	"-g": true, "--global": true, "--no": true, "--no-fund": true, "--no-audit": true,
 }
 
+// npxCommandFlags are npx's own options that change WHAT it executes. Once a
+// package operand was seen they must not be mistaken for the MCP's flags.
+var npxCommandFlags = map[string]bool{
+	"-c": true, "--call": true, "-p": true, "--package": true,
+	"--shell": true, "--shell-auto-fallback": true,
+}
+
 // isPlaywrightMCPInvocation reports whether command is the Playwright MCP
 // executable, directly or through npx.
 func isPlaywrightMCPInvocation(command string, args []string) bool {
@@ -64,7 +71,20 @@ func isPlaywrightMCPInvocation(command string, args []string) bool {
 		if pkg != "" {
 			switch {
 			case a == "":
+			case npxCommandFlags[a] || strings.HasPrefix(a, "--package=") || strings.HasPrefix(a, "--call="):
+				// An npx option after the package operand changes the
+				// executed command, so the package no longer proves it.
+				return false
 			case a == "--":
+				// Everything after -- is what npx runs.
+				for _, rest := range args[i+1:] {
+					c := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(rest)), ".exe"))
+					if c == "" || strings.HasPrefix(c, "-") {
+						continue
+					}
+					return playwrightMCPBinaries[c]
+				}
+				return false
 			case strings.HasPrefix(a, "-"):
 				// A flag of the MCP itself: npx passes the rest through.
 				return true

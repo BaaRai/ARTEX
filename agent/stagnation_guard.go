@@ -80,8 +80,11 @@ func stagnationIntentMatch(entries []map[string]any, summary, host string) (map[
 			if fp != "" && normalizeDirection(dir) == fp {
 				// normalizeDirection collapses digit runs, so the same wording
 				// on another host (Inspect 10.0.0.5 vs 10.0.0.6) is a different
-				// direction. Compare hosts when both name one.
+				// direction. Compare hosts and explicit routes when both name one.
 				if h := extractIntentHost(nil, dir); h != "" && host != "" && !strings.EqualFold(h, host) {
+					continue
+				}
+				if explicitPathsConflict(intentExplicitPaths(dir), intentExplicitPaths(summary)) {
 					continue
 				}
 				return e, "direction"

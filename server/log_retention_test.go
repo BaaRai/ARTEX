@@ -1,6 +1,9 @@
 package server
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // The retention window is read from settings; missing, zero or invalid values
 // mean "keep forever", matching traffic retention (H1).
@@ -27,7 +30,7 @@ func TestServerLogRetentionSetting(t *testing.T) {
 		if err := pg.SetSetting(settingServerLogRetentionDays, tc.stored); err != nil {
 			t.Fatal(err)
 		}
-		if got := serverLogRetentionDays(pg); got != tc.want {
+		if got := serverLogRetentionDays(context.Background(), pg); got != tc.want {
 			t.Fatalf("serverLogRetentionDays(%q) = %d, want %d", tc.stored, got, tc.want)
 		}
 	}

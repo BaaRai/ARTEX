@@ -165,15 +165,18 @@ type LLMCallMetrics struct {
 	P95Ms  int   `json:"p95_ms"`
 }
 
-// LLMCallMetrics aggregates the recorded LLM calls: total, errors (a non-ok
-// status or a stored error), and p50/p95 latency in milliseconds.
+// LLMCallMetrics aggregates the metered LLM calls from the always-on usage
+// ledger: total, errors (a non-ok status), and p50/p95 latency in milliseconds.
+// llm_usage is written for every call whether or not record-body debugging
+// (llm_records, gated by llm_record) is enabled, so the metrics endpoint never
+// reports zero while calls happen.
 func (d *DB) LLMCallMetrics() (LLMCallMetrics, error) {
 	var m LLMCallMetrics
 	err := d.QueryRow(`SELECT count(*),
-       count(*) FILTER (WHERE COALESCE(status,'') NOT IN ('', 'ok') OR COALESCE(error,'') <> ''),
+       count(*) FILTER (WHERE COALESCE(status,'') NOT IN ('', 'ok')),
        COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms), 0)::int,
        COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms), 0)::int
-FROM llm_records`).Scan(&m.Calls, &m.Errors, &m.P50Ms, &m.P95Ms)
+FROM llm_usage`).Scan(&m.Calls, &m.Errors, &m.P50Ms, &m.P95Ms)
 	return m, err
 }
 

@@ -101,18 +101,24 @@ func (t *ToolSet) egressStatusReport(ctx context.Context, in json.RawMessage) (a
 		return jsonResult(result)
 	}
 	if info.NetworkAccessRules != nil {
-		if rules, rerr := info.NetworkAccessRules(ctx); rerr == nil {
-			domains, ips := []string{}, []string{}
-			if _, aerr := netip.ParseAddr(host); aerr == nil {
-				ips = []string{host}
-			} else {
-				domains = []string{host}
-			}
-			if _, _, hit := db.MatchAssetInterceptRules(rules, domains, ips, nil); hit {
-				result["status"] = "denied_block_rule"
-				result["next_action"] = "an operator block rule applies; stop accessing this destination and do not request it again unless the operator changes the policy"
-				return jsonResult(result)
-			}
+		rules, rerr := info.NetworkAccessRules(ctx)
+		if rerr != nil {
+			// Without the rules a block rule cannot be ruled out: claiming
+			// in_scope here would send the worker into a denied target.
+			result["status"] = "policy_unavailable"
+			result["next_action"] = "could not read the operator network rules; do not diagnose or bypass the network"
+			return jsonResult(result)
+		}
+		domains, ips := []string{}, []string{}
+		if _, aerr := netip.ParseAddr(host); aerr == nil {
+			ips = []string{host}
+		} else {
+			domains = []string{host}
+		}
+		if _, _, hit := db.MatchAssetInterceptRules(rules, domains, ips, nil); hit {
+			result["status"] = "denied_block_rule"
+			result["next_action"] = "an operator block rule applies; stop accessing this destination and do not request it again unless the operator changes the policy"
+			return jsonResult(result)
 		}
 	}
 	if policy.HostInScope(host) {

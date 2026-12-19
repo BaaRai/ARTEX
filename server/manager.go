@@ -2425,6 +2425,12 @@ const maxPendingTriggers = 200
 // survive a flood of routine triggers. The caller holds trigMu.
 func (t *Task) appendTrigger(ev agent.TriggerEvent) {
 	t.pendingTriggers = append(t.pendingTriggers, ev)
+	t.trimTriggersLocked()
+}
+
+// trimTriggersLocked enforces maxPendingTriggers, dropping the oldest
+// non-urgent events first. The caller holds trigMu.
+func (t *Task) trimTriggersLocked() {
 	over := len(t.pendingTriggers) - maxPendingTriggers
 	if over <= 0 {
 		return
@@ -2597,7 +2603,7 @@ func (t *Task) notifyHint(origin string, texts []string, transient bool) {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin, HintTransient: transient})
+	t.appendTrigger(agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin, HintTransient: transient})
 	t.trigMu.Unlock()
 	t.Notify()
 }
@@ -2619,6 +2625,7 @@ func (t *Task) RequeueTransientHints(evs []agent.TriggerEvent) {
 	}
 	t.trigMu.Lock()
 	t.pendingTriggers = append(keep, t.pendingTriggers...)
+	t.trimTriggersLocked() // restored events obey the same cap and urgency policy
 	t.trigMu.Unlock()
 }
 

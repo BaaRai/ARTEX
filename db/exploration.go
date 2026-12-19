@@ -1025,14 +1025,14 @@ func (s *ExplorationStore) countByKindFiltered(kind, q string) (int, error) {
 }
 
 // CountFinishedIntents counts this exploration's intents in a terminal explored
-// state (done/blocked/exhausted) — graph_overview's done_intents_total, so the planner
-// knows recent_done_intents (capped at a recent window) is a truncated view and
-// stays cautious about "already tried" dedup. Excludes 'stopped' (killed/deleted),
-// matching exactly what recent_done_intents surfaces.
+// state (done/blocked/exhausted/stopped) — graph_overview's done_intents_total,
+// so the planner knows recent_done_intents (capped at a recent window) is a
+// truncated view and stays cautious about "already tried" dedup. Matches the
+// states recent_done_intents surfaces.
 func (s *ExplorationStore) CountFinishedIntents() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='intent' AND state IN ('done','blocked','exhausted')`, s.expID).Scan(&n)
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('done','blocked','exhausted','stopped')`, s.expID).Scan(&n)
 	return n, err
 }
 
@@ -1516,12 +1516,14 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent'
 	return err
 }
 
-// PausedIntentsWithPendingMessages lists every paused intent that still has
-// queued operator messages. A replay must find all of them, not just the
+// IntentsWithPendingMessages lists every intent that still has queued
+// operator messages: paused intents (continued through the message path) and
+// open ones (a claim recovered from an expired running lease, whose next claim
+// folds the messages into its run). A replay must find all of them, not just the
 // newest page of paused intents.
-func (s *ExplorationStore) PausedIntentsWithPendingMessages() ([]int64, error) {
+func (s *ExplorationStore) IntentsWithPendingMessages() ([]int64, error) {
 	rows, err := s.db.Query(`SELECT id FROM exploration_nodes
-WHERE exploration_id=$1 AND kind='intent' AND state='paused'
+WHERE exploration_id=$1 AND kind='intent' AND state IN ('paused','open')
   AND jsonb_array_length(COALESCE(payload->'pending_operator_messages','[]'::jsonb)) > 0
 ORDER BY id`, s.expID)
 	if err != nil {
@@ -1605,14 +1607,19 @@ func (s *ExplorationStore) ExistingFactKeys(keys []FactDedupKey) (map[string]boo
 	if len(keys) == 0 {
 		return out, nil
 	}
-	vals := make([]string, 0, len(keys))
-	args := make([]any, 0, 1+2*len(keys))
-	args = append(args, s.expID)
-	for _, k := range keys {
-		vals = append(vals, fmt.Sprintf("($%d,$%d)", len(args)+1, len(args)+2))
-		args = append(args, k.Summary, k.Detail)
-	}
-	rows, err := s.db.Query(`SELECT k.summary, k.detail
+	// Each key binds two parameters; stay well below PostgreSQL's 65535
+	// bind-parameter limit for large fact-only imports.
+	const existingFactBatchSize = 30000
+	for start := 0; start < len(keys); start += existingFactBatchSize {
+		batch := keys[start:min(start+existingFactBatchSize, len(keys))]
+		vals := make([]string, 0, len(batch))
+		args := make([]any, 0, 1+2*len(batch))
+		args = append(args, s.expID)
+		for _, k := range batch {
+			vals = append(vals, fmt.Sprintf("($%d,$%d)", len(args)+1, len(args)+2))
+			args = append(args, k.Summary, k.Detail)
+		}
+		rows, err := s.db.Query(`SELECT k.summary, k.detail
 FROM (VALUES `+strings.Join(vals, ",")+`) AS k(summary, detail)
 JOIN exploration_nodes n
   ON n.exploration_id=$1 AND n.kind='fact'
@@ -1620,18 +1627,24 @@ JOIN exploration_nodes n
  AND md5(COALESCE(n.payload->>'detail','')) = md5(k.detail)
  AND n.payload->>'summary' = k.summary
  AND COALESCE(n.payload->>'detail','') = k.detail`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var summary, detail string
-		if err := rows.Scan(&summary, &detail); err != nil {
+		if err != nil {
 			return nil, err
 		}
-		out[FactDedupKey{Summary: summary, Detail: detail}.String()] = true
+		for rows.Next() {
+			var summary, detail string
+			if err := rows.Scan(&summary, &detail); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[FactDedupKey{Summary: summary, Detail: detail}.String()] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // MergeIntentPayload merges fields into an intent's payload in one statement.
@@ -2841,10 +2854,11 @@ const (
 
 // traceSearchBounds returns the SQL row cap, the extra spill-pointer predicate
 // and the order clause for a search. Without spill roots nothing changes. With
-// spill roots, inline matches sort before spill-pointer-only rows: otherwise
-// earlier spill candidates that turn out to hold no keyword could fill the row
-// cap and hide a later inline match.
-func traceSearchBounds(limit int, spill bool, alias string) (int, string, string) {
+// spill roots, inline keyword matches sort before pointer-only rows, then by
+// pointer presence and id: otherwise earlier spill candidates that turn out to
+// hold no keyword could fill the row cap and hide a later inline match.
+// qParam is the placeholder holding the ILIKE pattern in the search query.
+func traceSearchBounds(limit int, spill bool, alias, qParam string) (int, string, string) {
 	if !spill {
 		return limit, "", " ORDER BY " + alias + "id"
 	}
@@ -2853,7 +2867,8 @@ func traceSearchBounds(limit int, spill bool, alias string) (int, string, string
 		n = spillSearchMaxCandidates
 	}
 	ptr := alias + "detail LIKE '%<persisted-output>%'"
-	return n, ` OR ` + ptr, ` ORDER BY (` + ptr + `), ` + alias + `id`
+	inline := "(" + alias + "summary ILIKE " + qParam + " OR " + alias + "detail ILIKE " + qParam + ")"
+	return n, ` OR ` + ptr, ` ORDER BY (CASE WHEN ` + inline + ` THEN 0 ELSE 1 END), (` + ptr + `), ` + alias + `id`
 }
 
 // spillPointerPath extracts the spill file path from a persisted-output notice.
@@ -3014,14 +3029,16 @@ func (s *ExplorationStore) ActivityTraceSearch(nodeID *int64, q string, limit in
 		limit = 100
 	}
 	like := "%" + q + "%"
-	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "")
+	spill := len(spillRoots) > 0
 	var rows *sql.Rows
 	var err error
 	if nodeID != nil {
+		sqlLimit, spillCond, orderBy := traceSearchBounds(limit, spill, "", "$3")
 		rows, err = s.db.Query(`SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND kind NOT IN ('thinking','usage')
 AND (summary ILIKE $3 OR detail ILIKE $3`+spillCond+`)`+orderBy+` LIMIT $4`, s.expID, *nodeID, like, sqlLimit)
 	} else {
+		sqlLimit, spillCond, orderBy := traceSearchBounds(limit, spill, "", "$2")
 		rows, err = s.db.Query(`SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND kind NOT IN ('thinking','usage')
 AND (summary ILIKE $2 OR detail ILIKE $2`+spillCond+`)`+orderBy+` LIMIT $3`, s.expID, like, sqlLimit)
@@ -3062,7 +3079,7 @@ func (s *ExplorationStore) ActivityTraceSearchTerminalIntents(q string, limit in
 		limit = 100
 	}
 	like := "%" + q + "%"
-	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "a.")
+	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "a.", "$2")
 	rows, err := s.db.Query(`SELECT a.id, a.node_id, COALESCE(a.worker,''), COALESCE(a.kind,''), COALESCE(a.tool,''), a.is_error, COALESCE(a.summary,''), COALESCE(a.detail,'')
 	FROM activity a
 	JOIN exploration_nodes n ON n.id=a.node_id AND n.exploration_id=a.exploration_id
@@ -3172,7 +3189,7 @@ func (s *ExplorationStore) ActivityTraceSearchExcluding(excludeNodeID int64, q s
 		limit = 100
 	}
 	like := "%" + q + "%"
-	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "")
+	sqlLimit, spillCond, orderBy := traceSearchBounds(limit, len(spillRoots) > 0, "", "$3")
 	rows, err := s.db.Query(`SELECT `+traceSearchCols+`
 FROM activity WHERE exploration_id=$1 AND node_id IS NOT NULL AND node_id <> $2
 AND kind NOT IN ('thinking','usage')

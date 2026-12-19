@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
 )
@@ -169,12 +170,28 @@ func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	if _, err := s.sandboxClient.Exec(ctx, id, sandbox.ExecRequest{
+	// Carry the live capture state: an exec without it would rebuild the task's
+	// egress proxy unchained and silently stop traffic capture. Capture off is
+	// nil, which is exactly what the runner should keep.
+	resp, err := s.sandboxClient.Exec(ctx, id, sandbox.ExecRequest{
 		Argv: []string{"true"}, Workdir: "/workspace", TimeoutMS: 30000,
 		ScopeDomains: info.ScopeDomains, ScopeCIDRs: info.ScopeCIDRs, DenyRules: info.DenyRules,
-	}); err != nil {
+		Capture: agent.SandboxCaptureForExec(),
+	})
+	if err != nil {
 		writeErr(w, 502, "reconcile exec failed: "+err.Error())
 		return
+	}
+	// A completed command with exit code 0 is the only success: the runner
+	// re-applied the policy during the exec, so a failed or timed-out command
+	// must not be reported as reconciled.
+	if resp.ExitCode != 0 || resp.TimedOut {
+		log.Printf("[task %s] egress reconcile exec did not succeed: exit=%d timed_out=%v stderr=%q", id, resp.ExitCode, resp.TimedOut, resp.Stderr)
+		writeErr(w, 502, "reconcile exec did not succeed")
+		return
+	}
+	if len(resp.DroppedScope) > 0 {
+		log.Printf("[task %s] egress reconcile: runner dropped invalid scope entries: %v", id, resp.DroppedScope)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

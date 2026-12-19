@@ -891,11 +891,12 @@ type MCPServer struct {
 	LastConnectOK  *bool      `json:"last_connect_ok,omitempty"`
 	LastConnectErr *string    `json:"last_connect_err,omitempty"`
 	LastConnectMs  *int64     `json:"last_connect_ms,omitempty"` // latency of the last connect attempt
+	UpdatedAt      time.Time  `json:"updated_at,omitempty"`      // configuration revision (row trigger); fences stale health writes
 	Tools          []string   `json:"tools,omitempty"`           // cached tool names (mcp_tools_cache)
 }
 
 func (d *DB) ListMCP() ([]*MCPServer, error) {
-	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err,last_connect_ms,COALESCE(ca_cert,''),eager_schema FROM mcp_servers ORDER BY id`)
+	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err,last_connect_ms,COALESCE(ca_cert,''),eager_schema,updated_at FROM mcp_servers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -903,7 +904,7 @@ func (d *DB) ListMCP() ([]*MCPServer, error) {
 	for rows.Next() {
 		var m MCPServer
 		var args, env []byte
-		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure, &m.TimeoutSeconds, &m.LastConnectAt, &m.LastConnectOK, &m.LastConnectErr, &m.LastConnectMs, &m.CACert, &m.EagerSchema); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure, &m.TimeoutSeconds, &m.LastConnectAt, &m.LastConnectOK, &m.LastConnectErr, &m.LastConnectMs, &m.CACert, &m.EagerSchema, &m.UpdatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1044,6 +1045,22 @@ func (d *DB) UpdateMCPHealthTimed(id int64, ok bool, errMsg string, latency time
 		WHERE id = $1`,
 		id, ok, errMsg, latency.Milliseconds())
 	return err
+}
+
+// UpdateMCPHealthTimedAt is UpdateMCPHealthTimed fenced on the configuration
+// revision the probe connected with: an edit that landed while the probe ran
+// changes updated_at, so the stale outcome is dropped instead of being
+// recorded against the new configuration. Reports whether the write applied.
+func (d *DB) UpdateMCPHealthTimedAt(id int64, updatedAt time.Time, ok bool, errMsg string, latency time.Duration) (bool, error) {
+	res, err := d.Exec(`UPDATE mcp_servers
+		SET last_connect_at = now(), last_connect_ok = $3, last_connect_err = NULLIF($4, ''), last_connect_ms = $5
+		WHERE id = $1 AND updated_at = $2`,
+		id, updatedAt, ok, errMsg, latency.Milliseconds())
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // mcpServerNameRE matches the runner's container-name constraint

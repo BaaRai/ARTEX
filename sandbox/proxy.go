@@ -178,7 +178,9 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pol.IsADBEndpoint(addr, port) {
-		pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "deny_adb", 0, EgressReasonADB)
+		// The endpoint is configured, but only the filtered SOCKS5 path may
+		// reach it: this is a protocol refusal, not a missing ADB setup.
+		pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "deny_adb", 0, EgressReasonADBSOCKS5Only)
 		w.Header().Set(EgressRefusalHeader, "deny")
 		http.Error(w, "egress denied: ADB endpoints are only reachable over filtered SOCKS5", http.StatusForbidden)
 		return
@@ -390,6 +392,8 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 		decision := "allow_adb"
 		if refused {
 			decision = "deny_adb"
+			pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n, EgressReasonADBRefused)
+			return
 		}
 		pol.logDecision(host, port, addr.String(), p.proto("socks5"), decision, n)
 		return

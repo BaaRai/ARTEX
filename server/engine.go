@@ -515,6 +515,9 @@ func (e *Engine) ResumePlanning(t *Task) {
 		}
 		cancel()
 	}
+	// The operator resumed: forget the last announced hold fingerprint so a
+	// hold that repeats right after this resume is announced again.
+	e.attention.Delete(t.ID)
 	t.Notify()
 }
 
@@ -1305,7 +1308,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			if active, err := t.Store.HasActiveIntent(); err == nil && !active {
 				// Frontier drained and no running intents → settle. Use the Guarded variant for
 				// the CAS, to avoid stepping on concurrent pause/delete/timeout-settlement state transitions.
-				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", ""); err != nil {
+				// Terminal write and loop stop commit together: the callback runs
+				// while the terminal status lock is held, so a follow-up revive
+				// cannot admit new loops between the write and the stop.
+				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", "", func() { e.StopTaskLoops(t.ID) }); err != nil {
 					log.Printf("[goalless] task %s failed to settle into done: %v", t.ID, err)
 				} else if won {
 					summary := "All goals have been met, the direct-injected intents have finished executing, and the task is over"
@@ -1317,7 +1323,6 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 					}
 					e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
 					e.flushActivityOutbox(t) // the settlement's own activity may be queued
-					e.StopTaskLoops(t.ID)    // terminal: no planner/worker loop should outlive the settlement
 				}
 			}
 			return // the goalless branch never enters planner.Plan
@@ -1396,23 +1401,18 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
 			// Guarded: a concurrent timeout must not be overwritten by a late goal judgment.
-			terminal := false
-			if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", ""); err != nil {
+			// The loop stop runs inside the guarded terminal write: stopping after it
+			// returned could cancel loops a revive has just admitted.
+			if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", "", func() { e.StopTaskLoops(t.ID) }); err != nil {
 				// Keep the loops: the task is not terminal and a later retry must be able to finish it.
 				log.Printf("[planner] task %s failed to persist completion: %v", t.ID, err)
 			} else if !won {
 				log.Printf("[planner] task %s completion not persisted: the task already reached a terminal state", t.ID)
-				terminal = true
-			} else {
-				terminal = true
 			}
 			// Task judged complete → cancel the running workers at once: whatever their
 			// in-flight intents produce no longer matters. The next worker-loop pass claims
 			// nothing new at the terminal gate; the cancelled ones take the "task completed" branch below and end up stopped (not blocked).
 			e.cancelExec(t.ID, agent.AbortGoalMet)
-			if terminal {
-				e.StopTaskLoops(t.ID) // terminal: the planner/work loops are cancelled and a revive starts fresh ones
-			}
 		default:
 			log.Printf("[planner] task %s planning finished", t.ID)
 		}
@@ -1712,7 +1712,6 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// failure queued in the outbox; waiting for a restart would lose them from
 	// the live session and the trace pairing.
 	defer e.flushActivityOutbox(t)
-	hasChatMessage := message != ""
 	ledger, budgetErr := e.budgetFor(t.ID)
 	if budgetErr != nil {
 		// This intent was already claimed. Park it without starting a billable run.
@@ -1737,6 +1736,17 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 		return true
 	}
+	// Deliver the operator messages persisted for this intent (the detached chat
+	// request and anything queued behind it, or messages left by a claim
+	// recovered from an expired lease). Taken only now that the run is guaranteed
+	// to reach ExecuteWithMessage: taking them before the pause gate above would
+	// drop accepted input when the run rolls back.
+	if pending, perr := t.Store.TakeIntentMessages(intent.ID); perr != nil {
+		log.Printf("[messages] task %s intent #%d: could not take queued operator messages: %v", t.ID, intent.ID, perr)
+	} else if len(pending) > 0 {
+		requestID, message = mergePendingIntoRun(pending, requestID, message)
+	}
+	hasChatMessage := message != ""
 	e.registerWorkForTask(t.ID, intent.ID, workCancel)
 	stopHeartbeat := startClaimHeartbeat(t.Store, db.IntentClaimHeartbeatInterval, name, intent.ID, token, claimedAt, workCancel)
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
@@ -2127,13 +2137,15 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	if token == "" {
 		return fmt.Errorf("%w: intent is no longer in the paused state", db.ErrIntentStateConflict)
 	}
-	// Deliver every operator message queued for this intent (this request and
-	// anything a restart left behind). Taking after the claim means one run
-	// delivers them, at most once; a run that cannot start leaves them queued.
-	if pending, perr := t.Store.TakeIntentMessages(intentID); perr != nil {
-		log.Printf("[messages] task %s intent #%d: could not take queued operator messages: %v", t.ID, intentID, perr)
+	// Show every operator message queued for this intent (this request and
+	// anything a restart left behind) in the visible user turn. The queue is only
+	// READ here: runIntent takes it once the run is guaranteed to reach
+	// ExecuteWithMessage, so a run that cannot start leaves it queued.
+	display := message
+	if pending, perr := t.Store.PendingIntentMessages(intentID); perr != nil {
+		log.Printf("[messages] task %s intent #%d: could not read queued operator messages: %v", t.ID, intentID, perr)
 	} else if len(pending) > 0 {
-		message, agentMessage, requestID = mergeQueuedIntentMessages(pending, requestID, message, agentMessage)
+		display, _, _ = mergeQueuedIntentMessages(pending, requestID, message, agentMessage)
 	}
 	node.State, node.Owner = "running", "chat"
 	// Record the human turn as a visible activity BEFORE the run starts, so it is
@@ -2141,7 +2153,7 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	// Keep the UI copy concise; ExecuteWithMessage writes the server-resolved
 	// reference snapshot into the intent transcript as the LLM input.
 	uid := intentID
-	e.emitActivity(t, db.Activity{NodeID: &uid, Worker: "user", Kind: "user", Summary: message, Detail: message})
+	e.emitActivity(t, db.Activity{NodeID: &uid, Worker: "user", Kind: "user", Summary: display, Detail: display})
 	release = false // ownership of the admission passes to the goroutine
 	go func() {
 		defer e.decInflight(t.ID)

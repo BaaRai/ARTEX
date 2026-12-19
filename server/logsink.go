@@ -16,17 +16,37 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
+// logGeneration identifies this process's sequence space. Sequence ids restart
+// low on every start, so event ids carry the generation and a Last-Event-ID
+// from an earlier process is not mistaken for a position in this one.
+var logGeneration = strconv.FormatInt(time.Now().UnixNano(), 36)
+
+// logEventID is the SSE id of one line: generation plus sequence.
+func logEventID(seq int64) string { return logGeneration + "-" + strconv.FormatInt(seq, 10) }
+
 // logResumeCursor returns the position to replay the log from: an explicit
-// ?since= wins, else EventSource's Last-Event-ID (sent on reconnect). Without
-// this, every reconnect replayed the whole ring from zero.
+// positive ?since= wins, else EventSource's Last-Event-ID (sent on reconnect).
+// A header id from another process generation resets to zero. since=0 (the
+// shipped logs page) falls through to the header, so a reconnect still resumes
+// instead of replaying the whole ring.
 func logResumeCursor(since, lastEventID string) int64 {
 	if v := strings.TrimSpace(since); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return 0
+		}
+		if n > 0 {
 			return n
 		}
-		return 0
 	}
-	if n, err := strconv.ParseInt(strings.TrimSpace(lastEventID), 10, 64); err == nil && n > 0 {
+	id := strings.TrimSpace(lastEventID)
+	if gen, num, ok := strings.Cut(id, "-"); ok {
+		if gen != logGeneration {
+			return 0 // another process's sequence space
+		}
+		id = num
+	}
+	if n, err := strconv.ParseInt(id, 10, 64); err == nil && n > 0 {
 		return n
 	}
 	return 0

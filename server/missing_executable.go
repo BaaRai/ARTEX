@@ -92,7 +92,9 @@ func egressRefusalNote(output string) (string, bool) {
 	code := ""
 	fromProxy := false
 	if m := connectTunnelFailed.FindStringSubmatch(output); len(m) == 2 {
-		code, fromProxy = m[1], true
+		// curl's own wording: it can also be a response body quoting it, so the
+		// code is kept but the proxy is not established as its author.
+		code = m[1]
 	} else if m := proxyAfterConnect.FindStringSubmatch(output); len(m) == 2 {
 		code, fromProxy = m[1], true
 	}
@@ -103,10 +105,13 @@ func egressRefusalNote(output string) (string, bool) {
 	if !fromProxy {
 		// No proxy-generated marker: the wording alone could be target output,
 		// so explain it conditionally instead of asserting a proxy refusal.
-		if detail == "" {
+		if detail == "" && code == "" {
 			return "", false
 		}
 		note := egressTextOnlyNote
+		if code != "" {
+			note += "\nQuoted proxy-style status: HTTP " + code
+		}
 		if detail != "" {
 			note += "\nQuoted text: " + detail
 		}
