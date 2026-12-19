@@ -214,9 +214,11 @@ func (d *DB) ListTaskArchives(search, state string, page, size int) (TaskArchive
 	if size <= 0 || size > 100 {
 		size = 20
 	}
-	search = strings.TrimSpace(search)
+	if search = strings.TrimSpace(search); search != "" {
+		search = likeContains(search)
+	}
 	state = strings.TrimSpace(state)
-	where := `WHERE ($1='' OR task_id::text ILIKE '%'||$1||'%' OR task_name ILIKE '%'||$1||'%' OR task_description ILIKE '%'||$1||'%')
+	where := `WHERE ($1='' OR task_id::text ILIKE $1 OR task_name ILIKE $1 OR task_description ILIKE $1)
 AND ($2='' OR state=$2)`
 	var out TaskArchivePage
 	out.Page, out.Size = page, size
