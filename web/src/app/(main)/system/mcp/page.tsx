@@ -33,6 +33,7 @@ import {
   mcpConnectionState,
   mcpPageReducer,
   runningSandboxMode,
+  setHeader,
 } from "./_state/mcp-page.reducer";
 
 const VISIBILITY_TOAST = "mcp-visibility-failed";
@@ -261,9 +262,9 @@ export default function MCPPage() {
     let headers = parseEnv(form.env);
     if (form.transport !== "stdio") {
       if (form.authMode === "bearer" && form.authValue.trim()) {
-        headers = { ...headers, Authorization: `Bearer ${form.authValue.trim()}` };
+        headers = setHeader(headers, "Authorization", `Bearer ${form.authValue.trim()}`);
       } else if (form.authMode === "apikey" && form.authValue.trim() && form.authHeader.trim()) {
-        headers = { ...headers, [form.authHeader.trim()]: form.authValue.trim() };
+        headers = setHeader(headers, form.authHeader.trim(), form.authValue.trim());
       }
     }
     const base =

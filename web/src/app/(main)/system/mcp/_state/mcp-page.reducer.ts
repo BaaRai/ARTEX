@@ -71,6 +71,20 @@ export function mcpPageReducer(state: MCPPageState, action: MCPPageAction): MCPP
   }
 }
 
+/**
+ * setHeader replaces a header by case-insensitive name, so an editor that shows
+ * "authorization" in the raw text cannot leave a second Authorization entry
+ * whose winner depends on map order.
+ */
+export function setHeader(headers: Record<string, string>, name: string, value: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() !== name.toLowerCase()) out[k] = v;
+  }
+  out[name] = value;
+  return out;
+}
+
 /** What the MCP card says about one server's reachability. */
 export type MCPConnectionState = "agent_access" | "down" | "ok" | "unknown";
 

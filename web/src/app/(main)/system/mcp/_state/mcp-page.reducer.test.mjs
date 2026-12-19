@@ -1,6 +1,16 @@
-import { mcpConnectionState } from "./mcp-page.reducer.ts";
+import { mcpConnectionState, setHeader } from "./mcp-page.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
+
+test("setHeader replaces a header by case-insensitive name", () => {
+  // A raw editor may hold "authorization"; the structured field must replace
+  // it, not add a second entry whose winner depends on map order.
+  assert.deepEqual(setHeader({ authorization: "old", "X-Other": "1" }, "Authorization", "Bearer new"), {
+    "X-Other": "1",
+    Authorization: "Bearer new",
+  });
+  assert.deepEqual(setHeader({}, "X-API-Key", "k"), { "X-API-Key": "k" });
+});
 
 test("stdio MCPs show agent access while the sandbox is required", () => {
   // The panel never starts a stdio MCP in required mode, so its health columns
