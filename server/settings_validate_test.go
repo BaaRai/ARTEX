@@ -42,6 +42,10 @@ func TestPutSettingsRejectsBeforeWrite(t *testing.T) {
 		{"noise profile with bad triage threshold", `{"noise_profile":"quiet","triage_min_confidence":2}`},
 		{"noise profile with negative triage profile", `{"noise_profile":"quiet","triage_profile_id":-1}`},
 		{"noise profile with bad retention", `{"noise_profile":"quiet","traffic_retention_days":-1}`},
+		{"retention with zero workers", `{"traffic_retention_days":7,"workers":0}`},
+		{"noise profile with negative workers", `{"noise_profile":"quiet","workers":-1}`},
+		{"workers with bad global proxy scheme", `{"workers":4,"global_proxy":"ftp://proxy.example"}`},
+		{"retention with global proxy missing a scheme", `{"traffic_retention_days":7,"global_proxy":"proxy.example:8080"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			egress.SetProfile(off)
