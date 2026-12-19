@@ -1187,13 +1187,21 @@ export function SessionsTab({
     system: sessions.filter((s) => s.role === "system"),
   };
 
-  const active = sessions.find((s) => s.id === activeId) ?? MAIN_SESSION;
+  const resolvedActive = sessions.find((s) => s.id === activeId);
+  // An explicitly selected main segment the boot has not resolved (a deep link to a
+  // segment still loading, or one that does not exist). Falling back to the writable
+  // segment zero would let send() post active.seg = 0 and land the turn in the wrong
+  // conversation, so keep it non-actionable and shown as unavailable until it resolves.
+  const mainSegmentUnresolved = !resolvedActive && activeId.startsWith("s-main-");
+  const active = resolvedActive ?? MAIN_SESSION;
   const side = useSideQuestions(
-    active.role === "mainagent"
-      ? `/api/tasks/${taskId}/chat`
-      : active.role === "worker" && !active.inherited && !active.synthetic && active.intent_id
-        ? `/api/tasks/${taskId}/intents/${active.intent_id}`
-        : null,
+    mainSegmentUnresolved
+      ? null
+      : active.role === "mainagent"
+        ? `/api/tasks/${taskId}/chat`
+        : active.role === "worker" && !active.inherited && !active.synthetic && active.intent_id
+          ? `/api/tasks/${taskId}/intents/${active.intent_id}`
+          : null,
   );
   const isMain = active.role === "mainagent";
   const isPlanner = active.role === "planner";
@@ -1405,6 +1413,7 @@ export function SessionsTab({
   }
 
   function send() {
+    if (mainSegmentUnresolved) return;
     const text = input.trim();
     const atts = attachments;
     if (side.handleCommand(text, () => dispatch({ type: "inputChanged", input: "" }))) return;
@@ -1810,7 +1819,12 @@ export function SessionsTab({
                       {t("Loading earlier history…")}
                     </div>
                   )}
-                  {showLoader ? (
+                  {mainSegmentUnresolved ? (
+                    <div className="flex items-center gap-2 ps-9 text-xs text-muted-foreground">
+                      <CircleXIcon className="size-3.5" />
+                      {t("This session is unavailable.")}
+                    </div>
+                  ) : showLoader ? (
                     <div className="flex items-center gap-2 ps-9 text-xs text-muted-foreground">
                       <Loader2Icon className="size-3.5 animate-spin" />
                       {t("Loading activity stream…")}
@@ -1849,7 +1863,7 @@ export function SessionsTab({
               </ScrollArea>
               <ScrollToBottomButton visible={showScrollToBottom} onClick={scrollToBottom} />
             </div>
-            {isMain ? (
+            {isMain && !mainSegmentUnresolved ? (
               <div className="border-t p-3">
                 {attachments.length > 0 && (
                   <div className="mb-2 flex flex-wrap gap-1.5">
