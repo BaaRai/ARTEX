@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -242,5 +244,69 @@ func TestTaskMCPCarriesCurrentDenyRules(t *testing.T) {
 	}
 	if len(r.requests) != sent {
 		t.Fatalf("an MCP request was sent while the block rules could not be read: %+v", r.requests[sent:])
+	}
+}
+
+func TestTaskMCPCarriesCurrentCaptureState(t *testing.T) {
+	r := &testTaskMCPRunner{}
+	caPath := filepath.Join(t.TempDir(), "ca.pem")
+	const ca = "capture CA"
+	if err := os.WriteFile(caPath, []byte(ca), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	captureCAPath, captureToken := caPath, "capture-token"
+	old := agent.CurrentSandboxExecutor()
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{
+		Mode: sandbox.ModeRequired, Runner: r,
+		CaptureCACert: func() string { return captureCAPath },
+		CaptureToken:  func() string { return captureToken },
+	})
+	t.Cleanup(func() { agent.SetSandboxExecutor(old) })
+	ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{TaskID: "17"})
+	client := &taskMCPClient{runner: r, taskID: "17", name: "fixture", timeout: 1000}
+
+	if _, err := client.Tools(ctx); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(r.requests[len(r.requests)-1])
+	if !strings.Contains(string(raw), `"capture":{"ca_cert_pem":"capture CA","token":"capture-token"}`) {
+		t.Fatalf("capture on: request = %s, want the CA and token", raw)
+	}
+	captureCAPath, captureToken = "", ""
+	if _, err := client.Tools(ctx); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(r.requests[len(r.requests)-1])
+	if !strings.Contains(string(raw), `"capture":null`) {
+		t.Fatalf("capture off: request = %s, want explicit off", raw)
+	}
+
+	for _, tc := range []struct {
+		name, path, token string
+	}{
+		{name: "missing CA path", token: "capture-token"},
+		{name: "missing token", path: caPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captureCAPath, captureToken = tc.path, tc.token
+			if _, err := client.Tools(ctx); err != nil {
+				t.Fatal(err)
+			}
+			raw, _ = json.Marshal(r.requests[len(r.requests)-1])
+			if strings.Contains(string(raw), `"capture"`) {
+				t.Fatalf("request = %s, want capture omitted", raw)
+			}
+		})
+	}
+	captureCAPath, captureToken = caPath, "capture-token"
+	if err := os.Remove(caPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Tools(ctx); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(r.requests[len(r.requests)-1])
+	if strings.Contains(string(raw), `"capture"`) {
+		t.Fatalf("unreadable CA: request = %s, want capture omitted", raw)
 	}
 }

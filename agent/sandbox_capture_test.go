@@ -16,8 +16,8 @@ func (r *captureRunner) Exec(_ context.Context, _ string, req sandbox.ExecReques
 	return sandbox.ExecResponse{}, nil
 }
 
-// Each exec request carries the recording CA and the capture token while
-// capture is on, and no capture state while it is off or without a token.
+// Each exec request carries the recording CA and the capture token only while
+// capture is on. SandboxCapture remains nil for off and unavailable states.
 func TestExecInSandboxCarriesCaptureCA(t *testing.T) {
 	caPath := filepath.Join(t.TempDir(), "ca.pem")
 	const pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
@@ -31,7 +31,12 @@ func TestExecInSandboxCarriesCaptureCA(t *testing.T) {
 			return caPath
 		}
 		return ""
-	}, CaptureToken: func() string { return token }})
+	}, CaptureToken: func() string {
+		if captureOn {
+			return token
+		}
+		return ""
+	}})
 	t.Cleanup(func() { SetSandboxExecutor(nil) })
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: "cap-exec"})
 

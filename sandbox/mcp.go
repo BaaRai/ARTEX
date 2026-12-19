@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -81,6 +82,40 @@ type MCPRequest struct {
 	// DenyRules are the task's block rules, as an exec request carries them:
 	// both build the same proxy policy, so neither may leave them out.
 	DenyRules []DenyRule `json:"deny_rules,omitempty"`
+	// Capture is the same traffic capture state an exec request carries.
+	Capture    *ExecCapture `json:"capture,omitempty"`
+	captureSet bool
+}
+
+type mcpRequestWire struct {
+	Server       string          `json:"server"`
+	Method       string          `json:"method"`
+	Name         string          `json:"name,omitempty"`
+	Input        json.RawMessage `json:"input,omitempty"`
+	TimeoutMS    int             `json:"timeout_ms"`
+	ScopeDomains []string        `json:"scope_domains,omitempty"`
+	ScopeCIDRs   []string        `json:"scope_cidrs,omitempty"`
+	DenyRules    []DenyRule      `json:"deny_rules,omitempty"`
+	Capture      json.RawMessage `json:"capture,omitempty"`
+}
+
+func (r MCPRequest) MarshalJSON() ([]byte, error) {
+	var capture json.RawMessage
+	if r.Capture != nil {
+		capture, _ = json.Marshal(r.Capture)
+	} else if r.captureSet {
+		capture = json.RawMessage("null")
+	}
+	return json.Marshal(mcpRequestWire{
+		Server: r.Server, Method: r.Method, Name: r.Name, Input: r.Input, TimeoutMS: r.TimeoutMS,
+		ScopeDomains: r.ScopeDomains, ScopeCIDRs: r.ScopeCIDRs, DenyRules: r.DenyRules, Capture: capture,
+	})
+}
+
+// SetCaptureState sends capture on or an explicit capture off.
+func (r *MCPRequest) SetCaptureState(capture *ExecCapture) {
+	r.Capture = capture
+	r.captureSet = true
 }
 
 type MCPTool struct {
@@ -112,16 +147,32 @@ func (rs *RunnerServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, 400, err.Error())
 		return
 	}
-	var req MCPRequest
+	var raw json.RawMessage
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, MCPMaxBytes))
-	d.DisallowUnknownFields() // In particular, image/command/env/mounts are not request fields.
-	if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF || !mcpNameRE.MatchString(req.Server) || (req.Method != "list" && req.Method != "call") || req.TimeoutMS < 1 || req.TimeoutMS > MaxTimeoutMS-10000 {
+	if d.Decode(&raw) != nil || d.Decode(new(any)) != io.EOF {
 		writeRunnerErr(w, 400, "invalid MCP request")
 		return
 	}
+	var req MCPRequest
+	rd := json.NewDecoder(bytes.NewReader(raw))
+	rd.DisallowUnknownFields() // In particular, image/command/env/mounts are not request fields.
+	if rd.Decode(&req) != nil || !mcpNameRE.MatchString(req.Server) || (req.Method != "list" && req.Method != "call") || req.TimeoutMS < 1 || req.TimeoutMS > MaxTimeoutMS-10000 {
+		writeRunnerErr(w, 400, "invalid MCP request")
+		return
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		writeRunnerErr(w, 400, "invalid MCP request")
+		return
+	}
+	_, req.captureSet = fields["capture"]
 	scope := ExecRequest{Argv: []string{"true"}, ScopeDomains: req.ScopeDomains, ScopeCIDRs: req.ScopeCIDRs, DenyRules: req.DenyRules}
 	if err := ValidateExecRequest(&scope); err != nil {
 		writeRunnerErr(w, 400, "invalid MCP scope")
+		return
+	}
+	if err := validateCapture(req.Capture); err != nil {
+		writeRunnerErr(w, 400, "invalid MCP capture state")
 		return
 	}
 	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = scope.ScopeDomains, scope.ScopeCIDRs, scope.DenyRules
