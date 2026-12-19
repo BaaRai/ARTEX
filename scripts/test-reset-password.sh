@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Tests which database reset-password.sh connects to, against a stub psql.
+# No PostgreSQL instance is required.
+set -euo pipefail
+
+script="$(cd "$(dirname "$0")/.." && pwd)/reset-password.sh"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/psql" <<'STUB'
+#!/usr/bin/env bash
+cat > /dev/null
+{
+  printf 'args=%s\n' "$*"
+  printf 'PGPASSWORD=%s\n' "${PGPASSWORD:-}"
+  printf 'PGSSLMODE=%s\n' "${PGSSLMODE:-}"
+} > "$PSQL_LOG"
+STUB
+chmod +x "$tmp/bin/psql"
+
+fail=0
+
+# run_reset <dir> [VAR=value...] [-- reset-password.sh args...]: run the script
+# from <dir> with a clean database environment plus the given variables.
+run_reset() {
+  local dir=$1 status=0
+  shift
+  local vars=()
+  while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+    vars+=("$1")
+    shift
+  done
+  [ $# -gt 0 ] && shift
+  rm -f "$tmp/psql.log"
+  (
+    cd "$dir"
+    env -u ARTEX_PG_DSN -u ARTEX_PG_HOST -u ARTEX_PG_PORT -u ARTEX_PG_USER \
+      -u ARTEX_PG_PASSWORD -u ARTEX_PG_DBNAME -u ARTEX_PG_SSLMODE -u ARTEX_CONFIG \
+      -u PGPASSWORD -u PGSSLMODE \
+      PATH="$tmp/bin:$PATH" PSQL_LOG="$tmp/psql.log" "${vars[@]}" \
+      bash "$script" -p 'correct-horse-battery' -y "$@"
+  ) > "$tmp/log" 2>&1 || status=$?
+  return "$status"
+}
+
+# expect <name> <line>...: every line must appear in what psql received.
+expect() {
+  local name=$1 line
+  shift
+  for line in "$@"; do
+    if [ ! -f "$tmp/psql.log" ] || ! grep -Fxq -- "$line" "$tmp/psql.log"; then
+      echo "FAIL: $name: psql did not get '$line'"
+      sed 's/^/  log: /' "$tmp/log"
+      [ -f "$tmp/psql.log" ] && sed 's/^/  psql: /' "$tmp/psql.log"
+      fail=1
+      return 0
+    fi
+  done
+  echo "PASS: $name"
+}
+
+write_config() {
+  cat > "$1" <<'JSON'
+{
+  "database": {
+    "host": "file.internal",
+    "port": 5433,
+    "user": "fileuser",
+    "password": "filepass",
+    "dbname": "filedb",
+    "sslmode": "disable"
+  }
+}
+JSON
+}
+
+# 1. ARTEX_PG_DSN is used as is.
+mkdir -p "$tmp/dsn"
+run_reset "$tmp/dsn" ARTEX_PG_DSN='postgres://u:p@dsn.internal:5432/artex' -- -m local || true
+expect "ARTEX_PG_DSN" 'args=postgres://u:p@dsn.internal:5432/artex -v ON_ERROR_STOP=1 -q'
+
+# 2. config.json in the working directory supplies the fields.
+mkdir -p "$tmp/file"
+write_config "$tmp/file/config.json"
+run_reset "$tmp/file" -- -m local || true
+expect "config.json fields" \
+  'args=-h file.internal -p 5433 -U fileuser -d filedb -v ON_ERROR_STOP=1 -q' \
+  'PGPASSWORD=filepass'
+
+exit "$fail"
