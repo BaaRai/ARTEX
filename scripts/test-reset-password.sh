@@ -209,4 +209,20 @@ run_reset "$tmp/blank-dsn" -- -m local || true
 expect "blank database.dsn falls back to the fields" \
   'args=-h file.internal -p 5432 -U fileuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=filedb'
 
+# 19. A database.dsn that is not a string makes the server fail to load the
+# config, so the script must not connect anywhere either.
+mkdir -p "$tmp/number-dsn"
+printf '{"database": {"dsn": 5432, "host": "file.internal", "user": "fileuser", "dbname": "filedb"}}\n' \
+  > "$tmp/number-dsn/config.json"
+status=0
+run_reset "$tmp/number-dsn" -- -m local || status=$?
+if [ "$status" -ne 0 ] && [ ! -f "$tmp/psql.log" ] && grep -q 'database.dsn' "$tmp/log"; then
+  echo "PASS: non-string database.dsn is refused"
+else
+  echo "FAIL: non-string database.dsn is refused (status $status)"
+  sed 's/^/  log: /' "$tmp/log"
+  [ -f "$tmp/psql.log" ] && sed 's/^/  psql: /' "$tmp/psql.log"
+  fail=1
+fi
+
 exit "$fail"

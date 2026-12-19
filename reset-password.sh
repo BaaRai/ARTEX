@@ -91,8 +91,11 @@ try:
 except Exception:
     sys.exit(1)
 # Supports a direct dsn, or individual fields
-if str(d.get("dsn") or "").strip():
-    print("DSN\t" + str(d["dsn"]).strip()); sys.exit(0)
+dsn = d.get("dsn")
+if dsn is not None and not isinstance(dsn, str):
+    sys.exit("error: database.dsn in " + sys.argv[1] + " is not a string")
+if (dsn or "").strip():
+    print("DSN\t" + dsn.strip()); sys.exit(0)
 for k in ("host","port","user","password","dbname","sslmode"):
     if d.get(k) is not None:
         print(k.upper() + "\t" + str(d[k]))
