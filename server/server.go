@@ -3866,22 +3866,30 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 	ch, unsub := sink.subscribe()
 	defer unsub()
 	ctx := r.Context()
-	sendRecent := func(limit int) bool {
-		lines, cursor := sink.recent(since, limit)
-		for _, l := range lines {
-			if ctx.Err() != nil || !s.sessionOK(tok) {
-				return false
+	sendRecent := func(tail, batch int) bool {
+		for {
+			lines, cursor := sink.readWindow(since, tail, batch)
+			if len(lines) == 0 {
+				// A wake-up already covered by replay still checks for logout.
+				return s.sessionOK(tok)
 			}
-			b, _ := json.Marshal(l)
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
-				return false
+			for _, l := range lines {
+				if ctx.Err() != nil || !s.sessionOK(tok) {
+					return false
+				}
+				b, _ := json.Marshal(l)
+				if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+					return false
+				}
+				flusher.Flush()
+				since = l.Seq
 			}
-			flusher.Flush()
+			if since >= cursor {
+				return true
+			}
 		}
-		since = max(since, cursor)
-		return true
 	}
-	if !sendRecent(1000) {
+	if !sendRecent(1000, 0) {
 		return
 	}
 	flusher.Flush()
@@ -3893,9 +3901,9 @@ func (s *Server) streamLogsFrom(w http.ResponseWriter, r *http.Request, sink *lo
 		case <-ctx.Done():
 			return
 		case _, ok := <-ch:
-			// The initial replay is capped. A live reader can catch up
-			// with every line still retained in the ring.
-			if !ok || !sendRecent(0) {
+			// Bound the live snapshot held across a slow flush to the
+			// former per-subscriber queue size, even for a full ring.
+			if !ok || !sendRecent(0, 256) {
 				return
 			}
 		case <-ping.C:

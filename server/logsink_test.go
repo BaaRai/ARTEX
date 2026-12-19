@@ -15,13 +15,14 @@ import (
 
 func TestStreamLogsCatchesUpAfterBurst(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		history  int
-		burst    int
-		followup int
-		revoke   bool
-		skipped  int
-		want     int
+		name      string
+		history   int
+		burst     int
+		followup  int
+		revoke    bool
+		emptyWake bool
+		skipped   int
+		want      int
 	}{
 		{name: "slow reader", burst: 300, want: 300},
 		{name: "during capped replay", history: 1100, burst: 300, skipped: 100, want: 1300},
@@ -29,6 +30,7 @@ func TestStreamLogsCatchesUpAfterBurst(t *testing.T) {
 		{name: "beyond initial replay limit", burst: 1200, want: 1200},
 		{name: "ring wrapped", burst: 3100, skipped: 100, want: 3000},
 		{name: "logout during catch-up", burst: 300, revoke: true, want: 1},
+		{name: "logout on empty wake", history: 1, revoke: true, emptyWake: true, want: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -56,6 +58,12 @@ func TestStreamLogsCatchesUpAfterBurst(t *testing.T) {
 						add(tc.followup)
 						if tc.revoke && logoutStatus(s, tok) != http.StatusNoContent {
 							t.Error("logout failed")
+						}
+						if tc.emptyWake {
+							// Simulate a notification already covered by the initial snapshot.
+							for ch := range sink.subs {
+								ch <- struct{}{}
+							}
 						}
 					}
 				}}
@@ -89,6 +97,18 @@ func TestStreamLogsCatchesUpAfterBurst(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestLogSinkLiveBatchAfterWrap(t *testing.T) {
+	s := &logSinkT{cap: 5}
+	for range 9 {
+		s.add(LogLine{})
+	}
+	// The first batch straddles the end of the backing slice.
+	lines, cursor := s.readWindow(0, 0, 2)
+	if len(lines) != 2 || cap(lines) != 2 || lines[0].Seq != s.seq-4 || lines[1].Seq != s.seq-3 || cursor != s.seq {
+		t.Fatalf("first batch = %+v, cap=%d, cursor=%d", lines, cap(lines), cursor)
 	}
 }
 
