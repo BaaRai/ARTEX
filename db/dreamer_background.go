@@ -45,6 +45,7 @@ func (d *DB) DreamerModel(ctx context.Context, taskID int64) (*LLMProfile, int64
 	err := d.QueryRowContext(ctx, `SELECT `+dreamerProfileID+`,t.llm_chain_revision FROM tasks t
 WHERE t.id=$1 AND t.status IN ('running','done') AND NOT t.paused AND NOT t.queued
 AND t.deleted_at IS NULL AND t.archived_at IS NULL
+AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=t.id AND ta.state IN ('archive_queued','archiving'))
 AND (NOT EXISTS(SELECT 1 FROM task_llm_profiles c WHERE c.task_id=t.id)
 OR EXISTS(SELECT 1 FROM task_llm_profiles c WHERE c.task_id=t.id AND c.profile_id=t.active_llm_profile_id AND c.status='ready'))`, taskID).Scan(&id, &revision)
 	if err != nil || !id.Valid {
@@ -113,6 +114,7 @@ func (d *DB) DreamerDueTaskIDs(ctx context.Context) ([]int64, error) {
 	rows, err := d.QueryContext(ctx, `SELECT s.task_id FROM task_dreamer_state s JOIN tasks t ON t.id=s.task_id
 WHERE s.enabled AND t.status IN ('running','done') AND NOT t.paused AND NOT t.queued
 AND t.deleted_at IS NULL AND t.archived_at IS NULL
+AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=t.id AND ta.state IN ('archive_queued','archiving'))
 AND s.next_at<=now() AND (s.lease_until IS NULL OR s.lease_until<=now())
 AND (s.budget_day<>CURRENT_DATE OR s.passes_today<$1)
 AND EXISTS(SELECT 1 FROM activity a WHERE a.exploration_id=t.exploration_id
@@ -145,7 +147,9 @@ func (d *DB) ClaimDreamerPass(ctx context.Context, taskID int64) (*DreamerClaim,
 	err := d.QueryRowContext(ctx, `UPDATE task_dreamer_state s SET lease_token=$2,lease_until=now()+interval '3 minutes',
 next_at=now()+interval '5 minutes',passes_today=CASE WHEN budget_day=CURRENT_DATE THEN passes_today+1 ELSE 1 END,budget_day=CURRENT_DATE
 FROM tasks t WHERE s.task_id=$1 AND t.id=s.task_id AND s.enabled AND t.status IN ('running','done') AND NOT t.paused AND NOT t.queued
-AND t.deleted_at IS NULL AND t.archived_at IS NULL AND s.next_at<=now() AND (s.lease_until IS NULL OR s.lease_until<=now())
+AND t.deleted_at IS NULL AND t.archived_at IS NULL
+AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=t.id AND ta.state IN ('archive_queued','archiving'))
+AND s.next_at<=now() AND (s.lease_until IS NULL OR s.lease_until<=now())
 AND (s.budget_day<>CURRENT_DATE OR s.passes_today<$3)
 AND EXISTS(SELECT 1 FROM activity a WHERE a.exploration_id=t.exploration_id
 AND COALESCE(a.kind,'') NOT IN ('thinking','usage') AND COALESCE(a.worker,'')<>'dreamer'
@@ -250,6 +254,7 @@ func (d *DB) PublishDreamerPass(ctx context.Context, c DreamerClaim, next int64,
 	err = tx.QueryRowContext(ctx, `SELECT s.task_id,t.exploration_id FROM tasks t JOIN task_dreamer_state s ON s.task_id=t.id
 WHERE t.id=$1 AND s.enabled AND s.revision=$2 AND s.lease_token=$3 AND s.lease_until>now()
 AND t.status IN ('running','done') AND NOT t.paused AND NOT t.queued AND t.deleted_at IS NULL AND t.archived_at IS NULL
+AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=t.id AND ta.state IN ('archive_queued','archiving'))
 FOR UPDATE OF t,s`, c.TaskID, c.Revision, c.Token).Scan(&id, &expID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

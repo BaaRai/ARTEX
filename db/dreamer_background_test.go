@@ -399,6 +399,38 @@ passes_today=3,last_error='previous' WHERE task_id=$1 RETURNING revision`, task.
 	}
 }
 
+func TestDreamerSkipsTasksWithPendingArchive(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	ctx := t.Context()
+	if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Summary: "pending archive record"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO task_archives(task_id,state) VALUES($1,'archiving')`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || slices.Contains(due, task.ID) {
+		t.Fatal("task with pending archive was due", due, err)
+	}
+	if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim != nil {
+		t.Fatal("task with pending archive was claimed", claim, err)
+	}
+	if profile, _, _ := d.DreamerModel(ctx, task.ID); profile != nil {
+		t.Fatal("task with pending archive exposed a model", profile)
+	}
+	if _, err := d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || !slices.Contains(due, task.ID) {
+		t.Fatal("task became due again after pending archive cleared", due, err)
+	}
+}
+
 func TestDreamerRecordAttribution(t *testing.T) {
 	payload := json.RawMessage(`{"proposals":[{"text":"First note"},{"text":"Second note"}]}`)
 	first := DreamerWriteback{Kind: KindFact, Payload: map[string]any{"summary": "First note"}}
