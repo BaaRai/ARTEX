@@ -1868,19 +1868,37 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 
 	ic, cancelInspect := cleanupContext(ctx)
 	defer cancelInspect()
-	inspectResp, err := b.dockerDo(ic, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
-	if err != nil {
-		return ExecResponse{}, errors.Join(err, cleanup(ctx))
-	}
 	var ins struct {
 		ExitCode *int  `json:"ExitCode"`
 		Running  *bool `json:"Running"`
 	}
-	decodeErr = json.NewDecoder(inspectResp.Body).Decode(&ins)
-	drainClose(inspectResp)
-	completed := ins.ExitCode != nil && ins.Running != nil && !*ins.Running
-	if decodeErr != nil || inspectResp.StatusCode != http.StatusOK || !completed {
-		return ExecResponse{}, errors.Join(fmt.Errorf("cannot prove exec completed (HTTP %d): %v", inspectResp.StatusCode, decodeErr), cleanup(ctx))
+	var inspectStatus int
+	var completed bool
+	// OrbStack can still report Running=true for a few ms after the attach stream
+	// closes. Poll briefly before declaring completion unprovable.
+	for attempt := 0; attempt < 40; attempt++ {
+		inspectResp, err := b.dockerDo(ic, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
+		if err != nil {
+			return ExecResponse{}, errors.Join(err, cleanup(ctx))
+		}
+		inspectStatus = inspectResp.StatusCode
+		ins = struct {
+			ExitCode *int  `json:"ExitCode"`
+			Running  *bool `json:"Running"`
+		}{}
+		decodeErr = json.NewDecoder(inspectResp.Body).Decode(&ins)
+		drainClose(inspectResp)
+		completed = decodeErr == nil && inspectStatus == http.StatusOK && ins.ExitCode != nil && ins.Running != nil && !*ins.Running
+		if completed || decodeErr != nil || inspectStatus != http.StatusOK || ic.Err() != nil {
+			break
+		}
+		select {
+		case <-ic.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if !completed {
+		return ExecResponse{}, errors.Join(fmt.Errorf("cannot prove exec completed (HTTP %d): %v", inspectStatus, decodeErr), cleanup(ctx))
 	}
 
 	exitCode := *ins.ExitCode
