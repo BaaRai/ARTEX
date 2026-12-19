@@ -42,14 +42,15 @@ def find_auth_file(jsdir):
     best_fp, best_len = None, 0
     for fp in glob.glob(os.path.join(jsdir, '*.js')):
         try:
-            txt = open(fp, encoding='utf-8', errors='ignore').read()
+            with open(fp, encoding='utf-8', errors='ignore') as f:
+                txt = f.read()
         except Exception:
             continue
         if 'userRouteAuth' not in txt:
             continue
         m = re.search(r'userRouteAuth=\{MONITOR:', txt)
         if m and len(txt) > best_len:
-            best_fp, best_len = fp, len(m.group(0))
+            best_fp, best_len = fp, len(txt)
         elif 'userRouteAuth' in txt and best_fp is None:
             best_fp = fp
     return best_fp
@@ -72,16 +73,42 @@ def resolve_ref(token, aliases, route_map):
     return token
 
 
+def extract_balanced_object(txt, start_idx):
+    if start_idx < 0 or start_idx >= len(txt) or txt[start_idx] != '{':
+        return None
+    depth = 0
+    quote = None
+    escaped = False
+    for i in range(start_idx, len(txt)):
+        ch = txt[i]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == '\\':
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+        elif ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                return txt[start_idx:i + 1]
+    return None
+
+
 def parse_user_route_auth(txt, route_map):
     m = re.search(r'(?:t\.)?userRouteAuth=(\{MONITOR:.*?\})\},', txt, re.S)
     if not m:
-        m = re.search(r'userRouteAuth=(\{[A-Z_0-9]+:\{url:', txt)
+        m = re.search(r'(?:t\.)?userRouteAuth=(\{[A-Z_0-9]+:\{url:)', txt)
         if not m:
             return None, {}
-        # greedy fallback — trim at next webpack module
-        body = m.group(1)
-        end = body.rfind('}')
-        obj_src = body[: end + 1] if end > 0 else body
+        obj_src = extract_balanced_object(txt, m.start(1))
+        if not obj_src:
+            return None, {}
     else:
         obj_src = m.group(1)
 
@@ -91,7 +118,7 @@ def parse_user_route_auth(txt, route_map):
 
     entries = {}
     for em in re.finditer(
-        r'([A-Z_0-9]+):\{url:([^,}]+)(?:,control:(\[.*?\]|[^,}]+))?\}', obj_src
+        r'([A-Z_0-9]+):\{url:("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^,}]+)(?:,control:(\[.*?\]|[^,}]+))?\}', obj_src
     ):
         key = em.group(1)
         url = resolve_ref(em.group(2).strip(), aliases, route_map)
