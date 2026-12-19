@@ -570,6 +570,10 @@ export function SessionsTab({
         key: mainSessionKey(r.seq),
         id: mainSessionId(r.seq),
       });
+      // Mirror the new session into the URL so a reload or share reopens it rather than
+      // the worker the URL may still name.
+      const createdId = mainSessionId(r.seq);
+      updateQuery({ session: createdId === MAIN_ID && (r.current ?? r.seq) === 0 ? null : createdId }, "replace");
     } catch (e) {
       toast.error(t("Failed to create session: {error}", { error: (e as Error).message }));
     } finally {
