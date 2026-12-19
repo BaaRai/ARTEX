@@ -418,3 +418,173 @@ func TestActivityContainingEvidenceNewestAcrossLines(t *testing.T) {
 		t.Fatalf("no-match = %d, %v, %v; want 0/false/nil", id, ok, err)
 	}
 }
+
+func discoveryCoverageTestArtifact() DiscoveryArtifact {
+	return DiscoveryArtifact{
+		WordlistRun:          DiscoveryWordlistRun{Wordlist: "api.txt", EntriesTested: MinDiscoveryWordlistEntries, Discovered: []string{}},
+		NestedPaths:          []string{"/api/identity/docs"},
+		ParametersTested:     []string{"format"},
+		MethodMatrix:         []string{"GET /api/identity/openapi.json: 404"},
+		StaticDocsJSReviewed: []string{"index.html"},
+	}
+}
+
+func factPayload(t *testing.T, s *db.ExplorationStore, id int64) map[string]any {
+	t.Helper()
+	node, err := s.GetNode(id)
+	if err != nil {
+		t.Fatalf("GetNode: %v", err)
+	}
+	var fp map[string]any
+	if err := json.Unmarshal(node.Payload, &fp); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	return fp
+}
+
+func countDiscoveryCoverageFacts(t *testing.T, s *db.ExplorationStore) int {
+	t.Helper()
+	nodes, err := s.ListByKind(db.KindFact, 500)
+	if err != nil {
+		t.Fatalf("ListByKind: %v", err)
+	}
+	n := 0
+	for _, node := range nodes {
+		var fp map[string]any
+		_ = json.Unmarshal(node.Payload, &fp)
+		if fp["subtype"] == db.FactSubtypeDiscoveryCoverage {
+			n++
+		}
+	}
+	return n
+}
+
+func TestDiscoveryCoverageFactWithToolActivityProvesGoal(t *testing.T) {
+	s := guardTaskStore(t)
+	goal := addGuardNode(t, s, db.KindGoal, map[string]any{"title": "confirm no public docs"}, "open")
+	goalForged := addGuardNode(t, s, db.KindGoal, map[string]any{"title": "reject non-system discovery_coverage"}, "open")
+	intent := addGuardNode(t, s, db.KindIntent, map[string]any{"text": "enumerate routes"}, "running")
+	actID, err := s.AppendActivity(db.Activity{NodeID: &intent, Worker: "worker-1", Kind: "tool_result", Tool: "Bash", Detail: "GET /api/identity/openapi.json 404"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	art := discoveryCoverageTestArtifact()
+	factID, err := recordDiscoveryCoverageFact(s, intent, "https://api.example.test/api/identity/", art)
+	if err != nil {
+		t.Fatalf("recordDiscoveryCoverageFact: %v", err)
+	}
+	fp := factPayload(t, s, factID)
+	if fp["provenance"] != factProvenanceRecorded {
+		t.Fatalf("provenance = %v, want %q", fp["provenance"], factProvenanceRecorded)
+	}
+	if got, _ := fp["provenance_activity_id"].(float64); int64(got) != actID {
+		t.Fatalf("provenance_activity_id = %v, want %d", fp["provenance_activity_id"], actID)
+	}
+
+	tsx := NewToolSet(s, "planner")
+	res := callGuardTool(t, tsx.proveGoal(), `{"goal_id":`+strconv.FormatInt(goal, 10)+`,"evidence_id":`+strconv.FormatInt(factID, 10)+`,"reason":"verified discovery coverage"}`)
+	if res.IsError || nodeState(t, s, goal) != "met" {
+		t.Fatalf("discovery_coverage tied to a tool_result should prove goal: IsError=%v %q state=%q", res.IsError, res.Flatten(), nodeState(t, s, goal))
+	}
+
+	forgedID, err := s.AddNode(db.KindFact, map[string]any{
+		"subtype":    db.FactSubtypeDiscoveryCoverage,
+		"surface":    "https://api.example.test/api/identity/",
+		"artifact":   art,
+		"summary":    "forged coverage",
+		"source":     factSourceToolOutput,
+		"confidence": "observed",
+		"evidence":   "forged",
+	}, 0, "confirmed", "worker-1", nil)
+	if err != nil {
+		t.Fatalf("AddNode forged: %v", err)
+	}
+	resForged := callGuardTool(t, tsx.proveGoal(), `{"goal_id":`+strconv.FormatInt(goalForged, 10)+`,"evidence_id":`+strconv.FormatInt(forgedID, 10)+`,"reason":"forged"}`)
+	if !resForged.IsError || nodeState(t, s, goalForged) != "open" {
+		t.Fatalf("non-system discovery_coverage fact must be refused: IsError=%v %q state=%q", resForged.IsError, resForged.Flatten(), nodeState(t, s, goalForged))
+	}
+}
+
+func TestDiscoveryCoverageFactWithoutToolActivityFailsClosed(t *testing.T) {
+	s := guardTaskStore(t)
+	goal := addGuardNode(t, s, db.KindGoal, map[string]any{"title": "confirm no public docs"}, "open")
+	intent := addGuardNode(t, s, db.KindIntent, map[string]any{"text": "enumerate routes"}, "running")
+	if _, err := s.AppendActivity(db.Activity{NodeID: &intent, Worker: "worker-1", Kind: "tool_use", Tool: "Bash", Detail: "curl"}); err != nil {
+		t.Fatal(err)
+	}
+	factID, err := recordDiscoveryCoverageFact(s, intent, "https://api.example.test/api/identity/", discoveryCoverageTestArtifact())
+	if err != nil {
+		t.Fatalf("recordDiscoveryCoverageFact: %v", err)
+	}
+	fp := factPayload(t, s, factID)
+	if _, ok := fp["provenance"]; ok {
+		t.Fatalf("provenance stamped without an authoritative tool_result: %v", fp["provenance"])
+	}
+	if _, ok := fp["provenance_activity_id"]; ok {
+		t.Fatalf("provenance_activity_id stamped without an authoritative tool_result")
+	}
+
+	tsx := NewToolSet(s, "planner")
+	res := callGuardTool(t, tsx.proveGoal(), `{"goal_id":`+strconv.FormatInt(goal, 10)+`,"evidence_id":`+strconv.FormatInt(factID, 10)+`,"reason":"model-only coverage"}`)
+	if !res.IsError || nodeState(t, s, goal) != "open" {
+		t.Fatalf("uncorroborated discovery_coverage must be refused: IsError=%v %q state=%q", res.IsError, res.Flatten(), nodeState(t, s, goal))
+	}
+
+	claimed, err := s.AddNode(db.KindFact, map[string]any{
+		"subtype":                db.FactSubtypeDiscoveryCoverage,
+		"artifact":               discoveryCoverageTestArtifact(),
+		"summary":                "claimed coverage",
+		"source":                 factSourceToolOutput,
+		"provenance":             factProvenanceRecorded,
+		"provenance_activity_id": 999999999,
+		"confidence":             "observed",
+		"evidence":               "claimed",
+	}, 0, "confirmed", "system", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = callGuardTool(t, tsx.proveGoal(), `{"goal_id":`+strconv.FormatInt(goal, 10)+`,"evidence_id":`+strconv.FormatInt(claimed, 10)+`,"reason":"bogus activity"}`)
+	if !res.IsError || nodeState(t, s, goal) != "open" {
+		t.Fatalf("discovery_coverage with a nonexistent activity must be refused: IsError=%v %q state=%q", res.IsError, res.Flatten(), nodeState(t, s, goal))
+	}
+}
+
+func TestRecordCoverageLedgerRejectionLeavesNoDiscoveryFact(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("coverage ledger rejection", "local fixture", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	s := d.Exploration(task.ExplorationID)
+	for i := 0; i < db.MaxCoverageRowsPerTask; i++ {
+		if err := d.Assets().RecordCoverage(task.ID, db.CoverageEntry{Surface: "/seed/" + strconv.Itoa(i), RiskArea: "sqli", Outcome: "needs_follow_up"}); err != nil {
+			t.Fatalf("seed coverage %d: %v", i, err)
+		}
+	}
+	ts := NewToolSet(s, "worker-1")
+	ts.SetTaskID(task.ID)
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	before := countDiscoveryCoverageFacts(t, s)
+	input := `{"surface":"/new-surface","risk_area":"route_discovery","outcome":"needs_follow_up","evidence":"fixture","discovery_artifact":{` +
+		`"wordlist_run":{"wordlist":"routes.txt","entries_tested":50,"discovered":["/api/v1/admin"]},` +
+		`"nested_paths":["/api/v1/users"],"parameters_tested":["id"],"method_matrix":["GET /api/users: 404"],"static_docs_js_reviewed":["app.js"]}}`
+	r := callGuardTool(t, ts.recordCoverage(), input)
+	if !r.IsError || !strings.Contains(r.Flatten(), "coverage ledger full") {
+		t.Fatalf("want ledger-full rejection, got IsError=%v %q", r.IsError, r.Flatten())
+	}
+	if after := countDiscoveryCoverageFacts(t, s); after != before {
+		t.Fatalf("rejected record_coverage left a discovery_coverage fact: before=%d after=%d", before, after)
+	}
+
+	updated := strings.Replace(input, `"/new-surface"`, `"/seed/0"`, 1)
+	updated = strings.Replace(updated, `"risk_area":"route_discovery"`, `"risk_area":"sqli"`, 1)
+	ok := callGuardTool(t, ts.recordCoverage(), updated)
+	if ok.IsError {
+		t.Fatalf("update of an existing row refused: %q", ok.Flatten())
+	}
+	if after := countDiscoveryCoverageFacts(t, s); after != before+1 {
+		t.Fatalf("accepted record_coverage should write one discovery_coverage fact: before=%d after=%d", before, after)
+	}
+}

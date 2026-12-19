@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -32,6 +33,18 @@ func decodeCoverageInput(in json.RawMessage) (coverageInput, error) {
 	fields, err := coverageObjectFields(in, "input")
 	if err != nil {
 		return out, err
+	}
+	stripped := false
+	for k := range fields {
+		if strings.EqualFold(k, "intent_id") || strings.EqualFold(k, "worker") {
+			delete(fields, k)
+			stripped = true
+		}
+	}
+	if stripped {
+		if b, err := json.Marshal(fields); err == nil {
+			in = b
+		}
 	}
 	if art, present := fields["discovery_artifact"]; present && !isCoverageJSONNull(art) {
 		fixed, err := coerceDiscoveryArtifactSlices(art)
