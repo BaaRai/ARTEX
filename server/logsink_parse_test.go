@@ -41,3 +41,31 @@ func TestParseLogWithoutLevelWordKeepsRules(t *testing.T) {
 		t.Fatalf("text = %q, want the line with its tag", got.Text)
 	}
 }
+
+// A real slog level (level=INFO in the text-handler form) beats the keyword
+// classifier, and the correlation ids the line carries are exposed.
+func TestParseLogSlogLevelAndCorrelation(t *testing.T) {
+	line := `time=2026-12-18T10:00:00Z level=WARN msg="worker connection refused, retrying" task_id=7 trace_id=4BF92F3577B34DA6A3CE929D0E0E4736 session=s-abc-1`
+	got := parseLog(line)
+	if got.Level != "warn" {
+		t.Fatalf("level = %q, want warn (the real level, not the refused/error keyword)", got.Level)
+	}
+	if got.TaskID != "7" || got.SessionID != "s-abc-1" || got.TraceID != "4bf92f3577b34da6a3ce929d0e0e4736" {
+		t.Fatalf("correlation ids = task %q session %q trace %q", got.TaskID, got.SessionID, got.TraceID)
+	}
+}
+
+// The LstdFlags form carries ids too, and a real level word still wins over the
+// keyword guess.
+func TestParseLogLevelWordBeatsKeywordWithTaskID(t *testing.T) {
+	got := parseLog("2026/12/18 10:00:00 INFO [mcp] connection refused but recovered task 42")
+	if got.Level != "info" || got.TaskID != "42" {
+		t.Fatalf("level/task = %q/%q, want info/42", got.Level, got.TaskID)
+	}
+	if got := parseLog("[planner] task 9 stalled"); got.TaskID != "9" {
+		t.Fatalf("task id = %q, want 9", got.TaskID)
+	}
+	if got := parseLog("[planner] tasks/12/i3 finished"); got.TaskID != "12" {
+		t.Fatalf("task id = %q, want 12", got.TaskID)
+	}
+}

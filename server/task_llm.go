@@ -719,38 +719,15 @@ func isRetryableStreamError(err error) bool {
 }
 
 // CompactionWindow mirrors current()'s precedence so the context window always
-// matches the provider the role will actually stream on.
+// matches the provider the role will actually stream on: the agent binding, else
+// the task chain's ACTIVE profile, else global. It deliberately does not take the
+// minimum across the whole chain - a small fallback member must not force
+// premature compaction on a large-window active profile.
 func (r *taskLLMRuntime) CompactionWindow() int {
-	if _, cfg, _, ok := r.s.agentBindingProvider(r.agentKey); ok {
+	if cfg, ok := r.activeCfg(); ok {
 		return cfg.CompactionWindow()
 	}
-	taskNum, err := parseTaskID(r.taskID)
-	if err != nil {
-		return (agent.Config{}).CompactionWindow()
-	}
-	chain, err := r.s.m.pg.TaskLLMProfiles(taskNum)
-	if err != nil {
-		return (agent.Config{}).CompactionWindow()
-	}
-	if len(chain) == 0 {
-		if _, cfg, ok := r.s.globalProvider(); ok {
-			return cfg.CompactionWindow()
-		}
-		return (agent.Config{}).CompactionWindow()
-	}
-	minimum := 0
-	for _, entry := range chain {
-		if cfg, ok := r.s.loadProfileConfig(entry.ProfileID); ok {
-			window := cfg.CompactionWindow()
-			if minimum == 0 || window < minimum {
-				minimum = window
-			}
-		}
-	}
-	if minimum == 0 {
-		return (agent.Config{}).CompactionWindow()
-	}
-	return minimum
+	return (agent.Config{}).CompactionWindow()
 }
 
 // agentBindingProvider resolves the profile a role is explicitly bound to
@@ -886,6 +863,17 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetNoaEnabled(s.m.NoaCompactionEnabled) // experimental: noa context compaction (platform-level switch, read every run)
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetEgressDenials(s.taskEgressDenials)          // hosts the sandbox proxy refused, and which are approved since
+	wk.SetEgressDenials(s.taskEgressDenials)          // the worker needs the same context, not only the planner
+	pl.SetStagnationEntries(func() []map[string]any { // add_intent refuses re-dispatch of a flagged direction/host
+		if t.Store == nil {
+			return nil
+		}
+		taskID, err := parseTaskID(t.ID)
+		if err != nil {
+			return nil
+		}
+		return agent.PlannerStagnationEntries(context.Background(), t.Store, taskID)
+	})
 	pl.SetPassiveSignals(s.taskPassiveTrafficSignals) // zero-token passive leads from recorded traffic on declared scope hosts
 	pl.SetSteerWork(s.engine.SteerWork)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())

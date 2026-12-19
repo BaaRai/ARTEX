@@ -117,8 +117,10 @@ func (r *Registry) Get(id int64) State {
 // IsOpen reports whether a profile is in its cooling-off window.
 func (r *Registry) IsOpen(id int64) bool { return r.Get(id).Open() }
 
-// Pass records a successful call: clears the failure counters so a profile that
-// recovers is fully trusted again (and drops the persisted row).
+// Pass records a successful call. It clears the failure counters and decays one
+// trip: a flapping provider keeps most of its escalation instead of restarting
+// at the shortest backoff after every success, while steady success still
+// reaches a clean state.
 func (r *Registry) Pass(id int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -126,9 +128,21 @@ func (r *Registry) Pass(id int64) {
 	if st == nil || (st.Fails == 0 && st.Trips == 0 && st.OpenUntil.IsZero()) {
 		return // already clean; nothing to write
 	}
-	delete(r.m, id)
-	if r.forget != nil {
-		r.forget(id)
+	st.Fails = 0
+	st.OpenUntil = time.Time{}
+	st.LastError = ""
+	if st.Trips > 0 {
+		st.Trips--
+	}
+	if st.Trips == 0 {
+		delete(r.m, id)
+		if r.forget != nil {
+			r.forget(id)
+		}
+		return
+	}
+	if r.persist != nil {
+		r.persist(id, *st)
 	}
 }
 

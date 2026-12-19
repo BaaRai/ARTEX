@@ -84,9 +84,11 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			node := ri.IntentID
 			act.NodeID = &node
 			s.engine.emitActivity(t, act)
-			// The control call runs on a detached context: pausing may cancel the
-			// run's context, and the pause bookkeeping itself must complete.
-			if _, err := s.applyIntentControl(context.Background(), t, ri.IntentID, "pause_handoff", firstLine(q, 120), ""); err != nil {
+			// The control call runs on a detached context and does not wait: this
+			// tool executes INSIDE the work, and run.done is only signalled after
+			// it returns and the run unwinds. The pause itself is committed by
+			// the run's settle path.
+			if err := s.engine.RequestWorkControl(ri.IntentID, "pause", agent.AbortOperatorHandoff); err != nil {
 				return actool.Errorf("Error: question delivered but pausing the intent failed: " + err.Error()), nil
 			}
 			return actool.Text("Question delivered to the operator. This intent is pausing now: finish your current step, record everything you already know as facts, and stop. The operator's reply will resume this run and arrive as your next input."), nil

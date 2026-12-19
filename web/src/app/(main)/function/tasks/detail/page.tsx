@@ -255,6 +255,18 @@ function TaskDetailInner() {
     "sessions",
     TABS.map((tab) => tab.value),
   );
+  // "Add scope" in the banner targets a form inside Overview: switch the
+  // controlled tab first, then scroll once that tab has rendered.
+  const scopeScrollPending = React.useRef(false);
+  const openScopeForm = React.useCallback(() => {
+    scopeScrollPending.current = true;
+    setTab("overview");
+  }, [setTab]);
+  React.useEffect(() => {
+    if (!scopeScrollPending.current || tab !== "overview") return;
+    scopeScrollPending.current = false;
+    document.getElementById("test-scope-add")?.scrollIntoView({ block: "center" });
+  }, [tab]);
   const { pendingSummary, profiles } = state;
   const interceptPendingCount = pendingSummary.total;
   const archiving = state.requests.archive.pending;
@@ -536,7 +548,7 @@ function TaskDetailInner() {
           </Button>
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
-        <ScopeApprovalBanner key={id} taskId={id} />
+        <ScopeApprovalBanner key={id} taskId={id} onAddScope={openScopeForm} />
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">

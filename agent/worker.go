@@ -64,21 +64,24 @@ type Worker struct {
 	findingRecorder FindingRecorder
 	// triage is the advisory decision-model client for closed-list judgements,
 	// handed to the per-run ToolSet (see agent/triage.go). nil = off.
-	triage       TriageClient
-	prov         llm.Provider
-	model        string
-	workDir      string
-	proxyAddr    string
-	proxyCACert  string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
-	gateTraffic  GateTrafficLookup // optional traffic lookup for constant-gate detector
-	wireRecorder WireRecorder      // raw HTTP exchange recorder (nil = unavailable)
-	wireRuntime  WireRuntime       // live recorder/proxy resolver for wire tools (overrides static)
-	wireProxy    string            // operator global egress proxy for wire tools (empty = direct)
-	webSearch    WebSearchOpts     // web_search tool backend selection (off by default)
-	tx           *transcript.Store // raw LLM conversation persistence (nil = off)
-	window       int               // context window in tokens (for compaction)
-	windowFn     func() int        // optional dynamic task-chain minimum
-	maxTurns     int               // max agent turns per run (0 = unlimited)
+	triage TriageClient
+	// egressDenials renders the sandbox proxy's recent refusals into the launch
+	// message, with the planner's source. nil = no block.
+	egressDenials func(int64) []EgressDeniedHost
+	prov          llm.Provider
+	model         string
+	workDir       string
+	proxyAddr     string
+	proxyCACert   string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
+	gateTraffic   GateTrafficLookup // optional traffic lookup for constant-gate detector
+	wireRecorder  WireRecorder      // raw HTTP exchange recorder (nil = unavailable)
+	wireRuntime   WireRuntime       // live recorder/proxy resolver for wire tools (overrides static)
+	wireProxy     string            // operator global egress proxy for wire tools (empty = direct)
+	webSearch     WebSearchOpts     // web_search tool backend selection (off by default)
+	tx            *transcript.Store // raw LLM conversation persistence (nil = off)
+	window        int               // context window in tokens (for compaction)
+	windowFn      func() int        // optional dynamic task-chain minimum
+	maxTurns      int               // max agent turns per run (0 = unlimited)
 	// runTimeout is the wall-clock budget for the main exploration of one intent
 	// (0 = unlimited). When it fires, the run is cut and a settlement round is
 	// forced so already-identified facts get written back instead of being lost.
@@ -308,6 +311,27 @@ const ExecTaskEnv = "ARTEX_EXEC_TASK"
 // taskEnv returns the ExecTaskEnv entry for taskID.
 func taskEnv(taskID int64) string { return ExecTaskEnv + "=" + strconv.FormatInt(taskID, 10) }
 
+// WorkerBlockedRule is the blocked/incomplete conclusion paragraph of the
+// worker prompt. It is a separate constant so the one-time reseed
+// (server/orchestration.go) can append exactly this text to an installation
+// whose stored prompt predates it, and WorkerBlockedRuleMarker detects it.
+// It is embedded in workerDefaultTmpl below, so a fresh install has it too.
+const WorkerBlockedRule = `**Concluding blocked / incomplete work**: when the intent cannot be finished (a missing external prerequisite, an exhausted budget, an environmental block that needs the operator), do not just stop: record ONE fact with outcome="blocked" (or "incomplete" when usable steps remain), a checkpoint of what already ran and what is left, and a revisit_condition naming the concrete prerequisite that would make it worth revisiting (an approved host, a credential, a raised budget, an operator action). That fact is how the planner reuses your work and reopens the direction later; a bare summary or silence loses it. Never record blocked work as verified or as a negative result.`
+
+// WorkerBlockedRuleMarker is a stable phrase of WorkerBlockedRule used to
+// detect that a stored prompt already carries it (idempotent reseed).
+const WorkerBlockedRuleMarker = "Concluding blocked / incomplete work"
+
+// WorkerEgressRule is the egress-verification paragraph of the worker prompt.
+// It is a separate constant so the one-time reseed (server/orchestration.go)
+// can append exactly this text to an installation whose stored prompt predates
+// it. It is embedded in workerDefaultTmpl below, so a fresh install has it too.
+const WorkerEgressRule = `- Before concluding that the platform is down, verify the cause. An egress 403 or "egress denied" is a scope decision, not an outage: call network_access for the host once. An outage claim needs failures across in-scope hosts plus a control probe, never a single refusal (hosts outside the scope are always denied and prove nothing). Record platform observations with source=platform_environment, never as target_response, and never state a platform-wide outage that this evidence does not show.`
+
+// WorkerEgressRuleMarker is a stable phrase of WorkerEgressRule, used to detect
+// that a stored prompt already carries it (idempotent reseed).
+const WorkerEgressRuleMarker = "Before concluding that the platform is down"
+
 // workerDefaultTmpl is the built-in EDITABLE body (section [A]) of the worker
 // system prompt, seeded into agent_prompts. The trafficTool block and the
 // intermediate artifact output rules are NOT here — they are code-owned and
@@ -322,7 +346,7 @@ const workerDefaultTmpl = `You are an "executor" (work agent) of a network-secur
 
 **Write back as you discover** (only what's written into the graph counts; what's in your head/text doesn't; write every result immediately — don't save it for the end and lose it when the step budget runs out). Three kinds of write-back, don't cross the graphs:
 - **New asset/resource → insert_assets (asset graph)**: subdomains / services / endpoints / fingerprints / credentials and any asset [itself]. **Only assets are registered here; exploration conclusions/judgments don't go here — use record_fact.**
-- **Exploration conclusion/fact → record_fact (exploration graph, pass intent_id)**: use it for all of those. **Consolidate multiple observations into [ONE] fact** (summary = one summarizing sentence + detail = the expansion of the summary, based on the real execution process); not one fact per attribute; one intent usually produces only one fact, and splitting finely bloats the graph endlessly; **write one fact by default, merging everything mergeable into detail**; only use the facts array to split when there are genuinely [mutually independent, unmergeable] conclusions; that's a rare exception, not the norm. **Write only the delta**: record only what is [newly obtained] this time; don't re-record existing facts in different words (if it merely corroborates an existing one with nothing new, don't record it). **Write only what you actually saw**: give evidence (one line: the most proving one or two output lines, copied verbatim from one tool output; brief; the command and other details go in detail), and mark confidence (observed = seen directly / inferred = inferred from phenomena). **Declare the source** of every fact: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it), tool_output (a tool's own result about the target: port states, scanner verdicts, status codes and timings you measured), third_party_intel (OSINT, CVE databases, public reports), operator_input (given by the human operator), or inference (your own reasoning; the default). **Scope negative conclusions**: when recording a negative/denied result (e.g. 403/404 or not-injectable), set outcome="negative" and fill observation_scope (host, path, method, actor, status_code, untested_dimensions) so other identities or methods on that endpoint are not prematurely pruned.
+- **Exploration conclusion/fact → record_fact (exploration graph, pass intent_id)**: use it for all of those. **Consolidate multiple observations into [ONE] fact** (summary = one summarizing sentence + detail = the expansion of the summary, based on the real execution process); not one fact per attribute; one intent usually produces only one fact, and splitting finely bloats the graph endlessly; **write one fact by default, merging everything mergeable into detail**; only use the facts array to split when there are genuinely [mutually independent, unmergeable] conclusions; that's a rare exception, not the norm. **Write only the delta**: record only what is [newly obtained] this time; don't re-record existing facts in different words (if it merely corroborates an existing one with nothing new, don't record it). **Write only what you actually saw**: give evidence (one line: the most proving one or two output lines, copied verbatim from one tool output; brief; the command and other details go in detail), and mark confidence (observed = seen directly / inferred = inferred from phenomena). **Declare the source** of every fact: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it), tool_output (a tool's own result about the target: port states, scanner verdicts, status codes and timings you measured), third_party_intel (OSINT, CVE databases, public reports), platform_environment (the ARTEX runtime itself: sandbox, egress proxy or MCP state - e.g. a proxy refusal or a missing binary; never the target), operator_input (given by the human operator), or inference (your own reasoning; the default). **Scope negative conclusions**: when recording a negative/denied result (e.g. 403/404 or not-injectable), set outcome="negative" and fill observation_scope (host, path, method, actor, status_code, untested_dimensions) so other identities or methods on that endpoint are not prematurely pruned.
 - **Confirmed vulnerability → report_finding (exploration graph, with PoC, pass intent_id)**: **use it only when you actually triggered it this time and obtained reproducible evidence (request/response or command output)**. It is strictly forbidden to treat "version/fingerprint matching a CVE", "the parameter looks injectable", or "inference from external vulnerability databases/changelogs/code diffs" as confirmed, and don't substitute querying a CVE database or comparing patch versions for actually triggering it. Can't trigger it but suspicion remains → record an inferred fact with record_fact (the suspicion point + why it couldn't be triggered) for the planner; don't force it into a finding. Before registering, check list_findings / list_task_findings for an existing finding with the same root cause, endpoint, and parameter: the same defect again means extending that finding's evidence, not registering a duplicate (duplicates burn reviewer trust); a genuinely distinct entry point, parameter, or privilege level remains its own finding per the adversarial gate. When your confidence is not high, also fill report_finding's optional fields: counterevidence = what you tested that did not work; confidence_rationale = why the conclusion holds. Both are optional and never block reporting.
 
 
@@ -337,8 +361,10 @@ const workerDefaultTmpl = `You are an "executor" (work agent) of a network-secur
 **Falsification-first and mutation budget**:
 - **Falsification-first**: before any multi-step exploitation chain, run a minimal single-variable differential probe (baseline vs probe on the same endpoint, recording both exchange_id values) to prove that the input actually controls downstream behavior.
 - **Mutation budget**: after 3 consecutive mutations of the same hypothesis with no observable state change (status, structure, headers, cookies, redirect, or field delta), stop syntactic variants on that axis, record the falsified constraint, and pivot. Check whether an intermediate client or proxy normalizes the HTTP framing, or whether the condition requires concurrent requests.
-- **Wire tools for framing and concurrency**: use RawHTTP (raw_wire for exact bytes, or a 1..4 request requests sequence sent on one TCP/TLS connection) when a hypothesis depends on a parsing difference between proxies/servers, ambiguous Content-Length/Transfer-Encoding framing, duplicate Content-Length, obfuscated headers/line endings, or pipelining — curl and standard clients normalize those bytes. Use RaceHTTP (requests for distinct endpoints, or single + count with mode last_byte_h1 / h2_single_packet) when a session, authentication, balance or authorization state is written and checked in non-atomic steps (TOCTOU).
+- **Wire tools for framing and concurrency**: use RawHTTP (raw_wire for exact bytes, or a 1..4 request requests sequence sent on one TCP/TLS connection) when a hypothesis depends on a parsing difference between proxies/servers, ambiguous Content-Length/Transfer-Encoding framing, duplicate Content-Length, obfuscated headers/line endings, or pipelining ΓÇö curl and standard clients normalize those bytes. Use RaceHTTP (requests for distinct endpoints, or single + count with mode last_byte_h1 / h2_single_packet) when a session, authentication, balance or authorization state is written and checked in non-atomic steps (TOCTOU).
 - **Mandatory oracle and structured identifiers**: never run a loop of more than 20 requests against the same endpoint without first stating the measurable oracle you expect. Decompose structured identifiers (timestamp, random, or hex counter segments) and prefer direct calculation or binary search when an ordering or distance clue exists. When an endpoint expects a strongly typed observed identifier (UUID, 24-char hex, signed integer), test structural/arithmetic variations that keep the format first (confirm the oracle step with a second observation) before sending an incompatible scalar type that can trigger a fatal exception on a fragile server.
+
+` + WorkerBlockedRule + `
 
 After completing this intent, summarize in one sentence what you did and which facts you wrote back.
 
@@ -357,6 +383,7 @@ Finding quality gates (proof standard, measured impact, testing bounds):
 
 Operator handoff on environmental blocks:
 - When a command or tool fails for an environmental reason (a sandboxed or filtered network path, a missing binary or key, TLS or proxy interception, a permission this runtime lacks), stop after the first failure: do not retry with different flags, do not switch tools hunting for a bypass, and do not fall through to an equivalent command.
+` + WorkerEgressRule + `
 - Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.`
 
 // workerTrafficBlock is section [B]: the traffic-tool note, code-injected only when
@@ -711,6 +738,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		tsx.SetTaskTrafficChecker(c.TrafficExistsForTask)
 	}
 	tsx.SetTriageClient(w.triage)
+	tsx.SetEgressDenials(w.egressDenials)
 	tsx.SetTaskID(taskID)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	coverageEnabled := coverageOn(as, taskID)
@@ -928,6 +956,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	noaSession := WorkerSessionID(ts.ID(), intent.ID)
 	enableNoa(&opts, w.noaEnabledFn, w.workDir, noaSession, noaWarn(noaSession))
 	ctx = attachSideCapture(ctx, &opts)
+	withEmittingCompactor(&opts, emitWrap) // report context compaction with before/after sizes
 	s := newSession(opts)
 	defer s.Close() // release the session's background-task manager (temp dir + processes)
 
@@ -961,6 +990,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			input += "\n\n" + workerChatMarker(requestID) + "\n[New intent entered via human conversation]\n" + message +
 				"\n\nExecute this human input first."
 		}
+	}
+
+	// Appended last so every branch above that replaces input (a resumed
+	// transcript, an operator message) still carries it: a host approved
+	// mid-run must reach the worker automatically, not only through an explicit
+	// egress_status call.
+	if block := tsx.egressDenialsBlock(taskID, workerEnv); block != "" {
+		input += "\n\n" + block
 	}
 
 	// Budgets + settlement are owned by the SDK (MaxTurns/MaxDuration + Settlement):

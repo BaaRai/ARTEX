@@ -112,8 +112,13 @@ type kubeTask struct {
 	taskID    string
 	hash      string
 	scopeHash string
-	workerPod string // pod names are unique per generation (kubePodName)
-	workerUID string
+	// scopePolicy is the canonical scope fingerprint applied to the proxy
+	// (empty when recovered from a pod without it), scopeAppliedAt when it was
+	// applied. Read by TaskState.
+	scopePolicy    string
+	scopeAppliedAt string
+	workerPod      string // pod names are unique per generation (kubePodName)
+	workerUID      string
 	// workerLandlock is the policy mode the worker pod was created with, from
 	// its annotation (empty for a pod created before the annotation existed).
 	workerLandlock string
@@ -1179,6 +1184,8 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 	var created kubePod
 	if !keepProxy {
 		kt.scopeHash = sh
+		kt.scopePolicy = scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+		kt.scopeAppliedAt = time.Now().UTC().Format(time.RFC3339)
 		n := kubePodName("artex-p-", kt.hash, kt.proxyPod)
 		obj, err := b.proxyPodObj(n, kt, scopeDomains, scopeCIDRs, denyRules)
 		if err != nil {
@@ -1407,6 +1414,22 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 // Kill terminates every worker-uid process in the task's worker pod (PID 1 excluded)
 // with artex-exec-wrap --kill-uid. If that fails, the worker pod is deleted so no
 // process survives; /workspace stays on the volume for the next exec.
+// TaskState reports the egress policy the task's pods are running, for the
+// panel's applied-vs-approved view. It never creates or changes anything.
+func (b *KubernetesBackend) TaskState(taskID string) (TaskStateResponse, bool) {
+	kt := b.getTask(taskID)
+	if kt == nil {
+		return TaskStateResponse{}, false
+	}
+	return TaskStateResponse{
+		TaskID:         taskID,
+		ScopePolicy:    kt.scopePolicy,
+		ScopeAppliedAt: kt.scopeAppliedAt,
+		ProxyRunning:   kt.proxyPod != "",
+		WorkerRunning:  kt.workerPod != "",
+	}, true
+}
+
 func (b *KubernetesBackend) Kill(ctx context.Context, taskID string) error {
 	if err := kubeTaskID(taskID); err != nil {
 		return err

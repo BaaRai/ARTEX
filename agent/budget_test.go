@@ -404,3 +404,18 @@ func TestPlanningProviderHardExhaustedRefusesBeforeTransport(t *testing.T) {
 		t.Fatalf("hard-exhausted provider still invoked inner transport: calls=%d, want 1", inner.calls)
 	}
 }
+
+// At the budget wrap-up a worker must still be able to read context, ask the
+// operator and write its conclusion back; target-touching tools stay blocked.
+func TestBudgetWrapupKeepsReadOnlyAndAskOperator(t *testing.T) {
+	for _, name := range []string{"record_fact", "insert_assets", "report_finding", "record_coverage", "ask_operator", "task_brief", "list_findings", "traffic_search", "network_access"} {
+		if BudgetWrapupBlocks(name) {
+			t.Errorf("%s must stay allowed during budget wrap-up", name)
+		}
+	}
+	for _, name := range []string{"Bash", "WebFetch", "web_search", "Write", "shell_open", "insert_assets_other"} {
+		if !BudgetWrapupBlocks(name) {
+			t.Errorf("%s must stay blocked during budget wrap-up", name)
+		}
+	}
+}

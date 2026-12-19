@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -113,6 +114,16 @@ func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[
 		var p map[string]any
 		_ = json.Unmarshal(n.Payload, &p)
 		m := map[string]any{"id": n.ID, "summary": p["summary"], "state": n.State}
+		// Why a direction ended blocked is what the planner needs to decide
+		// between a retry, a wait and a different angle.
+		if n.BlockedReason != "" {
+			m["blocked_reason"] = n.BlockedReason
+		}
+		// Per-run write breakdown persisted at settle: facts/assets/findings/
+		// total. A finished intent with total=0 was exhausted, not covered.
+		if wc, ok := p["write_counts"]; ok && wc != nil {
+			m["write_counts"] = wc
+		}
 		if n.Inherited {
 			m["source_task_id"] = n.SourceTaskID
 			m["inherited"] = true
@@ -168,6 +179,16 @@ type ToolSet struct {
 	// auto-scope hook (insertAssets) is skipped, and add_task_scope/list_untested_assets
 	// are filtered out of the agent's tool list. The scope field stays regardless.
 	coverageDisabled bool
+	// egressDenials, if set, renders the sandbox proxy's recent refusals into
+	// the worker's launch message (the planner has the same source).
+	egressDenials func(taskID int64) []EgressDeniedHost
+	// stagnationEntries, if set, supplies the planner's current stagnation
+	// warnings so add_intent can refuse a re-dispatch of a flagged direction/
+	// host without new evidence (see stagnation_guard.go). stagnationSnapshot
+	// is graph_overview's own computation for the round, used when no source
+	// is wired.
+	stagnationEntries  func() []map[string]any
+	stagnationSnapshot []map[string]any
 	// frontierSummaryFn overrides DB frontier loading in unit tests.
 	frontierSummaryFn func(int64) (*db.CoverageFrontierReport, error)
 	// workBase is the data directory the run directories live in, the base of the
@@ -545,6 +566,9 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 	hints, _ := t.ts.ListByKind(db.KindHint, 50)
 	hsum := make([]map[string]any, 0, len(hints))
 	for _, h := range hints {
+		if h.State != "" && h.State != "active" {
+			continue // retired hints stay in the graph for audit, not in the prompt
+		}
 		var p map[string]any
 		_ = json.Unmarshal(h.Payload, &p)
 		// origin lets the user-message renderers keep the operator's own hints
@@ -630,7 +654,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		switch n.State {
 		case "running":
 			runningFallback = append(runningFallback, n)
-		case "done", "blocked", "exhausted":
+		case "done", "blocked", "exhausted", "stopped":
 			if hidden(n.ID) {
 				continue // in a cold_digest and still cold — shown via cold_digests (§6.2)
 			}
@@ -729,6 +753,9 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			ActiveIntents:  activeIntents,
 			ViewIncomplete: overviewIncomplete,
 		})
+		// Keep the round's guard in sync with what the planner is shown (see
+		// stagnation_guard.go); an explicitly wired source stays authoritative.
+		t.rememberStagnationSnapshot(stale)
 		if len(stale) > 0 {
 			out["stagnation_warning"] = map[string]any{
 				"directions":  stale,
@@ -1455,6 +1482,14 @@ type intentItem struct {
 // fact. This enforces at the creation path that "every intent links to a fact node and
 // is finding-driven rather than planned out of thin air".
 func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
+	return t.addOneIntentWithDuplicates(it, nil)
+}
+
+// addOneIntentWithDuplicates is addOneIntent with the add_intent batch's
+// shared duplicate-intent context (nil = load the in-flight state for this
+// call). The context is extended with each intent created, so two items of one
+// batch cannot duplicate each other.
+func (t *ToolSet) addOneIntentWithDuplicates(it intentItem, dup *duplicateIntentContext) (int64, error) {
 	if strings.TrimSpace(it.Summary) == "" {
 		return 0, fmt.Errorf("summary must not be empty")
 	}
@@ -1470,6 +1505,13 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	}
 	capWarn, err := t.checkIntentCapabilities(it)
 	if err != nil {
+		return 0, err
+	}
+	// Stagnation enforcement: the planner's prompt warns about repeated no-gain
+	// directions and exhausted hosts; this refuses a re-dispatch of exactly those
+	// unless the intent carries new evidence. Before anchor validation so a
+	// refusal creates no orphan intent.
+	if err := t.checkStagnationIntent(it); err != nil {
 		return 0, err
 	}
 	// Validate anchors first (before creating the node, so a bad anchor leaves no orphan intent).
@@ -1507,7 +1549,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	// Duplicate dispatch: refuse a direction an in-flight intent already
 	// covers (#1193). Prompt-only dedup let the planner run two workers
 	// on the same PoC; the server now enforces it.
-	if err := t.checkDuplicateIntent(it); err != nil {
+	if err := t.checkDuplicateIntentAgainst(it, dup); err != nil {
 		return 0, err
 	}
 	payload := map[string]any{"summary": it.Summary}
@@ -1544,11 +1586,17 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	// a top-level intent (no explicit parent) connects to the origin fact, so every
 	// intent still traces back to a fact node — at task start the only fact is the
 	// origin, and the first intents derive from it.
+	rememberedParents := parents
 	if len(parents) == 0 {
 		if origin, _ := t.ts.OriginFactID(); origin > 0 {
-			_ = t.ts.Link(origin, db.RelDerivedFrom, id)
+			if err := t.ts.Link(origin, db.RelDerivedFrom, id); err == nil {
+				// Cache what the graph now holds, so a later batch item is
+				// checked against the same lineage a separate call would load.
+				rememberedParents = append(rememberedParents, origin)
+			}
 		}
 	}
+	dup.remember(id, payload, rememberedParents)
 	return id, nil
 }
 
@@ -1585,8 +1633,11 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			ids := make([]int64, len(items))
 			errs := map[string]string{}
 			createdAny := false
+			// One in-flight read for the whole batch (extended as items are
+			// created) instead of one per item.
+			dupCtx := t.loadDuplicateIntentContext()
 			for i, it := range items {
-				id, err := t.addOneIntent(it)
+				id, err := t.addOneIntentWithDuplicates(it, dupCtx)
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue
@@ -2079,14 +2130,15 @@ type factItem struct {
 // agent that recorded it. The writer itself is the node's origin column, set by
 // the server, never by this field.
 const (
-	factSourceTargetResponse  = "target_response"   // content the target itself returned (pages, headers, error bodies)
-	factSourceToolOutput      = "tool_output"       // a tool's own result about the target (port states, scanner verdicts)
-	factSourceThirdPartyIntel = "third_party_intel" // external sources: OSINT, CVE databases, public reports
-	factSourceOperatorInput   = "operator_input"    // given by the human operator
-	factSourceInference       = "inference"         // the agent's own reasoning; the default
+	factSourceTargetResponse  = "target_response"      // content the target itself returned (pages, headers, error bodies)
+	factSourceToolOutput      = "tool_output"          // a tool's own result about the target (port states, scanner verdicts)
+	factSourceThirdPartyIntel = "third_party_intel"    // external sources: OSINT, CVE databases, public reports
+	factSourcePlatformEnv     = "platform_environment" // the ARTEX runtime itself (sandbox, egress proxy, MCP), not the target
+	factSourceOperatorInput   = "operator_input"       // given by the human operator
+	factSourceInference       = "inference"            // the agent's own reasoning; the default
 )
 
-var factSources = []string{factSourceTargetResponse, factSourceToolOutput, factSourceThirdPartyIntel, factSourceOperatorInput, factSourceInference}
+var factSources = []string{factSourceTargetResponse, factSourceToolOutput, factSourceThirdPartyIntel, factSourcePlatformEnv, factSourceOperatorInput, factSourceInference}
 
 // Fact provenance (#124, row 1): the source above is declared by the agent, so
 // on its own it cannot distinguish an observation from a claim. The server ties
@@ -2165,7 +2217,11 @@ func (t *ToolSet) factProvenance(source, evidence string, intent int64) (status 
 		}
 		return factProvenanceOperator, id, ""
 	}
-	if source == factSourceToolOutput {
+	// platform_environment content is runtime output (a proxy refusal, a missing
+	// binary), so it is corroborated the same way as a tool result. It keeps its
+	// own source, and prove_goal accepts only tool_output/operator_input, so a
+	// platform observation still cannot prove a goal.
+	if source == factSourceToolOutput || source == factSourcePlatformEnv {
 		quoted, fits := factQuotedLines(evidence)
 		if !fits {
 			return factProvenanceUnverified, 0, fmt.Sprintf("evidence has more than %d lines; quote only the few output lines that prove the fact, each exactly as the tool printed it", factEvidenceMaxLines)
@@ -2354,7 +2410,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"⚠️Write only conclusions you [actually saw] in tool output — don't extrapolate. evidence and confidence keep inaccurate conclusions from polluting the graph:\n"+
 		"  · evidence = [one line] of key evidence supporting this conclusion: the one or two most proving output lines, copied verbatim from one tool output, **keep it brief**; the command and other details belong in detail, and large output blocks do not belong here.\n"+
 		"  · confidence = observed (seen directly in output) | inferred (inferred from phenomena).\n"+
-		"  · source = where the content came from: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it) | tool_output (a tool's own result about the target: port states, scanner verdicts, status codes, timings) | third_party_intel (OSINT, CVE databases, public reports) | operator_input (given by the human operator) |       inference (your own reasoning; the default when omitted). Any other value is refused.\n"+
+		"  · source = where the content came from: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it) | tool_output (a tool's own result about the target: port states, scanner verdicts, status codes, timings) | third_party_intel (OSINT, CVE databases, public reports) | platform_environment (the ARTEX runtime itself: sandbox, egress proxy, MCP state - never the target) | operator_input (given by the human operator) |       inference (your own reasoning; the default when omitted). Any other value is refused.\n"+
 		"  · **evidence is checked against this intent's recorded activity**: every evidence line must appear verbatim in the one tool output it quotes (a line under 12 characters must be a whole output line), and text you wrote into a tool's input does not count. Shell and other free-text tool output can relay a target's words and cannot prove a goal by themselves. For operator_input, quote the operator's message to this intent.\n"+
 		"  · **Negative conclusions** (not injectable / port closed / no entry found / 403 denied, etc.) state only \"observation + tentative reading\" — state what you actually saw, set outcome=\"negative\", and fill observation_scope ({host, path, method, actor, status_code, untested_dimensions}) so a single-actor or single-method failure is never misread as closing untested identities or methods; whether to abandon the direction is for the planner to decide globally; always provide evidence, mark inferred when the means weren't exhausted or the evidence is weak (including probed only once, looks-like), and mark observed only when truly exhausted and directly seen."+
 		recordFactContractNote,
@@ -2695,6 +2751,36 @@ func (t *ToolSet) addHint() actool.CoreTool {
 		})
 }
 
+// retireHint marks a strategic hint as addressed: it stays in the graph for
+// audit but is no longer listed to the planner.
+func (t *ToolSet) retireHint() actool.CoreTool {
+	return t.writeExpTool("retire_hint",
+		"Retire a strategic hint you have fully addressed (its direction is now covered by intents, findings or an explicit decision). The hint stays in the graph for audit but is no longer listed. Find its id in graph_overview's hints.",
+		obj(map[string]any{
+			"id":     idp("hint node id"),
+			"reason": str("optional: why the hint is addressed"),
+		}, "id"),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				ID     json.RawMessage `json:"id"`
+				Reason string          `json:"reason"`
+			}
+			_ = json.Unmarshal(in, &a)
+			id := pid(a.ID)
+			if id <= 0 {
+				return actool.Errorf("id is required"), nil
+			}
+			ok, err := t.ts.RetireHint(id, strings.TrimSpace(a.Reason))
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if !ok {
+				return actool.Errorf(fmt.Sprintf("hint %d not found, not a hint, or already retired", id)), nil
+			}
+			return actool.Text(fmt.Sprintf("hint retired: %d", id)), nil
+		})
+}
+
 // killWorkTool lets the planner terminate a single running work (by intent id).
 func (t *ToolSet) killWorkTool() actool.CoreTool {
 	return t.writeExpTool("kill_work", "Terminate a running intent (work). Used to stop off-track/meaningless exploration; the terminated intent is marked stopped and won't be re-claimed automatically. Check what it's doing with get_worker_output before deciding.",
@@ -2954,7 +3040,7 @@ func (t *ToolSet) searchAllWorkerTraces() actool.CoreTool {
 				return actool.Errorf("q is required"), nil
 			}
 			// Exclude the caller's own intent's steps (a worker's own trace is already in its context).
-			acts, err := t.ts.ActivityTraceSearchAllWithSources(t.ownerNode, a.Q, a.Limit)
+			acts, err := t.ts.ActivityTraceSearchAllWithSources(t.ownerNode, a.Q, a.Limit, t.workerTraceSpillRoots()...)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -2976,6 +3062,27 @@ func (t *ToolSet) searchAllWorkerTraces() actool.CoreTool {
 			}
 			return jsonResult(map[string]any{"query": a.Q, "hits": hits})
 		})
+}
+
+// workerTraceSpillRoots returns the trusted directories a spilled tool output
+// of this task family can live in: the server-owned spill dir and the run
+// directories (cmd-output) of the task and its direct sources. Empty when the
+// data directory or task id is unknown, which disables spill searching.
+func (t *ToolSet) workerTraceSpillRoots() []string {
+	if t == nil || t.ts == nil || t.workBase == "" || t.taskID <= 0 {
+		return nil
+	}
+	forTask := func(taskID int64) []string {
+		id := strconv.FormatInt(taskID, 10)
+		return []string{TaskSpillDir(t.workBase, id), filepath.Join(t.workBase, "tasks", id)}
+	}
+	out := forTask(t.taskID)
+	if sources, err := t.ts.DirectSourceStores(); err == nil {
+		for _, src := range sources {
+			out = append(out, forTask(src.Task.TaskID)...)
+		}
+	}
+	return out
 }
 
 // listWorkerTraces gives a worker (which has no graph_overview and can't see the
@@ -3036,10 +3143,10 @@ func (t *ToolSet) listWorkerTraces() actool.CoreTool {
 // PlannerTools is the read + intent-generation + goal-judgement tool set.
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		t.networkAccess(), t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(),
+		t.networkAccess(), t.egressStatus(), t.graphOverview(), t.leaseStatus(), t.waitForLease(), t.listFindings(), t.listFacts(), t.nodeDetail(), t.knowledgeLookup(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
-		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.addIntent(), t.reportPlanningWait(), t.listPlanningContinuations(), t.proveGoal(), t.goalMet(),
+		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.upsertHypothesis(), t.recordCapability(), t.addIntent(), t.retireHint(), t.reportPlanningWait(), t.listPlanningContinuations(), t.proveGoal(), t.goalMet(),
 		t.killWorkTool(), t.steerWorkTool(),
 		// report_finding: if the planner itself has confirmed a finding during
 		// situational assessment, it can register it directly (same tool as the worker's).

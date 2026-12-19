@@ -325,6 +325,13 @@ export default function CommandsPage() {
                     <div className="text-[11px] tabular-nums text-muted-foreground">
                       {statsTotal > 0 ? ((s.total / statsTotal) * 100).toFixed(1) : "0.0"}%
                     </div>
+                    {(s.p50_ms !== undefined || s.p95_ms !== undefined) && (
+                      <div className="text-[11px] tabular-nums text-muted-foreground">
+                        {s.p50_ms !== undefined && <>p50 {s.p50_ms}ms</>}
+                        {s.p50_ms !== undefined && s.p95_ms !== undefined && " · "}
+                        {s.p95_ms !== undefined && <>p95 {s.p95_ms}ms</>}
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}

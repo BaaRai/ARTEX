@@ -85,3 +85,67 @@ func TestTaskEgressGrants(t *testing.T) {
 		t.Errorf("TaskEgressGrants(0) = %v, %v, want nil, nil", got, err)
 	}
 }
+
+// Re-approving a company reconciles its frozen egress instead of appending: a
+// revoked company_scope entry stops granting, and an identical grant of another
+// company survives the other company's re-approval.
+func TestSnapshotCompanyEgressReconciles(t *testing.T) {
+	dsn := scratchDSN(t, "egress_reconcile")
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer d.Close()
+
+	var c1, c2, expID, taskID int64
+	if err := d.QueryRow(`INSERT INTO companies(name, nkey) VALUES ('Recon One','recon one') RETURNING id`).Scan(&c1); err != nil {
+		t.Fatalf("company 1: %v", err)
+	}
+	if err := d.QueryRow(`INSERT INTO companies(name, nkey) VALUES ('Recon Two','recon two') RETURNING id`).Scan(&c2); err != nil {
+		t.Fatalf("company 2: %v", err)
+	}
+	if err := d.QueryRow(`INSERT INTO explorations(goal) VALUES ('reconcile fixture') RETURNING id`).Scan(&expID); err != nil {
+		t.Fatalf("exploration: %v", err)
+	}
+	if err := d.QueryRow(`INSERT INTO tasks(name, description, goal, exploration_id) VALUES ('recon','recon','recon',$1) RETURNING id`, expID).Scan(&taskID); err != nil {
+		t.Fatalf("task: %v", err)
+	}
+
+	for _, company := range []int64{c1, c2} {
+		if _, err := d.Exec(`INSERT INTO company_scope(company_id, kind, domain, raw, approved_by_operator) VALUES ($1,'domain','shared.test','shared.test',true)`, company); err != nil {
+			t.Fatalf("company scope: %v", err)
+		}
+	}
+	if err := snapshotCompanyEgress(d, taskID, []int64{c1, c2}); err != nil {
+		t.Fatalf("first snapshot: %v", err)
+	}
+	// Company 1's inventory changes; re-approving only company 1 must not touch
+	// company 2's identical frozen domain.
+	if _, err := d.Exec(`UPDATE company_scope SET domain='one.test', raw='one.test' WHERE company_id=$1`, c1); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if err := snapshotCompanyEgress(d, taskID, []int64{c1}); err != nil {
+		t.Fatalf("second snapshot: %v", err)
+	}
+
+	rows, err := d.Query(`SELECT COALESCE(company_id,0), value FROM task_scope_egress WHERE task_id=$1 ORDER BY value`, taskID)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	defer rows.Close()
+	got := map[int64][]string{}
+	for rows.Next() {
+		var company int64
+		var value string
+		if err := rows.Scan(&company, &value); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		got[company] = append(got[company], value)
+	}
+	if strings.Join(got[c1], ",") != "one.test" {
+		t.Errorf("company 1 egress = %v, want the reconciled [one.test]", got[c1])
+	}
+	if strings.Join(got[c2], ",") != "shared.test" {
+		t.Errorf("company 2 egress = %v, want its surviving [shared.test]", got[c2])
+	}
+}

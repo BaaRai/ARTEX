@@ -968,10 +968,46 @@ func (s *Server) pgListMCP(w http.ResponseWriter, r *http.Request) {
 	if ms == nil {
 		ms = []*db.MCPServer{}
 	}
+	views := make([]mcpServerView, 0, len(ms))
 	for _, m := range ms {
+		scheme, header := mcpAuthHint(m.Env)
 		m.Env = maskMCPEnv(m.Env)
+		views = append(views, mcpServerView{MCPServer: m, AuthScheme: scheme, AuthHeader: header})
 	}
-	writeJSON(w, 200, map[string]any{"servers": ms})
+	writeJSON(w, 200, map[string]any{"servers": views})
+}
+
+// mcpServerView adds non-secret auth metadata to a masked MCP server row: the
+// editor needs the scheme and header name to show the right fields, while the
+// credential itself stays masked.
+type mcpServerView struct {
+	*db.MCPServer
+	AuthScheme string `json:"auth_scheme,omitempty"`
+	AuthHeader string `json:"auth_header,omitempty"`
+}
+
+// mcpAuthHint derives the auth scheme and header name from the stored headers
+// without exposing any value.
+func mcpAuthHint(raw json.RawMessage) (scheme, header string) {
+	var env map[string]any
+	if json.Unmarshal(raw, &env) != nil {
+		return "", ""
+	}
+	for k, v := range env {
+		if !strings.EqualFold(k, "authorization") {
+			continue
+		}
+		if val, _ := v.(string); strings.HasPrefix(strings.ToLower(val), "bearer ") {
+			return "bearer", k
+		}
+	}
+	for k := range env {
+		lower := strings.ToLower(k)
+		if strings.Contains(lower, "api") && strings.Contains(lower, "key") {
+			return "apikey", k
+		}
+	}
+	return "", ""
 }
 
 // maskedSecret is what a response shows for a stored secret such as a proxy
@@ -1082,16 +1118,30 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	// On initial add, auto-discover + cache the tool list so the UI shows it right
-	// away (bounded so a slow/broken server can't hang the request). Skipped on
-	// plain updates (e.g. enable toggles) to avoid re-spawning the server each time.
+	if !isNew {
+		// The configuration may have changed: drop the old outcome and tool list
+		// so the card cannot show a stale "ok" or tools from the previous setup.
+		if rerr := pg.ResetMCPState(id); rerr != nil {
+			slog.Error("[mcp] reset cached state after update failed", "mcp", m.Name, "err", rerr)
+		}
+	}
+	// On initial add, auto-discover + cache the tool list in the background so the
+	// UI shows it shortly after (bounded so a slow/broken server can't hang the
+	// request or leak a goroutine past shutdown). Skipped on plain updates (e.g.
+	// enable toggles) to avoid re-spawning the server each time.
 	if isNew && m.Enabled {
 		m.ID = id
-		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-		if derr := s.discoverAndCacheMCP(ctx, &m); derr != nil {
-			slog.Error("[mcp] tool discovery failed after adding mcp", "mcp", m.Name, "err", derr)
+		base := s.ctx
+		if base == nil {
+			base = context.Background()
 		}
-		cancel()
+		go func(m db.MCPServer) {
+			ctx, cancel := context.WithTimeout(base, 90*time.Second)
+			defer cancel()
+			if derr := s.discoverAndCacheMCP(ctx, &m); derr != nil {
+				slog.Error("[mcp] tool discovery failed after adding mcp", "mcp", m.Name, "err", derr)
+			}
+		}(m)
 	}
 	writeJSON(w, 200, map[string]any{"id": id})
 }
@@ -1141,6 +1191,56 @@ func (s *Server) pgRefreshMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	tools, _ := pg.MCPToolsDetailed(id)
 	writeJSON(w, 200, map[string]any{"tools": tools})
+}
+
+// pgTestMCP connects to one MCP and lists its tools WITHOUT writing the tool
+// cache or the health columns: a pure "does this configuration work" probe the
+// operator can run before saving or enabling a server.
+func (s *Server) pgTestMCP(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	id, _ := pathInt(r, "id")
+	all, err := pg.ListMCP()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	var target *db.MCPServer
+	for _, m := range all {
+		if m.ID == id {
+			target = m
+			break
+		}
+	}
+	if target == nil {
+		writeErr(w, 404, "MCP does not exist")
+		return
+	}
+	if sandboxBlocksStdioMCP(target) {
+		writeErr(w, http.StatusConflict, "stdio MCP servers are not started on the panel while ARTEX_SANDBOX=required; configure an administrator MCP runtime profile on the runner")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	start := time.Now()
+	cl, err := connectMCP(ctx, target, s.execPriv)
+	if err != nil {
+		writeErr(w, 502, "connect failed: "+err.Error())
+		return
+	}
+	defer cl.Close()
+	ts, err := cl.Tools(ctx)
+	if err != nil {
+		writeErr(w, 502, "tools/list failed: "+err.Error())
+		return
+	}
+	tools := make([]db.MCPTool, 0, len(ts))
+	for _, t := range ts {
+		tools = append(tools, db.MCPTool{Name: t.Name(), Description: t.Description()})
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "latency_ms": time.Since(start).Milliseconds(), "tools": tools})
 }
 
 // pgMCPTools returns one MCP's cached tools (name + description) for the detail UI.
@@ -2091,7 +2191,15 @@ func (s *Server) pgResourceVisibility(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"agents": idStrings(agents)})
+	resp := map[string]any{"agents": idStrings(agents)}
+	// Per-tool MCP overrides ride along with the server-level visibility so the
+	// UI can render the nested switches without a second round trip.
+	if r.PathValue("kind") == "mcp" {
+		if overrides, err := pg.ListMCPToolOverrides(id); err == nil {
+			resp["tool_visibility"] = overrides
+		}
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (s *Server) pgToggleVisibility(w http.ResponseWriter, r *http.Request) {
@@ -2103,10 +2211,19 @@ func (s *Server) pgToggleVisibility(w http.ResponseWriter, r *http.Request) {
 		AgentID    int64  `json:"agent_id,string"`
 		Kind       string `json:"kind"`
 		ResourceID int64  `json:"resource_id"`
+		ToolName   string `json:"tool_name"`
 		Visible    bool   `json:"visible"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if body.Kind == "mcp" && body.ToolName != "" {
+		if err := pg.ToggleMCPToolVisibility(body.AgentID, body.ResourceID, body.ToolName, body.Visible); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
 	if err := pg.ToggleVisibility(body.AgentID, body.Kind, body.ResourceID, body.Visible); err != nil {

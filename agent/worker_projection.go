@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -30,6 +31,7 @@ const (
 	workerProjectionMaxFrontier     = 12
 	workerProjectionMaxCapabilities = 8
 	workerProjectionFallbackFacts   = 5
+	workerProjectionMaxPriorIntents = 8
 )
 
 // WorkerIntentProjection is the host- and lineage-scoped subgraph delivered to
@@ -43,6 +45,7 @@ type WorkerIntentProjection struct {
 	TargetFindings       []map[string]any  `json:"target_findings"`
 	HeldCapabilities     []map[string]any  `json:"held_capabilities,omitempty"`
 	FrontierCells        []db.FrontierCell `json:"frontier_cells,omitempty"`
+	PriorIntents         []map[string]any  `json:"prior_intents,omitempty"`
 	OmittedFacts         int               `json:"omitted_facts,omitempty"`
 	OmittedFindings      int               `json:"omitted_findings,omitempty"`
 	OmittedFrontierCells int               `json:"omitted_frontier_cells,omitempty"`
@@ -307,12 +310,85 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 		}
 	}
 
-	// 4. The task and its goal, the goal nodes, the hints and the task
+	// 4. Prior intents on these hosts: bounded list of finished work on the
+	// same targets with its outcome and the fact/finding ids it yielded, so a
+	// worker does not redo a direction that already ran (and knows where its
+	// results live).
+	proj.PriorIntents = t.priorIntentsOnTargets(proj.TargetHosts, targetAssetSet)
+
+	// 5. The task and its goal, the goal nodes, the hints and the task
 	// credentials, as the full overview gives them. Credentials are not filtered
 	// by host: an account declared for a parent domain serves its subdomains.
 	proj.TaskFields = t.overviewTaskFields(ctx)
 
 	return proj
+}
+
+// priorIntentsOnTargets returns up to workerProjectionMaxPriorIntents finished
+// intents whose assets or text touch the targets, oldest first (id ASC), each
+// with its terminal state, blocked reason, persisted write counts and the ids
+// it yielded. Bounded by construction: it reads at most 300 intents and emits
+// short summaries.
+func (t *ToolSet) priorIntentsOnTargets(hosts []string, targetAssets map[int64]struct{}) []map[string]any {
+	if t.ts == nil || (len(hosts) == 0 && len(targetAssets) == 0) {
+		return nil
+	}
+	intents, err := t.ts.ListByKind(db.KindIntent, 300)
+	if err != nil {
+		return nil
+	}
+	selected := make([]*db.Node, 0, workerProjectionMaxPriorIntents)
+	for _, n := range intents {
+		switch n.State {
+		case "done", "blocked", "exhausted", "stopped":
+		default:
+			continue
+		}
+		if assetIDsOverlap(intentAssetIDs(n), targetAssets) || hostMatchesText(hosts, string(n.Payload)) {
+			selected = append(selected, n)
+		}
+	}
+	if len(selected) == 0 {
+		return nil
+	}
+	// ListByKind is newest first; show the latest window in chronological order.
+	if len(selected) > workerProjectionMaxPriorIntents {
+		selected = selected[:workerProjectionMaxPriorIntents]
+	}
+	slices.Reverse(selected)
+	yields := map[int64][]int64{}
+	ids := make([]int64, 0, len(selected))
+	for _, n := range selected {
+		ids = append(ids, n.ID)
+	}
+	if edges, err := t.ts.EdgesTouching(ids); err == nil {
+		for _, e := range edges {
+			if e.Rel == db.RelYields {
+				yields[e.From] = append(yields[e.From], e.To)
+			}
+		}
+	}
+	out := make([]map[string]any, 0, len(selected))
+	for _, n := range selected {
+		var p map[string]any
+		_ = json.Unmarshal(n.Payload, &p)
+		summary, _ := p["summary"].(string)
+		if len([]rune(summary)) > 200 {
+			summary = string([]rune(summary)[:200]) + "…"
+		}
+		m := map[string]any{"id": n.ID, "state": n.State, "summary": summary}
+		if n.BlockedReason != "" {
+			m["blocked_reason"] = n.BlockedReason
+		}
+		if wc, ok := p["write_counts"]; ok && wc != nil {
+			m["write_counts"] = wc
+		}
+		if ys := yields[n.ID]; len(ys) > 0 {
+			m["yielded_ids"] = ys
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // renderWorkerIntentProjection formats the intent-scoped subgraph projection

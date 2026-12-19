@@ -87,11 +87,18 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 	order := p.order(req)
 	return func(yield func(llm.StreamEvent, error) bool) {
 		var lastErr error
+		var failedUsage llm.Usage // billed by attempts that never reached the caller
 		for i, m := range order {
 			emitted := false
 			var held []llm.StreamEvent // message_start events not yet passed on
+			var attemptUsage llm.Usage
 			var failed error
 			for ev, err := range m.Prov.Stream(ctx, req) {
+				if !emitted {
+					// Usage frames of an attempt that may be abandoned: keep them
+					// so the tokens a failed attempt consumed are still reported.
+					attemptUsage.MergeEcho(ev.Usage)
+				}
 				if err != nil && !emitted && shouldFailover(ctx, err) {
 					failed = err
 					break // safe window: nothing reached the caller yet
@@ -124,6 +131,7 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 				return
 			}
 			lastErr = failed
+			failedUsage.Add(attemptUsage)
 			if tripped, msg := p.health.RecordCall(ctx, m.ID, true, false, failed); tripped {
 				slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
 			}
@@ -137,6 +145,14 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 			lastErr = ErrExhausted
 		}
 		slog.Error("[llmpool] failover chain exhausted, all profiles failed", "profiles", len(order), "last_err", trimErr(lastErr))
+		if failedUsage != (llm.Usage{}) {
+			// The provider billed these attempts even though none of their output
+			// reached the caller: forward the usage before the terminal error so
+			// the run's ledger is not under-counted.
+			if !yield(llm.StreamEvent{Type: llm.SEMessageStart, Usage: failedUsage}, nil) {
+				return
+			}
+		}
 		yield(llm.StreamEvent{}, fmt.Errorf("%w: %v", ErrExhausted, lastErr))
 	}
 }
@@ -219,7 +235,27 @@ func (p *Pool) order(req llm.CompletionRequest) []*Member {
 		open = append(open, m)
 	}
 	if len(open) == 0 {
-		return p.members[:1] // last resort: probe the head rather than stall
+		// Last resort: probe the member closest to half-open instead of the head,
+		// so a long backoff on the head does not hide a member that recovers in
+		// seconds. A request that would not fit a member's window is never probed
+		// there when a fitting candidate exists.
+		candidates := make([]*Member, 0, len(p.members))
+		for _, m := range p.members {
+			if m.WindowTokens == 0 || est <= m.WindowTokens {
+				candidates = append(candidates, m)
+			}
+		}
+		if len(candidates) == 0 {
+			candidates = p.members
+		}
+		soonest := candidates[0]
+		best := p.health.Get(soonest.ID).OpenUntil
+		for _, m := range candidates[1:] {
+			if until := p.health.Get(m.ID).OpenUntil; until.Before(best) {
+				soonest, best = m, until
+			}
+		}
+		return []*Member{soonest}
 	}
 	return rotateGroups(open, p.rr.Add(1)-1)
 }

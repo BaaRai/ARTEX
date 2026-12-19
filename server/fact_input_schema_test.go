@@ -122,7 +122,7 @@ func recordFactLegacySchema(t *testing.T) (string, map[string]string) {
 		"intent_id":  map[string]any{"type": "integer", "description": legacyItems["intent_id"]},
 		"detail":     map[string]any{"type": "string", "description": "Details of this fact, including all related observations."},
 		"confidence": map[string]any{"type": "string", "description": "operator confidence note", "default": "inferred"},
-		"source":     map[string]any{"type": "string", "enum": []string{"target_response", "tool_output", "third_party_intel", "operator_input", "inference"}, "description": "where the content came from"},
+		"source":     map[string]any{"type": "string", "enum": []string{"target_response", "tool_output", "third_party_intel", "platform_environment", "operator_input", "inference"}, "description": "where the content came from"},
 	}}
 	schema := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 		"summary":   map[string]any{"type": "string", "minLength": 1, "description": legacyItems["summary"]},
@@ -214,7 +214,14 @@ func TestRefreshRecordFactContract(t *testing.T) {
 		if items["confidence"].(map[string]any)["description"] != "operator confidence note" || items["confidence"].(map[string]any)["default"] != "inferred" {
 			t.Fatalf("operator annotation lost: %v", items["confidence"])
 		}
-		if enum, _ := items["source"].(map[string]any)["enum"].([]any); len(enum) != 5 {
+		var canonSourceLen int
+		switch e := canonItems["source"].(map[string]any)["enum"].(type) {
+		case []string:
+			canonSourceLen = len(e)
+		case []any:
+			canonSourceLen = len(e)
+		}
+		if enum, _ := items["source"].(map[string]any)["enum"].([]any); len(enum) != canonSourceLen || canonSourceLen == 0 {
 			t.Fatalf("source enum missing on the items: %v", items["source"])
 		}
 		if v, _, _ := m.pg.GetSetting("tool_schema_refresh_record_fact_evidence_lines"); v != "true" {

@@ -61,6 +61,13 @@ func TestFindDuplicateIntent(t *testing.T) {
 		t.Fatalf("shared parent lineage not treated as duplicate, got %+v", dup)
 	}
 
+	// Shared lineage but each side binds its own distinct asset: the origin is
+	// a parent of every top-level intent, so this is different work.
+	withAsset := testIntentNode(171, "open", "Test the upload chain for RCE", []int64{5})
+	if dup := findDuplicateIntent("Test the upload chain for RCE", []int64{6}, []int64{42}, []*db.Node{withAsset}, map[int64][]int64{171: {42}}); dup != nil {
+		t.Fatalf("shared origin with distinct assets refused as duplicate of #%d", dup.ID)
+	}
+
 	// Same fingerprint with no assets on either side and no shared lineage
 	// is the same direction restated.
 	if dup := findDuplicateIntent("Test the upload chain for RCE", nil, nil, []*db.Node{noAsset}, nil); dup == nil || dup.ID != 170 {
@@ -75,6 +82,74 @@ func TestFindDuplicateIntent(t *testing.T) {
 
 	if dup := findDuplicateIntent("", []int64{7}, nil, existing, nil); dup != nil {
 		t.Fatalf("empty summary matched #%d", dup.ID)
+	}
+}
+
+func TestFindDuplicateIntentNearWording(t *testing.T) {
+	existing := []*db.Node{
+		testIntentNode(200, "open", "Enumerate subdomains of example.com", []int64{7}),
+		testIntentNode(201, "open", "Fuzz login form for SQL injection", []int64{8}),
+	}
+	// Rephrased same direction on the same asset: near duplicate.
+	if dup := findDuplicateIntent("Enumerate subdomains for example.com", []int64{7}, nil, existing, nil); dup == nil || dup.ID != 200 {
+		t.Fatalf("rephrased direction not treated as near duplicate, got %+v", dup)
+	}
+	// High token overlap but a different vulnerability class: not a duplicate.
+	if dup := findDuplicateIntent("Fuzz login form for XSS", []int64{8}, nil, existing, nil); dup != nil {
+		t.Fatalf("different vulnerability class refused as duplicate of #%d", dup.ID)
+	}
+	// Equal-length classes sit exactly at the similarity threshold, so the
+	// class check, not the threshold, must keep them apart.
+	equalLength := []*db.Node{testIntentNode(202, "open", "Fuzz login form for SQLi", []int64{8})}
+	if dup := findDuplicateIntent("Fuzz login form for XSS", []int64{8}, nil, equalLength, nil); dup != nil {
+		t.Fatalf("equal-length different class refused as duplicate of #%d", dup.ID)
+	}
+	if dup := findDuplicateIntent("Fuzz login form for SQLi", []int64{8}, nil, equalLength, nil); dup == nil || dup.ID != 202 {
+		t.Fatalf("same class should stay a near duplicate, got %+v", dup)
+	}
+	// Near-duplicate wording on a different host is a different target.
+	if dup := findDuplicateIntent("Enumerate subdomains of other.com", nil, nil, existing, nil); dup != nil {
+		t.Fatalf("near duplicate on another host refused as duplicate of #%d", dup.ID)
+	}
+	// Near duplicate but only the new side binds an asset: no overlap to prove
+	// the same target, so do not refuse.
+	if dup := findDuplicateIntent("Enumerate subdomains for example.com", []int64{9}, nil, existing, nil); dup != nil {
+		t.Fatalf("near duplicate with a different asset refused as duplicate of #%d", dup.ID)
+	}
+}
+
+// TestAddIntentBatchDeduplicatesWithinBatch checks that one batch shares one
+// in-flight read and that an item cannot duplicate an earlier item of the same
+// batch.
+func TestAddIntentBatchDeduplicatesWithinBatch(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("batch duplicate intent", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	tools := NewToolSet(d.Exploration(task.ExplorationID), "planner")
+
+	res := callGuardTool(t, tools.addIntent(), `{"intents":[
+		{"summary":"Enumerate subdomains of example.com"},
+		{"summary":"Enumerate subdomains for example.com"},
+		{"summary":"Enumerate subdomains of other.com"}]}`)
+	if res.IsError {
+		t.Fatalf("batch add failed: %s", res.Flatten())
+	}
+	var out struct {
+		IDs    []int64           `json:"ids"`
+		Errors map[string]string `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil {
+		t.Fatalf("batch result is not JSON: %s (%v)", res.Flatten(), err)
+	}
+	if len(out.IDs) != 3 || out.IDs[0] == 0 || out.IDs[2] == 0 {
+		t.Fatalf("distinct directions must be created, got %+v", out)
+	}
+	if out.IDs[1] != 0 || !strings.Contains(out.Errors["1"], "duplicates in-flight intent") {
+		t.Fatalf("second item must be refused as a duplicate of the first, got %+v", out)
 	}
 }
 

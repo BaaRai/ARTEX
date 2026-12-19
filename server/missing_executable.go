@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -14,6 +15,32 @@ var missingExecutableMessages = []*regexp.Regexp{
 	regexp.MustCompile(`(?m)^(?:[^\r\n:]+/)?(?:sh|dash|ash):\s+\d+:\s+([^\s:]+):\s+not found\s*$`),
 	regexp.MustCompile(`(?m)^(?:[^\r\n:]+/)?zsh:\s+command not found:\s+([^\s:]+)\s*$`),
 }
+
+// Egress refusals arrive as a bare proxy status, so the same 403 could be read
+// as a target WAF or a dead platform. These patterns catch curl's CONNECT
+// failure and the proxy's own "egress denied:" body.
+var (
+	connectTunnelFailed = regexp.MustCompile(`CONNECT tunnel failed, response (\d{3})`)
+	proxyAfterConnect   = regexp.MustCompile(`Received HTTP code (\d{3}) from proxy after CONNECT`)
+	egressDeniedText    = regexp.MustCompile(`egress denied:\s*([^\r\n]*)`)
+)
+
+const egressScopeNote = "[ARTEX diagnostic: egress_refused]\n" +
+	"The proxy in front of the target refused this request (HTTP %s from the proxy, not the target). " +
+	"Worker egress is deny-by-default: only an operator-approved Task Scope entry grants it, so this is normally a scope refusal, not a platform outage and not target evidence. " +
+	"Call network_access for the host if that tool is available, or ask the operator to approve the host in Task Scope. Never record this as a platform-wide outage."
+
+const egressUpstreamNote = "[ARTEX diagnostic: egress_upstream]\n" +
+	"The proxy could not resolve or reach the target (HTTP %s from the proxy). " +
+	"Check the host name and whether the target is up; this is not target evidence. If the host is not in Task Scope, ask the operator to approve it."
+
+// egressTextOnlyNote is used when the output merely contains egress-refusal
+// wording: a target response or a captured log can quote the same words, so the
+// attribution stays conditional.
+const egressTextOnlyNote = "[ARTEX diagnostic: possible_egress_refusal]\n" +
+	"The output contains text matching an ARTEX proxy refusal, but nothing establishes that the proxy produced it: a target response can quote the same words. " +
+	"If the proxy did refuse the request, worker egress is deny-by-default and this is normally a scope refusal, not a platform outage: call network_access for the host or ask the operator to approve it in Task Scope. " +
+	"Either way this is not assessment evidence."
 
 func diagnoseBashTool(t actool.CoreTool) actool.CoreTool {
 	if t.Name() != "Bash" {
@@ -50,5 +77,52 @@ func (t *diagnosedShellTool) Call(ctx context.Context, input json.RawMessage, tc
 		diagnosed.Extra = result.Extra
 		return diagnosed, nil
 	}
+	if note, ok := egressRefusalNote(output); ok {
+		diagnosed := actool.Errorf(fmt.Sprintf("%s\n\n%s", output, note))
+		diagnosed.Extra = result.Extra
+		return diagnosed, nil
+	}
 	return result, nil
+}
+
+// egressRefusalNote returns a code-owned explanation when the output shows an
+// ARTEX proxy refusal, so the agent does not mistake it for an outage or a
+// target response.
+func egressRefusalNote(output string) (string, bool) {
+	code := ""
+	fromProxy := false
+	if m := connectTunnelFailed.FindStringSubmatch(output); len(m) == 2 {
+		code, fromProxy = m[1], true
+	} else if m := proxyAfterConnect.FindStringSubmatch(output); len(m) == 2 {
+		code, fromProxy = m[1], true
+	}
+	detail := ""
+	if m := egressDeniedText.FindStringSubmatch(output); len(m) == 2 {
+		detail = strings.TrimSpace(m[1])
+	}
+	if !fromProxy {
+		// No proxy-generated marker: the wording alone could be target output,
+		// so explain it conditionally instead of asserting a proxy refusal.
+		if detail == "" {
+			return "", false
+		}
+		note := egressTextOnlyNote
+		if detail != "" {
+			note += "\nQuoted text: " + detail
+		}
+		return note, true
+	}
+	var note string
+	switch code {
+	case "403":
+		note = fmt.Sprintf(egressScopeNote, code)
+	case "502":
+		note = fmt.Sprintf(egressUpstreamNote, code)
+	default:
+		return "", false
+	}
+	if detail != "" {
+		note += "\nProxy detail: " + detail
+	}
+	return note, true
 }

@@ -3,21 +3,30 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
+	"strconv"
+	"strings"
+	"time"
 
 	actool "github.com/Autumn-27/norma/tool"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/telemetry"
 )
 
 type toolUsageRecorder interface {
 	InsertToolUsage(*db.ToolUsage) error
 }
 
-// meteredTool records one row immediately before a catalog tool is invoked. It
-// embeds the resolved tool so schema overrides, defaults and permission behavior
-// remain unchanged.
+// meteredTool records one ledger row after a tool is invoked, with its outcome
+// and latency. It embeds the resolved tool so schema overrides, defaults and
+// permission behavior remain unchanged.
 type meteredTool struct {
 	actool.CoreTool
 	recorder toolUsageRecorder
@@ -42,15 +51,79 @@ func (m *meteredTool) AcceptsRawInput() bool {
 }
 
 func (m *meteredTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	if err := m.recorder.InsertToolUsage(&db.ToolUsage{
+	ctx, span := startToolSpan(ctx, m)
+	start := time.Now()
+	res, err := m.CoreTool.Call(ctx, input, tc)
+	isErr := err != nil || res.IsError
+	endToolSpan(span, start, isErr)
+	if ierr := m.recorder.InsertToolUsage(&db.ToolUsage{
 		ToolKey:       m.toolKey,
 		AgentKey:      m.agentKey,
 		TaskID:        m.ri.TaskID,
 		ExplorationID: m.ri.ExplorationID,
 		IntentID:      m.ri.IntentID,
 		SessionID:     m.ri.SessionID,
-	}); err != nil {
-		log.Printf("[toolusage] insert %s: %v", m.toolKey, err)
+		IsError:       isErr,
+		DurationMs:    int(time.Since(start).Milliseconds()),
+		ErrorClass:    toolErrorClass(ctx, err, res),
+	}); ierr != nil {
+		log.Printf("[toolusage] insert %s: %v", m.toolKey, ierr)
 	}
-	return m.CoreTool.Call(ctx, input, tc)
+	return res, err
+}
+
+// toolErrorClass labels a failed call for the ledger and the span: cancelled,
+// timeout, permission, or a generic tool error. Empty on success.
+func toolErrorClass(ctx context.Context, err error, res actool.Result) string {
+	if err == nil && !res.IsError {
+		return ""
+	}
+	text := strings.ToLower(fmt.Sprint(err))
+	if res.IsError {
+		text += " " + strings.ToLower(res.Flatten())
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), ctx.Err() == context.DeadlineExceeded,
+		strings.Contains(text, "deadline exceeded"), strings.Contains(text, "timed out"):
+		return "timeout"
+	case errors.Is(err, context.Canceled), ctx.Err() == context.Canceled, strings.Contains(text, "context canceled"):
+		return "cancelled"
+	case strings.Contains(text, "permission denied"), strings.Contains(text, "not permitted"), strings.Contains(text, "unauthorized"):
+		return "permission"
+	default:
+		return "tool_error"
+	}
+}
+
+// startToolSpan opens the execute_tool span for one metered call. It nests
+// under whatever span the run context carries (the provider's chat span when
+// instrumented); telemetry off returns a nil span, ended for free.
+func startToolSpan(ctx context.Context, m *meteredTool) (context.Context, trace.Span) {
+	if !telemetry.Enabled() {
+		return ctx, nil
+	}
+	attrs := []attribute.KeyValue{
+		attribute.String(telemetry.AttrOperationName, telemetry.OperationExecuteTool),
+		attribute.String(telemetry.AttrToolName, m.toolKey),
+	}
+	if m.agentKey != "" {
+		attrs = append(attrs, attribute.String(telemetry.AttrAgentName, m.agentKey))
+	}
+	if m.ri.TaskID > 0 {
+		attrs = append(attrs, attribute.String(telemetry.AttrTaskID, strconv.FormatInt(m.ri.TaskID, 10)))
+	}
+	return telemetry.Tracer().Start(ctx, telemetry.OperationExecuteTool+" "+m.toolKey,
+		trace.WithSpanKind(trace.SpanKindInternal), trace.WithAttributes(attrs...))
+}
+
+// endToolSpan records the call's duration and outcome, then ends it.
+func endToolSpan(span trace.Span, started time.Time, isErr bool) {
+	if span == nil {
+		return
+	}
+	span.SetAttributes(attribute.Int64("artex.tool.duration_ms", time.Since(started).Milliseconds()))
+	if isErr {
+		span.SetStatus(codes.Error, "tool_error")
+	}
+	span.End()
 }

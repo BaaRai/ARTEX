@@ -74,7 +74,7 @@ func TestGateConstantDetectionAndIntentGuard(t *testing.T) {
 	}
 	_ = json.Unmarshal([]byte(openHypRes.Flatten()), &openHyp)
 
-	badSweep := json.RawMessage(`{"summary":"Sweep more X-Estate-Peer candidate values against https://edge.lab.local/api/v1/upload","hypothesis_id":` + itoa(openHyp.ID) + `}`)
+	badSweep := json.RawMessage(`{"summary":"Try alternate encodings for the peer header at https://edge.lab.local/api/v1/upload","hypothesis_id":` + itoa(openHyp.ID) + `}`)
 	res, err := tsx.addIntent().Call(t.Context(), badSweep, nil)
 	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "gate_constant") {
 		t.Fatalf("expected strict rejection for sweep on gated route, got err=%v res=%s", err, res.Flatten())

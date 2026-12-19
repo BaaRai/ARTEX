@@ -226,6 +226,10 @@ type ExecResponse struct {
 	Truncated  bool   `json:"truncated"`
 	TimedOut   bool   `json:"timed_out"`
 	DurationMS int64  `json:"duration_ms"`
+	// DroppedScope lists configured scope entries the runner refused as
+	// invalid, so the panel can tell the operator instead of silently
+	// narrowing the egress policy.
+	DroppedScope []string `json:"dropped_scope,omitempty"`
 	// ProxyHosts are the name and address the task's egress proxy answers on
 	// inside the task network: platform infrastructure, never a target.
 	ProxyHosts []string `json:"proxy_hosts,omitempty"`
@@ -239,6 +243,19 @@ type KillResponse struct {
 // DeleteResponse is the response body for DELETE /v1/tasks/{id}.
 type DeleteResponse struct {
 	Deleted bool `json:"deleted"`
+}
+
+// TaskStateResponse is the response body for GET /v1/tasks/{id}/state: the
+// egress policy the task's containers are actually running, for the panel's
+// applied-vs-approved view. ScopePolicy is the canonical fingerprint text
+// (empty when unknown, e.g. recovered containers), ScopeAppliedAt is when it
+// was last reconciled.
+type TaskStateResponse struct {
+	TaskID         string `json:"task_id"`
+	ScopePolicy    string `json:"scope_policy,omitempty"`
+	ScopeAppliedAt string `json:"scope_applied_at,omitempty"`
+	ProxyRunning   bool   `json:"proxy_running"`
+	WorkerRunning  bool   `json:"worker_running"`
 }
 
 // HealthResponse is the response body for GET /v1/health.

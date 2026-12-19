@@ -1,16 +1,71 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 )
+
+// ask_operator executes INSIDE the worker run, so it must request the pause
+// without waiting for run.done: that channel is only signalled after the tool
+// returns and worker.Execute unwinds, so waiting there stalls for the full
+// work-control timeout and reports a false failure.
+func TestAskOperatorPauseHandoffDoesNotWaitForRun(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	task, err := m.CreateTask("ask operator handoff", "handoff", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+
+	s := newAdmissionTestServer(m, nil)
+	intentID, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "needs the otp"}, 1, "running", "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workCtx, workCancel := context.WithCancelCause(context.Background())
+	defer workCancel(nil)
+	s.engine.registerWork(intentID, workCancel)
+
+	ctx := agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: taskID, IntentID: intentID})
+	start := time.Now()
+	res, err := s.toolAskOperator().Call(ctx, json.RawMessage(`{"question":"what is the OTP?"}`), nil)
+	if err != nil || res.IsError {
+		t.Fatalf("ask_operator failed: err=%v res=%s", err, res.Flatten())
+	}
+	if elapsed := time.Since(start); elapsed >= 5*time.Second {
+		t.Fatalf("ask_operator waited %v for the run to end instead of requesting the pause", elapsed)
+	}
+	if workCtx.Err() == nil {
+		t.Fatal("ask_operator did not cancel the running work")
+	}
+	s.engine.workMu.Lock()
+	action := s.engine.work[intentID].action
+	s.engine.workMu.Unlock()
+	if action != "pause" {
+		t.Fatalf("work action = %q, want pause", action)
+	}
+	// The run unwinds and settles the intent paused; complete the handshake so
+	// no waiter is left behind.
+	_, complete := s.engine.detachWork(intentID)
+	complete(nil)
+}
 
 // A worker's image_path is read from its run directory tasks/<id>/i<N>; the copy is
 // staged in tasks/<id>/uploads.

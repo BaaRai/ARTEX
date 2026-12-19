@@ -1,0 +1,84 @@
+package server
+
+import (
+	"context"
+	"log"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+)
+
+const (
+	// mcpHealthProbeInterval is how often stale servers are considered.
+	mcpHealthProbeInterval = 5 * time.Minute
+	// mcpHealthTTL is the age after which an enabled server's health is
+	// refreshed by a probe. A connect attempt from any run also refreshes it.
+	mcpHealthTTL = 10 * time.Minute
+)
+
+// mcpHealthProbe keeps the MCP health columns a real, recent signal: every
+// enabled server whose last attempt is older than the TTL is probed, so the UI
+// badge and mcp_status cannot show a months-old snapshot as live state.
+func (s *Server) mcpHealthProbe(ctx context.Context) {
+	ticker := time.NewTicker(mcpHealthProbeInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.probeStaleMCPHealth(ctx)
+		}
+	}
+}
+
+// mcpHealthStale reports whether a server's health is old enough to probe.
+func mcpHealthStale(m *db.MCPServer, now time.Time) bool {
+	return m != nil && (m.LastConnectAt == nil || now.Sub(*m.LastConnectAt) >= mcpHealthTTL)
+}
+
+// probeStaleMCPHealth probes each enabled server with stale health. Stdio
+// servers are skipped when the sandbox is required: the panel must not start
+// agent-controlled local processes there (the task runner owns them).
+func (s *Server) probeStaleMCPHealth(ctx context.Context) {
+	if s == nil || s.m == nil || s.m.pg == nil {
+		return
+	}
+	servers, err := s.m.pg.ListMCP()
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	for _, m := range servers {
+		if m == nil || !m.Enabled || m.Transport == "" {
+			continue
+		}
+		if sandboxBlocksStdioMCP(m) {
+			continue
+		}
+		if !mcpHealthStale(m, now) {
+			continue
+		}
+		s.probeOneMCP(ctx, m)
+	}
+}
+
+// probeOneMCP connects, lists tools, closes, and records outcome + latency.
+func (s *Server) probeOneMCP(ctx context.Context, m *db.MCPServer) {
+	pctx, cancel := context.WithTimeout(ctx, mcpConnectTimeout)
+	defer cancel()
+	start := time.Now()
+	cl, err := connectMCP(pctx, m, s.execPriv)
+	if err != nil {
+		_ = s.m.pg.UpdateMCPHealthTimed(m.ID, false, "probe: "+err.Error(), time.Since(start))
+		return
+	}
+	_, terr := cl.Tools(pctx)
+	_ = cl.Close()
+	if terr != nil {
+		_ = s.m.pg.UpdateMCPHealthTimed(m.ID, false, "probe tools/list: "+terr.Error(), time.Since(start))
+		return
+	}
+	_ = s.m.pg.UpdateMCPHealthTimed(m.ID, true, "", time.Since(start))
+	log.Printf("[mcp] health probe %s: ok in %s", m.Name, time.Since(start).Round(time.Millisecond))
+}

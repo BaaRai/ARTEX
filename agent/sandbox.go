@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -82,6 +83,10 @@ type SandboxRunInfo struct {
 	RefreshScope func(context.Context) ([]string, []string, error)
 	// NetworkAccessRules only checks declarations. Existing target gates still enforce block rules.
 	NetworkAccessRules NetworkAccessRuleReader
+	// NetworkAllowRules returns the task's enabled allow rules: they widen the
+	// effective egress policy, so network_access must report them as in scope.
+	// nil = no allow-rule reader (scope only).
+	NetworkAllowRules NetworkAccessRuleReader
 	// ResolveDeny, when non-nil, refreshes DenyRules on each sandbox execution
 	// or policy check, so a block rule saved mid-task applies to calls already
 	// in flight instead of waiting for a new run. An error means the rules
@@ -199,6 +204,11 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {
 		recordSandboxProxy(info.TaskID, resp.ProxyHosts...)
+		if len(resp.DroppedScope) > 0 {
+			// The runner narrowed the policy: say so, instead of letting the
+			// configured scope look fully applied.
+			log.Printf("[sandbox] task %s: runner dropped invalid scope entries: %v", info.TaskID, resp.DroppedScope)
+		}
 	}
 	// A run deadline or task cancellation says nothing about runner health.
 	// Keep this guard even for runner implementations that wrap cancellation.
@@ -305,6 +315,13 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 // allows nothing.
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	info, _ := SandboxRunInfoFromContext(ctx)
+	return SandboxEgressPolicyFor(info)
+}
+
+// SandboxEgressPolicyFor builds the same policy from an explicit run info, so a
+// caller that just refreshed the scope (egress_status) diagnoses the current
+// policy instead of the context snapshot it started from.
+func SandboxEgressPolicyFor(info SandboxRunInfo) *sandbox.EgressPolicy {
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 	if err != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)

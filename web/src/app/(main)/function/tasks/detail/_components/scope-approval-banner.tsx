@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ChevronDownIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -14,95 +14,97 @@ import type { TaskEgressGrant, TaskScopeRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const SCOPE_BANNER_INLINE_LIMIT = 6;
+// The bulk approve endpoint rejects more ids than this in one request.
+const SCOPE_APPROVE_BATCH = 200;
 
 // Agent-added scope rows only cover the task until an operator promotes them;
 // without this banner the worker just 403s.
-export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
+export function ScopeApprovalBanner({ taskId, onAddScope }: { taskId: string; onAddScope: () => void }) {
   const [rows, setRows] = useState<TaskScopeRow[] | null>(null);
   const [egress, setEgress] = useState<TaskEgressGrant[]>([]);
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const loadedTaskID = useRef<string | null>(null);
   const requestSeq = useRef(0);
 
+  const load = useCallback(() => {
+    const seq = ++requestSeq.current;
+    return (
+      api
+        .taskScope(taskId)
+        .then((result) => {
+          if (seq !== requestSeq.current) return;
+          setRows(Array.isArray(result.scope) ? result.scope : []);
+          setEgress(Array.isArray(result.egress) ? result.egress : []);
+          setLoadError("");
+        })
+        // A transient read error must not hide a known pending list: keep the
+        // last rows and offer a retry instead of rendering nothing.
+        .catch((e: unknown) => {
+          if (seq === requestSeq.current) {
+            setLoadError(e instanceof Error ? e.message : t("Scope refresh failed"));
+          }
+        })
+    );
+  }, [taskId]);
+
   useEffect(() => {
-    let live = true;
     if (loadedTaskID.current !== taskId) {
       loadedTaskID.current = taskId;
       setRows(null);
       setEgress([]);
+      setLoadError("");
     }
-    const load = () => {
-      const seq = ++requestSeq.current;
-      return (
-        api
-          .taskScope(taskId)
-          .then((result) => {
-            if (!live || seq !== requestSeq.current) return;
-            setRows(Array.isArray(result.scope) ? result.scope : []);
-            setEgress(Array.isArray(result.egress) ? result.egress : []);
-          })
-          // A 503 without an asset store is expected; an unknown list renders nothing.
-          .catch(() => {
-            if (live && seq === requestSeq.current) setRows([]);
-          })
-      );
-    };
     void load();
     const stop = setVisibleInterval(load, 15_000);
-    return () => {
-      live = false;
-      stop();
-    };
-  }, [taskId]);
+    return stop;
+  }, [taskId, load]);
 
   const pending = rows ? pendingScopeApprovals(rows, taskId, egress) : [];
-  if (!rows || pending.length === 0) return null;
+  if (!rows && !loadError) return null;
+  if (rows && pending.length === 0 && !loadError) return null;
   // A long list (an agent can add hundreds of hosts) stays folded: the banner sits in
   // the sticky page header, and every row it takes comes out of the tab below it.
   const collapsible = pending.length > SCOPE_BANNER_INLINE_LIMIT;
 
   const approve = async (targets: ScopeApproval[]) => {
+    const ids = [...new Set(targets.flatMap((target) => target.ids))];
+    if (ids.length === 0) {
+      toast.info(t("These entries are inherited from a source task; approve them in that task."));
+      return;
+    }
     setBusy(true);
     try {
-      // Another operator may have approved the host since this banner loaded.
-      // Posting the stale canonical target would then create an ip/cidr twin,
-      // because the server conflict key includes kind. Read the current scope
-      // first; if the read fails, abort the approval so the operator can retry
-      // instead of writing from a stale snapshot.
-      const fresh = await api.taskScope(taskId);
-      const current = Array.isArray(fresh.scope) ? fresh.scope : [];
-      const stillPending = new Set(
-        pendingScopeApprovals(current, taskId, Array.isArray(fresh.egress) ? fresh.egress : []).map(
-          (entry) => entry.key,
-        ),
-      );
-      let wrote = false;
-      for (const target of targets) {
-        if (!stillPending.has(target.key)) continue;
-        await api.addTaskScope(taskId, target.kind, target.value);
-        wrote = true;
+      // The server re-reads every row and re-derives its target, so a stale
+      // banner cannot create an ip/cidr twin. It also rejects more than 200
+      // ids per request, so a long pending list is sent in batches.
+      let approved = 0;
+      const failed: string[] = [];
+      for (let i = 0; i < ids.length; i += SCOPE_APPROVE_BATCH) {
+        const result = await api.approveTaskScopeBulk(taskId, ids.slice(i, i + SCOPE_APPROVE_BATCH));
+        approved += result.approved;
+        failed.push(...result.failed.map((entry) => entry.error));
       }
-      if (wrote) {
+      if (approved > 0) {
         toast.success(t("Scope approved. Worker egress opens on the task's next command."));
       } else {
-        // Another operator approved or removed every selected entry before the
-        // fresh read; do not claim a grant this click did not create.
         toast.info(t("Scope was already approved or is no longer pending."));
+      }
+      if (failed.length > 0) {
+        toast.error(t("Some entries could not be approved: {error}", { error: failed[0] }));
       }
     } catch {
       toast.error(t("Failed to approve scope."));
     } finally {
-      // Approve all can fail part way; always show what the server now holds, and a
-      // failed refresh must not turn a successful approval into an error toast.
+      // A failed refresh must not turn a successful approval into an error toast.
       const seq = ++requestSeq.current;
       await api.taskScope(taskId).then(
         (result) => {
           if (seq !== requestSeq.current) return;
           setRows(Array.isArray(result.scope) ? result.scope : []);
-          // Approving a company row freezes its egress server-side; refresh the
-          // grants too so the IPs it now covers stop being listed as pending.
           setEgress(Array.isArray(result.egress) ? result.egress : []);
+          setLoadError("");
         },
         () => undefined,
       );
@@ -123,6 +125,17 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
           { count: pending.length },
         )}
       </span>
+      {loadError && (
+        <span className="inline-flex items-center gap-1">
+          {t("Scope refresh failed: {error}", { error: loadError })}
+          <Button size="xs" variant="outline" onClick={() => void load()}>
+            {t("Retry")}
+          </Button>
+        </span>
+      )}
+      <button type="button" className="underline underline-offset-2" onClick={onAddScope}>
+        {t("Add scope")}
+      </button>
       {collapsible && (
         <Button size="xs" variant="outline" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
           <ChevronDownIcon className={cn("transition-transform", expanded && "rotate-180")} />

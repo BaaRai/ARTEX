@@ -121,6 +121,11 @@ type taskContainers struct {
 	proxyAddr       string
 	netName         string
 	scopeHash       string
+	// scopePolicy is the canonical scope fingerprint text applied to the proxy
+	// (empty when recovered from a container without it), scopeAppliedAt when it
+	// was applied. Read by TaskState.
+	scopePolicy     string
+	scopeAppliedAt  string
 	proxyExtraHosts string
 	// capture is the traffic capture state the last exec request asked for,
 	// when the runner has a capture upstream, and captureToken the capture
@@ -1241,13 +1246,36 @@ func captureExecEnv(env map[string]string, capture, chained, mounted bool) map[s
 	return out
 }
 
+// ScopeFingerprint is the canonical text of an egress scope policy: the runner
+// reports the applied value and the panel compares it with the approved scope.
+func ScopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
+	return scopeFingerprint(domains, cidrs, deny)
+}
+
 // scopeFingerprint identifies the egress policy a proxy was built for. Fields
 // are length-prefixed: joining with "," and "|" let two different policies
 // (["a,b"] and ["a","b"], or a pattern containing the separator) hash the same,
 // so a changed scope could keep the old proxy and the change would not apply.
 func scopeFingerprint(domains, cidrs []string, deny []DenyRule) string {
-	d := append([]string(nil), domains...)
-	c := append([]string(nil), cidrs...)
+	// Canonicalize exactly as the runner validates a scope before applying it:
+	// the approved side comes from stored rows (which may hold a mapped prefix
+	// or a mixed-case domain) while the applied side is post-validation, so
+	// without this the endpoint would report "out of sync" forever. Invalid
+	// entries are kept verbatim: they are not applied either way.
+	d := make([]string, 0, len(domains))
+	for _, dom := range domains {
+		if canon, ok := canonScopeDomain(dom); ok {
+			dom = canon
+		}
+		d = append(d, dom)
+	}
+	c := make([]string, 0, len(cidrs))
+	for _, cidr := range cidrs {
+		if canon, ok := canonScopeCIDR(cidr); ok {
+			cidr = canon
+		}
+		c = append(c, cidr)
+	}
 	sort.Strings(d)
 	sort.Strings(c)
 	r := append([]DenyRule(nil), deny...)
@@ -1423,6 +1451,8 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			b.removeContainer(ctx, tc.proxyID)
 			tc.proxyID, tc.proxyAddr = "", ""
 			tc.proxyExtraHosts = ""
+			// The applied-policy metadata belonged to the removed proxy.
+			tc.scopePolicy, tc.scopeAppliedAt = "", ""
 		}
 		if proxyOK {
 			if err := b.ensureWorkerStarted(ctx, tc); err != nil {
@@ -1463,6 +1493,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		b.removeContainer(ctx, proxyName)
 		tc.proxyID, tc.proxyAddr = "", ""
 		tc.proxyExtraHosts = ""
+		// Drop the removed proxy's applied policy now; a successful replacement
+		// assigns the new fingerprint below, a failed one must report unknown.
+		tc.scopePolicy, tc.scopeAppliedAt = "", ""
 		if tc.capture {
 			if err := b.ensureNetwork(ctx, b.cfg.CaptureNet, true, ""); err != nil {
 				return nil, err
@@ -1560,6 +1593,8 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		tc.proxyID = pid
 		tc.proxyAddr = b.containerAddr(ctx, pid, netName)
 		tc.scopeHash = sh
+		tc.scopePolicy = scopeFingerprint(scopeDomains, scopeCIDRs, denyRules)
+		tc.scopeAppliedAt = time.Now().UTC().Format(time.RFC3339)
 		tc.proxyExtraHosts = extraHostsHash
 	}
 
@@ -1983,6 +2018,31 @@ func (b *DockerBackend) Kill(ctx context.Context, taskID string) error {
 	return errors.Join(mcpErr, b.killCaptured(ctx, tc))
 }
 
+// TaskState reports the egress policy the task's containers are running, for
+// the panel's applied-vs-approved view. It never creates or changes anything.
+func (b *DockerBackend) TaskState(taskID string) (TaskStateResponse, bool) {
+	b.mu.Lock()
+	tc := b.tasks[taskID]
+	b.mu.Unlock()
+	if tc == nil {
+		return TaskStateResponse{}, false
+	}
+	tc.cleanupMu.Lock()
+	defer tc.cleanupMu.Unlock()
+	state := TaskStateResponse{
+		TaskID:        taskID,
+		ProxyRunning:  tc.proxyID != "",
+		WorkerRunning: tc.workerID != "",
+	}
+	// Applied policy is unknown while no proxy runs: stale metadata from a
+	// removed proxy must never read as "in sync".
+	if tc.proxyID != "" {
+		state.ScopePolicy = tc.scopePolicy
+		state.ScopeAppliedAt = tc.scopeAppliedAt
+	}
+	return state, true
+}
+
 // killCaptured runs the kill sequence for the worker recorded in tc. It must be
 // called with tc.cleanupMu held. tc.workerID is mutated under b.mu so a
 // concurrent ensureTask cannot resurrect a half-removed container.
@@ -2139,6 +2199,7 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 		errs = append(errs, err)
 	} else {
 		tc.proxyID = ""
+		tc.scopePolicy, tc.scopeAppliedAt = "", ""
 	}
 	if err := b.removeNetwork(cctx, tc.netName); err != nil {
 		errs = append(errs, err)

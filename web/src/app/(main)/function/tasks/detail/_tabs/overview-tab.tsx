@@ -317,6 +317,25 @@ export function OverviewTab({ taskId }: { taskId: string }) {
     }
   };
 
+  const approveScopeRow = async (row: TaskScopeRow) => {
+    dispatch({ type: "request/started", key: "scope" });
+    try {
+      const result = await api.approveTaskScopeBulk(taskId, [row.id]);
+      if (result.approved === 0) {
+        throw new Error(result.failed[0]?.error ?? t("Scope is no longer pending"));
+      }
+      await loadScope();
+    } catch (e) {
+      dispatch({
+        type: "request/failed",
+        key: "scope",
+        error: e instanceof Error ? e.message : t("Failed to approve"),
+      });
+    } finally {
+      dispatch({ type: "request/finished", key: "scope" });
+    }
+  };
+
   // Re-run one: set back to open (optimistic local state update, 3s poll as backstop); a worker re-claims it and runs from scratch.
   const rerunOne = async (id: string) => {
     dispatch({ type: "rerunMarked", key: id, on: true });
@@ -1083,7 +1102,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           {/* Add form */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div id="test-scope-add" className="flex flex-wrap items-center gap-2">
             <NativeSelect
               size="sm"
               value={scopeKind}
@@ -1139,6 +1158,21 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   </span>
                   <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row)}</span>
                   <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
+                  {row.approved_by_operator && !row.expanded ? (
+                    <Badge variant="secondary" className="shrink-0">
+                      {t("Approved")}
+                    </Badge>
+                  ) : row.task_id.toString() === taskId ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-6 shrink-0 px-1.5"
+                      disabled={scopeBusy}
+                      onClick={() => void approveScopeRow(row)}
+                    >
+                      {t("Approve")}
+                    </Button>
+                  ) : null}
                   {row.task_id.toString() === taskId ? (
                     <Button
                       size="sm"
@@ -1368,10 +1402,36 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
     }
   }, [taskId]);
 
+  // Reconcile is destructive to in-flight connections when the policy changed,
+  // so the first click only arms the button and the second one executes it.
+  const [confirmReconcile, setConfirmReconcile] = React.useState(false);
+
   React.useEffect(() => {
     setView(null);
+    // A confirmation armed for the previous task must not execute against this one.
+    setConfirmReconcile(false);
     void load();
   }, [load]);
+
+  const reconcile = async () => {
+    if (!confirmReconcile) {
+      setConfirmReconcile(true);
+      return;
+    }
+    setConfirmReconcile(false);
+    setBusy(true);
+    setErr("");
+    try {
+      await api.taskEgressReconcile(taskId);
+      // The card may now show another task: its completion must not touch it.
+      if (taskIdRef.current !== taskId) return;
+      await load();
+    } catch (e) {
+      if (taskIdRef.current !== taskId) return;
+      setErr((e as Error).message);
+      setBusy(false);
+    }
+  };
 
   // Until the first answer arrives, every field is unknown: rendering defaults here would warn about an
   // empty allowlist and a missing audit file that the response has not denied yet.
@@ -1401,6 +1461,33 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
       <CardContent className="flex flex-col gap-3">
         {err ? <p className="text-xs text-red-500">{err}</p> : null}
         {view?.scope_error ? <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p> : null}
+
+        <div className="flex flex-col gap-1.5">
+          <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
+            {t("Applied policy")}
+            {view?.scope_in_sync === true ? <Badge variant="secondary">{t("in sync")}</Badge> : null}
+            {view?.scope_in_sync === false ? <Badge variant="destructive">{t("out of sync")}</Badge> : null}
+            {view?.applied_scope_fingerprint && view?.scope_in_sync == null ? (
+              <Badge variant="outline">{t("not comparable")}</Badge>
+            ) : null}
+            {!view?.applied_scope_fingerprint && !view?.applied_scope_error ? (
+              <Badge variant="outline">{t("not reported")}</Badge>
+            ) : null}
+          </div>
+          {view?.applied_scope_at ? (
+            <span className="text-muted-foreground text-xs">
+              {t("Applied at {time}", { time: new Date(view.applied_scope_at).toLocaleString(intlLocale) })}
+            </span>
+          ) : null}
+          {view?.applied_scope_error ? (
+            <span className="text-xs text-amber-600 dark:text-amber-400">{view.applied_scope_error}</span>
+          ) : null}
+          {view?.scope_in_sync === false ? (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void reconcile()}>
+              {confirmReconcile ? t("Confirm reconcile (cuts in-flight connections)") : t("Reconcile now")}
+            </Button>
+          ) : null}
+        </div>
 
         <div className="flex flex-col gap-1.5">
           <div className="text-muted-foreground text-xs">{t("Enforced allowlist")}</div>
@@ -1446,7 +1533,10 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
                 <span className="min-w-0 flex-1 truncate font-mono">
                   {entry.host}:{entry.port}
                 </span>
-                <Badge variant={egressDecisionVariant(entry.decision)}>{entry.decision}</Badge>
+                <Badge variant={egressDecisionVariant(entry.decision)} title={entry.reason}>
+                  {entry.decision}
+                  {entry.reason ? `: ${entry.reason}` : ""}
+                </Badge>
                 <span className="text-muted-foreground truncate font-mono">{entry.resolved_ip}</span>
                 <span className="text-muted-foreground shrink-0">{formatShortDateTime(entry.ts)}</span>
               </div>

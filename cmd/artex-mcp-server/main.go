@@ -23,13 +23,32 @@ import (
 )
 
 const (
-	protocolVersion  = "2024-11-05"
+	// protocolVersion is the newest MCP revision this server speaks; a client
+	// asking for an older supported one gets its own version echoed back.
+	protocolVersion  = "2025-06-18"
 	serverName       = "artex-mcp-server"
 	serverVersion    = "0.1.0"
 	maxRPCRequest    = 1 << 20 // 1 MiB
 	maxHTTPBodyBytes = 512 << 10
 	defaultTimeout   = 30 * time.Second
 )
+
+// supportedProtocolVersions are the MCP revisions this server can speak, newest
+// first: the Streamable HTTP era (2025-03-26 and later) and the original stdio
+// revision.
+var supportedProtocolVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
+
+// negotiateProtocol echoes the client's requested revision when supported and
+// offers the latest one otherwise, as the MCP lifecycle requires.
+func negotiateProtocol(requested string) string {
+	requested = strings.TrimSpace(requested)
+	for _, v := range supportedProtocolVersions {
+		if requested == v {
+			return v
+		}
+	}
+	return protocolVersion
+}
 
 type apiClient struct {
 	baseURL string
@@ -414,8 +433,12 @@ func (s *mcpServer) handleRequest(ctx context.Context, req rpcRequest) *rpcRespo
 
 	switch req.Method {
 	case "initialize":
+		var p struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
 		return reply(map[string]any{
-			"protocolVersion": protocolVersion,
+			"protocolVersion": negotiateProtocol(p.ProtocolVersion),
 			"capabilities": map[string]any{
 				"tools": map[string]any{},
 			},
@@ -423,6 +446,7 @@ func (s *mcpServer) handleRequest(ctx context.Context, req rpcRequest) *rpcRespo
 				"name":    serverName,
 				"version": serverVersion,
 			},
+			"instructions": "ARTEX platform tools: inspect and operate authorized penetration-testing tasks. Read-only tools are safe; creation and retest tools act on the platform.",
 		}, nil)
 	case "notifications/initialized", "notifications/cancelled":
 		return nil

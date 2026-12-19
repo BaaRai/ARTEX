@@ -2,6 +2,8 @@
 
 `cmd/artex-mcp-server` exposes a running ARTEX instance over the Model Context Protocol (MCP) JSON-RPC 2.0 stdio transport so external MCP clients and IDEs can inspect tasks, coverage, findings, egress posture, and reports, or start tasks and finding retests via ARTEX's authenticated HTTP API.
 
+The server negotiates the MCP revision: it echoes `2025-06-18`, `2025-03-26` or `2024-11-05` when the client asks for one of them, and offers its latest (`2025-06-18`) otherwise. It advertises only the `tools` capability and sends short `instructions` in the initialize result.
+
 ## Build
 
 ```bash

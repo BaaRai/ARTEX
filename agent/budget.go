@@ -359,10 +359,27 @@ func (m *PlannerMeter) Finish() {
 	m.l.plannerSpent = Spend{m.l.plannerSpent.Tokens + m.spent.Tokens, m.l.plannerSpent.Turns + m.spent.Turns}
 }
 
+// budgetWrapupReadOnlyTools stay usable once a worker's budget is spent: they
+// only read context (or wait), never touch the target, so the worker can still
+// turn what it already has into an honest conclusion. ask_operator is handled
+// separately: concluding "blocked, operator input needed" is a legitimate end.
+var budgetWrapupReadOnlyTools = map[string]bool{
+	"task_brief": true, "list_findings": true, "list_assets": true,
+	"lease_status": true, "wait_for_lease": true,
+	"get_worker_trace": true, "search_all_worker_traces": true, "list_worker_traces": true,
+	"traffic_search": true, "traffic_get": true, "traffic_blob": true, "traffic_messages": true,
+	"network_access": true, "egress_status": true, "mcp_status": true,
+}
+
 // BudgetWrapupBlocks reports whether a worker tool is refused once its budget is
-// exhausted: all but the write-back tools, so the run records facts and stops.
+// exhausted: all but the write-back tools (so the run records facts and stops),
+// read-only context tools, and ask_operator (so a blocked run can hand off).
 func BudgetWrapupBlocks(tool string) bool {
-	return tool != "record_fact" && tool != "insert_assets" && tool != "report_finding" && tool != "update_finding_report" && tool != "record_coverage"
+	switch tool {
+	case "record_fact", "insert_assets", "report_finding", "update_finding_report", "record_coverage", "ask_operator":
+		return false
+	}
+	return !budgetWrapupReadOnlyTools[tool]
 }
 
 // PlannerWrapupBlocks reports whether a tool is forbidden during a forced budget

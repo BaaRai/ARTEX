@@ -2,10 +2,12 @@ package db
 
 import (
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -878,16 +880,22 @@ type MCPServer struct {
 	Env            json.RawMessage `json:"env"`
 	URL            string          `json:"url,omitempty"`
 	Enabled        bool            `json:"enabled"`
-	Insecure       bool            `json:"insecure"`        // http: skip TLS cert verification (self-signed servers, issue #108)
-	TimeoutSeconds int             `json:"timeout_seconds"` // http: per-request timeout in seconds; 0 = default 120
-	LastConnectAt  *time.Time      `json:"last_connect_at,omitempty"`
-	LastConnectOK  *bool           `json:"last_connect_ok,omitempty"`
-	LastConnectErr *string         `json:"last_connect_err,omitempty"`
-	Tools          []string        `json:"tools,omitempty"` // cached tool names (mcp_tools_cache)
+	Insecure       bool            `json:"insecure"`          // http: skip TLS cert verification (self-signed servers, issue #108)
+	TimeoutSeconds int             `json:"timeout_seconds"`   // http: per-request timeout in seconds; 0 = default 120
+	CACert         string          `json:"ca_cert,omitempty"` // http/sse: PEM root CA for an operator-owned endpoint
+	// EagerSchema puts this server's tool schemas in the prompt from the start
+	// instead of withholding them until they are searched for (default false,
+	// the pre-existing deferred behaviour). Skill-gated servers stay deferred.
+	EagerSchema    bool       `json:"eager_schema,omitempty"`
+	LastConnectAt  *time.Time `json:"last_connect_at,omitempty"`
+	LastConnectOK  *bool      `json:"last_connect_ok,omitempty"`
+	LastConnectErr *string    `json:"last_connect_err,omitempty"`
+	LastConnectMs  *int64     `json:"last_connect_ms,omitempty"` // latency of the last connect attempt
+	Tools          []string   `json:"tools,omitempty"`           // cached tool names (mcp_tools_cache)
 }
 
 func (d *DB) ListMCP() ([]*MCPServer, error) {
-	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err FROM mcp_servers ORDER BY id`)
+	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err,last_connect_ms,COALESCE(ca_cert,''),eager_schema FROM mcp_servers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -895,7 +903,7 @@ func (d *DB) ListMCP() ([]*MCPServer, error) {
 	for rows.Next() {
 		var m MCPServer
 		var args, env []byte
-		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure, &m.TimeoutSeconds, &m.LastConnectAt, &m.LastConnectOK, &m.LastConnectErr); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.Transport, &m.Command, &args, &env, &m.URL, &m.Enabled, &m.Insecure, &m.TimeoutSeconds, &m.LastConnectAt, &m.LastConnectOK, &m.LastConnectErr, &m.LastConnectMs, &m.CACert, &m.EagerSchema); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -911,10 +919,31 @@ func (d *DB) ListMCP() ([]*MCPServer, error) {
 		rows.Close()
 		return nil, err
 	}
-	rows.Close() // free the connection before the per-server tool-cache queries below
-	// Attach each server's cached tool names (best-effort; empty until discovered).
+	rows.Close() // free the connection before the tool-cache query below
+	if len(out) == 0 {
+		return out, nil
+	}
+	// Attach each server's cached tool names in one query (best-effort; empty
+	// until discovered). The old per-server query made ListMCP an N+1 that ran
+	// on every agent run.
+	byID := make(map[int64]*MCPServer, len(out))
 	for _, m := range out {
-		m.Tools, _ = d.MCPToolNames(m.ID)
+		byID[m.ID] = m
+	}
+	trows, terr := d.Query(`SELECT server_id, tool_name FROM mcp_tools_cache ORDER BY server_id, tool_name`)
+	if terr != nil {
+		return out, nil
+	}
+	defer trows.Close()
+	for trows.Next() {
+		var id int64
+		var name string
+		if err := trows.Scan(&id, &name); err != nil {
+			return out, nil
+		}
+		if m := byID[id]; m != nil {
+			m.Tools = append(m.Tools, name)
+		}
 	}
 	return out, nil
 }
@@ -924,52 +953,125 @@ func (d *DB) MCPToolNames(serverID int64) ([]string, error) {
 	return queryList(d, scanString, `SELECT tool_name FROM mcp_tools_cache WHERE server_id=$1 ORDER BY tool_name`, serverID)
 }
 
-// MCPTool is one cached tool of an MCP server (name + description).
+// MCPTool is one cached tool of an MCP server (name, description, schema).
 type MCPTool struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Schema      json.RawMessage `json:"schema,omitempty"`
 }
 
-// MCPToolsDetailed returns the cached tools (name + description) for a server.
+// MCPToolsDetailed returns the cached tools (name, description, schema) for a server.
 func (d *DB) MCPToolsDetailed(serverID int64) ([]MCPTool, error) {
 	return queryList(d, func(rows *sql.Rows) (MCPTool, error) {
 		var t MCPTool
-		err := rows.Scan(&t.Name, &t.Description)
-		return t, err
-	}, `SELECT tool_name, COALESCE(description,'') FROM mcp_tools_cache WHERE server_id=$1 ORDER BY tool_name`, serverID)
+		var schema string
+		if err := rows.Scan(&t.Name, &t.Description, &schema); err != nil {
+			return t, err
+		}
+		if strings.TrimSpace(schema) != "" {
+			t.Schema = json.RawMessage(schema)
+		}
+		return t, nil
+	}, `SELECT tool_name, COALESCE(description,''), COALESCE(schema::text,'') FROM mcp_tools_cache WHERE server_id=$1 ORDER BY tool_name`, serverID)
 }
 
-// SaveMCPTools replaces the cached tool list for a server (called after discovery).
+// SaveMCPTools replaces the cached tool list for a server (called after
+// discovery). Rows of tools that still exist are upserted before the removed
+// ones are deleted, so a refresh that supplies only names and descriptions keeps
+// the cached input schema (its COALESCE has a row to fall back on).
 func (d *DB) SaveMCPTools(serverID int64, tools []MCPTool) error {
 	tx, err := d.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM mcp_tools_cache WHERE server_id=$1`, serverID); err != nil {
+	keep := make(map[string]bool, len(tools))
+	for _, t := range tools {
+		keep[t.Name] = true
+		schema := ""
+		if len(t.Schema) > 0 {
+			schema = string(t.Schema)
+		}
+		if _, err := tx.Exec(`INSERT INTO mcp_tools_cache(server_id, tool_name, description, schema) VALUES ($1,$2,$3,NULLIF($4,'')::jsonb)
+ON CONFLICT (server_id, tool_name) DO UPDATE SET description=EXCLUDED.description, schema=COALESCE(EXCLUDED.schema, mcp_tools_cache.schema)`, serverID, t.Name, t.Description, schema); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.Query(`SELECT tool_name FROM mcp_tools_cache WHERE server_id=$1`, serverID)
+	if err != nil {
 		return err
 	}
-	for _, t := range tools {
-		if _, err := tx.Exec(`INSERT INTO mcp_tools_cache(server_id, tool_name, description) VALUES ($1,$2,$3)
-ON CONFLICT (server_id, tool_name) DO UPDATE SET description=EXCLUDED.description`, serverID, t.Name, t.Description); err != nil {
+	var stale []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		if !keep[name] {
+			stale = append(stale, name)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, name := range stale {
+		if _, err := tx.Exec(`DELETE FROM mcp_tools_cache WHERE server_id=$1 AND tool_name=$2`, serverID, name); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-// UpdateMCPHealth records the outcome of one connect attempt. The WHERE clause
-// skips the write when nothing changed, so per-run wiring does not amplify writes.
+// UpdateMCPHealth records the outcome of one connect attempt. The attempt
+// timestamp always advances (the UI and the health TTL must see the latest
+// probe even when the outcome repeats), and the latency of an earlier timed
+// probe is cleared: it does not describe this attempt.
 func (d *DB) UpdateMCPHealth(id int64, ok bool, errMsg string) error {
 	_, err := d.Exec(`UPDATE mcp_servers
-		SET last_connect_at = now(), last_connect_ok = $2, last_connect_err = NULLIF($3, '')
-		WHERE id = $1
-		  AND (last_connect_ok IS DISTINCT FROM $2 OR last_connect_err IS DISTINCT FROM NULLIF($3, '') OR last_connect_at IS NULL)`,
+		SET last_connect_at = now(), last_connect_ok = $2, last_connect_err = NULLIF($3, ''), last_connect_ms = NULL
+		WHERE id = $1`,
 		id, ok, errMsg)
 	return err
 }
 
+// UpdateMCPHealthTimed is UpdateMCPHealth plus the attempt latency, so an
+// operator can tell a slow server from a hanging one.
+func (d *DB) UpdateMCPHealthTimed(id int64, ok bool, errMsg string, latency time.Duration) error {
+	_, err := d.Exec(`UPDATE mcp_servers
+		SET last_connect_at = now(), last_connect_ok = $2, last_connect_err = NULLIF($3, ''), last_connect_ms = $4
+		WHERE id = $1`,
+		id, ok, errMsg, latency.Milliseconds())
+	return err
+}
+
+// mcpServerNameRE matches the runner's container-name constraint
+// (sandbox/mcp.go mcpNameRE): a name the panel accepts must also be usable when
+// the MCP runs in a task container.
+var mcpServerNameRE = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+// ValidateMCPServerName rejects a name the runner cannot turn into a container
+// label, so a save fails at the panel instead of at task time.
+func ValidateMCPServerName(name string) error {
+	if !mcpServerNameRE.MatchString(name) {
+		return fmt.Errorf("mcp name %q must match ^[a-zA-Z0-9_-]{1,64}$", name)
+	}
+	return nil
+}
+
 func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
+	if err := ValidateMCPServerName(m.Name); err != nil {
+		return 0, err
+	}
+	// A CA the operator pasted is validated here, so a malformed PEM fails at
+	// save time instead of as an opaque TLS error at connect time.
+	m.CACert = strings.TrimSpace(m.CACert)
+	if m.CACert != "" {
+		if pool := x509.NewCertPool(); !pool.AppendCertsFromPEM([]byte(m.CACert)) {
+			return 0, fmt.Errorf("ca_cert contains no valid PEM certificate")
+		}
+	}
 	args, env := string(m.Args), string(m.Env)
 	if args == "" {
 		args = "[]"
@@ -987,13 +1089,24 @@ func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
 	}
 	if m.ID == 0 {
 		var id int64
-		err := d.QueryRow(`INSERT INTO mcp_servers(name,transport,command,args,env,url,enabled,insecure,timeout_seconds) VALUES ($1,$2,NULLIF($3,''),$4,$5,NULLIF($6,''),$7,$8,$9) RETURNING id`,
-			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout).Scan(&id)
+		err := d.QueryRow(`INSERT INTO mcp_servers(name,transport,command,args,env,url,enabled,insecure,timeout_seconds,ca_cert,eager_schema) VALUES ($1,$2,NULLIF($3,''),$4,$5,NULLIF($6,''),$7,$8,$9,NULLIF($10,''),$11) RETURNING id`,
+			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema).Scan(&id)
 		return id, err
 	}
-	_, err = d.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9 WHERE id=$10`,
-		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.ID)
+	_, err = d.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9,ca_cert=NULLIF($10,''),eager_schema=$11 WHERE id=$12`,
+		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.CACert, m.EagerSchema, m.ID)
 	return m.ID, err
+}
+
+// ResetMCPState clears a server's last connect outcome and cached tools when
+// its configuration changed, so a stale "ok" or tool list cannot outlive an
+// edit. Discovery repopulates the cache.
+func (d *DB) ResetMCPState(id int64) error {
+	if _, err := d.Exec(`UPDATE mcp_servers SET last_connect_at=NULL, last_connect_ok=NULL, last_connect_err=NULL, last_connect_ms=NULL WHERE id=$1`, id); err != nil {
+		return err
+	}
+	_, err := d.Exec(`DELETE FROM mcp_tools_cache WHERE server_id=$1`, id)
+	return err
 }
 
 func (d *DB) DeleteMCP(id int64) error {
@@ -1074,30 +1187,35 @@ func (d *DB) DeleteSkillVisibility(skillName string) error {
 
 // ---------- Visibility (agent × mcp) ----------
 
-// AgentVisible returns the resource ids of a kind visible to an agent.
+// AgentVisible returns the resource ids of a kind visible to an agent. Only
+// the server-level row decides visibility: per-tool MCP overrides
+// (mcp_tool_name<>”) refine an already-visible server and must never keep it
+// visible after the operator turned the server off.
 func (d *DB) AgentVisible(agentID int64, kind string) ([]int64, error) {
-	return queryList(d, scanInt64, `SELECT resource_id FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2 AND enabled`, agentID, kind)
+	return queryList(d, scanInt64, `SELECT resource_id FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2 AND enabled AND mcp_tool_name=''`, agentID, kind)
 }
 
-// ResourceAgents returns the agent ids that can see a resource.
+// ResourceAgents returns the agent ids that can see a resource (server-level
+// rows only, for the same reason as AgentVisible).
 func (d *DB) ResourceAgents(kind string, resourceID int64) ([]int64, error) {
-	return queryList(d, scanInt64, `SELECT agent_id FROM agent_visibility WHERE resource_kind=$1 AND resource_id=$2 AND enabled`, kind, resourceID)
+	return queryList(d, scanInt64, `SELECT agent_id FROM agent_visibility WHERE resource_kind=$1 AND resource_id=$2 AND enabled AND mcp_tool_name=''`, kind, resourceID)
 }
 
 // SetAgentVisibilityKind replaces the full set of visible resources of a kind for
 // an agent (agent-side bulk write). Bidirectional with the resource-side view —
-// both read/write the same agent_visibility rows.
+// both read/write the same agent_visibility rows. Per-tool MCP overrides are a
+// separate dimension (mcp_tool_name) and are preserved.
 func (d *DB) SetAgentVisibilityKind(agentID int64, kind string, resourceIDs []int64) error {
 	tx, err := d.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2`, agentID, kind); err != nil {
+	if _, err := tx.Exec(`DELETE FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2 AND mcp_tool_name=''`, agentID, kind); err != nil {
 		return err
 	}
 	for _, rid := range resourceIDs {
-		if _, err := tx.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled) VALUES ($1,$2,$3,true)
+		if _, err := tx.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,mcp_tool_name,enabled) VALUES ($1,$2,$3,'',true)
 ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET enabled=true`, agentID, kind, rid); err != nil {
 			return err
 		}
@@ -1106,12 +1224,73 @@ ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET ena
 }
 
 // ToggleVisibility sets one (agent, kind, resource) visibility on/off (idempotent).
+// For MCP the row without a tool name is the server-level switch: turning it off
+// must not wipe the operator's per-tool overrides.
 func (d *DB) ToggleVisibility(agentID int64, kind string, resourceID int64, on bool) error {
 	if on {
-		_, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled) VALUES ($1,$2,$3,true)
+		_, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,mcp_tool_name,enabled) VALUES ($1,$2,$3,'',true)
 ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET enabled=true`, agentID, kind, resourceID)
 		return err
 	}
-	_, err := d.Exec(`DELETE FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2 AND resource_id=$3`, agentID, kind, resourceID)
+	_, err := d.Exec(`DELETE FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2 AND resource_id=$3 AND mcp_tool_name=''`, agentID, kind, resourceID)
 	return err
+}
+
+// ToggleMCPToolVisibility sets one agent's per-tool override for an MCP server.
+// The override is explicit state (enabled=false is remembered), so toggling it
+// back on is a real decision rather than a missing row.
+func (d *DB) ToggleMCPToolVisibility(agentID, serverID int64, toolName string, on bool) error {
+	if strings.TrimSpace(toolName) == "" {
+		return fmt.Errorf("tool name is required")
+	}
+	_, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,mcp_tool_name,enabled) VALUES ($1,'mcp',$2,$3,$4)
+ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET enabled=$4`, agentID, serverID, toolName, on)
+	return err
+}
+
+// MCPToolVisibility returns the agent's explicit per-tool overrides for one MCP
+// server: tool_name -> enabled. Tools without a row stay visible by default.
+func (d *DB) MCPToolVisibility(agentID, serverID int64) (map[string]bool, error) {
+	rows, err := d.Query(`SELECT mcp_tool_name, enabled FROM agent_visibility
+WHERE agent_id=$1 AND resource_kind='mcp' AND resource_id=$2 AND mcp_tool_name<>''`, agentID, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		var on bool
+		if err := rows.Scan(&name, &on); err != nil {
+			return nil, err
+		}
+		out[name] = on
+	}
+	return out, rows.Err()
+}
+
+// MCPToolOverrides lists every explicit per-tool override row for one server,
+// for the management API: agent_id, tool_name, enabled.
+type MCPToolOverride struct {
+	AgentID  int64  `json:"agent_id"`
+	ToolName string `json:"tool_name"`
+	Enabled  bool   `json:"enabled"`
+}
+
+func (d *DB) ListMCPToolOverrides(serverID int64) ([]MCPToolOverride, error) {
+	rows, err := d.Query(`SELECT agent_id, mcp_tool_name, enabled FROM agent_visibility
+WHERE resource_kind='mcp' AND resource_id=$1 AND mcp_tool_name<>'' ORDER BY agent_id, mcp_tool_name`, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MCPToolOverride{}
+	for rows.Next() {
+		var o MCPToolOverride
+		if err := rows.Scan(&o.AgentID, &o.ToolName, &o.Enabled); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
 }

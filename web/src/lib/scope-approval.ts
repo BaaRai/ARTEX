@@ -8,6 +8,9 @@ export type ScopeApproval = {
   value: string;
   label: string;
   inherited: boolean;
+  // ids are the own-task scope rows this entry stands for (bulk approval takes
+  // them server-side and revalidates each). Empty for inherited-only entries.
+  ids: number[];
 };
 
 // hostMask returns the bare address of a single-host CIDR: IPv4 /32 or IPv6 /128.
@@ -350,6 +353,22 @@ function scopeGrantCovers(grants: ScopeNetwork[], pending: TaskScopeRow): boolea
   return pendingNet !== null && grants.some((grant) => networkContains(grant, pendingNet));
 }
 
+// domainCovered reports whether host is the same as, or a subdomain of, one of
+// domains: the egress allowlist matches suffixes, so the narrower row adds no
+// egress and must not clutter the approval banner.
+function domainCovered(host: string, domains: string[]): boolean {
+  const h = host.trim().toLowerCase().replace(/\.$/, "");
+  if (!h) return false;
+  return domains.some((d) => {
+    const grant = d
+      .trim()
+      .toLowerCase()
+      .replace(/^(\*\.|\.)/, "")
+      .replace(/\.$/, "");
+    return grant !== "" && (h === grant || h.endsWith(`.${grant}`));
+  });
+}
+
 // Egress is granted only by an approved, unexpanded row of THIS task (db/task_scope_egress.go),
 // or by a CIDR frozen there from an approved company grant (egress, as db.TaskEgressGrants
 // reports it); an approved row inherited from a source task grants nothing, so it must not
@@ -361,12 +380,14 @@ export function pendingScopeApprovals(
 ): ScopeApproval[] {
   const ownTaskID = Number(taskId);
   const approved = new Set<string>();
+  const approvedDomains: string[] = [];
   const grants: ScopeNetwork[] = [];
   for (const row of rows) {
     if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     approved.add(`${target.kind}:${target.value}`);
+    if (target.kind === "root_domain" || target.kind === "subdomain") approvedDomains.push(target.value);
     if (row.kind !== "ip" && row.kind !== "cidr") continue;
     const grant = enforceableGrant(row.net ?? "");
     if (grant !== null) grants.push(grant);
@@ -376,22 +397,55 @@ export function pendingScopeApprovals(
     const grant = enforceableGrant(entry.value);
     if (grant !== null) grants.push(grant);
   }
-  const seen = new Set<string>();
+  const byKey = new Map<string, ScopeApproval>();
   const pending: ScopeApproval[] = [];
   for (const row of rows) {
     if (row.approved_by_operator === true) continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
     const key = `${target.kind}:${target.value}`;
-    if (approved.has(key) || scopeGrantCovers(grants, row) || seen.has(key)) continue;
-    seen.add(key);
-    pending.push({
+    const existing = byKey.get(key);
+    if (existing) {
+      if (row.task_id === ownTaskID) existing.ids.push(row.id);
+      continue;
+    }
+    if (approved.has(key) || scopeGrantCovers(grants, row)) continue;
+    if ((target.kind === "root_domain" || target.kind === "subdomain") && domainCovered(target.value, approvedDomains))
+      continue;
+    const entry: ScopeApproval = {
       key,
       kind: target.kind,
       value: target.value,
       label: [row.domain, row.net, row.value, row.company_name].find(Boolean) ?? target.value,
       inherited: row.task_id !== ownTaskID,
-    });
+      ids: row.task_id === ownTaskID ? [row.id] : [],
+    };
+    byKey.set(key, entry);
+    pending.push(entry);
   }
-  return pending;
+  // Keep only the widest pending domain grant: a narrower row adds no egress
+  // once a broader one is in the banner, whichever order they arrived in.
+  // Two spellings of the same grant ("example.com" and "*.example.com") cover
+  // each other, so first keep one representative per canonical grant, the root
+  // row when both exist: otherwise both would be dropped and nothing shown.
+  const grantOf = (value: string) =>
+    value
+      .trim()
+      .toLowerCase()
+      .replace(/^(\*\.|\.)/, "")
+      .replace(/\.$/, "");
+  const representatives = new Map<string, ScopeApproval>();
+  for (const p of pending) {
+    if (p.kind !== "root_domain" && p.kind !== "subdomain") continue;
+    const grant = grantOf(p.value);
+    const current = representatives.get(grant);
+    if (!current || (current.kind === "subdomain" && p.kind === "root_domain")) representatives.set(grant, p);
+  }
+  const kept = new Set(representatives.values());
+  const pendingDomains = [...representatives.values()].map((p) => p.value);
+  return pending.filter((p) => {
+    if (p.kind !== "root_domain" && p.kind !== "subdomain") return true;
+    if (!kept.has(p)) return false;
+    return !pendingDomains.some((other) => other !== p.value && domainCovered(p.value, [other]));
+  });
 }

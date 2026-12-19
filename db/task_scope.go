@@ -9,6 +9,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"golang.org/x/net/idna"
 )
 
 // TaskScope is one row of a task's test scope — coverage scope, not enforced: it is
@@ -34,6 +37,25 @@ type TaskScope struct {
 	Reason             string `json:"reason,omitempty"`
 	Expanded           bool   `json:"expanded,omitempty"`
 	ApprovedByOperator bool   `json:"approved_by_operator"`
+	// Approval provenance: who promoted the row and when, and what promoted it
+	// (operator, turbo, task_create). Empty on rows never approved.
+	ApprovedBy   string     `json:"approved_by,omitempty"`
+	ApprovedAt   *time.Time `json:"approved_at,omitempty"`
+	PromotedFrom string     `json:"promoted_from,omitempty"`
+}
+
+// canonicalScopeDomain lowercases a scope host and converts it to its IDNA
+// A-label form, so a scope typed as "münchen.example" matches the ASCII asset a
+// scanner records. IP literals and invalid names are returned lowercased as-is.
+func canonicalScopeDomain(d string) string {
+	d = DomainKey(d)
+	if d == "" || net.ParseIP(d) != nil {
+		return d
+	}
+	if ascii, err := idna.Lookup.ToASCII(d); err == nil && ascii != "" {
+		return strings.ToLower(ascii)
+	}
+	return d
 }
 
 // stripHostPort drops a trailing :port from a host:port / ip:port / [ipv6]:port
@@ -121,13 +143,16 @@ DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE
 WHERE NOT task_scope.approved_by_operator OR task_scope.source <> 'manual' OR task_scope.expanded`
 		} else {
 			query = `
-INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator)
-VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true)
+INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator, approved_by, approved_at, promoted_from)
+VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true,'turbo',now(),'turbo')
 ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
 DO UPDATE SET
 	approved_by_operator = TRUE,
 	source = CASE WHEN task_scope.source IN ('manual', 'auto') THEN task_scope.source ELSE 'turbo' END,
-	expanded = FALSE
+	expanded = FALSE,
+	approved_by = COALESCE(NULLIF(task_scope.approved_by,''), 'turbo'),
+	approved_at = COALESCE(task_scope.approved_at, now()),
+	promoted_from = COALESCE(NULLIF(task_scope.promoted_from,''), 'turbo')
 WHERE NOT task_scope.approved_by_operator OR task_scope.expanded`
 		}
 	}
@@ -219,6 +244,48 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 // at task creation). AddAgentScope and AddAutoScope always leave it false.
 // The task_scope row and a company grant's egress snapshot commit together.
 func (s *AssetStore) AddOperatorScope(taskID int64, kind, value, reason string) (TaskScope, error) {
+	return s.AddOperatorScopeBy(taskID, kind, value, reason, "")
+}
+
+// AddOperatorScopeBy is AddOperatorScope recording who approved the row (the
+// authenticated operator), when, and that an operator promoted it. An empty
+// approver keeps the legacy behavior.
+func (s *AssetStore) AddOperatorScopeBy(taskID int64, kind, value, reason, approver string) (TaskScope, error) {
+	ts, err := s.addOperatorScope(taskID, kind, value, reason)
+	if err != nil || strings.TrimSpace(approver) == "" {
+		return ts, err
+	}
+	// The upsert does not return the row id, so locate the row by the same
+	// unique key it wrote (kind is normalized exactly as the upsert does).
+	storedKind := hostPrefixKind(ts.Kind, ts.Net)
+	companyVal := int64(0)
+	if ts.CompanyID != nil {
+		companyVal = *ts.CompanyID
+	}
+	var id int64
+	var approvedAt time.Time
+	var approvedBy, promotedFrom string
+	// A no-op re-approval must not overwrite the original promotion: the upsert
+	// above skips an already-approved row, so this update would otherwise
+	// replace its approver and time with whoever submitted the same grant next.
+	err = s.db.QueryRow(`UPDATE task_scope SET
+  approved_by=COALESCE(NULLIF(approved_by,''), $2),
+  approved_at=COALESCE(approved_at, now()),
+  promoted_from=COALESCE(NULLIF(promoted_from,''), 'operator')
+WHERE task_id=$1 AND kind=$3
+  AND COALESCE(domain,'')=COALESCE($4,'')
+  AND COALESCE(net::text,'')=COALESCE($5,'')
+  AND COALESCE(company_id,0)=$6
+  AND COALESCE(value,'')=COALESCE($7,'')
+RETURNING id, approved_at, approved_by, promoted_from`, taskID, approver, storedKind, ts.Domain, ts.Net, companyVal, ts.Value).Scan(&id, &approvedAt, &approvedBy, &promotedFrom)
+	if err != nil {
+		return ts, err
+	}
+	ts.ID, ts.ApprovedBy, ts.ApprovedAt, ts.PromotedFrom = id, approvedBy, &approvedAt, promotedFrom
+	return ts, nil
+}
+
+func (s *AssetStore) addOperatorScope(taskID int64, kind, value, reason string) (TaskScope, error) {
 	if s.tx != nil {
 		return s.addScopeInternal(taskID, kind, value, reason, "manual", true, false)
 	}
@@ -316,7 +383,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		}
 		ts.CompanyID = &comp.ID
 	case "root_domain":
-		d := DomainKey(stripHostPort(value))
+		d := canonicalScopeDomain(stripHostPort(value))
 		root, _ := RootDomain(d)
 		if root == "" {
 			root = d
@@ -326,7 +393,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		}
 		ts.Domain = root
 	case "subdomain":
-		d := DomainKey(stripHostPort(value))
+		d := canonicalScopeDomain(stripHostPort(value))
 		if d == "" {
 			return ts, fmt.Errorf("invalid subdomain: %s", value)
 		}
@@ -335,6 +402,12 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		v := value
 		if !strings.Contains(v, "/") {
 			v = ipToHostCIDR(stripHostPort(v))
+		}
+		// An IPv4-mapped IPv6 prefix is the same host space as IPv4: store the
+		// unmapped form so the operator grant and the scanner's IPv4 asset share
+		// one key.
+		if p, perr := netip.ParsePrefix(v); perr == nil && p.Addr().Is4In6() && p.Bits() >= 96 {
+			v = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).String()
 		}
 		if v == "" {
 			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
@@ -556,12 +629,34 @@ func (s *AssetStore) DeleteTaskScope(taskID, scopeID int64) (bool, error) {
 	return true, nil
 }
 
+// OperatorScopeTarget returns the (kind, value) an operator approval writes for
+// a scope row, or ok=false for kinds that never grant egress (icp, keyword,
+// app) or rows missing their key. The server derives it from the stored row, so
+// a bulk approval never trusts a client-supplied value.
+func OperatorScopeTarget(row TaskScope) (kind, value string, ok bool) {
+	switch row.Kind {
+	case "company":
+		if row.CompanyID != nil && *row.CompanyID > 0 {
+			return row.Kind, strconv.FormatInt(*row.CompanyID, 10), true
+		}
+	case "root_domain", "subdomain":
+		if row.Domain != "" {
+			return row.Kind, row.Domain, true
+		}
+	case "ip", "cidr":
+		if row.Net != "" {
+			return row.Kind, row.Net, true
+		}
+	}
+	return "", "", false
+}
+
 // ListTaskScope returns all scope rows for a task.
 func (s *AssetStore) ListTaskScope(taskID int64) ([]TaskScope, error) {
 	rows, err := s.db.Query(`
 SELECT ts.id, ts.kind, COALESCE(ts.company_id,0), COALESCE(c.name,''), COALESCE(ts.domain,''),
        COALESCE(ts.net::text,''), COALESCE(ts.value,''), ts.source, COALESCE(ts.reason,''), COALESCE(ts.expanded,false),
-       COALESCE(ts.approved_by_operator,false)
+       COALESCE(ts.approved_by_operator,false), COALESCE(ts.approved_by,''), ts.approved_at, COALESCE(ts.promoted_from,'')
 FROM task_scope ts
 LEFT JOIN companies c ON c.id=ts.company_id
 WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
@@ -573,7 +668,7 @@ WHERE ts.task_id=$1 ORDER BY ts.id`, taskID)
 	for rows.Next() {
 		var t TaskScope
 		var cid int64
-		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.Reason, &t.Expanded, &t.ApprovedByOperator); err != nil {
+		if err := rows.Scan(&t.ID, &t.Kind, &cid, &t.CompanyName, &t.Domain, &t.Net, &t.Value, &t.Source, &t.Reason, &t.Expanded, &t.ApprovedByOperator, &t.ApprovedBy, &t.ApprovedAt, &t.PromotedFrom); err != nil {
 			return nil, err
 		}
 		t.TaskID = taskID

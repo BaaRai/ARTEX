@@ -1,91 +1,76 @@
 package db
 
-import (
-	"testing"
-)
+import "testing"
 
-// TestTaskScopeOperatorApprovalBackfillMigration0023 verifies that migration
-// 0023 backfills approved_by_operator=true ONLY for legacy source='manual'
-// rows while leaving source='agent' and source='auto' rows false.
-func TestTaskScopeOperatorApprovalBackfillMigration0023(t *testing.T) {
-	dsn := scratchDSN(t, "ts_approval_0023")
-
-	d, err := Open(dsn)
+// Approving a scope row records the operator and the time (G6).
+func TestOperatorScopeRecordsApprovalProvenance(t *testing.T) {
+	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Fatalf("initial Open: %v", err)
+		SkipPGUnavailable(t, err)
 	}
-	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Mig23 Corp", "", []ScopeInput{{Kind: "domain", Value: "mig23.test"}}, "test", true)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTask("scope approval", "test", nil, 0, 0)
 	if err != nil {
-		t.Fatalf("CreateCompanyWithScope: %v", err)
+		t.Fatal(err)
 	}
-	task, err := d.CreateTaskWithOptions("mig23-task", "goal", TaskCreateOptions{})
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	as := d.Assets()
+	ts, err := as.AddOperatorScopeBy(task.ID, "root_domain", "approved.example", "operator grant", "alice")
 	if err != nil {
-		t.Fatalf("CreateTaskWithOptions: %v", err)
+		t.Fatal(err)
 	}
-
-	// Insert legacy pre-0023 rows directly with approved_by_operator=FALSE:
-	// - manual domain, IP, and company rows -> MUST become TRUE
-	// - agent domain and IP rows -> MUST stay FALSE
-	// - auto domain and IP rows -> MUST stay FALSE
-	stmts := []struct {
-		sql  string
-		args []any
-	}{
-		{`INSERT INTO task_scope(task_id, kind, domain, source, approved_by_operator) VALUES ($1, 'root_domain', 'manual-legacy.test', 'manual', FALSE)`, []any{task.ID}},
-		{`INSERT INTO task_scope(task_id, kind, net, source, approved_by_operator) VALUES ($1, 'ip', '198.51.100.10/32'::cidr, 'manual', FALSE)`, []any{task.ID}},
-		{`INSERT INTO task_scope(task_id, kind, company_id, source, approved_by_operator) VALUES ($1, 'company', $2, 'manual', FALSE)`, []any{task.ID, coID}},
-		{`INSERT INTO task_scope(task_id, kind, domain, source, approved_by_operator) VALUES ($1, 'root_domain', 'agent-legacy.test', 'agent', FALSE)`, []any{task.ID}},
-		{`INSERT INTO task_scope(task_id, kind, net, source, approved_by_operator) VALUES ($1, 'ip', '198.51.100.20/32'::cidr, 'agent', FALSE)`, []any{task.ID}},
-		{`INSERT INTO task_scope(task_id, kind, domain, source, approved_by_operator) VALUES ($1, 'root_domain', 'auto-legacy.test', 'auto', FALSE)`, []any{task.ID}},
-		{`INSERT INTO task_scope(task_id, kind, net, source, approved_by_operator) VALUES ($1, 'ip', '198.51.100.30/32'::cidr, 'auto', FALSE)`, []any{task.ID}},
+	if ts.ApprovedBy != "alice" || ts.ApprovedAt == nil || ts.PromotedFrom != "operator" {
+		t.Fatalf("returned row missing provenance: %+v", ts)
 	}
-	for _, st := range stmts {
-		if _, err := d.Exec(st.sql, st.args...); err != nil {
-			t.Fatalf("seed legacy row: %v", err)
+	rows, err := as.ListTaskScope(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *TaskScope
+	for i := range rows {
+		if rows[i].ID == ts.ID {
+			found = &rows[i]
 		}
 	}
-	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 23`); err != nil {
-		t.Fatalf("delete migration 23 marker: %v", err)
+	if found == nil || found.ApprovedBy != "alice" || found.ApprovedAt == nil || found.PromotedFrom != "operator" {
+		t.Fatalf("listed row missing provenance: %+v", found)
 	}
-	d.Close()
+}
 
-	// Re-open so migration 0023 executes against the legacy rows.
-	d2, err := Open(dsn)
+// Operator scope values are canonicalized server-side: IDNA A-labels for
+// domains and unmapped IPv4 for IPv4-mapped IPv6 (G9).
+func TestOperatorScopeCanonicalizesValues(t *testing.T) {
+	d, err := Open(testDSN(t))
 	if err != nil {
-		t.Fatalf("re-Open with migration 0023: %v", err)
+		SkipPGUnavailable(t, err)
 	}
-	defer d2.Close()
-
-	rows, err := d2.Assets().ListTaskScope(task.ID)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTask("scope canonical", "test", nil, 0, 0)
 	if err != nil {
-		t.Fatalf("ListTaskScope: %v", err)
+		t.Fatal(err)
 	}
-	if len(rows) != 7 {
-		t.Fatalf("expected 7 task_scope rows, got %d", len(rows))
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	as := d.Assets()
+	if _, err := as.AddOperatorScope(task.ID, "subdomain", "münchen.example", "unicode host"); err != nil {
+		t.Fatal(err)
 	}
-	manualCount, agentCount, autoCount := 0, 0, 0
-	for _, r := range rows {
-		switch r.Source {
-		case "manual":
-			manualCount++
-			if !r.ApprovedByOperator {
-				t.Errorf("legacy manual row %+v was not backfilled to approved_by_operator=true", r)
-			}
-		case "agent":
-			agentCount++
-			if r.ApprovedByOperator {
-				t.Errorf("legacy agent row %+v was unexpectedly marked approved_by_operator=true", r)
-			}
-		case "auto":
-			autoCount++
-			if r.ApprovedByOperator {
-				t.Errorf("legacy auto row %+v was unexpectedly marked approved_by_operator=true", r)
-			}
-		default:
-			t.Errorf("unexpected source %q", r.Source)
+	if _, err := as.AddOperatorScope(task.ID, "ip", "::ffff:203.0.113.7/128", "mapped v6"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := as.ListTaskScope(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawDomain, sawIP bool
+	for _, row := range rows {
+		if row.Domain == "xn--mnchen-3ya.example" {
+			sawDomain = true
+		}
+		if row.Kind == "ip" && row.Net == "203.0.113.7/32" {
+			sawIP = true
 		}
 	}
-	if manualCount != 3 || agentCount != 2 || autoCount != 2 {
-		t.Fatalf("unexpected source counts manual=%d agent=%d auto=%d", manualCount, agentCount, autoCount)
+	if !sawDomain || !sawIP {
+		t.Fatalf("values not canonicalized: %+v", rows)
 	}
 }

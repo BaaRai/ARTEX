@@ -34,6 +34,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -341,6 +342,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
+		go s.runServerLogRetention(s.ctx)
 		s.seedPythonInterpreter()     // custom script tool: detect the python interpreter at boot and store it (only when empty)
 		go newScheduler(s).Run(s.ctx) // P3 trigger scheduling (scheduled/finding/goal events), custom agents only
 		// Vulnerability IM push delivery engine. Sits beside the Scheduler but independent: push latency demands (3s)
@@ -389,6 +391,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.startStaleSandboxReap()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()
+	go s.mcpHealthProbe(s.ctx) // keep the MCP health columns a recent signal (TTL probe)
 	s.startDreamer()
 	s.startDNSLogWatcher()
 	s.wireInterceptReviewer() // LLM fallback approval: commands that hit no interception rule go to the model for judgment
@@ -424,15 +427,33 @@ func (s *Server) restoreTaskRuntimes() {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
-	// Restore every task that had already been admitted before shutdown. Starting
-	// only the active UI task left other non-queued tasks counted as concurrency
-	// occupants without live loops, which could permanently block the persistent
-	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
+	// Restore every task that had already been admitted before shutdown through
+	// the same concurrency scheduler as new work: a restart with more running
+	// tasks than the current cap must queue the excess instead of starting every
+	// loop. Paused tasks keep idle loops (only the operator resumes them); queued
+	// tasks are promoted by reconcileConcurrency as slots allow.
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		switch {
+		case lifecycle.Queued || isTerminalStatus(lifecycle.Status):
+			continue
+		case lifecycle.Paused || s.engine.IsPaused(t.ID):
 			s.engine.Run(s.ctx, t)
+		default:
+			if _, err := s.admitTask(t, "resume"); err != nil {
+				log.Printf("[engine] task %s failed to re-admit after restore: %v", t.ID, err)
+			}
 		}
+	}
+	// Operator messages accepted before the restart are replayed once their
+	// task is admitted again; paused/queued tasks keep them until the operator
+	// acts (see replayQueuedIntentMessages).
+	for _, t := range m.List() {
+		lifecycle := t.lifecycleSnapshot()
+		if lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) || s.engine.IsPaused(t.ID) {
+			continue
+		}
+		s.replayQueuedIntentMessages(t)
 	}
 }
 
@@ -894,6 +915,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/logs", perm.Authenticated, s.getLogs)
 	s.handle(mux, "GET /api/logs/history", perm.Authenticated, s.getLogsHistory)
 	s.handle(mux, "GET /api/logs/stream", perm.Authenticated, s.streamLogs)
+	s.handle(mux, "GET /api/metrics", perm.Authenticated, s.getMetrics)
 
 	s.handle(mux, "GET /api/tasks", perm.Authenticated, s.listTasks)
 	s.handle(mux, "POST /api/tasks", perm.Authenticated, s.createTask)
@@ -910,6 +932,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tasks/{id}", perm.Authenticated, s.getTask)
 	s.handle(mux, "GET /api/tasks/{id}/outcome", perm.Authenticated, s.taskOutcome)
 	s.handle(mux, "GET /api/tasks/{id}/egress", perm.Authenticated, s.taskEgress)
+	s.handle(mux, "POST /api/tasks/{id}/egress/reconcile", perm.Authenticated, s.taskEgressReconcile)
 	s.handle(mux, "GET /api/tasks/{id}/jepa", perm.Authenticated, s.taskJepa)
 	s.handle(mux, "GET /api/jepa/status", perm.Authenticated, s.jepaStatus)
 	s.handle(mux, "GET /api/tasks/{id}/lessons", perm.Authenticated, s.taskLessons)
@@ -958,6 +981,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/workspace/upload", perm.Authenticated, s.wsUpload)
 	s.handle(mux, "GET /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeList)
 	s.handle(mux, "POST /api/tasks/{id}/scope", perm.Authenticated, s.taskScopeAdd)
+	s.handle(mux, "POST /api/tasks/{id}/scope/approve", perm.Authenticated, s.taskScopeApproveBulk)
 	s.handle(mux, "DELETE /api/tasks/{id}/scope/{sid}", perm.Authenticated, s.taskScopeDelete)
 	s.handle(mux, "GET /api/tasks/{id}/goals", perm.Authenticated, s.listGoals)                       // goal management: list all goals of this task
 	s.handle(mux, "POST /api/tasks/{id}/goals", perm.Authenticated, s.addGoal)                        // goal management: human-added goal (revives the task)
@@ -1037,6 +1061,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/traffic/hosts", perm.Authenticated, s.deleteTrafficHosts)
 	s.handle(mux, "DELETE /api/traffic/all", perm.Authenticated, s.deleteAllTraffic)
 	s.handle(mux, "POST /api/traffic/retention/run", perm.Authenticated, s.pruneTrafficRetention)
+	s.handle(mux, "POST /api/logs/prune", perm.Authenticated, s.pruneServerLogRetention)
 	s.handle(mux, "GET /api/traffic/exchange", perm.Authenticated, s.getTrafficExchange)
 	s.handle(mux, "GET /api/traffic/stream", perm.Authenticated, s.getTrafficStream)
 	s.handle(mux, "GET /api/traffic/blob", perm.Authenticated, s.getTrafficBlob)
@@ -1136,6 +1161,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/mcp/{id}", perm.Authenticated, s.pgDeleteMCP)
 	s.handle(mux, "GET /api/mcp/{id}/tools", perm.Authenticated, s.pgMCPTools)
 	s.handle(mux, "POST /api/mcp/{id}/refresh", perm.Authenticated, s.pgRefreshMCP)
+	s.handle(mux, "POST /api/mcp/{id}/test", perm.Authenticated, s.pgTestMCP)
 	// asset sync — ScopeSentry data source
 	s.handle(mux, "GET /api/sync/scopesentry/status", perm.Authenticated, s.syncSSStatus)
 	s.handle(mux, "POST /api/sync/scopesentry/datasource", perm.Authenticated, s.syncSSDatasource)
@@ -2650,12 +2676,101 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	ts, err := as.AddOperatorScope(taskID, body.Kind, body.Value, body.Reason)
+	approver := ""
+	if p, ok := requestPrincipal(r); ok {
+		approver = p.Username
+	}
+	ts, err := as.AddOperatorScopeBy(taskID, body.Kind, body.Value, body.Reason, approver)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// An approved scope entry may unblock intents that settled on an egress
+	// refusal: reopen them so the planner can retry under the new grant.
+	if !isTerminalStatus(t.lifecycleSnapshot().Status) && s.taskRuntimeAvailable(t, "planner", "worker") {
+		if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
+			log.Printf("[scope] task %s: reopen egress-blocked intents failed: %v", t.ID, reopenErr)
+		} else if n > 0 {
+			log.Printf("[scope] task %s: reopened %d egress-blocked intent(s) after scope approval", t.ID, n)
+			t.Notify()
+		}
+	}
 	writeJSON(w, 200, ts)
+}
+
+// taskScopeApproveBulk approves pending scope rows by id in one request. The
+// server re-reads every row and re-derives its target from the stored value
+// (never from the client), then runs the same validated write path as a manual
+// add. Rows that no longer exist or cannot grant egress are reported, not
+// approved.
+func (s *Server) taskScopeApproveBulk(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.m.Task(r.PathValue("id"))
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	as := s.m.Assets()
+	if as == nil {
+		writeErr(w, 503, "asset store not enabled")
+		return
+	}
+	var body struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	if len(body.IDs) == 0 || len(body.IDs) > 200 {
+		writeErr(w, 400, "ids must contain 1-200 scope row ids")
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	rows, err := as.ListTaskScope(taskID)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	byID := make(map[int64]db.TaskScope, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	approver := ""
+	if p, ok := requestPrincipal(r); ok {
+		approver = p.Username
+	}
+	approved := make([]int64, 0, len(body.IDs))
+	failed := []map[string]any{}
+	for _, sid := range body.IDs {
+		row, exists := byID[sid]
+		if !exists {
+			failed = append(failed, map[string]any{"id": sid, "error": "scope row not found in this task"})
+			continue
+		}
+		if row.ApprovedByOperator && !row.Expanded {
+			approved = append(approved, sid) // idempotent: already an effective grant
+			continue
+		}
+		kind, value, grantable := db.OperatorScopeTarget(row)
+		if !grantable {
+			failed = append(failed, map[string]any{"id": sid, "error": "this scope kind does not grant egress"})
+			continue
+		}
+		if _, err := as.AddOperatorScopeBy(taskID, kind, value, "bulk scope approval", approver); err != nil {
+			failed = append(failed, map[string]any{"id": sid, "error": err.Error()})
+			continue
+		}
+		approved = append(approved, sid)
+	}
+	if len(approved) > 0 && !isTerminalStatus(t.lifecycleSnapshot().Status) && s.taskRuntimeAvailable(t, "planner", "worker") {
+		if n, reopenErr := t.Store.ReopenIntentsByBlockedReason(db.IntentBlockedEgressScope); reopenErr != nil {
+			log.Printf("[scope] task %s: reopen egress-blocked intents failed: %v", t.ID, reopenErr)
+		} else if n > 0 {
+			log.Printf("[scope] task %s: reopened %d egress-blocked intent(s) after bulk scope approval", t.ID, n)
+			t.Notify()
+		}
+	}
+	writeJSON(w, 200, map[string]any{"approved": len(approved), "ids": approved, "failed": failed})
 }
 
 func (s *Server) taskScopeDelete(w http.ResponseWriter, r *http.Request) {
@@ -3780,11 +3895,33 @@ func (s *Server) conversationTokens(w http.ResponseWriter, r *http.Request) {
 // live join gap-free; on reconnect the client passes its last seq to catch any
 // dropped events. Optional ?intent=<id> scopes the stream to one worker session.
 // getLogs returns recent backend log lines (Seq > since), newest-last.
+// Optional ?level=<info|warn|error>&tag=<tag>&task=<id> filter both the ring
+// read and (for the SSE variant) live delivery; without them nothing changes.
 func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
 	limit := atoiDefault(r.URL.Query().Get("limit"), 500)
-	lines, cursor := logSink.recent(since, limit)
-	writeJSON(w, 200, map[string]any{"items": lines, "cursor": cursor})
+	filter, ferr := parseLogFilters(r.URL.Query())
+	if ferr != nil {
+		writeErr(w, 400, ferr.Error())
+		return
+	}
+	var lines []LogLine
+	var cursor int64
+	if filter.empty() {
+		lines, cursor = logSink.recent(since, limit)
+	} else {
+		lines, cursor = logSink.recentFiltered(since, limit, filter)
+	}
+	if gap, ok := logSink.gap(since); ok {
+		lines = append([]LogLine{gap}, lines...)
+	}
+	queueDrops, subDrops := logSink.drops()
+	writeJSON(w, 200, map[string]any{
+		"items":  lines,
+		"cursor": cursor,
+		// Loss accounting: lines the sink could not persist or fan out.
+		"dropped": map[string]any{"persistence_queue": queueDrops, "subscribers": subDrops},
+	})
 }
 
 // getLogsHistory returns older log lines from the DB (before a given db_id).
@@ -3804,15 +3941,23 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 {
 		limit = 200
 	}
+	filter, ferr := parseLogFilters(query)
+	if ferr != nil {
+		writeErr(w, 400, ferr.Error())
+		return
+	}
 	// Fetch one extra row to distinguish a full final page from one with more
 	// history. IDs can have gaps, so the oldest ID alone cannot tell us.
 	ctx, cancel := context.WithTimeout(r.Context(), logDatabaseTimeout)
 	defer cancel()
+	// Level and tag are filtered in SQL. The task id is a correlation id parsed
+	// from the text (server_logs stores no task column), so it is applied below.
+	qf := db.LogQueryFilter{Level: filter.level, Tag: filter.tag}
 	var rows []*db.DBLog
 	if before <= 0 {
-		rows, err = s.m.pg.RecentLogsContext(ctx, limit+1)
+		rows, err = s.m.pg.RecentLogsFilteredContext(ctx, limit+1, qf)
 	} else {
-		rows, err = s.m.pg.ListLogsBeforeContext(ctx, before, limit+1)
+		rows, err = s.m.pg.ListLogsBeforeFilteredContext(ctx, before, limit+1, qf)
 	}
 	if err != nil {
 		switch {
@@ -3831,9 +3976,15 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 	if hasMore {
 		rows = rows[1:] // Both queries return oldest first.
 	}
-	items := make([]LogLine, len(rows))
-	for i, row := range rows {
-		items[i] = logLineFromDB(row)
+	items := make([]LogLine, 0, len(rows))
+	for _, row := range rows {
+		item := logLineFromDB(row)
+		if filter.task != "" && item.TaskID == "" {
+			item.TaskID, _, _ = correlationIDs(row.Text)
+		}
+		if filter.matches(item) {
+			items = append(items, item)
+		}
 	}
 	writeJSON(w, 200, map[string]any{"items": items, "has_more": hasMore})
 }
@@ -3851,7 +4002,16 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok := extractToken(r) // checked again on every line and keep-alive
-	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
+	since := logResumeCursor(r.URL.Query().Get("since"), r.Header.Get("Last-Event-ID"))
+	// A cursor from an earlier server process can exceed this sink's sequence
+	// (ids restart low): normalize it before selecting the replay, or the
+	// retained startup lines would be skipped as already seen.
+	since = logSink.normalizeCursor(since)
+	filter, ferr := parseLogFilters(r.URL.Query())
+	if ferr != nil {
+		writeErr(w, 400, ferr.Error())
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -3861,19 +4021,34 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	defer unsub()
 	send := func(l LogLine) {
 		b, _ := json.Marshal(l)
-		fmt.Fprintf(w, "data: %s\n\n", b)
+		// id: lets EventSource resume with Last-Event-ID after a reconnect
+		// instead of replaying the whole ring from zero.
+		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", l.Seq, b)
 		flusher.Flush()
 	}
-	lines, cursor := logSink.recent(since, 1000)
+	var lines []LogLine
+	var cursor int64
+	if filter.empty() {
+		lines, cursor = logSink.recent(since, 1000)
+	} else {
+		// A filtered replay sends every match in the bounded ring (no limit),
+		// so the cursor reaches the ring's end and a reconnect cannot miss a
+		// match between the last sent line and the last filtered one.
+		lines, cursor = logSink.recentFiltered(since, 0, filter)
+	}
+	if gap, ok := logSink.gap(since); ok {
+		lines = append([]LogLine{gap}, lines...)
+	}
 	for _, l := range lines {
 		if !s.sessionOK(tok) {
 			return
 		}
 		send(l)
 	}
-	if cursor > since {
-		since = cursor
-	}
+	// Adopt the sink cursor: the replay may have advanced it past the
+	// requested since, and the live loop must start after the last replayed
+	// line. A cursor from an earlier process was already normalized above.
+	since = cursor
 	flusher.Flush()
 
 	ctx := r.Context()
@@ -3891,6 +4066,9 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			since = l.Seq
+			if !filter.matches(l) {
+				continue // filtered out, but the cursor still advanced
+			}
 			send(l)
 		case <-ping.C:
 			if !s.sessionOK(tok) {
@@ -4368,8 +4546,14 @@ func (s *Server) settingsPayload() map[string]any {
 	}
 	limits := notifyLimits(s.m.pg)
 	return map[string]any{
-		"traffic_capture":          s.m.TrafficEnabled(),
-		"traffic_retention_days":   trafficRetentionDays(s.m.pg),
+		"traffic_capture":            s.m.TrafficEnabled(),
+		"traffic_retention_days":     trafficRetentionDays(s.m.pg),
+		"server_logs_retention_days": serverLogRetentionDays(s.m.pg),
+		// sandbox_mode is the stored operator choice ("" = unset, env/default
+		// applies); sandbox_mode_effective is what this process runs until a
+		// restart applies a change.
+		"sandbox_mode":             sandboxModeSettingValue(s.m.pg),
+		"sandbox_mode_effective":   s.sandboxMode,
 		"agent_traffic_binding":    s.m.pg.GetBool(settingAgentTrafficBinding, false),
 		"triage_profile_id":        s.triageProfileID(),
 		"triage_min_confidence":    s.triageMinConfidence(),
@@ -4455,8 +4639,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		TrafficCapture      *bool `json:"traffic_capture"`
 		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
 		// Traffic retention window in days; 0 keeps recorded traffic forever.
-		TrafficRetentionDays *int  `json:"traffic_retention_days"`
-		LLMRecord            *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
+		TrafficRetentionDays *int `json:"traffic_retention_days"`
+		// Server-log retention window in days; 0 keeps logs forever.
+		ServerLogsRetentionDays *int `json:"server_logs_retention_days"`
+		// Sandbox execution mode ("required" or "off"). Persisted and applied on
+		// the next restart; the running process keeps its mode.
+		SandboxMode *string `json:"sandbox_mode"`
+		LLMRecord   *bool   `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
 		// key is optional even when its backend is selected: empty uses the keyless public endpoint.
@@ -4562,6 +4751,34 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		if err := s.m.pg.SetSetting(settingTrafficRetentionDays, strconv.Itoa(*req.TrafficRetentionDays)); err != nil {
 			writeErr(w, 500, err.Error())
 			return
+		}
+	}
+	if req.ServerLogsRetentionDays != nil {
+		if *req.ServerLogsRetentionDays < 0 || *req.ServerLogsRetentionDays > maxServerLogRetentionDays {
+			writeErr(w, 400, fmt.Sprintf("server_logs_retention_days must be between 0 and %d", maxServerLogRetentionDays))
+			return
+		}
+		if err := s.m.pg.SetSetting(settingServerLogRetentionDays, strconv.Itoa(*req.ServerLogsRetentionDays)); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.SandboxMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.SandboxMode))
+		if mode != sandbox.ModeRequired && mode != sandbox.ModeOff {
+			writeErr(w, 400, "sandbox_mode must be required or off")
+			return
+		}
+		if err := s.m.pg.SetSetting(SettingSandboxMode, mode); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		// The running process keeps its mode (it is read unsynchronized all over
+		// a task's lifetime); be explicit about that and about a downgrade.
+		if mode == sandbox.ModeOff {
+			log.Printf("[sandbox] !! sandbox_mode set to off from the settings page: agent commands will run on the panel after the next restart")
+		} else {
+			log.Printf("[sandbox] sandbox_mode set to required: it applies to tasks after the next restart")
 		}
 	}
 	if req.ConstraintsInjectPlanner != nil {
@@ -5259,10 +5476,83 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Provenance appendix (H5): what the run cost and touched. Every read is
+	// best-effort; a failed source is omitted rather than turning the report
+	// into an error or a false zero.
+	prov := &report.Provenance{}
+	if t.CreatedAt > 0 {
+		end := time.Now()
+		if lifecycle := t.lifecycleSnapshot(); lifecycle.CompletedAt > 0 {
+			end = time.Unix(lifecycle.CompletedAt, 0)
+		}
+		prov.WallTime = end.Sub(time.Unix(t.CreatedAt, 0))
+	}
+	if total, terr := t.Store.TokenTotal(); terr == nil {
+		prov.InputTokens, prov.OutputTokens = total.InputTokens, total.OutputTokens
+		prov.CacheReadTokens, prov.CacheWriteTokens = total.CacheReadTokens, total.CacheWriteTokens
+	} else {
+		prov.TokensUnavailable = true
+	}
+	if s.m.pg != nil {
+		if models, merr := s.m.pg.TokenByModel(t.ID); merr == nil {
+			for _, m := range models {
+				prov.Models = append(prov.Models, m.Model)
+			}
+		}
+		if latency, lerr := s.m.pg.ToolLatencyStats(&t.ExpID, ""); lerr == nil {
+			for _, l := range latency {
+				prov.ToolCalls += l.Calls
+				prov.ToolErrors += l.Errors
+			}
+		} else {
+			prov.ToolStatsUnavailable = true
+		}
+		if servers, serr := s.m.pg.ListMCP(); serr == nil {
+			for _, m := range servers {
+				if !m.Enabled {
+					continue
+				}
+				state := "never connected"
+				switch {
+				case m.LastConnectOK != nil && *m.LastConnectOK:
+					state = "ok"
+				case m.LastConnectOK != nil && !*m.LastConnectOK:
+					state = "down"
+					if m.LastConnectErr != nil && strings.TrimSpace(*m.LastConnectErr) != "" {
+						state += " (" + firstLine(*m.LastConnectErr, 120) + ")"
+					}
+				}
+				prov.MCPHealth = append(prov.MCPHealth, m.Name+": "+state)
+			}
+		}
+	}
+	for _, d := range s.taskEgressDenials(taskID) {
+		prov.EgressDeniedHosts = append(prov.EgressDeniedHosts, d.Host)
+	}
+	if err := t.Store.PopulateFindingTrafficIDs(findings); err == nil && s.m.pg != nil {
+		for _, n := range findings {
+			if n.TrafficCount == 0 {
+				continue
+			}
+			ft, ferr := s.m.pg.GetFindingTraffic(r.Context(), n.FindingID)
+			if ferr != nil {
+				continue
+			}
+			var ids []string
+			for _, b := range ft.Bindings {
+				if id := strings.TrimSpace(b.Snapshot.SourceTrafficID); id != "" {
+					ids = append(ids, id)
+				}
+			}
+			if len(ids) > 0 {
+				prov.BoundEvidence = append(prov.BoundEvidence, fmt.Sprintf("finding #%d: %s", n.ID, strings.Join(ids, ", ")))
+			}
+		}
+	}
 	md := report.Markdown(report.Input{
 		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
 		AssetCounts: counts, Findings: findings, Coverage: ledger,
-		Quality: quality,
+		Quality: quality, Provenance: prov,
 	})
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)

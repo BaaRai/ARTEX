@@ -21,7 +21,15 @@ type mcpClient interface {
 	Close() error
 }
 
+// mcpConnectTimeout bounds one MCP handshake or tool listing during a run, so
+// one hung server cannot wedge a worker slot.
+const mcpConnectTimeout = 60 * time.Second
+
 // connectMCP dials one MCP server per its transport. Callers must Close the client.
+// Remote HTTP/SSE MCP is dialled by the panel, outside the task egress proxy
+// (documented trust boundary: docs/MCP-CONTAINERS.md "Remote HTTP/SSE MCP and
+// task egress"); the mcphttp SSRF dial guard still applies. Task-scoped stdio
+// MCP goes through the runner and does inherit the task egress proxy.
 func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpClient, error) {
 	if sandboxBlocksStdioMCP(m) {
 		return connectTaskMCP(ctx, m)
@@ -34,15 +42,20 @@ func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpCl
 			return nil, fmt.Errorf("http transport is missing a URL")
 		}
 		// env map doubles as HTTP headers (e.g. Authorization).
-		return mcphttp.New(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure, m.TimeoutSeconds)
+		return mcphttp.NewWithOptions(ctx, m.Name, m.URL, jsonStrMap(m.Env), mcpOptions(m))
 	case "sse":
 		if m.URL == "" {
 			return nil, fmt.Errorf("sse transport is missing a URL")
 		}
-		return mcphttp.NewSSE(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure)
+		return mcphttp.NewSSEWithOptions(ctx, m.Name, m.URL, jsonStrMap(m.Env), mcpOptions(m))
 	default:
 		return nil, fmt.Errorf("unknown transport %q", m.Transport)
 	}
+}
+
+// mcpOptions maps the stored MCP row onto the client's TLS/timeout options.
+func mcpOptions(m *db.MCPServer) mcphttp.Options {
+	return mcphttp.Options{Insecure: m.Insecure, TimeoutSeconds: m.TimeoutSeconds, CACert: m.CACert}
 }
 
 // sandboxBlocksStdioMCP reports whether this stdio MCP must not run on the
@@ -89,14 +102,21 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 	}
 	cl, err := connectMCP(ctx, m, s.execPriv)
 	if err != nil {
-		_ = s.m.pg.UpdateMCPHealth(m.ID, false, err.Error())
+		s.recordMCPDiscoveryHealth(m, false, err.Error())
 		return err
 	}
 	defer cl.Close()
 	ts, err := cl.Tools(ctx)
 	if err != nil {
-		_ = s.m.pg.UpdateMCPHealth(m.ID, false, err.Error())
+		s.recordMCPDiscoveryHealth(m, false, err.Error())
 		return err
+	}
+	// A detached discovery can outlive an operator edit, which clears the
+	// cache. Its result belongs to the endpoint it connected with, so write
+	// nothing when the stored configuration has moved on.
+	if !s.mcpStillConfigured(m) {
+		log.Printf("[mcp] %s changed while discovery ran; discarding its result", m.Name)
+		return nil
 	}
 	_ = s.m.pg.UpdateMCPHealth(m.ID, true, "")
 	tools := make([]db.MCPTool, 0, len(ts))
@@ -108,6 +128,34 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 	}
 	log.Printf("[mcp] %s discovered %d tools and cached them", m.Name, len(tools))
 	return nil
+}
+
+// mcpStillConfigured reports whether the stored row still has the endpoint
+// fields this discovery connected with. An unreadable list counts as changed:
+// no stale write without proof of the current configuration.
+func (s *Server) mcpStillConfigured(m *db.MCPServer) bool {
+	servers, err := s.m.pg.ListMCP()
+	if err != nil {
+		return false
+	}
+	for _, stored := range servers {
+		if stored.ID != m.ID {
+			continue
+		}
+		return stored.Transport == m.Transport && stored.Command == m.Command &&
+			stored.URL == m.URL && canonicalMCPArgs(stored.Args) == canonicalMCPArgs(m.Args)
+	}
+	return false // deleted
+}
+
+// recordMCPDiscoveryHealth writes a discovery outcome only for the
+// configuration that produced it.
+func (s *Server) recordMCPDiscoveryHealth(m *db.MCPServer, ok bool, msg string) {
+	if !s.mcpStillConfigured(m) {
+		log.Printf("[mcp] %s changed while discovery ran; its outcome is not recorded", m.Name)
+		return
+	}
+	_ = s.m.pg.UpdateMCPHealth(m.ID, ok, msg)
 }
 
 // discoverEmptyMCPsOnStartup fills the tool cache for any enabled MCP that has none

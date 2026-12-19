@@ -1,0 +1,628 @@
+package agent
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// Additional scanner formats beyond nmap XML / nuclei / httpx / ffuf. Each
+// reader follows the same rules as the original ones: only typed fields are
+// read, free text from the target stays inside one Go-quoted fact detail, and
+// every dropped record is counted under a reason.
+
+// scanLines calls fn for each bounded, trimmed non-blank line of r. A line over
+// bbotMaxLineBytes is dropped and counted as oversized, like readJSONLines.
+func scanLines(r io.Reader, s *scanIngest, fn func(line string)) error {
+	br := bufio.NewReaderSize(r, bbotMaxLineBytes)
+	for {
+		line, err := br.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = br.ReadSlice('\n')
+			}
+			s.Oversized++
+			line = nil
+		}
+		// Emit only a complete line: on a read error (the byte cap) the final
+		// fragment is cut and must not become a record. A clean EOF keeps a
+		// final line without a newline.
+		if (err == nil || errors.Is(err, io.EOF)) && len(bytes.TrimSpace(line)) > 0 {
+			fn(string(bytes.TrimSpace(line)))
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// addHost records one host as an asset and returns its normalized form.
+func (s *scanIngest) addHost(raw string) string {
+	h := scanHost(raw)
+	if h == "" || s.full() {
+		return ""
+	}
+	s.hosts[h] = true
+	if net.ParseIP(h) != nil {
+		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: h})
+	} else {
+		s.Assets = append(s.Assets, assetInputItem{Type: "subdomain", Domain: h})
+	}
+	return h
+}
+
+// addURL records an http(s) URL as a service asset.
+func (s *scanIngest) addURL(raw string) (string, string) {
+	u, host := scanURL(raw)
+	if u == "" || s.full() {
+		return "", ""
+	}
+	s.hosts[host] = true
+	s.urls[u] = true
+	s.Assets = append(s.Assets, assetInputItem{Type: "service", URL: u})
+	return u, host
+}
+
+// addPort records host:port as a host asset and counts the port.
+func (s *scanIngest) addPort(raw string, port int, proto string) bool {
+	h := scanHost(raw)
+	if h == "" || port <= 0 || port > 65535 || s.full() {
+		return false
+	}
+	s.Ports++
+	s.hosts[h] = true
+	if net.ParseIP(h) != nil {
+		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: h})
+	} else {
+		s.Assets = append(s.Assets, assetInputItem{Type: "subdomain", Domain: h})
+	}
+	_ = proto
+	return true
+}
+
+// cutHostPort splits host:port / [v6]:port, accepting only a valid port.
+func cutHostPort(v string) (string, int, bool) {
+	v = strings.TrimSpace(v)
+	if h, p, err := net.SplitHostPort(v); err == nil {
+		n, perr := strconv.Atoi(p)
+		return h, n, perr == nil && n > 0 && n <= 65535
+	}
+	i := strings.LastIndexByte(v, ':')
+	if i <= 0 || i == len(v)-1 {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(v[i+1:])
+	if err != nil || n <= 0 || n > 65535 {
+		return "", 0, false
+	}
+	h := strings.Trim(v[:i], "[]")
+	if net.ParseIP(h) == nil && scanHost(h) == "" {
+		return "", 0, false
+	}
+	return h, n, true
+}
+
+// capList keeps at most n items (the fact detail is bounded).
+func capList(items []string, n int) []string {
+	if len(items) > n {
+		return items[:n]
+	}
+	return items
+}
+
+// scanHostToken is scanHost with a stricter shape for free-form lists: a
+// hostname needs a dot (or is an IP), so ordinary words are not turned into
+// assets.
+func scanHostToken(raw string) string {
+	h := scanHost(raw)
+	if h == "" {
+		return ""
+	}
+	if net.ParseIP(h) != nil || strings.Contains(h, ".") {
+		return h
+	}
+	return ""
+}
+
+// readHostLines ingests one host or URL per line (subfinder, amass, katana).
+func readHostLines(r io.Reader, s *scanIngest, label string) error {
+	var items []string
+	urls := 0
+	err := scanLines(r, s, func(line string) {
+		if strings.HasPrefix(line, "#") {
+			return
+		}
+		if u, _ := s.addURL(line); u != "" {
+			urls++
+			s.Events++
+			items = append(items, u)
+			return
+		}
+		if h := s.addHost(strings.TrimSuffix(line, ".")); h != "" {
+			s.Events++
+			items = append(items, h)
+		}
+	})
+	if len(items) > 0 {
+		s.fact(fmt.Sprintf("%s: %d host(s)/URL(s) discovered", label, len(items)),
+			map[string]any{"count": len(items), "urls": urls, "items": capList(items, 200)})
+	}
+	return err
+}
+
+func readSubfinder(r io.Reader, s *scanIngest) error { return readHostLines(r, s, "subfinder") }
+func readAmass(r io.Reader, s *scanIngest) error     { return readHostLines(r, s, "amass") }
+func readKatana(r io.Reader, s *scanIngest) error    { return readHostLines(r, s, "katana") }
+
+// ---- nmap normal (-oN) ----
+
+func readNmapNormal(r io.Reader, s *scanIngest) error {
+	host := ""
+	var ports []map[string]any
+	flush := func() {
+		if host != "" && len(ports) > 0 {
+			s.fact(fmt.Sprintf("nmap: %d open port(s) on %s", len(ports), host),
+				map[string]any{"host": host, "ports": ports})
+		}
+		ports = nil
+	}
+	err := scanLines(r, s, func(line string) {
+		if strings.HasPrefix(line, "Nmap scan report for ") {
+			flush()
+			rest := strings.TrimPrefix(line, "Nmap scan report for ")
+			name, ip := "", rest
+			if i := strings.LastIndex(rest, " ("); i > 0 && strings.HasSuffix(rest, ")") {
+				name, ip = rest[:i], rest[i+2:len(rest)-1]
+			}
+			host = s.addHost(ip)
+			if host == "" {
+				host = s.addHost(name)
+			}
+			if host != "" {
+				s.Events++
+			}
+			return
+		}
+		if host == "" {
+			return
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !strings.Contains(fields[0], "/") || fields[1] != "open" {
+			return
+		}
+		pp := strings.SplitN(fields[0], "/", 2)
+		port, perr := strconv.Atoi(pp[0])
+		if perr != nil {
+			return
+		}
+		svc := ""
+		if len(fields) > 2 {
+			svc = bbotToken(fields[2])
+		}
+		if !s.addPort(host, port, pp[1]) {
+			// The item cap is reached: do not keep growing the per-host port
+			// list past it (the documented 50000-item bound counts these).
+			return
+		}
+		ports = append(ports, map[string]any{"port": port, "proto": pp[1], "service": svc})
+		if pp[1] == "tcp" && (svc == "http" || svc == "https" || svc == "http-proxy" || strings.Contains(line, "ssl/http")) {
+			scheme := "http"
+			if svc == "https" || strings.Contains(line, "ssl/http") {
+				scheme = "https"
+			}
+			_, _ = s.addURL(fmt.Sprintf("%s://%s:%d", scheme, host, port))
+		}
+	})
+	flush()
+	return err
+}
+
+// ---- nmap grepable (-oG) ----
+
+func readNmapGrepable(r io.Reader, s *scanIngest) error {
+	ports := 0
+	err := scanLines(r, s, func(line string) {
+		if !strings.HasPrefix(line, "Host: ") {
+			return
+		}
+		rest := strings.TrimPrefix(line, "Host: ")
+		head := rest
+		tail := ""
+		if i := strings.IndexByte(rest, '\t'); i >= 0 {
+			head, tail = rest[:i], rest[i+1:]
+		}
+		fields := strings.Fields(head)
+		if len(fields) == 0 {
+			return
+		}
+		host := s.addHost(fields[0])
+		if host == "" {
+			return
+		}
+		s.Events++
+		i := strings.Index(tail, "Ports: ")
+		if i < 0 {
+			return
+		}
+		for _, entry := range strings.Split(tail[i+len("Ports: "):], ", ") {
+			f := strings.Split(entry, "/")
+			if len(f) < 3 || f[1] != "open" {
+				continue
+			}
+			port, perr := strconv.Atoi(f[0])
+			if perr != nil {
+				continue
+			}
+			if s.addPort(host, port, f[2]) {
+				ports++
+			}
+		}
+	})
+	if ports > 0 {
+		s.fact(fmt.Sprintf("nmap grepable: %d open port(s)", ports), map[string]any{"ports": ports})
+	}
+	return err
+}
+
+// ---- masscan ----
+
+func readMasscan(r io.Reader, s *scanIngest) error {
+	ports := 0
+	err := scanLines(r, s, func(line string) {
+		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") || line == "]" {
+			return
+		}
+		// List form: open tcp 80 1.2.3.4 1699900000
+		if f := strings.Fields(line); len(f) >= 4 && (f[0] == "open" || f[0] == "closed") {
+			if f[0] != "open" {
+				return
+			}
+			port, perr := strconv.Atoi(f[2])
+			if perr == nil && s.addPort(f[3], port, f[1]) {
+				ports++
+			}
+			return
+		}
+		// JSON array element (one object per line, trailing comma allowed).
+		var rec struct {
+			IP    string `json:"ip"`
+			Ports []struct {
+				Port   int    `json:"port"`
+				Proto  string `json:"proto"`
+				Status string `json:"status"`
+			} `json:"ports"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSuffix(line, ",")), &rec) != nil {
+			s.skip("invalid_json")
+			return
+		}
+		for _, p := range rec.Ports {
+			if p.Status == "open" && s.addPort(rec.IP, p.Port, p.Proto) {
+				ports++
+			}
+		}
+	})
+	if ports > 0 {
+		s.fact(fmt.Sprintf("masscan: %d open port(s)", ports), map[string]any{"ports": ports})
+	}
+	return err
+}
+
+// ---- naabu ----
+
+func readNaabu(r io.Reader, s *scanIngest) error {
+	ports := 0
+	err := scanLines(r, s, func(line string) {
+		if strings.HasPrefix(line, "{") {
+			var rec struct {
+				Host string `json:"host"`
+				IP   string `json:"ip"`
+				Port int    `json:"port"`
+			}
+			if json.Unmarshal([]byte(line), &rec) != nil {
+				s.skip("invalid_json")
+				return
+			}
+			h := rec.Host
+			if h == "" {
+				h = rec.IP
+			}
+			if s.addPort(h, rec.Port, "tcp") {
+				ports++
+			}
+			return
+		}
+		h, p, ok := cutHostPort(line)
+		if !ok {
+			s.skip("invalid_host_port")
+			return
+		}
+		if s.addPort(h, p, "tcp") {
+			ports++
+		}
+	})
+	if ports > 0 {
+		s.fact(fmt.Sprintf("naabu: %d open port(s)", ports), map[string]any{"ports": ports})
+	}
+	return err
+}
+
+// ---- dalfox ----
+
+func readDalfox(r io.Reader, s *scanIngest) error {
+	hits := 0
+	err := scanLines(r, s, func(line string) {
+		var rec struct {
+			Type     string `json:"type"`
+			URL      string `json:"url"`
+			Param    string `json:"param"`
+			Payload  string `json:"payload"`
+			Evidence string `json:"evidence"`
+		}
+		if strings.HasPrefix(line, "{") {
+			if json.Unmarshal([]byte(line), &rec) != nil {
+				s.skip("invalid_json")
+				return
+			}
+			if !strings.HasPrefix(strings.ToUpper(rec.Type), "V") || rec.URL == "" {
+				return
+			}
+			u, host := s.addURL(rec.URL)
+			if u == "" {
+				s.skip("invalid_url")
+				return
+			}
+			hits++
+			s.fact("dalfox: possible XSS on "+host+"; unverified scanner result",
+				map[string]any{"url": u, "param": rec.Param, "payload": rec.Payload, "evidence": rec.Evidence})
+			return
+		}
+		if !strings.Contains(line, "[VULN]") && !strings.Contains(line, "[POC]") {
+			return
+		}
+		for _, tok := range strings.Fields(line) {
+			if u, host := s.addURL(tok); u != "" {
+				hits++
+				s.fact("dalfox: possible XSS on "+host+"; unverified scanner result",
+					map[string]any{"url": u, "line": bbotToken(line)})
+				return
+			}
+		}
+	})
+	if hits > 0 {
+		s.Events += hits
+	}
+	return err
+}
+
+// ---- sqlmap ----
+
+func readSQLMap(r io.Reader, s *scanIngest) error {
+	target, param, typ, payload := "", "", "", ""
+	flush := func() {
+		if target == "" || param == "" {
+			return
+		}
+		if s.full() {
+			// The documented per-file cap counts facts too; without this check a
+			// long sqlmap log would keep appending facts past it.
+			param, typ, payload = "", "", ""
+			return
+		}
+		s.fact("sqlmap: parameter "+param+" on "+stripUserinfo(target)+" reported "+typ+"; unverified scanner result",
+			map[string]any{"target": stripUserinfo(target), "parameter": param, "type": typ, "payload": payload})
+		_, _ = s.addURL(target)
+		s.Events++
+		param, typ, payload = "", "", ""
+	}
+	err := scanLines(r, s, func(line string) {
+		clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "[INFO]"))
+		switch {
+		case strings.HasPrefix(clean, "testing URL '"):
+			if u := strings.Trim(strings.TrimPrefix(clean, "testing URL '"), "'"); scanHostOf(u) != "" {
+				flush()
+				target = u
+			}
+		case strings.HasPrefix(clean, "Parameter: "):
+			flush()
+			if f := strings.Fields(strings.TrimPrefix(clean, "Parameter: ")); len(f) > 0 {
+				param = bbotToken(f[0])
+			}
+		case strings.HasPrefix(clean, "Type: "):
+			typ = bbotToken(strings.TrimPrefix(clean, "Type: "))
+		case strings.HasPrefix(clean, "Payload: "):
+			payload = bbotToken(strings.TrimPrefix(clean, "Payload: "))
+		}
+	})
+	flush()
+	return err
+}
+
+// ---- Burp XML export ----
+
+type burpIssue struct {
+	Name       string `xml:"name"`
+	Host       string `xml:"host"`
+	Location   string `xml:"location"`
+	Severity   string `xml:"severity"`
+	Confidence string `xml:"confidence"`
+	Detail     string `xml:"issueDetail"`
+}
+
+func readBurpXML(r io.Reader, s *scanIngest) error {
+	dec := xml.NewDecoder(r)
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok || se.Name.Local != "issue" {
+			continue
+		}
+		var issue burpIssue
+		if err := dec.DecodeElement(&issue, &se); err != nil {
+			return err
+		}
+		if s.full() {
+			continue
+		}
+		host := scanHostOf(issue.Host)
+		if host == "" {
+			s.skip("burp_issue_without_host")
+			continue
+		}
+		s.addHost(host)
+		if u, _ := scanURL(issue.Host + issue.Location); u != "" {
+			s.addURL(u)
+		}
+		s.Events++
+		s.fact("burp: "+bbotToken(issue.Name)+" ("+bbotToken(issue.Severity)+") on "+host+"; unverified scanner result",
+			map[string]any{"name": issue.Name, "host": stripUserinfo(issue.Host), "location": stripUserinfo(issue.Location), "confidence": issue.Confidence, "detail": issue.Detail})
+	}
+}
+
+// ---- generic line / CSV ----
+
+func readGenericLines(r io.Reader, s *scanIngest) error {
+	hosts, urls := 0, 0
+	err := scanLines(r, s, func(line string) {
+		if s.full() || strings.HasPrefix(line, "#") {
+			return
+		}
+		if u, _ := s.addURL(line); u != "" {
+			urls++
+			s.Events++
+			return
+		}
+		if h, p, ok := cutHostPort(line); ok && s.addPort(h, p, "tcp") {
+			hosts++
+			s.Events++
+			return
+		}
+		if h := scanHostToken(line); h != "" {
+			if s.addHost(h) != "" {
+				hosts++
+				s.Events++
+			}
+			return
+		}
+		s.skip("unrecognized_line")
+	})
+	if hosts+urls > 0 {
+		s.fact(fmt.Sprintf("generic scan list: %d host(s), %d URL(s)", hosts, urls),
+			map[string]any{"hosts": hosts, "urls": urls})
+	}
+	return err
+}
+
+func readGenericCSV(r io.Reader, s *scanIngest) error {
+	cr := csv.NewReader(r)
+	cr.FieldsPerRecord = -1
+	cr.LazyQuotes = true
+	hosts, urls := 0, 0
+	for {
+		row, err := cr.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		for _, field := range row {
+			field = strings.TrimSpace(field)
+			if field == "" || field == "-" || s.full() {
+				continue
+			}
+			if u, _ := s.addURL(field); u != "" {
+				urls++
+				s.Events++
+				continue
+			}
+			if h, p, ok := cutHostPort(field); ok {
+				if s.addPort(h, p, "tcp") {
+					hosts++
+					s.Events++
+				}
+				continue
+			}
+			if h := scanHostToken(field); h != "" {
+				if s.addHost(h) != "" {
+					hosts++
+					s.Events++
+				}
+			}
+		}
+	}
+	if hosts+urls > 0 {
+		s.fact(fmt.Sprintf("generic CSV: %d host(s), %d URL(s)", hosts, urls),
+			map[string]any{"hosts": hosts, "urls": urls})
+	}
+	return nil
+}
+
+// detectScanFormat guesses a scanner format from the first bytes and the file
+// extension. Unknown text falls back to generic-lines, comma-heavy text to
+// generic-csv, so "auto" always yields a working reader.
+func detectScanFormat(head []byte, path string) string {
+	text := strings.TrimSpace(string(head))
+	first := text
+	if i := strings.IndexByte(first, '\n'); i >= 0 {
+		first = first[:i]
+	}
+	switch {
+	case strings.Contains(text, "<nmaprun"), strings.HasPrefix(text, "<?xml") && strings.Contains(text, "<nmaprun"):
+		return "nmap-xml"
+	case strings.Contains(text, "<issues") || strings.Contains(text, "<issue>"):
+		return "burp-xml"
+	case strings.HasPrefix(first, "Nmap scan report"):
+		return "nmap-normal"
+	case strings.HasPrefix(first, "Host: ") && strings.Contains(first, "Ports:"):
+		return "nmap-grepable"
+	case strings.HasPrefix(first, "open tcp") || strings.HasPrefix(first, "open udp"):
+		return "masscan"
+	case strings.HasPrefix(first, "["):
+		return "masscan" // JSON array form; per-object lines are parsed
+	case strings.HasPrefix(first, "{"):
+		switch {
+		case strings.Contains(first, `"template-id"`):
+			return "nuclei-jsonl"
+		case strings.Contains(first, `"results"`) && strings.Contains(first, `"input"`):
+			return "ffuf-json"
+		case strings.Contains(first, `"port"`):
+			return "naabu"
+		case strings.Contains(first, `"url"`) || strings.Contains(first, `"status_code"`):
+			return "httpx-jsonl"
+		default:
+			return "nuclei-jsonl"
+		}
+	case strings.Contains(first, "[VULN]") || strings.Contains(first, "[POC]"):
+		return "dalfox"
+	case strings.Contains(first, "testing URL '") || strings.Contains(first, "sqlmap"):
+		return "sqlmap"
+	case strings.Contains(first, "://"):
+		return "katana"
+	}
+	if _, _, ok := cutHostPort(first); ok {
+		return "naabu"
+	}
+	if strings.EqualFold(filepath.Ext(path), ".csv") || strings.Count(first, ",") >= 2 {
+		return "generic-csv"
+	}
+	return "generic-lines"
+}

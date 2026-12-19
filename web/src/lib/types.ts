@@ -426,6 +426,10 @@ export interface TaskScopeRow {
   reason?: string;
   approved_by_operator: boolean;
   expanded?: boolean; // omitted when false (json omitempty)
+  // Approval provenance (G6): who promoted the row, when, and what promoted it.
+  approved_by?: string;
+  approved_at?: string;
+  promoted_from?: string;
 }
 
 // One operator-approved egress entry of a task: an approved unexpanded task_scope
@@ -853,6 +857,10 @@ export interface LogLine {
   level: "info" | "warn" | "error";
   tag: string;
   text: string;
+  // Correlation ids parsed from the live line (not persisted in server_logs).
+  task_id?: string;
+  session_id?: string;
+  trace_id?: string;
 }
 
 export type SessionRole = "mainagent" | "planner" | "worker" | "system";
@@ -1130,6 +1138,12 @@ export interface Settings {
   // Task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the limit queue and start automatically when a slot frees up.
   task_concurrency_enabled?: boolean; // false by default
   task_concurrency_limit?: number; // defaults to 5 when enabled
+  // Sandbox execution mode: "required" (isolated per-task containers through artex-runner)
+  // or "off" (commands run on the panel; degraded mode). sandbox_mode is the stored operator
+  // choice ("" = never set), sandbox_mode_effective is what the running process uses.
+  // A change is persisted now and applies on the next server restart.
+  sandbox_mode?: string;
+  sandbox_mode_effective?: string;
   // LLM pooling (failover). Off by default; when on, an agent with "no model specified"
   // automatically switches to the next profile when the current one is unavailable (out of balance / dead key / rate limited / service error).
   llm_pool_enabled?: boolean; // false by default
@@ -1433,12 +1447,26 @@ export interface MCPServer {
   last_connect_at?: string | null; // last connect attempt (ISO time)
   last_connect_ok?: boolean | null; // outcome of the last connect attempt
   last_connect_err?: string | null; // failure reason when last_connect_ok is false
+  last_connect_ms?: number | null; // latency of the last connect attempt in ms
+  ca_cert?: string; // PEM root CA for an operator-owned endpoint
+  eager_schema?: boolean; // show tool schemas in the prompt from the start (default false = deferred)
   tools?: string[]; // mcp_tools_cache (names only, for the count)
+  auth_scheme?: "bearer" | "apikey"; // non-secret hint: how env's auth header is used
+  auth_header?: string; // non-secret hint: the header name carrying the credential
 }
 
 export interface MCPTool {
   name: string;
   description: string;
+  schema?: Record<string, unknown>; // cached input schema (mcp_tools_cache.schema)
+}
+
+// Per-agent override of one MCP tool. A missing row means visible (all tools
+// are allowed by default); enabled=false is an explicit operator opt-out.
+export interface MCPToolOverride {
+  agent_id: number;
+  tool_name: string;
+  enabled: boolean;
 }
 
 // ---- Skills ----
@@ -1695,11 +1723,15 @@ export interface CommandRecord {
   created_at: string;
 }
 
-// Call stats for one tool (/commands/stats); errors is the failed subset.
+// Call stats for one tool (/commands/stats); errors is the failed subset and
+// the percentiles come from the tool_usage latency ledger when recorded.
 export interface ToolStat {
   tool: string;
   total: number;
   errors: number;
+  p50_ms?: number;
+  p95_ms?: number;
+  max_ms?: number;
 }
 
 // ---- LLM recording ----

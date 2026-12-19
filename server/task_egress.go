@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log"
@@ -33,6 +34,11 @@ type taskEgressResponse struct {
 	CIDRs            []string                 `json:"cidrs"`
 	AllowRuleCount   int                      `json:"allow_rule_count"`
 	ScopeError       string                   `json:"scope_error"`
+	ApprovedScopeFP  string                   `json:"approved_scope_fingerprint"`
+	AppliedScopeFP   string                   `json:"applied_scope_fingerprint"`
+	AppliedScopeAt   string                   `json:"applied_scope_at"`
+	ScopeInSync      *bool                    `json:"scope_in_sync"`
+	AppliedScopeErr  string                   `json:"applied_scope_error"`
 	AuditWritten     bool                     `json:"audit_written"`
 	AuditSize        int64                    `json:"audit_size"`
 	AuditMTime       string                   `json:"audit_mtime"`
@@ -75,6 +81,31 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 		resp.CIDRs = info.ScopeCIDRs
 	}
 	resp.AllowRuleCount = countTaskAllowRules(pg, tid)
+	// Applied-vs-approved: the approved fingerprint is computed from the scope
+	// the panel would hand the proxy; the applied one comes from the runner's
+	// live task state. Unknown (older runner, recovered containers) is reported
+	// as an empty applied value, never as "in sync".
+	resp.ApprovedScopeFP = sandbox.ScopeFingerprint(info.ScopeDomains, info.ScopeCIDRs, info.DenyRules)
+	if s.sandboxClient != nil {
+		if reporter, ok := s.sandboxClient.(interface {
+			TaskState(context.Context, string) (sandbox.TaskStateResponse, error)
+		}); ok {
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			state, serr := reporter.TaskState(ctx, id)
+			cancel()
+			if serr != nil {
+				log.Printf("[task %s] egress applied state unavailable: %v", id, serr)
+				resp.AppliedScopeErr = "applied scope unavailable"
+			} else {
+				resp.AppliedScopeFP = state.ScopePolicy
+				resp.AppliedScopeAt = state.ScopeAppliedAt
+				if scopeErr == nil && state.ProxyRunning && state.ScopePolicy != "" {
+					inSync := state.ScopePolicy == resp.ApprovedScopeFP
+					resp.ScopeInSync = &inSync
+				}
+			}
+		}
+	}
 	resp.AuditWritten, resp.AuditSize, resp.AuditMTime, resp.Entries, resp.EntriesTruncated = tailEgressLog(s.m.dir, strconv.FormatInt(tid, 10))
 	writeJSON(w, 200, resp)
 }
@@ -92,6 +123,60 @@ func countTaskAllowRules(pg *db.DB, tid int64) int {
 		return 0
 	}
 	return n
+}
+
+// POST /api/tasks/{id}/egress/reconcile {"confirm":true} - explicit operator
+// action: run a no-op command in the task sandbox so the runner re-applies the
+// approved egress scope (recreating the proxy when the policy changed). It cuts
+// in-flight connections to hosts no longer approved, hence the confirmation.
+func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	tid, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || tid <= 0 {
+		writeErr(w, 400, "invalid task id")
+		return
+	}
+	t, ok := s.m.Task(id)
+	if !ok {
+		writeErr(w, 404, "task not found")
+		return
+	}
+	if s.sandboxClient == nil {
+		writeErr(w, http.StatusConflict, "no sandbox runner is configured")
+		return
+	}
+	var body struct {
+		Confirm bool `json:"confirm"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if !body.Confirm {
+		writeErr(w, 400, "reconcile cuts in-flight connections when the policy changed; resend with confirm=true")
+		return
+	}
+	lifecycle := t.lifecycleSnapshot()
+	if lifecycle.Paused || lifecycle.Queued || isTerminalStatus(lifecycle.Status) || s.engine.IsPaused(id) {
+		writeErr(w, http.StatusConflict, "task must be running to reconcile egress")
+		return
+	}
+	info, serr := taskSandboxRunInfoChecked(s.m.PG(), s.m.dir, id)
+	if serr != nil {
+		log.Printf("[task %s] egress reconcile scope read failed: %v", id, serr)
+		writeErr(w, 500, taskEgressScopeErrorLabel)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	if _, err := s.sandboxClient.Exec(ctx, id, sandbox.ExecRequest{
+		Argv: []string{"true"}, Workdir: "/workspace", TimeoutMS: 30000,
+		ScopeDomains: info.ScopeDomains, ScopeCIDRs: info.ScopeCIDRs, DenyRules: info.DenyRules,
+	}); err != nil {
+		writeErr(w, 502, "reconcile exec failed: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 // tailEgressLog reads the newest-last records of <dataDir>/egress-audit/<id>/egress.jsonl,

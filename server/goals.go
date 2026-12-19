@@ -66,6 +66,7 @@ func (s *Server) startTaskEngine(t *Task) {
 		if won, ferr := s.m.SetTaskStatusGuarded(t.ID, "failed", ""); ferr != nil {
 			log.Printf("[goals] task %s failed to persist failed status: %v", t.ID, ferr)
 		} else if won {
+			s.engine.StopTaskLoops(t.ID) // terminal: the loops started for this task are done
 			go s.reconcileConcurrency()
 		}
 		return
@@ -443,24 +444,21 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	decomposed, err := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), ssrfVerificationGuidance(s.m.pg), emit)
 	s.engine.EndLLMCall(t.ID)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, err // cancelled/paused run: not a contract miss to paper over
+		}
 		if errors.Is(err, agent.ErrGoalDecompositionNoProvider) {
 			// No LLM provider is configured yet: preserve the pre-existing fallback
 			// so the task gets a single raw goal node linked to its origin fact and
-			// stays alive until an LLM is configured. Structured contract failures
-			// from an actual model remain strict and fail the task.
-			g := strings.TrimSpace(t.Goal)
+			// stays alive until an LLM is configured.
 			log.Printf("[goals] task %s: no LLM provider configured, seeding raw goal as a single goal", t.ID)
-			origin, _ := t.Store.OriginFactID()
-			id, addErr := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
-			if addErr != nil {
-				return nil, fmt.Errorf("seed raw goal: %w", addErr)
-			}
-			if origin > 0 && id > 0 {
-				_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
-			}
-			return []goalSpec{{Text: g}}, nil
+		} else {
+			// A contract miss (or any other decomposition failure) must not kill the
+			// task: the raw goal is still a valid planning contract, so fall back to
+			// it with a warning instead of failing the task.
+			log.Printf("[goals] task %s: goal decomposition failed (%v), falling back to the raw goal", t.ID, err)
 		}
-		return nil, err
+		return s.seedRawGoal(t)
 	}
 	var specs []goalSpec
 	for _, g := range decomposed {
@@ -469,7 +467,24 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		}
 	}
 	if len(specs) == 0 {
-		return nil, fmt.Errorf("goal decomposition produced no valid goals")
+		log.Printf("[goals] task %s: goal decomposition produced no valid goals, falling back to the raw goal", t.ID)
+		return s.seedRawGoal(t)
 	}
 	return specs, nil
+}
+
+// seedRawGoal records the operator's raw goal as the single open goal (linked
+// to the task origin fact) and returns it as a spec. It is the fallback when
+// decomposition is unavailable or misses the structured contract.
+func (s *Server) seedRawGoal(t *Task) ([]goalSpec, error) {
+	g := strings.TrimSpace(t.Goal)
+	origin, _ := t.Store.OriginFactID()
+	id, err := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
+	if err != nil {
+		return nil, fmt.Errorf("seed raw goal: %w", err)
+	}
+	if origin > 0 && id > 0 {
+		_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
+	}
+	return []goalSpec{{Text: g}}, nil
 }

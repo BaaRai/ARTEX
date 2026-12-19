@@ -45,6 +45,10 @@ type ToolStat struct {
 	Tool   string `json:"tool"`
 	Total  int    `json:"total"`
 	Errors int    `json:"errors"`
+	// Latency percentiles (ms) from the tool_usage ledger, when recorded.
+	P50Ms int `json:"p50_ms,omitempty"`
+	P95Ms int `json:"p95_ms,omitempty"`
+	MaxMs int `json:"max_ms,omitempty"`
 }
 
 // ToolStats counts executions grouped by tool under the same filters
@@ -151,6 +155,26 @@ type LLMRecord struct {
 	// records written before this was added, or when the call never reached HTTP.
 	RawRequest  string `json:"raw_request,omitempty"`
 	RawResponse string `json:"raw_response,omitempty"`
+}
+
+// LLMCallMetrics is the global LLM call outcome aggregate for the metrics endpoint.
+type LLMCallMetrics struct {
+	Calls  int64 `json:"calls"`
+	Errors int64 `json:"errors"`
+	P50Ms  int   `json:"p50_ms"`
+	P95Ms  int   `json:"p95_ms"`
+}
+
+// LLMCallMetrics aggregates the recorded LLM calls: total, errors (a non-ok
+// status or a stored error), and p50/p95 latency in milliseconds.
+func (d *DB) LLMCallMetrics() (LLMCallMetrics, error) {
+	var m LLMCallMetrics
+	err := d.QueryRow(`SELECT count(*),
+       count(*) FILTER (WHERE COALESCE(status,'') NOT IN ('', 'ok') OR COALESCE(error,'') <> ''),
+       COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms), 0)::int,
+       COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms), 0)::int
+FROM llm_records`).Scan(&m.Calls, &m.Errors, &m.P50Ms, &m.P95Ms)
+	return m, err
 }
 
 // EnsureLLMRecordsTable creates the llm_records table if it does not exist, by

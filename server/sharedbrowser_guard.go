@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/google/uuid"
 )
@@ -22,14 +22,94 @@ const sharedBrowserToolNote = "\nThis browser is shared with the human operator,
 	"At a CAPTCHA, a \"verify you are human\" page, an email/SMS code or a 2FA prompt: do not try to solve or bypass it; " +
 	"call ask_operator (attach a screenshot) and the operator completes it in this same browser, then continue after their reply."
 
-// isSharedBrowserMCP reports whether an MCP row is the browser MCP the shared
-// browser takes over: the seeded "browser" server running Playwright MCP.
-func isSharedBrowserMCP(m *db.MCPServer) bool {
-	if m == nil || m.Name != browserMCPName || m.Transport != "stdio" {
+// playwrightMCPBinaries are the executable names the Playwright MCP is
+// installed as. Detection is by the executable, not by the row name (the name
+// is cosmetic and operators rename it), and never by a substring of the whole
+// command line: a shell or interpreter whose arguments merely mention
+// Playwright must not inherit the shared browser's exception to the
+// required-mode panel-stdio ban. The prepared-endpoint check below stays the
+// narrow gate for what the shared browser may actually connect to.
+var playwrightMCPBinaries = map[string]bool{
+	"playwright-mcp":        true,
+	"mcp-server-playwright": true,
+}
+
+// npxBooleanFlags are the npx switches that take no value. Any other flag seen
+// before the package operand may consume the next argument, so it is refused
+// instead of guessed.
+var npxBooleanFlags = map[string]bool{
+	"-y": true, "--yes": true, "-q": true, "--quiet": true,
+	"--no-install": true, "--ignore-existing": true,
+	"--prefer-offline": true, "--prefer-online": true, "--offline": true,
+	"-g": true, "--global": true, "--no": true, "--no-fund": true, "--no-audit": true,
+}
+
+// isPlaywrightMCPInvocation reports whether command is the Playwright MCP
+// executable, directly or through npx.
+func isPlaywrightMCPInvocation(command string, args []string) bool {
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(command)), ".exe"))
+	if playwrightMCPBinaries[base] {
+		return true
+	}
+	if base != "npx" {
 		return false
 	}
-	line := m.Command + " " + strings.Join(jsonStrSlice(m.Args), " ")
-	return strings.Contains(line, "playwright-mcp") || strings.Contains(line, "@playwright/mcp")
+	// npx installs the package operand (or the -p value) and then runs a
+	// command from it: `npx -p @playwright/mcp sh -c ...` installs Playwright
+	// but runs sh. Both the package and the executed command must be
+	// Playwright, or the panel-stdio exception would cover a shell.
+	pkg := ""
+	for i := 0; i < len(args); i++ {
+		a := strings.TrimSpace(args[i])
+		if pkg != "" {
+			switch {
+			case a == "":
+			case a == "--":
+			case strings.HasPrefix(a, "-"):
+				// A flag of the MCP itself: npx passes the rest through.
+				return true
+			default:
+				return playwrightMCPBinaries[strings.ToLower(a)]
+			}
+			continue
+		}
+		switch {
+		case a == "-p" || a == "--package":
+			if i+1 >= len(args) {
+				return false
+			}
+			pkg = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--package="):
+			pkg = strings.TrimPrefix(a, "--package=")
+		case strings.HasPrefix(a, "-"):
+			if !npxBooleanFlags[a] {
+				return false
+			}
+		case a != "":
+			pkg = a
+		}
+	}
+	return isPlaywrightPackageSpec(pkg)
+}
+
+// isPlaywrightPackageSpec matches @playwright/mcp[@version] or
+// mcp-server-playwright[@version].
+func isPlaywrightPackageSpec(spec string) bool {
+	name := strings.ToLower(strings.TrimSpace(spec))
+	if i := strings.LastIndex(name, "@"); i > 0 {
+		name = name[:i] // strip @version, keeping a scoped name's leading @
+	}
+	return name == "@playwright/mcp" || name == "mcp-server-playwright"
+}
+
+// isSharedBrowserMCP reports whether an MCP row runs the Playwright browser MCP
+// the shared browser can take over (stdio only, whatever the row is named).
+func isSharedBrowserMCP(m *db.MCPServer) bool {
+	if m == nil || m.Transport != "stdio" {
+		return false
+	}
+	return isPlaywrightMCPInvocation(m.Command, jsonStrSlice(m.Args))
 }
 
 // browserMCPProxy reads the proxy that syncBrowserMCPProxy put on the row, and
@@ -205,11 +285,10 @@ func (t *sharedBrowserTool) Call(ctx context.Context, in json.RawMessage, tc *ac
 // blocks non-scope IPs, IMDS, loopback, RFC1918, non-scope domains, and
 // dangerous schemes like file:// or chrome://).
 func sandboxCheckBrowserInput(ctx context.Context, toolName string, raw json.RawMessage) error {
-	info, _ := agent.ResolveSandboxRunInfo(ctx)
-	policy, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
-	if err != nil {
-		return fmt.Errorf("invalid task egress policy: %w", err)
-	}
+	// The same policy WebFetch enforces: block rules, mid-task scope refresh
+	// and fail-closed parsing. Building it from the raw run info used to drop
+	// the deny rules and the reload.
+	policy := agent.SandboxEgressPolicy(ctx)
 	urls := extractBrowserInputURLs(toolName, raw)
 	for _, u := range urls {
 		if err := policy.CheckURL(ctx, u); err != nil {
