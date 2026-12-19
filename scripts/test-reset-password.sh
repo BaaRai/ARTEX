@@ -15,6 +15,7 @@ cat > /dev/null
   printf 'args=%s\n' "$*"
   printf 'PGPASSWORD=%s\n' "${PGPASSWORD:-}"
   printf 'PGSSLMODE=%s\n' "${PGSSLMODE:-}"
+  printf 'PGDATABASE=%s\n' "${PGDATABASE:-}"
 } > "$PSQL_LOG"
 STUB
 chmod +x "$tmp/bin/psql"
@@ -37,7 +38,7 @@ run_reset() {
     cd "$dir"
     env -u ARTEX_PG_DSN -u ARTEX_PG_HOST -u ARTEX_PG_PORT -u ARTEX_PG_USER \
       -u ARTEX_PG_PASSWORD -u ARTEX_PG_DBNAME -u ARTEX_PG_SSLMODE -u ARTEX_CONFIG \
-      -u PGPASSWORD -u PGSSLMODE \
+      -u PGPASSWORD -u PGSSLMODE -u PGUSER -u PGDATABASE \
       PATH="$tmp/bin:$PATH" PSQL_LOG="$tmp/psql.log" "${vars[@]}" \
       bash "$script" -p 'correct-horse-battery' -y "$@"
   ) > "$tmp/log" 2>&1 || status=$?
@@ -85,7 +86,7 @@ mkdir -p "$tmp/file"
 write_config "$tmp/file/config.json"
 run_reset "$tmp/file" -- -m local || true
 expect "config.json fields" \
-  'args=-h file.internal -p 5433 -U fileuser -d filedb -v ON_ERROR_STOP=1 -q' \
+  'args=-h file.internal -p 5433 -U fileuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=filedb' \
   'PGPASSWORD=filepass'
 
 # 3. The ARTEX_PG_* parts the server reads are used when there is no config.json.
@@ -94,13 +95,13 @@ pg_env=(ARTEX_PG_HOST=env.internal ARTEX_PG_PORT=6543 ARTEX_PG_USER=envuser
 mkdir -p "$tmp/env"
 run_reset "$tmp/env" "${pg_env[@]}" -- -m local || true
 expect "ARTEX_PG_* parts" \
-  'args=-h env.internal -p 6543 -U envuser -d envdb -v ON_ERROR_STOP=1 -q' \
+  'args=-h env.internal -p 6543 -U envuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=envdb' \
   'PGPASSWORD=env pass' 'PGSSLMODE=require'
 
 # 4. They win over config.json, as they do for the server.
 run_reset "$tmp/file" "${pg_env[@]}" -- -m local || true
 expect "ARTEX_PG_* parts over config.json" \
-  'args=-h env.internal -p 6543 -U envuser -d envdb -v ON_ERROR_STOP=1 -q' \
+  'args=-h env.internal -p 6543 -U envuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=envdb' \
   'PGPASSWORD=env pass'
 
 # 5. Without -m, ARTEX_PG_* parts select local mode even next to docker-compose.yml.
@@ -111,14 +112,14 @@ chmod +x "$tmp/bin/docker"
 run_reset "$tmp/auto" "${pg_env[@]}" || true
 rm -f "$tmp/bin/docker"
 expect "ARTEX_PG_* parts select local mode" \
-  'args=-h env.internal -p 6543 -U envuser -d envdb -v ON_ERROR_STOP=1 -q'
+  'args=-h env.internal -p 6543 -U envuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=envdb'
 
 # 6. ARTEX_CONFIG names the config file, as it does for the server.
 mkdir -p "$tmp/artex-config" "$tmp/etc"
 write_config "$tmp/etc/artex.json"
 run_reset "$tmp/artex-config" ARTEX_CONFIG="$tmp/etc/artex.json" || true
 expect "ARTEX_CONFIG" \
-  'args=-h file.internal -p 5433 -U fileuser -d filedb -v ON_ERROR_STOP=1 -q' \
+  'args=-h file.internal -p 5433 -U fileuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=filedb' \
   'PGPASSWORD=filepass'
 
 # 7. A set ARTEX_CONFIG keeps local mode even when the file is missing, so the
@@ -137,5 +138,12 @@ else
   fail=1
 fi
 rm -f "$tmp/docker.log"
+
+# 8. The database name reaches psql as a plain name, never as a connection
+# string, since the server puts it in the URL path as is.
+run_reset "$tmp/env" ARTEX_PG_USER=envuser ARTEX_PG_DBNAME='dbname=other host=elsewhere' -- -m local || true
+expect "database name is not a connection string" \
+  'args=-h 127.0.0.1 -p 5432 -U envuser -v ON_ERROR_STOP=1 -q' \
+  'PGDATABASE=dbname=other host=elsewhere'
 
 exit "$fail"

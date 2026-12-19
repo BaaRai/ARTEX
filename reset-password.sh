@@ -228,7 +228,10 @@ if [[ "$MODE" == "local" ]]; then
     [[ -n "$USER"   ]] || die "missing database user (-U or ARTEX_PG_USER) or a valid config.json/DSN"
     [[ -n "$DBNAME" ]] || die "missing database name (-d or ARTEX_PG_DBNAME) or a valid config.json/DSN"
     HOST="${HOST:-127.0.0.1}"; PORT="${PORT:-5432}"; SSLMODE="${SSLMODE:-disable}"
-    PSQL_ARGS=(-h "$HOST" -p "$PORT" -U "$USER" -d "$DBNAME")
+    PSQL_ARGS=(-h "$HOST" -p "$PORT" -U "$USER")
+    # psql -d expands a value holding "=" as a connection string; PGDATABASE is
+    # always taken as a plain name, like the server's URL path.
+    export PGDATABASE="$DBNAME"
     [[ -n "$SSLMODE" ]] && export PGSSLMODE="$SSLMODE"
     [[ -n "$DBPASS" ]] && export PGPASSWORD="$DBPASS"
     target="$USER@$HOST:$PORT/$DBNAME"
