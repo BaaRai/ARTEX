@@ -335,10 +335,34 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
       }
     }
 
+    const awaitDependency = async (depPromise: Promise<void>) => {
+      if (!signal) {
+        await depPromise;
+        return;
+      }
+      if (signal.aborted) {
+        throw new UploadCancelledError();
+      }
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => reject(new UploadCancelledError());
+        signal.addEventListener("abort", onAbort, { once: true });
+        depPromise.then(
+          () => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          },
+          (err) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
+    };
+
     const completeFile = async (fileIndex: number) => {
       try {
         if (prevSameNameIdx[fileIndex] >= 0) {
-          await completionWaiters[prevSameNameIdx[fileIndex]].promise;
+          await awaitDependency(completionWaiters[prevSameNameIdx[fileIndex]].promise);
         }
         const sess = sessions[fileIndex];
         const r = await apiFetch(`/uploads/${encodeURIComponent(sess.uploadId)}/complete`, {
@@ -359,13 +383,6 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
         throw err;
       }
     };
-
-    // Complete any zero-byte files immediately.
-    for (let i = 0; i < files.length; i++) {
-      if (sessions[i].totalChunks === 0) {
-        await completeFile(i);
-      }
-    }
 
     let nextTaskIdx = 0;
     let fatalError: unknown = null;
@@ -455,10 +472,29 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
       }
     };
 
-    if (tasks.length > 0) {
-      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    // Schedule zero-byte completions alongside chunk workers so a zero-byte file
+    // following a same-name non-empty file does not deadlock before workers start.
+    const zeroByteCompletions: Promise<void>[] = [];
+    for (let i = 0; i < files.length; i++) {
+      if (sessions[i].totalChunks === 0) {
+        zeroByteCompletions.push(
+          completeFile(i).catch((err) => {
+            if (fatalError === null) {
+              fatalError = err;
+              batchAbort.abort(err);
+            }
+          }),
+        );
+      }
     }
+
+    const workerPromises = tasks.length > 0 ? Array.from({ length: workerCount }, () => runWorker()) : [];
+
+    await Promise.all([...zeroByteCompletions, ...workerPromises]);
     if (fatalError !== null) {
+      for (const w of completionWaiters) {
+        w.reject(fatalError);
+      }
       throw fatalError;
     }
     return results;

@@ -65,7 +65,8 @@ type chunkUploadSession struct {
 	target         string // "chat" | "workspace"
 	scope          string // for chat: "task" | "session" | "staging"
 	scopeID        string // for chat: concrete resolved task/session/staging id
-	wsPath         string // for workspace: relative directory path
+	wsPath         string // for workspace: original relative directory path
+	wsDirRel       string // for workspace: canonical directory relative to realRoot at init
 	filename       string
 	totalSize      int64
 	chunkSize      int64
@@ -226,8 +227,9 @@ func (s *Server) chunkUploadInit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Validate target confinement and bind concrete task ID up front.
+	// Validate target confinement and bind concrete task ID / canonical workspace dir up front.
 	resolvedID := req.ID
+	wsDirRel := ""
 	switch req.Target {
 	case "chat":
 		var taskGuardID string
@@ -302,6 +304,7 @@ func (s *Server) chunkUploadInit(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "invalid path")
 			return
 		}
+		wsDirRel = dirRootRel
 	}
 
 	mgr := s.uploadMgr()
@@ -332,6 +335,7 @@ func (s *Server) chunkUploadInit(w http.ResponseWriter, r *http.Request) {
 		scope:          req.Scope,
 		scopeID:        resolvedID,
 		wsPath:         req.Path,
+		wsDirRel:       wsDirRel,
 		filename:       name,
 		totalSize:      req.TotalSize,
 		chunkSize:      chunkSize,
@@ -621,7 +625,8 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 
 	sessDir := filepath.Join(uploadTempRootDir, uploadID)
 	assembledRel := filepath.Join(sessDir, "assembled")
-	assembled, err := root.OpenFile(assembledRel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// Use 0o644 inside the 0o700 staging dir so the process umask filters new file permissions.
+	assembled, err := root.OpenFile(assembledRel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		cleanupFailure()
 		writeErr(w, http.StatusInternalServerError, "failed to create assembled file: "+err.Error())
@@ -691,12 +696,6 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if err := root.Chmod(assembledRel, 0o644); err != nil {
-			cleanupFailure()
-			writeErr(w, http.StatusInternalServerError, "Save failed: "+err.Error())
-			return
-		}
-
 		mgr.placeMu.Lock()
 		var relDest, finalName string
 		for attempt := 0; attempt < 16; attempt++ {
@@ -747,25 +746,17 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, payload)
 
 	case "workspace":
-		dir, ok := s.wsResolveConfined(sess.wsPath)
-		if !ok {
-			cleanupFailure()
-			writeErr(w, http.StatusBadRequest, "invalid path")
-			return
-		}
-		dirRootRel, err := wsConfinedRel(dir)
-		if err != nil {
-			cleanupFailure()
-			writeErr(w, http.StatusBadRequest, "invalid path")
-			return
-		}
-		wsRoot, err := os.OpenRoot(dir.realRoot)
+		wsRoot, err := os.OpenRoot(s.m.dir)
 		if err != nil {
 			cleanupFailure()
 			writeErr(w, http.StatusInternalServerError, safeFSErr(err))
 			return
 		}
 		defer wsRoot.Close()
+		dirRootRel := sess.wsDirRel
+		if dirRootRel == "" {
+			dirRootRel = "."
+		}
 		if dirRootRel != "." {
 			if err := verifyRootRealDir(wsRoot, dirRootRel); err != nil {
 				cleanupFailure()
@@ -773,19 +764,11 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		dirRel := s.wsRel(dir.realPath)
-		destRelInput := sess.filename
-		if dirRel != "" {
-			destRelInput = dirRel + "/" + sess.filename
+		destRel := sess.filename
+		if dirRootRel != "." {
+			destRel = filepath.Join(dirRootRel, sess.filename)
 		}
-		dest, okd := s.wsResolveConfined(destRelInput)
-		if !okd || dest.realPath == dest.realRoot {
-			cleanupFailure()
-			writeErr(w, http.StatusBadRequest, "invalid path")
-			return
-		}
-		destRel, err := wsConfinedRel(dest)
-		if err != nil || destRel == "." {
+		if workspaceRelativePathDenied(filepath.ToSlash(destRel)) {
 			cleanupFailure()
 			writeErr(w, http.StatusBadRequest, "invalid path")
 			return
@@ -801,7 +784,6 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		targetMode := os.FileMode(0o644)
 		if existing, statErr := wsRoot.Lstat(destRel); statErr == nil {
 			if existing.Mode()&os.ModeSymlink != 0 {
 				cleanupFailure()
@@ -823,24 +805,33 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusInternalServerError, safeFSErr(errWorkspaceMultipleLinks))
 				return
 			}
-			targetMode = existing.Mode().Perm()
+			// Enforce file-level write permission check matching wsOpenWriteTarget.
+			wf, openErr := wsRoot.OpenFile(destRel, os.O_WRONLY, 0)
+			if openErr != nil {
+				cleanupFailure()
+				writeErr(w, http.StatusInternalServerError, safeFSErr(openErr))
+				return
+			}
+			_ = wf.Close()
+			if err := wsRoot.Chmod(assembledRel, existing.Mode().Perm()); err != nil {
+				cleanupFailure()
+				writeErr(w, http.StatusInternalServerError, safeFSErr(err))
+				return
+			}
 		} else if !errors.Is(statErr, os.ErrNotExist) {
 			cleanupFailure()
 			writeErr(w, http.StatusInternalServerError, safeFSErr(statErr))
 			return
 		}
 
-		if err := wsRoot.Chmod(assembledRel, targetMode); err != nil {
-			cleanupFailure()
-			writeErr(w, http.StatusInternalServerError, safeFSErr(err))
-			return
-		}
-
-		// Move assembled file from s.m.dir/.upload-tmp/<id>/assembled into wsRoot/destRel.
+		// Move assembled file from s.m.dir/.upload-tmp/<id>/assembled into wsRoot/destRel,
+		// falling back to wsOpenWriteTarget copy if the target is on another filesystem.
 		if err := wsRoot.Rename(assembledRel, destRel); err != nil {
-			cleanupFailure()
-			writeErr(w, http.StatusInternalServerError, safeFSErr(err))
-			return
+			if copyErr := copyAssembledToWorkspace(wsRoot, assembledRel, destRel); copyErr != nil {
+				cleanupFailure()
+				writeErr(w, http.StatusInternalServerError, safeFSErr(copyErr))
+				return
+			}
 		}
 
 		payload := map[string]any{
@@ -895,6 +886,28 @@ func (s *Server) chunkUploadCancel(w http.ResponseWriter, r *http.Request) {
 		s.removeUploadTempDir(uploadID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+}
+
+func copyAssembledToWorkspace(wsRoot *os.Root, assembledRel, destRel string) error {
+	src, err := wsRoot.Open(assembledRel)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := wsOpenWriteTarget(wsRoot, destRel)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(dst, src)
+	closeErr := dst.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	_ = wsRoot.Remove(assembledRel)
+	return nil
 }
 
 func exclusiveCopyInRoot(root *os.Root, srcRel, dstRel string, perm os.FileMode) error {
