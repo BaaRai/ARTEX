@@ -70,15 +70,25 @@ func (lineChannel) Validate(cfg map[string]any) error {
 	return nil
 }
 
-// lineRequireTLS rejects an http:// base_url for any non-loopback host. The
-// channel access token travels in the Authorization header, so a cleartext
-// endpoint would expose it to a network observer (CWE-319). http is allowed
+// lineRequireTLS checks the base_url hygiene that lineEndpoint relies on: it
+// rejects an http:// base for any non-loopback host, and any base carrying a
+// query or fragment.
+//
+// The channel access token travels in the Authorization header, so a cleartext
+// endpoint would expose it to a network observer (CWE-319); http is allowed
 // only for loopback hosts (localhost, 127.0.0.1, ::1) — e.g. a local reverse
-// proxy. validateHTTPURL has already confirmed the scheme is http or https.
+// proxy. A query or fragment is rejected because lineEndpoint appends the push
+// path to the raw base: with "https://p/?k=v" the appended path would be parsed
+// as part of the query and the request would target "/" instead of the push
+// endpoint. A plain path prefix ("https://p/prefix") stays valid.
+// validateHTTPURL has already confirmed the scheme is http or https.
 func lineRequireTLS(base string) error {
 	u, err := url.Parse(base)
 	if err != nil {
 		return fmt.Errorf("invalid API URL (%s)", redactRequestTarget(base))
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return errors.New("invalid API URL: it must not contain a query or fragment")
 	}
 	if u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
 		return nil
