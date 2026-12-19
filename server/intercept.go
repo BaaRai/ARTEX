@@ -70,6 +70,9 @@ func (s *Server) wireInterceptReviewer() {
 const closedJudgeMaxTokens = 1536
 
 // judgeProvider resolves the judge profile (0 → active/default) to a provider.
+// It verifies a cached provider still matches the current profile row, so a
+// judge call cannot use an old model/endpoint while the revision digest binds
+// to the new database configuration.
 func (s *Server) judgeProvider(profileID int64) (llm.Provider, int64, error) {
 	if profileID == 0 {
 		if p, err := s.m.pg.ActiveProfile(); err == nil && p != nil {
@@ -79,9 +82,21 @@ func (s *Server) judgeProvider(profileID int64) (llm.Provider, int64, error) {
 	if profileID == 0 {
 		return nil, 0, fmt.Errorf("no usable judge model is configured")
 	}
-	prov, _, ok := s.providerForProfile(profileID)
+	fresh, ok := s.loadProfileConfig(profileID)
 	if !ok {
 		return nil, profileID, fmt.Errorf("judge model profile %d is unavailable", profileID)
+	}
+	s.provCacheMu.Lock()
+	if e := s.provByProfile[profileID]; e != nil && e.cfg != fresh {
+		delete(s.provByProfile, profileID)
+	}
+	s.provCacheMu.Unlock()
+	prov, cfg, ok := s.providerForProfile(profileID)
+	if !ok {
+		return nil, profileID, fmt.Errorf("judge model profile %d is unavailable", profileID)
+	}
+	if cfg != fresh {
+		return nil, profileID, fmt.Errorf("judge model profile %d changed while preparing the review", profileID)
 	}
 	return prov, profileID, nil
 }

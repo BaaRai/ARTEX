@@ -19,7 +19,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
-- **Worker filesystem policy upgrade.** Update `artex-runner`, `artex-worker` and `artex-egress-proxy` together. For GHCR installs, merge the release Compose file so the runner receives `ARTEX_LANDLOCK`. On Kubernetes, upgrade the Helm release together with the runner. The previous chart's admission policy rejects worker pods with the new `artex.landlock` annotation. A mode change replaces affected workers on their next command. Administrator-supplied MCP images need no rebuild.
+- **Worker filesystem policy upgrade.** Update the panel (`artex`) for database migrations and the management API alongside `artex-runner`, `artex-worker` and `artex-egress-proxy`. For GHCR installs, merge the release Compose file so the runner receives `ARTEX_LANDLOCK`. On Kubernetes, upgrade the Helm release together with the runner. The previous chart's admission policy rejects worker pods with the new `artex.landlock` annotation. A mode change replaces affected workers on their next command. Administrator-supplied MCP images need no rebuild.
 
 ### Fixed
 
