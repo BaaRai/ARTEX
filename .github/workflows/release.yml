@@ -165,10 +165,10 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: runner, dockerfile: Dockerfile.runner }
-          - { name: worker, dockerfile: Dockerfile.worker }
-          - { name: egress-proxy, dockerfile: Dockerfile.egress-proxy }
-          - { name: jepa, dockerfile: Dockerfile.jepa }
+          - { name: runner, dockerfile: Dockerfile.runner, verify_bin: /usr/local/bin/artex-runner }
+          - { name: worker, dockerfile: Dockerfile.worker, verify_bin: /usr/local/bin/artex-exec-wrap }
+          - { name: egress-proxy, dockerfile: Dockerfile.egress-proxy, verify_bin: /usr/local/bin/artex-egress-proxy }
+          - { name: jepa, dockerfile: Dockerfile.jepa, verify_bin: "" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -215,6 +215,28 @@ jobs:
           done
           echo "anonymous pull of $image is denied; set the package visibility to Public" >&2
           exit 1
+      # The Dockerfile runtime stages fail closed on a wrong-architecture binary
+      # (#1589), but check the published manifest too: pull each platform and read
+      # the ELF machine at offset 18 (little-endian; amd64 is 3e00, arm64 is b700).
+      # A mis-tagged or cached image would otherwise ship an arm64 manifest with an
+      # x86-64 binary again (#1458).
+      - name: Verify each published platform's binary architecture
+        if: github.event_name == 'push' && matrix.verify_bin != ''
+        env:
+          IMAGE: ghcr.io/baarai/artex-${{ matrix.name }}:${{ github.ref_name }}
+          BIN: ${{ matrix.verify_bin }}
+        run: |
+          for spec in linux/amd64:3e00 linux/arm64:b700; do
+            platform="${spec%%:*}"
+            want="${spec##*:}"
+            got="$(docker run --rm --platform "$platform" --entrypoint /bin/sh "$IMAGE" \
+              -c "od -An -tx1 -j 18 -N 2 '$BIN' | tr -d '[:space:]'")"
+            if [ "$got" != "$want" ]; then
+              echo "::error::$IMAGE $platform $BIN has ELF machine '$got', want '$want'"
+              exit 1
+            fi
+            echo "$IMAGE $platform $BIN: ELF machine $got"
+          done
 
   # ⑤ Multi-arch image → push to GitHub Container Registry (and optionally Docker Hub
   #    when DOCKERHUB_ENABLED is set to 'true' alongside DOCKERHUB_IMAGE and
