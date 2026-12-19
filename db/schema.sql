@@ -410,6 +410,9 @@ CREATE TABLE IF NOT EXISTS llm_profiles (
     user_agent       TEXT NOT NULL DEFAULT '',
     custom_headers   TEXT NOT NULL DEFAULT '',
     extra_body       TEXT NOT NULL DEFAULT '{}',
+    -- LLM response header and idle read timeout in seconds: 0 = inherit server limits, -1 = no timeout, >0 = seconds.
+    request_timeout_seconds INTEGER NOT NULL DEFAULT 0
+        CHECK (request_timeout_seconds >= -1 AND request_timeout_seconds <= 86400),
     -- Retry overrides: attempts 0=use global default / -1=disable / >0=use this value; interval 0=use default exponential backoff / >0=fixed milliseconds.
     -- The three groups correspond to connect retry, empty-response retry, and same-provider safe-window retry; see the ALTER comment below.
     retry_connect_attempts    INTEGER NOT NULL DEFAULT 0,
