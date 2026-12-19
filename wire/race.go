@@ -221,7 +221,7 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 		if err != nil {
 			cleanup()
 			msg := fmt.Sprintf("request %d: %v", i, err)
-			return h1SetupFailure(requests, prepared, i, false, true, msg), fmt.Errorf("%s", msg)
+			return h1SetupFailure(requests, prepared, i, false, !IsLocalError(err), msg), fmt.Errorf("%s", msg)
 		}
 		p.conn = conn
 		p.stopCancel = interruptConnOnCancel(ctx, conn)
@@ -276,7 +276,7 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 			if err != nil {
 				res.Error = err.Error()
 				if len(res.ResponseHead) == 0 {
-					res.TransportError = true
+					res.TransportError = !IsLocalError(err)
 				}
 			}
 			results[i] = res
@@ -416,7 +416,7 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 	deadline := requestDeadline(ctx, reqs[0].req, start)
 	conn, err := dialRawWithDeadline(ctx, reqs[0].req, reqs[0].ti, dial, deadline, "h2")
 	if err != nil {
-		return RaceHTTPResult{TransportError: true}, err
+		return RaceHTTPResult{TransportError: !IsLocalError(err)}, err
 	}
 	graceful := true
 	stopCancel := interruptConnOnCancel(ctx, conn)

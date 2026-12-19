@@ -2,6 +2,7 @@ package wire
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -9,6 +10,33 @@ import (
 	"testing"
 	"time"
 )
+
+type testAddr string
+
+func (a testAddr) Network() string { return "tcp" }
+func (a testAddr) String() string  { return string(a) }
+
+type scriptedConn struct {
+	data []byte
+}
+
+func (c *scriptedConn) Read(p []byte) (int, error) {
+	if len(c.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, c.data)
+	c.data = c.data[n:]
+	return n, nil
+}
+func (c *scriptedConn) Write(p []byte) (int, error)       { return len(p), nil }
+func (c *scriptedConn) Close() error                      { return nil }
+func (c *scriptedConn) LocalAddr() net.Addr               { return testAddr("local") }
+func (c *scriptedConn) RemoteAddr() net.Addr              { return testAddr("remote") }
+func (c *scriptedConn) SetDeadline(t time.Time) error     { return nil }
+func (c *scriptedConn) SetReadDeadline(t time.Time) error { return nil }
+func (c *scriptedConn) SetWriteDeadline(t time.Time) error {
+	return nil
+}
 
 func TestBuildRequestRawWirePreservesEveryByte(t *testing.T) {
 	raw := "POST /one HTTP/1.1\n" +
@@ -184,6 +212,89 @@ func TestDoRawHTTPSequenceRejectsDifferentTargets(t *testing.T) {
 	}
 	if _, err := DoRawHTTPSequence(context.Background(), make([]RawHTTPRequest, MaxRawSequence+1), dial); err == nil {
 		t.Fatal("accepted a sequence longer than MaxRawSequence")
+	}
+}
+
+func TestDoRawHTTPSequenceStopsAfterTruncatedResponse(t *testing.T) {
+	head := "HTTP/1.1 200 OK\r\nContent-Length: 999999999\r\n\r\n"
+	body := strings.Repeat("a", maxRawBuffered-len(head)) +
+		"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n"
+	conn := &scriptedConn{data: []byte(head + body)}
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return conn, nil
+	}
+	reqs := []RawHTTPRequest{
+		{URL: "http://example.test/one"},
+		{URL: "http://example.test/two"},
+	}
+	results, err := DoRawHTTPSequence(context.Background(), reqs, dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("results = %+v", results)
+	}
+	if results[0].StatusCode != 200 || !results[0].Truncated {
+		t.Fatalf("first result = %+v", results[0])
+	}
+	if results[1].StatusCode != 0 || results[1].ResponseHead != nil || !results[1].Truncated ||
+		!strings.Contains(results[1].Error, "truncated sequence response") {
+		t.Fatalf("second result = %+v", results[1])
+	}
+}
+
+func TestDoRawHTTPHeadLimitErrorIsLocal(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nX-Pad: "+strings.Repeat("a", maxRawHeadBytes)+"\r\n")
+	}()
+	req := RawHTTPRequest{URL: "http://" + ln.Addr().String() + "/", TimeoutMS: 3000}
+	res, err := DoRawHTTP(context.Background(), req, (&net.Dialer{}).DialContext)
+	if err == nil || !strings.Contains(err.Error(), "response head exceeds") {
+		t.Fatalf("err = %v", err)
+	}
+	if !IsLocalError(err) || res.TransportError {
+		t.Fatalf("local capture-limit error marked as transport: local=%v res=%+v", IsLocalError(err), res)
+	}
+}
+
+func TestLocalDialFailureIsNotTransport(t *testing.T) {
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return nil, WrapLocalError(errors.New("policy blocked"))
+	}
+	res, err := DoRawHTTP(context.Background(), RawHTTPRequest{URL: "http://example.test/"}, dial)
+	if err == nil || !IsLocalError(err) || res.TransportError {
+		t.Fatalf("DoRawHTTP local dial: err=%v local=%v res=%+v", err, IsLocalError(err), res)
+	}
+	reqs := []RawHTTPRequest{
+		{Method: "GET", URL: "http://example.test/a"},
+		{Method: "GET", URL: "http://example.test/b"},
+	}
+	raceRes, err := RaceHTTP(context.Background(), RaceHTTPRequest{Mode: ModeLastByteH1, Requests: reqs}, dial)
+	if err == nil || raceRes.TransportError {
+		t.Fatalf("RaceHTTP h1 local dial: err=%v res=%+v", err, raceRes)
+	}
+	for i, a := range raceRes.Attempts {
+		if a.TransportError {
+			t.Fatalf("RaceHTTP h1 attempt %d marked transport: %+v", i, a)
+		}
+	}
+	h2Reqs := []RawHTTPRequest{
+		{Method: "GET", URL: "https://example.test/a"},
+		{Method: "GET", URL: "https://example.test/b"},
+	}
+	h2Res, err := RaceHTTP(context.Background(), RaceHTTPRequest{Mode: ModeH2SinglePacket, Requests: h2Reqs}, dial)
+	if err == nil || h2Res.TransportError {
+		t.Fatalf("RaceHTTP h2 local dial: err=%v res=%+v", err, h2Res)
 	}
 }
 

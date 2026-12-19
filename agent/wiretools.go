@@ -222,7 +222,7 @@ func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
 		if proxy := WireUpstreamProxyFrom(dctx); proxy != "" {
 			open, err := traffic.ProxyDialer(proxy)
 			if err != nil {
-				return nil, fmt.Errorf("sandbox %s blocked: invalid global egress proxy", toolName)
+				return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: invalid global egress proxy", toolName))
 			}
 			// The operator's Global Proxy is the route for target traffic.
 			// Resolve and pin the target first, then open that exact address
@@ -231,22 +231,22 @@ func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
 		}
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {
-			return nil, fmt.Errorf("invalid target %q: %w", addr, err)
+			return nil, wire.WrapLocalError(fmt.Errorf("invalid target %q: %w", addr, err))
 		}
 		port, err := strconv.Atoi(portStr)
 		if err != nil || port < 1 || port > 65535 {
-			return nil, fmt.Errorf("invalid port %q", portStr)
+			return nil, wire.WrapLocalError(fmt.Errorf("invalid port %q", portStr))
 		}
 		pol := SandboxEgressPolicy(dctx)
 		if pol == nil {
 			pol = SandboxEgressPolicy(ctx)
 		}
 		if pol == nil {
-			return nil, fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName)
+			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName))
 		}
 		pinned, err := pol.Check(dctx, host, port, strings.ToLower(toolName))
 		if err != nil {
-			return nil, fmt.Errorf("sandbox %s blocked: %w", toolName, err)
+			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, err))
 		}
 		dctx = intercept.WithSandboxIdentity(dctx, host, pinned)
 		return gateDial(dctx, network, net.JoinHostPort(pinned.String(), strconv.Itoa(port)))
@@ -425,7 +425,9 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				}
 				results, err := wire.DoRawHTTPSequence(ctx, reqs, wirePolicyDial(ctx, "RawHTTP"))
 				if err != nil && len(results) == 0 {
-					notifyWireTransportError(ctx, reqs[0])
+					if !wire.IsLocalError(err) {
+						notifyWireTransportError(ctx, reqs[0])
+					}
 					return actool.Errorf(err.Error()), nil
 				}
 				if err != nil {

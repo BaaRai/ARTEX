@@ -27,6 +27,41 @@ const (
 	MaxRawSequence = 4
 )
 
+// LocalError marks a failure detected before or without a transport exchange
+// against the target (caller input, egress policy, local proxy validation or a
+// local capture limit). Callers must not count these as target transport
+// failures.
+type LocalError struct{ Err error }
+
+func (e *LocalError) Error() string {
+	if e == nil || e.Err == nil {
+		return "local error"
+	}
+	return e.Err.Error()
+}
+
+func (e *LocalError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+// WrapLocalError marks err as a local failure.
+func WrapLocalError(err error) error {
+	if err == nil || IsLocalError(err) {
+		return err
+	}
+	return &LocalError{Err: err}
+}
+
+// IsLocalError reports whether err is a local failure rather than a target
+// transport failure.
+func IsLocalError(err error) bool {
+	var le *LocalError
+	return errors.As(err, &le)
+}
+
 // Header is one raw header line. Order, casing and duplicates are kept.
 type Header struct {
 	Name  string `json:"name"`
@@ -370,7 +405,7 @@ func dialRaw(ctx context.Context, req RawHTTPRequest, ti targetInfo, dial DialCo
 
 func dialRawWithDeadline(ctx context.Context, req RawHTTPRequest, ti targetInfo, dial DialContext, deadline time.Time, alpn ...string) (net.Conn, error) {
 	if dial == nil {
-		return nil, errors.New("wire: no dialer configured")
+		return nil, WrapLocalError(errors.New("wire: no dialer configured"))
 	}
 	opCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -441,7 +476,7 @@ func DoRawHTTP(ctx context.Context, req RawHTTPRequest, dial DialContext) (RawHT
 	deadline := requestDeadline(ctx, req, start)
 	conn, err := dialRaw(ctx, req, ti, dial, "http/1.1")
 	if err != nil {
-		return RawHTTPResult{TransportError: true}, err
+		return RawHTTPResult{TransportError: !IsLocalError(err)}, err
 	}
 	graceful := true
 	stopCancel := interruptConnOnCancel(ctx, conn)
@@ -483,7 +518,7 @@ func DoRawHTTP(ctx context.Context, req RawHTTPRequest, dial DialContext) (RawHT
 	res.MaybeSent = written > 0
 	res.DurationMS = time.Since(start).Milliseconds()
 	if err != nil && res.StatusCode == 0 {
-		res.TransportError = true
+		res.TransportError = !IsLocalError(err)
 	}
 	if err != nil || res.Truncated {
 		// A response read failure or partial capture must not leave graceful
@@ -569,7 +604,7 @@ func ValidateRawSequence(reqs []RawHTTPRequest) error {
 func DoRawHTTPSequence(ctx context.Context, reqs []RawHTTPRequest, dial DialContext) ([]RawHTTPResult, error) {
 	prepared, total, err := prepareRawSequence(reqs)
 	if err != nil {
-		return nil, err
+		return nil, WrapLocalError(err)
 	}
 
 	start := time.Now()
@@ -590,7 +625,7 @@ func DoRawHTTPSequence(ctx context.Context, reqs []RawHTTPRequest, dial DialCont
 	for i := range prepared {
 		if err := runSendCheck(prepared[i].req.SendCheck); err != nil {
 			graceful = false
-			return nil, err
+			return nil, WrapLocalError(err)
 		}
 	}
 	all := make([]byte, 0, total)
@@ -650,7 +685,7 @@ func DoRawHTTPSequence(ctx context.Context, reqs []RawHTTPRequest, dial DialCont
 			results[i].Error = err.Error()
 			results[i].Truncated = true
 			if len(res.ResponseHead) == 0 {
-				results[i].TransportError = true
+				results[i].TransportError = !IsLocalError(err)
 			}
 			graceful = false
 			for j := i + 1; j < len(results); j++ {
@@ -662,6 +697,15 @@ func DoRawHTTPSequence(ctx context.Context, reqs []RawHTTPRequest, dial DialCont
 		}
 		if res.Truncated {
 			graceful = false
+			// The response boundary is no longer verified (capture cap or
+			// truncated body), so subsequent bytes on the socket may belong to
+			// this response's body. Do not parse them as another response.
+			for j := i + 1; j < len(results); j++ {
+				results[j].DurationMS = time.Since(start).Milliseconds()
+				results[j].Error = "no response read after an earlier truncated sequence response"
+				results[j].Truncated = true
+			}
+			break
 		}
 	}
 	return results, nil
@@ -819,12 +863,12 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 		if len(r.buf) > 0 {
 			if off, he, sep, _, hdrs, st, ok := findFinalResponseHead(r.buf); ok {
 				if he+sep > maxRawHeadBytes {
-					return RawHTTPResult{}, fmt.Errorf("response head exceeds %d bytes", maxRawHeadBytes)
+					return RawHTTPResult{}, WrapLocalError(fmt.Errorf("response head exceeds %d bytes", maxRawHeadBytes))
 				}
 				headOff, headEnd, sepLen, headers, status = off, he, sep, hdrs, st
 				hasHead = true
 			} else if len(r.buf) > maxRawHeadBytes {
-				return RawHTTPResult{}, fmt.Errorf("response head exceeds %d bytes", maxRawHeadBytes)
+				return RawHTTPResult{}, WrapLocalError(fmt.Errorf("response head exceeds %d bytes", maxRawHeadBytes))
 			}
 		}
 		bodyStart := headEnd + sepLen
@@ -914,7 +958,7 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 				r.buf = nil
 				return res, nil
 			}
-			return RawHTTPResult{}, fmt.Errorf("response head or body exceeds buffer limits")
+			return RawHTTPResult{}, WrapLocalError(fmt.Errorf("response head or body exceeds buffer limits"))
 		}
 		space := maxRawBuffered - len(r.buf)
 		readBuf := r.tmp
