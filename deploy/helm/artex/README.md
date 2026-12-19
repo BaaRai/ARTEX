@@ -68,13 +68,15 @@ To change the password, set it in the database first, then in the Secret, then r
 NEWPW=$(openssl rand -hex 24)
 printf "ALTER ROLE CURRENT_USER PASSWORD '%s';\n" "$NEWPW" |
   kubectl -n artex exec -i artex-postgres-0 -c postgres -- \
-    sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-printf '{"stringData":{"POSTGRES_PASSWORD":"%s"}}' "$NEWPW" |
-  kubectl -n artex patch secret artex-secrets --type merge --patch-file /dev/stdin
-unset NEWPW
-kubectl -n artex rollout restart deployment/artex-panel
+    sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' &&
+  printf '{"stringData":{"POSTGRES_PASSWORD":"%s"}}' "$NEWPW" |
+  kubectl -n artex patch secret artex-secrets --type merge --patch-file /dev/stdin &&
+  kubectl -n artex rollout restart deployment/artex-panel &&
+  unset NEWPW
 ```
 
+Each step runs only if the one before it succeeded. If the Secret patch fails after the database
+change, `NEWPW` still holds the new password: patch the Secret with it before the panel restarts.
 With an external database, change the role's password there instead of the first command.
 
 ## 2. Find the required values
@@ -165,26 +167,44 @@ ship.
 the bundled PostgreSQL, dump the database from its pod and copy the keys from the panel:
 
 ```sh
-kubectl -n artex exec artex-postgres-0 -c postgres -- \
-  sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >artex-db.sql.gz
-kubectl -n artex exec deploy/artex-panel -c artex -- tar -C /app/keys -cf - . >artex-keys.tar
+(
+  set -eo pipefail
+  umask 077
+  kubectl -n artex exec artex-postgres-0 -c postgres -- \
+    sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >artex-db.sql.gz ||
+    { rm -f artex-db.sql.gz; exit 1; }
+  kubectl -n artex exec deploy/artex-panel -c artex -- tar -C /app/keys -cf - . >artex-keys.tar ||
+    { rm -f artex-keys.tar; exit 1; }
+)
 ```
 
-Without the keys, session tokens cannot be verified and stored secrets cannot be decrypted: keep
-`artex-keys.tar` under the same access controls as the dump. With an external database, dump it
-with your own tools.
+The commands run in a subshell that stops at the first error, removes a partial file, and creates
+both files readable by their owner only. Without the keys, session tokens cannot be verified and
+stored secrets cannot be decrypted: keep `artex-keys.tar` under the same access controls as the
+dump. With an external database, dump it with your own tools.
 
-To roll back an upgrade that applied a migration, stop the panel, restore the dump into an empty
-database, go back to the previous chart and images, and start the panel again:
+To roll back an upgrade that applied a migration, go back to the previous chart and images first
+(`helm rollback artex -n artex`, unless `--rollback-on-failure` or `--atomic` already did). The
+previous panel refuses the database until the dump is restored. Stop the panel, wait until its pod
+is gone, restore the dump into an empty database in one transaction, and start the panel again. At
+the first error the commands stop and leave the panel stopped:
 
 ```sh
-kubectl -n artex scale deployment/artex-panel --replicas=0
-kubectl -n artex exec artex-postgres-0 -c postgres -- \
-  sh -c 'dropdb -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
-gunzip -c artex-db.sql.gz | kubectl -n artex exec -i artex-postgres-0 -c postgres -- \
-  sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-helm rollback artex -n artex   # skip if --rollback-on-failure or --atomic already rolled back
-kubectl -n artex scale deployment/artex-panel --replicas=1
+(
+  set -eo pipefail
+  kubectl -n artex scale deployment/artex-panel --replicas=0
+  while :; do
+    pods=$(kubectl -n artex get pods -o name \
+      -l app.kubernetes.io/instance=artex,app.kubernetes.io/component=panel)
+    [ -z "$pods" ] && break
+    sleep 2
+  done
+  kubectl -n artex exec artex-postgres-0 -c postgres -- \
+    sh -c 'dropdb -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
+  gunzip -c artex-db.sql.gz | kubectl -n artex exec -i artex-postgres-0 -c postgres -- \
+    sh -c 'psql -1 -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+  kubectl -n artex scale deployment/artex-panel --replicas=1
+)
 ```
 
 ## Uninstall
