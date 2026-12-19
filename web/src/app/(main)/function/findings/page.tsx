@@ -85,6 +85,7 @@ import {
 } from "./_state/findings-page.reducer";
 
 const FINDING_LIST_PREFERENCE_KEY = "artex_finding_list_preferences";
+const ARCHIVED_VIEWS = ["active", "archived"] as const;
 
 function findingGroupKey(group: FindingGroup) {
   return group.task_id === null ? UNASSIGNED_TASK : String(group.task_id);
@@ -96,6 +97,8 @@ export default function FindingsPage() {
   // Undefined means all companies.
   const company = useActiveCompany();
   const [urlView, setUrlView] = useQueryState("view", "flat", FINDING_VIEWS);
+  const [urlArchived, setUrlArchived] = useQueryState("archived", "active", ARCHIVED_VIEWS);
+  const showingArchived = urlArchived === "archived";
   const [state, dispatch] = React.useReducer(findingsPageReducer, urlView as FindingView, (initialView) => ({
     ...createInitialFindingsPageState(),
     view: initialView,
@@ -105,9 +108,12 @@ export default function FindingsPage() {
   React.useEffect(() => {
     dispatch({ type: "viewChanged", view: urlView as FindingView });
   }, [urlView]);
+  React.useEffect(() => {
+    dispatch({ type: "filterChanged", patch: { archived: showingArchived } });
+  }, [showingArchived]);
   const view = urlView as FindingView;
   const { filters, flat, asset, grouped, exportDialog, deepen, retest, expandedRow, reports, requests } = state;
-  const { severity, status, reportState, verificationStatus, vulnclass, task, sort, search, query } = filters;
+  const { severity, status, reportState, verificationStatus, vulnclass, task, sort, archived, search, query } = filters;
   const { page: flatPage, size: flatPageSize } = state.pagination;
   const { tree: assetTree, scope: assetScope } = asset;
   const { groups, groupTotal, expanded: expandedGroups, findings: groupFindings } = grouped;
@@ -135,6 +141,7 @@ export default function FindingsPage() {
     vulnclass,
     task,
     sort,
+    archived,
     query,
     company,
   ]);
@@ -266,6 +273,7 @@ export default function FindingsPage() {
           sort,
           assetScope: activeAssetScope ?? undefined,
           company,
+          archived,
         },
         ids: [...selectedIds],
       });
@@ -314,6 +322,7 @@ export default function FindingsPage() {
         sort,
         assetScope: activeAssetScope ?? undefined,
         company,
+        archived,
       });
       if (request !== flatRequest.current || activeFilterFingerprint.current !== requestFilter) return;
       dispatch({ type: "list/loaded", items: result.items, total: result.total });
@@ -337,6 +346,7 @@ export default function FindingsPage() {
     task,
     query,
     sort,
+    archived,
   ]);
 
   // loadAssetTree fetches the whole asset tree. The tree doesn't change with the selected node (otherwise
@@ -357,6 +367,7 @@ export default function FindingsPage() {
         query,
         sort,
         company,
+        archived,
       });
       if (request !== assetTreeRequest.current || activeFilterFingerprint.current !== requestFilter) return;
       dispatch({
@@ -371,7 +382,19 @@ export default function FindingsPage() {
       dispatch({ type: "assetTreeLoadFailed" });
       toast.error(t("Failed to load the asset tree: {error}", { error: (e as Error).message }));
     }
-  }, [company, filterFingerprint, reportState, severity, status, verificationStatus, vulnclass, task, query, sort]);
+  }, [
+    archived,
+    company,
+    filterFingerprint,
+    reportState,
+    severity,
+    status,
+    verificationStatus,
+    vulnclass,
+    task,
+    query,
+    sort,
+  ]);
 
   const refreshGroups = React.useCallback(async () => {
     const requestFilter = filterFingerprint;
@@ -390,6 +413,7 @@ export default function FindingsPage() {
         query,
         sort,
         company,
+        archived,
       });
       if (request !== groupsRequest.current || activeFilterFingerprint.current !== requestFilter) return;
       dispatch({
@@ -414,6 +438,7 @@ export default function FindingsPage() {
     task,
     query,
     sort,
+    archived,
   ]);
 
   const loadGroup = React.useCallback(
@@ -436,6 +461,7 @@ export default function FindingsPage() {
           query,
           sort,
           company,
+          archived,
         });
         if (groupRequests.current[key] !== request || activeFilterFingerprint.current !== requestFilter) return;
         dispatch({
@@ -451,7 +477,7 @@ export default function FindingsPage() {
         dispatch({ type: "groupLoadFailed", key, page: groupPage, pageSize: groupPageSize });
       }
     },
-    [company, filterFingerprint, reportState, severity, status, verificationStatus, vulnclass, query, sort],
+    [archived, company, filterFingerprint, reportState, severity, status, verificationStatus, vulnclass, query, sort],
   );
 
   React.useEffect(() => {
@@ -499,6 +525,11 @@ export default function FindingsPage() {
     },
     [loadAssetTree, loadFlat, loadGroup, refreshGroups, view],
   );
+
+  const refreshAfterMutationRef = React.useRef(refreshAfterMutation);
+  refreshAfterMutationRef.current = refreshAfterMutation;
+  const companyRef = React.useRef(company);
+  companyRef.current = company;
 
   // The asset tree is queried once on view entry / filter change (plus actively re-pulled by
   // refreshAfterMutation after this page mutates a finding); no polling.
@@ -755,28 +786,61 @@ export default function FindingsPage() {
     [edit, refreshAfterMutation, setFindings, company],
   );
 
-  // deleteFinding deletes one vulnerability (with confirmation): on success it removes it from the list, collapses the row, and refreshes stats.
-  const deleteFinding = React.useCallback(
-    async (f: Finding) => {
-      if (!f.finding_id) return;
-      try {
-        await api.deleteFinding(f.finding_id);
+  // Removing one finding from the current view is shared by archive and restore.
+  // Only mutate the local snapshot when the operation's filter still matches the
+  // current view; otherwise the row may belong in the newly selected view. Refresh
+  // the current view through the latest callback instead of a stale one.
+  const finishArchiveChange = React.useCallback(
+    (f: Finding, operationFilter: string) => {
+      const stillMatches = activeFilterFingerprint.current === operationFilter;
+      if (stillMatches) {
         setFindings((cur) => cur.filter((x) => !isSameFinding(x, f)));
         const rowKey = findingRowKey(f);
         dispatch({ type: "findingDeleted", findingId: f.finding_id as string, rowKey });
-        toast.success(t("Vulnerability deleted"));
-        api
-          .findingStats(company)
-          .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
-          .catch(() => {
-            // The deletion remains valid even if the aggregate refresh fails.
-          });
-        refreshAfterMutation(f, true);
+      }
+      const statsCompany = companyRef.current;
+      api
+        .findingStats(statsCompany)
+        .then((s) => {
+          if (companyRef.current === statsCompany) dispatch({ type: "statsRefreshed", stats: s });
+        })
+        .catch(() => {
+          // The change remains valid even if the aggregate refresh fails.
+        });
+      refreshAfterMutationRef.current(f, stillMatches);
+    },
+    [setFindings],
+  );
+
+  // archiveFinding hides one vulnerability from the active list while keeping its evidence; restore brings it back.
+  const archiveFinding = React.useCallback(
+    async (f: Finding) => {
+      if (!f.finding_id) return;
+      const operationFilter = activeFilterFingerprint.current;
+      try {
+        await api.archiveFinding(f.finding_id);
+        toast.success(t("Vulnerability archived"));
+        finishArchiveChange(f, operationFilter);
       } catch (e) {
-        toast.error(t("Delete failed: {error}", { error: (e as Error).message }));
+        toast.error(t("Archive failed: {error}", { error: (e as Error).message }));
       }
     },
-    [refreshAfterMutation, setFindings, company],
+    [finishArchiveChange],
+  );
+
+  const restoreFinding = React.useCallback(
+    async (f: Finding) => {
+      if (!f.finding_id) return;
+      const operationFilter = activeFilterFingerprint.current;
+      try {
+        await api.restoreFinding(f.finding_id);
+        toast.success(t("Vulnerability restored"));
+        finishArchiveChange(f, operationFilter);
+      } catch (e) {
+        toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
+      }
+    },
+    [finishArchiveChange],
   );
 
   const openDeepen = React.useCallback((f: Finding) => {
@@ -845,7 +909,9 @@ export default function FindingsPage() {
     onRetest: setRetestFinding,
     activeRetests,
     onDeepen: openDeepen,
-    onDelete: deleteFinding,
+    showingArchived: archived,
+    onArchive: archiveFinding,
+    onRestore: restoreFinding,
   };
 
   // The flat view and the asset view's right side are the same table + pagination, differing only in filter conditions.
@@ -1062,6 +1128,22 @@ export default function FindingsPage() {
               <SelectItem value="time">{t("By time")}</SelectItem>
             </SelectContent>
           </Select>
+
+          <ToggleGroup
+            type="single"
+            value={showingArchived ? "archived" : "active"}
+            onValueChange={(value) => {
+              if (!value) return;
+              setUrlArchived(value);
+              dispatch({ type: "selection/cleared" });
+            }}
+            variant="outline"
+            size="sm"
+            spacing={0}
+          >
+            <ToggleGroupItem value="active">{t("Active")}</ToggleGroupItem>
+            <ToggleGroupItem value="archived">{t("Archived")}</ToggleGroupItem>
+          </ToggleGroup>
 
           <div className="ml-auto flex items-center gap-3">
             {selectedIds.size > 0 && (

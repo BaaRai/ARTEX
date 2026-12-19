@@ -5,13 +5,13 @@ import * as React from "react";
 import Link from "next/link";
 
 import {
+  ArchiveIcon,
   ArrowUpRightIcon,
   ChevronRightIcon,
   FileTextIcon,
   FlaskConicalIcon,
   RotateCcwIcon,
   ShieldAlertIcon,
-  Trash2Icon,
 } from "lucide-react";
 
 import { CopyButton } from "@/components/copy-button";
@@ -173,13 +173,15 @@ interface FindingsTableProps {
   onRetest: (finding: Finding) => void;
   activeRetests: Record<string, ActiveFindingRetest>;
   onDeepen: (finding: Finding) => void;
-  onDelete: (finding: Finding) => void;
+  showingArchived: boolean;
+  onArchive: (finding: Finding) => void;
+  onRestore: (finding: Finding) => void;
   /** The select-all checkbox's accessibility label; the flat and grouped views word it differently. */
   selectAllLabel?: string;
 }
 
 // FindingsTable is the findings list's table body; the flat view and the grouped-by-task view share the same row rendering
-// (selection / inline expand / rename & status change / retest / deepen / delete), differing only in the outer container and pagination.
+// (selection / inline expand / rename & status change / retest / deepen / archive or restore), differing only in the outer container and pagination.
 export function FindingsTable({
   items,
   selectedIds,
@@ -197,7 +199,9 @@ export function FindingsTable({
   onRetest,
   activeRetests,
   onDeepen,
-  onDelete,
+  showingArchived,
+  onArchive,
+  onRestore,
   selectAllLabel = t("Select all on this page"),
 }: FindingsTableProps) {
   const selectableIds = items.map((finding) => finding.finding_id).filter((id): id is string => Boolean(id));
@@ -280,7 +284,7 @@ export function FindingsTable({
                       )}
                       {f.finding_id ? (
                         <Link
-                          href={`/function/findings/detail?id=${f.finding_id}`}
+                          href={`/function/findings/detail?id=${f.finding_id}${showingArchived || f.archived ? "&archived=archived" : ""}`}
                           onClick={(e) => e.stopPropagation()}
                           className="truncate font-medium hover:text-primary hover:underline"
                           title={t("View finding details")}
@@ -402,34 +406,47 @@ export function FindingsTable({
                         {t("Deepen")}
                       </Button>
                     )}
-                    {f.finding_id && (
+                    {f.finding_id && !showingArchived && (
                       <AlertDialog>
                         <AlertDialogTrigger asChild>
                           <Button
                             size="icon"
                             variant="ghost"
-                            className="size-7 text-muted-foreground hover:text-destructive"
-                            aria-label={t("Delete vulnerability")}
+                            className="size-7 text-muted-foreground hover:text-foreground"
+                            aria-label={t("Archive vulnerability")}
+                            title={t("Archive vulnerability")}
                           >
-                            <Trash2Icon className="size-4" />
+                            <ArchiveIcon className="size-4" />
                           </Button>
                         </AlertDialogTrigger>
                         <AlertDialogContent>
                           <AlertDialogHeader>
-                            <AlertDialogTitle>{t("Delete this vulnerability?")}</AlertDialogTitle>
+                            <AlertDialogTitle>{t("Archive this vulnerability?")}</AlertDialogTitle>
                             <AlertDialogDescription className="[overflow-wrap:anywhere]">
                               {t(
-                                '"{name}" will be permanently deleted and removed from the findings list, the task findings tab, and the exploration graph. This action cannot be undone.',
+                                '"{name}" will be hidden from the default findings list. Its evidence is kept; restore it anytime from the Archived view.',
                                 { name: f.name || f.vulnclass || f.summary || `#${f.finding_id}` },
                               )}
                             </AlertDialogDescription>
                           </AlertDialogHeader>
                           <AlertDialogFooter>
                             <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
-                            <AlertDialogAction onClick={() => onDelete(f)}>{t("Delete")}</AlertDialogAction>
+                            <AlertDialogAction onClick={() => onArchive(f)}>{t("Confirm archive")}</AlertDialogAction>
                           </AlertDialogFooter>
                         </AlertDialogContent>
                       </AlertDialog>
+                    )}
+                    {f.finding_id && showingArchived && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="size-7 text-muted-foreground hover:text-foreground"
+                        onClick={() => onRestore(f)}
+                        aria-label={t("Restore this vulnerability")}
+                        title={t("Restore this vulnerability")}
+                      >
+                        <RotateCcwIcon className="size-4" />
+                      </Button>
                     )}
                   </div>
                 </TableCell>
@@ -513,7 +530,7 @@ export function FindingsTable({
                           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                             <Link
                               className="inline-flex items-center gap-2 text-foreground hover:underline"
-                              href={`/function/findings/detail?id=${encodeURIComponent(f.finding_id)}&tab=report`}
+                              href={`/function/findings/detail?id=${encodeURIComponent(f.finding_id)}&tab=report${showingArchived || f.archived ? "&archived=archived" : ""}`}
                             >
                               <FileTextIcon className="size-3.5" />
                               {t("Detailed report")}

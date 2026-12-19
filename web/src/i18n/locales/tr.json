@@ -3001,5 +3001,11 @@
   "Traffic IDs": "Trafik kimlikleri",
   "Fact IDs": "Olgu kimlikleri",
   "View the full value in Raw.": "Değerin tamamını ham görünümde inceleyin.",
-  "PoE L{level}": "PoE düzeyi {level}"
+  "PoE L{level}": "PoE düzeyi {level}",
+  "Archive vulnerability": "Zafiyeti arşivle",
+  "Archive this vulnerability?": "Bu zafiyet arşivlensin mi?",
+  "\"{name}\" will be hidden from the default findings list. Its evidence is kept; restore it anytime from the Archived view.": "\"{name}\" varsayılan bulgu listesinden gizlenecek. Kanıtları korunur; Arşivlenenler görünümünden istediğiniz zaman geri yükleyebilirsiniz.",
+  "Vulnerability archived": "Zafiyet arşivlendi",
+  "Restore this vulnerability": "Bu zafiyeti geri yükle",
+  "Vulnerability restored": "Zafiyet geri yüklendi"
 }

@@ -88,6 +88,7 @@ type DBFinding struct {
 	VerificationStatus string // verified / unverified / blocked / not_assessed / false_positive
 	VerificationNote   string // why the status was reached; empty when verified
 	Report             string // detailed report (Markdown); only populated by GetFinding, not by list queries
+	Archived           bool   // archived_at IS NOT NULL; archived rows stay recoverable and are hidden by default
 	CreatedAt          time.Time
 	TaskDescription    string // populated via LEFT JOIN on tasks
 
@@ -188,7 +189,8 @@ const findingSelectCols = `f.id, f.task_id, f.node_id, f.vulnclass, COALESCE(f.n
 	       COALESCE(t.description, '') AS task_description, f.evidence_version, f.report_evidence_version,
 	       f.poe_level, COALESCE(f.verification_status, 'unverified'), COALESCE(f.verification_note, ''),
 	       f.counterevidence, f.confidence_rationale,
- (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id)`
+ (SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id),
+ (f.archived_at IS NOT NULL)`
 
 // scanFindings materializes rows selected via findingSelectCols.
 func scanFindings(rows interface {
@@ -201,7 +203,7 @@ func scanFindings(rows interface {
 		f := &DBFinding{}
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
-			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount); err != nil {
+			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt, &f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Archived); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -221,6 +223,7 @@ func (d *DB) ListFindings(limit int) ([]*DBFinding, error) {
 		SELECT `+findingSelectCols+`
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
+		WHERE f.archived_at IS NULL
 		ORDER BY f.created_at DESC
 		LIMIT $1`, limit)
 	if err != nil {
@@ -242,6 +245,12 @@ type FindingFilter struct {
 	TaskID             string // task id (in string form; empty/invalid = do not filter by task)
 	Query              string // fuzzy search keyword over name/class/summary/evidence/report body
 	Sort               string // "severity" | "time"
+	// ArchivedOnly flips the archive filter: false (default) shows active rows
+	// only, true shows archived rows only.
+	ArchivedOnly bool
+	// IncludeArchived removes the archive condition, returning both active and
+	// archived rows. Used by whole-table exports (scope=all).
+	IncludeArchived bool
 	// AssetScope is a node key of the asset tree (a:<id> / c:<id> / r:<domain> /
 	// __none__); selecting a node means selecting its whole subtree.
 	// Empty = do not filter by asset.
@@ -278,6 +287,13 @@ const FindingUnassignedTask = "__unassigned__"
 func (f FindingFilter) where() (string, []any) {
 	var conds []string
 	var args []any
+	if !f.IncludeArchived {
+		if f.ArchivedOnly {
+			conds = append(conds, "f.archived_at IS NOT NULL")
+		} else {
+			conds = append(conds, "f.archived_at IS NULL")
+		}
+	}
 	add := func(col, val string) {
 		if val == "" {
 			return
@@ -674,7 +690,7 @@ func (d *DB) ListFindingsForExport(f FindingFilter, ids []int64) ([]*DBFinding, 
 		var aidsJSON string
 		if err := rows.Scan(&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 			&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Report); err != nil {
+			&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Archived, &f.Report); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &f.AssetIDs)
@@ -728,9 +744,14 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 		return nil, err
 	}
 	where, args := f.where()
-	and := " WHERE "
-	if where != "" {
-		and = where + " AND "
+	// Filter options cover active and archived live findings so archived-only
+	// tasks and classes stay selectable; the numeric cards stay active-only.
+	optionFilter := f
+	optionFilter.IncludeArchived = true
+	optionWhere, optionArgs := optionFilter.where()
+	optionAnd := " WHERE "
+	if optionWhere != "" {
+		optionAnd = optionWhere + " AND "
 	}
 	const from = ` FROM findings f LEFT JOIN tasks t ON f.task_id = t.id`
 	err = d.QueryRow(`SELECT
@@ -745,7 +766,7 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.Query(`SELECT DISTINCT f.vulnclass`+from+and+`f.vulnclass <> '' ORDER BY f.vulnclass`, args...)
+	rows, err := d.Query(`SELECT DISTINCT f.vulnclass`+from+optionAnd+`f.vulnclass <> '' ORDER BY f.vulnclass`, optionArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -764,9 +785,9 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 	// Task dropdown: tasks that have findings, with description (empty after the
 	// task is deleted; the frontend falls back to the id) and count, the most
 	// recently found first.
-	trows, err := d.Query(`SELECT f.task_id, COALESCE(t.name, ''), COALESCE(t.description, ''), COUNT(*)`+from+and+`f.task_id IS NOT NULL
+	trows, err := d.Query(`SELECT f.task_id, COALESCE(t.name, ''), COALESCE(t.description, ''), COUNT(*)`+from+optionAnd+`f.task_id IS NOT NULL
 		GROUP BY f.task_id, t.name, t.description
-		ORDER BY MAX(f.created_at) DESC`, args...)
+		ORDER BY MAX(f.created_at) DESC`, optionArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -828,7 +849,7 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 		WHERE f.id = $1`, id).Scan(
 		&f.ID, &f.TaskID, &f.NodeID, &f.VulnClass, &f.Name, &f.Severity,
 		&f.Summary, &f.Evidence, &f.Worker, &aidsJSON, &f.Status, &f.ReportState, &f.CreatedAt,
-		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Report)
+		&f.TaskDescription, &f.EvidenceVersion, &f.ReportEvidenceVersion, &f.PoELevel, &f.VerificationStatus, &f.VerificationNote, &f.Counterevidence, &f.ConfidenceRationale, &f.TrafficCount, &f.Archived, &f.Report)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -877,6 +898,42 @@ func (d *DB) DeleteFindingsByTask(taskID int64) (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// SetFindingArchived hides or restores a finding without deleting its evidence,
+// report or exploration node. It is idempotent and returns false when no row has
+// that id.
+func (d *DB) SetFindingArchived(id int64, archived bool) (bool, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var taskID sql.NullInt64
+	if err := tx.QueryRow(`SELECT task_id FROM findings WHERE id=$1`, id).Scan(&taskID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	// Serialize with task archive admission/finalization: once a task archive
+	// is queued or running (or the task row is gone), the snapshot owns the
+	// finding state until restoration.
+	if err := LockTaskEvidenceTx(tx, taskID.Int64); err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`UPDATE findings SET archived_at = CASE WHEN $2::boolean THEN COALESCE(archived_at, now()) ELSE NULL END WHERE id = $1`, id, archived)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // SetFindingStatus updates one finding's triage state and mirrors it onto the
@@ -1044,6 +1101,7 @@ func (d *DB) SetFindingVulnClass(id int64, vulnclass string) (int64, error) {
 // this query. The report path uses FindingQualityByNodeID instead.
 type FindingMeta struct {
 	TrafficCount int
+	Archived     bool
 
 	ID       int64
 	Status   string
@@ -1093,7 +1151,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, (archived_at IS NOT NULL)
 		FROM findings
 		WHERE task_id=$1 AND node_id IS NOT NULL`, taskID)
 	if err != nil {
@@ -1104,7 +1162,7 @@ func (d *DB) FindingMetaByNodeID(taskID int64) (map[int64]FindingMeta, error) {
 		var nid int64
 		var m FindingMeta
 		var aidsJSON string
-		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount); err != nil {
+		if err := rows.Scan(&nid, &m.ID, &m.Status, &aidsJSON, &m.TrafficCount, &m.Archived); err != nil {
 			return out, err
 		}
 		_ = json.Unmarshal([]byte(aidsJSON), &m.AssetIDs)
@@ -1131,7 +1189,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 	if taskID <= 0 {
 		return out, nil
 	}
-	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`,
+	rows, err := d.Query(`SELECT node_id, id, COALESCE(status,'pending'), asset_ids, `+findingTrafficCountCol+`, (archived_at IS NOT NULL),
 			COALESCE(poe_level,0), COALESCE(verification_status,'unverified'), COALESCE(verification_note,''), COALESCE(counterevidence,''), COALESCE(confidence_rationale,''),
 			evidence_version, report_evidence_version, COALESCE(report,'')
 		FROM findings
@@ -1144,7 +1202,7 @@ func (d *DB) FindingQualityByNodeID(taskID int64) (map[int64]FindingQuality, err
 		var nid int64
 		var q FindingQuality
 		var aidsJSON string
-		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount,
+		if err := rows.Scan(&nid, &q.ID, &q.Status, &aidsJSON, &q.TrafficCount, &q.Archived,
 			&q.PoeLevel, &q.VerificationStatus, &q.VerificationNote, &q.Counterevidence, &q.ConfidenceRationale,
 			&q.EvidenceVersion, &q.ReportEvidenceVersion, &q.Report); err != nil {
 			return out, err

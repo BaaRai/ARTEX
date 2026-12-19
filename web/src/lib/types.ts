@@ -597,6 +597,7 @@ export interface Finding {
   task_description?: string;
   source_task_id?: string;
   inherited?: boolean;
+  archived?: boolean; // hidden from the default findings list; evidence is kept and restore clears it
   assets?: FindingAsset[];
   ts: string;
 }
@@ -676,6 +677,8 @@ export interface FindingQuery {
   assetScope?: string;
   // company id from the sidebar switcher; also narrows the asset tree. Empty = all companies.
   company?: string;
+  // true = show archived findings only; omitted/false = active findings only.
+  archived?: boolean;
 }
 
 // ---- Findings by asset (asset view) ----

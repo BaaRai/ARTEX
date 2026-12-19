@@ -128,7 +128,11 @@ function DetailedReport({ report }: { report: string }) {
 function FindingDetailRoute() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
-  const backHref = findingReturnHref(searchParams.get("from_task") ?? searchParams.get("context_task"));
+  const baseBackHref = findingReturnHref(searchParams.get("from_task") ?? searchParams.get("context_task"));
+  const backHref =
+    searchParams.get("archived") === "archived"
+      ? `${baseBackHref}${baseBackHref.includes("?") ? "&" : "?"}archived=archived`
+      : baseBackHref;
   const contextTaskId = searchParams.get("context_task") ?? "";
 
   // Isolate pending reads and edits when navigating between findings or inherited task views.
@@ -244,6 +248,7 @@ function FindingDetailInner({ id, contextTaskId, backHref }: { id: string; conte
             <code className="rounded bg-muted px-1.5 py-0.5">
               <span className="sr-only">{t("Vulnerability ID")} </span>#{finding.id}
             </code>
+            {finding.archived && <Badge variant="outline">{t("Archived")}</Badge>}
             {finding.inherited && finding.source_task_id && (
               <Badge variant="outline" className="h-auto max-w-full whitespace-normal">
                 {t("Source task #{id} · read-only", { id: finding.source_task_id })}

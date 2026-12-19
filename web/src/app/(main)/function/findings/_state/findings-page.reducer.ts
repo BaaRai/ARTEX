@@ -96,14 +96,16 @@ export type FindingsFilters = {
   vulnclass: string;
   task: string;
   sort: FindingSort;
+  /** false = active findings only; true = archived findings only. */
+  archived: boolean;
   /** Raw search box value, updated on every keystroke. */
   search: string;
   /** Trimmed, debounced search actually sent to the API. */
   query: string;
 };
 
-/** Filters persisted to localStorage (everything except the search box). */
-export type FindingListPreferences = Omit<FindingsFilters, "search" | "query">;
+/** Filters persisted to localStorage (everything except the search box and archived view). */
+export type FindingListPreferences = Omit<FindingsFilters, "search" | "query" | "archived">;
 
 export type AssetViewState = {
   tree: AssetTreeState;
@@ -243,6 +245,7 @@ export function createInitialFindingsPageState(): FindingsPageState {
       vulnclass: "all",
       task: "all",
       sort: "severity",
+      archived: false,
       search: "",
       query: "",
     },
@@ -277,6 +280,7 @@ const RESULT_FILTERS: (keyof FindingsFilters)[] = [
   "vulnclass",
   "task",
   "sort",
+  "archived",
   "query",
 ];
 
@@ -293,6 +297,7 @@ function resetViews(state: FindingsPageState): FindingsPageState {
     asset: { tree: EMPTY_ASSET_TREE, scope: null },
     grouped: { ...state.grouped, expanded: new Set(), findings: {} },
     groupPagination: toFirstPage(state.groupPagination),
+    selection: new Set(),
     expandedRow: { ...state.expandedRow, key: null },
   };
 }
