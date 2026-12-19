@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
 	"github.com/Autumn-27/artex/gitpolicy"
+	"gopkg.in/yaml.v3"
 )
 
 func TestValidateEnvRejectsForbiddenPatternsAndOversizedValues(t *testing.T) {
