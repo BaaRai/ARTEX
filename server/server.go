@@ -4557,6 +4557,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "workers must be >0")
 		return
 	}
+	if req.GlobalProxy != nil {
+		if v := strings.TrimSpace(*req.GlobalProxy); v != "" {
+			if _, err := traffic.ValidateProxyURL(v); err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+		}
+	}
 	if req.TrafficRetentionDays != nil {
 		if err := s.m.pg.SetSetting(settingTrafficRetentionDays, strconv.Itoa(*req.TrafficRetentionDays)); err != nil {
 			writeErr(w, 500, err.Error())
@@ -4685,14 +4693,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.GlobalProxy != nil {
-		// Validation failure (bad scheme/host) is a client error; a failure to
-		// save or apply a valid value is not.
-		if v := strings.TrimSpace(*req.GlobalProxy); v != "" {
-			if _, err := traffic.ValidateProxyURL(v); err != nil {
-				writeErr(w, 400, err.Error())
-				return
-			}
-		}
+		// A failure to save or apply a value that passed validation is not a
+		// client error.
 		if err := s.m.SetGlobalProxy(*req.GlobalProxy); err != nil {
 			log.Printf("[settings] global proxy not saved or applied: %v", err)
 			writeErr(w, 500, "the global proxy could not be saved or applied")
