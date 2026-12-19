@@ -33,6 +33,7 @@ const (
 type sourceIngestBackend interface {
 	HostInDeclaredScope(taskID int64, host string) (bool, error)
 	TaskCoverageConfig(taskID int64) (mode, profile string, classes []string, err error)
+	CoverageFrontierFull(taskID int64) (bool, error)
 	IngestSourceSurfaceCells(taskID int64, targetHost string, cells []db.SourceFrontierCell, evidence string, candidatesOmitted bool) (added, ledgerAdded int, frontierFull, omitted bool, err error)
 	ListFactNodes() ([]*db.Node, error)
 	RecordFacts(facts []factItem) (written, existing int, errs []string, err error)
@@ -48,6 +49,10 @@ func (b *toolSetSourceBackend) HostInDeclaredScope(taskID int64, host string) (b
 
 func (b *toolSetSourceBackend) TaskCoverageConfig(taskID int64) (string, string, []string, error) {
 	return b.t.as.TaskCoverageConfig(taskID)
+}
+
+func (b *toolSetSourceBackend) CoverageFrontierFull(taskID int64) (bool, error) {
+	return b.t.as.CoverageFrontierFull(taskID)
 }
 
 func (b *toolSetSourceBackend) IngestSourceSurfaceCells(taskID int64, targetHost string, cells []db.SourceFrontierCell, evidence string, candidatesOmitted bool) (int, int, bool, bool, error) {
@@ -702,6 +707,12 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 		prior, matched = matchPriorSourceSurfaceIngest(factNodes, host, baseURL, surfaceHash, actor, candidateHash)
 	}
 	if listErr == nil && shouldShortCircuitSourceIngest(prior, matched, coverageMode, len(candidateCells), candidateHash, candidateCellsCapped) {
+		frontierCapped := false
+		if coverageMode {
+			if full, ferr := backend.CoverageFrontierFull(t.taskID); ferr == nil {
+				frontierCapped = full
+			}
+		}
 		out := map[string]any{
 			"target_host":          host,
 			"base_url":             baseURL,
@@ -716,7 +727,7 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(_ context.Context, in json.R
 			"frontier_candidates":  len(candidateCells),
 			"frontier_cells_added": 0,
 			"ledger_entries_added": 0,
-			"frontier_capped":      false,
+			"frontier_capped":      frontierCapped,
 			"frontier_omitted":     false,
 			"coverage_mode":        coverageMode,
 			"facts_written":        0,

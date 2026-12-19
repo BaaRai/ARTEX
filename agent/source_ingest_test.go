@@ -58,6 +58,16 @@ func (f *fakeSourceIngestBackend) TaskCoverageConfig(_ int64) (string, string, [
 	return f.taskMode, "web_api", []string{"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig"}, nil
 }
 
+func (f *fakeSourceIngestBackend) CoverageFrontierFull(_ int64) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	maxCells := f.maxCells
+	if maxCells <= 0 {
+		maxCells = db.MaxFrontierCellsPerTask
+	}
+	return len(f.frontier) >= maxCells, nil
+}
+
 func (f *fakeSourceIngestBackend) IngestSourceSurfaceCells(_ int64, targetHost string, cells []db.SourceFrontierCell, _ string, candidatesOmitted bool) (int, int, bool, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -495,15 +505,28 @@ func TestIngestSourceSurfaceExactFillAndBaseURLDistinction(t *testing.T) {
 	if out1["frontier_cells_added"].(float64) != 1 || out1["frontier_capped"] != true || out1["frontier_omitted"] != false {
 		t.Fatalf("exact fill should report added=1, frontier_capped=true, frontier_omitted=false, got: %s", res1.Flatten())
 	}
-	// Repeat must short-circuit because nothing was omitted.
+	// Repeat must short-circuit because nothing was omitted, and still report
+	// frontier_capped=true while the frontier remains full.
 	res2, err := ts.runIngestSourceSurfaceWithBackend(context.Background(), in, nil, backend)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out2 map[string]any
 	_ = json.Unmarshal([]byte(res2.Flatten()), &out2)
-	if out2["already_ingested"] != true {
-		t.Fatalf("repeat after exact non-omitted fill should short-circuit, got: %s", res2.Flatten())
+	if out2["already_ingested"] != true || out2["frontier_capped"] != true || out2["frontier_omitted"] != false {
+		t.Fatalf("repeat after exact non-omitted fill should short-circuit with frontier_capped=true and frontier_omitted=false, got: %s", res2.Flatten())
+	}
+
+	// Once frontier capacity frees up, a subsequent retry reports frontier_capped=false.
+	backend.maxCells = 5
+	res3, err := ts.runIngestSourceSurfaceWithBackend(context.Background(), in, nil, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out3 map[string]any
+	_ = json.Unmarshal([]byte(res3.Flatten()), &out3)
+	if out3["already_ingested"] != true || out3["frontier_capped"] != false || out3["frontier_omitted"] != false {
+		t.Fatalf("repeat after capacity frees up should report frontier_capped=false, got: %s", res3.Flatten())
 	}
 
 	// 2. Goal-mode prior-fact match must distinguish normalized baseURL (/v1 vs /v2).

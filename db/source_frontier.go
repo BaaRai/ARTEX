@@ -130,35 +130,35 @@ func (s *AssetStore) IngestSourceSurfaceCells(taskID int64, targetHost string, c
 	}
 	for _, c := range clean {
 		if current+added >= MaxFrontierCellsPerTask {
-			var exists bool
+			var frontierExists bool
 			if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM coverage_frontier
 WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND actor=$4 AND vector=$5)`,
-				taskID, c.Surface, c.RiskArea, c.Actor, c.Vector).Scan(&exists); err != nil {
+				taskID, c.Surface, c.RiskArea, c.Actor, c.Vector).Scan(&frontierExists); err != nil {
 				return 0, 0, false, false, err
 			}
-			if exists {
+			if !frontierExists {
+				omitted = true
 				continue
 			}
-			omitted = true
-			break
-		}
-		res, err := tx.Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, vector, requires_device, state, asset_id)
+		} else {
+			res, err := tx.Exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, actor, vector, requires_device, state, asset_id)
 VALUES ($1, $2, $3, $4, $5, FALSE, 'untested', NULLIF($6, 0))
 ON CONFLICT (task_id, surface, risk_area, actor, vector) DO NOTHING`,
-			taskID, c.Surface, c.RiskArea, c.Actor, c.Vector, c.AssetID)
-		if err != nil {
-			return 0, 0, false, false, err
+				taskID, c.Surface, c.RiskArea, c.Actor, c.Vector, c.AssetID)
+			if err != nil {
+				return 0, 0, false, false, err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				added++
+			}
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			added++
-		}
-		var exists bool
+		var ledgerExists bool
 		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM coverage_ledger
 WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND vector=$4)`,
-			taskID, c.Surface, c.RiskArea, c.Vector).Scan(&exists); err != nil {
+			taskID, c.Surface, c.RiskArea, c.Vector).Scan(&ledgerExists); err != nil {
 			return 0, 0, false, false, err
 		}
-		if exists || ledgerCurrent >= MaxCoverageRowsPerTask {
+		if ledgerExists || ledgerCurrent >= MaxCoverageRowsPerTask {
 			continue
 		}
 		const reason = "static source surface observation"
@@ -186,4 +186,17 @@ ON CONFLICT (task_id, surface, risk_area, vector) DO NOTHING`,
 		return 0, 0, false, false, err
 	}
 	return added, ledgerAdded, frontierFull, omitted, nil
+}
+
+// CoverageFrontierFull reports whether the task's coverage frontier has
+// reached MaxFrontierCellsPerTask.
+func (s *AssetStore) CoverageFrontierFull(taskID int64) (bool, error) {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return false, nil
+	}
+	var current int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM coverage_frontier WHERE task_id=$1`, taskID).Scan(&current); err != nil {
+		return false, err
+	}
+	return current >= MaxFrontierCellsPerTask, nil
 }
