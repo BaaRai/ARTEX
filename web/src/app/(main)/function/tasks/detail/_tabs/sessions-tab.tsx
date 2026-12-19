@@ -1191,7 +1191,7 @@ export function SessionsTab({
   const side = useSideQuestions(
     active.role === "mainagent"
       ? `/api/tasks/${taskId}/chat`
-      : active.role === "worker" && !active.inherited && active.intent_id
+      : active.role === "worker" && !active.inherited && !active.synthetic && active.intent_id
         ? `/api/tasks/${taskId}/intents/${active.intent_id}`
         : null,
   );
