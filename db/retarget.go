@@ -81,6 +81,21 @@ func retargetGoal(goal, oldHost, newHost, newBaseURL string) string {
 	return strings.TrimSpace(goal) + " [Target: " + strings.TrimSpace(newBaseURL) + "]"
 }
 
+// RetargetTemplateGoals rewrites oldHost to newHost in a pending template goal
+// list. Goals that do not name oldHost stay unchanged.
+func RetargetTemplateGoals(goals []TemplateGoal, oldHost, newHost string) []TemplateGoal {
+	if len(goals) == 0 {
+		return nil
+	}
+	out := append([]TemplateGoal(nil), goals...)
+	for i := range out {
+		if updated, ok := replaceHostCaseInsensitive(out[i].Text, oldHost, newHost); ok {
+			out[i].Text = updated
+		}
+	}
+	return out
+}
+
 func hostLabelByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
 }

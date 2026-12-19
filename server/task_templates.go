@@ -24,6 +24,7 @@ type taskTemplateRequest struct {
 	Goal           *string                `json:"goal"`
 	CategoryID     *int64                 `json:"category_id"`
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules"`
+	Goals          []db.TemplateGoal      `json:"goals"`
 }
 
 // decodeTaskTemplateRequest decodes the body into req and returns the set of
@@ -76,6 +77,21 @@ func validateTaskTemplateRequest(req taskTemplateRequest) error {
 		}
 		if utf8.RuneCountInString(value) > check.limit {
 			return fmt.Errorf("%s must be at most %d characters", check.name, check.limit)
+		}
+	}
+	if len(req.Goals) > db.MaxTaskTemplateGoals {
+		return fmt.Errorf("goals must contain at most %d entries", db.MaxTaskTemplateGoals)
+	}
+	for i, goal := range req.Goals {
+		text := strings.TrimSpace(goal.Text)
+		if text == "" {
+			return fmt.Errorf("goals[%d].text is required", i)
+		}
+		if utf8.RuneCountInString(text) > db.MaxTaskTemplateGoalTextRunes {
+			return fmt.Errorf("goals[%d].text must be at most %d characters", i, db.MaxTaskTemplateGoalTextRunes)
+		}
+		if utf8.RuneCountInString(strings.TrimSpace(goal.VulnClass)) > db.MaxTaskTemplateGoalClassRunes {
+			return fmt.Errorf("goals[%d].vulnclass must be at most %d characters", i, db.MaxTaskTemplateGoalClassRunes)
 		}
 	}
 	return nil
@@ -131,6 +147,7 @@ func (s *Server) pgCreateTaskTemplate(w http.ResponseWriter, r *http.Request) {
 		Goal:           stringValue(req.Goal),
 		CategoryID:     req.CategoryID,
 		InterceptRules: rules,
+		Goals:          req.Goals,
 	})
 	if err != nil {
 		writeTaskTemplateErr(w, err)
@@ -160,8 +177,9 @@ func (s *Server) pgUpdateTaskTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	_, catPresent := present["category_id"]
 	_, rulesPresent := present["intercept_rules"]
-	if req.Name == nil && req.Description == nil && req.Goal == nil && !catPresent && !rulesPresent {
-		writeErr(w, http.StatusBadRequest, "at least one of name, description, goal, category_id, or intercept_rules is required")
+	_, goalsPresent := present["goals"]
+	if req.Name == nil && req.Description == nil && req.Goal == nil && !catPresent && !rulesPresent && !goalsPresent {
+		writeErr(w, http.StatusBadRequest, "at least one of name, description, goal, category_id, intercept_rules, or goals is required")
 		return
 	}
 	patch := db.TaskTemplatePatch{Name: req.Name, Description: req.Description, Goal: req.Goal}
@@ -177,6 +195,10 @@ func (s *Server) pgUpdateTaskTemplate(w http.ResponseWriter, r *http.Request) {
 		}
 		patch.SetInterceptRules = true
 		patch.InterceptRules = rules
+	}
+	if goalsPresent {
+		patch.SetGoals = true
+		patch.Goals = req.Goals
 	}
 	template, err := pg.PatchTaskTemplate(id, patch)
 	if err != nil {

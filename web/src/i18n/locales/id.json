@@ -3001,5 +3001,20 @@
   "Fact IDs": "ID fakta",
   "View the full value in Raw.": "Lihat nilai lengkap dalam tampilan mentah.",
   "PoE L{level}": "PoE L{level}",
-  "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.": "Browser bersama ini berjalan dalam mode headless. Login interaktif yang memerlukan browser nyata (MFA, SSO, WebAuthn, pemeriksaan anti-otomatisasi) dapat gagal. Mulai ARTEX dengan -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) dan server DISPLAY/X untuk memakai mode headed."
+  "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start ARTEX with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.": "Browser bersama ini berjalan dalam mode headless. Login interaktif yang memerlukan browser nyata (MFA, SSO, WebAuthn, pemeriksaan anti-otomatisasi) dapat gagal. Mulai ARTEX dengan -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) dan server DISPLAY/X untuk memakai mode headed.",
+  "Ordered goals": "Tujuan berurutan",
+  "Add goal": "Tambah tujuan",
+  "No stored goals; the LLM goal decomposer runs when this template is used.": "Tidak ada tujuan tersimpan; pengurai tujuan LLM berjalan saat templat ini digunakan.",
+  "Goal text": "Teks tujuan",
+  "A final, verifiable goal": "Tujuan akhir yang dapat diverifikasi",
+  "Vuln class (optional)": "Kelas kerentanan (opsional)",
+  "Move goal up": "Naikkan tujuan",
+  "Move goal down": "Turunkan tujuan",
+  "Remove goal": "Hapus tujuan",
+  "These goals are seeded directly into new tasks in this order; no LLM goal decomposition runs. Leave empty to use the decomposer.": "Tujuan ini dimasukkan langsung ke tugas baru dalam urutan ini; tidak ada penguraian tujuan LLM yang berjalan. Biarkan kosong untuk memakai pengurai.",
+  "Templates store the description, goal, ordered goals, category, and task-level intercept/allow rules; edits do not affect already-created tasks.": "Templat menyimpan deskripsi, tujuan, tujuan berurutan, kategori, dan aturan intersep/izinkan tingkat tugas; perubahan tidak memengaruhi tugas yang sudah dibuat.",
+  "Selecting copies the template's description, goal, ordered goals, category, and task-level rules; no link to the template is kept.": "Memilih templat menyalin deskripsi, tujuan, tujuan berurutan, kategori, dan aturan tingkat tugasnya; tidak ada tautan ke templat yang disimpan.",
+  "Add at least one template goal or clear the template selection": "Tambahkan setidaknya satu tujuan templat atau hapus pilihan templat",
+  "Every template goal needs text": "Setiap tujuan templat memerlukan teks",
+  "These goals are seeded directly into new tasks in this order; no LLM goal decomposition runs.": "Tujuan ini dimasukkan langsung ke tugas baru dalam urutan ini; tidak ada penguraian tujuan LLM yang berjalan."
 }

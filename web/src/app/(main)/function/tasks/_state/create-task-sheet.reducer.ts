@@ -13,6 +13,7 @@ import type {
   LLMProfile,
   TaskCredentialInput,
   TaskMode,
+  TemplateGoal,
 } from "@/lib/types";
 
 // UPLOAD_MARKER labels the auto-appended block of uploaded-file paths inside the task
@@ -38,6 +39,10 @@ export type CreateTaskForm = {
   description: string;
   goal: string;
   selectedTemplateID: number | null;
+  /** Ordered goals copied from the selected template; seeded directly, skipping LLM decomposition. */
+  goals: TemplateGoal[];
+  /** True when the selected template carried stored goals, so clearing every row is invalid. */
+  templateHasGoals: boolean;
   sourceTaskIDs: string[];
   companyIDs: number[];
   llmProfileIDs: string[];
@@ -87,7 +92,10 @@ export type CreateTaskSheetState = {
   requests: Requests<CreateTaskRequest>;
 };
 
-export type CreateTaskTemplate = Pick<CreateTaskForm, "description" | "goal" | "categoryID" | "interceptRules">;
+export type CreateTaskTemplate = Pick<
+  CreateTaskForm,
+  "description" | "goal" | "categoryID" | "interceptRules" | "goals"
+>;
 
 export type CreateTaskSheetAction =
   | RequestAction<CreateTaskRequest>
@@ -108,6 +116,8 @@ export const initialCreateTaskForm: CreateTaskForm = {
   description: "",
   goal: "",
   selectedTemplateID: null,
+  goals: [],
+  templateHasGoals: false,
   sourceTaskIDs: [],
   companyIDs: [],
   llmProfileIDs: [],
@@ -157,7 +167,10 @@ export function createTaskSheetReducer(
     }
     case "templateApplied":
       // A template replaces the description, so the uploaded-files note no longer applies.
-      return { ...withForm(state, action.template), upload: { ...state.upload, count: 0 } };
+      return {
+        ...withForm(state, { ...action.template, templateHasGoals: action.template.goals.length > 0 }),
+        upload: { ...state.upload, count: 0 },
+      };
     case "credentialAdded":
       return withForm(state, {
         credentials: [...state.form.credentials, { domain: "", username: "", password: "", note: "" }],

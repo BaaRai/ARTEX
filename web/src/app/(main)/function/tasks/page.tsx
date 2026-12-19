@@ -49,7 +49,11 @@ import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-ed
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
-import { TaskTemplateControls, type TaskTemplateDrafts } from "@/components/task-template-controls";
+import {
+  TaskTemplateControls,
+  type TaskTemplateDrafts,
+  TemplateGoalsEditor,
+} from "@/components/task-template-controls";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -3188,6 +3192,8 @@ function CreateTaskSheet({
     description,
     goal,
     selectedTemplateID,
+    goals: templateGoals,
+    templateHasGoals,
     sourceTaskIDs,
     companyIDs,
     llmProfileIDs,
@@ -3255,6 +3261,14 @@ function CreateTaskSheet({
       toast.error(t("Please fill in the description and goal"));
       return;
     }
+    if (templateHasGoals && templateGoals.length === 0) {
+      toast.error(t("Add at least one template goal or clear the template selection"));
+      return;
+    }
+    if (templateGoals.some((templateGoal) => !templateGoal.text.trim())) {
+      toast.error(t("Every template goal needs text"));
+      return;
+    }
     if (sourceTaskIDs.length > MAX_SOURCE_TASKS) {
       toast.error(t("Link up to {count} source tasks", { count: MAX_SOURCE_TASKS }));
       return;
@@ -3268,6 +3282,14 @@ function CreateTaskSheet({
         categoryId: categoryID,
         description: description.trim(),
         goal: goal.trim(),
+        templateId: selectedTemplateID != null && templateGoals.length > 0 ? selectedTemplateID : undefined,
+        goals:
+          selectedTemplateID != null && templateGoals.length > 0
+            ? templateGoals.map((templateGoal) => ({
+                text: templateGoal.text.trim(),
+                vulnclass: templateGoal.vulnclass?.trim() || undefined,
+              }))
+            : undefined,
         llmProfileIds: llmProfileIDs.map(Number),
         llmRotate,
         sourceTaskIds: sourceTaskIDs,
@@ -3332,9 +3354,16 @@ function CreateTaskSheet({
               goal={goal}
               categoryID={categoryID}
               interceptRules={interceptRules}
+              goals={templateGoals}
               selectedTemplateID={selectedTemplateID}
               onSelectedTemplateIDChange={(id) =>
-                dispatch({ type: "formFieldChanged", patch: { selectedTemplateID: id } })
+                dispatch({
+                  type: "formFieldChanged",
+                  patch:
+                    id == null
+                      ? { selectedTemplateID: null, goals: [], templateHasGoals: false }
+                      : { selectedTemplateID: id },
+                })
               }
               onApply={(template) => {
                 dispatch({
@@ -3344,6 +3373,7 @@ function CreateTaskSheet({
                     goal: template.goal,
                     categoryID: template.category_id ?? undefined,
                     interceptRules: template.intercept_rules ?? [],
+                    goals: template.goals ?? [],
                   },
                 });
               }}
@@ -3427,6 +3457,13 @@ function CreateTaskSheet({
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { goal: e.target.value } })}
               />
             </div>
+            {selectedTemplateID != null && (
+              <TemplateGoalsEditor
+                value={templateGoals}
+                allowEmpty={!templateHasGoals}
+                onChange={(goals) => dispatch({ type: "formFieldChanged", patch: { goals } })}
+              />
+            )}
             <Field>
               <FieldLabel htmlFor="source-tasks">{t("Linked tasks")}</FieldLabel>
               <SourceTaskPicker

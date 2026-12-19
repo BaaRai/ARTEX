@@ -54,6 +54,11 @@ func (s *Server) listGoals(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	// ListByKind is newest-first. The goal-management card shows goals in the
+	// order they were created, which is also the template's stored order.
+	for i, j := 0, len(goals)-1; i < j; i, j = i+1, j-1 {
+		goals[i], goals[j] = goals[j], goals[i]
+	}
 	writeJSON(w, 200, map[string]any{"goals": goalDTOs(goals)})
 }
 
