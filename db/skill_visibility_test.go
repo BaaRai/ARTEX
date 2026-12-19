@@ -181,6 +181,22 @@ func TestAndroidDeviceSkillVisibilitySeedAndToggleOff(t *testing.T) {
 	testSkillVisibilitySeedAndToggleOff(t, "android-device")
 }
 
+func TestBuiltinSkillVisibilityIncludesGreyboxSource(t *testing.T) {
+	agents, ok := builtinSkillVisibility["greybox-source"]
+	if !ok {
+		t.Fatalf("builtinSkillVisibility missing greybox-source: %v", builtinSkillVisibility)
+	}
+	for _, want := range []string{"pentest", "worker"} {
+		if !slices.Contains(agents, want) {
+			t.Fatalf("builtinSkillVisibility[greybox-source] = %v, want %q", agents, want)
+		}
+	}
+}
+
+func TestGreyboxSourceSkillVisibilitySeedAndToggleOff(t *testing.T) {
+	testSkillVisibilitySeedAndToggleOff(t, "greybox-source")
+}
+
 // testSkillVisibilitySeedAndToggleOff checks, for one built-in skill, that
 // startup seeding binds it to pentest and worker and that an explicit
 // toggle-off survives the next seed.
@@ -189,26 +205,40 @@ func testSkillVisibilitySeedAndToggleOff(t *testing.T, skill string) {
 	if err != nil {
 		t.Fatalf("open test database: %v", err)
 	}
-	type agentState struct {
-		id    int64
-		names []string
+	// Save every existing agent_skill_visibility row for this skill so any
+	// configured grants on non-default agents are preserved intact on cleanup.
+	type savedSkillRow struct {
+		agentID int64
+		enabled bool
 	}
-	var states []agentState
-	for _, key := range []string{"pentest", "worker"} {
-		ag, err := d.GetAgentByKey(key)
-		if err != nil || ag == nil {
-			t.Fatalf("agent %q missing: %v", key, err)
-		}
-		orig, err := d.AgentSkillNames(ag.ID)
-		if err != nil {
-			t.Fatalf("read original visibility for %q: %v", key, err)
-		}
-		states = append(states, agentState{id: ag.ID, names: orig})
+	rows, err := d.Query(`SELECT agent_id, enabled FROM agent_skill_visibility WHERE skill_name=$1`, skill)
+	if err != nil {
+		d.Close()
+		t.Fatalf("read original visibility rows for %q: %v", skill, err)
 	}
+	var saved []savedSkillRow
+	for rows.Next() {
+		var r savedSkillRow
+		if err := rows.Scan(&r.agentID, &r.enabled); err != nil {
+			rows.Close()
+			d.Close()
+			t.Fatalf("scan original visibility row for %q: %v", skill, err)
+		}
+		saved = append(saved, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		d.Close()
+		t.Fatalf("iterate original visibility rows for %q: %v", skill, err)
+	}
+	rows.Close()
 	t.Cleanup(func() {
-		for _, st := range states {
-			if err := d.SetAgentSkillVisibility(st.id, st.names); err != nil {
-				t.Errorf("restore skill visibility for agent %d: %v", st.id, err)
+		if err := d.DeleteSkillVisibility(skill); err != nil {
+			t.Errorf("clear skill visibility for %q: %v", skill, err)
+		}
+		for _, r := range saved {
+			if err := d.ToggleSkillVisibility(r.agentID, skill, r.enabled); err != nil {
+				t.Errorf("restore skill visibility (%d, %s, %v): %v", r.agentID, skill, r.enabled, err)
 			}
 		}
 		d.Close()
