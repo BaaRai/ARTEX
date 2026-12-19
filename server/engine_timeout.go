@@ -50,7 +50,7 @@ func (e *Engine) isSettling(taskID string) bool {
 // only for the first caller. The token lets a finishing settlement clear only
 // its own barrier, never a successor's after a revival.
 func (e *Engine) markSettling(taskID string) (any, bool) {
-	token := new(struct{})
+	token := new(byte)
 	_, loaded := e.settling.LoadOrStore(taskID, token)
 	if loaded {
 		return nil, false
