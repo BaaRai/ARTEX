@@ -31,6 +31,10 @@ All notable changes to this project are documented in this file. The format is b
 
 - **The target gate no longer treats URL-shaped request body values as destinations (#1221).** `ExtractTargets` scanned the whole command line, so a URL inside curl or wget request data (`-d 'next=https://callback.example.com/'`, `--json`, `--data-urlencode`, `-F`, wget `--post-data`) opened an approval request for the callback host even though the client only connects to the URL it fetches. For one simple `curl` or `wget` command, the values of the body-data options are blanked before the command-string scan, keeping the other words, quotes and target order intact. Header values such as `Host` and `User-Agent` stay targets, and a pipeline, list, wrapper or expansion keeps the conservative full scan.
 
+### Security
+
+- **`pip install` of a local path asks, and a compatible release does not.** The install ask rule treated the `~` in `package~=2.31` as a home-directory path, and it only knew `./` and `.\`. `~/`, a bare `~`, `pip install .`, `'.'`, `../sdk`, `subdir/../sdk`, `subdir/./pkg`, `sdk./pkg`, `sdk.\pkg`, `.#egg`, `/tmp/sdk`, `/sdk`, `file://`, a Windows drive, and attached editable forms (`-e./sdk`, `--editable=../sdk`) still ask, including when the path is in single quotes. A version dot (`foo.bar`, `pkg==1.2.3`), a sentence period (`done.`), `--prefix /opt`, `> /dev/null`, and an unrelated command after a shell separator do not. An existing database keeps an operator-edited pattern. A row still holding the v7 seed text is rewritten once by the single install v8 migration (`intercept_default_rules_install_v8`).
+
 ## [0.7.2] - 2026-12-14
 
 ### Security

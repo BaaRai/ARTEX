@@ -43,13 +43,75 @@ var artifactPythonStartupPattern = artifactLoaderPattern(
 )
 
 // Installing from the target: a local path, a git URL, or an index that is not
-// the default. -I (--ignore-installed) is not an index flag.
-var artifactPackageInstallPattern = artifactLoaderPattern(
-	`(?:` +
-		`(?:\\[nrt]|\b)pip3?\s+install\b.{0,240}?(?:\./|\.\.\\|git\+|~/?|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` +
-		`(?:\\[nrt]|\b)npm\s+ci\b|(?:\\[nrt]|\b)npm\s+install\b.{0,120}?(?-i:--registry\b)` +
-		`)`,
-)
+// the default. -I (--ignore-installed) is not an index flag. ~/ and a bare ~
+// are home paths. ~= is a version operator (package~=2.31), not a path; the v7
+// seed used ~/? and asked on that operator. A path is ./, ../, .\, ..\, a
+// bare ".", ".[extra]", ".#egg", an absolute /dir or /dir/name, a file: URL,
+// or a Windows drive. A dot that ends a segment also counts (sdk./pkg,
+// sdk.\pkg): v7 matched it because \./ sits inside sdk./. A version dot
+// (foo.bar, ==1.2.3) and a sentence period are not paths. A slash after a
+// value flag (--prefix /opt) or a redirect (> /dev/null) is not the package.
+// The command is seen with JSON escapes still in place, so one backslash in
+// the command is two in the pattern.
+func packageInstallPattern(tilde string) string {
+	return packageInstallPatternPaths(tilde, `\./|\.\.\\`)
+}
+
+func packageInstallPatternPaths(tilde, paths string) string {
+	return artifactLoaderPattern(
+		`(?:` +
+			`(?:\\[nrt]|\b)pip3?\s+install\b.{0,240}?(?:` + paths + `|git\+|` + tilde + `|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` +
+			`(?:\\[nrt]|\b)npm\s+ci\b|(?:\\[nrt]|\b)npm\s+install\b.{0,120}?(?-i:--registry\b)` +
+			`)`,
+	)
+}
+
+var oldArtifactPackageInstallPattern = packageInstallPattern(`~/?`)
+
+// Go's regexp has no lookahead, so ~= is excluded by requiring ~ to start a
+// path: ~/ or ~user/ , or a bare ~ at the end of a command token, including
+// before a closing quote.
+const pipPathTilde = `~(?:[A-Za-z0-9_.-]*/|[\s"'\\]|$)`
+
+// A dot is a path when a space, a quote, or a path separator is in front of
+// it, or when the dot ends a segment and a separator follows (sdk./pkg).
+// That keeps foo.bar, ==1.2.3 and a sentence period (done.) off the rule.
+// Quotes are included so pip install '.' and pip install '..' match.
+const localInstallPaths = `[\s"'\\]\.\.(?:/|\\\\|[\s"'\\#]|\[|$)|[\s"'\\]\.(?:/|\\\\|[\s"'\\#]|\[|$)|file:|[A-Za-z]:\\\\` +
+	`|/(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)|\\\\(?:\.\.|\.)(?:/|\\\\|[\s"'\\#]|\[|$)` +
+	`|[A-Za-z0-9_~-](?:\.\.|\.)(?:/|\\\\)` +
+	`|(?:--editable=|-e)[\s"']*(?:"\.|'\.'|\.|\.\.)`
+
+// Flags whose next word is a destination or a file, not the package. The
+// absolute path is matched by walking tokens so --prefix /opt and > /dev/null
+// are not installs, while pip install /tmp/sdk and pip install -e /tmp/sdk are.
+const pipValueFlag = `(?:--(?:prefix|root|target|constraint|requirement|cache-dir|src|build|build-dir|find-links|index-url|extra-index-url|trusted-host|cert|client-cert|proxy|timeout|retries|config-settings|report|log|exists-action|upgrade-strategy|no-binary|only-binary|progress-bar|python|python-version|implementation|abi|platform|group|keyring-provider)|-[tcrb])`
+
+func absoluteInstallWalk() string {
+	// A backslash is not a separator. In the JSON text, ">" is \u003e, and
+	// treating "\" as a gap turns that into a package named u003e plus /dev.
+	skip := pipValueFlag + `[\s"']+[^\s"'\\]+`
+	// Boolean flags and package names. Value flags are not here, so a walk
+	// cannot treat --prefix as a flag and then take /opt as the package.
+	safe := `(?:-(?:[adefghijklmnopqsu-zA-Z0-9]|[A-Za-z][A-Za-z0-9]+)|--(?:no-deps|user|upgrade|pre|dry-run|no-cache-dir|force-reinstall|ignore-installed|editable|verbose|quiet|no-input|disable-pip-version-check|isolated|prefer-binary|no-warn-script-location|use-pep517|no-use-pep517|compile|no-compile|break-system-packages)|[A-Za-z0-9_~.][A-Za-z0-9_~.=-]*)`
+	abs := `/(?:[A-Za-z0-9._~-]+)(?:/[A-Za-z0-9._~-]+|[\s"'\\#]|$)`
+	return `(?:[\s"']+(?:` + skip + `|` + safe + `)){0,12}[\s"']+` + abs
+}
+
+func packageInstallPatternAt(paths string) string {
+	return artifactLoaderPattern(
+		`(?:` +
+			`(?:\\[nrt]|\b)pip3?\s+install\b(?:.{0,240}?(?:` + paths + `|git\+|` + pipPathTilde + `|(?-i:(?:--index-url|--extra-index-url|--find-links|(?:^|[\s\\])-i(?:[\s=]|https?://))))|` + absoluteInstallWalk() + `)|` +
+			`(?:\\[nrt]|\b)npm\s+ci\b|(?:\\[nrt]|\b)npm\s+install\b.{0,120}?(?-i:--registry\b)` +
+			`)`,
+	)
+}
+
+func currentPackageInstallPattern() string {
+	return packageInstallPatternAt(localInstallPaths)
+}
+
+var artifactPackageInstallPattern = currentPackageInstallPattern()
 
 // Helpers that run a program named by a file from the workspace.
 var artifactCommandHelperPattern = artifactLoaderPattern(
@@ -93,4 +155,25 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v7", "done")
+}
+
+// seedDefaultInterceptRulesInstallV8 rewrites the install rule that v7 stored.
+// The v7 text asked on package~=2.31 and missed local paths other than ./ and
+// .\. Fresh installs already get the corrected pattern from v7. A database
+// that still has that exact seed text is rewritten in place. A row the
+// operator edited no longer equals that text and is left alone; a deleted row
+// is not recreated. Main owns intercept_default_rules_v8 for another rule, so
+// this migration uses its own setting key while remaining the single install
+// rewrite for this branch.
+func (d *DB) seedDefaultInterceptRulesInstallV8() error {
+	const key = "intercept_default_rules_install_v8"
+	if v, _, _ := d.GetSetting(key); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Install from a target path or index"
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`,
+		artifactPackageInstallPattern, name, oldArtifactPackageInstallPattern); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting(key, "done")
 }
