@@ -195,3 +195,22 @@ func TestFindingFingerprintHostIgnoresDefaultPortAndTrailingDot(t *testing.T) {
 		t.Errorf("http with and without :80 must match: %q vs %q", a, b)
 	}
 }
+
+func TestFindingFingerprintHostKeepsOtherPortsDistinct(t *testing.T) {
+	base := db.RecordFindingInput{
+		VulnClass: "SQLi",
+		Summary:   "GET https://app.example.test/api/v1/products/search?q=1 is injectable",
+	}
+	want := FindingFingerprint(base)
+	for _, summary := range []string{
+		"GET https://app.example.test:8443/api/v1/products/search?q=1 is injectable",
+		"GET http://app.example.test:443/api/v1/products/search?q=1 is injectable",
+		"GET https://app.example.test:80/api/v1/products/search?q=1 is injectable",
+	} {
+		in := base
+		in.Summary = summary
+		if got := FindingFingerprint(in); got == "" || got == want {
+			t.Errorf("FindingFingerprint(%q) = %q, want a different non-empty fingerprint than %q", summary, got, want)
+		}
+	}
+}
