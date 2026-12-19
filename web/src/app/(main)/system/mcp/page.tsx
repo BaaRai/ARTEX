@@ -239,20 +239,32 @@ export default function MCPPage() {
   // outcome appear without a manual reload. Bounded and stopped as soon as the
   // row reports a connect outcome.
   const [discovery, setDiscovery] = React.useState<{ id: number; until: number } | null>(null);
-  const [discoveryTick, setDiscoveryTick] = React.useState(0);
+  const serversRef = React.useRef(servers);
+  React.useEffect(() => {
+    serversRef.current = servers;
+  }, [servers]);
   React.useEffect(() => {
     if (!discovery) return;
-    const row = servers.find((s) => s.id === discovery.id);
-    if ((row && row.last_connect_at) || Date.now() > discovery.until) {
+    const settled = () => {
+      const row = serversRef.current.find((s) => s.id === discovery.id);
+      return Boolean(row?.last_connect_at) || Date.now() > discovery.until;
+    };
+    if (settled()) {
       setDiscovery(null);
       return;
     }
-    const timer = window.setTimeout(() => {
+    // The list query has no polling: keep refreshing just this row until it
+    // reports a connect outcome or the window closes.
+    const timer = window.setInterval(() => {
+      if (settled()) {
+        window.clearInterval(timer);
+        setDiscovery(null);
+        return;
+      }
       void refreshQueries(queryClient, { queryKey: queryKeys.mcpServers() });
-      setDiscoveryTick((n) => n + 1);
     }, 5000);
-    return () => window.clearTimeout(timer);
-  }, [discovery, discoveryTick, servers, queryClient]);
+    return () => window.clearInterval(timer);
+  }, [discovery, queryClient]);
 
   const save = useMutation({
     mutationFn: (server: Parameters<typeof api.saveMcpServer>[0]) => api.saveMcpServer(server),
