@@ -17,3 +17,9 @@ test("humanMs picks milliseconds, seconds or minutes by magnitude", () => {
   assert.equal(humanMs(60_000), "1min");
   assert.equal(humanMs(90_000), "1.5min");
 });
+
+test("humanMs moves to minutes when the seconds round up to 60", () => {
+  assert.equal(humanMs(59_994), "59.99s");
+  assert.equal(humanMs(59_996), "1min");
+  assert.equal(humanMs(59_999), "1min");
+});

@@ -4,6 +4,7 @@ import { t } from "@/i18n";
 export function humanMs(ms: number) {
   if (!Number.isFinite(ms) || ms <= 0) return "";
   if (ms < 1000) return t("{n}ms", { n: ms });
-  if (ms < 60_000) return t("{n}s", { n: Number((ms / 1000).toFixed(2)) });
+  const seconds = Number((ms / 1000).toFixed(2));
+  if (seconds < 60) return t("{n}s", { n: seconds });
   return t("{n}min", { n: Number((ms / 60_000).toFixed(2)) });
 }
