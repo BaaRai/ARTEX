@@ -135,28 +135,34 @@ func TestNodeSearchesMatchKeywordLiterally(t *testing.T) {
 // The searches over payload::text also find a fragment of the JSON itself.
 func TestNodeSearchesFindJSONFragment(t *testing.T) {
 	_, s, _ := likeLiteralStore(t)
-	var want int64
-	for _, checkpoint := range []string{"other", "resume"} {
-		id, err := s.AddNode("fact", map[string]any{"summary": "x", "outcome": "incomplete", "checkpoint": checkpoint}, 0, "confirmed", "worker", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want = id
-	}
-	const q = `"checkpoint": "resume"`
-	nodes, total, err := s.NodesPage(NodeFilter{Query: q}, 1, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if total != 1 || len(nodes) != 1 || nodes[0].ID != want {
-		t.Errorf("nodes page: got %+v total %d, want only node %d", nodes, total, want)
-	}
-	nodes, total, _, err = s.PlanningContinuations(context.Background(), 0, 10, q)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if total != 1 || len(nodes) != 1 || nodes[0].ID != want {
-		t.Errorf("planning continuations: got %+v total %d, want only node %d", nodes, total, want)
+	for _, c := range []struct{ name, checkpoint, other, query string }{
+		{"plain", "resume", "other", `"checkpoint": "resume"`},
+		{"backslash", `C:\tmp`, "C:tmp", `"checkpoint": "C:\tmp"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var want int64
+			for _, checkpoint := range []string{c.other, c.checkpoint} {
+				id, err := s.AddNode("fact", map[string]any{"summary": "x", "outcome": "incomplete", "checkpoint": checkpoint}, 0, "confirmed", "worker", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = id
+			}
+			nodes, total, err := s.NodesPage(NodeFilter{Query: c.query}, 1, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if total != 1 || len(nodes) != 1 || nodes[0].ID != want {
+				t.Errorf("nodes page: got %+v total %d, want only node %d", nodes, total, want)
+			}
+			nodes, total, _, err = s.PlanningContinuations(context.Background(), 0, 10, c.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if total != 1 || len(nodes) != 1 || nodes[0].ID != want {
+				t.Errorf("planning continuations: got %+v total %d, want only node %d", nodes, total, want)
+			}
+		})
 	}
 }
 
