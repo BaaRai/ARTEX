@@ -91,6 +91,24 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	if !bytes.Equal(current, snapshot.Tables["task_dreamer_state"]) {
 		return fmt.Errorf("%w: Dreamer settings changed during archive", ErrTaskArchiveState)
 	}
+	currentTraps, _, err := queryArchiveRows(tx, `SELECT * FROM task_artifact_traps WHERE task_id=$1 ORDER BY sha256 FOR UPDATE`, taskID)
+	if err != nil {
+		return err
+	}
+	trapSnapshot := snapshot.Tables["task_artifact_traps"]
+	if len(trapSnapshot) == 0 {
+		trapSnapshot = json.RawMessage("[]")
+	}
+	if !bytes.Equal(currentTraps, trapSnapshot) {
+		return fmt.Errorf("%w: artifact traps changed during archive", ErrTaskArchiveState)
+	}
+	trapDelete, err := tx.Exec(`DELETE FROM task_artifact_traps WHERE task_id=$1`, taskID)
+	if err != nil {
+		return err
+	}
+	if n, err := trapDelete.RowsAffected(); err != nil || n != snapshot.DataCounts["task_artifact_traps"] {
+		return fmt.Errorf("%w: task_artifact_traps changed during archive", ErrTaskArchiveState)
+	}
 	for _, table := range dreamerArchiveTables {
 		if len(snapshot.Tables[table]) == 0 {
 			return fmt.Errorf("%w: missing %s", ErrTaskArchiveFormatMismatch, table)
@@ -338,6 +356,11 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
+	if raw, present := remappedTables["task_artifact_traps"]; present {
+		if err := insertArchiveRows(tx, "task_artifact_traps", raw); err != nil {
+			return nil, fmt.Errorf("restore task artifact traps: %w", err)
+		}
+	}
 	// Archives can predate migration 0016. Repair the graph and its digests
 	// before any restored node becomes visible to readers.
 	if _, err := tx.Exec(`SELECT repair_legacy_fact_captures($1)`, expID); err != nil {
@@ -496,7 +519,7 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 	}
 	allowed := map[string]bool{
 		"exploration_nodes": true, "exploration_edges": true, "exploration_anchors": true,
-		"task_constraints": true, "activity": true, "task_asset_links": true, "findings": true,
+		"task_constraints": true, "activity": true, "task_artifact_traps": true, "task_asset_links": true, "findings": true,
 		"llm_records": true, "llm_usage": true, "skill_usage": true, "tool_usage": true,
 		"side_question_sessions": true, "side_question_requests": true,
 	}

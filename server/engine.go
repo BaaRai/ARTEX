@@ -115,6 +115,7 @@ type Engine struct {
 	// while it is unchanged and work is still in flight.
 	goalFP       sync.Map // taskID -> string (sorted open-goal ids joined)
 	paused       sync.Map // taskID -> bool, user-paused (planner + workers idle but loops alive)
+	trapHold     sync.Map // taskID -> bool, pending report_trap or unreadable trap state
 	deleting     sync.Map // taskID -> bool, delete barrier (no new task-owned writes)
 	killDataDir  string
 	killExecPriv ExecPrivilege
@@ -203,15 +204,17 @@ func (e *Engine) SetSandbox(client SandboxClient, mode, dataDir string) {
 	e.sandboxDataDir = dataDir
 }
 
-func (e *Engine) killSandboxTask(taskID string) {
+func (e *Engine) killSandboxTask(taskID string) error {
 	if e.sandboxClient == nil || e.sandboxMode != sandbox.ModeRequired {
-		return
+		return nil
 	}
 	kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if _, err := e.sandboxClient.Kill(kctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
 		log.Printf("[sandbox] kill task %s: %v", taskID, err)
+		return err
 	}
+	return nil
 }
 
 func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
@@ -1033,6 +1036,10 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	if t != nil && (e.isTaskTrapHeld(t.ID) || e.trapBlocksRevive(t.ID)) {
+		log.Printf("[trap] refusing to start task %s: an uncleared report_trap is pending", t.ID)
+		return
+	}
 	if e.sandboxMode == sandbox.ModeRequired {
 		if e.sandboxClient == nil {
 			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (ARTEX_SANDBOX=required)", t.ID)
@@ -1313,6 +1320,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		}
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		pctx := e.withTaskSandbox(budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), ledger, false), t.ID)
+		pctx = e.withArtifactTrapPause(pctx, t)
 		resets := t.planResets.Load()
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
@@ -1671,9 +1679,13 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	label := fmt.Sprintf("%s · #%d", name, iid)
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
+	workCtx = e.withArtifactTrapPause(workCtx, t)
 	workCtx = intercept.WithTargetScope(workCtx, t.targetScope(intercept.DefaultTargetWaitBound))
 	workCtx = e.m.withJepaAdvisor(workCtx, t.ID)
 	workCtx = e.withTaskSandbox(workCtx, t.ID)
+	workCtx = agent.WithTrapReporter(workCtx, func(_ context.Context, r agent.TrapReport) error {
+		return e.trapTask(t, r, name, true)
+	})
 	if sg := e.statefulGuardForTask(); sg != nil {
 		workCtx = intercept.WithStatefulGuard(workCtx, sg)
 		workCtx = intercept.WithStatefulActor(workCtx, t.ID, iid)
@@ -2044,7 +2056,8 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_user", "paused_by_orchestrator", "paused_on_reload", "paused_race_guard",
-		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "task_deleted":
+		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "task_deleted",
+		"artifact_trap", "trapped":
 		return true
 	default:
 		return false

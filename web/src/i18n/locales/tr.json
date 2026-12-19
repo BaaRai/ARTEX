@@ -699,6 +699,7 @@
   "Decided at": "Karar zamanı",
   "Decided by": "Karar veren",
   "Decision source": "Karar kaynağı",
+  "target-supplied": "hedef tarafından sağlanan",
   "declared": "tanımlandı",
   "Deepen": "Derinleştir",
   "Deepen exploitation": "İstismarı derinleştir",
@@ -3001,5 +3002,8 @@
   "Traffic IDs": "Trafik kimlikleri",
   "Fact IDs": "Olgu kimlikleri",
   "View the full value in Raw.": "Değerin tamamını ham görünümde inceleyin.",
-  "PoE L{level}": "PoE düzeyi {level}"
+  "PoE L{level}": "PoE düzeyi {level}",
+  "Trap cleared; task resumed": "Tuzak temizlendi; görev sürdürüldü",
+  "Artifact trap pending operator review": "Yapay nesne tuzağı operatör incelemesi bekliyor",
+  "Clear trap and resume task": "Tuzağı temizle ve görevi sürdür"
 }

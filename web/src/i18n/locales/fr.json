@@ -699,6 +699,7 @@
   "Decided at": "Décidé le",
   "Decided by": "Décidé par",
   "Decision source": "Source de la décision",
+  "target-supplied": "fourni par la cible",
   "declared": "déclaré",
   "Deepen": "Approfondir",
   "Deepen exploitation": "Approfondir l'exploitation",
@@ -3001,5 +3002,8 @@
   "Traffic IDs": "Identifiants de trafic",
   "Fact IDs": "Identifiants des faits",
   "View the full value in Raw.": "Passez en vue brute pour lire la valeur complète.",
-  "PoE L{level}": "PoE niv. {level}"
+  "PoE L{level}": "PoE niv. {level}",
+  "Trap cleared; task resumed": "Piège effacé ; tâche reprise",
+  "Artifact trap pending operator review": "Piège d’artefact en attente d’examen par l’opérateur",
+  "Clear trap and resume task": "Effacer le piège et reprendre la tâche"
 }
