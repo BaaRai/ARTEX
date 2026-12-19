@@ -1,7 +1,9 @@
 package db
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -21,6 +23,7 @@ func TestFreshCompanyTaskDoesNotInheritReusedIPAssets(t *testing.T) {
 	stamp := time.Now().UnixNano()
 	ip := fmt.Sprintf("198.18.%d.%d", (stamp>>8)%254+1, stamp%254+1)
 	netCIDR := ip + "/32"
+	rootDomain := fmt.Sprintf("isolation-%d.invalid", stamp)
 
 	companyA, _, err := companies.UpsertCompany(fmt.Sprintf("isolation-a-%d", stamp), "")
 	if err != nil {
@@ -55,9 +58,12 @@ func TestFreshCompanyTaskDoesNotInheritReusedIPAssets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if added, _, invalid, errs := companies.AddScopeInputs(companyA, []ScopeInput{{Kind: "domain", Value: rootDomain}}, "test", true); added != 1 || invalid != 0 || len(errs) != 0 {
+		t.Fatalf("AddScopeInputs domain: added=%d invalid=%d errs=%v", added, invalid, errs)
+	}
 
 	t.Cleanup(func() {
-		cleanupExec(t, d, `DELETE FROM assets WHERE ip=$1 OR url LIKE $2 OR domain=$1 OR root_domain=$1`, ip, "%"+ip+"%")
+		cleanupExec(t, d, `DELETE FROM assets WHERE ip=$1 OR url LIKE $2 OR domain LIKE $3 OR root_domain LIKE $3`, ip, "%"+ip+"%", "%"+rootDomain)
 		cleanupExec(t, d, `DELETE FROM task_scope WHERE task_id=ANY($1::bigint[])`, []int64{taskA.ID, taskB.ID})
 		cleanupExec(t, d, `DELETE FROM tasks WHERE id=ANY($1::bigint[])`, []int64{taskA.ID, taskB.ID})
 		cleanupExec(t, d, `DELETE FROM companies WHERE id=ANY($1::bigint[])`, []int64{companyA, companyB})
@@ -140,6 +146,34 @@ func TestFreshCompanyTaskDoesNotInheritReusedIPAssets(t *testing.T) {
 		t.Fatalf("task B endpoint company = %d, want %d", got, companyB)
 	}
 
+	// Ownership transfer must not leak company A's credentials to company B.
+	sharedURL := fmt.Sprintf("http://%s:18080/shared-cred-route", ip)
+	sharedA, err := assets.UpsertHTTPService(UpsertHTTPServiceReq{
+		URL: sharedURL, IP: ip, TaskID: taskA.ID,
+		Auth: []map[string]any{{"type": "bearer", "token": "company-a-credential"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedB, err := assets.UpsertHTTPService(UpsertHTTPServiceReq{URL: sharedURL, IP: ip, TaskID: taskB.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sharedB != sharedA || companyOf(sharedA) != companyB {
+		t.Fatalf("shared service id=%d company=%d, want id=%d company=%d", sharedB, companyOf(sharedA), sharedA, companyB)
+	}
+	gotShared, err := assets.GetByIDsInScope(taskB.ID, []int64{sharedA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotShared) != 1 {
+		t.Fatalf("task B could not read its transferred service: %+v", gotShared)
+	}
+	authJSON, _ := json.Marshal(gotShared[0].Auth)
+	if strings.Contains(string(authJSON), "company-a-credential") {
+		t.Fatalf("company A credential leaked to company B after ownership transfer: %s", authJSON)
+	}
+
 	// Task B sees its own assets and still cannot see company A's old endpoint.
 	gotB, err := assets.QueryDSLInScope("ip=="+ip, "", taskB.ID, 50, 0)
 	if err != nil {
@@ -184,6 +218,18 @@ func TestFreshCompanyTaskDoesNotInheritReusedIPAssets(t *testing.T) {
 				t.Fatalf("task A saw company B asset %d via its shared IP scope", a.ID)
 			}
 		}
+	}
+
+	// A subdomain whose A record carries the task's IP must follow the task's
+	// company even when another company owns the root-domain scope.
+	subID, err := assets.UpsertSubdomain(UpsertSubdomainReq{
+		Domain: "api." + rootDomain, RecordType: "A", RecordValue: []string{ip}, TaskID: taskB.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := companyOf(subID); got != companyB {
+		t.Fatalf("subdomain attribution company = %d, want task company %d", got, companyB)
 	}
 
 	// A later scope rebuild must not move the shared IP back to company A.

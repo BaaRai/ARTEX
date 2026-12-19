@@ -505,32 +505,26 @@ func sequenceSNI(req RawHTTPRequest, ti targetInfo) string {
 	return strings.ToLower(strings.TrimSuffix(s, "."))
 }
 
-// DoRawHTTPSequence sends 1..MaxRawSequence raw HTTP/1.1 requests back-to-back
-// on one TCP/TLS connection and reads the responses in order from that same
-// socket. It supports pipelining and keep-alive desync proofs that must stay
-// self-contained instead of poisoning other clients. Every request must target
-// the same scheme://host:port (and TLS server name); the connection is dialed
-// once through dial, so the egress policy still pins the destination.
-func DoRawHTTPSequence(ctx context.Context, reqs []RawHTTPRequest, dial DialContext) ([]RawHTTPResult, error) {
+func prepareRawSequence(reqs []RawHTTPRequest) ([]rawSequencePrepared, int, error) {
 	if len(reqs) == 0 || len(reqs) > MaxRawSequence {
-		return nil, fmt.Errorf("raw sequence must contain 1..%d requests, got %d", MaxRawSequence, len(reqs))
+		return nil, 0, fmt.Errorf("raw sequence must contain 1..%d requests, got %d", MaxRawSequence, len(reqs))
 	}
 	prepared := make([]rawSequencePrepared, len(reqs))
 	total := 0
 	for i, req := range reqs {
 		head, body, ti, err := req.BuildRequest()
 		if err != nil {
-			return nil, fmt.Errorf("request %d: %w", i, err)
+			return nil, 0, fmt.Errorf("request %d: %w", i, err)
 		}
 		full := make([]byte, 0, len(head)+len(body))
 		full = append(full, head...)
 		full = append(full, body...)
 		if len(full) == 0 {
-			return nil, fmt.Errorf("request %d assembled to empty bytes", i)
+			return nil, 0, fmt.Errorf("request %d assembled to empty bytes", i)
 		}
 		total += len(full)
 		if total > maxRawBuffered {
-			return nil, fmt.Errorf("raw sequence exceeds %d bytes", maxRawBuffered)
+			return nil, 0, fmt.Errorf("raw sequence exceeds %d bytes", maxRawBuffered)
 		}
 		prepared[i] = rawSequencePrepared{
 			req: req, ti: ti, head: head, body: body, full: full,
@@ -541,12 +535,34 @@ func DoRawHTTPSequence(ctx context.Context, reqs []RawHTTPRequest, dial DialCont
 		}
 		first := prepared[0]
 		if ti.scheme != first.ti.scheme || !strings.EqualFold(ti.host, first.ti.host) || ti.port != first.ti.port {
-			return nil, fmt.Errorf("request %d targets %s://%s:%d, but the sequence connection is pinned to %s://%s:%d",
+			return nil, 0, fmt.Errorf("request %d targets %s://%s:%d, but the sequence connection is pinned to %s://%s:%d",
 				i, ti.scheme, ti.host, ti.port, first.ti.scheme, first.ti.host, first.ti.port)
 		}
 		if sequenceSNI(req, ti) != sequenceSNI(first.req, first.ti) {
-			return nil, fmt.Errorf("request %d TLS server name differs from the sequence connection", i)
+			return nil, 0, fmt.Errorf("request %d TLS server name differs from the sequence connection", i)
 		}
+	}
+	return prepared, total, nil
+}
+
+// ValidateRawSequence runs the wire-layer sequence preflight (request
+// construction, same scheme://host:port/SNI, serialized size cap) without
+// dialing, so callers can reject invalid sequences before acquiring leases.
+func ValidateRawSequence(reqs []RawHTTPRequest) error {
+	_, _, err := prepareRawSequence(reqs)
+	return err
+}
+
+// DoRawHTTPSequence sends 1..MaxRawSequence raw HTTP/1.1 requests back-to-back
+// on one TCP/TLS connection and reads the responses in order from that same
+// socket. It supports pipelining and keep-alive desync proofs that must stay
+// self-contained instead of poisoning other clients. Every request must target
+// the same scheme://host:port (and TLS server name); the connection is dialed
+// once through dial, so the egress policy still pins the destination.
+func DoRawHTTPSequence(ctx context.Context, reqs []RawHTTPRequest, dial DialContext) ([]RawHTTPResult, error) {
+	prepared, total, err := prepareRawSequence(reqs)
+	if err != nil {
+		return nil, err
 	}
 
 	start := time.Now()
@@ -820,6 +836,18 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 				}
 			case framingEOF:
 				if r.eof {
+					if r.readErr != nil && !isEOF(r.readErr) {
+						// A close-delimited response is complete only after a
+						// clean EOF. A timeout or transport error leaves a
+						// partial capture that must be marked truncated.
+						res, _ := parseRawResponse(append([]byte(nil), r.buf[headOff:]...), method)
+						res.Truncated = true
+						r.buf = nil
+						if isTimeout(r.readErr) {
+							return res, nil
+						}
+						return res, r.readErr
+					}
 					return r.take(headOff, len(r.buf), method)
 				}
 			}

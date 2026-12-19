@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/enrich"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -149,6 +150,7 @@ func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, i
 	if t.enrich == nil || id <= 0 {
 		return
 	}
+	ctx = enrich.WithTaskID(ctx, t.taskID)
 	switch typ {
 	case "root_domain", "subdomain":
 		if host := strings.TrimSpace(item.Domain); host != "" {

@@ -84,3 +84,53 @@ func TestTargetHealthNonFailureResetsStreak(t *testing.T) {
 		}
 	}
 }
+
+func TestTargetHealthEventCurrentTracksOutageGeneration(t *testing.T) {
+	tr := NewTargetHealthTracker()
+	healthy := TargetHealthSample{TaskID: "7", Host: "app.example.test:80", Template: "/a", Method: "GET", StatusCode: 200}
+	tr.Observe(healthy)
+	var ev TargetHealthEvent
+	var warn bool
+	for i := 0; i < 15; i++ {
+		s := healthy
+		s.StatusCode = 502
+		if i%2 == 1 {
+			s.Template = "/b"
+		}
+		ev, warn = tr.Observe(s)
+	}
+	if !warn || !tr.EventCurrent(ev) {
+		t.Fatalf("current outage event not current: warn=%v ev=%+v", warn, ev)
+	}
+	// Recovery makes the queued event stale.
+	tr.Observe(healthy)
+	if tr.EventCurrent(ev) {
+		t.Fatal("event stayed current after recovery")
+	}
+	// A later outage is a new generation and the old event stays stale.
+	var ev2 TargetHealthEvent
+	for i := 0; i < 15; i++ {
+		s := healthy
+		s.StatusCode = 503
+		if i%2 == 1 {
+			s.Template = "/b"
+		}
+		ev2, warn = tr.Observe(s)
+	}
+	if !warn || ev2.Outage == ev.Outage || !tr.EventCurrent(ev2) || tr.EventCurrent(ev) {
+		t.Fatalf("outage generations wrong: ev=%+v ev2=%+v warn=%v", ev, ev2, warn)
+	}
+}
+
+func TestTrafficObserveTransportErrorNotifiesObserver(t *testing.T) {
+	var tr Traffic
+	var got []Observed
+	tr.AddTransportObserver(func(o Observed) { got = append(got, o) })
+	tr.ObserveTransportError("7", "GET", "http://app.example.test:8080/api/items/7?x=1")
+	if len(got) != 1 {
+		t.Fatalf("observed %d transport errors, want 1", len(got))
+	}
+	if got[0].TaskID != "7" || got[0].Host != "app.example.test:8080" || got[0].Status != 0 || got[0].Template != "/api/items/{id}" {
+		t.Fatalf("observed transport error = %+v", got[0])
+	}
+}

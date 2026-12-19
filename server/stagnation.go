@@ -110,6 +110,7 @@ func (m *Manager) startStagnation() {
 	l := newStagnationLink(m, traffic.NewStagnationTracker(0))
 	m.stagnation = l
 	m.traffic.AddObserver(l.observed)
+	m.traffic.AddTransportObserver(l.observedTransport)
 }
 
 func (l *stagnationLink) observed(o traffic.Observed) {
@@ -156,6 +157,32 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 	l.mu.Unlock()
 }
 
+// observedTransport feeds task-attributed transport failures that produced no
+// response (for example a wire tool connection error) into the health tracker.
+func (l *stagnationLink) observedTransport(o traffic.Observed) {
+	if l == nil || o.TaskID == "" || l.health == nil {
+		return
+	}
+	if _, err := strconv.ParseInt(o.TaskID, 10, 64); err != nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return
+	}
+	hev, warn := l.health.Observe(traffic.TargetHealthSample{
+		TaskID: o.TaskID, Host: o.Host, Method: o.Method, Template: o.Template,
+		StatusCode: 0, ExchangeID: o.ID,
+	})
+	if warn {
+		hevCopy := hev
+		l.wg.Add(1)
+		l.queue = append(l.queue, linkWarning{health: &hevCopy})
+		l.signalLocked()
+	}
+}
+
 func (l *stagnationLink) handleQueued(w linkWarning) {
 	switch {
 	case w.stagnation != nil:
@@ -196,6 +223,11 @@ func (l *stagnationLink) handleTargetHealth(ev traffic.TargetHealthEvent) {
 	if l == nil || l.m == nil {
 		return
 	}
+	if l.health != nil && !l.health.EventCurrent(ev) {
+		// Recovery or a newer outage was observed while this event waited in
+		// the queue; do not publish a stale warning or hint.
+		return
+	}
 	msg := targetHealthWarningText(ev)
 	if e := l.m.engine.Load(); e != nil {
 		e.WarnTask(ev.TaskID, msg)
@@ -208,7 +240,9 @@ func (l *stagnationLink) handleTargetHealth(ev traffic.TargetHealthEvent) {
 	if !ok || t == nil || t.Store == nil {
 		return
 	}
-	if _, err := t.Store.AddNode(db.KindHint, map[string]any{
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := t.Store.AddNodeContext(ctx, db.KindHint, map[string]any{
 		"text": msg, "source": "target_health",
 	}, 0, "active", "target_health", nil); err != nil {
 		log.Printf("[target-health] task %d: write planner hint: %v", taskID, err)

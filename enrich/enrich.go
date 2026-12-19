@@ -64,6 +64,25 @@ type job struct {
 	ctx  context.Context // carries the target scope the lookup or the probe runs under
 }
 
+type taskIDContextKey struct{}
+
+// WithTaskID attaches the writing task id to ctx so asynchronous enrichment
+// writes stay attributable to that task's company scope.
+func WithTaskID(ctx context.Context, taskID int64) context.Context {
+	if taskID <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, taskIDContextKey{}, taskID)
+}
+
+func taskIDFromContext(ctx context.Context) int64 {
+	if ctx == nil {
+		return 0
+	}
+	id, _ := ctx.Value(taskIDContextKey{}).(int64)
+	return id
+}
+
 // Engine owns the resolver, the proxy-routed HTTP client, and the worker pool.
 type Engine struct {
 	as     *db.AssetStore
@@ -363,7 +382,7 @@ func (e *Engine) worker() {
 				if err := e.lookupAllowed(j.ctx, j.arg); err != nil {
 					slog.Info("[enrich] DNS lookup refused", "host", j.arg, "err", err)
 				} else {
-					e.doDNS(j.id, j.arg)
+					e.doDNSContext(j.ctx, j.id, j.arg)
 				}
 			case jobHTTP:
 				e.doHTTP(j.ctx, j.id, j.arg)
@@ -408,6 +427,10 @@ func (e *Engine) lookupAllowed(ctx context.Context, host string) error {
 }
 
 func (e *Engine) doDNS(id int64, host string) {
+	e.doDNSContext(context.Background(), id, host)
+}
+
+func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
 	if e.resolv == nil {
 		return
 	}
@@ -415,12 +438,14 @@ func (e *Engine) doDNS(id int64, host string) {
 	if err != nil || data == nil {
 		return
 	}
+	taskID := taskIDFromContext(ctx)
 	ips := uniq(append(append([]string{}, data.A...), data.AAAA...))
 	// Upsert resolved IPs into the asset store.
 	for _, ip := range ips {
 		_, _ = e.as.UpsertIP(db.UpsertIPReq{
 			IP:           ip,
 			BoundDomains: []string{host},
+			TaskID:       taskID,
 		})
 	}
 	// Record A records as subdomains if host looks like a subdomain.
@@ -429,6 +454,7 @@ func (e *Engine) doDNS(id int64, host string) {
 			Domain:      host,
 			RecordType:  "A",
 			RecordValue: []string{a},
+			TaskID:      taskID,
 		})
 	}
 	for _, aaaa := range data.AAAA {
@@ -436,6 +462,7 @@ func (e *Engine) doDNS(id int64, host string) {
 			Domain:      host,
 			RecordType:  "AAAA",
 			RecordValue: []string{aaaa},
+			TaskID:      taskID,
 		})
 	}
 	for _, cname := range data.CNAME {
@@ -443,6 +470,7 @@ func (e *Engine) doDNS(id int64, host string) {
 			Domain:      host,
 			RecordType:  "CNAME",
 			RecordValue: []string{cname},
+			TaskID:      taskID,
 		})
 	}
 }
@@ -485,6 +513,7 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 		StatusCode:    &statusCode,
 		ContentLength: &bodyLen,
 		PageTitle:     title,
+		TaskID:        taskIDFromContext(ctx),
 	})
 }
 

@@ -22,6 +22,36 @@ type WireRecorder interface {
 	RecordWireExchange(traffic.WireExchange) (string, error)
 }
 
+// wireTransportErrorRecorder is implemented by recorders that want to observe
+// task-attributed transport failures which produced no HTTP response.
+type wireTransportErrorRecorder interface {
+	ObserveTransportError(taskID, method, rawURL string)
+}
+
+func wireRequestMethod(req wire.RawHTTPRequest) string {
+	if len(req.RawWire) > 0 {
+		if m := rawWireMethodFromHead(req.RawWire); m != "" {
+			return m
+		}
+	}
+	if m := strings.TrimSpace(req.Method); m != "" {
+		return m
+	}
+	return "GET"
+}
+
+func notifyWireTransportError(ctx context.Context, req wire.RawHTTPRequest) {
+	rec := WireRecorderFrom(ctx)
+	if rec == nil {
+		return
+	}
+	obs, ok := rec.(wireTransportErrorRecorder)
+	if !ok {
+		return
+	}
+	obs.ObserveTransportError(wireTaskID(ctx), wireRequestMethod(req), req.URL)
+}
+
 // withWireTools adds RawHTTP and RaceHTTP to an agent's tool list when a task
 // traffic recorder is attached to the run. Like WebFetch they are execution
 // tools, not domain tools, so they are assembled per run instead of living in
@@ -319,7 +349,8 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				return actool.Errorf("invalid RawHTTP input: " + err.Error()), nil
 			}
 			if len(in.Requests) > 0 {
-				if strings.TrimSpace(in.URL) != "" || in.Method != "" || len(in.Headers) > 0 || in.Body != "" || in.RawWire != "" {
+				if strings.TrimSpace(in.URL) != "" || in.Method != "" || len(in.Headers) > 0 || in.Body != "" || in.RawWire != "" ||
+					in.TimeoutMS != 0 || in.TLSServerName != "" || in.AllowAmbiguousFraming != nil {
 					return actool.Errorf("RawHTTP: pass either requests or the top-level single-request fields, not both"), nil
 				}
 				if len(in.Requests) > wire.MaxRawSequence {
@@ -335,8 +366,12 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				if WireRecorderFrom(ctx) == nil {
 					return actool.Errorf("RawHTTP requires task traffic recording"), nil
 				}
-				// Lease acquisition happens only after input, shape, target and
-				// egress validation, so a rejected sequence holds no lease.
+				if err := wire.ValidateRawSequence(reqs); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				// Lease acquisition happens only after input, shape, target,
+				// egress and wire-sequence validation, so a rejected sequence
+				// holds no lease.
 				if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
@@ -350,16 +385,25 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				}
 				results, err := wire.DoRawHTTPSequence(ctx, reqs, wirePolicyDial(ctx, "RawHTTP"))
 				if err != nil && len(results) == 0 {
+					notifyWireTransportError(ctx, reqs[0])
 					return actool.Errorf(err.Error()), nil
 				}
 				summaries := make([]map[string]any, 0, len(results))
 				exchangeIDs := make([]string, 0, len(results))
 				incomplete := err != nil
+				notifiedTransport := map[string]bool{}
 				for i := range results {
 					r := &results[i]
 					failure := strings.TrimSpace(wireErrString(err))
 					if failure == "" {
 						failure = strings.TrimSpace(r.Error)
+					}
+					if len(r.ResponseHead) == 0 && (r.Error != "" || err != nil) {
+						key := wireRequestMethod(reqs[i]) + " " + reqs[i].URL
+						if !notifiedTransport[key] {
+							notifiedTransport[key] = true
+							notifyWireTransportError(ctx, reqs[i])
+						}
 					}
 					recErr := ""
 					if len(r.ResponseHead) > 0 && r.StatusCode > 0 {
@@ -436,6 +480,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			}
 			res, err := wire.DoRawHTTP(ctx, req, wirePolicyDial(ctx, "RawHTTP"))
 			if err != nil && len(res.RequestHead) == 0 {
+				notifyWireTransportError(ctx, req)
 				return actool.Errorf(err.Error()), nil
 			}
 			failure := ""
@@ -443,6 +488,9 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				failure = err.Error()
 			} else if res.Error != "" {
 				failure = res.Error
+			}
+			if len(res.ResponseHead) == 0 && (err != nil || res.Error != "") {
+				notifyWireTransportError(ctx, req)
 			}
 			var id string
 			var rerr error
@@ -551,6 +599,13 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			if WireRecorderFrom(ctx) == nil {
 				return actool.Errorf("RaceHTTP requires task traffic recording"), nil
 			}
+			if strings.TrimSpace(in.Mode) == wire.ModeH2SinglePacket {
+				for i := range reqs {
+					if len(reqs[i].RawWire) > 0 {
+						return actool.Errorf(fmt.Sprintf("RaceHTTP request %d: raw_wire is not supported in h2_single_packet mode; use last_byte_h1", i)), nil
+					}
+				}
+			}
 			// Lease acquisition happens only after batch-shape, target and
 			// egress validation, so a rejected batch never holds host leases.
 			if err := intercept.CheckStatefulTool(ctx, "RaceHTTP", input, "", ""); err != nil {
@@ -567,8 +622,16 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			}
 			recordingErrors := []string{}
 			perAttemptRecording := make([]string, len(res.Attempts))
+			notifiedTransport := map[string]bool{}
 			for i := range res.Attempts {
 				a := &res.Attempts[i]
+				if len(a.ResponseHead) == 0 && a.Error != "" {
+					key := wireRequestMethod(reqs[i]) + " " + reqs[i].URL
+					if !notifiedTransport[key] {
+						notifiedTransport[key] = true
+						notifyWireTransportError(ctx, reqs[i])
+					}
+				}
 				if len(a.ResponseHead) == 0 || a.StatusCode == 0 {
 					continue
 				}

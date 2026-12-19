@@ -3,6 +3,8 @@ package traffic
 import (
 	"bytes"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/traffic/rewrite"
@@ -57,6 +59,49 @@ func (t *Traffic) AddObserver(fn func(Observed)) {
 	t.observerMu.Lock()
 	t.extraObservers = append(t.extraObservers, fn)
 	t.observerMu.Unlock()
+}
+
+// AddTransportObserver adds an observer for task-attributed transport failures
+// that produced no HTTP response (for example a wire tool dial/read error). It
+// runs on the capture path and must return at once and never block.
+func (t *Traffic) AddTransportObserver(fn func(Observed)) {
+	if fn == nil {
+		return
+	}
+	t.observerMu.Lock()
+	t.transportObservers = append(t.transportObservers, fn)
+	t.observerMu.Unlock()
+}
+
+// ObserveTransportError notifies transport observers of a request that failed
+// without any response bytes. Nothing is stored, so the failure never counts
+// as recorded traffic or coverage evidence.
+func (t *Traffic) ObserveTransportError(taskID, method, rawURL string) {
+	if t == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return
+	}
+	method = strings.TrimSpace(method)
+	if method == "" {
+		method = "GET"
+	}
+	o := Observed{
+		TaskID: taskID, Method: method, URL: u.String(), Host: u.Host,
+		Template: db.TemplatePath(u.EscapedPath()), Status: 0,
+	}
+	t.observerMu.Lock()
+	observers := append([]func(Observed){}, t.transportObservers...)
+	t.observerMu.Unlock()
+	for _, fn := range observers {
+		fn(o)
+	}
 }
 
 func (t *Traffic) observe(id, taskID string, rq requestView, rs responseView, lines []rewrite.TraceLine) {

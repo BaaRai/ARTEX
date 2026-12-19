@@ -2456,13 +2456,13 @@ func (t *Task) hasPendingOOB() bool {
 }
 
 // drainTriggersIfNoOOB atomically clears pending triggers and returns true
-// unless an asynchronous oob_callback trigger is queued, in which case all
-// pending triggers are preserved and it returns false.
+// unless an asynchronous oob_callback or target-health trigger is queued, in
+// which case all pending triggers are preserved and it returns false.
 func (t *Task) drainTriggersIfNoOOB() bool {
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
 	for _, ev := range t.pendingTriggers {
-		if ev.Kind == "oob_callback" {
+		if ev.Kind == "oob_callback" || (ev.Kind == "hint" && ev.HintOrigin == "target_health") {
 			return false
 		}
 	}

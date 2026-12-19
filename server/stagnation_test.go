@@ -106,12 +106,16 @@ func TestStagnationObserverWarnsInGoalModeWithoutFrontier(t *testing.T) {
 	if err != nil {
 		t.Skipf("open test DB: %v", err)
 	}
-	defer d.Close()
+	t.Cleanup(func() { _ = d.Close() })
 	task, err := d.CreateTask("goal-mode stagnation", "goal", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	t.Cleanup(func() {
+		if err := d.DeleteTask(task.ID); err != nil {
+			t.Errorf("delete task %d: %v", task.ID, err)
+		}
+	})
 	if _, err := d.Exec(`UPDATE tasks SET task_mode='goal', coverage_enabled=true WHERE id=$1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -185,6 +189,49 @@ func TestTargetHealthObserverWarnsOnOutageAcrossRoutes(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("target-health observer emitted no warning after outage")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestTargetHealthObserverWarnsOnTransportFailures(t *testing.T) {
+	e := NewEngine(nil)
+	e.registerWorkForTask("7", 42, func(error) {})
+	m := &Manager{}
+	m.engine.Store(e)
+	l := newStagnationLink(m, traffic.NewStagnationTracker(1000))
+	t.Cleanup(l.stop)
+
+	healthy := traffic.Observed{
+		ID: "1700000000-0401", TaskID: "7", Method: "GET",
+		URL: "http://app.example.test:8080/login", Host: "app.example.test:8080", Template: "/login", Status: 200,
+		RespHeader: http.Header{"Content-Type": []string{"text/html"}},
+		RespBody:   []byte("<html>ok</html>"),
+	}
+	l.observed(healthy)
+	for i := 0; i < 15; i++ {
+		tr := traffic.Observed{
+			TaskID: "7", Method: "GET", URL: "http://app.example.test:8080/login",
+			Host: "app.example.test:8080", Template: "/login",
+		}
+		if i%2 == 1 {
+			tr.Template = "/dashboard"
+		}
+		l.observedTransport(tr)
+	}
+	l.wait()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if msg, ok := e.drainWarn(42); ok {
+			for _, want := range []string{"[Target health]", "15 consecutive", "2 distinct routes", "transport error"} {
+				if !strings.Contains(msg, want) {
+					t.Fatalf("target health transport warning %q missing %q", msg, want)
+				}
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("target-health transport observer emitted no warning")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}

@@ -106,7 +106,18 @@ func TestDoRawHTTPSequencePipelinedOnOneConnection(t *testing.T) {
 	defer ln.Close()
 	var mu sync.Mutex
 	conns := 0
-	got := make(chan []byte, 1)
+	base := "http://" + ln.Addr().String()
+	reqs := []RawHTTPRequest{
+		{URL: base + "/one", RawWire: []byte("GET /one HTTP/1.1\r\nHost: internal.router\r\n\r\n")},
+		{URL: base + "/two", Method: "GET", Headers: []Header{{Name: "Connection", Value: "keep-alive"}}},
+	}
+	want := "GET /one HTTP/1.1\r\nHost: internal.router\r\n\r\n" +
+		"GET /two HTTP/1.1\r\nConnection: keep-alive\r\nHost: " + ln.Addr().String() + "\r\n\r\n"
+	type wireRead struct {
+		data []byte
+		err  error
+	}
+	got := make(chan wireRead, 1)
 	go func() {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -117,28 +128,14 @@ func TestDoRawHTTPSequencePipelinedOnOneConnection(t *testing.T) {
 		mu.Unlock()
 		defer conn.Close()
 		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-		var buf []byte
-		tmp := make([]byte, 4096)
-		for !strings.Contains(string(buf), "/two") {
-			n, err := conn.Read(tmp)
-			if n > 0 {
-				buf = append(buf, tmp[:n]...)
-			}
-			if err != nil {
-				break
-			}
-		}
-		got <- buf
+		buf := make([]byte, len(want))
+		_, rerr := io.ReadFull(conn, buf)
+		got <- wireRead{data: buf, err: rerr}
 		// Both responses arrive in one write; the second is chunked.
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\none"+
 			"HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n3\r\ntwo\r\n0\r\n\r\n")
 		<-time.After(200 * time.Millisecond)
 	}()
-	base := "http://" + ln.Addr().String()
-	reqs := []RawHTTPRequest{
-		{URL: base + "/one", RawWire: []byte("GET /one HTTP/1.1\r\nHost: internal.router\r\n\r\n")},
-		{URL: base + "/two", Method: "GET", Headers: []Header{{Name: "Connection", Value: "keep-alive"}}},
-	}
 	results, err := DoRawHTTPSequence(context.Background(), reqs, (&net.Dialer{}).DialContext)
 	if err != nil {
 		t.Fatal(err)
@@ -152,10 +149,11 @@ func TestDoRawHTTPSequencePipelinedOnOneConnection(t *testing.T) {
 	if results[1].StatusCode != 201 || string(results[1].Body) != "3\r\ntwo\r\n0\r\n\r\n" {
 		t.Fatalf("response 1 = %+v body=%q", results[1], results[1].Body)
 	}
-	all := string(<-got)
-	want := "GET /one HTTP/1.1\r\nHost: internal.router\r\n\r\n" +
-		"GET /two HTTP/1.1\r\nConnection: keep-alive\r\nHost: " + ln.Addr().String() + "\r\n\r\n"
-	if all != want {
+	read := <-got
+	if read.err != nil {
+		t.Fatalf("server read sequence: %v", read.err)
+	}
+	if all := string(read.data); all != want {
 		t.Fatalf("server received %q, want %q", all, want)
 	}
 	mu.Lock()
@@ -178,10 +176,41 @@ func TestDoRawHTTPSequenceRejectsDifferentTargets(t *testing.T) {
 	if _, err := DoRawHTTPSequence(context.Background(), reqs, dial); err == nil || !strings.Contains(err.Error(), "pinned to") {
 		t.Fatalf("err = %v", err)
 	}
+	if err := ValidateRawSequence(reqs); err == nil || !strings.Contains(err.Error(), "pinned to") {
+		t.Fatalf("ValidateRawSequence err = %v", err)
+	}
 	if calls != 0 {
 		t.Fatalf("dialed %d times before target check", calls)
 	}
 	if _, err := DoRawHTTPSequence(context.Background(), make([]RawHTTPRequest, MaxRawSequence+1), dial); err == nil {
 		t.Fatal("accepted a sequence longer than MaxRawSequence")
+	}
+}
+
+func TestDoRawHTTPTimeoutOnCloseDelimitedResponseIsTruncated(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		tmp := make([]byte, 4096)
+		_, _ = conn.Read(tmp)
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\npartial")
+		<-time.After(400 * time.Millisecond)
+		_ = conn.Close()
+	}()
+	req := RawHTTPRequest{URL: "http://" + ln.Addr().String() + "/", TimeoutMS: 100}
+	res, err := DoRawHTTP(context.Background(), req, (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatalf("DoRawHTTP err = %v", err)
+	}
+	if res.StatusCode != 200 || !res.Truncated || string(res.Body) != "partial" {
+		t.Fatalf("timeout close-delimited response = %+v body=%q", res, res.Body)
 	}
 }

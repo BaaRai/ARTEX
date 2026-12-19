@@ -35,6 +35,7 @@ type TargetHealthSample struct {
 type TargetHealthEvent struct {
 	TaskID         string
 	Host           string
+	Outage         uint64
 	Consecutive    int
 	Routes         []string
 	LastStatusCode int
@@ -49,6 +50,7 @@ type targetHealthKey struct {
 type targetHealthState struct {
 	hasHealthy     bool
 	failures       int
+	outage         uint64
 	routes         map[string]struct{}
 	warned         bool
 	lastStatus     int
@@ -121,6 +123,9 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 		return TargetHealthEvent{}, false
 	}
 
+	if st.failures == 0 {
+		st.outage++
+	}
 	st.failures++
 	route := strings.TrimSpace(s.Template)
 	if route == "" {
@@ -147,9 +152,23 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 	return TargetHealthEvent{
 		TaskID:         taskID,
 		Host:           host,
+		Outage:         st.outage,
 		Consecutive:    st.failures,
 		Routes:         routes,
 		LastStatusCode: st.lastStatus,
 		LastExchangeID: st.lastExchangeID,
 	}, true
+}
+
+// EventCurrent reports whether ev still describes the host's current outage.
+// A healthy or non-failure response resets the failure streak and advances the
+// outage generation, so a queued event cannot publish after recovery.
+func (t *TargetHealthTracker) EventCurrent(ev TargetHealthEvent) bool {
+	if t == nil {
+		return true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.hosts[targetHealthKey{taskID: ev.TaskID, host: ev.Host}]
+	return st != nil && st.outage == ev.Outage && st.warned && st.failures >= TargetHealthMinFailures
 }
