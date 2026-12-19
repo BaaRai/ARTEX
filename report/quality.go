@@ -185,83 +185,40 @@ func reportBody(body, name, severity string) string {
 // one finding cannot dominate a document that also has to list every other one.
 const reportMaxReportBytes = 8 << 10
 
-// detailedReport renders the reporter-written body (overview / impact /
-// reproduction / evidence / fix), capped, for the task report. heading lets the
-// caller keep the document's own structure: the task report uses a bold label
-// (it is one block among many findings), the single-finding export uses an H2 so
-// the body stays a section like its siblings. Nothing is rendered when the body
-// was never written.
+// detailedReport caps the detail embedded in a task report.
 func detailedReport(body, heading string) string {
-	return detailedReportLimit(body, heading, reportMaxReportBytes)
+	return embeddedReport(body, heading, reportMaxReportBytes)
 }
 
-// detailedReportFull renders the same body uncapped. The findings export is the
-// canonical per-finding document, so it must never silently shorten the report.
+// detailedReportFull leaves the standalone document's Markdown intact.
 func detailedReportFull(body, heading string) string {
-	return detailedReportLimit(body, heading, 0)
+	if strings.TrimSpace(body) == "" {
+		return ""
+	}
+	return heading + "\n\n" + strings.Trim(body, "\r\n") + "\n\n"
 }
 
-func detailedReportLimit(body, heading string, limit int) string {
+// embeddedReport isolates the body from later findings and coverage sections.
+// The combined findings export uses limit 0 to retain the full report.
+func embeddedReport(body, heading string, limit int) string {
 	if strings.TrimSpace(body) == "" {
 		return ""
 	}
 	s := strings.Trim(body, "\r\n")
+	notice := ""
 	if limit > 0 && len(s) > limit {
-		cut := s[:limit]
-		for len(cut) > 0 && !utf8.ValidString(cut) {
-			cut = cut[:len(cut)-1] // never split a rune
+		s = s[:limit]
+		for len(s) > 0 && !utf8.ValidString(s) {
+			s = s[:len(s)-1] // never split a rune
 		}
-		cut = strings.TrimRight(cut, " \t\r\n")
-		// Rune safety is not enough: a cut inside an open ``` fence would swallow the
-		// truncation note — and every section after it, other findings included — into
-		// the stale code block. Close the fence before the note so the rest of the
-		// document still parses as the document.
-		if fence := unclosedFence(cut); fence != "" {
-			cut += "\n" + fence
-		}
-		return heading + "\n\n" + cut +
-			fmt.Sprintf("\n\n_Detailed report truncated at %d KiB; read the full text from the finding record._\n\n", limit>>10)
+		s = strings.TrimRight(s, " \t\r\n")
+		notice = fmt.Sprintf("_Detailed report truncated at %d KiB; read the full text from the finding record._\n\n", limit>>10)
 	}
-	return heading + "\n\n" + s + "\n\n"
-}
-
-// unclosedFence returns the delimiter of a code fence still open at the cut.
-// Shorter runs, the other fence character, and closing runs followed by text
-// are code content, not closing fences (CommonMark §4.5).
-func unclosedFence(s string) string {
-	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
-	fence := ""
-	for line := range strings.SplitSeq(s, "\n") {
-		indent := 0
-		for indent < len(line) && indent < 4 && line[indent] == ' ' {
-			indent++
-		}
-		if indent > 3 {
-			continue
-		}
-		line = line[indent:]
-		if len(line) < 3 || (line[0] != '`' && line[0] != '~') {
-			continue
-		}
-		n := 1
-		for n < len(line) && line[n] == line[0] {
-			n++
-		}
-		if n < 3 {
-			continue
-		}
-		tail := line[n:]
-		if fence == "" {
-			// A backtick in the info string makes this an ordinary text line.
-			if line[0] == '`' && strings.ContainsRune(tail, '`') {
-				continue
-			}
-			fence = line[:n]
-		} else if line[0] == fence[0] && n >= len(fence) && strings.Trim(tail, " \t") == "" {
-			fence = ""
-		}
+	// A fence may already be open in the original, even without a cut.
+	if fence := unclosedFence(s); fence != "" {
+		s += "\n" + fence
 	}
-	return fence
+	return heading + "\n\n" + s + "\n\n" + notice
 }
 
 // verificationLabel renders a verification state for a human-readable document.

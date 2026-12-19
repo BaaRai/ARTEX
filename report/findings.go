@@ -104,7 +104,12 @@ func writeExportDetails(b *strings.Builder, f *db.DBFinding, generatedAt *time.T
 	writeAssessment(b, q, f.Evidence, level, len(f.TrafficBindings) == 0)
 	b.WriteString(findingTrafficMarkdown(f, single))
 	b.WriteString(staleReportNotice(q.ReportStale()))
-	b.WriteString(detailedReportFull(reportBody(f.Report, name, f.Severity), detailHeading))
+	body := reportBody(f.Report, name, f.Severity)
+	if single {
+		b.WriteString(detailedReportFull(body, detailHeading))
+	} else {
+		b.WriteString(embeddedReport(body, detailHeading, 0))
+	}
 }
 
 var unsafeFilenameChars = regexp.MustCompile(`[^\p{Han}\p{L}\p{N}._-]+`)
