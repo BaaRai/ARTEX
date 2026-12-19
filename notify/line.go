@@ -87,7 +87,9 @@ func lineRequireTLS(base string) error {
 	if err != nil {
 		return fmt.Errorf("invalid API URL (%s)", redactRequestTarget(base))
 	}
-	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if u.RawQuery != "" || u.ForceQuery || strings.Contains(base, "#") {
+		// strings.Contains catches a bare "#" too: url.Parse reports an empty
+		// Fragment for "https://p/#", but the delimiter still breaks path joining.
 		return errors.New("invalid API URL: it must not contain a query or fragment")
 	}
 	if u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
@@ -142,14 +144,19 @@ func lineEndpoint(cfg map[string]any) (string, error) {
 	if base == "" {
 		base = "https://api.line.me"
 	}
-	base = strings.TrimSuffix(base, "/")
-	raw := base + "/v2/bot/message/push"
-	u, err := url.Parse(raw)
+	u, err := url.Parse(base)
 	if err != nil {
 		// Mirror the other channels: do not pass err through, so the address is
 		// not echoed into an error string.
 		return "", fmt.Errorf("failed to build API URL (base URL: %s)", redactRequestTarget(base))
 	}
+	// Append the push path to the parsed path, not to the raw string, so a stray
+	// query or fragment on base_url cannot be read as part of the appended path
+	// and send the request to "/". Validate already rejects a query or fragment;
+	// building the path this way (and clearing both, which the push endpoint
+	// never takes) is the robust backstop.
+	u.Path = strings.TrimSuffix(u.Path, "/") + "/v2/bot/message/push"
+	u.RawQuery, u.Fragment = "", ""
 	return u.String(), nil
 }
 
