@@ -278,6 +278,27 @@ func TestSettlingOwnershipSurvivesRevival(t *testing.T) {
 	}
 }
 
+func TestStaleSettlementDoesNotOverwriteRevivedRun(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	if err := s.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	oldOwner, marked := s.engine.markSettling(task.ID)
+	if !marked {
+		t.Fatal("could not mark settling")
+	}
+	s.engine.resetSettledRun(task.ID)
+	if err := s.m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	s.engine.settleTaskMarked(ctx, task, false, oldOwner)
+	if got := s.m.TaskStatus(task.ID); got != "running" {
+		t.Fatalf("stale settlement overwrote revived status: %q", got)
+	}
+}
+
 func TestDreamerCompletedTaskPass(t *testing.T) {
 	s, task, _ := dreamerFixture(t)
 	id := mustTaskID(t, task.ID)
