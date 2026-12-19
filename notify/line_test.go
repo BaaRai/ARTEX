@@ -12,7 +12,7 @@ func TestLineValidate(t *testing.T) {
 	if err := (lineChannel{}).Validate(ok); err != nil {
 		t.Errorf("a token + recipient should be accepted, got %v", err)
 	}
-	for _, base := range []string{"https://proxy.example.com", "http://127.0.0.1:3000"} {
+	for _, base := range []string{"https://proxy.example.com", "https://proxy.example.com/prefix", "http://127.0.0.1:3000"} {
 		okBase := map[string]any{"channel_access_token": "tok", "to": "U123", "base_url": base}
 		if err := (lineChannel{}).Validate(okBase); err != nil {
 			t.Errorf("base_url %q should be accepted, got %v", base, err)
@@ -24,6 +24,9 @@ func TestLineValidate(t *testing.T) {
 		{"channel_access_token": "tok", "to": "U123", "base_url": "ftp://x"}, // bad scheme
 		// http to a non-loopback host would send the Bearer token in cleartext.
 		{"channel_access_token": "tok", "to": "U123", "base_url": "http://proxy.example.com"},
+		// a query or fragment would make lineEndpoint target "/" instead of the push path.
+		{"channel_access_token": "tok", "to": "U123", "base_url": "https://proxy.example.com/?k=v"},
+		{"channel_access_token": "tok", "to": "U123", "base_url": "https://proxy.example.com/#x"},
 	}
 	for _, cfg := range bad {
 		if err := (lineChannel{}).Validate(cfg); err == nil {
