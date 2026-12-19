@@ -122,6 +122,53 @@ func TestTargetHealthEventCurrentTracksOutageGeneration(t *testing.T) {
 	}
 }
 
+func TestTargetHealthDoesNotRearmWarningOn500(t *testing.T) {
+	tr := NewTargetHealthTracker()
+	healthy := TargetHealthSample{TaskID: "7", Host: "app.example.test:80", Template: "/a", Method: "GET", StatusCode: 200}
+	tr.Observe(healthy)
+	var warned bool
+	for i := 0; i < 15; i++ {
+		s := healthy
+		s.StatusCode = 502
+		if i%2 == 1 {
+			s.Template = "/b"
+		}
+		_, warned = tr.Observe(s)
+	}
+	if !warned {
+		t.Fatal("expected initial warning")
+	}
+	reset := healthy
+	reset.StatusCode = 500
+	if _, warn := tr.Observe(reset); warn {
+		t.Fatal("500 warned")
+	}
+	for i := 0; i < 15; i++ {
+		s := healthy
+		s.StatusCode = 503
+		if i%2 == 1 {
+			s.Template = "/b"
+		}
+		if _, warn := tr.Observe(s); warn {
+			t.Fatalf("warned again after 500 without healthy recovery on failure %d", i+1)
+		}
+	}
+	if _, warn := tr.Observe(healthy); warn {
+		t.Fatal("healthy warned")
+	}
+	for i := 0; i < 15; i++ {
+		s := healthy
+		s.StatusCode = 502
+		if i%2 == 1 {
+			s.Template = "/b"
+		}
+		_, warned = tr.Observe(s)
+		if i == 14 && !warned {
+			t.Fatal("warning did not re-arm after healthy recovery")
+		}
+	}
+}
+
 func TestTrafficObserveTransportErrorNotifiesObserver(t *testing.T) {
 	var tr Traffic
 	var got []Observed

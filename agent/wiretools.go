@@ -388,6 +388,11 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 					notifyWireTransportError(ctx, reqs[0])
 					return actool.Errorf(err.Error()), nil
 				}
+				if err != nil {
+					// Write failure on the shared connection: one transport
+					// failure for the attempted target, not one per request.
+					notifyWireTransportError(ctx, reqs[0])
+				}
 				summaries := make([]map[string]any, 0, len(results))
 				exchangeIDs := make([]string, 0, len(results))
 				incomplete := err != nil
@@ -398,7 +403,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 					if failure == "" {
 						failure = strings.TrimSpace(r.Error)
 					}
-					if len(r.ResponseHead) == 0 && (r.Error != "" || err != nil) {
+					if err == nil && len(r.ResponseHead) == 0 && r.TransportError {
 						key := wireRequestMethod(reqs[i]) + " " + reqs[i].URL
 						if !notifiedTransport[key] {
 							notifiedTransport[key] = true
@@ -468,6 +473,9 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			if WireRecorderFrom(ctx) == nil {
 				return actool.Errorf("RawHTTP requires task traffic recording"), nil
 			}
+			if err := wire.ValidateRawSequence([]wire.RawHTTPRequest{req}); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			// Lease acquisition happens only after input, target and egress
 			// validation, so a rejected call never holds the host mutex lease.
 			if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
@@ -480,7 +488,9 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			}
 			res, err := wire.DoRawHTTP(ctx, req, wirePolicyDial(ctx, "RawHTTP"))
 			if err != nil && len(res.RequestHead) == 0 {
-				notifyWireTransportError(ctx, req)
+				if res.TransportError {
+					notifyWireTransportError(ctx, req)
+				}
 				return actool.Errorf(err.Error()), nil
 			}
 			failure := ""
@@ -489,7 +499,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			} else if res.Error != "" {
 				failure = res.Error
 			}
-			if len(res.ResponseHead) == 0 && (err != nil || res.Error != "") {
+			if res.TransportError {
 				notifyWireTransportError(ctx, req)
 			}
 			var id string
@@ -547,7 +557,7 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			"request (TCP_NODELAY + TLS), writes every byte except the last, waits at a barrier and sends the final byte of " +
 			"all requests together; requests may target different endpoints. h2_single_packet sends all requests as HTTP/2 " +
 			"streams on one TLS/H2 connection, initial frames without END_STREAM and final END_STREAM frames in one write; " +
-			"all requests must share one scheme://host:port and equal timeout_ms. Follows no redirects, never uses the " +
+			"all requests must share one scheme://host:port and equal timeout_ms (raw_wire is accepted only in last_byte_h1 mode). Follows no redirects, never uses the " +
 			"recording proxy; when the operator configured a Global Proxy, the validated target addresses are reached through " +
 			"that proxy. Validates every request through the task egress policy, records each exchange in task traffic and " +
 			"returns a compact status/header/time summary.",
@@ -618,14 +628,22 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			}
 			res, err := wire.RaceHTTP(ctx, rr, wirePolicyDial(ctx, "RaceHTTP"))
 			if err != nil && len(res.Attempts) == 0 {
+				if res.TransportError {
+					notifyWireTransportError(ctx, reqs[0])
+				}
 				return actool.Errorf(err.Error()), nil
 			}
 			recordingErrors := []string{}
 			perAttemptRecording := make([]string, len(res.Attempts))
 			notifiedTransport := map[string]bool{}
+			if res.TransportError {
+				key := wireRequestMethod(reqs[0]) + " " + reqs[0].URL
+				notifiedTransport[key] = true
+				notifyWireTransportError(ctx, reqs[0])
+			}
 			for i := range res.Attempts {
 				a := &res.Attempts[i]
-				if len(a.ResponseHead) == 0 && a.Error != "" {
+				if len(a.ResponseHead) == 0 && a.TransportError {
 					key := wireRequestMethod(reqs[i]) + " " + reqs[i].URL
 					if !notifiedTransport[key] {
 						notifiedTransport[key] = true

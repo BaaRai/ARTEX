@@ -151,6 +151,18 @@ func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, i
 		return
 	}
 	ctx = enrich.WithTaskID(ctx, t.taskID)
+	ip := strings.TrimSpace(item.ServiceIP)
+	if ip == "" {
+		ip = strings.TrimSpace(item.IP)
+	}
+	if ip == "" {
+		if u, err := url.Parse(strings.TrimSpace(item.URL)); err == nil {
+			if h := u.Hostname(); net.ParseIP(h) != nil {
+				ip = h
+			}
+		}
+	}
+	ctx = enrich.WithAttributionIP(ctx, ip)
 	switch typ {
 	case "root_domain", "subdomain":
 		if host := strings.TrimSpace(item.Domain); host != "" {

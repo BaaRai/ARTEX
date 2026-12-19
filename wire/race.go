@@ -80,6 +80,9 @@ type RaceHTTPResult struct {
 	TimeWindowMS       int64           `json:"time_window_ms"`
 	ExchangeIDs        []string        `json:"exchange_ids,omitempty"`
 	Attempts           []RawHTTPResult `json:"attempts,omitempty"`
+	// TransportError marks a batch-level dial/TLS/write/read failure against
+	// the target, as opposed to local request validation.
+	TransportError bool `json:"-"`
 }
 
 // ExpandRaceRequests resolves the requests/single shortcut into the exact
@@ -153,7 +156,7 @@ type h1Prepared struct {
 	stopCancel func()
 }
 
-func h1SetupFailure(requests []RawHTTPRequest, prepared []h1Prepared, failedAt int, duringWrite bool, msg string) RaceHTTPResult {
+func h1SetupFailure(requests []RawHTTPRequest, prepared []h1Prepared, failedAt int, duringWrite, transport bool, msg string) RaceHTTPResult {
 	results := make([]RawHTTPResult, len(requests))
 	for i := range results {
 		results[i] = RawHTTPResult{
@@ -167,6 +170,10 @@ func h1SetupFailure(requests []RawHTTPRequest, prepared []h1Prepared, failedAt i
 		case i == failedAt && duringWrite:
 			results[i].Error = "batch setup failed during this request's pre-write; partial request bytes may have been sent: " + msg
 			results[i].Truncated = true
+			results[i].TransportError = transport
+		case i == failedAt && transport:
+			results[i].Error = "batch setup failed before this request was sent: " + msg
+			results[i].TransportError = true
 		default:
 			results[i].Error = "batch setup failed before this request was sent: " + msg
 		}
@@ -208,13 +215,13 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 		if err := runSendCheck(sendCheck); err != nil {
 			cleanup()
 			msg := fmt.Sprintf("send authorization failed before pre-write: %v", err)
-			return h1SetupFailure(requests, prepared, i, false, msg), fmt.Errorf("%s", msg)
+			return h1SetupFailure(requests, prepared, i, false, false, msg), fmt.Errorf("%s", msg)
 		}
 		conn, err := dialRaw(ctx, p.req, p.ti, dial, "http/1.1")
 		if err != nil {
 			cleanup()
 			msg := fmt.Sprintf("request %d: %v", i, err)
-			return h1SetupFailure(requests, prepared, i, false, msg), fmt.Errorf("%s", msg)
+			return h1SetupFailure(requests, prepared, i, false, true, msg), fmt.Errorf("%s", msg)
 		}
 		p.conn = conn
 		p.stopCancel = interruptConnOnCancel(ctx, conn)
@@ -222,7 +229,7 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 		if err := writeAll(conn, p.full[:len(p.full)-1]); err != nil {
 			cleanup()
 			msg := fmt.Sprintf("request %d pre-write: %v", i, err)
-			return h1SetupFailure(requests, prepared, i, true, msg), fmt.Errorf("%s", msg)
+			return h1SetupFailure(requests, prepared, i, true, true, msg), fmt.Errorf("%s", msg)
 		}
 	}
 
@@ -256,6 +263,7 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 			if _, err := p.conn.Write(p.last); err != nil {
 				results[i] = RawHTTPResult{
 					RequestHead: p.head, RequestBody: p.body, Error: fmt.Sprintf("final write: %v", err),
+					TransportError: true,
 				}
 				return
 			}
@@ -267,6 +275,9 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 			res.DurationMS = time.Since(sent[i]).Milliseconds()
 			if err != nil {
 				res.Error = err.Error()
+				if len(res.ResponseHead) == 0 {
+					res.TransportError = true
+				}
 			}
 			results[i] = res
 		}(i)
@@ -405,7 +416,7 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 	deadline := requestDeadline(ctx, reqs[0].req, start)
 	conn, err := dialRawWithDeadline(ctx, reqs[0].req, reqs[0].ti, dial, deadline, "h2")
 	if err != nil {
-		return RaceHTTPResult{}, err
+		return RaceHTTPResult{TransportError: true}, err
 	}
 	graceful := true
 	stopCancel := interruptConnOnCancel(ctx, conn)
@@ -437,6 +448,7 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 			results[i].Truncated = true
 		}
 		summary := buildRaceSummary(ModeH2SinglePacket, results)
+		summary.TransportError = true
 		return summary, errors.New(msg)
 	}
 
@@ -541,6 +553,7 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		}
 		summary := buildRaceSummary(ModeH2SinglePacket, results)
 		summary.TimeWindowMS = releaseMS
+		summary.TransportError = true
 		return summary, fmt.Errorf("h2 request frames write: %v", cause)
 	}
 	type streamState struct {

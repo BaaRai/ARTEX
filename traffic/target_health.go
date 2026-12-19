@@ -113,12 +113,13 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 
 	if !targetGatewayOrTransportFailure(s.StatusCode) {
 		// Any non-failure response breaks the consecutive run. Only a real
-		// status below 500 marks the host as previously healthy.
+		// status below 500 marks the host as previously healthy and re-arms
+		// the once-per-outage warning.
 		st.failures = 0
 		st.routes = nil
-		st.warned = false
 		if targetHealthyResponse(s.StatusCode) {
 			st.hasHealthy = true
+			st.warned = false
 		}
 		return TargetHealthEvent{}, false
 	}

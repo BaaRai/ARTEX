@@ -84,6 +84,9 @@ type RawHTTPResult struct {
 	ExchangeID       string   `json:"exchange_id,omitempty"`
 	RequestBytesSent int      `json:"request_bytes_sent,omitempty"`
 	MaybeSent        bool     `json:"maybe_sent,omitempty"`
+	// TransportError marks a dial/write/read failure against the target, as
+	// opposed to local input validation or send-authorization errors.
+	TransportError bool `json:"-"`
 }
 
 type targetInfo struct {
@@ -438,7 +441,7 @@ func DoRawHTTP(ctx context.Context, req RawHTTPRequest, dial DialContext) (RawHT
 	deadline := requestDeadline(ctx, req, start)
 	conn, err := dialRaw(ctx, req, ti, dial, "http/1.1")
 	if err != nil {
-		return RawHTTPResult{}, err
+		return RawHTTPResult{TransportError: true}, err
 	}
 	graceful := true
 	stopCancel := interruptConnOnCancel(ctx, conn)
@@ -468,6 +471,7 @@ func DoRawHTTP(ctx context.Context, req RawHTTPRequest, dial DialContext) (RawHT
 			MaybeSent:        written > 0,
 			DurationMS:       time.Since(start).Milliseconds(),
 			Error:            fmt.Sprintf("write request after %d of %d bytes: %v", written, len(full), werr),
+			TransportError:   true,
 		}
 		return res, werr
 	}
@@ -478,6 +482,9 @@ func DoRawHTTP(ctx context.Context, req RawHTTPRequest, dial DialContext) (RawHT
 	res.RequestBytesSent = written
 	res.MaybeSent = written > 0
 	res.DurationMS = time.Since(start).Milliseconds()
+	if err != nil && res.StatusCode == 0 {
+		res.TransportError = true
+	}
 	if err != nil || res.Truncated {
 		// A response read failure or partial capture must not leave graceful
 		// TLS close_notify waiting on a dead/unfinished peer.
@@ -642,6 +649,9 @@ func DoRawHTTPSequence(ctx context.Context, reqs []RawHTTPRequest, dial DialCont
 		if err != nil {
 			results[i].Error = err.Error()
 			results[i].Truncated = true
+			if len(res.ResponseHead) == 0 {
+				results[i].TransportError = true
+			}
 			graceful = false
 			for j := i + 1; j < len(results); j++ {
 				results[j].DurationMS = time.Since(start).Milliseconds()
@@ -881,22 +891,23 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 				return res, nil
 			}
 		}
-		n, err := r.conn.Read(r.tmp)
-		if n > 0 {
-			if len(r.buf)+n > maxRawBuffered {
-				allowed := maxRawBuffered - len(r.buf)
-				if allowed > 0 {
-					r.buf = append(r.buf, r.tmp[:allowed]...)
-				}
-				if hasHead {
-					res, _ := parseRawResponse(append([]byte(nil), r.buf[headOff:]...), method)
-					res.Truncated = true
-					r.buf = nil
-					return res, nil
-				}
-				return RawHTTPResult{}, fmt.Errorf("response head or body exceeds buffer limits")
+		if len(r.buf) >= maxRawBuffered {
+			if hasHead {
+				res, _ := parseRawResponse(append([]byte(nil), r.buf[headOff:]...), method)
+				res.Truncated = true
+				r.buf = nil
+				return res, nil
 			}
-			r.buf = append(r.buf, r.tmp[:n]...)
+			return RawHTTPResult{}, fmt.Errorf("response head or body exceeds buffer limits")
+		}
+		space := maxRawBuffered - len(r.buf)
+		readBuf := r.tmp
+		if space < len(readBuf) {
+			readBuf = r.tmp[:space]
+		}
+		n, err := r.conn.Read(readBuf)
+		if n > 0 {
+			r.buf = append(r.buf, readBuf[:n]...)
 		}
 		if err != nil {
 			r.eof = true

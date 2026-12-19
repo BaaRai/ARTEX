@@ -83,6 +83,26 @@ func taskIDFromContext(ctx context.Context) int64 {
 	return id
 }
 
+type attributionIPContextKey struct{}
+
+// WithAttributionIP attaches the resolved asset IP to ctx so asynchronous
+// probe writes keep the same task-company attribution as the original insert.
+func WithAttributionIP(ctx context.Context, ip string) context.Context {
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, attributionIPContextKey{}, ip)
+}
+
+func attributionIPFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	ip, _ := ctx.Value(attributionIPContextKey{}).(string)
+	return strings.TrimSpace(ip)
+}
+
 // Engine owns the resolver, the proxy-routed HTTP client, and the worker pool.
 type Engine struct {
 	as     *db.AssetStore
@@ -513,6 +533,7 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 		StatusCode:    &statusCode,
 		ContentLength: &bodyLen,
 		PageTitle:     title,
+		IP:            attributionIPFromContext(ctx),
 		TaskID:        taskIDFromContext(ctx),
 	})
 }
