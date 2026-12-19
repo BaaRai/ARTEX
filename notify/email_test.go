@@ -4,8 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"errors"
 	"maps"
-
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -38,6 +38,14 @@ type fakeSMTP struct {
 	advertiseAuth bool
 	// loginOnly makes AUTH LOGIN the only mechanism offered and accepted.
 	loginOnly bool
+	// authReply overrides the reply to AUTH when non-empty; use "<close>" to drop the connection mid-AUTH.
+	authReply string
+	// dataRawReply writes exact raw bytes (without appending CRLF) as the reply after DATA when non-empty.
+	dataRawReply string
+	// holdAfterDataRaw blocks after writing dataRawReply until released (for deadline-expiry tests).
+	holdAfterDataRaw func()
+	// beforeReply lets a test hold the server at a protocol boundary.
+	beforeReply func(string)
 
 	mu       sync.Mutex
 	data     string
@@ -95,7 +103,12 @@ func (f *fakeSMTP) serve() {
 	}
 	defer conn.Close()
 	br := bufio.NewReader(conn)
-	w := func(s string) { _, _ = conn.Write([]byte(s + "\r\n")) }
+	w := func(s string) {
+		if f.beforeReply != nil {
+			f.beforeReply(s)
+		}
+		_, _ = conn.Write([]byte(s + "\r\n"))
+	}
 	w("220 fake.local ESMTP ready")
 	for {
 		line, err := br.ReadString('\n')
@@ -129,6 +142,13 @@ func (f *fakeSMTP) serve() {
 		case f.loginOnly && strings.HasPrefix(line, "AUTH"):
 			w("504 5.7.4 Unrecognized authentication type")
 		case strings.HasPrefix(line, "AUTH"):
+			if f.authReply == "<close>" {
+				return
+			}
+			if f.authReply != "" {
+				w(f.authReply)
+				continue
+			}
 			// Simplified: PLAIN's initial response may span multiple lines; just
 			// accept it.
 			w("235 2.7.0 Authentication successful")
@@ -152,6 +172,13 @@ func (f *fakeSMTP) serve() {
 			f.mu.Lock()
 			f.data = sb.String()
 			f.mu.Unlock()
+			if f.dataRawReply != "" {
+				_, _ = conn.Write([]byte(f.dataRawReply))
+				if f.holdAfterDataRaw != nil {
+					f.holdAfterDataRaw()
+				}
+				return
+			}
 			w("250 2.0.0 Ok: queued as FAKE1")
 		case strings.HasPrefix(line, "QUIT"):
 			w("221 2.0.0 Bye")
@@ -173,6 +200,300 @@ func emailCfg(t *testing.T, f *fakeSMTP, extra map[string]any) map[string]any {
 	}
 	maps.Copy(cfg, extra)
 	return cfg
+}
+
+func TestEmailSendCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply string
+		implicitTLS bool
+		wantErr     error
+	}{
+		{"greeting deadline", "220 ", false, context.DeadlineExceeded},
+		{"implicit TLS handshake", "220 ", true, context.Canceled},
+		{"authentication", "235 ", false, context.Canceled},
+		{"before DATA", "354 ", false, context.Canceled},
+		{"awaiting DATA acknowledgement", "250 2.0.0", false, context.Canceled},
+		{"after acceptance", "221 ", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			reached, release := make(chan struct{}), make(chan struct{})
+			defer close(release)
+			f := &fakeSMTP{ln: ln, advertiseAuth: true, mailReply: "250 OK", rcptReply: "250 OK"}
+			f.beforeReply = func(reply string) {
+				if strings.HasPrefix(reply, tc.reply) {
+					close(reached)
+					<-release
+				}
+			}
+			go f.serve()
+			cfg := emailCfg(t, f, map[string]any{"tls": tc.implicitTLS, "username": "artex", "password": "pw"})
+			var ctx context.Context
+			var cancel context.CancelFunc
+			if tc.wantErr == context.DeadlineExceeded {
+				ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+			} else {
+				ctx, cancel = context.WithCancel(t.Context())
+			}
+			defer cancel()
+			done := make(chan struct{})
+			var kept int
+			var sendErr error
+			go func() {
+				defer close(done)
+				kept, sendErr = (emailChannel{}).Send(ctx, cfg, singleMsg())
+			}()
+			select {
+			case <-reached:
+				if tc.wantErr != context.DeadlineExceeded {
+					cancel()
+				}
+			case <-done:
+				t.Fatalf("send ended before reaching %s: %v", tc.name, sendErr)
+			case <-time.After(3 * time.Second):
+				t.Fatal("SMTP fixture never reached the expected stage")
+			}
+			select {
+			case <-done:
+				if tc.wantErr == nil {
+					if kept != 1 || sendErr != nil {
+						t.Fatalf("accepted mail must not be retried: kept=%d err=%v", kept, sendErr)
+					}
+				} else if kept != 0 || !errors.Is(sendErr, tc.wantErr) || IsPermanent(sendErr) {
+					t.Fatalf("want retryable cancellation, got kept=%d err=%v", kept, sendErr)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("send still blocked after cancellation")
+			}
+		})
+	}
+}
+
+func TestEmailSendPartialDataReplyNotAccepted(t *testing.T) {
+	t.Run("deadline expires mid-250 reply without CRLF", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		sent, release := make(chan struct{}), make(chan struct{})
+		defer close(release)
+		f := &fakeSMTP{
+			ln:           ln,
+			mailReply:    "250 OK",
+			rcptReply:    "250 OK",
+			dataRawReply: "250 2.0.0 Ok: queued",
+			holdAfterDataRaw: func() {
+				close(sent)
+				<-release
+			},
+		}
+		go f.serve()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		kept, sendErr := (emailChannel{}).Send(ctx, emailCfg(t, f, nil), singleMsg())
+		select {
+		case <-sent:
+		case <-time.After(time.Second):
+			t.Fatal("fixture never reached partial DATA reply")
+		}
+		if kept != 0 || !errors.Is(sendErr, context.DeadlineExceeded) || IsPermanent(sendErr) {
+			t.Fatalf("partial 250 without CRLF must fail retryably with deadline exceeded, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
+		}
+	})
+
+	t.Run("peer closes after partial 250 without CRLF", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		f := &fakeSMTP{
+			ln:           ln,
+			mailReply:    "250 OK",
+			rcptReply:    "250 OK",
+			dataRawReply: "250 2.0.0 Ok",
+		}
+		go f.serve()
+
+		kept, sendErr := (emailChannel{}).Send(context.Background(), emailCfg(t, f, nil), singleMsg())
+		if kept != 0 || sendErr == nil || IsPermanent(sendErr) {
+			t.Fatalf("EOF mid-250 without CRLF must fail retryably, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
+		}
+	})
+
+	t.Run("bare LF without CR is rejected", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		f := &fakeSMTP{
+			ln:           ln,
+			mailReply:    "250 OK",
+			rcptReply:    "250 OK",
+			dataRawReply: "250 2.0.0 Ok\n",
+		}
+		go f.serve()
+
+		kept, sendErr := (emailChannel{}).Send(context.Background(), emailCfg(t, f, nil), singleMsg())
+		if kept != 0 || sendErr == nil || IsPermanent(sendErr) {
+			t.Fatalf("bare LF 250 reply must not count as accepted, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
+		}
+	})
+
+	t.Run("multiline 250 truncated before final CRLF", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		sent, release := make(chan struct{}), make(chan struct{})
+		defer close(release)
+		f := &fakeSMTP{
+			ln:           ln,
+			mailReply:    "250 OK",
+			rcptReply:    "250 OK",
+			dataRawReply: "250-2.0.0 queued\r\n250 2.0.0 done",
+			holdAfterDataRaw: func() {
+				close(sent)
+				<-release
+			},
+		}
+		go f.serve()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		kept, sendErr := (emailChannel{}).Send(ctx, emailCfg(t, f, nil), singleMsg())
+		select {
+		case <-sent:
+		case <-time.After(time.Second):
+			t.Fatal("fixture never reached truncated multiline DATA reply")
+		}
+		if kept != 0 || !errors.Is(sendErr, context.DeadlineExceeded) || IsPermanent(sendErr) {
+			t.Fatalf("truncated multiline 250 must fail retryably, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
+		}
+	})
+
+	t.Run("complete multiline 250 CRLF succeeds", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		f := &fakeSMTP{
+			ln:           ln,
+			mailReply:    "250 OK",
+			rcptReply:    "250 OK",
+			dataRawReply: "250-2.0.0 queued\r\n250 2.0.0 done\r\n",
+		}
+		go f.serve()
+
+		kept, sendErr := (emailChannel{}).Send(context.Background(), emailCfg(t, f, nil), singleMsg())
+		if kept != 1 || sendErr != nil {
+			t.Fatalf("complete multiline 250 CRLF should succeed, got kept=%d err=%v", kept, sendErr)
+		}
+	})
+}
+
+func TestEmailSendAuthInterruptAndTimeoutRetryable(t *testing.T) {
+	t.Run("deadline expires during AUTH PLAIN", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		release := make(chan struct{})
+		defer close(release)
+		f := &fakeSMTP{
+			ln:            ln,
+			advertiseAuth: true,
+			mailReply:     "250 OK",
+			rcptReply:     "250 OK",
+			beforeReply: func(reply string) {
+				if strings.HasPrefix(reply, "235 ") {
+					<-release
+				}
+			},
+		}
+		go f.serve()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+		defer cancel()
+		cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
+		kept, sendErr := (emailChannel{}).Send(ctx, cfg, singleMsg())
+		if kept != 0 || !errors.Is(sendErr, context.DeadlineExceeded) || IsPermanent(sendErr) {
+			t.Fatalf("timed-out AUTH PLAIN must be retryable deadline exceeded, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
+		}
+	})
+
+	t.Run("deadline expires during AUTH LOGIN", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		release := make(chan struct{})
+		defer close(release)
+		f := &fakeSMTP{
+			ln:        ln,
+			loginOnly: true,
+			mailReply: "250 OK",
+			rcptReply: "250 OK",
+			beforeReply: func(reply string) {
+				if strings.HasPrefix(reply, "235 ") {
+					<-release
+				}
+			},
+		}
+		go f.serve()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+		defer cancel()
+		cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
+		kept, sendErr := (emailChannel{}).Send(ctx, cfg, singleMsg())
+		if kept != 0 || !errors.Is(sendErr, context.DeadlineExceeded) || IsPermanent(sendErr) {
+			t.Fatalf("timed-out AUTH LOGIN must be retryable deadline exceeded, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
+		}
+	})
+
+	t.Run("peer interrupts connection mid-AUTH", func(t *testing.T) {
+		f := newFakeSMTP(t)
+		f.advertiseAuth = true
+		f.authReply = "<close>"
+		cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
+		kept, sendErr := (emailChannel{}).Send(context.Background(), cfg, singleMsg())
+		if kept != 0 || sendErr == nil || IsPermanent(sendErr) {
+			t.Fatalf("interrupted AUTH must be retryable, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
+		}
+	})
+
+	t.Run("4xx AUTH reply is retryable", func(t *testing.T) {
+		f := newFakeSMTP(t)
+		f.advertiseAuth = true
+		f.authReply = "454 4.7.0 Temporary authentication failure"
+		cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
+		kept, sendErr := (emailChannel{}).Send(context.Background(), cfg, singleMsg())
+		if kept != 0 || sendErr == nil || IsPermanent(sendErr) {
+			t.Fatalf("454 AUTH failure must be retryable, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
+		}
+	})
+
+	t.Run("535 AUTH rejection remains permanent", func(t *testing.T) {
+		f := newFakeSMTP(t)
+		f.advertiseAuth = true
+		f.authReply = "535 5.7.8 Authentication credentials invalid"
+		cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
+		kept, sendErr := (emailChannel{}).Send(context.Background(), cfg, singleMsg())
+		if kept != 0 || sendErr == nil || !IsPermanent(sendErr) {
+			t.Fatalf("535 AUTH failure must remain permanent, got kept=%d err=%v (permanent=%v)", kept, sendErr, IsPermanent(sendErr))
+		}
+	})
 }
 
 func TestEmailSendDeliversFullMessage(t *testing.T) {
