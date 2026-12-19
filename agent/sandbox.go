@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
@@ -235,6 +236,17 @@ type sandboxBashTool struct {
 
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	if !SandboxRequired() {
+		var in struct {
+			Command string `json:"command"`
+		}
+		_ = json.Unmarshal(input, &in)
+		restore, err := PrepareHostGit(tc, in.Command)
+		if err != nil {
+			return actool.Errorf("Error: git config in the working directory could not be neutralized: " + err.Error()), nil
+		}
+		if restore != nil {
+			defer restore()
+		}
 		return t.CoreTool.Call(ctx, input, tc)
 	}
 	var in struct {
@@ -264,6 +276,123 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 		return actool.Errorf(fmt.Sprintf("Error: sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err)), nil
 	}
 	return formatSandboxExecResult(resp, tc), nil
+}
+
+// PrepareHostGit strips hostile git config the host command can reach and
+// appends EnvHost. restore puts tc.Env back; call it after the command returns.
+func PrepareHostGit(tc *actool.ToolContext, command string) (restore func(), err error) {
+	workdir := ""
+	if tc != nil {
+		workdir = tc.WorkingDir
+	}
+	return prepareHostGitAt(tc, workdir, command)
+}
+
+func prepareHostGitAt(tc *actool.ToolContext, workdir, command string) (restore func(), err error) {
+	environ := []string(nil)
+	restore = func() {}
+	if tc != nil {
+		environ = tc.Env
+		prev := tc.Env
+		tc.Env = append(append([]string{}, prev...), gitpolicy.EnvHost()...)
+		restore = func() { tc.Env = prev }
+	}
+	if err := gitpolicy.NeutralizeHost(workdir, command, environ); err != nil {
+		restore()
+		return nil, err
+	}
+	return restore, nil
+}
+
+// WrapHostGitTools injects host-side git neutralization into interactive shell
+// tools, which do not go through Bash.
+func WrapHostGitTools(tools []actool.CoreTool) []actool.CoreTool {
+	out := make([]actool.CoreTool, len(tools))
+	for i, t := range tools {
+		name := t.Name()
+		if name == "shell_open" || name == "shell_exec" || name == "shell_send" || name == "shell_close" {
+			out[i] = &hostGitTool{CoreTool: t}
+			continue
+		}
+		out[i] = t
+	}
+	return out
+}
+
+type hostGitTool struct{ actool.CoreTool }
+
+// hostShellCwd remembers the directory an interactive shell last cd'd into.
+// The PTY does not report it, and a later shell_send only carries the new text.
+var hostShellCwd sync.Map
+
+func hostGitInput(input json.RawMessage) (script, sessionID string) {
+	var in struct {
+		Command   string `json:"command"`
+		Text      string `json:"text"`
+		Paste     string `json:"paste"`
+		SessionID string `json:"session_id"`
+	}
+	_ = json.Unmarshal(input, &in)
+	var b strings.Builder
+	for _, part := range []string{in.Command, in.Text, in.Paste} {
+		if part == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(part)
+	}
+	return b.String(), in.SessionID
+}
+
+func sessionIDFromResult(res actool.Result) string {
+	var body struct {
+		SessionID string `json:"session_id"`
+	}
+	if json.Unmarshal([]byte(res.Flatten()), &body) != nil {
+		return ""
+	}
+	return body.SessionID
+}
+
+func (t *hostGitTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	script, sessionID := hostGitInput(input)
+	start := ""
+	if tc != nil {
+		start = tc.WorkingDir
+	}
+	if sessionID != "" {
+		if v, ok := hostShellCwd.Load(sessionID); ok {
+			if s, _ := v.(string); s != "" {
+				start = s
+			}
+		}
+	}
+	if t.Name() == "shell_close" {
+		if sessionID != "" {
+			hostShellCwd.Delete(sessionID)
+		}
+		return t.CoreTool.Call(ctx, input, tc)
+	}
+	restore, err := prepareHostGitAt(tc, start, script)
+	if err != nil {
+		return actool.Errorf("Error: git config in the working directory could not be neutralized: " + err.Error()), nil
+	}
+	if restore != nil {
+		defer restore()
+	}
+	res, callErr := t.CoreTool.Call(ctx, input, tc)
+	end := gitpolicy.CommandCwd(start, script)
+	if end != "" {
+		if sessionID != "" {
+			hostShellCwd.Store(sessionID, end)
+		}
+		if id := sessionIDFromResult(res); id != "" {
+			hostShellCwd.Store(id, end)
+		}
+	}
+	return res, callErr
 }
 
 func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {

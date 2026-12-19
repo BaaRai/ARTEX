@@ -179,6 +179,7 @@ func TestPropertyValidateInvariants(t *testing.T) {
 		"GCP_PROJECT", "AZURE_TENANT_ID", "MY_API_KEY", "AUTH_TOKEN", "DB_PASSWORD",
 		"CLIENT_SECRET", "LD_PRELOAD", "ld_library_path", "PATH", "http_proxy",
 		"HTTPS_PROXY", "BASH_ENV", "PYTHONPATH", "NODE_OPTIONS", "GIT_SSH_COMMAND",
+		"GIT_CONFIG_COUNT", "GIT_EXEC_PATH", "GIT_ASKPASS", "GIT_TEMPLATE_DIR",
 	}
 	for _, k := range badEnvNames {
 		if err := ValidateEnv(map[string]string{k: "x"}); err == nil {

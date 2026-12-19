@@ -37,6 +37,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Autumn-27/artex/gitpolicy"
 	"github.com/Autumn-27/artex/landlock"
 )
 
@@ -106,6 +107,10 @@ func run() int {
 		fmt.Fprintln(os.Stderr, err.Error())
 		fmt.Fprintln(os.Stderr, "usage: artex-exec-wrap ["+landlockFlag+"enforce|required|off] [--allow-read=<dir>|--allow-write=<dir>]... <timeout_ms> -- <argv...>")
 		return 2
+	}
+	if err := neutralizeCwdGit(); err != nil {
+		fmt.Fprintf(os.Stderr, "artex-exec-wrap: %s\n", err.Error())
+		return 1
 	}
 
 	target := argv
@@ -188,6 +193,21 @@ func runInit() int {
 			return 0
 		}
 	}
+}
+
+// neutralizeCwdGit strips a hostile repository config before the command runs.
+// A second call on an already-clean repository does not rewrite the file.
+// A symlink is a failure: the command is not started.
+func neutralizeCwdGit() error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	command := ""
+	if len(os.Args) >= 6 && os.Args[2] == "--" && os.Args[3] == "bash" && os.Args[4] == "-c" {
+		command = os.Args[5]
+	}
+	return gitpolicy.NeutralizeHost(cwd, command, os.Environ())
 }
 
 func terminateGroup(pgid int, waitCh <-chan error, grace time.Duration) {
