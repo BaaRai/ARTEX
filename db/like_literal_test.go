@@ -15,6 +15,8 @@ var likeLiteralCases = []struct{ name, q, hit, decoy string }{
 	{"percent", "%2e%2e", "GET /%2e%2e/etc/passwd", "GET /a2eb2e/etc/passwd"},
 	{"backslash", `CORP\admin`, `login as corp\admin`, "login as CORPadmin"},
 	{"trailing backslash", `C:\`, `found C:\ share`, "found C: share"},
+	{"quotes", `name="csrf"`, `field NAME="csrf" found`, "field name=csrf found"},
+	{"backslash and quote", `x\"admin`, `payload x\"admin`, `payload x"admin`},
 }
 
 func likeLiteralStore(t *testing.T) (*DB, *ExplorationStore, int64) {
@@ -130,6 +132,34 @@ func TestNodeSearchesMatchKeywordLiterally(t *testing.T) {
 	}
 }
 
+// The searches over payload::text also find a fragment of the JSON itself.
+func TestNodeSearchesFindJSONFragment(t *testing.T) {
+	_, s, _ := likeLiteralStore(t)
+	var want int64
+	for _, checkpoint := range []string{"other", "resume"} {
+		id, err := s.AddNode("fact", map[string]any{"summary": "x", "outcome": "incomplete", "checkpoint": checkpoint}, 0, "confirmed", "worker", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = id
+	}
+	const q = `"checkpoint": "resume"`
+	nodes, total, err := s.NodesPage(NodeFilter{Query: q}, 1, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(nodes) != 1 || nodes[0].ID != want {
+		t.Errorf("nodes page: got %+v total %d, want only node %d", nodes, total, want)
+	}
+	nodes, total, _, err = s.PlanningContinuations(context.Background(), 0, 10, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(nodes) != 1 || nodes[0].ID != want {
+		t.Errorf("planning continuations: got %+v total %d, want only node %d", nodes, total, want)
+	}
+}
+
 func TestPanelSearchesMatchKeywordLiterally(t *testing.T) {
 	for _, c := range likeLiteralCases {
 		t.Run(c.name, func(t *testing.T) {
@@ -201,7 +231,8 @@ func TestPanelSearchesMatchKeywordLiterally(t *testing.T) {
 				if err := d.QueryRow(`INSERT INTO companies(name,nkey) VALUES ($1,$2) RETURNING id`, name, fmt.Sprintf("like-%d", time.Now().UnixNano())).Scan(&company); err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM companies WHERE name=$1`, name) })
+				id := company
+				t.Cleanup(func() { cleanupExec(t, d, `DELETE FROM companies WHERE id=$1`, id) })
 			}
 			mentions, err := d.SearchChatMentions(context.Background(), "company", c.q)
 			if err != nil {

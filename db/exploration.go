@@ -1083,7 +1083,7 @@ func (s *ExplorationStore) NodesPage(f NodeFilter, page, size int) ([]*Node, int
 	if q := strings.TrimSpace(f.Query); q != "" {
 		args = append(args, likeContainsJSON(q), likeContains(q))
 		ors := []string{
-			"payload::text ILIKE $" + fmt.Sprint(len(args)-1),
+			"payload::text ILIKE ANY($" + fmt.Sprint(len(args)-1) + "::text[])",
 			"COALESCE(origin,'') ILIKE $" + fmt.Sprint(len(args)),
 		}
 		// A bare number (or the "#"-prefixed form the UI shows, e.g. "#41") is
