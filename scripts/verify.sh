@@ -199,7 +199,7 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
       install.sh update.sh start.sh build.sh scripts/backup.sh scripts/rotate-secrets.sh \
       scripts/test-rotate-secrets.sh scripts/verify.sh \
       wordlists/fetch-seclists.sh \
-      reset-password.sh scripts/extract-changelog-section.sh \
+      reset-password.sh scripts/test-reset-password.sh scripts/extract-changelog-section.sh \
       scripts/test-extract-changelog-section.sh .github/scripts/bot.sh \
       scripts/test-bot-context.sh scripts/test-bot-mention.sh \
       scripts/test-docker-sock.sh scripts/test-verify.sh \
@@ -217,6 +217,7 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   run_step "runner token tests" bash scripts/test-runner-token.sh
   run_step "build packaging tests" bash scripts/test-build-packaging.sh
   run_step "rotate secrets tests" bash scripts/test-rotate-secrets.sh
+  run_step "reset password tests" bash scripts/test-reset-password.sh
   run_step "verification script tests" bash scripts/test-verify.sh
 fi
 

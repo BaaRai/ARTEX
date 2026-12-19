@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+# Tests which database reset-password.sh connects to, against a stub psql.
+# No PostgreSQL instance is required.
+set -euo pipefail
+
+script="$(cd "$(dirname "$0")/.." && pwd)/reset-password.sh"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/psql" <<'STUB'
+#!/usr/bin/env bash
+cat > /dev/null
+{
+  printf 'args=%s\n' "$*"
+  printf 'PGPASSWORD=%s\n' "${PGPASSWORD:-}"
+  printf 'PGSSLMODE=%s\n' "${PGSSLMODE:-}"
+  printf 'PGDATABASE=%s\n' "${PGDATABASE:-}"
+} > "$PSQL_LOG"
+STUB
+chmod +x "$tmp/bin/psql"
+
+fail=0
+
+# run_reset <dir> [VAR=value...] [-- reset-password.sh args...]: run the script
+# from <dir> with a clean database environment plus the given variables.
+run_reset() {
+  local dir=$1 status=0
+  shift
+  local vars=()
+  while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+    vars+=("$1")
+    shift
+  done
+  [ $# -gt 0 ] && shift
+  rm -f "$tmp/psql.log"
+  (
+    cd "$dir"
+    env -u ARTEX_PG_DSN -u ARTEX_PG_HOST -u ARTEX_PG_PORT -u ARTEX_PG_USER \
+      -u ARTEX_PG_PASSWORD -u ARTEX_PG_DBNAME -u ARTEX_PG_SSLMODE -u ARTEX_CONFIG \
+      -u PGPASSWORD -u PGSSLMODE -u PGUSER -u PGDATABASE \
+      PATH="$tmp/bin:$PATH" PSQL_LOG="$tmp/psql.log" "${vars[@]}" \
+      bash "$script" -p 'correct-horse-battery' -y "$@"
+  ) > "$tmp/log" 2>&1 || status=$?
+  return "$status"
+}
+
+# expect <name> <line>...: every line must appear in what psql received.
+expect() {
+  local name=$1 line
+  shift
+  for line in "$@"; do
+    if [ ! -f "$tmp/psql.log" ] || ! grep -Fxq -- "$line" "$tmp/psql.log"; then
+      echo "FAIL: $name: psql did not get '$line'"
+      sed 's/^/  log: /' "$tmp/log"
+      [ -f "$tmp/psql.log" ] && sed 's/^/  psql: /' "$tmp/psql.log"
+      fail=1
+      return 0
+    fi
+  done
+  echo "PASS: $name"
+}
+
+write_config() {
+  cat > "$1" <<'JSON'
+{
+  "database": {
+    "host": "file.internal",
+    "port": 5433,
+    "user": "fileuser",
+    "password": "filepass",
+    "dbname": "filedb",
+    "sslmode": "disable"
+  }
+}
+JSON
+}
+
+# 1. ARTEX_PG_DSN is used as is.
+mkdir -p "$tmp/dsn"
+run_reset "$tmp/dsn" ARTEX_PG_DSN='postgres://u:p@dsn.internal:5432/artex' -- -m local || true
+expect "ARTEX_PG_DSN" 'args=postgres://u:p@dsn.internal:5432/artex -v ON_ERROR_STOP=1 -q'
+
+# 2. config.json in the working directory supplies the fields.
+mkdir -p "$tmp/file"
+write_config "$tmp/file/config.json"
+run_reset "$tmp/file" -- -m local || true
+expect "config.json fields" \
+  'args=-h file.internal -p 5433 -U fileuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=filedb' \
+  'PGPASSWORD=filepass'
+
+# 3. The ARTEX_PG_* parts the server reads are used when there is no config.json.
+pg_env=(ARTEX_PG_HOST=env.internal ARTEX_PG_PORT=6543 ARTEX_PG_USER=envuser
+  ARTEX_PG_PASSWORD='env pass' ARTEX_PG_DBNAME=envdb ARTEX_PG_SSLMODE=require)
+mkdir -p "$tmp/env"
+run_reset "$tmp/env" "${pg_env[@]}" -- -m local || true
+expect "ARTEX_PG_* parts" \
+  'args=-h env.internal -p 6543 -U envuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=envdb' \
+  'PGPASSWORD=env pass' 'PGSSLMODE=require'
+
+# 4. They win over config.json, as they do for the server.
+run_reset "$tmp/file" "${pg_env[@]}" -- -m local || true
+expect "ARTEX_PG_* parts over config.json" \
+  'args=-h env.internal -p 6543 -U envuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=envdb' \
+  'PGPASSWORD=env pass'
+
+# 5. Without -m, ARTEX_PG_* parts select local mode even next to docker-compose.yml.
+mkdir -p "$tmp/auto"
+touch "$tmp/auto/docker-compose.yml"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$tmp/bin/docker"
+chmod +x "$tmp/bin/docker"
+run_reset "$tmp/auto" "${pg_env[@]}" || true
+rm -f "$tmp/bin/docker"
+expect "ARTEX_PG_* parts select local mode" \
+  'args=-h env.internal -p 6543 -U envuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=envdb'
+
+# 6. ARTEX_CONFIG names the config file, as it does for the server.
+mkdir -p "$tmp/artex-config" "$tmp/etc"
+write_config "$tmp/etc/artex.json"
+run_reset "$tmp/artex-config" ARTEX_CONFIG="$tmp/etc/artex.json" || true
+expect "ARTEX_CONFIG" \
+  'args=-h file.internal -p 5433 -U fileuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=filedb' \
+  'PGPASSWORD=filepass'
+
+# 7. A set ARTEX_CONFIG keeps local mode even when the file is missing, so the
+# script stops instead of writing to the compose database.
+printf '#!/usr/bin/env bash\necho called > "%s/docker.log"\n' "$tmp" > "$tmp/bin/docker"
+chmod +x "$tmp/bin/docker"
+status=0
+run_reset "$tmp/auto" ARTEX_CONFIG="$tmp/etc/missing.json" || status=$?
+rm -f "$tmp/bin/docker"
+if [ "$status" -ne 0 ] && [ ! -f "$tmp/docker.log" ] && [ ! -f "$tmp/psql.log" ] \
+  && grep -q 'deployment mode: local' "$tmp/log"; then
+  echo "PASS: missing ARTEX_CONFIG keeps local mode"
+else
+  echo "FAIL: missing ARTEX_CONFIG keeps local mode (status $status)"
+  sed 's/^/  log: /' "$tmp/log"
+  fail=1
+fi
+rm -f "$tmp/docker.log"
+
+# 8. The database name reaches psql as a plain name, never as a connection
+# string, since the server puts it in the URL path as is.
+run_reset "$tmp/env" ARTEX_PG_USER=envuser ARTEX_PG_DBNAME='dbname=other host=elsewhere' -- -m local || true
+expect "database name is not a connection string" \
+  'args=-h 127.0.0.1 -p 5432 -U envuser -v ON_ERROR_STOP=1 -q' \
+  'PGDATABASE=dbname=other host=elsewhere'
+
+# 9. Brackets around an IPv6 host are dropped, as the server's buildDSN does.
+run_reset "$tmp/env" ARTEX_PG_HOST='[::1]' ARTEX_PG_USER=envuser ARTEX_PG_DBNAME=envdb -- -m local || true
+expect "IPv6 host brackets" 'args=-h ::1 -p 5432 -U envuser -v ON_ERROR_STOP=1 -q'
+
+# 10. Without a user or database name, libpq's PGUSER and PGDATABASE fill in,
+# as pgx does for the server when its URL has no user or path.
+run_reset "$tmp/env" ARTEX_PG_HOST=env.internal PGUSER=pguser PGDATABASE=pgdb -- -m local || true
+expect "PGUSER and PGDATABASE fallback" \
+  'args=-h env.internal -p 5432 -U pguser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=pgdb'
+
+# 11. The ARTEX_PG_* values still win over them.
+run_reset "$tmp/env" "${pg_env[@]}" PGUSER=pguser PGDATABASE=pgdb -- -m local || true
+expect "ARTEX_PG_* over PGUSER and PGDATABASE" \
+  'args=-h env.internal -p 6543 -U envuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=envdb'
+
+# 12. PGUSER and PGDATABASE alone are not a database config: the server stops
+# with "no database config found", so the script must not reset anything.
+status=0
+run_reset "$tmp/env" ARTEX_CONFIG="$tmp/etc/missing.json" PGUSER=pguser PGDATABASE=pgdb || status=$?
+if [ "$status" -ne 0 ] && [ ! -f "$tmp/psql.log" ]; then
+  echo "PASS: PGUSER and PGDATABASE without a config source"
+else
+  echo "FAIL: PGUSER and PGDATABASE without a config source (status $status)"
+  sed 's/^/  log: /' "$tmp/log"
+  fail=1
+fi
+
+# 13. When the user comes from PGUSER the server's URL has no user info, so it
+# drops ARTEX_PG_PASSWORD and pgx keeps the inherited PGPASSWORD.
+run_reset "$tmp/env" ARTEX_PG_HOST=env.internal ARTEX_PG_PASSWORD=envpass \
+  PGUSER=pguser PGDATABASE=pgdb PGPASSWORD=inherited -- -m local || true
+expect "PGPASSWORD kept when the user comes from PGUSER" 'PGPASSWORD=inherited'
+
+# 14. An explicit -W still wins.
+run_reset "$tmp/env" ARTEX_PG_HOST=env.internal ARTEX_PG_PASSWORD=envpass \
+  PGUSER=pguser PGDATABASE=pgdb PGPASSWORD=inherited -- -m local -W clipass || true
+expect "-W over PGPASSWORD" 'PGPASSWORD=clipass'
+
+# 15. The server trims ARTEX_PG_DSN and the ARTEX_PG_* parts other than the
+# password, so blank ones fall back to the config file.
+run_reset "$tmp/file" ARTEX_PG_DSN='  ' ARTEX_PG_HOST='   ' -- -m local || true
+expect "blank ARTEX_PG_* values fall back to config.json" \
+  'args=-h file.internal -p 5433 -U fileuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=filedb'
+
+# 16. Spaces around the values are dropped, but not around the password.
+run_reset "$tmp/env" ARTEX_PG_HOST=' env.internal ' ARTEX_PG_USER=' envuser' \
+  ARTEX_PG_DBNAME='envdb ' ARTEX_PG_PASSWORD=' env pass ' -- -m local || true
+expect "ARTEX_PG_* values are trimmed" \
+  'args=-h env.internal -p 5432 -U envuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=envdb' \
+  'PGPASSWORD= env pass '
+
+# 17. ARTEX_CONFIG is trimmed too.
+run_reset "$tmp/artex-config" ARTEX_CONFIG=" $tmp/etc/artex.json " -- -m local || true
+expect "ARTEX_CONFIG is trimmed" 'PGDATABASE=filedb'
+
+# 18. A blank database.dsn in the config file falls back to its fields.
+mkdir -p "$tmp/blank-dsn"
+printf '{"database": {"dsn": "  ", "host": "file.internal", "user": "fileuser", "dbname": "filedb"}}\n' \
+  > "$tmp/blank-dsn/config.json"
+run_reset "$tmp/blank-dsn" -- -m local || true
+expect "blank database.dsn falls back to the fields" \
+  'args=-h file.internal -p 5432 -U fileuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=filedb'
+
+# 19. A database.dsn that is not a string makes the server fail to load the
+# config, so the script must not connect anywhere either.
+mkdir -p "$tmp/number-dsn"
+printf '{"database": {"dsn": 5432, "host": "file.internal", "user": "fileuser", "dbname": "filedb"}}\n' \
+  > "$tmp/number-dsn/config.json"
+status=0
+run_reset "$tmp/number-dsn" -- -m local || status=$?
+if [ "$status" -ne 0 ] && [ ! -f "$tmp/psql.log" ] && grep -q 'database.dsn' "$tmp/log"; then
+  echo "PASS: non-string database.dsn is refused"
+else
+  echo "FAIL: non-string database.dsn is refused (status $status)"
+  sed 's/^/  log: /' "$tmp/log"
+  [ -f "$tmp/psql.log" ] && sed 's/^/  psql: /' "$tmp/psql.log"
+  fail=1
+fi
+
+# 20-21. Without python3 the script falls back to grep, which only reads the
+# separate fields. A PATH holding every command but python stands in for that.
+mkdir -p "$tmp/nopy"
+IFS=: read -ra path_dirs <<< "$tmp/bin:$PATH"
+for d in "${path_dirs[@]}"; do
+  for f in "$d"/*; do
+    [ -e "$f" ] || continue
+    n=${f##*/}
+    case $n in python*) continue ;; esac
+    [ -e "$tmp/nopy/$n" ] || ln -s "$f" "$tmp/nopy/$n"
+  done
+done
+if PATH="$tmp/nopy" command -v python3 >/dev/null 2>&1; then
+  echo "FAIL: could not hide python3"
+  fail=1
+else
+  run_reset "$tmp/file" PATH="$tmp/nopy" -- -m local || true
+  expect "config.json fields without python3" \
+    'args=-h file.internal -p 5433 -U fileuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=filedb'
+
+  mkdir -p "$tmp/dsn-nopy"
+  printf '{"database": {"dsn": "postgres://u@dsn.internal/dsndb", "host": "file.internal", "user": "fileuser", "dbname": "filedb"}}\n' \
+    > "$tmp/dsn-nopy/config.json"
+  status=0
+  run_reset "$tmp/dsn-nopy" PATH="$tmp/nopy" -- -m local || status=$?
+  if [ "$status" -ne 0 ] && [ ! -f "$tmp/psql.log" ] && grep -q 'python3' "$tmp/log"; then
+    echo "PASS: database.dsn without python3 is refused"
+  else
+    echo "FAIL: database.dsn without python3 is refused (status $status)"
+    sed 's/^/  log: /' "$tmp/log"
+    [ -f "$tmp/psql.log" ] && sed 's/^/  psql: /' "$tmp/psql.log"
+    fail=1
+  fi
+fi
+
+exit "$fail"
