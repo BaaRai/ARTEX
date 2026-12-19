@@ -62,7 +62,8 @@ dotenv_lookup() {
 }
 
 dotenv_expand_value() {
-  local raw="$1" dquoted="$2" out="" i=0 len=${#raw} ch next ref expr default val
+  local raw="$1" dquoted="$2"
+  local out="" i=0 len=${#raw} ch next ref expr default val
   while ((i < len)); do
     ch="${raw:i:1}"
     if [ "$dquoted" -eq 1 ] && [ "$ch" = '\' ] && ((i + 1 < len)); then
@@ -126,7 +127,8 @@ dotenv_expand_value() {
 }
 
 dotenv_parse_rhs() {
-  local raw="$1" i=0 len=${#raw} ch next buf=""
+  local raw="$1"
+  local i=0 len=${#raw} ch next buf=""
   raw="${raw#"${raw%%[![:space:]]*}"}"
   len=${#raw}
   case "$raw" in
