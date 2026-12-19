@@ -11,17 +11,17 @@ import (
 // deliverable can be audited without the live panel (H5).
 func TestMarkdownRendersProvenance(t *testing.T) {
 	md := Markdown(Input{Title: "t", Provenance: &Provenance{
-		Models:              []string{"gpt-x"},
-		WallTime:            90 * time.Minute,
-		InputTokens:         10,
-		OutputTokens:        5,
-		CacheReadTokens:     3,
-		CacheWriteTokens:    2,
-		ToolCalls:           7,
-		ToolErrors:          2,
-		EgressDeniedHosts:   []string{"blocked.example", "internal.example"},
-		MCPHealth:           []string{"rea: ok", "browser: down (connect: refused)"},
-		BoundEvidence:       []string{"finding #12: ex-1, ex-2"},
+		Models:            []string{"gpt-x"},
+		WallTime:          90 * time.Minute,
+		InputTokens:       10,
+		OutputTokens:      5,
+		CacheReadTokens:   3,
+		CacheWriteTokens:  2,
+		ToolCalls:         7,
+		ToolErrors:        2,
+		EgressDeniedHosts: []string{"blocked.example", "internal.example"},
+		MCPHealth:         []string{"rea: ok", "browser: down (connect: refused)"},
+		BoundEvidence:     []string{"finding #12: ex-1, ex-2"},
 	}})
 	for _, want := range []string{
 		"## Run provenance",

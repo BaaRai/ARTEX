@@ -99,7 +99,8 @@ func TestMCPHealthStaleDecision(t *testing.T) {
 	}
 }
 
-func listMCPByName(t *testing.T, pg *db.DB, name string) *db.MCPServer {	t.Helper()
+func listMCPByName(t *testing.T, pg *db.DB, name string) *db.MCPServer {
+	t.Helper()
 	rows, err := pg.ListMCP()
 	if err != nil {
 		t.Fatal(err)

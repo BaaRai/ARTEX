@@ -690,16 +690,16 @@ const (
 // cause of a non-allow decision, so the panel and an agent can tell a scope
 // refusal from a DNS failure or an upstream outage without parsing prose.
 const (
-	EgressReasonDenyRule       = "deny_rule"
-	EgressReasonNotInScope     = "not_in_scope"
-	EgressReasonNeverAllowed   = "never_allowed"
-	EgressReasonManagement     = "management_network"
-	EgressReasonDNS            = "dns_failure"
-	EgressReasonUpstream       = "upstream_error"
-	EgressReasonADB            = "adb_not_configured"
+	EgressReasonDenyRule          = "deny_rule"
+	EgressReasonNotInScope        = "not_in_scope"
+	EgressReasonNeverAllowed      = "never_allowed"
+	EgressReasonManagement        = "management_network"
+	EgressReasonDNS               = "dns_failure"
+	EgressReasonUpstream          = "upstream_error"
+	EgressReasonADB               = "adb_not_configured"
 	EgressReasonPolicyUnavailable = "policy_unavailable"
-	EgressReasonInvalidPort    = "invalid_port"
-	EgressReasonDenied         = "denied"
+	EgressReasonInvalidPort       = "invalid_port"
+	EgressReasonDenied            = "denied"
 )
 
 // EgressReasonCode classifies a policy error into an audit reason code.

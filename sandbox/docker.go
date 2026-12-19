@@ -124,8 +124,8 @@ type taskContainers struct {
 	// scopePolicy is the canonical scope fingerprint text applied to the proxy
 	// (empty when recovered from a container without it), scopeAppliedAt when it
 	// was applied. Read by TaskState.
-	scopePolicy    string
-	scopeAppliedAt string
+	scopePolicy     string
+	scopeAppliedAt  string
 	proxyExtraHosts string
 	// capture is the traffic capture state the last exec request asked for,
 	// when the runner has a capture upstream, and captureToken the capture

@@ -12,7 +12,7 @@ import (
 // that does not advance must stop the client instead of looping.
 func TestToolsFollowsPagination(t *testing.T) {
 	pages := map[string]string{
-		"": `{"tools":[{"name":"alpha","inputSchema":{"type":"object"}}],"nextCursor":"p2"}`,
+		"":   `{"tools":[{"name":"alpha","inputSchema":{"type":"object"}}],"nextCursor":"p2"}`,
 		"p2": `{"tools":[{"name":"beta","inputSchema":{"type":"object"}}],"nextCursor":"p3"}`,
 		"p3": `{"tools":[{"name":"gamma","inputSchema":{"type":"object"}}]}`,
 	}

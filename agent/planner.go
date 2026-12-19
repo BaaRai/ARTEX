@@ -737,7 +737,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Compactor advances once in Plan, not on an internal retry.
 	tsx := NewToolSet(ts, "planner")
 	tsx.stagnationEntries = p.stagnationEntries // add_intent refuses re-dispatch of flagged directions/hosts
-	tsx.SetWorkBase(p.workDir)                   // spill-aware worker-trace search reads under the data dir
+	tsx.SetWorkBase(p.workDir)                  // spill-aware worker-trace search reads under the data dir
 	if turboFromContext(ctx) && !gateConstantEnvExplicit() {
 		tsx.SetGateConstantStrict(false)
 	}

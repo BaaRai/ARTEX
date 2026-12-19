@@ -43,14 +43,14 @@ type Input struct {
 // deliverable can be audited without the live panel. Every list is bounded when
 // rendered.
 type Provenance struct {
-	Models                                  []string
-	WallTime                                time.Duration
-	InputTokens, OutputTokens               int
-	CacheReadTokens, CacheWriteTokens       int
-	ToolCalls, ToolErrors                   int
-	EgressDeniedHosts                       []string
-	MCPHealth                               []string // preformatted "name: state"
-	BoundEvidence                           []string // preformatted "finding #id: traffic ids"
+	Models                            []string
+	WallTime                          time.Duration
+	InputTokens, OutputTokens         int
+	CacheReadTokens, CacheWriteTokens int
+	ToolCalls, ToolErrors             int
+	EgressDeniedHosts                 []string
+	MCPHealth                         []string // preformatted "name: state"
+	BoundEvidence                     []string // preformatted "finding #id: traffic ids"
 }
 
 // reportMaxProvenanceItems caps each provenance list in the rendered report.
@@ -303,7 +303,7 @@ func cappedList(items []string) string {
 		return ""
 	}
 	shown := capStrings(items, 10)
-	return ": " + strings.Join(shown, ", ") + moreSuffix(len(items) - len(shown))
+	return ": " + strings.Join(shown, ", ") + moreSuffix(len(items)-len(shown))
 }
 
 func moreSuffix(n int) string {
