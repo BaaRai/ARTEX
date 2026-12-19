@@ -67,7 +67,7 @@ esac; done; echo artex-probe:blocked` }}
       (list "PYTHONPYCACHEPREFIX" (printf "^%s$" $pycache)) (list "PYTHONDONTWRITEBYTECODE" "^1$") (list "PYTHONNOUSERSITE" "^1$")
       (list "HTTP_PROXY" $http) (list "HTTPS_PROXY" $http) (list "http_proxy" $http) (list "https_proxy" $http)
       (list "NO_PROXY" $noProxy) (list "no_proxy" $noProxy) }}
-{{- $mcpWait := `until [ -e /tmp/artex-mcp-start ]; do sleep 0.2; done; "$0" "$@"` }}
+{{- $mcpWait := `trap 'exit 143' TERM; until [ -e /tmp/artex-mcp-start ]; do sleep 0.2; done; "$0" "$@" & c=$!; trap 'kill -TERM $c' TERM; while kill -0 $c 2>/dev/null; do wait $c; done` }}
 {{- $mcpImages := dict }}
 {{- $mcpCommands := dict }}
 {{- $mcpConfigs := dict }}

@@ -126,7 +126,8 @@ func TestKubeMCPRunsInItsOwnIsolatedPod(t *testing.T) {
 	for _, a := range dig(c, "command").([]any) {
 		cmd = append(cmd, a.(string))
 	}
-	head := []string{"bash", "-c", `until [ -e /tmp/artex-mcp-start ]; do sleep 0.2; done; "$0" "$@"`, "/usr/local/bin/artex-mcp-bridge", "--serve", "fixture"}
+	head := []string{"bash", "-c", `trap 'exit 143' TERM; until [ -e /tmp/artex-mcp-start ]; do sleep 0.2; done; "$0" "$@" & c=$!; trap 'kill -TERM $c' TERM; while kill -0 $c 2>/dev/null; do wait $c; done`,
+		"/usr/local/bin/artex-mcp-bridge", "--serve", "fixture"}
 	if dig(c, "name") != "mcp" || dig(c, "image") != "artex-mcp:test" || len(cmd) < 7 || !slices.Equal(cmd[:6], head) || dig(c, "args") != nil {
 		t.Fatalf("MCP container = %v %v %v", dig(c, "name"), dig(c, "image"), cmd)
 	}
@@ -557,7 +558,12 @@ func TestKubeMCPKillDoesNotWaitForAStartingPod(t *testing.T) {
 				f.denyFn = func(pod string, _ []string) (string, string, int) {
 					if strings.HasPrefix(pod, "artex-m-") {
 						once.Do(func() { close(probing) })
-						<-time.After(time.Second) // the Kill lands meanwhile
+						// Until the Kill deletes the pod: a start that held the
+						// task lock across its probes would keep the exec and
+						// the Kill waiting.
+						for end := time.Now().Add(15 * time.Second); f.obj("pods", pod) != nil && time.Now().Before(end); {
+							time.Sleep(20 * time.Millisecond)
+						}
 					}
 					return kubeProbeBlocked + "\n", "", 0
 				}
@@ -659,4 +665,54 @@ func TestKubeMCPReleasesOnlyACurrentCall(t *testing.T) {
 	if got := f.podNames("artex-m-"); len(got) != 0 {
 		t.Fatalf("MCP pods left: %v", got)
 	}
+}
+
+// Once a Kill has begun, a call sends no request, and a request under way is
+// cancelled.
+func TestKubeMCPNoRequestOnceKillBegan(t *testing.T) {
+	t.Run("before the request", func(t *testing.T) {
+		f, b := newMCPKube(t)
+		f.execFn = func(_ string, argv []string) (string, string, int) {
+			if slices.Contains(argv, "touch") {
+				// The release succeeds; the Kill's cancellation comes too
+				// late for it.
+				b.mu.Lock()
+				b.mcps["t1"].epoch++
+				b.mu.Unlock()
+			}
+			return kubeTestMCPTools, "", 0
+		}
+		if _, err := mcpList(b, "t1"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("call after the Kill began: %v", err)
+		}
+		for _, e := range f.mcpExecs() {
+			if slices.Contains(e, "--call") {
+				t.Fatalf("request sent after the Kill began: %q", e)
+			}
+		}
+	})
+	t.Run("during the request", func(t *testing.T) {
+		f, b := newMCPKube(t)
+		killed := make(chan error, 1)
+		f.execFn = func(pod string, argv []string) (string, string, int) {
+			if !slices.Contains(argv, "--call") {
+				return "", "", 0
+			}
+			go func() { killed <- b.Kill(context.Background(), "t1") }()
+			for end := time.Now().Add(15 * time.Second); f.obj("pods", pod) != nil && time.Now().Before(end); {
+				time.Sleep(20 * time.Millisecond)
+			}
+			return kubeTestMCPTools, "", 0 // the answer of a request that ran on
+		}
+		out, err := mcpList(b, "t1")
+		if !errors.Is(err, ErrNotFound) || !out.Reset || len(out.Tools) != 0 {
+			t.Fatalf("request under way when the Kill began: %+v, %v", out, err)
+		}
+		if err := <-killed; err != nil {
+			t.Fatal(err)
+		}
+		if got := f.podNames("artex-m-"); len(got) != 0 {
+			t.Fatalf("MCP pods after Kill: %v", got)
+		}
+	})
 }

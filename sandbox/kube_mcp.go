@@ -26,8 +26,9 @@ const (
 	// kubeMCPStartFile releases the bridge: the pod's command waits for it,
 	// and the runner creates it (kubeMCPStart) only once the pod's network
 	// probes passed, so the MCP server never runs before its policy holds.
-	// bash stays the container's first process and reaps orphaned children
-	// of the server, as Docker's init does.
+	// bash stays the container's first process: it reaps orphaned children of
+	// the server, as Docker's init does, and passes SIGTERM on to the bridge,
+	// so a deleted pod stops within its grace period.
 	kubeMCPStartFile = "/tmp/artex-mcp-start"
 	// kubeMCPMaxCall caps an encoded call. pods/exec carries the command in
 	// its URL, which the API server and the kubelet read with the request
@@ -36,16 +37,19 @@ const (
 )
 
 var (
-	kubeMCPWait  = "until [ -e " + kubeMCPStartFile + " ]; do sleep 0.2; done; \"$0\" \"$@\""
+	kubeMCPWait = "trap 'exit 143' TERM; until [ -e " + kubeMCPStartFile + " ]; do sleep 0.2; done; " +
+		"\"$0\" \"$@\" & c=$!; trap 'kill -TERM $c' TERM; while kill -0 $c 2>/dev/null; do wait $c; done"
 	kubeMCPStart = []string{"touch", kubeMCPStartFile}
 )
 
 var _ MCPRunner = (*KubernetesBackend)(nil)
 
 // kubeMCPTask is a task's MCP state. Kill and Delete advance epoch and close
-// stop before they take the task lock: a call that started before them sets up
-// neither the task nor a pod after them, and a pod it is starting is not
-// released.
+// stop before they take the task lock. A call that started before that sets
+// up neither the task nor a pod afterwards, does not release a pod, and does
+// not send its request; the pod start, release and request it has under way
+// are cancelled, and Kill or Delete then deletes the pod. (A request the
+// kubelet already started may run until then.)
 type kubeMCPTask struct {
 	epoch    uint64              // guarded by KubernetesBackend.mu
 	stop     chan struct{}       // closed when epoch advances; guarded by KubernetesBackend.mu
@@ -134,7 +138,7 @@ func (b *KubernetesBackend) MCP(ctx context.Context, taskID string, req MCPReque
 		return out, ctx.Err()
 	}
 	defer func() { <-s.gate }()
-	// A Kill or Delete cancels the start of the pod.
+	// A Kill or Delete cancels the start of the pod and the request.
 	sctx, scancel := context.WithCancel(ctx)
 	defer scancel()
 	go func() {
@@ -148,14 +152,21 @@ func (b *KubernetesBackend) MCP(ctx context.Context, taskID string, req MCPReque
 	if err != nil {
 		return out, err
 	}
+	stopped := fmt.Errorf("%w: MCP task was stopped or deleted", ErrNotFound)
+	if !current() {
+		return out, stopped
+	}
 	// As Docker: the wrapper without a policy flag, which the bridge images
 	// are built for, and a timeout past the bridge's own.
 	argv := wrappedExecArgv(ExecRequest{Argv: append([]string{MCPBridge, "--call"}, mcpPayloadArgs(raw)...), TimeoutMS: req.TimeoutMS + 10000}, "")
-	stdout, _, truncated, code, err := b.containerExec(ctx, pod, kubeMCPName, argv, MCPMaxBytes)
+	stdout, _, truncated, code, err := b.containerExec(sctx, pod, kubeMCPName, argv, MCPMaxBytes)
 	if err != nil {
 		// The call may still run (cancelled, stream broken): end the session.
 		cerr := b.resetMCP(ctx, taskID, s, pod)
 		out.Reset = cerr == nil
+		if ctx.Err() == nil && !current() {
+			err = stopped
+		}
 		return out, errors.Join(err, cerr)
 	}
 	if code != 0 || truncated || json.Unmarshal([]byte(stdout), &out) != nil {

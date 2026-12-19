@@ -108,6 +108,8 @@ The Kubernetes backend reads the same profiles file. With the Helm chart, set
 them as `sandbox.mcpProfiles` (same fields); the chart gives them to the runner
 in a ConfigMap and its admission policies admit MCP pods of exactly these
 profiles, so a profile change needs `helm upgrade`, which restarts the runner.
+The chart refuses every profile the runner would refuse at start, and also an
+arg or env value over 2048 characters.
 Each MCP server a task uses runs in a pod of its own:
 
 - the worker's pod and container security (uid 10001, no capabilities, read-only
@@ -124,7 +126,8 @@ The image also needs `bash` and coreutils for those probes (the `runtime`
 target of `Dockerfile.mcp-rea` has them), and the nodes must pull it without a
 pull secret. Pre-pull it: the first call waits while the pod starts. The
 runner runs only the bridge and its probes in that pod; `bash` stays its first
-process and reaps orphaned children. A call carries at most 512 KiB, the most
+process, reaps orphaned children and passes SIGTERM on to the bridge. Pause
+and delete cancel a start or call under way and send no new call. A call carries at most 512 KiB, the most
 a Kubernetes exec takes in its URL. The chart refuses profiles whose commands
 would not fit in its admission policy (about 67 KB of profile JSON in all).
 

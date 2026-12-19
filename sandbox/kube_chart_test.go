@@ -840,7 +840,8 @@ func TestKubeChartMCPProfiles(t *testing.T) {
 
 // TestKubeChartMCPProfileChecks renders the chart with profiles that
 // LoadMCPProfiles accepts and with profiles it refuses: the chart must refuse
-// those too, or the runner would not start.
+// those too, or the runner would not start, and accept the others but env
+// values and args over 2048 characters.
 func TestKubeChartMCPProfileChecks(t *testing.T) {
 	helm := chartHelm(t)
 	var cases []MCPProfile
@@ -852,11 +853,17 @@ func TestKubeChartMCPProfileChecks(t *testing.T) {
 	for _, v := range []string{"x\x00y", "über", strings.Repeat("v", 2048)} {
 		cases = append(cases, MCPProfile{Env: map[string]string{"REA_NOTE": v}})
 	}
-	for _, a := range []string{"über", " ", "a\x01", "tab\t", "a\x7f", "a\u0085", "a‮", "a​"} {
+	// The one intended difference, on the safe side: the chart refuses an env
+	// value or an arg over 2048 characters (a value of 2048 characters fits
+	// the runner's 8192 bytes whatever they are), the runner does not.
+	longer := len(cases)
+	cases = append(cases, MCPProfile{Env: map[string]string{"REA_NOTE": strings.Repeat("v", 2049)}}, MCPProfile{Args: []string{strings.Repeat("a", 2049)}})
+	for _, a := range []string{"über", "\u2028", "a\x01", "tab\t", "a\x7f", "a\u0085", "a\u202e", "a\u200b"} {
 		cases = append(cases, MCPProfile{Args: []string{a}})
 	}
-	for _, c := range cases {
+	for i, c := range cases {
 		c.Image, c.Command, c.MemoryMiB = "artex-mcp-rea:local", "/usr/local/bin/rea-task", 4096
+		stricter := i >= longer && i < longer+2
 		raw, err := json.Marshal(map[string]MCPProfile{"rea": c})
 		if err != nil {
 			t.Fatal(err)
@@ -869,8 +876,8 @@ func TestKubeChartMCPProfileChecks(t *testing.T) {
 			}
 			_, runner := LoadMCPProfiles(file)
 			_, chart := helmTemplate(helm, append(slices.Clone(chartK3s), "sandbox.mcpProfiles="+string(raw)))
-			if (runner != nil) != (chart != nil) {
-				t.Errorf("the runner says %v, the chart %v", runner, chart)
+			if stricter && (runner != nil || chart == nil) || !stricter && (runner != nil) != (chart != nil) {
+				t.Errorf("the runner says %v, the chart %v (only the chart refuses: %v)", runner, chart, stricter)
 			}
 		})
 	}

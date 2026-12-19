@@ -186,8 +186,8 @@ sandbox:
     podLabels:
       k8s-app: kube-dns
   # Stdio MCP servers (docs/MCP-CONTAINERS.md), at most 16: name -> image,
-  # command (absolute), args, env (no credentials) and memory_mib (128 to
-  # 32768). A task runs each one it uses in an MCP pod of its own: the
+  # command (absolute), args, env (no credentials; args and env values up to
+  # 2048 characters) and memory_mib (128 to 32768). A task runs each one it uses in an MCP pod of its own: the
   # worker's security context and network (its egress proxy only, probed
   # before the server starts), the task's /workspace, 2 CPUs and memory_mib.
   # The runner gets them in a ConfigMap, and the admission policies admit MCP
