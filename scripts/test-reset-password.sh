@@ -150,4 +150,15 @@ expect "database name is not a connection string" \
 run_reset "$tmp/env" ARTEX_PG_HOST='[::1]' ARTEX_PG_USER=envuser ARTEX_PG_DBNAME=envdb -- -m local || true
 expect "IPv6 host brackets" 'args=-h ::1 -p 5432 -U envuser -v ON_ERROR_STOP=1 -q'
 
+# 10. Without a user or database name, libpq's PGUSER and PGDATABASE fill in,
+# as pgx does for the server when its URL has no user or path.
+run_reset "$tmp/env" ARTEX_PG_HOST=env.internal PGUSER=pguser PGDATABASE=pgdb -- -m local || true
+expect "PGUSER and PGDATABASE fallback" \
+  'args=-h env.internal -p 5432 -U pguser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=pgdb'
+
+# 11. The ARTEX_PG_* values still win over them.
+run_reset "$tmp/env" "${pg_env[@]}" PGUSER=pguser PGDATABASE=pgdb -- -m local || true
+expect "ARTEX_PG_* over PGUSER and PGDATABASE" \
+  'args=-h env.internal -p 6543 -U envuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=envdb'
+
 exit "$fail"
