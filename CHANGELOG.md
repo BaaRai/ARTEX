@@ -31,9 +31,23 @@ All notable changes to this project are documented in this file. The format is b
 
 - **The target gate no longer treats URL-shaped request body values as destinations (#1221).** `ExtractTargets` scanned the whole command line, so a URL inside curl or wget request data (`-d 'next=https://callback.example.com/'`, `--json`, `--data-urlencode`, `-F`, wget `--post-data`) opened an approval request for the callback host even though the client only connects to the URL it fetches. For one simple `curl` or `wget` command, the values of the body-data options are blanked before the command-string scan, keeping the other words, quotes and target order intact. Header values such as `Host` and `User-Agent` stay targets, and a pipeline, list, wrapper or expansion keeps the conservative full scan.
 
+### Security
+
+- **`sendemail.smtpServer` is removed from repository config.** A value that is an absolute path is a command Git runs, not an SMTP host. The other send-email command keys were already stripped.
+
+- **Repository config can no longer turn off HTTPS certificate checks.** `http.sslCAInfo` was already removed, but `http.sslVerify` set to false (including for one URL) skips verification, and `http.sslCAPath` is the directory form of the CA file. Both are removed. The wrapper also drops `GIT_SSL_NO_VERIFY` and `GIT_SSL_CAPATH`. `GIT_SSL_CAINFO` stays, because the worker points it at the task CA.
+
+- **A per-remote proxy in repository config is removed.** `http.proxy` was already stripped, but `remote.<name>.proxy` overrides it. Any value is removed, including an empty one, which would turn the worker HTTP proxy off for that remote.
+
+- **The worker git override sets `protocol.ext.allow` to `never`, and more command keys are removed from repository config.** An empty value is not a legal allow setting: Git reports it as an unknown value when a command consults the key, which does not mean the external helper is forbidden. `gc.recentObjectsHook`, `imap.tunnel`, `guitool.<name>.cmd`, `hook.<name>.command`, `sendemail.ccCmd`, `sendemail.headerCmd`, `sendemail.toCmd` and `trailer.<alias>.command` are stripped. A submodule URL is stripped only when it uses the `ext::` helper, the same rule as a remote URL.
+
+- **Git helpers and continued config values can no longer skip the worker git wrapper.** `git-upload-pack`, `git-receive-pack` and `git-upload-archive` in the worker image point at `artex-git`, so a hard link of the real git binary is not left on `PATH`. A config value continued with a trailing backslash is joined before hostile keys are removed, so `url = ex\` / `t::/bin/sh` is treated as `ext::`. `config.worktree` is stripped even when `extensions.worktreeConfig` lives only in the common config, including a linked worktree that has no `config` file. On the host, a Python tool's `os.chdir` and `git -C` are neutralized with the script, and interactive `shell_send` text is neutralized from the session's last directory instead of only the directory where the shell was opened.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
+
+- **A neutralized git repository is an operator incident, and an echoed copy of that line is not** (#767). `artex-git` writes one `ARTEX_INCIDENT` line to its own stderr when it removes code-executing config or hooks. The task records it only when the Bash command is git itself. `echo` of the same line, or any other program, does not create the incident. With `ARTEX_SANDBOX=off` there is no wrapper, so the panel records the incident when it strips the repository, and does not read it back out of the command output. A git command that prints a saved copy of the line, such as `git show` of a blob that contains one, can still be recorded; the command has to be git.
 
 - **Android application URIs no longer trigger false network target approvals, and configured ADB endpoints use a worker-only platform exemption (#1475).** `content://`, `package:`, custom dot-less deep-link schemes without a port (`myapp://callback`), and non-network `intent://` URIs are skipped by target extraction, while real network hosts (`http`/`https`, standard network schemes, explicit `host:port`, IP literals, and `intent://` carrying `http(s)` or `S.browser_fallback_url`) remain fail-closed. Configured `ARTEX_ADB_ENDPOINTS` (`host:port`, rejecting metadata/link-local/multicast/bare hosts) are exempted strictly in worker command checks alongside the task egress proxy (never for direct panel dials, never written to `task_scope`, and block rules still win first).
 
