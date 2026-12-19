@@ -158,3 +158,19 @@ func TestTruncateHTMLNeverCutsEntity(t *testing.T) {
 		}
 	}
 }
+
+func TestTruncateHTMLKeepsEllipsisAfterBackingOff(t *testing.T) {
+	cases := []struct {
+		s    string
+		max  int
+		want string
+	}{
+		{"aaaa&amp;bbbb", 8, "aaaa…"},
+		{"aaaa<b>bbbb</b>", 7, "aaaa…"},
+	}
+	for _, c := range cases {
+		if got := TruncateHTML(c.s, c.max); got != c.want {
+			t.Fatalf("TruncateHTML(%q, %d) = %q, want %q", c.s, c.max, got, c.want)
+		}
+	}
+}
