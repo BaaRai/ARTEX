@@ -1,0 +1,522 @@
+package chatbridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/notify"
+	"github.com/gorilla/websocket"
+)
+
+const testDiscordToken = "MTIzNDU2Nzg5MDEy.Gabcde.abcdefghijklmnopqrstuvwxyz0123456789"
+
+// fakeDiscord serves the REST API and the gateway of one bot.
+type fakeDiscord struct {
+	t       *testing.T
+	token   string
+	gateway *fakeDiscordGateway
+
+	mu     sync.Mutex
+	calls  []string
+	bodies map[string]map[string]any
+	auth   []string
+}
+
+func newFakeDiscord(t *testing.T) (*fakeDiscord, map[string]any) {
+	t.Helper()
+	t.Setenv(notify.AllowLocalTargetsEnv, "1")
+	stopDiscordSessions(t)
+	f := &fakeDiscord{
+		t:       t,
+		token:   testDiscordToken,
+		bodies:  map[string]map[string]any{},
+		gateway: newFakeDiscordGateway(t),
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v10/users/@me", func(w http.ResponseWriter, r *http.Request) {
+		f.record(r, "identity", nil)
+		writeJSONTest(w, map[string]any{"id": "42", "username": "artex-bot", "global_name": "ARTEX Bot"})
+	})
+	mux.HandleFunc("/api/v10/gateway/bot", func(w http.ResponseWriter, r *http.Request) {
+		f.record(r, "gateway", nil)
+		writeJSONTest(w, map[string]any{"url": f.gateway.wsURL()})
+	})
+	mux.HandleFunc("/api/v10/channels/", func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v10/channels/"), "/")
+		if len(parts) == 2 && parts[1] == "messages" && r.Method == http.MethodPost {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.record(r, "send:"+parts[0], body)
+			writeJSONTest(w, map[string]any{"id": "9001"})
+			return
+		}
+		if len(parts) == 3 && parts[1] == "messages" && r.Method == http.MethodPatch {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.record(r, "edit:"+parts[0]+":"+parts[2], body)
+			writeJSONTest(w, map[string]any{"id": parts[2]})
+			return
+		}
+		http.NotFound(w, r)
+	})
+	mux.HandleFunc("/api/v10/interactions/", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.record(r, "interaction:"+r.URL.Path, body)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/gateway", f.gateway.serveHTTP)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	f.gateway.attach(srv)
+	return f, map[string]any{"bot_token": f.token, "base_url": srv.URL + "/api/v10"}
+}
+
+func (f *fakeDiscord) record(r *http.Request, call string, body map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, call)
+	f.auth = append(f.auth, r.Header.Get("Authorization"))
+	if body != nil {
+		f.bodies[call] = body
+	}
+}
+
+func (f *fakeDiscord) body(t *testing.T, call string) map[string]any {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	body, ok := f.bodies[call]
+	if !ok {
+		t.Fatalf("no %s call recorded, saw %v", call, f.calls)
+	}
+	return body
+}
+
+func (f *fakeDiscord) authOK() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, a := range f.auth {
+		if a != "Bot "+f.token {
+			return false
+		}
+	}
+	return len(f.auth) > 0
+}
+
+func writeJSONTest(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// fakeDiscordGateway accepts one gateway connection, answers identify and
+// heartbeats, and lets a test push dispatch events.
+type fakeDiscordGateway struct {
+	t          *testing.T
+	upgrader   websocket.Upgrader
+	identified chan struct{}
+	once       sync.Once
+
+	mu   sync.Mutex
+	conn *websocket.Conn
+	base string
+}
+
+func newFakeDiscordGateway(t *testing.T) *fakeDiscordGateway {
+	return &fakeDiscordGateway{
+		t:          t,
+		upgrader:   websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
+		identified: make(chan struct{}),
+	}
+}
+
+func (g *fakeDiscordGateway) attach(srv *httptest.Server) {
+	g.mu.Lock()
+	g.base = "ws" + strings.TrimPrefix(srv.URL, "http")
+	g.mu.Unlock()
+}
+
+func (g *fakeDiscordGateway) wsURL() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.base + "/gateway"
+}
+
+func (g *fakeDiscordGateway) writeJSON(v any) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.conn == nil {
+		return context.Canceled
+	}
+	return g.conn.WriteJSON(v)
+}
+
+func (g *fakeDiscordGateway) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	ws, err := g.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	g.mu.Lock()
+	g.conn = ws
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		g.conn = nil
+		g.mu.Unlock()
+		_ = ws.Close()
+	}()
+	if err := g.writeJSON(map[string]any{"op": 10, "d": map[string]any{"heartbeat_interval": 60000}}); err != nil {
+		return
+	}
+	for {
+		var pkt map[string]any
+		if err := ws.ReadJSON(&pkt); err != nil {
+			return
+		}
+		op, _ := pkt["op"].(float64)
+		switch int(op) {
+		case 2: // identify
+			_ = g.writeJSON(map[string]any{
+				"op": 0, "s": 1, "t": "READY",
+				"d": map[string]any{"session_id": "session-1", "user": map[string]any{"id": "42", "username": "artex-bot"}},
+			})
+			g.once.Do(func() { close(g.identified) })
+		case 6: // resume
+			_ = g.writeJSON(map[string]any{"op": 0, "s": 2, "t": "RESUMED", "d": map[string]any{}})
+		case 1: // heartbeat
+			_ = g.writeJSON(map[string]any{"op": 11})
+		}
+	}
+}
+
+func (g *fakeDiscordGateway) send(t *testing.T, v any) {
+	t.Helper()
+	if err := g.writeJSON(v); err != nil {
+		t.Fatalf("send gateway event: %v", err)
+	}
+}
+
+func stopDiscordSessions(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		discordSessions.mu.Lock()
+		sessions := make([]*discordSession, 0, len(discordSessions.sessions))
+		for k, s := range discordSessions.sessions {
+			sessions = append(sessions, s)
+			delete(discordSessions.sessions, k)
+		}
+		discordSessions.mu.Unlock()
+		for _, s := range sessions {
+			s.cancel()
+			select {
+			case <-s.done:
+			case <-time.After(3 * time.Second):
+				t.Errorf("discord session did not stop")
+			}
+		}
+	})
+}
+
+func TestDiscordValidate(t *testing.T) {
+	tr := discordTransport{}
+	cases := map[string]map[string]any{
+		"missing token":    {},
+		"malformed token":  {"bot_token": "not-a-token"},
+		"header injection": {"bot_token": "abc.def.ghi\r\nX-Evil: 1"},
+		"bad base url":     {"bot_token": testDiscordToken, "base_url": "ftp://example.com"},
+	}
+	for name, cfg := range cases {
+		if err := tr.Validate(cfg); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+	if err := tr.Validate(map[string]any{"bot_token": testDiscordToken}); err != nil {
+		t.Fatalf("valid config refused: %v", err)
+	}
+	if err := tr.Validate(map[string]any{"bot_token": testDiscordToken, "base_url": "https://discord.example.com/api/v10"}); err != nil {
+		t.Fatalf("https base_url refused: %v", err)
+	}
+}
+
+func TestDiscordValidateRequiresHTTPS(t *testing.T) {
+	tr := discordTransport{}
+	cfg := map[string]any{"bot_token": testDiscordToken, "base_url": "http://discord.example.com"}
+	t.Setenv(notify.AllowLocalTargetsEnv, "")
+	if err := tr.Validate(cfg); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("plain http base_url: err = %v, want an https error", err)
+	}
+	t.Setenv(notify.AllowLocalTargetsEnv, "1")
+	if err := tr.Validate(cfg); err != nil {
+		t.Fatalf("plain http with the local opt-in: %v", err)
+	}
+}
+
+func TestDiscordIdentity(t *testing.T) {
+	_, cfg := newFakeDiscord(t)
+	tr := discordTransport{}
+	me, err := tr.Identity(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if me.ID != "42" || me.UserName != "artex-bot" || me.Name != "ARTEX Bot" {
+		t.Fatalf("identity = %+v", me)
+	}
+}
+
+func TestDiscordSend(t *testing.T) {
+	f, cfg := newFakeDiscord(t)
+	tr := discordTransport{}
+	long := strings.Repeat("é", discordTextLimit+50)
+	if err := tr.Send(context.Background(), cfg, "123456789012345678", long); err != nil {
+		t.Fatal(err)
+	}
+	body := f.body(t, "send:123456789012345678")
+	content, _ := body["content"].(string)
+	if n := len([]rune(content)); n != discordTextLimit {
+		t.Fatalf("content is %d runes, want %d", n, discordTextLimit)
+	}
+	if !strings.HasSuffix(content, "…") {
+		t.Fatalf("truncated content does not end in an ellipsis")
+	}
+	mentions, _ := body["allowed_mentions"].(map[string]any)
+	if parse, _ := mentions["parse"].([]any); len(parse) != 0 {
+		t.Fatalf("allowed_mentions = %#v, want no parsed mentions", body["allowed_mentions"])
+	}
+	if !f.authOK() {
+		t.Fatalf("requests did not carry the bot token: %v", f.auth)
+	}
+	if err := tr.Send(context.Background(), cfg, "not-a-snowflake", "x"); err == nil {
+		t.Fatal("invalid channel id accepted")
+	}
+}
+
+func TestDiscordSendButtonsAndEdit(t *testing.T) {
+	f, cfg := newFakeDiscord(t)
+	tr := discordTransport{}
+	id, err := tr.SendButtons(context.Background(), cfg, "123", "Approve?", [][]Button{{{Text: "Allow", Data: "ap:1:a"}, {Text: "Block", Data: "ap:1:d"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != "9001" {
+		t.Fatalf("message id = %q", id)
+	}
+	body := f.body(t, "send:123")
+	rows, _ := body["components"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("components = %#v", body["components"])
+	}
+	row, _ := rows[0].(map[string]any)
+	buttons, _ := row["components"].([]any)
+	first, _ := buttons[0].(map[string]any)
+	if first["custom_id"] != "ap:1:a" || first["label"] != "Allow" {
+		t.Fatalf("button = %#v", first)
+	}
+	if err := tr.EditText(context.Background(), cfg, "123", "9001", "done"); err != nil {
+		t.Fatal(err)
+	}
+	edit := f.body(t, "edit:123:9001")
+	if edit["content"] != "done" {
+		t.Fatalf("edit content = %#v", edit["content"])
+	}
+	if components, ok := edit["components"].([]any); !ok || len(components) != 0 {
+		t.Fatalf("edit did not remove components: %#v", edit["components"])
+	}
+	if _, err := tr.SendButtons(context.Background(), cfg, "123", "x", [][]Button{{{Text: "x", Data: strings.Repeat("d", 101)}}}); err == nil {
+		t.Fatal("oversized custom_id accepted")
+	}
+}
+
+func TestDiscordAnswerCallback(t *testing.T) {
+	f, cfg := newFakeDiscord(t)
+	tr := discordTransport{}
+	if err := tr.AnswerCallback(context.Background(), cfg, "77|interaction-token", "Allowed"); err != nil {
+		t.Fatal(err)
+	}
+	body := f.body(t, "interaction:/api/v10/interactions/77/interaction-token/callback")
+	if int(body["type"].(float64)) != discordInteractionReply {
+		t.Fatalf("type = %#v", body["type"])
+	}
+	data, _ := body["data"].(map[string]any)
+	if data["content"] != "Allowed" || int(data["flags"].(float64)) != discordEphemeralFlag {
+		t.Fatalf("callback data = %#v", data)
+	}
+	if err := tr.AnswerCallback(context.Background(), cfg, "77|interaction-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	if body = f.body(t, "interaction:/api/v10/interactions/77/interaction-token/callback"); int(body["type"].(float64)) != discordInteractionUpdate {
+		t.Fatalf("ack type = %#v", body["type"])
+	}
+	if err := tr.AnswerCallback(context.Background(), cfg, "bad", ""); err == nil {
+		t.Fatal("malformed callback id accepted")
+	}
+}
+
+func TestDiscordPollMessageAndInteraction(t *testing.T) {
+	f, cfg := newFakeDiscord(t)
+	tr := discordTransport{}
+	type result struct {
+		updates []Update
+		err     error
+	}
+	poll := func(offset int64) <-chan result {
+		ch := make(chan result, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			updates, err := tr.Poll(ctx, cfg, offset)
+			ch <- result{updates: updates, err: err}
+		}()
+		return ch
+	}
+
+	first := poll(0)
+	select {
+	case <-f.gateway.identified:
+	case <-time.After(4 * time.Second):
+		t.Fatal("gateway did not identify")
+	}
+	f.gateway.send(t, map[string]any{
+		"op": 0, "s": 2, "t": "MESSAGE_CREATE",
+		"d": map[string]any{
+			"channel_id": "555",
+			"guild_id":   "666",
+			"author":     map[string]any{"id": "77", "username": "alice"},
+			"content":    "/tasks",
+			"timestamp":  time.Now().UTC().Format(time.RFC3339),
+		},
+	})
+	var r result
+	select {
+	case r = <-first:
+	case <-time.After(4 * time.Second):
+		t.Fatal("poll did not return the message")
+	}
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if len(r.updates) != 1 {
+		t.Fatalf("updates = %+v", r.updates)
+	}
+	u := r.updates[0]
+	if u.ChatID != "555" || u.ChatType != "guild" || u.UserID != "77" || u.UserName != "alice" || u.Text != "/tasks" || u.ID <= 0 {
+		t.Fatalf("update = %+v", u)
+	}
+	if u.Date.IsZero() {
+		t.Fatal("message date was not parsed")
+	}
+	firstID := u.ID
+
+	second := poll(u.ID)
+	f.gateway.send(t, map[string]any{
+		"op": 0, "s": 3, "t": "INTERACTION_CREATE",
+		"d": map[string]any{
+			"id":         "88",
+			"token":      "interaction-token",
+			"type":       3,
+			"guild_id":   "666",
+			"channel_id": "555",
+			"data":       map[string]any{"custom_id": "ap:nonce:a"},
+			"message":    map[string]any{"id": "99"},
+			"member":     map[string]any{"user": map[string]any{"id": "77", "username": "alice"}},
+		},
+	})
+	select {
+	case r = <-second:
+	case <-time.After(4 * time.Second):
+		t.Fatal("poll did not return the interaction")
+	}
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if len(r.updates) != 1 {
+		t.Fatalf("updates = %+v", r.updates)
+	}
+	u = r.updates[0]
+	if u.CallbackID != "88|interaction-token" || u.CallbackData != "ap:nonce:a" || u.MessageID != "99" || u.ChatID != "555" || u.ChatType != "guild" {
+		t.Fatalf("interaction update = %+v", u)
+	}
+	if u.ID <= firstID {
+		t.Fatalf("interaction id = %d, want above the previous cursor %d", u.ID, firstID)
+	}
+}
+
+func TestDiscordPollDirectMessage(t *testing.T) {
+	f, cfg := newFakeDiscord(t)
+	tr := discordTransport{}
+	ch := make(chan []Update, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		updates, err := tr.Poll(ctx, cfg, 0)
+		if err != nil {
+			ch <- nil
+			return
+		}
+		ch <- updates
+	}()
+	select {
+	case <-f.gateway.identified:
+	case <-time.After(4 * time.Second):
+		t.Fatal("gateway did not identify")
+	}
+	f.gateway.send(t, map[string]any{
+		"op": 0, "s": 2, "t": "MESSAGE_CREATE",
+		"d": map[string]any{
+			"channel_id": "555",
+			"author":     map[string]any{"id": "77", "username": "alice"},
+			"content":    "hello",
+			"timestamp":  time.Now().UTC().Format(time.RFC3339),
+		},
+	})
+	select {
+	case updates := <-ch:
+		if len(updates) != 1 || updates[0].ChatType != ChatTypePrivate {
+			t.Fatalf("updates = %+v", updates)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("poll did not return the DM")
+	}
+}
+
+func TestDiscordRateLimit(t *testing.T) {
+	t.Setenv(notify.AllowLocalTargetsEnv, "1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"message":"slow down","retry_after":0.25}`))
+	}))
+	t.Cleanup(srv.Close)
+	tr := discordTransport{}
+	cfg := map[string]any{"bot_token": testDiscordToken, "base_url": srv.URL}
+	_, err := tr.Identity(context.Background(), cfg)
+	var retry *RetryAfterError
+	if !errors.As(err, &retry) || retry.After != 250*time.Millisecond {
+		t.Fatalf("retry error = %#v", err)
+	}
+	if !strings.Contains(retry.Error(), "rate limited") {
+		t.Fatalf("retry message = %q", retry.Error())
+	}
+}
+
+func TestDiscordRegistered(t *testing.T) {
+	tr, ok := Get(KindDiscord)
+	if !ok {
+		t.Fatal("discord transport is not registered")
+	}
+	if tr.Kind() != KindDiscord {
+		t.Fatalf("kind = %q", tr.Kind())
+	}
+	found := false
+	for _, kind := range Kinds() {
+		found = found || kind == KindDiscord
+	}
+	if !found {
+		t.Fatalf("Kinds() = %v, missing discord", Kinds())
+	}
+}

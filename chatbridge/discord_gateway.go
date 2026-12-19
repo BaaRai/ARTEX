@@ -1,0 +1,561 @@
+package chatbridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Autumn-27/artex/notify"
+	"github.com/gorilla/websocket"
+)
+
+// The Discord gateway is a WebSocket, not an HTTP long poll. One connection
+// per configured bot is kept in this package; Poll waits on its event queue.
+// The connection identifies with the privileged message-content intent, so
+// the operator must enable it in the developer portal for guild messages to
+// carry text (DMs are not subject to that intent).
+const (
+	// GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT.
+	discordGatewayIntents = 1<<0 | 1<<9 | 1<<12 | 1<<15
+	// discordEventBuffer bounds the events waiting for the next Poll. A full
+	// queue drops the oldest event rather than blocking the gateway reader.
+	discordEventBuffer = 500
+	// discordFatalRetry is the pause after an authentication or intent error.
+	// It is long because re-identifying with a bad token or a disabled intent
+	// cannot succeed, and short enough to recover after the portal is fixed.
+	discordFatalRetry = 5 * time.Minute
+)
+
+var discordGatewayDialer = &websocket.Dialer{
+	HandshakeTimeout: 20 * time.Second,
+	NetDialContext:   notify.GuardedDialContext,
+}
+
+type discordSession struct {
+	token  string
+	base   string
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+	wake   chan struct{}
+
+	mu       sync.Mutex
+	ready    bool
+	err      error
+	events   []Update
+	lastID   int64
+	session  string
+	resume   string
+	sequence int64
+}
+
+func newDiscordSession(token, base string) *discordSession {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &discordSession{
+		token:  token,
+		base:   base,
+		ctx:    ctx,
+		cancel: cancel,
+		done:   make(chan struct{}),
+		wake:   make(chan struct{}, 1),
+	}
+}
+
+type discordSessionManager struct {
+	mu       sync.Mutex
+	sessions map[string]*discordSession
+}
+
+var discordSessions = &discordSessionManager{sessions: map[string]*discordSession{}}
+
+// get returns the gateway session of a configuration. There is one Discord
+// bridge row, so a different token or API address replaces the previous
+// session instead of leaving its connection behind.
+func (m *discordSessionManager) get(cfg map[string]any) *discordSession {
+	token := cfgString(cfg, "bot_token")
+	base := discordBaseURL(cfg)
+	key := token + "\x00" + base
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s := m.sessions[key]; s != nil {
+		select {
+		case <-s.done:
+			delete(m.sessions, key)
+		default:
+			return s
+		}
+	}
+	for k, s := range m.sessions {
+		s.cancel()
+		delete(m.sessions, k)
+	}
+	s := newDiscordSession(token, base)
+	m.sessions[key] = s
+	go s.run()
+	return s
+}
+
+func (s *discordSession) signal() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *discordSession) setReady() {
+	s.mu.Lock()
+	s.ready, s.err = true, nil
+	s.mu.Unlock()
+	s.signal()
+}
+
+func (s *discordSession) setErr(err error) {
+	s.mu.Lock()
+	s.ready, s.err = false, err
+	s.mu.Unlock()
+	s.signal()
+}
+
+func (s *discordSession) enqueue(u Update) {
+	s.mu.Lock()
+	if len(s.events) >= discordEventBuffer {
+		s.events = s.events[1:]
+	}
+	s.events = append(s.events, u)
+	s.mu.Unlock()
+	s.signal()
+}
+
+// poll waits until the gateway has an event or the window ends. IDs are
+// assigned here, above the caller's cursor, so a restarted ARTEX never writes
+// a cursor older than the one already stored.
+func (s *discordSession) poll(ctx context.Context, offset int64) ([]Update, error) {
+	timer := time.NewTimer(discordPollWindow)
+	defer timer.Stop()
+	wake := s.wake
+	for {
+		s.mu.Lock()
+		if s.err != nil {
+			err := s.err
+			s.mu.Unlock()
+			return nil, err
+		}
+		if s.ready && len(s.events) > 0 {
+			batch := s.events
+			s.events = nil
+			base := offset
+			if now := time.Now().UnixNano(); now > base {
+				base = now
+			}
+			if s.lastID > base {
+				base = s.lastID
+			}
+			for i := range batch {
+				base++
+				batch[i].ID = base
+			}
+			s.lastID = base
+			s.mu.Unlock()
+			return batch, nil
+		}
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-s.ctx.Done():
+			return nil, context.Canceled
+		case <-wake:
+		case <-timer.C:
+			// An empty poll means "online" to the runner. While the gateway
+			// is still connecting there is no poll to report, so keep
+			// waiting; the runner shows "connecting" until the session is
+			// ready or an error is set.
+			s.mu.Lock()
+			ready := s.ready
+			s.mu.Unlock()
+			if !ready {
+				timer.Reset(discordPollWindow)
+				continue
+			}
+			return nil, nil
+		}
+	}
+}
+
+// discordFatalError marks a gateway failure that cannot be fixed by retrying
+// the same configuration (bad token, disabled intent).
+type discordFatalError struct{ err error }
+
+func (e *discordFatalError) Error() string { return e.err.Error() }
+func (e *discordFatalError) Unwrap() error { return e.err }
+
+func (s *discordSession) run() {
+	defer close(s.done)
+	backoff := time.Second
+	for s.ctx.Err() == nil {
+		started := time.Now()
+		err := s.connectAndServe()
+		if s.ctx.Err() != nil {
+			return
+		}
+		wait := backoff
+		var fatal *discordFatalError
+		if errors.As(err, &fatal) {
+			s.setErr(fatal.err)
+			wait = discordFatalRetry
+		} else {
+			s.setErr(err)
+			if time.Since(started) > time.Minute {
+				backoff = time.Second
+			}
+			if backoff < 30*time.Second {
+				backoff *= 2
+			}
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-s.ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (s *discordSession) gatewayURL() (string, error) {
+	s.mu.Lock()
+	session, resume := s.session, s.resume
+	s.mu.Unlock()
+	if session != "" && resume != "" {
+		if gateway, err := normalizeDiscordGatewayURL(resume); err == nil {
+			return gateway, nil
+		}
+	}
+	var out struct {
+		URL string `json:"url"`
+	}
+	err := discordAPICall(s.ctx, s.base, s.token, "gateway", "GET", "/gateway/bot", nil, &out)
+	if err != nil {
+		var auth *discordAuthError
+		if errors.As(err, &auth) {
+			return "", &discordFatalError{err}
+		}
+		return "", err
+	}
+	return normalizeDiscordGatewayURL(out.URL)
+}
+
+func normalizeDiscordGatewayURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "", errors.New("discord gateway: invalid gateway URL")
+	}
+	if u.User != nil {
+		return "", errors.New("discord gateway: the gateway URL must not carry credentials")
+	}
+	if u.Scheme != "wss" && u.Scheme != "ws" {
+		return "", fmt.Errorf("discord gateway: unsupported scheme %q", u.Scheme)
+	}
+	httpScheme := "https"
+	if u.Scheme == "ws" {
+		httpScheme = "http"
+		if !notify.AllowLocalTargets() {
+			return "", fmt.Errorf("discord gateway: a ws:// gateway requires %s=1", notify.AllowLocalTargetsEnv)
+		}
+	}
+	if err := notify.ValidateEndpointURL(httpScheme + "://" + u.Host); err != nil {
+		return "", fmt.Errorf("discord gateway: invalid address: %w", err)
+	}
+	q := u.Query()
+	q.Set("v", "10")
+	q.Set("encoding", "json")
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+type discordGatewayPacket struct {
+	Op int             `json:"op"`
+	D  json.RawMessage `json:"d"`
+	S  *int64          `json:"s"`
+	T  string          `json:"t"`
+}
+
+type discordHello struct {
+	HeartbeatInterval int `json:"heartbeat_interval"`
+}
+
+func (s *discordSession) connectAndServe() error {
+	gateway, err := s.gatewayURL()
+	if err != nil {
+		return err
+	}
+	ws, resp, err := discordGatewayDialer.DialContext(s.ctx, gateway, nil)
+	if err != nil {
+		if resp != nil {
+			return fmt.Errorf("discord gateway: HTTP %d", resp.StatusCode)
+		}
+		return fmt.Errorf("discord gateway dial: %s", notify.RedactTransportError(err))
+	}
+	defer ws.Close()
+	// Cancelling the session (token change, shutdown) must interrupt the
+	// blocking read, not wait for the next heartbeat deadline.
+	connDone := make(chan struct{})
+	defer close(connDone)
+	go func() {
+		select {
+		case <-s.ctx.Done():
+			_ = ws.Close()
+		case <-connDone:
+		}
+	}()
+
+	var writeMu sync.Mutex
+	writeJSON := func(v any) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return ws.WriteJSON(v)
+	}
+
+	_ = ws.SetReadDeadline(time.Now().Add(30 * time.Second))
+	var hello discordGatewayPacket
+	if err := ws.ReadJSON(&hello); err != nil {
+		return fmt.Errorf("discord gateway hello: %w", err)
+	}
+	if hello.Op != 10 {
+		return fmt.Errorf("discord gateway: expected hello (op 10), got op %d", hello.Op)
+	}
+	var h discordHello
+	_ = json.Unmarshal(hello.D, &h)
+	interval := time.Duration(h.HeartbeatInterval) * time.Millisecond
+	if interval <= 0 {
+		interval = 41250 * time.Millisecond
+	}
+	readWindow := 2*interval + 5*time.Second
+	// The hello deadline was short; from here on the connection lives on
+	// heartbeats, so allow two full intervals before declaring it dead.
+	_ = ws.SetReadDeadline(time.Now().Add(readWindow))
+
+	stopHeartbeat := make(chan struct{})
+	var heartbeat sync.WaitGroup
+	heartbeat.Add(1)
+	go func() {
+		defer heartbeat.Done()
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stopHeartbeat:
+				return
+			case <-s.ctx.Done():
+				return
+			case <-t.C:
+				s.mu.Lock()
+				seq := s.sequence
+				s.mu.Unlock()
+				if err := writeJSON(map[string]any{"op": 1, "d": seq}); err != nil {
+					_ = ws.Close()
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(stopHeartbeat)
+		heartbeat.Wait()
+	}()
+
+	s.mu.Lock()
+	session, seq := s.session, s.sequence
+	s.mu.Unlock()
+	if session != "" {
+		err = writeJSON(map[string]any{"op": 6, "d": map[string]any{
+			"token":      s.token,
+			"session_id": session,
+			"seq":        seq,
+		}})
+	} else {
+		err = writeJSON(map[string]any{"op": 2, "d": map[string]any{
+			"token":   s.token,
+			"intents": discordGatewayIntents,
+			"properties": map[string]string{
+				"$os":      "linux",
+				"$browser": "artex",
+				"$device":  "artex",
+			},
+		}})
+	}
+	if err != nil {
+		return fmt.Errorf("discord gateway identify: %w", err)
+	}
+
+	for {
+		var pkt discordGatewayPacket
+		if err := ws.ReadJSON(&pkt); err != nil {
+			if s.ctx.Err() != nil {
+				return s.ctx.Err()
+			}
+			var closeErr *websocket.CloseError
+			if errors.As(err, &closeErr) {
+				switch closeErr.Code {
+				case 4004:
+					return &discordFatalError{fmt.Errorf("discord gateway: authentication failed (4004 %s)", closeErr.Text)}
+				case 4006, 4007, 4009:
+					// The session or its sequence is no longer usable: start
+					// over with a fresh identify.
+					s.mu.Lock()
+					s.session, s.resume, s.sequence = "", "", 0
+					s.mu.Unlock()
+					return fmt.Errorf("discord gateway: session expired (%d %s)", closeErr.Code, closeErr.Text)
+				case 4010, 4011, 4012:
+					return &discordFatalError{fmt.Errorf("discord gateway: invalid shard or API version (%d %s)", closeErr.Code, closeErr.Text)}
+				case 4013, 4014:
+					return &discordFatalError{fmt.Errorf("discord gateway: invalid or disallowed intents (%d %s); enable the Message Content intent in the developer portal", closeErr.Code, closeErr.Text)}
+				}
+				return fmt.Errorf("discord gateway closed (%d %s)", closeErr.Code, closeErr.Text)
+			}
+			return fmt.Errorf("discord gateway read: %w", err)
+		}
+		_ = ws.SetReadDeadline(time.Now().Add(readWindow))
+		switch pkt.Op {
+		case 0: // dispatch
+			if pkt.S != nil {
+				s.mu.Lock()
+				s.sequence = *pkt.S
+				s.mu.Unlock()
+			}
+			s.dispatch(pkt.T, pkt.D)
+		case 1: // heartbeat requested
+			s.mu.Lock()
+			seq := s.sequence
+			s.mu.Unlock()
+			if err := writeJSON(map[string]any{"op": 1, "d": seq}); err != nil {
+				return fmt.Errorf("discord gateway heartbeat: %w", err)
+			}
+		case 7: // reconnect
+			return errors.New("discord gateway: reconnect requested")
+		case 9: // invalid session
+			var resumable bool
+			_ = json.Unmarshal(pkt.D, &resumable)
+			if !resumable {
+				s.mu.Lock()
+				s.session, s.resume, s.sequence = "", "", 0
+				s.mu.Unlock()
+			}
+			return errors.New("discord gateway: session is invalid")
+		case 11: // heartbeat ACK
+		}
+	}
+}
+
+func (s *discordSession) dispatch(event string, raw json.RawMessage) {
+	switch event {
+	case "READY":
+		var ready struct {
+			SessionID        string `json:"session_id"`
+			ResumeGatewayURL string `json:"resume_gateway_url"`
+		}
+		if json.Unmarshal(raw, &ready) == nil && ready.SessionID != "" {
+			s.mu.Lock()
+			s.session, s.resume = ready.SessionID, ready.ResumeGatewayURL
+			s.mu.Unlock()
+			s.setReady()
+		}
+	case "RESUMED":
+		s.setReady()
+	case "MESSAGE_CREATE":
+		s.messageCreated(raw)
+	case "INTERACTION_CREATE":
+		s.interactionCreated(raw)
+	}
+}
+
+func (s *discordSession) messageCreated(raw json.RawMessage) {
+	var m struct {
+		ChannelID string       `json:"channel_id"`
+		GuildID   string       `json:"guild_id"`
+		Author    *discordUser `json:"author"`
+		Content   string       `json:"content"`
+		Timestamp string       `json:"timestamp"`
+		WebhookID string       `json:"webhook_id"`
+	}
+	if json.Unmarshal(raw, &m) != nil || m.Author == nil || m.ChannelID == "" {
+		return
+	}
+	u := Update{
+		ChatID:   m.ChannelID,
+		ChatType: "guild",
+		UserID:   m.Author.ID,
+		UserName: m.Author.Username,
+		FromBot:  m.Author.Bot || m.WebhookID != "",
+		Text:     m.Content,
+	}
+	if m.GuildID == "" {
+		u.ChatType = ChatTypePrivate
+	}
+	if ts, err := time.Parse(time.RFC3339, m.Timestamp); err == nil {
+		u.Date = ts
+	}
+	s.enqueue(u)
+}
+
+func (s *discordSession) interactionCreated(raw json.RawMessage) {
+	var in struct {
+		ID        string `json:"id"`
+		Token     string `json:"token"`
+		Type      int    `json:"type"`
+		GuildID   string `json:"guild_id"`
+		ChannelID string `json:"channel_id"`
+		Data      struct {
+			CustomID string `json:"custom_id"`
+		} `json:"data"`
+		Message *struct {
+			ID        string `json:"id"`
+			ChannelID string `json:"channel_id"`
+		} `json:"message"`
+		Member *struct {
+			User discordUser `json:"user"`
+		} `json:"member"`
+		User *discordUser `json:"user"`
+	}
+	if json.Unmarshal(raw, &in) != nil || in.Type != 3 { // MESSAGE_COMPONENT
+		return
+	}
+	user := in.User
+	if in.Member != nil {
+		user = &in.Member.User
+	}
+	if user == nil || in.ID == "" || in.Token == "" {
+		return
+	}
+	chatID := in.ChannelID
+	messageID := ""
+	if in.Message != nil {
+		if chatID == "" {
+			chatID = in.Message.ChannelID
+		}
+		messageID = in.Message.ID
+	}
+	if chatID == "" {
+		return
+	}
+	u := Update{
+		ChatID:       chatID,
+		ChatType:     "guild",
+		UserID:       user.ID,
+		UserName:     user.Username,
+		FromBot:      user.Bot,
+		CallbackID:   in.ID + "|" + in.Token,
+		CallbackData: in.Data.CustomID,
+		MessageID:    messageID,
+	}
+	if in.GuildID == "" {
+		u.ChatType = ChatTypePrivate
+	}
+	s.enqueue(u)
+}

@@ -1,8 +1,8 @@
 # Chat Bot (Inbound Chat Bridge)
 
-The chat bot lets an operator talk to ARTEX from a chat app instead of the web UI. Telegram is the
-first transport. This page covers connecting a bot, who may use it, the task commands, the
-main-agent conversation and remote approvals
+The chat bot lets an operator talk to ARTEX from a chat app instead of the web UI. Telegram and
+Discord are the supported transports. This page covers connecting a bot, who may use it, the task
+commands, the main-agent conversation and remote approvals
 ([issue #5](https://github.com/BaaRai/ARTEX/issues/5)).
 
 Outbound notifications (pushing findings to a chat) are a separate feature under
@@ -12,20 +12,50 @@ Outbound notifications (pushing findings to a chat) are a separate feature under
 
 ## Setup
 
+Open **System → Chat bot** and pick the transport with the tabs. Both bots can be configured and
+run at the same time; each has its own row, allowlists and status.
+
+### Telegram
+
 1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its token. Give ARTEX a bot of
    its own: Telegram allows one consumer per token, so a token already used by another poller or by
    a webhook fails with a conflict error.
-2. Open **System → Chat bot**, paste the token, switch the bot on and save. **Test connection** asks
-   Telegram which bot the token belongs to; it sends no message. The status card shows **Online**
-   and the bot's username once it is polling.
+2. Paste the token, switch the bot on and save. **Test connection** asks Telegram which bot the
+   token belongs to; it sends no message. The status card shows **Online** and the bot's username
+   once it is polling.
 3. With the allowlist still empty the bot serves no chat. From each chat you want to use (a private
    chat or a group), send the bot any message: it answers once with a refusal that names the chat ID.
 4. Add those chat IDs to **Allowed chat IDs** and save. The change applies at once.
 5. For a group, also add the user ID of each person who may give the bot commands to **Allowed user
    IDs**. A member who is not listed gets a refusal naming their user ID. The list belongs to the
    bot, not to one group: a listed user can use the bot in every allowed group.
-6. Send `/help` to see the commands. `/whoami` shows the chat ID and your user ID.
-7. Send `/tasks`, then `/task <id>` to pick the task this chat works on.
+
+### Discord
+
+1. In the [Discord developer portal](https://discord.com/developers/applications), create an
+   application, add a **Bot**, and copy its token. Under **Privileged Gateway Intents**, enable
+   **Message Content Intent**: without it the bot receives guild messages with empty text and
+   cannot read commands. DM messages do not need this intent.
+2. Invite the bot to your server with the `bot` scope and the **View Channels**, **Send Messages**
+   and **Read Message History** permissions. Buttons on approval messages need no extra permission.
+3. Open **System → Chat bot**, select **Discord**, paste the token, switch the bot on and save.
+   **Test connection** asks Discord which bot the token belongs to; it sends no message. The status
+   card shows **Online** once the gateway connection is ready.
+4. With the allowlist still empty the bot serves no channel. Message it from each DM or server
+   channel you want to use: it answers once with a refusal that names the channel ID.
+5. Add those channel IDs to **Allowed channel IDs** and save. These are channel IDs, not server
+   IDs: with Developer Mode enabled in Discord, right-click a channel and choose **Copy Channel
+   ID**. The change applies at once.
+6. For a server channel, also add the user ID of each person who may give the bot commands to
+   **Allowed user IDs (servers)** (right-click a member and **Copy User ID**). A member who is not
+   listed gets a refusal naming their user ID. The list belongs to the bot, not to one server: a
+   listed user can use the bot in every allowed server channel. A DM channel is private and needs
+   no user entry.
+
+### Both transports
+
+- Send `/help` to see the commands. `/whoami` shows the chat (channel) ID and your user ID.
+- Send `/tasks`, then `/task <id>` to pick the task this chat works on.
 
 ## Commands
 
@@ -58,8 +88,8 @@ Replies link back to ARTEX when **Link-back URL** is set under **System → Noti
 When an interception rule or the target gate asks for a human decision on a task, the request is
 sent to every chat that selected the task with `/task`, with **Allow** and **Block** buttons. A
 press decides the request exactly as the buttons in ARTEX do, and the approval records name the
-chat user as the approver (`telegram:<user id>`). The message is then edited to show the outcome
-and the buttons are removed.
+chat user as the approver (`telegram:<user id>` or `discord:<user id>`). The message is then edited
+to show the outcome and the buttons are removed.
 
 - The message shows the task, the tool, the agent, the target address for a target request and
   the risk score. The request itself and the rule's reason are free-form, so they are shown only
@@ -67,9 +97,12 @@ and the buttons are removed.
 - The buttons work once, only in the chat and on the message they were sent with, and expire after
   30 minutes. If the request is decided in ARTEX or elsewhere first, or the buttons expire, the
   message is edited and the buttons are removed. After that, decide in ARTEX.
-- In a group, only allowed users can press; anyone else gets a notice with their user ID. A group
-  with no allowed users gets no approval requests.
+- In a group or server channel, only allowed users can press; anyone else gets a notice with their
+  user ID. A group or server channel with no allowed users gets no approval requests.
 - Requests are looked for every few seconds while the bot is on.
+
+On Discord, the notice for a refused or expired press is an ephemeral message only the pressing
+user sees. Telegram shows the same notice as a callback toast.
 
 ### Text excerpts
 
@@ -86,13 +119,15 @@ receive what agents write about the target.
   bot; past that it starts over, so a chat may be refused one more time but a new chat always learns
   its ID. An empty allowlist serves no chat at all; that is the state a new bot starts in while you
   collect chat IDs.
-- **In a group, only allowed users give commands.** The sender must also be in **Allowed user
-  IDs**, and a group with no allowed users serves nobody. A member who is not listed gets one refusal
-  naming their user ID. A private chat is its own user and needs no entry.
-- **An allowed group is a shared audience.** The user list decides who can give commands, not who
-  reads the replies. Every member of an allowed group sees everything the bot sends there (task
-  lists, findings, approval requests), including members added later and, depending on the group's
-  history setting, earlier messages too. Allow a group only if every member may see that.
+- **In a group or server channel, only allowed users give commands.** The sender must also be in
+  **Allowed user IDs**, and a shared chat with no allowed users serves nobody. A member who is not
+  listed gets one refusal naming their user ID. A private chat (a Telegram private chat or a
+  Discord DM) is its own user and needs no entry.
+- **An allowed group or server channel is a shared audience.** The user list decides who can give
+  commands, not who reads the replies. Every member of an allowed group or channel sees everything
+  the bot sends there (task lists, findings, approval requests), including members added later and,
+  depending on the chat's history setting, earlier messages too. Allow a shared chat only if every
+  member may see that.
 - **Summaries and links only by default.** Replies carry task and finding titles, statuses and
   counts, never finding evidence or summaries. Free-form text goes out only with **Send text
   excerpts** on, and then through a filter: code is dropped (fenced and indented blocks, where agents
@@ -108,28 +143,36 @@ receive what agents write about the target.
   press, or a press racing a decision in ARTEX cannot act twice. Presses go through the same access
   rules as messages.
 - **Late answers are re-checked.** An answer is dropped if, while the agent worked, the bridge was
-  switched off, the chat was removed from the allowlist or, in a group, the user who asked was
-  removed from the user list.
-- **No inbound port.** The bot uses long polling (`getUpdates`) over outbound HTTPS.
+  switched off, the chat was removed from the allowlist or, in a group or server channel, the user
+  who asked was removed from the user list.
+- **No inbound port.** Telegram uses long polling (`getUpdates`) over outbound HTTPS. Discord uses
+  an outbound WebSocket gateway connection with the same network guard. Neither transport needs a
+  public endpoint.
 - **The token is a secret.** It is encrypted at rest with `keys/secret.key` like other stored
-  secrets, shown masked in the UI and API, and never written to logs or error messages (errors keep
-  only the scheme and host of the API address). Changing the API address requires entering the
-  token again, so a stored token is never sent to a new host. The API address must use `https`:
-  the token travels in the URL path, and the replies are the updates the bot acts on. Plain `http`
-  is accepted only with `ARTEX_NOTIFY_ALLOW_LOCAL=1`, for a local test server.
+  secrets, shown masked in the UI and API, and never written to logs or error messages. A Telegram
+  token travels in the API URL path, so changing the API address requires entering the token again;
+  a Discord token travels in the `Authorization` header and the gateway identify, and changing the
+  API address also requires entering it again. Transport errors keep only the scheme and host of
+  the API address.
 - **Same network guard as notifications.** Calls refuse loopback and link-local addresses (including
-  cloud metadata) unless `ARTEX_NOTIFY_ALLOW_LOCAL=1`, and never follow a cross-host redirect.
+  cloud metadata) unless `ARTEX_NOTIFY_ALLOW_LOCAL=1`, and never follow a cross-host redirect. The
+  Discord gateway URL returned by the API is checked with the same dial guard.
 - **No replays.** The update cursor is committed before a batch is acted on, so a crash loses a
   batch rather than running it twice. Messages older than two minutes when they reach ARTEX (for
   example a backlog queued while ARTEX was down) are dropped and logged instead of executed.
-- **Message text is not logged.** Logs (tag `[tgbot]`) record the chat, the sender and the decision,
-  plus which user paused, resumed or messaged which task.
+- **Message text is not logged.** Logs (tag `[tgbot]` for Telegram, `[discord]` for Discord) record
+  the chat, the sender and the decision, plus which user paused, resumed or messaged which task.
 
 ## Configuration changes
 
 Saving the form takes effect immediately, without a restart: a poll in progress is interrupted and
 the new configuration is read. A new token clears the update cursor, because Telegram update IDs
-are per bot. A batch fetched under a configuration that was replaced during the poll is dropped.
+are per bot and Discord gateway sessions belong to the previous bot. A batch fetched under a
+configuration that was replaced during the poll is dropped.
+
+For Discord, changing the token or API address also replaces the gateway connection. The bot must
+keep the **Message Content Intent** enabled; if Discord rejects the intents, the status shows an
+error and the connection retries after a few minutes.
 
 ## API
 
@@ -141,7 +184,9 @@ All routes require the administrator JWT.
 | `PUT` | `/api/chat-bridges/{kind}` | Save `enabled`, `config`, `allowed_chats`, `allowed_users` and `share_text`; omitted fields keep their stored value |
 | `POST` | `/api/chat-bridges/{kind}/test` | Check the stored token and return the bot identity |
 
-`config` follows the notification channel convention: a masked value sent back unchanged keeps the
-stored secret, and an empty string clears a field. Telegram's fields are `bot_token` and the
-optional `base_url` (an `https` address of a self-hosted Bot API server). The live `status.state`
-is `off`, `connecting`, `online` or `error`, with `last_error` when it fails.
+`kind` is `telegram` or `discord`. `config` follows the notification channel convention: a masked
+value sent back unchanged keeps the stored secret, and an empty string clears a field. Both
+transports use `bot_token` and the optional `base_url`. Telegram's `base_url` points at a
+self-hosted Bot API server; Discord's points at a relay or compatible API and defaults to
+`https://discord.com/api/v10`. The live `status.state` is `off`, `connecting`, `online` or `error`,
+with `last_error` when it fails.

@@ -393,6 +393,14 @@ func redactURLsInText(s string) string {
 // the redirect policy and the credential-safe error text. They are wrappers,
 // not copies, so a fix to the guard reaches both directions at once.
 
+// GuardedDialContext opens a connection through the same dial guard as
+// NewGuardedClient, for protocols that do not use net/http (a WebSocket
+// gateway). The guard checks the address that is actually dialed, so it also
+// covers DNS rebinding and a gateway URL handed out by a configured server.
+func GuardedDialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return deliveryDialer(address, 10*time.Second).DialContext(ctx, network, address)
+}
+
 // NewGuardedClient returns a client with the delivery dial guard and redirect
 // policy and its own timeout. Long polling needs a timeout longer than the
 // 15 seconds a delivery gets.

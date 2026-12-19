@@ -3001,5 +3001,13 @@
   "Traffic IDs": "流量 ID",
   "Fact IDs": "事实 ID",
   "View the full value in Raw.": "切换到原始视图以查看完整内容。",
-  "PoE L{level}": "PoE 等级 {level}"
+  "PoE L{level}": "PoE 等级 {level}",
+  "Allowed channel IDs": "Allowed channel IDs",
+  "Allowed user IDs (servers)": "Allowed user IDs (servers)",
+  "Create a bot in the Discord developer portal and paste its token. Enable the Message Content intent so the bot can read commands in server channels.": "Create a bot in the Discord developer portal and paste its token. Enable the Message Content intent so the bot can read commands in server channels.",
+  "One per line. Needed for server channels: these users can give the bot commands in every allowed server channel. A DM channel is private and needs no entry. Every member of an allowed server channel still sees what the bot sends there.": "One per line. Needed for server channels: these users can give the bot commands in every allowed server channel. A DM channel is private and needs no entry. Every member of an allowed server channel still sees what the bot sends there.",
+  "One per line. These are channel IDs, not server IDs. To find one, message the bot from that DM or server channel: its refusal names the channel ID. In a server, only the allowed users below can use it.": "One per line. These are channel IDs, not server IDs. To find one, message the bot from that DM or server channel: its refusal names the channel ID. In a server, only the allowed users below can use it.",
+  "Only for a relay or a compatible API server. Changing it requires entering the token again.": "Only for a relay or a compatible API server. Changing it requires entering the token again.",
+  "Talk to ARTEX from Telegram or Discord. Only the chats you allow below can use the bot; every other chat gets one refusal and is then ignored.": "Talk to ARTEX from Telegram or Discord. Only the chats you allow below can use the bot; every other chat gets one refusal and is then ignored.",
+  "The bot keeps an outbound gateway connection, so ARTEX opens no inbound port. In servers, the Message Content intent must be enabled for the bot to read commands. Messages contain summaries and links, never evidence bodies or credentials.": "The bot keeps an outbound gateway connection, so ARTEX opens no inbound port. In servers, the Message Content intent must be enabled for the bot to read commands. Messages contain summaries and links, never evidence bodies or credentials."
 }

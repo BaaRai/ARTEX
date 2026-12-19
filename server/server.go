@@ -1070,7 +1070,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/notify/channels/{id}/test", perm.Authenticated, s.notifyTestChannel)
 	s.handle(mux, "GET /api/notify/deliveries", perm.Authenticated, s.notifyListDeliveries)
 	s.handle(mux, "POST /api/notify/deliveries/{id}/retry", perm.Authenticated, s.notifyRetryDelivery)
-	// Inbound chat bridges, one per transport kind (telegram).
+	// Inbound chat bridges, one per transport kind (telegram, discord).
 	s.handle(mux, "GET /api/chat-bridges", perm.Authenticated, s.chatBridgeList)
 	s.handle(mux, "PUT /api/chat-bridges/{kind}", perm.Authenticated, s.chatBridgeSave)
 	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.Authenticated, s.chatBridgeTest)

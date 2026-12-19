@@ -459,10 +459,14 @@ func configSig(cfg []byte) string {
 }
 
 // chatBridgeLogTag is the log prefix of a bridge: [tgbot] for Telegram as
-// issue #5 proposes, [chatbridge:<kind>] for later transports.
+// issue #5 proposes, [discord] for Discord, [chatbridge:<kind>] for later
+// transports.
 func chatBridgeLogTag(kind string) string {
-	if kind == chatbridge.KindTelegram {
+	switch kind {
+	case chatbridge.KindTelegram:
 		return "[tgbot]"
+	case chatbridge.KindDiscord:
+		return "[discord]"
 	}
 	return "[chatbridge:" + kind + "]"
 }
