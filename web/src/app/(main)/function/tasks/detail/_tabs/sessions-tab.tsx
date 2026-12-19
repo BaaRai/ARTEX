@@ -1218,7 +1218,9 @@ export function SessionsTab({
   );
 
   // Keep the SSE dispatcher's notion of the active session current, and lazily load
-  // + clear unread whenever the active session changes.
+  // + clear unread whenever the active session changes. currentSeg is a dependency so
+  // that after boot resolves a later current segment and drops its initial main:0
+  // reservation, an explicitly selected s-main-0 still loads its history.
   // biome-ignore lint/correctness/useExhaustiveDependencies: cache updates must not reactivate the current session.
   React.useEffect(() => {
     activeKeyRef.current = activeKey;
@@ -1228,7 +1230,7 @@ export function SessionsTab({
     } else if (st.unread) {
       dispatch({ type: "sessionRead", key: activeKey });
     }
-  }, [activeKey]);
+  }, [activeKey, currentSeg]);
 
   const focusKey = approvalFocus.state?.source?.session;
   const loadFocusPage = React.useCallback(
