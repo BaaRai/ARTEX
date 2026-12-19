@@ -674,7 +674,9 @@ export const api = {
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
   // Approve pending scope rows in one request; the server revalidates each id.
   approveTaskScopeBulk: (id: string, ids: number[]) =>
-    post<{ approved: number; ids: number[]; failed: { id: number; error: string }[] }>(`/tasks/${id}/scope/approve`, { ids }),
+    post<{ approved: number; ids: number[]; failed: { id: number; error: string }[] }>(`/tasks/${id}/scope/approve`, {
+      ids,
+    }),
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).
   taskAssetRefs: (id: string, assetId: number) => get<CoverageAssetRefs>(`/tasks/${id}/asset-refs?asset_id=${assetId}`),
 
@@ -1577,8 +1579,7 @@ export const api = {
   deleteMcpServer: (id: number) => del<{ deleted: number }>(`/mcp/${id}`),
   mcpTools: (id: number) => get<{ tools: MCPTool[] }>(`/mcp/${id}/tools`).then((r) => arr(r.tools)),
   refreshMcpServer: (id: number) => post<{ tools: MCPTool[] }>(`/mcp/${id}/refresh`, {}).then((r) => arr(r.tools)),
-  testMcpServer: (id: number) =>
-    post<{ ok: boolean; latency_ms: number; tools: MCPTool[] }>(`/mcp/${id}/test`, {}),
+  testMcpServer: (id: number) => post<{ ok: boolean; latency_ms: number; tools: MCPTool[] }>(`/mcp/${id}/test`, {}),
 
   // ---- asset sync (ScopeSentry data source) ----
   ssStatus: () =>

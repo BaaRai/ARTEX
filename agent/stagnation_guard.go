@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -72,6 +73,12 @@ func stagnationIntentMatch(entries []map[string]any, summary, host string) (map[
 	for _, e := range entries {
 		if dir, ok := e["direction"].(string); ok && dir != "" {
 			if fp != "" && normalizeDirection(dir) == fp {
+				// normalizeDirection collapses digit runs, so the same wording
+				// on another host (Inspect 10.0.0.5 vs 10.0.0.6) is a different
+				// direction. Compare hosts when both name one.
+				if h := extractIntentHost(nil, dir); h != "" && host != "" && !strings.EqualFold(h, host) {
+					continue
+				}
 				return e, "direction"
 			}
 			continue
@@ -97,8 +104,18 @@ func (t *ToolSet) checkStagnationIntent(it intentItem) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	if pid(it.HypothesisID) > 0 {
-		return nil
+	if hid := pid(it.HypothesisID); hid > 0 {
+		// The id must name a real hypothesis of this task. An arbitrary number
+		// would bypass the guard: the closed-hypothesis check only rejects
+		// matching closed ones, so an unknown id proves nothing.
+		if n, err := t.ts.GetNode(hid); err == nil && n != nil && n.Kind == db.KindFact {
+			var p struct {
+				Subtype string `json:"subtype"`
+			}
+			if json.Unmarshal(n.Payload, &p) == nil && p.Subtype == db.FactSubtypeHypothesis {
+				return nil
+			}
+		}
 	}
 	if strings.TrimSpace(it.ReopenReason) != "" && strings.TrimSpace(it.NewEvidence) != "" {
 		return nil

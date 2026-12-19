@@ -25,6 +25,7 @@ import { retryToast, useReadState } from "@/lib/query/use-fresh-read";
 import { useQueryErrorToast } from "@/lib/query/use-query-error-toast";
 import type { MCPServer, MCPToolOverride } from "@/lib/types";
 
+import { argsToText, parseArgsText } from "./_state/args-text";
 import {
   type FormState,
   initialMCPPageState,
@@ -33,7 +34,6 @@ import {
   mcpPageReducer,
   runningSandboxMode,
 } from "./_state/mcp-page.reducer";
-import { argsToText, parseArgsText } from "./_state/args-text";
 
 const VISIBILITY_TOAST = "mcp-visibility-failed";
 
@@ -308,7 +308,8 @@ export default function MCPPage() {
 
   const testConnection = useMutation({
     mutationFn: (id: number) => api.testMcpServer(id),
-    onSuccess: (r) => toast.success(t("Connected in {ms}ms: {count} tools", { ms: r.latency_ms, count: r.tools.length })),
+    onSuccess: (r) =>
+      toast.success(t("Connected in {ms}ms: {count} tools", { ms: r.latency_ms, count: r.tools.length })),
     onError: (e) => toast.error(t("Test failed: {error}", { error: e.message })),
   });
 
@@ -516,7 +517,9 @@ export default function MCPPage() {
               </div>
             )}
             <p className="text-muted-foreground text-xs">
-              {t("Panel MCP connections go directly to the configured URL; they are not routed through the task egress proxy or its scope.")}
+              {t(
+                "Panel MCP connections go directly to the configured URL; they are not routed through the task egress proxy or its scope.",
+              )}
             </p>
           </div>
         )}
@@ -578,7 +581,9 @@ export default function MCPPage() {
                     <div className="text-muted-foreground mt-1 flex flex-wrap gap-2 text-[11px] tabular-nums">
                       <span>{t("{count} calls", { count: stat.total })}</span>
                       {stat.errors > 0 && (
-                        <span className="text-red-600 dark:text-red-400">{t("Failed {count}", { count: stat.errors })}</span>
+                        <span className="text-red-600 dark:text-red-400">
+                          {t("Failed {count}", { count: stat.errors })}
+                        </span>
                       )}
                       {stat.p50_ms !== undefined && (
                         <span>
@@ -747,7 +752,7 @@ export default function MCPPage() {
                               <Checkbox
                                 aria-label={`${tool} ${a.name}`}
                                 checked={toolEnabled(s.id, tool, a.id)}
-                                disabled={!serversFresh}
+                                disabled={!serversFresh || !visibilityRead[s.id]?.fresh}
                                 onCheckedChange={() => toggleToolVisibility(s.id, tool, a.id, a.name)}
                               />
                               {a.name}

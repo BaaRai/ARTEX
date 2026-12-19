@@ -326,7 +326,11 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       }
       await loadScope();
     } catch (e) {
-      dispatch({ type: "request/failed", key: "scope", error: e instanceof Error ? e.message : t("Failed to approve") });
+      dispatch({
+        type: "request/failed",
+        key: "scope",
+        error: e instanceof Error ? e.message : t("Failed to approve"),
+      });
     } finally {
       dispatch({ type: "request/finished", key: "scope" });
     }

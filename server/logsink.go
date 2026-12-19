@@ -55,13 +55,18 @@ const logRestoreLimit = 100
 const logDatabaseTimeout = 5 * time.Second
 
 func logLineFromDB(row *db.DBLog) LogLine {
-	return LogLine{
+	text := maskURLCredentials(row.Text) // Older rows may predate masking.
+	l := LogLine{
 		DBID:  row.ID,
 		TS:    row.CreatedAt.Format(time.RFC3339),
 		Level: row.Level,
 		Tag:   row.Tag,
-		Text:  maskURLCredentials(row.Text), // Older rows may predate masking.
+		Text:  text,
 	}
+	// The persisted row has no id columns, so re-parse them from the text: a
+	// restored or paged line must match the same task filter as a live one.
+	l.TaskID, l.SessionID, l.TraceID = correlationIDs(text)
+	return l
 }
 
 // logSinkT tees the standard logger into an in-memory ring buffer and fans new

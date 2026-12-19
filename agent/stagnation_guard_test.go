@@ -96,7 +96,15 @@ func TestAddIntentRefusesExhaustedHost(t *testing.T) {
 	if id, err := tools.addOneIntent(intentItem{Summary: sameHost, ReopenReason: "new endpoint", NewEvidence: "GET /admin returns a different error"}); err != nil || id <= 0 {
 		t.Fatalf("reopen_reason + new_evidence must pass, got id=%d err=%v", id, err)
 	}
-	if id, err := tools.addOneIntent(intentItem{Summary: "Check IDOR on https://" + host + "/api/users/1", HypothesisID: json.RawMessage("4242")}); err != nil || id <= 0 {
+	// A real hypothesis of this task: an arbitrary id is not evidence.
+	hypID, err := ts.AddNode(db.KindFact, map[string]any{
+		"subtype": db.FactSubtypeHypothesis, "status": "open", "hypothesis": "IDOR on the users API",
+	}, 0, "confirmed", "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hypRaw, _ := json.Marshal(hypID)
+	if id, err := tools.addOneIntent(intentItem{Summary: "Check IDOR on https://" + host + "/api/users/1", HypothesisID: hypRaw}); err != nil || id <= 0 {
 		t.Fatalf("hypothesis-anchored intent must pass, got id=%d err=%v", id, err)
 	}
 }

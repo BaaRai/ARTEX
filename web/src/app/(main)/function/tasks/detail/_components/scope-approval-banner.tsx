@@ -28,21 +28,23 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
 
   const load = useCallback(() => {
     const seq = ++requestSeq.current;
-    return api
-      .taskScope(taskId)
-      .then((result) => {
-        if (seq !== requestSeq.current) return;
-        setRows(Array.isArray(result.scope) ? result.scope : []);
-        setEgress(Array.isArray(result.egress) ? result.egress : []);
-        setLoadError("");
-      })
-      // A transient read error must not hide a known pending list: keep the
-      // last rows and offer a retry instead of rendering nothing.
-      .catch((e: unknown) => {
-        if (seq === requestSeq.current) {
-          setLoadError(e instanceof Error ? e.message : t("Scope refresh failed"));
-        }
-      });
+    return (
+      api
+        .taskScope(taskId)
+        .then((result) => {
+          if (seq !== requestSeq.current) return;
+          setRows(Array.isArray(result.scope) ? result.scope : []);
+          setEgress(Array.isArray(result.egress) ? result.egress : []);
+          setLoadError("");
+        })
+        // A transient read error must not hide a known pending list: keep the
+        // last rows and offer a retry instead of rendering nothing.
+        .catch((e: unknown) => {
+          if (seq === requestSeq.current) {
+            setLoadError(e instanceof Error ? e.message : t("Scope refresh failed"));
+          }
+        })
+    );
   }, [taskId]);
 
   useEffect(() => {

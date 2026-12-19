@@ -1586,12 +1586,17 @@ func (t *ToolSet) addOneIntentWithDuplicates(it intentItem, dup *duplicateIntent
 	// a top-level intent (no explicit parent) connects to the origin fact, so every
 	// intent still traces back to a fact node — at task start the only fact is the
 	// origin, and the first intents derive from it.
+	rememberedParents := parents
 	if len(parents) == 0 {
 		if origin, _ := t.ts.OriginFactID(); origin > 0 {
-			_ = t.ts.Link(origin, db.RelDerivedFrom, id)
+			if err := t.ts.Link(origin, db.RelDerivedFrom, id); err == nil {
+				// Cache what the graph now holds, so a later batch item is
+				// checked against the same lineage a separate call would load.
+				rememberedParents = append(rememberedParents, origin)
+			}
 		}
 	}
-	dup.remember(id, payload, parents)
+	dup.remember(id, payload, rememberedParents)
 	return id, nil
 }
 
@@ -2125,12 +2130,12 @@ type factItem struct {
 // agent that recorded it. The writer itself is the node's origin column, set by
 // the server, never by this field.
 const (
-	factSourceTargetResponse  = "target_response"   // content the target itself returned (pages, headers, error bodies)
-	factSourceToolOutput      = "tool_output"       // a tool's own result about the target (port states, scanner verdicts)
-	factSourceThirdPartyIntel = "third_party_intel" // external sources: OSINT, CVE databases, public reports
+	factSourceTargetResponse  = "target_response"      // content the target itself returned (pages, headers, error bodies)
+	factSourceToolOutput      = "tool_output"          // a tool's own result about the target (port states, scanner verdicts)
+	factSourceThirdPartyIntel = "third_party_intel"    // external sources: OSINT, CVE databases, public reports
 	factSourcePlatformEnv     = "platform_environment" // the ARTEX runtime itself (sandbox, egress proxy, MCP), not the target
-	factSourceOperatorInput   = "operator_input"    // given by the human operator
-	factSourceInference       = "inference"         // the agent's own reasoning; the default
+	factSourceOperatorInput   = "operator_input"       // given by the human operator
+	factSourceInference       = "inference"            // the agent's own reasoning; the default
 )
 
 var factSources = []string{factSourceTargetResponse, factSourceToolOutput, factSourceThirdPartyIntel, factSourcePlatformEnv, factSourceOperatorInput, factSourceInference}

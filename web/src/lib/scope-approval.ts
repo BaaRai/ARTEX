@@ -410,7 +410,8 @@ export function pendingScopeApprovals(
       continue;
     }
     if (approved.has(key) || scopeGrantCovers(grants, row)) continue;
-    if ((target.kind === "root_domain" || target.kind === "subdomain") && domainCovered(target.value, approvedDomains)) continue;
+    if ((target.kind === "root_domain" || target.kind === "subdomain") && domainCovered(target.value, approvedDomains))
+      continue;
     const entry: ScopeApproval = {
       key,
       kind: target.kind,
@@ -424,9 +425,7 @@ export function pendingScopeApprovals(
   }
   // Keep only the widest pending domain grant: a narrower row adds no egress
   // once a broader one is in the banner, whichever order they arrived in.
-  const pendingDomains = pending
-    .filter((p) => p.kind === "root_domain" || p.kind === "subdomain")
-    .map((p) => p.value);
+  const pendingDomains = pending.filter((p) => p.kind === "root_domain" || p.kind === "subdomain").map((p) => p.value);
   return pending.filter((p) => {
     if (p.kind !== "root_domain" && p.kind !== "subdomain") return true;
     return !pendingDomains.some((other) => other !== p.value && domainCovered(p.value, [other]));

@@ -413,6 +413,11 @@ func dedupeCIDRsByContainment(cidrs []string) []string {
 	parsed := make([]netip.Prefix, len(cidrs))
 	for i, c := range cidrs {
 		if p, err := netip.ParsePrefix(strings.TrimSpace(c)); err == nil {
+			// An IPv4-mapped IPv6 prefix is the same host space as IPv4: judge
+			// containment in the unmapped form (the original string is kept).
+			if p.Addr().Is4In6() && p.Bits() >= 96 {
+				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+			}
 			parsed[i] = p.Masked()
 		}
 	}

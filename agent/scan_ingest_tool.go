@@ -227,10 +227,14 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 	}
 	defer f.Close()
 	format := a.Format
-	var reader io.Reader = f
+	// One bounded reader for both the detection peek and parsing: the Stat
+	// check above rejects an oversized file, but cannot stop one that grows
+	// after it. The extra byte distinguishes "exactly at the cap" from "cut".
+	limited := &io.LimitedReader{R: f, N: scanMaxFileBytes + 1}
+	var reader io.Reader = limited
 	if format == "auto" || format == "" {
 		// Peek without consuming: the chosen reader gets the same stream.
-		br := bufio.NewReaderSize(f, 64*1024)
+		br := bufio.NewReaderSize(limited, 64*1024)
 		head, _ := br.Peek(8192)
 		format = detectScanFormat(head, a.Path)
 		read = scanReaders[format]
@@ -245,6 +249,11 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 			// The parser error can quote the file; it is not returned.
 			return actool.Errorf("the file could not be read as " + format + " output"), nil
 		}
+	}
+	if limited.N <= 0 {
+		// The file grew past the documented cap while being read: keep the
+		// complete records and say the result is truncated.
+		s.Truncated = true
 	}
 
 	out := map[string]any{

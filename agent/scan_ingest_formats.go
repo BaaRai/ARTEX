@@ -418,8 +418,8 @@ func readSQLMap(r io.Reader, s *scanIngest) error {
 			param, typ, payload = "", "", ""
 			return
 		}
-		s.fact("sqlmap: parameter "+param+" on "+target+" reported "+typ+"; unverified scanner result",
-			map[string]any{"target": target, "parameter": param, "type": typ, "payload": payload})
+		s.fact("sqlmap: parameter "+param+" on "+stripUserinfo(target)+" reported "+typ+"; unverified scanner result",
+			map[string]any{"target": stripUserinfo(target), "parameter": param, "type": typ, "payload": payload})
 		_, _ = s.addURL(target)
 		s.Events++
 		param, typ, payload = "", "", ""
