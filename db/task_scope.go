@@ -669,6 +669,7 @@ target AS (
   ) AND ` + declaredScopeFilter + `
     AND (NOT EXISTS (SELECT 1 FROM task_scope tc
                      WHERE tc.task_id=$1 AND tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true)
+         OR a.company_id IS NULL
          OR a.company_id IN (SELECT tc.company_id FROM task_scope tc
                              WHERE tc.task_id=$1 AND tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true))
 ),

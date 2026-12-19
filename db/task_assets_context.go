@@ -45,6 +45,7 @@ target AS (
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
   WHERE ` + declaredScopeFilter + `
     AND (NOT EXISTS (SELECT 1 FROM task_companies)
+         OR a.company_id IS NULL
          OR a.company_id IN (SELECT company_id FROM task_companies))
 	UNION
 	SELECT a.id, a.type,
@@ -109,6 +110,7 @@ target AS (
   )
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
   WHERE NOT EXISTS (SELECT 1 FROM task_companies)
+     OR a.company_id IS NULL
      OR a.company_id IN (SELECT company_id FROM task_companies)
 )`
 
@@ -255,6 +257,7 @@ context_assets AS (
           JOIN context_tasks tctx ON tctx.task_id=tc.task_id
           WHERE tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true
         )
+     OR a.company_id IS NULL
      OR a.company_id IN (
           SELECT tc.company_id FROM task_scope tc
           JOIN context_tasks tctx ON tctx.task_id=tc.task_id
