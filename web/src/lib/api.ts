@@ -1655,7 +1655,10 @@ export const api = {
   resourceVisibility: (kind: string, id: number) =>
     get<{ agents: string[]; tool_visibility?: MCPToolOverride[] }>(`/visibility/${kind}/${id}`).then((r) => ({
       agents: arr(r.agents),
-      toolVisibility: arr(r.tool_visibility),
+      // Absent means the override read failed on the server; [] means there are
+      // no overrides. Keep the difference so the UI does not treat unknown as
+      // "everything allowed".
+      toolVisibility: r.tool_visibility === undefined ? null : arr(r.tool_visibility),
     })),
   toggleVisibility: (agentId: string, kind: string, resourceId: number, visible: boolean) =>
     post<{ ok: boolean }>("/visibility/toggle", { agent_id: agentId, kind, resource_id: resourceId, visible }),

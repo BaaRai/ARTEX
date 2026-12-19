@@ -1402,14 +1402,17 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
     }
   }, [taskId]);
 
-  React.useEffect(() => {
-    setView(null);
-    void load();
-  }, [load]);
-
   // Reconcile is destructive to in-flight connections when the policy changed,
   // so the first click only arms the button and the second one executes it.
   const [confirmReconcile, setConfirmReconcile] = React.useState(false);
+
+  React.useEffect(() => {
+    setView(null);
+    // A confirmation armed for the previous task must not execute against this one.
+    setConfirmReconcile(false);
+    void load();
+  }, [load]);
+
   const reconcile = async () => {
     if (!confirmReconcile) {
       setConfirmReconcile(true);
@@ -1420,8 +1423,11 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
     setErr("");
     try {
       await api.taskEgressReconcile(taskId);
+      // The card may now show another task: its completion must not touch it.
+      if (taskIdRef.current !== taskId) return;
       await load();
     } catch (e) {
+      if (taskIdRef.current !== taskId) return;
       setErr((e as Error).message);
       setBusy(false);
     }

@@ -425,9 +425,27 @@ export function pendingScopeApprovals(
   }
   // Keep only the widest pending domain grant: a narrower row adds no egress
   // once a broader one is in the banner, whichever order they arrived in.
-  const pendingDomains = pending.filter((p) => p.kind === "root_domain" || p.kind === "subdomain").map((p) => p.value);
+  // Two spellings of the same grant ("example.com" and "*.example.com") cover
+  // each other, so first keep one representative per canonical grant, the root
+  // row when both exist: otherwise both would be dropped and nothing shown.
+  const grantOf = (value: string) =>
+    value
+      .trim()
+      .toLowerCase()
+      .replace(/^(\*\.|\.)/, "")
+      .replace(/\.$/, "");
+  const representatives = new Map<string, ScopeApproval>();
+  for (const p of pending) {
+    if (p.kind !== "root_domain" && p.kind !== "subdomain") continue;
+    const grant = grantOf(p.value);
+    const current = representatives.get(grant);
+    if (!current || (current.kind === "subdomain" && p.kind === "root_domain")) representatives.set(grant, p);
+  }
+  const kept = new Set(representatives.values());
+  const pendingDomains = [...representatives.values()].map((p) => p.value);
   return pending.filter((p) => {
     if (p.kind !== "root_domain" && p.kind !== "subdomain") return true;
+    if (!kept.has(p)) return false;
     return !pendingDomains.some((other) => other !== p.value && domainCovered(p.value, [other]));
   });
 }

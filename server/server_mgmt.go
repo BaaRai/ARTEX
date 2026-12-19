@@ -968,10 +968,46 @@ func (s *Server) pgListMCP(w http.ResponseWriter, r *http.Request) {
 	if ms == nil {
 		ms = []*db.MCPServer{}
 	}
+	views := make([]mcpServerView, 0, len(ms))
 	for _, m := range ms {
+		scheme, header := mcpAuthHint(m.Env)
 		m.Env = maskMCPEnv(m.Env)
+		views = append(views, mcpServerView{MCPServer: m, AuthScheme: scheme, AuthHeader: header})
 	}
-	writeJSON(w, 200, map[string]any{"servers": ms})
+	writeJSON(w, 200, map[string]any{"servers": views})
+}
+
+// mcpServerView adds non-secret auth metadata to a masked MCP server row: the
+// editor needs the scheme and header name to show the right fields, while the
+// credential itself stays masked.
+type mcpServerView struct {
+	*db.MCPServer
+	AuthScheme string `json:"auth_scheme,omitempty"`
+	AuthHeader string `json:"auth_header,omitempty"`
+}
+
+// mcpAuthHint derives the auth scheme and header name from the stored headers
+// without exposing any value.
+func mcpAuthHint(raw json.RawMessage) (scheme, header string) {
+	var env map[string]any
+	if json.Unmarshal(raw, &env) != nil {
+		return "", ""
+	}
+	for k, v := range env {
+		if !strings.EqualFold(k, "authorization") {
+			continue
+		}
+		if val, _ := v.(string); strings.HasPrefix(strings.ToLower(val), "bearer ") {
+			return "bearer", k
+		}
+	}
+	for k := range env {
+		lower := strings.ToLower(k)
+		if strings.Contains(lower, "api") && strings.Contains(lower, "key") {
+			return "apikey", k
+		}
+	}
+	return "", ""
 }
 
 // maskedSecret is what a response shows for a stored secret such as a proxy

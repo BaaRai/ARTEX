@@ -311,6 +311,38 @@ test("malformed networks never cover or become covered", () => {
   );
 });
 
+test("one representative stays when two spellings cover each other", () => {
+  // A root and its wildcard each pass domainCovered against the other; without
+  // a representative both rows disappeared and nothing could be approved.
+  const rootFirst = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "root_domain", domain: "example.com" }),
+      row({ id: 2, kind: "subdomain", domain: "*.example.com" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    rootFirst.map((p) => p.value),
+    ["example.com"],
+  );
+  const subFirst = pendingScopeApprovals(
+    [
+      row({ id: 3, kind: "subdomain", domain: "*.example.com" }),
+      row({ id: 4, kind: "root_domain", domain: "example.com" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    subFirst.map((p) => p.value),
+    ["example.com"],
+  );
+  const subOnly = pendingScopeApprovals([row({ id: 5, kind: "subdomain", domain: "*.example.com" })], "7");
+  assert.deepEqual(
+    subOnly.map((p) => p.value),
+    ["*.example.com"],
+  );
+});
+
 test("host bits are masked consistently with scopeGrantCover", () => {
   const pending = pendingScopeApprovals(
     [

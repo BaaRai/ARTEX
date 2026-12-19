@@ -61,10 +61,12 @@ export default function MCPPage() {
     })),
   });
   const visibility: Record<number, string[]> = {};
-  const toolOverrides: Record<number, MCPToolOverride[]> = {};
+  // null = the override read did not complete; the per-tool controls stay off
+  // until it does, because the default "enabled" would be a guess.
+  const toolOverrides: Record<number, MCPToolOverride[] | null> = {};
   servers.forEach((s, i) => {
     visibility[s.id] = visibilityQueries[i]?.data?.agents ?? [];
-    toolOverrides[s.id] = visibilityQueries[i]?.data?.toolVisibility ?? [];
+    toolOverrides[s.id] = visibilityQueries[i]?.data?.toolVisibility ?? null;
   });
   const [visibilityRead, setVisibilityRead] = React.useState<Record<number, ReadState>>({});
   const [visibilityFailed, setVisibilityFailed] = React.useState<Record<number, string>>({});
@@ -171,20 +173,28 @@ export default function MCPPage() {
     if (!serversFresh) return;
     // Structured auth view over the stored header map: a bearer token or an
     // API-key header is edited as its own field instead of raw text.
+    // The credential itself is masked on read, so the mode comes from the
+    // non-secret scheme/header metadata. A masked value must never enter the
+    // structured field: it would overwrite an edit made in the raw header text.
     const headers = s.env ?? {};
-    let authMode: FormState["authMode"] = "none";
-    let authHeader = "X-API-Key";
+    const isMasked = (v: string) => v.startsWith("__masked__");
+    let authMode: FormState["authMode"] =
+      s.auth_scheme === "bearer" || s.auth_scheme === "apikey" ? s.auth_scheme : "none";
+    let authHeader = s.auth_header ?? "X-API-Key";
     let authValue = "";
-    const auth = Object.entries(headers).find(([k]) => k.toLowerCase() === "authorization");
-    if (auth && auth[1].toLowerCase().startsWith("bearer ")) {
-      authMode = "bearer";
-      authValue = auth[1].slice(7);
-    } else {
-      const key = Object.entries(headers).find(([k]) => /api[-_]?key/i.test(k));
-      if (key) {
-        authMode = "apikey";
-        authHeader = key[0];
-        authValue = String(key[1]);
+    if (authMode === "none") {
+      // Older server without metadata: infer only from cleartext values.
+      const auth = Object.entries(headers).find(([k]) => k.toLowerCase() === "authorization");
+      if (auth && auth[1].toLowerCase().startsWith("bearer ")) {
+        authMode = "bearer";
+        authValue = auth[1].slice(7);
+      } else {
+        const key = Object.entries(headers).find(([k]) => /api[-_]?key/i.test(k));
+        if (key && !isMasked(String(key[1]))) {
+          authMode = "apikey";
+          authHeader = key[0];
+          authValue = String(key[1]);
+        }
       }
     }
     dispatch({
@@ -219,7 +229,7 @@ export default function MCPPage() {
       ? t("The URL must start with http:// or https://")
       : "";
   const caError =
-    form.caCert.trim() && !form.caCert.includes("-----BEGIN CERTIFICATE-----")
+    form.transport !== "stdio" && form.caCert.trim() && !form.caCert.includes("-----BEGIN CERTIFICATE-----")
       ? t("Paste a PEM certificate (BEGIN CERTIFICATE)")
       : "";
   const commandError = form.transport === "stdio" && !form.command.trim() ? t("Command is required") : "";
@@ -354,13 +364,16 @@ export default function MCPPage() {
     }
   }
 
-  const toolEnabled = (serverId: number, toolName: string, agentId: string) => {
-    const row = (toolOverrides[serverId] ?? []).find((o) => o.tool_name === toolName && String(o.agent_id) === agentId);
+  const toolEnabled = (serverId: number, toolName: string, agentId: string): boolean | "indeterminate" => {
+    const overrides = toolOverrides[serverId];
+    if (overrides == null) return "indeterminate"; // read incomplete: unknown, not enabled
+    const row = overrides.find((o) => o.tool_name === toolName && String(o.agent_id) === agentId);
     return row ? row.enabled : true; // no row = allowed (default all tools)
   };
   async function toggleToolVisibility(serverId: number, toolName: string, agentId: string, agentName: string) {
     if (!serversFresh) return;
     const on = toolEnabled(serverId, toolName, agentId);
+    if (on === "indeterminate") return;
     try {
       await api.toggleMCPToolVisibility(agentId, serverId, toolName, !on);
       toast.success(
@@ -753,7 +766,7 @@ export default function MCPPage() {
                               <Checkbox
                                 aria-label={`${tool} ${a.name}`}
                                 checked={toolEnabled(s.id, tool, a.id)}
-                                disabled={!serversFresh || !visibilityRead[s.id]?.fresh}
+                                disabled={!serversFresh || !visibilityRead[s.id]?.fresh || toolOverrides[s.id] == null}
                                 onCheckedChange={() => toggleToolVisibility(s.id, tool, a.id, a.name)}
                               />
                               {a.name}

@@ -14,10 +14,12 @@ import type { TaskEgressGrant, TaskScopeRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const SCOPE_BANNER_INLINE_LIMIT = 6;
+// The bulk approve endpoint rejects more ids than this in one request.
+const SCOPE_APPROVE_BATCH = 200;
 
 // Agent-added scope rows only cover the task until an operator promotes them;
 // without this banner the worker just 403s.
-export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
+export function ScopeApprovalBanner({ taskId, onAddScope }: { taskId: string; onAddScope: () => void }) {
   const [rows, setRows] = useState<TaskScopeRow[] | null>(null);
   const [egress, setEgress] = useState<TaskEgressGrant[]>([]);
   const [busy, setBusy] = useState(false);
@@ -74,16 +76,23 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
     }
     setBusy(true);
     try {
-      // One request: the server re-reads every row and re-derives its target,
-      // so a stale banner cannot create an ip/cidr twin.
-      const result = await api.approveTaskScopeBulk(taskId, ids);
-      if (result.approved > 0) {
+      // The server re-reads every row and re-derives its target, so a stale
+      // banner cannot create an ip/cidr twin. It also rejects more than 200
+      // ids per request, so a long pending list is sent in batches.
+      let approved = 0;
+      const failed: string[] = [];
+      for (let i = 0; i < ids.length; i += SCOPE_APPROVE_BATCH) {
+        const result = await api.approveTaskScopeBulk(taskId, ids.slice(i, i + SCOPE_APPROVE_BATCH));
+        approved += result.approved;
+        failed.push(...result.failed.map((entry) => entry.error));
+      }
+      if (approved > 0) {
         toast.success(t("Scope approved. Worker egress opens on the task's next command."));
       } else {
         toast.info(t("Scope was already approved or is no longer pending."));
       }
-      if (result.failed.length > 0) {
-        toast.error(t("Some entries could not be approved: {error}", { error: result.failed[0].error }));
+      if (failed.length > 0) {
+        toast.error(t("Some entries could not be approved: {error}", { error: failed[0] }));
       }
     } catch {
       toast.error(t("Failed to approve scope."));
@@ -124,9 +133,9 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
           </Button>
         </span>
       )}
-      <a href="#test-scope-add" className="underline underline-offset-2">
+      <button type="button" className="underline underline-offset-2" onClick={onAddScope}>
         {t("Add scope")}
-      </a>
+      </button>
       {collapsible && (
         <Button size="xs" variant="outline" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
           <ChevronDownIcon className={cn("transition-transform", expanded && "rotate-180")} />
