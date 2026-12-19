@@ -35,15 +35,66 @@ done
 # leading zeros, which $((KEEP + 1)) would read as octal.
 case "$KEEP" in (*[!0-9]*|''|0*) echo "--keep must be a positive integer" >&2; exit 2 ;; esac
 
-# Compose reads .env for credentials; source it for the dump command too.
-if [ -f .env ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . ./.env
-  set +a
+# Read one key from a Docker Compose .env file without executing it as shell.
+# Single-quoted values stay literal; unquoted and double-quoted values unescape
+# Compose's $$ -> $. Existing environment variables win.
+read_dotenv_var() {
+  local want="$1" line key val found=1 out=""
+  [ -f .env ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in
+      ''|'#'*) continue ;;
+      'export '*)
+        line="${line#export }"
+        line="${line#"${line%%[![:space:]]*}"}"
+        ;;
+    esac
+    case "$line" in
+      *=*)
+        key="${line%%=*}"
+        val="${line#*=}"
+        ;;
+      *) continue ;;
+    esac
+    key="${key%"${key##*[![:space:]]}"}"
+    [ "$key" = "$want" ] || continue
+    val="${val#"${val%%[![:space:]]*}"}"
+    case "$val" in
+      \"*\")
+        val="${val#\"}"
+        val="${val%\"}"
+        val="${val//\$\$/\$}"
+        ;;
+      \'*\')
+        val="${val#\'}"
+        val="${val%\'}"
+        ;;
+      *)
+        val="${val%%[[:space:]]#*}"
+        val="${val%"${val##*[![:space:]]}"}"
+        val="${val//\$\$/\$}"
+        ;;
+    esac
+    out="$val"
+    found=0
+  done < .env
+  [ "$found" -eq 0 ] || return 1
+  printf '%s' "$out"
+}
+
+PGUSER_NAME="${POSTGRES_USER:-}"
+if [ -z "${POSTGRES_USER+x}" ]; then
+  PGUSER_NAME="$(read_dotenv_var POSTGRES_USER || true)"
 fi
-PGUSER_NAME="${POSTGRES_USER:-artex}"
-PGDATABASE_NAME="${POSTGRES_DB:-artex}"
+PGUSER_NAME="${PGUSER_NAME:-artex}"
+
+PGDATABASE_NAME="${POSTGRES_DB:-}"
+if [ -z "${POSTGRES_DB+x}" ]; then
+  PGDATABASE_NAME="$(read_dotenv_var POSTGRES_DB || true)"
+fi
+PGDATABASE_NAME="${PGDATABASE_NAME:-artex}"
 
 mkdir -p "$OUTPUT_DIR"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
