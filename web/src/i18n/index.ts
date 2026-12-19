@@ -83,21 +83,22 @@ function detectLocale(): Locale {
 
 export const locale: Locale = detectLocale();
 
-if (typeof document !== "undefined") document.documentElement.lang = locale;
-
 /** BCP 47 tag for Intl / toLocaleString calls, e.g. date.toLocaleString(intlLocale). */
 export const intlLocale = INTL_LOCALES[locale];
 
-async function loadDictionary(): Promise<Dictionary> {
+async function loadDictionary(): Promise<Dictionary | null> {
   if (locale === "en") return {};
   try {
     return (await DICTIONARIES[locale]()).default;
   } catch {
-    return {};
+    return null;
   }
 }
 
-const dict = await loadDictionary();
+const loaded = await loadDictionary();
+const dict = loaded ?? {};
+
+if (typeof document !== "undefined") document.documentElement.lang = loaded ? locale : "en";
 
 export type TVars = Record<string, string | number>;
 

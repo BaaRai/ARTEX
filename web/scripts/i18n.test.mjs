@@ -254,8 +254,9 @@ test("only the active locale's dictionary is loaded", async () => {
 });
 
 test("a dictionary that fails to load leaves the UI in English", async () => {
-  const { api } = await load({ saved: "fr", offline: true });
+  const { api, document } = await load({ saved: "fr", offline: true });
   assert.equal(api.locale, "fr");
+  assert.equal(document.documentElement.lang, "en");
   assert.equal(api.t("Language"), "Language");
   assert.equal(api.t("{count} tasks", { count: 3 }), "3 tasks");
 });
