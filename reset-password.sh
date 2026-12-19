@@ -71,6 +71,13 @@ while [[ $# -gt 0 ]]; do
 done
 ARG_DBPASS="$DBPASS"
 
+# The server trims these (config.Path, config.PostgresDSN), but not the password.
+for var in ARTEX_CONFIG ARTEX_PG_DSN ARTEX_PG_HOST ARTEX_PG_PORT ARTEX_PG_USER ARTEX_PG_DBNAME ARTEX_PG_SSLMODE; do
+  val="${!var:-}"
+  val="${val#"${val%%[![:space:]]*}"}"; val="${val%"${val##*[![:space:]]}"}"
+  [[ -n "${!var:-}" ]] && printf -v "$var" '%s' "$val"
+done
+
 # ---- Read database.* from config.json (local mode only, and only when no explicit connection is given) -----
 # Prefer python3 for parsing (robust); fall back to grep when python3 is missing (config.json is a flat per-key file).
 read_config_json() {
@@ -84,8 +91,8 @@ try:
 except Exception:
     sys.exit(1)
 # Supports a direct dsn, or individual fields
-if d.get("dsn"):
-    print("DSN\t" + d["dsn"]); sys.exit(0)
+if str(d.get("dsn") or "").strip():
+    print("DSN\t" + str(d["dsn"]).strip()); sys.exit(0)
 for k in ("host","port","user","password","dbname","sslmode"):
     if d.get(k) is not None:
         print(k.upper() + "\t" + str(d[k]))

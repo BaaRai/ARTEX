@@ -184,4 +184,29 @@ run_reset "$tmp/env" ARTEX_PG_HOST=env.internal ARTEX_PG_PASSWORD=envpass \
   PGUSER=pguser PGDATABASE=pgdb PGPASSWORD=inherited -- -m local -W clipass || true
 expect "-W over PGPASSWORD" 'PGPASSWORD=clipass'
 
+# 15. The server trims ARTEX_PG_DSN and the ARTEX_PG_* parts other than the
+# password, so blank ones fall back to the config file.
+run_reset "$tmp/file" ARTEX_PG_DSN='  ' ARTEX_PG_HOST='   ' -- -m local || true
+expect "blank ARTEX_PG_* values fall back to config.json" \
+  'args=-h file.internal -p 5433 -U fileuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=filedb'
+
+# 16. Spaces around the values are dropped, but not around the password.
+run_reset "$tmp/env" ARTEX_PG_HOST=' env.internal ' ARTEX_PG_USER=' envuser' \
+  ARTEX_PG_DBNAME='envdb ' ARTEX_PG_PASSWORD=' env pass ' -- -m local || true
+expect "ARTEX_PG_* values are trimmed" \
+  'args=-h env.internal -p 5432 -U envuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=envdb' \
+  'PGPASSWORD= env pass '
+
+# 17. ARTEX_CONFIG is trimmed too.
+run_reset "$tmp/artex-config" ARTEX_CONFIG=" $tmp/etc/artex.json " -- -m local || true
+expect "ARTEX_CONFIG is trimmed" 'PGDATABASE=filedb'
+
+# 18. A blank database.dsn in the config file falls back to its fields.
+mkdir -p "$tmp/blank-dsn"
+printf '{"database": {"dsn": "  ", "host": "file.internal", "user": "fileuser", "dbname": "filedb"}}\n' \
+  > "$tmp/blank-dsn/config.json"
+run_reset "$tmp/blank-dsn" -- -m local || true
+expect "blank database.dsn falls back to the fields" \
+  'args=-h file.internal -p 5432 -U fileuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=filedb'
+
 exit "$fail"
