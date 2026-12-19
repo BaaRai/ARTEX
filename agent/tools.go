@@ -735,6 +735,18 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 				"instruction": stagnationWarningInstruction(stale),
 			}
 		}
+		activeIncomplete := openErr != nil || runningErr != nil || pausedErr != nil ||
+			len(openAll) < openTotal || len(running) < runningTotal || len(paused) < pausedTotal ||
+			(foErr == nil && fo > len(openAll))
+		if reassess := t.buildHypothesisReassessment(
+			activeIntents, factNodes, vulnNodes,
+			factTruncated, vulnTruncated,
+			factErr, vulnErr,
+			activeIncomplete,
+			parentsOf, yieldsOf,
+		); reassess != nil {
+			out["hypothesis_reassessment"] = reassess
+		}
 	}
 	// findings are the task's highest-value output → the overview carries the latest
 	// window (≤10 entries; vulnNodes is id-DESC, i.e. newest first) so the planner sees
