@@ -119,8 +119,13 @@ func ScoreRisk(tool string, input json.RawMessage) RiskReport {
 		return ""
 	}
 	switch tool {
-	case "Bash", "shell_open", "Monitor", "shell_send":
+	case "Bash", "shell_open", "Monitor":
 		return scoreShell(str("command", "text"))
+	case "shell_send":
+		// Each of text, paste and hex is typed into the session, as the target
+		// gate reads them.
+		f := declaredFields(input)
+		return scoreShell(strings.Join([]string{f.Text, f.Paste, decodeDeclaredHex(f.Hex)}, "\n"))
 	case "Write", "Edit", "MultiEdit", "NotebookEdit":
 		reasons := []string{"writes or edits a file"}
 		score := fileBase
