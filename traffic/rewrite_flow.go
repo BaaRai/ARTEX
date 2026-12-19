@@ -722,6 +722,11 @@ func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Read
 
 const fingerprintRecordBodyLimit = 256 << 10
 
+// FingerprintRecordBodyLimit is the response recording limit; fingerprint
+// callers must read up to EOF or this many bytes before closing the body so the
+// exchange is recorded.
+const FingerprintRecordBodyLimit = fingerprintRecordBodyLimit
+
 // fingerprintResponseReader keeps a complete or body-capped fingerprint
 // exchange while allowing the caller to stop at its existing bound. It does
 // not read ahead or change forwarded bytes; a terminal Read may synchronously
