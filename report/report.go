@@ -47,10 +47,13 @@ type Provenance struct {
 	WallTime                          time.Duration
 	InputTokens, OutputTokens         int
 	CacheReadTokens, CacheWriteTokens int
-	ToolCalls, ToolErrors             int
-	EgressDeniedHosts                 []string
-	MCPHealth                         []string // preformatted "name: state"
-	BoundEvidence                     []string // preformatted "finding #id: traffic ids"
+	// TokensUnavailable is set when the token totals could not be read: the
+	// appendix then says so instead of printing zeros as if they were measured.
+	TokensUnavailable     bool
+	ToolCalls, ToolErrors int
+	EgressDeniedHosts     []string
+	MCPHealth             []string // preformatted "name: state"
+	BoundEvidence         []string // preformatted "finding #id: traffic ids"
 }
 
 // reportMaxProvenanceItems caps each provenance list in the rendered report.
@@ -276,14 +279,19 @@ func writeProvenance(b *strings.Builder, p *Provenance) {
 	if p.WallTime > 0 {
 		fmt.Fprintf(b, "- **Wall time**: %s\n", p.WallTime.Round(time.Second))
 	}
-	fmt.Fprintf(b, "- **Tokens**: input %d, output %d, cache read %d, cache write %d\n",
-		p.InputTokens, p.OutputTokens, p.CacheReadTokens, p.CacheWriteTokens)
+	if p.TokensUnavailable {
+		b.WriteString("- **Tokens**: unavailable\n")
+	} else {
+		fmt.Fprintf(b, "- **Tokens**: input %d, output %d, cache read %d, cache write %d\n",
+			p.InputTokens, p.OutputTokens, p.CacheReadTokens, p.CacheWriteTokens)
+	}
 	fmt.Fprintf(b, "- **Tool calls**: %d (%d failed)\n", p.ToolCalls, p.ToolErrors)
 	if len(p.EgressDeniedHosts) > 0 {
 		fmt.Fprintf(b, "- **Egress denials**: %d host(s)%s\n", len(p.EgressDeniedHosts), cappedList(p.EgressDeniedHosts))
 	}
 	if len(p.MCPHealth) > 0 {
-		fmt.Fprintf(b, "- **MCP health at report time**: %s%s\n", strings.Join(capStrings(p.MCPHealth, reportMaxProvenanceItems), "; "), moreSuffix(len(p.MCPHealth)))
+		shown := capStrings(p.MCPHealth, reportMaxProvenanceItems)
+		fmt.Fprintf(b, "- **MCP health at report time**: %s%s\n", strings.Join(shown, "; "), moreSuffix(len(p.MCPHealth)-len(shown)))
 	}
 	if len(p.BoundEvidence) > 0 {
 		b.WriteString("- **Bound evidence**:\n")

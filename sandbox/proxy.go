@@ -271,6 +271,9 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	for k, vals := range resp.Header {
+		if strings.EqualFold(k, EgressRefusalHeader) {
+			continue // proxy-generated only: a target must not spoof it
+		}
 		for _, v := range vals {
 			w.Header().Add(k, v)
 		}

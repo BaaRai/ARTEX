@@ -5486,6 +5486,8 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	if total, terr := t.Store.TokenTotal(); terr == nil {
 		prov.InputTokens, prov.OutputTokens = total.InputTokens, total.OutputTokens
 		prov.CacheReadTokens, prov.CacheWriteTokens = total.CacheReadTokens, total.CacheWriteTokens
+	} else {
+		prov.TokensUnavailable = true
 	}
 	if s.m.pg != nil {
 		if models, merr := s.m.pg.TokenByModel(t.ID); merr == nil {
@@ -5493,7 +5495,7 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 				prov.Models = append(prov.Models, m.Model)
 			}
 		}
-		if latency, lerr := s.m.pg.ToolLatencyStats(&taskID, ""); lerr == nil {
+		if latency, lerr := s.m.pg.ToolLatencyStats(&t.ExpID, ""); lerr == nil {
 			for _, l := range latency {
 				prov.ToolCalls += l.Calls
 				prov.ToolErrors += l.Errors

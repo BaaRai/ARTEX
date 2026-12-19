@@ -2407,12 +2407,28 @@ func (t *Task) Notify() {
 const maxPendingTriggers = 200
 
 // appendTrigger queues one event under trigMu, keeping the newest
-// maxPendingTriggers. The caller holds trigMu.
+// maxPendingTriggers. When over the cap, the oldest non-urgent events are
+// dropped first: an OOB callback, a target health warning or a finding must
+// survive a flood of routine triggers. The caller holds trigMu.
 func (t *Task) appendTrigger(ev agent.TriggerEvent) {
 	t.pendingTriggers = append(t.pendingTriggers, ev)
-	if over := len(t.pendingTriggers) - maxPendingTriggers; over > 0 {
-		t.pendingTriggers = append(t.pendingTriggers[:0], t.pendingTriggers[over:]...)
+	over := len(t.pendingTriggers) - maxPendingTriggers
+	if over <= 0 {
+		return
 	}
+	kept := make([]agent.TriggerEvent, 0, maxPendingTriggers)
+	for _, queued := range t.pendingTriggers {
+		if over > 0 && !triggerIsUrgent(queued) {
+			over--
+			continue
+		}
+		kept = append(kept, queued)
+	}
+	// A flood of urgent events alone still has to stay bounded.
+	if len(kept) > maxPendingTriggers {
+		kept = kept[len(kept)-maxPendingTriggers:]
+	}
+	t.pendingTriggers = kept
 }
 
 // NotifyDone is Notify plus a hint: a worker just finished intentID and that is

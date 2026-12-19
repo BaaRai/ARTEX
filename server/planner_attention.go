@@ -16,7 +16,13 @@ import (
 // fingerprint: a resume or a changed graph re-announces.
 func (e *Engine) notePlanningHeld(ctx context.Context, t *Task) {
 	p, err := t.Store.PlanningProgress(ctx)
-	if err != nil || p.State != "needs_attention" {
+	if err != nil {
+		return
+	}
+	if p.State != "needs_attention" {
+		// Planning resumed or recovered: forget the announcement so a later
+		// hold with the same fingerprint is announced again.
+		e.attention.Delete(t.ID)
 		return
 	}
 	if prev, ok := e.attention.Load(t.ID); ok && prev == p.Fingerprint {
