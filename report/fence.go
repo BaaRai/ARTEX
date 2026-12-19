@@ -6,10 +6,11 @@ import (
 )
 
 var (
-	listMarker    = regexp.MustCompile(`^([-+*]|[0-9]{1,9}[.)])([ \t]+|$)`)
-	thematicBreak = regexp.MustCompile(`^((-[ \t]*){3,}|(\*[ \t]*){3,}|(_[ \t]*){3,})$`)
-	headingStart  = regexp.MustCompile(`^#{1,6}([ \t]|$)`)
-	blankLine     = regexp.MustCompile(`^[ \t]*$`)
+	listMarker      = regexp.MustCompile(`^([-+*]|[0-9]{1,9}[.)])([ \t]+|$)`)
+	thematicBreak   = regexp.MustCompile(`^((-[ \t]*){3,}|(\*[ \t]*){3,}|(_[ \t]*){3,})$`)
+	setextUnderline = regexp.MustCompile(`^(=+|-+)[ \t]*$`)
+	headingStart    = regexp.MustCompile(`^#{1,6}([ \t]|$)`)
+	blankLine       = regexp.MustCompile(`^[ \t]*$`)
 )
 
 // Fence-like lines in raw HTML are literal. CommonMark §4.6 gives each
@@ -82,7 +83,9 @@ func (c *fenceContext) skip(line string, indent int) bool {
 	if indent > 3 {
 		return true
 	}
-	if thematicBreak.MatchString(line) {
+	// A setext underline ends the preceding paragraph. An ordered list
+	// after that heading can start at any number.
+	if thematicBreak.MatchString(line) || (c.paragraph && c.listIndent == 0 && setextUnderline.MatchString(line)) {
 		c.listIndent, c.paragraph = 0, false
 		return true
 	}

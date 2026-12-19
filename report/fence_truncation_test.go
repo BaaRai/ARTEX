@@ -73,6 +73,8 @@ func TestEmbeddedReportFenceBoundary(t *testing.T) {
 		{"shorter inner run", "````md\r\n```\r\nsample", "\n````"},
 		{"closed fence", "~~~text\nsample\n~~~~", ""},
 		{"bullet with fence", "- ~~~text\n  sample\n  ~~~", ""},
+		{"list after setext heading", "Example\n=======\n2. ~~~text\n   sample\n   ~~~", ""},
+		{"list after short underline", "Example\n-\n2. ~~~text\n   sample\n   ~~~", ""},
 		{"ordered item with fence", "1. ```text\n   sample\n   ```", ""},
 		{"list ends the block", "- example\n\n  ~~~text\n  sample", ""},
 		{"dedented fence", "- example\n\n ~~~text\nsample", "\n~~~"},
