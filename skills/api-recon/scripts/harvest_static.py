@@ -32,6 +32,28 @@ def fetch(url, binary=False):
         code = getattr(e, "code", 0)
         return "", code
 
+# Legacy Windows device names (CON, NUL, COM1...). On Windows 10 and Windows Server
+# they are reserved with or without an extension: open("NUL.js", "wb") opens the
+# null device instead of creating a file. Windows 11 relaxed this for names with
+# an extension, but the script can run on either.
+WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL",
+                    *(f"COM{i}" for i in range(1, 10)),
+                    *(f"LPT{i}" for i in range(1, 10))}
+
+def local_js_name(url):
+    """Local filename for a downloaded .js chunk, or None if it is not a .js file.
+
+    The name comes from the target's HTML/JS, so it is untrusted: a reserved
+    Windows device name gets a "_" prefix so it lands in a normal file.
+    """
+    fn = os.path.basename(urllib.parse.urlparse(url).path)
+    if not fn.endswith(".js"):
+        return None
+    stem = fn.split(".", 1)[0].rstrip(" ")
+    if stem.upper() in WINDOWS_RESERVED:
+        fn = "_" + fn
+    return fn
+
 def origin_of(u):
     p = urllib.parse.urlparse(u)
     return f"{p.scheme}://{p.netloc}"
@@ -120,7 +142,8 @@ def main():
 
     print(f"[*] entry: {base}")
     html, status = fetch(base)
-    open(os.path.join(outdir, "index.html"), "w").write(html)
+    with open(os.path.join(outdir, "index.html"), "w", encoding="utf-8") as fh:
+        fh.write(html)
     origin = origin_of(base)
 
     # initial scripts from HTML
@@ -133,8 +156,8 @@ def main():
 
     have = {}  # url -> local path
     def dl(url):
-        fn = os.path.basename(urllib.parse.urlparse(url).path)
-        if not fn.endswith(".js"): return None
+        fn = local_js_name(url)
+        if fn is None: return None
         lp = os.path.join(jsdir, fn)
         if url in have: return have[url]
         data, st = fetch(url, binary=True)
@@ -189,7 +212,8 @@ def main():
 
     def dump(name, items):
         path = os.path.join(outdir, name)
-        open(path, "w").write("\n".join(sorted(items)))
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(sorted(items)))
         return path
     dump("api_static.txt", api)
     dump("paths_other.txt", other)
