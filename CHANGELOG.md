@@ -31,6 +31,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - **The target gate no longer treats URL-shaped request body values as destinations (#1221).** `ExtractTargets` scanned the whole command line, so a URL inside curl or wget request data (`-d 'next=https://callback.example.com/'`, `--json`, `--data-urlencode`, `-F`, wget `--post-data`) opened an approval request for the callback host even though the client only connects to the URL it fetches. For one simple `curl` or `wget` command, the values of the body-data options are blanked before the command-string scan, keeping the other words, quotes and target order intact. Header values such as `Host` and `User-Agent` stay targets, and a pipeline, list, wrapper or expansion keeps the conservative full scan.
 
+- **The audit log records everything a `shell_send` or `Monitor` call types or runs.** `toolAuditCommand` kept only the `text` of a `shell_send` call and fell back to `paste` when `text` was empty, so a call that typed `y` and pasted `rm -rf /srv/app` was logged as `y`, and a call that sent its input as `hex` bytes was logged with no command. `Monitor` calls were logged with no command at all. The command now holds the `text`, the decoded `hex` bytes and the `paste` of a `shell_send` call, one per line in the order they are typed, and the `command` of a `Monitor` call. A call that only sends `text` is logged as before.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
