@@ -146,6 +146,8 @@ func (e *Engine) resetSettledRun(taskID string) {
 	mu.Lock()
 	e.settling.Delete(taskID)
 	e.budgets.Delete(taskID)
+	e.clearPendingCost(taskID)
+	e.clearUnpricedWarnings(taskID)
 	mu.Unlock()
 	if e.m != nil && e.m.pg != nil {
 		if n, err := strconv.ParseInt(taskID, 10, 64); err == nil {
@@ -410,6 +412,14 @@ func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool) {
 	}
 }
 
+func (e *Engine) finalPlannerRoundCtx(ctx context.Context, t *Task, budget bool, ledger *agent.BudgetLedger) context.Context {
+	fctx := e.clockCtx(ctx, t, !budget)
+	if ledger != nil {
+		fctx = e.budgetRoundCtx(fctx, t.ID, ledger, budget)
+	}
+	return fctx
+}
+
 // runFinalPlannerRound drives exactly ONE terminal planner round with the
 // task-timeout planner words (final goal judgment; no new intents). Waits for the
 // LLM to be ready (bounded by ctx) so a completable task isn't mis-judged timeout.
@@ -432,10 +442,9 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool,
 	}
 	// Independent ctx (not wired to execCancel, so a pause/hard cancel cannot interrupt this
 	// final round), with Final injecting the task-timeout words.
-	fctx := e.clockCtx(ctx, t, !budget)
+	fctx := e.finalPlannerRoundCtx(ctx, t, budget, ledger)
 	label := "task timeout settle"
 	if budget {
-		fctx = budgetRoundCtx(fctx, ledger, true)
 		label = "task budget settle"
 	}
 	if !e.beginTaskOperation(t.ID) {
