@@ -84,7 +84,7 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	res, err := b.execContainer(ctx, id, ExecRequest{
 		Argv:    append([]string{MCPBridge, "--call"}, mcpPayloadArgs(raw)...),
 		Workdir: "/workspace", TimeoutMS: req.TimeoutMS + 10000,
-	}, cleanup, "")
+	}, cleanup, "", nil)
 	if err != nil {
 		cleanupErr := cleanup(ctx)
 		out.Reset = cleanupErr == nil
