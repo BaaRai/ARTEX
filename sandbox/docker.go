@@ -288,9 +288,13 @@ func (b *DockerBackend) dockerExecStart(ctx context.Context, execID string) (*ht
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "tcp")
-	req.Close = true
+	// Do not set req.Close. Go then also sends "Connection: close", Docker
+	// Engine 29 answers 101 with "Connection: close" instead of "Upgrade",
+	// and Go drops that header, does not see a protocol switch and returns
+	// http.NoBody. The stream then ends at once and all output is lost.
 	// Clone the pooled transport with keep-alives off, so this connection is
-	// dialed fresh, never pooled, and never handed to another call.
+	// dialed fresh, never pooled, and never handed to another call. Go does
+	// not add "Connection: close" to an upgrade request.
 	client := b.http
 	if tr, ok := b.http.Transport.(*http.Transport); ok {
 		clone := tr.Clone()
@@ -300,6 +304,16 @@ func (b *DockerBackend) dockerExecStart(ctx context.Context, execID string) (*ht
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrDockerUnavailable, err)
+	}
+	// A 101 that Go did not treat as a protocol switch has an empty body, so
+	// reading it would report an exec with no output that ended at once.
+	// Refuse it: a switched connection is the only body that is also a writer.
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		if _, ok := resp.Body.(io.Writer); !ok {
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("%w: exec start answered 101 without a protocol switch (Connection: %q, Upgrade: %q)",
+				ErrDockerUnavailable, resp.Header.Get("Connection"), resp.Header.Get("Upgrade"))
+		}
 	}
 	// After a 101 upgrade the transport no longer watches ctx for us, and a
 	// stalled stream must still die with the exec deadline or caller cancel.
@@ -1866,21 +1880,55 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		return interrupted(err, ExecResponse{Stdout: stdout, Stderr: stderr, Truncated: truncated})
 	}
 
-	ic, cancelInspect := cleanupContext(ctx)
-	defer cancelInspect()
-	inspectResp, err := b.dockerDo(ic, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
-	if err != nil {
-		return ExecResponse{}, errors.Join(err, cleanup(ctx))
-	}
 	var ins struct {
 		ExitCode *int  `json:"ExitCode"`
 		Running  *bool `json:"Running"`
 	}
-	decodeErr = json.NewDecoder(inspectResp.Body).Decode(&ins)
-	drainClose(inspectResp)
-	completed := ins.ExitCode != nil && ins.Running != nil && !*ins.Running
-	if decodeErr != nil || inspectResp.StatusCode != http.StatusOK || !completed {
-		return ExecResponse{}, errors.Join(fmt.Errorf("cannot prove exec completed (HTTP %d): %v", inspectResp.StatusCode, decodeErr), cleanup(ctx))
+	// The stream can end before the exec process exits: the command can close
+	// its stdout and stderr and keep running, and the daemon records the exit
+	// a moment after the stream closes. While Docker says Running=true, wait
+	// for the final state until the exec deadline, because the command may
+	// still run until then. Completion stays strict: Docker must report
+	// Running=false and an ExitCode. Any other answer fails closed at once.
+	var lastStatus int
+	completed, stillRunning := false, false
+	delay := 5 * time.Millisecond
+	for {
+		// Each inspection uses a detached context, so a caller cancel cannot
+		// hide the state. The cancel is reported after the loop.
+		ic, cancelInspect := cleanupContext(ctx)
+		inspectResp, err := b.dockerDo(ic, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
+		if err != nil {
+			cancelInspect()
+			return ExecResponse{}, errors.Join(err, cleanup(ctx))
+		}
+		ins.ExitCode, ins.Running = nil, nil
+		decodeErr = json.NewDecoder(inspectResp.Body).Decode(&ins)
+		lastStatus = inspectResp.StatusCode
+		drainClose(inspectResp)
+		cancelInspect()
+		if decodeErr != nil || lastStatus != http.StatusOK || ins.Running == nil {
+			break
+		}
+		if !*ins.Running {
+			completed = ins.ExitCode != nil
+			break
+		}
+		stillRunning = true
+		select {
+		case <-execCtx.Done():
+		case <-time.After(delay):
+			delay = min(delay*2, 250*time.Millisecond)
+			continue
+		}
+		break
+	}
+	if decodeErr != nil || lastStatus != http.StatusOK || !completed {
+		cause := fmt.Errorf("cannot prove exec completed (HTTP %d): %v", lastStatus, decodeErr)
+		if stillRunning && !completed && decodeErr == nil && lastStatus == http.StatusOK {
+			cause = fmt.Errorf("cannot prove exec completed: still running when the wait ended: %w", execCtx.Err())
+		}
+		return ExecResponse{}, errors.Join(cause, cleanup(ctx))
 	}
 
 	exitCode := *ins.ExitCode
