@@ -699,6 +699,7 @@
   "Decided by": "Decidido por",
   "Decision source": "Origen de la decisión",
   "declared": "declarado",
+  "target-supplied": "proporcionado por el objetivo",
   "Deepen": "Profundizar",
   "Deepen exploitation": "Profundizar la explotación",
   "Deepen intent #{id} has entered the task queue": "La intención de profundizar #{id} ha entrado en la cola de tareas",
