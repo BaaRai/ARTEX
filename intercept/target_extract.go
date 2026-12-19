@@ -169,6 +169,19 @@ type targetList struct {
 	targets []Target
 	seen    map[Target]bool
 	urls    []string // the URLs that name a target, as written
+	// payload marks the scan of a tool's JSON strings: a namespace URL there
+	// is a declaration, not a connection target. Command strings keep every
+	// host so approval and rule checks still see it.
+	payload bool
+}
+
+// namespaceHosts are URIs that identify a schema/namespace rather than name a
+// network target; a command carrying them (XML namespaces, Android schemas) must
+// not be gated on them.
+var namespaceHosts = map[string]bool{
+	"www.w3.org": true, "xml.apache.org": true, "purl.org": true,
+	"schemas.android.com": true, "schemas.microsoft.com": true,
+	"www.opengroup.org": true, "oasis-open.org": true, "whatwg.org": true,
 }
 
 func (l *targetList) add(t Target) {
@@ -186,6 +199,7 @@ func (l *targetList) add(t Target) {
 // the tokens instead of decoding into a map, so both values of a duplicated key
 // are read: the gate cannot know which one the tool behind the call keeps.
 func (l *targetList) scanStrings(input []byte) {
+	l.payload = true
 	dec := json.NewDecoder(bytes.NewReader(input))
 	for {
 		tok, err := dec.Token()
@@ -337,6 +351,14 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 					// A host that is not a name ($HOST, a glob) is what the shell or the
 					// client will make of it, which the gate cannot read.
 					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) {
+						if l.payload && namespaceHosts[t.Host] {
+							// A namespace declaration in payload text is neither a
+							// target nor a URL-rule candidate; consume the whole
+							// token so its userinfo does not leak into the IPv4
+							// passes as a false target.
+							blank(m[0], m[1])
+							return false
+						}
 						l.add(t)
 						found = true
 					}
