@@ -3001,5 +3001,9 @@
   "Traffic IDs": "ID lưu lượng",
   "Fact IDs": "ID dữ kiện",
   "View the full value in Raw.": "Xem giá trị đầy đủ ở chế độ thô.",
-  "PoE L{level}": "PoE cấp {level}"
+  "PoE L{level}": "PoE cấp {level}",
+  "Token budget (optional)": "Giới hạn token (tùy chọn)",
+  "Turn budget (optional)": "Giới hạn lượt (tùy chọn)",
+  "Server default": "Mặc định máy chủ",
+  "Blank or 0 uses the server default for that field. You can only lower server limits. The task may start wrapping up early to reserve resources or if the next cycle is estimated to cost too much. If spending reaches a limit plus its reserve, running work may be canceled and the task may time out without a final verdict.": "Mỗi trường để trống hoặc nhập 0 sẽ dùng giá trị mặc định của máy chủ. Bạn chỉ có thể giảm giới hạn của máy chủ. Tác vụ có thể bắt đầu kết thúc sớm để dành tài nguyên dự phòng hoặc nếu chi phí ước tính của chu kỳ tiếp theo quá cao. Khi mức sử dụng đạt tổng giới hạn và phần dự phòng, công việc đang chạy có thể bị hủy và tác vụ có thể hết thời gian mà chưa có kết luận cuối cùng."
 }

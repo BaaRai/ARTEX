@@ -3001,5 +3001,9 @@
   "Traffic IDs": "Trafik kimlikleri",
   "Fact IDs": "Olgu kimlikleri",
   "View the full value in Raw.": "Değerin tamamını ham görünümde inceleyin.",
-  "PoE L{level}": "PoE düzeyi {level}"
+  "PoE L{level}": "PoE düzeyi {level}",
+  "Token budget (optional)": "Token sınırı (isteğe bağlı)",
+  "Turn budget (optional)": "Tur sınırı (isteğe bağlı)",
+  "Server default": "Sunucu ayarı",
+  "Blank or 0 uses the server default for that field. You can only lower server limits. The task may start wrapping up early to reserve resources or if the next cycle is estimated to cost too much. If spending reaches a limit plus its reserve, running work may be canceled and the task may time out without a final verdict.": "Boş bırakılan veya 0 girilen her alan için sunucunun varsayılan değeri kullanılır. Sunucu sınırlarını yalnızca düşürebilirsiniz. Kaynak ayırmak için veya sonraki döngünün tahmini maliyeti çok yüksekse görev erken sonlandırma sürecine girebilir. Kullanım, sınır ile ayrılan payın toplamına ulaşırsa devam eden işler iptal edilebilir ve görev nihai karar verilmeden zaman aşımına uğrayabilir."
 }

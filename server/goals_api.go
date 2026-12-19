@@ -97,13 +97,25 @@ func (s *Server) addGoal(w http.ResponseWriter, r *http.Request) {
 		_ = t.Store.Link(of, db.RelSpawns, id) // goal descends from the task root (origin fact)
 	}
 	t.NotifyGoal([]string{text}) // record a "human added a goal: …" trigger and wake the planner
-	s.reviveTask(t)              // pull a completed/paused task back to running
+	reviveErr := s.reviveTask(t)
 	node, _ := t.Store.GetNode(id)
 	if node == nil {
 		writeErr(w, 500, "failed to read the goal back after writing")
 		return
 	}
-	writeJSON(w, 200, goalDTO(node))
+	writeSavedGoal(w, goalDTO(node), reviveErr)
+}
+
+// The change is already committed even if the planner cannot resume.
+func writeSavedGoal(w http.ResponseWriter, goal GoalDTO, reviveErr error) {
+	result := struct {
+		GoalDTO
+		Warning string `json:"warning,omitempty"`
+	}{GoalDTO: goal}
+	if reviveErr != nil {
+		result.Warning = "Goal saved, but the task could not resume. Check the task status and remaining budget."
+	}
+	writeJSON(w, 200, result)
 }
 
 // editGoal manually edits a goal's text (and vulnclass), or — with
@@ -180,13 +192,13 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		t.NotifyGoalWaived(waivedText, reason) // record an "operator signed off goal" trigger and wake the planner
-		s.reviveTask(t)                        // same as add: revive the task to re-judge the remaining goals
+		reviveErr := s.reviveTask(t)
 		updated, _ := t.Store.GetNode(gid)
 		if updated == nil {
 			writeErr(w, 500, "failed to read the goal back after waiver")
 			return
 		}
-		writeJSON(w, 200, goalDTO(updated))
+		writeSavedGoal(w, goalDTO(updated), reviveErr)
 		return
 	}
 	if body.State != "" {
@@ -225,13 +237,13 @@ func (s *Server) editGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.NotifyGoalEdited(oldText, text) // record a "human changed the goal from old to new" trigger and wake the planner
-	s.reviveTask(t)                   // same as add: revive the task to re-judge the new goal
+	reviveErr := s.reviveTask(t)
 	updated, _ := t.Store.GetNode(gid)
 	if updated == nil {
 		writeErr(w, 500, "failed to read the goal back after update")
 		return
 	}
-	writeJSON(w, 200, goalDTO(updated))
+	writeSavedGoal(w, goalDTO(updated), reviveErr)
 }
 
 // deleteGoal manually deletes one goal (hard delete, cascades edges/anchors): delete from
