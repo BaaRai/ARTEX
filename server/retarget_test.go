@@ -119,11 +119,14 @@ func TestRetargetTaskStopsOnlyIntentsNamingTheWholeOldHost(t *testing.T) {
 			[]string{"Probe http://10.0.0.1:8080/login", "Scan 10.0.0.1."},
 			[]string{"Probe http://10.0.0.10/login", "Scan 110.0.0.1"}},
 		{"ipv6", "2001:db8::1", "http://[2001:db8::5]",
-			[]string{"Probe http://[2001:db8::1]:8080/login"},
+			[]string{"Probe http://[2001:db8::1]:8080/login", "Target 2001:db8::1: scan ports"},
 			[]string{"Probe http://[2001:db8::1:7]/login"}},
 		{"domain", "example.test", "https://new.test",
 			[]string{"Poll https://EXAMPLE.test/api", "Poll https://api.example.test/v1"},
 			[]string{"Poll https://notexample.test/api", "Poll https://example.test.other.test/api"}},
+		{"repeated label", "test.test", "https://new.test",
+			[]string{"Poll https://test.test.test/v1"},
+			[]string{"Poll https://mytest.test/v1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, err := m.CreateTaskWithOptions("retarget-"+tc.name, "Test "+tc.oldHost, db.TaskCreateOptions{})

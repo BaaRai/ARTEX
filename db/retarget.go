@@ -48,6 +48,13 @@ func MentionsHost(text, host string) bool {
 	return len(wholeHostMatches(text, host)) > 0
 }
 
+// A colon next to an IPv6 address continues it only when another group is on
+// the other side. In "2001:db8::1: scan" it is punctuation.
+var (
+	v6GroupBefore = regexp.MustCompile(`(?i)(?:^|[^0-9a-z_-])[0-9a-f]{1,4}:$`)
+	v6GroupAfter  = regexp.MustCompile(`(?i)^:[0-9a-f]{1,4}(?:[^0-9a-z_-]|$)`)
+)
+
 // wholeHostMatches returns the case-insensitive matches of host in text that
 // are a whole host: 10.0.0.1 must not match in 10.0.0.10, nor example.com in
 // notexample.com or example.com.evil.net. A subdomain (api.example.com)
@@ -60,16 +67,24 @@ func wholeHostMatches(text, host string) [][]int {
 	// An IP has no subdomains, and in an IPv6 address a colon joins groups.
 	ip := net.ParseIP(host) != nil
 	v6 := ip && strings.Contains(host, ":")
-	inHost := func(c byte) bool { return hostLabelByte(c) || v6 && c == ':' }
 	var out [][]int
-	for _, m := range re.FindAllStringIndex(text, -1) {
-		if m[0] > 0 && (inHost(text[m[0]-1]) || ip && text[m[0]-1] == '.') {
+	for from := 0; from < len(text); {
+		m := re.FindStringIndex(text[from:])
+		if m == nil {
+			break
+		}
+		start, end := from+m[0], from+m[1]
+		before, after := text[:start], text[end:]
+		// A rejected match can overlap a good one: test.test in test.test.test.
+		from = start + 1
+		if before != "" && (hostLabelByte(before[start-1]) || ip && before[start-1] == '.') || v6 && v6GroupBefore.MatchString(before) {
 			continue
 		}
-		if rest := text[m[1]:]; rest != "" && (inHost(rest[0]) || rest[0] == '.' && len(rest) > 1 && hostLabelByte(rest[1])) {
+		if after != "" && (hostLabelByte(after[0]) || after[0] == '.' && len(after) > 1 && hostLabelByte(after[1])) || v6 && v6GroupAfter.MatchString(after) {
 			continue
 		}
-		out = append(out, m)
+		out = append(out, []int{start, end})
+		from = end
 	}
 	return out
 }
