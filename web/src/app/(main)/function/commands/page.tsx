@@ -174,10 +174,11 @@ export default function CommandsPage() {
             variant="outline"
             size="icon"
             className="size-8"
+            aria-label={t("Previous page")}
             disabled={page <= 0}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: page - 1 })}
           >
-            <ChevronLeftIcon />
+            <ChevronLeftIcon className="rtl:-scale-x-100" />
           </Button>
           <span className="tabular-nums">
             {page + 1} / {totalPages}
@@ -186,10 +187,11 @@ export default function CommandsPage() {
             variant="outline"
             size="icon"
             className="size-8"
+            aria-label={t("Next page")}
             disabled={page + 1 >= totalPages}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: Math.min(totalPages - 1, page + 1) })}
           >
-            <ChevronRightIcon />
+            <ChevronRightIcon className="rtl:-scale-x-100" />
           </Button>
         </div>
       </div>
@@ -244,7 +246,7 @@ export default function CommandsPage() {
                         </Badge>
                       </TableCell>
                       <TableCell className="max-w-0">
-                        <code className="block truncate font-mono text-xs">
+                        <code dir="ltr" className="block truncate font-mono text-xs">
                           {truncate(toolInput(cmd.command), CMD_MAX_LEN)}
                         </code>
                       </TableCell>
@@ -365,7 +367,7 @@ export default function CommandsPage() {
                 <div className="flex min-h-0 min-w-0 flex-col">
                   <div className="border-b px-5 py-2 text-xs font-medium text-muted-foreground">{t("Input")}</div>
                   <div className="min-h-0 flex-1 overflow-auto">
-                    <pre className="p-5 font-mono text-xs break-all whitespace-pre-wrap">
+                    <pre dir="ltr" className="p-5 font-mono text-xs break-all whitespace-pre-wrap">
                       {toolInput(selected.command)}
                     </pre>
                   </div>
@@ -374,6 +376,7 @@ export default function CommandsPage() {
                   <div className="border-b px-5 py-2 text-xs font-medium text-muted-foreground">{t("Output")}</div>
                   <div className="min-h-0 flex-1 overflow-auto">
                     <pre
+                      dir={selected.output ? "ltr" : undefined}
                       className={cn(
                         "p-5 font-mono text-xs break-all whitespace-pre-wrap",
                         selected.is_error && "text-red-600 dark:text-red-400",

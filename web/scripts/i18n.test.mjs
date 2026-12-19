@@ -226,3 +226,34 @@ test("switching to French persists the locale and reloads once", () => {
   assert.deepEqual(state.writes, [["artex.locale", "fr"]]);
   assert.equal(state.reloads(), 1);
 });
+
+test("Arabic browser tags select ar-EG, set the document direction and Intl locale", () => {
+  for (const tag of ["ar", "ar-EG", "ar-SA", "AR-eg"]) {
+    const { api, document } = load({ languages: [tag] });
+    assert.equal(api.locale, "ar-EG");
+    assert.equal(api.intlLocale, "ar-EG");
+    assert.equal(document.documentElement.lang, "ar-EG");
+    assert.equal(document.documentElement.dir, "rtl");
+    assert.notEqual(api.t("Language"), "Language");
+  }
+  assert.equal(load({ saved: "ar-EG", languages: ["tr-TR"] }).api.locale, "ar-EG");
+  assert.equal(load({ saved: "invalid", languages: ["de-DE", "ar"] }).api.locale, "ar-EG");
+  assert.equal(load({ blocked: true, languages: ["ar"] }).api.locale, "ar-EG");
+  assert.equal(load({ languages: [], language: "ar" }).api.locale, "en");
+});
+
+test("left-to-right locales keep dir ltr and Arabic keeps placeholders and fallbacks", () => {
+  assert.equal(load({ saved: "fr", languages: ["ar"] }).document.documentElement.dir, "ltr");
+  assert.equal(load({ languages: ["en-US"] }).document.documentElement.dir, "ltr");
+  const { api } = load({ saved: "ar-EG" });
+  assert.match(api.t("{count} tasks", { count: 3 }), /3/);
+  assert.equal(api.t("constructor"), "constructor");
+  assert.equal(api.t("__proto__"), "__proto__");
+});
+
+test("switching to Arabic persists the locale and reloads once", () => {
+  const state = load();
+  state.api.setLocale("ar-EG");
+  assert.deepEqual(state.writes, [["artex.locale", "ar-EG"]]);
+  assert.equal(state.reloads(), 1);
+});

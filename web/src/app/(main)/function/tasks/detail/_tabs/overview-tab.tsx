@@ -1137,7 +1137,9 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   <span className="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 text-xs">
                     {SCOPE_KIND_LABELS[row.kind]}
                   </span>
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs">{scopeValue(row)}</span>
+                  <span dir="ltr" className="min-w-0 flex-1 truncate font-mono text-xs">
+                    {scopeValue(row)}
+                  </span>
                   <span className="text-muted-foreground shrink-0 text-xs">{SCOPE_SOURCE_LABELS[row.source]}</span>
                   {row.task_id.toString() === taskId ? (
                     <Button

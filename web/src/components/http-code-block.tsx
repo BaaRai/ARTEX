@@ -196,6 +196,7 @@ export function HttpCodeBlock({ raw }: { raw: string }) {
             className="grid min-w-0 grid-cols-[1.5rem_minmax(0,1fr)] leading-relaxed before:sticky before:left-0 before:self-stretch before:border-r before:bg-muted/20 before:px-1 before:text-right before:text-muted-foreground/60 before:content-[attr(data-line)]"
           >
             <code
+              dir="ltr"
               className={cn(
                 "min-h-[1lh] min-w-0 pr-16 pl-1.5 [tab-size:4]",
                 wrapLines ? "break-words whitespace-pre-wrap" : "whitespace-pre",
