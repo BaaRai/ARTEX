@@ -5,6 +5,7 @@ All notable changes to this project are documented in this file. The format is b
 ## [Unreleased]
 
 ### Added
+- **Risk-based approval threshold for command interception.** A new global setting (`intercept_risk_threshold`, 0–100, 0 = off) in *System → Intercept → Model config* sets a deterministic risk floor for tool calls that match no interception rule: calls scoring below it are allowed without review, and calls at or above it go to the model fallback judge (or to human approval when the judge is off). Explicit interception rules still win. The score comes from the existing `intercept.ScoreRisk`, shown as Low/Medium/High in the approval records.
 
 - **Opt-in OpenTelemetry traces for LLM calls (#1584).** With `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` set, the panel exports one `chat {model}` span for each LLM call that goes through the LLM recorder (`llmrec`) over OTLP/HTTP, following the OTel GenAI semantic conventions: provider, model, input/output/cache tokens, finish reason, role and task id. Nothing is created or sent when no endpoint is set, and `OTEL_SDK_DISABLED=true` turns it off. Dreamer reflection calls do not go through the recorder and get no span. Reply text is added only with `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` or `SPAN_AND_EVENT`, and model reasoning only with `ARTEX_OTEL_CAPTURE_REASONING=true` as well; prompts are never exported. Settings are in `docs/OPS.md`.
 

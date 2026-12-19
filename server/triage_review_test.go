@@ -41,7 +41,7 @@ func TestTriageSettingsValidation(t *testing.T) {
 	}
 	defer m.Close()
 	clear := func() {
-		for _, k := range []string{settingTriageProfile, settingTriageMinConfidence} {
+		for _, k := range []string{settingTriageProfile, settingTriageMinConfidence, settingInterceptRiskThreshold} {
 			if _, err := m.pg.Exec(`DELETE FROM settings WHERE key=$1`, k); err != nil {
 				t.Error(err)
 			}
@@ -77,6 +77,8 @@ func TestTriageSettingsValidation(t *testing.T) {
 		`{"triage_profile_id":999888777}`,
 		`{"triage_min_confidence":-0.2}`,
 		`{"triage_min_confidence":1.7}`,
+		`{"intercept_risk_threshold":-1}`,
+		`{"intercept_risk_threshold":101}`,
 	} {
 		if code := do(bad); code != 400 {
 			t.Errorf("PUT %s: %d, want 400", bad, code)
@@ -86,7 +88,7 @@ func TestTriageSettingsValidation(t *testing.T) {
 		t.Fatalf("rejected PUT stored triage_profile_id=%q", v)
 	}
 
-	good := `{"triage_profile_id":` + strconv.FormatInt(pid, 10) + `,"triage_min_confidence":0.45}`
+	good := `{"triage_profile_id":` + strconv.FormatInt(pid, 10) + `,"triage_min_confidence":0.45,"intercept_risk_threshold":70}`
 	if code := do(good); code != 200 {
 		t.Fatalf("PUT %s: %d, want 200", good, code)
 	}
@@ -95,6 +97,21 @@ func TestTriageSettingsValidation(t *testing.T) {
 	}
 	if v, _, _ := m.pg.GetSetting(settingTriageMinConfidence); v != "0.450" {
 		t.Fatalf("stored triage_min_confidence = %q, want 0.450", v)
+	}
+	if v, _, _ := m.pg.GetSetting(settingInterceptRiskThreshold); v != "70" {
+		t.Fatalf("stored intercept_risk_threshold = %q, want 70", v)
+	}
+	if got := s.m.interceptor.RiskThreshold(); got != 70 {
+		t.Fatalf("interceptor risk threshold = %d, want 70", got)
+	}
+	if code := do(`{"intercept_risk_threshold":0}`); code != 200 {
+		t.Fatalf("PUT intercept_risk_threshold=0: %d, want 200", code)
+	}
+	if got := s.m.interceptor.RiskThreshold(); got != 0 {
+		t.Fatalf("interceptor risk threshold after 0 = %d, want 0", got)
+	}
+	if code := do(`{"intercept_risk_threshold":70}`); code != 200 {
+		t.Fatalf("PUT intercept_risk_threshold=70 after reset: %d, want 200", code)
 	}
 	// 0 is the documented way to turn the check off and must stay accepted.
 	if code := do(`{"triage_profile_id":0}`); code != 200 {
@@ -110,5 +127,8 @@ func TestTriageSettingsValidation(t *testing.T) {
 	}
 	if v, _ := got["triage_profile_id"].(float64); int64(v) != 0 {
 		t.Fatalf("GET settings triage_profile_id = %v, want 0", got["triage_profile_id"])
+	}
+	if v, _ := got["intercept_risk_threshold"].(float64); int(v) != 70 {
+		t.Fatalf("GET settings intercept_risk_threshold = %v, want 70", got["intercept_risk_threshold"])
 	}
 }
