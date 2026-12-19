@@ -189,12 +189,30 @@ func TestStreamableClientSendsCancellation(t *testing.T) {
 	if _, err := c.Tools(ctx); err != nil {
 		t.Fatalf("tools/list: %v", err)
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	callCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if _, err := c.Call(callCtx, "slow", nil); err == nil {
-		t.Fatal("expected the call to be cancelled")
+	callDone := make(chan error, 1)
+	go func() {
+		_, err := c.Call(callCtx, "slow", nil)
+		callDone <- err
+	}()
+	// Cancel only once the server is actually handling the call: the entry
+	// signal is the event, not a timer racing the handler.
+	var wantID int
+	select {
+	case wantID = <-callID:
+	case <-time.After(3 * time.Second):
+		t.Fatal("tools/call never reached the server")
 	}
-	wantID := <-callID
+	cancel()
+	select {
+	case err := <-callDone:
+		if err == nil {
+			t.Fatal("expected the call to be cancelled")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelled call did not return")
+	}
 	select {
 	case got := <-cancelled:
 		if got != wantID {
