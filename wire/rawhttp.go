@@ -846,7 +846,7 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 				}
 			case framingEOF:
 				if r.eof {
-					if r.readErr != nil && !isEOF(r.readErr) {
+					if r.readErr != nil && !errors.Is(r.readErr, io.EOF) {
 						// A close-delimited response is complete only after a
 						// clean EOF. A timeout or transport error leaves a
 						// partial capture that must be marked truncated.
@@ -899,7 +899,7 @@ func (r *rawResponseReader) next(method string) (RawHTTPResult, error) {
 					// marking the capture truncated.
 					probe := r.tmp[:1]
 					n, perr := r.conn.Read(probe)
-					if n == 0 && isEOF(perr) {
+					if n == 0 && errors.Is(perr, io.EOF) {
 						r.eof = true
 						r.readErr = perr
 						return r.take(headOff, len(r.buf), method)

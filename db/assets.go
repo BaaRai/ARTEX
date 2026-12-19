@@ -583,15 +583,17 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 	recordValueArr := marshalStringArray(req.RecordValue)
 
 	companyUpdate, ownerChanged := upsertCompanyKeepExplicit, upsertOwnerChanged
+	preserveAttribution := "FALSE"
 	if req.ObservationOnly {
 		companyUpdate, ownerChanged = upsertCompanyKeepOwner, "FALSE"
+		preserveAttribution = "TRUE"
 	}
 	err = s.tx.QueryRow(`
 INSERT INTO assets(type, domain, root_domain, record_type, record_value, ip, c_segment, icp, company_id, company_source, task_ids)
 VALUES ('subdomain', $1, $2, $3, $4::text[], $5, $6::cidr, $7, $8, 'scope', $9::bigint[])
 ON CONFLICT (domain, COALESCE(record_type,'')) WHERE type = 'subdomain' DO UPDATE SET
-    ip           = CASE WHEN `+ownerChanged+` THEN EXCLUDED.ip ELSE COALESCE(EXCLUDED.ip, assets.ip) END,
-    c_segment    = CASE WHEN `+ownerChanged+` THEN EXCLUDED.c_segment ELSE COALESCE(EXCLUDED.c_segment, assets.c_segment) END,
+    ip           = CASE WHEN `+preserveAttribution+` THEN COALESCE(assets.ip, EXCLUDED.ip) WHEN `+ownerChanged+` THEN EXCLUDED.ip ELSE COALESCE(EXCLUDED.ip, assets.ip) END,
+    c_segment    = CASE WHEN `+preserveAttribution+` THEN COALESCE(assets.c_segment, EXCLUDED.c_segment) WHEN `+ownerChanged+` THEN EXCLUDED.c_segment ELSE COALESCE(EXCLUDED.c_segment, assets.c_segment) END,
     icp          = CASE WHEN `+ownerChanged+` THEN EXCLUDED.icp ELSE COALESCE(EXCLUDED.icp, assets.icp) END,
     `+companyUpdate+`
     task_ids     = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
@@ -774,8 +776,10 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	}
 
 	companyUpdate, ownerChanged := upsertCompanyKeepExplicit, upsertOwnerChanged
+	preserveAttribution := "FALSE"
 	if req.ObservationOnly {
 		companyUpdate, ownerChanged = upsertCompanyKeepOwner, "FALSE"
+		preserveAttribution = "TRUE"
 	}
 	var id int64
 	err = s.tx.QueryRow(`
@@ -794,8 +798,8 @@ ON CONFLICT (url) WHERE type = 'service' AND service_type = 'http' DO UPDATE SET
     content_length = CASE WHEN `+ownerChanged+` THEN EXCLUDED.content_length ELSE COALESCE(EXCLUDED.content_length, assets.content_length) END,
     page_title     = CASE WHEN `+ownerChanged+` THEN EXCLUDED.page_title ELSE COALESCE(EXCLUDED.page_title, assets.page_title) END,
     favicon_mmh3   = CASE WHEN `+ownerChanged+` THEN EXCLUDED.favicon_mmh3 ELSE COALESCE(EXCLUDED.favicon_mmh3, assets.favicon_mmh3) END,
-    ip             = CASE WHEN `+ownerChanged+` THEN EXCLUDED.ip ELSE COALESCE(EXCLUDED.ip, assets.ip) END,
-    c_segment      = CASE WHEN `+ownerChanged+` THEN EXCLUDED.c_segment ELSE COALESCE(EXCLUDED.c_segment, assets.c_segment) END,
+    ip             = CASE WHEN `+preserveAttribution+` THEN COALESCE(assets.ip, EXCLUDED.ip) WHEN `+ownerChanged+` THEN EXCLUDED.ip ELSE COALESCE(EXCLUDED.ip, assets.ip) END,
+    c_segment      = CASE WHEN `+preserveAttribution+` THEN COALESCE(assets.c_segment, EXCLUDED.c_segment) WHEN `+ownerChanged+` THEN EXCLUDED.c_segment ELSE COALESCE(EXCLUDED.c_segment, assets.c_segment) END,
     technologies   = CASE WHEN `+ownerChanged+` THEN EXCLUDED.technologies
         ELSE (SELECT ARRAY(SELECT DISTINCT unnest(assets.technologies || EXCLUDED.technologies))) END,
     auth           = CASE WHEN `+ownerChanged+` THEN EXCLUDED.auth

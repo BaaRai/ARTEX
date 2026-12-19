@@ -563,6 +563,7 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		hdrs        []Header
 		done        bool
 		err         string
+		localErr    bool
 		gotHead     bool
 		settled     time.Time
 		headerBytes int
@@ -588,6 +589,13 @@ func raceH2SinglePacket(ctx context.Context, requests []RawHTTPRequest, dial Dia
 		st.settled = time.Now()
 		st.err = msg
 		remaining--
+	}
+	finishLocal := func(st *streamState, msg string) {
+		if st == nil || st.done {
+			return
+		}
+		st.localErr = true
+		finish(st, msg)
 	}
 	failUnfinished := func(msg string) {
 		for _, st := range byStream {
@@ -627,7 +635,7 @@ readLoop:
 				continue
 			}
 			if f.Truncated {
-				finish(st, "response headers truncated")
+				finishLocal(st, "response headers truncated")
 				continue
 			}
 			fields := f.RegularFields()
@@ -638,7 +646,7 @@ readLoop:
 			st.headerBytes += fieldBytes
 			headerTotal += fieldBytes
 			if st.headerBytes > maxH2HeaderPerStream || headerTotal > maxH2HeaderPerRace {
-				finish(st, "response headers exceed capture limit")
+				finishLocal(st, "response headers exceed capture limit")
 				continue
 			}
 			code := f.PseudoValue("status")
@@ -690,7 +698,7 @@ readLoop:
 			}
 			data := f.Data()
 			if st.bodyBytes+int64(len(data)) > maxH2BodyPerStream || bodyTotal+int64(len(data)) > maxH2BodyPerRace {
-				finish(st, "response body exceeds capture limit")
+				finishLocal(st, "response body exceeds capture limit")
 				continue
 			}
 			st.body = append(st.body, data...)
@@ -745,7 +753,7 @@ readLoop:
 		res.Error = st.err
 		if st.err != "" {
 			res.Truncated = true
-			if len(res.ResponseHead) == 0 {
+			if len(res.ResponseHead) == 0 && !st.localErr {
 				res.TransportError = true
 			}
 			graceful = false
