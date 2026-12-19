@@ -42,6 +42,12 @@ func replaceHostCaseInsensitive(text, oldHost, newHost string) (string, bool) {
 	return b.String(), true
 }
 
+// MentionsHost reports whether text names host as a whole host, or names a
+// subdomain of it.
+func MentionsHost(text, host string) bool {
+	return len(wholeHostMatches(text, host)) > 0
+}
+
 // wholeHostMatches returns the case-insensitive matches of host in text that
 // are a whole host: 10.0.0.1 must not match in 10.0.0.10, nor example.com in
 // notexample.com or example.com.evil.net. A subdomain (api.example.com)
