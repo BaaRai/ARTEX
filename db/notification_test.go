@@ -311,6 +311,106 @@ func TestClaimExpiredLeaseRecovers(t *testing.T) {
 	}
 }
 
+func TestClaimExpiredFinalLease(t *testing.T) {
+	for _, mode := range []string{NotifyModeRealtime, NotifyModeDigest} {
+		t.Run(mode, func(t *testing.T) {
+			d := notifyTestDB(t)
+			ctx := t.Context()
+			ch := newTestChannel(t, d, notify.KindDingTalk, mode, "{}")
+			claim := d.ClaimRealtimeDeliveries
+			if mode == NotifyModeDigest {
+				claim = d.ClaimDigestBatch
+			}
+			enqueue := func(id int64) {
+				t.Helper()
+				addTestEvent(t, d, notify.EventFindingCreated, id, notify.Snapshot{Severity: "high"})
+				if _, _, err := d.FanOutPendingEvents(ctx, 100); err != nil {
+					t.Fatal(err)
+				}
+			}
+			enqueue(4011)
+			var id int64
+			for attempt := 1; attempt <= MaxNotifyAttempts; attempt++ {
+				rows, err := claim(ctx, ch.ID, 10, time.Minute)
+				if err != nil || len(rows) != 1 || rows[0].Attempts != attempt {
+					t.Fatalf("claim %d: got %d rows, err=%v", attempt, len(rows), err)
+				}
+				id = rows[0].ID
+				if attempt == MaxNotifyAttempts {
+					if active, err := claim(ctx, ch.ID, 10, time.Minute); err != nil || len(active) != 0 {
+						t.Fatalf("active final lease was reclaimed: %v, %v", active, err)
+					}
+				}
+				// Simulate a worker exiting without reporting the result of this attempt.
+				var state string
+				if err := d.QueryRow(`UPDATE notification_deliveries SET next_attempt_at=now()-interval '1 minute'
+WHERE id=$1 RETURNING state`, id).Scan(&state); err != nil || state != NotifyStateSending {
+					t.Fatalf("before lease expiry: state=%q, err=%v", state, err)
+				}
+			}
+
+			enqueue(4012)
+			got, err := claim(ctx, ch.ID, 10, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range got {
+				if row.ID == id {
+					t.Fatalf("reclaimed expired delivery on attempt %d (limit %d)", row.Attempts, MaxNotifyAttempts)
+				}
+			}
+			if len(got) != 1 || got[0].Attempts != 1 {
+				t.Fatalf("expected only the fresh delivery, got %+v", got)
+			}
+			if mode == NotifyModeDigest && (got[0].BatchID == nil || *got[0].BatchID != got[0].ID) {
+				t.Fatal("fresh digest inherited the expired delivery's batch ID")
+			}
+			var state, reason string
+			var attempts int
+			if err := d.QueryRow(`SELECT state, attempts, last_error FROM notification_deliveries WHERE id=$1`, id).Scan(&state, &attempts, &reason); err != nil {
+				t.Fatal(err)
+			}
+			if state != NotifyStateFailed || attempts != MaxNotifyAttempts || reason == "" {
+				t.Fatalf("expired final attempt: state=%s attempts=%d reason=%q", state, attempts, reason)
+			}
+			if err := d.RetryNotificationDelivery(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			retried, err := claim(ctx, ch.ID, 10, time.Minute)
+			if err != nil || len(retried) != 1 || retried[0].ID != id || retried[0].Attempts != 1 {
+				t.Fatalf("manual resend did not restart at attempt one: %+v, %v", retried, err)
+			}
+		})
+	}
+}
+
+func TestClaimExhaustedLeaseOnly(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := t.Context()
+	ch := newTestChannel(t, d, notify.KindDingTalk, NotifyModeRealtime, "{}")
+	addTestEvent(t, d, notify.EventFindingCreated, 4013, notify.Snapshot{Severity: "high"})
+	if _, _, err := d.FanOutPendingEvents(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	// Older dispatchers could leave rows above the limit. A claim with no
+	// remaining work must still commit the move to failed.
+	if _, err := d.Exec(`UPDATE notification_deliveries SET state=$1, attempts=$2,
+next_attempt_at=now()-interval '1 minute' WHERE channel_id=$3`, NotifyStateSending, MaxNotifyAttempts+1, ch.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.ClaimRealtimeDeliveries(ctx, ch.ID, 1, time.Minute)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("exhausted claim returned %d rows, err=%v", len(got), err)
+	}
+	var state string
+	if err := d.QueryRow(`SELECT state FROM notification_deliveries WHERE channel_id=$1`, ch.ID).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != NotifyStateFailed {
+		t.Fatalf("exhausted delivery state = %q, want failed", state)
+	}
+}
+
 func TestClaimSkipsDisabledChannel(t *testing.T) {
 	d := notifyTestDB(t)
 	ctx := context.Background()

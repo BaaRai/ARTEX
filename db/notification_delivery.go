@@ -116,9 +116,7 @@ func scanNotificationDelivery(sc interface{ Scan(...any) error }) (*Notification
 	return &dl, nil
 }
 
-// claimQuery describes one claim: first select and lock candidates per sel, then set
-// them to sending and extend the lease. The lease position in sel is a $n placeholder
-// supplied by the caller.
+// claimQuery selects and locks the IDs and attempt counts of due candidates.
 type claimQuery struct {
 	sql  string
 	args []any
@@ -144,7 +142,7 @@ func (d *DB) ClaimRealtimeDeliveries(ctx context.Context, channelID int64, limit
 		return nil, nil
 	}
 	return d.claimDeliveries(ctx, lease, claimQuery{
-		sql: `SELECT dd.id FROM notification_deliveries dd
+		sql: `SELECT dd.id, dd.attempts FROM notification_deliveries dd
 JOIN notification_channels c ON c.id = dd.channel_id
 WHERE dd.channel_id = $1 AND dd.state IN ($2,$3) AND dd.next_attempt_at <= now()
   AND c.enabled AND c.mode = $4
@@ -206,7 +204,7 @@ func (d *DB) ClaimDigestBatch(ctx context.Context, channelID int64, limit int, l
 		limit = MaxDigestBatchSize
 	}
 	out, err := d.claimDeliveries(ctx, lease, claimQuery{
-		sql: `SELECT dd.id FROM notification_deliveries dd
+		sql: `SELECT dd.id, dd.attempts FROM notification_deliveries dd
 JOIN notification_channels c ON c.id = dd.channel_id
 WHERE dd.channel_id = $1 AND dd.state IN ($2,$3) AND dd.next_attempt_at <= now() AND c.enabled
 ORDER BY dd.id
@@ -237,9 +235,17 @@ func (d *DB) claimDeliveries(ctx context.Context, lease time.Duration, cq claimQ
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after a successful commit
 
-	ids, err := selectForClaim(ctx, tx, cq.sql, cq.args...)
+	ids, exhausted, err := selectForClaim(ctx, tx, cq.sql, cq.args...)
 	if err != nil {
 		return nil, err
+	}
+	// A worker can exit after the final claim without reporting the outcome.
+	// Retire those rows under the claim locks, before assigning a digest batch.
+	if len(exhausted) > 0 {
+		const reason = "Delivery attempt limit reached without confirmation. Check the destination before resending."
+		if err := failDeliveriesQ(ctx, tx, exhausted, reason); err != nil {
+			return nil, err
+		}
 	}
 	if len(ids) == 0 {
 		return nil, tx.Commit()
@@ -266,21 +272,25 @@ WHERE id IN (`+ph+`)`,
 	return out, tx.Commit()
 }
 
-func selectForClaim(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]int64, error) {
+func selectForClaim(ctx context.Context, tx *sql.Tx, query string, args ...any) (ids, exhausted []int64, err error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	var ids []int64
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+		var attempts int
+		if err := rows.Scan(&id, &attempts); err != nil {
+			return nil, nil, err
+		}
+		if attempts >= MaxNotifyAttempts {
+			exhausted = append(exhausted, id)
+			continue
 		}
 		ids = append(ids, id)
 	}
-	return ids, rows.Err()
+	return ids, exhausted, rows.Err()
 }
 
 func loadDeliveriesTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]*NotificationDelivery, error) {
@@ -355,12 +365,16 @@ WHERE id IN (`+ph+`)`,
 
 // FailDeliveries marks a batch of deliveries as permanently failed, awaiting manual resend in the delivery history.
 func (d *DB) FailDeliveries(ctx context.Context, ids []int64, errMsg string) error {
+	return failDeliveriesQ(ctx, d, ids, errMsg)
+}
+
+func failDeliveriesQ(ctx context.Context, q sqlExecQuerier, ids []int64, errMsg string) error {
 	// Placeholders start at $3: $1 is state, $2 is last_error.
 	ph, args := placeholders(3, ids)
 	if len(args) == 0 {
 		return nil
 	}
-	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1, last_error=$2 WHERE id IN (`+ph+`)`,
+	_, err := q.ExecContext(ctx, `UPDATE notification_deliveries SET state=$1, last_error=$2 WHERE id IN (`+ph+`)`,
 		append([]any{NotifyStateFailed, truncateNotifyError(errMsg)}, args...)...)
 	return err
 }
