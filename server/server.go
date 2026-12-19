@@ -2086,7 +2086,20 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
+	credentials := make([]db.TaskCredentialInput, 0, len(req.Credentials))
+	for _, c := range req.Credentials {
+		credentials = append(credentials, db.TaskCredentialInput{
+			Domain: c.Domain, Username: c.Username, Password: c.Password,
+			Source: "user", Note: c.Note,
+		})
+	}
+	ctx := r.Context()
+	if len(credentials) > 0 && len(req.CompanyIDs) > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
+	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
@@ -2095,6 +2108,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		CoverageProfile:     req.CoverageProfile,
 		CoverageRiskClasses: req.CoverageRiskClasses,
 		InterceptRules:      interceptRules,
+		Credentials:         credentials,
 		LLMRotate:           req.LLMRotate,
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
@@ -2109,7 +2123,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "linked company not found or invalid")
 			return
 		}
-		if errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
+		if errors.Is(err, db.ErrTaskCredentialInvalid) || errors.Is(err, db.ErrTaskModeInvalid) || errors.Is(err, db.ErrCoverageProfileInvalid) {
 			writeErr(w, 400, err.Error())
 			return
 		}
@@ -2117,20 +2131,6 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
-	// Task credentials (#3): rows land after the task row commits; a bad entry
-	// fails the whole request so the UI never shows a half-configured task.
-	if len(req.Credentials) > 0 {
-		taskNum, _ := strconv.ParseInt(t.ID, 10, 64)
-		for _, c := range req.Credentials {
-			if _, err := s.m.PG().UpsertTaskCredential(taskNum, db.TaskCredentialInput{
-				Domain: c.Domain, Username: c.Username, Password: c.Password,
-				Source: "user", Note: c.Note,
-			}); err != nil {
-				writeErr(w, 400, "invalid credential for "+c.Domain+": "+err.Error())
-				return
-			}
-		}
-	}
 	// Shared post-create flow (seed + seed intent + background goal decomposition + engine.Run), reusing the same launchTask as spawn_task.
 	// launchTask is async internally and never blocks the UI — goal decomposition visibly proceeds in the background.
 	s.launchTask(t, req.Description+" "+req.Goal, req.SeedFirstIntent != nil && *req.SeedFirstIntent)

@@ -420,7 +420,7 @@ func promoteTargetForTurboTx(tx *sql.Tx, taskID int64, t *InterceptTarget) error
 // task_scope rows on a Turbo task to approved_by_operator=true (preserving
 // 'manual' and 'auto' provenance and setting 'turbo' on agent rows), skipping
 // any row covered by hard-deny ranges or active asset block rules.
-func promoteTaskScopeForTurboTx(tx *sql.Tx, taskID int64) error {
+func promoteTaskScopeForTurboTx(tx scopeQuerier, taskID int64) error {
 	if taskID <= 0 {
 		return nil
 	}
