@@ -27,7 +27,16 @@ var htmlBlocks = []struct{ start, end *regexp.Regexp }{
 		`table|tbody|td|tfoot|th|thead|title|tr|track|ul)([ \t>]|/>|$)`), blankLine},
 }
 
-var standaloneTag = regexp.MustCompile(`^</?[A-Za-z][A-Za-z0-9-]*([ \t]+[^<>]*)?/?>[ \t]*$`)
+// A type 7 HTML block requires a complete tag. Quoted values can contain
+// angle brackets, while an equals sign must be followed by a value.
+const (
+	tagName        = `[A-Za-z][A-Za-z0-9-]*`
+	attributeName  = `[A-Za-z_:][A-Za-z0-9_.:-]*`
+	attributeValue = `("[^"]*"|'[^']*'|[^[:space:]"'=<>\x60]+)`
+	attribute      = `[ \t]+` + attributeName + `([ \t]*=[ \t]*` + attributeValue + `)?`
+)
+
+var standaloneTag = regexp.MustCompile(`^<(/` + tagName + `[ \t]*|` + tagName + `(` + attribute + `)*[ \t]*/?)>[ \t]*$`)
 
 func htmlBlockEnd(line string, paragraph bool) *regexp.Regexp {
 	if !strings.HasPrefix(line, "<") {
@@ -77,7 +86,10 @@ func (c *fenceContext) skip(line string, indent int) bool {
 		return true
 	}
 	if c.listIndent > 0 && indent >= c.listIndent {
-		c.paragraph = isParagraphLine(line)
+		// A heading or thematic break in the item ends its paragraph.
+		// The next dedented line cannot be a lazy continuation of it.
+		c.paragraph = isParagraphLine(line) && !thematicBreak.MatchString(line) &&
+			!(c.paragraph && setextUnderline.MatchString(line))
 		return true
 	}
 	if indent > 3 {
@@ -101,6 +113,8 @@ func (c *fenceContext) skip(line string, indent int) bool {
 		// An ordered list can interrupt prose only at 1 (CommonMark §5.2).
 		number := marker[1][:len(marker[1])-1]
 		interrupt := content != "" && (number == "" || strings.TrimLeft(number, "0") == "1")
+		// A sibling item may start at another number, even when it
+		// switches from a bullet list to an ordered list.
 		if c.listIndent > 0 || !c.paragraph || interrupt {
 			start := indent + len(marker[1])
 			c.listIndent = markdownIndent(marker[2], start)
