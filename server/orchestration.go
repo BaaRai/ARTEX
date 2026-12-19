@@ -636,6 +636,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedPlannerPrompt()           // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
 	s.reseedWorkerPrompt()            // worker prompt: evidence quotes output lines only, the command goes in detail (one-time)
 	s.reseedWorkerBlockedPrompt()     // worker prompt: how to conclude blocked/incomplete work with checkpoint + revisit_condition (one-time)
+	s.reseedWorkerEgressPrompt()      // worker prompt: append the egress-verification rule without replacing an operator's text (one-time)
 	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
@@ -946,6 +947,43 @@ func (s *Server) reseedWorkerPrompt() {
 		return
 	}
 	log.Printf("[prompts] worker prompt: appended a new default version (evidence quotes output lines only, the command goes in detail, one-time)")
+}
+
+// reseedWorkerEgressPrompt adds the egress-verification rule (A5) to an
+// existing installation's worker prompt. Unlike the other reseeds it never
+// replaces the stored prompt: the rule is appended only when the prompt does
+// not already carry it, so operator edits survive verbatim. One-time and
+// idempotent (setting flag + marker check). Fresh DBs have the rule in the
+// default they seed, so this is a no-op there. An operator who wants to keep
+// the old prompt can set the flag to "skip" before upgrading.
+func (s *Server) reseedWorkerEgressPrompt() {
+	const flag = "worker_prompt_egress_rule_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" || v == "skip" {
+		return
+	}
+	a, err := s.m.pg.GetAgentByKey("worker")
+	if err != nil || a == nil {
+		return
+	}
+	cur, err := s.m.pg.CurrentPrompt(a.ID)
+	if err != nil {
+		log.Printf("[prompts] worker egress rule: read current prompt: %v", err)
+		return
+	}
+	if cur == "" || strings.Contains(cur, agent.WorkerEgressRuleMarker) {
+		// No stored prompt (the code default applies, which has the rule), or it
+		// already carries the rule: nothing to migrate.
+		_ = s.m.pg.SetSetting(flag, "true")
+		return
+	}
+	next := strings.TrimRight(cur, "\n") + "\n" + agent.WorkerEgressRule + "\n"
+	if _, err := s.m.pg.SavePrompt(a.ID, next, "append the egress-verification rule (one-time; existing text kept)", "system"); err != nil {
+		// Leave the flag unset so the next start retries instead of losing it.
+		log.Printf("[prompts] worker egress rule: append failed (will retry next start): %v", err)
+		return
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
+	log.Printf("[prompts] worker prompt: appended the egress-verification rule (one-time; existing text kept)")
 }
 
 // reseedWorkerBlockedPrompt refreshes the worker prompt to [the current code

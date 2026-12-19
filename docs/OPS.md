@@ -128,6 +128,30 @@ expected. Set `ARTEX_PG_DSN` to run them. CI uses `go test -p 1 ./...` because t
 packages share a Postgres service and use suffixed per-package databases
 (`SuffixTestDatabase`).
 
+## Prompt updates on upgrade
+
+The worker prompt is stored per installation and is only seeded once, so a
+prompt fix in a new release does not reach an existing installation by itself.
+Two mechanisms exist:
+
+- The startup reseeds in `seedOrchestrationTools` (one-time, setting-flagged).
+  They append a new default version and make it current.
+- The egress-verification rule (A5) is migrated **additively**: the rule is
+  appended to the stored worker prompt only when it is missing, so operator
+  edits are kept verbatim. It runs once at startup and records
+  `worker_prompt_egress_rule_v1=true`.
+
+To keep the old worker prompt, set the flag to `skip` before upgrading:
+
+```sql
+INSERT INTO settings(key, value) VALUES ('worker_prompt_egress_rule_v1', 'skip')
+ON CONFLICT (key) DO UPDATE SET value = 'skip';
+```
+
+The prompt's version history keeps every previous text (`agent_prompts`); the
+UI's prompt editor restores one. The migration never touches task data or the
+database beyond the prompt row and the flag.
+
 ## Rotating `jwt.key` and `secret.key`
 
 Run `scripts/rotate-secrets.sh` whenever key material may have been exposed (for

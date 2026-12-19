@@ -64,21 +64,21 @@ type Worker struct {
 	findingRecorder FindingRecorder
 	// triage is the advisory decision-model client for closed-list judgements,
 	// handed to the per-run ToolSet (see agent/triage.go). nil = off.
-	triage      TriageClient
+	triage TriageClient
 	// egressDenials renders the sandbox proxy's recent refusals into the launch
 	// message, with the planner's source. nil = no block.
 	egressDenials func(int64) []EgressDeniedHost
-	prov        llm.Provider
-	model       string
-	workDir     string
-	proxyAddr   string
-	proxyCACert string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
-	gateTraffic GateTrafficLookup // optional traffic lookup for constant-gate detector
-	webSearch   WebSearchOpts     // web_search tool backend selection (off by default)
-	tx          *transcript.Store // raw LLM conversation persistence (nil = off)
-	window      int               // context window in tokens (for compaction)
-	windowFn    func() int        // optional dynamic task-chain minimum
-	maxTurns    int               // max agent turns per run (0 = unlimited)
+	prov          llm.Provider
+	model         string
+	workDir       string
+	proxyAddr     string
+	proxyCACert   string            // recording proxy's CA cert path (for WebFetch HTTPS verify)
+	gateTraffic   GateTrafficLookup // optional traffic lookup for constant-gate detector
+	webSearch     WebSearchOpts     // web_search tool backend selection (off by default)
+	tx            *transcript.Store // raw LLM conversation persistence (nil = off)
+	window        int               // context window in tokens (for compaction)
+	windowFn      func() int        // optional dynamic task-chain minimum
+	maxTurns      int               // max agent turns per run (0 = unlimited)
 	// runTimeout is the wall-clock budget for the main exploration of one intent
 	// (0 = unlimited). When it fires, the run is cut and a settlement round is
 	// forced so already-identified facts get written back instead of being lost.
@@ -298,6 +298,16 @@ const ExecTaskEnv = "ARTEX_EXEC_TASK"
 // taskEnv returns the ExecTaskEnv entry for taskID.
 func taskEnv(taskID int64) string { return ExecTaskEnv + "=" + strconv.FormatInt(taskID, 10) }
 
+// WorkerEgressRule is the egress-verification paragraph of the worker prompt.
+// It is a separate constant so the one-time reseed (server/orchestration.go)
+// can append exactly this text to an installation whose stored prompt predates
+// it. It is embedded in workerDefaultTmpl below, so a fresh install has it too.
+const WorkerEgressRule = `- Before concluding that the platform is down, verify the cause. An egress 403 or "egress denied" is a scope decision, not an outage: call network_access for the host once. An outage claim needs failures across in-scope hosts plus a control probe, never a single refusal (hosts outside the scope are always denied and prove nothing). Record platform observations with source=platform_environment, never as target_response, and never state a platform-wide outage that this evidence does not show.`
+
+// WorkerEgressRuleMarker is a stable phrase of WorkerEgressRule, used to detect
+// that a stored prompt already carries it (idempotent reseed).
+const WorkerEgressRuleMarker = "Before concluding that the platform is down"
+
 // workerDefaultTmpl is the built-in EDITABLE body (section [A]) of the worker
 // system prompt, seeded into agent_prompts. The trafficTool block and the
 // intermediate artifact output rules are NOT here — they are code-owned and
@@ -343,7 +353,7 @@ Finding quality gates (proof standard, measured impact, testing bounds):
 
 Operator handoff on environmental blocks:
 - When a command or tool fails for an environmental reason (a sandboxed or filtered network path, a missing binary or key, TLS or proxy interception, a permission this runtime lacks), stop after the first failure: do not retry with different flags, do not switch tools hunting for a bypass, and do not fall through to an equivalent command.
-- Before concluding that the platform is down, verify the cause. An egress 403 or "egress denied" is a scope decision, not an outage: call network_access for the host once. An outage claim needs failures across in-scope hosts plus a control probe, never a single refusal (hosts outside the scope are always denied and prove nothing). Record platform observations with source=platform_environment, never as target_response, and never state a platform-wide outage that this evidence does not show.
+` + WorkerEgressRule + `
 - Call ask_operator with the exact single command the operator should run in their own terminal: one line, copy-pastable, followed by what to paste back. One command per request; never batch. Wait for the reply instead of burning turns.`
 
 // workerTrafficBlock is section [B]: the traffic-tool note, code-injected only when
