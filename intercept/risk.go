@@ -120,7 +120,7 @@ func ScoreRisk(tool string, input json.RawMessage) RiskReport {
 	}
 	switch tool {
 	case "Bash", "shell_open", "Monitor":
-		return scoreShell(joinContinuations(str("command", "text")))
+		return scoreShell(str("command", "text"))
 	case "shell_send":
 		// Each of text, paste and hex is typed into the session, as the target
 		// gate reads them.
@@ -128,7 +128,7 @@ func ScoreRisk(tool string, input json.RawMessage) RiskReport {
 		parts := []string{}
 		for _, p := range []string{f.Text, f.Paste, decodeDeclaredHex(f.Hex)} {
 			if p != "" {
-				parts = append(parts, joinContinuations(p))
+				parts = append(parts, p)
 			}
 		}
 		return scoreShell(strings.Join(parts, "\n"))
@@ -152,25 +152,6 @@ func ScoreRisk(tool string, input json.RawMessage) RiskReport {
 		return riskReport(unknownBase, []string{"MCP tool: no specific rules"})
 	}
 	return riskReport(unknownBase, []string{"unrecognized tool: no specific rules"})
-}
-
-// joinContinuations removes each backslash-newline the shell reads as a line
-// continuation. A backslash escapes the next byte, so after an even run of
-// backslashes the newline is real and stays.
-func joinContinuations(cmd string) string {
-	var b strings.Builder
-	for i := 0; i < len(cmd); i++ {
-		if cmd[i] == '\\' && i+1 < len(cmd) {
-			if cmd[i+1] != '\n' {
-				b.WriteByte(cmd[i])
-				b.WriteByte(cmd[i+1])
-			}
-			i++
-			continue
-		}
-		b.WriteByte(cmd[i])
-	}
-	return b.String()
 }
 
 // scoreShell scores a shell command with the shell signals.
