@@ -48,7 +48,7 @@
 
   function extractApiUrlsFromText(text) {
     if (!CONFIG.extractUrlsFromResponse || !text) return;
-    const re = /["'](\/(?:api|apis|v\d+|dev|internal|graphql)[^"'`\\s]*)["'`]/gi;
+    const re = /["'`](\/(?:api|apis|v\d+|dev|internal|graphql)[^"'`\s]*)["'`]/gi;
     let m;
     while ((m = re.exec(text))) {
       const p = m[1].split('?')[0];
@@ -189,7 +189,7 @@
   }
 
   // --- Mock helpers ---
-  const NEGATIVE_RE = /not\s*logged\s*in|not\s*authorized|authorized|not\s*login|unauthorized|forbidden/i;
+  const NEGATIVE_RE = /not\s*logged\s*in|not\s*authorized|not\s*login|unauthorized|forbidden/i;
   const tier = CONFIG.mockTier || 'L1+L2';
 
   function patchJsonBody(text) {
