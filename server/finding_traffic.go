@@ -82,13 +82,13 @@ WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)
 
 func (s *Server) registerFindingTraffic(mux *apiMux) {
 	base := "/api/exploration/findings/{id}/traffic"
-	s.handle(mux, "GET "+base, perm.Authenticated, s.getFindingTraffic)
-	s.handle(mux, "POST "+base, perm.Authenticated, s.bindFindingTraffic)
-	s.handle(mux, "PATCH "+base+"/{binding_id}", perm.Authenticated, s.editFindingTraffic)
-	s.handle(mux, "DELETE "+base+"/{binding_id}", perm.Authenticated, s.editFindingTraffic)
-	s.handle(mux, "PUT "+base+"/order", perm.Authenticated, s.editFindingTraffic)
-	s.handle(mux, "GET "+base+"/{binding_id}", perm.Authenticated, s.getFindingTrafficDetail)
-	s.handle(mux, "GET "+base+"/{binding_id}/body", perm.Authenticated, s.getFindingTrafficBody)
+	s.handle(mux, "GET "+base, perm.View, s.getFindingTraffic)
+	s.handle(mux, "POST "+base, perm.Operate, s.bindFindingTraffic)
+	s.handle(mux, "PATCH "+base+"/{binding_id}", perm.Operate, s.editFindingTraffic)
+	s.handle(mux, "DELETE "+base+"/{binding_id}", perm.Operate, s.editFindingTraffic)
+	s.handle(mux, "PUT "+base+"/order", perm.Operate, s.editFindingTraffic)
+	s.handle(mux, "GET "+base+"/{binding_id}", perm.View, s.getFindingTrafficDetail)
+	s.handle(mux, "GET "+base+"/{binding_id}/body", perm.View, s.getFindingTrafficBody)
 }
 
 func evidenceError(w http.ResponseWriter, err error) {

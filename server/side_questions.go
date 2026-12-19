@@ -274,7 +274,12 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 func (s *Server) registerSideRoutes(mux *apiMux) {
 	for _, route := range []struct{ path, kind string }{{"/api/conversations/{id}", "conversation"}, {"/api/tasks/{id}/chat", "main"}, {"/api/tasks/{id}/intents/{iid}", "worker"}} {
 		for _, method := range []string{"GET", "POST", "DELETE"} {
-			s.handle(mux, method+" "+route.path+"/side-questions", perm.Authenticated, func(w http.ResponseWriter, r *http.Request) {
+			// GET lists the side questions; POST asks one, DELETE clears them.
+			need := perm.Operate
+			if method == "GET" {
+				need = perm.View
+			}
+			s.handle(mux, method+" "+route.path+"/side-questions", need, func(w http.ResponseWriter, r *http.Request) {
 				p, ok := s.sideParent(w, r, route.kind)
 				if ok {
 					s.handleSideQuestions(w, r, p)
@@ -282,8 +287,8 @@ func (s *Server) registerSideRoutes(mux *apiMux) {
 			})
 		}
 	}
-	s.handle(mux, "GET /api/side-questions/{requestID}/events", perm.Authenticated, s.sideEvents)
-	s.handle(mux, "POST /api/side-questions/{requestID}/cancel", perm.Authenticated, s.cancelSideRequest)
+	s.handle(mux, "GET /api/side-questions/{requestID}/events", sideEventsPerm, s.sideEvents)
+	s.handle(mux, "POST /api/side-questions/{requestID}/cancel", perm.Operate, s.cancelSideRequest)
 }
 
 func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p sidequestion.Parent) {
@@ -531,7 +536,7 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}
-	tok := extractToken(r) // checked again on every poll
+	tok := extractToken(r) // checked again on every poll (streamAllowed)
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, 500, "streaming unavailable")
@@ -556,7 +561,7 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {
-		if !s.sessionOK(tok) {
+		if !s.streamAllowed(tok, sideEventsPerm) {
 			return
 		}
 		e := first

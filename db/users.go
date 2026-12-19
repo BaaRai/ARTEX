@@ -12,9 +12,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Users, identity-provider links and sessions (migration 0029_users.sql).
-// Login checks the password of a users row and every session token has a
-// user_sessions row (server/auth.go).
+// Users, identity-provider links and sessions (migration 0029_users.sql),
+// and the roles bound to users and groups (0043_role_bindings.sql). Login
+// checks the password of a users row, every session token has a
+// user_sessions row, and a route's permission needs one of the user's roles
+// (server/auth.go, server/routes.go).
 
 // User sources: the only values the users.source CHECK allows.
 const (
@@ -95,13 +97,16 @@ type User struct {
 
 // NewUser holds the fields CreateUser writes. An empty PasswordHash stores
 // NULL; an empty Source means local. The break-glass flag is set only by the
-// migration seed, never through this API.
+// migration seed, never through this API. Roles are the global roles to bind
+// to the user; a user created without any has no permission past its own
+// account (GET /api/me) until one is bound.
 type NewUser struct {
 	Username     string
 	DisplayName  string
 	Email        *string
 	PasswordHash string
 	Source       string
+	Roles        []string
 }
 
 const userCols = `id, username, display_name, email, COALESCE(password_hash, ''), source, is_break_glass, disabled_at, created_at, updated_at, last_login_at`
@@ -138,7 +143,9 @@ func userCheckViolation(err error, constraint string) bool {
 // longer than UsernameMaxChars characters or hold a control character
 // (ErrUserInvalid); a username that differs from an existing one only in
 // letter case is refused with ErrUsernameTaken. Only a local user may have a
-// password (ErrUserInvalid otherwise).
+// password (ErrUserInvalid otherwise). n.Roles are bound in the same
+// statement, each once; a name that is not a role is refused with
+// ErrUserInvalid. No role is bound by default.
 func (d *DB) CreateUser(n NewUser) (*User, error) {
 	username := strings.TrimSpace(n.Username)
 	if err := validUsername(username); err != nil {
@@ -151,11 +158,19 @@ func (d *DB) CreateUser(n NewUser) (*User, error) {
 	if n.PasswordHash != "" && source != UserSourceLocal {
 		return nil, fmt.Errorf("%w: only a local user can have a password", ErrUserInvalid)
 	}
-	u, err := scanUser(d.QueryRow(`INSERT INTO users (username, display_name, email, password_hash, source)
-VALUES ($1, $2, $3, NULLIF($4, ''), $5)
-RETURNING `+userCols, username, n.DisplayName, n.Email, n.PasswordHash, source))
+	u, err := scanUser(d.QueryRow(`WITH u AS (
+	INSERT INTO users (username, display_name, email, password_hash, source)
+	VALUES ($1, $2, $3, NULLIF($4, ''), $5)
+	RETURNING `+userCols+`
+), b AS (
+	INSERT INTO role_bindings (user_id, role) SELECT DISTINCT u.id, r.role FROM u, unnest($6::text[]) AS r(role)
+)
+SELECT * FROM u`, username, n.DisplayName, n.Email, n.PasswordHash, source, n.Roles))
 	if userUniqueViolation(err, "uq_users_username_lower") {
 		return nil, ErrUsernameTaken
+	}
+	if userCheckViolation(err, "role_bindings_role_valid") {
+		return nil, fmt.Errorf("%w: unknown role", ErrUserInvalid)
 	}
 	return u, err
 }
@@ -258,6 +273,37 @@ func (d *DB) LinkIdentity(userID int64, providerID, subject string) error {
 func (d *DB) GetUserByIdentity(providerID, subject string) (*User, error) {
 	return d.getUser(`SELECT `+userCols+` FROM users
 WHERE id = (SELECT user_id FROM user_identities WHERE provider_id=$1 AND subject=$2)`, providerID, subject)
+}
+
+// UserRoles returns the names of the global roles of the enabled user with
+// id userID: the roles bound to the user and to every group it belongs to,
+// each once, in name order, read in one query. A break-glass user
+// (is_break_glass) is always admin, so removing its bindings cannot lock the
+// recovery account out. A missing or disabled user has none. A binding for one
+// company (company_id set) is not returned: per-company access is not
+// enforced yet (#790).
+func (d *DB) UserRoles(userID int64) ([]string, error) {
+	rows, err := d.Query(`SELECT b.role
+FROM users u
+JOIN role_bindings b ON b.user_id = u.id
+    OR b.group_id IN (SELECT m.group_id FROM group_members m WHERE m.user_id = u.id)
+WHERE u.id = $1 AND u.disabled_at IS NULL AND b.company_id IS NULL
+UNION
+SELECT 'admin' FROM users u WHERE u.id = $1 AND u.disabled_at IS NULL AND u.is_break_glass
+ORDER BY 1`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var roles []string
+	for rows.Next() {
+		var role string
+		if err := rows.Scan(&role); err != nil {
+			return nil, err
+		}
+		roles = append(roles, role)
+	}
+	return roles, rows.Err()
 }
 
 // UserSession is one row of user_sessions. ID is the session token's jti.
