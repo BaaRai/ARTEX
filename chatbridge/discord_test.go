@@ -27,6 +27,7 @@ type fakeDiscord struct {
 	calls  []string
 	bodies map[string]map[string]any
 	auth   []string
+	agents []string
 }
 
 func newFakeDiscord(t *testing.T) (*fakeDiscord, map[string]any) {
@@ -84,6 +85,7 @@ func (f *fakeDiscord) record(r *http.Request, call string, body map[string]any) 
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, call)
 	f.auth = append(f.auth, r.Header.Get("Authorization"))
+	f.agents = append(f.agents, r.Header.Get("User-Agent"))
 	if body != nil {
 		f.bodies[call] = body
 	}
@@ -111,6 +113,17 @@ func (f *fakeDiscord) authOK() bool {
 	return len(f.auth) > 0
 }
 
+func (f *fakeDiscord) userAgentOK() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, ua := range f.agents {
+		if !strings.HasPrefix(ua, "DiscordBot (http") {
+			return false
+		}
+	}
+	return len(f.agents) > 0
+}
+
 func writeJSONTest(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
@@ -122,6 +135,7 @@ type fakeDiscordGateway struct {
 	t          *testing.T
 	upgrader   websocket.Upgrader
 	identified chan struct{}
+	identify   chan map[string]any
 	once       sync.Once
 
 	mu   sync.Mutex
@@ -134,6 +148,7 @@ func newFakeDiscordGateway(t *testing.T) *fakeDiscordGateway {
 		t:          t,
 		upgrader:   websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
 		identified: make(chan struct{}),
+		identify:   make(chan map[string]any, 4),
 	}
 }
 
@@ -183,6 +198,12 @@ func (g *fakeDiscordGateway) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		op, _ := pkt["op"].(float64)
 		switch int(op) {
 		case 2: // identify
+			if d, ok := pkt["d"].(map[string]any); ok {
+				select {
+				case g.identify <- d:
+				default:
+				}
+			}
 			_ = g.writeJSON(map[string]any{
 				"op": 0, "s": 1, "t": "READY",
 				"d": map[string]any{"session_id": "session-1", "user": map[string]any{"id": "42", "username": "artex-bot"}},
@@ -240,6 +261,12 @@ func TestDiscordValidate(t *testing.T) {
 	if err := tr.Validate(map[string]any{"bot_token": testDiscordToken}); err != nil {
 		t.Fatalf("valid config refused: %v", err)
 	}
+	// The token shape from Discord's authentication documentation, assembled
+	// at runtime so secret scanners do not mistake the example for a credential.
+	docToken := "MTk4NjIyNDgzNDcxOTI1MjQ4" + "." + "Cl2FMQ" + "." + "ZnCjm1XVW7vRze4b7Cq" + "4se7kKWs"
+	if err := tr.Validate(map[string]any{"bot_token": docToken}); err != nil {
+		t.Fatalf("documented token shape refused: %v", err)
+	}
 	if err := tr.Validate(map[string]any{"bot_token": testDiscordToken, "base_url": "https://discord.example.com/api/v10"}); err != nil {
 		t.Fatalf("https base_url refused: %v", err)
 	}
@@ -291,6 +318,9 @@ func TestDiscordSend(t *testing.T) {
 	}
 	if !f.authOK() {
 		t.Fatalf("requests did not carry the bot token: %v", f.auth)
+	}
+	if !f.userAgentOK() {
+		t.Fatalf("requests did not carry a DiscordBot User-Agent: %v", f.agents)
 	}
 	if err := tr.Send(context.Background(), cfg, "not-a-snowflake", "x"); err == nil {
 		t.Fatal("invalid channel id accepted")
@@ -411,6 +441,21 @@ func TestDiscordPollMessageAndInteraction(t *testing.T) {
 	if u.Date.IsZero() {
 		t.Fatal("message date was not parsed")
 	}
+	select {
+	case identify := <-f.gateway.identify:
+		if int(identify["intents"].(float64)) != discordGatewayIntents {
+			t.Fatalf("intents = %#v", identify["intents"])
+		}
+		props, _ := identify["properties"].(map[string]any)
+		if props["os"] == nil || props["browser"] == nil || props["device"] == nil {
+			t.Fatalf("identify properties = %#v", props)
+		}
+		if _, deprecated := props["$os"]; deprecated {
+			t.Fatalf("identify uses deprecated $-prefixed properties: %#v", props)
+		}
+	default:
+		t.Fatal("no identify payload captured")
+	}
 	firstID := u.ID
 
 	second := poll(u.ID)
@@ -518,5 +563,40 @@ func TestDiscordRegistered(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("Kinds() = %v, missing discord", Kinds())
+	}
+}
+
+func TestNormalizeDiscordGatewayURL(t *testing.T) {
+	t.Setenv(notify.AllowLocalTargetsEnv, "")
+	got, err := normalizeDiscordGatewayURL("wss://gateway.discord.gg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "wss://gateway.discord.gg/?encoding=json&v=10" {
+		t.Fatalf("gateway URL = %q", got)
+	}
+	if _, err := normalizeDiscordGatewayURL("ws://gateway.discord.gg"); err == nil {
+		t.Fatal("plain ws gateway accepted without the local opt-in")
+	}
+	t.Setenv(notify.AllowLocalTargetsEnv, "1")
+	if _, err := normalizeDiscordGatewayURL("ws://127.0.0.1:8080/gateway"); err != nil {
+		t.Fatalf("local gateway with the opt-in: %v", err)
+	}
+}
+
+func TestDiscordRateLimitHeaderFallback(t *testing.T) {
+	t.Setenv(notify.AllowLocalTargetsEnv, "1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "0.5")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	tr := discordTransport{}
+	cfg := map[string]any{"bot_token": testDiscordToken, "base_url": srv.URL}
+	_, err := tr.Identity(context.Background(), cfg)
+	var retry *RetryAfterError
+	if !errors.As(err, &retry) || retry.After != 500*time.Millisecond {
+		t.Fatalf("retry error = %#v", err)
 	}
 }

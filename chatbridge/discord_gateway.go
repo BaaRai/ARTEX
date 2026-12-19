@@ -271,6 +271,9 @@ func normalizeDiscordGatewayURL(raw string) (string, error) {
 	if err := notify.ValidateEndpointURL(httpScheme + "://" + u.Host); err != nil {
 		return "", fmt.Errorf("discord gateway: invalid address: %w", err)
 	}
+	if u.Path == "" {
+		u.Path = "/"
+	}
 	q := u.Query()
 	q.Set("v", "10")
 	q.Set("encoding", "json")
@@ -341,6 +344,25 @@ func (s *discordSession) connectAndServe() error {
 	// heartbeats, so allow two full intervals before declaring it dead.
 	_ = ws.SetReadDeadline(time.Now().Add(readWindow))
 
+	// Heartbeat ACK tracking: Discord closes a connection whose client does
+	// not receive an ACK between two heartbeats, so the client must treat a
+	// missing ACK as a dead connection and reconnect.
+	var hbMu sync.Mutex
+	var lastBeat, lastACK time.Time
+	sendHeartbeat := func() error {
+		s.mu.Lock()
+		seq := s.sequence
+		s.mu.Unlock()
+		var d any
+		if seq > 0 {
+			d = seq
+		}
+		hbMu.Lock()
+		lastBeat = time.Now()
+		hbMu.Unlock()
+		return writeJSON(map[string]any{"op": 1, "d": d})
+	}
+
 	stopHeartbeat := make(chan struct{})
 	var heartbeat sync.WaitGroup
 	heartbeat.Add(1)
@@ -355,10 +377,14 @@ func (s *discordSession) connectAndServe() error {
 			case <-s.ctx.Done():
 				return
 			case <-t.C:
-				s.mu.Lock()
-				seq := s.sequence
-				s.mu.Unlock()
-				if err := writeJSON(map[string]any{"op": 1, "d": seq}); err != nil {
+				hbMu.Lock()
+				zombie := !lastBeat.IsZero() && lastACK.Before(lastBeat)
+				hbMu.Unlock()
+				if zombie {
+					_ = ws.Close()
+					return
+				}
+				if err := sendHeartbeat(); err != nil {
 					_ = ws.Close()
 					return
 				}
@@ -384,9 +410,9 @@ func (s *discordSession) connectAndServe() error {
 			"token":   s.token,
 			"intents": discordGatewayIntents,
 			"properties": map[string]string{
-				"$os":      "linux",
-				"$browser": "artex",
-				"$device":  "artex",
+				"os":      "linux",
+				"browser": "artex",
+				"device":  "artex",
 			},
 		}})
 	}
@@ -431,10 +457,7 @@ func (s *discordSession) connectAndServe() error {
 			}
 			s.dispatch(pkt.T, pkt.D)
 		case 1: // heartbeat requested
-			s.mu.Lock()
-			seq := s.sequence
-			s.mu.Unlock()
-			if err := writeJSON(map[string]any{"op": 1, "d": seq}); err != nil {
+			if err := sendHeartbeat(); err != nil {
 				return fmt.Errorf("discord gateway heartbeat: %w", err)
 			}
 		case 7: // reconnect
@@ -449,6 +472,9 @@ func (s *discordSession) connectAndServe() error {
 			}
 			return errors.New("discord gateway: session is invalid")
 		case 11: // heartbeat ACK
+			hbMu.Lock()
+			lastACK = time.Now()
+			hbMu.Unlock()
 		}
 	}
 }

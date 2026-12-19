@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,6 +50,10 @@ const (
 
 // discordClient is shared by every Discord REST call of the bridge.
 var discordClient = notify.NewGuardedClient(discordClientWindow)
+
+// discordUserAgent follows the DiscordBot ($url, $version) form the API
+// requires; requests without a valid User-Agent may be blocked by Cloudflare.
+const discordUserAgent = "DiscordBot (https://github.com/Robosana/artex, 1.0)"
 
 // A bot token is "<base64 user id>.<timestamp>.<hmac>". Rejecting anything
 // else keeps whitespace and control characters out of the Authorization
@@ -224,8 +229,9 @@ func (t discordTransport) AnswerCallback(ctx context.Context, cfg map[string]any
 	if text != "" {
 		body["type"] = discordInteractionReply
 		body["data"] = map[string]any{
-			"content": notify.TruncateRunes(text, discordTextLimit),
-			"flags":   discordEphemeralFlag,
+			"content":          notify.TruncateRunes(text, discordTextLimit),
+			"flags":            discordEphemeralFlag,
+			"allowed_mentions": map[string]any{"parse": []string{}},
 		}
 	}
 	path := "/interactions/" + id + "/" + url.PathEscape(token) + "/callback"
@@ -272,7 +278,7 @@ func discordAPICall(ctx context.Context, base, token, action, method, path strin
 		return fmt.Errorf("discord %s: invalid API address", action)
 	}
 	req.Header.Set("Authorization", "Bot "+token)
-	req.Header.Set("User-Agent", "ARTEX chat bridge")
+	req.Header.Set("User-Agent", discordUserAgent)
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -298,6 +304,13 @@ func discordAPICall(ctx context.Context, base, token, action, method, path strin
 	switch {
 	case resp.StatusCode == http.StatusTooManyRequests:
 		after := time.Duration(apiErr.RetryAfter * float64(time.Second))
+		if after <= 0 {
+			// The body carries retry_after; the header is the documented
+			// fallback and has the same precision.
+			if secs, err := strconv.ParseFloat(resp.Header.Get("Retry-After"), 64); err == nil {
+				after = time.Duration(secs * float64(time.Second))
+			}
+		}
 		if after <= 0 {
 			after = time.Second
 		}
