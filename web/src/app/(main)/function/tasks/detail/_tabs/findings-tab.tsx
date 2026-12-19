@@ -4,18 +4,22 @@ import * as React from "react";
 
 import Link from "next/link";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownIcon, ArrowUpIcon, ArrowUpRightIcon, ChevronRightIcon, InfoIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { FindingEvidenceView } from "@/components/finding-evidence-view";
 import { FindingSummary } from "@/components/finding-summary";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { setVisibleInterval } from "@/lib/polling";
+import { POLL, refreshQueries, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { usePendingVariables } from "@/lib/query/use-pending";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingStatus } from "@/lib/types";
@@ -34,16 +38,28 @@ function findingLabel(finding: Finding): string {
   return t("Uncategorized");
 }
 
-function Row({
-  f,
-  contextTaskId,
-  onStatus,
-}: {
-  f: Finding;
-  contextTaskId: string;
-  onStatus: (f: Finding, next: FindingStatus) => void;
-}) {
+const STATUS_KEY = ["taskFindingStatus"] as const;
+type StatusChange = { task: string; finding: Finding; next: FindingStatus };
+
+function Row({ f, contextTaskId, saving }: { f: Finding; contextTaskId: string; saving: boolean }) {
+  const queryClient = useQueryClient();
   const [open, setOpen] = React.useState(false);
+  const setStatus = useMutation({
+    mutationKey: STATUS_KEY,
+    mutationFn: ({ finding, next }: StatusChange) => api.setFindingStatus(finding.finding_id as string, next),
+    onSuccess: async (_, { task, finding, next }) => {
+      await writeQueryData<Finding[]>(queryClient, queryKeys.findings(task), (cur) =>
+        cur?.map((x) => (x.id === finding.id ? { ...x, status: next } : x)),
+      );
+      toast.success(t('Marked as "{status}"', { status: statusMeta("finding", next).label }));
+    },
+    onError: (e) => toast.error(t("Update failed: {error}", { error: e.message })),
+    onSettled: (_data, _error, { task }) => void refreshQueries(queryClient, { queryKey: queryKeys.findings(task) }),
+  });
+  const onStatus = (next: FindingStatus) => {
+    if (saving || f.inherited || !f.finding_id || next === f.status) return;
+    setStatus.mutate({ task: contextTaskId, finding: f, next });
+  };
   const panelId = React.useId();
   const poeLevel = f.poe_level ?? 0;
   const hasVerification = Boolean(f.verification_status) || poeLevel > 0 || Boolean(f.verification_note?.trim());
@@ -114,7 +130,7 @@ function Row({
           )}
         </div>
         {f.finding_id && !f.inherited ? (
-          <Select value={f.status} onValueChange={(v) => onStatus(f, v as FindingStatus)}>
+          <Select value={f.status} disabled={saving} onValueChange={(v) => onStatus(v as FindingStatus)}>
             <SelectTrigger
               size="sm"
               aria-label={`${t("Triage status")} · ${statusMeta("finding", f.status).label}`}
@@ -173,46 +189,21 @@ function Row({
 }
 
 export function FindingsTab({ taskId }: { taskId: string }) {
-  const [findings, setFindings] = React.useState<Finding[]>([]);
+  const pendingStatus = usePendingVariables<StatusChange>(STATUS_KEY);
+  const findingsQuery = useQuery({
+    queryKey: queryKeys.findings(taskId),
+    queryFn: () => api.findings(taskId),
+    refetchInterval: 3000,
+    ...POLL,
+  });
+  const pendingChange = (f: Finding) => pendingStatus.find((c) => c.task === taskId && c.finding.id === f.id);
+  const findings = (findingsQuery.data ?? []).map((f) => ({ ...f, status: pendingChange(f)?.next ?? f.status }));
   const [sortPreference, setSortPreference] = useStoredSortPreference(
     FINDING_SORT_PREFERENCE_KEY,
     FINDING_SORT_FIELDS,
     "time",
     "desc",
   );
-
-  React.useEffect(() => {
-    let active = true;
-    const load = () => {
-      api
-        .findings(taskId)
-        .then((fs) => {
-          if (active) setFindings(fs);
-        })
-        .catch(() => {
-          // Keep the last successful snapshot during transient refresh failures.
-        });
-    };
-    load();
-    const stopPolling = setVisibleInterval(load, 3000);
-    return () => {
-      active = false;
-      stopPolling();
-    };
-  }, [taskId]);
-
-  const onStatus = React.useCallback(async (f: Finding, next: FindingStatus) => {
-    if (f.inherited || !f.finding_id || next === f.status) return;
-    const prev = f.status;
-    setFindings((cur) => cur.map((x) => (x.id === f.id ? { ...x, status: next } : x)));
-    try {
-      await api.setFindingStatus(f.finding_id, next);
-      toast.success(t('Marked as "{status}"', { status: statusMeta("finding", next).label }));
-    } catch (e) {
-      setFindings((cur) => cur.map((x) => (x.id === f.id ? { ...x, status: prev } : x)));
-      toast.error(t("Update failed: {error}", { error: (e as Error).message }));
-    }
-  }, []);
 
   const items = findings
     .filter((f) => f.task_id === taskId || f.inherited)
@@ -250,10 +241,18 @@ export function FindingsTab({ taskId }: { taskId: string }) {
             )}
           </button>
         </div>
+        {findingsQuery.isError && (
+          <div className="px-4 py-3">
+            <ReadErrorNotice error={findingsQuery.error} onRetry={() => void findingsQuery.refetch()} />
+          </div>
+        )}
         {items.map((f) => (
-          <Row key={f.id} f={f} contextTaskId={taskId} onStatus={onStatus} />
+          <Row key={f.id} f={f} contextTaskId={taskId} saving={pendingChange(f) !== undefined} />
         ))}
-        {items.length === 0 && (
+        {findingsQuery.isPending && (
+          <p className="px-4 py-8 text-center text-muted-foreground text-sm">{t("Loading…")}</p>
+        )}
+        {items.length === 0 && findingsQuery.isSuccess && (
           <p className="px-4 py-8 text-center text-muted-foreground text-sm">
             {t("No confirmed findings yet for this task or its directly linked tasks.")}
           </p>

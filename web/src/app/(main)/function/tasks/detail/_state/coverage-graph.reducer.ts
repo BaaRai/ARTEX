@@ -1,9 +1,4 @@
-import type { CoverageGraphEdge, CoverageGraphNode } from "@/lib/types";
-
-export type CoverageGraphData = {
-  nodes: CoverageGraphNode[];
-  edges: CoverageGraphEdge[];
-};
+import type { CoverageGraphNode } from "@/lib/types";
 
 export type CoverageGraphSelection = {
   /** Asset shown in the asset detail sheet. */
@@ -13,18 +8,12 @@ export type CoverageGraphSelection = {
 };
 
 export type CoverageGraphState = {
-  /** Null until the first successful fetch; a failed refetch keeps the previous data. */
-  data: CoverageGraphData | null;
-  loading: boolean;
   /** Fold group id → number of children shown (groups not in the map use the default limit). */
   expanded: Map<string, number>;
   selection: CoverageGraphSelection;
 };
 
 export type CoverageGraphAction =
-  | { type: "fetchStarted" }
-  | { type: "fetched"; data: CoverageGraphData }
-  | { type: "fetchFinished" }
   | { type: "foldExpanded"; groupId: string; defaultShown: number; step: number }
   | { type: "assetSelected"; asset: CoverageGraphNode | null }
   | { type: "foldSelected"; foldId: string | null }
@@ -32,8 +21,6 @@ export type CoverageGraphAction =
 
 export function initCoverageGraphState(): CoverageGraphState {
   return {
-    data: null,
-    loading: true,
     expanded: new Map(),
     selection: { asset: null, foldId: null },
   };
@@ -41,12 +28,6 @@ export function initCoverageGraphState(): CoverageGraphState {
 
 export function coverageGraphReducer(state: CoverageGraphState, action: CoverageGraphAction): CoverageGraphState {
   switch (action.type) {
-    case "fetchStarted":
-      return { ...state, loading: true };
-    case "fetched":
-      return { ...state, data: action.data };
-    case "fetchFinished":
-      return { ...state, loading: false };
     case "foldExpanded": {
       const expanded = new Map(state.expanded);
       expanded.set(action.groupId, (expanded.get(action.groupId) ?? action.defaultShown) + action.step);
