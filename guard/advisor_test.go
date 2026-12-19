@@ -83,7 +83,9 @@ func TestAdvisorNeverSeesABlockedCall(t *testing.T) {
 	}})
 	g := NewWithInterceptor(ic)
 	block, msg := pre(g, WithAdvisor(context.Background(), adv.advise), "Bash", `{"command":"nmap -sV x"}`)
-	if !block || msg != systemBlockMessage("no nmap") {
+	want := "[ARTEX platform control, not target defense] [PLATFORM_BLOCK] " +
+		strings.TrimPrefix(systemBlockMessage("no nmap"), "[ARTEX platform control, not target defense] ")
+	if !block || msg != want {
 		t.Fatalf("deny rule: block=%v msg=%q", block, msg)
 	}
 

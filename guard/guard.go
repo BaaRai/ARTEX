@@ -487,11 +487,35 @@ func (g *Guard) block(tool, reason, cmd string) hook.Result {
 	// after "Blocked by hook:", and such a message already carries its typed
 	// code. The audit entry records exactly what the agent sees.
 	msg := reason
-	if !strings.HasPrefix(reason, "[ARTEX platform control, not target defense] ") {
+	if strings.HasPrefix(reason, "[ARTEX platform control, not target defense] ") {
+		// The banner stays first; a message that carries no typed code yet
+		// (systemBlockMessage blocks: lease, literal rules, guard errors,
+		// cancelled work, rejected approvals) gets one right behind it.
+		if !hasTypedBlockCode(reason) {
+			msg = "[ARTEX platform control, not target defense] " + blockCode(reason) + " " +
+				strings.TrimPrefix(reason, "[ARTEX platform control, not target defense] ")
+		}
+	} else {
 		msg = blockCode(reason) + " " + reason
 	}
 	g.record(tool, "block", msg, cmd)
 	return hook.Result{Decision: "block", Message: msg}
+}
+
+// hasTypedBlockCode reports whether a block message already carries one of
+// the typed codes, in bracketed or bare form.
+func hasTypedBlockCode(msg string) bool {
+	for _, c := range []string{
+		"[LEASE_BLOCKED]", "[APPROVAL_PENDING]", "[TARGET_DENIED]",
+		"[TARGET_RESOLVE_FAILED]", "[PLATFORM_BLOCK]", "TARGET_APPROVAL_PENDING:",
+		"TARGET_DENIED:", "TARGET_RULE_BLOCKED:", "TARGET_RESOLVE_FAILED:",
+		"TARGET_GATE_UNAVAILABLE:", "TARGET_TOO_MANY:",
+	} {
+		if strings.Contains(msg, c) {
+			return true
+		}
+	}
+	return false
 }
 
 // blockCode derives a stable machine-readable code from a block reason so the
