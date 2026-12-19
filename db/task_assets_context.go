@@ -54,12 +54,19 @@ target AS (
 	JOIN exploration_anchors ea ON ea.asset_id=a.id
 	JOIN exploration_nodes en ON en.id=ea.node_id AND en.kind='fact'
 	JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
+	WHERE NOT EXISTS (SELECT 1 FROM task_companies)
+	   OR a.company_id IS NULL
+	   OR a.company_id IN (SELECT company_id FROM task_companies)
 ),
 tested AS (
   SELECT DISTINCT ea.asset_id
   FROM exploration_anchors ea
   JOIN exploration_nodes en ON en.id=ea.node_id AND en.kind='fact'
+  JOIN assets a ON a.id=ea.asset_id
   JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
+  WHERE NOT EXISTS (SELECT 1 FROM task_companies)
+     OR a.company_id IS NULL
+     OR a.company_id IN (SELECT company_id FROM task_companies)
 )`
 
 // scopeTargetCTE selects every asset that BELONGS to the current task's (and its

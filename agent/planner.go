@@ -252,6 +252,12 @@ type TriggerEvent struct {
 	// HintTransient marks a hint delivered only in the trigger text because it
 	// could not be persisted as a node in the exploration graph.
 	HintTransient bool
+	// HealthTaskID/HealthHost/HealthOutage identify the target-health outage a
+	// transient warning belongs to so a replayed trigger can be checked for
+	// currency before delivery.
+	HealthTaskID string
+	HealthHost   string
+	HealthOutage uint64
 }
 
 // hintAuthor names the writer of a hint for the planner, from its stored origin.

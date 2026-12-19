@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/jepa"
 	"github.com/Autumn-27/artex/traffic"
@@ -199,14 +200,23 @@ func (l *stagnationLink) handleStagnation(ev traffic.StagnationEvent) {
 	msg := stagnationWarningText(ev)
 	taskID, err := strconv.ParseInt(ev.Key.TaskID, 10, 64)
 	if err == nil && taskID > 0 && l.m.assets != nil {
-		// Frontier marking is best effort: goal-mode tasks have no
+		// Frontier marking is best effort for goal-mode tasks: they have no
 		// coverage_frontier rows, so MarkFrontierStalled returns 0 there and
-		// must never silence the worker warning.
+		// must never silence the worker warning. Coverage-mode tasks keep the
+		// original gate: no warning when there is no open matching cell or the
+		// marker could not be written.
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, markErr := l.m.assets.MarkFrontierStalled(ctx, taskID, ev.Key.Host, ev.Key.Template, ev.ExchangeID)
+		updated, markErr := l.m.assets.MarkFrontierStalled(ctx, taskID, ev.Key.Host, ev.Key.Template, ev.ExchangeID)
 		cancel()
 		if markErr != nil {
-			log.Printf("[stagnation] task %d: mark frontier stalled (best effort): %v", taskID, markErr)
+			log.Printf("[stagnation] task %d: mark frontier stalled: %v", taskID, markErr)
+		}
+		coverageMode := false
+		if t, ok := l.m.Task(ev.Key.TaskID); ok && t != nil && strings.EqualFold(t.TaskMode, db.TaskModeCoverage) {
+			coverageMode = true
+		}
+		if coverageMode && (markErr != nil || updated == 0) {
+			return
 		}
 	}
 	if l.tracker != nil && !l.tracker.EventCurrent(ev) {
@@ -260,8 +270,34 @@ func (l *stagnationLink) handleTargetHealth(ev traffic.TargetHealthEvent) {
 	if persisted {
 		t.NotifyHint("target_health", []string{msg})
 	} else {
-		t.NotifyTransientHint("target_health", []string{msg})
+		t.NotifyTransientHealthHint("target_health", []string{msg}, ev.TaskID, ev.Host, ev.Outage)
 	}
+}
+
+// healthOutageCurrent reports whether a transient health warning still refers
+// to the host's active outage generation.
+func (m *Manager) healthOutageCurrent(taskID, host string, outage uint64) bool {
+	if m == nil || m.stagnation == nil || m.stagnation.health == nil {
+		return true
+	}
+	return m.stagnation.health.OutageCurrent(taskID, host, outage)
+}
+
+// filterStaleTransientHints drops replayed target-health warnings whose outage
+// recovered or was superseded while the warning waited for another round.
+func (e *Engine) filterStaleTransientHints(evs []agent.TriggerEvent) []agent.TriggerEvent {
+	if len(evs) == 0 {
+		return evs
+	}
+	out := make([]agent.TriggerEvent, 0, len(evs))
+	for _, ev := range evs {
+		if ev.Kind == "hint" && ev.HintTransient && ev.HintOrigin == "target_health" && ev.HealthOutage > 0 &&
+			!e.m.healthOutageCurrent(ev.HealthTaskID, ev.HealthHost, ev.HealthOutage) {
+			continue
+		}
+		out = append(out, ev)
+	}
+	return out
 }
 
 func stagnationWarningText(ev traffic.StagnationEvent) string {

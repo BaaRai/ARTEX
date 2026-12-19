@@ -203,6 +203,24 @@ func TestFreshCompanyTaskDoesNotInheritReusedIPAssets(t *testing.T) {
 	if got := companyOf(sharedA); got != companyB {
 		t.Fatalf("stale observation changed service owner to %d, want %d", got, companyB)
 	}
+	// Even when the writing task's current scope now resolves to company B,
+	// the origin company captured at queue time still marks this delayed
+	// observation as belonging to company A's earlier ownership period.
+	originA := companyA
+	if _, err := assets.UpsertHTTPService(UpsertHTTPServiceReq{
+		URL: sharedURL, IP: ip, TaskID: taskB.ID, ObservationOnly: true,
+		OriginCompanyID: &originA,
+		StatusCode:      &staleStatus, ContentLength: &staleLength, PageTitle: "cross-period-title",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gotAfterOrigin, err := assets.GetByIDsInScope(taskB.ID, []int64{sharedA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotAfterOrigin) != 1 || gotAfterOrigin[0].PageTitle != "" || gotAfterOrigin[0].StatusCode != nil {
+		t.Fatalf("origin-company mismatch observation mutated successor row: %+v", gotAfterOrigin)
+	}
 
 	// Task B sees its own assets and still cannot see company A's old endpoint.
 	gotB, err := assets.QueryDSLInScope("ip=="+ip, "", taskB.ID, 50, 0)

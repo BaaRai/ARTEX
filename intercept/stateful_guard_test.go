@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -1062,6 +1063,29 @@ func TestWireStatefulClassifiesRawWireAndRequestSequences(t *testing.T) {
 	smuggled := json.RawMessage(`{"url":"http://smug.example.test/","raw_wire":"GET / HTTP/1.1\r\nHost: x\r\n\r\nPOST /change HTTP/1.1\r\nHost: x\r\n\r\n"}`)
 	if err := CheckStatefulTool(ctx, "RawHTTP", smuggled, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host smug.example.test") {
 		t.Fatalf("smuggled POST inside raw_wire = %v", err)
+	}
+
+	// A pipelined POST hidden after a fixed-length body on the same raw string
+	// must also require the baseline; the GET body boundary is verified, but
+	// the trailing request makes the whole payload unsafe for lease-free use.
+	bodySmuggled := json.RawMessage(`{"url":"http://body-smug.example.test/","raw_wire":"GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 15\r\n\r\nGET / HTTP/1.1 POST /change HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", bodySmuggled, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host body-smug.example.test") {
+		t.Fatalf("body-hidden POST inside raw_wire = %v", err)
+	}
+
+	// Ambiguous framing (Transfer-Encoding, duplicate/mismatched Content-Length)
+	// is treated as mutating even when the visible method is GET.
+	for name, payload := range map[string]string{
+		"chunked":         `GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n`,
+		"duplicate-cl":    `GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nContent-Length: 1\r\n\r\n`,
+		"cl-mismatch":     `GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nxx`,
+		"trailing-bytes":  `GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\nEXTRA`,
+		"missing-newline": `GET / HTTP/1.1\r\nHost: x\r\n`,
+	} {
+		raw := json.RawMessage(fmt.Sprintf(`{"url":"http://ambig.example.test/","raw_wire":%q}`, payload))
+		if err := CheckStatefulTool(ctx, "RawHTTP", raw, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host ambig.example.test") {
+			t.Fatalf("%s ambiguous raw_wire not treated as mutating = %v", name, err)
+		}
 	}
 
 	// A RawHTTP request sequence classifies every item: GET + raw_wire POST on

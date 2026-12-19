@@ -163,11 +163,19 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 // A healthy or non-failure response resets the failure streak and advances the
 // outage generation, so a queued event cannot publish after recovery.
 func (t *TargetHealthTracker) EventCurrent(ev TargetHealthEvent) bool {
+	return t.OutageCurrent(ev.TaskID, ev.Host, ev.Outage)
+}
+
+// OutageCurrent reports whether the given host outage generation is still the
+// host's active warning outage.
+func (t *TargetHealthTracker) OutageCurrent(taskID, host string, outage uint64) bool {
 	if t == nil {
 		return true
 	}
+	taskID = strings.TrimSpace(taskID)
+	host = strings.ToLower(strings.TrimSpace(host))
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	st := t.hosts[targetHealthKey{taskID: ev.TaskID, host: ev.Host}]
-	return st != nil && st.outage == ev.Outage && st.warned
+	st := t.hosts[targetHealthKey{taskID: taskID, host: host}]
+	return st != nil && st.outage == outage && st.warned
 }

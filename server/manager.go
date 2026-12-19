@@ -2496,11 +2496,21 @@ func (t *Task) NotifyHint(origin string, texts []string) {
 	t.notifyHint(origin, texts, false)
 }
 
-// NotifyTransientHint records a warning that reached the planner trigger text
-// without being persisted as an exploration graph node. The trigger renderer
-// labels it as transient instead of claiming it was attached to the graph.
-func (t *Task) NotifyTransientHint(origin string, texts []string) {
-	t.notifyHint(origin, texts, true)
+// NotifyTransientHealthHint records a target-health warning that reached the
+// planner trigger text without being persisted as an exploration graph node,
+// retaining the outage identity so a replayed warning can be dropped after
+// recovery or a newer outage.
+func (t *Task) NotifyTransientHealthHint(origin string, texts []string, taskID, host string, outage uint64) {
+	if len(texts) == 0 {
+		return
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{
+		Kind: "hint", Hints: texts, HintOrigin: origin, HintTransient: true,
+		HealthTaskID: taskID, HealthHost: host, HealthOutage: outage,
+	})
+	t.trigMu.Unlock()
+	t.Notify()
 }
 
 func (t *Task) notifyHint(origin string, texts []string, transient bool) {
@@ -2515,7 +2525,9 @@ func (t *Task) notifyHint(origin string, texts []string, transient bool) {
 
 // RequeueTransientHints puts unpersisted hint triggers back in the queue after
 // a failed planning round so a transient warning is not lost on a snapshot or
-// provider error before the planner sees it.
+// provider error before the planner sees it. It does not wake the planner: the
+// failed round must not immediately start another round on the same error; the
+// queued warning rides the next normal heartbeat/recovery trigger.
 func (t *Task) RequeueTransientHints(evs []agent.TriggerEvent) {
 	var keep []agent.TriggerEvent
 	for _, ev := range evs {
@@ -2529,7 +2541,6 @@ func (t *Task) RequeueTransientHints(evs []agent.TriggerEvent) {
 	t.trigMu.Lock()
 	t.pendingTriggers = append(keep, t.pendingTriggers...)
 	t.trigMu.Unlock()
-	t.Notify()
 }
 
 // NotifyGoalDeleted records that the human deleted a goal (via overview goal management), then

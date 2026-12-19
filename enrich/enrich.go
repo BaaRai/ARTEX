@@ -84,6 +84,29 @@ func taskIDFromContext(ctx context.Context) int64 {
 	return id
 }
 
+type originCompanyContextKey struct{}
+
+// WithOriginCompany attaches the company owner captured when the observation
+// was queued so a delayed write stays bound to its original ownership period.
+func WithOriginCompany(ctx context.Context, companyID *int64) context.Context {
+	if companyID == nil || *companyID <= 0 {
+		return ctx
+	}
+	v := *companyID
+	return context.WithValue(ctx, originCompanyContextKey{}, v)
+}
+
+func originCompanyFromContext(ctx context.Context) *int64 {
+	if ctx == nil {
+		return nil
+	}
+	v, ok := ctx.Value(originCompanyContextKey{}).(int64)
+	if !ok || v <= 0 {
+		return nil
+	}
+	return &v
+}
+
 type attributionIPContextKey struct{}
 
 // WithAttributionIP attaches the resolved asset IP to ctx so asynchronous
@@ -468,6 +491,7 @@ func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
 		return
 	}
 	taskID := taskIDFromContext(ctx)
+	originCompany := originCompanyFromContext(ctx)
 	ips := uniq(append(append([]string{}, data.A...), data.AAAA...))
 	// Upsert resolved IPs into the asset store.
 	for _, ip := range ips {
@@ -476,6 +500,7 @@ func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
 			BoundDomains:    []string{host},
 			TaskID:          taskID,
 			ObservationOnly: true,
+			OriginCompanyID: originCompany,
 		})
 	}
 	// Record A records as subdomains if host looks like a subdomain.
@@ -486,6 +511,7 @@ func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
 			RecordValue:     []string{a},
 			TaskID:          taskID,
 			ObservationOnly: true,
+			OriginCompanyID: originCompany,
 		})
 	}
 	for _, aaaa := range data.AAAA {
@@ -495,6 +521,7 @@ func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
 			RecordValue:     []string{aaaa},
 			TaskID:          taskID,
 			ObservationOnly: true,
+			OriginCompanyID: originCompany,
 		})
 	}
 	for _, cname := range data.CNAME {
@@ -504,6 +531,7 @@ func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
 			RecordValue:     []string{cname},
 			TaskID:          taskID,
 			ObservationOnly: true,
+			OriginCompanyID: originCompany,
 		})
 	}
 }
@@ -549,6 +577,7 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 		IP:              attributionIPFromContext(ctx),
 		TaskID:          taskIDFromContext(ctx),
 		ObservationOnly: true,
+		OriginCompanyID: originCompanyFromContext(ctx),
 	})
 }
 

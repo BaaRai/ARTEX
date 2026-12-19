@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -374,6 +375,24 @@ type UpsertIPReq struct {
 	// ObservationOnly marks an asynchronous enrichment write: it records
 	// observations without changing an existing owner or resetting payloads.
 	ObservationOnly bool
+	// OriginCompanyID is the company owner captured when the asynchronous
+	// observation was queued. It keeps a delayed write bound to its original
+	// ownership period even if the task scope was later changed or removed.
+	OriginCompanyID *int64
+}
+
+// AssetCompanyID returns the current company owner of one asset row, or nil
+// when the row is unowned.
+func (s *AssetStore) AssetCompanyID(ctx context.Context, id int64) (*int64, error) {
+	var cid sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT company_id FROM assets WHERE id=$1`, id).Scan(&cid); err != nil {
+		return nil, err
+	}
+	if !cid.Valid {
+		return nil, nil
+	}
+	v := cid.Int64
+	return &v, nil
 }
 
 // UpsertIP idempotently inserts or merges an IP asset.
@@ -394,6 +413,9 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 	companyID, err := s.resolveCompanyForTask("", req.IP, "", req.TaskID)
 	if err != nil {
 		return 0, err
+	}
+	if req.ObservationOnly && req.OriginCompanyID != nil {
+		companyID = req.OriginCompanyID
 	}
 
 	var taskIDs string
@@ -496,6 +518,9 @@ type UpsertSubdomainReq struct {
 	// ObservationOnly marks an asynchronous enrichment write: it records
 	// observations without changing an existing owner or resetting payloads.
 	ObservationOnly bool
+	// OriginCompanyID is the company owner captured when the observation was
+	// queued, preserving its ownership period across later scope changes.
+	OriginCompanyID *int64
 }
 
 // UpsertSubdomain idempotently inserts or merges a subdomain asset and triggers
@@ -538,6 +563,9 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 	companyID, err := s.resolveCompanyForTask(rootDomain, ipStr, req.ICP, req.TaskID)
 	if err != nil {
 		return 0, err
+	}
+	if req.ObservationOnly && req.OriginCompanyID != nil {
+		companyID = req.OriginCompanyID
 	}
 
 	if !req.ObservationOnly {
@@ -726,6 +754,9 @@ type UpsertHTTPServiceReq struct {
 	// ObservationOnly marks an asynchronous enrichment probe: it records
 	// observations without changing an existing owner or resetting payloads.
 	ObservationOnly bool
+	// OriginCompanyID is the company owner captured when the probe was queued,
+	// keeping a delayed result bound to its original ownership period.
+	OriginCompanyID *int64
 }
 
 // UpsertHTTPService inserts or merges an HTTP service asset. Domain, port,
@@ -754,6 +785,9 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	companyID, err := s.resolveCompanyForTask(rootDomain, req.IP, "", req.TaskID)
 	if err != nil {
 		return 0, err
+	}
+	if req.ObservationOnly && req.OriginCompanyID != nil {
+		companyID = req.OriginCompanyID
 	}
 
 	var taskIDs string

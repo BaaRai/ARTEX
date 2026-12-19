@@ -163,6 +163,11 @@ func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, i
 		}
 	}
 	ctx = enrich.WithAttributionIP(ctx, ip)
+	if t.as != nil {
+		if cid, err := t.as.AssetCompanyID(ctx, id); err == nil && cid != nil {
+			ctx = enrich.WithOriginCompany(ctx, cid)
+		}
+	}
 	switch typ {
 	case "root_domain", "subdomain":
 		if host := strings.TrimSpace(item.Domain); host != "" {

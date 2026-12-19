@@ -1814,21 +1814,85 @@ type wireRequestShape struct {
 	RawWire string `json:"raw_wire"`
 }
 
-// wireRawMethods extracts every HTTP request-line method found in raw_wire
-// bytes. Scanning every line (rather than only the first) keeps a smuggled
-// request hidden inside raw_wire from bypassing the mutation baseline/lease.
-func wireRawMethods(raw string) []string {
+// wireRawRequestLineRe finds request-line shaped runs anywhere in raw bytes,
+// including a method hidden after another HTTP/1.1 token on the same line.
+var wireRawRequestLineRe = regexp.MustCompile(`(?i)(?:^|[[:space:]])([A-Za-z][A-Za-z0-9_-]*)[[:space:]]+[^[:space:]]+[[:space:]]+HTTP/[0-9]+\.[0-9]+`)
+
+// rawWireBoundaryVerified reports whether raw contains one request whose header
+// block and body framing have an unambiguous boundary. Any Transfer-Encoding,
+// duplicate/invalid Content-Length, missing header terminator, or trailing bytes
+// after the declared body is treated as ambiguous.
+func rawWireBoundaryVerified(raw string) bool {
+	head := ""
+	body := ""
+	best := -1
+	sepLen := 0
+	for _, sep := range []string{"\r\n\r\n", "\n\n", "\r\r"} {
+		if i := strings.Index(raw, sep); i >= 0 && (best < 0 || i < best) {
+			best = i
+			sepLen = len(sep)
+		}
+	}
+	if best < 0 {
+		return false
+	}
+	head = raw[:best]
+	body = raw[best+sepLen:]
+	head = strings.ReplaceAll(head, "\r\n", "\n")
+	head = strings.ReplaceAll(head, "\r", "\n")
+	lines := strings.Split(head, "\n")
+	if len(lines) == 0 {
+		return false
+	}
+	first := strings.Fields(lines[0])
+	if len(first) < 3 || !strings.HasPrefix(strings.ToUpper(first[2]), "HTTP/") {
+		return false
+	}
+	var contentLengths []uint64
+	for _, line := range lines[1:] {
+		if line == "" {
+			continue
+		}
+		colon := strings.IndexByte(line, ':')
+		if colon <= 0 {
+			return false
+		}
+		name := strings.ToLower(strings.TrimSpace(line[:colon]))
+		value := strings.TrimSpace(line[colon+1:])
+		switch name {
+		case "transfer-encoding":
+			return false
+		case "content-length":
+			n, err := strconv.ParseUint(value, 10, 63)
+			if err != nil {
+				return false
+			}
+			contentLengths = append(contentLengths, n)
+		}
+	}
+	if len(contentLengths) > 1 {
+		return false
+	}
+	if len(contentLengths) == 0 {
+		return len(body) == 0
+	}
+	return uint64(len(body)) == contentLengths[0]
+}
+
+// inspectRawWire extracts every HTTP request-line method found in raw_wire
+// bytes and whether the request boundary could be verified. A smuggled request
+// hidden inside a body or ambiguous framing must never be classified read-only.
+func inspectRawWire(raw string) ([]string, bool) {
 	if strings.TrimSpace(raw) == "" {
-		return nil
+		return nil, true
 	}
 	var methods []string
-	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		fields := strings.Fields(line)
-		if len(fields) >= 3 && strings.HasPrefix(strings.ToUpper(fields[2]), "HTTP/") {
-			if m := strings.ToUpper(strings.TrimSpace(fields[0])); m != "" {
-				methods = append(methods, m)
-			}
+	for _, match := range wireRawRequestLineRe.FindAllStringSubmatch(raw, -1) {
+		if len(match) < 2 {
+			continue
+		}
+		if m := strings.ToUpper(strings.TrimSpace(match[1])); m != "" {
+			methods = append(methods, m)
 		}
 	}
 	if len(methods) == 0 {
@@ -1840,7 +1904,7 @@ func wireRawMethods(raw string) []string {
 			methods = append(methods, strings.ToUpper(strings.TrimSpace(fields[0])))
 		}
 	}
-	return methods
+	return methods, rawWireBoundaryVerified(raw)
 }
 
 func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAction, error) {
@@ -1880,9 +1944,16 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 		return nil
 	}
 	addShape := func(r wireRequestShape) error {
-		if methods := wireRawMethods(r.RawWire); len(methods) > 0 {
+		if methods, verified := inspectRawWire(r.RawWire); len(methods) > 0 {
 			for _, method := range methods {
 				if err := addRequest(method, r.URL); err != nil {
+					return err
+				}
+			}
+			if !verified {
+				// Ambiguous framing or a boundary we cannot verify must require
+				// the mutation baseline and lease without rewriting the bytes.
+				if err := addRequest("AMBIGUOUS", r.URL); err != nil {
 					return err
 				}
 			}
