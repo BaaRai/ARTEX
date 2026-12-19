@@ -4525,11 +4525,6 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, "noise_profile must be off, quiet, balanced or aggressive")
 			return
 		}
-		if err := s.m.pg.SetSetting(settingNoiseProfile, noise.Name); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		egress.SetProfile(noise)
 	}
 	// Triage settings are checked before either is stored. A profile id that does
 	// not exist resolves to "off" at run time, which reads as a broken dedup rather
@@ -4554,15 +4549,34 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	// A masked placeholder echoed back keeps the stored secret, like null.
 	req.BraveKey, req.TavilyKey, req.KeenableKey = keepIfMasked(req.BraveKey), keepIfMasked(req.TavilyKey), keepIfMasked(req.KeenableKey)
 	req.WebSearchProxy, req.GlobalProxy = keepIfMasked(req.WebSearchProxy), keepIfMasked(req.GlobalProxy)
-	if req.TrafficRetentionDays != nil {
-		if *req.TrafficRetentionDays < 0 || *req.TrafficRetentionDays > maxTrafficRetentionDays {
-			writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))
-			return
+	if req.TrafficRetentionDays != nil && (*req.TrafficRetentionDays < 0 || *req.TrafficRetentionDays > maxTrafficRetentionDays) {
+		writeErr(w, 400, fmt.Sprintf("traffic_retention_days must be between 0 and %d", maxTrafficRetentionDays))
+		return
+	}
+	if req.Workers != nil && *req.Workers <= 0 {
+		writeErr(w, 400, "workers must be >0")
+		return
+	}
+	if req.GlobalProxy != nil {
+		if v := strings.TrimSpace(*req.GlobalProxy); v != "" {
+			if _, err := traffic.ValidateProxyURL(v); err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
 		}
+	}
+	if req.TrafficRetentionDays != nil {
 		if err := s.m.pg.SetSetting(settingTrafficRetentionDays, strconv.Itoa(*req.TrafficRetentionDays)); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
+	}
+	if req.NoiseProfile != nil {
+		if err := s.m.pg.SetSetting(settingNoiseProfile, noise.Name); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		egress.SetProfile(noise)
 	}
 	if req.ConstraintsInjectPlanner != nil {
 		if err := s.m.pg.SetBool(settingConstraintsInjectPlanner, *req.ConstraintsInjectPlanner); err != nil {
@@ -4679,14 +4693,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.GlobalProxy != nil {
-		// Validation failure (bad scheme/host) is a client error; a failure to
-		// save or apply a valid value is not.
-		if v := strings.TrimSpace(*req.GlobalProxy); v != "" {
-			if _, err := traffic.ValidateProxyURL(v); err != nil {
-				writeErr(w, 400, err.Error())
-				return
-			}
-		}
+		// A failure to save or apply a value that passed validation is not a
+		// client error.
 		if err := s.m.SetGlobalProxy(*req.GlobalProxy); err != nil {
 			log.Printf("[settings] global proxy not saved or applied: %v", err)
 			writeErr(w, 500, "the global proxy could not be saved or applied")
