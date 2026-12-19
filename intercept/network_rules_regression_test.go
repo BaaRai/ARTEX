@@ -650,3 +650,22 @@ func TestNamespaceInInlineShellCommentIsNotData(t *testing.T) {
 		t.Fatal("inline shell comment namespace swallowed an explicit www.w3.org request")
 	}
 }
+
+// TestNamespaceCommentAfterMultilineQuoteIsNotData covers a shell comment that
+// hides an XML-looking token behind the closing quote of a multi-line quoted
+// string. The closing quote sits at the start of the comment line; resetting
+// quote state at each line start would read it as a new opening quote, miss
+// the comment, and swallow the next line's explicit request as namespace
+// data.
+func TestNamespaceCommentAfterMultilineQuoteIsNotData(t *testing.T) {
+	cmd := "printf '%s\\n' 'first\nlast' # <x xsi:schemaLocation=\"urn:x\ncurl https://www.w3.org/"
+	var saw bool
+	for _, tgt := range ExtractTargets("Bash", bashInput(cmd)) {
+		if tgt.Host == "www.w3.org" {
+			saw = true
+		}
+	}
+	if !saw {
+		t.Fatal("comment after multi-line quote swallowed an explicit www.w3.org request")
+	}
+}

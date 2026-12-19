@@ -634,21 +634,25 @@ func (l *targetList) scanIntent(full, authority, rest string, depth int) bool {
 
 // shellCommentBefore reports whether the line up to end has an unquoted shell
 // comment marker. A comment can follow a command on the same line as well as
-// start the line; either way the XML-looking text after it is data.
+// start the line; either way the XML-looking text after it is data. Quote
+// state accumulates over the whole string instead of resetting at each line
+// start, so a quote opened on an earlier line still applies to the final
+// line: a closing quote at the start of the comment line is not read as a new
+// opening quote, which would otherwise hide a comment that follows a
+// multi-line quoted string.
 func shellCommentBefore(s string) bool {
 	lineStart := strings.LastIndexByte(s, '\n') + 1
-	line := s[lineStart:]
 	inSingle, inDouble := false, false
-	for i := 0; i < len(line); i++ {
-		switch c := line[i]; {
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
 		case c == '\\' && !inSingle:
 			i++
 		case c == '\'' && !inDouble:
 			inSingle = !inSingle
 		case c == '"' && !inSingle:
 			inDouble = !inDouble
-		case c == '#' && !inSingle && !inDouble &&
-			(i == 0 || line[i-1] == ' ' || line[i-1] == '\t' || strings.ContainsRune(";|&()", rune(line[i-1]))):
+		case c == '#' && !inSingle && !inDouble && i >= lineStart &&
+			(i == lineStart || s[i-1] == ' ' || s[i-1] == '\t' || strings.ContainsRune(";|&()", rune(s[i-1]))):
 			return true
 		}
 	}
