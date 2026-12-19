@@ -3001,5 +3001,10 @@
   "Traffic IDs": "Trafik kimlikleri",
   "Fact IDs": "Olgu kimlikleri",
   "View the full value in Raw.": "Değerin tamamını ham görünümde inceleyin.",
-  "PoE L{level}": "PoE düzeyi {level}"
+  "PoE L{level}": "PoE düzeyi {level}",
+  "Also allow this target for the task's egress": "Bu hedefe görevin çıkışı için de izin ver",
+  "{host}: no address was shown": "{host}: gösterilen adres yok",
+  "{host}: {addresses}": "{host}: {addresses}",
+  "Checking this writes the exact host and the addresses already shown. Those rows stay until you withdraw them. The proxy may later connect to a new address for that name. The grant is not limited to the pin's port, and an address looked up after you click is not included.": "Bunu işaretlemek tam ana bilgisayarı ve zaten gösterilen adresleri yazar. Bu satırlar siz kaldırana kadar kalır. Vekil daha sonra bu ad için yeni bir adrese bağlanabilir. İzin pinin portuyla sınırlı değildir ve tıklamadan sonra bakılan bir adres dahil edilmez.",
+  "Exact host": "Tam ana bilgisayar"
 }
