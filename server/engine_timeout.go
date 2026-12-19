@@ -444,17 +444,7 @@ func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool, own
 		log.Printf("[deadline] task %s settlement superseded before terminal write", t.ID)
 		return
 	}
-	var won bool
-	var err error
-	for attempt := 0; attempt < 3; attempt++ {
-		won, err = e.m.SetTaskStatusGuarded(t.ID, status, endReason)
-		if err == nil {
-			break
-		}
-		if sleepCtx(ctx, 100*time.Millisecond) {
-			break
-		}
-	}
+	won, err := e.m.SetTaskStatusGuarded(t.ID, status, endReason)
 	switch {
 	case err != nil:
 		log.Printf("[deadline] task %s failed to settle the terminal state: %v", t.ID, err)
