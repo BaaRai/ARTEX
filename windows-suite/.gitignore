@@ -1,0 +1,12 @@
+# Runtime data and secrets — never commit
+artex-ui/reports/
+artex-ui/__pycache__/
+artex-ui/*.pyc
+artex-ui/audit.log
+artex-ui/share-credentials.txt
+_logs/
+_toolchain/
+_testdata/
+wordlists/
+*.zip
+*.7z
