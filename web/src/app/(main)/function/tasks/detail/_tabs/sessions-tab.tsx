@@ -936,12 +936,17 @@ export function SessionsTab({
     };
   }, [taskId]);
 
+  // appliedSessionRef records the (taskId, session) last applied, so the URL value is
+  // applied once per task even when it equals the previous task's selection (back or
+  // forward between two tasks that name the same session).
+  const appliedSessionRef = React.useRef<{ taskId: string; session: string }>({ taskId: "", session: "" });
   // URL → selection: apply a ?session= deep link (initial open, a graph-node link, or
   // back/forward). Runs after the boot effect, so its selection wins over the main
   // session that boot resolves; mainSegmentsResolved is guarded to not clobber it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: selectedSessionId is read as a guard, not a trigger.
   React.useEffect(() => {
-    if (!sessionParam || sessionParam === selectedSessionId) return;
+    if (appliedSessionRef.current.taskId === taskId && appliedSessionRef.current.session === sessionParam) return;
+    appliedSessionRef.current = { taskId, session: sessionParam };
+    if (!sessionParam) return;
     const isFixed = FIXED_SESSION_ID.test(sessionParam);
     // A non-fixed deep link is a worker (intent) id, always numeric. Ignore anything
     // else so a crafted ?session= value can't reach a control call as a path segment.
