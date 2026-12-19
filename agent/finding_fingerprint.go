@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -94,7 +95,21 @@ func canonicalFindingAssetKey(assetIDs []int64, corpus string) string {
 		if err != nil || strings.TrimSpace(u.Host) == "" {
 			continue
 		}
-		return "host:" + strings.ToLower(strings.TrimSuffix(u.Host, "."))
+		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		if host == "" {
+			return ""
+		}
+		scheme, port := strings.ToLower(u.Scheme), u.Port()
+		if n, err := strconv.Atoi(port); err == nil {
+			port = strconv.Itoa(n)
+		}
+		if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+			port = ""
+		}
+		if port != "" {
+			host = net.JoinHostPort(host, port)
+		}
+		return "host:" + host
 	}
 	return ""
 }

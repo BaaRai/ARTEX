@@ -166,3 +166,72 @@ func TestReportFindingFingerprintDedupWithoutTriageClientAndComplementsTriage(t 
 		t.Fatalf("expected 4 findings after false_positive re-discovery, got %d", got)
 	}
 }
+
+func TestFindingFingerprintHostIgnoresDefaultPortAndTrailingDot(t *testing.T) {
+	base := db.RecordFindingInput{
+		VulnClass: "SQLi",
+		Summary:   "GET https://app.example.test/api/v1/products/search?q=1 is injectable",
+	}
+	want := FindingFingerprint(base)
+	if want == "" {
+		t.Fatal("base finding must yield a fingerprint")
+	}
+	for _, summary := range []string{
+		"GET https://app.example.test:443/api/v1/products/search?q=1 is injectable",
+		"GET https://app.example.test.:443/api/v1/products/search?q=1 is injectable",
+		"GET https://app.example.test./api/v1/products/search?q=1 is injectable",
+	} {
+		in := base
+		in.Summary = summary
+		if got := FindingFingerprint(in); got != want {
+			t.Errorf("FindingFingerprint(%q) = %q, want %q", summary, got, want)
+		}
+	}
+
+	plain := db.RecordFindingInput{VulnClass: "XSS", Summary: "GET http://app.example.test/search?q=1 reflects q"}
+	explicit := plain
+	explicit.Summary = "GET http://app.example.test:80/search?q=1 reflects q"
+	if a, b := FindingFingerprint(plain), FindingFingerprint(explicit); a == "" || a != b {
+		t.Errorf("http with and without :80 must match: %q vs %q", a, b)
+	}
+}
+
+func TestFindingFingerprintHostKeepsOtherPortsDistinct(t *testing.T) {
+	base := db.RecordFindingInput{
+		VulnClass: "SQLi",
+		Summary:   "GET https://app.example.test/api/v1/products/search?q=1 is injectable",
+	}
+	want := FindingFingerprint(base)
+	for _, summary := range []string{
+		"GET https://app.example.test:8443/api/v1/products/search?q=1 is injectable",
+		"GET http://app.example.test:443/api/v1/products/search?q=1 is injectable",
+		"GET https://app.example.test:80/api/v1/products/search?q=1 is injectable",
+	} {
+		in := base
+		in.Summary = summary
+		if got := FindingFingerprint(in); got == "" || got == want {
+			t.Errorf("FindingFingerprint(%q) = %q, want a different non-empty fingerprint than %q", summary, got, want)
+		}
+	}
+}
+
+func TestFindingFingerprintHostAndPathComeFromOneURL(t *testing.T) {
+	real := db.RecordFindingInput{VulnClass: "IDOR", Summary: "GET https://example.com/admin leaks users"}
+	mixed := db.RecordFindingInput{VulnClass: "IDOR", Summary: "GET https://./admin leaks users, see https://example.com/other"}
+	if a, b := FindingFingerprint(real), FindingFingerprint(mixed); a == b {
+		t.Errorf("a URL with no usable host must not borrow the host of a later URL: both got %q", a)
+	}
+}
+
+func TestFindingFingerprintHostIgnoresZeroPaddedDefaultPort(t *testing.T) {
+	base := db.RecordFindingInput{
+		VulnClass: "SQLi",
+		Summary:   "GET https://app.example.test/api/v1/products/search?q=1 is injectable",
+	}
+	want := FindingFingerprint(base)
+	in := base
+	in.Summary = "GET https://app.example.test:0443/api/v1/products/search?q=1 is injectable"
+	if got := FindingFingerprint(in); got != want {
+		t.Errorf("FindingFingerprint(%q) = %q, want %q", in.Summary, got, want)
+	}
+}

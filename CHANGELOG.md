@@ -31,6 +31,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - **The target gate no longer treats URL-shaped request body values as destinations (#1221).** `ExtractTargets` scanned the whole command line, so a URL inside curl or wget request data (`-d 'next=https://callback.example.com/'`, `--json`, `--data-urlencode`, `-F`, wget `--post-data`) opened an approval request for the callback host even though the client only connects to the URL it fetches. For one simple `curl` or `wget` command, the values of the body-data options are blanked before the command-string scan, keeping the other words, quotes and target order intact. Header values such as `Host` and `User-Agent` stay targets, and a pipeline, list, wrapper or expansion keeps the conservative full scan.
 
+- **The finding fingerprint reads `https://host/` and `https://host:443/` as the same host.** `canonicalFindingAssetKey` built the host part of the deterministic duplicate fingerprint (#473) from the URL authority as written, so a finding whose evidence named the default port (`:443` on https, `:80` on http) got a different fingerprint from the same finding written without it, and the duplicate went on to LLM triage or was registered again. A trailing dot was only trimmed when no port followed it. The host is now the lower-case hostname without a trailing dot, and the port is kept only when it is not the default for the scheme, so `:8443`, or `:443` on plain http, still counts as a different service.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
