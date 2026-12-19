@@ -325,6 +325,15 @@ func run() int {
 		slog.Error("[sandbox] invalid configuration", "err", err)
 		return 1
 	}
+	// The settings page owns the mode: a stored value wins over ARTEX_SANDBOX so
+	// an operator can switch it without editing the deployment env file. The
+	// mode is fixed for this process; a change applies on the next restart.
+	if stored, ok := server.SandboxModeFromSetting(mgr.PG()); ok {
+		sandboxCfg.Mode = server.EffectiveSandboxMode(sandboxCfg.Mode, stored, true)
+		slog.Info("[sandbox] mode from the persisted setting", "mode", sandboxCfg.Mode, "setting", server.SettingSandboxMode)
+	} else {
+		sandboxCfg.Mode = server.EffectiveSandboxMode(sandboxCfg.Mode, "", false)
+	}
 	var sandboxClient server.SandboxClient
 	if sandboxCfg.Mode == sandbox.ModeRequired {
 		sandboxClient = sandbox.NewClient(sandboxCfg.RunnerURL, sandboxCfg.RunnerToken)

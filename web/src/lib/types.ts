@@ -1138,6 +1138,12 @@ export interface Settings {
   // Task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the limit queue and start automatically when a slot frees up.
   task_concurrency_enabled?: boolean; // false by default
   task_concurrency_limit?: number; // defaults to 5 when enabled
+  // Sandbox execution mode: "required" (isolated per-task containers through artex-runner)
+  // or "off" (commands run on the panel; degraded mode). sandbox_mode is the stored operator
+  // choice ("" = never set), sandbox_mode_effective is what the running process uses.
+  // A change is persisted now and applies on the next server restart.
+  sandbox_mode?: string;
+  sandbox_mode_effective?: string;
   // LLM pooling (failover). Off by default; when on, an agent with "no model specified"
   // automatically switches to the next profile when the current one is unavailable (out of balance / dead key / rate limited / service error).
   llm_pool_enabled?: boolean; // false by default

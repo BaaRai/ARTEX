@@ -45,6 +45,51 @@ func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {
 	}
 }
 
+// SettingSandboxMode is the persisted sandbox execution mode ("required" or
+// "off"). An operator sets it from the settings page instead of the deployment
+// env file; it takes precedence over ARTEX_SANDBOX at startup. The running
+// process keeps its mode until it restarts, because the mode is read
+// unsynchronized throughout a task's lifetime.
+const SettingSandboxMode = "sandbox_mode"
+
+// SandboxModeFromSetting returns the stored mode when it is valid.
+func SandboxModeFromSetting(pg *db.DB) (string, bool) {
+	if pg == nil {
+		return "", false
+	}
+	v, ok, err := pg.GetSetting(SettingSandboxMode)
+	if err != nil || !ok {
+		return "", false
+	}
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v != sandbox.ModeRequired && v != sandbox.ModeOff {
+		return "", false
+	}
+	return v, true
+}
+
+// sandboxModeSettingValue is the stored sandbox mode for the settings payload
+// ("" when never set, so the UI can show the effective env/default value).
+func sandboxModeSettingValue(pg *db.DB) string {
+	v, _ := SandboxModeFromSetting(pg)
+	return v
+}
+
+// EffectiveSandboxMode resolves the startup mode: the persisted setting, else
+// the environment (ARTEX_SANDBOX, unset = required), else the secure default.
+func EffectiveSandboxMode(envMode, stored string, hasStored bool) string {
+	if hasStored {
+		switch stored {
+		case sandbox.ModeRequired, sandbox.ModeOff:
+			return stored
+		}
+	}
+	if envMode == sandbox.ModeOff {
+		return sandbox.ModeOff
+	}
+	return sandbox.ModeRequired
+}
+
 // WithSandbox configures the panel's sandbox execution mode ("required" or "off")
 // and its artex-runner client (CONTRACT.md §6).
 func WithSandbox(client SandboxClient, mode string) Option {

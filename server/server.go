@@ -34,6 +34,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -4543,6 +4544,11 @@ func (s *Server) settingsPayload() map[string]any {
 		"traffic_capture":            s.m.TrafficEnabled(),
 		"traffic_retention_days":     trafficRetentionDays(s.m.pg),
 		"server_logs_retention_days": serverLogRetentionDays(s.m.pg),
+		// sandbox_mode is the stored operator choice ("" = unset, env/default
+		// applies); sandbox_mode_effective is what this process runs until a
+		// restart applies a change.
+		"sandbox_mode":           sandboxModeSettingValue(s.m.pg),
+		"sandbox_mode_effective": s.sandboxMode,
 		"agent_traffic_binding":      s.m.pg.GetBool(settingAgentTrafficBinding, false),
 		"triage_profile_id":          s.triageProfileID(),
 		"triage_min_confidence":      s.triageMinConfidence(),
@@ -4630,8 +4636,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Traffic retention window in days; 0 keeps recorded traffic forever.
 		TrafficRetentionDays *int `json:"traffic_retention_days"`
 		// Server-log retention window in days; 0 keeps logs forever.
-		ServerLogsRetentionDays *int  `json:"server_logs_retention_days"`
-		LLMRecord               *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
+		ServerLogsRetentionDays *int `json:"server_logs_retention_days"`
+		// Sandbox execution mode ("required" or "off"). Persisted and applied on
+		// the next restart; the running process keeps its mode.
+		SandboxMode *string `json:"sandbox_mode"`
+		LLMRecord   *bool   `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
 		// key is optional even when its backend is selected: empty uses the keyless public endpoint.
@@ -4747,6 +4756,24 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		if err := s.m.pg.SetSetting(settingServerLogRetentionDays, strconv.Itoa(*req.ServerLogsRetentionDays)); err != nil {
 			writeErr(w, 500, err.Error())
 			return
+		}
+	}
+	if req.SandboxMode != nil {
+		mode := strings.ToLower(strings.TrimSpace(*req.SandboxMode))
+		if mode != sandbox.ModeRequired && mode != sandbox.ModeOff {
+			writeErr(w, 400, "sandbox_mode must be required or off")
+			return
+		}
+		if err := s.m.pg.SetSetting(SettingSandboxMode, mode); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		// The running process keeps its mode (it is read unsynchronized all over
+		// a task's lifetime); be explicit about that and about a downgrade.
+		if mode == sandbox.ModeOff {
+			log.Printf("[sandbox] !! sandbox_mode set to off from the settings page: agent commands will run on the panel after the next restart")
+		} else {
+			log.Printf("[sandbox] sandbox_mode set to required: it applies to tasks after the next restart")
 		}
 	}
 	if req.ConstraintsInjectPlanner != nil {
