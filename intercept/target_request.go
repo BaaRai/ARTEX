@@ -290,7 +290,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		case waitResolveFailed:
 			return blocked(merged, TargetResolveFailed, unresolvedNameReason(merged.target))
 		default:
-			return blocked(merged, TargetDenied, "the request was denied")
+			return blocked(merged, TargetDenied, "the approval for this target was denied")
 		}
 		// A human decision that lands while the call is leaving still counts.
 		if status != "" && (i.settleMerged(merged.id, status, reason) || !i.targetAllowed(merged.id)) {
@@ -339,7 +339,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		case waitResolveFailed:
 			return blocked(w, TargetResolveFailed, unresolvedNameReason(w.target))
 		default:
-			return blocked(w, TargetDenied, "the request was denied")
+			return blocked(w, TargetDenied, "the approval for this target was denied")
 		}
 	}
 	return res
