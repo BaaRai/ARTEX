@@ -63,7 +63,7 @@ var shellSignals = []riskSignal{
 	{"writes files (redirection or tee)", 15, writesFile},
 }
 
-var teeRE = regexp.MustCompile(`(^|[|;&]\s*)tee\b`)
+var teeRE = regexp.MustCompile(`(?m)(^|[|;&]\s*)tee\b`)
 
 // writesFile reports an output redirection to a file, or tee. "2>&1" and
 // redirections to /dev/null are not writes.
@@ -125,7 +125,13 @@ func ScoreRisk(tool string, input json.RawMessage) RiskReport {
 		// Each of text, paste and hex is typed into the session, as the target
 		// gate reads them.
 		f := declaredFields(input)
-		return scoreShell(strings.Join([]string{f.Text, f.Paste, decodeDeclaredHex(f.Hex)}, "\n"))
+		parts := []string{}
+		for _, p := range []string{f.Text, f.Paste, decodeDeclaredHex(f.Hex)} {
+			if p != "" {
+				parts = append(parts, p)
+			}
+		}
+		return scoreShell(strings.Join(parts, "\n"))
 	case "Write", "Edit", "MultiEdit", "NotebookEdit":
 		reasons := []string{"writes or edits a file"}
 		score := fileBase
