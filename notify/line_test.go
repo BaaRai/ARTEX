@@ -12,14 +12,18 @@ func TestLineValidate(t *testing.T) {
 	if err := (lineChannel{}).Validate(ok); err != nil {
 		t.Errorf("a token + recipient should be accepted, got %v", err)
 	}
-	okBase := map[string]any{"channel_access_token": "tok", "to": "U123", "base_url": "https://proxy.example.com"}
-	if err := (lineChannel{}).Validate(okBase); err != nil {
-		t.Errorf("a valid base_url should be accepted, got %v", err)
+	for _, base := range []string{"https://proxy.example.com", "http://127.0.0.1:3000"} {
+		okBase := map[string]any{"channel_access_token": "tok", "to": "U123", "base_url": base}
+		if err := (lineChannel{}).Validate(okBase); err != nil {
+			t.Errorf("base_url %q should be accepted, got %v", base, err)
+		}
 	}
 	bad := []map[string]any{
 		{"to": "U123"},                  // no token
 		{"channel_access_token": "tok"}, // no recipient
 		{"channel_access_token": "tok", "to": "U123", "base_url": "ftp://x"}, // bad scheme
+		// http to a non-loopback host would send the Bearer token in cleartext.
+		{"channel_access_token": "tok", "to": "U123", "base_url": "http://proxy.example.com"},
 	}
 	for _, cfg := range bad {
 		if err := (lineChannel{}).Validate(cfg); err == nil {
@@ -101,6 +105,41 @@ func TestLineBatchReportsKeptAndDigestTitle(t *testing.T) {
 	text, _ := obj["text"].(string)
 	if !strings.Contains(text, "Vulnerability digest · 5 total") {
 		t.Errorf("digest title missing or wrong: %q", text)
+	}
+}
+
+func TestLineMeasuresTextInUTF16(t *testing.T) {
+	// LINE counts UTF-16 code units: an emoji outside the BMP is two units,
+	// where a rune count would see one.
+	if got := utf16Size("🍎"); got != 2 {
+		t.Errorf("utf16Size(🍎) = %d, want 2", got)
+	}
+	if got := utf16Size("abc"); got != 3 {
+		t.Errorf("utf16Size(abc) = %d, want 3", got)
+	}
+	// truncateUTF16 cuts on the UTF-16 budget at a rune boundary and never
+	// splits a surrogate pair: three 2-unit emoji with a budget of 3 keeps one.
+	if got := truncateUTF16("🍎🍎🍎", 3); got != "🍎" {
+		t.Errorf("truncateUTF16(3 emoji, 3) = %q, want one emoji", got)
+	}
+	// A nonpositive budget yields "" (TruncateRunes would return the whole
+	// string), so an oversized link tail cannot leave the body untrimmed.
+	if got := truncateUTF16("abc", 0); got != "" {
+		t.Errorf("truncateUTF16(_, 0) = %q, want empty", got)
+	}
+}
+
+func TestLineDropsLinkTailThatWouldStarveBody(t *testing.T) {
+	body := "Finding: SQL injection"
+	// A link longer than the whole budget must not reduce the body to an empty
+	// stub that the caller would then mark as delivered.
+	tail := "\n\nView details: https://x/" + strings.Repeat("a", lineTextLimit)
+	got := lineFit(body, tail)
+	if !strings.Contains(got, "SQL injection") {
+		t.Errorf("body was starved by an oversized tail: %q", got)
+	}
+	if utf16Size(got) > lineTextLimit {
+		t.Errorf("fitted text = %d UTF-16 units, over the %d limit", utf16Size(got), lineTextLimit)
 	}
 }
 
