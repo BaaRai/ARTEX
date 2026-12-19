@@ -63,7 +63,9 @@ func TestTargetGatePostureDatabaseFailureIsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := []byte("0123456789abcdef0123456789abcdef")
-	s := &Server{m: &Manager{pg: &db.DB{DB: sqlDB}}, jwtKey: key}
+	// The session store reads the caller's roles, so the failing query is the
+	// posture's own.
+	s := &Server{m: &Manager{pg: &db.DB{DB: sqlDB}}, jwtKey: key, sessions: newMemSessions()}
 	token, err := signJWT(key)
 	if err != nil {
 		t.Fatal(err)

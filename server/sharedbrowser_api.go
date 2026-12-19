@@ -20,14 +20,15 @@ import (
 //	POST /api/browser/control  {action: take|release|select_tab|goto|back|forward|reload|new_tab|close_tab, target}
 //	POST /api/browser/input    {events: [...]} mouse, wheel, key and text input (takes control)
 //
-// All of them sit behind requireAuth like every other /api route.
+// The status needs the view permission; watching and driving the browser need
+// operate (routes.go).
 
 func (s *Server) registerSharedBrowserRoutes(mux *apiMux) {
-	s.handle(mux, "GET /api/browser/status", perm.Authenticated, s.browserStatus)
-	s.handle(mux, "GET /api/browser/stream", perm.Authenticated, s.browserStream)
-	s.handle(mux, "POST /api/browser/start", perm.Authenticated, s.browserStart)
-	s.handle(mux, "POST /api/browser/control", perm.Authenticated, s.browserControl)
-	s.handle(mux, "POST /api/browser/input", perm.Authenticated, s.browserInput)
+	s.handle(mux, "GET /api/browser/status", perm.View, s.browserStatus)
+	s.handle(mux, "GET /api/browser/stream", browserStreamPerm, s.browserStream)
+	s.handle(mux, "POST /api/browser/start", perm.Operate, s.browserStart)
+	s.handle(mux, "POST /api/browser/control", perm.Operate, s.browserControl)
+	s.handle(mux, "POST /api/browser/input", perm.Operate, s.browserInput)
 }
 
 func (s *Server) browserStatus(w http.ResponseWriter, _ *http.Request) {
@@ -154,7 +155,7 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}
-	tok := extractToken(r) // checked again on every keep-alive
+	tok := extractToken(r) // checked again on every event and keep-alive (streamAllowed)
 	if s.browser == nil {
 		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or ARTEX_SHARED_BROWSER=true)")
 		return
@@ -176,10 +177,13 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case ev := <-ch:
+			if !s.streamAllowed(tok, browserStreamPerm) {
+				return
+			}
 			fmt.Fprintf(w, "data: %s\n\n", ev)
 			flusher.Flush()
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !s.streamAllowed(tok, browserStreamPerm) {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")

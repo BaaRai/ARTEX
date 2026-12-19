@@ -81,7 +81,7 @@ func TestUsersMigrationFreshInstall(t *testing.T) {
 func TestUsersMigrationUpgradeKeepsPasswordInSetting(t *testing.T) {
 	dsn, d := openScratch(t, "users_upgrade")
 	// Simulate a database from before 0029 that already has a password.
-	if _, err := d.Exec(`DROP TABLE user_sessions, user_identities, users`); err != nil {
+	if _, err := d.Exec(`DROP TABLE role_bindings, group_members, groups, user_sessions, user_identities, users`); err != nil {
 		t.Fatal(err)
 	}
 	const hash = "$2a$10$abcdefghijklmnopqrstuuJ0123456789abcdefghijklmnopqrstu"
@@ -432,4 +432,172 @@ func TestUsersStore(t *testing.T) {
 			t.Fatalf("%d identity/session rows left after deleting the user", n)
 		}
 	})
+}
+
+// rolesOf returns the roles of the user name (UserRoles of its id) and fails
+// the test on an error.
+func rolesOf(t *testing.T, d *DB, name string) []string {
+	t.Helper()
+	u, err := d.GetUserByUsername(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if u != nil {
+		id = u.ID
+	}
+	roles, err := d.UserRoles(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return roles
+}
+
+// An upgrade gives every user that exists before 0043 a global admin binding,
+// so every user keeps the access it had. A rerun adds no second binding.
+func TestRoleBindingsMigrationGivesExistingUsersAdmin(t *testing.T) {
+	dsn, d := openScratch(t, "roles_upgrade")
+	// Simulate a database from before 0043 with users besides ARTEX.
+	if _, err := d.Exec(`DROP TABLE role_bindings, group_members, groups`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO users (username, disabled_at) VALUES ('alice', NULL), ('bob', now())`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 43`); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("re-Open: %v", err)
+	}
+	t.Cleanup(func() { d.Close() })
+	for _, name := range []string{"ARTEX", "alice"} {
+		if got := rolesOf(t, d, name); !slices.Equal(got, []string{"admin"}) {
+			t.Errorf("%s after the upgrade: roles %v, want [admin]", name, got)
+		}
+	}
+	countAdmin := func() (n int) {
+		t.Helper()
+		if err := d.QueryRow(`SELECT count(*) FROM role_bindings WHERE role='admin' AND company_id IS NULL`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := countAdmin(); n != 3 { // ARTEX and the disabled bob too
+		t.Fatalf("admin bindings = %d, want 3", n)
+	}
+	d = rerunUsersMigration(t, d, dsn)
+	if n := countAdmin(); n != 3 {
+		t.Errorf("admin bindings after a rerun = %d, want 3", n)
+	}
+}
+
+// A user's roles are the union of its own global bindings and those of its
+// groups. Another user's or group's binding, a binding for one company and
+// the bindings of a disabled user do not count. CreateUser binds only the
+// roles it is given. A break-glass user is admin without a binding.
+func TestUserRoles(t *testing.T) {
+	_, d := openScratch(t, "roles_union")
+	carol, err := d.CreateUser(NewUser{Username: "Carol"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dave, err := d.CreateUser(NewUser{Username: "dave"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rolesOf(t, d, "carol"); len(got) != 0 {
+		t.Fatalf("new user without roles: roles %v, want none", got)
+	}
+	if _, err := d.CreateUser(NewUser{Username: "erin", Roles: []string{"viewer", "approver", "viewer"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := rolesOf(t, d, "erin"); !slices.Equal(got, []string{"approver", "viewer"}) {
+		t.Errorf("new user with roles, one given twice: roles %v, want [approver viewer]", got)
+	}
+	if _, err := d.CreateUser(NewUser{Username: "frank", Roles: []string{"viewer", "root"}}); !errors.Is(err, ErrUserInvalid) {
+		t.Errorf("CreateUser with an unknown role: err %v, want ErrUserInvalid", err)
+	}
+	if u, err := d.GetUserByUsername("frank"); u != nil || err != nil {
+		t.Errorf("the user with an unknown role was created: %+v, %v", u, err)
+	}
+	if _, err := d.Exec(`DELETE FROM role_bindings WHERE user_id=(SELECT id FROM users WHERE username='ARTEX')`); err != nil {
+		t.Fatal(err)
+	}
+	if got := rolesOf(t, d, "ARTEX"); !slices.Equal(got, []string{"admin"}) {
+		t.Errorf("break-glass user without bindings: roles %v, want [admin]", got)
+	}
+	if _, err := d.Exec(`UPDATE users SET disabled_at=now() WHERE username='ARTEX'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := rolesOf(t, d, "ARTEX"); len(got) != 0 {
+		t.Errorf("disabled break-glass user: roles %v, want none", got)
+	}
+	var mine, theirs, company int64
+	for _, q := range []struct {
+		sql string
+		id  *int64
+	}{
+		{`INSERT INTO groups (name) VALUES ('approvers') RETURNING id`, &mine},
+		{`INSERT INTO groups (name) VALUES ('operators') RETURNING id`, &theirs},
+		{`INSERT INTO companies (name, nkey) VALUES ('Co', 'co') RETURNING id`, &company},
+	} {
+		if err := d.QueryRow(q.sql).Scan(q.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// carol: viewer of her own and through her group, approver through it;
+	// dave: admin, operator through the other group; company-only bindings.
+	must := func(q string, args ...any) {
+		t.Helper()
+		if _, err := d.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	must(`INSERT INTO role_bindings (user_id, role) VALUES ($1, 'viewer'), ($2, 'admin')`, carol.ID, dave.ID)
+	must(`INSERT INTO group_members (group_id, user_id) VALUES ($1, $2), ($3, $4)`, mine, carol.ID, theirs, dave.ID)
+	must(`INSERT INTO role_bindings (group_id, role) VALUES ($1, 'approver'), ($1, 'viewer'), ($2, 'operator')`, mine, theirs)
+	must(`INSERT INTO role_bindings (user_id, role, company_id) VALUES ($1, 'admin', $2)`, carol.ID, company)
+	must(`INSERT INTO role_bindings (group_id, role, company_id) VALUES ($1, 'operator', $2)`, mine, company)
+	if got := rolesOf(t, d, "CAROL"); !slices.Equal(got, []string{"approver", "viewer"}) {
+		t.Errorf("own and group bindings: roles %v, want [approver viewer]", got)
+	}
+	if got := rolesOf(t, d, "nobody"); len(got) != 0 {
+		t.Errorf("missing user: roles %v, want none", got)
+	}
+	must(`DELETE FROM group_members WHERE user_id=$1`, carol.ID)
+	if got := rolesOf(t, d, "carol"); !slices.Equal(got, []string{"viewer"}) {
+		t.Errorf("after leaving the group: roles %v, want [viewer]", got)
+	}
+	must(`UPDATE users SET disabled_at=now() WHERE id=$1`, carol.ID)
+	if got := rolesOf(t, d, "carol"); len(got) != 0 {
+		t.Errorf("disabled user: roles %v, want none", got)
+	}
+
+	// Constraints: one subject, a known role, one binding per subject, role
+	// and scope (carol has viewer), group names unique in any letter case;
+	// deleting a user or group deletes its bindings.
+	for _, q := range []string{
+		`INSERT INTO role_bindings (role) VALUES ('viewer')`,
+		`INSERT INTO role_bindings (user_id, group_id, role) VALUES ($1, $2, 'viewer')`,
+		`INSERT INTO role_bindings (user_id, role) VALUES ($1, 'root')`,
+		`INSERT INTO role_bindings (user_id, role) VALUES ($1, 'viewer')`,
+		`INSERT INTO groups (name) VALUES ('APPROVERS')`,
+	} {
+		args := []any{carol.ID, mine}[:strings.Count(q, "$")]
+		if _, err := d.Exec(q, args...); err == nil {
+			t.Errorf("accepted: %s", q)
+		}
+	}
+	must(`DELETE FROM users WHERE id=$1`, dave.ID)
+	must(`DELETE FROM groups WHERE id=$1`, mine)
+	var left int
+	if err := d.QueryRow(`SELECT count(*) FROM role_bindings WHERE user_id=$1 OR group_id=$2`, dave.ID, mine).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Errorf("%d bindings left after deleting their user and group", left)
+	}
 }
