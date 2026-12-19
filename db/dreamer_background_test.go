@@ -351,6 +351,54 @@ func TestDreamerCompletedTaskPass(t *testing.T) {
 	}
 }
 
+func TestDreamerCompletedTaskLifecycleInvalidatesLease(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	ctx := t.Context()
+	if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		leave func() error
+	}{
+		{"queue", func() error { return d.SetQueued(task.ID, true) }},
+		{"pause", func() error { return d.SetPaused(task.ID, true) }},
+		{"revive", func() error { return d.SetStatus(task.ID, "running") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := d.SetStatus(task.ID, "done"); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SetPaused(task.ID, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SetQueued(task.ID, false); err != nil {
+				t.Fatal(err)
+			}
+			var revision int64
+			if err := d.QueryRow(`UPDATE task_dreamer_state SET lease_token='old',lease_until=now()+interval '1 minute',
+passes_today=3,last_error='previous' WHERE task_id=$1 RETURNING revision`, task.ID).Scan(&revision); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.leave(); err != nil {
+				t.Fatal(err)
+			}
+			var token string
+			var live bool
+			if err := d.QueryRow(`SELECT lease_token,lease_until IS NOT NULL FROM task_dreamer_state WHERE task_id=$1`, task.ID).Scan(&token, &live); err != nil {
+				t.Fatal(err)
+			}
+			state, err := d.DreamerSettings(ctx, task.ID)
+			if err != nil || state.Revision <= revision || token != "" || live {
+				t.Fatal("stale completed-task lease survived lifecycle transition", state, token, live, err)
+			}
+		})
+	}
+}
+
 func TestDreamerRecordAttribution(t *testing.T) {
 	payload := json.RawMessage(`{"proposals":[{"text":"First note"},{"text":"Second note"}]}`)
 	first := DreamerWriteback{Kind: KindFact, Payload: map[string]any{"summary": "First note"}}

@@ -326,6 +326,16 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
 }
 
 func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool) {
+	// The settling barrier covers the settle sequence itself. Once the sequence
+	// returns, a terminal task (for example done after a successful final
+	// judgment) is no longer actively settling, so other optional work such as
+	// Dreamer can treat it as completed.
+	defer func() {
+		mu := e.taskTimeoutMu(t.ID)
+		mu.Lock()
+		e.settling.Delete(t.ID)
+		mu.Unlock()
+	}()
 	if budget {
 		log.Printf("[budget] task %s run budget exhausted, entering the settle sequence", t.ID)
 	} else {
