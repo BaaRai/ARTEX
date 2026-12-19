@@ -118,23 +118,40 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 		result["next_action"] = "operator block rule applies; stop accessing this destination. Do not retry or resubmit network_access unless the operator explicitly changes the policy; changing the reason, address, tool, or proxy cannot override this denial. This is not a network fault"
 		return jsonResult(result)
 	}
-	if policy.HostInScope(target.Host) {
-		result["status"] = "in_scope"
-		result["granted_by"] = "task_scope"
-		result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
-		return jsonResult(result)
-	}
 	// An enabled operator allow rule widens the effective egress policy exactly
-	// like an approved scope row, so it is in scope here too.
+	// like an approved scope row - but only the rule kinds the sandbox exports
+	// to the runtime policy. fuzzy_domain/fuzzy_ip are enforced by the target
+	// gate for HTTP tools, not at the socket layer, so they must not
+	// short-circuit the approval request.
+	allowRuleHit := false
 	if info.NetworkAllowRules != nil {
 		if allowRules, aerr := info.NetworkAllowRules(ctx); aerr == nil {
-			if _, _, hit := db.MatchAssetInterceptRules(allowRules, domains, ips, nil); hit {
-				result["status"] = "in_scope"
-				result["granted_by"] = "allow_rule"
-				result["next_action"] = "an operator allow rule grants this destination; execute task work - runtime IP checks still apply; this is not a connectivity test"
-				return jsonResult(result)
+			effective := make([]db.AssetInterceptRule, 0, len(allowRules))
+			for _, rule := range allowRules {
+				if !rule.Enabled {
+					continue
+				}
+				switch rule.Kind {
+				case "exact_domain", "domain_suffix", "exact_ip", "cidr":
+					effective = append(effective, rule)
+				}
 			}
+			_, _, allowRuleHit = db.MatchAssetInterceptRules(effective, domains, ips, nil)
 		}
+	}
+	inScope := policy.HostInScope(target.Host)
+	if inScope || allowRuleHit {
+		result["status"] = "in_scope"
+		if allowRuleHit {
+			// Checked first: an allow rule can be folded into the policy's scope,
+			// so HostInScope alone cannot tell the two grants apart.
+			result["granted_by"] = "allow_rule"
+			result["next_action"] = "an operator allow rule grants this destination; execute task work - runtime IP checks still apply; this is not a connectivity test"
+		} else {
+			result["granted_by"] = "task_scope"
+			result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
+		}
+		return jsonResult(result)
 	}
 	if isSandboxProxy(taskID, target.Host) {
 		result["status"] = "platform_proxy"

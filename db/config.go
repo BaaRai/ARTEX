@@ -880,18 +880,18 @@ type MCPServer struct {
 	Env            json.RawMessage `json:"env"`
 	URL            string          `json:"url,omitempty"`
 	Enabled        bool            `json:"enabled"`
-	Insecure       bool            `json:"insecure"`        // http: skip TLS cert verification (self-signed servers, issue #108)
-	TimeoutSeconds int             `json:"timeout_seconds"` // http: per-request timeout in seconds; 0 = default 120
+	Insecure       bool            `json:"insecure"`          // http: skip TLS cert verification (self-signed servers, issue #108)
+	TimeoutSeconds int             `json:"timeout_seconds"`   // http: per-request timeout in seconds; 0 = default 120
 	CACert         string          `json:"ca_cert,omitempty"` // http/sse: PEM root CA for an operator-owned endpoint
 	// EagerSchema puts this server's tool schemas in the prompt from the start
 	// instead of withholding them until they are searched for (default false,
 	// the pre-existing deferred behaviour). Skill-gated servers stay deferred.
-	EagerSchema    bool            `json:"eager_schema,omitempty"`
-	LastConnectAt  *time.Time      `json:"last_connect_at,omitempty"`
-	LastConnectOK  *bool           `json:"last_connect_ok,omitempty"`
-	LastConnectErr *string         `json:"last_connect_err,omitempty"`
-	LastConnectMs  *int64          `json:"last_connect_ms,omitempty"` // latency of the last connect attempt
-	Tools          []string        `json:"tools,omitempty"`           // cached tool names (mcp_tools_cache)
+	EagerSchema    bool       `json:"eager_schema,omitempty"`
+	LastConnectAt  *time.Time `json:"last_connect_at,omitempty"`
+	LastConnectOK  *bool      `json:"last_connect_ok,omitempty"`
+	LastConnectErr *string    `json:"last_connect_err,omitempty"`
+	LastConnectMs  *int64     `json:"last_connect_ms,omitempty"` // latency of the last connect attempt
+	Tools          []string   `json:"tools,omitempty"`           // cached tool names (mcp_tools_cache)
 }
 
 func (d *DB) ListMCP() ([]*MCPServer, error) {
@@ -975,17 +975,19 @@ func (d *DB) MCPToolsDetailed(serverID int64) ([]MCPTool, error) {
 	}, `SELECT tool_name, COALESCE(description,''), COALESCE(schema::text,'') FROM mcp_tools_cache WHERE server_id=$1 ORDER BY tool_name`, serverID)
 }
 
-// SaveMCPTools replaces the cached tool list for a server (called after discovery).
+// SaveMCPTools replaces the cached tool list for a server (called after
+// discovery). Rows of tools that still exist are upserted before the removed
+// ones are deleted, so a refresh that supplies only names and descriptions keeps
+// the cached input schema (its COALESCE has a row to fall back on).
 func (d *DB) SaveMCPTools(serverID int64, tools []MCPTool) error {
 	tx, err := d.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM mcp_tools_cache WHERE server_id=$1`, serverID); err != nil {
-		return err
-	}
+	keep := make(map[string]bool, len(tools))
 	for _, t := range tools {
+		keep[t.Name] = true
 		schema := ""
 		if len(t.Schema) > 0 {
 			schema = string(t.Schema)
@@ -995,15 +997,40 @@ ON CONFLICT (server_id, tool_name) DO UPDATE SET description=EXCLUDED.descriptio
 			return err
 		}
 	}
+	rows, err := tx.Query(`SELECT tool_name FROM mcp_tools_cache WHERE server_id=$1`, serverID)
+	if err != nil {
+		return err
+	}
+	var stale []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		if !keep[name] {
+			stale = append(stale, name)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, name := range stale {
+		if _, err := tx.Exec(`DELETE FROM mcp_tools_cache WHERE server_id=$1 AND tool_name=$2`, serverID, name); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
 // UpdateMCPHealth records the outcome of one connect attempt. The attempt
 // timestamp always advances (the UI and the health TTL must see the latest
-// probe even when the outcome repeats).
+// probe even when the outcome repeats), and the latency of an earlier timed
+// probe is cleared: it does not describe this attempt.
 func (d *DB) UpdateMCPHealth(id int64, ok bool, errMsg string) error {
 	_, err := d.Exec(`UPDATE mcp_servers
-		SET last_connect_at = now(), last_connect_ok = $2, last_connect_err = NULLIF($3, '')
+		SET last_connect_at = now(), last_connect_ok = $2, last_connect_err = NULLIF($3, ''), last_connect_ms = NULL
 		WHERE id = $1`,
 		id, ok, errMsg)
 	return err
@@ -1162,7 +1189,7 @@ func (d *DB) DeleteSkillVisibility(skillName string) error {
 
 // AgentVisible returns the resource ids of a kind visible to an agent. Only
 // the server-level row decides visibility: per-tool MCP overrides
-// (mcp_tool_name<>'') refine an already-visible server and must never keep it
+// (mcp_tool_name<>”) refine an already-visible server and must never keep it
 // visible after the operator turned the server off.
 func (d *DB) AgentVisible(agentID int64, kind string) ([]int64, error) {
 	return queryList(d, scanInt64, `SELECT resource_id FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2 AND enabled AND mcp_tool_name=''`, agentID, kind)

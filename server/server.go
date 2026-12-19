@@ -4041,9 +4041,10 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		}
 		send(l)
 	}
-	if cursor > since {
-		since = cursor
-	}
+	// Adopt the sink cursor in both directions: a Last-Event-ID from an
+	// earlier server process can exceed this sink's sequence (it restarts
+	// low), and keeping it would discard every new line as already seen.
+	since = cursor
 	flusher.Flush()
 
 	ctx := r.Context()
@@ -4547,28 +4548,28 @@ func (s *Server) settingsPayload() map[string]any {
 		// sandbox_mode is the stored operator choice ("" = unset, env/default
 		// applies); sandbox_mode_effective is what this process runs until a
 		// restart applies a change.
-		"sandbox_mode":           sandboxModeSettingValue(s.m.pg),
-		"sandbox_mode_effective": s.sandboxMode,
-		"agent_traffic_binding":      s.m.pg.GetBool(settingAgentTrafficBinding, false),
-		"triage_profile_id":          s.triageProfileID(),
-		"triage_min_confidence":      s.triageMinConfidence(),
-		"llm_record":                 s.m.LLMRecordEnabled(),
-		"web_search_enabled":         on,
-		"web_search_backend":         backend,
-		"brave_key_set":              strings.TrimSpace(braveKey) != "",
-		"tavily_key_set":             strings.TrimSpace(tavilyKey) != "",
-		"keenable_key_set":           strings.TrimSpace(keenableKey) != "",
-		"web_search_proxy":           maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
-		"web_search_proxy_set":       proxy != "",
-		"global_proxy":               maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
-		"global_proxy_set":           globalProxy != "",
-		"global_proxy_pool_entry":    poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
-		"proxy_check_url":            maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
-		"proxy_check_url_set":        proxyCheckURL != "",
-		"python_interpreter":         strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
-		"workers":                    s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
-		"task_concurrency_enabled":   concOn,                      // task concurrency cap switch (default off)
-		"task_concurrency_limit":     concLimit,                   // max simultaneously running tasks (default 5 when enabled)
+		"sandbox_mode":             sandboxModeSettingValue(s.m.pg),
+		"sandbox_mode_effective":   s.sandboxMode,
+		"agent_traffic_binding":    s.m.pg.GetBool(settingAgentTrafficBinding, false),
+		"triage_profile_id":        s.triageProfileID(),
+		"triage_min_confidence":    s.triageMinConfidence(),
+		"llm_record":               s.m.LLMRecordEnabled(),
+		"web_search_enabled":       on,
+		"web_search_backend":       backend,
+		"brave_key_set":            strings.TrimSpace(braveKey) != "",
+		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
+		"keenable_key_set":         strings.TrimSpace(keenableKey) != "",
+		"web_search_proxy":         maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
+		"web_search_proxy_set":     proxy != "",
+		"global_proxy":             maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
+		"global_proxy_set":         globalProxy != "",
+		"global_proxy_pool_entry":  poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
+		"proxy_check_url":          maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
+		"proxy_check_url_set":      proxyCheckURL != "",
+		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
+		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
+		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
+		"task_concurrency_limit":   concLimit,                   // max simultaneously running tasks (default 5 when enabled)
 		// LLM failover pool. Default off; when on, agents on the global active profile automatically
 		// switch to the next profile when the current one is unavailable. bind_fallback only matters when the pool is on (default off).
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),

@@ -167,16 +167,23 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					handleMCPToolsListError(m, err, pg.UpdateMCPHealth, logMCPFailure, log.Printf)
 					continue
 				}
+				// Per-tool overrides are an operator decision on top of the
+				// server-level visibility: a tool explicitly turned off for this
+				// agent is never attached (default stays "all tools allowed").
+				// A failed read is NOT "no overrides": skip the server instead of
+				// re-enabling tools the operator disabled.
+				toolOverrides, overridesErr := pg.MCPToolVisibility(a.ID, m.ID)
+				if overridesErr != nil {
+					_ = cl.Close()
+					logMCPFailure(m.Name, "tool visibility", overridesErr)
+					continue
+				}
 				closers = append(closers, cl)
 				_ = pg.UpdateMCPHealth(m.ID, true, "")
 				if shared {
 					ts = filterSharedBrowserTools(ts)
 				}
 				syncMCPToolCache(pg.SaveMCPTools, m, ts)
-				// Per-tool overrides are an operator decision on top of the
-				// server-level visibility: a tool explicitly turned off for this
-				// agent is never attached (default stays "all tools allowed").
-				toolOverrides, _ := pg.MCPToolVisibility(a.ID, m.ID)
 				// The server's initialize instructions are advisory context for the
 				// model; attach them to the first tool of the server (bounded) since
 				// the tool surface is the only prompt channel assembly owns.

@@ -311,6 +311,17 @@ const ExecTaskEnv = "ARTEX_EXEC_TASK"
 // taskEnv returns the ExecTaskEnv entry for taskID.
 func taskEnv(taskID int64) string { return ExecTaskEnv + "=" + strconv.FormatInt(taskID, 10) }
 
+// WorkerBlockedRule is the blocked/incomplete conclusion paragraph of the
+// worker prompt. It is a separate constant so the one-time reseed
+// (server/orchestration.go) can append exactly this text to an installation
+// whose stored prompt predates it, and WorkerBlockedRuleMarker detects it.
+// It is embedded in workerDefaultTmpl below, so a fresh install has it too.
+const WorkerBlockedRule = `**Concluding blocked / incomplete work**: when the intent cannot be finished (a missing external prerequisite, an exhausted budget, an environmental block that needs the operator), do not just stop: record ONE fact with outcome="blocked" (or "incomplete" when usable steps remain), a checkpoint of what already ran and what is left, and a revisit_condition naming the concrete prerequisite that would make it worth revisiting (an approved host, a credential, a raised budget, an operator action). That fact is how the planner reuses your work and reopens the direction later; a bare summary or silence loses it. Never record blocked work as verified or as a negative result.`
+
+// WorkerBlockedRuleMarker is a stable phrase of WorkerBlockedRule used to
+// detect that a stored prompt already carries it (idempotent reseed).
+const WorkerBlockedRuleMarker = "Concluding blocked / incomplete work"
+
 // WorkerEgressRule is the egress-verification paragraph of the worker prompt.
 // It is a separate constant so the one-time reseed (server/orchestration.go)
 // can append exactly this text to an installation whose stored prompt predates
@@ -353,7 +364,7 @@ const workerDefaultTmpl = `You are an "executor" (work agent) of a network-secur
 - **Wire tools for framing and concurrency**: use RawHTTP (raw_wire for exact bytes, or a 1..4 request requests sequence sent on one TCP/TLS connection) when a hypothesis depends on a parsing difference between proxies/servers, ambiguous Content-Length/Transfer-Encoding framing, duplicate Content-Length, obfuscated headers/line endings, or pipelining ΓÇö curl and standard clients normalize those bytes. Use RaceHTTP (requests for distinct endpoints, or single + count with mode last_byte_h1 / h2_single_packet) when a session, authentication, balance or authorization state is written and checked in non-atomic steps (TOCTOU).
 - **Mandatory oracle and structured identifiers**: never run a loop of more than 20 requests against the same endpoint without first stating the measurable oracle you expect. Decompose structured identifiers (timestamp, random, or hex counter segments) and prefer direct calculation or binary search when an ordering or distance clue exists. When an endpoint expects a strongly typed observed identifier (UUID, 24-char hex, signed integer), test structural/arithmetic variations that keep the format first (confirm the oracle step with a second observation) before sending an incompatible scalar type that can trigger a fatal exception on a fragile server.
 
-**Concluding blocked / incomplete work**: when the intent cannot be finished (a missing external prerequisite, an exhausted budget, an environmental block that needs the operator), do not just stop: record ONE fact with outcome="blocked" (or "incomplete" when usable steps remain), a checkpoint of what already ran and what is left, and a revisit_condition naming the concrete prerequisite that would make it worth revisiting (an approved host, a credential, a raised budget, an operator action). That fact is how the planner reuses your work and reopens the direction later; a bare summary or silence loses it. Never record blocked work as verified or as a negative result.
+` + WorkerBlockedRule + `
 
 After completing this intent, summarize in one sentence what you did and which facts you wrote back.
 

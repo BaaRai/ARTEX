@@ -34,8 +34,18 @@ var playwrightMCPBinaries = map[string]bool{
 	"mcp-server-playwright": true,
 }
 
+// npxBooleanFlags are the npx switches that take no value. Any other flag seen
+// before the package operand may consume the next argument, so it is refused
+// instead of guessed.
+var npxBooleanFlags = map[string]bool{
+	"-y": true, "--yes": true, "-q": true, "--quiet": true,
+	"--no-install": true, "--ignore-existing": true,
+	"--prefer-offline": true, "--prefer-online": true, "--offline": true,
+	"-g": true, "--global": true, "--no": true, "--no-fund": true, "--no-audit": true,
+}
+
 // isPlaywrightMCPInvocation reports whether command is the Playwright MCP
-// executable, directly or through npx with its package spec.
+// executable, directly or through npx.
 func isPlaywrightMCPInvocation(command string, args []string) bool {
 	base := strings.ToLower(strings.TrimSuffix(filepath.Base(strings.TrimSpace(command)), ".exe"))
 	if playwrightMCPBinaries[base] {
@@ -44,19 +54,53 @@ func isPlaywrightMCPInvocation(command string, args []string) bool {
 	if base != "npx" {
 		return false
 	}
-	// npx runs the first non-flag argument as the package: scan only that one,
-	// so `npx something-else @playwright/mcp` is not mistaken for Playwright.
-	for _, a := range args {
-		if a == "" || strings.HasPrefix(a, "-") {
+	// npx installs the package operand (or the -p value) and then runs a
+	// command from it: `npx -p @playwright/mcp sh -c ...` installs Playwright
+	// but runs sh. Both the package and the executed command must be
+	// Playwright, or the panel-stdio exception would cover a shell.
+	pkg := ""
+	for i := 0; i < len(args); i++ {
+		a := strings.TrimSpace(args[i])
+		if pkg != "" {
+			switch {
+			case a == "":
+			case a == "--":
+			case strings.HasPrefix(a, "-"):
+				// A flag of the MCP itself: npx passes the rest through.
+				return true
+			default:
+				return playwrightMCPBinaries[strings.ToLower(a)]
+			}
 			continue
 		}
-		name := a
-		if i := strings.LastIndex(name, "@"); i > 0 {
-			name = name[:i] // strip @version, keeping a scoped name's leading @
+		switch {
+		case a == "-p" || a == "--package":
+			if i+1 >= len(args) {
+				return false
+			}
+			pkg = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--package="):
+			pkg = strings.TrimPrefix(a, "--package=")
+		case strings.HasPrefix(a, "-"):
+			if !npxBooleanFlags[a] {
+				return false
+			}
+		case a != "":
+			pkg = a
 		}
-		return name == "@playwright/mcp" || name == "mcp-server-playwright"
 	}
-	return false
+	return isPlaywrightPackageSpec(pkg)
+}
+
+// isPlaywrightPackageSpec matches @playwright/mcp[@version] or
+// mcp-server-playwright[@version].
+func isPlaywrightPackageSpec(spec string) bool {
+	name := strings.ToLower(strings.TrimSpace(spec))
+	if i := strings.LastIndex(name, "@"); i > 0 {
+		name = name[:i] // strip @version, keeping a scoped name's leading @
+	}
+	return name == "@playwright/mcp" || name == "mcp-server-playwright"
 }
 
 // isSharedBrowserMCP reports whether an MCP row runs the Playwright browser MCP

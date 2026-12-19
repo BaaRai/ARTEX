@@ -253,9 +253,12 @@ CREATE INDEX IF NOT EXISTS idx_expnodes_part     ON exploration_nodes(exploratio
 CREATE INDEX IF NOT EXISTS idx_expnodes_frontier ON exploration_nodes(exploration_id, priority DESC)
     WHERE kind='intent' AND state='open';
 -- Fact de-duplication for ingest (H7): match a re-ingested fact by its
--- (summary, detail) pair without paging the whole graph.
+-- (summary, detail) pair without paging the whole graph. The indexed key is a
+-- bounded digest: a B-tree entry is limited to about a third of a page, and a
+-- long fact detail would otherwise make the INSERT fail. The query compares the
+-- digest AND the exact text, so a digest collision cannot match another fact.
 CREATE INDEX IF NOT EXISTS idx_exploration_nodes_fact_dedup
-    ON exploration_nodes (exploration_id, (payload->>'summary'), (COALESCE(payload->>'detail','')))
+    ON exploration_nodes (exploration_id, md5(payload->>'summary'), md5(COALESCE(payload->>'detail','')))
     WHERE kind = 'fact';
 DROP TRIGGER IF EXISTS trg_expnodes_upd ON exploration_nodes;
 CREATE TRIGGER trg_expnodes_upd BEFORE UPDATE ON exploration_nodes

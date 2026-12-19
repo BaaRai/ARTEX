@@ -68,7 +68,7 @@ func (s *Server) probeOneMCP(ctx context.Context, m *db.MCPServer) {
 	pctx, cancel := context.WithTimeout(ctx, mcpConnectTimeout)
 	defer cancel()
 	start := time.Now()
-	cl, err := connectMCP(pctx, m, ExecPrivilege{})
+	cl, err := connectMCP(pctx, m, s.execPriv)
 	if err != nil {
 		_ = s.m.pg.UpdateMCPHealthTimed(m.ID, false, "probe: "+err.Error(), time.Since(start))
 		return

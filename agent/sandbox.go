@@ -315,6 +315,13 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 // allows nothing.
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	info, _ := SandboxRunInfoFromContext(ctx)
+	return SandboxEgressPolicyFor(info)
+}
+
+// SandboxEgressPolicyFor builds the same policy from an explicit run info, so a
+// caller that just refreshed the scope (egress_status) diagnoses the current
+// policy instead of the context snapshot it started from.
+func SandboxEgressPolicyFor(info SandboxRunInfo) *sandbox.EgressPolicy {
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 	if err != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)

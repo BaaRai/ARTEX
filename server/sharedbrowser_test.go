@@ -97,6 +97,20 @@ func TestIsSharedBrowserMCP(t *testing.T) {
 	if !isSharedBrowserMCP(row("renamed", "stdio", "npx", "mcp-server-playwright")) {
 		t.Error("mcp-server-playwright form not recognized")
 	}
+	// npx installs -p's package but runs the following command: a shell must
+	// never inherit the panel-stdio exception.
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "sh", "-c", "printf probe")) {
+		t.Error("npx -p with a shell command was accepted")
+	}
+	if isSharedBrowserMCP(row("browser", "stdio", "npx", "--package=@playwright/mcp", "--", "sh", "-c", "printf probe")) {
+		t.Error("npx --package with a shell command was accepted")
+	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-p", "@playwright/mcp", "playwright-mcp")) {
+		t.Error("npx -p with the Playwright command not recognized")
+	}
+	if !isSharedBrowserMCP(row("browser", "stdio", "npx", "-y", "@playwright/mcp@latest", "--headless")) {
+		t.Error("npx with MCP arguments not recognized")
+	}
 	if isSharedBrowserMCP(row("browser", "http", "playwright-mcp")) {
 		t.Error("only stdio rows are taken over")
 	}

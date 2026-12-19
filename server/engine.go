@@ -1396,16 +1396,23 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 			log.Printf("[planner] task %s judged all goals met: %q", t.ID, reason)
 			// All goals met → persist the task state as done (the frontend DTO shows this terminal state first).
 			// Guarded: a concurrent timeout must not be overwritten by a late goal judgment.
+			terminal := false
 			if won, err := e.m.SetTaskStatusGuarded(t.ID, "done", ""); err != nil {
+				// Keep the loops: the task is not terminal and a later retry must be able to finish it.
 				log.Printf("[planner] task %s failed to persist completion: %v", t.ID, err)
 			} else if !won {
 				log.Printf("[planner] task %s completion not persisted: the task already reached a terminal state", t.ID)
+				terminal = true
+			} else {
+				terminal = true
 			}
 			// Task judged complete → cancel the running workers at once: whatever their
 			// in-flight intents produce no longer matters. The next worker-loop pass claims
 			// nothing new at the terminal gate; the cancelled ones take the "task completed" branch below and end up stopped (not blocked).
 			e.cancelExec(t.ID, agent.AbortGoalMet)
-			e.StopTaskLoops(t.ID) // terminal: the planner/work loops are cancelled and a revive starts fresh ones
+			if terminal {
+				e.StopTaskLoops(t.ID) // terminal: the planner/work loops are cancelled and a revive starts fresh ones
+			}
 		default:
 			log.Printf("[planner] task %s planning finished", t.ID)
 		}

@@ -455,19 +455,23 @@ type mcpToolInput struct {
 	Enabled        *bool           `json:"enabled"`
 	Insecure       *bool           `json:"insecure"`
 	TimeoutSeconds int             `json:"timeout_seconds"`
+	CACert         string          `json:"ca_cert"`
+	EagerSchema    *bool           `json:"eager_schema"`
 }
 
 func mcpSchema(withID bool) map[string]any {
 	props := map[string]any{
-		"name":      strParam("MCP server name"),
-		"transport": strParam("stdio | http / sse"),
-		"command":   strParam("launch command for stdio (e.g. npx)"),
-		"args":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "array of command arguments"},
-		"env":       map[string]any{"type": "object", "description": "environment variables {KEY:VALUE}"},
-		"url":       strParam("URL for http/sse"),
-		"enabled":   map[string]any{"type": "boolean", "description": "whether enabled (default true)"},
-		"insecure":  map[string]any{"type": "boolean", "description": "http: skip TLS certificate verification (set true for self-signed certificates, default false)"},
+		"name":            strParam("MCP server name"),
+		"transport":       strParam("stdio | http / sse"),
+		"command":         strParam("launch command for stdio (e.g. npx)"),
+		"args":            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "array of command arguments"},
+		"env":             map[string]any{"type": "object", "description": "environment variables {KEY:VALUE}"},
+		"url":             strParam("URL for http/sse"),
+		"enabled":         map[string]any{"type": "boolean", "description": "whether enabled (default true)"},
+		"insecure":        map[string]any{"type": "boolean", "description": "http: skip TLS certificate verification (set true for self-signed certificates, default false)"},
 		"timeout_seconds": map[string]any{"type": "integer", "description": "call timeout in seconds (http/sse; default 120; on update 0 keeps the current value)"},
+		"ca_cert":         strParam("http/sse: PEM root CA to trust for an operator-owned endpoint (on update empty keeps the current value)"),
+		"eager_schema":    map[string]any{"type": "boolean", "description": "include this server's tool schemas in the prompt from the start (default false = deferred; on update omitted keeps the current value)"},
 	}
 	required := []string{"name", "transport"}
 	if withID {
@@ -486,11 +490,15 @@ func (a mcpToolInput) toDB() *db.MCPServer {
 	if a.Insecure != nil {
 		insecure = *a.Insecure
 	}
-	return &db.MCPServer{
+	m := &db.MCPServer{
 		ID: a.ID, Name: a.Name, Transport: a.Transport, Command: a.Command,
 		Args: a.Args, Env: a.Env, URL: a.URL, Enabled: enabled, Insecure: insecure,
-		TimeoutSeconds: a.TimeoutSeconds,
+		TimeoutSeconds: a.TimeoutSeconds, CACert: a.CACert,
 	}
+	if a.EagerSchema != nil {
+		m.EagerSchema = *a.EagerSchema
+	}
+	return m
 }
 
 func (s *Server) toolCreateMCP() actool.CoreTool {
@@ -526,15 +534,25 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 			if sandboxBlocksStdioMCP(a.toDB()) {
 				return actool.Errorf("stdio MCP runtime profiles must be configured by an administrator while ARTEX_SANDBOX=required; use the MCP management page to register the profile name"), nil
 			}
-			// An omitted timeout keeps the stored one instead of resetting to 120.
-			if a.TimeoutSeconds <= 0 {
-				if servers, err := s.m.pg.ListMCP(); err == nil {
-					for _, m := range servers {
-						if m.ID == a.ID {
-							a.TimeoutSeconds = m.TimeoutSeconds
-							break
-						}
+			// Omitted values keep the stored configuration instead of clearing
+			// it: a timeout update must not drop an operator CA, disable eager
+			// schemas or reset the timeout to 120.
+			if servers, err := s.m.pg.ListMCP(); err == nil {
+				for _, m := range servers {
+					if m.ID != a.ID {
+						continue
 					}
+					if a.TimeoutSeconds <= 0 {
+						a.TimeoutSeconds = m.TimeoutSeconds
+					}
+					if strings.TrimSpace(a.CACert) == "" {
+						a.CACert = m.CACert
+					}
+					if a.EagerSchema == nil {
+						eager := m.EagerSchema
+						a.EagerSchema = &eager
+					}
+					break
 				}
 			}
 			if _, err := s.m.pg.SaveMCP(a.toDB()); err != nil {

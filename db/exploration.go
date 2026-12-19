@@ -1536,13 +1536,17 @@ FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='intent'`, id,
 }
 
 // TakeIntentMessages atomically removes and returns the intent's queued
-// operator messages, so a message is delivered at most once.
+// operator messages, so a message is delivered at most once. The SELECT locks
+// the row: a concurrent QueueIntentMessage then waits and appends to the
+// cleared payload (delivered by the next run) instead of being deleted
+// without ever being returned.
 func (s *ExplorationStore) TakeIntentMessages(id int64) ([]IntentMessage, error) {
 	var raw []byte
 	err := s.db.QueryRow(`WITH old AS (
   SELECT payload->'pending_operator_messages' AS msgs
   FROM exploration_nodes
   WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND payload ? 'pending_operator_messages'
+  FOR UPDATE
 ), upd AS (
   UPDATE exploration_nodes SET payload = payload - 'pending_operator_messages'
   WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND payload ? 'pending_operator_messages'
@@ -1589,6 +1593,8 @@ func (s *ExplorationStore) ExistingFactKeys(keys []FactDedupKey) (map[string]boo
 FROM (VALUES `+strings.Join(vals, ",")+`) AS k(summary, detail)
 JOIN exploration_nodes n
   ON n.exploration_id=$1 AND n.kind='fact'
+ AND md5(n.payload->>'summary') = md5(k.summary)
+ AND md5(COALESCE(n.payload->>'detail','')) = md5(k.detail)
  AND n.payload->>'summary' = k.summary
  AND COALESCE(n.payload->>'detail','') = k.detail`, args...)
 	if err != nil {
@@ -2841,16 +2847,16 @@ func spillPointerPath(detail string) string {
 	return ""
 }
 
-// spillPathAllowed reports whether path is inside one of roots (the trusted
-// spill / run directories of this task family), never a path the pointer text
-// alone can choose.
-func spillPathAllowed(path string, roots []string) bool {
+// spillRootFor returns the trusted root containing path (the spill / run
+// directories of this task family), or "" when no root contains it. It is a
+// lexical check only; the caller must open the file through the returned root.
+func spillRootFor(path string, roots []string) string {
 	if path == "" || !filepath.IsAbs(path) {
-		return false
+		return ""
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return false
+		return ""
 	}
 	for _, root := range roots {
 		if strings.TrimSpace(root) == "" {
@@ -2865,19 +2871,31 @@ func spillPathAllowed(path string, roots []string) bool {
 			continue
 		}
 		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return true
+			return r
 		}
 	}
-	return false
+	return ""
 }
 
 // spillFileContains reports whether the bounded content of path contains
-// needle (already lower-cased), consuming the shared byte budget.
-func spillFileContains(path, needle string, budget *int64) bool {
-	if budget == nil || *budget <= 0 || needle == "" {
+// needle (already lower-cased), consuming the shared byte budget. The file is
+// opened through an os.Root anchored at the trusted root, so a symlink a worker
+// wrote inside its run directory cannot redirect the read outside the root.
+func spillFileContains(root, path, needle string, budget *int64) bool {
+	if budget == nil || *budget <= 0 || needle == "" || root == "" {
 		return false
 	}
-	f, err := os.Open(path)
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." || filepath.IsAbs(rel) || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	anchored, err := os.OpenRoot(root)
+	if err != nil {
+		return false
+	}
+	defer anchored.Close()
+	f, err := anchored.Open(rel)
 	if err != nil {
 		return false
 	}
@@ -2909,8 +2927,10 @@ func scanTraceSearch(rows *sql.Rows, q string, limit int, spillRoots []string) (
 		case strings.Contains(strings.ToLower(a.Summary), lowerQ) || strings.Contains(strings.ToLower(detail), lowerQ):
 			out = append(out, a)
 		case len(spillRoots) > 0:
-			if path := spillPointerPath(detail); path != "" && spillPathAllowed(path, spillRoots) && spillFileContains(path, lowerQ, &budget) {
-				out = append(out, a)
+			if path := spillPointerPath(detail); path != "" {
+				if root := spillRootFor(path, spillRoots); root != "" && spillFileContains(root, path, lowerQ, &budget) {
+					out = append(out, a)
+				}
 			}
 		}
 		if len(out) >= limit {

@@ -91,9 +91,9 @@ type Client struct {
 	// requestTimeout bounds each legacy POST (0 = bounded only by the caller ctx).
 	requestTimeout time.Duration
 	pendingMu      sync.Mutex
-	pending      map[int]chan *rpcResponse
-	streamErr    chan error
-	protocol     string
+	pending        map[int]chan *rpcResponse
+	streamErr      chan error
+	protocol       string
 	// instructions is the optional guidance returned by initialize; exposed
 	// through Instructions.
 	instructions string
@@ -354,14 +354,14 @@ func NewSSEWithOptions(ctx context.Context, server, sseURL string, headers map[s
 		http:           hc,
 		requestTimeout: requestTimeout,
 		legacySSE:      true,
-		messageURL:   endpoint,
-		streamBody:   resp.Body,
-		streamCtx:    streamCtx,
-		streamCancel: cancel,
-		streamDone:   make(chan struct{}),
-		pending:      make(map[int]chan *rpcResponse),
-		streamErr:    make(chan error, 1),
-		protocol:     legacySSEProtocolVersion,
+		messageURL:     endpoint,
+		streamBody:     resp.Body,
+		streamCtx:      streamCtx,
+		streamCancel:   cancel,
+		streamDone:     make(chan struct{}),
+		pending:        make(map[int]chan *rpcResponse),
+		streamErr:      make(chan error, 1),
+		protocol:       legacySSEProtocolVersion,
 	}
 	go c.readLegacySSE(reader)
 	if err := c.initialize(ctx); err != nil {
@@ -474,9 +474,10 @@ func (c *Client) reconnectLegacySSE() (*bufio.Reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(c.streamCtx, 30*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
+	// The GET context must outlive this function: it also controls reads from
+	// the stream body. Only the endpoint handshake is bounded, by closing the
+	// body on a timer instead of cancelling the request.
+	req, err := http.NewRequestWithContext(c.streamCtx, http.MethodGet, c.url, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -491,12 +492,15 @@ func (c *Client) reconnectLegacySSE() (*bufio.Reader, error) {
 		resp.Body.Close()
 		return nil, fmt.Errorf("mcp sse http %d: %s", resp.StatusCode, snippet)
 	}
+	handshake := time.AfterFunc(30*time.Second, func() { _ = resp.Body.Close() })
+	defer handshake.Stop()
 	reader := bufio.NewReader(resp.Body)
 	endpoint, err := readSSEEndpoint(reader, base)
 	if err != nil {
 		resp.Body.Close()
 		return nil, err
 	}
+	handshake.Stop()
 	c.mu.Lock()
 	old := c.streamBody
 	c.streamBody = resp.Body

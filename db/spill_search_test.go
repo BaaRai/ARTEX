@@ -76,18 +76,45 @@ func TestActivityTraceSearchCoversSpilledOutput(t *testing.T) {
 	}
 }
 
-func TestSpillPathAllowed(t *testing.T) {
+func TestSpillRootFor(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "spill")
-	if !spillPathAllowed(filepath.Join(root, "output-1.txt"), []string{root}) {
-		t.Fatal("a file inside the root must be allowed")
+	if spillRootFor(filepath.Join(root, "output-1.txt"), []string{root}) != root {
+		t.Fatal("a file inside the root must resolve to it")
 	}
-	if spillPathAllowed(filepath.Join(root, "..", "output-1.txt"), []string{root}) {
+	if spillRootFor(filepath.Join(root, "..", "output-1.txt"), []string{root}) != "" {
 		t.Fatal("a traversal outside the root must not be allowed")
 	}
-	if spillPathAllowed("relative/output.txt", []string{root}) {
+	if spillRootFor("relative/output.txt", []string{root}) != "" {
 		t.Fatal("a relative pointer must not be allowed")
 	}
-	if spillPathAllowed(filepath.Join(root, "output-1.txt"), nil) {
+	if spillRootFor(filepath.Join(root, "output-1.txt"), nil) != "" {
 		t.Fatal("no roots must allow nothing")
+	}
+}
+
+// The containment check must apply to the file actually opened: a symlink
+// written inside a trusted run directory may not make the search read, and
+// report on, a file outside it.
+func TestSpillFileContainsRefusesSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("LINKED-SECRET-MARKER"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "output-link.txt")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Skipf("symlinks unavailable here: %v", err)
+	}
+	budget := int64(1 << 20)
+	if spillFileContains(root, link, "linked-secret-marker", &budget) {
+		t.Fatal("the search followed a symlink out of its root")
+	}
+	inside := filepath.Join(root, "output.txt")
+	if err := os.WriteFile(inside, []byte("INSIDE-MARKER"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !spillFileContains(root, inside, "inside-marker", &budget) {
+		t.Fatal("a regular file inside the root must be read")
 	}
 }

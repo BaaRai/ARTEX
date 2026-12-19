@@ -995,34 +995,40 @@ func (s *Server) reseedWorkerEgressPrompt() {
 	log.Printf("[prompts] worker prompt: appended the egress-verification rule (one-time; existing text kept)")
 }
 
-// reseedWorkerBlockedPrompt refreshes the worker prompt to [the current code
-// default] once more: the default body gained the "concluding blocked /
-// incomplete work" rule (outcome=blocked + checkpoint + revisit_condition), and
-// SeedPromptIfEmpty is first-insert-only. A new version is appended and made
-// current (ResetPromptToDefault); old versions stay in history. Flag-guarded so
-// it runs once. Fresh DBs need nothing (they seed the latest default).
+// reseedWorkerBlockedPrompt adds the "concluding blocked / incomplete work"
+// guidance to an existing installation's worker prompt. Additive like the
+// egress reseed: the guidance is appended only when missing, so operator edits
+// survive, and it never installs the egress rule (that migration owns its own
+// opt-out). One-time and idempotent; the flag is set only after the write
+// succeeded, so a failure retries on the next start. Fresh DBs have it in the
+// default they seed.
 func (s *Server) reseedWorkerBlockedPrompt() {
 	const flag = "worker_prompt_blocked_outcome_v1"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
-	defer func() { _ = s.m.pg.SetSetting(flag, "true") }()
 	a, err := s.m.pg.GetAgentByKey("worker")
 	if err != nil || a == nil {
 		return
 	}
-	tmpl := agent.BuiltinPromptSeeds()["worker"]
-	if tmpl == "" {
+	cur, err := s.m.pg.CurrentPrompt(a.ID)
+	if err != nil {
+		log.Printf("[prompts] worker blocked guidance: read current prompt: %v", err)
 		return
 	}
-	if cur, err := s.m.pg.CurrentPrompt(a.ID); err == nil && cur == tmpl {
+	if cur == "" || strings.Contains(cur, agent.WorkerBlockedRuleMarker) {
+		// No stored prompt (the code default applies, which has the guidance),
+		// or it already carries it: nothing to migrate.
+		_ = s.m.pg.SetSetting(flag, "true")
 		return
 	}
-	if _, err := s.m.pg.ResetPromptToDefault(a.ID, tmpl); err != nil {
-		log.Printf("[prompts] failed to refresh worker prompt to the new default: %v", err)
+	next := strings.TrimRight(cur, "\n") + "\n" + agent.WorkerBlockedRule + "\n"
+	if _, err := s.m.pg.SavePrompt(a.ID, next, "append the blocked-work conclusion guidance (one-time; existing text kept)", "system"); err != nil {
+		log.Printf("[prompts] worker blocked guidance: append failed (will retry next start): %v", err)
 		return
 	}
-	log.Printf("[prompts] worker prompt: appended a new default version (blocked conclusion rules, one-time)")
+	_ = s.m.pg.SetSetting(flag, "true")
+	log.Printf("[prompts] worker prompt: appended the blocked-work conclusion guidance (one-time; existing text kept)")
 }
 
 // reporterToolCallMessage must unconditionally require reading get_finding_traffic once before writing the report.
