@@ -92,12 +92,12 @@ func canonicalFindingAssetKey(assetIDs []int64, corpus string) string {
 	for _, raw := range fpURLRe.FindAllString(corpus, 4) {
 		raw = strings.TrimRight(raw, ".,;:!?)")
 		u, err := url.Parse(raw)
-		if err != nil {
+		if err != nil || strings.TrimSpace(u.Host) == "" {
 			continue
 		}
 		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 		if host == "" {
-			continue
+			return ""
 		}
 		scheme, port := strings.ToLower(u.Scheme), u.Port()
 		if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {

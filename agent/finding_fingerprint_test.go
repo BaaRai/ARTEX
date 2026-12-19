@@ -214,3 +214,11 @@ func TestFindingFingerprintHostKeepsOtherPortsDistinct(t *testing.T) {
 		}
 	}
 }
+
+func TestFindingFingerprintHostAndPathComeFromOneURL(t *testing.T) {
+	real := db.RecordFindingInput{VulnClass: "IDOR", Summary: "GET https://example.com/admin leaks users"}
+	mixed := db.RecordFindingInput{VulnClass: "IDOR", Summary: "GET https://./admin leaks users, see https://example.com/other"}
+	if a, b := FindingFingerprint(real), FindingFingerprint(mixed); a == b {
+		t.Errorf("a URL with no usable host must not borrow the host of a later URL: both got %q", a)
+	}
+}
