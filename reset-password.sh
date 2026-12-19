@@ -125,7 +125,7 @@ has_pg_env_parts() {
 
 # ---- Auto-detect mode ---------------------------------------------------------
 if [[ -z "$MODE" ]]; then
-  if [[ -n "$DSN$HOST$USER$DBNAME" || -n "${ARTEX_PG_DSN:-}" ]] || has_pg_env_parts || [[ -f "${CONFIG:-${ARTEX_CONFIG:-config.json}}" ]]; then
+  if [[ -n "$DSN$HOST$USER$DBNAME$CONFIG" || -n "${ARTEX_PG_DSN:-}${ARTEX_CONFIG:-}" ]] || has_pg_env_parts || [[ -f config.json ]]; then
     MODE="local"
   elif command -v docker >/dev/null 2>&1 && [[ -f docker-compose.yml ]]; then
     MODE="docker"

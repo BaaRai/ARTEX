@@ -121,4 +121,21 @@ expect "ARTEX_CONFIG" \
   'args=-h file.internal -p 5433 -U fileuser -d filedb -v ON_ERROR_STOP=1 -q' \
   'PGPASSWORD=filepass'
 
+# 7. A set ARTEX_CONFIG keeps local mode even when the file is missing, so the
+# script stops instead of writing to the compose database.
+printf '#!/usr/bin/env bash\necho called > "%s/docker.log"\n' "$tmp" > "$tmp/bin/docker"
+chmod +x "$tmp/bin/docker"
+status=0
+run_reset "$tmp/auto" ARTEX_CONFIG="$tmp/etc/missing.json" || status=$?
+rm -f "$tmp/bin/docker"
+if [ "$status" -ne 0 ] && [ ! -f "$tmp/docker.log" ] && [ ! -f "$tmp/psql.log" ] \
+  && grep -q 'deployment mode: local' "$tmp/log"; then
+  echo "PASS: missing ARTEX_CONFIG keeps local mode"
+else
+  echo "FAIL: missing ARTEX_CONFIG keeps local mode (status $status)"
+  sed 's/^/  log: /' "$tmp/log"
+  fail=1
+fi
+rm -f "$tmp/docker.log"
+
 exit "$fail"
