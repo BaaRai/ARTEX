@@ -703,6 +703,10 @@ func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (n
 }
 
 func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect DialFunc) (net.Conn, error) {
+	return dialHTTPUpstreamProxyWithTLS(ctx, u, addr, connect, nil)
+}
+
+func dialHTTPUpstreamProxyWithTLS(ctx context.Context, u *url.URL, addr string, connect DialFunc, tlsCfg *tls.Config) (net.Conn, error) {
 	conn, err := connect(ctx, "tcp", u.Host)
 	if err != nil {
 		return nil, errors.New("global egress proxy: cannot connect")
@@ -710,9 +714,17 @@ func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect
 	rawConn := conn
 	defer context.AfterFunc(ctx, func() { _ = rawConn.Close() })()
 	if u.Scheme == "https" {
-		// Keep the proxy hop consistent with the recorder, WebFetch and Bash.
-		// Supporting private proxy CAs is a separate, shared egress setting.
-		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: true})
+		cfg := &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12}
+		if tlsCfg != nil {
+			cfg = tlsCfg.Clone()
+			if cfg.ServerName == "" {
+				cfg.ServerName = u.Hostname()
+			}
+			if cfg.MinVersion == 0 {
+				cfg.MinVersion = tls.VersionTLS12
+			}
+		}
+		tc := tls.Client(conn, cfg)
 		if err := tc.HandshakeContext(ctx); err != nil {
 			conn.Close()
 			return nil, errors.New("global egress proxy: TLS handshake failed")

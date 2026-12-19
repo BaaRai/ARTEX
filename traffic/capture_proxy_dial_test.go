@@ -71,6 +71,7 @@ func TestHTTPSProxyDialerCancellationRace(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer proxy.Close()
+	proxyTLS := proxy.Client().Transport.(*http.Transport).TLSClientConfig
 	u, err := url.Parse(proxy.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +94,7 @@ func TestHTTPSProxyDialerCancellationRace(t *testing.T) {
 			case <-ctx.Done():
 			}
 		}()
-		conn, err := dialHTTPUpstreamProxy(ctx, u, "203.0.113.7:443", connect)
+		conn, err := dialHTTPUpstreamProxyWithTLS(ctx, u, "203.0.113.7:443", connect, proxyTLS)
 		if conn == nil && err == nil {
 			t.Fatal("HTTPS proxy dial returned neither a connection nor an error")
 		}
@@ -108,5 +109,28 @@ func TestHTTPSProxyDialerCancellationRace(t *testing.T) {
 			_ = conn.Close()
 		}
 		cancel()
+	}
+}
+
+func TestHTTPSProxyDialerRejectsUntrustedCertificate(t *testing.T) {
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxy.Close()
+	u, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	connect := func(context.Context, string, string) (net.Conn, error) {
+		return net.Dial("tcp", proxy.Listener.Addr().String())
+	}
+	conn, err := dialHTTPUpstreamProxy(t.Context(), u, "203.0.113.7:443", connect)
+	if conn != nil {
+		_ = conn.Close()
+		t.Fatal("expected dialHTTPUpstreamProxy to reject untrusted proxy certificate")
+	}
+	if err == nil || err.Error() != "global egress proxy: TLS handshake failed" {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
