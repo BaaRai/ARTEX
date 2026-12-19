@@ -33,6 +33,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - **The target gate no longer treats URL-shaped request body values as destinations (#1221).** `ExtractTargets` scanned the whole command line, so a URL inside curl or wget request data (`-d 'next=https://callback.example.com/'`, `--json`, `--data-urlencode`, `-F`, wget `--post-data`) opened an approval request for the callback host even though the client only connects to the URL it fetches. For one simple `curl` or `wget` command, the values of the body-data options are blanked before the command-string scan, keeping the other words, quotes and target order intact. Header values such as `Host` and `User-Agent` stay targets, and a pipeline, list, wrapper or expansion keeps the conservative full scan.
 
+- **Traffic filters and host delete match `%` and `_` literally.** The traffic page's host, path and search filters, the `traffic_search` `contains` filter and `DELETE /api/traffic?host=` built their SQL `LIKE` pattern straight from the input, so `_` matched any character and `%` matched any run. Filtering on `user_profile` also listed `/user-profile`, searching for `%2e%2e` also matched `/a2eb2e`, and deleting the host `dev_api` also deleted the traffic of `dev-api.internal` and `devxapi.internal`. The patterns are now escaped, so each filter is a plain substring match as documented.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
