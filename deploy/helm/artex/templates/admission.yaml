@@ -67,7 +67,7 @@ esac; done; echo artex-probe:blocked` }}
       (list "PYTHONPYCACHEPREFIX" (printf "^%s$" $pycache)) (list "PYTHONDONTWRITEBYTECODE" "^1$") (list "PYTHONNOUSERSITE" "^1$")
       (list "HTTP_PROXY" $http) (list "HTTPS_PROXY" $http) (list "http_proxy" $http) (list "https_proxy" $http)
       (list "NO_PROXY" $noProxy) (list "no_proxy" $noProxy) }}
-{{- $mcpWait := `until [ -e /tmp/artex-mcp-start ]; do sleep 0.2; done; exec "$0" "$@"` }}
+{{- $mcpWait := `until [ -e /tmp/artex-mcp-start ]; do sleep 0.2; done; "$0" "$@"` }}
 {{- $mcpImages := dict }}
 {{- $mcpCommands := dict }}
 {{- $mcpConfigs := dict }}
@@ -86,6 +86,12 @@ esac; done; echo artex-probe:blocked` }}
 {{- $_ = set $mcpCommands $name $cmd }}
 {{- $_ = set $mcpConfigs $name (sha256sum $json) }}
 {{- $_ = set $mcpMemory $name (printf "%dMi" (int64 $p.memory_mib)) }}
+{{- end }}
+{{- /* CEL refuses an expression over 100000 characters, and mcpCommands below
+     holds every profile's command. */}}
+{{- $mcpSize := len (toRawJson $mcpCommands) }}
+{{- if gt $mcpSize 90000 }}
+{{- fail (printf "sandbox.mcpProfiles: their commands take %d bytes in the admission policy, more than 90000 (the CEL limit of an expression is 100000): shorten their args and env" $mcpSize) }}
 {{- end }}
 {{- $defaultToleration := "has(t.key) && t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] && has(t.effect) && t.effect == 'NoExecute'" }}
 {{- $taskLabels := "{'artex.managed_by': 'artex-runner', 'artex.task_hash': %[1]s.substring(8, 40), 'artex.component': %[1]s.startsWith('artex-w-') ? 'worker' : %[1]s.startsWith('artex-m-') ? 'mcp' : 'egress-proxy'}" }}
@@ -267,7 +273,7 @@ spec:
     # object as a Pod for every pods subresource.
     - name: exec
       expression: "dyn(object)"
-    # What startMCP and MCP (sandbox/kube_mcp.go) run in an MCP pod: the
+    # What ensureMCP and MCP (sandbox/kube_mcp.go) run in an MCP pod: the
     # release of the bridge, the deny probe, the probe of the task's proxy
     # (only its address varies) and a call of the bridge through the wrapper
     # (only the timeout and the base64url request vary).

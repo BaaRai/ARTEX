@@ -1163,7 +1163,13 @@ func (c *checker) mcpVariations(reqs []recorded) {
 		c.result(false, "mcp variations: the backend started two profiles in task-v4", fmt.Sprint(len(mcps)))
 		return
 	}
-	other := mcps[1]
+	other := mcps[1] // another profile, with another image if there is one
+	for _, p := range mcps[1:] {
+		if p.Spec.Containers[0].Image != c0(mcps[0]).Image {
+			other = p
+			break
+		}
+	}
 	m := func(name string, admit bool, mod func(*corev1.Pod)) {
 		p := mcps[0].DeepCopy()
 		mod(p)

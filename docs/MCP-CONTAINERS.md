@@ -122,12 +122,20 @@ Each MCP server a task uses runs in a pod of its own:
 
 The image also needs `bash` and coreutils for those probes (the `runtime`
 target of `Dockerfile.mcp-rea` has them), and the nodes must pull it without a
-pull secret. Pre-pull it: the task's commands wait while its MCP pod starts.
-The runner runs only the bridge and its probes in that pod. A call carries at
-most 512 KiB, the most a Kubernetes exec takes in its URL. Unlike Docker, the
-bridge is the container's first process, so the pod reaps no orphaned
-children of the MCP server; the pod goes with its session. There is no ADB
-endpoint on this backend.
+pull secret. Pre-pull it: the first call waits while the pod starts. The
+runner runs only the bridge and its probes in that pod; `bash` stays its first
+process and reaps orphaned children. A call carries at most 512 KiB, the most
+a Kubernetes exec takes in its URL. The chart refuses profiles whose commands
+would not fit in its admission policy (about 67 KB of profile JSON in all).
+
+Unlike Docker, there is no per-pod limit of 256 processes (only the kubelet's
+`podPidsLimit` of the node), `/tmp` and `/home/exec` are not `noexec`, and the
+kubelet sets `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT` in the
+server's environment (the API server stays unreachable). The profile, its
+environment included, is in the pod spec and in the cluster-scoped admission
+policy, readable by whoever may read pods in the namespace or admission
+policies; call inputs travel in the exec URL, which API server audit logs can
+record. There is no ADB endpoint on this backend.
 
 ## Sessions, failures and verification
 

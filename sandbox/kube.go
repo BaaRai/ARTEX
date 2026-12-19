@@ -1087,11 +1087,17 @@ func (b *KubernetesBackend) cleanupTask(ctx context.Context, hash string) (found
 	return found, nil
 }
 
-func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) (*kubeTask, error) {
+// ensureTask sets up the task's pods and policies unless they are current. A
+// non-nil current is checked under the task lock: an MCP call that started
+// before a Kill or Delete sets up nothing after it (kube_mcp.go).
+func (b *KubernetesBackend) ensureTask(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, current func() bool) (*kubeTask, error) {
 	unlock, deleted := b.lockTask(taskID)
 	defer unlock()
 	if deleted {
 		return nil, fmt.Errorf("%w: task %s was deleted", ErrNotFound, taskID)
+	}
+	if current != nil && !current() {
+		return nil, fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, taskID)
 	}
 
 	kt := &kubeTask{taskID: taskID, hash: kubeTaskHash(taskID)}
@@ -1403,7 +1409,7 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	}
 	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
 	start := time.Now()
-	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
+	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, nil)
 	if err != nil {
 		if errors.Is(err, ErrWorkerPolicy) {
 			// The wrapper refused to start the command because the node cannot

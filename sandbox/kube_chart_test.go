@@ -769,8 +769,8 @@ func TestKubeChartLandlockMode(t *testing.T) {
 func TestKubeChartMCPProfiles(t *testing.T) {
 	helm := chartHelm(t)
 	var long []string
-	for i := range 16 {
-		long = append(long, fmt.Sprintf("--part-%d=%s", i, strings.Repeat("ab", 2000)))
+	for i := range 20 {
+		long = append(long, fmt.Sprintf("--part-%d=%s", i, strings.Repeat("ab", 1000)))
 	}
 	profiles := map[string]MCPProfile{
 		"rea": {Image: "registry.example.com:5000/artex-mcp-rea:V1.2", Command: "/usr/local/bin/rea-task",
@@ -835,5 +835,43 @@ func TestKubeChartMCPProfiles(t *testing.T) {
 		if name == "long_one" && len(cmd) < 8 {
 			t.Errorf("%s: the profile fits one piece of the command (%d arguments)", name, len(cmd))
 		}
+	}
+}
+
+// TestKubeChartMCPProfileChecks renders the chart with profiles that
+// LoadMCPProfiles accepts and with profiles it refuses: the chart must refuse
+// those too, or the runner would not start.
+func TestKubeChartMCPProfileChecks(t *testing.T) {
+	helm := chartHelm(t)
+	var cases []MCPProfile
+	for _, k := range []string{"REA_HEAP", "MONKEY", "KEYS", "_X", "a1", strings.Repeat("A", 128), strings.Repeat("A", 129), "1AB", "A-B",
+		"NODE_OPTIONS", "node_options", "Ld_Preload", "LD_LIBRARY_PATH", "AWS_REGION", "aws_x", "PGHOST", "pgx", "ARTEX_X", "GCP_X", "Azure_X",
+		"FOO_KEY", "foo_Token", "MY_PASSWORD", "X_SECRET", "PATH", "Path", "http_proxy", "BASH_ENV", "PYTHONPATH", "GIT_SSH_COMMAND", "JAVA_TOOL_OPTIONS"} {
+		cases = append(cases, MCPProfile{Env: map[string]string{k: "v"}})
+	}
+	for _, v := range []string{"x\x00y", "über", strings.Repeat("v", 2048)} {
+		cases = append(cases, MCPProfile{Env: map[string]string{"REA_NOTE": v}})
+	}
+	for _, a := range []string{"über", " ", "a\x01", "tab\t", "a\x7f", "a\u0085", "a‮", "a​"} {
+		cases = append(cases, MCPProfile{Args: []string{a}})
+	}
+	for _, c := range cases {
+		c.Image, c.Command, c.MemoryMiB = "artex-mcp-rea:local", "/usr/local/bin/rea-task", 4096
+		raw, err := json.Marshal(map[string]MCPProfile{"rea": c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run(fmt.Sprintf("%.60q", fmt.Sprint(c.Env, c.Args)), func(t *testing.T) {
+			t.Parallel()
+			file := filepath.Join(t.TempDir(), "mcp-profiles.json")
+			if err := os.WriteFile(file, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, runner := LoadMCPProfiles(file)
+			_, chart := helmTemplate(helm, append(slices.Clone(chartK3s), "sandbox.mcpProfiles="+string(raw)))
+			if (runner != nil) != (chart != nil) {
+				t.Errorf("the runner says %v, the chart %v", runner, chart)
+			}
+		})
 	}
 }

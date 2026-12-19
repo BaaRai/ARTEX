@@ -26,6 +26,8 @@ const (
 	// kubeMCPStartFile releases the bridge: the pod's command waits for it,
 	// and the runner creates it (kubeMCPStart) only once the pod's network
 	// probes passed, so the MCP server never runs before its policy holds.
+	// bash stays the container's first process and reaps orphaned children
+	// of the server, as Docker's init does.
 	kubeMCPStartFile = "/tmp/artex-mcp-start"
 	// kubeMCPMaxCall caps an encoded call. pods/exec carries the command in
 	// its URL, which the API server and the kubelet read with the request
@@ -34,16 +36,19 @@ const (
 )
 
 var (
-	kubeMCPWait  = "until [ -e " + kubeMCPStartFile + " ]; do sleep 0.2; done; exec \"$0\" \"$@\""
+	kubeMCPWait  = "until [ -e " + kubeMCPStartFile + " ]; do sleep 0.2; done; \"$0\" \"$@\""
 	kubeMCPStart = []string{"touch", kubeMCPStartFile}
 )
 
 var _ MCPRunner = (*KubernetesBackend)(nil)
 
-// kubeMCPTask is a task's MCP state. Kill and Delete advance epoch before they
-// take the task lock, so a call that started before them starts no pod after.
+// kubeMCPTask is a task's MCP state. Kill and Delete advance epoch and close
+// stop before they take the task lock: a call that started before them sets up
+// neither the task nor a pod after them, and a pod it is starting is not
+// released.
 type kubeMCPTask struct {
 	epoch    uint64              // guarded by KubernetesBackend.mu
+	stop     chan struct{}       // closed when epoch advances; guarded by KubernetesBackend.mu
 	sessions map[string]*kubeMCP // guarded by KubernetesBackend.mu
 }
 
@@ -52,6 +57,19 @@ type kubeMCPTask struct {
 type kubeMCP struct {
 	gate                         chan struct{} // one in-flight call per stateful MCP session
 	pod, uid, fingerprint, proxy string
+	started                      bool // the bridge was released
+}
+
+func (s *kubeMCP) forget() {
+	s.pod, s.uid, s.fingerprint, s.proxy, s.started = "", "", "", "", false
+}
+
+// mcpCurrent reports whether no Kill or Delete came since a call of the
+// session captured epoch.
+func (b *KubernetesBackend) mcpCurrent(taskID string, mt *kubeMCPTask, epoch uint64, name string, s *kubeMCP) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.mcps[taskID] == mt && mt.epoch == epoch && mt.sessions[name] == s
 }
 
 func mcpSelector(hash string) string {
@@ -94,19 +112,20 @@ func (b *KubernetesBackend) MCP(ctx context.Context, taskID string, req MCPReque
 	b.mu.Lock()
 	mt := b.mcps[taskID]
 	if mt == nil {
-		mt = &kubeMCPTask{sessions: map[string]*kubeMCP{}}
+		mt = &kubeMCPTask{stop: make(chan struct{}), sessions: map[string]*kubeMCP{}}
 		b.mcps[taskID] = mt
 	}
-	epoch := mt.epoch
+	epoch, stop := mt.epoch, mt.stop
 	s := mt.sessions[req.Server]
 	if s == nil {
 		s = &kubeMCP{gate: make(chan struct{}, 1)}
 		mt.sessions[req.Server] = s
 	}
 	b.mu.Unlock()
+	current := func() bool { return b.mcpCurrent(taskID, mt, epoch, req.Server, s) }
 	// The task's proxy as an exec of the task builds it: a call without the
 	// block rules would replace it by one without them.
-	if _, err := b.ensureTask(ctx, taskID, scope.ScopeDomains, b.scopeForCluster(scope.ScopeCIDRs), scope.DenyRules); err != nil {
+	if _, err := b.ensureTask(ctx, taskID, scope.ScopeDomains, b.scopeForCluster(scope.ScopeCIDRs), scope.DenyRules, current); err != nil {
 		return out, err
 	}
 	select {
@@ -115,7 +134,17 @@ func (b *KubernetesBackend) MCP(ctx context.Context, taskID string, req MCPReque
 		return out, ctx.Err()
 	}
 	defer func() { <-s.gate }()
-	pod, err := b.ensureMCP(ctx, taskID, mt, epoch, req.Server, s, profile)
+	// A Kill or Delete cancels the start of the pod.
+	sctx, scancel := context.WithCancel(ctx)
+	defer scancel()
+	go func() {
+		select {
+		case <-stop:
+			scancel()
+		case <-sctx.Done():
+		}
+	}()
+	pod, err := b.ensureMCP(sctx, taskID, current, req.Server, s, profile)
 	if err != nil {
 		return out, err
 	}
@@ -140,84 +169,104 @@ func (b *KubernetesBackend) MCP(ctx context.Context, taskID string, req MCPReque
 	return out, nil
 }
 
-// ensureMCP returns the session's pod, started, under the task lock. A pod of
-// another profile or proxy address, or one that is not ready, is replaced, and
+// ensureMCP returns the session's pod, started. A pod of another profile or
+// proxy address, one that is not ready or was never released, is replaced, and
 // so is any pod of this server the session does not know (a create whose
-// response was lost, or one of an earlier runner): no session is adopted.
-func (b *KubernetesBackend) ensureMCP(ctx context.Context, taskID string, mt *kubeMCPTask, epoch uint64, name string, s *kubeMCP, p MCPProfile) (string, error) {
+// response was lost, or one of an earlier runner): no session is adopted. The
+// pod is created under the task lock and released under it again, while the
+// call is still current; its readiness and probes run without the lock, so
+// neither the task's commands nor Kill and Delete wait for a slow start (they
+// cancel ctx).
+func (b *KubernetesBackend) ensureMCP(ctx context.Context, taskID string, current func() bool, name string, s *kubeMCP, p MCPProfile) (string, error) {
 	unlock, _ := b.lockTask(taskID)
+	kt, pod, ready, err := b.createMCP(ctx, taskID, current, name, s, p)
+	unlock()
+	if err != nil || ready {
+		return pod, err
+	}
+	err = b.probeMCP(ctx, kt, pod)
+	unlock, _ = b.lockTask(taskID)
 	defer unlock()
-	b.mu.Lock()
-	current := b.mcps[taskID] == mt && mt.epoch == epoch && mt.sessions[name] == s
-	kt := b.tasks[taskID]
-	b.mu.Unlock()
-	if !current || kt == nil || kt.proxyIP == "" {
-		return "", fmt.Errorf("%w: MCP task was stopped or deleted", ErrNotFound)
+	if !current() || s.pod != pod {
+		err = fmt.Errorf("%w: MCP task was stopped or deleted", ErrNotFound)
+	}
+	if err == nil {
+		sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		var code int
+		if _, _, _, code, err = b.containerExec(sctx, pod, kubeMCPName, kubeMCPStart, 4096); err == nil && code != 0 {
+			err = fmt.Errorf("start MCP server in pod %s: exit %d", pod, code)
+		}
+	}
+	if err != nil {
+		if s.pod == pod {
+			err = errors.Join(err, b.dropMCP(ctx, s))
+		}
+		return "", err
+	}
+	s.started = true
+	return pod, nil
+}
+
+// createMCP returns the session's pod when it can be reused (ready), or
+// creates a new one after its policy. The caller holds the task lock.
+func (b *KubernetesBackend) createMCP(ctx context.Context, taskID string, current func() bool, name string, s *kubeMCP, p MCPProfile) (*kubeTask, string, bool, error) {
+	kt := b.getTask(taskID)
+	if !current() || kt == nil || kt.proxyIP == "" {
+		return nil, "", false, fmt.Errorf("%w: MCP task was stopped or deleted", ErrNotFound)
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return nil, "", false, err
 	}
 	config, _ := json.Marshal(p)
 	fingerprint := sha256Hex(string(config))
-	if s.pod != "" {
+	if s.pod != "" && s.started {
 		alive, err := b.podAlive(ctx, s.pod, s.uid)
 		if err != nil {
-			return "", err
+			return nil, "", false, err
 		}
 		if alive && s.fingerprint == fingerprint && s.proxy == kt.proxyIP {
-			return s.pod, nil
+			return kt, s.pod, true, nil
 		}
 	}
 	var pods struct {
 		Items []kubePod `json:"items"`
 	}
 	if err := b.do(ctx, http.MethodGet, b.nsPath("pods")+mcpSelector(kt.hash), nil, &pods); err != nil {
-		return "", err
+		return nil, "", false, err
 	}
 	for _, o := range pods.Items {
 		if o.Metadata.Annotations[labelMCPName] == name {
 			if _, err := b.deletePodAndWait(ctx, o.Metadata.Name, o.Metadata.UID); err != nil {
-				return "", err
+				return nil, "", false, err
 			}
 		}
 	}
-	s.pod, s.uid, s.fingerprint, s.proxy = "", "", "", ""
+	s.forget()
 	// The policy first: a pod must never run before its isolation exists.
 	if err := b.applyPolicy(ctx, b.proxyClientPolicyObj("artex-m-"+kt.hash, kt, componentMCP)); err != nil {
-		return "", fmt.Errorf("MCP network policy: %w", err)
+		return nil, "", false, fmt.Errorf("MCP network policy: %w", err)
 	}
 	n := kubePodName("artex-m-", kt.hash, "")
 	var created kubePod
 	if err := b.create(ctx, "pods", b.mcpPodObj(n, kt, name, fingerprint, p, config), &created); err != nil {
-		return "", fmt.Errorf("create MCP pod: %w", err)
+		return nil, "", false, fmt.Errorf("create MCP pod: %w", err)
 	}
 	s.pod, s.uid, s.fingerprint, s.proxy = n, created.Metadata.UID, fingerprint, kt.proxyIP
-	if err := b.startMCP(ctx, kt, n); err != nil {
-		return "", errors.Join(err, b.dropMCP(ctx, s))
-	}
-	return n, nil
+	return kt, n, false, nil
 }
 
-// startMCP waits for the pod, proves its policy is in effect as
-// waitNetworkReady does for a new worker (it reaches the proxy, and neither
-// the API server nor a public address directly), then releases the bridge.
-func (b *KubernetesBackend) startMCP(ctx context.Context, kt *kubeTask, pod string) error {
+// probeMCP waits for the pod and proves its policy is in effect as
+// waitNetworkReady does for a new worker: it reaches the proxy, and neither
+// the API server nor a public address directly.
+func (b *KubernetesBackend) probeMCP(ctx context.Context, kt *kubeTask, pod string) error {
 	if err := b.waitPodReady(ctx, pod); err != nil {
 		return err
 	}
-	if err := b.runProbes(ctx, kt.taskID, []kubeProbe{
+	return b.runProbes(ctx, kt.taskID, []kubeProbe{
 		{pod, kubeMCPName, []string{"bash", "-c", fmt.Sprintf("exec 3<>/dev/tcp/%s/%d", kt.proxyIP, DefaultProxyPort)}, "MCP server to proxy"},
 		{pod, kubeMCPName, []string{"bash", "-c", kubeDenyProbe(kubeProbePublicAddr)}, "MCP server egress deny"},
-	}); err != nil {
-		return err
-	}
-	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	_, _, _, code, err := b.containerExec(sctx, pod, kubeMCPName, kubeMCPStart, 4096)
-	if err == nil && code != 0 {
-		err = fmt.Errorf("start MCP server in pod %s: exit %d", pod, code)
-	}
-	return err
+	})
 }
 
 // mcpPodObj is an MCP pod: the worker's pod and container security, the task's
@@ -281,7 +330,7 @@ func (b *KubernetesBackend) dropMCP(ctx context.Context, s *kubeMCP) error {
 	if _, err := b.deletePodAndWait(cctx, s.pod, s.uid); err != nil && !isKubeStatus(err, http.StatusConflict) {
 		return err
 	}
-	s.pod, s.uid, s.fingerprint, s.proxy = "", "", "", ""
+	s.forget()
 	return nil
 }
 
@@ -296,12 +345,15 @@ func (b *KubernetesBackend) resetMCP(ctx context.Context, taskID string, s *kube
 	return b.dropMCP(ctx, s)
 }
 
-// stopMCPs makes the task's MCP calls in progress fail before they start a pod.
+// stopMCPs makes the task's MCP calls in progress fail before they set up the
+// task or start a pod, and cancels the pod starts they wait for.
 func (b *KubernetesBackend) stopMCPs(taskID string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if mt := b.mcps[taskID]; mt != nil {
 		mt.epoch++
+		close(mt.stop)
+		mt.stop = make(chan struct{})
 	}
 }
 
@@ -332,7 +384,7 @@ func (b *KubernetesBackend) removeMCPs(ctx context.Context, taskID string) error
 	defer b.mu.Unlock()
 	if mt := b.mcps[taskID]; mt != nil {
 		for _, s := range mt.sessions {
-			s.pod, s.uid, s.fingerprint, s.proxy = "", "", "", ""
+			s.forget()
 		}
 	}
 	return nil

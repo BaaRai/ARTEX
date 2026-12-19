@@ -3,9 +3,9 @@
        networkPolicy.enabled: they hold a compromised runner, which could
        otherwise start a task pod without its per-task policies. */}}
 # No traffic for any pod the runner creates unless its per-task policies allow
-# it. The runner adds a policy pair per task (worker to its proxy; proxy to
-# DNS, the internet and the task scope) before the pods and probes it before
-# the first command.
+# it. The runner adds policies per task (worker to its proxy; proxy to DNS,
+# the internet and the task scope; MCP pods to the proxy) before the pods and
+# probes them before the first command or MCP call.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
