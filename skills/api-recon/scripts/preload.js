@@ -189,7 +189,7 @@
   }
 
   // --- Mock helpers ---
-  const NEGATIVE_RE = /not\s*logged\s*in|\bnot(?!\s+(?:only|just)\b)(?:\s+\w+){0,3}\s*authorized|not\s*login|unauthorized|forbidden/i;
+  const NEGATIVE_RE = /not\s*logged\s*in|\bnot(?!\s+(?:only\b|just\b(?!\s+yet\b)))(?:\s+\w+){0,3}\s*authorized|not\s*login|unauthorized|forbidden/i;
   const tier = CONFIG.mockTier || 'L1+L2';
 
   function patchJsonBody(text) {
