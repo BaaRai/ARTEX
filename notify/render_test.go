@@ -174,3 +174,23 @@ func TestTruncateHTMLKeepsEllipsisAfterBackingOff(t *testing.T) {
 		}
 	}
 }
+
+func TestTruncateHTMLMarksEveryCut(t *testing.T) {
+	s := `<b>Title</b> a &amp; b <a href="https://example.com/x">View</a>`
+	n := utf8.RuneCountInString(s)
+	for max := 1; max < n; max++ {
+		got := TruncateHTML(s, max)
+		if c := utf8.RuneCountInString(got); c > max {
+			t.Fatalf("max=%d: result of %d characters exceeds the limit: %q", max, c, got)
+		}
+		if max > 1 && !strings.HasSuffix(got, ellipsis) {
+			t.Fatalf("max=%d: truncated result has no ellipsis: %q", max, got)
+		}
+	}
+	if got := TruncateHTML(s, 1); got != "" {
+		t.Fatalf("max=1 has no room for the ellipsis or the tag, got %q", got)
+	}
+	if got := TruncateHTML(s, n); got != s {
+		t.Fatalf("a string within the limit must be returned as-is, got %q", got)
+	}
+}
