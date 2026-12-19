@@ -1,0 +1,12 @@
+{
+  "browser": {
+    "image": "artex-mcp-playwright:local",
+    "command": "/usr/bin/playwright-mcp",
+    "args": [
+      "--headless",
+      "--browser",
+      "chromium"
+    ],
+    "memory_mib": 2048
+  }
+}
