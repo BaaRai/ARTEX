@@ -27,6 +27,7 @@ func TestLineValidate(t *testing.T) {
 		// a query or fragment would make lineEndpoint target "/" instead of the push path.
 		{"channel_access_token": "tok", "to": "U123", "base_url": "https://proxy.example.com/?k=v"},
 		{"channel_access_token": "tok", "to": "U123", "base_url": "https://proxy.example.com/#x"},
+		{"channel_access_token": "tok", "to": "U123", "base_url": "https://proxy.example.com/#"}, // bare delimiter
 	}
 	for _, cfg := range bad {
 		if err := (lineChannel{}).Validate(cfg); err == nil {
@@ -143,6 +144,25 @@ func TestLineDropsLinkTailThatWouldStarveBody(t *testing.T) {
 	}
 	if utf16Size(got) > lineTextLimit {
 		t.Errorf("fitted text = %d UTF-16 units, over the %d limit", utf16Size(got), lineTextLimit)
+	}
+}
+
+func TestLineEndpointBuildsPushPath(t *testing.T) {
+	cases := map[string]string{
+		"":                              "https://api.line.me/v2/bot/message/push",
+		"https://proxy.example.com":     "https://proxy.example.com/v2/bot/message/push",
+		"https://proxy.example.com/":    "https://proxy.example.com/v2/bot/message/push",
+		"https://proxy.example.com/api": "https://proxy.example.com/api/v2/bot/message/push",
+	}
+	for base, want := range cases {
+		got, err := lineEndpoint(map[string]any{"base_url": base})
+		if err != nil {
+			t.Errorf("lineEndpoint(%q) error: %v", base, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("lineEndpoint(%q) = %q, want %q", base, got, want)
+		}
 	}
 }
 
