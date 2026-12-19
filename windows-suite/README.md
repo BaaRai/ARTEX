@@ -118,12 +118,12 @@ windows-suite\
   clone-vapt-tools.ps1      clones the upstream tool repositories
   setup-wrappers.ps1        builds the .cmd wrappers used by the registry
   DEPLOY.md                 server/hosting guide
-  TEST-REPORT.md            self-test log (sanitized)
+  VERIFICATION.md           self-test log
 ```
 
 ## Verification
 
-`TEST-REPORT.md` records the last self-test: every profile was run against local
+`VERIFICATION.md` records the last self-test: every profile was run against local
 fixtures and expected results were confirmed; known environment limits (blocked
 binaries, Maven rate limiting, missing SDKs) are listed there.
 
