@@ -284,6 +284,35 @@ func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64
 	return lines, s.seq
 }
 
+// recentFiltered returns ring lines with Seq > since that match f, at most
+// limit (0 = every match), and the cursor to resume from: the ring's latest
+// seq when the whole span was examined, otherwise the seq just before the
+// first unexamined line. Filtered-out lines never advance the caller past a
+// matching one.
+func (s *logSinkT) recentFiltered(since int64, limit int, f logFilter) (lines []LogLine, cursor int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.ring) == 0 || since >= s.seq {
+		return nil, s.seq
+	}
+	start := 0
+	if first := s.ring[s.first].Seq; since >= first {
+		start = int(since-first) + 1
+	}
+	cursor = s.seq
+	for i := start; i < len(s.ring); i++ {
+		l := s.ring[s.slot(i)]
+		if limit > 0 && len(lines) >= limit {
+			cursor = l.Seq - 1 // resume exactly at this unexamined line
+			break
+		}
+		if f.matches(l) {
+			lines = append(lines, l)
+		}
+	}
+	return lines, cursor
+}
+
 // gap returns a synthetic warning line when since predates the ring, so a
 // reconnecting client knows lines were lost instead of believing it has
 // everything; false when nothing is missing.

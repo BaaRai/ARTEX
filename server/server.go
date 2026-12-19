@@ -3894,10 +3894,23 @@ func (s *Server) conversationTokens(w http.ResponseWriter, r *http.Request) {
 // live join gap-free; on reconnect the client passes its last seq to catch any
 // dropped events. Optional ?intent=<id> scopes the stream to one worker session.
 // getLogs returns recent backend log lines (Seq > since), newest-last.
+// Optional ?level=<info|warn|error>&tag=<tag>&task=<id> filter both the ring
+// read and (for the SSE variant) live delivery; without them nothing changes.
 func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
 	limit := atoiDefault(r.URL.Query().Get("limit"), 500)
-	lines, cursor := logSink.recent(since, limit)
+	filter, ferr := parseLogFilters(r.URL.Query())
+	if ferr != nil {
+		writeErr(w, 400, ferr.Error())
+		return
+	}
+	var lines []LogLine
+	var cursor int64
+	if filter.empty() {
+		lines, cursor = logSink.recent(since, limit)
+	} else {
+		lines, cursor = logSink.recentFiltered(since, limit, filter)
+	}
 	if gap, ok := logSink.gap(since); ok {
 		lines = append([]LogLine{gap}, lines...)
 	}
@@ -3927,15 +3940,23 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 {
 		limit = 200
 	}
+	filter, ferr := parseLogFilters(query)
+	if ferr != nil {
+		writeErr(w, 400, ferr.Error())
+		return
+	}
 	// Fetch one extra row to distinguish a full final page from one with more
 	// history. IDs can have gaps, so the oldest ID alone cannot tell us.
 	ctx, cancel := context.WithTimeout(r.Context(), logDatabaseTimeout)
 	defer cancel()
+	// Level and tag are filtered in SQL. The task id is a correlation id parsed
+	// from the text (server_logs stores no task column), so it is applied below.
+	qf := db.LogQueryFilter{Level: filter.level, Tag: filter.tag}
 	var rows []*db.DBLog
 	if before <= 0 {
-		rows, err = s.m.pg.RecentLogsContext(ctx, limit+1)
+		rows, err = s.m.pg.RecentLogsFilteredContext(ctx, limit+1, qf)
 	} else {
-		rows, err = s.m.pg.ListLogsBeforeContext(ctx, before, limit+1)
+		rows, err = s.m.pg.ListLogsBeforeFilteredContext(ctx, before, limit+1, qf)
 	}
 	if err != nil {
 		switch {
@@ -3954,9 +3975,15 @@ func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
 	if hasMore {
 		rows = rows[1:] // Both queries return oldest first.
 	}
-	items := make([]LogLine, len(rows))
-	for i, row := range rows {
-		items[i] = logLineFromDB(row)
+	items := make([]LogLine, 0, len(rows))
+	for _, row := range rows {
+		item := logLineFromDB(row)
+		if filter.task != "" && item.TaskID == "" {
+			item.TaskID, _, _ = correlationIDs(row.Text)
+		}
+		if filter.matches(item) {
+			items = append(items, item)
+		}
 	}
 	writeJSON(w, 200, map[string]any{"items": items, "has_more": hasMore})
 }
@@ -3975,6 +4002,11 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	tok := extractToken(r) // checked again on every line and keep-alive
 	since := logResumeCursor(r.URL.Query().Get("since"), r.Header.Get("Last-Event-ID"))
+	filter, ferr := parseLogFilters(r.URL.Query())
+	if ferr != nil {
+		writeErr(w, 400, ferr.Error())
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -3989,7 +4021,16 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", l.Seq, b)
 		flusher.Flush()
 	}
-	lines, cursor := logSink.recent(since, 1000)
+	var lines []LogLine
+	var cursor int64
+	if filter.empty() {
+		lines, cursor = logSink.recent(since, 1000)
+	} else {
+		// A filtered replay sends every match in the bounded ring (no limit),
+		// so the cursor reaches the ring's end and a reconnect cannot miss a
+		// match between the last sent line and the last filtered one.
+		lines, cursor = logSink.recentFiltered(since, 0, filter)
+	}
 	if gap, ok := logSink.gap(since); ok {
 		lines = append([]LogLine{gap}, lines...)
 	}
@@ -4019,6 +4060,9 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			since = l.Seq
+			if !filter.matches(l) {
+				continue // filtered out, but the cursor still advanced
+			}
 			send(l)
 		case <-ping.C:
 			if !s.sessionOK(tok) {
@@ -4496,29 +4540,29 @@ func (s *Server) settingsPayload() map[string]any {
 	}
 	limits := notifyLimits(s.m.pg)
 	return map[string]any{
-		"traffic_capture":          s.m.TrafficEnabled(),
-		"traffic_retention_days":   trafficRetentionDays(s.m.pg),
+		"traffic_capture":            s.m.TrafficEnabled(),
+		"traffic_retention_days":     trafficRetentionDays(s.m.pg),
 		"server_logs_retention_days": serverLogRetentionDays(s.m.pg),
-		"agent_traffic_binding":    s.m.pg.GetBool(settingAgentTrafficBinding, false),
-		"triage_profile_id":        s.triageProfileID(),
-		"triage_min_confidence":    s.triageMinConfidence(),
-		"llm_record":               s.m.LLMRecordEnabled(),
-		"web_search_enabled":       on,
-		"web_search_backend":       backend,
-		"brave_key_set":            strings.TrimSpace(braveKey) != "",
-		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
-		"keenable_key_set":         strings.TrimSpace(keenableKey) != "",
-		"web_search_proxy":         maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
-		"web_search_proxy_set":     proxy != "",
-		"global_proxy":             maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
-		"global_proxy_set":         globalProxy != "",
-		"global_proxy_pool_entry":  poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
-		"proxy_check_url":          maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
-		"proxy_check_url_set":      proxyCheckURL != "",
-		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
-		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
-		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
-		"task_concurrency_limit":   concLimit,                   // max simultaneously running tasks (default 5 when enabled)
+		"agent_traffic_binding":      s.m.pg.GetBool(settingAgentTrafficBinding, false),
+		"triage_profile_id":          s.triageProfileID(),
+		"triage_min_confidence":      s.triageMinConfidence(),
+		"llm_record":                 s.m.LLMRecordEnabled(),
+		"web_search_enabled":         on,
+		"web_search_backend":         backend,
+		"brave_key_set":              strings.TrimSpace(braveKey) != "",
+		"tavily_key_set":             strings.TrimSpace(tavilyKey) != "",
+		"keenable_key_set":           strings.TrimSpace(keenableKey) != "",
+		"web_search_proxy":           maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
+		"web_search_proxy_set":       proxy != "",
+		"global_proxy":               maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
+		"global_proxy_set":           globalProxy != "",
+		"global_proxy_pool_entry":    poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
+		"proxy_check_url":            maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
+		"proxy_check_url_set":        proxyCheckURL != "",
+		"python_interpreter":         strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
+		"workers":                    s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
+		"task_concurrency_enabled":   concOn,                      // task concurrency cap switch (default off)
+		"task_concurrency_limit":     concLimit,                   // max simultaneously running tasks (default 5 when enabled)
 		// LLM failover pool. Default off; when on, agents on the global active profile automatically
 		// switch to the next profile when the current one is unavailable. bind_fallback only matters when the pool is on (default off).
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
@@ -4586,8 +4630,8 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Traffic retention window in days; 0 keeps recorded traffic forever.
 		TrafficRetentionDays *int `json:"traffic_retention_days"`
 		// Server-log retention window in days; 0 keeps logs forever.
-		ServerLogsRetentionDays *int `json:"server_logs_retention_days"`
-		LLMRecord            *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
+		ServerLogsRetentionDays *int  `json:"server_logs_retention_days"`
+		LLMRecord               *bool `json:"llm_record"` // LLM recording switch (default off); takes effect immediately, no agent rebuild needed
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
 		// key is optional even when its backend is selected: empty uses the keyless public endpoint.

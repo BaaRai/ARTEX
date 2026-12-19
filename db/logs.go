@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"slices"
 	"time"
 )
@@ -56,6 +57,57 @@ func (d *DB) ListLogsBeforeContext(ctx context.Context, beforeID int64, limit in
 		  WHERE id < $1
 		  ORDER BY id DESC
 		  LIMIT $2`, beforeID, limit)
+}
+
+// LogQueryFilter narrows a persisted log page. Zero fields do not filter:
+// Level is the minimum severity (info/warn/error) and Tag is compared
+// case-insensitively. The task filter stays in the caller: server_logs has no
+// task column, and the correlation id is parsed from the text (best effort).
+type LogQueryFilter struct {
+	Level string
+	Tag   string
+}
+
+// logLevelRank orders levels for the SQL severity floor; an unknown level
+// counts as info, like the live ring's ranking.
+func logLevelRank(level string) int {
+	switch level {
+	case "error":
+		return 3
+	case "warn":
+		return 2
+	default:
+		return 1
+	}
+}
+
+// logFilterSQL builds the level/tag predicate for parameter positions starting
+// at n (n = level, n+1 = level rank, n+2 = tag). It stays portable (SQLite in
+// tests, PostgreSQL in production): no array casts or array operators.
+func logFilterSQL(n int) string {
+	return fmt.Sprintf(`($%[1]d = '' OR CASE lower(level) WHEN 'error' THEN 3 WHEN 'warn' THEN 2 ELSE 1 END >= $%[2]d)
+		    AND ($%[3]d = '' OR lower(tag) = lower($%[3]d))`, n, n+1, n+2)
+}
+
+// RecentLogsFilteredContext is RecentLogsContext with the level/tag conditions
+// applied in SQL, so a rare level does not require paging the whole table.
+func (d *DB) RecentLogsFilteredContext(ctx context.Context, limit int, f LogQueryFilter) ([]*DBLog, error) {
+	return d.logsOldestFirst(ctx, `SELECT id, created_at, level, tag, text
+		   FROM server_logs
+		  WHERE `+logFilterSQL(1)+`
+		  ORDER BY id DESC
+		  LIMIT $4`, f.Level, logLevelRank(f.Level), f.Tag, limit)
+}
+
+// ListLogsBeforeFilteredContext is ListLogsBeforeContext with the level/tag
+// conditions applied in SQL.
+func (d *DB) ListLogsBeforeFilteredContext(ctx context.Context, beforeID int64, limit int, f LogQueryFilter) ([]*DBLog, error) {
+	return d.logsOldestFirst(ctx, `SELECT id, created_at, level, tag, text
+		   FROM server_logs
+		  WHERE id < $1
+		    AND `+logFilterSQL(2)+`
+		  ORDER BY id DESC
+		  LIMIT $5`, beforeID, f.Level, logLevelRank(f.Level), f.Tag, limit)
 }
 
 // DeleteLogsBefore removes server_logs rows older than cutoff in bounded
