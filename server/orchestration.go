@@ -1204,14 +1204,45 @@ const oldListTaskCredentialsDescription = "List this task's test accounts: user-
 // agent bindings and the enabled flag are not written. A row that already
 // matches is not updated. A read or decode error is logged and retried next start.
 func (s *Server) refreshTaskCredentialContract() {
+	seeds := credentialToolContractSeeds()
+	s.refreshOneCredentialTool("save_task_credential", oldSaveTaskCredentialDescription, seeds["save_task_credential"], true)
+	s.refreshOneCredentialTool("list_task_credentials", oldListTaskCredentialsDescription, seeds["list_task_credentials"], false)
+}
+
+func credentialToolContractSeeds() map[string]agent.ToolSeed {
 	seeds := map[string]agent.ToolSeed{}
 	for _, sd := range agent.BuiltinToolSeeds() {
 		if sd.Key == "save_task_credential" || sd.Key == "list_task_credentials" {
 			seeds[sd.Key] = sd
 		}
 	}
-	s.refreshOneCredentialTool("save_task_credential", oldSaveTaskCredentialDescription, seeds["save_task_credential"], true)
-	s.refreshOneCredentialTool("list_task_credentials", oldListTaskCredentialsDescription, seeds["list_task_credentials"], false)
+	return seeds
+}
+
+// applyCredentialToolContract upgrades the in-memory catalog row used by
+// ToolResolve when startup could not persist the same refresh. A successful
+// catalog read must not keep advertising the old contract just because the
+// earlier write failed.
+func applyCredentialToolContract(row *db.Tool, seeds map[string]agent.ToolSeed) {
+	if row == nil || !row.System || row.Kind != "builtin" {
+		return
+	}
+	seed, ok := seeds[row.Key]
+	if !ok {
+		return
+	}
+	oldDesc := oldSaveTaskCredentialDescription
+	addRecovered := true
+	if row.Key == "list_task_credentials" {
+		oldDesc = oldListTaskCredentialsDescription
+		addRecovered = false
+	}
+	desc, schema, changed, err := upgradeCredentialToolContract(row.Description, row.Schema, oldDesc, seed.Desc, seed.Schema, addRecovered)
+	if err != nil || !changed {
+		return
+	}
+	row.Description = desc
+	row.Schema = schema
 }
 
 func (s *Server) refreshOneCredentialTool(key, oldDesc string, seed agent.ToolSeed, addRecovered bool) {
