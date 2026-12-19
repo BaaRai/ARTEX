@@ -92,6 +92,13 @@ type KubeConfig struct {
 	// must share a node.
 	PinNode string
 
+	// SELinuxLevel, when set, is put on every task pod as
+	// securityContext.seLinuxOptions.level, matching the panel and the runner:
+	// on SELinux-enforcing nodes every pod otherwise gets its own MCS
+	// categories, the kubelet relabels only the volume's mount root, and
+	// subPath mounts of pre-existing directories fail with EACCES even as root.
+	SELinuxLevel string
+
 	// Worker resources; defaults mirror DockerBackend (2 CPU, 2Gi).
 	WorkerCPULimit    string
 	WorkerMemoryLimit string
@@ -218,6 +225,12 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	if cfg.AuditSubPath == "" {
 		cfg.AuditSubPath = "egress-audit"
 	}
+	if seLinuxLevel := cfg.SELinuxLevel; seLinuxLevel != "" {
+		m := kubeSELinuxLevelRE.FindStringSubmatch(seLinuxLevel)
+		if m == nil || m[1] == m[2] {
+			return nil, fmt.Errorf("Invalid seLinux level: %q (want s0:cN,cM with N != M in 0..1023)", seLinuxLevel)
+		}
+	}
 	// Workers mount <tasks>/<id>, proxies <audit>/<id>: the two trees must be
 	// distinct and not nested, or a task ID could name the other tree.
 	sub := []string{path.Clean(cfg.TasksSubPath), path.Clean(cfg.AuditSubPath)}
@@ -324,6 +337,7 @@ func (b *KubernetesBackend) Namespace() string { return b.cfg.Namespace }
 //	ARTEX_KUBE_DNS_LABELS           comma list of k=v; default k8s-app=kube-dns
 //	ARTEX_KUBE_POD_READY_TIMEOUT    Go duration; default 2m
 //	ARTEX_KUBE_PIN_NODE             node name task pods must run on (ReadWriteOnce data volume)
+//	ARTEX_KUBE_SELINUX_LEVEL        shared SELinux MCS level for panel, runner and task pods
 //	ARTEX_KUBE_WORKER_CPU_LIMIT     default "2"
 //	ARTEX_KUBE_WORKER_MEMORY_LIMIT  default "2Gi"
 //	ARTEX_LANDLOCK                  worker filesystem policy: "enforce" (default, degrades
@@ -342,6 +356,7 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 		ServiceAccount:   get("ARTEX_KUBE_SERVICE_ACCOUNT"),
 		DNSNamespace:     get("ARTEX_KUBE_DNS_NAMESPACE"),
 		PinNode:          get("ARTEX_KUBE_PIN_NODE"),
+		SELinuxLevel:     get("ARTEX_KUBE_SELINUX_LEVEL"),
 		ClusterCIDRs:     ParseCSV(get("ARTEX_KUBE_CLUSTER_CIDRS")),
 
 		WorkerCPULimit:    get("ARTEX_KUBE_WORKER_CPU_LIMIT"),
@@ -378,6 +393,12 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 		}
 		cfg.PodReadyTimeout = d
 	}
+	if v := cfg.SELinuxLevel; v != "" {
+		m := kubeSELinuxLevelRE.FindStringSubmatch(v)
+		if m == nil || m[1] == m[2] {
+			return KubeConfig{}, fmt.Errorf("ARTEX_KUBE_SELINUX_LEVEL: %q (want s0:cN,cM with N != M in 0..1023)", v)
+		}
+	}
 	switch cfg.ImagePullPolicy {
 	case "", "Always", "IfNotPresent", "Never":
 	default:
@@ -385,6 +406,11 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 	}
 	return cfg, nil
 }
+
+// kubeSELinuxLevelRE matches the MCS levels the chart admits
+// (sandbox.selinuxLevel in deploy/helm/artex): s0 and two categories in
+// c0..c1023, without leading zeros, so equal strings are equal categories.
+var kubeSELinuxLevelRE = regexp.MustCompile(`^s0:(c(?:[0-9]|[1-9][0-9]{1,2}|10[01][0-9]|102[0-3])),(c(?:[0-9]|[1-9][0-9]{1,2}|10[01][0-9]|102[0-3]))$`)
 
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
@@ -543,7 +569,11 @@ func (b *KubernetesBackend) meta(name string, kt *kubeTask, component string, ex
 func (b *KubernetesBackend) prepareDirs(taskID string) {
 	for _, dir := range []string{filepath.Join(b.cfg.WorkspaceRoot, taskID), filepath.Join(b.cfg.AuditRoot, taskID)} {
 		if err := os.MkdirAll(dir, 0o775); err != nil {
-			log.Printf("[runner] mkdir %s: %v", dir, err)
+			if os.IsPermission(err) {
+				log.Printf("[runner] mkdir %s: %v (SELinux enforcing on the node? set sandbox.selinuxLevel in the Helm chart, or run the node with SELinux permissive)", dir, err)
+			} else {
+				log.Printf("[runner] mkdir %s: %v", dir, err)
+			}
 			continue
 		}
 		_ = os.Chown(dir, WorkerUID, WorkerGID)
@@ -564,6 +594,12 @@ func (b *KubernetesBackend) podSecurity() (map[string]any, map[string]any) {
 		"readOnlyRootFilesystem":   true,
 		"privileged":               false,
 		"capabilities":             map[string]any{"drop": []string{"ALL"}},
+	}
+	if b.cfg.SELinuxLevel != "" {
+		// The admission policy requires the same level on the pod and the
+		// container security contexts.
+		pod["seLinuxOptions"] = map[string]any{"level": b.cfg.SELinuxLevel}
+		ctr["seLinuxOptions"] = map[string]any{"level": b.cfg.SELinuxLevel}
 	}
 	return pod, ctr
 }
