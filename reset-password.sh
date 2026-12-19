@@ -13,7 +13,8 @@
 # Two deployments:
 #   local (default) — host connects to the database directly with psql. Connection
 #                    info priority: args > --dsn/$ARTEX_PG_DSN > $ARTEX_PG_HOST/PORT/USER/
-#                    PASSWORD/DBNAME/SSLMODE > config.json database.*
+#                    PASSWORD/DBNAME/SSLMODE > database.* of --config, $ARTEX_CONFIG or
+#                    ./config.json
 #   docker          — runs psql inside the postgres container via `docker compose
 #                    exec` (or `docker exec`) (compose does not expose 5432 by default).
 #
@@ -124,7 +125,7 @@ has_pg_env_parts() {
 
 # ---- Auto-detect mode ---------------------------------------------------------
 if [[ -z "$MODE" ]]; then
-  if [[ -n "$DSN$HOST$USER$DBNAME" || -n "${ARTEX_PG_DSN:-}" ]] || has_pg_env_parts || [[ -f "${CONFIG:-config.json}" ]]; then
+  if [[ -n "$DSN$HOST$USER$DBNAME" || -n "${ARTEX_PG_DSN:-}" ]] || has_pg_env_parts || [[ -f "${CONFIG:-${ARTEX_CONFIG:-config.json}}" ]]; then
     MODE="local"
   elif command -v docker >/dev/null 2>&1 && [[ -f docker-compose.yml ]]; then
     MODE="docker"
@@ -210,7 +211,7 @@ if [[ "$MODE" == "local" ]]; then
     PORT="${PORT:-${ARTEX_PG_PORT:-}}"; SSLMODE="${SSLMODE:-${ARTEX_PG_SSLMODE:-}}"
     DBPASS="${DBPASS:-${ARTEX_PG_PASSWORD:-}}"
   elif [[ -z "$DSN" && -z "$HOST$USER$DBNAME" ]]; then
-    cfg="${CONFIG:-config.json}"
+    cfg="${CONFIG:-${ARTEX_CONFIG:-config.json}}"
     if [[ -f "$cfg" ]]; then
       info "reading database config from $cfg"
       apply_config_fields < <(read_config_json "$cfg")

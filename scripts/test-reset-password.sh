@@ -113,4 +113,12 @@ rm -f "$tmp/bin/docker"
 expect "ARTEX_PG_* parts select local mode" \
   'args=-h env.internal -p 6543 -U envuser -d envdb -v ON_ERROR_STOP=1 -q'
 
+# 6. ARTEX_CONFIG names the config file, as it does for the server.
+mkdir -p "$tmp/artex-config" "$tmp/etc"
+write_config "$tmp/etc/artex.json"
+run_reset "$tmp/artex-config" ARTEX_CONFIG="$tmp/etc/artex.json" || true
+expect "ARTEX_CONFIG" \
+  'args=-h file.internal -p 5433 -U fileuser -d filedb -v ON_ERROR_STOP=1 -q' \
+  'PGPASSWORD=filepass'
+
 exit "$fail"
