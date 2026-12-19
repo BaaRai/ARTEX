@@ -41,8 +41,10 @@ func (s *ExplorationStore) PlanningContinuations(ctx context.Context, before int
 	where := `exploration_id=$1 AND kind='fact' AND state='confirmed'
  AND ((COALESCE(payload->>'outcome','') NOT IN ('verified','negative') AND length(btrim(COALESCE(payload->>'checkpoint','')))>0)
  OR (payload->>'outcome'='blocked' AND length(btrim(COALESCE(payload->>'revisit_condition','')))>0))
- AND ($2='' OR payload::text ILIKE '%'||$2||'%')`
-	q = strings.TrimSpace(q)
+ AND ($2='' OR payload::text ILIKE $2)`
+	if q = strings.TrimSpace(q); q != "" {
+		q = likeContainsJSON(q)
+	}
 	err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM exploration_nodes WHERE `+where, s.expID, q).Scan(&total)
 	if err != nil {
 		return
