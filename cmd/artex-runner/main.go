@@ -194,7 +194,16 @@ func buildBackend() (sandbox.Backend, error) {
 			log.Printf("[runner] %s is not set; ADB protocol traffic on configured endpoints will be refused", sandbox.EnvADBSerial)
 		}
 		captureUpstream := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream))
-		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t", sock, len(adbEndpoints), adbSerial != "")
+		egressUpstream := strings.TrimSpace(os.Getenv(sandbox.EnvEgressUpstream))
+		parsedUpstream, err := sandbox.ParseEgressUpstream(egressUpstream)
+		if err != nil {
+			return nil, err
+		}
+		egressUpstreamLabel := "direct"
+		if parsedUpstream != nil {
+			egressUpstreamLabel = parsedUpstream.String()
+		}
+		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t egress_upstream=%s", sock, len(adbEndpoints), adbSerial != "", egressUpstreamLabel)
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			Landlock:          landlockMode,
 			SocketPath:        sock,
@@ -215,11 +224,15 @@ func buildBackend() (sandbox.Backend, error) {
 			WorkerKVMGID:      envInt("ARTEX_WORKER_KVM_GID"),
 			CaptureUpstream:   captureUpstream,
 			CaptureNet:        envOr(sandbox.EnvCaptureNet, sandbox.DefaultCaptureNet),
+			EgressUpstream:    egressUpstream,
 			WorkerMemoryMiB:   parseWorkerMemoryMiB(os.Getenv(sandbox.EnvWorkerMemoryMiB)),
 			ADBAllowEndpoints: adbEndpoints,
 			ADBSerial:         adbSerial,
 		}), nil
 	case sandbox.BackendKubernetes:
+		if strings.TrimSpace(os.Getenv(sandbox.EnvEgressUpstream)) != "" {
+			return nil, fmt.Errorf("%s is not supported by the Kubernetes backend; refusing to start rather than dial targets directly", sandbox.EnvEgressUpstream)
+		}
 		cfg, err := sandbox.KubeConfigFromEnv()
 		if err != nil {
 			return nil, err
