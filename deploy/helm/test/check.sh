@@ -119,6 +119,15 @@ refuse quote-in-cpu-limit 'sandbox/worker/cpuLimit' "${M[@]}" --set "sandbox.wor
 refuse unknown-key "additional properties 'foo' not allowed" "${M[@]}" --set foo=bar
 refuse panel-replicas "additional properties 'replicas' not allowed" "${M[@]}" --set panel.replicas=2
 refuse ready-timeout-0 'sandbox/podReadyTimeout' "${M[@]}" --set sandbox.podReadyTimeout=0s
+# MCP profiles: what the runner refuses at start, and nothing the policies quote.
+mcp() { printf 'sandbox.mcpProfiles={"%s":{"image":"%s","command":"%s"%s}}' "$@"; }
+refuse mcp-relative-command 'sandbox/mcpProfiles/rea/command' "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local rea-task ',"memory_mib":4096')"
+refuse mcp-no-memory "missing property 'memory_mib'" "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task '')"
+refuse mcp-memory-64 'sandbox/mcpProfiles/rea/memory_mib' "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task ',"memory_mib":64')"
+refuse mcp-privileged "additional properties 'privileged' not allowed" "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task ',"memory_mib":4096,"privileged":true')"
+refuse mcp-name "invalid propertyName 'r e a'" "${M[@]}" --set-json "$(mcp 'r e a' artex-mcp-rea:local /usr/local/bin/rea-task ',"memory_mib":4096')"
+refuse mcp-secret-env "invalid propertyName 'API_TOKEN'" "${M[@]}" --set-json "$(mcp rea artex-mcp-rea:local /usr/local/bin/rea-task ',"memory_mib":4096,"env":{"API_TOKEN":"x"}')"
+refuse mcp-quote-in-image 'sandbox/mcpProfiles/rea/image' "${M[@]}" --set-json "$(mcp rea "evil'image" /usr/local/bin/rea-task ',"memory_mib":4096')"
 nine=$(printf '"10.%d.0.0/16",' 1 2 3 4 5 6 7 8 9)
 refuse cluster-cidrs-9 'maxItems' "${M[@]}" --set-json "sandbox.clusterCIDRs=[${nine%,}]"
 refuse api-cidrs-9 'maxItems' "${M[@]}" --set-json "networkPolicy.apiServerCIDRs=[${nine%,}]"

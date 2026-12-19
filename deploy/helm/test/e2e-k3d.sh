@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end test of the Helm chart on a local k3d cluster: builds the four
-# images from this checkout, installs the chart, runs one sandbox task through
-# the runner API, and checks the admission policies as the runner's service
-# account. CI does not run it.
+# images and an MCP runtime image from this checkout, installs the chart, runs
+# one sandbox task and one of its stdio MCP servers through the runner API, and
+# checks the admission policies as the runner's service account. CI does not
+# run it.
 #
 #   ARTEX_E2E_K3D=1 deploy/helm/test/e2e-k3d.sh
 #
@@ -11,8 +12,8 @@
 # the run keeps its Secret, deletes task objects left over and restarts the
 # panel and runner on the images just imported.
 # SKIP_BUILD=1 reuses the artex*:e2e images. PANEL_IMAGE=<image> uses a panel
-# image built before instead of building the Dockerfile; the runner, worker
-# and egress proxy images always come from this checkout. K3S_IMAGE picks the
+# image built before instead of building the Dockerfile; the runner, worker,
+# egress proxy and MCP runtime images always come from this checkout. K3S_IMAGE picks the
 # k3s version (1.31 or later, for example rancher/k3s:v1.34.13-k3s1). It uses
 # its own kubeconfig file and never changes the current context.
 # Needs docker, k3d, kubectl, helm (3.10 or later), curl and jq.
@@ -69,8 +70,9 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
 	for i in runner worker egress-proxy; do
 		docker build -t "artex-$i:e2e" -f "$ROOT/Dockerfile.$i" "$ROOT"
 	done
+	docker build -t artex-mcp-runtime:e2e -f "$ROOT/Dockerfile.mcp-rea" --target runtime "$ROOT"
 fi
-k3d image import -c "$CLUSTER" artex:e2e artex-runner:e2e artex-worker:e2e artex-egress-proxy:e2e
+k3d image import -c "$CLUSTER" artex:e2e artex-runner:e2e artex-worker:e2e artex-egress-proxy:e2e artex-mcp-runtime:e2e
 
 log "installing the chart"
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
@@ -98,7 +100,8 @@ echo "node CIDRs ${node%,}, API server $api"
 args=(--set existingSecret=artex-secrets --set images.pullPolicy=Never --set images.tag=e2e
 	--set images.artex.repository=artex --set images.runner.repository=artex-runner
 	--set images.worker.repository=artex-worker --set images.egressProxy.repository=artex-egress-proxy
-	--set "sandbox.clusterCIDRs={10.42.0.0/16,10.43.0.0/16,${node%,}}" --set "networkPolicy.apiServerCIDRs={$api}")
+	--set "sandbox.clusterCIDRs={10.42.0.0/16,10.43.0.0/16,${node%,}}" --set "networkPolicy.apiServerCIDRs={$api}"
+	--set-json 'sandbox.mcpProfiles={"probe":{"image":"artex-mcp-runtime:e2e","command":"/usr/bin/python3","args":["/workspace/mcp_probe.py"],"memory_mib":256}}')
 # Helm creates the admission policies after the runner: roll back a failed install.
 case $(helm version --short) in
 v3.*) args+=(--atomic) ;;
@@ -213,6 +216,56 @@ fi
 warn=$(jq -r '.[] | .metadata.name as $n | .status.typeChecking.expressionWarnings // [] | .[] | $n + " " + .fieldRef + ": " + .warning' <<<"$vaps")
 [ -z "$warn" ] || die "type warnings in the admission policies: $warn"
 echo "type-checked by the API server: 4 of 4 policies, no warnings"
+
+log "a stdio MCP server of the task"
+# A minimal stdio MCP server in the task's workspace: its one tool connects to
+# 1.1.1.1:443 directly, without the proxy.
+probe='import json,socket,sys
+for line in sys.stdin:
+    r=json.loads(line)
+    if "id" not in r: continue
+    m,res=r["method"],{}
+    if m=="initialize": res={"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"probe","version":"1"}}
+    if m=="tools/list": res={"tools":[{"name":"direct","description":"direct","inputSchema":{"type":"object"}}]}
+    if m=="tools/call":
+        try: socket.create_connection(("1.1.1.1",443),timeout=3).close(); t="open"
+        except OSError as e: t="blocked: %s"%e
+        res={"content":[{"type":"text","text":t}]}
+    print(json.dumps({"jsonrpc":"2.0","id":r["id"],"result":res}),flush=True)'
+# shellcheck disable=SC2016 # expanded by bash in the worker
+out=$(run e2e-1 "$(jq -nc --arg src "$probe" '{argv:["bash","-c","printf %s \"$1\" >/workspace/mcp_probe.py","sh",$src],timeout_ms:30000,scope_domains:["example.com"]}')")
+[ "$(jq -r .exit_code <<<"$out")" = 0 ] || die "writing the MCP server failed: $out"
+body=$(mktemp)
+mcp() { # mcp <jq filter of the request>: prints the MCP response
+	pfalive
+	jq -nc --rawfile pad <(head -c 480000 /dev/zero | tr '\0' x) \
+		"{server:\"probe\",timeout_ms:120000,scope_domains:[\"example.com\"]} | $1" >"$body"
+	curl -fsS --noproxy '*' -H @- -H 'Content-Type: application/json' --data-binary "@$body" "http://127.0.0.1:$port/v1/tasks/e2e-1/mcp" \
+		<<<"Authorization: Bearer $TOKEN" || die "MCP request failed"
+}
+out=$(mcp '.method = "list"')
+[ "$(jq -r '[.tools[].name] | join(",")' <<<"$out")" = mcp__probe__direct ] || die "MCP tools: $out"
+out=$(mcp '.method = "call" | .name = "mcp__probe__direct" | .input = {}')
+jq -e '.error == null and (.result | tostring | test("blocked: "))' <<<"$out" >/dev/null || die "the MCP server's connection to 1.1.1.1:443 was not blocked: $out"
+echo "the MCP server has no direct egress ($(jq -r '.result | tostring' <<<"$out" | grep -o 'blocked: [^"]*' | head -1))"
+# The largest calls ride in the exec URL (about 640 KB here): the API server
+# and the kubelet take them.
+# shellcheck disable=SC2016 # $pad is a jq variable
+out=$(mcp '.method = "call" | .name = "mcp__probe__direct" | .input = {pad: $pad}')
+jq -e '.error == null' <<<"$out" >/dev/null || die "a 480 KB MCP call failed: $(head -c 300 <<<"$out")"
+echo "a 480 KB MCP call went through"
+rm -f "$body"
+mcppod=$(kubectl -n "$NS" get pods -l "artex.task_hash=$hash,artex.component=mcp" -o jsonpath='{.items[*].metadata.name}')
+[[ $mcppod == artex-m-$hash-* && $mcppod != *" "* ]] || die "MCP pods of the task: $mcppod"
+kubectl -n "$NS" get networkpolicy "artex-m-$hash" >/dev/null || die "the MCP pod has no policy"
+denied "a shell in the MCP pod" "exec runs in the worker container" \
+	kubectl -n "$NS" --as="$SA" exec "$mcppod" -c mcp -- sh -c id
+pfalive
+curl -fsS --noproxy '*' -X POST -H @- "http://127.0.0.1:$port/v1/tasks/e2e-1/kill" <<<"Authorization: Bearer $TOKEN" >/dev/null ||
+	die "kill of the task failed"
+left=$(kubectl -n "$NS" get pods -l "artex.task_hash=$hash,artex.component=mcp" -o name)
+[ -z "$left" ] || die "MCP pods left after kill: $left"
+echo "kill removed the MCP pod"
 
 log "deleting the task"
 pfalive

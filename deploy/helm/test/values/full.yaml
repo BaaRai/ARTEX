@@ -1,6 +1,7 @@
 # Every option: image digest, pull secret, recording proxy, RuntimeClass,
 # PriorityClass, ReadWriteMany, external database, IPv6 cluster CIDRs, ingress
-# with TLS, an API server outside the cluster ranges.
+# with TLS, an API server outside the cluster ranges, two MCP profiles (one
+# with characters JSON escapes).
 images:
   tag: "0.8.0"
   worker:
@@ -23,6 +24,20 @@ sandbox:
     memoryLimit: 3Gi
   clusterCIDRs: ["10.42.0.0/16", "10.43.0.0/16", "192.168.10.0/24", "fd00:10:42::/56", "fd00:10:43::/112"]
   proxyDeniedCIDRs: ["198.51.100.0/24"]
+  mcpProfiles:
+    rea:
+      image: registry.example.com:5000/artex-mcp-rea@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      command: /usr/local/bin/rea-task
+      args: ["mcp", "--note=<a> & 'b' \"c\" ü"]
+      env:
+        REA_JADX_HEAP_MIB: "2048"
+        REA_NOTE: "x<y>&z"
+      memory_mib: 4096
+    fixture:
+      image: artex-mcp-runtime:test
+      command: /usr/bin/python3
+      args: ["/workspace/fixture.py"]
+      memory_mib: 256
 persistence:
   sandbox:
     accessMode: ReadWriteMany

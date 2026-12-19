@@ -1,11 +1,11 @@
-# Task-scoped stdio MCP (Docker)
+# Task-scoped stdio MCP (Docker and Kubernetes)
 
 With `ARTEX_SANDBOX=required`, stdio MCP runs in a dedicated container per task
-and MCP name. The runner's administrator configuration selects the image,
-command, arguments, environment and memory limit. The task/LLM cannot submit
-images, commands, mounts or Docker options through the MCP API. HTTP/SSE MCP
-continues to use the existing remote transport. Kubernetes is not supported by
-this optional runtime; it returns an explicit error without a panel fallback.
+and MCP name (a pod on the [Kubernetes backend](#kubernetes)). The runner's
+administrator configuration selects the image, command, arguments, environment
+and memory limit. The task/LLM cannot submit images, commands, mounts or Docker
+options through the MCP API. HTTP/SSE MCP continues to use the existing remote
+transport.
 
 ## Optional REA example
 
@@ -102,11 +102,39 @@ must budget the sum of active tasks/profiles and leave JVM native-memory headroo
 MCP containers use their per-profile `memory_mib` independently of the
 [Docker worker memory limit](SANDBOX.md#worker-memory-limits).
 
+## Kubernetes
+
+The Kubernetes backend reads the same profiles file. With the Helm chart, set
+them as `sandbox.mcpProfiles` (same fields); the chart gives them to the runner
+in a ConfigMap and its admission policies admit MCP pods of exactly these
+profiles, so a profile change needs `helm upgrade`, which restarts the runner.
+Each MCP server a task uses runs in a pod of its own:
+
+- the worker's pod and container security (uid 10001, no capabilities, read-only
+  root filesystem, RuntimeDefault seccomp, no service account token), the
+  task's `/workspace`, `/tmp` and `/home/exec` as 128 MiB memory volumes, 2 CPUs
+  and `memory_mib`, and the RuntimeClass and node pinning of the task pods;
+- a NetworkPolicy that lets it reach only the task's egress proxy, on 3128 and
+  1080, and nothing reach it; the proxy's policy admits it. As the worker, it
+  resolves no names and reaches the proxy by its Service address. Before the
+  bridge starts the MCP server, the runner proves from the pod that the proxy
+  is reachable and that neither the API server nor a public address is.
+
+The image also needs `bash` and coreutils for those probes (the `runtime`
+target of `Dockerfile.mcp-rea` has them), and the nodes must pull it without a
+pull secret. Pre-pull it: the task's commands wait while its MCP pod starts.
+The runner runs only the bridge and its probes in that pod. A call carries at
+most 512 KiB, the most a Kubernetes exec takes in its URL. Unlike Docker, the
+bridge is the container's first process, so the pod reaps no orphaned
+children of the MCP server; the pod goes with its session. There is no ADB
+endpoint on this backend.
+
 ## Sessions, failures and verification
 
 Calls to one task/name are serialized and reuse one stdio session. The runner
 recovers container ownership after restart; changed profiles replace that
-session on its next use. Pause/delete removes all MCP containers for the task,
+session on its next use. On Kubernetes, the first call after a runner restart
+replaces the pod: a new session. Pause/delete removes all MCP containers for the task,
 including detached children. Failed transport/deadline/oversized responses
 reset only that MCP container, preserving Bash and task files; open analysis
 state must then be established again. Calls are never automatically replayed.
