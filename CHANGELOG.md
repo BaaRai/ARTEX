@@ -31,6 +31,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - **The target gate no longer treats URL-shaped request body values as destinations (#1221).** `ExtractTargets` scanned the whole command line, so a URL inside curl or wget request data (`-d 'next=https://callback.example.com/'`, `--json`, `--data-urlencode`, `-F`, wget `--post-data`) opened an approval request for the callback host even though the client only connects to the URL it fetches. For one simple `curl` or `wget` command, the values of the body-data options are blanked before the command-string scan, keeping the other words, quotes and target order intact. Header values such as `Host` and `User-Agent` stay targets, and a pipeline, list, wrapper or expansion keeps the conservative full scan.
 
+- **The risk score of a pending `shell_send` call reads its `paste` and `hex` input.** `ScoreRisk` only looked at `text`, so a call that pasted `rm -rf /srv/app` or typed `sudo id` as hex bytes showed up for approval as low risk with no reason. It now scores `text`, `paste` and the decoded `hex` bytes together, the same fields the target gate reads for that tool.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
