@@ -431,6 +431,7 @@ func TestPreToolUseAuditCommandCoversTypedInput(t *testing.T) {
 	}{
 		{"bash", "Bash", `{"command":"id"}`, "id"},
 		{"shell_open", "shell_open", `{"command":"bash"}`, "bash"},
+		{"monitor", "Monitor", `{"command":"tail -f /var/log/app.log","description":"app log"}`, "tail -f /var/log/app.log"},
 		{"text", "shell_send", `{"session_id":"s","text":"whoami","submit":true}`, "whoami"},
 		{"paste only", "shell_send", `{"session_id":"s","paste":"rm -rf /srv/app"}`, "rm -rf /srv/app"},
 		{"text and paste", "shell_send", `{"session_id":"s","text":"y","paste":"rm -rf /srv/app"}`, "y\nrm -rf /srv/app"},

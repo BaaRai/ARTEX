@@ -141,12 +141,12 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	return res
 }
 
-// toolAuditCommand is the shell-command surface for the audit log: Bash and
-// shell_open's command, shell_send's text, hex and paste, one per line in the
-// order they are typed. Other tools record an empty command.
+// toolAuditCommand is the shell-command surface for the audit log: Bash,
+// shell_open and Monitor's command, shell_send's text, hex and paste, one per
+// line in the order they are typed. Other tools record an empty command.
 func toolAuditCommand(ev hook.Event) string {
 	switch ev.ToolName {
-	case "Bash", "shell_open":
+	case "Bash", "shell_open", "Monitor":
 		var in struct {
 			Command string `json:"command"`
 		}
