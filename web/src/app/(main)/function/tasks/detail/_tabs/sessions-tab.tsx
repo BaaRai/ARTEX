@@ -1599,9 +1599,10 @@ export function SessionsTab({
                             approvalFocus.close();
                             // On mobile this also collapses the list to give the height back to the transcript.
                             dispatch({ type: "sessionSelected", id: s.id });
-                            // Mirror into the URL so the session is linkable; the default
-                            // main session stays paramless to keep the URL clean.
-                            updateQuery({ session: s.id === MAIN_ID ? null : s.id }, "replace");
+                            // Mirror into the URL so the session is linkable. Keep the
+                            // default main session paramless only while it is the current
+                            // segment, so a reload reopens the segment that is selected.
+                            updateQuery({ session: s.id === MAIN_ID && currentSeg === 0 ? null : s.id }, "replace");
                           }}
                           controlling={controllingIntent === s.intent_id}
                           deleted={meta?.deleted}
