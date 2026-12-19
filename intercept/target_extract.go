@@ -197,6 +197,10 @@ type targetList struct {
 	embeddedScans    int
 	budget           *producerBudget
 	incompleteReason string
+	// payload marks the scan of a tool's JSON strings: a namespace URL there
+	// is a declaration, not a connection target. Command strings keep every
+	// host so approval and rule checks still see it.
+	payload bool
 }
 
 func (l *targetList) markIncomplete(reason string) {
@@ -223,9 +227,6 @@ var namespaceHosts = map[string]bool{
 }
 
 func (l *targetList) add(t Target) {
-	if namespaceHosts[t.Host] {
-		return
-	}
 	if l.seen[t] {
 		return
 	}
@@ -240,6 +241,7 @@ func (l *targetList) add(t Target) {
 // the tokens instead of decoding into a map, so both values of a duplicated key
 // are read: the gate cannot know which one the tool behind the call keeps.
 func (l *targetList) scanStrings(input []byte) {
+	l.payload = true
 	dec := json.NewDecoder(bytes.NewReader(input))
 	for {
 		tok, err := dec.Token()
@@ -398,7 +400,15 @@ func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 				for _, host := range urlHosts(string(b[m[4]:m[5]])) {
 					// A host that is not a name ($HOST, a glob) is what the shell or the
 					// client will make of it, which the gate cannot read.
-					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || extractableURLHostname(t.Host)) && !appSchemeLabel(scheme, t) && !namespaceHosts[t.Host] {
+					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || extractableURLHostname(t.Host)) && !appSchemeLabel(scheme, t) {
+						if l.payload && namespaceHosts[t.Host] {
+							// A namespace declaration in payload text is neither a
+							// target nor a URL-rule candidate; consume the whole
+							// token so its userinfo does not leak into the IPv4
+							// passes as a false target.
+							blank(m[0], m[1])
+							return false
+						}
 						l.add(t)
 						found = true
 					}
