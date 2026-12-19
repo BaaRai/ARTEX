@@ -12,7 +12,8 @@
 #
 # Two deployments:
 #   local (default) — host connects to the database directly with psql. Connection
-#                    info priority: args > --dsn/$ARTEX_PG_DSN > config.json database.*
+#                    info priority: args > --dsn/$ARTEX_PG_DSN > $ARTEX_PG_HOST/PORT/USER/
+#                    PASSWORD/DBNAME/SSLMODE > config.json database.*
 #   docker          — runs psql inside the postgres container via `docker compose
 #                    exec` (or `docker exec`) (compose does not expose 5432 by default).
 #
@@ -115,9 +116,15 @@ apply_config_fields() {
   done
 }
 
+# The server assembles its DSN from these parts and ignores the config file when
+# any of them is set (config.PostgresDSN), so the script does the same.
+has_pg_env_parts() {
+  [[ -n "${ARTEX_PG_HOST:-}${ARTEX_PG_PORT:-}${ARTEX_PG_USER:-}${ARTEX_PG_PASSWORD:-}${ARTEX_PG_DBNAME:-}${ARTEX_PG_SSLMODE:-}" ]]
+}
+
 # ---- Auto-detect mode ---------------------------------------------------------
 if [[ -z "$MODE" ]]; then
-  if [[ -n "$DSN$HOST$USER$DBNAME" || -n "${ARTEX_PG_DSN:-}" || -f "${CONFIG:-config.json}" ]]; then
+  if [[ -n "$DSN$HOST$USER$DBNAME" || -n "${ARTEX_PG_DSN:-}" ]] || has_pg_env_parts || [[ -f "${CONFIG:-config.json}" ]]; then
     MODE="local"
   elif command -v docker >/dev/null 2>&1 && [[ -f docker-compose.yml ]]; then
     MODE="docker"
@@ -193,11 +200,16 @@ SQL
 
 # ---- Execute ------------------------------------------------------------------
 if [[ "$MODE" == "local" ]]; then
-  # Connection info priority: command line > --dsn/$ARTEX_PG_DSN > config.json
+  # Connection info priority: command line > --dsn/$ARTEX_PG_DSN > $ARTEX_PG_* > config.json
   if [[ -z "$DSN" && -z "$HOST$USER$DBNAME" ]]; then
     [[ -n "${ARTEX_PG_DSN:-}" ]] && DSN="$ARTEX_PG_DSN"
   fi
-  if [[ -z "$DSN" && -z "$HOST$USER$DBNAME" ]]; then
+  if [[ -z "$DSN" && -z "$HOST$USER$DBNAME" ]] && has_pg_env_parts; then
+    info "reading database config from the ARTEX_PG_* environment variables"
+    HOST="${ARTEX_PG_HOST:-}"; USER="${ARTEX_PG_USER:-}"; DBNAME="${ARTEX_PG_DBNAME:-}"
+    PORT="${PORT:-${ARTEX_PG_PORT:-}}"; SSLMODE="${SSLMODE:-${ARTEX_PG_SSLMODE:-}}"
+    DBPASS="${DBPASS:-${ARTEX_PG_PASSWORD:-}}"
+  elif [[ -z "$DSN" && -z "$HOST$USER$DBNAME" ]]; then
     cfg="${CONFIG:-config.json}"
     if [[ -f "$cfg" ]]; then
       info "reading database config from $cfg"
@@ -212,8 +224,8 @@ if [[ "$MODE" == "local" ]]; then
     PSQL_ARGS=("$DSN")
     target="$DSN"
   else
-    [[ -n "$USER"   ]] || die "missing database user (-U) or a valid config.json/DSN"
-    [[ -n "$DBNAME" ]] || die "missing database name (-d) or a valid config.json/DSN"
+    [[ -n "$USER"   ]] || die "missing database user (-U or ARTEX_PG_USER) or a valid config.json/DSN"
+    [[ -n "$DBNAME" ]] || die "missing database name (-d or ARTEX_PG_DBNAME) or a valid config.json/DSN"
     HOST="${HOST:-127.0.0.1}"; PORT="${PORT:-5432}"; SSLMODE="${SSLMODE:-disable}"
     PSQL_ARGS=(-h "$HOST" -p "$PORT" -U "$USER" -d "$DBNAME")
     [[ -n "$SSLMODE" ]] && export PGSSLMODE="$SSLMODE"

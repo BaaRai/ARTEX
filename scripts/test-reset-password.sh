@@ -88,4 +88,29 @@ expect "config.json fields" \
   'args=-h file.internal -p 5433 -U fileuser -d filedb -v ON_ERROR_STOP=1 -q' \
   'PGPASSWORD=filepass'
 
+# 3. The ARTEX_PG_* parts the server reads are used when there is no config.json.
+pg_env=(ARTEX_PG_HOST=env.internal ARTEX_PG_PORT=6543 ARTEX_PG_USER=envuser
+  ARTEX_PG_PASSWORD='env pass' ARTEX_PG_DBNAME=envdb ARTEX_PG_SSLMODE=require)
+mkdir -p "$tmp/env"
+run_reset "$tmp/env" "${pg_env[@]}" -- -m local || true
+expect "ARTEX_PG_* parts" \
+  'args=-h env.internal -p 6543 -U envuser -d envdb -v ON_ERROR_STOP=1 -q' \
+  'PGPASSWORD=env pass' 'PGSSLMODE=require'
+
+# 4. They win over config.json, as they do for the server.
+run_reset "$tmp/file" "${pg_env[@]}" -- -m local || true
+expect "ARTEX_PG_* parts over config.json" \
+  'args=-h env.internal -p 6543 -U envuser -d envdb -v ON_ERROR_STOP=1 -q' \
+  'PGPASSWORD=env pass'
+
+# 5. Without -m, ARTEX_PG_* parts select local mode even next to docker-compose.yml.
+mkdir -p "$tmp/auto"
+touch "$tmp/auto/docker-compose.yml"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$tmp/bin/docker"
+chmod +x "$tmp/bin/docker"
+run_reset "$tmp/auto" "${pg_env[@]}" || true
+rm -f "$tmp/bin/docker"
+expect "ARTEX_PG_* parts select local mode" \
+  'args=-h env.internal -p 6543 -U envuser -d envdb -v ON_ERROR_STOP=1 -q'
+
 exit "$fail"
