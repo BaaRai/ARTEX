@@ -146,4 +146,8 @@ expect "database name is not a connection string" \
   'args=-h 127.0.0.1 -p 5432 -U envuser -v ON_ERROR_STOP=1 -q' \
   'PGDATABASE=dbname=other host=elsewhere'
 
+# 9. Brackets around an IPv6 host are dropped, as the server's buildDSN does.
+run_reset "$tmp/env" ARTEX_PG_HOST='[::1]' ARTEX_PG_USER=envuser ARTEX_PG_DBNAME=envdb -- -m local || true
+expect "IPv6 host brackets" 'args=-h ::1 -p 5432 -U envuser -v ON_ERROR_STOP=1 -q'
+
 exit "$fail"
