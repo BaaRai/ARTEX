@@ -291,7 +291,17 @@ func (s *Server) registerSideRoutes(mux *apiMux) {
 	s.handle(mux, "POST /api/side-questions/{requestID}/cancel", perm.Operate, s.cancelSideRequest)
 }
 
+// handleSideQuestions lists the side questions of p (GET), asks one (POST)
+// or clears them (DELETE). Any other method is refused before anything is
+// read or written: GET is view, POST and DELETE are operate.
 func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p sidequestion.Parent) {
+	switch r.Method {
+	case http.MethodGet, http.MethodPost, http.MethodDelete:
+	default:
+		w.Header().Set("Allow", "GET, POST, DELETE")
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	key := p.Key()
 	if r.Method == "DELETE" {
 		s.side.commands.Lock()

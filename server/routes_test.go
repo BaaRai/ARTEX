@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -849,6 +850,108 @@ func TestGroupRolesThroughHandler(t *testing.T) {
 	}
 }
 
+// The mux serves HEAD with a GET pattern and its permission. The handler
+// gets the request as GET, so a handler that branches on the method cannot
+// take HEAD for a write. Every view route is tried as a viewer through the
+// production chain; a real server still sends no body for HEAD.
+func TestHeadIsServedAsGet(t *testing.T) {
+	store := newMemSessions()
+	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
+	tok := streamUser(t, s, store, "vic", "viewer")
+	perms := s.apiRoutes().perms
+	mux := newAPIMux()
+	var mu sync.Mutex
+	seen := map[string]string{}
+	for pattern, p := range perms {
+		s.handle(mux, pattern, p, func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			seen[pattern] = r.Method
+			mu.Unlock()
+			_, _ = io.WriteString(w, "listing")
+		})
+	}
+	h := s.handlerFor(mux)
+	wildcard := regexp.MustCompile(`\{[^}]*\}`)
+	tried := 0
+	for pattern, p := range perms {
+		method, path, _ := strings.Cut(pattern, " ")
+		if method != "GET" || p != perm.View {
+			continue
+		}
+		tried++
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, requestWithToken("HEAD", wildcard.ReplaceAllString(path, "x"), tok))
+		mu.Lock()
+		got := seen[pattern]
+		mu.Unlock()
+		if w.Code != 200 || got != "GET" {
+			t.Errorf("HEAD on %s: status %d, handler saw %q, want 200 and GET", pattern, w.Code, got)
+		}
+	}
+	if tried < 100 {
+		t.Fatalf("only %d view routes tried", tried)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	req, err := http.NewRequest("HEAD", srv.URL+"/api/tasks", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || len(body) != 0 {
+		t.Errorf("HEAD through a real server: status %d body %q, want 200 and no body", resp.StatusCode, body)
+	}
+}
+
+// The side-question listing is view and the same handler asks a question on
+// POST (operate). A viewer's HEAD with a question in the body is a listing:
+// no side question is created and no run starts. Called with a method other
+// than GET, POST or DELETE, handleSideQuestions answers 405 and does
+// nothing. Needs PostgreSQL.
+func TestSideQuestionHeadIsNotASubmission(t *testing.T) {
+	f := newSideHTTPFixture(t)
+	parent, path := f.conversation(t)
+	f.checkpoint(t, parent) // with a snapshot, a submission would start a run
+	store := newMemSessions()
+	f.s.sessions = store
+	tok := streamUser(t, f.s, store, "vic", "viewer")
+	const body = `{"question":"asked with HEAD","client_request_id":"head-1"}`
+	send := func(method string) int {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := send("HEAD"); code != 200 {
+		t.Errorf("viewer HEAD on the listing: status %d, want 200", code)
+	}
+	if code := send("POST"); code != 403 {
+		t.Errorf("viewer POST: status %d, want 403", code)
+	}
+	for _, method := range []string{"HEAD", "PUT", "PATCH"} {
+		w := httptest.NewRecorder()
+		f.s.handleSideQuestions(w, httptest.NewRequest(method, path, strings.NewReader(body)), parent)
+		if w.Code != http.StatusMethodNotAllowed {
+			t.Errorf("handleSideQuestions with %s: status %d, want 405", method, w.Code)
+		}
+	}
+	if e, err := f.m.pg.ExistingSideRequest(t.Context(), parent.Key(), "head-1"); err != nil || e != nil {
+		t.Errorf("a side question was created: %+v, %v", e, err)
+	}
+	select {
+	case <-f.provider.started:
+		t.Error("a side-question run started")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 // routePermissions is every API route with the permission it needs, by path
 // and method: the whole classification in one place for review.
 // TestRoutePermissionsGolden fails when a route is added, removed or
@@ -858,7 +961,8 @@ func TestGroupRolesThroughHandler(t *testing.T) {
 //     account (/api/me) and a preview that reads no data (/api/llm/policy);
 //   - view: reads. Configuration secrets (API keys, tokens, MCP env, proxy
 //     credentials, stored passwords) are masked; captured traffic, LLM
-//     records and command output, which can hold credentials, are readable;
+//     records, command output and MCP server arguments and URLs, which can
+//     hold credentials, are readable;
 //   - operate: runs, steers or edits tasks and their data, chats, replays
 //     traffic, uses the shared browser;
 //   - approve: decides what a task may reach: intercept decisions, target

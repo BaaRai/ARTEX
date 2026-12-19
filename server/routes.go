@@ -20,12 +20,24 @@ func newAPIMux() *apiMux {
 }
 
 // handle registers h for pattern and records the permission it needs.
+//
+// The mux serves HEAD with a GET pattern, so HEAD gets the GET route's
+// permission, but r.Method stays "HEAD". h gets a copy of the request with
+// the method GET instead, so a handler that branches on the method cannot
+// take HEAD for a write: it serves HEAD exactly as GET. net/http still drops
+// the response body, because it reads the method from its own request.
 func (s *Server) handle(mux *apiMux, pattern string, p perm.Perm, h http.HandlerFunc) {
 	if p == 0 {
 		panic("server: route " + pattern + " registered without a permission")
 	}
 	mux.perms[pattern] = p
-	mux.HandleFunc(pattern, h)
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			r = r.WithContext(r.Context()) // a shallow copy
+			r.Method = http.MethodGet
+		}
+		h(w, r)
+	})
 }
 
 // The permissions of the event streams. Each is used for the stream's route
