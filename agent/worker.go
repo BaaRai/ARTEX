@@ -58,6 +58,14 @@ type WebSearchOpts struct {
 	DeepSeekBaseURL string
 	DeepSeekAPIKey  string
 	DeepSeekModel   string
+	// SearXNG* configure the "searxng" backend (self-hosted instance).
+	SearXNGBaseURL    string
+	SearXNGFormat     string
+	SearXNGCategories string
+	SearXNGLanguage   string
+	SearXNGTimeRange  string
+	SearXNGSafeSearch string
+	SearXNGEngines    string
 }
 
 type Worker struct {
@@ -862,6 +870,13 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		DeepSeekSearchAPIKey:  w.webSearch.DeepSeekAPIKey,
 		DeepSeekSearchModel:   w.webSearch.DeepSeekModel,
 		WebSearchProxy:        w.webSearch.Proxy,
+		SearXNGBaseURL:        w.webSearch.SearXNGBaseURL,
+		SearXNGFormat:         w.webSearch.SearXNGFormat,
+		SearXNGCategories:     w.webSearch.SearXNGCategories,
+		SearXNGLanguage:       w.webSearch.SearXNGLanguage,
+		SearXNGTimeRange:      w.webSearch.SearXNGTimeRange,
+		SearXNGSafeSearch:     w.webSearch.SearXNGSafeSearch,
+		SearXNGEngines:        w.webSearch.SearXNGEngines,
 		// Bash subcommands' HTTP goes through the recording proxy + trusts its CA by
 		// default (tools need no -x/-k).
 		BashEnv:    append(proxyEnvForTask(w.proxyAddr, w.proxyCACert, taskID), taskEnv(taskID)),

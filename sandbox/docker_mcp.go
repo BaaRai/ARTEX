@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 )
 
@@ -118,6 +120,30 @@ func mcpContainerEnv(proxy string) []string {
 	}
 	return append(env, "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1")
 }
+
+// mcpBinds returns the MCP container's binds. Besides the task workspace it
+// mounts the task's recording CA as the system cert bundle: Chromium does not
+// read SSL_CERT_FILE / CURL_CA_BUNDLE / NODE_EXTRA_CA_CERTS, so without this the
+// browser rejects the recording proxy's MITM certificate with
+// ERR_CERT_AUTHORITY_INVALID. Binding over ca-certificates.crt makes that CA the
+// only trust anchor, which is correct under the MITM proxy (all browser traffic
+// is re-signed by it) and needs no writable rootfs or update-ca-certificates.
+func mcpBinds(b *DockerBackend, ctx context.Context, tc *taskContainers) ([]string, string) {
+	binds := []string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw"}
+	caFP := ""
+	if tc.capture {
+		local := b.localCaptureDir(tc.taskID) + "/" + captureCAFile
+		if fi, err := os.Lstat(local); err == nil && fi.Mode().IsRegular() {
+			if data, rerr := os.ReadFile(local); rerr == nil && bytes.HasPrefix(data, []byte("-----BEGIN CERTIFICATE-----")) {
+				caFP = fmt.Sprintf("%x", sha256.Sum256(data))
+				host := b.hostCaptureDir(ctx, tc.taskID) + "/" + captureCAFile
+				binds = append(binds, host+":/etc/ssl/certs/ca-certificates.crt:ro", host+":/etc/artex-ca/ca.pem:ro")
+			}
+		}
+	}
+	return binds, caFP
+}
+
 func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name string, m *mcpContainer, p MCPProfile, epoch uint64) (string, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
@@ -131,7 +157,11 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 		return "", err
 	}
 	config, _ := json.Marshal(p)
+	binds, caFP := mcpBinds(b, ctx, tc)
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(config))
+	if caFP != "" {
+		fingerprint += ":" + caFP
+	}
 	if m.id != "" {
 		if m.fingerprint == fingerprint && b.startContainer(ctx, m.id) == nil {
 			return m.id, nil
@@ -151,13 +181,13 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 	containerName := mcpContainerName(tc.taskID, name)
 	id, err := b.createContainer(ctx, containerName, map[string]any{
 		"Image": p.Image, "User": "10001:10001", "WorkingDir": "/workspace", "Env": env,
-		"Entrypoint": []string{MCPBridge}, "Cmd": append([]string{"--serve", name}, mcpPayloadArgs(config)...),
+		"Entrypoint": []string{"/bin/sh", "-c", `if [ -r /etc/artex-ca/ca.pem ] && command -v certutil >/dev/null 2>&1; then mkdir -p "$HOME/.pki/nssdb" && certutil -d sql:"$HOME/.pki/nssdb" -A -t C,, -n artex-mcp-ca -i /etc/artex-ca/ca.pem >/dev/null 2>&1; fi; exec "$@"`, "artex-mcp", MCPBridge}, "Cmd": append([]string{"--serve", name}, mcpPayloadArgs(config)...),
 		"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: tc.taskID, LabelComponent: componentMCP, labelMCPName: name, labelMCPConfig: fingerprint},
 		"HostConfig": map[string]any{
 			"Init":           true, // reap orphaned MCP children; Docker owns container teardown
 			"ReadonlyRootfs": true, "CapDrop": []string{"ALL"}, "SecurityOpt": []string{"no-new-privileges:true"},
 			"PidsLimit": int64(256), "Memory": p.MemoryMiB << 20, "MemorySwap": p.MemoryMiB << 20, "NanoCpus": int64(2_000_000_000),
-			"NetworkMode": tc.netName, "Binds": []string{b.hostTaskDir(ctx, tc.taskID) + ":/workspace:rw"},
+			"NetworkMode": tc.netName, "Binds": binds,
 			"Tmpfs": map[string]string{"/tmp": "rw,noexec,nosuid,size=128m", "/home/exec": "rw,noexec,nosuid,size=128m,uid=10001,gid=10001,mode=0700"},
 		},
 	})
