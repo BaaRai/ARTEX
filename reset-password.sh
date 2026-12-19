@@ -102,6 +102,11 @@ for k in ("host","port","user","password","dbname","sslmode"):
 PY
   else
     # Minimal fallback: grep key by key (values are strings or numbers)
+    if grep -qE '"dsn"[[:space:]]*:' "$path" \
+        && ! grep -qE '"dsn"[[:space:]]*:[[:space:]]*("[[:space:]]*"|null)' "$path"; then
+      echo "error: $path sets database.dsn, which needs python3 to read; install python3 or pass --dsn" >&2
+      return 1
+    fi
     local k
     for k in host port user password dbname sslmode; do
       local v

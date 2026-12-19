@@ -225,4 +225,38 @@ else
   fail=1
 fi
 
+# 20-21. Without python3 the script falls back to grep, which only reads the
+# separate fields. A PATH holding every command but python stands in for that.
+mkdir -p "$tmp/nopy"
+IFS=: read -ra path_dirs <<< "$tmp/bin:$PATH"
+for d in "${path_dirs[@]}"; do
+  for f in "$d"/*; do
+    n=${f##*/}
+    case $n in python*) continue ;; esac
+    [ -e "$tmp/nopy/$n" ] || ln -s "$f" "$tmp/nopy/$n"
+  done
+done
+if PATH="$tmp/nopy" command -v python3 >/dev/null 2>&1; then
+  echo "FAIL: could not hide python3"
+  fail=1
+else
+  run_reset "$tmp/file" PATH="$tmp/nopy" -- -m local || true
+  expect "config.json fields without python3" \
+    'args=-h file.internal -p 5433 -U fileuser -v ON_ERROR_STOP=1 -q' 'PGDATABASE=filedb'
+
+  mkdir -p "$tmp/dsn-nopy"
+  printf '{"database": {"dsn": "postgres://u@dsn.internal/dsndb", "host": "file.internal", "user": "fileuser", "dbname": "filedb"}}\n' \
+    > "$tmp/dsn-nopy/config.json"
+  status=0
+  run_reset "$tmp/dsn-nopy" PATH="$tmp/nopy" -- -m local || status=$?
+  if [ "$status" -ne 0 ] && [ ! -f "$tmp/psql.log" ] && grep -q 'python3' "$tmp/log"; then
+    echo "PASS: database.dsn without python3 is refused"
+  else
+    echo "FAIL: database.dsn without python3 is refused (status $status)"
+    sed 's/^/  log: /' "$tmp/log"
+    [ -f "$tmp/psql.log" ] && sed 's/^/  psql: /' "$tmp/psql.log"
+    fail=1
+  fi
+fi
+
 exit "$fail"
