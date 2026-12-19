@@ -1106,6 +1106,45 @@ func (m *Manager) GlobalProxy() string {
 	return m.globalProxy
 }
 
+// errGlobalProxyValidation marks a SetGlobalProxy refusal caused by the
+// value itself (shape or size): a client error the handler maps to 400
+// with a credential-free explanation. Persistence and apply failures stay
+// server errors on the 500 path.
+var errGlobalProxyValidation = errors.New("invalid global_proxy")
+
+// normalizeGlobalProxyValue is the validation SetGlobalProxy runs before
+// persisting: the byte cap, the parse, and the cap again on the canonical
+// form. Every refusal carries the typed sentinel. The Settings handler
+// runs it up front, before ANY field is persisted, so a multi-field PUT
+// carrying a refused proxy value cannot leave an independent setting (the
+// traffic-capture toggle, say) persisted without the agent rebuild that
+// applies it.
+func normalizeGlobalProxyValue(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	// Same byte cap the exec wire and the per-task proxy enforce: a value
+	// accepted here must never become an unusable poison pill downstream.
+	if len(raw) > sandbox.MaxUpstreamURLBytes {
+		return "", fmt.Errorf("%w: it exceeds %d bytes", errGlobalProxyValidation, sandbox.MaxUpstreamURLBytes)
+	}
+	if raw != "" {
+		// Canonical form at entry: the chart's admission policy pins the
+		// lowercase scheme shape and the runner dials the stored URL
+		// verbatim, so what Settings accepts must be what every downstream
+		// consumer produces. Same rules as the proxy pool; normalization
+		// makes default ports explicit, so the cap applies to the stored
+		// form too, not just the typed one.
+		norm, err := pgdb.NormalizeProxyAddress(raw)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", errGlobalProxyValidation, err)
+		}
+		if len(norm) > sandbox.MaxUpstreamURLBytes {
+			return "", fmt.Errorf("%w: it exceeds %d bytes after normalization", errGlobalProxyValidation, sandbox.MaxUpstreamURLBytes)
+		}
+		return norm, nil
+	}
+	return "", nil
+}
+
 // SetGlobalProxy validates, persists and applies a global egress proxy set by
 // hand (http/https/socks5, optional user:pass; empty = direct). Persisting it
 // deactivates the proxy pool in the same transaction: a value typed in is
@@ -1113,11 +1152,9 @@ func (m *Manager) GlobalProxy() string {
 // immediately; callers must rebuild agents (applyLLM) afterwards so the
 // capture-off path (bash env / WebFetch) picks up the change too.
 func (m *Manager) SetGlobalProxy(raw string) error {
-	raw = strings.TrimSpace(raw)
-	if raw != "" {
-		if _, err := traffic.ValidateProxyURL(raw); err != nil {
-			return err
-		}
+	raw, err := normalizeGlobalProxyValue(raw)
+	if err != nil {
+		return err
 	}
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
@@ -1178,6 +1215,13 @@ func (m *Manager) ActivateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalP
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
 	e, err := m.pg.ActivateProxyPoolEntry(id, func(addr string) error {
+		// The stored address becomes global_proxy, which every exec must
+		// be able to carry: an over-cap address would fail ValidateExec-
+		// Request downstream and poison every sandboxed exec while the
+		// UI shows a configured proxy. Refuse it like an invalid one.
+		if len(addr) > sandbox.MaxUpstreamURLBytes {
+			return fmt.Errorf("%w: the stored address exceeds %d bytes", pgdb.ErrProxyPoolInvalid, sandbox.MaxUpstreamURLBytes)
+		}
 		if _, err := traffic.ValidateProxyURL(addr); err != nil {
 			return fmt.Errorf("%w: the stored address is not a valid proxy", pgdb.ErrProxyPoolInvalid)
 		}
@@ -1193,6 +1237,23 @@ func (m *Manager) ActivateProxyPoolEntry(id int64) (pgdb.ProxyPoolEntry, globalP
 // entry to a new address, the store saved it as the global proxy too, and it
 // is applied here; apply is nil otherwise.
 func (m *Manager) UpdateProxyPoolEntry(id int64, edit pgdb.ProxyPoolEdit) (pgdb.ProxyPoolEntry, *globalProxyApply, error) {
+	// Same byte cap as activation and SetGlobalProxy: an edit that moves
+	// the active entry is applied as the global proxy, and an over-cap
+	// address would poison every later exec instead of being refused.
+	// Normalize first so the cap applies to the STORED form (normalization
+	// makes default ports explicit) and an invalid edit fails before the
+	// transaction; the db layer normalizes again, idempotently.
+	if edit.Address != nil {
+		norm, err := pgdb.NormalizeProxyAddress(*edit.Address)
+		if err != nil {
+			return pgdb.ProxyPoolEntry{}, nil, err
+		}
+		if len(norm) > sandbox.MaxUpstreamURLBytes {
+			return pgdb.ProxyPoolEntry{}, nil, fmt.Errorf("%w: the address exceeds %d bytes", pgdb.ErrProxyPoolInvalid, sandbox.MaxUpstreamURLBytes)
+		}
+		normalized := norm
+		edit.Address = &normalized
+	}
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
 	e, err := m.pg.UpdateProxyPoolEntry(id, edit)

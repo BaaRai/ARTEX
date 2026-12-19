@@ -63,8 +63,10 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 	}
 	pg := s.m.PG()
 	info, scopeErr := taskSandboxRunInfoChecked(pg, s.m.dir, id)
-	if scopeErr != nil {
+	if scopeUnreliable(scopeErr) {
 		// Raw error text stays server-side; the card gets the generic label.
+		// A transport-only failure keeps the grants: the card shows them and
+		// the exec path fails closed on the unknown transport by itself.
 		log.Printf("[task %s] egress scope read failed: %v", id, scopeErr)
 		resp.ScopeError = taskEgressScopeErrorLabel
 	}

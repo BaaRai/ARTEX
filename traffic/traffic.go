@@ -805,6 +805,11 @@ func ValidateProxyURL(raw string) (*url.URL, error) {
 	if u.Host == "" {
 		return nil, errors.New("proxy address is missing a host")
 	}
+	if u.Hostname() == "" {
+		// "http://:3128" parses with a non-empty Host (":3128") but no
+		// hostname: every dial through it fails. Refuse at entry.
+		return nil, errors.New("proxy address has an empty host")
+	}
 	if u.Port() == "" {
 		port := map[string]string{"http": "80", "https": "443", "socks5": "1080"}[u.Scheme]
 		u.Host = net.JoinHostPort(u.Hostname(), port)

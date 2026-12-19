@@ -625,10 +625,10 @@ func TestDockerBackendRecreatesDeadWorker(t *testing.T) {
 		workerID:  "dead-worker",
 		proxyID:   "live-proxy",
 		netName:   "artex-task-tdead",
-		scopeHash: scopeFingerprint(nil, nil, nil),
+		scopeHash: scopeFingerprint(nil, nil, nil, ""),
 	}
 
-	tc, err := b.ensureTask(context.Background(), "tdead", nil, nil, nil)
+	tc, err := b.ensureTask(context.Background(), "tdead", nil, nil, nil, "")
 	if err != nil {
 		t.Fatalf("ensureTask failed: %v", err)
 	}
@@ -704,7 +704,7 @@ func TestDockerBackendWorkerPythonBytecodeEnv(t *testing.T) {
 		AuditRoot:         au,
 		HostAuditRoot:     au,
 	})
-	if _, err := b.ensureTask(context.Background(), "tpy", nil, nil, nil); err != nil {
+	if _, err := b.ensureTask(context.Background(), "tpy", nil, nil, nil, ""); err != nil {
 		t.Fatalf("ensureTask failed: %v", err)
 	}
 

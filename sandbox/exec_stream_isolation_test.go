@@ -79,7 +79,7 @@ func TestConcurrentExecStreamsStayIsolated(t *testing.T) {
 	})
 	b := newFakeDockerBackend(t, f)
 	tc := seedTask(b, "t1", "worker-1", "proxy-1", "net-1")
-	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+	tc.scopeHash = scopeFingerprint(nil, nil, nil, "")
 
 	const n = 8
 	var wg sync.WaitGroup
@@ -170,7 +170,7 @@ func TestExecWorkerCaptureReadIsSynchronized(t *testing.T) {
 	})
 	b := newFakeDockerBackend(t, f)
 	tc := seedTask(b, "t1", "worker-1", "proxy-1", "net-1")
-	tc.scopeHash = scopeFingerprint(nil, nil, nil)
+	tc.scopeHash = scopeFingerprint(nil, nil, nil, "")
 
 	stop := make(chan struct{})
 	var writerWG sync.WaitGroup

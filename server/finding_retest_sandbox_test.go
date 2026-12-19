@@ -315,3 +315,62 @@ func TestRetestSandboxModelFailureAndSealedFollowup(t *testing.T) {
 		t.Fatalf("followup calls=%d cleanup=%v", calls.Load(), stub.deletes)
 	}
 }
+
+// A running retest must follow operator global_proxy changes at the next
+// exec, exactly like taskSandboxRunInfo and withTaskSandbox wire it: the
+// one attach site that skips ResolveUpstream would keep the transport
+// stamped at retest creation for the whole retest.
+func TestRetestSandboxContextRefreshesUpstream(t *testing.T) {
+	s, fid, _ := newSandboxRetestServer(t)
+	task, err := s.m.pg.CreateTaskWithOptions("retest upsrc", "", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.m.pg.DeleteTask(task.ID) })
+	if _, err := s.m.pg.Exec("UPDATE findings SET task_id=$1 WHERE id=$2", task.ID, fid); err != nil {
+		t.Fatal(err)
+	}
+	// The hand-built retest harness lacks the at-rest sealing key that
+	// NewManager wires before anything reads a stored secret; the
+	// global_proxy settings write is sealed, so initialize it here.
+	if err := s.m.pg.InitSecrets(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.m.SetGlobalProxy("http://corp-a.example:8080"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.m.SetGlobalProxy(""); err != nil {
+			t.Errorf("clear the global proxy: %v", err)
+		}
+	})
+	r, _, _, err := s.m.pg.CreateFindingRetest(t.Context(), fid, "https://retest-upstream.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cleanup, err := s.retestSandboxContext(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	info, ok := agent.SandboxRunInfoFromContext(ctx)
+	if !ok {
+		t.Fatal("no run info on the retest context")
+	}
+	if info.EgressUpstream != "http://corp-a.example:8080" {
+		t.Fatalf("upstream stamped at retest creation = %q, want the configured global proxy", info.EgressUpstream)
+	}
+	if info.ResolveUpstream == nil {
+		t.Fatal("retest context wires no ResolveUpstream: a global_proxy change would never reach this retest's next exec")
+	}
+	if err := s.m.SetGlobalProxy("http://corp-b.example:3128"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := info.ResolveUpstream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "http://corp-b.example:3128" {
+		t.Fatalf("refreshed upstream = %q, want the new value", got)
+	}
+}

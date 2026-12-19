@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -185,6 +186,43 @@ func TestKubeCancelledExecKeepsTask(t *testing.T) {
 	_, err := b.Exec(ctx, "t1", execReq("true"))
 	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrDockerUnavailable) || f.count("pods")+f.count("networkpolicies") != 4 || b.WorkerCount() != 1 {
 		t.Fatalf("cancelled exec = %v; %d pods, %d tasks", err, f.count("pods"), b.WorkerCount())
+	}
+}
+
+// A failed transport rotation must not gain the task-wide teardown authority
+// the pre-split code had. With a live kept worker, a proxy create failure
+// removes only what the attempt touched: the worker survives with the Service
+// and its policies (egress stays refused: the Service has no proxy endpoint),
+// and the next exec retries the rotation.
+func TestKubeFailedRotationKeepsWorker(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	ctx := context.Background()
+	if _, err := b.Exec(ctx, "t1", execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	rot := execReq("true")
+	rot.EgressUpstream = "http://203.0.113.10:3128"
+	f.failCreate = func(kind, name string) bool { return kind == "pods" && strings.HasPrefix(name, "artex-p-") }
+	if _, err := b.Exec(ctx, "t1", rot); err == nil {
+		t.Fatal("the exec should fail while the API server refuses the new proxy pod")
+	}
+	f.failCreate = nil
+	worker := ""
+	for n := range f.objs["pods"] {
+		if strings.HasPrefix(n, "artex-w-") {
+			worker = n
+		}
+	}
+	if worker == "" || len(f.objs["pods"]) != 1 || len(f.objs["services"]) != 1 || len(f.objs["networkpolicies"]) != 2 {
+		t.Fatalf("after the failed rotation: pods=%d services=%d policies=%d (worker=%q), want the kept worker alone with its Service and both policies",
+			len(f.objs["pods"]), len(f.objs["services"]), len(f.objs["networkpolicies"]), worker)
+	}
+	if _, err := b.Exec(ctx, "t1", rot); err != nil {
+		t.Fatalf("the retry after the failed rotation: %v", err)
+	}
+	if len(f.objs["pods"]) != 2 {
+		t.Fatalf("after the retry: pods=%d, want the kept worker plus a fresh proxy", len(f.objs["pods"]))
 	}
 }
 
@@ -392,5 +430,85 @@ func TestKubeWorkerPythonBytecodeEnvAndPycacheMounts(t *testing.T) {
 	}
 	if _, ok := mounts["/usr/local/lib/artex-pycache"]; ok {
 		t.Error("the whole pycache prefix is writable")
+	}
+}
+
+// TestKubeUpstreamUnreachableRejected: a global_proxy whose literal IP lies
+// in a range the per-task egress NetworkPolicy never opens (default-denied,
+// operator-added ProxyDeniedCIDRs) is unreachable from the proxy pod by
+// construction; the task would only learn later as unexplained upstream
+// failures. Fail at task creation with a message that explains the policy
+// shape, and never echo the upstream credentials in it. Hostnamed upstreams
+// pass: their reachability is decided at dial time and audited there.
+func TestKubeUpstreamUnreachableRejected(t *testing.T) {
+	const fixtureUpstreamPw = "zzpw"
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv, func(c *KubeConfig) {
+		c.ProxyDeniedCIDRs = append(c.ProxyDeniedCIDRs, "214.0.0.0/8")
+	})
+	ctx := context.Background()
+	reach := []string{"", "http://203.0.113.10:3128", "socks5://proxy.corp.example:1080"}
+	for i, up := range reach {
+		req := execReq("true")
+		req.EgressUpstream = up
+		if _, err := b.Exec(ctx, fmt.Sprintf("t-up-ok-%d", i), req); err != nil {
+			t.Fatalf("reachable upstream %q rejected: %v", up, err)
+		}
+	}
+	cases := []string{
+		// One dummy credential, shared by the fixture URL and the leak
+		// assertion below, so the check proves the refusal error does not
+		// echo it (concatenated: the literal must stay test-only).
+		"http://admin:" + fixtureUpstreamPw + "@10.40.0.5:3128",
+		"http://192.168.1.7:8080",
+		"socks5://100.79.1.1:1080",
+		"http://214.1.2.3:3128",
+		// The per-task NetworkPolicy routes IPv4 only: no IPv6 literal
+		// is reachable, whatever its address.
+		"http://[2001:db8::5]:3128",
+		"http://[fd00::5]:3128",
+	}
+	for i, up := range cases {
+		req := execReq("true")
+		req.EgressUpstream = up
+		_, err := b.Exec(ctx, fmt.Sprintf("t-up-bad-%d", i), req)
+		if err == nil {
+			t.Fatalf("unreachable upstream %q accepted", up)
+		}
+		if !strings.Contains(err.Error(), "NetworkPolicy") {
+			t.Fatalf("error must explain the NetworkPolicy shape: %v", err)
+		}
+		if strings.Contains(err.Error(), fixtureUpstreamPw) {
+			t.Fatalf("error leaks upstream credentials: %v", err)
+		}
+	}
+}
+
+// Kubernetes expands $(VAR) and ${VAR} inside env values: a credential
+// carrying those shapes would be rewritten inside the proxy pod, silently
+// changing the transport secret. The write path rejects them; the K8s
+// boundary must too, for values stored before the write-path rule, and the
+// reason must not echo the credential.
+func TestKubeUpstreamEnvExpansionRejected(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	ctx := context.Background()
+	// Fixtures are built from parts: credential-shaped literals do not
+	// survive the way to disk verbatim.
+	dollarParen := "$" + "(VARIABLE)"
+	dollarBrace := "$" + "{VARIABLE}"
+	for i, up := range []string{
+		"http://u:" + dollarParen + "@203.0.113.11:3128",
+		"socks5://u:" + dollarBrace + "@203.0.113.12:1080",
+	} {
+		req := execReq("true")
+		req.EgressUpstream = up
+		_, err := b.Exec(ctx, fmt.Sprintf("t-up-expand-%d", i), req)
+		if err == nil {
+			t.Fatalf("upstream with Kubernetes env-expansion shapes was accepted")
+		}
+		if strings.Contains(err.Error(), "u:"+dollarParen) || strings.Contains(err.Error(), "u:"+dollarBrace) {
+			t.Fatalf("error leaks upstream credentials: %v", err)
+		}
 	}
 }

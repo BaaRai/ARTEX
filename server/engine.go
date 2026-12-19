@@ -222,14 +222,25 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 	if e.m != nil {
 		pg = e.m.pg
 	}
-	info := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
-	if pg != nil {
-		info.ResolveScope = func() ([]string, []string) {
-			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
-			return fresh.ScopeDomains, fresh.ScopeCIDRs
-		}
+	info, err := taskSandboxRunInfoChecked(pg, e.sandboxDataDir, taskID)
+	if err != nil {
+		// Fail closed WITHOUT stranding the run: the info is attached
+		// with the refresh hooks, so exec keeps refusing while the read
+		// fails (CurrentSandboxRunInfo answers NETWORK_POLICY_UNAVAILABLE,
+		// and nothing dials direct on an unknown transport) while the
+		// same hooks let a reused work context recover at the next
+		// command once the read succeeds. Dropping the run info instead
+		// would land every later exec of this run, model_error retries
+		// included, on the missing-context "do not retry" path for the
+		// life of the run.
+		log.Printf("[sandbox] task %s: %v; sandboxed exec refused until the read succeeds", taskID, err)
 	}
-	return agent.WithSandboxRunInfo(ctx, info)
+	// The same per-exec refresh hooks as every other attach site: a scope
+	// read failure surfaces as NETWORK_POLICY_UNAVAILABLE instead of empty
+	// grants, block rules and declarations stay fresh, and a global_proxy
+	// change applies at the next exec. With no database the hooks fail closed
+	// instead of silently granting an empty scope.
+	return agent.WithSandboxRunInfo(ctx, wireRunInfoRefresh(info, pg, e.sandboxDataDir, taskID))
 }
 
 // Pause stops a task: marks it paused AND cancels any in-flight planner/worker run

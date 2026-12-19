@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -53,6 +54,51 @@ func TestNormalizeProxyAddress(t *testing.T) {
 		if got, err := NormalizeProxyAddress(in); !errors.Is(err, ErrProxyPoolInvalid) {
 			t.Errorf("NormalizeProxyAddress(%q) = %q, %v; want ErrProxyPoolInvalid", in, got, err)
 		}
+	}
+	// Kubernetes expands $(VAR) and ${VAR} in env values and the runner
+	// writes the SERIALIZED address into the proxy pod's environment
+	// verbatim. Go's URL serialization percent-escapes both markers, so
+	// the literal and the percent-encoded spellings of one credential
+	// must produce the same marker-free URL and the same decoded password;
+	// the marker check runs on the serialized form (last-line defense
+	// should the escaping ever change), not on the raw input. A literal
+	// ${...} spelling is not URL-parseable at all and stays refused by
+	// the parse. Fixtures are built from parts: credential-shaped literals
+	// do not survive the way to disk verbatim.
+	dollarParen := "$" + "(VARIABLE)"
+	dollarBrace := "$" + "{VARIABLE}"
+	lit := "http://u:" + "p" + dollarParen + "q@h.example:3128"
+	pct := "http://u:" + "p%24%28VARIABLE%29q@h.example:3128"
+	bracesPct := "http://u:" + "p%24%28VARIABLE%29q%24%7BVARIABLE%7Dr@h.example:3128"
+	gl, errL := NormalizeProxyAddress(lit)
+	gp, errP := NormalizeProxyAddress(pct)
+	gb, errB := NormalizeProxyAddress(bracesPct)
+	if errL != nil || errP != nil || errB != nil {
+		t.Errorf("env-expansion spellings rejected: %q %v / %q %v / %q %v; the serialized form escapes the markers", gl, errL, gp, errP, gb, errB)
+	}
+	if gl != gp {
+		t.Errorf("the two spellings of one credential diverge: len %d vs len %d", len(gl), len(gp))
+	}
+	for _, s := range []string{gl, gp, gb} {
+		if strings.Contains(s, dollarParen) || strings.Contains(s, dollarBrace) {
+			t.Errorf("expansion markers survive serialization: %q", s)
+		}
+	}
+	ul, _ := url.Parse(gl)
+	up, _ := url.Parse(gp)
+	ub, _ := url.Parse(gb)
+	pl, _ := ul.User.Password()
+	pp, _ := up.User.Password()
+	pb, _ := ub.User.Password()
+	if want := "p" + dollarParen + "q"; pl != want || pp != want {
+		t.Errorf("decoded credentials differ: len %d / len %d; want len %d", len(pl), len(pp), len(want))
+	}
+	if wantB := "p" + dollarParen + "q" + dollarBrace + "r"; pb != wantB {
+		t.Errorf("percent-encoded brace credential did not round-trip: len %d, want len %d", len(pb), len(wantB))
+	}
+	// A literal ${...} spelling is not URL-parseable; it stays refused.
+	if got, err := NormalizeProxyAddress("http://u:" + "p" + dollarBrace + "q@h.example:3128"); !errors.Is(err, ErrProxyPoolInvalid) {
+		t.Errorf("literal env-expansion brace shape = %q, %v; want ErrProxyPoolInvalid", got, err)
 	}
 }
 

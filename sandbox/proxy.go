@@ -247,6 +247,33 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 			DisableKeepAlives: true,
 		}
 	} else {
+		// Past the CONNECT/SOCKS5 tunnel the far end is the TARGET ORIGIN:
+		// the origin must receive the request line it would see from a
+		// direct client — origin-form path and query (absolute-form belongs
+		// to a client speaking TO a proxy, which the upstream was only
+		// during the handshake). The capture branch is NOT rewritten: the
+		// recording proxy is a proxy and expects the absolute form.
+		// A plain Transport with a custom DialContext writes origin-form,
+		// so URL.Opaque only needs to override the request-line target with
+		// the path-absolute form; RawQuery stays in place and RequestURI()
+		// appends it exactly once (with Opaque carrying a pre-joined
+		// "?query" it would double). A target path beginning with "//" must
+		// NOT go through Opaque: URL.RequestURI() re-prefixes a
+		// "//"-prefixed Opaque with "scheme:" so it parses as an authority,
+		// turning "//admin" into "http://admin" on the wire; left unset
+		// there, the request line is written from EscapedPath, which keeps
+		// the path verbatim. The Host header keeps the ORIGINAL name for
+		// virtual hosting: the pin governs the tunnel, not HTTP semantics.
+		// (With this transport wiring — a pinned DialContext and no
+		// Proxy func — net/http already writes the origin form from
+		// RequestURI; the Opaque override is belt-and-braces against a
+		// future wiring that reintroduces a proxy hop. The "//" guard is
+		// load-bearing either way.)
+		if p.Policy.Upstream != nil {
+			if target := originFormPath(r.URL); !strings.HasPrefix(target, "//") {
+				outReq.URL.Opaque = target
+			}
+		}
 		var up net.Conn
 		if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("http")); err != nil {
 			http.Error(w, err.Error(), egressErrorStatus(err))
@@ -275,6 +302,21 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode)
 	n, _ := io.Copy(w, resp.Body)
 	p.Policy.logDecision(host, port, addr.String(), p.proto("http"), "allow", n)
+}
+
+// originFormPath renders the path-absolute portion of the request target for
+// the origin-form request line sent through a tunnel; RequestURI() appends
+// the query to it exactly once. An empty path normalizes to "/" (RFC 9110
+// §7.1: the empty request path is equivalent to "/").
+func originFormPath(u *url.URL) string {
+	p := u.EscapedPath()
+	if p == "" {
+		return "/"
+	}
+	if p[0] != '/' {
+		return "/" + p
+	}
+	return p
 }
 
 // ServeSOCKS5 accepts RFC 1928 SOCKS5 TCP CONNECT connections on ln using the same Policy.

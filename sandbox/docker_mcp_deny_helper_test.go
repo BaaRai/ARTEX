@@ -15,6 +15,18 @@ import (
 type denyDocker struct {
 	mu      sync.Mutex
 	proxies [][]string
+	// mcpOK opts in to MCP container creation and bridge-exec capture for
+	// payload-inspection tests; the default keeps the "no MCP container" 500.
+	mcpOK     bool
+	execArgvs [][]string
+	// failProxyDeletes makes DELETE of a LIVE egress proxy container fail
+	// (absent-container deletes still succeed), for tracking-integrity tests.
+	failProxyDeletes bool
+	// staleProxy makes the tracked egress proxy container disappear behind
+	// the backend's back: its start 404s (the fast path sees it dead) and
+	// its ID-targeted DELETE fails, for the stale-tracking branch of the
+	// removal-integrity test. Opt-in per fixture; default off.
+	staleProxy bool
 }
 
 func (f *denyDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -43,12 +55,48 @@ func (f *denyDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
 		case strings.HasPrefix(name, "artex-worker-"):
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
+		case strings.HasPrefix(name, "artex-mcp-"):
+			if !f.mcpOK {
+				http.Error(w, "no MCP container on this fake", http.StatusInternalServerError)
+				break
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "mcp-1"})
 		default:
 			http.Error(w, "no MCP container on this fake", http.StatusInternalServerError)
 		}
+	case r.Method == http.MethodPost && strings.HasSuffix(p, "/exec"):
+		// The bridge argv is the payload under inspection; capture it and let
+		// the exec fail so CallMCP returns without a stream.
+		if !f.mcpOK {
+			http.Error(w, "no exec on this fake", http.StatusInternalServerError)
+			break
+		}
+		var spec struct {
+			Cmd []string `json:"Cmd"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&spec)
+		f.mu.Lock()
+		f.execArgvs = append(f.execArgvs, spec.Cmd)
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
+		f.mu.Lock()
+		failProxy := f.failProxyDeletes && len(f.proxies) > 0
+		f.mu.Unlock()
+		if failProxy && strings.Contains(p, "artex-egress-") {
+			http.Error(w, "delete proxy failed", http.StatusInternalServerError)
+			break
+		}
+		if f.staleProxy && p == "/containers/proxy-1" {
+			http.Error(w, "delete stale proxy failed", http.StatusInternalServerError)
+			break
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && strings.HasSuffix(p, "/start"):
+		if f.staleProxy && p == "/containers/proxy-1/start" {
+			http.Error(w, "no such container", http.StatusNotFound)
+			break
+		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.WriteHeader(http.StatusOK)

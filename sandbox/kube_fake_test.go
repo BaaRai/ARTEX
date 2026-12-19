@@ -37,6 +37,10 @@ type fakeKubeAPI struct {
 	execFn, denyFn func(pod string, argv []string) (stdout, stderr string, exit int)
 	// failPing makes pod list return 403.
 	failPing atomic.Bool
+	// failCreate answers a POST with 503 (and stores nothing) when it returns
+	// true: a transport failure on object creation, as the API server can
+	// produce under load.
+	failCreate func(kind, name string) bool
 
 	rv           int            // resourceVersion / uid counter
 	podLinger    int            // GETs a deleted pod stays visible (terminating)
@@ -131,6 +135,10 @@ func (f *fakeKubeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, exists := store[n]; exists {
 			http.Error(w, `{"reason":"AlreadyExists"}`, http.StatusConflict)
+			return
+		}
+		if f.failCreate != nil && f.failCreate(kind, n) {
+			http.Error(w, `{"reason":"ServiceUnavailable"}`, http.StatusServiceUnavailable)
 			return
 		}
 		f.finalize(kind, n, o)

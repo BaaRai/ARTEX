@@ -43,12 +43,16 @@ func (b *DockerBackend) MCP(ctx context.Context, taskID string, req MCPRequest) 
 	b.mu.Unlock()
 	// The request's block rules are part of the proxy policy, as for Exec: a
 	// call without them would replace the task's proxy by one with no rule.
-	if _, err := b.ensureTaskState(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, &epoch); err != nil {
+	if _, err := b.ensureTaskState(ctx, tc, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, req.EgressUpstream, &epoch); err != nil {
 		return out, err
 	}
 	// The rules are the proxy's; the bridge in the MCP container has no use
-	// for them.
+	// for them. Same for the upstream: it is transport for the TASK's egress
+	// proxy (already configured by ensureTaskState above), and the payload is
+	// handed to an administrator-supplied container as argv — world-readable
+	// on the host. Credentials must not ride along.
 	req.DenyRules = nil
+	req.EgressUpstream = ""
 	tc.cleanupMu.Lock()
 	if tc.mcps == nil {
 		tc.mcps = make(map[string]*mcpContainer)
