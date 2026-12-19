@@ -126,7 +126,10 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 		if sharesAny(assets, otherAssets) {
 			return n
 		}
-		if sharesAny(parents, parentsOf[n.ID]) {
+		// Shared lineage alone is not enough when both sides bind their own
+		// distinct assets: the task origin is a parent of every top-level
+		// intent, so citing it must not refuse work on a different target.
+		if sharesAny(parents, parentsOf[n.ID]) && (len(assets) == 0 || len(otherAssets) == 0) {
 			return n
 		}
 		if len(assets) == 0 && len(otherAssets) == 0 {

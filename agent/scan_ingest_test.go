@@ -623,3 +623,26 @@ func TestScanIngestNmapFilteredInconclusive(t *testing.T) {
 		}
 	})
 }
+
+// A record cut by the ingest byte cap is discarded, while a final line
+// without a newline at a clean EOF is kept.
+func TestScanLinesDiscardsRecordCutByCap(t *testing.T) {
+	var got []string
+	data := "first.example.com\nsecond.example.com.extra\n"
+	// The budget ends inside the second line.
+	r := &cappedReader{r: strings.NewReader(data), n: int64(len("first.example.com\nsecond.example.com"))}
+	if err := scanLines(r, newScanIngest(), func(line string) { got = append(got, line) }); err != errScanOutputCap {
+		t.Fatalf("err = %v, want the cap marker", err)
+	}
+	if len(got) != 1 || got[0] != "first.example.com" {
+		t.Fatalf("lines = %v, want only the complete first line", got)
+	}
+
+	var tail []string
+	if err := scanLines(&cappedReader{r: strings.NewReader("last.example.com"), n: 1024}, newScanIngest(), func(line string) { tail = append(tail, line) }); err != nil {
+		t.Fatalf("clean EOF: %v", err)
+	}
+	if len(tail) != 1 || tail[0] != "last.example.com" {
+		t.Fatalf("final line without newline = %v", tail)
+	}
+}

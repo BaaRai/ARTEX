@@ -33,8 +33,11 @@ func scanLines(r io.Reader, s *scanIngest, fn func(line string)) error {
 			s.Oversized++
 			line = nil
 		}
-		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
-			fn(string(trimmed))
+		// Emit only a complete line: on a read error (the byte cap) the final
+		// fragment is cut and must not become a record. A clean EOF keeps a
+		// final line without a newline.
+		if (err == nil || errors.Is(err, io.EOF)) && len(bytes.TrimSpace(line)) > 0 {
+			fn(string(bytes.TrimSpace(line)))
 		}
 		if errors.Is(err, io.EOF) {
 			return nil

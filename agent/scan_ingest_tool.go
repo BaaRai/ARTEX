@@ -53,14 +53,43 @@ var scanFormatNames = []string{
 	"generic-lines", "generic-csv", "nuclei-jsonl", "httpx-jsonl", "ffuf-json",
 }
 
+// errScanOutputCap marks the ingest byte cap: the reader returns it instead of
+// EOF when the file is larger than scanMaxFileBytes, so a record cut by the cap
+// is discarded rather than treated as a complete final record.
+var errScanOutputCap = errors.New("scan output exceeds the byte cap")
+
+// cappedReader reads at most n bytes and then reports errScanOutputCap. n is
+// scanMaxFileBytes+1: consuming all of it proves the file is over the cap,
+// while a file that ends exactly at the cap still reaches a clean EOF.
+type cappedReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *cappedReader) Read(p []byte) (int, error) {
+	if c.n <= 0 {
+		return 0, errScanOutputCap
+	}
+	if int64(len(p)) > c.n {
+		p = p[:c.n]
+	}
+	n, err := c.r.Read(p)
+	c.n -= int64(n)
+	if c.n <= 0 && (err == nil || errors.Is(err, io.EOF)) {
+		err = errScanOutputCap
+	}
+	return n, err
+}
+
 // isTruncatedScanError reports a parser error caused by a file cut short (an
-// unfinished XML element or JSON object), which keeps the complete records
-// instead of failing the ingest. A malformed-but-complete file stays an error.
+// unfinished XML element or JSON object, or the ingest byte cap), which keeps
+// the complete records instead of failing the ingest. A malformed-but-complete
+// file stays an error.
 func isTruncatedScanError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, errScanOutputCap) {
 		return true
 	}
 	var syn *xml.SyntaxError
@@ -230,7 +259,7 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 	// One bounded reader for both the detection peek and parsing: the Stat
 	// check above rejects an oversized file, but cannot stop one that grows
 	// after it. The extra byte distinguishes "exactly at the cap" from "cut".
-	limited := &io.LimitedReader{R: f, N: scanMaxFileBytes + 1}
+	limited := &cappedReader{r: f, n: scanMaxFileBytes + 1}
 	var reader io.Reader = limited
 	if format == "auto" || format == "" {
 		// Peek without consuming: the chosen reader gets the same stream.
@@ -250,7 +279,7 @@ func (t *ToolSet) runScanIngest(ctx context.Context, in json.RawMessage, tc *act
 			return actool.Errorf("the file could not be read as " + format + " output"), nil
 		}
 	}
-	if limited.N <= 0 {
+	if limited.n <= 0 {
 		// The file grew past the documented cap while being read: keep the
 		// complete records and say the result is truncated.
 		s.Truncated = true

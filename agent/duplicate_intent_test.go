@@ -61,6 +61,13 @@ func TestFindDuplicateIntent(t *testing.T) {
 		t.Fatalf("shared parent lineage not treated as duplicate, got %+v", dup)
 	}
 
+	// Shared lineage but each side binds its own distinct asset: the origin is
+	// a parent of every top-level intent, so this is different work.
+	withAsset := testIntentNode(171, "open", "Test the upload chain for RCE", []int64{5})
+	if dup := findDuplicateIntent("Test the upload chain for RCE", []int64{6}, []int64{42}, []*db.Node{withAsset}, map[int64][]int64{171: {42}}); dup != nil {
+		t.Fatalf("shared origin with distinct assets refused as duplicate of #%d", dup.ID)
+	}
+
 	// Same fingerprint with no assets on either side and no shared lineage
 	// is the same direction restated.
 	if dup := findDuplicateIntent("Test the upload chain for RCE", nil, nil, []*db.Node{noAsset}, nil); dup == nil || dup.ID != 170 {
