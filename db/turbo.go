@@ -336,7 +336,10 @@ func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (boo
 			SET kind = 'ip',
 			    approved_by_operator = TRUE,
 			    source = CASE WHEN source IN ('manual', 'auto') THEN source ELSE 'turbo' END,
-			    expanded = FALSE
+			    expanded = FALSE,
+			    approved_by = COALESCE(NULLIF(approved_by,''), 'turbo'),
+			    approved_at = COALESCE(approved_at, now()),
+			    promoted_from = COALESCE(NULLIF(promoted_from,''), 'turbo')
 			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, netStr)
 	} else {
 		res, err = ex.Exec(`UPDATE task_scope

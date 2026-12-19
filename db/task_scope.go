@@ -305,7 +305,7 @@ func (s *AssetStore) recordScopeApprover(q scopeRowQuerier, taskID int64, ts Tas
   promoted_from=COALESCE(NULLIF(promoted_from,''), 'operator')
 WHERE task_id=$1 AND kind=$3
   AND COALESCE(domain,'')=COALESCE($4,'')
-  AND COALESCE(net::text,'')=COALESCE($5,'')
+  AND COALESCE(net::text,'')=COALESCE((NULLIF($5,'')::cidr)::text,'')
   AND COALESCE(company_id,0)=$6
   AND COALESCE(value,'')=COALESCE($7,'')
 RETURNING id, approved_at, approved_by, promoted_from`, taskID, approver, storedKind, ts.Domain, ts.Net, companyVal, ts.Value).Scan(&id, &approvedAt, &approvedBy, &promotedFrom)
