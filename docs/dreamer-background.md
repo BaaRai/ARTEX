@@ -36,6 +36,8 @@ candidates, facts and intents in place.
   task has none. Environment-only model configuration is not used by this prototype. The guarded model client retains the existing destination policy.
   There is no automatic model failover, task pause or task-budget mutation.
 - One completion per pass without provider retries, a two-minute deadline and a 4096-token output request.
+  Provider thinking is explicitly disabled for this tool-free JSON pass, including when the profile enables
+  it by default, so reasoning cannot consume the bounded output before a complete response is written.
   Usage, including rejected completions, is recorded in the separate Dreamer
   ledger. Operator/model failures leave records unconsumed and existing candidates intact.
 

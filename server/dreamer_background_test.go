@@ -63,7 +63,8 @@ func TestDreamerGuardedProviderRequest(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if body["max_tokens"] != float64(4096) || body["stream"] == true || body["tools"] != nil {
+		thinking, _ := body["thinking"].(map[string]any)
+		if body["max_tokens"] != float64(4096) || body["stream"] == true || body["tools"] != nil || thinking["type"] != "disabled" {
 			t.Errorf("unexpected request limits: %v", body)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -72,7 +73,7 @@ func TestDreamerGuardedProviderRequest(t *testing.T) {
 	defer upstream.Close()
 	t.Setenv("OPENAI_BASE_URL", "")
 	t.Setenv(LLMPrivateEndpointsEnv, "")
-	profile.BaseURL, profile.Streaming, profile.MaxTokens = upstream.URL+"/v1", false, 99999
+	profile.BaseURL, profile.Streaming, profile.MaxTokens, profile.ThinkingType = upstream.URL+"/v1", false, 99999, "enabled"
 	if _, err := s.m.pg.SaveProfile(profile); err != nil {
 		t.Fatal(err)
 	}
