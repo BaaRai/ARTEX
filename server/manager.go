@@ -286,6 +286,8 @@ type Manager struct {
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 	jepa        *jepaLink              // world model, nil while it is off (jepa.go); set once by NewManager
+	stagnation  *stagnationLink        // traffic stagnation detector (stagnation.go); set once by NewManager
+	engine      atomic.Pointer[Engine] // running engine, set by NewEngine
 
 	taskUserAgents config.TaskUserAgents // existing tasks verified at startup
 
@@ -669,6 +671,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// restart with capture already on keeps Playwright routed through the proxy.
 	m.syncBrowserMCPProxy()
 	m.startJepa(jepaCfg)
+	m.startStagnation()
 	return m, nil
 }
 
@@ -1204,6 +1207,9 @@ func (m *Manager) Close() error {
 	// Before the lock: the last signals of the engine read the task list.
 	if m.jepa != nil {
 		m.jepa.close()
+	}
+	if m.stagnation != nil {
+		m.stagnation.stop()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -2414,9 +2420,16 @@ func (t *Task) appendTrigger(ev agent.TriggerEvent) {
 // round so it can spell out which intent finished (+ its output). Events pile up
 // (debounce) until the round drains them via drainTriggers.
 func (t *Task) NotifyDone(intentID int64) {
+	t.NotifyDoneWithResult(intentID, 0)
+}
+
+// NotifyDoneWithResult is NotifyDone carrying the exact result activity so a
+// retry publishing before the planner renders cannot be attributed to an older
+// completion wake-up.
+func (t *Task) NotifyDoneWithResult(intentID, resultActivityID int64) {
 	if intentID > 0 {
 		t.trigMu.Lock()
-		t.appendTrigger(agent.TriggerEvent{Kind: "done", IntentID: intentID})
+		t.appendTrigger(agent.TriggerEvent{Kind: "done", IntentID: intentID, ResultActivityID: resultActivityID})
 		t.trigMu.Unlock()
 	}
 	t.Notify()
@@ -2457,13 +2470,20 @@ func (t *Task) hasPendingOOB() bool {
 	return false
 }
 
-// hasPendingUrgent reports whether a trigger a quiet-mode skip must never
-// discard is queued: an asynchronous OOB callback or a confirmed finding.
+// triggerIsUrgent reports whether a queued trigger is one a quiet-mode skip
+// must never discard: an asynchronous OOB callback, a target-health warning,
+// or a confirmed finding.
+func triggerIsUrgent(ev agent.TriggerEvent) bool {
+	return ev.Kind == "oob_callback" || ev.Kind == "finding" ||
+		(ev.Kind == "hint" && ev.HintOrigin == "target_health")
+}
+
+// hasPendingUrgent reports whether an urgent trigger is queued.
 func (t *Task) hasPendingUrgent() bool {
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
 	for _, ev := range t.pendingTriggers {
-		if ev.Kind == "oob_callback" || ev.Kind == "finding" {
+		if triggerIsUrgent(ev) {
 			return true
 		}
 	}
@@ -2471,13 +2491,28 @@ func (t *Task) hasPendingUrgent() bool {
 }
 
 // drainTriggersIfNoUrgent atomically clears pending triggers and returns true
-// unless an urgent trigger (asynchronous oob_callback or a finding) is queued,
-// in which case all pending triggers are preserved and it returns false.
+// unless an urgent trigger is queued, in which case all pending triggers are
+// preserved and it returns false.
 func (t *Task) drainTriggersIfNoUrgent() bool {
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
 	for _, ev := range t.pendingTriggers {
-		if ev.Kind == "oob_callback" || ev.Kind == "finding" {
+		if triggerIsUrgent(ev) {
+			return false
+		}
+	}
+	t.pendingTriggers = nil
+	return true
+}
+
+// drainTriggersIfNoOOB atomically clears pending triggers and returns true
+// unless an asynchronous oob_callback or target-health trigger is queued, in
+// which case all pending triggers are preserved and it returns false.
+func (t *Task) drainTriggersIfNoOOB() bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "oob_callback" || (ev.Kind == "hint" && ev.HintOrigin == "target_health") {
 			return false
 		}
 	}
@@ -2508,13 +2543,54 @@ func (t *Task) NotifyGoal(texts []string) {
 // new hint folded into the graph overview.
 // One call → one trigger event (a batched add_hint counts as one, not one per hint).
 func (t *Task) NotifyHint(origin string, texts []string) {
+	t.notifyHint(origin, texts, false)
+}
+
+// NotifyTransientHealthHint records a target-health warning that reached the
+// planner trigger text without being persisted as an exploration graph node,
+// retaining the outage identity so a replayed warning can be dropped after
+// recovery or a newer outage.
+func (t *Task) NotifyTransientHealthHint(origin string, texts []string, taskID, host string, outage uint64) {
 	if len(texts) == 0 {
 		return
 	}
 	t.trigMu.Lock()
-	t.appendTrigger(agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin})
+	t.appendTrigger(agent.TriggerEvent{
+		Kind: "hint", Hints: texts, HintOrigin: origin, HintTransient: true,
+		HealthTaskID: taskID, HealthHost: host, HealthOutage: outage,
+	})
 	t.trigMu.Unlock()
 	t.Notify()
+}
+
+func (t *Task) notifyHint(origin string, texts []string, transient bool) {
+	if len(texts) == 0 {
+		return
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin, HintTransient: transient})
+	t.trigMu.Unlock()
+	t.Notify()
+}
+
+// RequeueTransientHints puts unpersisted hint triggers back in the queue after
+// a failed planning round so a transient warning is not lost on a snapshot or
+// provider error before the planner sees it. It does not wake the planner: the
+// failed round must not immediately start another round on the same error; the
+// queued warning rides the next normal heartbeat/recovery trigger.
+func (t *Task) RequeueTransientHints(evs []agent.TriggerEvent) {
+	var keep []agent.TriggerEvent
+	for _, ev := range evs {
+		if ev.Kind == "hint" && ev.HintTransient && len(ev.Hints) > 0 {
+			keep = append(keep, ev)
+		}
+	}
+	if len(keep) == 0 {
+		return
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(keep, t.pendingTriggers...)
+	t.trigMu.Unlock()
 }
 
 // NotifyGoalDeleted records that the human deleted a goal (via overview goal management), then
