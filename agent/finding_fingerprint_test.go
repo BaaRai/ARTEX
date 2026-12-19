@@ -222,3 +222,16 @@ func TestFindingFingerprintHostAndPathComeFromOneURL(t *testing.T) {
 		t.Errorf("a URL with no usable host must not borrow the host of a later URL: both got %q", a)
 	}
 }
+
+func TestFindingFingerprintHostIgnoresZeroPaddedDefaultPort(t *testing.T) {
+	base := db.RecordFindingInput{
+		VulnClass: "SQLi",
+		Summary:   "GET https://app.example.test/api/v1/products/search?q=1 is injectable",
+	}
+	want := FindingFingerprint(base)
+	in := base
+	in.Summary = "GET https://app.example.test:0443/api/v1/products/search?q=1 is injectable"
+	if got := FindingFingerprint(in); got != want {
+		t.Errorf("FindingFingerprint(%q) = %q, want %q", in.Summary, got, want)
+	}
+}

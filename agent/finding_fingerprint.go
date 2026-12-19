@@ -100,6 +100,9 @@ func canonicalFindingAssetKey(assetIDs []int64, corpus string) string {
 			return ""
 		}
 		scheme, port := strings.ToLower(u.Scheme), u.Port()
+		if n, err := strconv.Atoi(port); err == nil {
+			port = strconv.Itoa(n)
+		}
 		if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
 			port = ""
 		}
