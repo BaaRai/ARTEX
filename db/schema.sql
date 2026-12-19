@@ -1481,6 +1481,7 @@ CREATE TABLE IF NOT EXISTS task_credentials (
     username   TEXT NOT NULL,
     password   TEXT NOT NULL DEFAULT '',
     source     TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user','agent','target')),
+    secret_source TEXT NOT NULL DEFAULT 'user' CHECK (secret_source IN ('user','agent','target')),
     note       TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),

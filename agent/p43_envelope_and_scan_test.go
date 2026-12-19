@@ -73,6 +73,7 @@ func TestDataEnvelopeFramesFourHardenedSurfaces(t *testing.T) {
 		data := envelopeOverview()
 		data["task_credentials"] = []map[string]any{
 			{"domain": "target.example.test", "username": "op-user", "source": db.TaskCredentialSourceUser, "note": "OPERATOR_CRED_NOTE"},
+			{"domain": "target.example.test", "username": "filled-user", "source": db.TaskCredentialSourceUser, "secret_source": db.TaskCredentialSourceAgent, "note": hostileNote},
 			{"domain": "target.example.test", "username": "bot-user", "source": db.TaskCredentialSourceAgent, "note": hostileNote},
 			{"domain": "target.example.test", "username": "found-user", "source": db.TaskCredentialSourceTarget, "note": hostileNote},
 		}
@@ -86,6 +87,9 @@ func TestDataEnvelopeFramesFourHardenedSurfaces(t *testing.T) {
 		}
 		if !strings.Contains(inside, "found-user") || strings.Contains(outside, "found-user") {
 			t.Fatalf("target-supplied credential should sit with agent-written ones: outside=%q", outside)
+		}
+		if !strings.Contains(inside, "filled-user") || strings.Contains(outside, "filled-user") {
+			t.Fatalf("agent-filled operator credential lost its data frame: outside=%q", outside)
 		}
 		if !strings.Contains(outside, "OPERATOR_CRED_NOTE") || strings.Contains(inside, "OPERATOR_CRED_NOTE") {
 			t.Fatalf("operator credential should stay outside frame: inside=%q", inside)

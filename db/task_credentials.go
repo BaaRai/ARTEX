@@ -18,15 +18,16 @@ import (
 // agent tools read them decrypted. Anything injected into agent context transits to the LLM
 // provider, so only dedicated test accounts belong here.
 type TaskCredential struct {
-	ID        int64     `json:"id"`
-	TaskID    int64     `json:"task_id"`
-	Domain    string    `json:"domain"`
-	Username  string    `json:"username"`
-	Password  string    `json:"password"`
-	Source    string    `json:"source"` // TaskCredentialSourceUser | Agent | Target
-	Note      string    `json:"note,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID           int64     `json:"id"`
+	TaskID       int64     `json:"task_id"`
+	Domain       string    `json:"domain"`
+	Username     string    `json:"username"`
+	Password     string    `json:"password"`
+	Source       string    `json:"source"` // TaskCredentialSourceUser | Agent | Target
+	SecretSource string    `json:"-"`      // writer of the currently stored secret; differs after an agent fills an operator placeholder
+	Note         string    `json:"note,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // TaskCredentialInput validates and normalizes one upsert. Empty username or
@@ -70,6 +71,17 @@ func AgentWrittenCredentialSource(s string) bool {
 	return s == TaskCredentialSourceAgent || s == TaskCredentialSourceTarget
 }
 
+// CredentialSecretNeedsFraming reports whether the stored secret was written by
+// the agent or recovered from the target. Row ownership stays separate: an
+// operator placeholder filled by the agent keeps source=user while its secret
+// must still travel inside the data envelope.
+func CredentialSecretNeedsFraming(source, secretSource string) bool {
+	if secretSource == "" {
+		secretSource = source
+	}
+	return AgentWrittenCredentialSource(secretSource)
+}
+
 func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	in.Domain = strings.TrimSpace(in.Domain)
 	in.Username = strings.TrimSpace(in.Username)
@@ -86,16 +98,23 @@ func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 }
 
 // credentialUpdateAllowed reports whether an incoming write may replace the
-// stored row. Operator passwords stay put. An operator row with no password yet
-// is the "register this account" placeholder, so the agent may fill it. A
-// target observation may not. Filling the password does not change the row's
-// source, so a later target observation still cannot replace it. The stored
-// password is ciphertext, so emptiness has to be decided after it is decrypted.
-func credentialUpdateAllowed(storedSource, storedPassword, incomingSource string) bool {
-	if storedSource != TaskCredentialSourceUser || incomingSource == TaskCredentialSourceUser {
+// stored row. Operator passwords stay put. An operator row with no secret yet
+// is the "register this account" placeholder, so the agent may fill it. Once
+// the agent has filled it, that agent may rotate the secret it supplied while
+// the row and its note stay operator-owned. A target observation may not fill
+// or replace an operator row. The stored password is ciphertext, so emptiness
+// is passed in after decryption.
+func credentialUpdateAllowed(storedSource, storedSecretSource, storedPassword, incomingSource string) bool {
+	if incomingSource == TaskCredentialSourceUser || storedSource != TaskCredentialSourceUser {
 		return true
 	}
-	return incomingSource == TaskCredentialSourceAgent && storedPassword == ""
+	if incomingSource != TaskCredentialSourceAgent {
+		return false
+	}
+	if storedSecretSource == "" {
+		storedSecretSource = storedSource
+	}
+	return storedSecretSource == TaskCredentialSourceAgent || storedPassword == ""
 }
 
 // credentialStoredSource is the source written when an update is allowed.
@@ -142,12 +161,12 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 
 	var c TaskCredential
 	err = tx.QueryRow(`
-		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO task_credentials (task_id, domain, username, password, source, secret_source, note)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (task_id, domain, username) DO NOTHING
-		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
-		taskID, in.Domain, in.Username, pass, in.Source, in.Note).
-		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+		RETURNING id, task_id, domain, username, password, source, secret_source, note, created_at, updated_at`,
+		taskID, in.Domain, in.Username, pass, in.Source, in.Source, in.Note).
+		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt)
 	if err == nil {
 		c.Password = in.Password
 		return c, tx.Commit()
@@ -155,29 +174,31 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	if !errors.Is(err, sql.ErrNoRows) {
 		return TaskCredential{}, err
 	}
-	err = tx.QueryRow(`SELECT id, task_id, domain, username, password, source, note, created_at, updated_at
+	err = tx.QueryRow(`SELECT id, task_id, domain, username, password, source, secret_source, note, created_at, updated_at
 		FROM task_credentials WHERE task_id=$1 AND domain=$2 AND username=$3 FOR UPDATE`,
 		taskID, in.Domain, in.Username).
-		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return TaskCredential{}, err
 	}
-	plain, err := openSecret(colCredPass, c.Password)
-	if err != nil {
-		return TaskCredential{}, err
-	}
-	if !credentialUpdateAllowed(c.Source, plain, in.Source) {
-		c.Password = plain
-		return c, ErrTaskCredentialKept
+	if in.Source != TaskCredentialSourceUser {
+		plain, err := openSecret(colCredPass, c.Password)
+		if err != nil {
+			return TaskCredential{}, err
+		}
+		if !credentialUpdateAllowed(c.Source, c.SecretSource, plain, in.Source) {
+			c.Password = plain
+			return c, ErrTaskCredentialKept
+		}
 	}
 	note := credentialStoredNote(c.Source, in.Source, c.Note, in.Note)
 	source := credentialStoredSource(c.Source, in.Source)
 	err = tx.QueryRow(`UPDATE task_credentials
-		SET password=$2, source=$3, note=$4, updated_at=now()
+		SET password=$2, source=$3, secret_source=$4, note=$5, updated_at=now()
 		WHERE id=$1
-		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
-		c.ID, pass, source, note).
-		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+		RETURNING id, task_id, domain, username, password, source, secret_source, note, created_at, updated_at`,
+		c.ID, pass, source, in.Source, note).
+		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return TaskCredential{}, err
 	}
@@ -193,7 +214,7 @@ func (d *DB) TaskCredentials(taskID int64) ([]TaskCredential, error) {
 
 func (d *DB) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCredential, error) {
 	rows, err := d.QueryContext(ctx, `
-		SELECT id, task_id, domain, username, password, source, note, created_at, updated_at
+		SELECT id, task_id, domain, username, password, source, secret_source, note, created_at, updated_at
 		FROM task_credentials WHERE task_id = $1 ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err
@@ -202,7 +223,7 @@ func (d *DB) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCr
 	var out []TaskCredential
 	for rows.Next() {
 		var c TaskCredential
-		if err := rows.Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.SecretSource, &c.Note, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if c.Password, err = openSecret(colCredPass, c.Password); err != nil {
