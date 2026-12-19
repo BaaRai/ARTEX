@@ -1809,8 +1809,38 @@ func (a *statefulAction) addMutationHost(host string) {
 }
 
 type wireRequestShape struct {
-	Method string `json:"method"`
-	URL    string `json:"url"`
+	Method  string `json:"method"`
+	URL     string `json:"url"`
+	RawWire string `json:"raw_wire"`
+}
+
+// wireRawMethods extracts every HTTP request-line method found in raw_wire
+// bytes. Scanning every line (rather than only the first) keeps a smuggled
+// request hidden inside raw_wire from bypassing the mutation baseline/lease.
+func wireRawMethods(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var methods []string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && strings.HasPrefix(strings.ToUpper(fields[2]), "HTTP/") {
+			if m := strings.ToUpper(strings.TrimSpace(fields[0])); m != "" {
+				methods = append(methods, m)
+			}
+		}
+	}
+	if len(methods) == 0 {
+		line := raw
+		if i := strings.IndexAny(raw, "\r\n"); i >= 0 {
+			line = raw[:i]
+		}
+		if fields := strings.Fields(line); len(fields) > 0 {
+			methods = append(methods, strings.ToUpper(strings.TrimSpace(fields[0])))
+		}
+	}
+	return methods
 }
 
 func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAction, error) {
@@ -1849,12 +1879,46 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 		}
 		return nil
 	}
+	addShape := func(r wireRequestShape) error {
+		if methods := wireRawMethods(r.RawWire); len(methods) > 0 {
+			for _, method := range methods {
+				if err := addRequest(method, r.URL); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		method := strings.TrimSpace(r.Method)
+		if method == "" && strings.TrimSpace(r.RawWire) != "" {
+			return fmt.Errorf("%s raw_wire has no readable request method", toolName)
+		}
+		return addRequest(method, r.URL)
+	}
 	if toolName == "RawHTTP" {
-		var raw wireRequestShape
+		var raw struct {
+			Method   string          `json:"method"`
+			URL      string          `json:"url"`
+			RawWire  string          `json:"raw_wire"`
+			Requests json.RawMessage `json:"requests"`
+		}
 		if err := json.Unmarshal(input, &raw); err != nil {
 			return action, fmt.Errorf("invalid RawHTTP input: %w", err)
 		}
-		if err := addRequest(raw.Method, raw.URL); err != nil {
+		if len(raw.Requests) > 0 {
+			var list []wireRequestShape
+			if err := json.Unmarshal(raw.Requests, &list); err == nil && len(list) > 0 {
+				if len(list) > 4 {
+					return action, fmt.Errorf("RawHTTP requests must contain 1..4 requests, got %d", len(list))
+				}
+				for _, r := range list {
+					if err := addShape(r); err != nil {
+						return action, err
+					}
+				}
+				return action, nil
+			}
+		}
+		if err := addShape(wireRequestShape{Method: raw.Method, URL: raw.URL, RawWire: raw.RawWire}); err != nil {
 			return action, err
 		}
 		return action, nil
@@ -1881,7 +1945,7 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 			return action, fmt.Errorf("RaceHTTP requests must contain 2..32 requests, got %d", len(raw.Requests))
 		}
 		for _, r := range raw.Requests {
-			if err := addRequest(r.Method, r.URL); err != nil {
+			if err := addShape(r); err != nil {
 				return action, err
 			}
 		}
@@ -1897,7 +1961,7 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 	if n < 2 || n > 32 {
 		return action, fmt.Errorf("RaceHTTP count must be 2..32, got %d", n)
 	}
-	if err := addRequest(raw.Single.Method, raw.Single.URL); err != nil {
+	if err := addShape(*raw.Single); err != nil {
 		return action, err
 	}
 	return action, nil

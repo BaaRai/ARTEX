@@ -131,6 +131,21 @@ func (s *AssetStore) resolveCompanyWithICP(rootDomain, ipStr, icp string) (*int6
 	return s.company.ResolveCompanyWithICP(rootDomain, ipStr, icp)
 }
 
+// resolveCompanyForTask prefers the company scope of the task writing the
+// asset, then falls back to the global attribution lookup. This keeps a fresh
+// company's writes attributable to that company when its scope overlaps an
+// older company on a reused IP:port.
+func (s *AssetStore) resolveCompanyForTask(rootDomain, ipStr, icp string, taskID int64) (*int64, error) {
+	var q companyScopeQueryer = s.db
+	if s.tx != nil {
+		q = s.tx
+	}
+	if cid, err := resolveCompanyForTaskWithICP(q, taskID, rootDomain, ipStr, icp); err != nil || cid != nil {
+		return cid, err
+	}
+	return resolveCompanyWithICP(q, rootDomain, ipStr, icp)
+}
+
 // =====================================================================
 // Helpers
 // =====================================================================
@@ -282,7 +297,7 @@ func (s *AssetStore) UpsertRootDomain(req UpsertRootDomainReq) (int64, error) {
 			return scoped.UpsertRootDomain(req)
 		})
 	}
-	companyID, err := s.resolveCompanyWithICP(domain, "", req.ICP)
+	companyID, err := s.resolveCompanyForTask(domain, "", req.ICP, req.TaskID)
 	if err != nil {
 		return 0, err
 	}
@@ -373,7 +388,7 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 		})
 	}
 	cseg := calcCSegment(req.IP)
-	companyID, err := s.resolveCompanyWithICP("", req.IP, "")
+	companyID, err := s.resolveCompanyForTask("", req.IP, "", req.TaskID)
 	if err != nil {
 		return 0, err
 	}
@@ -484,7 +499,7 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 	}
 
 	// Resolve by root domain first, then the asset's exact normalized ICP.
-	companyID, err := s.resolveCompanyWithICP(rootDomain, "", req.ICP)
+	companyID, err := s.resolveCompanyForTask(rootDomain, "", req.ICP, req.TaskID)
 	if err != nil {
 		return 0, err
 	}
@@ -519,7 +534,7 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 
 	cseg := calcCSegment(ipStr)
 	if companyID == nil && ipStr != "" {
-		companyID, _ = s.resolveCompanyWithICP("", ipStr, "")
+		companyID, _ = s.resolveCompanyForTask("", ipStr, "", req.TaskID)
 	}
 
 	var taskIDs string
@@ -609,7 +624,7 @@ func (s *AssetStore) UpsertApp(req UpsertAppReq) (int64, error) {
 		companyIDVal = *req.CompanyID
 		companySource = "explicit"
 	} else {
-		companyID, err := s.resolveCompanyWithICP("", "", req.ICP)
+		companyID, err := s.resolveCompanyForTask("", "", req.ICP, req.TaskID)
 		if err != nil {
 			return 0, err
 		}
@@ -690,7 +705,7 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	}
 
 	cseg := calcCSegment(req.IP)
-	companyID, err := s.resolveCompanyWithICP(rootDomain, req.IP, "")
+	companyID, err := s.resolveCompanyForTask(rootDomain, req.IP, "", req.TaskID)
 	if err != nil {
 		return 0, err
 	}
@@ -832,7 +847,7 @@ func (s *AssetStore) UpsertOtherService(req UpsertOtherServiceReq) (int64, error
 	}
 
 	cseg := calcCSegment(req.IP)
-	companyID, err := s.resolveCompanyWithICP(rootDomain, req.IP, "")
+	companyID, err := s.resolveCompanyForTask(rootDomain, req.IP, "", req.TaskID)
 	if err != nil {
 		return 0, err
 	}
@@ -960,7 +975,7 @@ func (s *AssetStore) UpsertEndpoint(req UpsertEndpointReq) (int64, error) {
 	}
 
 	cseg := calcCSegment(req.IP)
-	companyID, err := s.resolveCompanyWithICP(rootDomain, req.IP, "")
+	companyID, err := s.resolveCompanyForTask(rootDomain, req.IP, "", req.TaskID)
 	if err != nil {
 		return 0, err
 	}

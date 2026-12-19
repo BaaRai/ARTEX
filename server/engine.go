@@ -835,6 +835,10 @@ func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (
 	}
 	if h.warn != nil {
 		if msg, ok := h.warn(); ok {
+			if strings.HasPrefix(msg, "[Target health]") {
+				return true, msg +
+					"\n(This is an automatic target-health warning for this intent; the tool call was not executed — verify the target is reachable before continuing.)", nil
+			}
 			return true, "[Stagnation detector] " + msg +
 				"\n(This is an automatic warning for this intent; the tool call was not executed — vary the probe or record the negative result before continuing.)", nil
 		}

@@ -9,17 +9,26 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/jepa"
 	"github.com/Autumn-27/artex/traffic"
 )
 
-// stagnationLink connects the traffic observer to the stagnation tracker and
-// dispatches tier warnings asynchronously, keeping the capture path non-blocking.
+// linkWarning is one asynchronous advisory produced by the traffic observer.
+type linkWarning struct {
+	stagnation *traffic.StagnationEvent
+	health     *traffic.TargetHealthEvent
+}
+
+// stagnationLink connects the traffic observer to the stagnation and
+// target-health trackers and dispatches warnings asynchronously, keeping the
+// capture path non-blocking.
 type stagnationLink struct {
 	m       *Manager
 	tracker *traffic.StagnationTracker
+	health  *traffic.TargetHealthTracker
 	mu      sync.Mutex
-	queue   []traffic.StagnationEvent
+	queue   []linkWarning
 	wake    chan struct{}
 	sem     chan struct{}
 	wg      sync.WaitGroup
@@ -29,7 +38,8 @@ type stagnationLink struct {
 
 func newStagnationLink(m *Manager, tracker *traffic.StagnationTracker) *stagnationLink {
 	l := &stagnationLink{
-		m: m, tracker: tracker, wake: make(chan struct{}, 1), sem: make(chan struct{}, 4), done: make(chan struct{}),
+		m: m, tracker: tracker, health: traffic.NewTargetHealthTracker(),
+		wake: make(chan struct{}, 1), sem: make(chan struct{}, 4), done: make(chan struct{}),
 	}
 	go l.run()
 	return l
@@ -55,17 +65,17 @@ func (l *stagnationLink) run() {
 			<-l.wake
 			continue
 		}
-		ev := l.queue[0]
+		w := l.queue[0]
 		l.queue = l.queue[1:]
 		l.mu.Unlock()
 		l.sem <- struct{}{}
-		go func(ev traffic.StagnationEvent) {
+		go func(w linkWarning) {
 			defer func() {
 				<-l.sem
 				l.wg.Done()
 			}()
-			l.handle(ev)
-		}(ev)
+			l.handleQueued(w)
+		}(w)
 	}
 }
 
@@ -126,33 +136,50 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 		ContentType: contentType, Body: o.RespBody, BodyTruncated: o.RespBodyTruncated,
 	})
 	if ev.Warn {
+		evCopy := ev
 		l.wg.Add(1)
-		l.queue = append(l.queue, ev)
+		l.queue = append(l.queue, linkWarning{stagnation: &evCopy})
 		l.signalLocked()
+	}
+	if l.health != nil {
+		hev, warn := l.health.Observe(traffic.TargetHealthSample{
+			TaskID: o.TaskID, Host: o.Host, Method: o.Method, Template: o.Template,
+			StatusCode: o.Status, ExchangeID: o.ID,
+		})
+		if warn {
+			hevCopy := hev
+			l.wg.Add(1)
+			l.queue = append(l.queue, linkWarning{health: &hevCopy})
+			l.signalLocked()
+		}
 	}
 	l.mu.Unlock()
 }
 
-func (l *stagnationLink) handle(ev traffic.StagnationEvent) {
+func (l *stagnationLink) handleQueued(w linkWarning) {
+	switch {
+	case w.stagnation != nil:
+		l.handleStagnation(*w.stagnation)
+	case w.health != nil:
+		l.handleTargetHealth(*w.health)
+	}
+}
+
+func (l *stagnationLink) handleStagnation(ev traffic.StagnationEvent) {
 	if l == nil || l.m == nil {
 		return
 	}
 	msg := stagnationWarningText(ev)
 	taskID, err := strconv.ParseInt(ev.Key.TaskID, 10, 64)
 	if err == nil && taskID > 0 && l.m.assets != nil {
+		// Frontier marking is best effort: goal-mode tasks have no
+		// coverage_frontier rows, so MarkFrontierStalled returns 0 there and
+		// must never silence the worker warning.
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		updated, markErr := l.m.assets.MarkFrontierStalled(ctx, taskID, ev.Key.Host, ev.Key.Template, ev.ExchangeID)
+		_, markErr := l.m.assets.MarkFrontierStalled(ctx, taskID, ev.Key.Host, ev.Key.Template, ev.ExchangeID)
 		cancel()
 		if markErr != nil {
-			// Marker first: do not interrupt the worker for a warning whose
-			// frontier cell could not be recorded (avoid split advisory effects).
-			log.Printf("[stagnation] task %d: mark frontier stalled: %v", taskID, markErr)
-			return
-		}
-		if updated == 0 {
-			// No open matching frontier cell: the warning's recipient gate
-			// does not hold, so do not veto the worker call.
-			return
+			log.Printf("[stagnation] task %d: mark frontier stalled (best effort): %v", taskID, markErr)
 		}
 	}
 	if l.tracker != nil && !l.tracker.EventCurrent(ev) {
@@ -165,11 +192,58 @@ func (l *stagnationLink) handle(ev traffic.StagnationEvent) {
 	}
 }
 
+func (l *stagnationLink) handleTargetHealth(ev traffic.TargetHealthEvent) {
+	if l == nil || l.m == nil {
+		return
+	}
+	msg := targetHealthWarningText(ev)
+	if e := l.m.engine.Load(); e != nil {
+		e.WarnTask(ev.TaskID, msg)
+	}
+	taskID, err := strconv.ParseInt(ev.TaskID, 10, 64)
+	if err != nil || taskID <= 0 {
+		return
+	}
+	t, ok := l.m.Task(ev.TaskID)
+	if !ok || t == nil || t.Store == nil {
+		return
+	}
+	if _, err := t.Store.AddNode(db.KindHint, map[string]any{
+		"text": msg, "source": "target_health",
+	}, 0, "active", "target_health", nil); err != nil {
+		log.Printf("[target-health] task %d: write planner hint: %v", taskID, err)
+		return
+	}
+	t.NotifyHint("target_health", []string{msg})
+}
+
 func stagnationWarningText(ev traffic.StagnationEvent) string {
 	method := oneLineBounded(ev.Key.Method, 16)
 	template := oneLineBounded(ev.Key.Template, 120)
 	return fmt.Sprintf("Endpoint %s %s repeated the same status class and response structure %d times in a row without a new signature (warning tier %d, archived exchange %s). Vary one input or change approach instead of repeating the request; record a negative fact if the direction is exhausted.",
 		method, template, ev.Consecutive, ev.Tier, oneLineBounded(ev.ExchangeID, 32))
+}
+
+func targetHealthWarningText(ev traffic.TargetHealthEvent) string {
+	statusText := fmt.Sprintf("HTTP %d", ev.LastStatusCode)
+	if ev.LastStatusCode == 0 {
+		statusText = "transport error"
+	}
+	shown := make([]string, 0, 4)
+	for _, route := range ev.Routes {
+		if len(shown) == 4 {
+			break
+		}
+		if r := oneLineBounded(route, 80); r != "" {
+			shown = append(shown, r)
+		}
+	}
+	routeText := strings.Join(shown, ", ")
+	if len(ev.Routes) > len(shown) {
+		routeText += fmt.Sprintf(", +%d more", len(ev.Routes)-len(shown))
+	}
+	return fmt.Sprintf("[Target health] Target host %s returned %d consecutive gateway/failure responses across %d distinct routes (%s; last %s, exchange %s). The service may have crashed or become unavailable: verify the target is still reachable with one read-only request before continuing, and if it is down stop blind fuzzing and record the outage as a fact.",
+		oneLineBounded(ev.Host, 120), ev.Consecutive, len(ev.Routes), routeText, statusText, oneLineBounded(ev.LastExchangeID, 32))
 }
 
 func oneLineBounded(s string, max int) string {

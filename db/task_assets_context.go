@@ -22,6 +22,12 @@ context_tasks AS (
 )`
 
 const contextCoverageCTE = directTaskContextCTE + `,
+task_companies AS (
+  SELECT DISTINCT ts.company_id
+  FROM task_scope ts
+  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE ts.kind='company' AND ts.company_id IS NOT NULL AND ts.approved_by_operator=true
+),
 target AS (
   SELECT DISTINCT a.id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
@@ -38,6 +44,8 @@ target AS (
   )
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
   WHERE ` + declaredScopeFilter + `
+    AND (NOT EXISTS (SELECT 1 FROM task_companies)
+         OR a.company_id IN (SELECT company_id FROM task_companies))
 	UNION
 	SELECT a.id, a.type,
 	       COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
@@ -63,6 +71,12 @@ tested AS (
 // tested set — it is pure "in declared scope", independent of what has already
 // been touched. Used by the agent's list_assets so a query returns the task's
 // relevant assets, not the whole shared store.
+//
+// When the task (or a direct source) is associated with one or more approved
+// companies, scope membership is additionally bounded to those companies:
+// assets are global and a reused IP:port may still be owned by another company
+// from an earlier run, so an ip/cidr/domain rule alone must never surface
+// another company's assets in this task's asset library.
 const scopeTargetCTE = `
 context_tasks AS (
   SELECT t.id AS task_id
@@ -73,6 +87,12 @@ context_tasks AS (
   FROM task_relations relation
   JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
   WHERE relation.task_id=$1
+),
+task_companies AS (
+  SELECT DISTINCT ts.company_id
+  FROM task_scope ts
+  JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE ts.kind='company' AND ts.company_id IS NOT NULL AND ts.approved_by_operator=true
 ),
 target AS (
   SELECT DISTINCT a.id
@@ -88,6 +108,8 @@ target AS (
        ))
   )
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE NOT EXISTS (SELECT 1 FROM task_companies)
+     OR a.company_id IN (SELECT company_id FROM task_companies)
 )`
 
 // ListTaskScopeWithSources returns the current task's scope followed by the
@@ -228,6 +250,16 @@ context_assets AS (
        ))
   )
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE NOT EXISTS (
+          SELECT 1 FROM task_scope tc
+          JOIN context_tasks tctx ON tctx.task_id=tc.task_id
+          WHERE tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true
+        )
+     OR a.company_id IN (
+          SELECT tc.company_id FROM task_scope tc
+          JOIN context_tasks tctx ON tctx.task_id=tc.task_id
+          WHERE tc.kind='company' AND tc.company_id IS NOT NULL AND tc.approved_by_operator=true
+        )
 )
 SELECT COALESCE(a.domain,''), COALESCE(a.ip,''), COALESCE(a.url,'')
 FROM assets a JOIN context_assets ctx ON ctx.id=a.id`, taskID)
