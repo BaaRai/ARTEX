@@ -2,7 +2,6 @@ package report
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -220,116 +219,6 @@ func embeddedReport(body, heading string, limit int) string {
 		s += "\n" + fence
 	}
 	return heading + "\n\n" + s + "\n\n" + notice
-}
-
-var (
-	listMarker    = regexp.MustCompile(`^([-+*]|[0-9]{1,9}[.)])( +|$)`)
-	thematicBreak = regexp.MustCompile(`^((-[ \t]*){3,}|(\*[ \t]*){3,}|(_[ \t]*){3,})$`)
-	rawHTMLStart  = regexp.MustCompile(`(?i)^<(pre|script|style|textarea)([ \t>]|$)`)
-)
-
-// Only a top-level block can extend into the next finding. In particular,
-// the indented closer of "- ~~~text" must not become a new opening fence.
-type fenceContext struct {
-	listIndent int
-	paragraph  bool
-	htmlEnd    string
-}
-
-func (c *fenceContext) skip(line string, indent int) bool {
-	if c.htmlEnd != "" {
-		if strings.Contains(strings.ToLower(line), c.htmlEnd) {
-			c.htmlEnd = ""
-		}
-		return true
-	}
-	if strings.Trim(line, " \t") == "" {
-		c.paragraph = false
-		return true
-	}
-	if c.listIndent > 0 && indent >= c.listIndent {
-		c.paragraph = isParagraphLine(line)
-		return true
-	}
-	if indent > 3 {
-		return true
-	}
-	if thematicBreak.MatchString(line) {
-		c.listIndent = 0
-		return true
-	}
-	if marker := listMarker.FindStringSubmatch(line); marker != nil {
-		padding := len(marker[2])
-		if padding == 0 || padding > 4 {
-			padding = 1
-		}
-		c.listIndent = indent + len(marker[1]) + padding
-		c.paragraph = isParagraphLine(line[len(marker[0]):])
-		return true
-	}
-	// A list paragraph may continue without indentation until a blank
-	// line or another block interrupts it.
-	if c.listIndent > 0 && c.paragraph && isParagraphLine(line) {
-		return true
-	}
-	c.listIndent = 0
-	if strings.HasPrefix(line, "<!--") {
-		c.htmlEnd = "-->"
-	} else if tag := rawHTMLStart.FindStringSubmatch(line); tag != nil {
-		c.htmlEnd = "</" + strings.ToLower(tag[1]) + ">"
-	}
-	if c.htmlEnd != "" && strings.Contains(strings.ToLower(line), c.htmlEnd) {
-		c.htmlEnd = ""
-	}
-	return c.htmlEnd != ""
-}
-
-func isParagraphLine(line string) bool {
-	return line != "" && !strings.ContainsAny(line[:1], "#><") &&
-		!strings.HasPrefix(line, "```") && !strings.HasPrefix(line, "~~~")
-}
-
-// unclosedFence returns the delimiter of a top-level fence still open at EOF.
-// Shorter runs, the other fence character, and closing runs followed by text
-// are code content, not closing fences (CommonMark §4.5).
-func unclosedFence(s string) string {
-	if !strings.Contains(s, "```") && !strings.Contains(s, "~~~") {
-		return ""
-	}
-	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
-	fence := ""
-	var context fenceContext
-	for line := range strings.SplitSeq(s, "\n") {
-		indent := 0
-		for indent < len(line) && indent < 4 && line[indent] == ' ' {
-			indent++
-		}
-		line = line[indent:]
-		if fence == "" && context.skip(line, indent) {
-			continue
-		}
-		if indent > 3 || len(line) < 3 || (line[0] != '`' && line[0] != '~') {
-			continue
-		}
-		n := 1
-		for n < len(line) && line[n] == line[0] {
-			n++
-		}
-		if n < 3 {
-			continue
-		}
-		tail := line[n:]
-		if fence == "" {
-			// A backtick in the info string makes this an ordinary text line.
-			if line[0] == '`' && strings.ContainsRune(tail, '`') {
-				continue
-			}
-			fence = line[:n]
-		} else if line[0] == fence[0] && n >= len(fence) && strings.Trim(tail, " \t") == "" {
-			fence = ""
-		}
-	}
-	return fence
 }
 
 // verificationLabel renders a verification state for a human-readable document.

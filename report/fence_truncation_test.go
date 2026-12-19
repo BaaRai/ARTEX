@@ -19,6 +19,8 @@ func TestTaskReportTruncationPreservesFenceDelimiters(t *testing.T) {
 		closer string
 	}{
 		{"long backticks containing a shorter run", "````text\n```\n", "````"},
+		{"noninitial ordered marker after prose", "paragraph\n2. ~~~text\n   code\n   ~~~\n", "~~~"},
+		{"list padding with tab", "- \t~~~text\n    sample\n  ~~~\n", "~~~"},
 		{"five backticks", "`````text\n", "`````"},
 		{"windows line endings", "````text\r\n```\r\n", "````"},
 		{"carriage-return line endings", "````text\r```\r", "````"},
@@ -81,6 +83,14 @@ func TestEmbeddedReportFenceBoundary(t *testing.T) {
 		{"paragraph after list block", "- ~~~text\n  sample\n  ~~~\ntext\n\n  ~~~text\ncode\n~~~", ""},
 		{"blank line with spaces", "- note\n    \ntext\n\n  ~~~text\ncode\n~~~", ""},
 		{"inline code in continuation", "- See\n`example` below\n\n  ~~~text\n  sample\n    ~~~", ""},
+		{"block HTML", "<div>\n~~~\n</div>\n\ntext", ""},
+		{"after block HTML", "<div>\n~~~\n</div>\n\n~~~text\nsample", "\n~~~"},
+		{"autolink in list", "- item\n<https://example.com>\n\n  ~~~text\n  sample", ""},
+		{"hash in list", "- item\n#notheading\n\n  ~~~text\n  sample", ""},
+		{"standalone tag", "<example>\n~~~\n</example>\n\ntext", ""},
+		{"processing instruction", "<?example\n~~~text\n?>", ""},
+		{"declaration", "<!DOCTYPE\n~~~text\n>", ""},
+		{"CDATA", "<![CDATA[\n~~~text\n]]>", ""},
 		{"HTML comment", "<!--\n~~~text\n-->", ""},
 		{"preformatted example", "<pre>\n~~~text\n</pre>", ""},
 		{"comment in code", "~~~text\n<!--\n~~~", ""},
