@@ -39,8 +39,30 @@ services:
       - data:/app/data
       - keys:/app/keys
       - skills:/app/skills
+      # Share the per-task workspace and egress-audit dirs with artex-runner as
+      # named volumes. WITHOUT THIS, the panel writes task/intent dirs into the
+      # `data` named volume while artex-runner (below, unoverridden by the base
+      # file) still reads the host bind ./data/tasks, so the worker's /workspace
+      # is a different, empty directory and every exec dies with:
+      #   chdir to cwd "/workspace/i<N>": no such file or directory
+      # These submounts win over data:/app/data for their target paths.
+      - tasks:/app/data/tasks
+      - egress-audit:/app/data/egress-audit
+
+  artex-runner:
+    # Replace the base file's host binds (./data/tasks, ./data/egress-audit) with
+    # the SAME named volumes the panel uses, at the SAME container paths. The
+    # runner's workspace auto-detect then resolves /app/data/tasks to the shared
+    # volume, so the worker bind (/workspace) points at the files the panel wrote.
+    # The docker.sock mount is repeated so it survives the override merge.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - tasks:/app/data/tasks
+      - egress-audit:/app/data/egress-audit
 
 volumes:
   data:
   keys:
   skills:
+  tasks:
+  egress-audit:
