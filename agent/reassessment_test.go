@@ -510,3 +510,66 @@ func TestGraphOverviewHypothesisReassessmentIntegration(t *testing.T) {
 		}
 	})
 }
+
+func TestNormalizeRoutePathRedactsCaseSensitiveSecretsBeforeLowercasing(t *testing.T) {
+	t.Parallel()
+
+	akiaPath := normalizeRoutePath("/keys/AKIAIOSFODNN7EXAMPLE/profile")
+	if akiaPath != "/keys/[redacted]/profile" {
+		t.Fatalf("normalizeRoutePath AKIA = %q, want /keys/[redacted]/profile", akiaPath)
+	}
+	asiaPath := normalizeRoutePath("/sts/ASIA1234567890ABCDEF/session")
+	if asiaPath != "/sts/[redacted]/session" {
+		t.Fatalf("normalizeRoutePath ASIA = %q, want /sts/[redacted]/session", asiaPath)
+	}
+	// Ordinary paths and hex/UUID/numeric segments remain unchanged.
+	if got := normalizeRoutePath("/api/Users/42/items/0123456789abcdef0123456789abcdef"); got != "/api/users/:id/items/:id" {
+		t.Fatalf("normalizeRoutePath ordinary+hex = %q, want /api/users/:id/items/:id", got)
+	}
+
+	// End-to-end fixation advisory must not leak lowercased AKIA key in Route.
+	done := make([]*db.Node, 3)
+	for i := 0; i < 3; i++ {
+		raw, err := json.Marshal(map[string]any{
+			"summary": "Test IDOR on https://api.example.test/keys/AKIAIOSFODNN7EXAMPLE/profile",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done[i] = &db.Node{ID: int64(10 + i), Kind: db.KindIntent, State: "done", Payload: raw}
+	}
+	res := detectHypothesisReassessment(ReassessmentInput{DoneIntents: done})
+	if res == nil {
+		t.Fatal("expected single_route_fixation advisory")
+	}
+	lowRoute := strings.ToLower(res.Route)
+	if strings.Contains(lowRoute, "akiaiosfodnn7example") || res.Route != "/keys/[redacted]/profile" {
+		t.Fatalf("reassessment Route leaked or failed to redact AKIA token: %q", res.Route)
+	}
+}
+
+func TestBoundHypothesisReassessmentReturnsNilWhenEscapedJSONExceedsCap(t *testing.T) {
+	t.Parallel()
+
+	// Each '&' encodes to \u0026 (6 bytes) under encoding/json, pushing the
+	// serialized payload past 800 bytes even with all optional lists empty.
+	oversized := &HypothesisReassessment{
+		Mode:      reassessmentModeSingleRouteFixation,
+		Host:      strings.Repeat("a", 80),
+		Route:     "/" + strings.Repeat("&", 79),
+		Vector:    strings.Repeat("&", 40),
+		Attempts:  3,
+		Directive: "Reassess hypothesis and pivot.",
+	}
+	raw, err := json.Marshal(oversized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) <= reassessmentMaxBytes {
+		t.Fatalf("test assumption broken: marshaled size %d <= %d", len(raw), reassessmentMaxBytes)
+	}
+	if got := boundHypothesisReassessment(oversized, reassessmentMaxBytes); got != nil {
+		b, _ := json.Marshal(got)
+		t.Fatalf("expected nil when bounded advisory still exceeds %d bytes, got %d bytes: %s", reassessmentMaxBytes, len(b), string(b))
+	}
+}

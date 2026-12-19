@@ -855,20 +855,22 @@ func normalizeRoutePath(raw string) string {
 	if s == "" || !strings.HasPrefix(s, "/") {
 		return ""
 	}
-	low := strings.ToLower(s)
-	parts := strings.Split(low, "/")
+	parts := strings.Split(s, "/")
 	norm := make([]string, 0, len(parts))
-	for _, seg := range parts {
-		if seg == "" {
+	for _, rawSeg := range parts {
+		if rawSeg == "" {
 			continue
 		}
+		lowSeg := strings.ToLower(rawSeg)
 		switch {
-		case reassessmentNumericRe.MatchString(seg),
-			reassessmentUUIDRe.MatchString(seg),
-			reassessmentHexRe.MatchString(seg):
+		case reassessmentNumericRe.MatchString(lowSeg),
+			reassessmentUUIDRe.MatchString(lowSeg),
+			reassessmentHexRe.MatchString(lowSeg):
 			norm = append(norm, ":id")
 		default:
-			norm = append(norm, seg)
+			// Redact before case-folding so case-sensitive credential patterns
+			// (such as AKIA/ASIA access keys) are caught prior to display.
+			norm = append(norm, strings.ToLower(redactDebriefText(rawSeg)))
 		}
 	}
 	if len(norm) == 0 {
@@ -1069,6 +1071,9 @@ func boundHypothesisReassessment(r *HypothesisReassessment, maxBytes int) *Hypot
 	}
 	if !fits() && len(r.UnpursuedLeads) > 0 {
 		trimSlice(r.UnpursuedLeads, 24)
+	}
+	if !fits() {
+		return nil
 	}
 	return r
 }
