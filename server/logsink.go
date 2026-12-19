@@ -51,14 +51,14 @@ type logSinkT struct {
 	first int       // Oldest slot. Zero until the ring is full and starts wrapping.
 	cap   int
 	seq   int64
-	subs  map[chan LogLine]struct{}
+	subs  map[chan struct{}]struct{}
 	out   io.Writer // passthrough (stderr)
 
 	dbOnce sync.Once
 	dbCh   chan LogLine // buffered async channel; nil until SetDB is called
 }
 
-var logSink = &logSinkT{cap: 3000, subs: map[chan LogLine]struct{}{}, out: os.Stderr}
+var logSink = &logSinkT{cap: 3000, out: os.Stderr}
 
 // StartLogCapture redirects the standard log package through the in-memory sink
 // (still writing to stderr). Call once at startup, as early as possible.
@@ -207,13 +207,11 @@ func (s *logSinkT) add(l LogLine) {
 			s.first = 0
 		}
 	}
-	// Fan-out stays under the lock. subscribe's cancel removes the channel and
-	// then closes it; a send on a closed channel panics even inside select, so
-	// the send and the close must not interleave. The send does not block: a
-	// full buffer drops the line.
+	// One pending wake-up covers all lines added before the next snapshot.
+	// Keep sends under mu so they cannot race with unsubscribe closing a channel.
 	for sub := range s.subs {
 		select {
-		case sub <- l:
+		case sub <- struct{}{}:
 		default:
 		}
 	}
@@ -246,9 +244,12 @@ func (s *logSinkT) recent(since int64, limit int) (lines []LogLine, cursor int64
 	return lines, s.seq
 }
 
-func (s *logSinkT) subscribe() (<-chan LogLine, func()) {
-	ch := make(chan LogLine, 256)
+func (s *logSinkT) subscribe() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
 	s.mu.Lock()
+	if s.subs == nil {
+		s.subs = make(map[chan struct{}]struct{})
+	}
 	s.subs[ch] = struct{}{}
 	s.mu.Unlock()
 	var once sync.Once
