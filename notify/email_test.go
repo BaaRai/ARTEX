@@ -3,8 +3,8 @@ package notify
 import (
 	"bufio"
 	"context"
+	"errors"
 	"maps"
-
 	"net"
 	"net/mail"
 	"strings"
@@ -34,6 +34,8 @@ type fakeSMTP struct {
 	mailReply string
 	// advertiseAuth declares AUTH PLAIN support in EHLO when true.
 	advertiseAuth bool
+	// beforeReply lets a test hold the server at a protocol boundary.
+	beforeReply func(string)
 
 	mu       sync.Mutex
 	data     string
@@ -91,7 +93,12 @@ func (f *fakeSMTP) serve() {
 	}
 	defer conn.Close()
 	br := bufio.NewReader(conn)
-	w := func(s string) { _, _ = conn.Write([]byte(s + "\r\n")) }
+	w := func(s string) {
+		if f.beforeReply != nil {
+			f.beforeReply(s)
+		}
+		_, _ = conn.Write([]byte(s + "\r\n"))
+	}
 	w("220 fake.local ESMTP ready")
 	for {
 		line, err := br.ReadString('\n')
@@ -154,6 +161,77 @@ func emailCfg(t *testing.T, f *fakeSMTP, extra map[string]any) map[string]any {
 	}
 	maps.Copy(cfg, extra)
 	return cfg
+}
+
+func TestEmailSendCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply string
+		implicitTLS bool
+		wantErr     error
+	}{
+		{"greeting deadline", "220 ", false, context.DeadlineExceeded},
+		{"implicit TLS handshake", "220 ", true, context.Canceled},
+		{"authentication", "235 ", false, context.Canceled},
+		{"before DATA", "354 ", false, context.Canceled},
+		{"awaiting DATA acknowledgement", "250 2.0.0", false, context.Canceled},
+		{"after acceptance", "221 ", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			reached, release := make(chan struct{}), make(chan struct{})
+			defer close(release)
+			f := &fakeSMTP{ln: ln, advertiseAuth: true, mailReply: "250 OK", rcptReply: "250 OK"}
+			f.beforeReply = func(reply string) {
+				if strings.HasPrefix(reply, tc.reply) {
+					close(reached)
+					<-release
+				}
+			}
+			go f.serve()
+			cfg := emailCfg(t, f, map[string]any{"tls": tc.implicitTLS, "username": "artex", "password": "pw"})
+			var ctx context.Context
+			var cancel context.CancelFunc
+			if tc.wantErr == context.DeadlineExceeded {
+				ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+			} else {
+				ctx, cancel = context.WithCancel(t.Context())
+			}
+			defer cancel()
+			done := make(chan struct{})
+			var kept int
+			var sendErr error
+			go func() {
+				defer close(done)
+				kept, sendErr = (emailChannel{}).Send(ctx, cfg, singleMsg())
+			}()
+			select {
+			case <-reached:
+				if tc.wantErr != context.DeadlineExceeded {
+					cancel()
+				}
+			case <-done:
+				t.Fatalf("send ended before reaching %s: %v", tc.name, sendErr)
+			case <-time.After(3 * time.Second):
+				t.Fatal("SMTP fixture never reached the expected stage")
+			}
+			select {
+			case <-done:
+				if tc.wantErr == nil {
+					if kept != 1 || sendErr != nil {
+						t.Fatalf("accepted mail must not be retried: kept=%d err=%v", kept, sendErr)
+					}
+				} else if kept != 0 || !errors.Is(sendErr, tc.wantErr) || IsPermanent(sendErr) {
+					t.Fatalf("want retryable cancellation, got kept=%d err=%v", kept, sendErr)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("send still blocked after cancellation")
+			}
+		})
+	}
 }
 
 func TestEmailSendDeliversFullMessage(t *testing.T) {

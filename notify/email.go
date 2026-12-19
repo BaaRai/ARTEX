@@ -69,7 +69,7 @@ func (emailChannel) Validate(cfg map[string]any) error {
 	return nil
 }
 
-func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (int, error) {
+func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (kept int, err error) {
 	if err := c.Validate(cfg); err != nil {
 		return 0, Permanent(err)
 	}
@@ -91,11 +91,19 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	}
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	client, err := emailDial(ctx, addr, host, implicitTLS)
+	// Closing the socket on cancellation can surface as a permanent AUTH
+	// failure. Preserve the context error without overriding SMTP replies
+	// or a successful DATA acknowledgement followed by a failed QUIT.
+	defer func() {
+		if ctx.Err() != nil && errors.Is(err, net.ErrClosed) {
+			err = ctx.Err()
+		}
+	}()
+	client, closeSession, err := emailDial(ctx, addr, host, implicitTLS)
 	if err != nil {
 		return 0, err
 	}
-	defer client.Close()
+	defer closeSession()
 
 	// STARTTLS: upgrade when the peer supports it. Credentials must not be sent
 	// on a plaintext session (see the auth note below).
@@ -146,16 +154,13 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	return len(m.Items), nil
 }
 
-// emailDial establishes the SMTP connection.
+// emailDial establishes the SMTP connection. The caller must run the returned
+// cleanup even if QUIT has already closed the connection.
 //
 // implicitTLS=true uses the port-465 style "TLS on connect"; false uses 25/587
 // plaintext connect followed by STARTTLS. The two must not be mixed: sending a
 // plaintext greeting to port 465 gets disconnected immediately.
 //
-// The session deadline is set **at connect time** (not patched on afterwards),
-// because net/smtp's Client hides the underlying connection in unexported
-// fields that callers cannot reach; once handed over, the preset deadline is
-// the only fallback. This also covers blocking during the handshake.
 // Control hooks blockInternalDial, sharing the same guard as the HTTP channels.
 // Without it SMTP would be the gap in the whole SSRF defense: host set to
 // 169.254.169.254 or 127.0.0.1 would connect directly, and when the
@@ -164,25 +169,39 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 // read primitive; the timing difference between "connection refused vs timeout"
 // can also be used to probe ports. The dial phase is the final enforcement
 // point and also covers DNS rebinding.
-func emailDial(ctx context.Context, addr, host string, implicitTLS bool) (*smtp.Client, error) {
+func emailDial(ctx context.Context, addr, host string, implicitTLS bool) (*smtp.Client, func(), error) {
 	d := deliveryDialer(addr, emailDialTimeout)
 	var conn net.Conn
 	var err error
 	if implicitTLS {
-		conn, err = tls.DialWithDialer(d, "tcp", addr, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+		td := tls.Dialer{NetDialer: d, Config: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}}
+		conn, err = td.DialContext(ctx, "tcp", addr)
 	} else {
 		conn, err = d.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to connect to the SMTP server: %w", err)
+		return nil, nil, fmt.Errorf("failed to connect to the SMTP server: %w", err)
 	}
+	// DialContext stops watching ctx once connected. Interrupt the socket
+	// itself, including while NewClient waits for the greeting or STARTTLS
+	// replaces the client's transport. Keep the fallback for callers without
+	// a deadline.
 	_ = conn.SetDeadline(time.Now().Add(emailSessionTimeout))
+	raw := conn
+	if tc, ok := conn.(*tls.Conn); ok {
+		raw = tc.NetConn()
+	}
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
+		stop()
 		conn.Close()
-		return nil, fmt.Errorf("SMTP handshake failed: %w", err)
+		return nil, nil, fmt.Errorf("SMTP handshake failed: %w", err)
 	}
-	return client, nil
+	return client, func() {
+		defer stop()
+		_ = client.Close()
+	}, nil
 }
 
 // smtpStageError classifies a stage's failure as "retryable" or "permanent" by
