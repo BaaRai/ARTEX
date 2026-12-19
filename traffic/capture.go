@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -710,9 +711,13 @@ func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect
 	rawConn := conn
 	defer context.AfterFunc(ctx, func() { _ = rawConn.Close() })()
 	if u.Scheme == "https" {
-		// Keep the proxy hop consistent with the recorder, WebFetch and Bash.
-		// Supporting private proxy CAs is a separate, shared egress setting.
-		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: true})
+		// Verify the proxy certificate by default (system trust pool + SNI).
+		// Opt out only for a private/self-signed proxy certificate via explicit env.
+		tcCfg := &tls.Config{ServerName: u.Hostname()}
+		if os.Getenv("ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS") == "1" {
+			tcCfg.InsecureSkipVerify = true // explicit opt-in only
+		}
+		tc := tls.Client(conn, tcCfg)
 		if err := tc.HandshakeContext(ctx); err != nil {
 			conn.Close()
 			return nil, errors.New("global egress proxy: TLS handshake failed")

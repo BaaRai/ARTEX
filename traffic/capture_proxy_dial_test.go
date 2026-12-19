@@ -66,7 +66,33 @@ func TestHTTPProxyDialerConnectsToPinnedAddress(t *testing.T) {
 // Run with -race. Cancellation after the HTTPS proxy's handshake bytes arrive
 // overlaps the raw-to-TLS connection handoff; the callback must not read the
 // interface variable being reassigned by that handoff.
+func TestHTTPSProxyDialerRejectsUntrustedProxyTLSByDefault(t *testing.T) {
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxy.Close()
+	u, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	connect := func(context.Context, string, string) (net.Conn, error) {
+		return net.Dial("tcp", proxy.Listener.Addr().String())
+	}
+	_, err = dialHTTPUpstreamProxy(t.Context(), u, "203.0.113.7:443", connect)
+	if err == nil {
+		t.Fatal("expected TLS verification error for untrusted HTTPS proxy certificate")
+	}
+	if got := err.Error(); got != "global egress proxy: TLS handshake failed" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestHTTPSProxyDialerCancellationRace(t *testing.T) {
+	// The test proxy uses a self-signed certificate. The production default is to
+	// verify the proxy certificate; opt in explicitly so this test exercises the
+	// cancellation race, not certificate trust.
+	t.Setenv("ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS", "1")
 	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
