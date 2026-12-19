@@ -10,7 +10,8 @@ import {
 export function createQueryClient() {
   return new QueryClient({
     queryCache: new QueryCache({
-      onError: (error, query) => console.error(`Failed to load ${JSON.stringify(query.queryKey)}:`, error),
+      onError: (error, query) =>
+        console.error(`Failed to load ${query.queryKey[0]}:`, "status" in error ? error.status : error.name),
     }),
     defaultOptions: {
       queries: {
