@@ -75,4 +75,36 @@ if [ "$got3" != "$want3" ]; then
   exit 1
 fi
 
+# 4. Tab after export, quoted values with trailing comments, \\ and \", and Compose ${VAR} refs.
+cat > "$TMP_ROOT/.env" <<'ENV'
+export	POSTGRES_USER="a\\b" # backslash user
+POSTGRES_DB="${POSTGRES_USER}" # follow user
+ENV
+env -u POSTGRES_USER -u POSTGRES_DB \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args4" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out4"
+got4=$(cat "$TMP_ROOT/args4")
+want4='compose exec -T postgres pg_dump -U a\b a\b'
+if [ "$got4" != "$want4" ]; then
+  echo "FAIL: tab/quote/escape/ref mismatch: got [$got4], want [$want4]" >&2
+  exit 1
+fi
+
+# 5. Single-quoted values with trailing comment stay literal (no ${VAR} expansion).
+cat > "$TMP_ROOT/.env" <<'ENV'
+POSTGRES_USER='custom' # inline comment
+POSTGRES_DB='${POSTGRES_USER}'   
+ENV
+env -u POSTGRES_USER -u POSTGRES_DB \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args5" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out5"
+got5=$(cat "$TMP_ROOT/args5")
+want5='compose exec -T postgres pg_dump -U custom ${POSTGRES_USER}'
+if [ "$got5" != "$want5" ]; then
+  echo "FAIL: single-quoted comment/literal mismatch: got [$got5], want [$want5]" >&2
+  exit 1
+fi
+
 echo "PASS: backup.sh parses .env safely without executing it"
