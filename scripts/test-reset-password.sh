@@ -231,6 +231,7 @@ mkdir -p "$tmp/nopy"
 IFS=: read -ra path_dirs <<< "$tmp/bin:$PATH"
 for d in "${path_dirs[@]}"; do
   for f in "$d"/*; do
+    [ -e "$f" ] || continue
     n=${f##*/}
     case $n in python*) continue ;; esac
     [ -e "$tmp/nopy/$n" ] || ln -s "$f" "$tmp/nopy/$n"
