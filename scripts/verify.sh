@@ -196,7 +196,8 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   require_cmd python3
   if command -v shellcheck >/dev/null 2>&1; then
     run_step "shellcheck" shellcheck -S warning \
-      install.sh update.sh start.sh build.sh scripts/backup.sh scripts/check-migration-overlap.sh scripts/rotate-secrets.sh \
+      install.sh update.sh start.sh build.sh scripts/backup.sh scripts/test-backup-env.sh \
+      scripts/check-migration-overlap.sh scripts/rotate-secrets.sh \
       scripts/test-rotate-secrets.sh scripts/verify.sh \
       wordlists/fetch-seclists.sh \
       reset-password.sh scripts/extract-changelog-section.sh \
@@ -217,6 +218,7 @@ if [ "$GO_ONLY" -eq 0 ] && [ "$WEB_ONLY" -eq 0 ]; then
   run_step "runner token tests" bash scripts/test-runner-token.sh
   run_step "build packaging tests" bash scripts/test-build-packaging.sh
   run_step "rotate secrets tests" bash scripts/test-rotate-secrets.sh
+  run_step "backup env tests" bash scripts/test-backup-env.sh
   run_step "verification script tests" bash scripts/test-verify.sh
 fi
 
