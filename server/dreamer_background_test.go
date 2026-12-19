@@ -233,6 +233,26 @@ func TestDreamerBackgroundPublishesOnlyCurrentResults(t *testing.T) {
 	}
 }
 
+func TestDreamerCompletedSettlementClearsSettling(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	if err := s.m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	s.engine.settling.Store(task.ID, true)
+	if s.dreamerTaskEligible(task) {
+		t.Fatal("actively settling task was Dreamer-eligible")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	s.engine.settleTaskMarked(ctx, task, false)
+	if s.engine.isSettling(task.ID) {
+		t.Fatal("finished settlement left the settling marker set")
+	}
+	if !s.dreamerTaskEligible(task) {
+		t.Fatal("completed task after settlement was not Dreamer-eligible")
+	}
+}
+
 func TestDreamerCompletedTaskPass(t *testing.T) {
 	s, task, _ := dreamerFixture(t)
 	id := mustTaskID(t, task.ID)
