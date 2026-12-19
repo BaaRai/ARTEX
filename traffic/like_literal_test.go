@@ -106,3 +106,33 @@ func TestDeleteHostMatchesUnderscoreLiterally(t *testing.T) {
 		t.Fatalf("remaining urls=%v, want %v", got, want)
 	}
 }
+
+func TestSearchContainsMatchesPercentLiterally(t *testing.T) {
+	tr := openLikeLiteralStore(t)
+	seedLikeLiteralRows(t, tr, [][2]string{
+		{"files.test", "http://files.test/static/%2e%2e/etc"},
+		{"files.test", "http://files.test/a2eb2e"},
+		{"files.test", "http://files.test/search?user_id=1"},
+		{"files.test", "http://files.test/search?userXid=1"},
+	})
+
+	for _, tc := range []struct {
+		contains string
+		want     string
+	}{
+		{"%2e%2e", "http://files.test/static/%2e%2e/etc"},
+		{"user_id", "http://files.test/search?user_id=1"},
+	} {
+		rows, err := tr.query("files.test", tc.contains, "", 0, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range rows {
+			got = append(got, r.URL)
+		}
+		if fmt.Sprint(got) != fmt.Sprint([]string{tc.want}) {
+			t.Fatalf("query(contains=%q) urls=%v, want [%s]", tc.contains, got, tc.want)
+		}
+	}
+}
