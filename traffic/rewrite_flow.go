@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -683,8 +684,10 @@ func (s *sink) RequestError(f *mproxy.Flow, err error) {
 		}
 	}
 	if s.t != nil && f != nil {
-		if taskID != "" && !rewritten && reportableTransportError(err) {
-			s.t.observeFlowTransportFailure(f, taskID, http.StatusBadGateway, "proxy")
+		if taskID != "" && !rewritten {
+			if status, ok := requestErrorStatus(f, err); ok {
+				s.t.observeFlowTransportFailure(f, taskID, status, "proxy")
+			}
 		}
 		s.t.forgetFlowTask(f)
 	}
@@ -705,7 +708,7 @@ func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) {
 		return
 	}
 	taskID := s.t.peekFlowTaskID(f)
-	if taskID != "" && reportableTransportError(err) {
+	if taskID != "" && reportableConnectError(err) {
 		s.t.observeFlowTransportFailure(f, taskID, http.StatusBadGateway, "proxy")
 	}
 	s.t.forgetFlowTask(f)
@@ -715,6 +718,74 @@ func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) {
 // which are not target failures and must not move the target-health counter.
 func reportableTransportError(err error) bool {
 	return err == nil || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded))
+}
+
+// clientRequestBodyFailure reports whether err came from reading the client's
+// own request body before any upstream connection was involved. Such a client
+// I/O failure must not count against the target.
+func clientRequestBodyFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrShortWrite) || errors.Is(err, io.ErrClosedPipe) {
+		return true
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "read" {
+		return true
+	}
+	return strings.HasPrefix(err.Error(), "http:")
+}
+
+// requestErrorStatus classifies a go-mitmproxy RequestError. Only failures with
+// an identifiable upstream origin are reported; client request-body read
+// failures are ignored. A target response already received (f.Response != nil)
+// makes a later body-read failure an upstream response failure. The status is
+// 407 when the upstream proxy demanded authentication, as go-mitmproxy writes.
+func requestErrorStatus(f *mproxy.Flow, err error) (int, bool) {
+	if !reportableTransportError(err) {
+		return 0, false
+	}
+	if f != nil && f.Response != nil {
+		return requestFailureStatus(err), true
+	}
+	if clientRequestBodyFailure(err) {
+		return 0, false
+	}
+	if f != nil && f.ConnContext != nil && f.ConnContext.ServerConn != nil {
+		return requestFailureStatus(err), true
+	}
+	// No upstream connection yet: anything left is the dial/CONNECT failure.
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return 0, false
+	}
+	return requestFailureStatus(err), true
+}
+
+func requestFailureStatus(err error) int {
+	if err != nil && strings.Contains(err.Error(), "Proxy Authentication Required") {
+		return http.StatusProxyAuthRequired
+	}
+	return http.StatusBadGateway
+}
+
+// reportableConnectError keeps client-side CONNECT response write failures out
+// of target health while preserving actual upstream dial failures.
+func reportableConnectError(err error) bool {
+	if !reportableTransportError(err) {
+		return false
+	}
+	if errors.Is(err, io.ErrShortWrite) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) {
+		return false
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "write" {
+		return false
+	}
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "hijack") {
+		return false
+	}
+	return true
 }
 
 // observeFlowTransportFailure reports one proxy transport failure attributed to

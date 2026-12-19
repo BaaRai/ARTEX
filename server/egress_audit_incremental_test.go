@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/sandbox"
@@ -82,5 +83,75 @@ func TestReadNewEgressLogRefusesSymlink(t *testing.T) {
 	}
 	if _, err := readNewEgressLog(dir, "7", &egressAuditCursor{}); err == nil {
 		t.Fatal("symlinked egress audit was followed")
+	}
+}
+
+// A log file that did not exist at the first poll is a live log: its first
+// records must be read from offset zero when the proxy creates it.
+func TestReadNewEgressLogReadsNewFileFromZero(t *testing.T) {
+	dir := t.TempDir()
+	cur := &egressAuditCursor{}
+	if _, err := readNewEgressLog(dir, "7", cur); err == nil {
+		t.Fatal("missing log returned no error")
+	}
+	taskDir := filepath.Join(dir, "egress-audit", "7")
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(taskDir, "egress.jsonl")
+	var b strings.Builder
+	for i := 0; i < 5; i++ {
+		e := sandbox.EgressLogEntry{TaskID: "7", TS: "2026-12-19T14:56:32Z", Host: "10.0.0.5", Port: 43300, Protocol: "capture-https-connect", Decision: "error"}
+		raw, _ := json.Marshal(e)
+		b.Write(raw)
+		b.WriteByte('\n')
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readNewEgressLog(dir, "7", cur)
+	if err != nil || len(got) != 5 {
+		t.Fatalf("new live log read = %d entries, err=%v; want 5", len(got), err)
+	}
+}
+
+// A single line longer than the scan window must not stall the cursor: the
+// reader skips the oversized chunk and still delivers following valid records.
+func TestReadNewEgressLogSkipsOversizedLine(t *testing.T) {
+	dir := t.TempDir()
+	taskDir := filepath.Join(dir, "egress-audit", "7")
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(taskDir, "egress.jsonl")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cur := &egressAuditCursor{}
+	if _, err := readNewEgressLog(dir, "7", cur); err != nil {
+		t.Fatal(err)
+	}
+	good, _ := json.Marshal(sandbox.EgressLogEntry{TaskID: "7", TS: "2026-12-19T14:56:32Z", Host: "10.0.0.5", Port: 43300, Protocol: "capture-https-connect", Decision: "error"})
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(strings.Repeat("x", (1<<20)+128) + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(append(good, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	var got []sandbox.EgressLogEntry
+	for i := 0; i < 3 && len(got) == 0; i++ {
+		entries, err := readNewEgressLog(dir, "7", cur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = entries
+	}
+	if len(got) != 1 || got[0].Host != "10.0.0.5" || got[0].Port != 43300 {
+		t.Fatalf("oversized line stalled cursor: entries=%+v", got)
 	}
 }

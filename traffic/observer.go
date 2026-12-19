@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -145,7 +146,11 @@ func canonicalURLHostPort(u *url.URL) string {
 	if host == "" || port == "" {
 		return ""
 	}
-	return net.JoinHostPort(host, port)
+	n, err := strconv.Atoi(port)
+	if err != nil || n <= 0 || n > 65535 {
+		return ""
+	}
+	return net.JoinHostPort(host, strconv.Itoa(n))
 }
 
 func (t *Traffic) observe(id, taskID string, rq requestView, rs responseView, lines []rewrite.TraceLine) {

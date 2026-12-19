@@ -19,7 +19,7 @@ func TestTargetHealthTransportWarnsAfterHealthyBaseline(t *testing.T) {
 	tr.now = func() time.Time { return now }
 	const host = "10.250.3.33:43300"
 
-	if _, warn := tr.Observe(TargetHealthSample{TaskID: "396", Host: host, StatusCode: 200}); warn {
+	if _, warn := tr.Observe(TargetHealthSample{TaskID: "396", Host: host, StatusCode: 200, At: now}); warn {
 		t.Fatal("healthy response warned")
 	}
 	for i := 0; i < 4; i++ {
@@ -44,15 +44,13 @@ func TestTargetHealthTransportIgnoresFailuresWithoutHealthyBaseline(t *testing.T
 	tr.now = func() time.Time { return now }
 	const host = "10.250.3.33:43300"
 
-	// Port scanning / SOCKS5 probing against a host:port that has never answered
-	// a healthy response must never count or escalate.
 	for i := 0; i < 100; i++ {
 		now = now.Add(time.Second)
 		if _, warn := tr.ObserveTransport(transportSample("396", host, "audit:socks5", fmt.Sprintf("scan-%d", i), now)); warn {
 			t.Fatalf("warned on scan failure %d without healthy baseline", i+1)
 		}
 	}
-	if _, warn := tr.Observe(TargetHealthSample{TaskID: "396", Host: host, StatusCode: 200}); warn {
+	if _, warn := tr.Observe(TargetHealthSample{TaskID: "396", Host: host, StatusCode: 200, At: now}); warn {
 		t.Fatal("healthy response warned")
 	}
 	for i := 0; i < 5; i++ {
@@ -72,9 +70,9 @@ func TestTargetHealthTransportKeyedByTaskAndHostPort(t *testing.T) {
 	now := time.Unix(3_000, 0)
 	tr.now = func() time.Time { return now }
 	for _, h := range []string{"app.example.test:80", "app.example.test:443", "other.example.test:80"} {
-		tr.Observe(TargetHealthSample{TaskID: "7", Host: h, StatusCode: 200})
+		tr.Observe(TargetHealthSample{TaskID: "7", Host: h, StatusCode: 200, At: now})
 	}
-	tr.Observe(TargetHealthSample{TaskID: "8", Host: "app.example.test:80", StatusCode: 200})
+	tr.Observe(TargetHealthSample{TaskID: "8", Host: "app.example.test:80", StatusCode: 200, At: now})
 
 	for i := 0; i < 4; i++ {
 		now = now.Add(time.Second)
@@ -88,7 +86,6 @@ func TestTargetHealthTransportKeyedByTaskAndHostPort(t *testing.T) {
 	if !warn || ev.Host != "app.example.test:80" || ev.TaskID != "7" {
 		t.Fatalf("fifth failure on task 7 / port 80 = warn=%v ev=%+v", warn, ev)
 	}
-	// A bare hostname is not a transport key and must not be counted.
 	for i := 0; i < 20; i++ {
 		now = now.Add(time.Second)
 		if _, warn := tr.ObserveTransport(transportSample("7", "app.example.test", "proxy", fmt.Sprintf("bare-%d", i), now)); warn {
@@ -97,23 +94,40 @@ func TestTargetHealthTransportKeyedByTaskAndHostPort(t *testing.T) {
 	}
 }
 
+func TestTargetHealthTransportNormalizesExplicitPorts(t *testing.T) {
+	tr := NewTargetHealthTracker()
+	now := time.Unix(3_500, 0)
+	tr.now = func() time.Time { return now }
+	// The server supplies the canonical host:port; the tracker normalizes an
+	// explicit numeric port with leading zeroes to the same endpoint key.
+	tr.Observe(TargetHealthSample{TaskID: "7", Host: "app.example.test:00443", StatusCode: 200, At: now})
+	for i := 0; i < 4; i++ {
+		now = now.Add(time.Second)
+		if _, warn := tr.ObserveTransport(transportSample("7", "app.example.test:443", "proxy", fmt.Sprintf("n%d", i), now)); warn {
+			t.Fatalf("warned early at %d", i+1)
+		}
+	}
+	now = now.Add(time.Second)
+	ev, warn := tr.ObserveTransport(transportSample("7", "APP.EXAMPLE.TEST:0443", "proxy", "n4", now))
+	if !warn || ev.Host != "app.example.test:443" {
+		t.Fatalf("normalized port warning = warn=%v ev=%+v", warn, ev)
+	}
+}
+
 func TestTargetHealthTransportDeduplicatesSourcesAndResets(t *testing.T) {
 	tr := NewTargetHealthTracker()
 	now := time.Unix(4_000, 0)
 	tr.now = func() time.Time { return now }
 	const host = "app.example.test:443"
-	tr.Observe(TargetHealthSample{TaskID: "9", Host: host, StatusCode: 200})
+	tr.Observe(TargetHealthSample{TaskID: "9", Host: host, StatusCode: 200, At: now})
 
 	base := now
-	// The recording proxy and the egress audit report each failure in the same
-	// second: both sources together count as one failure per attempt.
 	if _, warn := tr.ObserveTransport(transportSample("9", host, "proxy", "flow-0", base)); warn {
 		t.Fatal("warned at first failure")
 	}
 	if _, warn := tr.ObserveTransport(transportSample("9", host, "audit:capture-https-connect", "audit-0", base)); warn {
 		t.Fatal("duplicate cross-source failure warned")
 	}
-	// The exact same source and exchange id is deduplicated even later.
 	if _, warn := tr.ObserveTransport(transportSample("9", host, "proxy", "flow-0", base.Add(time.Second))); warn {
 		t.Fatal("exact duplicate warned")
 	}
@@ -130,9 +144,7 @@ func TestTargetHealthTransportDeduplicatesSourcesAndResets(t *testing.T) {
 	if _, warn := tr.ObserveTransport(transportSample("9", host, "proxy", "flow-4", at)); !warn {
 		t.Fatal("expected warning on fifth distinct failure")
 	}
-	// A healthy response (including a 404 <500) resets the counter and re-arms
-	// the warning.
-	tr.Observe(TargetHealthSample{TaskID: "9", Host: host, StatusCode: 404})
+	tr.Observe(TargetHealthSample{TaskID: "9", Host: host, StatusCode: 404, At: at.Add(time.Second)})
 	for i := 0; i < 4; i++ {
 		at = at.Add(time.Second)
 		if _, warn := tr.ObserveTransport(transportSample("9", host, "proxy", fmt.Sprintf("r%d", i), at)); warn {
@@ -144,14 +156,13 @@ func TestTargetHealthTransportDeduplicatesSourcesAndResets(t *testing.T) {
 		t.Fatal("warning did not re-arm after healthy recovery")
 	}
 
-	// A 500 is not a successful response: it does not reset transport streaks.
-	tr.Observe(TargetHealthSample{TaskID: "9", Host: host, StatusCode: 200})
-	at = at.Add(time.Second)
+	tr.Observe(TargetHealthSample{TaskID: "9", Host: host, StatusCode: 200, At: at.Add(time.Second)})
+	at = at.Add(2 * time.Second)
 	for i := 0; i < 3; i++ {
 		at = at.Add(time.Second)
 		tr.ObserveTransport(transportSample("9", host, "proxy", fmt.Sprintf("five-%d", i), at))
 	}
-	tr.Observe(TargetHealthSample{TaskID: "9", Host: host, StatusCode: 500})
+	tr.Observe(TargetHealthSample{TaskID: "9", Host: host, StatusCode: 500, At: at})
 	at = at.Add(time.Second)
 	if _, warn := tr.ObserveTransport(transportSample("9", host, "proxy", "five-3", at)); warn {
 		t.Fatal("warned before fifth failure after 500")
@@ -162,17 +173,38 @@ func TestTargetHealthTransportDeduplicatesSourcesAndResets(t *testing.T) {
 	}
 }
 
-func TestTargetHealthTransportEscalatesAfterAdditionalFailures(t *testing.T) {
+func TestTargetHealthTransportPairsOneToOneAndKeepsIndependentSOCKS5(t *testing.T) {
 	tr := NewTargetHealthTracker()
-	now := time.Unix(5_000, 0)
+	now := time.Unix(4_500, 0)
 	tr.now = func() time.Time { return now }
+	const host = "app.example.test:443"
+	tr.Observe(TargetHealthSample{TaskID: "9", Host: host, StatusCode: 200, At: now})
+	base := now
+	tr.ObserveTransport(transportSample("9", host, "proxy", "p0", base))
+	// Same attempt from the capture leg: paired and skipped.
+	tr.ObserveTransport(transportSample("9", host, "audit:capture-https-connect", "a0", base))
+	tr.ObserveTransport(transportSample("9", host, "proxy", "p1", base.Add(100*time.Millisecond)))
+	tr.ObserveTransport(transportSample("9", host, "audit:capture-https-connect", "a1", base.Add(100*time.Millisecond)))
+	tr.ObserveTransport(transportSample("9", host, "proxy", "p2", base.Add(200*time.Millisecond)))
+	tr.ObserveTransport(transportSample("9", host, "proxy", "p3", base.Add(300*time.Millisecond)))
+	// A SOCKS5 failure is an independent attempt: it must count as the fifth.
+	ev, warn := tr.ObserveTransport(transportSample("9", host, "audit:socks5", "s0", base.Add(300*time.Millisecond)))
+	if !warn || ev.Consecutive != 5 {
+		t.Fatalf("SOCKS5 failure not counted as fifth: warn=%v ev=%+v", warn, ev)
+	}
+}
+
+func TestTargetHealthTransportEscalatesOnlyAfterFifteenSeconds(t *testing.T) {
+	tr := NewTargetHealthTracker()
+	base := time.Unix(5_000, 0)
+	tr.now = func() time.Time { return base }
 	const host = "10.250.3.33:43300"
-	tr.Observe(TargetHealthSample{TaskID: "396", Host: host, StatusCode: 200})
+	tr.Observe(TargetHealthSample{TaskID: "396", Host: host, StatusCode: 200, At: base})
 
 	var warnEvent TargetHealthEvent
 	for i := 0; i < 5; i++ {
-		now = now.Add(time.Second)
-		ev, warn := tr.ObserveTransport(transportSample("396", host, "proxy", fmt.Sprintf("w%d", i), now))
+		at := base.Add(time.Duration(i) * time.Second)
+		ev, warn := tr.ObserveTransport(transportSample("396", host, "proxy", fmt.Sprintf("w%d", i), at))
 		if i == 4 {
 			if !warn {
 				t.Fatal("missing warning at 5 failures")
@@ -180,26 +212,97 @@ func TestTargetHealthTransportEscalatesAfterAdditionalFailures(t *testing.T) {
 			warnEvent = ev
 		}
 	}
-	for i := 0; i < 9; i++ {
-		now = now.Add(time.Second)
-		if _, warn := tr.ObserveTransport(transportSample("396", host, "proxy", fmt.Sprintf("e%d", i), now)); warn {
-			t.Fatalf("escalated early at additional failure %d", i+1)
+	warnedAt := base.Add(4 * time.Second)
+	// A single concurrent burst (here 25 failures in one second) must not
+	// escalate, even though it exceeds 10 additional failures.
+	for i := 0; i < 25; i++ {
+		ev, warn := tr.ObserveTransport(transportSample("396", host, "proxy", fmt.Sprintf("burst-%d", i), warnedAt.Add(500*time.Millisecond)))
+		if warn || ev.Unreachable {
+			t.Fatalf("burst escalated early: %+v", ev)
 		}
 	}
-	now = now.Add(time.Second)
-	ev, warn := tr.ObserveTransport(transportSample("396", host, "proxy", "e9", now))
-	if !warn || !ev.Unreachable || !ev.Transport || ev.Outage != warnEvent.Outage || ev.Consecutive != 10 {
-		t.Fatalf("escalation event = warn=%v ev=%+v warning=%+v", warn, ev, warnEvent)
+	// Still too early: 14s after the warning.
+	for i := 0; i < 10; i++ {
+		ev, warn := tr.ObserveTransport(transportSample("396", host, "proxy", fmt.Sprintf("early-%d", i), warnedAt.Add(14*time.Second)))
+		if warn || ev.Unreachable {
+			t.Fatalf("escalated before 15s: %+v", ev)
+		}
 	}
-	if _, warn := tr.ObserveTransport(transportSample("396", host, "proxy", "e10", now.Add(time.Second))); warn {
+	// After 15s real clock, 10 failures in a 15s window escalate; the first one
+	// carries the event, and the prior burst/early failures do not count.
+	var escalate TargetHealthEvent
+	for i := 0; i < 10; i++ {
+		at := warnedAt.Add(16*time.Second + time.Duration(i)*100*time.Millisecond)
+		ev, warn := tr.ObserveTransport(transportSample("396", host, "proxy", fmt.Sprintf("e%d", i), at))
+		if i < 9 && warn {
+			t.Fatalf("escalated early at post-15s failure %d", i+1)
+		}
+		if i == 9 {
+			if !warn || !ev.Unreachable || !ev.Transport || ev.Outage != warnEvent.Outage || ev.Consecutive != 10 {
+				t.Fatalf("escalation event = warn=%v ev=%+v warning=%+v", warn, ev, warnEvent)
+			}
+			escalate = ev
+		}
+	}
+	if _, warn := tr.ObserveTransport(transportSample("396", host, "proxy", "e10", warnedAt.Add(18*time.Second))); warn {
 		t.Fatal("escalated twice for the same outage")
 	}
-	if !tr.EventCurrent(ev) {
+	if !tr.EventCurrent(escalate) {
 		t.Fatal("unreachable event did not stay current before recovery")
 	}
-	tr.Observe(TargetHealthSample{TaskID: "396", Host: host, StatusCode: 200})
-	if tr.EventCurrent(ev) {
+	// Re-arm after a failed pause: escalation can be emitted again on the next
+	// qualifying failure, while the warning remains current.
+	if !tr.ResetEscalation("396", host, escalate.Outage) {
+		t.Fatal("ResetEscalation did not find the outage")
+	}
+	if _, warn := tr.ObserveTransport(transportSample("396", host, "proxy", "retry-0", warnedAt.Add(19*time.Second))); warn {
+		t.Fatal("escalation repeated without 10 failures")
+	}
+	for i := 1; i < 10; i++ {
+		at := warnedAt.Add(19*time.Second + time.Duration(i)*100*time.Millisecond)
+		ev, warn := tr.ObserveTransport(transportSample("396", host, "proxy", fmt.Sprintf("retry-%d", i), at))
+		if i == 9 && (!warn || !ev.Unreachable) {
+			t.Fatalf("ResetEscalation did not re-arm: warn=%v ev=%+v", warn, ev)
+		}
+	}
+	tr.Observe(TargetHealthSample{TaskID: "396", Host: host, StatusCode: 200, At: warnedAt.Add(22 * time.Second)})
+	if tr.EventCurrent(escalate) {
 		t.Fatal("event stayed current after healthy recovery")
+	}
+}
+
+func TestTargetHealthTransportRejectsRecordsBeforeHealthyResponse(t *testing.T) {
+	tr := NewTargetHealthTracker()
+	base := time.Unix(5_500, 0)
+	tr.now = func() time.Time { return base }
+	const host = "app.example.test:443"
+	tr.Observe(TargetHealthSample{TaskID: "7", Host: host, StatusCode: 200, At: base})
+	for i := 0; i < 5; i++ {
+		at := base.Add(-time.Duration(5-i) * time.Second)
+		if _, warn := tr.ObserveTransport(transportSample("7", host, "audit:capture-https-connect", fmt.Sprintf("old-%d", i), at)); warn {
+			t.Fatal("pre-baseline record warned")
+		}
+	}
+	for i := 0; i < 5; i++ {
+		if _, warn := tr.ObserveTransport(transportSample("7", host, "proxy", fmt.Sprintf("new-%d", i), base.Add(time.Duration(i+1)*time.Second))); i == 4 && !warn {
+			t.Fatal("post-baseline failures did not warn")
+		}
+	}
+	// Later recovery at T+10s invalidates older audit records still being read.
+	tr.Observe(TargetHealthSample{TaskID: "7", Host: host, StatusCode: 200, At: base.Add(10 * time.Second)})
+	if _, warn := tr.ObserveTransport(transportSample("7", host, "audit:capture-https-connect", "stale-5", base.Add(6*time.Second))); warn {
+		t.Fatal("post-recovery stale record warned")
+	}
+	for i := 0; i < 4; i++ {
+		if _, warn := tr.ObserveTransport(transportSample("7", host, "proxy", fmt.Sprintf("after-%d", i), base.Add(time.Duration(11+i)*time.Second))); warn {
+			t.Fatal("post-recovery failures warned early")
+		}
+	}
+	if _, warn := tr.ObserveTransport(transportSample("7", host, "audit:capture-https-connect", "stale-6", base.Add(7*time.Second))); warn {
+		t.Fatal("stale record counted toward new outage")
+	}
+	if _, warn := tr.ObserveTransport(transportSample("7", host, "proxy", "after-4", base.Add(15*time.Second))); !warn {
+		t.Fatal("fifth post-recovery failure did not warn")
 	}
 }
 
@@ -208,11 +311,39 @@ func TestTargetHealthTransportWindowPrunesOldFailures(t *testing.T) {
 	now := time.Unix(6_000, 0)
 	tr.now = func() time.Time { return now }
 	const host = "app.example.test:443"
-	tr.Observe(TargetHealthSample{TaskID: "7", Host: host, StatusCode: 200})
+	tr.Observe(TargetHealthSample{TaskID: "7", Host: host, StatusCode: 200, At: now})
 	for i := 0; i < 5; i++ {
 		now = now.Add(8 * time.Second)
 		if _, warn := tr.ObserveTransport(transportSample("7", host, "proxy", fmt.Sprintf("old%d", i), now)); warn {
 			t.Fatalf("warning fired across a >30s span at failure %d", i+1)
 		}
+	}
+}
+
+func TestTargetHealthTransportRecoverAndOtherHealthy(t *testing.T) {
+	tr := NewTargetHealthTracker()
+	base := time.Unix(7_000, 0)
+	tr.now = func() time.Time { return base }
+	const a, b = "app.example.test:443", "other.example.test:443"
+	tr.Observe(TargetHealthSample{TaskID: "7", Host: a, StatusCode: 200, At: base})
+	tr.Observe(TargetHealthSample{TaskID: "7", Host: b, StatusCode: 200, At: base})
+	var ev TargetHealthEvent
+	for i := 0; i < 5; i++ {
+		ev, _ = tr.ObserveTransport(transportSample("7", a, "proxy", fmt.Sprintf("r%d", i), base.Add(time.Duration(i+1)*time.Second)))
+	}
+	if !tr.OtherHealthyTarget("7", a) {
+		t.Fatal("healthy sibling host was not detected")
+	}
+	if tr.OtherHealthyTarget("7", b) {
+		t.Fatal("only the warned host should be excluded")
+	}
+	if !tr.RecoverTransport("7", a, ev.Outage) {
+		t.Fatal("RecoverTransport did not clear current outage")
+	}
+	if tr.EventCurrent(ev) {
+		t.Fatal("event stayed current after RecoverTransport")
+	}
+	if !tr.OtherHealthyTarget("7", b) {
+		t.Fatal("recovered host was not counted healthy")
 	}
 }

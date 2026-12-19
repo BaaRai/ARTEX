@@ -187,7 +187,11 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		// The policy decides first, exactly as for a direct tunnel; only an
 		// allowed target is handed to the recording proxy.
 		if up, err = p.Capture.connect(r.Context(), net.JoinHostPort(host, strconv.Itoa(port))); err != nil {
-			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionError, 0)
+			decision := EgressDecisionError
+			if errors.Is(r.Context().Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+				decision = EgressDecisionCancelled
+			}
+			pol.logDecision(host, port, addr.String(), p.proto("https-connect"), decision, 0)
 			http.Error(w, "traffic capture upstream unavailable: "+err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -262,7 +266,11 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
-		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), EgressDecisionError, 0)
+		decision := EgressDecisionError
+		if errors.Is(r.Context().Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+			decision = EgressDecisionCancelled
+		}
+		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), decision, 0)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}

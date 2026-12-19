@@ -2,6 +2,8 @@ package traffic
 
 import (
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"testing"
@@ -58,5 +60,62 @@ func TestProxyTransportErrorsReachTransportObserverBeforeForget(t *testing.T) {
 	}
 	if _, leaked := tr.flowTasks.Load(keyOf(connFlow)); leaked {
 		t.Fatal("HTTPConnectError leaked flowTasks")
+	}
+}
+
+func TestProxyTransportErrorsFilterClientIOAndReport407(t *testing.T) {
+	tr, _ := openTraffic(t)
+	s := tr.proxy.Addons[0].(*sink)
+	got := make(chan Observed, 4)
+	tr.AddTransportObserver(func(o Observed) { got <- o })
+
+	cc := &mproxy.ClientConn{Id: uuid.New()}
+	tr.routes.Store(cc.Id, &upstreamRoute{taskID: "42", chained: true})
+	u, _ := url.Parse("https://app.example.test:8443/users/17")
+	newFlow := func(method string) *mproxy.Flow {
+		return &mproxy.Flow{
+			Id:          uuid.New(),
+			ConnContext: &mproxy.ConnContext{ClientConn: cc},
+			Request:     &mproxy.Request{Method: method, URL: u, Header: http.Header{}},
+		}
+	}
+
+	// Client request-body read failure: not an upstream failure, but flowTasks is released.
+	bodyFlow := newFlow(http.MethodPost)
+	s.Requestheaders(bodyFlow)
+	s.RequestError(bodyFlow, io.ErrUnexpectedEOF)
+	select {
+	case o := <-got:
+		t.Fatalf("client request-body read failure reported: %+v", o)
+	default:
+	}
+	if _, leaked := tr.flowTasks.Load(keyOf(bodyFlow)); leaked {
+		t.Fatal("client body failure leaked flowTasks")
+	}
+
+	// Client-side write failure while sending 200 Connection Established: ignored.
+	writeFlow := &mproxy.Flow{
+		Id:          uuid.New(),
+		ConnContext: &mproxy.ConnContext{ClientConn: cc},
+		Request:     &mproxy.Request{Method: http.MethodConnect, URL: &url.URL{Host: "app.example.test:8443"}, Header: http.Header{}},
+	}
+	s.HTTPConnectError(writeFlow, &net.OpError{Op: "write", Err: errors.New("broken pipe")})
+	select {
+	case o := <-got:
+		t.Fatalf("client CONNECT write failure reported: %+v", o)
+	default:
+	}
+
+	// Egress proxy authentication failure is reported with status 407.
+	authFlow := newFlow(http.MethodGet)
+	s.Requestheaders(authFlow)
+	s.RequestError(authFlow, errors.New("Proxy Authentication Required"))
+	select {
+	case o := <-got:
+		if o.TaskID != "42" || o.Status != http.StatusProxyAuthRequired || !o.Transport {
+			t.Fatalf("407 observation = %+v", o)
+		}
+	default:
+		t.Fatal("407 upstream failure was not reported")
 	}
 }

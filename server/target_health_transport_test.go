@@ -1,10 +1,15 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -89,7 +94,7 @@ func TestTargetHealthEscalationCallsUnreachableHandler(t *testing.T) {
 	l.observed(traffic.Observed{
 		ID: "1700000000-0710", TaskID: "7", Method: "GET",
 		URL: "https://10.0.0.5:43300/login", Host: "10.0.0.5:43300", Template: "/login", Status: 200,
-		RespHeader: map[string][]string{"Content-Type": {"text/html"}},
+		RespHeader: map[string][]string{"Content-Type": {"text/html"}}, At: base,
 	})
 	for i := 0; i < 5; i++ {
 		l.observedTransport(traffic.Observed{
@@ -102,11 +107,13 @@ func TestTargetHealthEscalationCallsUnreachableHandler(t *testing.T) {
 	if _, ok := e.drainWarn(42); !ok {
 		t.Fatal("expected first transport warning")
 	}
+	// Escalation needs 15s of real clock time after the warning and then 10
+	// failures in a 15s window.
 	for i := 0; i < 10; i++ {
 		l.observedTransport(traffic.Observed{
 			ID: fmt.Sprintf("1700000000-%04d", 740+i), TaskID: "7", Method: "GET",
 			URL: "https://10.0.0.5:43300/login", Host: "10.0.0.5:43300", Template: "/login",
-			Status: 502, Transport: true, Source: "proxy", At: base.Add(time.Duration(10+i) * time.Second),
+			Status: 502, Transport: true, Source: "proxy", At: base.Add(time.Duration(20+i) * time.Second),
 		})
 	}
 	l.wait()
@@ -117,5 +124,134 @@ func TestTargetHealthEscalationCallsUnreachableHandler(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("escalation did not call the unreachable handler")
+	}
+}
+
+func escalatedTargetHealth(t *testing.T, host string, base time.Time) (*traffic.TargetHealthTracker, traffic.TargetHealthEvent) {
+	t.Helper()
+	tr := traffic.NewTargetHealthTracker()
+	tr.Observe(traffic.TargetHealthSample{TaskID: "7", Host: host, StatusCode: 200, At: base})
+	for i := 0; i < 5; i++ {
+		tr.ObserveTransport(traffic.TargetHealthSample{
+			TaskID: "7", Host: host, StatusCode: 502, ExchangeID: fmt.Sprintf("w%d", i),
+			Transport: true, Source: "proxy", At: base.Add(time.Duration(i+1) * time.Second),
+		})
+	}
+	var ev traffic.TargetHealthEvent
+	var warn bool
+	for i := 0; i < 10; i++ {
+		ev, warn = tr.ObserveTransport(traffic.TargetHealthSample{
+			TaskID: "7", Host: host, StatusCode: 502, ExchangeID: fmt.Sprintf("e%d", i),
+			Transport: true, Source: "proxy", At: base.Add(time.Duration(30+i) * time.Second),
+		})
+	}
+	if !warn || !ev.Unreachable {
+		t.Fatalf("helper did not escalate: warn=%v ev=%+v", warn, ev)
+	}
+	return tr, ev
+}
+
+func TestShouldPauseForTargetHealthUsesProbeAndHealthySibling(t *testing.T) {
+	base := time.Unix(1_700_000_000, 0)
+	const host = "10.0.0.5:43300"
+
+	// Probe answers <500: the outage is cleared instead of pausing.
+	tr, ev := escalatedTargetHealth(t, host, base)
+	s := &Server{m: &Manager{stagnation: &stagnationLink{health: tr}}, targetHealthProbe: func(context.Context, string, string) bool { return true }}
+	if s.shouldPauseForTargetHealth(context.Background(), ev) {
+		t.Fatal("pause approved despite successful liveness probe")
+	}
+	if tr.EventCurrent(ev) {
+		t.Fatal("successful liveness probe did not clear the transport outage")
+	}
+
+	// Probe fails but another target host:port of the task is healthy: do not pause.
+	tr2 := traffic.NewTargetHealthTracker()
+	tr2.Observe(traffic.TargetHealthSample{TaskID: "7", Host: host, StatusCode: 200, At: base})
+	tr2.Observe(traffic.TargetHealthSample{TaskID: "7", Host: "other.example.test:443", StatusCode: 200, At: base})
+	for i := 0; i < 5; i++ {
+		tr2.ObserveTransport(traffic.TargetHealthSample{TaskID: "7", Host: host, StatusCode: 502, ExchangeID: fmt.Sprintf("w%d", i), Transport: true, Source: "proxy", At: base.Add(time.Duration(i+1) * time.Second)})
+	}
+	var ev2 traffic.TargetHealthEvent
+	for i := 0; i < 10; i++ {
+		ev2, _ = tr2.ObserveTransport(traffic.TargetHealthSample{TaskID: "7", Host: host, StatusCode: 502, ExchangeID: fmt.Sprintf("e%d", i), Transport: true, Source: "proxy", At: base.Add(time.Duration(30+i) * time.Second)})
+	}
+	s2 := &Server{m: &Manager{stagnation: &stagnationLink{health: tr2}}, targetHealthProbe: func(context.Context, string, string) bool { return false }}
+	if s2.shouldPauseForTargetHealth(context.Background(), ev2) {
+		t.Fatal("pause approved while a healthy sibling target remains")
+	}
+	if !tr2.EventCurrent(ev2) {
+		t.Fatal("sibling test unexpectedly cleared outage")
+	}
+
+	// Probe fails and no other host remains: pause is approved.
+	tr3, ev3 := escalatedTargetHealth(t, host, base)
+	s3 := &Server{m: &Manager{stagnation: &stagnationLink{health: tr3}}, targetHealthProbe: func(context.Context, string, string) bool { return false }}
+	if !s3.shouldPauseForTargetHealth(context.Background(), ev3) {
+		t.Fatal("pause not approved after failed probe with no healthy sibling")
+	}
+
+	// A recovered/stale event never probes or pauses.
+	tr3.Observe(traffic.TargetHealthSample{TaskID: "7", Host: host, StatusCode: 200, At: base.Add(100 * time.Second)})
+	calls := 0
+	s3.targetHealthProbe = func(context.Context, string, string) bool { calls++; return false }
+	if s3.shouldPauseForTargetHealth(context.Background(), ev3) || calls != 0 {
+		t.Fatalf("stale outage probed=%d or paused", calls)
+	}
+}
+
+func TestProbeTargetLivenessWithDial(t *testing.T) {
+	portOf := func(s *httptest.Server) string {
+		_, p, err := net.SplitHostPort(s.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	dial := func(ctx context.Context, host string, port int) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+	run := func(status int, tlsServer bool, wantDial int) (bool, int, []time.Duration) {
+		t.Helper()
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodHead {
+				t.Errorf("probe method = %s, want HEAD", r.Method)
+			}
+			w.WriteHeader(status)
+		})
+		var srv *httptest.Server
+		if tlsServer {
+			srv = httptest.NewTLSServer(h)
+		} else {
+			srv = httptest.NewServer(h)
+		}
+		defer srv.Close()
+		host, _, _ := net.SplitHostPort(srv.Listener.Addr().String())
+		dials := 0
+		counted := func(ctx context.Context, h string, p int) (net.Conn, error) {
+			dials++
+			return dial(ctx, h, p)
+		}
+		var waits []time.Duration
+		wait := func(ctx context.Context, d time.Duration) bool {
+			waits = append(waits, d)
+			return true
+		}
+		alive := probeTargetLivenessWithDial(context.Background(), net.JoinHostPort(host, portOf(srv)), counted, wait)
+		return alive, dials, waits
+	}
+
+	if alive, dials, waits := run(http.StatusOK, false, 1); !alive || dials != 1 || len(waits) != 0 {
+		t.Fatalf("200 probe alive=%v dials=%d waits=%v", alive, dials, waits)
+	}
+	if alive, dials, waits := run(http.StatusNotFound, false, 1); !alive || dials != 1 || len(waits) != 0 {
+		t.Fatalf("404 probe alive=%v dials=%d waits=%v", alive, dials, waits)
+	}
+	if alive, dials, waits := run(http.StatusBadGateway, false, 2); alive || dials != 2 || len(waits) != 1 || waits[0] != 2*time.Second {
+		t.Fatalf("502 probe alive=%v dials=%d waits=%v, want 2 dials and one 2s wait", alive, dials, waits)
+	}
+	if alive, dials, _ := run(http.StatusOK, true, 0); !alive || (dials != 1 && dials != 2) {
+		t.Fatalf("TLS probe alive=%v dials=%d, want an alive HTTPS target", alive, dials)
 	}
 }

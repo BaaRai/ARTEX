@@ -3,6 +3,7 @@ package traffic
 import (
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,13 +26,14 @@ const (
 	TargetHealthTransportWindow = 30 * time.Second
 	// TargetHealthTransportEscalateFailures is how many additional transport
 	// failures within TargetHealthTransportEscalateWindow escalate a warned host
-	// to unreachable.
+	// to unreachable. Escalation also requires at least this much real elapsed
+	// time since the warning, so one concurrent burst cannot warn and escalate.
 	TargetHealthTransportEscalateFailures = 10
-	// TargetHealthTransportEscalateWindow bounds the additional-failure window.
+	// TargetHealthTransportEscalateWindow is both the minimum real clock delay
+	// between warning and escalation and the window of additional failures.
 	TargetHealthTransportEscalateWindow = 15 * time.Second
-	// targetHealthTransportDedupWindow merges the same failure reported by the
-	// recording proxy and the sandbox egress audit (or another transport source).
-	// Exact EventIDs remain deduplicated regardless of time.
+	// targetHealthTransportDedupWindow bounds the one-to-one pairing of reports
+	// from different transport sources that describe the same attempt.
 	targetHealthTransportDedupWindow = time.Second
 	maxTargetHealthHosts             = 1024
 )
@@ -56,8 +58,9 @@ type TargetHealthSample struct {
 // TargetHealthEvent reports an outage warning. The historical gateway path
 // warns after 15 consecutive 502/503/504 responses across at least two routes.
 // The transport path warns after 5 transport failures in 30s on a host:port
-// that has answered healthily, then reports Unreachable after 10 additional
-// failures in 15s without any successful response.
+// that has answered healthily, then reports Unreachable after at least 15s of
+// real clock time and 10 additional failures in a 15s window without any
+// successful response.
 type TargetHealthEvent struct {
 	TaskID         string
 	Host           string
@@ -79,6 +82,7 @@ type transportFailureMark struct {
 	at     time.Time
 	source string
 	id     string
+	paired bool
 }
 
 type targetHealthState struct {
@@ -91,6 +95,7 @@ type targetHealthState struct {
 	lastExchangeID string
 
 	// Host-level transport failure tracking, keyed by (task, host:port).
+	lastHealthyAt      time.Time
 	transportRecent    []transportFailureMark
 	transportSeen      map[string]time.Time
 	transportWarned    bool
@@ -132,6 +137,24 @@ func (t *TargetHealthTracker) nowTime() time.Time {
 	return time.Now()
 }
 
+func normalizePortNumber(port string) (string, bool) {
+	n, err := strconv.Atoi(strings.TrimSpace(port))
+	if err != nil || n <= 0 || n > 65535 {
+		return "", false
+	}
+	return strconv.Itoa(n), true
+}
+
+func normalizeTargetHost(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if h, p, err := net.SplitHostPort(host); err == nil {
+		if norm, ok := normalizePortNumber(p); ok {
+			return net.JoinHostPort(h, norm)
+		}
+	}
+	return host
+}
+
 func (t *TargetHealthTracker) stateLocked(key targetHealthKey) *targetHealthState {
 	if t.hosts == nil {
 		t.hosts = map[targetHealthKey]*targetHealthState{}
@@ -150,6 +173,21 @@ func (t *TargetHealthTracker) stateLocked(key targetHealthKey) *targetHealthStat
 	return st
 }
 
+func resetHealthyLocked(st *targetHealthState, now time.Time) {
+	st.hasHealthy = true
+	st.lastHealthyAt = now
+	st.failures = 0
+	st.routes = nil
+	st.warned = false
+	st.transportWarned = false
+	st.transportWarnedAt = time.Time{}
+	st.transportOutage = 0
+	st.transportEscalated = false
+	st.transportRecent = nil
+	st.escalationRecent = nil
+	st.transportSeen = nil
+}
+
 // Observe records one application HTTP response and reports a warning when the
 // gateway failure threshold is first crossed for that host.
 func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, bool) {
@@ -157,9 +195,13 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 		return TargetHealthEvent{}, false
 	}
 	taskID := strings.TrimSpace(s.TaskID)
-	host := strings.ToLower(strings.TrimSpace(s.Host))
+	host := normalizeTargetHost(s.Host)
 	if taskID == "" || host == "" {
 		return TargetHealthEvent{}, false
+	}
+	now := s.At
+	if now.IsZero() {
+		now = t.nowTime()
 	}
 	key := targetHealthKey{taskID: taskID, host: host}
 
@@ -176,15 +218,7 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 		st.failures = 0
 		st.routes = nil
 		if targetHealthyResponse(s.StatusCode) {
-			st.hasHealthy = true
-			st.warned = false
-			st.transportWarned = false
-			st.transportWarnedAt = time.Time{}
-			st.transportOutage = 0
-			st.transportEscalated = false
-			st.transportRecent = nil
-			st.escalationRecent = nil
-			st.transportSeen = nil
+			resetHealthyLocked(st, now)
 		}
 		return TargetHealthEvent{}, false
 	}
@@ -225,9 +259,9 @@ func (t *TargetHealthTracker) Observe(s TargetHealthSample) (TargetHealthEvent, 
 	}, true
 }
 
-// canonicalTransportHost insists on an explicit host:port key so two ports of
-// the same host can never share a transport counter, and a bare hostname never
-// enters the transport path.
+// canonicalTransportHost insists on an explicit normalized host:port key so
+// two ports of the same host can never share a transport counter, and a bare
+// hostname never enters the transport path.
 func canonicalTransportHost(host string) (string, bool) {
 	host = strings.ToLower(strings.TrimSpace(host))
 	if host == "" {
@@ -237,7 +271,11 @@ func canonicalTransportHost(host string) (string, bool) {
 	if err != nil || h == "" || p == "" {
 		return "", false
 	}
-	return net.JoinHostPort(h, p), true
+	norm, ok := normalizePortNumber(p)
+	if !ok {
+		return "", false
+	}
+	return net.JoinHostPort(h, norm), true
 }
 
 func absDuration(d time.Duration) time.Duration {
@@ -265,6 +303,24 @@ func pruneTimes(times []time.Time, now time.Time, window time.Duration) []time.T
 		}
 	}
 	return out
+}
+
+// transportSourcesMayPair reports whether two different reporters can describe
+// the same HTTP attempt: the recording proxy ("proxy") and one of the sandbox
+// egress proxy capture-chain protocols. A SOCKS5 dial or another protocol is
+// independent and must never be suppressed by a nearby proxy failure.
+func transportSourcesMayPair(a, b string) bool {
+	if a == b {
+		return false
+	}
+	isHTTPCapture := func(s string) bool {
+		switch s {
+		case "proxy", "audit:capture-https-connect", "audit:capture-http", "audit:https-connect", "audit:http":
+			return true
+		}
+		return false
+	}
+	return isHTTPCapture(a) && isHTTPCapture(b)
 }
 
 // ObserveTransport records a transport failure (proxy CONNECT/request error,
@@ -300,6 +356,18 @@ func (t *TargetHealthTracker) ObserveTransport(s TargetHealthSample) (TargetHeal
 		// target entries from the bounded tracker map.
 		return TargetHealthEvent{}, false
 	}
+	// Once an outage has escalated, every later failure is already covered by
+	// the pending pause: return before touching the history (which would be
+	// quadratic under a failing target). A healthy <500 response clears this.
+	if st.transportEscalated {
+		return TargetHealthEvent{}, false
+	}
+	// Records read asynchronously from the egress audit can be older than a
+	// healthy response that already reset the outage; never let them recreate an
+	// outage that happened before recovery.
+	if !st.lastHealthyAt.IsZero() && now.Before(st.lastHealthyAt) {
+		return TargetHealthEvent{}, false
+	}
 	st.lastStatus = s.StatusCode
 	st.lastExchangeID = s.ExchangeID
 
@@ -324,12 +392,16 @@ func (t *TargetHealthTracker) ObserveTransport(s TargetHealthSample) (TargetHeal
 		}
 		st.transportSeen[idKey] = now
 	}
-	// The recording proxy and the egress proxy can both report the same target
-	// failure. Count a failure at most once when two different sources report
-	// the same host:port inside the dedup window; exact duplicates from the same
-	// source are handled by EventID above.
-	for _, m := range st.transportRecent {
-		if m.source != source && absDuration(now.Sub(m.at)) <= targetHealthTransportDedupWindow {
+	// Pair at most one accepted mark from a compatible other source within the
+	// short window: the proxy and egress direct leg describe the same attempt,
+	// while independent failures (including SOCKS5) still count separately.
+	for i := range st.transportRecent {
+		m := &st.transportRecent[i]
+		if m.paired || !transportSourcesMayPair(m.source, source) {
+			continue
+		}
+		if absDuration(now.Sub(m.at)) <= targetHealthTransportDedupWindow {
+			m.paired = true
 			return TargetHealthEvent{}, false
 		}
 	}
@@ -350,7 +422,10 @@ func (t *TargetHealthTracker) ObserveTransport(s TargetHealthSample) (TargetHeal
 			LastExchangeID: st.lastExchangeID, Transport: true,
 		}, true
 	}
-	if st.transportEscalated {
+	// Hardening against one concurrent burst: escalation cannot happen before
+	// 15s of real event time have elapsed since the warning, and only failures
+	// observed after that delay enter the 10-failures-in-15s window.
+	if now.Sub(st.transportWarnedAt) < TargetHealthTransportEscalateWindow {
 		return TargetHealthEvent{}, false
 	}
 	st.escalationRecent = append(st.escalationRecent, now)
@@ -364,6 +439,73 @@ func (t *TargetHealthTracker) ObserveTransport(s TargetHealthSample) (TargetHeal
 		Consecutive: len(st.escalationRecent), LastStatusCode: st.lastStatus,
 		LastExchangeID: st.lastExchangeID, Transport: true, Unreachable: true,
 	}, true
+}
+
+// RecoverTransport marks a host:port healthy after an active liveness probe
+// answered <500, clearing the current transport outage only when ev's outage
+// generation is still current.
+func (t *TargetHealthTracker) RecoverTransport(taskID, host string, outage uint64) bool {
+	if t == nil {
+		return false
+	}
+	taskID = strings.TrimSpace(taskID)
+	host, ok := canonicalTransportHost(host)
+	if taskID == "" || !ok {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.hosts[targetHealthKey{taskID: taskID, host: host}]
+	if st == nil || !st.transportWarned || st.transportOutage != outage {
+		return false
+	}
+	resetHealthyLocked(st, t.nowTime())
+	return true
+}
+
+// ResetEscalation re-arms an escalated outage after task-control persistence
+// failed, so the next qualifying failure (or a retry) can emit Unreachable
+// again. It never clears the warning or the healthy baseline.
+func (t *TargetHealthTracker) ResetEscalation(taskID, host string, outage uint64) bool {
+	if t == nil {
+		return false
+	}
+	taskID = strings.TrimSpace(taskID)
+	host, ok := canonicalTransportHost(host)
+	if taskID == "" || !ok {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.hosts[targetHealthKey{taskID: taskID, host: host}]
+	if st == nil || !st.transportWarned || st.transportOutage != outage {
+		return false
+	}
+	st.transportEscalated = false
+	st.escalationRecent = nil
+	return true
+}
+
+// OtherHealthyTarget reports whether the task has another host:port with a
+// healthy baseline and no active gateway/transport outage. It is used before
+// pausing an entire task for one unreachable host.
+func (t *TargetHealthTracker) OtherHealthyTarget(taskID, exceptHost string) bool {
+	if t == nil {
+		return false
+	}
+	taskID = strings.TrimSpace(taskID)
+	except, _ := canonicalTransportHost(exceptHost)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for key, st := range t.hosts {
+		if key.taskID != taskID || key.host == except || st == nil {
+			continue
+		}
+		if st.hasHealthy && !st.warned && !st.transportWarned && !st.transportEscalated {
+			return true
+		}
+	}
+	return false
 }
 
 // EventCurrent reports whether ev still describes the host's current outage.
@@ -380,7 +522,10 @@ func (t *TargetHealthTracker) OutageCurrent(taskID, host string, outage uint64) 
 		return true
 	}
 	taskID = strings.TrimSpace(taskID)
-	host = strings.ToLower(strings.TrimSpace(host))
+	host, ok := canonicalTransportHost(host)
+	if !ok {
+		host = normalizeTargetHost(host)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	st := t.hosts[targetHealthKey{taskID: taskID, host: host}]

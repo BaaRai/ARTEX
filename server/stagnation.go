@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -223,7 +224,7 @@ func (l *stagnationLink) observed(o traffic.Observed) {
 	if l.health != nil {
 		hev, warn := l.health.Observe(traffic.TargetHealthSample{
 			TaskID: o.TaskID, Host: targetHealthHost(o), Method: o.Method, Template: o.Template,
-			StatusCode: o.Status, ExchangeID: o.ID,
+			StatusCode: o.Status, ExchangeID: o.ID, At: o.At,
 		})
 		if warn {
 			l.queueHealthLocked(hev)
@@ -426,24 +427,50 @@ func (l *stagnationLink) fireUnreachable(ev traffic.TargetHealthEvent) {
 	}
 }
 
+var errTargetHealthOutageStale = errors.New("target health outage no longer current")
+
 // pauseTaskForTargetHealth stops a task cleanly when its target host is
-// escalated to unreachable by the transport-health counter. It uses the same
-// pause control as the UI, so the persisted state, engine barrier and worker
-// cancellation stay consistent and no data is deleted.
+// escalated to unreachable by the transport-health counter. Before pausing it
+// runs the active liveness probe, skips the pause when another target of the
+// task remains healthy, revalidates the outage after acquiring concMu, and
+// re-arms escalation if pause persistence fails.
 func (s *Server) pauseTaskForTargetHealth(ev traffic.TargetHealthEvent) {
-	if s == nil || s.m == nil {
+	if s == nil || s.m == nil || !ev.Unreachable {
 		return
 	}
 	t, ok := s.m.Task(ev.TaskID)
 	if !ok || t == nil {
 		return
 	}
+	probeCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	pause := s.shouldPauseForTargetHealth(probeCtx, ev)
+	cancel()
+	if !pause {
+		return
+	}
 	lifecycle := t.lifecycleSnapshot()
 	if isTerminalStatus(lifecycle.Status) || lifecycle.Paused {
 		return
 	}
-	if _, err := s.applyTaskControlWithCause(t, "pause", agent.AbortTargetUnhealthy); err != nil {
-		log.Printf("[target-health] task %s pause: %v", ev.TaskID, err)
+	planResets := t.planResets.Load()
+	_, err := s.applyTaskControlWithCauseCheck(t, "pause", agent.AbortTargetUnhealthy, func() error {
+		if s.m.stagnation == nil || s.m.stagnation.health == nil || !s.m.stagnation.health.EventCurrent(ev) {
+			return errTargetHealthOutageStale
+		}
+		if t.planResets.Load() != planResets {
+			return errTargetHealthOutageStale
+		}
+		return nil
+	})
+	if err == nil {
+		return
+	}
+	if errors.Is(err, errTargetHealthOutageStale) {
+		return
+	}
+	log.Printf("[target-health] task %s pause: %v", ev.TaskID, err)
+	if s.m.stagnation != nil && s.m.stagnation.health != nil {
+		s.m.stagnation.health.ResetEscalation(ev.TaskID, ev.Host, ev.Outage)
 	}
 }
 
