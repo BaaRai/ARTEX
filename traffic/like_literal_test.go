@@ -84,3 +84,25 @@ func TestPageFiltersMatchUnderscoreAndPercentLiterally(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteHostMatchesUnderscoreLiterally(t *testing.T) {
+	tr := openLikeLiteralStore(t)
+	seedLikeLiteralRows(t, tr, [][2]string{
+		{"dev_api.internal", "http://dev_api.internal/"},
+		{"dev-api.internal", "http://dev-api.internal/"},
+		{"devxapi.internal", "http://devxapi.internal/"},
+	})
+
+	n, err := tr.DeleteHost("dev_api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("DeleteHost(dev_api) deleted %d rows, want 1", n)
+	}
+	got := pageURLs(t, tr, PageQuery{})
+	want := []string{"http://devxapi.internal/", "http://dev-api.internal/"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("remaining urls=%v, want %v", got, want)
+	}
+}
