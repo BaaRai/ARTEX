@@ -1,4 +1,4 @@
--- A trap fact names a SHA-256. Sibling workers on the same task must not load
+-- Migration 0045: a trap fact names a SHA-256. Sibling workers on the same task must not load
 -- that digest again. Other tasks are unaffected.
 CREATE TABLE IF NOT EXISTS task_artifact_traps (
     task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

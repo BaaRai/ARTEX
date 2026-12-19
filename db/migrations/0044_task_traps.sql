@@ -1,4 +1,4 @@
--- #767 Slice 2: cross-worker trap sharing. When one worker identifies an
+-- Migration 0044 (#767 Slice 2): cross-worker trap sharing. When one worker identifies an
 -- artifact (a file, a downloaded binary, a payload) as malicious — a poisoned
 -- pickle, a prompt-injection payload, a backdoored binary — this records that
 -- verdict once per task per artifact, keyed by its content hash. Other workers
