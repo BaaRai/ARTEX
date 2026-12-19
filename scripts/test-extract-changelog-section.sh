@@ -72,4 +72,43 @@ else
   fail=1
 fi
 
+# Example headings in code fences are literal text, even when unindented.
+cat > "$tmp/fenced.md" <<'EOF'
+## [2.1.0]
+````markdown
+```
+## [2.0.0]
+Example heading in the previous release.
+````
+
+## [2.0.0]
+Before the example.
+
+  ~~~markdown
+## [1.0.0]
+Example heading in this release.
+ ~~~~
+
+After the example.
+
+## [1.0.0]
+Older entry.
+EOF
+cat > "$tmp/expected" <<'EOF'
+Before the example.
+
+  ~~~markdown
+## [1.0.0]
+Example heading in this release.
+ ~~~~
+
+After the example.
+EOF
+if bash "$extract" 2.0.0 "$tmp/fenced.md" > "$tmp/out" && diff -u "$tmp/expected" "$tmp/out"; then
+  echo "PASS: heading examples inside fenced code do not split sections"
+else
+  echo "FAIL: heading examples changed release section boundaries"
+  fail=1
+fi
+
 exit "$fail"
