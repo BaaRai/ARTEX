@@ -318,6 +318,10 @@ worker remains confined to the intent it claimed.
   addresses for the task, as a click does, and creates no rule and no exemption. Turbo is not the
   target gate switch: the gate stays on, a target or a call that a block or deny rule refuses stays
   refused, and sandbox egress, platform exemptions and every other network control are unchanged.
+  Turbo approves a Task Scope entry only when it falls inside the scope the operator approved: a
+  subdomain of an approved domain, an address or range inside an approved range, a company the
+  operator granted. Anything else the agent asks for waits for an operator, because the agent reads
+  content the target controls and must not widen the engagement's scope on its own.
   Two kinds of request still wait for an operator: the approval of a command that a deny rule
   matches or may match (the ask stands for the deny rule, or outranks it), and the built-in
   approvals of persistent changes (custom tools, MCP servers, skills).
