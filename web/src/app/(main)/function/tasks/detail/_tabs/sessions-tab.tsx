@@ -263,6 +263,7 @@ function syntheticWorkerSession(intentId: string): Session {
     status: "running",
     live: false,
     last_activity: "",
+    synthetic: true,
   };
 }
 
@@ -349,6 +350,7 @@ function SessionItem({
   const cancellable =
     s.role === "worker" &&
     !s.inherited &&
+    !s.synthetic &&
     !deleted &&
     // pending = open (unclaimed) intent; running and paused ones are also deletable.
     (s.status === "running" || s.status === "paused" || s.status === "pending");
@@ -581,7 +583,7 @@ export function SessionsTab({
 
   const controlWorker = React.useCallback(
     async (session: Session, action: "pause" | "resume" | "cancel", reason?: string, mode?: "soft" | "hard") => {
-      if (!session.intent_id || session.inherited || controllingIntent) return;
+      if (!session.intent_id || session.inherited || session.synthetic || controllingIntent) return;
       if (action === "cancel" && !reason?.trim()) {
         toast.error(t("Please provide a deletion reason"));
         return;
@@ -1933,6 +1935,7 @@ export function SessionsTab({
               </div>
             ) : active.role === "worker" &&
               !active.inherited &&
+              !active.synthetic &&
               (active.status === "running" || active.status === "paused") ? (
               <div className="border-t p-3">
                 <InputGroup className="min-h-9 has-disabled:opacity-100">
