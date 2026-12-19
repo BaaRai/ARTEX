@@ -80,6 +80,8 @@ func TestEmbeddedReportFenceBoundary(t *testing.T) {
 		{"list ends the block", "- example\n\n  ~~~text\n  sample", ""},
 		{"dedented fence", "- example\n\n ~~~text\nsample", "\n~~~"},
 		{"nested list", "- parent\n  - child\n\n    ~~~text\n    sample", ""},
+		{"indented continuation", "- item\n      ---\ntext\n\n  ~~~text\n  sample", ""},
+		{"indented code after heading", "- item\n  ---\n      code\ntext\n\n  ~~~text\nsample", "\n~~~"},
 		{"lazy continuation", "- item\nmore text\n\n  ~~~text\n  sample", ""},
 		{"new paragraph", "- item\n\nmore text\n\n  ~~~text\nsample", "\n~~~"},
 		{"thematic break", "- - -\n\n  ~~~text\nsample", "\n~~~"},

@@ -85,6 +85,11 @@ func (c *fenceContext) skip(line string, indent int) bool {
 		c.paragraph = false
 		return true
 	}
+	// Four extra columns continue the paragraph or form indented code.
+	// Neither starts a new paragraph nor ends an existing one.
+	if indent >= c.listIndent+4 {
+		return true
+	}
 	if c.listIndent > 0 && indent >= c.listIndent {
 		// A heading or thematic break in the item ends its paragraph.
 		// The next dedented line cannot be a lazy continuation of it.
