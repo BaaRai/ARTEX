@@ -586,7 +586,7 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 	preserveAttribution := "FALSE"
 	if req.ObservationOnly {
 		companyUpdate, ownerChanged = upsertCompanyKeepOwner, "FALSE"
-		preserveAttribution = "TRUE"
+		preserveAttribution = "(assets.company_id IS NOT NULL)"
 	}
 	err = s.tx.QueryRow(`
 INSERT INTO assets(type, domain, root_domain, record_type, record_value, ip, c_segment, icp, company_id, company_source, task_ids)
@@ -779,7 +779,7 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	preserveAttribution := "FALSE"
 	if req.ObservationOnly {
 		companyUpdate, ownerChanged = upsertCompanyKeepOwner, "FALSE"
-		preserveAttribution = "TRUE"
+		preserveAttribution = "(assets.company_id IS NOT NULL)"
 	}
 	var id int64
 	err = s.tx.QueryRow(`
