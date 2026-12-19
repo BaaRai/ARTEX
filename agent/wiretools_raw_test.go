@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/wire"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -185,6 +186,20 @@ func TestRaceHTTPRejectsRawWireInH2Mode(t *testing.T) {
 	}
 	if !res.IsError || !strings.Contains(res.Flatten(), "raw_wire is not supported in h2_single_packet mode") {
 		t.Fatalf("result = isError=%v %s", res.IsError, res.Flatten())
+	}
+}
+
+func TestRecordingWireURLUsesRawTargetPath(t *testing.T) {
+	req := wire.RawHTTPRequest{
+		URL:     "http://app.example.test:8080/declared",
+		RawWire: []byte("POST /actual/path?q=1 HTTP/1.1\r\nHost: internal.router\r\n\r\n"),
+	}
+	head, _, _, err := req.BuildRequest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := recordingWireURL(req, head); got != "http://app.example.test:8080/actual/path?q=1" {
+		t.Fatalf("recording URL = %q", got)
 	}
 }
 

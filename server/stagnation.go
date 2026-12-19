@@ -245,8 +245,10 @@ func (l *stagnationLink) handleTargetHealth(ev traffic.TargetHealthEvent) {
 	if _, err := t.Store.AddNodeContext(ctx, db.KindHint, map[string]any{
 		"text": msg, "source": "target_health",
 	}, 0, "active", "target_health", nil); err != nil {
+		// Still wake the planner with the warning text when persistence failed;
+		// the worker warning is already queued and retrying on every outage
+		// warning would duplicate it.
 		log.Printf("[target-health] task %d: write planner hint: %v", taskID, err)
-		return
 	}
 	t.NotifyHint("target_health", []string{msg})
 }

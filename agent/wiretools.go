@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -274,6 +275,42 @@ func rawWireMethodFromHead(head []byte) string {
 	return fields[0]
 }
 
+// recordingWireURL keeps the recorded route aligned with the actual raw
+// request target while the authorized URL supplies only scheme and host.
+func recordingWireURL(req wire.RawHTTPRequest, head []byte) string {
+	if len(req.RawWire) == 0 {
+		return req.URL
+	}
+	line := head
+	for i, b := range head {
+		if b == '\r' || b == '\n' {
+			line = head[:i]
+			break
+		}
+	}
+	fields := strings.Fields(string(line))
+	if len(fields) < 2 {
+		return req.URL
+	}
+	target := fields[1]
+	if !strings.HasPrefix(target, "/") {
+		return req.URL
+	}
+	base, err := url.Parse(req.URL)
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return req.URL
+	}
+	ref, err := url.Parse(target)
+	if err != nil || ref.IsAbs() || ref.Host != "" {
+		return req.URL
+	}
+	base.Path = ref.Path
+	base.RawPath = ref.RawPath
+	base.RawQuery = ref.RawQuery
+	base.Fragment = ""
+	return base.String()
+}
+
 func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.RawHTTPResult, failure string) (string, error) {
 	rec := WireRecorderFrom(ctx)
 	if rec == nil {
@@ -308,7 +345,7 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 	return rec.RecordWireExchange(traffic.WireExchange{
 		TaskID:       wireTaskID(ctx),
 		Method:       method,
-		URL:          req.URL,
+		URL:          recordingWireURL(req, head),
 		Status:       res.StatusCode,
 		RequestHead:  append([]byte(nil), head...),
 		RequestBody:  append([]byte(nil), body...),
