@@ -120,15 +120,7 @@ func ScoreRisk(tool string, input json.RawMessage) RiskReport {
 	}
 	switch tool {
 	case "Bash", "shell_open", "Monitor", "shell_send":
-		cmd := str("command", "text")
-		score, reasons := shellBase, []string{}
-		for _, s := range shellSignals {
-			if s.match(cmd) {
-				score += s.points
-				reasons = append(reasons, s.reason)
-			}
-		}
-		return riskReport(score, reasons)
+		return scoreShell(str("command", "text"))
 	case "Write", "Edit", "MultiEdit", "NotebookEdit":
 		reasons := []string{"writes or edits a file"}
 		score := fileBase
@@ -149,6 +141,18 @@ func ScoreRisk(tool string, input json.RawMessage) RiskReport {
 		return riskReport(unknownBase, []string{"MCP tool: no specific rules"})
 	}
 	return riskReport(unknownBase, []string{"unrecognized tool: no specific rules"})
+}
+
+// scoreShell scores a shell command with the shell signals.
+func scoreShell(cmd string) RiskReport {
+	score, reasons := shellBase, []string{}
+	for _, s := range shellSignals {
+		if s.match(cmd) {
+			score += s.points
+			reasons = append(reasons, s.reason)
+		}
+	}
+	return riskReport(score, reasons)
 }
 
 func riskReport(score int, reasons []string) RiskReport {
