@@ -939,7 +939,8 @@ func (b *DockerBackend) hostPathForDest(ctx context.Context, dest string) string
 // shares with the panel at WorkerSkillsDir (a host bind, or a named volume on
 // Docker Desktop), or "" when the runner has no such mount and the worker keeps
 // the skills baked into its image. A mount that cannot be passed on exactly, or
-// that overlaps ARTEX's task, audit, data or key dirs, is skipped with a log line.
+// that overlaps ARTEX's task, audit, data or key dirs (or, for a bind, a system
+// dir), is skipped with a log line.
 func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
 	for _, m := range b.selfMounts(ctx) {
 		if filepath.Clean(m.Destination) != WorkerSkillsDir {
@@ -970,7 +971,12 @@ func (b *DockerBackend) workerSkillsBind(ctx context.Context) string {
 			return skip("the source contains ':' or a control character and cannot be expressed as a bind spec")
 		}
 		if m.Source != "" {
-			if rr, ok := pathOverlaps(m.Source, b.skillsRefusedHostRoots(ctx)); ok {
+			refused := b.skillsRefusedHostRoots(ctx)
+			if m.Type == "bind" {
+				// A volume's Source sits under the engine's data root by design.
+				refused = append(refused, staticRefusedHostRoots...)
+			}
+			if rr, ok := pathOverlaps(m.Source, refused); ok {
 				return skip("it overlaps the protected area " + rr)
 			}
 		}

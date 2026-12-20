@@ -177,6 +177,19 @@ func TestWorkerSkipsRunnerSkillsInArtexDirs(t *testing.T) {
 	}
 }
 
+func TestWorkerSkipsRunnerSkillsBindInSystemDirs(t *testing.T) {
+	for _, src := range []string{"/etc", "/etc/artex/skills", "/root/skills", "/run/skills", "/var/run/skills", "/proc/1/root", "/sys/kernel", "/dev/shm/skills", "/var/lib/docker/volumes/artex_data/_data", "/var"} {
+		t.Run(src, func(t *testing.T) {
+			got := skillsBinds(workerBinds(t, []mountPair{
+				{Type: "bind", Source: src, Destination: "/app/skills"},
+			}))
+			if len(got) != 0 {
+				t.Fatalf("worker skills binds = %q, want none for a bind in a system dir", got)
+			}
+		})
+	}
+}
+
 func TestWorkerSkipsRunnerSkillsSourceWithColon(t *testing.T) {
 	got := skillsBinds(workerBinds(t, []mountPair{
 		{Type: "bind", Source: "/opt/ar:tex/skills", Destination: "/app/skills"},
