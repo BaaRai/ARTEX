@@ -36,17 +36,26 @@ const (
 
 // RaceHTTPRequest describes a synchronized burst. Requests holds 2..32
 // distinct requests released on one barrier. Single is the shortcut for Count
-// identical copies of one request.
+// identical copies of one request. Rounds repeats the barrier 1..25 times;
+// BetweenRounds is an optional sequential request sent on a fresh connection
+// between consecutive barriers to reset or switch session state.
 type RaceHTTPRequest struct {
-	Requests []RawHTTPRequest `json:"requests,omitempty"`
-	Single   *RawHTTPRequest  `json:"single,omitempty"`
-	Count    int              `json:"count,omitempty"`
-	Mode     string           `json:"mode,omitempty"`
+	Requests      []RawHTTPRequest `json:"requests,omitempty"`
+	Single        *RawHTTPRequest  `json:"single,omitempty"`
+	Count         int              `json:"count,omitempty"`
+	Mode          string           `json:"mode,omitempty"`
+	Rounds        int              `json:"rounds,omitempty"`
+	BetweenRounds *RawHTTPRequest  `json:"between_rounds,omitempty"`
 	// SendCheck is the batch-level authorization check invoked immediately
 	// before staged request frames are written; every per-request SendCheck
 	// in Requests/Single is also invoked in that check.
 	SendCheck func() error `json:"-"`
 }
+
+const (
+	MaxRaceRounds        = 25
+	MaxRaceTotalRequests = 256
+)
 
 func combinedSendChecks(batch func() error, requests []RawHTTPRequest) func() error {
 	var checks []func() error
@@ -74,12 +83,15 @@ func combinedSendChecks(batch func() error, requests []RawHTTPRequest) func() er
 // RaceHTTPResult is the compact race summary plus per-attempt details.
 type RaceHTTPResult struct {
 	Mode               string          `json:"mode"`
+	Rounds             int             `json:"rounds,omitempty"`
 	Count              int             `json:"count"`
 	StatusDistribution map[int]int     `json:"status_distribution"`
 	HeaderSignatures   []string        `json:"header_signatures"`
+	Buckets            []RaceBucket    `json:"buckets,omitempty"`
 	TimeWindowMS       int64           `json:"time_window_ms"`
 	ExchangeIDs        []string        `json:"exchange_ids,omitempty"`
 	Attempts           []RawHTTPResult `json:"attempts,omitempty"`
+	BetweenAttempts    []RawHTTPResult `json:"-"`
 	// TransportError marks a batch-level dial/TLS/write/read failure against
 	// the target, as opposed to local request validation.
 	TransportError bool `json:"-"`
@@ -132,15 +144,89 @@ func RaceHTTP(ctx context.Context, req RaceHTTPRequest, dial DialContext) (RaceH
 	if mode == "" {
 		mode = ModeLastByteH1
 	}
-	sendCheck := combinedSendChecks(req.SendCheck, requests)
-	switch mode {
-	case ModeLastByteH1:
-		return raceLastByteH1(ctx, requests, dial, sendCheck)
-	case ModeH2SinglePacket:
-		return raceH2SinglePacket(ctx, requests, dial, sendCheck)
-	default:
+	if mode != ModeLastByteH1 && mode != ModeH2SinglePacket {
 		return RaceHTTPResult{}, fmt.Errorf("unknown race mode %q (use %s or %s)", mode, ModeLastByteH1, ModeH2SinglePacket)
 	}
+	rounds := req.Rounds
+	if rounds == 0 {
+		rounds = 1
+	}
+	if rounds < 1 || rounds > MaxRaceRounds {
+		return RaceHTTPResult{}, fmt.Errorf("RaceHTTP rounds must be 1..%d, got %d", MaxRaceRounds, rounds)
+	}
+	if req.BetweenRounds != nil && rounds < 2 {
+		return RaceHTTPResult{}, fmt.Errorf("RaceHTTP between_rounds requires rounds >= 2")
+	}
+	totalRequests := rounds * len(requests)
+	if req.BetweenRounds != nil {
+		totalRequests += rounds - 1
+	}
+	if totalRequests > MaxRaceTotalRequests {
+		return RaceHTTPResult{}, fmt.Errorf("RaceHTTP total requests (%d rounds x %d + between) exceed %d", rounds, len(requests), MaxRaceTotalRequests)
+	}
+	var between *RawHTTPRequest
+	if req.BetweenRounds != nil {
+		b := *req.BetweenRounds
+		if _, _, _, err := b.BuildRequest(); err != nil {
+			return RaceHTTPResult{}, fmt.Errorf("RaceHTTP between_rounds: %w", err)
+		}
+		between = &b
+	}
+	sendCheck := combinedSendChecks(req.SendCheck, requests)
+	allAttempts := make([]RawHTTPResult, 0, totalRequests)
+	betweenAttempts := make([]RawHTTPResult, 0, max(0, rounds-1))
+	var firstErr error
+	var maxWindow int64
+	anyTransport := false
+	for round := 0; round < rounds; round++ {
+		var r RaceHTTPResult
+		var roundErr error
+		switch mode {
+		case ModeLastByteH1:
+			r, roundErr = raceLastByteH1(ctx, requests, dial, sendCheck)
+		case ModeH2SinglePacket:
+			r, roundErr = raceH2SinglePacket(ctx, requests, dial, sendCheck)
+		}
+		allAttempts = append(allAttempts, r.Attempts...)
+		if r.TransportError {
+			anyTransport = true
+		}
+		if r.TimeWindowMS > maxWindow {
+			maxWindow = r.TimeWindowMS
+		}
+		if roundErr != nil {
+			if firstErr == nil {
+				firstErr = roundErr
+			}
+			break
+		}
+		if between != nil && round < rounds-1 {
+			b := *between
+			b.SendCheck = combinedSendChecks(req.SendCheck, []RawHTTPRequest{b})
+			br, berr := DoRawHTTP(ctx, b, dial)
+			betweenAttempts = append(betweenAttempts, br)
+			if berr != nil {
+				// Between-round failures stay on their own result
+				// (BetweenAttempts[i].TransportError); the batch flag describes
+				// only the raced requests, so tool attribution names the right
+				// request.
+				if firstErr == nil {
+					firstErr = berr
+				}
+				break
+			}
+		}
+	}
+	out := buildRaceSummary(mode, allAttempts)
+	out.Rounds = rounds
+	out.TimeWindowMS = maxWindow
+	out.BetweenAttempts = betweenAttempts
+	out.Buckets = BuildRaceBuckets(allAttempts)
+	out.TransportError = anyTransport
+	if firstErr != nil {
+		return out, firstErr
+	}
+	return out, nil
 }
 
 type h1Prepared struct {

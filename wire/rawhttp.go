@@ -89,10 +89,14 @@ type RawHTTPRequest struct {
 	// the colon) instead of rejecting or rewriting them. Content-Length and
 	// Transfer-Encoding may be duplicated or disagree with len(Body) in either
 	// mode; RawWire is required for custom line endings.
-	AllowAmbiguousFraming bool              `json:"allow_ambiguous_framing,omitempty"`
-	TLSRootCAs            *x509.CertPool    `json:"-"`
-	TLSCertificates       []tls.Certificate `json:"-"`
-	TLSInsecure           bool              `json:"-"` // tests only; the tool never sets it
+	AllowAmbiguousFraming bool `json:"allow_ambiguous_framing,omitempty"`
+	// AllowArbitraryHost accepts a Host header that differs from URL's host:port.
+	// The connected target stays URL's host:port; used by compiled desync probes
+	// and raw_wire where a Host header names an internal virtual host.
+	AllowArbitraryHost bool              `json:"-"`
+	TLSRootCAs         *x509.CertPool    `json:"-"`
+	TLSCertificates    []tls.Certificate `json:"-"`
+	TLSInsecure        bool              `json:"-"` // tests only; the tool never sets it
 	// SendCheck, when set, revalidates authorization immediately before the
 	// request bytes cross the network (stateful lease ownership, etc.).
 	SendCheck func() error `json:"-"`
@@ -285,8 +289,10 @@ func (r RawHTTPRequest) BuildRequest() (head, body []byte, ti targetInfo, err er
 			return nil, nil, targetInfo{}, fmt.Errorf("header %s contains a line break", name)
 		}
 		if strings.EqualFold(name, "host") {
-			if err := validateHostHeaderValue(h.Value, ti); err != nil {
-				return nil, nil, targetInfo{}, err
+			if !r.AllowArbitraryHost {
+				if err := validateHostHeaderValue(h.Value, ti); err != nil {
+					return nil, nil, targetInfo{}, err
+				}
 			}
 			hasHost = true
 		}
