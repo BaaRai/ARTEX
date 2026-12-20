@@ -554,6 +554,17 @@ export function SessionsTab({
     }
   }
 
+  // The task this view currently owns; null once it unmounts. A main-session creation
+  // that resolves after the user navigated to another task must not apply to the new
+  // view, since updateQuery writes whichever URL is now current.
+  const ownerTaskRef = React.useRef<string | null>(taskId);
+  React.useEffect(() => {
+    ownerTaskRef.current = taskId;
+    return () => {
+      ownerTaskRef.current = null;
+    };
+  }, [taskId]);
+
   // Start a fresh main-agent session: only the segment counter advances — the task's
   // graph/assets/goal are untouched, so the agent continues over the same task with a
   // clean context. The old segment stays as read-only history you can switch back to.
@@ -562,6 +573,9 @@ export function SessionsTab({
     dispatch({ type: "request/started", key: "createMain" });
     try {
       const r = await api.newMainSession(taskId);
+      // Navigated to another task (or unmounted) while the request was in flight: drop
+      // the result so it cannot seed a segment or rewrite the URL of the new view.
+      if (ownerTaskRef.current !== taskId) return;
       // Also seeds an empty, loaded state so the new (empty) session renders immediately.
       dispatch({
         type: "mainSessionCreated",
