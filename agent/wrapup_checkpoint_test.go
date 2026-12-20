@@ -104,6 +104,13 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 		{"Authorization: Digest username=\"admin\", nonce=\"n0nc3val\", response=\"SECRETRESP\"", "SECRETRESP", ""},
 		{"Command: curl \\\n  -u admin:SECRETCONT https://target/api", "SECRETCONT", ""},
 		{"Command: curl -H 'X-Note: a\nb' -u admin:SECRETQN https://target/api", "SECRETQN", ""},
+		{`Cookie: theme=light; sid="CookieSecret" | next step: reuse session`, "CookieSecret", ""},
+		{`Authorization: CustomScheme key="AuthSecret" | next step: continue`, "AuthSecret", ""},
+		{"curl -u 'admin:secret\\' https://target/api", "secret", ""},
+		{"curl --password 'hunter2\\' https://target/api", "hunter2", ""},
+		{"curl -b session='abc\\' https://target/api", "abc", ""},
+		{"curl -u admin:'secret\\' https://target/api", "secret", ""},
+		{"Progress: moved \\\nCommand: curl -u admin:SECRETPROSE2 https://target/api", "SECRETPROSE2", ""},
 	} {
 		got := redactCheckpointText(tc.in)
 		if strings.Contains(got, tc.secret) {
@@ -130,6 +137,9 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 	}
 	if got := redactCheckpointText("curl -H 'Authorization: Bearer examplevalue'|jq ."); !strings.Contains(got, "|jq .") {
 		t.Errorf("quoted header redaction dropped the pipeline: %q", got)
+	}
+	if got := redactCheckpointText(`Cookie: theme=light; sid="CookieSecret" | next step: reuse session`); !strings.Contains(got, "| next step: reuse session") {
+		t.Errorf("cookie parameter redaction lost the tail: %q", got)
 	}
 	if got := redactCheckpointText("Cookie: a=1; b=CookieSecret"); strings.Contains(got, "CookieSecret") {
 		t.Errorf("cookie pair survived: %q", got)

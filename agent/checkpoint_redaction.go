@@ -10,7 +10,7 @@ import (
 // made of unquoted and complete single- or double-quoted segments. Quoted
 // segments may contain spaces, so a password like admin:'two words' is
 // consumed whole instead of leaving the tail behind.
-const checkpointShellArg = `(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\\[\s\S]|[^\s"'\\|;&<>])+`
+const checkpointShellArg = `(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|'[^']*'|\\[\s\S]|[^\s"'\\|;&<>])+`
 
 var (
 	checkpointSessionRe = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?session["']?\s*=\s*(?:` + checkpointShellArg + `)`)
@@ -134,9 +134,12 @@ func checkpointCommandBefore(s string, pos int) string {
 		c := prefix[i]
 		if c == '\n' {
 			if escaped {
-				// Backslash-newline is a shell line continuation.
+				// Backslash-newline is a shell line continuation, but only
+				// inside a command, not at the end of progress prose.
 				escaped = false
-				continue
+				if commandSeen && !lineIsProse {
+					continue
+				}
 			}
 			if (inSingle || inDouble) && commandSeen && !lineIsProse {
 				// A newline inside a quoted argument of a command belongs to
