@@ -43,6 +43,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - **Telegram, Slack and email messages cut at the length limit keep their ellipsis.** `TruncateHTML` cut the text with `TruncateRunes`, which adds the ellipsis, and then backed off a split tag or `&entity;` by slicing that string, which threw the ellipsis away with the fragment. A message whose cut landed inside `&amp;` or `<a href=...>` simply stopped mid-sentence with nothing showing it was shortened. The back-off now runs on the text before the ellipsis is added, so every truncated message ends with one and still fits the limit.
 
+- **The risk score of a pending `shell_send` call reads its `paste` and `hex` input.** `ScoreRisk` only looked at `text`, so a call that pasted `rm -rf /srv/app` or typed `sudo id` as hex bytes showed up for approval as low risk with no reason. It now scores `text`, `paste` and the decoded `hex` bytes together, the same fields the target gate reads for that tool.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
