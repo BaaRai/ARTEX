@@ -183,14 +183,15 @@ processes in other containers write `./skills` where its file permissions allow.
 
 A file in `./skills` can still end up with a label the sandbox workers cannot read. A skill created
 in the panel (a new skill, or a new file in one) may get the panel container's private label, and a
-file moved into `./skills` on the host keeps the label it had before (`mv` and `cp -a` keep it; a
-file created there or copied with plain `cp` gets the shared label). Restarting a container does
-not reliably fix this: Podman skips relabeling a volume it has already relabeled. Relabel the tree
-on the host, then check that the files show `container_file_t:s0`:
+file moved into `./skills` on the host keeps the label it had before (`mv` and `cp -a` keep it,
+and so does copying over an existing file; only a new file created or copied there gets the shared
+label). Restarting a container does not reliably fix this: Podman skips relabeling a volume it has
+already relabeled. Relabel the tree on the host (`-H` follows `./skills` if it is a symlink), then
+check that the files show `container_file_t:s0`:
 
 ```bash
-sudo chcon -R -t container_file_t -l s0 ./skills
-ls -RZ ./skills
+sudo chcon -R -H -t container_file_t -l s0 ./skills
+ls -RZ ./skills/
 ```
 
 ### `docker buildx version` fails
