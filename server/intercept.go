@@ -201,14 +201,18 @@ func (s *Server) interceptDeleteRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Read the rule first: the log names what was deleted.
-	before := interceptRuleByID(pg, id)
+	before, readErr := interceptRuleByID(pg, id)
 	if err := pg.DeleteInterceptRule(id); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	s.m.interceptor.Invalidate()
-	enabled := before != nil && before.Enabled
-	s.logInterceptRule(r, "deleted", id, before, enabled)
+	if readErr == nil && before == nil {
+		s.logInterceptRuleNotFound(r, "deleted", id)
+	} else {
+		enabled := before != nil && before.Enabled
+		s.logInterceptRule(r, "deleted", id, before, enabled)
+	}
 	writeJSON(w, 200, map[string]any{"deleted": id})
 }
 
@@ -234,33 +238,45 @@ func (s *Server) interceptToggleRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.m.interceptor.Invalidate()
-	s.logInterceptRule(r, "toggled", id, interceptRuleByID(pg, id), req.Enabled)
+	if rule, err := interceptRuleByID(pg, id); err == nil && rule == nil {
+		s.logInterceptRuleNotFound(r, "toggled", id)
+	} else {
+		s.logInterceptRule(r, "toggled", id, rule, req.Enabled)
+	}
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": req.Enabled})
 }
 
-// interceptRuleByID returns the rule with id, or nil when it is missing or the
-// rules cannot be read. The rule table is small and has no single-row read.
-func interceptRuleByID(pg *db.DB, id int64) *db.InterceptRule {
+// interceptRuleByID returns the rule with id; nil and no error when there is
+// none, nil and the error when the rules cannot be read. The rule table is
+// small and has no single-row read.
+func interceptRuleByID(pg *db.DB, id int64) (*db.InterceptRule, error) {
 	rules, err := pg.ListInterceptRules()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	for i := range rules {
 		if rules[i].ID == id {
-			return &rules[i]
+			return &rules[i], nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // logInterceptRule writes the server_logs record of a rule change and who made
 // it. The pattern is logged as its digest only: it can name a target, a path
-// or a secret the rule guards. rule is nil when it could not be read; the line
-// then carries the id, the enabled state and the actor.
+// or a secret the rule guards. A name that embeds the pattern (the generated
+// "always-allow: <argv>" names) is logged as name_sha256 for the same reason.
+// rule is nil when it could not be read; the line then carries the id, the
+// enabled state and the actor.
 func (s *Server) logInterceptRule(r *http.Request, event string, id int64, rule *db.InterceptRule, enabled bool) {
 	attrs := []any{"rule_id", id}
 	if rule != nil {
-		attrs = append(attrs, "name", rule.Name, "action", rule.Action)
+		if ruleNameEmbedsPattern(rule) {
+			attrs = append(attrs, "name_sha256", patternDigest(rule.Name))
+		} else {
+			attrs = append(attrs, "name", rule.Name)
+		}
+		attrs = append(attrs, "action", rule.Action)
 	}
 	attrs = append(attrs, "enabled", enabled)
 	if rule != nil {
@@ -268,6 +284,26 @@ func (s *Server) logInterceptRule(r *http.Request, event string, id int64, rule 
 	}
 	attrs = append(attrs, actorAttrs(r, s.trustedProxies)...)
 	slog.Info("[intercept] rule "+event, attrs...)
+}
+
+// logInterceptRuleNotFound records a toggle or delete of a rule id that does
+// not exist: the request changed nothing, and the line says so.
+func (s *Server) logInterceptRuleNotFound(r *http.Request, event string, id int64) {
+	slog.Info("[intercept] rule "+event, append([]any{"rule_id", id, "not_found", true}, actorAttrs(r, s.trustedProxies)...)...)
+}
+
+// ruleNameEmbedsPattern reports whether the rule's name carries its pattern:
+// verbatim, or for an argv rule as its tokens joined by spaces.
+func ruleNameEmbedsPattern(rule *db.InterceptRule) bool {
+	if p := strings.TrimSpace(rule.Pattern); p != "" && strings.Contains(rule.Name, p) {
+		return true
+	}
+	if rule.MatchType == "argv" {
+		if tokens, err := intercept.ParseArgvPattern(rule.Pattern); err == nil && len(tokens) > 0 && strings.Contains(rule.Name, strings.Join(tokens, " ")) {
+			return true
+		}
+	}
+	return false
 }
 
 // --- pending (ask) ---
@@ -594,6 +630,7 @@ func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.m.interceptor.Invalidate()
+	s.logInterceptRule(r, "created", rule.ID, &rule, rule.Enabled)
 	writeJSON(w, 200, map[string]any{"rule": rule, "created": true})
 }
 

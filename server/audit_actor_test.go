@@ -156,7 +156,7 @@ func TestInterceptRuleToggleLogsActor(t *testing.T) {
 		}
 	}
 	// Positive twin: the rule really is disabled, so the line reports the change made.
-	if got := interceptRuleByID(m.pg, rule.ID); got == nil || got.Enabled {
+	if got, err := interceptRuleByID(m.pg, rule.ID); err != nil || got == nil || got.Enabled {
 		t.Fatalf("rule after toggle = %+v, want disabled", got)
 	}
 }

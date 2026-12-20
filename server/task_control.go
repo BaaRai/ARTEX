@@ -213,6 +213,9 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, actor []any, 
 			attrs = append(attrs, "cause_code", abort.Code)
 		}
 	}
+	if len(actor) == 0 {
+		actor = []any{"actor", "unknown"}
+	}
 	slog.Info("[task] task state changed", append(attrs, actor...)...)
 	return out, nil
 }
