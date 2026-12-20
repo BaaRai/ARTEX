@@ -153,10 +153,13 @@ func (s *Store) prepare(ctx context.Context, taskID int64, refs []db.TrafficRef,
 	if len(refs) == 0 {
 		return out, nil
 	}
-	if taskID <= 0 {
+	allow := len(allowUnowned) > 0 && allowUnowned[0]
+	if taskID < 0 || (taskID == 0 && !allow) {
 		return nil, errors.New("traffic binding requires a task owner")
 	}
-	allow := len(allowUnowned) > 0 && allowUnowned[0]
+	if s.Traffic == nil || s.Traffic.DB() == nil {
+		return nil, errors.New("traffic recording store unavailable")
+	}
 	ids := make([]string, len(refs))
 	byID := map[string]db.TrafficRef{}
 	for i, ref := range refs {
@@ -164,12 +167,14 @@ func (s *Store) prepare(ctx context.Context, taskID int64, refs []db.TrafficRef,
 		byID[ref.TrafficID] = ref
 	}
 	for _, id := range ids {
-		ok, err := s.Traffic.ExchangeExistsForTask(ctx, taskID, id)
-		if err != nil {
-			return nil, fmt.Errorf("check traffic %s ownership: %w", id, err)
-		}
-		if ok {
-			continue
+		if taskID > 0 {
+			ok, err := s.Traffic.ExchangeExistsForTask(ctx, taskID, id)
+			if err != nil {
+				return nil, fmt.Errorf("check traffic %s ownership: %w", id, err)
+			}
+			if ok {
+				continue
+			}
 		}
 		if allow {
 			var owner sql.NullString
@@ -266,7 +271,8 @@ func (s *Store) Bind(ctx context.Context, findingID int64, refs []db.TrafficRef)
 // BindAllowUnowned is the operator/manual binding path: the finding's own task
 // traffic is still required, or an unattributed complete exchange (empty
 // task_id) selected by an authorized operator; another task's exchange is
-// never accepted.
+// never accepted. Unassigned findings (task_id IS NULL) may bind only unowned
+// complete exchanges.
 func (s *Store) BindAllowUnowned(ctx context.Context, findingID int64, refs []db.TrafficRef) (*db.FindingTraffic, error) {
 	return s.bind(ctx, findingID, refs, true)
 }
@@ -283,10 +289,16 @@ func (s *Store) bind(ctx context.Context, findingID int64, refs []db.TrafficRef,
 			}
 			return err
 		}
-		if !taskID.Valid || taskID.Int64 <= 0 {
+		ownerTaskID := int64(0)
+		if taskID.Valid {
+			if taskID.Int64 <= 0 {
+				return errors.New("finding has no owning task")
+			}
+			ownerTaskID = taskID.Int64
+		} else if !allowUnowned {
 			return errors.New("finding has no owning task")
 		}
-		prepared, err := s.prepare(ctx, taskID.Int64, refs, allowUnowned)
+		prepared, err := s.prepare(ctx, ownerTaskID, refs, allowUnowned)
 		if err != nil {
 			return err
 		}
