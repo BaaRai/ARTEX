@@ -378,8 +378,13 @@ func applyDesyncSmuggledHost(req RawHTTPRequest, host string) (RawHTTPRequest, e
 }
 
 // rewriteRawWireHost replaces (or inserts) the Host header line in raw_wire
-// while leaving every other byte and line ending untouched.
+// while leaving every other byte and line ending untouched. A terminated
+// request head is required so the Host override can never be appended inside
+// an unterminated header value.
 func rewriteRawWireHost(raw []byte, host string) ([]byte, error) {
+	if idx, _ := findHeadEnd(raw); idx < 0 {
+		return nil, errors.New("smuggled raw_wire must end its request head with a blank line for smuggled_host")
+	}
 	head, body := rawWireHeadBody(raw)
 	if len(head) == 0 {
 		return nil, errors.New("smuggled raw_wire has no request head for smuggled_host")
@@ -391,7 +396,6 @@ func rewriteRawWireHost(raw []byte, host string) ([]byte, error) {
 	}
 	var out bytes.Buffer
 	replaced := false
-	inserted := false
 	for len(head) > 0 {
 		idx := bytes.IndexByte(head, '\n')
 		line := head
@@ -402,29 +406,28 @@ func rewriteRawWireHost(raw []byte, host string) ([]byte, error) {
 		}
 		content := strings.TrimRight(string(line), "\r\n")
 		ending := string(line[len(content):])
-		if idx < 0 && ending == "" {
-			ending = eol
+		if content == "" {
+			if !replaced && out.Len() > 0 {
+				out.WriteString("Host: " + host + eol)
+				replaced = true
+			}
+			out.Write(line)
+			head = next
+			continue
 		}
-		if !replaced && content == "" && out.Len() > 0 {
-			out.WriteString("Host: " + host + eol)
-			replaced, inserted = true, true
-		}
-		if !replaced && content != "" {
-			name, _, ok := strings.Cut(content, ":")
-			if ok && strings.EqualFold(strings.TrimSpace(name), "host") {
+		if name, _, ok := strings.Cut(content, ":"); ok && strings.EqualFold(strings.TrimSpace(name), "host") {
+			if !replaced {
 				out.WriteString("Host: " + host + ending)
 				replaced = true
-				head = next
-				continue
 			}
+			head = next
+			continue
 		}
 		out.Write(line)
 		head = next
 	}
-	if !replaced && !inserted {
-		// The head had no request-line separator: append a Host line before
-		// the first body byte, still pinned to the carrier socket.
-		out.WriteString("Host: " + host + eol)
+	if !replaced {
+		return nil, errors.New("smuggled raw_wire request head has no blank-line terminator for smuggled_host")
 	}
 	out.Write(body)
 	return out.Bytes(), nil

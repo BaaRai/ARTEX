@@ -49,19 +49,38 @@ func TestCompileDesyncProbeSmuggledHostOverridesOnlySmuggled(t *testing.T) {
 
 func TestCompileDesyncProbeSmuggledHostRewritesRawWire(t *testing.T) {
 	carrier := RawHTTPRequest{Method: "POST", URL: "http://127.0.0.1:9/car", Body: []byte("x")}
-	smuggled := RawHTTPRequest{URL: "/admin", RawWire: []byte("GET /admin HTTP/1.1\r\nHost: old.example\r\nX-Keep: 1\r\n\r\n")}
 	follower := RawHTTPRequest{Method: "GET", URL: "/witness"}
-	compiled, err := CompileDesyncProbe(DesyncProbeRequest{
-		Carrier: carrier, Smuggled: smuggled, Follower: follower,
-		SmuggledHost: "internal.router", Variants: []string{DesyncCLTE},
-	})
+	compile := func(raw string) (DesyncCompiled, error) {
+		smuggled := RawHTTPRequest{URL: "/admin", RawWire: []byte(raw)}
+		out, err := CompileDesyncProbe(DesyncProbeRequest{
+			Carrier: carrier, Smuggled: smuggled, Follower: follower,
+			SmuggledHost: "internal.router", Variants: []string{DesyncCLTE},
+		})
+		if err != nil {
+			return DesyncCompiled{}, err
+		}
+		return out[0], nil
+	}
+	c, err := compile("GET /admin HTTP/1.1\r\nHost: old.example\r\nX-Keep: 1\r\n\r\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := string(compiled[0].SmuggledWire)
-	if got != "GET /admin HTTP/1.1\r\nHost: internal.router\r\nX-Keep: 1\r\n\r\n" {
+	if got := string(c.SmuggledWire); got != "GET /admin HTTP/1.1\r\nHost: internal.router\r\nX-Keep: 1\r\n\r\n" {
 		t.Fatalf("rewritten raw smuggled wire = %q", got)
 	}
+	c, err = compile("GET /admin HTTP/1.1\r\nHost: old-a\r\nX-Keep: 1\r\nhost: old-b\r\n\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(c.SmuggledWire); strings.Count(got, "Host: internal.router\r\n") != 1 ||
+		strings.Contains(got, "old-a") || strings.Contains(got, "old-b") ||
+		!strings.Contains(got, "X-Keep: 1\r\n") {
+		t.Fatalf("duplicate raw Host rewrite = %q", got)
+	}
+	if _, err := compile("GET /admin HTTP/1.1\r\nX-Keep: 1"); err == nil || !strings.Contains(err.Error(), "blank line") {
+		t.Fatalf("unterminated raw_wire error = %v", err)
+	}
+	smuggled := RawHTTPRequest{URL: "/admin", RawWire: []byte("GET /admin HTTP/1.1\r\nHost: old.example\r\n\r\n")}
 	if _, err := CompileDesyncProbe(DesyncProbeRequest{
 		Carrier: carrier, Smuggled: smuggled, Follower: follower,
 		SmuggledHost: "bad\r\nX-Injected: 1", Variants: []string{DesyncCLTE},

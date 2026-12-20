@@ -851,7 +851,7 @@ var (
 	causalURLUserinfoRe   = regexp.MustCompile(`(?i)(https?://)[^\s"'<>` + "`" + `(){},;/@]+@`)
 	causalDirectiveHostRe = regexp.MustCompile(`(?i)\b(?:(?:x-(?:forwarded|original|backend)-)?host\s*[:=]\s*|(?:upstream|backend|proxy_pass)\s*(?:[:=]\s*|\s+))["']?(?:https?://)?([^\s"'<>` + "`" + `(){},;/?#]+)`)
 	causalDomainRe        = regexp.MustCompile(`(?i)\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::[0-9]{1,5})?)\b`)
-	causalServerNameRe    = regexp.MustCompile(`(?i)\bServer_?Name\s+["']?([^\s"'<>` + "`" + `(){},;/?#]+)`)
+	causalServerNameRe    = regexp.MustCompile(`(?i)\bServer_?Name\s+["']?(?:https?://)?([^\s"'<>` + "`" + `(){},;/?#]+)`)
 	causalServerAtRe      = regexp.MustCompile(`(?i)\bServer\s+at\s+["']?([^\s"'<>` + "`" + `(){},;/?#]+)\s+Port\s+([0-9]{1,5})\b`)
 	causalXMLNSAttrRe     = regexp.MustCompile(`(?i)\bxmlns(?::[a-z0-9_.-]+)?\s*=\s*(?:"[^"]*"|'[^']*')`)
 )
@@ -862,6 +862,11 @@ var causalRejectedExtensions = map[string]bool{
 	"woff": true, "woff2": true, "ttf": true, "eot": true, "html": true, "htm": true,
 	"xml": true, "json": true, "txt": true, "pdf": true, "zip": true, "gz": true,
 	"wasm": true, "php": true, "asp": true, "aspx": true, "jsp": true,
+}
+
+var causalInternalIPPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"), // carrier-grade NAT / internal overlay ranges
+	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking / fake-IP routing ranges
 }
 
 var causalRejectedPrefixes = []string{
@@ -1313,9 +1318,17 @@ func causalBodyVhostAllowed(candidate, asset string) bool {
 		}
 	}
 	if addr, err := netip.ParseAddr(ch); err == nil {
-		return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() ||
+		if addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() ||
 			addr.IsUnspecified() || addr.IsMulticast() || addr.IsLinkLocalMulticast() ||
-			addr.IsInterfaceLocalMulticast()
+			addr.IsInterfaceLocalMulticast() {
+			return true
+		}
+		for _, prefix := range causalInternalIPPrefixes {
+			if prefix.Contains(addr) {
+				return true
+			}
+		}
+		return false
 	}
 	if !strings.Contains(ch, ".") {
 		return true

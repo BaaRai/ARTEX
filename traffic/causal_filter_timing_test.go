@@ -18,9 +18,12 @@ func TestCausalCandidateVhostsFilterPublicHTMLAndCDN(t *testing.T) {
 		`<a href="https://github.com/example/repo">source</a>`,
 		`<a href="https://www.w3.org/TR/html5/">spec</a>`,
 		`Host: internal.router`,
-		`ServerName backend.internal`,
+		`ServerName https://backend.example.net:8443`,
 		`Server at 172.16.9.9 Port 9090`,
 		`<a href="http://192.168.0.5:8001/status">internal service</a>`,
+		`<a href="http://100.64.0.42:8080/overlay">overlay</a>`,
+		`<a href="http://198.18.0.42:8080/fake-ip">fake ip</a>`,
+		`<a href="http://8.8.8.8/public">public</a>`,
 		`</body></html>`,
 	}, "\n")
 	obs := causalSample("404", "vhost-noise", "GET", "10.250.3.50:45000", "/", 200, body, http.Header{"Content-Type": {"text/html"}}, "sid=x", 10)
@@ -32,12 +35,12 @@ func TestCausalCandidateVhostsFilterPublicHTMLAndCDN(t *testing.T) {
 		t.Fatalf("stacks = %+v", stacks)
 	}
 	joined := strings.Join(stacks[0].CandidateVhosts, " ")
-	for _, want := range []string{"internal.router", "backend.internal", "172.16.9.9:9090", "192.168.0.5:8001"} {
+	for _, want := range []string{"internal.router", "backend.example.net:8443", "172.16.9.9:9090", "192.168.0.5:8001", "100.64.0.42:8080", "198.18.0.42:8080"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("candidate vhosts missing %q: %v", want, stacks[0].CandidateVhosts)
 		}
 	}
-	for _, unwanted := range []string{"getbootstrap.com", "code.jquery.com", "github.com", "www.w3.org"} {
+	for _, unwanted := range []string{"getbootstrap.com", "code.jquery.com", "github.com", "www.w3.org", "8.8.8.8"} {
 		if strings.Contains(joined, unwanted) {
 			t.Errorf("public HTML/CDN reference %q leaked into candidate vhosts: %v", unwanted, stacks[0].CandidateVhosts)
 		}
