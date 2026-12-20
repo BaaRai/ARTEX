@@ -2165,6 +2165,15 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	p := body.LLMProfile
 	p.APIKey = body.APIKey
+	if agent.IsCLIFormat(p.Format) {
+		// Subscription CLIs take no endpoint, key or proxy: the executable is chosen
+		// by the server operator, never by a profile (see agent/cli_provider.go).
+		p.BaseURL, p.APIKey, p.Proxy = "", "", ""
+		if _, err := agent.ResolveCLIBinary(llm.Format(p.Format)); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
 	var stored *db.LLMProfile
 	if p.ID != 0 {
 		var err error
@@ -2925,6 +2934,15 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.Provider) == "bedrock-gateway" {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": "enter the Bedrock model ID manually; this gateway has no model-list endpoint"})
+		return
+	}
+	if agent.IsCLIFormat(strings.TrimSpace(req.Provider)) {
+		models, err := agent.ListCLIModels(r.Context(), llm.Format(strings.TrimSpace(req.Provider)))
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "models": models})
 		return
 	}
 	var storedProfile *db.LLMProfile

@@ -1264,7 +1264,7 @@ export interface LLMModelLimits {
 export interface LLMProfile {
   id: string;
   name: string;
-  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway";
+  format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway" | "claude-cli" | "antigravity-cli";
   base_url?: string;
   proxy?: string;
   model: string;

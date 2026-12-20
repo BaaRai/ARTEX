@@ -190,7 +190,7 @@ func normalizeOllamaBaseURL(raw string) string {
 
 // NeedsAPIKey reports whether this provider format requires an API key to be
 // usable. Ollama (local server) is keyless; every cloud format needs one.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama && !IsCLIFormat(string(c.Format)) }
 
 // CompactionWindow returns the model context window in TOKENS for compaction
 // thresholds, resolved from the user-configured size (ContextWindowK). 0/unset →
@@ -242,7 +242,7 @@ const defaultOpenAIResponsesModel = "gpt-6.2-sol"
 
 // FromEnv resolves the LLM provider config:
 //
-//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama (default: inferred from keys)
+//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|ollama|claude-cli|antigravity-cli (default: inferred from keys)
 //	ARTEX_LLM_MODEL    = model id        (default: per provider)
 //	ARTEX_LLM_BASE_URL = endpoint        (optional; ollama defaults to localhost:11434/v1)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
@@ -296,6 +296,10 @@ func FromEnv() (Config, bool) {
 		if c.Model == "" {
 			c.Model = "llama3.2"
 		}
+	case "claude-cli", "antigravity-cli":
+		// Subscription CLIs: no key, no URL; the signed-in CLI is the credential.
+		c.Format = llm.Format(prov)
+		c.BaseURL = ""
 	case "bedrock-gateway":
 		c.Format = FormatBedrockGateway
 		c.APIKey = strings.TrimSpace(os.Getenv("ARTEX_LLM_API_KEY"))
@@ -354,6 +358,10 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		if c.Model == "" {
 			c.Model = "llama3.2"
 		}
+	case "claude-cli", "antigravity-cli":
+		c.Format = llm.Format(strings.TrimSpace(provider))
+		// The executable is never profile-controlled (see cli_provider.go).
+		c.BaseURL, c.APIKey = "", ""
 	case "bedrock-gateway":
 		c.Format = FormatBedrockGateway
 		// No public-provider defaults: an absent URL, model or token fails closed.
@@ -391,6 +399,10 @@ func (c Config) Provider() string {
 		return "ollama"
 	case FormatBedrockGateway:
 		return "bedrock-gateway"
+	case FormatClaudeCLI:
+		return "claude-cli"
+	case FormatAntigravityCLI:
+		return "antigravity-cli"
 	}
 	return "anthropic"
 }
@@ -417,6 +429,9 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 // limiter lives on the single provider instance — so planner + all workers +
 // main agent (which share this provider) are bounded by one shared rate limit.
 func (c Config) NewProvider() (llm.Provider, error) {
+	if IsCLIFormat(string(c.Format)) {
+		return newCLIProvider(c)
+	}
 	sessionHeader := c.SessionHeaderKey
 	if c.Options != (llmpolicy.Options{}) {
 		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
@@ -796,7 +811,13 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	if err != nil {
 		return 0, "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	// A CLI backend starts a process and loads the vendor's own agent context, so
+	// the cold first call takes longer than an HTTP round trip.
+	timeout := 30 * time.Second
+	if IsCLIFormat(string(c.Format)) {
+		timeout = 120 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	// Capture the raw wire messages: what a connection test most needs to see is
 	// exactly what the gateway returned (status code + response body), which is gone
