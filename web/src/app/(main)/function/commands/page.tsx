@@ -330,6 +330,8 @@ export default function CommandsPage() {
                         {s.p50_ms !== undefined && <>p50 {s.p50_ms}ms</>}
                         {s.p50_ms !== undefined && s.p95_ms !== undefined && " · "}
                         {s.p95_ms !== undefined && <>p95 {s.p95_ms}ms</>}
+                        {/* Latency comes from the usage ledger, which the arguments search cannot filter. */}
+                        {filters.debouncedQuery && <> · {t("unfiltered")}</>}
                       </div>
                     )}
                   </div>

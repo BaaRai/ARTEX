@@ -82,12 +82,35 @@ export function ScopeApprovalBanner({ taskId, onAddScope }: { taskId: string; on
       // ids per request, so a long pending list is sent in batches.
       let approved = 0;
       const failed: string[] = [];
+      let warning = "";
       for (let i = 0; i < ids.length; i += SCOPE_APPROVE_BATCH) {
         const result = await api.approveTaskScopeBulk(taskId, ids.slice(i, i + SCOPE_APPROVE_BATCH));
         approved += result.approved;
         failed.push(...result.failed.map((entry) => entry.error));
+        // Grants saved but the blocked intents could not be reopened: the
+        // success stands, the operator still needs to know a rerun may help.
+        if (result.warning) warning = result.warning;
       }
-      for (const target of inheritedOnly) {
+      // Another operator may have removed an inherited entry since the banner
+      // loaded: re-read and promote only the targets still pending.
+      let stillInherited = inheritedOnly;
+      if (inheritedOnly.length > 0) {
+        try {
+          const fresh = await api.taskScope(taskId);
+          const stillPending = new Set(
+            pendingScopeApprovals(
+              Array.isArray(fresh.scope) ? fresh.scope : [],
+              taskId,
+              Array.isArray(fresh.egress) ? fresh.egress : [],
+            ).map((target) => target.key),
+          );
+          stillInherited = inheritedOnly.filter((target) => stillPending.has(target.key));
+        } catch {
+          stillInherited = [];
+          failed.push(t("Scope refresh failed"));
+        }
+      }
+      for (const target of stillInherited) {
         try {
           await api.addTaskScope(taskId, target.kind, target.value, "Approved inherited scope");
           approved++;
@@ -101,6 +124,9 @@ export function ScopeApprovalBanner({ taskId, onAddScope }: { taskId: string; on
         toast.info(t("These entries are inherited from a source task; approve them in that task."));
       } else {
         toast.info(t("Scope was already approved or is no longer pending."));
+      }
+      if (warning) {
+        toast.warning(warning);
       }
       if (failed.length > 0) {
         toast.error(t("Some entries could not be approved: {error}", { error: failed[0] }));

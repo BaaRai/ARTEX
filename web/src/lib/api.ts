@@ -674,7 +674,13 @@ export const api = {
   deleteTaskScope: (id: string, scopeId: number) => del<{ ok: boolean }>(`/tasks/${id}/scope/${scopeId}`),
   // Approve pending scope rows in one request; the server revalidates each id.
   approveTaskScopeBulk: (id: string, ids: number[]) =>
-    post<{ approved: number; ids: number[]; failed: { id: number; error: string }[] }>(`/tasks/${id}/scope/approve`, {
+    post<{
+      approved: number;
+      ids: number[];
+      failed: { id: number; error: string }[];
+      wakeup_failed?: boolean;
+      warning?: string;
+    }>(`/tasks/${id}/scope/approve`, {
       ids,
     }),
   // Intents / facts / findings of an asset within this task (for the coverage graph node drawer).

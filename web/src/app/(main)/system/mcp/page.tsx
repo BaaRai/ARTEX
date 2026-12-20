@@ -189,11 +189,15 @@ export default function MCPPage() {
         authMode = "bearer";
         authValue = auth[1].slice(7);
       } else {
-        const key = Object.entries(headers).find(([k]) => /api[-_]?key/i.test(k));
-        if (key && !isMasked(String(key[1]))) {
+        // A masked custom credential header still round-trips its name: the
+        // value stays empty so it is never overwritten by a placeholder.
+        const key = Object.entries(headers).find(
+          ([k]) => k.toLowerCase() !== "authorization" && /api[-_]?key|token|auth|secret/i.test(k),
+        );
+        if (key) {
           authMode = "apikey";
           authHeader = key[0];
-          authValue = String(key[1]);
+          authValue = isMasked(String(key[1])) ? "" : String(key[1]);
         }
       }
     }

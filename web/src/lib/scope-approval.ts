@@ -448,13 +448,32 @@ export function pendingScopeApprovals(
   }
   const kept = new Set(representatives.values());
   const reps = [...representatives.values()];
+  // Index the representatives by canonical grant so coverage is a suffix walk
+  // (O(labels)) instead of comparing every pair: a banner with thousands of
+  // sibling domains would otherwise cost millions of comparisons per render.
+  // Own-task reps are indexed separately: an own-task entry is only covered by
+  // another own-task entry, since approving an inherited entry grants nothing.
+  const repByGrant = new Map<string, ScopeApproval>();
+  const ownRepByGrant = new Map<string, ScopeApproval>();
+  for (const rep of reps) {
+    repByGrant.set(grantOf(rep.value), rep);
+    if (!rep.inherited) ownRepByGrant.set(grantOf(rep.value), rep);
+  }
+  const coveredBy = (value: string, index: Map<string, ScopeApproval>, self: ScopeApproval) => {
+    let v = grantOf(value);
+    for (;;) {
+      const other = index.get(v);
+      if (other && other !== self) return true;
+      const dot = v.indexOf(".");
+      if (dot < 0) return false;
+      v = v.slice(dot + 1);
+    }
+  };
   return pending.filter((p) => {
     if (p.kind !== "root_domain" && p.kind !== "subdomain") return true;
     if (!kept.has(p)) return false;
     // An own-task entry stays even when an inherited-only broader domain
     // would cover it: approving the inherited entry grants nothing here.
-    return !reps.some(
-      (other) => other !== p && domainCovered(p.value, [other.value]) && (p.inherited || !other.inherited),
-    );
+    return !coveredBy(p.value, p.inherited ? repByGrant : ownRepByGrant, p);
   });
 }
