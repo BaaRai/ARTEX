@@ -939,9 +939,9 @@ export const api = {
       { ids: ids.map(Number), report_state },
     ),
   bulkDeleteFindings: (ids: string[]) =>
-    post<{ deleted: number; missing: number; results: { id: number; found: boolean }[] }>(
+    post<{ deleted: number; missing: number; results: { id: number | string; found: boolean }[] }>(
       "/exploration/findings/bulk-delete",
-      { ids: ids.map(Number) },
+      { ids: MOCK ? ids : ids.map(Number) },
     ),
   setFindingSeverity: (id: string, severity: Severity) => patch<Finding>(`/exploration/findings/${id}`, { severity }),
   // Save a vulnerability's name/class/severity in one call (inline edit in the findings list); only present fields are sent.

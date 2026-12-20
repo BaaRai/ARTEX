@@ -2011,6 +2011,22 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     });
     return { updated, missing, results };
   }
+  if (path === "/exploration/findings/bulk-delete" && m === "POST") {
+    const ids = Array.isArray(b.ids) ? b.ids : [];
+    let deleted = 0;
+    let missing = 0;
+    const results = ids.map((id) => {
+      const index = mockFindings.findIndex((item) => item.id === String(id));
+      if (index < 0) {
+        missing++;
+        return { id, found: false };
+      }
+      mockFindings.splice(index, 1);
+      deleted++;
+      return { id, found: true };
+    });
+    return { deleted, missing, results };
+  }
   if (path === "/exploration/findings/asset-tree") {
     const list = mockApplyAssetScope(mockFilterFindings(q), null);
     return { nodes: mockBuildAssetTree(list), finding_total: list.length, truncated: false };

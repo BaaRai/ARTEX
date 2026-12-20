@@ -45,6 +45,29 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 		return task.ID, es, rec.FindingID, rec.NodeID, goalID
 	}
 
+	addProvingFinding := func(t *testing.T, taskID int64, es *ExplorationStore, goalID int64, label string) (findingID, nodeID int64) {
+		t.Helper()
+		rec, err := es.RecordFinding(ctx, RecordFindingInput{
+			TaskID:        taskID,
+			ExplorationID: es.ID(),
+			VulnClass:     "sqli",
+			Name:          "finding " + label,
+			Severity:      "high",
+			Summary:       "summary " + label,
+			Worker:        "worker-2",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = d.Exec(`DELETE FROM rsi_lessons WHERE id IN (SELECT lesson_id FROM rsi_lesson_evidence WHERE source_kind='finding' AND source_id=$1)`, rec.FindingID)
+		})
+		if err := es.Link(rec.NodeID, RelProves, goalID); err != nil {
+			t.Fatal(err)
+		}
+		return rec.FindingID, rec.NodeID
+	}
+
 	assertGoalState := func(t *testing.T, es *ExplorationStore, goalID int64, want string) {
 		t.Helper()
 		n, err := es.GetNode(goalID)
@@ -276,6 +299,37 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 				assertProvesEdgeKept(t, fnidA, gid)
 				assertProvesEdgeKept(t, factID, gid)
 			})
+		}
+	})
+
+	t.Run("single_delete_reopens_goal_with_only_proof", func(t *testing.T) {
+		_, es, fid, _, gid := newTaskWithProvedGoal(t, "single-delete")
+		if n, err := d.DeleteFinding(fid); err != nil || n != 1 {
+			t.Fatalf("DeleteFinding: n=%d err=%v", n, err)
+		}
+		assertGoalState(t, es, gid, "open")
+	})
+
+	t.Run("bulk_delete_reopens_goal_after_all_proofs_are_removed", func(t *testing.T) {
+		taskID, es, fidA, _, gid := newTaskWithProvedGoal(t, "bulk-delete")
+		fidB, _ := addProvingFinding(t, taskID, es, gid, "bulk-delete-B")
+		results, err := d.DeleteFindings(ctx, []int64{fidA, fidB})
+		if err != nil || len(results) != 2 || !results[0].Found || !results[1].Found {
+			t.Fatalf("DeleteFindings: results=%+v err=%v", results, err)
+		}
+		assertGoalState(t, es, gid, "open")
+	})
+
+	t.Run("delete_keeps_goal_met_when_valid_proof_remains", func(t *testing.T) {
+		taskID, es, fidA, _, gid := newTaskWithProvedGoal(t, "delete-kept-proof")
+		fidB, _ := addProvingFinding(t, taskID, es, gid, "delete-kept-proof-B")
+		results, err := d.DeleteFindings(ctx, []int64{fidA})
+		if err != nil || len(results) != 1 || !results[0].Found {
+			t.Fatalf("DeleteFindings: results=%+v err=%v", results, err)
+		}
+		assertGoalState(t, es, gid, "met")
+		if finding, err := d.GetFinding(fidB); err != nil || finding == nil {
+			t.Fatalf("kept proof finding: finding=%+v err=%v", finding, err)
 		}
 	})
 }

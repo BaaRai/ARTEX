@@ -85,6 +85,7 @@ import {
   VERIFICATION_META,
   VERIFICATION_STATUSES,
 } from "./_components/findings-table";
+import { deleteFindingsInBatches } from "./_state/delete-finding-batches";
 import {
   createInitialFindingsPageState,
   type ExportFormat,
@@ -107,6 +108,8 @@ export default function FindingsPage() {
   // flat and grouped lists, the asset tree and the stat cards all send `company`.
   // Undefined means all companies.
   const company = useActiveCompany();
+  const activeCompanyRef = React.useRef(company);
+  activeCompanyRef.current = company;
   const [urlView, setUrlView] = useQueryState("view", "flat", FINDING_VIEWS);
   const [state, dispatch] = React.useReducer(findingsPageReducer, urlView as FindingView, (initialView) => ({
     ...createInitialFindingsPageState(),
@@ -705,11 +708,14 @@ export default function FindingsPage() {
   const deleteSelectedFindings = React.useCallback(async () => {
     if (selectedIds.size === 0 || bulkBusy) return;
     const ids = [...selectedIds];
+    const requestCompany = company;
     dispatch({ type: "request/started", key: "bulkUpdate" });
-    try {
-      const r = await api.bulkDeleteFindings(ids);
-      dispatch({ type: "selection/cleared" });
-      toast.success(t("Deleted {count} findings", { count: r.deleted }));
+    const result = await deleteFindingsInBatches(ids, api.bulkDeleteFindings, (batch) => {
+      dispatch({ type: "selection/changed", ids: batch, selected: false });
+    });
+    if (result.error) toast.error(t("Bulk delete failed: {error}", { error: (result.error as Error).message }));
+    if (result.processed.length > 0) {
+      toast.success(t("Deleted {count} findings", { count: result.deleted }));
       if (view === "asset") {
         void loadFlat();
         void loadAssetTree();
@@ -722,16 +728,15 @@ export default function FindingsPage() {
         }
       }
       api
-        .findingStats(company)
-        .then((s) => dispatch({ type: "statsRefreshed", stats: s }))
+        .findingStats(requestCompany)
+        .then((s) => {
+          if (activeCompanyRef.current === requestCompany) dispatch({ type: "statsRefreshed", stats: s });
+        })
         .catch(() => {
           // The deletion remains valid even if the aggregate refresh fails.
         });
-    } catch (e) {
-      toast.error(t("Bulk delete failed: {error}", { error: (e as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "bulkUpdate" });
     }
+    dispatch({ type: "request/finished", key: "bulkUpdate" });
   }, [bulkBusy, company, loadAssetTree, loadFlat, loadGroup, refreshGroups, selectedIds, view]);
 
   // Inline editable buffer: the expanded row's name/category/severity, initialized from the row on expand and cleared on collapse.

@@ -14,7 +14,7 @@ globalThis.Event = class {
   }
 };
 
-const { http, TARGET_GATE_POSTURE_REFRESH_EVENT } = await import("../api.ts");
+const { api, http, TARGET_GATE_POSTURE_REFRESH_EVENT } = await import("../api.ts");
 const { getMockTargetGatePosture } = await import("./handler.ts");
 
 test("mock task mutations refresh truthful posture", async () => {
@@ -133,4 +133,20 @@ test("mock posture counts unfinished Turbo tasks independently of the gate", () 
   assert.equal(posture.turbo_unfinished_tasks, 2);
   assert.equal(posture.ungated_unfinished_tasks, 1);
   assert.equal(posture.explicit_opt_out_tasks, 1);
+});
+
+test("mock bulk finding delete keeps fixture ids and removes matches", async () => {
+  const response = await api.bulkDeleteFindings(["f-1", "missing"]);
+
+  assert.equal(response.deleted, 1);
+  assert.equal(response.missing, 1);
+  assert.deepEqual(response.results, [
+    { id: "f-1", found: true },
+    { id: "missing", found: false },
+  ]);
+  const findings = await api.findings();
+  assert.equal(
+    findings.some((finding) => finding.id === "f-1"),
+    false,
+  );
 });
