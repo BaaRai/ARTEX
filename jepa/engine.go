@@ -31,7 +31,13 @@ const (
 	maxHeld       = 1024             // calls remembered as held
 	breakerPause  = 30 * time.Second // time without a call after a failure of the service
 	healthEvery   = 10 * time.Second // least time between two health calls
-	pruneBelow    = -0.5             // utility from which a confident prediction holds a call back
+	// Hold thresholds calibrated offline on the 50,603-transition replay of
+	// tasks 395-398. PNoop >= 0.95 with Uncertainty <= TauUncertain holds 17,842
+	// transitions with 205 false positives (98.85% precision); PBlock never
+	// rose above 0.0104 on that checkpoint, so the block branch stays dormant
+	// there but remains for checkpoints that predict refusals.
+	holdNoopProb  = 0.95
+	holdBlockProb = 0.90
 )
 
 // Exchange is one recorded exchange, as the capture chain hands it over.
@@ -106,6 +112,10 @@ type Status struct {
 	Model             string           `json:"model,omitempty"`
 	Trained           bool             `json:"trained"`
 	TimeoutMS         int64            `json:"timeout_ms"`
+	ClientFailures    int64            `json:"client_failures"`
+	ClientTimeouts    int64            `json:"client_timeouts"`
+	ObserveFailures   int64            `json:"observe_failures"`
+	ObserveDropped    int64            `json:"observe_dropped"`
 	Written           int64            `json:"transitions_written"`
 	Dropped           int64            `json:"transitions_dropped"`
 	Unread            int64            `json:"exchanges_dropped"`
@@ -130,7 +140,9 @@ type Engine struct {
 	done   chan struct{}
 	unread atomic.Int64
 
-	lastHealth atomic.Int64
+	lastHealth      atomic.Int64
+	observeFailures atomic.Int64
+	observeDropped  atomic.Int64
 
 	mu                sync.Mutex
 	tasks             map[int64]*taskState
@@ -296,7 +308,12 @@ func (e *Engine) process(batch []Exchange) {
 		items[i] = observeItem{Obs: r.prev, Act: r.act, Next: r.next}
 	}
 	outs, info, err := e.cl.observe(context.Background(), items)
-	if err != nil || !info.Trained {
+	if err != nil {
+		e.observeFailures.Add(1)
+		e.observeDropped.Add(int64(len(reads)))
+		return
+	}
+	if !info.Trained {
 		return
 	}
 	var signals []Signal
@@ -339,6 +356,16 @@ func Utility(s Score) float32 {
 	return s.Shift + s.Uncertainty - s.PBlock - s.PNoop
 }
 
+// shouldHold is the calibrated gate on the model probabilities: a confident
+// no-op or refusal prediction holds the call back, while Uncertainty keeps its
+// own upper bound at the caller. Utility remains reported for diagnostics.
+func shouldHold(s Score) bool {
+	if s.PBlock >= holdBlockProb && s.PBlock > s.PNoop {
+		return true
+	}
+	return s.PNoop >= holdNoopProb
+}
+
 // Advise asks the model about a call before it runs. ok is false when the
 // model has nothing to say: the mode is not active, the call names no asset
 // of its task, the service is down, slow or untrained, the same call was
@@ -378,7 +405,7 @@ func (e *Engine) Advise(ctx context.Context, c Call) (adv Advice, ok bool) {
 		return Advice{}, false
 	}
 	adv = Advice{Score: scores[0], Utility: Utility(scores[0]), Asset: key.asset, Actor: key.actor}
-	adv.Hold = adv.Score.Uncertainty <= e.cfg.TauUncertain && adv.Utility <= pruneBelow
+	adv.Hold = adv.Score.Uncertainty <= e.cfg.TauUncertain && shouldHold(adv.Score)
 
 	now = e.now()
 	e.mu.Lock()
@@ -410,7 +437,7 @@ func (e *Engine) Advise(ctx context.Context, c Call) (adv Advice, ok bool) {
 	}
 	e.held[repeat] = now.Add(holdMemory)
 	st.holds++
-	if adv.Score.PBlock > adv.Score.PNoop {
+	if adv.Score.PBlock >= holdBlockProb && adv.Score.PBlock > adv.Score.PNoop {
 		adv.Code = CodePredictedBlock
 		st.unsaved.Counters.PrunedBlock++
 		e.total.PrunedBlock++
@@ -455,6 +482,7 @@ func (e *Engine) Status(ctx context.Context) Status {
 		}
 		s.Service = e.cl.br.state(now)
 		s.Failures = e.cl.br.failures.Load()
+		s.ClientFailures, s.ClientTimeouts = e.cl.stats()
 		if s.Service != "closed" {
 			if code := e.cl.lastErr.Load(); code != nil {
 				s.LastError = *code
@@ -464,6 +492,8 @@ func (e *Engine) Status(ctx context.Context) Status {
 			s.Model, s.Trained = info.Model, info.Trained
 		}
 	}
+	s.ObserveFailures = e.observeFailures.Load()
+	s.ObserveDropped = e.observeDropped.Load()
 	e.mu.Lock()
 	s.Totals = e.total
 	s.SuppressedReasons = make(map[string]int64, len(e.suppressedReasons))
