@@ -210,6 +210,12 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q)
 	}
+	// #766: the body is target-authored, so an assertion in it ("admin session
+	// issued", an agent_notice) is a claim, not corroboration. A claim quote
+	// verifies only when the capture shows an observation beside it.
+	if note := targetClaimNote(store, proofs, bodies, checked); note != "" {
+		return db.VerificationUnverified, note
+	}
 	return db.VerificationVerified, ""
 }
 

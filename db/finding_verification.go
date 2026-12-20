@@ -48,3 +48,26 @@ func (d *DB) SetFindingVerification(findingID int64, status string, poe int, not
 	}
 	return nil
 }
+
+// SetFindingVerificationForReport records the verification state only while the
+// finding still carries report — the text that was assessed. A verdict reached
+// for an older report therefore cannot overwrite the newer report's verdict
+// when two report updates race. It reports whether the row was updated.
+func (d *DB) SetFindingVerificationForReport(findingID int64, report, status string, poe int, note string) (bool, error) {
+	if !ValidVerificationStatus(status) {
+		return false, fmt.Errorf("invalid verification status %q", status)
+	}
+	if poe < 0 || poe > 4 {
+		return false, fmt.Errorf("invalid POE level %d (want 0-4)", poe)
+	}
+	res, err := d.Exec(`UPDATE findings SET verification_status=$2, poe_level=$3, verification_note=$4 WHERE id=$1 AND report=$5`,
+		findingID, status, poe, note, report)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
