@@ -322,3 +322,73 @@ func TestExecModeGrantOpensAPath(t *testing.T) {
 		t.Fatalf("refused grant: exit %d\n%s", code, out)
 	}
 }
+
+func TestKillExecStopsOnlyTargetCommandAndLeavesSiblingAlive(t *testing.T) {
+	self := copyWrapper(t)
+	const idA = "11111111111111112222222222222222"
+	const idB = "33333333333333334444444444444444"
+	markerA := writableTmpCanary(t)
+	markerB := writableTmpCanary(t)
+
+	cmdA := exec.Command(self, "--landlock=off", "--exec-id="+idA, "30000", "--", "bash", "-c", `echo partialA; trap '' TERM; touch "$M"; sleep 30`)
+	cmdA.Dir = "/tmp"
+	cmdA.Env = append(os.Environ(), testMainEnv+"=1", "M="+markerA)
+	var outA strings.Builder
+	cmdA.Stdout = &outA
+	cmdA.Stderr = &outA
+	if err := cmdA.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	cmdB := exec.Command(self, "--landlock=off", "--exec-id="+idB, "30000", "--", "bash", "-c", `touch "$M"; sleep 2.5; echo sibling_ok`)
+	cmdB.Dir = "/tmp"
+	cmdB.Env = append(os.Environ(), testMainEnv+"=1", "M="+markerB)
+	var outB strings.Builder
+	cmdB.Stdout = &outB
+	cmdB.Stderr = &outB
+	if err := cmdB.Start(); err != nil {
+		_ = cmdA.Process.Kill()
+		t.Fatal(err)
+	}
+
+	// Wait until both commands have started.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, errA := os.Stat(markerA)
+		_, errB := os.Stat(markerB)
+		if errA == nil && errB == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmdA.Process.Kill()
+			_ = cmdB.Process.Kill()
+			t.Fatal("timed out waiting for wrapped commands to start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	killCmd := exec.Command(self, "--kill-exec", idA)
+	killCmd.Dir = "/tmp"
+	killCmd.Env = append(os.Environ(), testMainEnv+"=1")
+	if kout, err := killCmd.CombinedOutput(); err != nil {
+		_ = cmdA.Process.Kill()
+		_ = cmdB.Process.Kill()
+		t.Fatalf("--kill-exec failed: %v\n%s", err, kout)
+	}
+
+	errA := cmdA.Wait()
+	var exitA *exec.ExitError
+	if !errors.As(errA, &exitA) || exitA.ExitCode() != 143 {
+		t.Fatalf("command A wait = %v, want exit 143; out=%q", errA, outA.String())
+	}
+	if !strings.Contains(outA.String(), "partialA") {
+		t.Fatalf("command A lost partial output: %q", outA.String())
+	}
+
+	if errB := cmdB.Wait(); errB != nil {
+		t.Fatalf("sibling command B failed: %v; out=%q", errB, outB.String())
+	}
+	if !strings.Contains(outB.String(), "sibling_ok") {
+		t.Fatalf("sibling command B output = %q, want sibling_ok", outB.String())
+	}
+}

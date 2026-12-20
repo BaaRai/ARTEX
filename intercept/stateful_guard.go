@@ -2019,13 +2019,43 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 	}
 	if toolName == "RawHTTP" {
 		var raw struct {
-			Method   string          `json:"method"`
-			URL      string          `json:"url"`
-			RawWire  string          `json:"raw_wire"`
-			Requests json.RawMessage `json:"requests"`
+			Method      string          `json:"method"`
+			URL         string          `json:"url"`
+			RawWire     string          `json:"raw_wire"`
+			Requests    json.RawMessage `json:"requests"`
+			DesyncProbe json.RawMessage `json:"desync_probe"`
 		}
 		if err := json.Unmarshal(input, &raw); err != nil {
 			return action, fmt.Errorf("invalid RawHTTP input: %w", err)
+		}
+		if len(raw.DesyncProbe) > 0 && string(raw.DesyncProbe) != "null" {
+			if len(raw.Requests) > 0 || raw.URL != "" || raw.Method != "" || raw.RawWire != "" {
+				return action, fmt.Errorf("RawHTTP must pass either desync_probe or the top-level single/sequence fields, not both")
+			}
+			var dp struct {
+				Carrier  wireRequestShape  `json:"carrier"`
+				Smuggled *wireRequestShape `json:"smuggled"`
+				Follower *wireRequestShape `json:"follower"`
+				Variants []string          `json:"variants"`
+			}
+			if err := json.Unmarshal(raw.DesyncProbe, &dp); err != nil {
+				return action, fmt.Errorf("invalid RawHTTP desync_probe: %w", err)
+			}
+			if strings.TrimSpace(dp.Carrier.URL) == "" {
+				return action, fmt.Errorf("RawHTTP desync_probe carrier URL is missing")
+			}
+			if dp.Smuggled == nil || dp.Follower == nil {
+				return action, fmt.Errorf("RawHTTP desync_probe requires carrier, smuggled and follower")
+			}
+			if len(dp.Variants) > 6 {
+				return action, fmt.Errorf("RawHTTP desync_probe has too many variants")
+			}
+			// A compiled probe embeds arbitrary smuggled request bytes on the
+			// carrier connection; treat it as an ambiguous mutation on carrier.
+			if err := addRequest("AMBIGUOUS", dp.Carrier.URL); err != nil {
+				return action, err
+			}
+			return action, nil
 		}
 		if len(raw.Requests) > 0 {
 			var list []wireRequestShape
@@ -2047,10 +2077,12 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 		return action, nil
 	}
 	var raw struct {
-		Requests []wireRequestShape `json:"requests"`
-		Single   *wireRequestShape  `json:"single"`
-		Count    int                `json:"count"`
-		Mode     string             `json:"mode"`
+		Requests      []wireRequestShape `json:"requests"`
+		Single        *wireRequestShape  `json:"single"`
+		Count         int                `json:"count"`
+		Mode          string             `json:"mode"`
+		Rounds        int                `json:"rounds"`
+		BetweenRounds *wireRequestShape  `json:"between_rounds"`
 	}
 	if err := json.Unmarshal(input, &raw); err != nil {
 		return action, fmt.Errorf("invalid RaceHTTP input: %w", err)
@@ -2060,9 +2092,20 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 	default:
 		return action, fmt.Errorf("RaceHTTP has unknown mode %q", raw.Mode)
 	}
+	rounds := raw.Rounds
+	if rounds == 0 {
+		rounds = 1
+	}
+	if rounds < 1 || rounds > 25 {
+		return action, fmt.Errorf("RaceHTTP rounds must be 1..25, got %d", rounds)
+	}
+	if raw.BetweenRounds != nil && rounds < 2 {
+		return action, fmt.Errorf("RaceHTTP between_rounds requires rounds >= 2")
+	}
 	if len(raw.Requests) > 0 && raw.Single != nil {
 		return action, fmt.Errorf("RaceHTTP must pass either requests or single, not both")
 	}
+	perRound := 0
 	if len(raw.Requests) > 0 {
 		if len(raw.Requests) < 2 || len(raw.Requests) > 32 {
 			return action, fmt.Errorf("RaceHTTP requests must contain 2..32 requests, got %d", len(raw.Requests))
@@ -2072,20 +2115,37 @@ func classifyWireHTTPAction(toolName string, input json.RawMessage) (statefulAct
 				return action, err
 			}
 		}
-		return action, nil
+		perRound = len(raw.Requests)
+	} else {
+		if raw.Single == nil {
+			return action, fmt.Errorf("RaceHTTP requests or single is required")
+		}
+		n := raw.Count
+		if n == 0 {
+			n = 2
+		}
+		if n < 2 || n > 32 {
+			return action, fmt.Errorf("RaceHTTP count must be 2..32, got %d", n)
+		}
+		if err := addShape(*raw.Single); err != nil {
+			return action, err
+		}
+		perRound = n
 	}
-	if raw.Single == nil {
-		return action, fmt.Errorf("RaceHTTP requests or single is required")
+	if raw.BetweenRounds != nil {
+		if strings.TrimSpace(raw.BetweenRounds.URL) == "" && strings.TrimSpace(raw.BetweenRounds.RawWire) == "" {
+			return action, fmt.Errorf("RaceHTTP between_rounds URL is missing")
+		}
+		if err := addShape(*raw.BetweenRounds); err != nil {
+			return action, err
+		}
 	}
-	n := raw.Count
-	if n == 0 {
-		n = 2
+	total := rounds * perRound
+	if raw.BetweenRounds != nil {
+		total += rounds - 1
 	}
-	if n < 2 || n > 32 {
-		return action, fmt.Errorf("RaceHTTP count must be 2..32, got %d", n)
-	}
-	if err := addShape(*raw.Single); err != nil {
-		return action, err
+	if total > 256 {
+		return action, fmt.Errorf("RaceHTTP total requests (%d rounds x %d + between) exceed 256", rounds, perRound)
 	}
 	return action, nil
 }

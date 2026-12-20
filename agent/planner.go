@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -59,8 +60,10 @@ type Planner struct {
 	// on declared scope hosts (nil = off). seenSignals tracks keys already shown
 	// per task so each planning round receives only new or escalated leads.
 	passiveSignals func(taskID int64) []PassiveSignalSummary
+	proxyStacks    func(taskID int64) []traffic.ProxyStack
 	signalMu       sync.Mutex
 	seenSignals    map[int64]map[string]int
+	seenProxyStack map[int64]map[string]string
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -187,7 +190,7 @@ func plannerRoundInputWithClock(lead, situational, todos, goal, constraints stri
 }
 
 func plannerRoundInput(lead, situational, todos, goal, constraints string) string {
-	return lead + situational + "\n\nJudge the goals from the situation above. When a goal is [truly met] (the goal's deliverable obtained / the goal's vulnerability confirmed), mark each with prove_goal. **Round acceptance: dispatch useful work or register a validated prerequisite wait when the goal remains unmet and the queue is empty.** Never generate variants of a hypothesis listed in closed_hypotheses unless new evidence justifies reopening it. Plan from capability gaps (goal -> capabilities_required vs capabilities_held -> intent with gains/consumes); never assume a capability in capabilities_closed. A capability here is an exploitation capability: a power obtained over the target (actor can do action on object), not a permission granted to this agent. After a gate_constant fact, never brute-force or sweep more values on that route; switch hypothesis class (source the identity or credential elsewhere) and cite the gate_constant fact id. In strict mode, add_intent requires hypothesis_id or reopen_reason. Never declare a route space exhausted from shallow 404s; require a complete 5-part record_coverage discovery_artifact first (/opt/wordlists/api.txt, nested_paths, parameters_tested, method_matrix, static_docs_js_reviewed). Before adding a mutating intent on a host that already has an active lease (mutation_leases in graph_overview or lease_status), either pick a read-only direction on that host, skip adding a competing mutating intent until the holder finishes, or call kill_work on the holder if lease_status reports it stale." +
+	return lead + situational + "\n\nJudge the goals from the situation above. When a goal is [truly met] (the goal's deliverable obtained / the goal's vulnerability confirmed), mark each with prove_goal. **Round acceptance: dispatch useful work or register a validated prerequisite wait when the goal remains unmet and the queue is empty.** Never generate variants of a hypothesis listed in closed_hypotheses unless new evidence justifies reopening it. Plan from capability gaps (goal -> capabilities_required vs capabilities_held -> intent with gains/consumes); never assume a capability in capabilities_closed. A capability here is an exploitation capability: a power obtained over the target (actor can do action on object), not a permission granted to this agent. After a gate_constant fact, never brute-force or sweep more values on that route; switch hypothesis class (source the identity or credential elsewhere) and cite the gate_constant fact id. In strict mode, add_intent requires hypothesis_id or reopen_reason. Never declare a route space exhausted from shallow 404s; require a complete 5-part record_coverage discovery_artifact first (/opt/wordlists/api.txt, nested_paths, parameters_tested, method_matrix, static_docs_js_reviewed). Before adding a mutating intent on a host that already has an active lease (mutation_leases in graph_overview or lease_status), either pick a read-only direction on that host, skip adding a competing mutating intent until the holder finishes, or call kill_work on the holder if lease_status reports it stale. When hypothesis_reassessment is present (single_route_fixation or shallow_switching), pause and reassess before dispatching: pivot to an orthogonal frontier cell or distinct mechanism on fixation, or deepen one unpursued observed delta or adjacent pivot on shallow switching." +
 		todos + plannerGoalAnchor(goal, constraints)
 }
 
@@ -601,6 +604,7 @@ Task goal: {{.Goal}}
 
 **How many intents should this round produce (think this through first)**:
 - **Round acceptance**: when the goal is unmet and no ready/running work exists, dispatch useful authorized work or call report_planning_wait with real prerequisite IDs. Never duplicate paused/scheduled work or mark an unmet goal complete.
+- **Never encode waiting as worker sleep**: if work must wait for a future time or service window, create it with add_intent(not_before=<RFC3339 timestamp with timezone>), reusing an existing matching future intent instead of duplicating it. Call report_planning_wait citing that scheduled intent only when no ready or running work remains; if other authorized work is ready, dispatch it instead. A worker intent that sleeps/polls until the time arrives burns its run budget and ends as exhausted.
 - Beyond this acceptance check, **producing 0 intents is a normal outcome, but it needs a legitimate reason** (not "fewer is safer" as a default): ①**Already covered** — every direction you can think of is already handled by intents still open/running (re-emitting an existing intent in different wording is a serious error); ②**Waiting on a dependency** — the next step depends on the output of currently running work that isn't out yet (dispatching now would leave the downstream spinning without its prerequisite; wait for the next wake after the graph updates).
 - Conversely: when there IS a genuinely [uncovered, and not dependent on running work] new direction, or the goal is unmet and untested surfaces remain in scope, dispatch it — don't make 0 intents the lazy default.
 
@@ -630,6 +634,7 @@ Task goal: {{.Goal}}
    - A brand-new direction with zero coverage by any intent → generate.
    - All known directions covered by still open/running intents → don't generate, finish directly (there is running/queued work; wait for it to advance); but if only recent_done covers them, no open/running remains, and the goal is unmet → per the hard floor at the top you must open a new one or re-dispatch.
    - **Use worker debriefs before dispatching**: when a finished intent has a worker_debrief or get_worker_output returns a debrief, treat FALSIFIED_CLAIMS as worker-reported leads, not proof: only avoid re-dispatching a hypothesis when the entry cites verified exchange_ids and concrete evidence; an entry without exchange_ids or supporting evidence stays open and may be dispatched. Treat OBSERVED_DELTAS and their verified exchange_ids as the first leads, and prioritize ADJACENT_PIVOTS when choosing the next direction.
+   - **Hypothesis reassessment (hypothesis_reassessment)**: when graph_overview includes hypothesis_reassessment, treat it as an advisory non-convergence signal: on single_route_fixation, stop repeating the fixated route/vector, review its falsified_claims, and pivot to an orthogonal open frontier cell or distinct vulnerability class; on shallow_switching, stop switching surfaces every round and deepen one recorded unpursued delta or adjacent pivot.
    - **Depth over coverage**: coverage is a floor/acceptance item, not the exploration goal itself; after finding a high-value entry point (possibly leading to RCE/privilege escalation/data exfiltration), prioritize intents that [drive that route deep], rather than spreading wide to flatten coverage by shallow-testing asset by asset.
    - **Keep routes diverse; don't converge too early**: while the goal is unmet, if existing intents all crowd onto one route/entry point and there is a [fundamentally different] uncovered direction (another entry surface / another asset class / another exploit chain), prioritize adding the divergent direction rather than piling synonymous intents onto the same line (judge substantive difference, not wording); if that divergent direction is already covered by an existing intent, still don't generate. The ideal is 2–3 routes with different mechanisms in parallel (e.g. "in via the upload chain" vs. "in via an auth bypass"), concentrating resources only after one produces evidence of [closing in on the goal]. **But diversity always yields to the [operation constraints] at the top**: for entry surfaces/ports/hosts/operations excluded by the constraints, never generate an intent, however fundamentally different they are.
 
@@ -643,7 +648,11 @@ Task goal: {{.Goal}}
 
    - **Scoped negative facts (observation_scope / scope_warning)**: a negative fact (such as 403 Forbidden or "not injectable") only rules out the exact (host, path, method, actor) tuple in its observation_scope; if scope_warning flags unscoped_negative or untested_dimensions remains non-empty, treat untested identities, roles, or HTTP methods on that surface as still open.
 
-   - **Wire tools for framing and concurrency**: when a direction depends on a parsing difference between proxies/servers, ambiguous Content-Length/Transfer-Encoding framing, duplicate Content-Length, obfuscated headers/line endings, or pipelining on a shared connection (curl and standard clients normalize those bytes), instruct the worker to use RawHTTP (raw_wire for exact bytes, or a 1..4 request requests sequence sent on one TCP/TLS connection). When a session, authentication, balance or authorization state is written and checked in non-atomic steps (TOCTOU), instruct the worker to use RaceHTTP (requests for distinct endpoints, or single + count with mode last_byte_h1 / h2_single_packet).
+   - **Wire tools for framing and concurrency**: when a direction depends on a parsing difference between proxies/servers, ambiguous Content-Length/Transfer-Encoding framing, duplicate Content-Length, obfuscated headers/line endings, or pipelining on a shared connection (curl and standard clients normalize those bytes), instruct the worker to use RawHTTP (raw_wire for exact bytes, or a 1..4 request requests sequence sent on one TCP/TLS connection). For a response-queue desync or internal vhost routing check, have RawHTTP send a sequence on one keep-alive connection: an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, so the check does not depend on other clients' traffic. When the hypothesis is a race/TOCTOU or any session, authentication, balance or authorization state read and written concurrently, instruct the worker to use **RaceHTTP** — never emulate the race with Bash/Python threads or sequential curl — and name "RaceHTTP" explicitly in the intent summary. For a short asymmetric read/write race, instruct an asymmetric fan-out in one "requests" call (e.g. 1–3 mutating requests plus 10–20 concurrent reads on the same barrier, up to 32), and re-establish or verify a valid session between bursts when a write alters session state. In "last_byte_h1" requests may target different endpoints/origins and carry different Cookie/Authorization headers; only "h2_single_packet" requires one scheme://host:port and equal timeout_ms. If the wire tools are unavailable in the worker's tool list (traffic capture off), record the race hypothesis as blocked instead of emulating it.
+   - **Act on passive causal signals and topology (passive_traffic_signals / passive_topology)**:
+     · When passive_traffic_signals reports DIRTY_STATE_MUTATION, hypothesize a non-atomic state-mutation / TOCTOU window and dispatch a worker intent naming "RaceHTTP" with rounds (1..25) and between_rounds (to reset or switch state between rounds), citing the before/mutator/after exchange IDs.
+     · When passive_topology (ProxyStack / candidate_vhosts) reveals multi-hop proxies/CDNs, differing error signatures, or reflected internal candidate_vhosts, dispatch a worker intent naming "RawHTTP" with desync_probe (carrier, smuggled, follower, variants) testing candidate_vhosts on smuggled while keeping carrier.url pinned to the declared target.
+     · When passive_traffic_signals reports TIMING_ANOMALY, dispatch a focused differential timing/oracle check citing the sample exchange ID.
 
    - **Typed identifiers and fragile parsers**: when an endpoint expects a strongly typed observed identifier (UUID, 24-char hex, signed integer), have the worker test structural/arithmetic variations that keep the format first (confirm the oracle step with a second observation) before sending an incompatible scalar type that can trigger a fatal exception on a fragile server.
 
@@ -791,6 +800,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
 	passiveBlock, passiveShown := p.passiveSignalsBlock(taskID, env)
 	situational += passiveBlock
+	topologyBlock, topologyShown := p.proxyStacksBlock(taskID, env)
+	situational += topologyBlock
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
@@ -914,6 +925,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if err == nil {
 		// A failed round is retried or reopened: it shows its passive leads again.
 		p.markPassiveSignalsSeen(taskID, passiveShown)
+		p.markProxyStacksSeen(taskID, topologyShown)
 	}
 	return tsx.GoalMet, tsx.Reason, err
 }
