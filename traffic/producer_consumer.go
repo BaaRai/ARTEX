@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -247,18 +248,23 @@ func (t *Traffic) ObjectFlow(ctx context.Context, host string, limit int) (Objec
 		limit = pcMaxLimit
 	}
 
-	// Match exact host and subdomains of the requested root host.
+	// Match exact host and subdomains for bare DNS hosts; constrain exact
+	// host and authority-anchored port when a port is given (matching Signals).
+	includeSub := net.ParseIP(hostName) == nil && port == ""
+	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
+	displayHost := hostName
+	if port != "" {
+		displayHost = net.JoinHostPort(hostName, port)
+	}
+
 	q := `SELECT e.id, e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
 COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?)
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
-WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
-	args := []any{pcBodyReadCap, pcBodyReadCap, hostName, "%." + hostName}
-	if port != "" {
-		q += ` AND e.url LIKE ?`
-		args = append(args, "%:"+port+"%")
-	}
-	q += ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
+WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
+	args := make([]any, 0, 2+len(whereArgs)+1)
+	args = append(args, pcBodyReadCap, pcBodyReadCap)
+	args = append(args, whereArgs...)
 	args = append(args, pcScanLimit+1)
 
 	rows, err := t.db.QueryContext(ctx, q, args...)
@@ -583,7 +589,7 @@ WHERE (lower(e.host) = ? OR lower(e.host) LIKE ?)`
 	}
 
 	return ObjectFlowReport{
-		Host:             hostName,
+		Host:             displayHost,
 		Scanned:          len(snaps),
 		ScanTruncated:    scanTruncated,
 		ObservedActors:   allActors,

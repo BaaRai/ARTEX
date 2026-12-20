@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -20,6 +21,40 @@ import (
 // WireRecorder stores a raw HTTP exchange in the task traffic store.
 type WireRecorder interface {
 	RecordWireExchange(traffic.WireExchange) (string, error)
+}
+
+// wireTransportErrorRecorder is implemented by recorders that want to observe
+// task-attributed transport failures which produced no HTTP response.
+type wireTransportErrorRecorder interface {
+	ObserveTransportError(taskID, method, rawURL string)
+}
+
+func wireRequestMethod(req wire.RawHTTPRequest) string {
+	if len(req.RawWire) > 0 {
+		if m := rawWireMethodFromHead(req.RawWire); m != "" {
+			return m
+		}
+	}
+	if m := strings.TrimSpace(req.Method); m != "" {
+		return m
+	}
+	return "GET"
+}
+
+func notifyWireTransportError(ctx context.Context, req wire.RawHTTPRequest) {
+	rec := WireRecorderFrom(ctx)
+	if rec == nil {
+		return
+	}
+	obs, ok := rec.(wireTransportErrorRecorder)
+	if !ok {
+		return
+	}
+	rawURL := req.URL
+	if head, _, _, err := req.BuildRequest(); err == nil {
+		rawURL = recordingWireURL(req, head)
+	}
+	obs.ObserveTransportError(wireTaskID(ctx), wireRequestMethod(req), rawURL)
 }
 
 // withWireTools adds RawHTTP and RaceHTTP to an agent's tool list when a task
@@ -88,20 +123,33 @@ func WireUpstreamProxyFrom(ctx context.Context) string {
 }
 
 type rawHTTPInput struct {
-	Method        string        `json:"method"`
-	URL           string        `json:"url"`
-	Headers       []wire.Header `json:"headers"`
-	Body          string        `json:"body"`
-	TLSServerName string        `json:"tls_server_name"`
-	TimeoutMS     int           `json:"timeout_ms"`
+	Method                string         `json:"method"`
+	URL                   string         `json:"url"`
+	Headers               []wire.Header  `json:"headers"`
+	Body                  string         `json:"body"`
+	TLSServerName         string         `json:"tls_server_name"`
+	TimeoutMS             int            `json:"timeout_ms"`
+	RawWire               string         `json:"raw_wire"`
+	AllowAmbiguousFraming *bool          `json:"allow_ambiguous_framing"`
+	Requests              []rawHTTPInput `json:"requests"`
 }
 
 func (in rawHTTPInput) toRequest() wire.RawHTTPRequest {
+	allowAmbiguous := true
+	if in.AllowAmbiguousFraming != nil {
+		allowAmbiguous = *in.AllowAmbiguousFraming
+	}
 	return wire.RawHTTPRequest{
 		Method: in.Method, URL: in.URL, Headers: in.Headers, Body: []byte(in.Body),
 		TLSServerName: in.TLSServerName, TimeoutMS: in.TimeoutMS,
+		RawWire:               []byte(in.RawWire),
+		AllowAmbiguousFraming: allowAmbiguous,
 	}
 }
+
+const rawWireSchemaDescription = "exact raw HTTP/1.1 request bytes sent verbatim instead of the assembled method/headers/body (url still selects and authorizes the connected host:port). Use for ambiguous Content-Length/Transfer-Encoding framing, duplicate Content-Length, Content-Length different from body length, obfuscated header bytes (tab, \\u000b, \\u000c, spaces before ':') and custom line endings. The raw bytes are never rejected or rewritten for framing."
+
+const allowAmbiguousFramingDescription = "default true: do not reject or rewrite ambiguous structured framing (Content-Length + Transfer-Encoding, duplicate Content-Length, Content-Length different from body length) and preserve whitespace/control obfuscation bytes around header names; set false for strict token validation."
 
 type raceHTTPInput struct {
 	Requests []rawHTTPInput `json:"requests"`
@@ -110,29 +158,35 @@ type raceHTTPInput struct {
 	Mode     string         `json:"mode"`
 }
 
+func rawHTTPInputProperties() map[string]any {
+	return map[string]any{
+		"method": map[string]any{"type": "string", "description": "HTTP method (default GET; ignored when raw_wire is set)"},
+		"url":    map[string]any{"type": "string", "description": "absolute http:// or https:// URL; selects and authorizes the connected host:port even when raw_wire is set"},
+		"headers": map[string]any{
+			"type":        "array",
+			"description": "ordered raw header lines; casing, order and duplicates are preserved",
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":  map[string]any{"type": "string"},
+					"value": map[string]any{"type": "string"},
+				},
+				"required": []any{"name", "value"},
+			},
+		},
+		"body":                    map[string]any{"type": "string", "description": "raw request body bytes as text"},
+		"tls_server_name":         map[string]any{"type": "string", "description": "optional TLS SNI override"},
+		"timeout_ms":              map[string]any{"type": "integer", "description": "per-request timeout in milliseconds (default 5000)"},
+		"raw_wire":                map[string]any{"type": "string", "description": rawWireSchemaDescription},
+		"allow_ambiguous_framing": map[string]any{"type": "boolean", "description": allowAmbiguousFramingDescription},
+	}
+}
+
 func rawHTTPInputSchema() map[string]any {
 	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"method": map[string]any{"type": "string", "description": "HTTP method (default GET)"},
-			"url":    map[string]any{"type": "string", "description": "absolute http:// or https:// URL"},
-			"headers": map[string]any{
-				"type":        "array",
-				"description": "ordered raw header lines; casing, order and duplicates are preserved",
-				"items": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"name":  map[string]any{"type": "string"},
-						"value": map[string]any{"type": "string"},
-					},
-					"required": []any{"name", "value"},
-				},
-			},
-			"body":            map[string]any{"type": "string", "description": "raw request body bytes as text"},
-			"tls_server_name": map[string]any{"type": "string", "description": "optional TLS SNI override"},
-			"timeout_ms":      map[string]any{"type": "integer", "description": "per-request timeout in milliseconds (default 5000)"},
-		},
-		"required": []any{"url"},
+		"type":       "object",
+		"properties": rawHTTPInputProperties(),
+		"required":   []any{"url"},
 	}
 }
 
@@ -172,7 +226,7 @@ func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
 		if proxy := WireUpstreamProxyFrom(dctx); proxy != "" {
 			open, err := traffic.ProxyDialer(proxy)
 			if err != nil {
-				return nil, fmt.Errorf("sandbox %s blocked: invalid global egress proxy", toolName)
+				return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: invalid global egress proxy", toolName))
 			}
 			// The operator's Global Proxy is the route for target traffic.
 			// Resolve and pin the target first, then open that exact address
@@ -181,26 +235,84 @@ func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
 		}
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {
-			return nil, fmt.Errorf("invalid target %q: %w", addr, err)
+			return nil, wire.WrapLocalError(fmt.Errorf("invalid target %q: %w", addr, err))
 		}
 		port, err := strconv.Atoi(portStr)
 		if err != nil || port < 1 || port > 65535 {
-			return nil, fmt.Errorf("invalid port %q", portStr)
+			return nil, wire.WrapLocalError(fmt.Errorf("invalid port %q", portStr))
 		}
 		pol := SandboxEgressPolicy(dctx)
 		if pol == nil {
 			pol = SandboxEgressPolicy(ctx)
 		}
 		if pol == nil {
-			return nil, fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName)
+			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName))
 		}
 		pinned, err := pol.Check(dctx, host, port, strings.ToLower(toolName))
 		if err != nil {
-			return nil, fmt.Errorf("sandbox %s blocked: %w", toolName, err)
+			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, err))
 		}
 		dctx = intercept.WithSandboxIdentity(dctx, host, pinned)
 		return gateDial(dctx, network, net.JoinHostPort(pinned.String(), strconv.Itoa(port)))
 	}
+}
+
+func wireErrString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func rawWireMethodFromHead(head []byte) string {
+	line := head
+	for i, b := range head {
+		if b == '\r' || b == '\n' {
+			line = head[:i]
+			break
+		}
+	}
+	fields := strings.Fields(string(line))
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
+}
+
+// recordingWireURL keeps the recorded route aligned with the actual raw
+// request target while the authorized URL supplies only scheme and host.
+func recordingWireURL(req wire.RawHTTPRequest, head []byte) string {
+	if len(req.RawWire) == 0 {
+		return req.URL
+	}
+	line := head
+	for i, b := range head {
+		if b == '\r' || b == '\n' {
+			line = head[:i]
+			break
+		}
+	}
+	fields := strings.Fields(string(line))
+	if len(fields) < 2 {
+		return req.URL
+	}
+	target := fields[1]
+	if !strings.HasPrefix(target, "/") {
+		return req.URL
+	}
+	base, err := url.Parse(req.URL)
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return req.URL
+	}
+	ref, err := url.ParseRequestURI(target)
+	if err != nil || ref.IsAbs() || ref.Host != "" {
+		return req.URL
+	}
+	base.Path = ref.Path
+	base.RawPath = ref.RawPath
+	base.RawQuery = ref.RawQuery
+	base.Fragment = ""
+	return base.String()
 }
 
 func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.RawHTTPResult, failure string) (string, error) {
@@ -216,7 +328,13 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 		}
 		head, body = h, b
 	}
-	method := strings.TrimSpace(req.Method)
+	method := ""
+	if len(req.RawWire) > 0 && len(head) > 0 {
+		method = rawWireMethodFromHead(head)
+	}
+	if method == "" {
+		method = strings.TrimSpace(req.Method)
+	}
 	if method == "" {
 		method = "GET"
 	}
@@ -231,7 +349,7 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 	return rec.RecordWireExchange(traffic.WireExchange{
 		TaskID:       wireTaskID(ctx),
 		Method:       method,
-		URL:          req.URL,
+		URL:          recordingWireURL(req, head),
 		Status:       res.StatusCode,
 		RequestHead:  append([]byte(nil), head...),
 		RequestBody:  append([]byte(nil), body...),
@@ -246,23 +364,25 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: "RawHTTP",
-		Description: "Send one raw HTTP/1.1 request without net/http normalization: header order, casing and duplicates " +
-			"(including duplicate Content-Length / Transfer-Encoding) and the exact body bytes are preserved. " +
-			"Follows no redirects and never uses the recording proxy; when the operator configured a Global Proxy, the " +
-			"validated target address is reached through that proxy. Validates every target through the task egress policy " +
-			"and records the raw request/response in task traffic; returns the exchange_id, status and response.",
-		Schema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"method":          map[string]any{"type": "string", "description": "HTTP method (default GET)"},
-				"url":             map[string]any{"type": "string", "description": "absolute http:// or https:// URL"},
-				"headers":         rawHTTPInputSchema()["properties"].(map[string]any)["headers"],
-				"body":            map[string]any{"type": "string", "description": "raw request body bytes as text"},
-				"tls_server_name": map[string]any{"type": "string", "description": "optional TLS SNI override"},
-				"timeout_ms":      map[string]any{"type": "integer", "description": "timeout in milliseconds (default 5000)"},
-			},
-			"required": []any{"url"},
-		},
+		Description: "Send 1..4 raw HTTP/1.1 requests without net/http normalization: header order, casing, duplicates " +
+			"(including duplicate Content-Length / Transfer-Encoding), ambiguous framing and exact body bytes are preserved. " +
+			"Use raw_wire for exact request bytes: they are never rejected or rewritten for framing, duplicate Content-Length, " +
+			"obfuscated header bytes (tab, \\u000b, \\u000c, spaces before ':') or custom line endings; url still selects and " +
+			"authorizes the connected host:port, and the raw bytes may carry any Host header for vhost/smuggling tests. " +
+			"Pass requests (1..4) to send a sequence back-to-back on one TCP/TLS connection (pipelining / keep-alive) and " +
+			"read the responses in order from that socket; for response-queue desync or internal vhost routing, send an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, independent of other clients' traffic. Otherwise one request is sent. Follows no redirects and never uses " +
+			"the recording proxy; when the operator configured a Global Proxy, the validated target address is reached through " +
+			"that proxy. Validates every target through the task egress policy and records each raw request/response in task " +
+			"traffic; returns status/exchange_id/response for a single request or per-response summaries for a sequence.",
+		Schema: func() map[string]any {
+			props := rawHTTPInputProperties()
+			props["requests"] = map[string]any{
+				"type": "array", "minItems": 1, "maxItems": wire.MaxRawSequence,
+				"description": "1..4 raw requests sent back-to-back on one TCP/TLS connection (all must share scheme://host:port); responses are read in order from that socket. Alternative to the top-level single-request fields.",
+				"items":       rawHTTPInputSchema(),
+			}
+			return map[string]any{"type": "object", "properties": props}
+		}(),
 		ReadOnly: func(json.RawMessage) bool { return false },
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
@@ -272,12 +392,135 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			if err := json.Unmarshal(input, &in); err != nil {
 				return actool.Errorf("invalid RawHTTP input: " + err.Error()), nil
 			}
+			if len(in.Requests) > 0 {
+				if strings.TrimSpace(in.URL) != "" || in.Method != "" || len(in.Headers) > 0 || in.Body != "" || in.RawWire != "" ||
+					in.TimeoutMS != 0 || in.TLSServerName != "" || in.AllowAmbiguousFraming != nil {
+					return actool.Errorf("RawHTTP: pass either requests or the top-level single-request fields, not both"), nil
+				}
+				if len(in.Requests) > wire.MaxRawSequence {
+					return actool.Errorf(fmt.Sprintf("RawHTTP requests must contain 1..%d requests, got %d", wire.MaxRawSequence, len(in.Requests))), nil
+				}
+				reqs := make([]wire.RawHTTPRequest, 0, len(in.Requests))
+				for _, r := range in.Requests {
+					reqs = append(reqs, r.toRequest())
+				}
+				if err := validateWireRequests(ctx, "RawHTTP", reqs); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if WireRecorderFrom(ctx) == nil {
+					return actool.Errorf("RawHTTP requires task traffic recording"), nil
+				}
+				if err := wire.ValidateRawSequence(reqs); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				// Lease acquisition happens only after input, shape, target,
+				// egress and wire-sequence validation, so a rejected sequence
+				// holds no lease.
+				if err := intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", ""); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				stopHeartbeat := intercept.StartStatefulHeartbeat(ctx)
+				defer stopHeartbeat()
+				check := func() error {
+					return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
+				}
+				for i := range reqs {
+					reqs[i].SendCheck = check
+				}
+				results, err := wire.DoRawHTTPSequence(ctx, reqs, wirePolicyDial(ctx, "RawHTTP"))
+				if err != nil && len(results) == 0 {
+					if !wire.IsLocalError(err) {
+						notifyWireTransportError(ctx, reqs[0])
+					}
+					return actool.Errorf(err.Error()), nil
+				}
+				if err != nil {
+					// Write failure on the shared connection: one transport
+					// failure for the attempted target, not one per request.
+					notifyWireTransportError(ctx, reqs[0])
+				}
+				summaries := make([]map[string]any, 0, len(results))
+				exchangeIDs := make([]string, 0, len(results))
+				incomplete := err != nil
+				notifiedTransport := map[string]bool{}
+				for i := range results {
+					r := &results[i]
+					failure := strings.TrimSpace(wireErrString(err))
+					if failure == "" {
+						failure = strings.TrimSpace(r.Error)
+					}
+					if err == nil && len(r.ResponseHead) == 0 && r.TransportError {
+						key := wireRequestMethod(reqs[i]) + " " + reqs[i].URL
+						if !notifiedTransport[key] {
+							notifiedTransport[key] = true
+							notifyWireTransportError(ctx, reqs[i])
+						}
+					}
+					recErr := ""
+					if len(r.ResponseHead) > 0 && r.StatusCode > 0 {
+						id, rerr := recordWireExchange(ctx, reqs[i], *r, failure)
+						if rerr != nil {
+							recErr = rerr.Error()
+							incomplete = true
+						} else {
+							r.ExchangeID = id
+							exchangeIDs = append(exchangeIDs, id)
+						}
+					}
+					if r.Error != "" || r.Truncated || recErr != "" {
+						incomplete = true
+					}
+					sm := map[string]any{
+						"index":       i,
+						"status":      r.StatusCode,
+						"status_line": r.StatusLine,
+						"headers":     r.Headers,
+						"body":        string(r.Body),
+						"duration_ms": r.DurationMS,
+						"truncated":   r.Truncated,
+					}
+					if r.RequestBytesSent > 0 {
+						sm["request_bytes_sent"] = r.RequestBytesSent
+					}
+					if r.MaybeSent {
+						sm["maybe_sent"] = true
+					}
+					if r.ExchangeID != "" {
+						sm["exchange_id"] = r.ExchangeID
+					}
+					if r.Error != "" {
+						sm["error"] = r.Error
+					} else if failure != "" && len(r.ResponseHead) == 0 {
+						sm["error"] = failure
+					}
+					if recErr != "" {
+						sm["recording_error"] = recErr
+					}
+					summaries = append(summaries, sm)
+				}
+				out := map[string]any{
+					"count":        len(results),
+					"responses":    summaries,
+					"exchange_ids": exchangeIDs,
+				}
+				if err != nil {
+					out["error"] = err.Error()
+				}
+				b, _ := json.Marshal(out)
+				if incomplete {
+					return actool.Errorf(string(b)), nil
+				}
+				return actool.Text(string(b)), nil
+			}
 			req := in.toRequest()
 			if err := validateWireRequests(ctx, "RawHTTP", []wire.RawHTTPRequest{req}); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			if WireRecorderFrom(ctx) == nil {
 				return actool.Errorf("RawHTTP requires task traffic recording"), nil
+			}
+			if err := wire.ValidateRawSequence([]wire.RawHTTPRequest{req}); err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			// Lease acquisition happens only after input, target and egress
 			// validation, so a rejected call never holds the host mutex lease.
@@ -291,6 +534,9 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			}
 			res, err := wire.DoRawHTTP(ctx, req, wirePolicyDial(ctx, "RawHTTP"))
 			if err != nil && len(res.RequestHead) == 0 {
+				if res.TransportError {
+					notifyWireTransportError(ctx, req)
+				}
 				return actool.Errorf(err.Error()), nil
 			}
 			failure := ""
@@ -298,6 +544,9 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				failure = err.Error()
 			} else if res.Error != "" {
 				failure = res.Error
+			}
+			if res.TransportError {
+				notifyWireTransportError(ctx, req)
 			}
 			var id string
 			var rerr error
@@ -352,9 +601,14 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 		Name: "RaceHTTP",
 		Description: "Release 2..32 raw HTTP requests together after shared setup. last_byte_h1 pre-connects one socket per " +
 			"request (TCP_NODELAY + TLS), writes every byte except the last, waits at a barrier and sends the final byte of " +
-			"all requests together; requests may target different endpoints. h2_single_packet sends all requests as HTTP/2 " +
-			"streams on one TLS/H2 connection, initial frames without END_STREAM and final END_STREAM frames in one write; " +
-			"all requests must share one scheme://host:port and equal timeout_ms. Follows no redirects, never uses the " +
+			"all requests together; requests may target different endpoints/origins and may carry different Cookie/Authorization headers. " +
+			"h2_single_packet sends all requests as HTTP/2 streams on one TLS/H2 connection, initial frames without END_STREAM and final END_STREAM frames in one write; " +
+			"h2_single_packet requires one scheme://host:port and equal timeout_ms (raw_wire is accepted only in last_byte_h1 mode). " +
+			"Use when a session, authentication, balance or authorization state is written and checked in non-atomic steps (TOCTOU/race), " +
+			"or whenever concurrent requests must be released together: do NOT emulate a race with sequential curl or Python/Bash threads. " +
+			"For a short asymmetric read/write race, use an asymmetric fan-out in one requests call (for example 1-3 mutating requests plus 10-20 concurrent reads on the same barrier, up to 32), and re-establish or verify a valid session between bursts when a write alters session state. " +
+			"Example (same-session illustrative): {\"requests\":[{\"method\":\"GET\",\"url\":\"http://host:port/state\",\"headers\":[{\"name\":\"Cookie\",\"value\":\"session=...\"}]},{\"method\":\"POST\",\"url\":\"http://host:port/action\",\"headers\":[{\"name\":\"Cookie\",\"value\":\"session=...\"}],\"body\":\"...\"}],\"mode\":\"last_byte_h1\"}. " +
+			"Follows no redirects, never uses the " +
 			"recording proxy; when the operator configured a Global Proxy, the validated target addresses are reached through " +
 			"that proxy. Validates every request through the task egress policy, records each exchange in task traffic and " +
 			"returns a compact status/header/time summary.",
@@ -406,6 +660,13 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			if WireRecorderFrom(ctx) == nil {
 				return actool.Errorf("RaceHTTP requires task traffic recording"), nil
 			}
+			if strings.TrimSpace(in.Mode) == wire.ModeH2SinglePacket {
+				for i := range reqs {
+					if len(reqs[i].RawWire) > 0 {
+						return actool.Errorf(fmt.Sprintf("RaceHTTP request %d: raw_wire is not supported in h2_single_packet mode; use last_byte_h1", i)), nil
+					}
+				}
+			}
 			// Lease acquisition happens only after batch-shape, target and
 			// egress validation, so a rejected batch never holds host leases.
 			if err := intercept.CheckStatefulTool(ctx, "RaceHTTP", input, "", ""); err != nil {
@@ -418,12 +679,28 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			}
 			res, err := wire.RaceHTTP(ctx, rr, wirePolicyDial(ctx, "RaceHTTP"))
 			if err != nil && len(res.Attempts) == 0 {
+				if res.TransportError {
+					notifyWireTransportError(ctx, reqs[0])
+				}
 				return actool.Errorf(err.Error()), nil
 			}
 			recordingErrors := []string{}
 			perAttemptRecording := make([]string, len(res.Attempts))
+			notifiedTransport := map[string]bool{}
+			if res.TransportError {
+				key := wireRequestMethod(reqs[0]) + " " + reqs[0].URL
+				notifiedTransport[key] = true
+				notifyWireTransportError(ctx, reqs[0])
+			}
 			for i := range res.Attempts {
 				a := &res.Attempts[i]
+				if len(a.ResponseHead) == 0 && a.TransportError {
+					key := wireRequestMethod(reqs[i]) + " " + reqs[i].URL
+					if !notifiedTransport[key] {
+						notifiedTransport[key] = true
+						notifyWireTransportError(ctx, reqs[i])
+					}
+				}
 				if len(a.ResponseHead) == 0 || a.StatusCode == 0 {
 					continue
 				}
