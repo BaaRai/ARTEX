@@ -387,7 +387,7 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 	}
 	if s.m.traffic != nil {
 		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "restore_traffic", 35)
-		if _, err := s.m.traffic.ImportArchive(filepath.Join(extracted, "traffic"), job.TaskID); err != nil {
+		if _, err := s.m.traffic.ImportArchive(filepath.Join(extracted, "traffic")); err != nil {
 			return err
 		}
 	}

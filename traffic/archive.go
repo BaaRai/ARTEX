@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -194,15 +193,12 @@ func splitLegacyArchiveHTTP(raw []byte) (string, []byte) {
 // Version 2 archives carry per-exchange rewritten + rewrite_rule_ids and
 // reconstruct minimal applied rows in exchange_rewrites (phase='archived',
 // outcome='applied', rule_snapshot=NULL) so RewriteInfo and the rewritten list
-// filter return the same provenance without inventing a rule snapshot. Older
-// archives may omit task_id; an optional fallback task id attributes them.
-func (t *Traffic) ImportArchive(dir string, fallbackTaskID ...int64) (int64, error) {
+// filter return the same provenance without inventing a rule snapshot. An
+// archive entry without a recorded task_id stays unowned; the restoring task
+// is never inferred from host membership.
+func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	if t == nil {
 		return 0, nil
-	}
-	fallbackTask := ""
-	if len(fallbackTaskID) > 0 && fallbackTaskID[0] > 0 {
-		fallbackTask = strconv.FormatInt(fallbackTaskID[0], 10)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "traffic.json"))
 	if os.IsNotExist(err) {
@@ -261,13 +257,9 @@ func (t *Traffic) ImportArchive(dir string, fallbackTaskID ...int64) (int64, err
 	defer tx.Rollback() //nolint:errcheck
 	var imported int64
 	for _, item := range snapshot.Exchanges {
-		taskID := item.TaskID
-		if taskID == "" {
-			taskID = fallbackTask
-		}
 		res, err := tx.Exec(`INSERT OR IGNORE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
 VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`, item.ID, item.TS, item.Host, item.Method, item.URLTemplate,
-			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen, taskID)
+			item.URL, item.Status, item.ContentType, item.ReqLen, item.RespLen, item.TaskID)
 		if err != nil {
 			return imported, err
 		}

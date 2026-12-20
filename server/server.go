@@ -338,9 +338,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
 		domainReg := s.buildDomainReg()
-		wireTools(m.pg, domainReg)   // built-in tools table: filter per agent + override description/schema + inject defaults
-		seedPrompts(m.pg)            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
-		warnBrokenSkills(s.skillDir) // surface skills whose frontmatter silently failed to parse
+		wireTools(m.pg, domainReg, m.TrafficEnabled) // built-in tools table: filter per agent + override description/schema + inject defaults
+		seedPrompts(m.pg)                            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
+		warnBrokenSkills(s.skillDir)                 // surface skills whose frontmatter silently failed to parse
 		if err := s.seedDNSLog(); err != nil {
 			log.Printf("[tools] seed DNSLog failed: %v", err)
 		}

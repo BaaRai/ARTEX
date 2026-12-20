@@ -3264,6 +3264,7 @@ func (t *Traffic) tools(scope TaskScope) []actool.CoreTool {
 			if a.Length <= 0 || a.Length > maxBlobRead {
 				a.Length = maxBlobRead
 			}
+			a.Hash = strings.ToLower(strings.TrimSpace(a.Hash))
 			taskIDs, err := t.scopeTaskIDs(scope, ctx)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil

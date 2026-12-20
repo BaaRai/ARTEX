@@ -101,16 +101,23 @@ func (t *Traffic) Signals(ctx context.Context, host string, limit int) (SignalRe
 // per (host, scope, latest rowid+count), and returns partial results if ctx
 // expires mid-scan.
 func (t *Traffic) SignalsWithOptions(ctx context.Context, opts SignalOptions) (SignalReport, error) {
-	return t.signalsWithOptions(ctx, opts, nil)
+	return t.signalsWithOptions(ctx, opts, nil, false)
 }
 
 // SignalsForTasks is SignalsWithOptions restricted to exchanges captured by
 // taskIDs.
 func (t *Traffic) SignalsForTasks(ctx context.Context, opts SignalOptions, taskIDs []int64) (SignalReport, error) {
-	return t.signalsWithOptions(ctx, opts, taskIDs)
+	return t.signalsWithOptions(ctx, opts, taskIDs, false)
 }
 
-func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, taskIDs []int64) (SignalReport, error) {
+// SignalsForTaskWithUnowned restricts signals to taskIDs plus exchanges with no
+// task attribution, for the planner's declared-scope feed. Agent traffic tools
+// use SignalsForTasks so unowned captures stay hidden there.
+func (t *Traffic) SignalsForTaskWithUnowned(ctx context.Context, opts SignalOptions, taskIDs []int64) (SignalReport, error) {
+	return t.signalsWithOptions(ctx, opts, taskIDs, true)
+}
+
+func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, taskIDs []int64, includeUnowned bool) (SignalReport, error) {
 	if strings.TrimSpace(opts.Host) == "" {
 		return SignalReport{}, errors.New("host is required: pass a bare host, host:port, or URL")
 	}
@@ -134,6 +141,9 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 
 	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
 	if cond, taskArgs := taskFilterSQL("e.task_id", taskIDs); cond != "" {
+		if includeUnowned {
+			cond = " AND (" + strings.TrimPrefix(cond, " AND ") + " OR e.task_id = '')"
+		}
 		whereSQL += cond
 		whereArgs = append(whereArgs, taskArgs...)
 	}
@@ -144,6 +154,9 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 	cacheKey := displayHost + "|" + fmt.Sprintf("%v", includeSub)
 	if len(taskIDs) > 0 {
 		cacheKey += "|tasks:" + fmt.Sprint(taskIDs)
+	}
+	if includeUnowned {
+		cacheKey += "|unowned"
 	}
 
 	t.sigCacheMu.Lock()

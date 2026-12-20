@@ -652,12 +652,19 @@ func (t *Traffic) blindDiffTool(scope TaskScope) actool.CoreTool {
 			if err := json.Unmarshal(in, &args); err != nil {
 				return actool.Errorf("decode arguments: " + err.Error()), nil
 			}
+			baseIDs, probeIDs, falseIDs := cleanIDs(args.BaselineIDs), cleanIDs(args.ProbeIDs), cleanIDs(args.FalseIDs)
+			if len(baseIDs) == 0 || len(probeIDs) == 0 {
+				return actool.Errorf("baseline_ids and probe_ids must each contain at least one exchange ID"), nil
+			}
+			if len(baseIDs) > blindMaxIDsPerGroup || len(probeIDs) > blindMaxIDsPerGroup || len(falseIDs) > blindMaxIDsPerGroup {
+				return actool.Errorf(fmt.Sprintf("each ID group may contain at most %d exchanges", blindMaxIDsPerGroup)), nil
+			}
 			taskIDs, err := t.scopeTaskIDs(scope, ctx)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			allIDs := append(append(append([]string{}, args.BaselineIDs...), args.ProbeIDs...), args.FalseIDs...)
-			if err := t.checkExchangeIDsTasks(ctx, cleanIDs(allIDs), taskIDs); err != nil {
+			allIDs := append(append(append([]string{}, baseIDs...), probeIDs...), falseIDs...)
+			if err := t.checkExchangeIDsTasks(ctx, allIDs, taskIDs); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			res, err := t.DiffBlind(ctx, args)

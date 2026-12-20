@@ -144,7 +144,7 @@ func (s *Store) StageFindingsExport(ctx context.Context, findings []*db.DBFindin
 	})
 }
 
-func (s *Store) prepare(ctx context.Context, taskID int64, refs []db.TrafficRef) ([]db.PreparedTrafficEvidence, error) {
+func (s *Store) prepare(ctx context.Context, taskID int64, refs []db.TrafficRef, allowUnowned ...bool) ([]db.PreparedTrafficEvidence, error) {
 	refs, err := db.NormalizeTrafficRefs(refs)
 	if err != nil {
 		return nil, err
@@ -156,6 +156,7 @@ func (s *Store) prepare(ctx context.Context, taskID int64, refs []db.TrafficRef)
 	if taskID <= 0 {
 		return nil, errors.New("traffic binding requires a task owner")
 	}
+	allow := len(allowUnowned) > 0 && allowUnowned[0]
 	ids := make([]string, len(refs))
 	byID := map[string]db.TrafficRef{}
 	for i, ref := range refs {
@@ -167,9 +168,21 @@ func (s *Store) prepare(ctx context.Context, taskID int64, refs []db.TrafficRef)
 		if err != nil {
 			return nil, fmt.Errorf("check traffic %s ownership: %w", id, err)
 		}
-		if !ok {
-			return nil, fmt.Errorf("traffic %s does not belong to this task", id)
+		if ok {
+			continue
 		}
+		if allow {
+			var owner sql.NullString
+			var incomplete int
+			qerr := s.Traffic.DB().QueryRowContext(ctx, `SELECT task_id, incomplete FROM exchanges WHERE id=?`, id).Scan(&owner, &incomplete)
+			if qerr == nil && incomplete == 0 && strings.TrimSpace(owner.String) == "" {
+				continue // operator-selected pre-attribution/panel capture
+			}
+			if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
+				return nil, fmt.Errorf("check traffic %s ownership: %w", id, qerr)
+			}
+		}
+		return nil, fmt.Errorf("traffic %s does not belong to this task", id)
 	}
 	err = s.Traffic.ReadEvidence(ctx, ids, func(e traffic.EvidenceExchange) error {
 		rh, err := s.writeBody(e.Request, e.ReqLen, e.ReqHash)
@@ -246,7 +259,19 @@ func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.
 	return
 }
 
-func (s *Store) Bind(ctx context.Context, findingID int64, refs []db.TrafficRef) (out *db.FindingTraffic, err error) {
+func (s *Store) Bind(ctx context.Context, findingID int64, refs []db.TrafficRef) (*db.FindingTraffic, error) {
+	return s.bind(ctx, findingID, refs, false)
+}
+
+// BindAllowUnowned is the operator/manual binding path: the finding's own task
+// traffic is still required, or an unattributed complete exchange (empty
+// task_id) selected by an authorized operator; another task's exchange is
+// never accepted.
+func (s *Store) BindAllowUnowned(ctx context.Context, findingID int64, refs []db.TrafficRef) (*db.FindingTraffic, error) {
+	return s.bind(ctx, findingID, refs, true)
+}
+
+func (s *Store) bind(ctx context.Context, findingID int64, refs []db.TrafficRef, allowUnowned bool) (out *db.FindingTraffic, err error) {
 	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		if err := db.LockFindingEvidenceTx(tx, findingID, nil); err != nil {
 			return err
@@ -261,7 +286,7 @@ func (s *Store) Bind(ctx context.Context, findingID int64, refs []db.TrafficRef)
 		if !taskID.Valid || taskID.Int64 <= 0 {
 			return errors.New("finding has no owning task")
 		}
-		prepared, err := s.prepare(ctx, taskID.Int64, refs)
+		prepared, err := s.prepare(ctx, taskID.Int64, refs, allowUnowned)
 		if err != nil {
 			return err
 		}

@@ -323,6 +323,8 @@ func (t *Traffic) identityDiffTool(scope TaskScope) actool.CoreTool {
 			if err := json.Unmarshal(in, &args); err != nil {
 				return actool.Errorf("decode arguments: " + err.Error()), nil
 			}
+			args.BaselineID = strings.TrimSpace(args.BaselineID)
+			args.ComparisonID = strings.TrimSpace(args.ComparisonID)
 			taskIDs, err := t.scopeTaskIDs(scope, ctx)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil

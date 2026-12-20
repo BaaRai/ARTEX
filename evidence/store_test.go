@@ -70,7 +70,11 @@ func seedExchange(t *testing.T, s *Store, taskID int64, id string, body []byte, 
 		}
 		inline = []byte("TRUNCATED PREVIEW")
 	}
-	_, err := s.Traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id) VALUES(?,?,'fixture.local','POST','/test',?,200,'application/octet-stream',2,?,'',?)`, id, time.Now().Unix(), "https://fixture.local/"+id, len(body), fmt.Sprint(taskID))
+	task := ""
+	if taskID > 0 {
+		task = fmt.Sprint(taskID)
+	}
+	_, err := s.Traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id) VALUES(?,?,'fixture.local','POST','/test',?,200,'application/octet-stream',2,?,'',?)`, id, time.Now().Unix(), "https://fixture.local/"+id, len(body), task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +177,26 @@ func TestEvidenceBindingLifecycle(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal("GC removed shared body:", err)
+	}
+}
+
+func TestEvidenceManualBindAllowsUnownedButNotForeign(t *testing.T) {
+	s, in, _ := evidenceFixture(t)
+	ctx := context.Background()
+	seedExchange(t, s, 0, "unowned", []byte("unowned body"), false)
+	seedExchange(t, s, in.TaskID+1, "foreign", []byte("foreign body"), false)
+	f, err := s.Record(ctx, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BindAllowUnowned(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}}); err != nil {
+		t.Fatalf("manual unowned bind: %v", err)
+	}
+	if _, err := s.BindAllowUnowned(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "foreign", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("manual foreign bind = %v, want ownership refusal", err)
+	}
+	if _, err := s.Bind(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("strict unowned bind = %v, want ownership refusal", err)
 	}
 }
 
