@@ -50,7 +50,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
-import type { LLMProfile, Task } from "@/lib/types";
+import type { LLMProfile, Task, TaskTrap } from "@/lib/types";
 
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
@@ -250,6 +250,8 @@ function TaskDetailInner() {
   const id = searchParams.get("id") ?? "";
   const [state, dispatch] = React.useReducer(taskDetailReducer, initialTaskDetailState);
   const { task, paused, loaded } = state.detail;
+  const [pendingTraps, setPendingTraps] = React.useState<TaskTrap[]>([]);
+  const [clearingTrap, setClearingTrap] = React.useState<number | null>(null);
   const [tab, setTab] = useQueryState(
     "tab",
     "sessions",
@@ -298,9 +300,10 @@ function TaskDetailInner() {
   const load = React.useCallback(() => {
     if (taskLoadInFlight.current === id) return;
     taskLoadInFlight.current = id;
-    Promise.all([api.task(id), api.stats(id).catch(() => null)])
-      .then(([task, s]) => {
+    Promise.all([api.task(id), api.stats(id).catch(() => null), api.taskTraps(id).catch(() => null)])
+      .then(([task, s, traps]) => {
         if (taskLoadInFlight.current !== id) return;
+        setPendingTraps((traps?.traps ?? []).filter((trap) => !trap.cleared));
         const base = { ...task };
         const at = s?.active_task;
         if (at) {
@@ -364,6 +367,19 @@ function TaskDetailInner() {
       load();
     } catch (e) {
       toast.error(t("Extend failed: {error}", { error: (e as Error).message }));
+    }
+  }
+
+  async function clearTrap(trap: TaskTrap) {
+    setClearingTrap(trap.id);
+    try {
+      await api.clearTaskTrap(id, trap.id, true);
+      toast.success(t("Trap cleared; task resumed"));
+      load();
+    } catch (e) {
+      toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setClearingTrap(null);
     }
   }
 
@@ -537,6 +553,28 @@ function TaskDetailInner() {
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
         <ScopeApprovalBanner key={id} taskId={id} />
+        {pendingTraps.map((trap) => (
+          <Alert key={trap.id} variant="destructive">
+            <CircleAlertIcon />
+            <AlertTitle>{t("Artifact trap pending operator review")}</AlertTitle>
+            <AlertDescription>
+              <div className="space-y-1">
+                <p className="break-all font-mono text-xs">{trap.artifact_hash}</p>
+                <p>{trap.reason}</p>
+                {trap.artifact_path && <p className="break-all font-mono text-xs">{trap.artifact_path}</p>}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={clearingTrap === trap.id}
+                  onClick={() => void clearTrap(trap)}
+                >
+                  {clearingTrap === trap.id && <Spinner data-icon="inline-start" />}
+                  {t("Clear trap and resume task")}
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        ))}
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">

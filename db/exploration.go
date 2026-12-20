@@ -234,12 +234,24 @@ func (s *ExplorationStore) AddNodeContext(ctx context.Context, kind string, payl
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	raw, _ := json.Marshal(payload)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	id, err := s.addNodeTx(ctx, tx, kind, payload, priority, state, origin, anchors)
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// addNodeTx lets compound graph writes share the same commit and anchor checks.
+func (s *ExplorationStore) addNodeTx(ctx context.Context, tx *sql.Tx, kind string, payload map[string]any, priority int, state, origin string, anchors []int64) (int64, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, err
+	}
 	// Validate asset anchors before creating a node. Key-share locks retain the
 	// checked assets through commit, closing the check/insert deletion race.
 	if len(anchors) > 0 {
@@ -259,7 +271,7 @@ VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
 			return 0, err
 		}
 	}
-	return id, tx.Commit()
+	return id, nil
 }
 
 func checkAnchorAssets(tx *sql.Tx, ids []int64) error {

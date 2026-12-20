@@ -31,6 +31,8 @@ var (
 		"The user paused the task via the task control API (POST /api/tasks/{id}/control, action=pause). This Planner/Worker run was actively cancelled; running intents return to frontier(open) and are re-claimed and executed from scratch after the task resumes")
 	AbortPausedByOrchestrator = cause("paused_by_orchestrator", "The orchestrating agent paused the task",
 		"The orchestrating agent called the pause_task tool to pause this task. This Planner/Worker run was actively cancelled; running intents return to frontier(open) and are executed again after resuming")
+	AbortArtifactTrap = cause("artifact_trap", "A worker recorded a trap artifact",
+		"A worker recorded an explicit trap fact for an artifact SHA-256. The task is paused so sibling workers do not load that digest. Resume keeps the hash blocked.")
 	AbortSandboxUnavailable = cause("sandbox_unavailable", "The sandbox runner is unavailable",
 		"The required sandbox runner or Docker backend is unavailable. The task was paused without local execution fallback; running intents return to frontier(open) and can run again after the operator resumes the task")
 	AbortTargetUnhealthy = cause("target_unhealthy", "The target became unreachable",
@@ -43,6 +45,8 @@ var (
 		"The planner judged the task goals met and set the task to done, then cancelled the Workers still running; these intents are marked stopped, not failed")
 	AbortSettleDrainTimeout = cause("settle_drain_timeout", "Task timeout wrap-up wait expired",
 		"After the task hit timeout it waited for running Workers to wrap up gracefully, but the 90-second drain grace was still not enough, so a hard cancel was performed; intents are marked exhausted, and facts and assets already written during wrap-up are kept")
+	AbortTrapped = cause("trapped", "A worker flagged an artifact as malicious",
+		"A worker reported an artifact (a file, a downloaded binary, a payload) as malicious via report_trap (#767). The whole task — every worker running under it — was stopped immediately and the task moved to a terminal state; it cannot be revived until an operator reviews and clears the trap (ClearTaskTrap)")
 
 	// Per-work context.
 	AbortKilledByPlanner = cause("killed_by_planner", "The planner terminated this intent",

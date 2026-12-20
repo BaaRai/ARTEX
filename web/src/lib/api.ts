@@ -122,6 +122,7 @@ import type {
   TaskNode,
   TaskScopeRow,
   TaskTemplate,
+  TaskTrap,
   TokenTotal,
   TokenUsage,
   Tool,
@@ -523,6 +524,16 @@ export const api = {
   deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
   controlTask: (id: string, action: "pause" | "resume" | "resume_planning") =>
     post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/control`, { action }),
+  taskTraps: (id: string) => get<{ traps: TaskTrap[] }>(`/tasks/${id}/traps`),
+  clearTaskTrap: (id: string, trapId: number, resume = true) =>
+    post<{
+      id: string;
+      paused: boolean;
+      queued: boolean;
+      status: string;
+      trap_cleared?: boolean;
+      pending_traps?: number;
+    }>(`/tasks/${id}/control`, { action: "clear_trap", trap_id: trapId, resume }),
   extendTask: (id: string, seconds: number) =>
     post<{
       id: string;

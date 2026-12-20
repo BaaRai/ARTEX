@@ -235,7 +235,7 @@ func (e *Engine) clockCtx(base context.Context, t *Task, final bool) context.Con
 // Called from Run() and from the restart reload path, so non-active timeout tasks
 // still get settled after their deadline even without live planner/worker loops.
 func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
-	if t == nil || t.lifecycleSnapshot().TimeoutSeconds <= 0 {
+	if t == nil || e.isTaskTrapHeld(t.ID) || t.lifecycleSnapshot().TimeoutSeconds <= 0 {
 		return
 	}
 	e.deleteMu.RLock()
@@ -348,6 +348,9 @@ func (e *Engine) tryBeginDeadlineSettle(t *Task) (owner any, start bool, retry b
 // task run budget is exhausted (budget.go) instead of the deadline: same sequence,
 // the final round carries the budget wrap-up words.
 func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
+	if e.isTaskTrapHeld(t.ID) {
+		return
+	}
 	mu := e.taskTimeoutMu(t.ID)
 	mu.Lock()
 	owner, marked := e.markSettling(t.ID)
@@ -471,7 +474,7 @@ func (e *Engine) finalPlannerRoundCtx(ctx context.Context, t *Task, budget bool,
 // task-timeout planner words (final goal judgment; no new intents). Waits for the
 // LLM to be ready (bounded by ctx) so a completable task isn't mis-judged timeout.
 func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool, ledger *agent.BudgetLedger) (met bool) {
-	if e.IsDeleting(t.ID) {
+	if e.IsDeleting(t.ID) || e.isTaskTrapHeld(t.ID) {
 		return false
 	}
 	planner, _ := e.snapshotFor(t)
@@ -504,6 +507,7 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool,
 	tTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	// The final round judges, it does not explore: a gated call never waits here.
 	fctx = e.plannerGateContext(fctx, t, 0)
+	fctx = e.withArtifactTrapPause(fctx, t)
 	e.BeginLLMCall(t.ID)
 	triggers := e.filterStaleTransientHints(t.drainTriggers())
 	met, reason, err := planner.Plan(fctx, tTaskID, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)

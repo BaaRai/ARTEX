@@ -226,6 +226,10 @@ VALUES($1,$2,0,'quota_exhausted','balance exhausted',$3,$4,$3)`, task.ID, llmPro
 	if err := store.Anchor(nodeID, assetID); err != nil {
 		t.Fatal(err)
 	}
+	trapHash := strings.Repeat("a", 64)
+	if inserted, err := d.RecordArtifactTrap(task.ID, trapHash, nodeID); err != nil || !inserted {
+		t.Fatalf("record archive trap: inserted=%v err=%v", inserted, err)
+	}
 	profileName := fmt.Sprintf("archive-profile-%d", task.ID)
 	skillName := fmt.Sprintf("archive-skill-%d", task.ID)
 	toolName := fmt.Sprintf("archive-tool-%d", task.ID)
@@ -359,6 +363,9 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	if nodes != 0 || assets != 0 || usage != 0 {
 		t.Fatalf("hot compaction left nodes=%d assets=%d usage=%d", nodes, assets, usage)
 	}
+	if hit, err := d.MatchingArtifactTrap(task.ID, []string{trapHash}); err != nil || hit != "" {
+		t.Fatalf("compaction retained live trap %q: %v", hit, err)
+	}
 	ready, err := d.GetTaskArchive(archive.ID)
 	if err != nil || ready == nil || ready.State != ArchiveReady || ready.Storage != "local" {
 		t.Fatalf("ready archive = %+v, %v", ready, err)
@@ -436,6 +443,10 @@ WHERE s.task_id=$1 AND s.enabled AND s.passes_today=3 AND s.input_tokens=25 AND 
 AND s.cursor_id=9007199254740993 AND a.activity_id=9007199254740993 AND s.lease_token='' AND s.lease_until IS NULL
 AND b.payload->'proposals'->0->>'text'='preserved note' AND b.record_ids[1]=9007199254740995`, task.ID).Scan(&restored); err != nil || restored != 1 {
 		t.Fatalf("restored Dreamer data mismatch: %d, %v", restored, err)
+	}
+	var restoredTrapFactID int64
+	if err := d.QueryRow(`SELECT fact_id FROM task_artifact_traps WHERE task_id=$1 AND sha256=$2`, task.ID, trapHash).Scan(&restoredTrapFactID); err != nil || restoredTrapFactID != nodeID {
+		t.Fatalf("restored trap fact_id=%d, want %d: %v", restoredTrapFactID, nodeID, err)
 	}
 	assertFactCaptureFixture(t, d, legacyFactID, repairedFactCaptureFixture, 1)
 	assertFactCaptureFixture(t, d, strayFactID, repairedStrayFactCaptureFixture, 1)

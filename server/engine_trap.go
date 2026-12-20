@@ -1,0 +1,153 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"strconv"
+	"time"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
+)
+
+// Cross-worker trap sharing (#767 Slice 2). A trap is a different axis from the
+// run-budget circuit breaker in engine_budget.go: it is not about spend, it is
+// "this task has an artifact one worker already identified as malicious, and an
+// operator has not cleared that verdict yet". It is checked at the same single
+// admission chokepoint (admitTaskWhen in server/goals.go) that budgetBlocksPlan
+// is checked at, so every revival path is covered without repeating the check
+// at each call site — the lesson of #705 (a revival path that forgets to check
+// a stop condition stays a loop).
+
+// trapBlocksRevive reports whether taskID has an uncleared trap and therefore
+// must not be revived from a terminal state. A malformed id or a database error
+// fails closed (blocks revival) rather than silently allowing a possibly-unsafe
+// resume; the error is logged so an operator can see why the task stayed put.
+func (e *Engine) trapBlocksRevive(taskID string) bool {
+	if e == nil || e.m == nil || e.m.pg == nil {
+		return false
+	}
+	n, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil {
+		return false
+	}
+	pending, err := e.m.pg.TaskTrapPending(n)
+	if err != nil {
+		log.Printf("[trap] task %s: cannot read pending traps, blocking revival: %v", taskID, err)
+		return true
+	}
+	return pending
+}
+
+func (e *Engine) holdTaskTrap(taskID string) {
+	if e != nil && taskID != "" {
+		e.trapHold.Store(taskID, true)
+	}
+}
+
+func (e *Engine) releaseTaskTrapHold(taskID string) {
+	if e != nil {
+		e.trapHold.Delete(taskID)
+	}
+}
+
+func (e *Engine) isTaskTrapHeld(taskID string) bool {
+	if e == nil {
+		return false
+	}
+	_, held := e.trapHold.Load(taskID)
+	return held
+}
+
+// trapTask persists one worker's report_trap call (agent.TrapReport) and stops
+// the WHOLE task immediately: every worker/planner running under it is
+// cancelled (agent.AbortTrapped) exactly like a user pause, and the task is
+// driven to a terminal state with end_reason=trap so trapBlocksRevive refuses
+// every revival path until an operator clears it. This runs synchronously on
+// the reporting worker's tool call: the stop must be in effect before that
+// call returns, so a sibling worker cannot win a race to load the same
+// artifact in the gap between the report and the task actually pausing.
+func (e *Engine) trapTask(t *Task, r agent.TrapReport, reportedBy string, selfAdmitted bool) error {
+	if e == nil || t == nil {
+		return fmt.Errorf("trapTask: task unavailable")
+	}
+	if e.m == nil || e.m.pg == nil {
+		return fmt.Errorf("trapTask: no database")
+	}
+	var factNodeID *int64
+	// The hash and the terminal status commit together. A crash after this
+	// returns cannot leave the trap recorded on a task that restart would run.
+	stopped, err := e.m.RecordTaskTrapAndStop(t.ID, r.ArtifactHash, r.ArtifactPath, r.Reason, reportedBy, factNodeID)
+	if err != nil {
+		return fmt.Errorf("trapTask: record trap: %w", err)
+	}
+	e.holdTaskTrap(t.ID)
+	log.Printf("[trap] task %s: worker %q flagged artifact hash=%s as malicious (%s); stopping the task", t.ID, reportedBy, r.ArtifactHash, r.Reason)
+	// Install the execution barrier before cancelling. A claim that reaches
+	// execContextFor after this point sees the barrier and cannot start work.
+	e.paused.Store(t.ID, true)
+	e.cancelExec(t.ID, agent.AbortTrapped)
+	var cleanupErr error
+	if e.sandboxMode == sandbox.ModeRequired {
+		cleanupErr = e.killSandboxTask(t.ID)
+	} else {
+		cleanupErr = e.killLocalTask(t.ID)
+	}
+	if !e.markSettling(t.ID) {
+		// Already settling (e.g. a concurrent timeout/budget settle). The trap
+		// and, when this call won the status, the terminal row are committed.
+		if cleanupErr != nil {
+			return fmt.Errorf("trapTask: stop execution: %w", cleanupErr)
+		}
+		return nil
+	}
+	hardStop := time.Now().Add(settleDrainGrace)
+	otherInflight := func() int64 {
+		n := e.inflightCount(t.ID)
+		if selfAdmitted && n > 0 {
+			n--
+		}
+		return n
+	}
+	for otherInflight() > 0 {
+		if time.Now().After(hardStop) {
+			e.cancelExec(t.ID, agent.AbortSettleDrainTimeout)
+			time.Sleep(3 * time.Second)
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if remaining := otherInflight(); remaining > 0 {
+		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("%d execution operation(s) are still in flight after the drain deadline", remaining))
+	}
+	if stopped {
+		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: fmt.Sprintf("Task stopped: artifact hash=%s flagged malicious by %s (%s). Pending operator review; the task cannot resume until the trap is cleared.", r.ArtifactHash, reportedBy, r.Reason)})
+	} else {
+		log.Printf("[trap] task %s: was already terminal when the trap was recorded, keeping the original state", t.ID)
+	}
+	if cleanupErr != nil {
+		return fmt.Errorf("trapTask: containment incomplete: %w", cleanupErr)
+	}
+	return nil
+}
+
+// withArtifactTrapPause wires the pause that follows an explicit trap_sha256
+// fact. The fact transaction already persisted paused=true; this callback
+// installs the execution barrier and cancels the current planner/worker/main
+// agent run without waiting for another tool call.
+func (e *Engine) withArtifactTrapPause(ctx context.Context, t *Task) context.Context {
+	if e == nil || t == nil {
+		return ctx
+	}
+	return agent.WithTrapPause(ctx, func() {
+		e.Pause(t.ID, agent.AbortArtifactTrap)
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Paused = true
+			state.Queued = false
+			state.QueuedAt = 0
+		})
+	})
+}

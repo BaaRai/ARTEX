@@ -42,6 +42,9 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 }
 
 func (s *Server) startTaskEngine(t *Task) {
+	if s.engine.isTaskTrapHeld(t.ID) {
+		return
+	}
 	ctx := s.engine.execContextFor(s.ctx, t.ID)
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
 		return
@@ -78,6 +81,9 @@ func (s *Server) startTaskEngine(t *Task) {
 		s.engine.emitActivity(t, db.Activity{Worker: "planner", Kind: "text", Summary: summary})
 	}
 	if ctx.Err() != nil || s.engine.IsDeleting(t.ID) {
+		return
+	}
+	if s.engine.isTaskTrapHeld(t.ID) {
 		return
 	}
 	s.engine.Run(s.ctx, t)
@@ -141,6 +147,9 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 	if !exists || current != t || s.engine.IsDeleting(t.ID) {
 		return false, fmt.Errorf("task is being deleted")
 	}
+	if s.engine.isTaskTrapHeld(t.ID) {
+		return false, fmt.Errorf("task %s has a pending trap and cannot be admitted", t.ID)
+	}
 	if t.localPauseIncomplete {
 		return false, errLocalPauseIncomplete
 	}
@@ -172,6 +181,9 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		if err := s.engine.checkPlanBudget(t.ID); err != nil {
 			return false, err
 		}
+	}
+	if wasTerminal && s.engine.trapBlocksRevive(t.ID) {
+		return false, fmt.Errorf("task %s has a pending trap (an artifact was flagged malicious) and cannot be revived until an operator clears it", t.ID)
 	}
 	wasPaused := lifecycle.Paused || s.engine.IsPaused(t.ID)
 	wasQueued := lifecycle.Queued
@@ -329,7 +341,8 @@ func (s *Server) reconcileConcurrency() {
 	queued := []queuedTask{}
 	for _, task := range s.m.List() {
 		lifecycle := task.lifecycleSnapshot()
-		if lifecycle.Queued && !task.localPauseIncomplete && !isTerminalStatus(lifecycle.Status) {
+		if lifecycle.Queued && !task.localPauseIncomplete && !isTerminalStatus(lifecycle.Status) &&
+			!s.engine.isTaskTrapHeld(task.ID) {
 			queued = append(queued, queuedTask{task: task, lifecycle: lifecycle})
 		}
 	}
@@ -364,6 +377,9 @@ func (s *Server) reconcileConcurrency() {
 		}
 		task := entry.task
 		lifecycle := task.lifecycleSnapshot()
+		if s.engine.isTaskTrapHeld(task.ID) {
+			continue
+		}
 		// Keep FIFO order, but do not consume a concurrency slot for a task
 		// whose explicit chain/global provider is unavailable. It will be retried
 		// after the user configures or resets its LLM chain.
