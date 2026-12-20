@@ -249,11 +249,12 @@ var (
 		regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{12,}\b`),
 		regexp.MustCompile(`\bya29\.[A-Za-z0-9._-]{12,}\b`),
 		regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b`),
+		regexp.MustCompile(`(?i)\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`),
 		regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`),
 	}
-	passiveRedactKVRe     = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential)=([^\s&;|,"')]+)`)
-	passiveRedactQuotedRe = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential)\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
-	passiveRedactJSONRe   = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential|authorization)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
+	passiveRedactKVRe     = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)=([^\s&;|,"')]+)`)
+	passiveRedactQuotedRe = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
+	passiveRedactJSONRe   = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|authorization|cookie|jwt|csrf|xsrf)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
 )
 
 func redactPassiveText(s string) string {
@@ -340,14 +341,18 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) stri
 			omitted++
 			continue
 		}
-		host := cleanPassiveLine(s.Host, 128)
-		method := cleanPassiveLine(s.Method, 16)
-		tmpl := cleanPassiveLine(s.Template, 128)
-		kind := cleanPassiveLine(s.Kind, 48)
-		param := cleanPassiveLine(s.Param, 64)
-		ctx := cleanPassiveLine(s.Context, 48)
-		detail := cleanPassiveLine(s.Detail, 160)
-		sample := cleanPassiveLine(s.SampleID, 64)
+		host := cleanPassiveLine(redactPassiveText(s.Host), 128)
+		method := cleanPassiveLine(redactPassiveText(s.Method), 16)
+		tmpl := cleanPassiveLine(redactPassiveText(s.Template), 128)
+		kind := cleanPassiveLine(redactPassiveText(s.Kind), 48)
+		param := cleanPassiveLine(redactPassiveText(s.Param), 64)
+		ctx := cleanPassiveLine(redactPassiveText(s.Context), 48)
+		detailLimit := 160
+		if strings.EqualFold(strings.TrimSpace(s.Kind), "DIRTY_STATE_MUTATION") {
+			detailLimit = 240
+		}
+		detail := cleanPassiveLine(redactPassiveText(s.Detail), detailLimit)
+		sample := cleanPassiveLine(redactPassiveText(s.SampleID), 64)
 
 		var parts []string
 		parts = append(parts, fmt.Sprintf("[%s] %s", sev, kind))

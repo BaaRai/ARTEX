@@ -193,7 +193,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	byKey := make(map[string]*signalAcc)
 	record := func(sig PassiveSignal) {
 		sig.Template = sanitizeSignalTemplate(sig.Template)
-		sig.Detail = redactSignalText(cleanSignalDetail(sig.Detail))
+		sig.Detail = cleanSignalDetail(redactSignalText(sig.Detail))
 		sig.Key = sig.Kind + "|" + sig.Host + "|" + sig.Method + "|" + sig.Template + "|" + sig.Param + "|" + sig.Context
 		if acc := byKey[sig.Key]; acc != nil {
 			acc.sig.Count++
@@ -504,9 +504,13 @@ func severityRank(sev string) int {
 }
 
 func cleanSignalDetail(s string) string {
+	return cleanSignalDetailLimit(s, signalMaxDetailLen)
+}
+
+func cleanSignalDetailLimit(s string, maxLen int) string {
 	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
-	if len(s) > signalMaxDetailLen {
-		s = truncateUTF8([]byte(s), signalMaxDetailLen)
+	if maxLen > 0 && len(s) > maxLen {
+		s = truncateUTF8([]byte(s), maxLen)
 	}
 	return s
 }
@@ -529,10 +533,11 @@ var (
 		regexp.MustCompile(`\bhf_[A-Za-z0-9]{16,}\b`),
 		regexp.MustCompile(`(?i)\b(?:bearer|basic)[\s+:_-]+[A-Za-z0-9._~+/=-]{6,}`),
 	}
-	reSigJWTInline = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b`)
-	reSigKVRedact  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential)=([^\s&;|,"')]+)`)
-	reSigQuotedKV  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential)\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
-	reSigJSONField = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential|authorization)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
+	reSigJWTInline   = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b`)
+	reSigJWTInlineCI = regexp.MustCompile(`(?i)\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	reSigKVRedact    = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)=([^\s&;|,"')]+)`)
+	reSigQuotedKV    = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
+	reSigJSONField   = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|authorization|cookie|jwt|csrf|xsrf)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
 )
 
 var sensitiveSegmentKeywords = []string{
@@ -922,6 +927,9 @@ func redactSignalText(s string) string {
 	s = reSigQuotedKV.ReplaceAllString(s, "$1=[REDACTED]")
 	if strings.Contains(s, "eyJ") {
 		s = reSigJWTInline.ReplaceAllString(s, "[REDACTED]")
+	}
+	if containsASCIIFold(s, "eyj") {
+		s = reSigJWTInlineCI.ReplaceAllString(s, "[REDACTED]")
 	}
 	if strings.Contains(s, "=") {
 		s = reSigKVRedact.ReplaceAllString(s, "$1=[REDACTED]")

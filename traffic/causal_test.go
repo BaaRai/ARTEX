@@ -92,7 +92,7 @@ func TestCausalDirtyStateMutationDetectionAndNoRawCookies(t *testing.T) {
 	if dirty == nil {
 		t.Fatalf("no DIRTY_STATE_MUTATION signal: %+v", sigs)
 	}
-	if dirty.Severity != "high" || dirty.Host != host || dirty.Method != "GET" || dirty.Template != tmpl {
+	if dirty.Severity != "high" || dirty.Host != host+":80" || dirty.Method != "GET" || dirty.Template != tmpl {
 		t.Fatalf("dirty signal fields = %+v", *dirty)
 	}
 	for _, needle := range []string{"before_exchange_id=1700000001-0001", "mutator_exchange_id=1700000001-0002", "after_exchange_id=1700000001-0003", "changed_fields=$."} {
@@ -240,7 +240,7 @@ func TestCausalProxyStackAndCandidateVhostBounds(t *testing.T) {
 		t.Fatalf("stacks = %+v", stacks)
 	}
 	st := stacks[0]
-	if st.Asset != host || len(st.Banners) < 3 || len(st.ErrorSignatures) == 0 {
+	if st.Asset != host+":80" || len(st.Banners) < 3 || len(st.ErrorSignatures) == 0 {
 		t.Fatalf("stack = %+v", st)
 	}
 	joined := strings.Join(st.CandidateVhosts, " ")
@@ -680,4 +680,267 @@ func TestTrafficSignalsToolIncludesCausalLeads(t *testing.T) {
 	if out := call(99); strings.Contains(out, "DIRTY_STATE_MUTATION") {
 		t.Fatalf("traffic_signals leaked another task's causal lead: %s", out)
 	}
+}
+
+func TestCausalVhostExtractionStripsUserinfoAndRejectsSecretsAndNoise(t *testing.T) {
+	a := NewCausalAnalyzer()
+	lowerJWT := "eyjhbgcioijiuzi1niJ9.eyjzdwiioiixmjm0nteyin0.abcdefghij1234567890"
+	cookieVal := "secret.cookie.tokenval"
+	bearerVal := "bearer.dotted.tokval"
+	apiKeyVal := "apikey.dotted.secret99"
+	longRandom := strings.Repeat("a1b2c3d4e5", 5) + ".internal"
+
+	reqHeader := http.Header{
+		"Cookie":        {"sid=" + cookieVal},
+		"Authorization": {"Bearer " + bearerVal},
+		"X-Api-Key":     {apiKeyVal},
+	}
+	respHeader := http.Header{
+		"Content-Type":     {"text/html"},
+		"Location":         {"https://admin:P4ssw0rd99@internal.app/cb"},
+		"X-Forwarded-Host": {"alice.smith@corp.internal, backend.edge:8443"},
+		"Link":             {"<https://app.example.test/self>; rel=canonical"},
+	}
+	body := strings.Join([]string{
+		`<html><body>`,
+		`jwt=` + lowerJWT,
+		`cookie=` + cookieVal,
+		`bearer=` + bearerVal,
+		`apikey=` + apiKeyVal,
+		`password=my.secret.pass99`,
+		`<script src="jquery.min.js"></script>`,
+		`<script>var x = window.location.href; document.cookie; JSON.stringify(1.0 + 3.14);</script>`,
+		`random prose domain rawbody.noise.example should not be extracted`,
+		`upstream ` + longRandom,
+		`proxy_pass http://upstream.internal:8080/api;`,
+		`<a href="https://svc.internal:9443/health">health</a>`,
+		`</body></html>`,
+	}, "\n")
+
+	a.Observe(Observed{
+		ID:         "vhost-1",
+		TaskID:     "7",
+		Method:     "GET",
+		URL:        "https://app.example.test/page",
+		Host:       "app.example.test",
+		Template:   "/page",
+		Status:     302,
+		ReqHost:    "app.example.test",
+		ReqHeader:  reqHeader,
+		RespHeader: respHeader,
+		RespBody:   []byte(body),
+	})
+
+	stacks := a.ProxyStacksForTask("7")
+	if len(stacks) != 1 {
+		t.Fatalf("stacks = %+v", stacks)
+	}
+	vhosts := stacks[0].CandidateVhosts
+	has := func(want string) bool {
+		for _, v := range vhosts {
+			if v == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range []string{"internal.app", "backend.edge:8443", "upstream.internal:8080", "svc.internal:9443"} {
+		if !has(want) {
+			t.Errorf("CandidateVhosts missing %q: %v", want, vhosts)
+		}
+	}
+	joined := strings.ToLower(strings.Join(vhosts, " "))
+	for _, forbidden := range []string{
+		"admin:p4ssw0rd99", "p4ssw0rd99", "admin",
+		strings.ToLower(lowerJWT), "eyj",
+		cookieVal, bearerVal, apiKeyVal, "my.secret.pass99",
+		"window.location", "document.cookie", "json.stringify",
+		"jquery.min.js", "1.0", "3.14",
+		"alice.smith", "corp.internal", "rawbody.noise.example",
+		longRandom, "app.example.test",
+	} {
+		if strings.Contains(joined, forbidden) {
+			t.Errorf("CandidateVhosts leaked forbidden token %q: %v", forbidden, vhosts)
+		}
+	}
+	if causalTaskContainsString(a.tasks["7"], "P4ssw0rd99") || causalTaskContainsString(a.tasks["7"], "p4ssw0rd99") {
+		t.Fatal("URL userinfo password retained in analyzer state")
+	}
+}
+
+func TestCausalRedactBeforeTruncateAndExpandedKVRedaction(t *testing.T) {
+	a := NewCausalAnalyzer()
+	task := a.taskLocked("8")
+	// Place secret crossing signalMaxDetailLen (200) so truncating first would
+	// leave a partial unredacted token behind.
+	secret := "sk_live_0123456789abcdefABCDEF"
+	detail := strings.Repeat("x", signalMaxDetailLen-12) + " " + secret + " tail"
+	a.addSignalLocked(task, PassiveSignal{
+		Key:      "TEST|redact",
+		Kind:     "TIMING_ANOMALY",
+		Severity: "high",
+		Host:     "app.example.test:443",
+		Detail:   detail,
+		SampleID: "ex-1",
+	})
+	if len(task.signals) != 1 {
+		t.Fatalf("signals = %+v", task.signals)
+	}
+	got := task.signals[0].Detail
+	if strings.Contains(got, "sk_live_") {
+		t.Fatalf("secret prefix survived redact-before-truncate: %q", got)
+	}
+	if !strings.Contains(got, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] marker after redaction: %q", got)
+	}
+
+	rawKV := "cookie=COOKIEVAL1 jwt=JWTVAL2 csrf=CSRFVAL3 xsrf=XSRFVAL4 session=SESSVAL5 tok=eyjhbgcioijiuzi1niJ9.eyjzdwiioiixmjm0nteyin0.abcdefghij123456"
+	redacted := redactSignalText(rawKV)
+	for _, secretVal := range []string{"COOKIEVAL1", "JWTVAL2", "CSRFVAL3", "XSRFVAL4", "SESSVAL5", "abcdefghij123456"} {
+		if strings.Contains(redacted, secretVal) {
+			t.Fatalf("redactSignalText leaked %q in %q", secretVal, redacted)
+		}
+	}
+}
+
+func TestCausalCanonicalHostPortVhostAndGet404Accuracy(t *testing.T) {
+	const cookie = "sid=CANON_SESSION"
+	jsonHdr := func() http.Header { return http.Header{"Content-Type": {"application/json"}} }
+	makeObs := func(id, method, rawURL, host, reqHost, tmpl string, status int, body string) Observed {
+		return Observed{
+			ID: id, TaskID: "1", Method: method, URL: rawURL, Host: host, ReqHost: reqHost,
+			Template: tmpl, Status: status, DurationMS: 15,
+			ReqHeader:  http.Header{"Cookie": {cookie}},
+			RespHeader: jsonHdr(), RespBody: []byte(body),
+		}
+	}
+
+	t.Run("default port and trailing DNS dot match", func(t *testing.T) {
+		a := NewCausalAnalyzer()
+		a.Observe(makeObs("ex-1", "GET", "https://example.com/profile", "example.com", "example.com", "/profile", 200, `{"role":"user"}`))
+		a.Observe(makeObs("ex-2", "POST", "https://example.com:443/promote", "example.com:443", "example.com:443", "/promote", 403, `{"error":"denied"}`))
+		a.Observe(makeObs("ex-3", "GET", "https://example.com./profile", "example.com.", "example.com.", "/profile", 200, `{"role":"admin"}`))
+		var dirty *PassiveSignal
+		for i := range a.SignalsForTask("1") {
+			sig := a.SignalsForTask("1")[i]
+			if sig.Kind == "DIRTY_STATE_MUTATION" {
+				dirty = &sig
+			}
+		}
+		if dirty == nil {
+			t.Fatalf("expected DIRTY_STATE_MUTATION across canonical host forms, got %+v", a.SignalsForTask("1"))
+		}
+		if dirty.Host != "example.com:443" {
+			t.Fatalf("dirty.Host = %q, want example.com:443", dirty.Host)
+		}
+		if !strings.HasPrefix(dirty.Detail, "POST /promote (403) -> GET /profile;") {
+			t.Fatalf("mutator route not placed first in detail: %q", dirty.Detail)
+		}
+		for _, id := range []string{"before_exchange_id=ex-1", "mutator_exchange_id=ex-2", "after_exchange_id=ex-3"} {
+			if !strings.Contains(dirty.Detail, id) {
+				t.Fatalf("detail missing %q: %q", id, dirty.Detail)
+			}
+		}
+	})
+
+	t.Run("http vs https stay separate", func(t *testing.T) {
+		a := NewCausalAnalyzer()
+		a.Observe(makeObs("ex-1", "GET", "http://example.com/profile", "example.com", "", "/profile", 200, `{"role":"user"}`))
+		a.Observe(makeObs("ex-2", "POST", "https://example.com/promote", "example.com", "", "/promote", 403, `{"error":"denied"}`))
+		a.Observe(makeObs("ex-3", "GET", "http://example.com/profile", "example.com", "", "/profile", 200, `{"role":"admin"}`))
+		for _, sig := range a.SignalsForTask("1") {
+			if sig.Kind == "DIRTY_STATE_MUTATION" {
+				t.Fatalf("http and https collided: %+v", sig)
+			}
+		}
+	})
+
+	t.Run("distinct ports on same IP stay separate", func(t *testing.T) {
+		a := NewCausalAnalyzer()
+		a.Observe(makeObs("ex-1", "GET", "http://172.22.1.189:8080/p", "172.22.1.189:8080", "", "/p", 200, `{"v":1}`))
+		a.Observe(makeObs("ex-2", "POST", "http://172.22.1.189:8081/p", "172.22.1.189:8081", "", "/p", 403, `{"error":"denied"}`))
+		a.Observe(makeObs("ex-3", "GET", "http://172.22.1.189:8080/p", "172.22.1.189:8080", "", "/p", 200, `{"v":2}`))
+		for _, sig := range a.SignalsForTask("1") {
+			if sig.Kind == "DIRTY_STATE_MUTATION" {
+				t.Fatalf("ports 8080 and 8081 collided: %+v", sig)
+			}
+		}
+	})
+
+	t.Run("IPv6 canonical forms match", func(t *testing.T) {
+		a := NewCausalAnalyzer()
+		a.Observe(makeObs("ex-1", "GET", "https://[2001:0db8::1]/p", "[2001:0db8::1]", "", "/p", 200, `{"v":1}`))
+		a.Observe(makeObs("ex-2", "POST", "https://[2001:db8::1]:443/p", "[2001:db8::1]:443", "", "/p", 403, `{"error":"denied"}`))
+		a.Observe(makeObs("ex-3", "GET", "https://[2001:db8::1]/p", "[2001:db8::1]", "", "/p", 200, `{"v":2}`))
+		var dirty *PassiveSignal
+		for i := range a.SignalsForTask("1") {
+			sig := a.SignalsForTask("1")[i]
+			if sig.Kind == "DIRTY_STATE_MUTATION" {
+				dirty = &sig
+			}
+		}
+		if dirty == nil || dirty.Host != "[2001:db8::1]:443" {
+			t.Fatalf("IPv6 canonical match failed: %+v", a.SignalsForTask("1"))
+		}
+	})
+
+	t.Run("distinct ReqHost vhosts on same IP:port do not collide", func(t *testing.T) {
+		a := NewCausalAnalyzer()
+		a.Observe(makeObs("ex-1", "GET", "http://172.22.1.189:8080/p", "172.22.1.189:8080", "alpha.internal", "/p", 200, `{"v":1}`))
+		a.Observe(makeObs("ex-2", "POST", "http://172.22.1.189:8080/p", "172.22.1.189:8080", "beta.internal", "/p", 403, `{"error":"denied"}`))
+		a.Observe(makeObs("ex-3", "GET", "http://172.22.1.189:8080/p", "172.22.1.189:8080", "alpha.internal", "/p", 200, `{"v":2}`))
+		for _, sig := range a.SignalsForTask("1") {
+			if sig.Kind == "DIRTY_STATE_MUTATION" {
+				t.Fatalf("distinct ReqHost vhosts collided: %+v", sig)
+			}
+		}
+	})
+
+	t.Run("GET 404 does not overwrite pending failed POST mutator", func(t *testing.T) {
+		a := NewCausalAnalyzer()
+		a.Observe(makeObs("ex-before", "GET", "https://example.com/profile", "example.com", "", "/profile", 200, `{"role":"user"}`))
+		a.Observe(makeObs("ex-post", "POST", "https://example.com/promote", "example.com", "", "/promote", 403, `{"error":"denied"}`))
+		a.Observe(makeObs("ex-404", "GET", "https://example.com/favicon.ico", "example.com", "", "/favicon.ico", 404, `not found`))
+		a.Observe(makeObs("ex-after", "GET", "https://example.com/profile", "example.com", "", "/profile", 200, `{"role":"admin"}`))
+		var dirty *PassiveSignal
+		for i := range a.SignalsForTask("1") {
+			sig := a.SignalsForTask("1")[i]
+			if sig.Kind == "DIRTY_STATE_MUTATION" {
+				dirty = &sig
+			}
+		}
+		if dirty == nil {
+			t.Fatalf("missing DIRTY_STATE_MUTATION after intervening GET 404: %+v", a.SignalsForTask("1"))
+		}
+		if !strings.Contains(dirty.Detail, "POST /promote (403)") || !strings.Contains(dirty.Detail, "mutator_exchange_id=ex-post") {
+			t.Fatalf("GET 404 overwrote POST mutator: %q", dirty.Detail)
+		}
+	})
+
+	t.Run("oversized canonical HTML hashes canonical form without false positives", func(t *testing.T) {
+		htmlHdr := http.Header{"Content-Type": {"text/html"}}
+		var b1, b2 strings.Builder
+		b1.WriteString("<html><body>")
+		b2.WriteString("<html><body><!-- comment -->")
+		for i := 0; i < 400; i++ {
+			fmt.Fprintf(&b1, "<p>item %d</p>", i)
+			fmt.Fprintf(&b2, "<p>  item   %d </p>", i)
+		}
+		b1.WriteString("</body></html>")
+		b2.WriteString("</body></html>")
+		fp1 := causalFingerprintBody([]byte(b1.String()), "text/html")
+		fp2 := causalFingerprintBody([]byte(b2.String()), "text/html")
+		if !bytes.Equal(fp1, fp2) || !bytes.HasPrefix(fp1, []byte("h:")) {
+			t.Fatalf("oversized canonical HTML fingerprints differed or were not hashed: %q vs %q", fp1, fp2)
+		}
+		a := NewCausalAnalyzer()
+		a.Observe(Observed{ID: "h1", TaskID: "1", Method: "GET", URL: "https://example.com/big", Template: "/big", Status: 200, ReqHeader: http.Header{"Cookie": {cookie}}, RespHeader: htmlHdr, RespBody: []byte(b1.String())})
+		a.Observe(Observed{ID: "h2", TaskID: "1", Method: "POST", URL: "https://example.com/big", Template: "/big", Status: 403, ReqHeader: http.Header{"Cookie": {cookie}}, RespHeader: htmlHdr, RespBody: []byte("denied")})
+		a.Observe(Observed{ID: "h3", TaskID: "1", Method: "GET", URL: "https://example.com/big", Template: "/big", Status: 200, ReqHeader: http.Header{"Cookie": {cookie}}, RespHeader: htmlHdr, RespBody: []byte(b2.String())})
+		for _, sig := range a.SignalsForTask("1") {
+			if sig.Kind == "DIRTY_STATE_MUTATION" {
+				t.Fatalf("whitespace-only change in oversized HTML emitted false dirty signal: %+v", sig)
+			}
+		}
+	})
 }

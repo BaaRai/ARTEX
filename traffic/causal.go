@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -37,6 +39,7 @@ const (
 	causalMaxFingerprintBody   = 16 << 10
 	causalMaxFingerprintScan   = 64 << 10
 	causalMaxTopologyBodyScan  = 16 << 10
+	causalDirtyDetailMaxLen    = 240
 )
 
 // ProxyStack is the bounded passive topology observed for one (task, asset):
@@ -207,12 +210,19 @@ func (a *CausalAnalyzer) sessionLocked(task *causalTaskState, key string) *causa
 	return s
 }
 
+func causalDetailLimit(kind string) int {
+	if strings.EqualFold(strings.TrimSpace(kind), "DIRTY_STATE_MUTATION") {
+		return causalDirtyDetailMaxLen
+	}
+	return signalMaxDetailLen
+}
+
 func (a *CausalAnalyzer) addSignalLocked(task *causalTaskState, sig PassiveSignal) {
 	if sig.Kind == "" || sig.Key == "" {
 		return
 	}
 	sig.Template = sanitizeSignalTemplate(sig.Template)
-	sig.Detail = redactSignalText(cleanSignalDetail(sig.Detail))
+	sig.Detail = cleanSignalDetailLimit(redactSignalText(sig.Detail), causalDetailLimit(sig.Kind))
 	if sig.Severity == "" {
 		sig.Severity = "high"
 	}
@@ -239,11 +249,13 @@ func (a *CausalAnalyzer) addSignalLocked(task *causalTaskState, sig PassiveSigna
 }
 
 // Observe consumes one observed exchange. It is safe on the capture path: it
-// takes only an in-memory mutex and performs no I/O.
+// precomputes fingerprints, session hashes, and topology extractions before
+// acquiring the in-memory mutex and performs no I/O.
 func (a *CausalAnalyzer) Observe(o Observed) {
 	if a == nil || strings.TrimSpace(o.TaskID) == "" || o.Transport || o.ID == "" {
 		return
 	}
+	taskID := strings.TrimSpace(o.TaskID)
 	now := o.At
 	if now.IsZero() {
 		now = time.Now()
@@ -252,12 +264,7 @@ func (a *CausalAnalyzer) Observe(o Observed) {
 	if method == "" {
 		method = "GET"
 	}
-	host := strings.ToLower(strings.TrimSpace(o.Host))
-	if host == "" {
-		if u, err := url.Parse(strings.TrimSpace(o.URL)); err == nil && u.Host != "" {
-			host = strings.ToLower(strings.TrimSpace(u.Host))
-		}
-	}
+	host := canonicalCausalHost(o.URL, o.Host)
 	template := strings.TrimSpace(o.Template)
 	if template == "" {
 		if u, err := url.Parse(strings.TrimSpace(o.URL)); err == nil {
@@ -272,16 +279,32 @@ func (a *CausalAnalyzer) Observe(o Observed) {
 		mime = o.RespHeader.Get("Content-Type")
 	}
 	sh := jepa.ShapeOf(o.Status, mime, causalJepaHeaders(o.RespHeader), o.RespBody, nil)
-
 	displayTemplate := sanitizeSignalTemplate(template)
+
+	topo := precomputeCausalTopology(o, host, sh)
+	sessionHash := causalSessionHash(o.ReqHeader)
+	var (
+		dirty        bool
+		dirtyScope   string
+		curBody      []byte
+		resourceHash string
+	)
+	if sessionHash != "" {
+		dirty = causalDirtyRequest(o, mime)
+		dirtyScope = causalDirtyScopeKey(host, o.ReqHost)
+		if causalReadMethod(method) {
+			curBody = causalFingerprintBody(o.RespBody, mime)
+			resourceHash = causalResourceHash(o.URL, displayTemplate)
+		}
+	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	seq := a.nextSeqLocked()
-	task := a.taskLocked(strings.TrimSpace(o.TaskID))
-	a.observeTopologyLocked(task, o, host, mime, sh)
+	task := a.taskLocked(taskID)
+	a.observeTopologyLocked(task, topo)
 	a.observeTimingLocked(task, o, host, method, displayTemplate)
-	a.observeDirtyStateLocked(task, o, host, method, displayTemplate, mime, sh, now, seq)
+	a.observeDirtyStateLocked(task, o, host, dirtyScope, method, displayTemplate, mime, sh, sessionHash, dirty, curBody, resourceHash, now, seq)
 }
 
 // Reset discards all in-memory causal state. It runs when recorded traffic is
@@ -311,26 +334,41 @@ func (t *Traffic) invalidateCausalState() {
 	t.causalPublishMu.Unlock()
 }
 
-func (a *CausalAnalyzer) observeDirtyStateLocked(task *causalTaskState, o Observed, host, method, template, mime string, sh jepa.Shape, now time.Time, seq uint64) {
-	sessionHash := causalSessionHash(o.ReqHeader)
-	if sessionHash == "" {
+func causalFormatChangedFields(fields []string) string {
+	if len(fields) == 0 {
+		return ""
+	}
+	joined := strings.Join(fields, ",")
+	if len(fields) <= 2 && len(joined) <= 56 {
+		return joined
+	}
+	first := fields[0]
+	if len(first) > 48 {
+		first = truncateUTF8([]byte(first), 48)
+	}
+	if len(fields) == 1 {
+		return first
+	}
+	return fmt.Sprintf("%s(+%d)", first, len(fields)-1)
+}
+
+func (a *CausalAnalyzer) observeDirtyStateLocked(task *causalTaskState, o Observed, host, scopeKey, method, template, mime string, sh jepa.Shape, sessionHash string, dirty bool, curBody []byte, resourceHash string, now time.Time, seq uint64) {
+	if sessionHash == "" || scopeKey == "" {
 		return
 	}
-	dirty := causalDirtyRequest(o, mime)
 	if causalReadMethod(method) {
 		sess := a.sessionLocked(task, sessionHash)
-		key := causalEndpointKey{host: host, method: method, template: template, resource: causalResourceHash(o.URL, template)}
+		key := causalEndpointKey{host: scopeKey, method: method, template: template, resource: resourceHash}
 		prev := sess.reads[key]
-		curBody := causalFingerprintBody(o.RespBody, mime)
 		changed, fields := causalReadChanged(prev, o, mime, sh, curBody)
-		mut := sess.dirty[host]
+		mut := sess.dirty[scopeKey]
 		emit := prev != nil && changed && mut != nil && prev.baselineSeq < mut.seq && seq > mut.seq
 		if emit {
-			detail := fmt.Sprintf("before_exchange_id=%s mutator_exchange_id=%s after_exchange_id=%s changed_fields=%s: rejected/failed %s %s (status %d) changed later read %s %s",
-				prev.exchangeID, mut.exchangeID, o.ID, strings.Join(fields, ","),
-				mut.method, mut.template, mut.status, method, template)
+			detail := fmt.Sprintf("%s %s (%d) -> %s %s; changed_fields=%s; before_exchange_id=%s mutator_exchange_id=%s after_exchange_id=%s",
+				mut.method, mut.template, mut.status, method, template,
+				causalFormatChangedFields(fields), prev.exchangeID, mut.exchangeID, o.ID)
 			a.addSignalLocked(task, PassiveSignal{
-				Key:      fmt.Sprintf("DIRTY_STATE_MUTATION|%s|%s|%s|%s|%s|%s|%s", o.TaskID, host, method, template, prev.exchangeID, mut.exchangeID, o.ID),
+				Key:      fmt.Sprintf("DIRTY_STATE_MUTATION|%s|%s|%s|%s|%s|%s|%s", o.TaskID, scopeKey, method, template, prev.exchangeID, mut.exchangeID, o.ID),
 				Kind:     "DIRTY_STATE_MUTATION",
 				Severity: "high",
 				Host:     host,
@@ -341,7 +379,7 @@ func (a *CausalAnalyzer) observeDirtyStateLocked(task *causalTaskState, o Observ
 				Count:    1,
 				SampleID: o.ID,
 			})
-			delete(sess.dirty, host)
+			delete(sess.dirty, scopeKey)
 		}
 		if prev == nil {
 			if len(sess.reads) >= causalMaxReadsPerSession {
@@ -371,16 +409,20 @@ func (a *CausalAnalyzer) observeDirtyStateLocked(task *causalTaskState, o Observ
 			prev.baselineSeq = seq
 		}
 		if dirty {
-			a.setDirtyHostLocked(sess, host, &causalDirtyMutator{
-				exchangeID: o.ID, method: method, host: host, template: template,
-				status: o.Status, at: now, seq: seq,
-			})
+			// Do not let a failed safe read (e.g. GET /favicon.ico 404)
+			// overwrite a pending failed mutating request (POST/PUT/PATCH/DELETE).
+			if existing := sess.dirty[scopeKey]; existing == nil || !causalMutationMethod(existing.method) {
+				a.setDirtyHostLocked(sess, scopeKey, &causalDirtyMutator{
+					exchangeID: o.ID, method: method, host: host, template: template,
+					status: o.Status, at: now, seq: seq,
+				})
+			}
 		}
 		return
 	}
 	if dirty {
 		sess := a.sessionLocked(task, sessionHash)
-		a.setDirtyHostLocked(sess, host, &causalDirtyMutator{
+		a.setDirtyHostLocked(sess, scopeKey, &causalDirtyMutator{
 			exchangeID: o.ID, method: method, host: host, template: template,
 			status: o.Status, at: now, seq: seq,
 		})
@@ -388,7 +430,7 @@ func (a *CausalAnalyzer) observeDirtyStateLocked(task *causalTaskState, o Observ
 	}
 	if causalMutationMethod(method) {
 		sess := a.sessionLocked(task, sessionHash)
-		delete(sess.dirty, host)
+		delete(sess.dirty, scopeKey)
 	}
 }
 
@@ -471,8 +513,12 @@ func causalFingerprintBody(body []byte, mime string) []byte {
 	}
 	lowerMime := strings.ToLower(mime)
 	if strings.Contains(lowerMime, "html") || bytes.HasPrefix(bytes.TrimSpace(full), []byte("<")) {
-		if canonical, ok := causalFingerprintHTML(full); ok && len(canonical) <= causalMaxFingerprintBody {
-			return canonical
+		if canonical, ok := causalFingerprintHTML(full); ok {
+			if len(canonical) <= causalMaxFingerprintBody {
+				return canonical
+			}
+			sum := sha256.Sum256(canonical)
+			return []byte("h:" + hex.EncodeToString(sum[:]))
 		}
 	}
 	if len(full) <= causalMaxFingerprintBody {
@@ -484,8 +530,12 @@ func causalFingerprintBody(body []byte, mime string) []byte {
 			dec.UseNumber()
 			var v any
 			if err := dec.Decode(&v); err == nil {
-				if canonical, err := json.Marshal(causalHashJSONValues(v)); err == nil && len(canonical) <= causalMaxFingerprintBody {
-					return canonical
+				if canonical, err := json.Marshal(causalHashJSONValues(v)); err == nil {
+					if len(canonical) <= causalMaxFingerprintBody {
+						return canonical
+					}
+					sum := sha256.Sum256(canonical)
+					return []byte("h:" + hex.EncodeToString(sum[:]))
 				}
 			}
 		}
@@ -630,10 +680,11 @@ func causalDirtyRequest(o Observed, mime string) bool {
 		return false
 	}
 	_ = mime
-	body := strings.ToLower(string(o.RespBody))
-	if len(body) > causalMaxTopologyBodyScan {
-		body = body[:causalMaxTopologyBodyScan]
+	raw := o.RespBody
+	if len(raw) > causalMaxTopologyBodyScan {
+		raw = raw[:causalMaxTopologyBodyScan]
 	}
+	body := strings.ToLower(string(raw))
 	for _, marker := range causalErrorMarkers {
 		if strings.Contains(body, marker) {
 			return true
@@ -775,34 +826,283 @@ func causalMAD(values []int64, median int64) int64 {
 }
 
 var (
-	causalAuthorityHostRe = regexp.MustCompile(`(?i)(?:https?://|host\s*[:=]\s*)([a-z0-9][a-z0-9._:\[\]-]{0,252})`)
-	causalDomainRe        = regexp.MustCompile(`(?i)\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)(?::[0-9]{1,5})?\b`)
+	causalURLRe           = regexp.MustCompile(`(?i)\bhttps?://[^\s"'<>` + "`" + `(){},;]+`)
+	causalURLUserinfoRe   = regexp.MustCompile(`(?i)(https?://)[^\s"'<>` + "`" + `(){},;/@]+@`)
+	causalDirectiveHostRe = regexp.MustCompile(`(?i)\b(?:(?:x-(?:forwarded|original|backend)-)?host\s*[:=]\s*|(?:upstream|backend|proxy_pass)\s*(?:[:=]\s*|\s+))["']?(?:https?://)?([^\s"'<>` + "`" + `(){},;/?#]+)`)
+	causalDomainRe        = regexp.MustCompile(`(?i)\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::[0-9]{1,5})?)\b`)
 )
 
-func normalizeCausalAsset(s string) string {
-	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), "."))
+var causalRejectedExtensions = map[string]bool{
+	"js": true, "mjs": true, "cjs": true, "ts": true, "css": true, "map": true,
+	"png": true, "jpg": true, "jpeg": true, "gif": true, "svg": true, "ico": true,
+	"woff": true, "woff2": true, "ttf": true, "eot": true, "html": true, "htm": true,
+	"xml": true, "json": true, "txt": true, "pdf": true, "zip": true, "gz": true,
+	"wasm": true, "php": true, "asp": true, "aspx": true, "jsp": true,
 }
 
-func normalizeCausalAuthority(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	s = strings.Trim(s, "\"'<>()[]{}.,;")
-	if i := strings.Index(s, "/"); i >= 0 {
-		s = s[:i]
+var causalRejectedPrefixes = []string{
+	"window.", "document.", "console.", "object.", "array.",
+	"string.", "number.", "math.", "json.",
+}
+
+func splitCausalHostPort(raw string) (host, port string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", ""
 	}
-	if i := strings.Index(s, "@"); i >= 0 {
-		s = s[i+1:]
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u != nil && u.Host != "" {
+			if hp := canonicalURLHostPort(u); hp != "" {
+				if h, p, splitErr := net.SplitHostPort(hp); splitErr == nil {
+					return h, p
+				}
+			}
+			s = u.Host
+		}
 	}
-	s = strings.TrimSuffix(s, ".")
-	if s == "" || len(s) > causalMaxVhostLen || strings.ContainsAny(s, " \t\r\n\\\"'<>`") {
+	var h, p string
+	if sh, sp, err := net.SplitHostPort(s); err == nil {
+		h, p = sh, sp
+	} else if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		h = strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+	} else {
+		h = s
+	}
+	h = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+	if h == "" {
+		return "", ""
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		h = addr.Unmap().String()
+	}
+	p = strings.TrimSpace(p)
+	if p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n <= 0 || n > 65535 {
+			return "", ""
+		}
+		p = strconv.Itoa(n)
+	}
+	return h, p
+}
+
+func canonicalCausalHost(rawURL, rawHost string) string {
+	if trimmedURL := strings.TrimSpace(rawURL); trimmedURL != "" {
+		if u, err := url.Parse(trimmedURL); err == nil && u != nil && u.Host != "" {
+			if hp := canonicalURLHostPort(u); hp != "" {
+				return hp
+			}
+		}
+	}
+	raw := strings.TrimSpace(rawHost)
+	if raw == "" {
 		return ""
 	}
+	if strings.Contains(raw, "://") {
+		if u, err := url.Parse(raw); err == nil && u != nil && u.Host != "" {
+			if hp := canonicalURLHostPort(u); hp != "" {
+				return hp
+			}
+		}
+	}
+	host, port := splitCausalHostPort(raw)
+	if host == "" {
+		return ""
+	}
+	if port != "" {
+		return net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
+	}
+	return host
+}
+
+func causalDirtyScopeKey(canonicalHost, reqHost string) string {
+	if canonicalHost == "" {
+		return ""
+	}
+	normReq := normalizeCausalAuthority(reqHost)
+	if normReq == "" || normReq == canonicalHost {
+		return canonicalHost
+	}
+	urlH, urlP := splitCausalHostPort(canonicalHost)
+	reqH, reqP := splitCausalHostPort(normReq)
+	if reqH != "" && reqH == urlH && (reqP == "" || reqP == urlP) {
+		return canonicalHost
+	}
+	return canonicalHost + "|vhost=" + normReq
+}
+
+func isPureNumericHost(s string) bool {
+	if s == "" {
+		return false
+	}
+	hasDigit := false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' || c == ':' || c == '[' || c == ']') {
+		if c >= '0' && c <= '9' {
+			hasDigit = true
+		} else if c != '.' {
+			return false
+		}
+	}
+	return hasDigit
+}
+
+func isAlphaOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'a' || s[i] > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeCausalAuthority(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	trimmed = strings.Trim(trimmed, "\"'<>(){}.,;")
+	if trimmed == "" || strings.Contains(trimmed, "@") {
+		return ""
+	}
+	if i := strings.IndexAny(trimmed, "/?#"); i >= 0 {
+		trimmed = trimmed[:i]
+	}
+	if trimmed == "" || strings.Contains(trimmed, "@") {
+		return ""
+	}
+	if looksLikeJWTSegment(trimmed) {
+		return ""
+	}
+	s := strings.ToLower(trimmed)
+	if strings.HasPrefix(s, "[") && !strings.Contains(s, "]") {
+		return ""
+	}
+	if !strings.HasPrefix(s, "[") {
+		s = strings.TrimRight(s, "]")
+	}
+	if s == "" || len(s) > causalMaxVhostLen || strings.ContainsAny(s, " \t\r\n\\\"'<>`@") {
+		return ""
+	}
+
+	var host, port string
+	if strings.HasPrefix(s, "[") {
+		closeIdx := strings.IndexByte(s, ']')
+		if closeIdx <= 1 {
+			return ""
+		}
+		addrStr := s[1:closeIdx]
+		rest := s[closeIdx+1:]
+		if rest != "" {
+			if !strings.HasPrefix(rest, ":") {
+				return ""
+			}
+			port = rest[1:]
+		}
+		addr, err := netip.ParseAddr(addrStr)
+		if err != nil {
+			return ""
+		}
+		canonIP := addr.Unmap().String()
+		if port != "" {
+			n, err := strconv.Atoi(port)
+			if err != nil || n <= 0 || n > 65535 {
+				return ""
+			}
+			return net.JoinHostPort(canonIP, strconv.Itoa(n))
+		}
+		if strings.Contains(canonIP, ":") {
+			return "[" + canonIP + "]"
+		}
+		return canonIP
+	}
+
+	if strings.Count(s, ":") > 1 {
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			return ""
+		}
+		canonIP := addr.Unmap().String()
+		if strings.Contains(canonIP, ":") {
+			return "[" + canonIP + "]"
+		}
+		return canonIP
+	}
+
+	if strings.Contains(s, ":") {
+		h, p, err := net.SplitHostPort(s)
+		if err != nil || p == "" {
+			return ""
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n <= 0 || n > 65535 {
+			return ""
+		}
+		host, port = h, strconv.Itoa(n)
+	} else {
+		host = s
+	}
+
+	host = strings.TrimSuffix(host, ".")
+	if host == "" || len(host) > causalMaxVhostLen {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		canonIP := addr.Unmap().String()
+		if port != "" {
+			return net.JoinHostPort(canonIP, port)
+		}
+		return canonIP
+	}
+
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') {
 			return ""
 		}
 	}
-	return s
+	if isPureNumericHost(host) {
+		return ""
+	}
+	for _, pfx := range causalRejectedPrefixes {
+		if strings.HasPrefix(host, pfx) {
+			return ""
+		}
+	}
+	if strings.HasPrefix(host, "eyj") && (len(host) >= 12 || strings.Contains(host, ".")) {
+		return ""
+	}
+
+	labels := strings.Split(host, ".")
+	if len(labels) == 1 {
+		if len(labels[0]) > 40 || strings.HasPrefix(labels[0], "-") || strings.HasSuffix(labels[0], "-") {
+			return ""
+		}
+	} else {
+		tld := labels[len(labels)-1]
+		if tld == "" || len(tld) > 24 || isPureNumericHost(tld) || strings.Contains(tld, "_") || causalRejectedExtensions[tld] {
+			return ""
+		}
+		validAlphaTLD := len(tld) >= 2 && len(tld) <= 15 && isAlphaOnly(tld)
+		for _, lbl := range labels {
+			if lbl == "" || len(lbl) > 63 || strings.HasPrefix(lbl, "-") || strings.HasSuffix(lbl, "-") {
+				return ""
+			}
+			if len(lbl) > 40 {
+				if !validAlphaTLD || strings.Contains(lbl, "_") || !strings.Contains(lbl, "-") {
+					return ""
+				}
+			}
+		}
+	}
+
+	if port != "" {
+		return host + ":" + port
+	}
+	return host
 }
 
 func addCausalUnique(list *[]string, value string, max int) {
@@ -832,32 +1132,207 @@ func cleanCausalValue(s string, max int) string {
 	return s
 }
 
-func extractCausalAuthorities(text string, add func(string)) {
+func parseCausalURLHost(rawURL string) string {
+	s := strings.TrimSpace(rawURL)
+	for strings.HasSuffix(s, ".") || strings.HasSuffix(s, ":") {
+		s = s[:len(s)-1]
+	}
+	for strings.HasSuffix(s, "]") && strings.Count(s, "[") < strings.Count(s, "]") {
+		s = s[:len(s)-1]
+	}
+	if u, err := url.Parse(s); err == nil && u != nil && u.Host != "" {
+		return u.Host
+	}
+	// Fallback for malformed URLs (e.g. unescaped '@' inside password):
+	// strip scheme, isolate authority before '/?#', discard everything through last '@'.
+	idx := strings.Index(s, "://")
+	if idx < 0 {
+		return ""
+	}
+	rest := s[idx+3:]
+	if cut := strings.IndexAny(rest, "/?#"); cut >= 0 {
+		rest = rest[:cut]
+	}
+	if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+		rest = rest[at+1:]
+	}
+	return rest
+}
+
+func causalRequestSecrets(h http.Header) []string {
+	if len(h) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(raw string) {
+		v := strings.ToLower(strings.TrimSpace(raw))
+		if len(v) < 4 || seen[v] {
+			return
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	for _, raw := range h.Values("Cookie") {
+		for _, part := range strings.Split(raw, ";") {
+			if _, val, ok := strings.Cut(strings.TrimSpace(part), "="); ok {
+				add(val)
+			}
+		}
+	}
+	for _, raw := range h.Values("Authorization") {
+		trimmed := strings.TrimSpace(raw)
+		add(trimmed)
+		if fields := strings.Fields(trimmed); len(fields) >= 2 {
+			add(fields[len(fields)-1])
+		}
+	}
+	for _, name := range []string{"X-Api-Key", "Api-Key", "X-Auth-Token", "X-Access-Token", "X-Session-Token", "X-Csrf-Token", "X-Xsrf-Token"} {
+		for _, raw := range h.Values(name) {
+			add(raw)
+		}
+	}
+	return out
+}
+
+func causalMatchesRequestSecret(candidate string, secrets []string) bool {
+	if candidate == "" || len(secrets) == 0 {
+		return false
+	}
+	cand := strings.ToLower(candidate)
+	for _, sec := range secrets {
+		if cand == sec {
+			return true
+		}
+		if len(cand) >= 6 && !strings.Contains(sec, "://") && strings.Contains(sec, cand) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractCausalAuthorities(text string, allowRawDomains bool, add func(string)) {
 	text = strings.ToValidUTF8(text, "?")
+	const redactPad = 1024
+	if len(text) > causalMaxTopologyBodyScan+redactPad {
+		text = text[:causalMaxTopologyBodyScan+redactPad]
+	}
+	// Redact secrets before scanning or truncating so secrets crossing the scan
+	// boundary never leave partial tokens behind.
+	text = redactSignalText(text)
 	if len(text) > causalMaxTopologyBodyScan {
 		text = text[:causalMaxTopologyBodyScan]
 	}
-	for _, m := range causalAuthorityHostRe.FindAllStringSubmatch(text, -1) {
-		if len(m) > 1 {
-			add(normalizeCausalAuthority(m[1]))
+	for _, rawURL := range causalURLRe.FindAllString(text, -1) {
+		if host := parseCausalURLHost(rawURL); host != "" {
+			add(normalizeCausalAuthority(host))
 		}
 	}
-	for _, m := range causalDomainRe.FindAllStringSubmatch(text, -1) {
-		if len(m) > 1 {
-			add(normalizeCausalAuthority(m[1]))
+	scrubbed := causalURLUserinfoRe.ReplaceAllString(text, "$1")
+	for _, m := range causalDirectiveHostRe.FindAllStringSubmatch(scrubbed, -1) {
+		if len(m) <= 1 {
+			continue
 		}
+		norm := normalizeCausalAuthority(m[1])
+		if norm == "" {
+			continue
+		}
+		if !allowRawDomains && !strings.ContainsAny(norm, ".:") {
+			continue
+		}
+		add(norm)
+	}
+	if !allowRawDomains {
+		return
+	}
+	for _, idx := range causalDomainRe.FindAllStringSubmatchIndex(scrubbed, -1) {
+		if len(idx) < 4 || idx[2] < 0 || idx[3] < 0 {
+			continue
+		}
+		start, end := idx[2], idx[3]
+		if start > 0 && scrubbed[start-1] == '@' {
+			continue
+		}
+		if end < len(scrubbed) && scrubbed[end] == '@' {
+			continue
+		}
+		add(normalizeCausalAuthority(scrubbed[start:end]))
 	}
 }
 
-func (a *CausalAnalyzer) observeTopologyLocked(task *causalTaskState, o Observed, host, mime string, sh jepa.Shape) {
-	asset := normalizeCausalAsset(host)
+type causalPrecomputedTopology struct {
+	asset    string
+	banners  []string
+	errorSig string
+	vhosts   []string
+}
+
+func sameCausalAssetAuthority(candidate, asset string) bool {
+	if candidate == "" || asset == "" {
+		return false
+	}
+	if candidate == asset {
+		return true
+	}
+	ah, ap := splitCausalHostPort(asset)
+	ch, cp := splitCausalHostPort(candidate)
+	if ah == "" || ch == "" || ch != ah {
+		return false
+	}
+	return cp == "" || cp == ap
+}
+
+func precomputeCausalTopology(o Observed, host string, sh jepa.Shape) causalPrecomputedTopology {
+	asset := host
 	if asset == "" {
-		asset = normalizeCausalAsset(o.ReqHost)
+		asset = canonicalCausalHost("", o.ReqHost)
 	}
 	if asset == "" {
+		return causalPrecomputedTopology{}
+	}
+	res := causalPrecomputedTopology{asset: asset}
+	if o.RespHeader != nil {
+		for _, name := range []string{"Server", "Via", "X-Powered-By"} {
+			for _, headerVal := range o.RespHeader.Values(name) {
+				for _, part := range strings.Split(headerVal, ",") {
+					if v := cleanCausalValue(part, causalMaxBannerLen); v != "" {
+						addCausalUnique(&res.banners, v, causalMaxBannersPerAsset)
+					}
+				}
+			}
+		}
+	}
+	if o.Status == 400 || o.Status == 403 || o.Status == 502 {
+		res.errorSig = fmt.Sprintf("%d:%s:%s", o.Status, sh.Kind, sh.Skeleton)
+	}
+	reqSecrets := causalRequestSecrets(o.ReqHeader)
+	addVhost := func(v string) {
+		if v == "" || sameCausalAssetAuthority(v, asset) || causalMatchesRequestSecret(v, reqSecrets) {
+			return
+		}
+		addCausalUnique(&res.vhosts, v, causalMaxVhostsPerAsset)
+	}
+	if v := normalizeCausalAuthority(o.ReqHost); v != "" {
+		addVhost(v)
+	}
+	if o.RespHeader != nil {
+		for _, name := range []string{"Location", "Content-Location", "X-Forwarded-Host", "X-Original-Host", "X-Backend-Host", "Host", "Link", "Refresh"} {
+			for _, val := range o.RespHeader.Values(name) {
+				extractCausalAuthorities(val, true, addVhost)
+			}
+		}
+	}
+	if len(o.RespBody) > 0 {
+		extractCausalAuthorities(string(o.RespBody), false, addVhost)
+	}
+	return res
+}
+
+func (a *CausalAnalyzer) observeTopologyLocked(task *causalTaskState, pre causalPrecomputedTopology) {
+	if pre.asset == "" {
 		return
 	}
-	topo := task.topology[asset]
+	topo := task.topology[pre.asset]
 	if topo == nil {
 		if len(task.topology) >= causalMaxAssetsPerTask {
 			var oldKey string
@@ -872,42 +1347,17 @@ func (a *CausalAnalyzer) observeTopologyLocked(task *causalTaskState, o Observed
 			}
 		}
 		topo = &causalTopologyState{}
-		task.topology[asset] = topo
+		task.topology[pre.asset] = topo
 	}
 	topo.lastSeq = a.nextSeqLocked()
-	if o.RespHeader != nil {
-		for _, name := range []string{"Server", "Via", "X-Powered-By"} {
-			for _, headerVal := range o.RespHeader.Values(name) {
-				for _, part := range strings.Split(headerVal, ",") {
-					if v := cleanCausalValue(part, causalMaxBannerLen); v != "" {
-						addCausalUnique(&topo.banners, v, causalMaxBannersPerAsset)
-					}
-				}
-			}
-		}
+	for _, b := range pre.banners {
+		addCausalUnique(&topo.banners, b, causalMaxBannersPerAsset)
 	}
-	if o.Status == 400 || o.Status == 403 || o.Status == 502 {
-		sig := fmt.Sprintf("%d:%s:%s", o.Status, sh.Kind, sh.Skeleton)
-		addCausalUnique(&topo.errorSigs, sig, causalMaxErrorSigsPerAsset)
+	if pre.errorSig != "" {
+		addCausalUnique(&topo.errorSigs, pre.errorSig, causalMaxErrorSigsPerAsset)
 	}
-	addVhost := func(v string) {
-		if v == "" || v == asset {
-			return
-		}
+	for _, v := range pre.vhosts {
 		addCausalUnique(&topo.vhosts, v, causalMaxVhostsPerAsset)
-	}
-	if v := normalizeCausalAuthority(o.ReqHost); v != "" {
-		addVhost(v)
-	}
-	if o.RespHeader != nil {
-		for _, name := range []string{"Location", "Content-Location", "X-Forwarded-Host", "X-Original-Host", "X-Backend-Host", "Host", "Link", "Refresh"} {
-			for _, val := range o.RespHeader.Values(name) {
-				extractCausalAuthorities(val, addVhost)
-			}
-		}
-	}
-	if len(o.RespBody) > 0 {
-		extractCausalAuthorities(string(o.RespBody), addVhost)
 	}
 }
 
@@ -942,7 +1392,7 @@ func (a *CausalAnalyzer) SignalsForTask(taskID string) []PassiveSignal {
 			Severity: "medium",
 			Host:     stack.Asset,
 			Context:  "passive_topology",
-			Detail:   redactSignalText(cleanSignalDetail(detail)),
+			Detail:   cleanSignalDetail(redactSignalText(detail)),
 			Count:    1,
 		})
 	}
@@ -1002,22 +1452,30 @@ func (a *CausalAnalyzer) causalSignalsForTasks(taskIDs []int64) []PassiveSignal 
 }
 
 func causalSignalHostMatches(rawHost, hostName, port string, includeSub bool) bool {
-	sigHost, sigPort, err := normalizeSearchHost(rawHost)
-	if err != nil {
+	sigHost, sigPort := splitCausalHostPort(rawHost)
+	if sigHost == "" {
 		return false
 	}
-	if port != "" {
-		if sigPort != "" && sigPort != port {
+	queryHost, queryPort := splitCausalHostPort(hostName)
+	if queryHost == "" {
+		return false
+	}
+	wantPort := strings.TrimSpace(port)
+	if wantPort == "" {
+		wantPort = queryPort
+	}
+	if wantPort != "" {
+		if sigPort != "" && sigPort != wantPort {
 			return false
 		}
-		if sigPort == "" && port != "80" && port != "443" {
+		if sigPort == "" && wantPort != "80" && wantPort != "443" {
 			return false
 		}
 	}
-	if sigHost == hostName {
+	if sigHost == queryHost {
 		return true
 	}
-	return includeSub && strings.HasSuffix(sigHost, "."+hostName)
+	return includeSub && strings.HasSuffix(sigHost, "."+queryHost)
 }
 
 // causalSignalsForSignalTool exposes the live causal analyzer leads through
@@ -1051,7 +1509,7 @@ func mergeCausalSignalReport(rep SignalReport, causal []PassiveSignal, limit int
 	total := rep.SignalCount
 	for _, sig := range causal {
 		sig.Template = sanitizeSignalTemplate(sig.Template)
-		sig.Detail = redactSignalText(cleanSignalDetail(sig.Detail))
+		sig.Detail = cleanSignalDetailLimit(redactSignalText(sig.Detail), causalDetailLimit(sig.Kind))
 		if prev, ok := byKey[sig.Key]; ok {
 			if sig.Count > prev.Count {
 				prev.Count = sig.Count

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -129,8 +130,8 @@ func (t *Traffic) ObserveTransportFailure(taskID, method, rawURL string, status 
 }
 
 // canonicalURLHostPort returns the lower-case host:port of an absolute URL,
-// using the scheme's default port when the URL names none. Transport health is
-// always keyed by host:port, never by a bare hostname.
+// using the scheme's default port when the URL names none. IPv4-mapped IPv6
+// addresses and IPv6 literals are canonicalized via netip.ParseAddr.
 func canonicalURLHostPort(u *url.URL) string {
 	if u == nil {
 		return ""
@@ -139,14 +140,17 @@ func canonicalURLHostPort(u *url.URL) string {
 	port := strings.TrimSpace(u.Port())
 	if port == "" {
 		switch strings.ToLower(u.Scheme) {
-		case "http":
+		case "http", "ws":
 			port = "80"
-		case "https":
+		case "https", "wss":
 			port = "443"
 		}
 	}
 	if host == "" || port == "" {
 		return ""
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		host = addr.Unmap().String()
 	}
 	n, err := strconv.Atoi(port)
 	if err != nil || n <= 0 || n > 65535 {
