@@ -2502,6 +2502,7 @@
   "Traffic": "Lalu Lintas",
   "traffic capture": "penangkapan lalu lintas",
   "Traffic capture": "Penangkapan Lalu Lintas",
+  "Traffic capture saved, but the browser MCP could not be updated and does not follow it. See the server log.": "Pengaturan penangkapan lalu lintas tersimpan, tetapi MCP browser tidak dapat diperbarui dan tidak mengikuti pengaturan ini. Periksa log server.",
   "Traffic capture is disabled": "Penangkapan lalu lintas dinonaktifkan",
   "Traffic evidence {count}": "Bukti lalu lintas {count}",
   "Traffic evidence #{id}": "Bukti lalu lintas #{id}",

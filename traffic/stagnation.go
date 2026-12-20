@@ -102,11 +102,13 @@ type StagnationEvent struct {
 	Novelty       bool
 	Delta         ValueDelta
 	OracleChanged bool
+	gen           uint64
 }
 
 type stagnationEndpoint struct {
 	current           Signature
 	hasCurrent        bool
+	gen               uint64
 	streak            int
 	level             int // warning tiers already crossed
 	lastStatus        int
@@ -122,6 +124,7 @@ type stagnationEndpoint struct {
 type StagnationTracker struct {
 	mu        sync.Mutex
 	base      int
+	nextGen   uint64
 	endpoints map[EndpointKey]*stagnationEndpoint
 }
 
@@ -143,7 +146,7 @@ func (t *StagnationTracker) EventCurrent(ev StagnationEvent) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	ep := t.endpoints[ev.Key]
-	return ep != nil && ep.level > 0 && ep.streak >= ev.Tier
+	return ep != nil && ep.hasCurrent && ep.gen == ev.gen && ep.current == ev.Signature && ep.level > 0 && ep.streak >= ev.Tier
 }
 
 // Observe records one response and returns its stagnation event.
@@ -187,6 +190,8 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 		t.endpoints[key] = ep
 	}
 	if !ep.hasCurrent || sig != ep.current {
+		t.nextGen++
+		ep.gen = t.nextGen
 		ep.current = sig
 		ep.hasCurrent = true
 		ep.streak = 1
@@ -198,6 +203,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 		ep.lastExchangeID = s.ExchangeID
 		ev.Novelty = true
 		ev.Consecutive = ep.streak
+		ev.gen = ep.gen
 		advanceStagnationTier(ep, &ev, t.base)
 		return ev
 	}
@@ -215,7 +221,10 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 		if len(delta.ChangedFields) > 0 || delta.Truncated {
 			// A changing or incompletely comparable 200 value is a live oracle:
 			// reset the streak and let the worker continue instead of blocking it.
+			t.nextGen++
+			ep.gen = t.nextGen
 			ev.OracleChanged = true
+			ev.gen = ep.gen
 			ep.streak = 0
 			ep.level = 0
 			ep.current = sig
@@ -236,6 +245,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 	ep.lastBodyTruncated = s.BodyTruncated
 	ep.lastExchangeID = s.ExchangeID
 	ev.Consecutive = ep.streak
+	ev.gen = ep.gen
 	advanceStagnationTier(ep, &ev, t.base)
 	return ev
 }

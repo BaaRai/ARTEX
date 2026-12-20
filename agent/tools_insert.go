@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/enrich"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -148,6 +149,24 @@ func insertAssetsRuleLoadFailure(err error) (actool.Result, bool) {
 func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, item assetInputItem) {
 	if t.enrich == nil || id <= 0 {
 		return
+	}
+	ctx = enrich.WithTaskID(ctx, t.taskID)
+	ip := strings.TrimSpace(item.ServiceIP)
+	if ip == "" {
+		ip = strings.TrimSpace(item.IP)
+	}
+	if ip == "" {
+		if u, err := url.Parse(strings.TrimSpace(item.URL)); err == nil {
+			if h := u.Hostname(); net.ParseIP(h) != nil {
+				ip = h
+			}
+		}
+	}
+	ctx = enrich.WithAttributionIP(ctx, ip)
+	if t.as != nil {
+		if cid, err := t.as.AssetCompanyID(ctx, id); err == nil && cid != nil {
+			ctx = enrich.WithOriginCompany(ctx, cid)
+		}
 	}
 	switch typ {
 	case "root_domain", "subdomain":
@@ -353,6 +372,13 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						svcIP := item.ServiceIP
 						if svcIP == "" {
 							svcIP = item.IP
+						}
+						if svcIP == "" {
+							if u, uErr := url.Parse(strings.TrimSpace(item.URL)); uErr == nil {
+								if h := strings.TrimSpace(u.Hostname()); net.ParseIP(h) != nil {
+									svcIP = h
+								}
+							}
 						}
 						id, err = t.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 							URL:           item.URL,
@@ -768,6 +794,9 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// Android APK static surface JSON: app asset, scoped hosts, intel facts
 		// and declared-app frontier candidates.
 		t.ingestAndroidSurface(),
+		// Grey-box web source surface JSON/dir: scoped target_host check, framed
+		// source_surface fact, and canonical coverage frontier candidates.
+		t.ingestSourceSurface(),
 		// Task credentials (#3): reuse user-declared test accounts, record
 		// self-registered ones so they are not forgotten.
 		t.saveTaskCredential(), t.listTaskCredentials(),
