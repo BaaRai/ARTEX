@@ -415,7 +415,9 @@ func TestDesyncProbeSendCheckPostDialAndAbortsRemainingVariants(t *testing.T) {
 
 	var variantBytes atomic.Int64
 	var wg sync.WaitGroup
+	acceptDone := make(chan struct{})
 	go func() {
+		defer close(acceptDone)
 		for i := 0; i < 4; i++ {
 			c, err := ln.Accept()
 			if err != nil {
@@ -465,6 +467,7 @@ func TestDesyncProbeSendCheckPostDialAndAbortsRemainingVariants(t *testing.T) {
 		SendCheck: check,
 	}, dial)
 	ln.Close()
+	<-acceptDone
 	wg.Wait()
 	if err != nil {
 		t.Fatalf("DesyncProbe returned unexpected top-level error: %v", err)
