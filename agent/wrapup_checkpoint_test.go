@@ -128,6 +128,11 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 		{`Cookie:"SECRETASSIGN"},'SECRETTAIL'`, "SECRETTAIL", "[redacted]"},
 		{`curl -H 'Authorization':"SECRETASSIGN"'SECRETTAIL' https://target/api`, "SECRETTAIL", "curl -H [redacted] https://target/api"},
 		{`{"Authorization":["first","SECRETTAIL"],"next":"keep me"}`, "SECRETTAIL", `{[redacted],"next":"keep me"}`},
+		{`{"Authorization": Digest username="admin", nonce="n0nc3val", response="SECRETTAIL"}`, "SECRETTAIL", `{[redacted]}`},
+		{"curl --password 'first\nSECRETTAIL' https://target/api", "SECRETTAIL", "curl --password [redacted] https://target/api"},
+		{"curl --password \"first\nSECRETTAIL\" https://target/api", "SECRETTAIL", "curl --password [redacted] https://target/api"},
+		{"session='first\nSECRETTAIL' https://target/api", "SECRETTAIL", "[redacted] https://target/api"},
+		{"curl -u admin:'first\nSECRETTAIL' https://target/api", "SECRETTAIL", "curl -u [redacted] https://target/api"},
 	} {
 		got := redactCheckpointText(tc.in)
 		if strings.Contains(got, tc.secret) {

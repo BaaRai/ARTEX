@@ -228,7 +228,14 @@ func debriefJSONValueEnd(s string, i int) int {
 		return len(s)
 	default:
 		j := i
-		for j < len(s) && s[j] != ',' && s[j] != '}' && s[j] != ']' && s[j] != '\n' {
+		for j < len(s) && s[j] != '}' && s[j] != ']' && s[j] != '\n' {
+			if s[j] == '"' || s[j] == '\'' {
+				j = debriefQuotedEnd(s, j)
+				continue
+			}
+			if s[j] == ',' && !debriefParamFollows(s, j+1) {
+				break
+			}
 			j++
 		}
 		for j > i && (s[j-1] == ' ' || s[j-1] == '\t' || s[j-1] == '\r') {
@@ -236,6 +243,37 @@ func debriefJSONValueEnd(s string, i int) int {
 		}
 		return j
 	}
+}
+
+func debriefQuotedEnd(s string, i int) int {
+	quote := s[i]
+	for j := i + 1; j < len(s); j++ {
+		if s[j] == '\\' {
+			j++
+			continue
+		}
+		if s[j] == quote {
+			return j + 1
+		}
+	}
+	return len(s)
+}
+
+func debriefParamFollows(s string, i int) bool {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r') {
+		i++
+	}
+	start := i
+	for i < len(s) && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '_' || s[i] == '-') {
+		i++
+	}
+	if i == start {
+		return false
+	}
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r') {
+		i++
+	}
+	return i < len(s) && s[i] == '='
 }
 
 func redactDebriefText(s string) string {

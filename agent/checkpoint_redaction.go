@@ -10,7 +10,32 @@ import (
 // made of unquoted and complete single- or double-quoted segments. Quoted
 // segments may contain spaces, so a password like admin:'two words' is
 // consumed whole instead of leaving the tail behind.
-const checkpointShellArg = `(?:"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'|'[^'\n]*'|\\[\s\S]|[^\s"'\\|;&<>])+`
+const checkpointShellArg = `(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|'[^']*'|\\[\s\S]|[^\s"'\\|;&<>])+`
+
+var checkpointLabelLineRe = regexp.MustCompile(`^[ \t]*[*_#>` + "`" + `]*[A-Za-z][A-Za-z0-9 _-]{0,30}:`)
+
+// splitCheckpointSegments keeps a labeled checkpoint line from pairing an
+// unmatched quote in prose with a quote in a later command, while leaving
+// continued command lines and multiline quoted arguments in one segment.
+func splitCheckpointSegments(s string) []string {
+	lines := strings.SplitAfter(s, "\n")
+	parts := make([]string, 0, len(lines))
+	var cur strings.Builder
+	for _, line := range lines {
+		if line == "" {
+			continue
+		}
+		if cur.Len() > 0 && checkpointLabelLineRe.MatchString(line) {
+			parts = append(parts, cur.String())
+			cur.Reset()
+		}
+		cur.WriteString(line)
+	}
+	if cur.Len() > 0 {
+		parts = append(parts, cur.String())
+	}
+	return parts
+}
 
 var (
 	checkpointSessionRe = regexp.MustCompile(`(?i)(^|[^a-z0-9_.-])["']?session["']?\s*=\s*(?:` + checkpointShellArg + `)`)
@@ -22,9 +47,13 @@ var (
 // option handling is command-aware and checks the value shape so ordinary
 // arguments such as "sort -u urls.txt" or "ls -a /work" stay intact.
 func redactCheckpointText(s string) string {
-	s = redactCheckpointCLIFlags(s)
-	s = checkpointSessionRe.ReplaceAllString(s, "${1}[redacted]")
-	return redactDebriefText(s)
+	var out strings.Builder
+	for _, part := range splitCheckpointSegments(s) {
+		part = redactCheckpointCLIFlags(part)
+		part = checkpointSessionRe.ReplaceAllString(part, "${1}[redacted]")
+		out.WriteString(part)
+	}
+	return redactDebriefText(out.String())
 }
 
 func redactCheckpointCLIFlags(s string) string {
