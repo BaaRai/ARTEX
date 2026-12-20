@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"iter"
 	"net/http"
 	"net/http/httptest"
@@ -216,5 +217,193 @@ func TestGrowWorkersWhilePausedClaimsNothingUntilResume(t *testing.T) {
 	waitClaimers(t, m, task, stub, []string{"work#1", "work#2"})
 	if got := stub.cancelled.Load(); got != 0 {
 		t.Fatalf("stub cancellations=%d, want 0", got)
+	}
+}
+
+// taskRuntimeOf returns the task's runtime, or nil when it has none.
+func taskRuntimeOf(e *Engine, taskID string) *taskRuntime {
+	e.runtimeMu.Lock()
+	defer e.runtimeMu.Unlock()
+	return e.runtimes[taskID]
+}
+
+// recordLocalCleanup replaces the local process cleanup BeginDelete runs with
+// one that records the task dir it was given.
+func recordLocalCleanup(e *Engine) *[]string {
+	dirs := &[]string{}
+	e.localCleanup = func(dir string, _ ExecPrivilege) error {
+		*dirs = append(*dirs, dir)
+		return nil
+	}
+	return dirs
+}
+
+func TestGrowWorkersSkipsTaskBeingDeleted(t *testing.T) {
+	m, task, e, stub := growWorkersFixture(t)
+	startOneWorker(t, m, task, e, stub)
+	dirs := recordLocalCleanup(e)
+	if !e.BeginDelete(task.ID) {
+		t.Fatal("BeginDelete=false, want true")
+	}
+	if !reflect.DeepEqual(*dirs, []string{""}) {
+		t.Fatalf("local cleanup dirs=%q, want [\"\"]", *dirs)
+	}
+	if err := m.SetWorkers(3); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.growWorkers(task); got != 0 {
+		t.Fatalf("growWorkers=%d while the task is being deleted, want 0", got)
+	}
+	if got := e.taskWorkers(task.ID); got != 1 {
+		t.Fatalf("taskWorkers=%d while the task is being deleted, want 1", got)
+	}
+}
+
+func TestGrowWorkersGrowsAfterDeleteIsAborted(t *testing.T) {
+	m, task, e, stub := growWorkersFixture(t)
+	startOneWorker(t, m, task, e, stub)
+	recordLocalCleanup(e)
+	if !e.BeginDelete(task.ID) {
+		t.Fatal("BeginDelete=false, want true")
+	}
+	e.AbortDelete(task.ID, false)
+	if err := m.SetWorkers(3); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.growWorkers(task); got != 3 {
+		t.Fatalf("growWorkers=%d after the delete was aborted, want 3", got)
+	}
+	if got := e.taskWorkers(task.ID); got != 3 {
+		t.Fatalf("taskWorkers=%d after the delete was aborted, want 3", got)
+	}
+}
+
+// A task marked started with a recorded loop count but no runtime must not get
+// a new, parentless runtime from growWorkers.
+func TestGrowWorkersNeverCreatesARuntime(t *testing.T) {
+	m, task, e, _ := growWorkersFixture(t)
+	e.started.Store(task.ID, true)
+	e.workerCount.Store(task.ID, 1)
+	if err := m.SetWorkers(3); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.growWorkers(task); got != 1 {
+		t.Fatalf("growWorkers=%d for a task with no runtime, want 1", got)
+	}
+	if rt := taskRuntimeOf(e, task.ID); rt != nil {
+		t.Fatalf("runtime=%p after growWorkers on a task with no runtime, want nil", rt)
+	}
+	if got := e.taskWorkers(task.ID); got != 1 {
+		t.Fatalf("taskWorkers=%d for a task with no runtime, want 1", got)
+	}
+}
+
+// Positive twin: with a runtime in place, growWorkers adds to that runtime and
+// the new loops run under its context.
+func TestGrowWorkersAddsToTheExistingRuntime(t *testing.T) {
+	m, task, e, _ := growWorkersFixture(t)
+	e.started.Store(task.ID, true)
+	e.workerCount.Store(task.ID, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	want := e.registerTaskRoutines(ctx, task.ID, 0)
+	if want == nil {
+		t.Fatal("registerTaskRoutines returned nil")
+	}
+	if err := m.SetWorkers(3); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.growWorkers(task); got != 3 {
+		t.Fatalf("growWorkers=%d for a task with a runtime, want 3", got)
+	}
+	if got := taskRuntimeOf(e, task.ID); got != want {
+		t.Fatalf("runtime=%p after growWorkers, want the existing %p", got, want)
+	}
+	if got := e.taskWorkers(task.ID); got != 3 {
+		t.Fatalf("taskWorkers=%d for a task with a runtime, want 3", got)
+	}
+}
+
+func TestGrowWorkersSkipsTerminalTask(t *testing.T) {
+	m, task, e, stub := growWorkersFixture(t)
+	startOneWorker(t, m, task, e, stub)
+	if err := m.SetTaskStatus(task.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetWorkers(3); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.growWorkers(task); got != 1 {
+		t.Fatalf("growWorkers=%d for a done task, want 1", got)
+	}
+	if got := e.taskWorkers(task.ID); got != 1 {
+		t.Fatalf("taskWorkers=%d for a done task, want 1", got)
+	}
+	// Positive twin on the same task: back to running, the raise applies.
+	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.growWorkers(task); got != 3 {
+		t.Fatalf("growWorkers=%d after the task returned to running, want 3", got)
+	}
+	if got := e.taskWorkers(task.ID); got != 3 {
+		t.Fatalf("taskWorkers=%d after the task returned to running, want 3", got)
+	}
+}
+
+func TestSetWorkersAcceptsTheUpperBound(t *testing.T) {
+	m, _, _ := planningLoopFixture(t)
+	if err := m.SetWorkers(64); err != nil {
+		t.Fatalf("SetWorkers(64) = %v, want nil", err)
+	}
+	if got := m.Workers(); got != 64 {
+		t.Fatalf("workers setting=%d, want 64", got)
+	}
+}
+
+func TestSetWorkersRejectsAboveTheUpperBound(t *testing.T) {
+	m, _, _ := planningLoopFixture(t)
+	err := m.SetWorkers(65)
+	if err == nil || err.Error() != "workers must be <=64" {
+		t.Fatalf("SetWorkers(65) = %v, want \"workers must be <=64\"", err)
+	}
+	if got := m.Workers(); got != 1 {
+		t.Fatalf("workers setting=%d after a rejected SetWorkers(65), want 1", got)
+	}
+}
+
+func TestPutSettingsWorkersUpperBound(t *testing.T) {
+	m, task, e, stub := growWorkersFixture(t)
+	startOneWorker(t, m, task, e, stub)
+	s := &Server{m: m, engine: e}
+	rec := httptest.NewRecorder()
+	s.putSettings(rec, httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"workers":2000}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("PUT /api/settings {workers:2000} = %d, want 400: %s", rec.Code, rec.Body)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("PUT /api/settings {workers:2000} body=%q: %v", rec.Body, err)
+	}
+	if want := map[string]string{"error": "workers must be <=64"}; !reflect.DeepEqual(body, want) {
+		t.Fatalf("PUT /api/settings {workers:2000} body=%v, want %v", body, want)
+	}
+	if got := m.Workers(); got != 1 {
+		t.Fatalf("workers setting=%d after a rejected PUT, want 1", got)
+	}
+	if got := e.taskWorkers(task.ID); got != 1 {
+		t.Fatalf("taskWorkers=%d after a rejected PUT, want 1", got)
+	}
+	// Positive twin: the bound itself is accepted and grows the started task.
+	rec = httptest.NewRecorder()
+	s.putSettings(rec, httptest.NewRequest(http.MethodPut, "/api/settings", strings.NewReader(`{"workers":64}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/settings {workers:64} = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if got := m.Workers(); got != 64 {
+		t.Fatalf("workers setting=%d after PUT workers=64, want 64", got)
+	}
+	if got := e.taskWorkers(task.ID); got != 64 {
+		t.Fatalf("taskWorkers=%d after PUT workers=64, want 64", got)
 	}
 }

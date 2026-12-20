@@ -338,6 +338,25 @@ func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, cou
 	return rt
 }
 
+// addTaskRoutines reserves count more goroutines in a task runtime that Run
+// already created. It never creates a runtime: a grown loop must share the
+// task's run context so StopTask and Pause reach it. It returns nil when the
+// task has no runtime or the engine is draining. Callers hold deleteMu for
+// reading, as for registerTaskRoutines.
+func (e *Engine) addTaskRoutines(taskID string, count int) *taskRuntime {
+	e.runtimeMu.Lock()
+	defer e.runtimeMu.Unlock()
+	if e.draining {
+		return nil
+	}
+	rt := e.runtimes[taskID]
+	if rt == nil {
+		return nil
+	}
+	rt.wg.Add(count)
+	return rt
+}
+
 func runTaskRoutine(rt *taskRuntime, fn func(context.Context)) {
 	go func() {
 		defer rt.wg.Done()
@@ -536,7 +555,9 @@ func (e *Engine) IsPaused(taskID string) bool {
 // setting and returns the count now running. It never shrinks: a live
 // workerLoop may hold a claim, and cancelling it would disturb that claim. New
 // loops pass through the same pause, settle, budget and terminal-status gates
-// in workerLoop as the loops started by Run.
+// in workerLoop as the loops started by Run. A terminal task is not grown: its
+// loops only idle, so new ones would be goroutines with no work. A task with no
+// runtime (Run never registered one, or StopTask removed it) is not grown.
 func (e *Engine) growWorkers(t *Task) int {
 	if t == nil {
 		return 0
@@ -554,12 +575,12 @@ func (e *Engine) growWorkers(t *Task) int {
 	}
 	cur := v.(int)
 	target := e.m.Workers()
-	if target <= cur {
+	if target <= cur || isTerminalStatus(t.lifecycleSnapshot().Status) {
 		return cur
 	}
-	rt := e.registerTaskRoutines(context.Background(), t.ID, target-cur)
+	rt := e.addTaskRoutines(t.ID, target-cur)
 	if rt == nil {
-		return cur // the engine is draining
+		return cur // no runtime for this task, or the engine is draining
 	}
 	for i := cur; i < target; i++ {
 		name := fmt.Sprintf("work#%d", i+1)
