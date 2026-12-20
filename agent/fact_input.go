@@ -46,7 +46,7 @@ func factAssetIDSchema() map[string]any {
 func factItemSchema() map[string]any {
 	schema := obj(map[string]any{
 		"outcome":           str("Optional: verified, negative, blocked or incomplete. A checkpoint or blocker is not goal completion."),
-		"checkpoint":        str("Remaining steps and already-observed progress for incomplete work."),
+		"checkpoint":        str("Remaining steps and already-observed progress for incomplete work. Never include literal secrets (passwords, tokens, cookies, Authorization headers)."),
 		"revisit_condition": str("Concrete external prerequisite needed to revisit blocked work."),
 		"test_dimension":    str("Specific dimension actually tested."),
 		"observation_scope": factObservationScopeSchema(),

@@ -665,7 +665,7 @@ func PlannerBudgetExhaustedBlocks(tool string) bool {
 }
 
 // WorkerBudgetWrapup is returned in place of a refused tool call.
-const WorkerBudgetWrapup = "[Budget reached] This intent's token/turn budget is used up; the tool call was not executed. Do not run any more commands or probes. Write back what you identified but have not persisted yet (insert_assets, record_fact, report_finding), then, in a single standalone sentence of plain text, summarize what you did and your key conclusions."
+const WorkerBudgetWrapup = "[Budget reached] This intent's token/turn budget is used up; the tool call was not executed. Do not run any more commands or probes. Write back what you identified but have not persisted yet (insert_assets, record_fact, report_finding). If you leave work unfinished, record it with record_fact, outcome incomplete, and a checkpoint that says what is already done, the path of the files it left in your work directory, the command that was running and the next step; never copy literal secrets (passwords, tokens, cookies, Authorization headers) into the checkpoint. Then, in a single standalone sentence of plain text, summarize what you did and your key conclusions."
 
 // PlannerBudgetWrapup is returned in place of a refused planner tool call when
 // the task budget is exhausted or the forced wrap-up round forbids the tool.
