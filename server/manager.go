@@ -26,6 +26,7 @@ import (
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/jepa"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
@@ -284,6 +285,9 @@ type Manager struct {
 	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
+	jepa        *jepaLink              // world model, nil while it is off (jepa.go); set once by NewManager
+	stagnation  *stagnationLink        // traffic stagnation detector (stagnation.go); set once by NewManager
+	engine      atomic.Pointer[Engine] // running engine, set by NewEngine
 
 	taskUserAgents config.TaskUserAgents // existing tasks verified at startup
 
@@ -463,6 +467,12 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
+	// An ARTEX_JEPA_* value that cannot be read stops the start, like any other
+	// configuration error. Everything else about the world model fails open.
+	jepaCfg, err := jepa.FromEnv()
+	if err != nil {
+		return nil, err
+	}
 	// Resolve the data dir to an ABSOLUTE path up front. Every data path derives
 	// from it — notably the MITM CA cert, whose path is injected into worker shells
 	// (SSL_CERT_FILE/CURL_CA_BUNDLE) and read by WebFetch. A relative path (the
@@ -614,6 +624,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			// pins the connection so the proxy's own dial of the target is
 			// made by the task egress policy.
 			agent.SetSandboxRecordingProxy(tr.ProxyAddr(), tr.PinUpstream)
+			agent.SetRecordingProxyTaskURL(tr.TaskProxyURL)
 			go func() {
 				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
 				if err := tr.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -659,6 +670,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// Reconcile the seeded browser MCP with the persisted capture state, so a
 	// restart with capture already on keeps Playwright routed through the proxy.
 	m.syncBrowserMCPProxy()
+	m.startJepa(jepaCfg)
+	m.startStagnation()
 	return m, nil
 }
 
@@ -672,13 +685,15 @@ func (m *Manager) TrafficEnabled() bool {
 
 // SetTrafficEnabled persists and applies the traffic-capture toggle. Callers must
 // rebuild the agents (applyLLM) afterwards so the new proxy/tools/prompt take hold.
-func (m *Manager) SetTrafficEnabled(on bool) error {
+// browserSync reports the browser MCP step as globalProxyApply does; the flag
+// is saved even when that step failed.
+func (m *Manager) SetTrafficEnabled(on bool) (browserSync string, err error) {
 	// The browser MCP's proxy depends on both the capture flag and the global
 	// proxy: one sync at a time, so a stale one never lands last.
 	m.globalProxyMu.Lock()
 	defer m.globalProxyMu.Unlock()
 	if err := m.pg.SetBool(settingTrafficCapture, on); err != nil {
-		return err
+		return "", err
 	}
 	m.mu.Lock()
 	m.trafficOn = on
@@ -687,8 +702,7 @@ func (m *Manager) SetTrafficEnabled(on bool) error {
 	// Playwright routes through the MITM. Must run after the flag flip above, since
 	// ProxyAddr/ProxyCACert honor it. putSettings rebuilds agents next (applyLLM),
 	// which re-spawns the MCP with the new args/env.
-	m.syncBrowserMCPProxy()
-	return nil
+	return browserSyncResult(m.syncBrowserMCPProxy()), nil
 }
 
 // LLMRecordEnabled reports whether LLM request/response recording is on
@@ -916,6 +930,17 @@ func (m *Manager) syncBrowserMCPProxy() (synced bool, err error) {
 	return true, nil
 }
 
+// browserSyncResult turns a syncBrowserMCPProxy outcome into an apply step.
+func browserSyncResult(synced bool, err error) string {
+	switch {
+	case err != nil:
+		return applyFailed
+	case !synced:
+		return applySkipped
+	}
+	return applyOK
+}
+
 // proxyWithoutCredentials returns a proxy URL without its user:password, for
 // log lines and stored rows. An address that does not parse is returned as "":
 // its credentials cannot be told apart from the rest.
@@ -1138,7 +1163,7 @@ type globalProxyApply struct {
 // connections and tunnels keep their proxy, new ones take this one), then
 // the browser MCP. The caller holds globalProxyMu.
 func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
-	st := globalProxyApply{Saved: true, Recorder: applySkipped, BrowserSync: applyOK, Agents: applySkipped}
+	st := globalProxyApply{Saved: true, Recorder: applySkipped, Agents: applySkipped}
 	m.mu.Lock()
 	m.globalProxy = raw
 	m.mu.Unlock()
@@ -1148,12 +1173,7 @@ func (m *Manager) applyGlobalProxy(raw string) globalProxyApply {
 			st.Recorder = applyFailed
 		}
 	}
-	switch synced, err := m.syncBrowserMCPProxy(); {
-	case err != nil:
-		st.BrowserSync = applyFailed
-	case !synced:
-		st.BrowserSync = applySkipped
-	}
+	st.BrowserSync = browserSyncResult(m.syncBrowserMCPProxy())
 	return st
 }
 
@@ -1191,6 +1211,13 @@ func (m *Manager) UpdateProxyPoolEntry(id int64, edit pgdb.ProxyPoolEdit) (pgdb.
 }
 
 func (m *Manager) Close() error {
+	// Before the lock: the last signals of the engine read the task list.
+	if m.jepa != nil {
+		m.jepa.close()
+	}
+	if m.stagnation != nil {
+		m.stagnation.stop()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.traffic != nil {
@@ -1509,6 +1536,34 @@ func (m *Manager) DeleteCompanyWithAssets(id int64, deleteAssets bool) (int64, e
 	return assetsDeleted, nil
 }
 
+// refreshTaskCompanies copies a task's committed company scope rows onto its live
+// handle, which GET /api/tasks?company= filters on. It reads every company row,
+// approved or not, as ListTasks does at startup: the list is a label for the
+// operator, not an authorization, and an agent-linked company stays listed. Call it
+// after the scope edit commits; companyMu orders it with company deletion.
+func (m *Manager) refreshTaskCompanies(task *Task) error {
+	id, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		return err
+	}
+	m.companyMu.Lock()
+	defer m.companyMu.Unlock()
+	rows, err := m.Assets().ListTaskScope(id)
+	if err != nil {
+		return err
+	}
+	var companyIDs []int64
+	for _, row := range rows {
+		if row.Kind == "company" && row.CompanyID != nil {
+			companyIDs = append(companyIDs, *row.CompanyID)
+		}
+	}
+	task.updateLifecycle(func(state *taskLifecycleState) {
+		state.CompanyIDs = companyIDs
+	})
+	return nil
+}
+
 // ReplaceTaskLLMProfiles resets a task's ordered provider chain and mirrors the
 // committed state onto the live task handle. Terminal tasks are editable too —
 // their main-agent conversation keeps running on the chain after the task finishes.
@@ -1564,6 +1619,9 @@ func (m *Manager) LoadExisting() []*Task {
 		t := m.taskFromPG(pt)
 		m.tasks[id] = t
 		loaded = append(loaded, t)
+		if m.stagnation != nil {
+			m.stagnation.markStartupTask(id)
+		}
 	}
 	if m.active == "" {
 		var newest *Task
@@ -2385,9 +2443,16 @@ func (t *Task) Notify() {
 // round so it can spell out which intent finished (+ its output). Events pile up
 // (debounce) until the round drains them via drainTriggers.
 func (t *Task) NotifyDone(intentID int64) {
+	t.NotifyDoneWithResult(intentID, 0)
+}
+
+// NotifyDoneWithResult is NotifyDone carrying the exact result activity so a
+// retry publishing before the planner renders cannot be attributed to an older
+// completion wake-up.
+func (t *Task) NotifyDoneWithResult(intentID, resultActivityID int64) {
 	if intentID > 0 {
 		t.trigMu.Lock()
-		t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "done", IntentID: intentID})
+		t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "done", IntentID: intentID, ResultActivityID: resultActivityID})
 		t.trigMu.Unlock()
 	}
 	t.Notify()
@@ -2400,6 +2465,47 @@ func (t *Task) NotifyFinding(intentID int64, summary string) {
 	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
 	t.trigMu.Unlock()
 	t.Notify()
+}
+
+// NotifyOOB records that an asynchronous out-of-band DNSLog callback arrived
+// for this task (optionally attributed to intentID), then wakes the planner.
+func (t *Task) NotifyOOB(intentID int64, detail string) {
+	detail = strings.TrimSpace(detail)
+	if detail == "" {
+		return
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "oob_callback", IntentID: intentID, Detail: detail})
+	t.trigMu.Unlock()
+	t.Notify()
+}
+
+// hasPendingOOB reports whether an asynchronous OOB callback trigger is queued.
+// Quiet-mode edge suppression never drops an OOB callback.
+func (t *Task) hasPendingOOB() bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "oob_callback" {
+			return true
+		}
+	}
+	return false
+}
+
+// drainTriggersIfNoOOB atomically clears pending triggers and returns true
+// unless an asynchronous oob_callback or target-health trigger is queued, in
+// which case all pending triggers are preserved and it returns false.
+func (t *Task) drainTriggersIfNoOOB() bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "oob_callback" || (ev.Kind == "hint" && ev.HintOrigin == "target_health") {
+			return false
+		}
+	}
+	t.pendingTriggers = nil
+	return true
 }
 
 // NotifyGoal records that one OR MORE goals were added in a single set_goals call —
@@ -2425,13 +2531,54 @@ func (t *Task) NotifyGoal(texts []string) {
 // new hint folded into the graph overview.
 // One call → one trigger event (a batched add_hint counts as one, not one per hint).
 func (t *Task) NotifyHint(origin string, texts []string) {
+	t.notifyHint(origin, texts, false)
+}
+
+// NotifyTransientHealthHint records a target-health warning that reached the
+// planner trigger text without being persisted as an exploration graph node,
+// retaining the outage identity so a replayed warning can be dropped after
+// recovery or a newer outage.
+func (t *Task) NotifyTransientHealthHint(origin string, texts []string, taskID, host string, outage uint64) {
 	if len(texts) == 0 {
 		return
 	}
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin})
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{
+		Kind: "hint", Hints: texts, HintOrigin: origin, HintTransient: true,
+		HealthTaskID: taskID, HealthHost: host, HealthOutage: outage,
+	})
 	t.trigMu.Unlock()
 	t.Notify()
+}
+
+func (t *Task) notifyHint(origin string, texts []string, transient bool) {
+	if len(texts) == 0 {
+		return
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "hint", Hints: texts, HintOrigin: origin, HintTransient: transient})
+	t.trigMu.Unlock()
+	t.Notify()
+}
+
+// RequeueTransientHints puts unpersisted hint triggers back in the queue after
+// a failed planning round so a transient warning is not lost on a snapshot or
+// provider error before the planner sees it. It does not wake the planner: the
+// failed round must not immediately start another round on the same error; the
+// queued warning rides the next normal heartbeat/recovery trigger.
+func (t *Task) RequeueTransientHints(evs []agent.TriggerEvent) {
+	var keep []agent.TriggerEvent
+	for _, ev := range evs {
+		if ev.Kind == "hint" && ev.HintTransient && len(ev.Hints) > 0 {
+			keep = append(keep, ev)
+		}
+	}
+	if len(keep) == 0 {
+		return
+	}
+	t.trigMu.Lock()
+	t.pendingTriggers = append(keep, t.pendingTriggers...)
+	t.trigMu.Unlock()
 }
 
 // NotifyGoalDeleted records that the human deleted a goal (via overview goal management), then

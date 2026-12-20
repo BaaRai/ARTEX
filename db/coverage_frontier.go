@@ -1,10 +1,13 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -47,7 +50,11 @@ var coverageProfiles = map[string][]string{
 	"web_api":       {"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig"},
 	"auth_access":   {"authn_bypass", "session_mgmt", "idor_bola", "privilege_escalation", "csrf_cors"},
 	"recon_surface": {"subdomain_asset", "port_service", "route_discovery", "js_static_secrets", "misconfig"},
-	"android_apk":   {"exported_component", "deeplink", "provider_access", "insecure_config", "hardcoded_secret", "insecure_logging", "insecure_storage", "weak_crypto", "webview", "native_code"},
+	"android_apk": {
+		"exported_component", "deeplink", "provider_access", "insecure_config", "hardcoded_secret",
+		"insecure_logging", "insecure_storage", "weak_crypto", "webview", "native_code",
+		"route_discovery", "authn_authz", "idor_bola", "injection", "ssrf", "business_logic", "misconfig",
+	},
 }
 
 // CoverageProfileNames returns the sorted list of built-in coverage profile names.
@@ -92,14 +99,15 @@ func NormalizeTaskModeAndCoverage(mode, profile string, classes []string) (strin
 		merged = append(merged, preset...)
 	}
 	for _, raw := range classes {
-		c := normRiskArea(raw)
-		if c == "" {
-			continue
+		for _, c := range CanonicalCoverageRiskAreas(raw) {
+			if c == "" {
+				continue
+			}
+			if utf8.RuneCountInString(c) > MaxCoverageRiskArea {
+				return "", "", nil, fmt.Errorf("coverage risk class %q exceeds max length %d", c, MaxCoverageRiskArea)
+			}
+			merged = append(merged, c)
 		}
-		if utf8.RuneCountInString(c) > MaxCoverageRiskArea {
-			return "", "", nil, fmt.Errorf("coverage risk class %q exceeds max length %d", c, MaxCoverageRiskArea)
-		}
-		merged = append(merged, c)
 	}
 	if m == TaskModeCoverage && len(merged) == 0 {
 		p = "web_api"
@@ -134,18 +142,22 @@ type FrontierKey struct {
 
 // FrontierCell is one row in coverage_frontier.
 type FrontierCell struct {
-	Surface        string    `json:"surface"`
-	RiskArea       string    `json:"risk_area"`
-	Vector         string    `json:"vector,omitempty"`
-	Actor          string    `json:"actor,omitempty"`
-	RequiresDevice bool      `json:"requires_device,omitempty"`
-	State          string    `json:"state"`
-	AssetID        int64     `json:"asset_id,omitempty"`
-	IntentID       int64     `json:"intent_id,omitempty"`
-	Evidence       string    `json:"evidence,omitempty"`
-	WaiverReason   string    `json:"waiver_reason,omitempty"`
-	WaivedBy       string    `json:"waived_by,omitempty"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	Surface                  string     `json:"surface"`
+	RiskArea                 string     `json:"risk_area"`
+	Vector                   string     `json:"vector,omitempty"`
+	Actor                    string     `json:"actor,omitempty"`
+	RequiresDevice           bool       `json:"requires_device,omitempty"`
+	State                    string     `json:"state"`
+	AssetID                  int64      `json:"asset_id,omitempty"`
+	IntentID                 int64      `json:"intent_id,omitempty"`
+	Evidence                 string     `json:"evidence,omitempty"`
+	WaiverReason             string     `json:"waiver_reason,omitempty"`
+	WaivedBy                 string     `json:"waived_by,omitempty"`
+	StagnationCount          int        `json:"stagnation_count,omitempty"`
+	LastStagnationExchangeID string     `json:"last_stagnation_exchange_id,omitempty"`
+	LastStagnationAt         *time.Time `json:"last_stagnation_at,omitempty"`
+	Stalled                  bool       `json:"stalled,omitempty"`
+	UpdatedAt                time.Time  `json:"updated_at"`
 }
 
 // String formats a compact one-line representation of the cell.
@@ -159,6 +171,9 @@ func (c FrontierCell) String() string {
 	}
 	if c.RequiresDevice {
 		base += " [device]"
+	}
+	if c.Stalled || c.StagnationCount > 0 {
+		base += " [stalled]"
 	}
 	return base
 }
@@ -174,10 +189,17 @@ type CoverageFrontierReport struct {
 	// device (requires_device=false). It is the stop count for the static phase.
 	StaticOpenCount int `json:"static_open_count"`
 	// DeviceOpenCount is the number of open cells that require a device.
-	DeviceOpenCount int            `json:"device_open_count"`
-	TotalCount      int            `json:"total_count"`
-	Capped          bool           `json:"capped,omitempty"`
-	TopUncovered    []FrontierCell `json:"top_uncovered"`
+	DeviceOpenCount int `json:"device_open_count"`
+	// TotalCount is the number of frontier rows stored for the task.
+	TotalCount int `json:"total_count"`
+	// Capped means the stored frontier reached the row cap.
+	Capped bool `json:"capped,omitempty"`
+	// CandidatesOmitted means ingestion stopped enumerating candidates at the
+	// cap, so the frontier is incomplete even when deduplication stored fewer
+	// rows than TotalCount's cap.
+	CandidatesOmitted bool           `json:"candidates_omitted,omitempty"`
+	TopUncovered      []FrontierCell `json:"top_uncovered"`
+	StalledCount      int            `json:"stalled_count,omitempty"`
 }
 
 // BlockingOpenCount is the number of open cells that gate completion in the
@@ -265,9 +287,13 @@ func BuildFrontierSummary(mode, profile string, riskClasses []string, cells []Fr
 	}
 	counts := map[string]int{}
 	open := make([]FrontierCell, 0)
-	staticOpen, deviceOpen := 0, 0
+	staticOpen, deviceOpen, stalledCount := 0, 0, 0
 	for _, c := range cells {
 		counts[c.State]++
+		if c.StagnationCount > 0 {
+			c.Stalled = true
+			stalledCount++
+		}
 		if c.State == FrontierStateUntested || c.State == FrontierStateRunning {
 			open = append(open, c)
 			if c.RequiresDevice {
@@ -320,6 +346,7 @@ func BuildFrontierSummary(mode, profile string, riskClasses []string, cells []Fr
 		TotalCount:      len(cells),
 		Capped:          len(cells) >= MaxFrontierCellsPerTask,
 		TopUncovered:    top,
+		StalledCount:    stalledCount,
 	}
 }
 
@@ -394,15 +421,16 @@ func normalizeFrontierSeedInputs(surfaces []frontierSurface, riskAreas []string)
 	validRiskAreas := make([]string, 0, len(riskAreas))
 	seenRiskAreas := make(map[string]struct{}, len(riskAreas))
 	for _, ra := range riskAreas {
-		risk := normRiskArea(ra)
-		if risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
-			continue
+		for _, risk := range CanonicalCoverageRiskAreas(ra) {
+			if risk == "" || utf8.RuneCountInString(risk) > MaxCoverageRiskArea {
+				continue
+			}
+			if _, ok := seenRiskAreas[risk]; ok {
+				continue
+			}
+			seenRiskAreas[risk] = struct{}{}
+			validRiskAreas = append(validRiskAreas, risk)
 		}
-		if _, ok := seenRiskAreas[risk]; ok {
-			continue
-		}
-		seenRiskAreas[risk] = struct{}{}
-		validRiskAreas = append(validRiskAreas, risk)
 	}
 	return validSurfaces, validRiskAreas
 }
@@ -575,11 +603,12 @@ func (s *AssetStore) seedFrontierMatrix(taskID int64, surfaces []frontierSurface
 	return totalAdded, capped, nil
 }
 
-// withoutAndroidOnlyRiskAreas drops risk classes belonging to the built-in
+// withoutAndroidOnlyRiskAreas drops the APK-only risk classes of the built-in
 // android_apk profile so generic HTTP/IP asset seeding does not materialize APK
-// component or app-level mobile checks onto web endpoints. Non-Android tasks
-// that explicitly configure custom classes (such as weak_crypto or
-// insecure_logging) keep their requested classes intact.
+// component or app-level mobile checks onto web endpoints. The backend API
+// risk areas of that profile remain and seed on in-scope host and endpoint
+// assets. Non-Android tasks that explicitly configure custom classes (such as
+// weak_crypto or insecure_logging) keep their requested classes intact.
 func withoutAndroidOnlyRiskAreas(riskAreas []string) []string {
 	out := make([]string, 0, len(riskAreas))
 	for _, ra := range riskAreas {
@@ -836,6 +865,114 @@ ON CONFLICT (task_id, surface, risk_area, actor, vector) DO NOTHING`,
 	return err
 }
 
+// MarkFrontierStalled records a repeated response signature on the matching
+// open frontier cells without changing their state or completion count. It
+// increments stagnation_count and stores the last exchange id and time.
+func (s *AssetStore) MarkFrontierStalled(ctx context.Context, taskID int64, host, template, exchangeID string) (int, error) {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return 0, fmt.Errorf("valid task_id is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	hostOnly := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		hostOnly = strings.ToLower(h)
+	} else if strings.HasPrefix(hostOnly, "[") && strings.HasSuffix(hostOnly, "]") {
+		hostOnly = strings.TrimSuffix(strings.TrimPrefix(hostOnly, "["), "]")
+	}
+	template = strings.TrimSpace(template)
+	if hostOnly == "" && template == "" {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	rows, err := tx.QueryContext(ctx, `SELECT id, surface FROM coverage_frontier
+WHERE task_id = $1 AND state IN ('untested', 'running') FOR UPDATE`, taskID)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var surface string
+		if err := rows.Scan(&id, &surface); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if frontierCellMatchesStall(surface, host, hostOnly, template) {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	updated := 0
+	for _, id := range ids {
+		res, err := tx.ExecContext(ctx, `UPDATE coverage_frontier
+SET stagnation_count = stagnation_count + 1,
+    last_stagnation_exchange_id = CASE
+        WHEN $2 = '' OR COALESCE(last_stagnation_exchange_id, '') = '' OR $2 >= last_stagnation_exchange_id
+        THEN $2 ELSE last_stagnation_exchange_id END,
+    last_stagnation_at = CASE
+        WHEN $2 = '' OR COALESCE(last_stagnation_exchange_id, '') = '' OR $2 >= last_stagnation_exchange_id
+        THEN now() ELSE last_stagnation_at END,
+    updated_at = now()
+WHERE id = $1`, id, strings.TrimSpace(exchangeID))
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		updated += int(n)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
+}
+
+// frontierCellMatchesStall matches URL-shaped surfaces by parsed host and path,
+// and host-level surfaces by exact host (with or without a port).
+func frontierCellMatchesStall(surface, host, hostOnly, template string) bool {
+	surface = strings.TrimSpace(surface)
+	if surface == "" {
+		return false
+	}
+	if strings.Contains(surface, "://") {
+		u, err := url.Parse(surface)
+		if err == nil && u.Host != "" {
+			if hostOnly == "" || !strings.EqualFold(u.Hostname(), hostOnly) {
+				return false
+			}
+			trafficPort := ""
+			if _, p, splitErr := net.SplitHostPort(host); splitErr == nil {
+				trafficPort = p
+			}
+			if cellPort := u.Port(); cellPort != "" && cellPort != trafficPort {
+				return false
+			}
+			if template == "" {
+				return true
+			}
+			path := u.EscapedPath()
+			if path == "" {
+				path = "/"
+			}
+			return path == template || TemplatePath(path) == template
+		}
+	}
+	if hostOnly == "" {
+		return false
+	}
+	return strings.EqualFold(surface, host) || strings.EqualFold(surface, hostOnly)
+}
+
 // WaiveFrontierCells marks one or more open frontier cells as waived by an
 // operator. A non-empty reason is required.
 func (s *AssetStore) WaiveFrontierCells(taskID int64, keys []FrontierKey, reason, waivedBy string) (int, error) {
@@ -900,7 +1037,7 @@ func (s *AssetStore) CoverageFrontierSummary(taskID int64, topN int) (*CoverageF
 		return nil, err
 	}
 	rows, err := s.db.Query(`SELECT surface, risk_area, COALESCE(vector,''), COALESCE(actor,''), requires_device, state, COALESCE(asset_id,0), COALESCE(intent_id,0),
-COALESCE(evidence,''), COALESCE(waiver_reason,''), COALESCE(waived_by,''), updated_at
+COALESCE(evidence,''), COALESCE(waiver_reason,''), COALESCE(waived_by,''), COALESCE(stagnation_count,0), COALESCE(last_stagnation_exchange_id,''), last_stagnation_at, updated_at
 FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vector`, taskID)
 	if err != nil {
 		return nil, err
@@ -909,13 +1046,28 @@ FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vect
 	var cells []FrontierCell
 	for rows.Next() {
 		var c FrontierCell
-		if err := rows.Scan(&c.Surface, &c.RiskArea, &c.Vector, &c.Actor, &c.RequiresDevice, &c.State, &c.AssetID, &c.IntentID, &c.Evidence, &c.WaiverReason, &c.WaivedBy, &c.UpdatedAt); err != nil {
+		var lastStagnation sql.NullTime
+		if err := rows.Scan(&c.Surface, &c.RiskArea, &c.Vector, &c.Actor, &c.RequiresDevice, &c.State, &c.AssetID, &c.IntentID, &c.Evidence, &c.WaiverReason, &c.WaivedBy, &c.StagnationCount, &c.LastStagnationExchangeID, &lastStagnation, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
+		if lastStagnation.Valid {
+			t := lastStagnation.Time
+			c.LastStagnationAt = &t
+		}
+		c.Stalled = c.StagnationCount > 0
 		cells = append(cells, c)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return BuildFrontierSummary(mode, profile, classes, cells, topN), nil
+	var omitted bool
+	if err := s.db.QueryRow(`SELECT COALESCE((SELECT coverage_candidates_omitted FROM tasks WHERE id=$1), FALSE)`, taskID).Scan(&omitted); err != nil {
+		return nil, err
+	}
+	rep := BuildFrontierSummary(mode, profile, classes, cells, topN)
+	rep.CandidatesOmitted = omitted
+	if omitted {
+		rep.Capped = true
+	}
+	return rep, nil
 }

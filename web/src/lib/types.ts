@@ -422,7 +422,7 @@ export interface TaskScopeRow {
   domain?: string;
   net?: string;
   value?: string;
-  source: "auto" | "agent" | "manual";
+  source: "auto" | "agent" | "manual" | "turbo";
   reason?: string;
   approved_by_operator: boolean;
   expanded?: boolean; // omitted when false (json omitempty)
@@ -839,6 +839,8 @@ export interface Conversation {
   llm_profile_id?: number;
   pinned?: boolean;
   pinned_at?: string | null;
+  target_gate?: boolean;
+  turbo?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -1102,6 +1104,9 @@ export interface TrafficHost {
 // ---- App settings (runtime toggles) ----
 export interface Settings {
   traffic_capture: boolean;
+  // PUT response only, when traffic_capture was sent: whether the browser MCP row took the change
+  // ("skipped": there is no browser row). The flag is saved either way.
+  browser_sync?: "ok" | "failed" | "skipped";
   agent_traffic_binding: boolean; // agents auto-bind traffic evidence, off by default; does not affect manual binding
   llm_record: boolean; // LLM recording switch (off by default); when off no LLM calls are recorded
   // Web search. brave_key_set / tavily_key_set / keenable_key_set reflect whether a key is stored
@@ -2021,6 +2026,8 @@ export interface SharedBrowserTab {
 export interface SharedBrowserStatus {
   enabled: boolean;
   running: boolean;
+  // True when the shared browser runs headed (ARTEX_BROWSER_HEADED plus DISPLAY).
+  headed: boolean;
   error?: string;
   tabs: SharedBrowserTab[];
   viewed: string;

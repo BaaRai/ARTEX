@@ -187,6 +187,35 @@ func IsNeverAllowedIP(addr netip.Addr) bool {
 	return false
 }
 
+// IsNeverAllowedPrefix reports whether pfx overlaps any common runner hard-deny
+// prefix (loopback, link-local, metadata, management overlays, or NAT64 forms
+// of default-denied IPv4 ranges). Automatic scope promotion refuses any prefix
+// that matches here so Turbo mode can never widen egress into hard-denied space.
+func IsNeverAllowedPrefix(pfx netip.Prefix) bool {
+	if !pfx.IsValid() {
+		return true
+	}
+	pfx = unmapDenyPrefix(pfx).Masked()
+	for _, raw := range neverCIDRs {
+		if pfx.Overlaps(netip.MustParsePrefix(raw)) {
+			return true
+		}
+	}
+	if pfx.Overlaps(nat64WKP) {
+		if pfx.Bits() < 96 {
+			return true
+		}
+		b := pfx.Addr().As16()
+		v4 := netip.PrefixFrom(netip.AddrFrom4([4]byte(b[12:])), pfx.Bits()-96).Masked()
+		for _, d := range defaultDeniedPrefixes {
+			if d.Addr().Is4() && v4.Overlaps(d) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // HostInScope checks a declaration without DNS. Runtime address checks still apply.
 func (p *EgressPolicy) HostInScope(host string) bool {
 	if addr, err := netip.ParseAddr(host); err == nil {
@@ -651,6 +680,13 @@ var ErrEgressUpstream = errors.New("upstream connection failed")
 const (
 	EgressDecisionResolveFailed = "resolve_failed"
 	EgressDecisionError         = "error"
+	// EgressDecisionCancelled records a client-side cancellation/timeout of a
+	// request or tunnel, not an upstream target failure. Target health ignores it.
+	EgressDecisionCancelled = "cancelled"
+	// EgressDecisionCaptureError records a failure of the recording-proxy capture
+	// hop (dial or CONNECT handshake), not of the target behind it. The failure
+	// stays visible in the audit log; target health ignores it.
+	EgressDecisionCaptureError = "capture_error"
 )
 
 func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -841,7 +877,11 @@ func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int
 	}
 	conn, err := dialFn(ctx, "tcp", target)
 	if err != nil {
-		p.logDecision(host, port, addr.String(), protocol, EgressDecisionError, 0)
+		decision := EgressDecisionError
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+			decision = EgressDecisionCancelled
+		}
+		p.logDecision(host, port, addr.String(), protocol, decision, 0)
 		return nil, fmt.Errorf("egress: %w to %s: %w", ErrEgressUpstream, target, err)
 	}
 	return conn, nil
