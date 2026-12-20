@@ -407,3 +407,37 @@ func TestPutSettingsWorkersUpperBound(t *testing.T) {
 		t.Fatalf("taskWorkers=%d after PUT workers=64, want 64", got)
 	}
 }
+
+func TestWorkersClampsALegacyValueAboveTheUpperBound(t *testing.T) {
+	m, task, e, stub := growWorkersFixture(t)
+	startOneWorker(t, m, task, e, stub)
+	// SetWorkers rejects 2000, so write the legacy row the way an older build did.
+	if err := m.pg.SetSetting(settingWorkers, "2000"); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Workers(); got != 64 {
+		t.Fatalf("Workers()=%d for a stored workers=2000, want 64", got)
+	}
+	if got := e.growWorkers(task); got != 64 {
+		t.Fatalf("growWorkers=%d for a stored workers=2000, want 64", got)
+	}
+	if got := e.taskWorkers(task.ID); got != 64 {
+		t.Fatalf("taskWorkers=%d for a stored workers=2000, want 64", got)
+	}
+}
+
+func TestWorkersKeepsAStoredValueAtOrBelowTheUpperBound(t *testing.T) {
+	// Positive twin: values inside 1..64 read back unchanged, the bound included.
+	m, _, _ := planningLoopFixture(t)
+	for _, tc := range []struct {
+		stored string
+		want   int
+	}{{"64", 64}, {"63", 63}, {"5", 5}} {
+		if err := m.pg.SetSetting(settingWorkers, tc.stored); err != nil {
+			t.Fatal(err)
+		}
+		if got := m.Workers(); got != tc.want {
+			t.Fatalf("Workers()=%d for a stored workers=%s, want %d", got, tc.stored, tc.want)
+		}
+	}
+}

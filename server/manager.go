@@ -433,7 +433,9 @@ func (m *Manager) SetConcurrency(enabled bool, limit int) error {
 
 // Workers returns the configured concurrent work-agent count (default 3). Run
 // reads it at task start; raising it grows every started task's pool at once
-// (Engine.growWorkers), and lowering it never shrinks a live pool.
+// (Engine.growWorkers), and lowering it never shrinks a live pool. A stored
+// value above maxWorkers (written before SetWorkers had a bound) reads as
+// maxWorkers, so a legacy workers=2000 cannot grow pools past the bound.
 func (m *Manager) Workers() int {
 	v, ok, err := m.pg.GetSetting(settingWorkers)
 	if err != nil || !ok {
@@ -443,7 +445,7 @@ func (m *Manager) Workers() int {
 	if err != nil || n <= 0 {
 		return defaultWorkers
 	}
-	return n
+	return min(n, maxWorkers)
 }
 
 // maxWorkers bounds the workers setting. A raise starts loops in every started

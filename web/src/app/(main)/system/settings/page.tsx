@@ -85,7 +85,11 @@ export default function SystemSettingsPage() {
     mutationFn: (n: number) => api.setSettings({ workers: n }),
     onSuccess: (s) => {
       apply(s);
-      toast.success(t("Saved the concurrent worker agent count (applies to tasks started afterwards)"));
+      toast.success(
+        t(
+          "Saved the concurrent worker agent count (raising it grows every started task's pool immediately; lowering it never shrinks a live pool; max 64)",
+        ),
+      );
     },
     onError: saveFailed,
   });
@@ -93,6 +97,10 @@ export default function SystemSettingsPage() {
     const n = Number(workers);
     if (!Number.isInteger(n) || n <= 0) {
       toast.error(t("Concurrency must be an integer greater than 0"));
+      return;
+    }
+    if (n > 64) {
+      toast.error(t("Concurrency must be at most 64"));
       return;
     }
     workersSave.mutate(n);
@@ -892,7 +900,7 @@ export default function SystemSettingsPage() {
             <CardDescription>
               {rich(
                 t(
-                  "The number of worker agents running concurrently per task (default 3). Higher values mean more parallel probing and higher consumption. Changes <b>apply to tasks started afterwards</b>; running tasks are unaffected.",
+                  "The number of worker agents running concurrently per task (default 3, max 64). Higher values mean more parallel probing and higher consumption. <b>Raising it grows every started task's pool immediately</b>; lowering it never shrinks a live pool.",
                 ),
               )}
             </CardDescription>
@@ -902,6 +910,7 @@ export default function SystemSettingsPage() {
               <Input
                 type="number"
                 min={1}
+                max={64}
                 className="w-32 font-mono text-sm"
                 placeholder="3"
                 value={workers}
