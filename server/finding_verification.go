@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -37,10 +36,10 @@ const (
 type boundBody struct {
 	claimOnly string // callback/telemetry acknowledgement cannot corroborate execution
 	text      string // whitespace-normalized text (only when !nonText)
-	// output and restrictOutput describe a callback acknowledgement that also
-	// carries actual output: only the output fields may corroborate a quote,
-	// while the acknowledgement fields keep the receipt note.
-	output         string
+	// outputs and restrictOutput describe a callback acknowledgement that also
+	// carries actual output: only these original member fragments may
+	// corroborate a quote, while acknowledgement fields keep the receipt note.
+	outputs        []string
 	restrictOutput bool
 	truncated      bool // body was longer than verificationReadCap
 	nonText        bool // binary or non-UTF-8 content: never claimed as a match
@@ -199,7 +198,7 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 			return db.VerificationNotAssessed, "evidence body unreadable: " + err.Error()
 		}
 		cl := classifyBoundBody(b.Snapshot, bb)
-		bb.claimOnly, bb.output, bb.restrictOutput = cl.note, cl.output, cl.restrictOutput
+		bb.claimOnly, bb.outputs, bb.restrictOutput = cl.note, cl.outputs, cl.restrictOutput
 		bodies = append(bodies, bb)
 	}
 	return assessBoundQuotes(checked, bodies)
@@ -236,9 +235,9 @@ func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string
 
 // boundClaim is how one bound response may corroborate a quote.
 type boundClaim struct {
-	note           string // reason the body (or its acknowledgement part) cannot corroborate
-	output         string // normalized output fields when restrictOutput is set
-	restrictOutput bool   // mixed acknowledgement: only output fields may corroborate
+	note           string   // reason the body (or its acknowledgement part) cannot corroborate
+	outputs        []string // normalized eligible JSON members when restrictOutput is set
+	restrictOutput bool     // mixed acknowledgement: only output fields may corroborate
 }
 
 // classifyBoundBody recognizes acknowledgements on an explicit callback
@@ -271,10 +270,11 @@ func classifyBoundBody(snap db.TrafficEvidenceSnapshot, body boundBody) boundCla
 		return boundClaim{}
 	}
 	note := "a callback acknowledgement is receipt, not execution"
-	if ackOnlyObject(obj) {
+	outputs := outputFieldFragments(body.text)
+	if len(outputs) == 0 {
 		return boundClaim{note: note}
 	}
-	return boundClaim{note: note, output: outputFieldsText(obj), restrictOutput: true}
+	return boundClaim{note: note, outputs: outputs, restrictOutput: true}
 }
 
 // callbackClaim reports a reason the whole response is claim-only, empty when
@@ -292,16 +292,22 @@ func callbackClaim(snap db.TrafficEvidenceSnapshot, body boundBody) string {
 // acknowledgement signal. Generic metadata such as message or status "ok"
 // alone is not one.
 func acknowledgementObject(obj map[string]json.RawMessage) bool {
-	for _, key := range []string{"received", "accepted", "acknowledged"} {
-		if string(obj[key]) == "true" {
-			return true
-		}
-	}
-	var ack string
-	if json.Unmarshal(obj["status"], &ack) == nil {
-		switch strings.ToLower(ack) {
+	for key, raw := range obj {
+		switch strings.ToLower(key) {
 		case "received", "accepted", "acknowledged":
-			return true
+			var ack bool
+			if json.Unmarshal(raw, &ack) == nil && ack {
+				return true
+			}
+		case "status":
+			var ack string
+			if json.Unmarshal(raw, &ack) != nil {
+				continue
+			}
+			switch strings.ToLower(ack) {
+			case "received", "accepted", "acknowledged":
+				return true
+			}
 		}
 	}
 	return false
@@ -318,33 +324,36 @@ func ackField(key string) bool {
 	return false
 }
 
-// ackOnlyObject reports whether every field of a callback response is an
-// acknowledgement or its metadata.
-func ackOnlyObject(obj map[string]json.RawMessage) bool {
-	for key := range obj {
-		if !ackField(key) {
-			return false
+// outputFieldFragments returns each non-acknowledgement top-level JSON member
+// with its original key and syntax. Keeping members separate prevents a quote
+// from matching across a synthetic join of unrelated fields.
+func outputFieldFragments(text string) []string {
+	dec := json.NewDecoder(strings.NewReader(text))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return nil
+	}
+	var out []string
+	for dec.More() {
+		start := dec.InputOffset()
+		token, err := dec.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			return nil
+		}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return nil
+		}
+		if ackField(key) || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			continue
+		}
+		fragment := normalizeEvidenceText(text[start:dec.InputOffset()])
+		fragment = strings.TrimLeft(fragment, "{, ")
+		if fragment != "" {
+			out = append(out, fragment)
 		}
 	}
-	return true
-}
-
-// outputFieldsText returns the whitespace-normalized raw values of the fields
-// that are not acknowledgement metadata, in key order, so only actual output
-// can corroborate a quote in a mixed callback response.
-func outputFieldsText(obj map[string]json.RawMessage) string {
-	keys := make([]string, 0, len(obj))
-	for key := range obj {
-		if !ackField(key) {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, key := range keys {
-		parts = append(parts, string(obj[key]))
-	}
-	return normalizeEvidenceText(strings.Join(parts, " "))
+	return out
 }
 
 func responseStatus(b db.FindingTrafficBinding) int {
@@ -352,9 +361,9 @@ func responseStatus(b db.FindingTrafficBinding) int {
 }
 
 // A beacon requires host, identity and workspace telemetry together plus an
-// explicit telemetry signal (environment, parent or command data). Generic
-// system information such as {"hostname","user","cwd"} is ordinary
-// application data, not a beacon.
+// explicit command or parent-process signal. Environment fields may accompany
+// a beacon but generic system information with env names alone is ordinary
+// application data.
 func beaconObject(obj map[string]json.RawMessage) bool {
 	host, identity, location, signal := false, false, false, false
 	for key := range obj {
@@ -365,8 +374,9 @@ func beaconObject(obj map[string]json.RawMessage) bool {
 			identity = true
 		case "cwd", "pwd", "workdir":
 			location = true
-		case "env", "env_names", "environment", "parents", "parent", "ppid", "cmd":
+		case "parents", "parent", "ppid", "cmd":
 			signal = true
+		case "env", "env_names", "environment":
 		default:
 			return false
 		}
@@ -379,13 +389,21 @@ func quoteInBodies(nq string, bodies []boundBody) bool {
 		if bb.nonText {
 			continue
 		}
-		text := bb.text
 		if bb.restrictOutput {
-			text = bb.output
-		} else if bb.claimOnly != "" {
+			if !strings.Contains(bb.text, nq) {
+				continue
+			}
+			for _, output := range bb.outputs {
+				if strings.Contains(output, nq) {
+					return true
+				}
+			}
 			continue
 		}
-		if strings.Contains(text, nq) {
+		if bb.claimOnly != "" {
+			continue
+		}
+		if strings.Contains(bb.text, nq) {
 			return true
 		}
 	}
