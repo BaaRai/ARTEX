@@ -97,13 +97,17 @@ type healthResponse struct {
 	ModelInfo
 }
 
-// breaker stops calls to the service after one failure and lets a single
-// probe through once the pause is over.
+// breaker stops calls to the service after breakerFailureThreshold consecutive
+// real failures and lets a single probe through once the pause is over. A
+// success clears the consecutive-failure count.
+const breakerFailureThreshold int64 = 3
+
 type breaker struct {
-	pause    time.Duration
-	openedAt atomic.Int64 // unix nanoseconds of the failure that opened it, 0 when closed
-	probing  atomic.Bool  // a probe is in flight
-	failures atomic.Int64
+	pause       time.Duration
+	openedAt    atomic.Int64 // unix nanoseconds of the failure that opened it, 0 when closed
+	probing     atomic.Bool  // a probe is in flight
+	failures    atomic.Int64
+	consecutive atomic.Int64
 }
 
 func (b *breaker) allow(now time.Time) bool {
@@ -118,12 +122,16 @@ func (b *breaker) allow(now time.Time) bool {
 }
 
 func (b *breaker) succeed() {
+	b.consecutive.Store(0)
 	b.openedAt.Store(0)
 	b.probing.Store(false)
 }
 
 func (b *breaker) fail(now time.Time) {
 	b.failures.Add(1)
+	if b.consecutive.Add(1) < breakerFailureThreshold {
+		return
+	}
 	b.openedAt.Store(now.UnixNano())
 	b.probing.Store(false)
 }
@@ -239,6 +247,7 @@ func (c *client) scoreBatch(ctx context.Context, items []scoreItem) ([]Score, Mo
 			return nil, ModelInfo{}, c.reject()
 		}
 	}
+	c.br.succeed()
 	return out.Scores, c.remember(out.ModelInfo), nil
 }
 
@@ -255,6 +264,7 @@ func (c *client) observe(ctx context.Context, items []observeItem) ([]Outcome, M
 			return nil, ModelInfo{}, c.reject()
 		}
 	}
+	c.br.succeed()
 	return out.Results, c.remember(out.ModelInfo), nil
 }
 
@@ -266,6 +276,7 @@ func (c *client) health(ctx context.Context) error {
 	if out.V != WireVersion {
 		return c.reject()
 	}
+	c.br.succeed()
 	c.remember(out.ModelInfo)
 	return nil
 }
@@ -311,7 +322,7 @@ func (c *client) call(ctx context.Context, method, path string, in, out any) err
 	}
 	switch {
 	case err == nil:
-		c.br.succeed()
+		// The caller records success once it validates the answer shape.
 	case ctx.Err() != nil:
 		// The caller gave up: that says nothing about the service.
 		c.br.probing.Store(false)
