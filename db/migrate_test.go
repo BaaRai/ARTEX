@@ -618,3 +618,151 @@ func TestMigrate0040ConversationTurbo(t *testing.T) {
 		t.Fatalf("schema.sql recreated task_scope_source_check unconditionally: oid %d -> %d", constraintOIDBefore, constraintOIDAfter)
 	}
 }
+
+// A database from before 0043 has exploration_nodes without claim_generation
+// and no bump trigger. Reconstruct that fixture, run the numbered migration
+// runner directly (WITHOUT schema.sql replay) so this test verifies
+// 0043_intent_claim_generation.sql itself applies the DDL, then check the
+// column, the recorded migration, and the trigger's fence behaviour on the
+// pre-existing row — and that a full Open afterwards leaves both untouched.
+func TestMigrate0043IntentClaimGeneration(t *testing.T) {
+	dsn := scratchDSN(t, "claim_gen_0043")
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("initial Open: %v", err)
+	}
+
+	// Seed a pre-existing intent, then reconstruct the pre-0043 fixture: drop
+	// the trigger and the column, and remove version 43 from schema_migrations.
+	var legacy int64
+	if err := d.QueryRow(`
+WITH exp AS (INSERT INTO explorations(description, goal) VALUES ('legacy', 'pre-generation install') RETURNING id)
+INSERT INTO exploration_nodes(exploration_id, kind, state, owner)
+SELECT id, 'intent', 'open', 'work#1' FROM exp RETURNING id`).Scan(&legacy); err != nil {
+		t.Fatalf("insert legacy intent: %v", err)
+	}
+	for _, q := range []string{
+		`DROP TRIGGER IF EXISTS trg_expnodes_claim_generation ON exploration_nodes`,
+		`ALTER TABLE exploration_nodes DROP COLUMN IF EXISTS claim_generation`,
+		`DELETE FROM schema_migrations WHERE version >= 43`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	var colCount, trgCount int
+	if err := d.QueryRow(`SELECT count(*) FROM information_schema.columns
+WHERE table_schema=current_schema() AND table_name='exploration_nodes' AND column_name='claim_generation'`).Scan(&colCount); err != nil {
+		t.Fatalf("check pre-0043 column: %v", err)
+	}
+	if colCount != 0 {
+		t.Fatal("pre-0043 fixture still has exploration_nodes.claim_generation")
+	}
+	if err := d.QueryRow(`SELECT count(*) FROM pg_trigger
+WHERE tgrelid='exploration_nodes'::regclass AND NOT tgisinternal AND tgname='trg_expnodes_claim_generation'`).Scan(&trgCount); err != nil {
+		t.Fatalf("check pre-0043 trigger: %v", err)
+	}
+	if trgCount != 0 {
+		t.Fatal("pre-0043 fixture still has trg_expnodes_claim_generation")
+	}
+
+	// Run the numbered migration runner directly (WITHOUT schema.sql replay)
+	// so this test verifies 0043_intent_claim_generation.sql itself.
+	ctx := context.Background()
+	conn, err := d.DB.Conn(ctx)
+	if err != nil {
+		t.Fatalf("acquire conn: %v", err)
+	}
+	if err := applyMigrations(ctx, conn, migrationsFS()); err != nil {
+		conn.Close()
+		t.Fatalf("applyMigrations 0042->0043: %v", err)
+	}
+	conn.Close()
+
+	// The column must exist as bigint, the migration must be recorded, and the
+	// pre-existing row must read 0.
+	var dataType string
+	if err := d.QueryRow(`SELECT data_type FROM information_schema.columns
+WHERE table_schema=current_schema() AND table_name='exploration_nodes' AND column_name='claim_generation'`).Scan(&dataType); err != nil {
+		t.Fatalf("column check after 0043: %v", err)
+	}
+	if dataType != "bigint" {
+		t.Fatalf("claim_generation is %s, want bigint", dataType)
+	}
+	applied := readApplied(t, d)
+	var has43 bool
+	for _, m := range applied {
+		if m.version == 43 && m.name == "0043_intent_claim_generation.sql" {
+			has43 = true
+		}
+	}
+	if !has43 {
+		t.Fatalf("applied migrations missing 0043_intent_claim_generation.sql: %+v", applied)
+	}
+	var gen int64
+	if err := d.QueryRow(`SELECT claim_generation FROM exploration_nodes WHERE id=$1`, legacy).Scan(&gen); err != nil {
+		t.Fatalf("read legacy generation: %v", err)
+	}
+	if gen != 0 {
+		t.Fatalf("legacy intent generation=%d, want 0", gen)
+	}
+
+	// The trigger must bump the generation for a claim (a fresh unclaim_token)
+	// and for a rerun (a stopped intent returning to 'open'), and never for the
+	// expiry sweep (token cleared, running -> open).
+	if _, err := d.Exec(`UPDATE exploration_nodes SET state='running', unclaim_token='t1', last_heartbeat_at=now() WHERE id=$1`, legacy); err != nil {
+		t.Fatalf("claim legacy intent: %v", err)
+	}
+	if err := d.QueryRow(`SELECT claim_generation FROM exploration_nodes WHERE id=$1`, legacy).Scan(&gen); err != nil {
+		t.Fatalf("read generation after claim: %v", err)
+	}
+	if gen != 1 {
+		t.Fatalf("generation after claim=%d, want 1", gen)
+	}
+	if _, err := d.Exec(`UPDATE exploration_nodes SET state='stopped', unclaim_token=NULL WHERE id=$1`, legacy); err != nil {
+		t.Fatalf("stop legacy intent: %v", err)
+	}
+	if _, err := d.Exec(`UPDATE exploration_nodes SET state='open' WHERE id=$1`, legacy); err != nil {
+		t.Fatalf("rerun legacy intent: %v", err)
+	}
+	if err := d.QueryRow(`SELECT claim_generation FROM exploration_nodes WHERE id=$1`, legacy).Scan(&gen); err != nil {
+		t.Fatalf("read generation after rerun: %v", err)
+	}
+	if gen != 2 {
+		t.Fatalf("generation after rerun=%d, want 2", gen)
+	}
+	if _, err := d.Exec(`UPDATE exploration_nodes SET state='running', unclaim_token='t2', last_heartbeat_at=now() WHERE id=$1`, legacy); err != nil {
+		t.Fatalf("re-claim legacy intent: %v", err)
+	}
+	if _, err := d.Exec(`UPDATE exploration_nodes SET state='open', unclaim_token=NULL WHERE id=$1`, legacy); err != nil {
+		t.Fatalf("sweep legacy intent: %v", err)
+	}
+	if err := d.QueryRow(`SELECT claim_generation FROM exploration_nodes WHERE id=$1`, legacy).Scan(&gen); err != nil {
+		t.Fatalf("read generation after sweep: %v", err)
+	}
+	if gen != 3 {
+		t.Fatalf("generation after sweep=%d, want 3 (the sweep must not bump)", gen)
+	}
+	d.Close()
+
+	// A full Open (schema.sql replay + the migration runner) must leave the
+	// column, the single trigger, and the recorded generation untouched.
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatalf("Open after 0043: %v", err)
+	}
+	defer d.Close()
+	if err := d.QueryRow(`SELECT count(*) FROM pg_trigger
+WHERE tgrelid='exploration_nodes'::regclass AND NOT tgisinternal AND tgname='trg_expnodes_claim_generation'`).Scan(&trgCount); err != nil {
+		t.Fatalf("trigger check after Open: %v", err)
+	}
+	if trgCount != 1 {
+		t.Fatalf("Open left %d trg_expnodes_claim_generation triggers, want exactly 1", trgCount)
+	}
+	if err := d.QueryRow(`SELECT claim_generation FROM exploration_nodes WHERE id=$1`, legacy).Scan(&gen); err != nil {
+		t.Fatalf("read generation after Open: %v", err)
+	}
+	if gen != 3 {
+		t.Fatalf("generation changed across Open: %d, want 3", gen)
+	}
+}
