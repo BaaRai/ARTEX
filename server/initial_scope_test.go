@@ -20,6 +20,7 @@ func TestParseInitialGoalTarget(t *testing.T) {
 		wantOK   bool
 		wantKind string
 		wantVal  string
+		wantURL  string
 	}{
 		{
 			name:     "xbow benchmark IP URL",
@@ -27,6 +28,7 @@ func TestParseInitialGoalTarget(t *testing.T) {
 			wantOK:   true,
 			wantKind: "ip",
 			wantVal:  "172.22.1.189",
+			wantURL:  "http://172.22.1.189:32772",
 		},
 		{
 			name:     "subdomain URL stays exact host",
@@ -34,6 +36,7 @@ func TestParseInitialGoalTarget(t *testing.T) {
 			wantOK:   true,
 			wantKind: "subdomain",
 			wantVal:  "app.example.com",
+			wantURL:  "https://app.example.com/login",
 		},
 		{
 			name:     "apex domain URL still uses subdomain kind",
@@ -41,6 +44,7 @@ func TestParseInitialGoalTarget(t *testing.T) {
 			wantOK:   true,
 			wantKind: "subdomain",
 			wantVal:  "example.com",
+			wantURL:  "https://example.com/api",
 		},
 		{
 			name:     "multi-URL goal extracts only primary target",
@@ -48,6 +52,31 @@ func TestParseInitialGoalTarget(t *testing.T) {
 			wantOK:   true,
 			wantKind: "subdomain",
 			wantVal:  "primary.example.com",
+			wantURL:  "https://primary.example.com/app",
+		},
+		{
+			name:     "earlier bare IP beats later reference URL",
+			goal:     "Audit 172.22.1.189:8080/login (see runbook at https://docs.thirdparty.org/guide).",
+			wantOK:   true,
+			wantKind: "ip",
+			wantVal:  "172.22.1.189",
+			wantURL:  "http://172.22.1.189:8080/login",
+		},
+		{
+			name:     "bare IP with endpoint path is not confused with CIDR",
+			goal:     "Audit 172.22.1.189/login for broken authentication.",
+			wantOK:   true,
+			wantKind: "ip",
+			wantVal:  "172.22.1.189",
+			wantURL:  "http://172.22.1.189/login",
+		},
+		{
+			name:     "bare host:port retains path for URL block rules",
+			goal:     "Audit app.example.com:8443/admin?tab=users for authentication flaws.",
+			wantOK:   true,
+			wantKind: "subdomain",
+			wantVal:  "app.example.com",
+			wantURL:  "https://app.example.com:8443/admin?tab=users",
 		},
 		{
 			name:     "IPv6 URL",
@@ -55,6 +84,7 @@ func TestParseInitialGoalTarget(t *testing.T) {
 			wantOK:   true,
 			wantKind: "ip",
 			wantVal:  "2001:4860:4860::8888",
+			wantURL:  "http://[2001:4860:4860::8888]:8080/health",
 		},
 		{
 			name:   "wildcard URL refused without falling through",
@@ -72,13 +102,13 @@ func TestParseInitialGoalTarget(t *testing.T) {
 			wantOK: false,
 		},
 		{
-			name:   "CIDR range in bare text is not seeded as /32",
-			goal:   "Scan network range 10.20.30.0/24 for exposed admin interfaces.",
+			name:   "CIDR range in bare text is not seeded and does not fall through",
+			goal:   "Scan network range 10.20.30.0/24 (see notes at https://docs.example.com).",
 			wantOK: false,
 		},
 		{
-			name:   "wildcard bare domain is skipped",
-			goal:   "Audit *.example.com for exposed endpoints.",
+			name:   "wildcard bare domain is refused without falling through",
+			goal:   "Audit *.example.com (see https://docs.example.org).",
 			wantOK: false,
 		},
 		{
@@ -96,10 +126,10 @@ func TestParseInitialGoalTarget(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			kind, val, _, ok := parseInitialGoalTarget(tc.goal, nil, tc.android)
-			if ok != tc.wantOK || kind != tc.wantKind || val != tc.wantVal {
-				t.Fatalf("parseInitialGoalTarget(%q) = (%q, %q, ok=%v); want (%q, %q, ok=%v)",
-					tc.goal, kind, val, ok, tc.wantKind, tc.wantVal, tc.wantOK)
+			kind, val, gotURL, ok := parseInitialGoalTarget(tc.goal, nil, tc.android)
+			if ok != tc.wantOK || kind != tc.wantKind || val != tc.wantVal || (tc.wantURL != "" && gotURL != tc.wantURL) {
+				t.Fatalf("parseInitialGoalTarget(%q) = (%q, %q, %q, ok=%v); want (%q, %q, %q, ok=%v)",
+					tc.goal, kind, val, gotURL, ok, tc.wantKind, tc.wantVal, tc.wantURL, tc.wantOK)
 			}
 		})
 	}
@@ -175,12 +205,16 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 	}
 
 	// 4. Linked Company suppresses Goal auto-seeding (company scope remains the sole anchor).
-	compID, _, _, _, _, err := g.m.pg.Companies().CreateCompanyWithScope("SeedGuardCorp", "", []db.ScopeInput{
+	compName := "SeedGuardCorp-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	compID, _, _, _, _, err := g.m.pg.Companies().CreateCompanyWithScope(compName, "", []db.ScopeInput{
 		{Kind: "domain", Value: "acme.example.test"},
 	}, "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		_ = g.m.pg.Companies().DeleteCompany(compID)
+	})
 	compGoal := "Audit https://unrelated-goal.example.org/app for broken access control and record verified reproduction evidence."
 	code, body = g.do(t, "POST", "/api/tasks", `{"description":"company task","goal":`+jsonQuote(compGoal)+`,"company_ids":[`+strconv.FormatInt(compID, 10)+`],"target_gate":true,"turbo":true}`)
 	compTaskID, _ := body["id"].(string)
@@ -211,10 +245,10 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 		t.Fatalf("adjacent IP 172.22.1.190 must stay unapproved: %+v, %v", ts, err)
 	}
 
-	// 6. Configured LLM gateway host in Goal is never seeded.
+	// 6. Configured LLM gateway host in Goal is never seeded (even with trailing dot).
 	g.s.cfgMu.Lock()
 	prevBase := g.s.llmCfg.BaseURL
-	g.s.llmCfg.BaseURL = "https://llm.gateway.example/v1"
+	g.s.llmCfg.BaseURL = "https://llm.gateway.example./v1"
 	g.s.cfgMu.Unlock()
 	t.Cleanup(func() {
 		g.s.cfgMu.Lock()
