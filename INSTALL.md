@@ -29,7 +29,7 @@ ARTEX is self-hosted. The primary deployment method is Docker Compose, which bui
 ```bash
 git clone https://github.com/cos7/ARTEX-claude-bughunter.git
 cd ARTEX-claude-bughunter
-cp .env.example .env
+[ -f .env ] || cp .env.example .env
 ```
 
 Edit `.env` and set the required secrets:
@@ -47,7 +47,21 @@ docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
 ```
 
-Both `build` commands are mandatory: `artex-worker` and `artex-egress-proxy` are per-task images instantiated dynamically by `artex-runner`. A plain `docker compose up -d --build` skips `build-only` profiles, causing the first task to fail with `No such image: artex-egress-proxy:local`.
+`ARTEX_RUNNER_TOKEN` is empty in `.env.example` on purpose: it is a secret shared by the panel and
+the runner, so each installation needs its own value. Paste what `openssl rand -hex 32` prints after
+`ARTEX_RUNNER_TOKEN=` before the first `docker compose` command. In PowerShell, where `cp` and
+`openssl` may be missing, the same two steps are:
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }   # keeps an existing .env
+$b = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+-join ($b | ForEach-Object { $_.ToString('x2') })   # paste the output after ARTEX_RUNNER_TOKEN=
+```
+
+The two build commands are both needed: `artex-worker` and `artex-egress-proxy` are build-only
+services the runner instantiates per task, and a plain `docker compose up -d --build` skips them
+(the first task then fails with `No such image: artex-egress-proxy:local`, #900).
 
 ### 3. Build and Start on Docker Desktop (Windows and macOS)
 
@@ -183,6 +197,16 @@ Back up three items together (see [docs/OPS.md](docs/OPS.md) for full operationa
 ---
 
 ## Troubleshooting
+
+### `required variable ARTEX_RUNNER_TOKEN is missing a value`
+
+Compose stops before building or starting when `.env` is missing or
+`ARTEX_RUNNER_TOKEN` is empty. Follow the [configuration steps](#1-clone-and-configure-env)
+and paste the generated token itself: Compose does not execute commands in
+`.env`, so `ARTEX_RUNNER_TOKEN=$(openssl rand -hex 32)` is refused.
+
+An empty shell variable overrides the value in `.env`. Remove it with
+`unset ARTEX_RUNNER_TOKEN` or `Remove-Item Env:ARTEX_RUNNER_TOKEN` in PowerShell.
 
 ### `http://localhost:8787` does not respond
 

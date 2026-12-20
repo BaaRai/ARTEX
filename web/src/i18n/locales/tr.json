@@ -2502,6 +2502,7 @@
   "Traffic": "Trafik",
   "traffic capture": "trafik kaydı",
   "Traffic capture": "Trafik kaydı",
+  "Traffic capture saved, but the browser MCP could not be updated and does not follow it. See the server log.": "Trafik kaydı ayarı kaydedildi, ancak tarayıcı MCP'si güncellenemedi ve bu ayarı izlemiyor. Sunucu günlüğüne bakın.",
   "Traffic capture is disabled": "Trafik kaydı devre dışı",
   "Traffic evidence {count}": "Trafik kanıtı {count}",
   "Traffic evidence #{id}": "Trafik kanıtı #{id}",
