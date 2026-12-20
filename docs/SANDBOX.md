@@ -22,6 +22,9 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
    `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`,
    `--pids-limit 512`, `--memory 2g` by default ([configurable](#worker-memory-limits)), `--cpus 2`, bounded `tmpfs` on `/tmp` and
    `/home/exec`, mounted **only** with `/app/data/tasks/<id>:/workspace:rw` (plus
+   the panel's skill directory read-only at `/app/skills` when the runner itself
+   mounts it there, as the Compose files do, so sandboxed commands read the skills
+   the panel lists instead of the copy baked into the image, plus
    optional operator-allowlisted read-only binds strictly under `/mnt/extra/<subpath>`,
    a root-owned prefix on the read-only rootfs outside `/workspace`, when
    `ARTEX_WORKER_EXTRA_BINDS` and `ARTEX_WORKER_EXTRA_BIND_ROOTS` are configured), and

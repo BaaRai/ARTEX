@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // workerBinds starts one task against a fake Docker API whose runner container
@@ -102,5 +105,45 @@ func TestWorkerKeepsImageSkillsWithoutRunnerMount(t *testing.T) {
 		{Type: "bind", Source: "/opt/artex/data/tasks", Destination: "/app/data/tasks"},
 	})); len(got) != 0 {
 		t.Fatalf("worker skills binds = %q, want none (image copy)", got)
+	}
+}
+
+// The runner must mount the same skill dir as the panel, read-only, or the
+// worker sees different skills than the Skill tool lists.
+func TestComposeRunnerSharesPanelSkills(t *testing.T) {
+	type service struct {
+		Volumes []string
+	}
+	load := func(file string) map[string]service {
+		raw, err := os.ReadFile("../" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var project struct{ Services map[string]service }
+		if err := yaml.Unmarshal(raw, &project); err != nil {
+			t.Fatal(err)
+		}
+		return project.Services
+	}
+	skillsMount := func(svc service) (src, opts string, ok bool) {
+		for _, v := range svc.Volumes {
+			if parts := strings.Split(v, ":"); len(parts) >= 2 && parts[1] == WorkerSkillsDir {
+				return parts[0], strings.Join(parts[2:], ":"), true
+			}
+		}
+		return "", "", false
+	}
+	for _, file := range []string{"docker-compose.yml", "docker-compose.desktop.yml"} {
+		t.Run(file, func(t *testing.T) {
+			services := load(file)
+			panelSrc, _, ok := skillsMount(services["artex"])
+			if !ok {
+				t.Fatalf("artex does not mount %s", WorkerSkillsDir)
+			}
+			runnerSrc, runnerOpts, ok := skillsMount(services["artex-runner"])
+			if !ok || runnerSrc != panelSrc || runnerOpts != "ro" {
+				t.Fatalf("artex-runner mounts %q (opts %q) at %s, want the artex source %q read-only", runnerSrc, runnerOpts, WorkerSkillsDir, panelSrc)
+			}
+		})
 	}
 }

@@ -40,6 +40,11 @@ services:
       - keys:/app/keys
       - skills:/app/skills
 
+  artex-runner:
+    # The runner shares the panel's skills volume read-only into every worker.
+    volumes:
+      - skills:/app/skills:ro
+
 volumes:
   data:
   keys:
