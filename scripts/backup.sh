@@ -147,26 +147,30 @@ dotenv_expand_value() {
             _dev_op="${BASH_REMATCH[2]}"
             _dev_def="${_dev_expr:${#BASH_REMATCH[0]}}"
             _dev_found=0
-            if _dev_val="$(dotenv_lookup "$_dev_ref")"; then
+            if _dev_val="$(dotenv_lookup "$_dev_ref" && printf '.')"; then
+              _dev_val="${_dev_val%.}"
               _dev_found=1
             fi
             if [ "$_dev_op" = ":-" ]; then
               if [ "$_dev_found" -eq 1 ] && [ -n "$_dev_val" ]; then
                 _dev_out+="$_dev_val"
               else
-                _dev_val="$(dotenv_expand_value "$_dev_def" "$_dev_dq" "$((_dev_depth + 1))")" || return 1
+                _dev_val="$(dotenv_expand_value "$_dev_def" "$_dev_dq" "$((_dev_depth + 1))" && printf '.')" || return 1
+                _dev_val="${_dev_val%.}"
                 _dev_out+="$_dev_val"
               fi
             else
               if [ "$_dev_found" -eq 1 ]; then
                 _dev_out+="$_dev_val"
               else
-                _dev_val="$(dotenv_expand_value "$_dev_def" "$_dev_dq" "$((_dev_depth + 1))")" || return 1
+                _dev_val="$(dotenv_expand_value "$_dev_def" "$_dev_dq" "$((_dev_depth + 1))" && printf '.')" || return 1
+                _dev_val="${_dev_val%.}"
                 _dev_out+="$_dev_val"
               fi
             fi
           else
-            if _dev_val="$(dotenv_lookup "$_dev_expr")"; then
+            if _dev_val="$(dotenv_lookup "$_dev_expr" && printf '.')"; then
+              _dev_val="${_dev_val%.}"
               _dev_out+="$_dev_val"
             fi
           fi
@@ -177,7 +181,8 @@ dotenv_expand_value() {
         if [[ "$_dev_expr" =~ ^([A-Za-z_][A-Za-z0-9_]*) ]]; then
           _dev_ref="${BASH_REMATCH[1]}"
           _dev_i=$((_dev_i + 1 + ${#_dev_ref}))
-          if _dev_val="$(dotenv_lookup "$_dev_ref")"; then
+          if _dev_val="$(dotenv_lookup "$_dev_ref" && printf '.')"; then
+            _dev_val="${_dev_val%.}"
             _dev_out+="$_dev_val"
           fi
           continue
@@ -188,6 +193,15 @@ dotenv_expand_value() {
     _dev_i=$((_dev_i + 1))
   done
   printf '%s' "$_dev_out"
+}
+
+dotenv_valid_quote_suffix() {
+  local _dvqs_rest="$1"
+  _dvqs_rest="${_dvqs_rest#"${_dvqs_rest%%[! $'\t']*}"}"
+  case "$_dvqs_rest" in
+    ''|'#'*) return 0 ;;
+    *) return 2 ;;
+  esac
 }
 
 dotenv_parse_rhs() {
@@ -207,6 +221,7 @@ dotenv_parse_rhs() {
           continue
         fi
         if [ "$_dpr_ch" = '"' ]; then
+          dotenv_valid_quote_suffix "${_dpr_raw:_dpr_i+1}" || return 2
           dotenv_expand_value "$_dpr_buf" 1 0
           return $?
         fi
@@ -219,6 +234,7 @@ dotenv_parse_rhs() {
       _dpr_raw="${_dpr_raw#\'}"
       case "$_dpr_raw" in
         *\'*)
+          dotenv_valid_quote_suffix "${_dpr_raw#*\'}" || return 2
           _dpr_buf="${_dpr_raw%%\'*}"
           printf '%s' "$_dpr_buf"
           return 0
@@ -308,7 +324,7 @@ load_dotenv_pg_vars() {
       done
     fi
     _ld_rc=0
-    _ld_parsed="$(dotenv_parse_rhs "$_ld_raw")" || _ld_rc=$?
+    _ld_parsed="$(dotenv_parse_rhs "$_ld_raw" && printf '.')" || _ld_rc=$?
     if [ "$_ld_rc" -ne 0 ]; then
       if [ "$_ld_key" = "POSTGRES_USER" ] || [ "$_ld_key" = "POSTGRES_DB" ]; then
         echo "failed to parse $_ld_key in .env" >&2
@@ -316,6 +332,7 @@ load_dotenv_pg_vars() {
       fi
       continue
     fi
+    _ld_parsed="${_ld_parsed%.}"
     # Retain all parsed entries purely as data so earlier keys referenced by
     # POSTGRES_USER / POSTGRES_DB (for example BASE_USER) resolve cleanly.
     dotenv_keys+=("$_ld_key")
@@ -329,13 +346,15 @@ fi
 
 PGUSER_NAME="${POSTGRES_USER:-}"
 if [ -z "${POSTGRES_USER+x}" ]; then
-  PGUSER_NAME="$(dotenv_lookup POSTGRES_USER || true)"
+  PGUSER_NAME="$(dotenv_lookup POSTGRES_USER && printf '.' || true)"
+  PGUSER_NAME="${PGUSER_NAME%.}"
 fi
 PGUSER_NAME="${PGUSER_NAME:-artex}"
 
 PGDATABASE_NAME="${POSTGRES_DB:-}"
 if [ -z "${POSTGRES_DB+x}" ]; then
-  PGDATABASE_NAME="$(dotenv_lookup POSTGRES_DB || true)"
+  PGDATABASE_NAME="$(dotenv_lookup POSTGRES_DB && printf '.' || true)"
+  PGDATABASE_NAME="${PGDATABASE_NAME%.}"
 fi
 PGDATABASE_NAME="${PGDATABASE_NAME:-artex}"
 

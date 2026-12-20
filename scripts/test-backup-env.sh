@@ -134,7 +134,7 @@ line 3'
 POSTGRES_USER=${BASE_USER}
 POSTGRES_DB=${ABSENT:-$POSTGRES_USER}
 ENV
-env -u POSTGRES_USER -u POSTGRES_DB -u ABSENT -u EMPTY_VAL \
+env -u POSTGRES_USER -u POSTGRES_DB -u BASE_USER -u ABSENT -u EMPTY_VAL \
   PATH="$TMP_ROOT/bin:$PATH" \
   DOCKER_ARGS_LOG="$TMP_ROOT/args7" \
   bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out7"
@@ -172,6 +172,37 @@ if env -u POSTGRES_USER -u POSTGRES_DB \
   DOCKER_ARGS_LOG="$TMP_ROOT/args9" \
   bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out9" >/dev/null 2>&1; then
   echo "FAIL: unterminated POSTGRES_DB should have failed" >&2
+  exit 1
+fi
+
+# 10. Unsupported trailing suffix after closing quote fails loudly.
+cat > "$TMP_ROOT/.env" <<'ENV'
+POSTGRES_USER='it'\''s'
+POSTGRES_DB="db"junk
+ENV
+if env -u POSTGRES_USER -u POSTGRES_DB \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args10" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out10" >/dev/null 2>&1; then
+  echo "FAIL: quoted value with trailing suffix should have failed" >&2
+  exit 1
+fi
+
+# 11. Trailing newline inside a multiline quoted value is preserved.
+cat > "$TMP_ROOT/.env" <<'ENV'
+POSTGRES_USER=custom
+POSTGRES_DB='archive
+'
+ENV
+env -u POSTGRES_USER -u POSTGRES_DB \
+  PATH="$TMP_ROOT/bin:$PATH" \
+  DOCKER_ARGS_LOG="$TMP_ROOT/args11" \
+  bash "$TMP_ROOT/scripts/backup.sh" --output-dir "$TMP_ROOT/out11"
+got11="$(cat "$TMP_ROOT/args11" && printf '.')"
+got11="${got11%.}"
+want11=$'compose exec -T postgres pg_dump -U custom archive\n\n'
+if [ "$got11" != "$want11" ]; then
+  echo "FAIL: trailing newline mismatch: got [${got11}], want [${want11}]" >&2
   exit 1
 fi
 
