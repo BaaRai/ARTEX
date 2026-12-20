@@ -883,6 +883,10 @@ type sink struct {
 	bypass  sync.Map // flowKey of a replay flow bypassing rewrite rules -> struct{}
 }
 
+// errOriginClosed stands in for the cancellation a fingerprint request gets when
+// the origin closed its connection without an answer (upstreamClosed).
+var errOriginClosed = fmt.Errorf("target closed the connection before it answered: %w", io.ErrUnexpectedEOF)
+
 // reportFingerprintOriginFailure preserves a transport failure that
 // go-mitmproxy will turn into its own 502. The fingerprint caller can then
 // distinguish that synthetic response from a real 502 returned by the origin.
@@ -896,6 +900,13 @@ func (t *Traffic) reportFingerprintOriginFailure(f *mproxy.Flow, err error) bool
 		return false
 	}
 	route := v.(*upstreamRoute)
+	if errors.Is(err, context.Canceled) {
+		if c := flowClientConn(f); c != nil {
+			if _, closed := t.originClosed.Load(c.Id); closed {
+				err = errOriginClosed
+			}
+		}
+	}
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && route.reportOriginFailure != nil {
 		route.reportOriginFailure(err)
 	}
