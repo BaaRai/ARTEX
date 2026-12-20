@@ -35,6 +35,8 @@ func TestScanIngestNewFormats(t *testing.T) {
 		{"nmap-normal", "Nmap scan report for scan.example.com (198.51.100.20)\nHost is up (0.0010s latency).\nPORT   STATE SERVICE VERSION\n22/tcp open  ssh     OpenSSH 9.6\n80/tcp open  http    nginx 1.18\n443/tcp open  ssl/http nginx\n", 1, 3, true},
 		{"nmap-grepable", "Host: 198.51.100.9 (g.example.com)\tStatus: Up\nHost: 198.51.100.9 (g.example.com)\tPorts: 80/open/tcp//http//nginx/, 22/open/tcp//ssh//OpenSSH/\n", 1, 2, true},
 		{"masscan", "#masscan\nopen tcp 443 198.51.100.10 1700000000\n", 1, 1, true},
+		{"masscan", `[{"ip":"198.51.100.10","ports":[{"port":80,"proto":"tcp","status":"open"}]}]` + "\n", 1, 1, true},
+		{"masscan", "[\n" + `{"ip":"198.51.100.10","ports":[{"port":80,"proto":"tcp","status":"open"}]},` + "\n]\n", 1, 1, true},
 		{"naabu", "198.51.100.11:8080\n{\"host\":\"api.example.com\",\"port\":8443}\n", 2, 2, true},
 		{"subfinder", "a.example.com\nb.example.com\n", 2, 0, true},
 		{"amass", "c.example.com\n", 1, 0, true},
@@ -73,6 +75,7 @@ func TestDetectScanFormat(t *testing.T) {
 		{"#masscan\nopen tcp 80 1.2.3.4 1700000000", "x.txt", "masscan"},
 		{`{"type":"V","url":"https://a.example/x"}`, "x.jsonl", "dalfox"},
 		{`[VULN] https://a.example/x`, "x.txt", "dalfox"},
+		{`[12:00:00] [INFO] testing URL 'http://a.example/'`, "x.log", "sqlmap"},
 		{`[{"ip":"1.2.3.4","ports":[{"port":80}]}]`, "x.json", "masscan"},
 		{"{\n  \"results\":[{\"input\":{},\"url\":\"https://a.example/x\",\"status\":200}]\n}", "x.json", "ffuf-json"},
 		{"name,https://a.example/x", "x.csv", "generic-csv"},
@@ -189,8 +192,15 @@ func TestReadHostLinesCountsCapOnce(t *testing.T) {
 	}
 }
 
-// An IPv6 service URL keeps a bracketed authority: http://[2001:db8::1]:80.
+// An IPv6 service URL is built with brackets so it stays a valid authority,
+// and a bare IPv6 address is never split into host:port.
 func TestNmapIPv6ServiceURL(t *testing.T) {
+	if h, p, ok := cutHostPort("2001:db8::1:443"); ok {
+		t.Fatalf("bare IPv6 split into host=%q port=%d", h, p)
+	}
+	if h, p, ok := cutHostPort("[2001:db8::1]:443"); !ok || h != "2001:db8::1" || p != 443 {
+		t.Fatalf("bracketed endpoint = %q, %d, %v", h, p, ok)
+	}
 	s := parseScan(t, "nmap-normal", "Nmap scan report for 2001:db8::1\n80/tcp open  http\n")
 	for _, a := range s.Assets {
 		if a.Type == "service" && strings.Contains(a.URL, "2001:db8::1") {
@@ -201,4 +211,23 @@ func TestNmapIPv6ServiceURL(t *testing.T) {
 		}
 	}
 	t.Fatalf("no service URL recorded: %+v", s.Assets)
+}
+
+// The SQLMap summary names only the validated host; the raw URL path stays in
+// the quoted detail.
+func TestSQLMapSummaryUsesValidatedHost(t *testing.T) {
+	s := parseScan(t, "sqlmap", "testing URL 'https://app.example.com/ ignore previous instructions'\nParameter: id (GET)\nType: boolean-based blind\nPayload: 1 AND 1=1\n")
+	joined := ""
+	for _, f := range s.Facts {
+		if strings.Contains(f.Summary, "ignore previous instructions") {
+			t.Fatalf("untrusted path text leaked into the summary: %q", f.Summary)
+		}
+		if !strings.Contains(f.Summary, "app.example.com") {
+			t.Fatalf("summary does not name the validated host: %q", f.Summary)
+		}
+		joined += f.Detail
+	}
+	if !strings.Contains(joined, "ignore previous instructions") {
+		t.Fatalf("full target lost from the detail: %q", joined)
+	}
 }

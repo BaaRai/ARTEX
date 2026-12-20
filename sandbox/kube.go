@@ -878,20 +878,22 @@ func scopePrefixes(cidrs []string) []netip.Prefix {
 // own pods, services or nodes. Like the invalid entries ValidateExecRequest
 // (sandbox/validate.go) drops, they are dropped rather than failing every
 // command: the narrower scope fails closed.
-func (b *KubernetesBackend) scopeForCluster(cidrs []string) []string {
+func (b *KubernetesBackend) scopeForCluster(cidrs []string) (kept, dropped []string) {
 	if len(b.cfg.ClusterCIDRs) > 0 {
-		return cidrs
+		return cidrs, nil
 	}
 	out := cidrs[:0:0]
 	for _, c := range cidrs {
 		if ps := scopePrefixes([]string{c}); len(ps) == 1 && !slices.ContainsFunc(defaultDeniedPrefixes, ps[0].Overlaps) {
 			out = append(out, c)
+		} else {
+			dropped = append(dropped, c)
 		}
 	}
-	if n := len(cidrs) - len(out); n > 0 {
+	if n := len(dropped); n > 0 {
 		log.Printf("[runner] dropped %d scope CIDRs overlapping private ranges (set ARTEX_KUBE_CLUSTER_CIDRS to allow them)", n)
 	}
-	return out
+	return out, dropped
 }
 
 // applyPolicy creates a NetworkPolicy or replaces an existing one carrying the
@@ -1383,7 +1385,8 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 	if err := ValidateExecRequest(&req); err != nil {
 		return ExecResponse{}, err
 	}
-	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
+	keptCIDRs, clusterDrops := b.scopeForCluster(req.ScopeCIDRs)
+	req.ScopeCIDRs = keptCIDRs
 	start := time.Now()
 	kt, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
 	if err != nil {
@@ -1416,13 +1419,14 @@ func (b *KubernetesBackend) Exec(ctx context.Context, taskID string, req ExecReq
 		}
 	}
 	return ApplyLandlockHint(ExecResponse{
-		ExitCode:   code,
-		Stdout:     stdout,
-		Stderr:     stderr,
-		Truncated:  truncated,
-		TimedOut:   timedOut,
-		DurationMS: time.Since(start).Milliseconds(),
-		ProxyHosts: []string{kt.proxyIP},
+		ExitCode:     code,
+		Stdout:       stdout,
+		Stderr:       stderr,
+		Truncated:    truncated,
+		TimedOut:     timedOut,
+		DurationMS:   time.Since(start).Milliseconds(),
+		ProxyHosts:   []string{kt.proxyIP},
+		DroppedScope: clusterDrops,
 	}, b.LandlockMode()), nil
 }
 

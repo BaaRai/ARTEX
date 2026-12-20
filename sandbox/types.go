@@ -236,6 +236,10 @@ type ExecResponse struct {
 	Truncated  bool   `json:"truncated"`
 	TimedOut   bool   `json:"timed_out"`
 	DurationMS int64  `json:"duration_ms"`
+	// PolicyAcknowledged reports that this runner returned the complete scope
+	// filtering result. An older runner leaves it false, so the panel treats
+	// an absent drop list as unknown rather than fully applied.
+	PolicyAcknowledged bool `json:"policy_acknowledged,omitempty"`
 	// DroppedScope lists configured scope entries the runner refused as
 	// invalid, so the panel can tell the operator instead of silently
 	// narrowing the egress policy.

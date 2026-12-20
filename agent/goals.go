@@ -226,6 +226,11 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 		return nil, ctx.Err()
 	}
 	if runErr != nil {
+		// The retry can commit set_goals and then fail on a later provider
+		// request: keep those goals instead of reporting a contract miss.
+		if out, rerr := readNewGoals(ts, beforeIDs); rerr == nil && len(out) > 0 {
+			return out, nil
+		}
 		return nil, fmt.Errorf("goal decomposition retry failed: %w", runErr)
 	}
 	out, err = readNewGoals(ts, beforeIDs)

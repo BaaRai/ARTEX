@@ -183,8 +183,12 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 	}
 	// Hand the dropped entries back with the result, not only to the log: the
 	// panel can warn the operator that the applied policy is narrower than the
-	// configured one.
-	res.DroppedScope = req.droppedScope
+	// configured one. The backend may also have filtered entries after request
+	// validation (Kubernetes private CIDRs without ClusterCIDRs), so merge them.
+	res.DroppedScope = append(req.droppedScope, res.DroppedScope...)
+	// This runner reports the whole filtering result; an older one omits the
+	// field, and the panel then treats the applied policy as unknown.
+	res.PolicyAcknowledged = true
 	writeRunnerJSON(w, http.StatusOK, res)
 }
 

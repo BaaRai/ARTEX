@@ -336,8 +336,8 @@ func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
 	// Without ClusterCIDRs, 64:ff9b::/96 overlaps no default-denied IPv6 range and
 	// is kept; its block excepts the NAT64 forms too.
 	d := newTestKubeBackend(t, f, srv)
-	if got := d.scopeForCluster([]string{"64:ff9b::/96"}); len(got) != 1 {
-		t.Fatalf("scope without cluster CIDRs = %v", got)
+	if got, dropped := d.scopeForCluster([]string{"64:ff9b::/96"}); len(got) != 1 || len(dropped) != 0 {
+		t.Fatalf("scope without cluster CIDRs = %v, dropped %v", got, dropped)
 	}
 	pol := d.proxyPolicyObj("artex-p-"+kt.hash, kt, []string{"64:ff9b::/96"})
 	if !policyAdmits(pol, netip.MustParseAddr(pub)) || policyAdmits(pol, netip.MustParseAddr("64:ff9b::a00:1")) ||

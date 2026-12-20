@@ -58,6 +58,17 @@ func TestStagnationIntentMatch(t *testing.T) {
 	if e, dim := stagnationIntentMatch(portActor, "Probe https://app.test:8443/admin as user1", ""); e == nil || dim != "direction" {
 		t.Fatalf("same endpoint and actor must match, got entry=%v dim=%q", e, dim)
 	}
+	// The repeat grouping keeps those dimensions apart too: /v1/status and
+	// /v2/status are not three repeats of one direction.
+	if directionGroupKey("Inspect /v1/status for authz gaps", "") == directionGroupKey("Inspect /v2/status for authz gaps", "") {
+		t.Fatal("distinct routes share one direction group")
+	}
+	if directionGroupKey("Probe https://app.test:8443/admin as user1", "") == directionGroupKey("Probe https://app.test:8443/admin as user2", "") {
+		t.Fatal("distinct actors share one direction group")
+	}
+	if directionGroupKey("Inspect https://app.test/a", "app.test") == directionGroupKey("Inspect https://app.test/a", "other.test") {
+		t.Fatal("distinct hosts share one direction group")
+	}
 }
 
 func TestAddIntentRefusesStagnationFlaggedDirection(t *testing.T) {

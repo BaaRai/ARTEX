@@ -51,6 +51,14 @@ var npxCommandFlags = map[string]bool{
 	"--shell": true, "--shell-auto-fallback": true,
 }
 
+// playwrightMCPValueFlags are Playwright MCP flags that take a separate value
+// token: the value must not be read as the executed command.
+var playwrightMCPValueFlags = map[string]bool{
+	"--browser": true, "--proxy-server": true, "--proxy-bypass": true,
+	"--cdp-endpoint": true, "--user-data-dir": true, "--executable-path": true,
+	"--storage-state": true, "--device": true, "--user-agent": true, "--caps": true,
+}
+
 // isPlaywrightMCPInvocation reports whether command is the Playwright MCP
 // executable, directly or through npx.
 func isPlaywrightMCPInvocation(command string, args []string) bool {
@@ -113,6 +121,12 @@ func isPlaywrightMCPInvocation(command string, args []string) bool {
 			// package's own binary, so the package must be Playwright's.
 			if !isPlaywrightPackageSpec(pkg) {
 				return false
+			}
+			if playwrightMCPValueFlags[a] {
+				if i+1 >= len(args) {
+					return false
+				}
+				i++ // the value belongs to the MCP flag, not to npx
 			}
 		default:
 			// The first command operand is what npx actually runs.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -65,6 +66,32 @@ func PlannerStagnationEntries(ctx context.Context, ts *db.ExplorationStore, task
 	warn, _ := overview["stagnation_warning"].(map[string]any)
 	dirs, _ := warn["directions"].([]map[string]any)
 	return dirs
+}
+
+// directionGroupKey is the fingerprint plus the explicit dimensions the
+// stagnation matcher distinguishes: host, routes, endpoints and actors. Digit
+// collapsing alone would group /v1/status, /v2/status and /v3/status as one
+// repeated direction, and a repeat of the earliest route would then refuse
+// that same route although only one run tested it.
+func directionGroupKey(summary, host string) string {
+	var b strings.Builder
+	b.WriteString(normalizeDirection(summary))
+	b.WriteByte(0)
+	b.WriteString(strings.ToLower(strings.TrimSpace(host)))
+	for _, set := range []map[string]struct{}{
+		intentExplicitPaths(summary),
+		intentExplicitEndpoints(summary),
+		intentExplicitActors(summary),
+	} {
+		keys := make([]string, 0, len(set))
+		for k := range set {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		b.WriteByte(0)
+		b.WriteString(strings.Join(keys, ","))
+	}
+	return b.String()
 }
 
 // stagnationIntentMatch returns the entry a new intent re-dispatches, and the

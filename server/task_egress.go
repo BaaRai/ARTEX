@@ -201,10 +201,14 @@ func (s *Server) taskEgressReconcile(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[task %s] egress reconcile: runner dropped invalid scope entries: %v", id, resp.DroppedScope)
 	}
 	// The response distinguishes full application from a narrower allowlist:
-	// dropped entries ran, but the applied policy is not the approved one.
+	// dropped entries ran, but the applied policy is not the approved one. A
+	// runner that does not explicitly acknowledge its filtering result is
+	// unknown, not fully applied: an older runner logs drops without returning
+	// them, so an absent list proves nothing.
 	writeJSON(w, 200, map[string]any{
 		"ok":                   true,
-		"policy_fully_applied": len(resp.DroppedScope) == 0,
+		"policy_fully_applied": resp.PolicyAcknowledged && len(resp.DroppedScope) == 0,
+		"policy_acknowledged":  resp.PolicyAcknowledged,
 		"dropped_scope":        resp.DroppedScope,
 	})
 }

@@ -1028,19 +1028,19 @@ func (e *Engine) flushActivityOutbox(t *Task) {
 		return
 	}
 	rows, err := t.Store.FlushActivityOutboxRows()
+	// Each row commits in its own transaction: a later failure still returns
+	// the rows committed earlier, and they must reach live clients now.
+	if len(rows) > 0 && e.bc != nil {
+		for _, a := range rows {
+			e.bc.Publish(t.ID, a)
+		}
+	}
 	if err != nil {
 		log.Printf("[activity] task %s outbox flush: %v", t.ID, err)
 		return
 	}
 	if len(rows) > 0 {
 		log.Printf("[activity] task %s stored %d queued activities", t.ID, len(rows))
-		// Publish the recovered rows so connected clients see them now, not
-		// only after a reconnect (by when a later cursor could skip them).
-		if e.bc != nil {
-			for _, a := range rows {
-				e.bc.Publish(t.ID, a)
-			}
-		}
 	}
 }
 

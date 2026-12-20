@@ -108,6 +108,12 @@ func cutHostPort(v string) (string, int, bool) {
 		n, perr := strconv.Atoi(p)
 		return h, n, perr == nil && n > 0 && n <= 65535
 	}
+	// A complete IP literal is a host, not host:port: "2001:db8::1:443" is a
+	// valid bare IPv6 address, and splitting its last group off as a port
+	// would corrupt it. Bracketed endpoints were handled by SplitHostPort.
+	if net.ParseIP(v) != nil {
+		return "", 0, false
+	}
 	i := strings.LastIndexByte(v, ':')
 	if i <= 0 || i == len(v)-1 {
 		return "", 0, false
@@ -320,8 +326,52 @@ func readNmapGrepable(r io.Reader, s *scanIngest) error {
 
 func readMasscan(r io.Reader, s *scanIngest) error {
 	ports := 0
+	type masscanPort struct {
+		Port   int    `json:"port"`
+		Proto  string `json:"proto"`
+		Status string `json:"status"`
+	}
+	type masscanRec struct {
+		IP    string        `json:"ip"`
+		Ports []masscanPort `json:"ports"`
+	}
+	ingest := func(raw []byte) bool {
+		var rec masscanRec
+		if json.Unmarshal(raw, &rec) != nil {
+			return false
+		}
+		for _, p := range rec.Ports {
+			if p.Status == "open" && s.addPort(rec.IP, p.Port, p.Proto, "") {
+				ports++
+			}
+		}
+		return true
+	}
 	err := scanLines(r, s, func(line string) {
-		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") || line == "]" {
+		if strings.HasPrefix(line, "#") {
+			return
+		}
+		if strings.HasPrefix(line, "[") || line == "]" {
+			// JSON array form: either the whole compact array on one line or
+			// one object per line inside brackets. Decode the elements instead
+			// of discarding every line that starts with '['.
+			body := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(line, "[")), "]"))
+			body = strings.TrimSuffix(body, ",")
+			if body == "" {
+				return
+			}
+			var arr []json.RawMessage
+			if json.Unmarshal([]byte(strings.TrimSuffix(line, ",")), &arr) == nil {
+				for _, raw := range arr {
+					if !ingest(raw) {
+						s.skip("invalid_json")
+					}
+				}
+				return
+			}
+			if !ingest([]byte(body)) {
+				s.skip("invalid_json")
+			}
 			return
 		}
 		// List form: open tcp 80 1.2.3.4 1699900000
@@ -336,22 +386,8 @@ func readMasscan(r io.Reader, s *scanIngest) error {
 			return
 		}
 		// JSON array element (one object per line, trailing comma allowed).
-		var rec struct {
-			IP    string `json:"ip"`
-			Ports []struct {
-				Port   int    `json:"port"`
-				Proto  string `json:"proto"`
-				Status string `json:"status"`
-			} `json:"ports"`
-		}
-		if json.Unmarshal([]byte(strings.TrimSuffix(line, ",")), &rec) != nil {
+		if !ingest([]byte(strings.TrimSuffix(line, ","))) {
 			s.skip("invalid_json")
-			return
-		}
-		for _, p := range rec.Ports {
-			if p.Status == "open" && s.addPort(rec.IP, p.Port, p.Proto, "") {
-				ports++
-			}
 		}
 	})
 	if ports > 0 {
@@ -491,7 +527,7 @@ func isSQLMapLogMeta(s string) bool {
 }
 
 func readSQLMap(r io.Reader, s *scanIngest) error {
-	target, param, typ, payload := "", "", "", ""
+	target, targetHost, param, typ, payload := "", "", "", "", ""
 	flush := func() {
 		if target == "" || param == "" {
 			return
@@ -508,7 +544,7 @@ func readSQLMap(r io.Reader, s *scanIngest) error {
 		if summaryType == "" {
 			summaryType = "reported injection"
 		}
-		s.fact("sqlmap: parameter "+param+" on "+stripUserinfo(target)+" reported "+summaryType+"; unverified scanner result",
+		s.fact("sqlmap: parameter "+param+" on "+targetHost+" reported "+summaryType+"; unverified scanner result",
 			map[string]any{"target": stripUserinfo(target), "parameter": param, "type": boundedRaw(typ, 256), "payload": boundedRaw(payload, 512)})
 		_, _ = s.addURL(target)
 		s.Events++
@@ -521,6 +557,9 @@ func readSQLMap(r io.Reader, s *scanIngest) error {
 			if u := strings.Trim(strings.TrimPrefix(clean, "testing URL '"), "'"); scanHostOf(u) != "" {
 				flush()
 				target = u
+				// The summary carries only the validated host: the URL path is
+				// target text and stays in the quoted detail.
+				targetHost = scanHostOf(u)
 			}
 		case strings.HasPrefix(clean, "Parameter: "):
 			flush()
@@ -699,6 +738,11 @@ func detectScanFormat(head []byte, path string) string {
 	case strings.Contains(first, "[VULN]") || strings.Contains(first, "[POC]"):
 		return "dalfox"
 	case strings.HasPrefix(first, "["):
+		// A timestamped or leveled SQLMap log line ("[12:00:00] [INFO] ...")
+		// starts with '[' but is not a JSON array.
+		if trimSQLMapPrefix(first) != first {
+			return "sqlmap"
+		}
 		return "masscan" // JSON array form; per-object lines are parsed
 	case strings.HasPrefix(first, "{"):
 		switch {

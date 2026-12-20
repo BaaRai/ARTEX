@@ -148,6 +148,20 @@ func TestFindDuplicateIntentNearWording(t *testing.T) {
 	if dup := findDuplicateIntent("Inspect https://app.test/search?name=alice for injection weaknesses", []int64{7}, nil, paramExisting, nil); dup == nil || dup.ID != 206 {
 		t.Fatalf("same query parameter should stay a duplicate, got %+v", dup)
 	}
+	// A shared parameter does not make the complete sets the same.
+	if dup := findDuplicateIntent("Inspect https://app.test/search?page=1&email=alice for injection weaknesses", []int64{7}, nil,
+		[]*db.Node{testIntentNode(207, "open", "Inspect https://app.test/search?page=1&name=alice for injection weaknesses", []int64{7})}, nil); dup != nil {
+		t.Fatalf("partially shared query parameters refused as duplicate of #%d", dup.ID)
+	}
+	// Different services on one host are distinct work even when the wording is
+	// a near match.
+	svcExisting := []*db.Node{testIntentNode(208, "open", "Inspect https://app.test:8443/admin for authorization weaknesses", []int64{7})}
+	if dup := findDuplicateIntent("Inspect https://app.test:9443/admin for authorization issues", []int64{7}, nil, svcExisting, nil); dup != nil {
+		t.Fatalf("different service refused as duplicate of #%d", dup.ID)
+	}
+	if dup := findDuplicateIntent("Inspect https://app.test:8443/admin for authorization issues", []int64{7}, nil, svcExisting, nil); dup == nil || dup.ID != 208 {
+		t.Fatalf("same service restatement should stay a duplicate, got %+v", dup)
+	}
 }
 
 // TestAddIntentBatchDeduplicatesWithinBatch checks that one batch shares one

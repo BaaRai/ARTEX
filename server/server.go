@@ -2798,6 +2798,16 @@ func (s *Server) taskScopeApproveBulk(w http.ResponseWriter, r *http.Request) {
 			failed = append(failed, map[string]any{"id": sid, "error": "this scope kind does not grant egress"})
 			continue
 		}
+		// The stored row must be the grant: approving a root_domain row that
+		// holds a hostname (AddAutoScope keeps it) would reduce the target to
+		// its apex, approving a different row and widening egress beyond the
+		// selected one. Refuse instead of reporting this id as approved.
+		if row.Kind == "root_domain" && row.Domain != "" {
+			if root, _ := db.RootDomain(row.Domain); root != "" && !strings.EqualFold(root, row.Domain) {
+				failed = append(failed, map[string]any{"id": sid, "error": "this row stores " + row.Domain + " but approval would grant " + root + "; add that scope explicitly"})
+				continue
+			}
+		}
 		if _, err := as.AddOperatorScopeBy(taskID, kind, value, "bulk scope approval", approver); err != nil {
 			failed = append(failed, map[string]any{"id": sid, "error": err.Error()})
 			continue

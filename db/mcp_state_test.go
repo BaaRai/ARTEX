@@ -100,6 +100,43 @@ func TestMCPHealthUpdateKeepsConfigRevision(t *testing.T) {
 	}
 }
 
+// A cache write fenced on a stale configuration revision is skipped: a late
+// assembly result for an old endpoint must not overwrite the new one's cache.
+func TestSaveMCPToolsAtFencesOnRevision(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	d.Exec(`DELETE FROM mcp_servers WHERE name='t-fence'`)
+	id, err := d.SaveMCP(&MCPServer{Name: "t-fence", Transport: "http", URL: "http://127.0.0.1:1/a", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Exec(`DELETE FROM mcp_servers WHERE id=$1`, id) })
+	var rev time.Time
+	if err := d.QueryRow(`SELECT updated_at FROM mcp_servers WHERE id=$1`, id).Scan(&rev); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := d.SaveMCPToolsAt(id, rev, []MCPTool{{Name: "kept"}}); err != nil || !applied {
+		t.Fatalf("matching revision: applied=%v err=%v", applied, err)
+	}
+	if _, err := d.SaveMCP(&MCPServer{ID: id, Name: "t-fence", Transport: "http", URL: "http://127.0.0.1:2/a", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := d.SaveMCPToolsAt(id, rev, []MCPTool{{Name: "stale"}}); err != nil || applied {
+		t.Fatalf("stale revision: applied=%v err=%v, want a skipped write", applied, err)
+	}
+	names, err := d.MCPToolNames(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 1 || names[0] != "kept" {
+		t.Fatalf("cache after the stale write = %v, want the kept tool", names)
+	}
+}
+
 // ListMCP must attach each server's cached tool names (one query, not one per
 // server), in tool-name order.
 func TestListMCPAttachesCachedTools(t *testing.T) {

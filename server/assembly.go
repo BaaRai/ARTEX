@@ -186,7 +186,21 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				if cachedTools, cerr := pg.MCPToolsDetailed(m.ID); cerr != nil {
 					logMCPFailure(m.Name, "tool cache", cerr)
 				} else {
-					syncMCPToolCache(pg.SaveMCPTools, m.ID, cachedTools, ts)
+					save := pg.SaveMCPTools
+					if !m.UpdatedAt.IsZero() {
+						// Fence the cache write on the revision assembly read:
+						// a late result for an old endpoint must not overwrite
+						// the new endpoint's cached tools.
+						revision := m.UpdatedAt
+						save = func(id int64, tools []db.MCPTool) error {
+							applied, serr := pg.SaveMCPToolsAt(id, revision, tools)
+							if serr == nil && !applied {
+								log.Printf("[mcp] %s changed while assembling; its tool cache is not overwritten", m.Name)
+							}
+							return serr
+						}
+					}
+					syncMCPToolCache(save, m.ID, cachedTools, ts)
 				}
 				// The server's initialize instructions are advisory context for the
 				// model; attach them to the first tool of the server (bounded) since

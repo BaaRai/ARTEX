@@ -120,14 +120,15 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 			continue
 		}
 		// Different query-parameter targets on the same path are different work:
-		// "?name=alice" tests a different input than "?email=alice".
-		if explicitSetsConflict(newParams, intentExplicitQueryParams(other)) {
+		// "?name=alice" tests a different input than "?email=alice". A shared
+		// parameter (page=1) does not make the complete sets the same.
+		if explicitSetsDiffer(newParams, intentExplicitQueryParams(other)) {
 			continue
 		}
 		// An authorization check as one actor is different work from the same
 		// check as another ("as alice" vs "as bob"): untested identities are
 		// an open dimension, so token similarity alone must not merge them.
-		if explicitSetsConflict(newActors, intentExplicitActors(other)) {
+		if explicitSetsDiffer(newActors, intentExplicitActors(other)) {
 			continue
 		}
 		exact := normalizeDirection(other) == fp
@@ -138,6 +139,10 @@ func findDuplicateIntent(summary string, assets, parents []int64, existing []*db
 			// A near duplicate on a different host is a different target, not a
 			// restatement: token overlap alone must not merge them.
 			if otherHost := extractIntentHost(nil, other); newHost != "" && otherHost != "" && !strings.EqualFold(newHost, otherHost) {
+				continue
+			}
+			// Different explicit services of one host are different work too.
+			if explicitSetsConflict(intentExplicitEndpoints(summary), intentExplicitEndpoints(other)) {
 				continue
 			}
 			// Conflicting vulnerability classes are different work even when the
@@ -305,6 +310,26 @@ func explicitSetsConflict(a, b map[string]struct{}) bool {
 
 func explicitMethodsConflict(a, b map[string]struct{}) bool { return explicitSetsConflict(a, b) }
 func explicitPathsConflict(a, b map[string]struct{}) bool   { return explicitSetsConflict(a, b) }
+
+// explicitSetsDiffer reports whether both sides name explicit targets and the
+// complete sets differ: one shared target does not make the work the same
+// ("?page=1&name=alice" vs "?page=1&email=alice"). It is for the duplicate
+// callers; the stagnation matcher keeps the intersection test, which answers
+// whether the two directions can be the same work at all.
+func explicitSetsDiffer(a, b map[string]struct{}) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	if len(a) != len(b) {
+		return true
+	}
+	for v := range a {
+		if _, ok := b[v]; !ok {
+			return true
+		}
+	}
+	return false
+}
 
 // nearDuplicateSimilarity is the token Dice coefficient at which two intent
 // summaries count as the same direction worded differently. High on purpose:

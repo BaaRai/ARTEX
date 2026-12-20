@@ -85,3 +85,62 @@ func TestBulkScopeApprovalRevalidatesRows(t *testing.T) {
 		t.Fatalf("rows after approval: grant=%v keyword=%v", grantApproved, keywordApproved)
 	}
 }
+
+// Approving a root_domain row that stores a hostname must not silently approve
+// its apex instead: the selected row would stay pending while the response
+// claimed it was approved, and egress would widen to the whole apex.
+func TestBulkScopeApprovalRefusesApexNormalization(t *testing.T) {
+	s, _, _ := trafficEvidenceServer(t)
+	task, err := s.m.CreateTask("bulk scope normalize", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = s.m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
+	as := s.m.Assets()
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	if err := as.AddAutoScope(taskID, "root_domain", "api.example.com", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := as.ListTaskScope(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selected int64
+	for _, row := range rows {
+		if row.Domain == "api.example.com" {
+			selected = row.ID
+		}
+	}
+	if selected == 0 {
+		t.Fatalf("fixture row missing: %+v", rows)
+	}
+
+	body := fmt.Sprintf(`{"ids":[%d]}`, selected)
+	req := httptest.NewRequest(http.MethodPost, "/api/tasks/"+task.ID+"/scope/approve", strings.NewReader(body))
+	req.SetPathValue("id", task.ID)
+	rec := httptest.NewRecorder()
+	s.taskScopeApproveBulk(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Approved int              `json:"approved"`
+		IDs      []int64          `json:"ids"`
+		Failed   []map[string]any `json:"failed"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Approved != 0 || len(out.IDs) != 0 || len(out.Failed) != 1 {
+		t.Fatalf("approved = %+v, want the row refused with one failure", out)
+	}
+	rows, err = as.ListTaskScope(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.ID == selected && row.ApprovedByOperator {
+			t.Fatal("the selected row was reported unapprovable yet approved anyway")
+		}
+	}
+}

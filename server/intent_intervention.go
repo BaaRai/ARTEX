@@ -140,11 +140,14 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.engine.runDetachedIntent(s.ctx, t, iid, requestID, message, agentMessage); err != nil {
+		// The message row stays queued: say so instead of implying it was
+		// consumed or refused outright.
+		const saved = "; the message is saved and will be delivered on the intent's next run"
 		switch {
 		case errors.Is(err, db.ErrIntentStateConflict):
-			writeErr(w, http.StatusConflict, err.Error())
+			writeErr(w, http.StatusConflict, err.Error()+saved)
 		default:
-			writeErr(w, http.StatusInternalServerError, err.Error())
+			writeErr(w, http.StatusInternalServerError, err.Error()+saved)
 		}
 		return
 	}

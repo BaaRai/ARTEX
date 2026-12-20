@@ -1028,6 +1028,32 @@ func (d *DB) PublishMCPDiscovery(id int64, updatedAt time.Time, tools []MCPTool)
 	return true, nil
 }
 
+// SaveMCPToolsAt replaces the cached tool list only if the server row still
+// carries the configuration revision the caller read: a late assembly result
+// for an old endpoint must not overwrite the new endpoint's cache. Reports
+// false when the revision no longer matches (edited or deleted since).
+func (d *DB) SaveMCPToolsAt(serverID int64, updatedAt time.Time, tools []MCPTool) (bool, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var current time.Time
+	if err := tx.QueryRow(`SELECT updated_at FROM mcp_servers WHERE id=$1 FOR UPDATE`, serverID).Scan(&current); err != nil {
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	if !current.Equal(updatedAt) {
+		return false, nil
+	}
+	if err := replaceMCPToolCache(tx, serverID, tools); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 func replaceMCPToolCache(tx *sql.Tx, serverID int64, tools []MCPTool) error {
 	keep := make(map[string]bool, len(tools))
 	for _, t := range tools {
