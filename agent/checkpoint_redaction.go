@@ -135,9 +135,10 @@ func checkpointCommandBefore(s string, pos int) string {
 		if c == '\n' {
 			if escaped {
 				// Backslash-newline is a shell line continuation, but only
-				// inside a command, not at the end of progress prose.
+				// inside a command, not at the end of progress prose. The
+				// executable may still be buffered before its first space.
 				escaped = false
-				if commandSeen && !lineIsProse {
+				if !lineIsProse && (commandSeen || checkpointCommandName(cur.String())) {
 					continue
 				}
 			}
@@ -210,24 +211,24 @@ func checkpointCommandBefore(s string, pos int) string {
 		base := filepath.Base(word)
 		switch base {
 		case "sudo":
-			i = skipWrapperOptions(words, i+1, map[string]bool{"-u": true, "-g": true, "-p": true, "-C": true, "-D": true, "-h": true, "-r": true, "-t": true, "-T": true, "-U": true, "-G": true}) - 1
+			i = skipWrapperOptions(words, i+1, map[string]bool{"-u": true, "-g": true, "-p": true, "-C": true, "-D": true, "-h": true, "-r": true, "-t": true, "-T": true, "-U": true, "-G": true, "--user": true, "--group": true, "--prompt": true, "--close-from": true, "--chdir": true, "--host": true, "--role": true, "--type": true, "--command-timeout": true, "--other-user": true}) - 1
 			continue
 		case "env":
-			i = skipWrapperOptions(words, i+1, map[string]bool{"-u": true, "-C": true, "-S": true}) - 1
+			i = skipWrapperOptions(words, i+1, map[string]bool{"-u": true, "-C": true, "-S": true, "--unset": true, "--chdir": true, "--split-string": true}) - 1
 			continue
 		case "command":
 			i = skipWrapperOptions(words, i+1, nil) - 1
 			continue
 		case "time":
-			i = skipWrapperOptions(words, i+1, map[string]bool{"-f": true, "-o": true}) - 1
+			i = skipWrapperOptions(words, i+1, map[string]bool{"-f": true, "-o": true, "--format": true, "--output": true}) - 1
 			continue
 		case "nice":
-			i = skipWrapperOptions(words, i+1, map[string]bool{"-n": true}) - 1
+			i = skipWrapperOptions(words, i+1, map[string]bool{"-n": true, "--adjustment": true}) - 1
 			continue
 		case "nohup":
 			continue
 		case "exec":
-			i = skipWrapperOptions(words, i+1, map[string]bool{"-a": true}) - 1
+			i = skipWrapperOptions(words, i+1, map[string]bool{"-a": true, "--argv0": true}) - 1
 			continue
 		}
 		return base

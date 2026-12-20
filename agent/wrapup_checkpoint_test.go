@@ -111,6 +111,9 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 		{"curl -b session='abc\\' https://target/api", "abc", ""},
 		{"curl -u admin:'secret\\' https://target/api", "secret", ""},
 		{"Progress: moved \\\nCommand: curl -u admin:SECRETPROSE2 https://target/api", "SECRETPROSE2", ""},
+		{"sudo --user root curl -u user:SECRETLONGSUDO https://target/api", "SECRETLONGSUDO", ""},
+		{"env --chdir /tmp curl -u a:SECRETENVCH https://target/api", "SECRETENVCH", ""},
+		{"curl\\\n -u admin:SECRETBUF https://target/api", "SECRETBUF", ""},
 	} {
 		got := redactCheckpointText(tc.in)
 		if strings.Contains(got, tc.secret) {
@@ -140,6 +143,13 @@ func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *t
 	}
 	if got := redactCheckpointText(`Cookie: theme=light; sid="CookieSecret" | next step: reuse session`); !strings.Contains(got, "| next step: reuse session") {
 		t.Errorf("cookie parameter redaction lost the tail: %q", got)
+	}
+	for _, header := range []string{"Authorization", "Cookie"} {
+		in := header + `: "SECRETQUOTEDHEADER"; next step: run tests`
+		got := redactCheckpointText(in)
+		if strings.Contains(got, "SECRETQUOTEDHEADER") || !strings.Contains(got, "; next step: run tests") {
+			t.Errorf("%s quoted header redaction lost secret or tail: %q", header, got)
+		}
 	}
 	if got := redactCheckpointText("Cookie: a=1; b=CookieSecret"); strings.Contains(got, "CookieSecret") {
 		t.Errorf("cookie pair survived: %q", got)
