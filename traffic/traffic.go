@@ -331,6 +331,10 @@ type Traffic struct {
 	// called after observer. Protected by observerMu.
 	observerMu     sync.Mutex
 	extraObservers []func(Observed)
+	// transportObservers receive task-attributed transport failures that
+	// produced no HTTP response (wire tool dial/read errors). Protected by
+	// observerMu.
+	transportObservers []func(Observed)
 	// snaps keeps the original of each request a rule rewrote until its
 	// exchange is recorded (rewrite_flow.go). Nil on the zero value.
 	snaps *snapTable
@@ -1834,6 +1838,12 @@ func statusFilter(s string) (cond string, args []any, ok bool) {
 	return "", nil, false
 }
 
+// likeContains turns s into a LIKE pattern matching it as a literal substring,
+// for use with ESCAPE '\', so % and _ in a filter are not wildcards.
+func likeContains(s string) string {
+	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s) + "%"
+}
+
 // pageWhere builds the SQL WHERE clause and bound arguments for PageQuery.
 // Page and ExportHAR share this so list queries and HAR exports honor the exact
 // same filter semantics.
@@ -1848,7 +1858,7 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		args = append(args, vs...)
 	}
 	if h := strings.TrimSpace(f.Host); h != "" {
-		add("host LIKE ?", "%"+h+"%")
+		add(`host LIKE ? ESCAPE '\'`, likeContains(h))
 	}
 	if f.MatchNone {
 		add("1=0")
@@ -1868,7 +1878,7 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		add("method=?", strings.ToUpper(m))
 	}
 	if p := strings.TrimSpace(f.Path); p != "" {
-		add("url_template LIKE ?", "%"+p+"%")
+		add(`url_template LIKE ? ESCAPE '\'`, likeContains(p))
 	}
 	if cond, sargs, ok := statusFilter(f.Status); ok {
 		add(cond, sargs...)
@@ -1889,8 +1899,8 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		add("ts<=?", *f.Until)
 	}
 	if s := strings.TrimSpace(f.Query); s != "" {
-		like := "%" + s + "%"
-		const meta = "host LIKE ? OR url LIKE ? OR url_template LIKE ? OR method LIKE ? OR content_type LIKE ? OR CAST(status AS TEXT) LIKE ?"
+		like := likeContains(s)
+		const meta = `host LIKE ? ESCAPE '\' OR url LIKE ? ESCAPE '\' OR url_template LIKE ? ESCAPE '\' OR method LIKE ? ESCAPE '\' OR content_type LIKE ? ESCAPE '\' OR CAST(status AS TEXT) LIKE ? ESCAPE '\'`
 		// Metadata match OR full-text match: one search box, widest recall. Terms
 		// too short for trigram silently fall back to metadata only.
 		if cond, arg, ok := t.ftsFilter(s); ok {
@@ -2058,12 +2068,12 @@ func (t *Traffic) Count() (int, error) {
 // blobs are shared across hosts and so are garbage-collected afterwards rather
 // than deleted by host. Returns rows deleted.
 func (t *Traffic) DeleteHost(host string) (int64, error) {
-	like := "%" + host + "%"
+	like := likeContains(host)
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	// Resolved before the rows go away: with a substring match, the index is the
 	// only record of which host directories the filter actually hit.
-	legacy, err := t.hostTrees(`host LIKE ?`, like)
+	legacy, err := t.hostTrees(`host LIKE ? ESCAPE '\'`, like)
 	if err != nil {
 		return 0, err
 	}
@@ -2072,7 +2082,7 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	n, err := t.deleteWhere(tx, `host LIKE ?`, like)
+	n, err := t.deleteWhere(tx, `host LIKE ? ESCAPE '\'`, like)
 	if err != nil {
 		return 0, err
 	}
@@ -2988,6 +2998,13 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 // substring. Default page size is intentionally small (3) to keep tool results
 // lightweight and capped at 10; page is 0-based (page*limit offset).
 func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([]ExchangeMeta, error) {
+	return t.queryForTasks(host, contains, bodyContains, page, limit, nil)
+}
+
+// queryForTasks is query restricted to exchanges captured by taskIDs. An empty
+// taskIDs slice is the internal unscoped path; agent tools pass a non-empty
+// scope and fail closed before reaching it.
+func (t *Traffic) queryForTasks(host, contains, bodyContains string, page, limit int, taskIDs []int64) ([]ExchangeMeta, error) {
 	if limit <= 0 {
 		limit = 3
 	}
@@ -3037,8 +3054,8 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 		}
 	}
 	if contains != "" {
-		q += ` AND (url LIKE ? OR url_template LIKE ?)`
-		args = append(args, "%"+contains+"%", "%"+contains+"%")
+		q += ` AND (url LIKE ? ESCAPE '\' OR url_template LIKE ? ESCAPE '\')`
+		args = append(args, likeContains(contains), likeContains(contains))
 	}
 	if b := strings.TrimSpace(bodyContains); b != "" {
 		cond, arg, ok := t.ftsFilter(b)
@@ -3050,6 +3067,10 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 		}
 		q += ` AND ` + cond
 		args = append(args, arg)
+	}
+	if cond, taskArgs := taskFilterSQL("task_id", taskIDs); cond != "" {
+		q += cond
+		args = append(args, taskArgs...)
 	}
 	q += ` ORDER BY ts DESC LIMIT ? OFFSET ?`
 	args = append(args, limit, page*limit)
@@ -3105,9 +3126,17 @@ func normalizeSearchHost(raw string) (host, port string, err error) {
 	return strings.ToLower(host), port, nil
 }
 
-// Tools exposes traffic lookup to work agents so they query already-captured
-// traffic instead of re-curling the same resource (token + dedup win).
-func (t *Traffic) Tools() []actool.CoreTool {
+// Tools exposes unscoped traffic lookup tools for catalog seeding and
+// low-level tests. Agent runs must receive ScopedTools so every read is bounded
+// to the caller's task ids.
+func (t *Traffic) Tools() []actool.CoreTool { return t.tools(nil) }
+
+// ScopedTools exposes the traffic tools with every lookup restricted to the
+// task ids scope returns for the tool call's context. A context without a task
+// fails closed.
+func (t *Traffic) ScopedTools(scope TaskScope) []actool.CoreTool { return t.tools(scope) }
+
+func (t *Traffic) tools(scope TaskScope) []actool.CoreTool {
 	allow := func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 		return permission.Allowed()
 	}
@@ -3129,7 +3158,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct {
 				Host, Contains string
 				BodyContains   string `json:"body_contains"`
@@ -3140,7 +3169,11 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			if strings.TrimSpace(a.Host) == "" {
 				return actool.Errorf("host is a required parameter: specify a bare host, host:port, or full URL to avoid a full-database scan."), nil
 			}
-			rows, err := t.query(a.Host, a.Contains, a.BodyContains, a.Page, a.Limit)
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			rows, err := t.queryForTasks(a.Host, a.Contains, a.BodyContains, a.Page, a.Limit, taskIDs)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -3174,9 +3207,16 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct{ ID string }
 			_ = json.Unmarshal(in, &a)
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if err := t.checkExchangeTask(ctx, a.ID, taskIDs); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 			req, resp, err := t.Get(a.ID)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -3214,7 +3254,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct {
 				Hash   string
 				Offset int64
@@ -3223,6 +3263,14 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			_ = json.Unmarshal(in, &a)
 			if a.Length <= 0 || a.Length > maxBlobRead {
 				a.Length = maxBlobRead
+			}
+			a.Hash = strings.ToLower(strings.TrimSpace(a.Hash))
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if err := t.checkBlobTask(ctx, a.Hash, taskIDs); err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			data, total, err := t.BlobRange(a.Hash, a.Offset, a.Length)
 			if err != nil {
@@ -3254,7 +3302,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct {
 				ID        string
 				Direction string
@@ -3264,6 +3312,13 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			_ = json.Unmarshal(in, &a)
 			if strings.TrimSpace(a.ID) == "" {
 				return actool.Errorf("id is a required parameter"), nil
+			}
+			taskIDs, err := t.scopeTaskIDs(scope, ctx)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			if err := t.checkExchangeTask(ctx, a.ID, taskIDs); err != nil {
+				return actool.Errorf(err.Error()), nil
 			}
 			if a.Limit <= 0 {
 				a.Limit = 20
@@ -3308,7 +3363,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(), t.surfaceTool(), t.objectFlowTool(), t.blindDiffTool(), t.aiSurfaceTool(), t.signalsTool()}
+	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(scope), t.surfaceTool(scope), t.objectFlowTool(scope), t.blindDiffTool(scope), t.aiSurfaceTool(scope), t.signalsTool(scope)}
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the

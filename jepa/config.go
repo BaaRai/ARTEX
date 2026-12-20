@@ -37,7 +37,7 @@ func (c Config) Enabled() bool {
 // FromEnv reads the configuration from the ARTEX_JEPA_* variables. Without
 // any of them the model is off and nothing is recorded.
 func FromEnv() (Config, error) {
-	c := Config{Mode: ModeOff, Timeout: 25 * time.Millisecond, TauSurprise: 1, TauUncertain: 0.5}
+	c := Config{Mode: ModeOff, Timeout: 200 * time.Millisecond, TauSurprise: 1, TauUncertain: 0.5}
 	switch m := strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_JEPA_MODE"))); m {
 	case "", ModeOff:
 	case ModeShadow, ModeActive:
