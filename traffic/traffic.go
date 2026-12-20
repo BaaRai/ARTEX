@@ -335,6 +335,12 @@ type Traffic struct {
 	// produced no HTTP response (wire tool dial/read errors). Protected by
 	// observerMu.
 	transportObservers []func(Observed)
+	// causal is the passive causal signal analyzer fed from observed traffic.
+	causal atomic.Pointer[CausalAnalyzer]
+	// causalGen advances when recorded traffic is deleted; causalPublishMu
+	// serializes causal observation publication with that invalidation.
+	causalGen       atomic.Uint64
+	causalPublishMu sync.Mutex
 	// snaps keeps the original of each request a rule rewrote until its
 	// exchange is recorded (rewrite_flow.go). Nil on the zero value.
 	snaps *snapTable
@@ -474,6 +480,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	})
 	p.AddAddon(&sink{t: t})
 	t.proxy = p
+	t.causal.Store(NewCausalAnalyzer())
 	t.sweeping.Go(t.sweepSnapshots) // stops on t.closed; Close waits for it
 	return t, nil
 }
@@ -1059,11 +1066,12 @@ const unavailableMarker = "[original request unavailable]\n"
 // the background indexer (fts_queue.go). A failure rolls everything back, so
 // there is never a rewritten exchange without its trace.
 func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID string, durationMs int64) {
+	causalGen := t.causalGen.Load()
 	job, id := t.writeViews(rq, rs, lines, taskID, durationMs)
 	if job != nil {
 		t.ftsq.add(*job)
 	}
-	t.observe(id, taskID, rq, rs, lines)
+	t.observeWithGen(id, taskID, rq, rs, lines, durationMs, causalGen)
 }
 
 // writeViews returns the full-text job of the exchange, nil when there is
@@ -2097,6 +2105,9 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 		return 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
 	t.clearSignalCache()
+	if n > 0 {
+		t.invalidateCausalState()
+	}
 	t.reapStage(stageDir)
 	if n > 0 {
 		t.reclaim()
@@ -2140,6 +2151,9 @@ func (t *Traffic) DeleteOlderThan(cutoffUnix int64) (int64, error) {
 		return 0, errors.Join(fmt.Errorf("commit traffic retention deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
 	t.clearSignalCache()
+	if n > 0 {
+		t.invalidateCausalState()
+	}
 	t.reapStage(stageDir)
 	if n > 0 {
 		t.reclaim()
@@ -2190,6 +2204,7 @@ func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 		return 0, 0, errors.Join(fmt.Errorf("commit traffic index deletion: %w", err), t.restoreTrees(stageDir, moves))
 	}
 	t.clearSignalCache()
+	t.invalidateCausalState()
 	t.reapStage(stageDir)
 	if err := t.gcBlobs(); err != nil {
 		return deleted, 0, err
@@ -2717,6 +2732,7 @@ func (t *Traffic) deleteArchivedHosts(hosts []string) error {
 		return err
 	}
 	t.clearSignalCache()
+	t.invalidateCausalState()
 	return nil
 }
 
@@ -2764,6 +2780,7 @@ func (s *HostDeleteStage) Commit() error {
 	// it now runs in the background, while collection below only needs them to be
 	// out of the live tree — which the staging rename already guaranteed.
 	s.traffic.clearSignalCache()
+	s.traffic.invalidateCausalState()
 	s.traffic.reapStage(s.stageDir)
 	s.traffic.reclaim()
 	var errs []error

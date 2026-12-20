@@ -28,6 +28,8 @@ type Observed struct {
 	Host              string // host of the URL, with its port when the URL names one
 	Template          string // path of the URL with its variable parts folded
 	Status            int
+	DurationMS        int64  // proxy-observed duration; 0 when untimed
+	ReqHost           string // raw Host header the client sent, when known
 	ReqHeader         http.Header
 	ReqBody           []byte
 	RespHeader        http.Header
@@ -153,18 +155,27 @@ func canonicalURLHostPort(u *url.URL) string {
 	return net.JoinHostPort(host, strconv.Itoa(n))
 }
 
-func (t *Traffic) observe(id, taskID string, rq requestView, rs responseView, lines []rewrite.TraceLine) {
+func (t *Traffic) observe(id, taskID string, rq requestView, rs responseView, lines []rewrite.TraceLine, durationMs int64) {
+	t.observeWithGen(id, taskID, rq, rs, lines, durationMs, t.causalGen.Load())
+}
+
+func (t *Traffic) observeWithGen(id, taskID string, rq requestView, rs responseView, lines []rewrite.TraceLine, durationMs int64, causalGen uint64) {
 	if id == "" || taskID == "" || rq.url == nil || rq.unavailable {
 		return
 	}
 	if rewritten, _ := appliedRules(lines); rewritten {
 		return
 	}
+	reqHost := strings.TrimSpace(rq.rawHost)
+	if reqHost == "" {
+		reqHost = strings.TrimSpace(rq.header.Get("Host"))
+	}
 	makeObserved := func() Observed {
 		respBody, respTruncated := observedBodyWithTruncation(rs.header, rs.body)
 		return Observed{
 			ID: id, TaskID: taskID, Method: rq.method, URL: rq.url.String(),
 			Host: rq.url.Host, Template: db.TemplatePath(rq.url.EscapedPath()), Status: rs.status,
+			DurationMS: durationMs, ReqHost: reqHost, At: time.Now(),
 			ReqHeader: reqHeaderClone(rq.header), ReqBody: observedBody(rq.header, rq.body),
 			RespHeader: respHeaderClone(rs.header), RespBody: respBody, RespBodyTruncated: respTruncated,
 		}
@@ -177,6 +188,13 @@ func (t *Traffic) observe(id, taskID string, rq requestView, rs responseView, li
 	t.observerMu.Unlock()
 	for _, fn := range extra {
 		fn(makeObserved())
+	}
+	if a := t.causal.Load(); a != nil {
+		t.causalPublishMu.Lock()
+		if t.causalGen.Load() == causalGen {
+			a.Observe(makeObserved())
+		}
+		t.causalPublishMu.Unlock()
 	}
 }
 

@@ -531,6 +531,8 @@ var (
 	}
 	reSigJWTInline = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b`)
 	reSigKVRedact  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential)=([^\s&;|,"')]+)`)
+	reSigQuotedKV  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential)\s*[:=]\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
+	reSigJSONField = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api_?key|access_?key|auth_?token|refresh_?token|access_?token|session_?id|token|credential|authorization)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
 )
 
 var sensitiveSegmentKeywords = []string{
@@ -916,6 +918,8 @@ func redactSignalText(s string) string {
 	for _, re := range reSigExtraKeys {
 		s = re.ReplaceAllString(s, "[REDACTED]")
 	}
+	s = reSigJSONField.ReplaceAllString(s, `"$1":"[REDACTED]"`)
+	s = reSigQuotedKV.ReplaceAllString(s, "$1=[REDACTED]")
 	if strings.Contains(s, "eyJ") {
 		s = reSigJWTInline.ReplaceAllString(s, "[REDACTED]")
 	}
@@ -1540,7 +1544,8 @@ func (t *Traffic) signalsTool(scope TaskScope) actool.CoreTool {
 		Description: "Run deterministic passive vulnerability detectors over already-recorded HTTP traffic for a host. " +
 			"Surfaces deduplicated high-signal leads (reflected parameters and context, SQL/template/stack-trace error disclosures, " +
 			"served JS source maps, CORS with credentials misconfigurations, accepted/issued weak JWTs, missing session cookie flags, " +
-			"redacted secret leaks, and access gaps: routes refused to one identity that other recorded identities never requested, " +
+			"redacted secret leaks, causal dirty-state mutations, timing anomalies, passive proxy-stack topology, and access gaps: " +
+			"routes refused to one identity that other recorded identities never requested, " +
 			"object routes answered to a single identity) with sample exchange IDs for direct inspection via traffic_get. " +
 			"Read-only: sends no network requests and never exposes cookie, JWT, or secret values.",
 		Schema: map[string]any{
@@ -1577,6 +1582,12 @@ func (t *Traffic) signalsTool(scope TaskScope) actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			hostName, port, err := normalizeSearchHost(args.Host)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			includeSub := args.IncludeSubdomains && net.ParseIP(hostName) == nil && port == ""
+			rep = mergeCausalSignalReport(rep, t.causalSignalsForSignalTool(taskIDs, hostName, port, includeSub), args.Limit)
 			if len(rep.Signals) == 0 {
 				return actool.Text(fmt.Sprintf("No passive signals detected in recorded traffic for host %s (%d exchange(s) scanned).", rep.Host, rep.Scanned)), nil
 			}

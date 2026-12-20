@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -59,8 +60,10 @@ type Planner struct {
 	// on declared scope hosts (nil = off). seenSignals tracks keys already shown
 	// per task so each planning round receives only new or escalated leads.
 	passiveSignals func(taskID int64) []PassiveSignalSummary
+	proxyStacks    func(taskID int64) []traffic.ProxyStack
 	signalMu       sync.Mutex
 	seenSignals    map[int64]map[string]int
+	seenProxyStack map[int64]map[string]string
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -792,6 +795,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Deterministic passive vulnerability leads from recorded traffic on declared scope hosts.
 	passiveBlock, passiveShown := p.passiveSignalsBlock(taskID, env)
 	situational += passiveBlock
+	topologyBlock, topologyShown := p.proxyStacksBlock(taskID, env)
+	situational += topologyBlock
 	// The main run directory <workDir>/tasks/<taskID>/main; create it first.
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
@@ -915,6 +920,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	if err == nil {
 		// A failed round is retried or reopened: it shows its passive leads again.
 		p.markPassiveSignalsSeen(taskID, passiveShown)
+		p.markProxyStacksSeen(taskID, topologyShown)
 	}
 	return tsx.GoalMet, tsx.Reason, err
 }

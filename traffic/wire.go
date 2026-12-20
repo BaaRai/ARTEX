@@ -158,7 +158,7 @@ VALUES(?,?,?,?,?,?,?)`,
 	}
 	if storedTaskID != "" {
 		if rq, rs, ok := wireObserverViews(u, method, reqHead, reqView, respHead, status, respView); ok {
-			t.observe(id, storedTaskID, rq, rs, nil)
+			t.observe(id, storedTaskID, rq, rs, nil, w.DurationMS)
 		}
 	}
 	return id, nil
