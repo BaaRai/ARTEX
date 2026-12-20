@@ -211,6 +211,14 @@ ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS cold_since_round BIGINT;
 -- columns existed, which counts as expired.
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS last_heartbeat_at TIMESTAMPTZ;
 ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS unclaim_token     TEXT;
+-- claim_generation counts the claims this intent has gone through: every claim
+-- (ClaimIntentToken / ClaimPausedIntentToken) bumps it and returns the new value.
+-- It is the claim's identity: SettleIntentUnclaimed fences a completed run's
+-- settle on the generation its own claim bumped, so a newer claim — even one
+-- under the same reusable owner label from another engine on the same database —
+-- takes the row past the swept-state CAS. Rows predating this column keep 0;
+-- their first claim bumps them to 1 like any other.
+ALTER TABLE exploration_nodes ADD COLUMN IF NOT EXISTS claim_generation BIGINT NOT NULL DEFAULT 0;
 -- ck_node_kind: existing installs predate the 'digest' kind — recreate to allow it.
 DO $$
 BEGIN

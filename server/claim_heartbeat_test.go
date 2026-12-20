@@ -34,7 +34,7 @@ func TestClaimHeartbeatRenewsThenCancelsOnTakeover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := store.ClaimIntentToken(id, "work#1")
+	token, _, err := store.ClaimIntentToken(id, "work#1")
 	if err != nil || token == "" {
 		t.Fatalf("claim: token=%q err=%v", token, err)
 	}
@@ -83,7 +83,7 @@ func TestClaimHeartbeatRenewsThenCancelsOnTakeover(t *testing.T) {
 	if reclaimed != 1 {
 		t.Fatalf("could not take the claim over: reclaimed=%d", reclaimed)
 	}
-	other, err := store.ClaimIntentToken(id, "work#2")
+	other, _, err := store.ClaimIntentToken(id, "work#2")
 	if err != nil || other == "" {
 		t.Fatalf("re-claim: token=%q err=%v", other, err)
 	}

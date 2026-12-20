@@ -1552,12 +1552,12 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 // runIntent. Returns false when nothing was claimable. The pool worker loop is its
 // only caller.
 func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker *agent.Worker) bool {
-	intent, token, claimedAt := e.claimNext(t, name)
+	intent, token, claimGen, claimedAt := e.claimNext(t, name)
 	if intent == nil {
 		return false
 	}
 	log.Printf("[worker %s] task %s claimed intent #%d", name, t.ID, intent.ID)
-	return e.runIntent(ctx, t, name, worker, intent, token, claimedAt, "", "")
+	return e.runIntent(ctx, t, name, worker, intent, token, claimGen, claimedAt, "", "")
 }
 
 // intentWorkContext resolves the cached per-task exec context and returns a
@@ -1648,11 +1648,13 @@ func (e *Engine) intentFrontierTargets(intent *db.Node) ([]int64, []string) {
 // transcript marker that dedups re-injection across model_error retries. The caller
 // must already hold one task-operation admission for the whole sequence so a delete
 // cannot observe quiescence between the LLM return and the final DB writes.
-// token is the unclaim token of the caller's claim, and claimedAt the time just
-// before that claim statement was sent: a heartbeat renews the claim while the
-// worker is busy (its lease counted from claimedAt), and every intent state write below is fenced on it,
-// so a worker whose claim was taken over cannot overwrite the new claimer.
-func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, token string, claimedAt time.Time, requestID, message string) bool {
+// token is the unclaim token of the caller's claim, claimGen the claim_generation
+// that claim statement bumped (the claim's identity: SettleIntentUnclaimed fences
+// on it), and claimedAt the time just before that claim statement was sent: a
+// heartbeat renews the claim while the worker is busy (its lease counted from
+// claimedAt), and every intent state write below is fenced on them, so a worker
+// whose claim was taken over cannot overwrite the new claimer.
+func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, token string, claimGen int64, claimedAt time.Time, requestID, message string) bool {
 	hasChatMessage := message != ""
 	ledger, budgetErr := e.budgetFor(t.ID)
 	if budgetErr != nil {
@@ -1821,24 +1823,32 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// from the transcript. A run that had already completed is not necessarily
 	// void, though: if the expired claim was merely swept back to 'open' without
 	// a newer claim, settle the result against the swept state (the CAS matches
-	// nothing once another worker holds the intent). Only that real takeover
-	// discards the result.
+	// nothing once another worker holds the intent — and claimGen, the identity
+	// of this run's claim, fences a newer claim even under the same owner label).
+	// Only that real takeover discards the result.
 	if errors.Is(workCause, agent.AbortWorkClaimLost) {
 		if err == nil {
 			state := "done"
 			if reason == harness.ReasonMaxTurns || reason == harness.ReasonTimeout {
 				state = "exhausted"
 			}
-			settled, serr := t.Store.SettleIntentUnclaimed(intent.ID, name, state)
+			// Keep the result only while the result itself is stored: if this
+			// run's result activity could not be stored, settling done would
+			// take the intent off the frontier with no stored output, and a
+			// done intent is not reopened by an ordinary rerun. Discard
+			// instead — the swept intent is back on the frontier and its next
+			// claimer resumes it from the transcript and republishes the result.
+			resultID := lastResultActivityID.Load()
+			if resultID == 0 {
+				log.Printf("[worker %s] task %s intent #%d claim lost and the run's result activity was not stored; leaving the intent on the frontier to be rerun", name, t.ID, intent.ID)
+				return true
+			}
+			settled, serr := t.Store.SettleIntentUnclaimed(intent.ID, name, state, claimGen)
 			if serr != nil {
 				log.Printf("[worker %s] task %s intent #%d claim lost: failed to settle the unclaimed intent as %s: %v", name, t.ID, intent.ID, state, serr)
 			} else if settled {
 				log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s) after its claim was lost; no newer claim, kept the result", name, t.ID, intent.ID, state, wrote)
 				e.touch(t.ID)
-				resultID := lastResultActivityID.Load()
-				if resultID == 0 {
-					resultID = -1 // this run stored no result; do not fall back to another run
-				}
 				t.NotifyDoneWithResult(intent.ID, resultID) // wake the planner with the kept result
 				return true
 			}
@@ -2062,7 +2072,7 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 		return fmt.Errorf("intent not found")
 	}
 	claimedAt := time.Now()
-	token, err := t.Store.ClaimPausedIntentToken(intentID)
+	token, claimGen, err := t.Store.ClaimPausedIntentToken(intentID)
 	if err != nil {
 		return err
 	}
@@ -2079,7 +2089,7 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	release = false // ownership of the admission passes to the goroutine
 	go func() {
 		defer e.decInflight(t.ID)
-		e.runIntent(ctx, t, "chat", worker, node, token, claimedAt, requestID, agentMessage)
+		e.runIntent(ctx, t, "chat", worker, node, token, claimGen, claimedAt, requestID, agentMessage)
 	}()
 	return nil
 }
@@ -2110,15 +2120,15 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 // claimNext claims the first claimable intent of the ready frontier. claimedAt
 // is taken just before the successful claim statement was sent: the database
 // stamps the claim no earlier than that, so its lease is counted from there.
-func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
+func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, int64, time.Time) {
 	fr, _ := t.Store.ReadyFrontier(20)
 	for _, in := range fr {
 		claimedAt := time.Now()
-		if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
-			return in, token, claimedAt
+		if token, generation, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
+			return in, token, generation, claimedAt
 		}
 	}
-	return nil, "", time.Time{}
+	return nil, "", 0, time.Time{}
 }
 
 func (e *Engine) statefulGuardForTask() *intercept.StatefulTargetGuard {

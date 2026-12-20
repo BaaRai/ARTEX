@@ -39,34 +39,41 @@ func (claimLostProvider) Complete(ctx context.Context, req llm.CompletionRequest
 // sweepClaimedIntent claims a fresh intent for "work#1", expires its claim on
 // the database clock and sweeps it back to open with ResetRunningIntents. With
 // reClaim, "work#2" takes the swept intent over before the run settles. It
-// returns the original claim token; the run under test carries a superseded
-// one, as a stale worker's does after a takeover.
-func sweepClaimedIntent(t *testing.T, f *targetScopeFixture, task *Task, intentID int64, reClaim bool) string {
+// returns the original claim token and generation; the run under test carries a
+// superseded token, as a stale worker's does after a takeover.
+func sweepClaimedIntent(t *testing.T, f *targetScopeFixture, task *Task, intentID int64, reClaim bool) (string, int64) {
 	t.Helper()
-	token, err := task.Store.ClaimIntentToken(intentID, "work#1")
+	token, generation, err := task.Store.ClaimIntentToken(intentID, "work#1")
 	if err != nil || token == "" {
 		t.Fatalf("claim: token=%q err=%v", token, err)
 	}
-	if _, err := f.m.pg.Exec(`UPDATE exploration_nodes SET last_heartbeat_at = now() - $2 * INTERVAL '1 second' WHERE id=$1`,
-		intentID, (db.IntentClaimTTL + time.Second).Seconds()); err != nil {
-		t.Fatal(err)
-	}
+	ageClaimHeartbeat(t, f, task, intentID)
 	if n, err := task.Store.ResetRunningIntents(); err != nil || n != 1 {
 		t.Fatalf("sweep: reclaimed=%d err=%v", n, err)
 	}
 	if reClaim {
-		if other, err := task.Store.ClaimIntentToken(intentID, "work#2"); err != nil || other == "" {
+		if other, _, err := task.Store.ClaimIntentToken(intentID, "work#2"); err != nil || other == "" {
 			t.Fatalf("re-claim: token=%q err=%v", other, err)
 		}
 	}
-	return token
+	return token, generation
+}
+
+// ageClaimHeartbeat moves the intent's last heartbeat into the past on the
+// database clock the expiry check uses, so the next sweep reclaims it.
+func ageClaimHeartbeat(t *testing.T, f *targetScopeFixture, task *Task, intentID int64) {
+	t.Helper()
+	if _, err := f.m.pg.Exec(`UPDATE exploration_nodes SET last_heartbeat_at = now() - $2 * INTERVAL '1 second' WHERE id=$1`,
+		intentID, (db.IntentClaimTTL + time.Second).Seconds()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // runClaimLostIntent runs one intent to a completed stop whose claim was lost:
 // the run carries a superseded token and a claimedAt old enough that the lease
 // timer (IntentClaimTTL - interval) cancels the run ~5s in, while the provider
 // still holds the model call. It returns the intent's state afterwards.
-func runClaimLostIntent(t *testing.T, f *targetScopeFixture, task *Task, intentID int64, token string) string {
+func runClaimLostIntent(t *testing.T, f *targetScopeFixture, task *Task, intentID int64, token string, generation int64) string {
 	t.Helper()
 	intent, err := task.Store.GetNode(intentID)
 	if err != nil || intent == nil {
@@ -76,7 +83,7 @@ func runClaimLostIntent(t *testing.T, f *targetScopeFixture, task *Task, intentI
 	if !f.e.beginTaskOperation(task.ID) {
 		t.Fatal("beginTaskOperation failed")
 	}
-	f.e.runIntent(context.Background(), task, "work#1", worker, intent, "superseded-"+token, time.Now().Add(-70*time.Second), "", "")
+	f.e.runIntent(context.Background(), task, "work#1", worker, intent, "superseded-"+token, generation, time.Now().Add(-70*time.Second), "", "")
 	f.e.decInflight(task.ID)
 
 	got, err := task.Store.GetNode(intentID)
@@ -97,9 +104,9 @@ func TestClaimLostCompletedRunKeepsResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := sweepClaimedIntent(t, f, task, intentID, false)
+	token, generation := sweepClaimedIntent(t, f, task, intentID, false)
 
-	if state := runClaimLostIntent(t, f, task, intentID, token); state != "done" {
+	if state := runClaimLostIntent(t, f, task, intentID, token, generation); state != "done" {
 		t.Fatalf("intent state=%q after the completed run lost its claim, want done", state)
 	}
 }
@@ -114,9 +121,69 @@ func TestClaimLostCompletedRunYieldsToNewClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := sweepClaimedIntent(t, f, task, intentID, true)
+	token, generation := sweepClaimedIntent(t, f, task, intentID, true)
 
-	if state := runClaimLostIntent(t, f, task, intentID, token); state != "running" {
+	if state := runClaimLostIntent(t, f, task, intentID, token, generation); state != "running" {
 		t.Fatalf("intent state=%q after the completed run lost its claim to work#2, want the new claim's running", state)
+	}
+}
+
+// A newer claim under the SAME owner label fences the settle even after that
+// claim was swept back to open: two engines sharing one database both name
+// their slot work#1, so the swept row looks identical to one never reclaimed
+// (open, no token, owner work#1) — but its claim_generation has moved past the
+// settling run's, and the CAS matches nothing. The re-claim keeps its recovery
+// opportunity instead of the stale result closing it.
+func TestClaimLostCompletedRunYieldsToSameOwnerReclaim(t *testing.T) {
+	f := newTargetScopeFixture(t)
+	task := f.newTask(t)
+	intentID, err := task.Store.AddIntent(map[string]any{"summary": "probe the estate"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, generation := sweepClaimedIntent(t, f, task, intentID, false)
+
+	// A second engine's work#1 takes the swept intent over, and that claim is
+	// swept back to open too before the first run settles.
+	if other, _, err := task.Store.ClaimIntentToken(intentID, "work#1"); err != nil || other == "" {
+		t.Fatalf("same-owner re-claim: token=%q err=%v", other, err)
+	}
+	ageClaimHeartbeat(t, f, task, intentID)
+	if n, err := task.Store.ResetRunningIntents(); err != nil || n != 1 {
+		t.Fatalf("re-sweep: reclaimed=%d err=%v", n, err)
+	}
+
+	if state := runClaimLostIntent(t, f, task, intentID, token, generation); state != "open" {
+		t.Fatalf("intent state=%q after the completed run lost its claim to a same-owner re-claim, want the intent left open on the frontier", state)
+	}
+}
+
+// A completed run whose claim was swept keeps its result only while the result
+// itself is stored: if the result activity could not be stored (here: every
+// insert into activity fails a CHECK constraint, so the run's result activity
+// id never lands), settling done would take the intent off the frontier with
+// no stored output — and a done intent is not reopened by an ordinary rerun.
+// The run discards instead: the swept intent stays open for its next claimer
+// to resume from the transcript and republish the result.
+func TestClaimLostCompletedRunWithoutStoredResultStaysRecoverable(t *testing.T) {
+	f := newTargetScopeFixture(t)
+	task := f.newTask(t)
+	intentID, err := task.Store.AddIntent(map[string]any{"summary": "probe the estate"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, generation := sweepClaimedIntent(t, f, task, intentID, false)
+
+	if _, err := f.m.pg.Exec(`ALTER TABLE activity ADD CONSTRAINT test_drop_results CHECK (kind <> 'result')`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := f.m.pg.Exec(`ALTER TABLE activity DROP CONSTRAINT test_drop_results`); err != nil {
+			t.Errorf("drop constraint: %v", err)
+		}
+	})
+
+	if state := runClaimLostIntent(t, f, task, intentID, token, generation); state != "open" {
+		t.Fatalf("intent state=%q after the completed run lost its claim with no stored result, want it left open for a rerun", state)
 	}
 }

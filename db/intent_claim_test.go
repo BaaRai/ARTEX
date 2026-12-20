@@ -41,13 +41,13 @@ func addClaimIntent(t *testing.T, store *ExplorationStore) int64 {
 	return id
 }
 
-func claimIntentToken(t *testing.T, store *ExplorationStore, id int64, owner string) string {
+func claimIntentToken(t *testing.T, store *ExplorationStore, id int64, owner string) (string, int64) {
 	t.Helper()
-	token, err := store.ClaimIntentToken(id, owner)
+	token, generation, err := store.ClaimIntentToken(id, owner)
 	if err != nil || token == "" {
 		t.Fatalf("claim by %s: token=%q err=%v", owner, token, err)
 	}
-	return token
+	return token, generation
 }
 
 // ageClaimHeartbeat moves the intent's last heartbeat age into the past, on the
@@ -90,7 +90,7 @@ func mustResetRunning(t *testing.T, store *ExplorationStore, want int64) {
 func TestIntentClaimLiveClaimIsNotReclaimed(t *testing.T) {
 	d, a, b := openClaimInstances(t)
 	id := addClaimIntent(t, a)
-	token := claimIntentToken(t, a, id, "work#1")
+	token, _ := claimIntentToken(t, a, id, "work#1")
 
 	row := readClaimRow(t, d, id)
 	if row.state != "running" || row.token.String != token || !row.heartbeatAge.Valid {
@@ -101,7 +101,7 @@ func TestIntentClaimLiveClaimIsNotReclaimed(t *testing.T) {
 	// may take a live claim over, by reset or by a fresh claim.
 	mustResetRunning(t, a, 0)
 	mustResetRunning(t, b, 0)
-	if other, err := b.ClaimIntentToken(id, "work#2"); err != nil || other != "" {
+	if other, _, err := b.ClaimIntentToken(id, "work#2"); err != nil || other != "" {
 		t.Fatalf("second instance claimed a live intent: token=%q err=%v", other, err)
 	}
 
@@ -121,7 +121,7 @@ func TestIntentClaimLiveClaimIsNotReclaimed(t *testing.T) {
 func TestIntentClaimExpiredClaimIsReclaimed(t *testing.T) {
 	d, a, b := openClaimInstances(t)
 	id := addClaimIntent(t, a)
-	old := claimIntentToken(t, a, id, "work#1")
+	old, _ := claimIntentToken(t, a, id, "work#1")
 
 	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
 	mustResetRunning(t, b, 1)
@@ -130,7 +130,7 @@ func TestIntentClaimExpiredClaimIsReclaimed(t *testing.T) {
 	if row.state != "open" || row.token.Valid {
 		t.Fatalf("expired claim not released: %+v, want open with no token", row)
 	}
-	fresh := claimIntentToken(t, b, id, "work#2")
+	fresh, _ := claimIntentToken(t, b, id, "work#2")
 	if fresh == old {
 		t.Fatal("re-claim reused the previous unclaim token")
 	}
@@ -162,7 +162,7 @@ func TestIntentClaimRestartReleasesExpiredFrontier(t *testing.T) {
 	claimIntentToken(t, store, stale, "lost")
 	other := d.Exploration(task.ExplorationID)
 	live := addClaimIntent(t, other)
-	token := claimIntentToken(t, other, live, "live")
+	token, _ := claimIntentToken(t, other, live, "live")
 	if _, err := prior.Exec(`INSERT INTO coverage_frontier (task_id,surface,risk_area,intent_id,state,evidence)
 VALUES ($1,'unfinished','case-a',$2,'running',''), ($1,'unfinished','case-b',$2,'running',''),
        ($1,'complete','case-a',$2,'verified_clean','saved'), ($1,'active','case-a',$3,'running','')`,
@@ -219,7 +219,7 @@ func TestIntentClaimLegacyRunningRowIsReclaimed(t *testing.T) {
 func TestIntentClaimHeartbeatExtendsLease(t *testing.T) {
 	d, a, b := openClaimInstances(t)
 	id := addClaimIntent(t, a)
-	token := claimIntentToken(t, a, id, "work#1")
+	token, _ := claimIntentToken(t, a, id, "work#1")
 
 	// Past the TTL but not yet taken over: the claimer's heartbeat renews it.
 	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
@@ -244,7 +244,7 @@ func TestIntentClaimHeartbeatExtendsLease(t *testing.T) {
 func TestIntentClaimStaleWorkerIsFencedAfterReclaim(t *testing.T) {
 	d, a, b := openClaimInstances(t)
 	id := addClaimIntent(t, a)
-	stale := claimIntentToken(t, a, id, "work#1")
+	stale, _ := claimIntentToken(t, a, id, "work#1")
 
 	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
 	mustResetRunning(t, b, 1)
@@ -268,7 +268,7 @@ func TestIntentClaimStaleWorkerIsFencedAfterReclaim(t *testing.T) {
 	}
 	assertFenced("after takeover, before the re-claim")
 
-	current := claimIntentToken(t, b, id, "work#2")
+	current, _ := claimIntentToken(t, b, id, "work#2")
 	ageClaimHeartbeat(t, d, id, time.Minute)
 	assertFenced("after the re-claim")
 	if row := readClaimRow(t, d, id); row.state != "running" || row.token.String != current || row.heartbeatAge.Float64 < 50 {
@@ -294,7 +294,7 @@ func TestSettleIntentClaimBlockedAndStateConflict(t *testing.T) {
 	d, a, _ := openClaimInstances(t)
 
 	blocked := addClaimIntent(t, a)
-	token := claimIntentToken(t, a, blocked, "work#1")
+	token, _ := claimIntentToken(t, a, blocked, "work#1")
 	if err := a.SettleIntentClaimBlocked(blocked, token, IntentBlockedLLMQuota); err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestSettleIntentClaimBlockedAndStateConflict(t *testing.T) {
 	// The token is still current but the intent left 'running' through an
 	// unfenced path: that is a state conflict, not a lost claim.
 	moved := addClaimIntent(t, a)
-	token = claimIntentToken(t, a, moved, "work#1")
+	token, _ = claimIntentToken(t, a, moved, "work#1")
 	if err := a.SetIntentState(moved, "paused"); err != nil {
 		t.Fatal(err)
 	}
@@ -325,12 +325,12 @@ func TestSettleIntentClaimBlockedAndStateConflict(t *testing.T) {
 func TestSettleIntentUnclaimedSettlesSweptClaim(t *testing.T) {
 	d, a, _ := openClaimInstances(t)
 	id := addClaimIntent(t, a)
-	claimIntentToken(t, a, id, "work#1")
+	_, generation := claimIntentToken(t, a, id, "work#1")
 
 	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
 	mustResetRunning(t, a, 1)
 
-	settled, err := a.SettleIntentUnclaimed(id, "work#1", "done")
+	settled, err := a.SettleIntentUnclaimed(id, "work#1", "done", generation)
 	if err != nil || !settled {
 		t.Fatalf("settle the swept claim: settled=%v err=%v", settled, err)
 	}
@@ -352,13 +352,13 @@ func TestSettleIntentUnclaimedSettlesSweptClaim(t *testing.T) {
 func TestSettleIntentUnclaimedRejectsTakenOverClaim(t *testing.T) {
 	d, a, b := openClaimInstances(t)
 	id := addClaimIntent(t, a)
-	claimIntentToken(t, a, id, "work#1")
+	_, generation := claimIntentToken(t, a, id, "work#1")
 
 	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
 	mustResetRunning(t, b, 1)
-	current := claimIntentToken(t, b, id, "work#2")
+	current, _ := claimIntentToken(t, b, id, "work#2")
 
-	settled, err := a.SettleIntentUnclaimed(id, "work#1", "done")
+	settled, err := a.SettleIntentUnclaimed(id, "work#1", "done", generation)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,12 +379,12 @@ func TestSettleIntentUnclaimedRejectsTakenOverClaim(t *testing.T) {
 func TestSettleIntentUnclaimedRejectsOtherOwner(t *testing.T) {
 	d, a, _ := openClaimInstances(t)
 	id := addClaimIntent(t, a)
-	claimIntentToken(t, a, id, "work#1")
+	_, generation := claimIntentToken(t, a, id, "work#1")
 
 	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
 	mustResetRunning(t, a, 1)
 
-	settled, err := a.SettleIntentUnclaimed(id, "work#2", "done")
+	settled, err := a.SettleIntentUnclaimed(id, "work#2", "done", generation)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,14 +396,54 @@ func TestSettleIntentUnclaimedRejectsOtherOwner(t *testing.T) {
 	}
 }
 
+// The generation fence: a newer claim under the SAME owner label — two engines
+// sharing one database both name their slot work#1 — that was itself swept back
+// to open leaves a row identical to one the settling run never released (open,
+// no token, same owner), but its claim_generation has moved past the settling
+// run's. The CAS matches nothing, so the re-claim keeps its recovery
+// opportunity instead of the stale result closing it.
+func TestSettleIntentUnclaimedFencesSameOwnerNewerClaim(t *testing.T) {
+	d, a, _ := openClaimInstances(t)
+	id := addClaimIntent(t, a)
+	_, generation := claimIntentToken(t, a, id, "work#1")
+
+	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
+	mustResetRunning(t, a, 1)
+
+	// A second engine's work#1 takes the swept intent over and is swept too.
+	_, currentGeneration := claimIntentToken(t, a, id, "work#1")
+	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
+	mustResetRunning(t, a, 1)
+
+	// The first run's settle carries the first claim's generation.
+	settled, err := a.SettleIntentUnclaimed(id, "work#1", "done", generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settled {
+		t.Fatal("settled a swept intent a same-owner newer claim had taken over")
+	}
+	if row := readClaimRow(t, d, id); row.state != "open" {
+		t.Fatalf("rejected settle changed the intent: %+v", row)
+	}
+	// The newer claim's own settle, with its generation, still works.
+	settled, err = a.SettleIntentUnclaimed(id, "work#1", "done", currentGeneration)
+	if err != nil || !settled {
+		t.Fatalf("settle with the current generation: settled=%v err=%v", settled, err)
+	}
+	if row := readClaimRow(t, d, id); row.state != "done" {
+		t.Fatalf("current-generation settle: %+v, want done", row)
+	}
+}
+
 // A live claim (not yet swept) and a never-claimed intent (no owner) are both
 // out of scope for the swept-state CAS.
 func TestSettleIntentUnclaimedRejectsLiveAndNeverClaimed(t *testing.T) {
 	d, a, _ := openClaimInstances(t)
 
 	live := addClaimIntent(t, a)
-	claimIntentToken(t, a, live, "work#1")
-	if settled, err := a.SettleIntentUnclaimed(live, "work#1", "done"); err != nil || settled {
+	_, liveGeneration := claimIntentToken(t, a, live, "work#1")
+	if settled, err := a.SettleIntentUnclaimed(live, "work#1", "done", liveGeneration); err != nil || settled {
 		t.Fatalf("settle a live claim: settled=%v err=%v", settled, err)
 	}
 	if row := readClaimRow(t, d, live); row.state != "running" {
@@ -411,7 +451,7 @@ func TestSettleIntentUnclaimedRejectsLiveAndNeverClaimed(t *testing.T) {
 	}
 
 	never := addClaimIntent(t, a)
-	if settled, err := a.SettleIntentUnclaimed(never, "work#1", "done"); err != nil || settled {
+	if settled, err := a.SettleIntentUnclaimed(never, "work#1", "done", 0); err != nil || settled {
 		t.Fatalf("settle a never-claimed intent: settled=%v err=%v", settled, err)
 	}
 	if row := readClaimRow(t, d, never); row.state != "open" {
@@ -422,17 +462,17 @@ func TestSettleIntentUnclaimedRejectsLiveAndNeverClaimed(t *testing.T) {
 func TestClaimPausedIntentTokenStartsLease(t *testing.T) {
 	d, a, b := openClaimInstances(t)
 	id := addClaimIntent(t, a)
-	first := claimIntentToken(t, a, id, "work#1")
+	first, _ := claimIntentToken(t, a, id, "work#1")
 	if err := a.SettleIntentClaim(id, first, "paused"); err != nil {
 		t.Fatal(err)
 	}
 	ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second) // the paused intent's old heartbeat is stale
 
-	token, err := a.ClaimPausedIntentToken(id)
+	token, _, err := a.ClaimPausedIntentToken(id)
 	if err != nil || token == "" || token == first {
 		t.Fatalf("claim paused: token=%q first=%q err=%v", token, first, err)
 	}
-	if again, err := b.ClaimPausedIntentToken(id); err != nil || again != "" {
+	if again, _, err := b.ClaimPausedIntentToken(id); err != nil || again != "" {
 		t.Fatalf("second paused claim: token=%q err=%v, want none", again, err)
 	}
 	mustResetRunning(t, b, 0)
@@ -450,7 +490,7 @@ func TestClaimPausedIntentTokenStartsLease(t *testing.T) {
 func TestIntentClaimTakeoverRacesHeartbeatAtomically(t *testing.T) {
 	d, a, b := openClaimInstances(t)
 	id := addClaimIntent(t, a)
-	token := claimIntentToken(t, a, id, "work#1")
+	token, _ := claimIntentToken(t, a, id, "work#1")
 
 	var renewed, takenOver int
 	for round := range 40 {
@@ -487,7 +527,7 @@ func TestIntentClaimTakeoverRacesHeartbeatAtomically(t *testing.T) {
 			if row.state != "open" || row.token.Valid {
 				t.Fatalf("round %d: taken-over claim is %+v", round, row)
 			}
-			token = claimIntentToken(t, a, id, "work#1")
+			token, _ = claimIntentToken(t, a, id, "work#1")
 		default:
 			t.Fatalf("round %d: heartbeat err=%v with %d reclaimed, want exactly one winner", round, heartbeatErr, reclaimed)
 		}

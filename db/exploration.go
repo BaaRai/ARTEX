@@ -459,10 +459,13 @@ func (s *ExplorationStore) DeleteGoal(id int64) error {
 // existed, whose claimer never heartbeats). A live claim — including one held by
 // another instance on the same database — is left alone. The expiry check and
 // the takeover are one atomic UPDATE on the database clock, and clearing
-// unclaim_token fences the previous claimer out. The engine also calls this
-// periodically, so a claim that was still live at startup is taken over once it
-// expires. A crashed server never ran its deferred cell cleanup, so release
-// unfinished cells of exactly the reclaimed intents in the same statement.
+// unclaim_token fences the previous claimer's token writes out. claim_generation
+// is left on the row: it identifies claims (not liveness), so SettleIntentUnclaimed
+// can still tell a swept claim from a newer one under the same owner label. The
+// engine also calls this periodically, so a claim that was still live at startup
+// is taken over once it expires. A crashed server never ran its deferred cell
+// cleanup, so release unfinished cells of exactly the reclaimed intents in the
+// same statement.
 func (s *ExplorationStore) ResetRunningIntents() (int64, error) {
 	var n int64
 	err := s.db.QueryRow(`WITH reclaimed AS (
@@ -1380,49 +1383,56 @@ WHERE exploration_id=$1 AND kind='goal' AND state='open' ORDER BY id`, s.expID)
 
 // ClaimIntent atomically moves an open intent to running. Returns true if claimed.
 func (s *ExplorationStore) ClaimIntent(id int64, owner string) (bool, error) {
-	token, err := s.ClaimIntentToken(id, owner)
+	token, _, err := s.ClaimIntentToken(id, owner)
 	return token != "", err
 }
 
 // ClaimIntentToken is ClaimIntent returning the claim's unclaim token ("" when
-// the intent was not claimable). Every claim gets a fresh random token and
-// starts its lease (last_heartbeat_at) in the same statement; the claimer must
-// present the token to HeartbeatIntentClaim and to the SettleIntentClaim* writes.
-func (s *ExplorationStore) ClaimIntentToken(id int64, owner string) (string, error) {
+// the intent was not claimable) and its claim generation. Every claim gets a
+// fresh random token, starts its lease (last_heartbeat_at) and bumps the row's
+// claim_generation in the same statement; the claimer must present the token to
+// HeartbeatIntentClaim and to the SettleIntentClaim* writes, and the generation
+// to SettleIntentUnclaimed.
+func (s *ExplorationStore) ClaimIntentToken(id int64, owner string) (string, int64, error) {
 	token, err := newUnclaimToken()
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='running', owner=$1, unclaim_token=$4, last_heartbeat_at=now()
-WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open' AND `+intentReadySQL, owner, id, s.expID, token)
+	var generation int64
+	err = s.db.QueryRow(`UPDATE exploration_nodes SET state='running', owner=$1, unclaim_token=$4, last_heartbeat_at=now(), claim_generation=claim_generation+1
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open' AND `+intentReadySQL+`
+RETURNING claim_generation`, owner, id, s.expID, token).Scan(&generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, nil
+	}
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return "", nil
-	}
-	return token, nil
+	return token, generation, nil
 }
 
 // ClaimPausedIntentToken is the paused->running counterpart of ClaimIntentToken
 // (the human-message path, which never goes through 'open'). It applies the same
 // column updates as CompareAndSetIntentState(id, "paused", "running") and starts
-// a claim with a fresh token. Returns "" when the intent is no longer paused.
-func (s *ExplorationStore) ClaimPausedIntentToken(id int64) (string, error) {
+// a claim with a fresh token and a bumped claim generation. Returns "" when the
+// intent is no longer paused.
+func (s *ExplorationStore) ClaimPausedIntentToken(id int64) (string, int64, error) {
 	token, err := newUnclaimToken()
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='running', blocked_reason=NULL, content_version=content_version+1, completed_at=NULL, unclaim_token=$3, last_heartbeat_at=now()
-WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'`, id, s.expID, token)
+	var generation int64
+	err = s.db.QueryRow(`UPDATE exploration_nodes
+SET state='running', blocked_reason=NULL, content_version=content_version+1, completed_at=NULL, unclaim_token=$3, last_heartbeat_at=now(), claim_generation=claim_generation+1
+WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'
+RETURNING claim_generation`, id, s.expID, token).Scan(&generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, nil
+	}
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return "", nil
-	}
-	return token, nil
+	return token, generation, nil
 }
 
 // HeartbeatIntentClaim renews the lease of the claim identified by token. It
@@ -1490,17 +1500,22 @@ func (s *ExplorationStore) settleIntentClaimResult(id int64, token string, res s
 }
 
 // SettleIntentUnclaimed settles an intent whose expired claim ResetRunningIntents
-// swept back to 'open', but only while no other worker has taken it over since.
-// The sweep leaves owner on the row and clears the token, so the CAS matches
-// state='open' AND unclaim_token IS NULL AND owner=<the last claimer>. A newer
-// claim (state='running' with a fresh token, or another owner) matches nothing:
-// the method reports settled=false and writes nothing, so the caller's result
-// stays void and the new claimer reports it instead.
-func (s *ExplorationStore) SettleIntentUnclaimed(id int64, owner, state string) (bool, error) {
+// swept back to 'open', but only while no newer claim has taken it over since.
+// The sweep leaves owner and claim_generation on the row and clears the token,
+// so the CAS matches state='open' AND unclaim_token IS NULL AND
+// owner=<the last claimer> AND claim_generation=<the generation of the settling
+// run's own claim>. The generation is the claim's identity: every claim bumps
+// it, so a newer claim fences the settle even when it carries the same owner
+// label (two engines on one database claim the same work#N slot name) — the row
+// has moved past the generation the settling run holds. A claim in any other
+// state (running with a fresh token, or a release back to open through another
+// path) matches nothing: the method reports settled=false and writes nothing, so
+// the caller's result stays void and the new claimer reports it instead.
+func (s *ExplorationStore) SettleIntentUnclaimed(id int64, owner, state string, generation int64) (bool, error) {
 	terminal := state == "done" || state == "blocked" || state == "exhausted" || state == "stopped"
 	res, err := s.db.Exec(`UPDATE exploration_nodes
 SET state=$1, blocked_reason=NULL, content_version=content_version+1, completed_at = CASE WHEN $4 THEN now() ELSE NULL END, unclaim_token=NULL
-WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open' AND unclaim_token IS NULL AND owner=$5`, state, id, s.expID, terminal, owner)
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open' AND unclaim_token IS NULL AND owner=$5 AND claim_generation=$6`, state, id, s.expID, terminal, owner, generation)
 	if err != nil {
 		return false, err
 	}
