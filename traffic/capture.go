@@ -703,7 +703,17 @@ func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (n
 	return dialHTTPUpstreamProxy(ctx, u, addr, d.DialContext)
 }
 
+// dialHTTPUpstreamProxy dials addr through an HTTP or HTTPS proxy, verifying
+// the proxy certificate with the system trust pool by default.
 func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect DialFunc) (net.Conn, error) {
+	return dialHTTPUpstreamProxyWithTLS(ctx, u, addr, connect, nil)
+}
+
+// dialHTTPUpstreamProxyWithTLS is dialHTTPUpstreamProxy with an explicit TLS
+// configuration for an HTTPS proxy. A nil tlsConfig uses the production
+// default: verify with the system roots, or skip verification only when
+// ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS is explicitly "1".
+func dialHTTPUpstreamProxyWithTLS(ctx context.Context, u *url.URL, addr string, connect DialFunc, tlsConfig *tls.Config) (net.Conn, error) {
 	conn, err := connect(ctx, "tcp", u.Host)
 	if err != nil {
 		return nil, errors.New("global egress proxy: cannot connect")
@@ -711,11 +721,14 @@ func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect
 	rawConn := conn
 	defer context.AfterFunc(ctx, func() { _ = rawConn.Close() })()
 	if u.Scheme == "https" {
-		// Verify the proxy certificate by default (system trust pool + SNI).
-		// Opt out only for a private/self-signed proxy certificate via explicit env.
-		tcCfg := &tls.Config{ServerName: u.Hostname()}
-		if os.Getenv("ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS") == "1" {
-			tcCfg.InsecureSkipVerify = true // explicit opt-in only
+		tcCfg := tlsConfig
+		if tcCfg == nil {
+			// Verify the proxy certificate by default (system trust pool + SNI).
+			// Opt out only for a private/self-signed proxy certificate via explicit env.
+			tcCfg = &tls.Config{ServerName: u.Hostname()}
+			if os.Getenv("ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS") == "1" {
+				tcCfg.InsecureSkipVerify = true // explicit opt-in only
+			}
 		}
 		tc := tls.Client(conn, tcCfg)
 		if err := tc.HandshakeContext(ctx); err != nil {
