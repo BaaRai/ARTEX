@@ -264,14 +264,38 @@ func TestCaptureExecEnv(t *testing.T) {
 			t.Fatalf("%s = %q, want the worker capture CA", k, got[k])
 		}
 	}
+	if got["WGETRC"] != "/etc/artex-capture/wgetrc" {
+		t.Fatalf("WGETRC = %q, want /etc/artex-capture/wgetrc", got["WGETRC"])
+	}
 	if got["FOO"] != "bar" || in["SSL_CERT_FILE"] != "/app/data/traffic/_ca/mitmproxy-ca-cert.pem" {
 		t.Fatalf("env = %v, input = %v", got, in)
 	}
-	got = captureExecEnv(in, true, false, false)
-	for _, k := range captureEnvNames {
-		if _, ok := got[k]; ok {
-			t.Fatalf("unchained capture kept %s=%q", k, got[k])
+	// Capture OFF after ON: a fresh panel env carries no WGETRC (it is reserved),
+	// so the worker gets no capture-specific wget configuration.
+	if off := captureExecEnv(in, false, true, true); !mapsEqual(off, in) {
+		t.Fatalf("capture off changed the env: %v", off)
+	}
+	// Capture on without the chained proxy or without the worker's CA mount
+	// drops WGETRC like the CA variables, even when a caller passed one.
+	withStale := map[string]string{"SSL_CERT_FILE": "/panel/ca.pem", "WGETRC": "/home/exec/.wgetrc", "FOO": "bar"}
+	for _, tc := range []struct{ chained, mounted bool }{{true, false}, {false, true}, {false, false}} {
+		got = captureExecEnv(withStale, true, tc.chained, tc.mounted)
+		for _, k := range captureEnvNames {
+			if _, ok := got[k]; ok {
+				t.Fatalf("chained=%t mounted=%t kept %s=%q", tc.chained, tc.mounted, k, got[k])
+			}
 		}
+		if _, ok := got["WGETRC"]; ok {
+			t.Fatalf("chained=%t mounted=%t kept WGETRC=%q", tc.chained, tc.mounted, got["WGETRC"])
+		}
+		if got["FOO"] != "bar" {
+			t.Fatalf("chained=%t mounted=%t dropped FOO: %v", tc.chained, tc.mounted, got)
+		}
+	}
+	// Chained and mounted replaces a passed WGETRC with the capture config.
+	got = captureExecEnv(withStale, true, true, true)
+	if got["WGETRC"] != captureWgetRCPath {
+		t.Fatalf("WGETRC = %q, want %q", got["WGETRC"], captureWgetRCPath)
 	}
 }
 
@@ -339,7 +363,8 @@ func TestWriteCaptureCA(t *testing.T) {
 	if err := b.writeCaptureCA("t4", ca); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(au, "_capture-ca", "t4", "ca.pem")
+	dir := filepath.Join(au, "_capture-ca", "t4")
+	path := filepath.Join(dir, "ca.pem")
 	raw, err := os.ReadFile(path)
 	if err != nil || string(raw) != ca {
 		t.Fatalf("ca.pem = %q, %v", raw, err)
@@ -347,13 +372,78 @@ func TestWriteCaptureCA(t *testing.T) {
 	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o644 {
 		t.Fatalf("ca.pem mode %v, want 0644", fi.Mode().Perm())
 	}
+	wgetPath := filepath.Join(dir, "wgetrc")
+	wantWgetRC := "ca_certificate = /etc/artex-capture/ca.pem\ncheck_certificate = on\n"
+	wraw, err := os.ReadFile(wgetPath)
+	if err != nil || string(wraw) != wantWgetRC {
+		t.Fatalf("wgetrc = %q, %v; want %q", wraw, err, wantWgetRC)
+	}
+	if fi, _ := os.Stat(wgetPath); fi.Mode().Perm() != 0o644 {
+		t.Fatalf("wgetrc mode %v, want 0644", fi.Mode().Perm())
+	}
 	if err := b.writeCaptureCA("t4", ca); err != nil {
 		t.Fatal(err)
 	}
-	entries, _ := os.ReadDir(filepath.Dir(path))
-	if len(entries) != 1 {
-		t.Fatalf("capture dir holds %d entries, want only ca.pem", len(entries))
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 2 || !hasEntry(entries, "ca.pem") || !hasEntry(entries, "wgetrc") {
+		t.Fatalf("capture dir holds %v, want only ca.pem and wgetrc", entryNames(entries))
 	}
+	// The CA is unchanged but the wget config is missing (an upgraded runner
+	// on an existing capture directory): it is recreated anyway.
+	if err := os.Remove(wgetPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.writeCaptureCA("t4", ca); err != nil {
+		t.Fatal(err)
+	}
+	if wraw, err := os.ReadFile(wgetPath); err != nil || string(wraw) != wantWgetRC {
+		t.Fatalf("recreated wgetrc = %q, %v", wraw, err)
+	}
+	// A new CA replaces ca.pem and leaves the same two files behind.
+	ca2, _ := testCert(t, true)
+	if err := b.writeCaptureCA("t4", ca2); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != ca2 {
+		t.Fatalf("replaced ca.pem = %q, %v", raw, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Fatalf("capture dir holds %v after CA change, want two files", entryNames(entries))
+	}
+}
+
+// A failed atomic write must return the error and leave no temp file behind.
+func TestWriteCaptureFileReportsErrorAndCleansUp(t *testing.T) {
+	dir := t.TempDir()
+	// A directory at the destination name makes the final rename fail, after
+	// the temp file was written.
+	if err := os.Mkdir(filepath.Join(dir, "wgetrc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCaptureFile(dir, "wgetrc", "content", ".wgetrc-*"); err == nil {
+		t.Fatal("writeCaptureFile over a directory returned nil")
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 || entries[0].Name() != "wgetrc" {
+		t.Fatalf("temp file left behind after failed write: %s", entryNames(entries))
+	}
+}
+
+func hasEntry(entries []os.DirEntry, name string) bool {
+	for _, e := range entries {
+		if e.Name() == name {
+			return true
+		}
+	}
+	return false
+}
+
+func entryNames(entries []os.DirEntry) []string {
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
 }
 
 // A new capture token (the panel restarted) recreates the chained proxy, which
