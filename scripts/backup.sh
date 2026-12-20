@@ -449,11 +449,11 @@ TS=$(date -u +%Y%m%dT%H%M%SZ)
 DB_OUT="$OUTPUT_DIR/artex-db-$TS.sql.gz"
 DATA_OUT="$OUTPUT_DIR/artex-data-$TS.tar.gz"
 
-# Reserve this timestamp before checking either destination. The staging
-# directory is on the same filesystem and outside both rotation globs.
-stage="$OUTPUT_DIR/.artex-backup-$TS"
+# One staging directory per destination doubles as a lock through rotation.
+# Otherwise another run can prune an archive before its dump is published.
+stage="$OUTPUT_DIR/.artex-backup.lock"
 if ! mkdir -m 700 "$stage"; then
-  echo "cannot reserve backup timestamp $TS in $OUTPUT_DIR" >&2
+  echo "cannot acquire $stage (check for a running or interrupted backup)" >&2
   exit 1
 fi
 trap 'rm -rf -- "$stage"' EXIT
@@ -461,7 +461,7 @@ if [ -e "$DB_OUT" ] || [ -L "$DB_OUT" ]; then
   echo "refusing to overwrite $DB_OUT" >&2
   exit 1
 fi
-if [ "$WITH_DATA" -eq 1 ] && { [ -e "$DATA_OUT" ] || [ -L "$DATA_OUT" ]; }; then
+if [ -e "$DATA_OUT" ] || [ -L "$DATA_OUT" ]; then
   echo "refusing to overwrite $DATA_OUT" >&2
   exit 1
 fi
@@ -483,11 +483,39 @@ detect_compose() {
 }
 detect_compose || { echo "Compose v2 ('docker compose' or standalone 'docker-compose' v2) not found" >&2; exit 1; }
 
+verify_sql_dump() {
+  local dump_gz="$1"
+  local content_bytes
+  gzip -t "$dump_gz"
+  # gzip -t accepts a valid gzip wrapper around 0 bytes or whitespace; verify
+  # the full stream decompresses cleanly and contains non-empty SQL content.
+  content_bytes=$(gzip -dc "$dump_gz" | LC_ALL=C tr -d '\000[:space:]' | wc -c)
+  if [ "${content_bytes//[[:space:]]/}" -le 0 ]; then
+    echo "staged SQL dump is empty" >&2
+    return 1
+  fi
+}
+
+verify_data_archive() {
+  local archive_gz="$1"
+  gzip -t "$archive_gz"
+  # Verify the gzip stream decodes as a readable tar archive containing the
+  # expected data/ entry before publishing or rotating older backups.
+  if ! tar -tzf "$archive_gz" 2>"$stage/tar-verify.err" | LC_ALL=C awk '
+    $0 == "data" || $0 == "data/" || index($0, "data/") == 1 { found = 1 }
+    END { exit(found ? 0 : 1) }
+  '; then
+    echo "staged data archive failed tar verification" >&2
+    head -5 "$stage/tar-verify.err" >&2
+    return 1
+  fi
+}
+
 if ! "${COMPOSE_CMD[@]}" exec -T postgres pg_dump -U "$PGUSER_NAME" "$PGDATABASE_NAME" | gzip > "$stage/dump.sql.gz"; then
   echo "pg_dump failed (is the stack running?)" >&2
   exit 1
 fi
-gzip -t "$stage/dump.sql.gz"
+verify_sql_dump "$stage/dump.sql.gz"
 
 if [ "$WITH_DATA" -eq 1 ]; then
   # data/ contains files written by the container (root); unreadable ones make
@@ -503,9 +531,8 @@ if [ "$WITH_DATA" -eq 1 ]; then
     head -5 "$stage/tar.err" >&2
     exit 1
   fi
-  gzip -t "$stage/data.tar.gz"
-  # Rotation orders both lists by mtime. A slow tar must not make an
-  # older run's data outrank a newer run's dump.
+  verify_data_archive "$stage/data.tar.gz"
+  # Give both files the same rotation timestamp.
   touch -r "$stage/dump.sql.gz" "$stage/data.tar.gz"
   mv "$stage/data.tar.gz" "$DATA_OUT"
 fi
@@ -522,12 +549,32 @@ if [ "$WITH_DATA" -eq 1 ]; then
   echo "wrote $DATA_OUT ($(du -h "$DATA_OUT" | cut -f1))"
 fi
 
+# After dump rotation at most KEEP archives have matching dumps. Give them
+# priority over newer orphans, then fill spare slots in the usual mtime order.
+paired_first() {
+  local archive stamp
+  local -a unpaired=()
+  while IFS= read -r archive; do
+    stamp=${archive##*/artex-data-}
+    if [ -f "$OUTPUT_DIR/artex-db-${stamp%.tar.gz}.sql.gz" ]; then
+      printf '%s\n' "$archive"
+    else
+      unpaired+=("$archive")
+    fi
+  done
+  if [ "${#unpaired[@]}" -gt 0 ]; then
+    printf '%s\n' "${unpaired[@]}"
+  fi
+}
+
 prune() {
-  ls -1t "$OUTPUT_DIR"/$1 2>/dev/null | tail -n +$((KEEP + 1)) | while IFS= read -r old; do
+  tail -n +$((KEEP + 1)) | while IFS= read -r old; do
     echo "pruning $old"
     rm -f "$old"
   done
 }
-prune 'artex-db-*.sql.gz'
-[ "$WITH_DATA" -eq 1 ] && prune 'artex-data-*.tar.gz'
+ls -1t "$OUTPUT_DIR"/artex-db-*.sql.gz | prune
+if [ "$WITH_DATA" -eq 1 ]; then
+  ls -1t "$OUTPUT_DIR"/artex-data-*.tar.gz | paired_first | prune
+fi
 echo "backup complete ($KEEP newest kept)"
