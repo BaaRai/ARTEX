@@ -1210,7 +1210,8 @@ func defaultMessage(action, name string) string {
 // row (status = "allowed" | "denied"), for observability. Unlike HandleAsk it does NOT
 // block and needs no user action — it makes explicit review decisions visible on the history
 // page (GET /api/intercept/history) and the task's intercept list. Best-effort: a DB
-// error is swallowed so logging never changes the tool call's outcome. The pending list
+// error never changes the tool call's outcome, but it is logged ("decision not
+// recorded") so a decision missing from the history is visible in the server log. The pending list
 // (status='pending') is unaffected, so it still shows only asks awaiting a decision.
 func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolName string, input []byte, status string) {
 	if i.db == nil {
@@ -1219,9 +1220,70 @@ func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolN
 	taskID, agentName := taskInfoFromCtx(ctx)
 	audit := auditFor(ctx, dec, input, status)
 	id, err := i.db.CreateDecidedIntercept(dec.RuleID, convID, taskID, agentName, toolName, input, status, dec.Message, audit)
-	if err == nil {
-		i.bindResult(ctx, id, audit)
+	// The same rule as CreateDecidedIntercept: a row with a rule was decided by
+	// it, a row without one by the model judge.
+	decidedBy := "model"
+	if dec.RuleID != 0 {
+		decidedBy = "rule"
 	}
+	attrs := decisionLogAttrs(id, taskID, agentName, toolName, status, decidedBy, nonZeroID(dec.RuleID), audit)
+	if err != nil {
+		slog.Error("[intercept] decision not recorded", append(attrs, "err", err)...)
+		return
+	}
+	logDecision(status == "denied", attrs)
+	i.bindResult(ctx, id, audit)
+}
+
+// decisionLogMsg is the message of the server log line that mirrors one
+// decision on a tool call. The [intercept] tag and the slog level word let the
+// log sink file it under tag intercept with the level of the line.
+const decisionLogMsg = "[intercept] decision"
+
+// decisionLogAttrs returns the attributes of the log line of one decision: the
+// row id (pending_id), who asked (task_id, agent, tool), the outcome (status,
+// decided_by, rule_id; "" without a rule) and the audit correlation (tool_use_id,
+// run_id, input_digest). It never carries the tool input or a message body:
+// input_digest identifies the input without disclosing it.
+func decisionLogAttrs(id int64, taskID, agent, tool, status, decidedBy string, ruleID *int64, audit *db.InterceptAudit) []any {
+	rule := ""
+	if ruleID != nil {
+		rule = strconv.FormatInt(*ruleID, 10)
+	}
+	var toolUseID, runID, inputDigest string
+	if audit != nil {
+		toolUseID, runID, inputDigest = audit.ToolUseID, audit.RunID, audit.InputDigest
+	}
+	return []any{
+		"pending_id", id,
+		"task_id", taskID,
+		"agent", agent,
+		"tool", tool,
+		"status", status,
+		"decided_by", decidedBy,
+		"rule_id", rule,
+		"tool_use_id", toolUseID,
+		"run_id", runID,
+		"input_digest", inputDigest,
+	}
+}
+
+// logDecision writes the log line of one recorded decision: WARN for a denial,
+// INFO otherwise.
+func logDecision(denied bool, attrs []any) {
+	if denied {
+		slog.Warn(decisionLogMsg, attrs...)
+		return
+	}
+	slog.Info(decisionLogMsg, attrs...)
+}
+
+// nonZeroID returns &id, or nil for 0 (no rule).
+func nonZeroID(id int64) *int64 {
+	if id == 0 {
+		return nil
+	}
+	return &id
 }
 
 // HandleAsk creates a pending approval record and blocks until the user decides
@@ -1321,13 +1383,17 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 				action = "allow"
 			}
 			resolved, err := i.db.ResolveIntercept(pendingID, "timeout", action, "approval timed out, applying timeout policy", "system")
+			attrs := decisionLogAttrs(pendingID, taskID, agentName, toolName, "timeout", "timeout", nonZeroID(ruleID), audit)
 			if err != nil {
+				slog.Error("[intercept] decision not recorded", append(attrs, "err", err)...)
 				return false
 			}
 			if !resolved {
+				// A decision that won the race was logged by its own path.
 				detail, err := i.db.GetInterceptDetail(pendingID)
 				return err == nil && detail != nil && (detail.Status == "allowed" || (detail.Audit != nil && detail.Audit.EffectiveAction == "allow"))
 			}
+			logDecision(!allowed, attrs)
 			return allowed
 		case <-ctx.Done():
 			_, _ = i.db.ResolveIntercept(pendingID, "denied", "deny", "work cancelled", "system")
@@ -1425,7 +1491,30 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 		return ErrAlreadyDecided
 	}
 	i.pending.resolve(pendingID, allowed)
+	i.logOperatorDecision(pendingID, status, turbo, approver, remoteAddr)
 	return nil
+}
+
+// logOperatorDecision writes the log line of a decision the store committed
+// for a human (decided_by=human) or for Turbo (decided_by=turbo), with the
+// approver and the address the decision came from. The row supplies who asked;
+// if it cannot be read the line still names the row, the outcome and the actor.
+func (i *Interceptor) logOperatorDecision(pendingID int64, status string, turbo bool, approver, remoteAddr string) {
+	decidedBy := "human"
+	if turbo {
+		decidedBy = "turbo"
+	}
+	var taskID, agent, tool string
+	var ruleID *int64
+	var audit *db.InterceptAudit
+	if d, err := i.db.GetInterceptDetail(pendingID); err == nil && d != nil {
+		if d.TaskID != nil {
+			taskID = *d.TaskID
+		}
+		agent, tool, ruleID, audit = d.AgentName, d.ToolName, d.RuleID, d.Audit
+	}
+	attrs := decisionLogAttrs(pendingID, taskID, agent, tool, status, decidedBy, ruleID, audit)
+	logDecision(status == "denied", append(attrs, "approver", approver, "approver_addr", remoteAddr))
 }
 
 // resolveApprovedName resolves the name of a target request the gate raised by

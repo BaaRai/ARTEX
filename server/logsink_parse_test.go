@@ -41,3 +41,22 @@ func TestParseLogWithoutLevelWordKeepsRules(t *testing.T) {
 		t.Fatalf("text = %q, want the line with its tag", got.Text)
 	}
 }
+
+// The decision line intercept writes through the default slog handler
+// (intercept.TestDecisionLogDefaultHandlerLine pins it byte for byte) is filed
+// under tag intercept at the level of the line.
+func TestLogsinkParseInterceptDecisionLine(t *testing.T) {
+	const fields = "pending_id=7 task_id=6 agent=work#2 tool=Bash status=denied decided_by=rule rule_id=22 tool_use_id=toolu_01 run_id=r1 input_digest=abc"
+	cases := []struct{ line, level, text string }{
+		{"2026/12/20 10:00:00 WARN [intercept] decision " + fields, "warn", "decision " + fields},
+		{"2026/12/20 10:00:00 INFO [intercept] decision " + fields, "info", "decision " + fields},
+		{"2026/12/20 10:00:00 ERROR [intercept] decision not recorded " + fields + ` err="sql: database is closed"`, "error",
+			"decision not recorded " + fields + ` err="sql: database is closed"`},
+	}
+	for _, c := range cases {
+		got := parseLog(c.line)
+		if got.Level != c.level || got.Tag != "intercept" || got.Text != c.text {
+			t.Errorf("%q: level/tag/text = %q/%q/%q, want %q/intercept/%q", c.line, got.Level, got.Tag, got.Text, c.level, c.text)
+		}
+	}
+}
