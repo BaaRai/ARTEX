@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"strconv"
 	"strings"
 
@@ -10,15 +12,19 @@ import (
 )
 
 // BashLoopSession is the per-call handle the worker receives when a Bash tool
-// call starts. Finish unregisters the call and returns the proxy's preemption
-// digest, or "" when the call was not preempted.
+// call starts. CallToken is the per-call attribution token for sandbox mode,
+// ProxyURL rewrites recording-proxy URLs for local Bash mode, and Finish
+// unregisters the call and returns the proxy's preemption digest, or "" when
+// the call was not preempted.
 type BashLoopSession struct {
-	Finish func() string
+	CallToken string
+	ProxyURL  func(rawURL string) string
+	Finish    func() string
 }
 
 // BashLoopHooks connects a Bash tool call to the recording proxy's active-call
 // tracker. Begin receives the task id and a cancel callback for the command's
-// own context; canceling it never cancels the worker's work context.
+// own execution; invoking it never cancels the worker's work context.
 type BashLoopHooks struct {
 	Begin func(taskID string, cancel func()) BashLoopSession
 }
@@ -39,6 +45,60 @@ func bashLoopHooksFrom(ctx context.Context) (BashLoopHooks, bool) {
 	}
 	h, ok := ctx.Value(bashLoopHooksKey{}).(BashLoopHooks)
 	return h, ok && h.Begin != nil
+}
+
+type bashSandboxExecMeta struct {
+	callToken string
+	execID    string
+}
+
+type bashSandboxExecMetaKey struct{}
+
+func withBashSandboxExecMeta(ctx context.Context, meta bashSandboxExecMeta) context.Context {
+	return context.WithValue(ctx, bashSandboxExecMetaKey{}, meta)
+}
+
+func bashSandboxExecMetaFrom(ctx context.Context) bashSandboxExecMeta {
+	if ctx == nil {
+		return bashSandboxExecMeta{}
+	}
+	meta, _ := ctx.Value(bashSandboxExecMetaKey{}).(bashSandboxExecMeta)
+	return meta
+}
+
+func newBashExecID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("agent: crypto/rand failed: " + err.Error())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func rewriteBashProxyEnv(env []string, rewrite func(string) string) []string {
+	if len(env) == 0 || rewrite == nil {
+		return env
+	}
+	out := make([]string, len(env))
+	for i, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && isBashProxyEnvVar(k) {
+			if next := rewrite(v); next != "" {
+				out[i] = k + "=" + next
+				continue
+			}
+		}
+		out[i] = kv
+	}
+	return out
+}
+
+func isBashProxyEnvVar(name string) bool {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY":
+		return true
+	default:
+		return false
+	}
 }
 
 func bashLoopTaskID(ctx context.Context) string {

@@ -229,18 +229,25 @@ func (e *Engine) withBashLoopHooks(ctx context.Context) context.Context {
 	if e == nil || e.m == nil || e.m.traffic == nil {
 		return ctx
 	}
-	guard := e.m.traffic.BashLoopGuard()
+	tr := e.m.traffic
+	guard := tr.BashLoopGuard()
 	if guard == nil {
 		return ctx
 	}
-	guard.SetEnabled(e.m.trafficGate.Load)
 	return agent.WithBashLoopHooks(ctx, agent.BashLoopHooks{
 		Begin: func(taskID string, cancel func()) agent.BashLoopSession {
 			call := guard.BeginBashCall(taskID, cancel)
 			if call == nil {
 				return agent.BashLoopSession{}
 			}
-			return agent.BashLoopSession{Finish: call.Finish}
+			tok := call.Token()
+			return agent.BashLoopSession{
+				CallToken: tok,
+				ProxyURL: func(rawURL string) string {
+					return tr.BashCallProxyURL(rawURL, taskID, tok)
+				},
+				Finish: call.Finish,
+			}
 		},
 	})
 }

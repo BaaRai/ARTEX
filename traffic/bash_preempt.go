@@ -1,6 +1,8 @@
 package traffic
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -9,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/jepa"
@@ -18,7 +19,8 @@ import (
 
 const (
 	// BashPreemptRepeatEnv configures how many consecutive stagnant responses
-	// on one endpoint stop an active Bash tool call.
+	// on one endpoint stop an active Bash tool call. Set to 0 or "off" to
+	// disable Bash loop preemption.
 	BashPreemptRepeatEnv     = "ARTEX_BASH_PREEMPT_REPEAT"
 	defaultBashPreemptRepeat = 80
 	bashPreemptDurationKeep  = 64
@@ -27,18 +29,42 @@ const (
 	bashPreemptMaxBodyBytes  = 64 << 10 // matches Observed body cap
 )
 
-// BashPreemptRepeat returns ARTEX_BASH_PREEMPT_REPEAT, defaulting to 80 when
-// unset or invalid.
+// BashPreemptRepeat returns ARTEX_BASH_PREEMPT_REPEAT, returning 0 when
+// explicitly disabled ("0" or "off") and defaulting to 80 when unset or invalid.
 func BashPreemptRepeat() int {
 	raw := strings.TrimSpace(os.Getenv(BashPreemptRepeatEnv))
 	if raw == "" {
 		return defaultBashPreemptRepeat
+	}
+	if raw == "0" || strings.EqualFold(raw, "off") {
+		return 0
 	}
 	n, err := strconv.Atoi(raw)
 	if err != nil || n < 1 || n > 1000000 {
 		return defaultBashPreemptRepeat
 	}
 	return n
+}
+
+func validBashCallToken(s string) bool {
+	if len(s) < 16 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func newBashCallToken() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("traffic: crypto/rand failed: " + err.Error())
+	}
+	return hex.EncodeToString(b[:])
 }
 
 type bashEndpointKey struct {
@@ -58,10 +84,11 @@ func bashKeyFor(method string, u *url.URL) (bashEndpointKey, bool) {
 	}, true
 }
 
-// BashLoopSample is one response attributed to a task while a Bash call is
-// active. It carries no request headers or query string.
+// BashLoopSample is one response attributed to a task and active Bash call.
+// It carries no request headers or query string.
 type BashLoopSample struct {
 	TaskID        string
+	CallToken     string
 	ExchangeID    string
 	Method        string
 	Host          string
@@ -76,10 +103,10 @@ type BashLoopSample struct {
 
 type bashEndpointState struct {
 	has           bool
-	statusClass   int
 	status        int
 	skeleton      string
 	headerFP      string
+	location      string
 	body          []byte
 	contentType   string
 	bodyTruncated bool
@@ -99,8 +126,9 @@ type bashPreemptInfo struct {
 	ExchangeID string
 }
 
+// BashLoopCall is the handle for one active Bash tool call tracked by BashLoopGuard.
 type BashLoopCall struct {
-	id        uint64
+	token     string
 	guard     *BashLoopGuard
 	taskID    string
 	cancel    func()
@@ -110,66 +138,51 @@ type BashLoopCall struct {
 	primary   *bashPreemptInfo
 }
 
+// Token returns the per-call hex attribution token for this Bash call.
+func (c *BashLoopCall) Token() string {
+	if c == nil {
+		return ""
+	}
+	return c.token
+}
+
 // BashLoopGuard tracks active Bash tool calls and their stagnant response
-// streaks. The recording proxy feeds it every task-attributed response; once
-// an active call crosses the threshold on one endpoint the guard cancels that
-// call's context and answers its later requests on that endpoint with a
-// synthetic 429 instead of contacting the target.
+// streaks. The recording proxy feeds it responses attributed to a specific
+// Bash call; once an active call crosses the threshold on one endpoint the
+// guard invokes that call's cancel callback and answers its later requests on
+// that endpoint with a synthetic 429 instead of forwarding the HTTP request
+// upstream.
 type BashLoopGuard struct {
 	mu      sync.Mutex
 	repeat  int
-	nextID  uint64
 	seq     uint64
-	enabled atomic.Pointer[func() bool]
-	wasOn   atomic.Bool
-	calls   map[string]map[uint64]*BashLoopCall
+	enabled bool
+	calls   map[string]map[string]*BashLoopCall
 }
 
-// SetEnabled installs a live gate (nil = always enabled). Preemption is
-// withdrawn immediately while the gate reports false, including on routes
-// that were already attributed; disabling drops active call state so
-// re-enabling cannot revive an old streak or refusal.
-func (g *BashLoopGuard) SetEnabled(fn func() bool) {
+// SetCaptureEnabled updates whether traffic capture is active. Disabling
+// drops all active call state so re-enabling cannot revive an old streak or
+// synthetic refusal.
+func (g *BashLoopGuard) SetCaptureEnabled(on bool) {
 	if g == nil {
 		return
 	}
-	if fn == nil {
-		g.wasOn.Store(true)
-		g.enabled.Store(nil)
-		return
+	g.mu.Lock()
+	g.enabled = on
+	if !on {
+		g.calls = map[string]map[string]*BashLoopCall{}
 	}
-	g.wasOn.Store(true)
-	wrapped := func() bool {
-		on := fn()
-		if on {
-			g.wasOn.Store(true)
-			return true
-		}
-		if g.wasOn.Swap(false) {
-			g.ResetCalls()
-		}
-		return false
-	}
-	g.enabled.Store(&wrapped)
+	g.mu.Unlock()
 }
 
-// ResetCalls drops every registered call and its preemption state. Capture
-// transitions call it so re-enabling cannot revive an old streak or refusal.
+// ResetCalls drops every registered call and its preemption state.
 func (g *BashLoopGuard) ResetCalls() {
 	if g == nil {
 		return
 	}
 	g.mu.Lock()
-	g.calls = map[string]map[uint64]*BashLoopCall{}
+	g.calls = map[string]map[string]*BashLoopCall{}
 	g.mu.Unlock()
-}
-
-func (g *BashLoopGuard) enabledNow() bool {
-	if g == nil {
-		return false
-	}
-	fn := g.enabled.Load()
-	return fn == nil || (*fn)()
 }
 
 // NewBashLoopGuard builds a guard using BashPreemptRepeat.
@@ -177,37 +190,25 @@ func NewBashLoopGuard() *BashLoopGuard {
 	return newBashLoopGuard(BashPreemptRepeat())
 }
 
-var bashLoopGuards sync.Map // *Traffic -> *BashLoopGuard
-
 // BashLoopGuard returns this Traffic's guard, creating it on first use.
 func (t *Traffic) BashLoopGuard() *BashLoopGuard {
 	if t == nil {
 		return nil
 	}
-	if v, ok := bashLoopGuards.Load(t); ok {
-		return v.(*BashLoopGuard)
+	if g := t.bashLoop.Load(); g != nil {
+		return g
 	}
-	g := NewBashLoopGuard()
-	actual, _ := bashLoopGuards.LoadOrStore(t, g)
-	return actual.(*BashLoopGuard)
+	t.bashLoopOnce.Do(func() {
+		t.bashLoop.Store(NewBashLoopGuard())
+	})
+	return t.bashLoop.Load()
 }
 
 func (t *Traffic) bashLoopGuardIfSet() *BashLoopGuard {
 	if t == nil {
 		return nil
 	}
-	if v, ok := bashLoopGuards.Load(t); ok {
-		return v.(*BashLoopGuard)
-	}
-	return nil
-}
-
-// releaseBashLoopGuard drops this Traffic's guard from the global registry so a
-// closed recorder does not stay reachable for the process lifetime.
-func (t *Traffic) releaseBashLoopGuard() {
-	if t != nil {
-		bashLoopGuards.Delete(t)
-	}
+	return t.bashLoop.Load()
 }
 
 // newEndpointLocked returns a fresh endpoint state for key, evicting the least
@@ -233,36 +234,47 @@ func (g *BashLoopGuard) newEndpointLocked(call *BashLoopCall, key bashEndpointKe
 }
 
 func newBashLoopGuard(repeat int) *BashLoopGuard {
-	if repeat < 1 {
+	if repeat < 0 {
 		repeat = defaultBashPreemptRepeat
 	}
-	return &BashLoopGuard{repeat: repeat, calls: map[string]map[uint64]*BashLoopCall{}}
+	return &BashLoopGuard{
+		repeat:  repeat,
+		enabled: true,
+		calls:   map[string]map[string]*BashLoopCall{},
+	}
 }
 
 // BeginBashCall registers an active Bash call for taskID and returns its
-// handle. cancel is called at most once when the call crosses the repeat
-// threshold on an endpoint.
+// handle with a cryptographically random callToken. cancel is called at most
+// once when the call crosses the repeat threshold on an endpoint. Returns nil
+// when capture or loop preemption is disabled.
 func (g *BashLoopGuard) BeginBashCall(taskID string, cancel func()) *BashLoopCall {
-	if g == nil || !g.enabledNow() {
+	if g == nil {
 		return nil
 	}
 	taskID = strings.TrimSpace(taskID)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.nextID++
+	if !g.enabled || g.repeat <= 0 {
+		return nil
+	}
+	token := newBashCallToken()
 	call := &BashLoopCall{
-		id: g.nextID, guard: g, taskID: taskID, cancel: cancel,
+		token:     token,
+		guard:     g,
+		taskID:    taskID,
+		cancel:    cancel,
 		endpoints: map[bashEndpointKey]*bashEndpointState{},
 		preempted: map[bashEndpointKey]bashPreemptInfo{},
 	}
 	if taskID != "" {
 		if g.calls == nil {
-			g.calls = map[string]map[uint64]*BashLoopCall{}
+			g.calls = map[string]map[string]*BashLoopCall{}
 		}
 		if g.calls[taskID] == nil {
-			g.calls[taskID] = map[uint64]*BashLoopCall{}
+			g.calls[taskID] = map[string]*BashLoopCall{}
 		}
-		g.calls[taskID][call.id] = call
+		g.calls[taskID][token] = call
 	}
 	return call
 }
@@ -281,7 +293,7 @@ func (c *BashLoopCall) Finish() string {
 	}
 	c.finished = true
 	if calls := g.calls[c.taskID]; calls != nil {
-		delete(calls, c.id)
+		delete(calls, c.token)
 		if len(calls) == 0 {
 			delete(g.calls, c.taskID)
 		}
@@ -292,123 +304,168 @@ func (c *BashLoopCall) Finish() string {
 	return bashPreemptDigest(*c.primary)
 }
 
-// ObserveResponse records one response against every active Bash call of its
-// task and preempts a call when one endpoint reaches the configured threshold.
+func (g *BashLoopGuard) hasActiveCall(taskID, callToken string) bool {
+	if g == nil || taskID == "" || callToken == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.enabled || g.repeat <= 0 {
+		return false
+	}
+	call := g.calls[taskID][callToken]
+	return call != nil && !call.finished
+}
+
+// ResetEndpoint clears tracked streak state for one endpoint of an active Bash
+// call, for example when a proxy rewrite rule modified the exchange.
+func (g *BashLoopGuard) ResetEndpoint(taskID, callToken, method string, u *url.URL) {
+	if g == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	callToken = strings.TrimSpace(callToken)
+	if taskID == "" || callToken == "" {
+		return
+	}
+	key, ok := bashKeyFor(method, u)
+	if !ok {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.enabled || g.repeat <= 0 {
+		return
+	}
+	call := g.calls[taskID][callToken]
+	if call == nil || call.finished || call.primary != nil {
+		return
+	}
+	delete(call.endpoints, key)
+}
+
+// ObserveResponse records one response against only the matching active Bash
+// call (taskID, CallToken) and preempts it when one endpoint reaches the
+// configured threshold.
 func (g *BashLoopGuard) ObserveResponse(s BashLoopSample) {
-	if g == nil || !g.enabledNow() {
+	if g == nil {
 		return
 	}
 	taskID := strings.TrimSpace(s.TaskID)
-	if taskID == "" {
+	callToken := strings.TrimSpace(s.CallToken)
+	if taskID == "" || callToken == "" {
 		return
 	}
 	key := bashEndpointKey{
-		Host: strings.ToLower(strings.TrimSpace(s.Host)), Method: strings.ToUpper(strings.TrimSpace(s.Method)),
+		Host:     strings.ToLower(strings.TrimSpace(s.Host)),
+		Method:   strings.ToUpper(strings.TrimSpace(s.Method)),
 		Template: strings.TrimSpace(s.Template),
 	}
 	if key.Host == "" {
+		return
+	}
+	if !g.hasActiveCall(taskID, callToken) {
 		return
 	}
 	mime := strings.TrimSpace(s.ContentType)
 	if mime == "" && s.Header != nil {
 		mime = s.Header.Get("Content-Type")
 	}
-	sh := jepa.ShapeOf(s.Status, mime, jepaHeaders(s.Header), s.Body, nil)
-	statusClass := 0
-	if s.Status >= 100 && s.Status < 600 {
-		statusClass = s.Status / 100
+	location := ""
+	if s.Header != nil {
+		location = s.Header.Get("Location")
 	}
-	var cancels []func()
+	sh := jepa.ShapeOf(s.Status, mime, jepaHeaders(s.Header), s.Body, nil)
+
+	var cancelFn func()
 	g.mu.Lock()
-	for _, call := range g.calls[taskID] {
-		if call == nil || call.finished {
-			continue
-		}
-		st := call.endpoints[key]
-		if st == nil {
-			st = g.newEndpointLocked(call, key)
-		}
-		g.seq++
-		st.lastSeq = g.seq
-		bodyTruncated := s.BodyTruncated
-		curBody := s.Body
-		if len(curBody) > bashPreemptMaxBodyBytes {
-			curBody = curBody[:bashPreemptMaxBodyBytes]
-			bodyTruncated = true
-		}
-		sigChanged := !st.has || st.statusClass != statusClass || st.skeleton != sh.Skeleton || st.headerFP != sh.HeaderFP
-		novel := sigChanged
-		if !novel && s.Status == 200 && st.status == 200 && st.skeleton == sh.Skeleton {
-			if s.BodyTruncated || st.bodyTruncated {
-				// A truncated body cannot prove the response is unchanged, so it
-				// breaks the stagnant streak instead of counting toward it.
+	if g.enabled && g.repeat > 0 {
+		call := g.calls[taskID][callToken]
+		if call != nil && !call.finished && call.primary == nil {
+			st := call.endpoints[key]
+			if st == nil {
+				st = g.newEndpointLocked(call, key)
+			}
+			g.seq++
+			st.lastSeq = g.seq
+			bodyTruncated := s.BodyTruncated
+			curBody := s.Body
+			if len(curBody) > bashPreemptMaxBodyBytes {
+				curBody = curBody[:bashPreemptMaxBodyBytes]
+				bodyTruncated = true
+			}
+			sigChanged := !st.has || st.status != s.Status || st.skeleton != sh.Skeleton || st.headerFP != sh.HeaderFP
+			novel := sigChanged
+			if !novel && s.Status >= 300 && s.Status < 400 && st.location != location {
 				novel = true
-			} else {
-				delta := CompactOKValues(st.body, curBody, mime)
-				if len(delta.ChangedFields) > 0 || delta.Truncated {
+			}
+			if !novel && ((s.Status >= 200 && s.Status < 300) || (s.Status >= 400 && s.Status < 600)) && st.status == s.Status && st.skeleton == sh.Skeleton {
+				if bodyTruncated || st.bodyTruncated {
+					// A truncated body cannot prove the response is unchanged, so it
+					// breaks the stagnant streak instead of counting toward it.
+					novel = true
+				} else {
+					delta := CompactOKValues(st.body, curBody, mime)
+					if len(delta.ChangedFields) > 0 || delta.Truncated {
+						novel = true
+					}
+				}
+			}
+			if !novel && len(st.durations) >= bashPreemptLatencyWarmup {
+				med := bashMedianInt64(st.durations)
+				limit := med * 3
+				if alt := med + 250; alt > limit {
+					limit = alt
+				}
+				if s.DurationMS > limit {
 					novel = true
 				}
 			}
-		}
-		if !novel && len(st.durations) >= bashPreemptLatencyWarmup {
-			med := bashMedianInt64(st.durations)
-			limit := med * 3
-			if alt := med + 250; alt > limit {
-				limit = alt
+			st.durations = appendBoundedDuration(st.durations, s.DurationMS, bashPreemptDurationKeep)
+			if sigChanged {
+				st.streak = 1
+			} else if novel {
+				st.streak = 0
+			} else {
+				st.streak++
 			}
-			if s.DurationMS > limit {
-				novel = true
-			}
-		}
-		st.durations = appendBoundedDuration(st.durations, s.DurationMS, bashPreemptDurationKeep)
-		if sigChanged {
-			st.streak = 1
-		} else if novel {
-			st.streak = 0
-		} else {
-			st.streak++
-		}
-		st.has = true
-		st.statusClass = statusClass
-		st.status = s.Status
-		st.skeleton = sh.Skeleton
-		st.headerFP = sh.HeaderFP
-		st.body = append(st.body[:0], curBody...)
-		st.contentType = mime
-		st.bodyTruncated = bodyTruncated
-		st.lastExchange = s.ExchangeID
-		if st.streak >= g.repeat {
-			if _, already := call.preempted[key]; !already {
+			st.has = true
+			st.status = s.Status
+			st.skeleton = sh.Skeleton
+			st.headerFP = sh.HeaderFP
+			st.location = location
+			st.body = append(st.body[:0], curBody...)
+			st.contentType = mime
+			st.bodyTruncated = bodyTruncated
+			st.lastExchange = s.ExchangeID
+			if st.streak >= g.repeat {
 				info := bashPreemptInfo{
 					Key: key, Status: s.Status, Skeleton: sh.Skeleton, HeaderFP: sh.HeaderFP,
 					Count: st.streak, Threshold: g.repeat, ExchangeID: s.ExchangeID,
 				}
 				call.preempted[key] = info
-				if call.primary == nil {
-					copy := info
-					call.primary = &copy
-				}
-				if call.cancel != nil {
-					cancels = append(cancels, call.cancel)
-					call.cancel = nil
-				}
+				cp := info
+				call.primary = &cp
+				cancelFn = call.cancel
+				call.cancel = nil
 			}
 		}
 	}
 	g.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
+	if cancelFn != nil {
+		cancelFn()
 	}
 }
 
 // PreemptResponse returns the synthetic 429 for a request on an endpoint where
-// an active Bash call of taskID was preempted, or nil.
-func (g *BashLoopGuard) PreemptResponse(taskID, method string, u *url.URL) *mproxy.Response {
-	if g == nil || !g.enabledNow() {
+// the specific active Bash call (taskID, callToken) was preempted, or nil.
+func (g *BashLoopGuard) PreemptResponse(taskID, callToken, method string, u *url.URL) *mproxy.Response {
+	if g == nil {
 		return nil
 	}
 	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
+	callToken = strings.TrimSpace(callToken)
+	if taskID == "" || callToken == "" {
 		return nil
 	}
 	key, ok := bashKeyFor(method, u)
@@ -417,32 +474,37 @@ func (g *BashLoopGuard) PreemptResponse(taskID, method string, u *url.URL) *mpro
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, call := range g.calls[taskID] {
-		if call == nil || call.finished {
-			continue
-		}
-		if info, ok := call.preempted[key]; ok {
-			body := fmt.Sprintf("[ARTEX-PROXY: loop preempted after %d identical responses]", info.Threshold)
-			return &mproxy.Response{
-				StatusCode: http.StatusTooManyRequests,
-				Header: http.Header{
-					"Content-Type":   []string{"text/plain; charset=utf-8"},
-					"Content-Length": []string{strconv.Itoa(len(body))},
-				},
-				Body: []byte(body),
-			}
+	if !g.enabled || g.repeat <= 0 {
+		return nil
+	}
+	call := g.calls[taskID][callToken]
+	if call == nil || call.finished {
+		return nil
+	}
+	if info, ok := call.preempted[key]; ok {
+		body := fmt.Sprintf("[ARTEX-PROXY: loop preempted after %d identical responses]", info.Threshold)
+		return &mproxy.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header: http.Header{
+				"Content-Type":   []string{"text/plain; charset=utf-8"},
+				"Content-Length": []string{strconv.Itoa(len(body))},
+			},
+			Body: []byte(body),
 		}
 	}
 	return nil
 }
 
 // observeRecorded feeds one recorded proxy exchange into the guard.
-func (g *BashLoopGuard) observeRecorded(id, taskID string, rq requestView, rs responseView, durationMs int64) {
-	if g == nil || id == "" || taskID == "" || rq.url == nil {
+func (g *BashLoopGuard) observeRecorded(id, taskID, callToken string, rq requestView, rs responseView, durationMs int64) {
+	if g == nil || id == "" || taskID == "" || callToken == "" || rq.url == nil {
 		return
 	}
 	key, ok := bashKeyFor(rq.method, rq.url)
 	if !ok {
+		return
+	}
+	if !g.hasActiveCall(taskID, callToken) {
 		return
 	}
 	body, truncated := observedBodyWithTruncation(rs.header, rs.body)
@@ -451,7 +513,7 @@ func (g *BashLoopGuard) observeRecorded(id, taskID string, rq requestView, rs re
 		mime = rs.header.Get("Content-Type")
 	}
 	g.ObserveResponse(BashLoopSample{
-		TaskID: taskID, ExchangeID: id, Method: key.Method, Host: key.Host, Template: key.Template,
+		TaskID: taskID, CallToken: callToken, ExchangeID: id, Method: key.Method, Host: key.Host, Template: key.Template,
 		Status: rs.status, ContentType: mime, Header: rs.header, Body: body, BodyTruncated: truncated,
 		DurationMS: durationMs,
 	})
@@ -511,8 +573,12 @@ func bashPreemptDigest(info bashPreemptInfo) string {
 
 func boundedOneLine(s string, max int) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if max > 0 && len(s) > max {
-		s = s[:max]
+	if max <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) > max {
+		return string(runes[:max])
 	}
 	return s
 }
