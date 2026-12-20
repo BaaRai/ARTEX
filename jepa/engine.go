@@ -489,12 +489,9 @@ func (e *Engine) Status(ctx context.Context) Status {
 		if last := e.lastHealth.Load(); now.UnixNano()-last >= int64(healthEvery) && e.lastHealth.CompareAndSwap(last, now.UnixNano()) {
 			_ = e.cl.health(ctx)
 		}
-		s.Service = e.cl.br.state(now)
+		s.Service, s.LastError = e.cl.snapshot(now)
 		s.Failures = e.cl.br.failures.Load()
 		s.ClientFailures, s.ClientTimeouts = e.cl.stats()
-		if code := e.cl.lastErr.Load(); code != nil {
-			s.LastError = *code
-		}
 		if info := e.cl.info.Load(); info != nil {
 			s.Model, s.Trained = info.Model, info.Trained
 		}

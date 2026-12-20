@@ -170,6 +170,7 @@ type client struct {
 	hc       *http.Client
 	timeout  time.Duration
 	br       breaker
+	stateMu  sync.Mutex // serializes lastErr with breaker transitions
 	info     atomic.Pointer[ModelInfo]
 	lastErr  atomic.Pointer[string]
 	now      func() time.Time
@@ -251,8 +252,27 @@ func (c *client) close() {
 }
 
 func (c *client) markSuccess() {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
 	c.br.succeed()
 	c.lastErr.Store(nil)
+}
+
+func (c *client) recordFailure(code string) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.lastErr.Store(&code)
+	c.br.fail(c.now())
+}
+
+func (c *client) snapshot(now time.Time) (service, lastErr string) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	service = c.br.state(now)
+	if code := c.lastErr.Load(); code != nil {
+		lastErr = *code
+	}
+	return service, lastErr
 }
 
 func (c *client) scoreBatch(ctx context.Context, items []scoreItem) ([]Score, ModelInfo, error) {
@@ -312,10 +332,8 @@ func (c *client) remember(info ModelInfo) ModelInfo {
 
 // reject counts an answer of the wrong shape as a failure of the service.
 func (c *client) reject() error {
-	code := "decode"
-	c.lastErr.Store(&code)
 	c.failures.Add(1)
-	c.br.fail(c.now())
+	c.recordFailure("decode")
 	return errors.New("jepa: unexpected answer")
 }
 
@@ -335,7 +353,7 @@ func (c *client) call(ctx context.Context, method, path string, in, out any) err
 		return errUnavailable
 	}
 	err := c.do(ctx, method, path, in, out)
-	if err != nil {
+	if err != nil && ctx.Err() == nil {
 		c.failures.Add(1)
 		if isTimeoutError(err) {
 			c.timeouts.Add(1)
@@ -348,9 +366,7 @@ func (c *client) call(ctx context.Context, method, path string, in, out any) err
 		// The caller gave up: that says nothing about the service.
 		c.br.probeAborted()
 	default:
-		code := errorCode(err)
-		c.lastErr.Store(&code)
-		c.br.fail(c.now())
+		c.recordFailure(errorCode(err))
 	}
 	return err
 }

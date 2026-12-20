@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 )
@@ -127,9 +128,8 @@ func TestEngineSeparatesBreakerSkipsFromObserveFailures(t *testing.T) {
 	}
 	t.Cleanup(e.Close)
 	ids := []string{"901-0001", "901-0002", "901-0003", "901-0004", "901-0005"}
-	for i, id := range ids[:breakerFailureThreshold] {
+	for _, id := range ids[:breakerFailureThreshold] {
 		e.process([]Exchange{exchange(id, 1, "/fail/"+id, 200, bodyA)})
-		_ = i
 	}
 	s := e.Status(context.Background())
 	if s.ObserveFailures != breakerFailureThreshold || s.ObserveDropped != breakerFailureThreshold ||
@@ -150,5 +150,34 @@ func TestEngineSeparatesBreakerSkipsFromObserveFailures(t *testing.T) {
 	}
 	if s.ClientFailures != breakerFailureThreshold {
 		t.Fatalf("breaker skip changed client failures: %+v", s)
+	}
+}
+
+func TestCancelledCallerNotCountedAsServiceFailure(t *testing.T) {
+	started := make(chan struct{})
+	var once sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(started) })
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	c, err := newClient(srv.URL, testToken, time.Second, breakerPause)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+	if err := c.health(ctx); err == nil {
+		t.Fatal("cancelled health call succeeded")
+	}
+	if failures, timeouts := c.stats(); failures != 0 || timeouts != 0 {
+		t.Fatalf("cancelled caller counted as service failure: failures=%d timeouts=%d", failures, timeouts)
+	}
+	if state := c.br.state(time.Now()); state != "closed" {
+		t.Fatalf("cancelled caller changed breaker state: %s", state)
 	}
 }
