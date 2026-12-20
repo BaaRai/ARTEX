@@ -38,9 +38,11 @@ candidates, facts and intents in place.
 - One completion per pass without generic provider retries, a two-minute deadline, and at least a
   4096-token output request; a larger profile output cap raises that budget. Dreamer does not
   override an explicit profile thinking/reasoning setting. When those settings are unset, it sends
-  the documented per-request thinking toggle only for the DeepSeek OpenAI-compatible API and
-  Anthropic. Anthropic may retry once with the compatibility `between_tools` mode if the model
-  rejects `disabled`; usage from both attempts is recorded. OpenAI Chat Completions, other
+  the documented per-request thinking toggle only for the DeepSeek OpenAI-compatible API
+  (including its environment-resolved base URL) and Anthropic. Anthropic may retry once with the
+  compatibility `between_tools` mode if the model rejects `disabled`; this retry is enabled only
+  when that first request used disabled thinking, and usage from both attempts is recorded.
+  OpenAI Chat Completions, other
   OpenAI-compatible endpoints and OpenAI Responses keep the profile's request settings, including
   configured reasoning effort. Usage, including rejected completions, is recorded in the separate
   Dreamer ledger. Operator/model failures leave records unconsumed and existing candidates intact.

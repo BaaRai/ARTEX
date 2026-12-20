@@ -28,6 +28,11 @@ type Dreamer struct {
 	// MaxTokens raises the default 4096-token completion budget. Smaller values
 	// do not lower it.
 	MaxTokens int
+	// RetryThinkingCompatibility allows one between_tools retry when the first
+	// request used thinking.type="disabled". Callers set it only when they chose
+	// that mode for this request (or the profile explicitly did), never merely
+	// because an arbitrary endpoint rejected its inherited settings.
+	RetryThinkingCompatibility bool
 }
 
 const dreamerDefaultMaxTokens = 4096
@@ -115,10 +120,11 @@ Candidates are not verified conclusions. Do not repeat the same proposal. Do not
 // Reflect performs one completion with a two-minute context deadline and at
 // least 4096 output tokens. The caller may select a thinking mode and a larger
 // budget through the fields above; otherwise the request inherits the profile.
-// One Anthropic "between_tools" compatibility retry is allowed when disabling
-// thinking is rejected, as in Compactor.compress. Disabled/inactive/empty
-// inputs make no provider call. Usage from both compatibility attempts is
-// returned even on failure so the caller can account for rejected completions.
+// One Anthropic "between_tools" compatibility retry is allowed when the caller
+// opted in through RetryThinkingCompatibility, as in Compactor.compress.
+// Disabled/inactive/empty inputs make no provider call. Usage from both
+// compatibility attempts is returned even on failure so the caller can account
+// for rejected completions.
 // Source validation checks identity and literal quotations, not semantic truth.
 func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*DreamerReview, llm.Usage, error) {
 	var usage llm.Usage
@@ -152,7 +158,8 @@ func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*Dreame
 		Thinking:  d.Thinking,
 	}
 	msg, stop, usage, err := d.Provider.Complete(ctx, req)
-	if err != nil && ctx.Err() == nil && llmpolicy.IsThinkingBetweenToolsError(err) && !llmpolicy.IsThinkingCompatibilityRetried(err) {
+	if err != nil && ctx.Err() == nil && d.RetryThinkingCompatibility &&
+		llmpolicy.IsThinkingBetweenToolsError(err) && !llmpolicy.IsThinkingCompatibilityRetried(err) {
 		req.Thinking = "between_tools"
 		var retryUsage llm.Usage
 		msg, stop, retryUsage, err = d.Provider.Complete(ctx, req)

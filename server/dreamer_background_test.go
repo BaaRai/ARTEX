@@ -149,6 +149,23 @@ func TestDreamerRequestSettings(t *testing.T) {
 	}
 }
 
+func TestDreamerRequestSettingsResolvesOpenAIBaseURL(t *testing.T) {
+	for _, tc := range []struct {
+		name, env, want string
+	}{
+		{"environment deepseek", "https://api.deepseek.com", "disabled"},
+		{"environment openai", "https://api.openai.com/v1", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OPENAI_BASE_URL", tc.env)
+			gotTokens, gotThinking := dreamerRequestSettings(agent.Config{Format: llm.FormatOpenAI, Model: "deepseek-flash"})
+			if gotTokens != 4096 || gotThinking != tc.want {
+				t.Fatalf("dreamerRequestSettings = (%d, %q), want (4096, %q)", gotTokens, gotThinking, tc.want)
+			}
+		})
+	}
+}
+
 func (p dreamerFixtureProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	return p.complete(ctx, req)
 }

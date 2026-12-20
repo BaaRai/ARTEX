@@ -99,7 +99,7 @@ func TestDreamerRequestOptionsAndBetweenToolsRetry(t *testing.T) {
 			return llm.Message{}, "", llm.Usage{}, nil
 		}
 	}}
-	d := Dreamer{Enabled: true, Provider: provider, Thinking: "disabled", MaxTokens: 8192}
+	d := Dreamer{Enabled: true, Provider: provider, Thinking: "disabled", MaxTokens: 8192, RetryThinkingCompatibility: true}
 	got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
 	if err != nil || got == nil || len(got.Proposals) != 3 {
 		t.Fatalf("Reflect after compatibility retry: result=%+v error=%v", got, err)
@@ -116,7 +116,21 @@ func TestDreamerDoesNotRetryMarkedThinkingCompatibilityError(t *testing.T) {
 		calls++
 		return llm.Message{}, "", llm.Usage{InputTokens: 19, OutputTokens: 4}, llmpolicy.MarkThinkingCompatibilityRetried(base)
 	}}
-	d := Dreamer{Enabled: true, Provider: provider, Thinking: "disabled"}
+	d := Dreamer{Enabled: true, Provider: provider, Thinking: "disabled", RetryThinkingCompatibility: true}
+	got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
+	if err == nil || got != nil || calls != 1 || usage.InputTokens != 19 || usage.OutputTokens != 4 {
+		t.Fatalf("result=%+v usage=%+v calls=%d error=%v", got, usage, calls, err)
+	}
+}
+
+func TestDreamerDoesNotRetryCompatibilityWithoutCallerOptIn(t *testing.T) {
+	calls := 0
+	provider := dreamerProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		calls++
+		return llm.Message{}, "", llm.Usage{InputTokens: 19, OutputTokens: 4},
+			errors.New(`anthropic: status 400: To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}.`)
+	}}
+	d := Dreamer{Enabled: true, Provider: provider}
 	got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
 	if err == nil || got != nil || calls != 1 || usage.InputTokens != 19 || usage.OutputTokens != 4 {
 		t.Fatalf("result=%+v usage=%+v calls=%d error=%v", got, usage, calls, err)

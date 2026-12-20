@@ -48,7 +48,8 @@ func dreamerRequestSettings(cfg agent.Config) (maxTokens int, thinking string) {
 	case llm.FormatAnthropic:
 		return maxTokens, "disabled"
 	case llm.FormatOpenAI:
-		u, err := url.Parse(cfg.BaseURL)
+		base := llm.Config{Format: llm.FormatOpenAI, BaseURL: cfg.BaseURL}.ResolvedBaseURL()
+		u, err := url.Parse(base)
 		if err == nil && strings.EqualFold(u.Hostname(), "api.deepseek.com") &&
 			strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.Model)), "deepseek-") {
 			return maxTokens, "disabled"
@@ -200,6 +201,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	cfg.Retry = agent.RetryConfig{ConnectAttempts: -1, EmptyAttempts: -1, StreamAttempts: -1}
 	maxTokens, thinking := dreamerRequestSettings(cfg)
 	cfg.MaxTokens = maxTokens
+	retryThinkingCompatibility := thinking == "disabled" || cfg.ThinkingType == "disabled"
 	claim.Model, claim.ModelRevision = profile, revision
 	valid := func() bool {
 		state, err := s.m.pg.DreamerSettings(ctx, claim.TaskID)
@@ -258,7 +260,10 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	if ctx.Err() != nil || !valid() {
 		return
 	}
-	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider, MaxTokens: maxTokens, Thinking: thinking}).Reflect(ctx, snapshot)
+	result, used, err := (agent.Dreamer{
+		Enabled: true, Provider: provider, MaxTokens: maxTokens, Thinking: thinking,
+		RetryThinkingCompatibility: retryThinkingCompatibility,
+	}).Reflect(ctx, snapshot)
 	claim.InputTokens, claim.OutputTokens = used.InputTokens, used.OutputTokens
 	if ctx.Err() != nil || !valid() {
 		return
