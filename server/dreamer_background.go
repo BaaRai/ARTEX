@@ -263,6 +263,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	result, used, err := (agent.Dreamer{
 		Enabled: true, Provider: provider, MaxTokens: maxTokens, Thinking: thinking,
 		RetryThinkingCompatibility: retryThinkingCompatibility,
+		BeforeCompatibilityRetry:   valid,
 	}).Reflect(ctx, snapshot)
 	claim.InputTokens, claim.OutputTokens = used.InputTokens, used.OutputTokens
 	if ctx.Err() != nil || !valid() {

@@ -33,6 +33,10 @@ type Dreamer struct {
 	// that mode for this request (or the profile explicitly did), never merely
 	// because an arbitrary endpoint rejected its inherited settings.
 	RetryThinkingCompatibility bool
+	// BeforeCompatibilityRetry, when set, is called immediately before the retry.
+	// A false result leaves the original error in place. The server uses this to
+	// recheck that the pass and selected model are still current before resending.
+	BeforeCompatibilityRetry func() bool
 }
 
 const dreamerDefaultMaxTokens = 4096
@@ -159,7 +163,8 @@ func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*Dreame
 	}
 	msg, stop, usage, err := d.Provider.Complete(ctx, req)
 	if err != nil && ctx.Err() == nil && d.RetryThinkingCompatibility &&
-		llmpolicy.IsThinkingBetweenToolsError(err) && !llmpolicy.IsThinkingCompatibilityRetried(err) {
+		llmpolicy.IsThinkingBetweenToolsError(err) && !llmpolicy.IsThinkingCompatibilityRetried(err) &&
+		(d.BeforeCompatibilityRetry == nil || d.BeforeCompatibilityRetry()) {
 		req.Thinking = "between_tools"
 		var retryUsage llm.Usage
 		msg, stop, retryUsage, err = d.Provider.Complete(ctx, req)

@@ -80,6 +80,7 @@ func TestDreamerReturnsReviewWithoutToolsOrMutatingSources(t *testing.T) {
 
 func TestDreamerRequestOptionsAndBetweenToolsRetry(t *testing.T) {
 	var requests []llm.CompletionRequest
+	authorized := 0
 	provider := dreamerProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		requests = append(requests, req)
 		switch len(requests) {
@@ -99,13 +100,20 @@ func TestDreamerRequestOptionsAndBetweenToolsRetry(t *testing.T) {
 			return llm.Message{}, "", llm.Usage{}, nil
 		}
 	}}
-	d := Dreamer{Enabled: true, Provider: provider, Thinking: "disabled", MaxTokens: 8192, RetryThinkingCompatibility: true}
+	d := Dreamer{
+		Enabled: true, Provider: provider, Thinking: "disabled", MaxTokens: 8192,
+		RetryThinkingCompatibility: true,
+		BeforeCompatibilityRetry: func() bool {
+			authorized++
+			return true
+		},
+	}
 	got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
 	if err != nil || got == nil || len(got.Proposals) != 3 {
 		t.Fatalf("Reflect after compatibility retry: result=%+v error=%v", got, err)
 	}
-	if len(requests) != 2 || usage.InputTokens != 64 || usage.OutputTokens != 12 {
-		t.Fatalf("compatibility attempts=%d usage=%+v", len(requests), usage)
+	if len(requests) != 2 || usage.InputTokens != 64 || usage.OutputTokens != 12 || authorized != 1 {
+		t.Fatalf("compatibility attempts=%d authorized=%d usage=%+v", len(requests), authorized, usage)
 	}
 }
 
@@ -134,6 +142,26 @@ func TestDreamerDoesNotRetryCompatibilityWithoutCallerOptIn(t *testing.T) {
 	got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
 	if err == nil || got != nil || calls != 1 || usage.InputTokens != 19 || usage.OutputTokens != 4 {
 		t.Fatalf("result=%+v usage=%+v calls=%d error=%v", got, usage, calls, err)
+	}
+}
+
+func TestDreamerChecksCompatibilityRetryAuthorization(t *testing.T) {
+	calls, checks := 0, 0
+	provider := dreamerProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		calls++
+		return llm.Message{}, "", llm.Usage{InputTokens: 19, OutputTokens: 4},
+			errors.New(`anthropic: status 400: To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}.`)
+	}}
+	d := Dreamer{
+		Enabled: true, Provider: provider, Thinking: "disabled", RetryThinkingCompatibility: true,
+		BeforeCompatibilityRetry: func() bool {
+			checks++
+			return false
+		},
+	}
+	got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
+	if err == nil || got != nil || calls != 1 || checks != 1 || usage.InputTokens != 19 || usage.OutputTokens != 4 {
+		t.Fatalf("result=%+v usage=%+v calls=%d checks=%d error=%v", got, usage, calls, checks, err)
 	}
 }
 

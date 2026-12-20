@@ -41,7 +41,8 @@ candidates, facts and intents in place.
   the documented per-request thinking toggle only for the DeepSeek OpenAI-compatible API
   (including its environment-resolved base URL) and Anthropic. Anthropic may retry once with the
   compatibility `between_tools` mode if the model rejects `disabled`; this retry is enabled only
-  when that first request used disabled thinking, and usage from both attempts is recorded.
+  when that first request used disabled thinking and is re-authorized by the live pass/model check,
+  and usage from both attempts is recorded.
   OpenAI Chat Completions, other
   OpenAI-compatible endpoints and OpenAI Responses keep the profile's request settings, including
   configured reasoning effort. Usage, including rejected completions, is recorded in the separate
