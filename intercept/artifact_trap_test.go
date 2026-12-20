@@ -198,11 +198,16 @@ func TestTrappedHashSeesInputSplitAcrossShellSend(t *testing.T) {
 	if got := decodeShellSendStream(decodeArtifactToolInput([]byte(`{"hex":["0x61","0X62"]}`))); got != "ab" {
 		t.Fatalf("hex stream = %q, want %q", got, "ab")
 	}
-	second := []byte(`{"session_id":"s1","hex":["0x74","0x2e","0x70","0x6b","0x6c"],"submit":true}`)
-	ic.RecordAllowedToolCall(ctx, "shell_send", second)
+	second := []byte(`{"session_id":"s1","hex":["0x74","0x2e","0x70","0x6b","0x6c"]}`)
 	hit, err = ic.TrappedHash(ctx, "shell_send", second)
 	if err != nil || hit != want {
 		t.Fatalf("assembled path hit = %q, want %q, err=%v", hit, want, err)
+	}
+	ic.RecordAllowedToolCall(ctx, "shell_send", second)
+	submit := []byte(`{"session_id":"s1","submit":true}`)
+	hit, err = ic.TrappedHash(ctx, "shell_send", submit)
+	if err != nil || hit != want {
+		t.Fatalf("submitted path hit = %q, want %q, err=%v", hit, want, err)
 	}
 }
 
