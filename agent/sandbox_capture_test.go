@@ -16,6 +16,8 @@ func (r *captureRunner) Exec(_ context.Context, _ string, req sandbox.ExecReques
 	return sandbox.ExecResponse{}, nil
 }
 
+func (r *captureRunner) CancelExec(context.Context, string, string) error { return nil }
+
 // Each exec request carries the recording CA and the capture token only while
 // capture is on. SandboxCapture remains nil for off and unavailable states.
 func TestExecInSandboxCarriesCaptureCA(t *testing.T) {

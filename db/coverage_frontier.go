@@ -1,10 +1,13 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -139,18 +142,22 @@ type FrontierKey struct {
 
 // FrontierCell is one row in coverage_frontier.
 type FrontierCell struct {
-	Surface        string    `json:"surface"`
-	RiskArea       string    `json:"risk_area"`
-	Vector         string    `json:"vector,omitempty"`
-	Actor          string    `json:"actor,omitempty"`
-	RequiresDevice bool      `json:"requires_device,omitempty"`
-	State          string    `json:"state"`
-	AssetID        int64     `json:"asset_id,omitempty"`
-	IntentID       int64     `json:"intent_id,omitempty"`
-	Evidence       string    `json:"evidence,omitempty"`
-	WaiverReason   string    `json:"waiver_reason,omitempty"`
-	WaivedBy       string    `json:"waived_by,omitempty"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	Surface                  string     `json:"surface"`
+	RiskArea                 string     `json:"risk_area"`
+	Vector                   string     `json:"vector,omitempty"`
+	Actor                    string     `json:"actor,omitempty"`
+	RequiresDevice           bool       `json:"requires_device,omitempty"`
+	State                    string     `json:"state"`
+	AssetID                  int64      `json:"asset_id,omitempty"`
+	IntentID                 int64      `json:"intent_id,omitempty"`
+	Evidence                 string     `json:"evidence,omitempty"`
+	WaiverReason             string     `json:"waiver_reason,omitempty"`
+	WaivedBy                 string     `json:"waived_by,omitempty"`
+	StagnationCount          int        `json:"stagnation_count,omitempty"`
+	LastStagnationExchangeID string     `json:"last_stagnation_exchange_id,omitempty"`
+	LastStagnationAt         *time.Time `json:"last_stagnation_at,omitempty"`
+	Stalled                  bool       `json:"stalled,omitempty"`
+	UpdatedAt                time.Time  `json:"updated_at"`
 }
 
 // String formats a compact one-line representation of the cell.
@@ -164,6 +171,9 @@ func (c FrontierCell) String() string {
 	}
 	if c.RequiresDevice {
 		base += " [device]"
+	}
+	if c.Stalled || c.StagnationCount > 0 {
+		base += " [stalled]"
 	}
 	return base
 }
@@ -189,6 +199,7 @@ type CoverageFrontierReport struct {
 	// rows than TotalCount's cap.
 	CandidatesOmitted bool           `json:"candidates_omitted,omitempty"`
 	TopUncovered      []FrontierCell `json:"top_uncovered"`
+	StalledCount      int            `json:"stalled_count,omitempty"`
 }
 
 // BlockingOpenCount is the number of open cells that gate completion in the
@@ -276,9 +287,13 @@ func BuildFrontierSummary(mode, profile string, riskClasses []string, cells []Fr
 	}
 	counts := map[string]int{}
 	open := make([]FrontierCell, 0)
-	staticOpen, deviceOpen := 0, 0
+	staticOpen, deviceOpen, stalledCount := 0, 0, 0
 	for _, c := range cells {
 		counts[c.State]++
+		if c.StagnationCount > 0 {
+			c.Stalled = true
+			stalledCount++
+		}
 		if c.State == FrontierStateUntested || c.State == FrontierStateRunning {
 			open = append(open, c)
 			if c.RequiresDevice {
@@ -331,6 +346,7 @@ func BuildFrontierSummary(mode, profile string, riskClasses []string, cells []Fr
 		TotalCount:      len(cells),
 		Capped:          len(cells) >= MaxFrontierCellsPerTask,
 		TopUncovered:    top,
+		StalledCount:    stalledCount,
 	}
 }
 
@@ -849,6 +865,114 @@ ON CONFLICT (task_id, surface, risk_area, actor, vector) DO NOTHING`,
 	return err
 }
 
+// MarkFrontierStalled records a repeated response signature on the matching
+// open frontier cells without changing their state or completion count. It
+// increments stagnation_count and stores the last exchange id and time.
+func (s *AssetStore) MarkFrontierStalled(ctx context.Context, taskID int64, host, template, exchangeID string) (int, error) {
+	if s == nil || s.db == nil || taskID <= 0 {
+		return 0, fmt.Errorf("valid task_id is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	hostOnly := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		hostOnly = strings.ToLower(h)
+	} else if strings.HasPrefix(hostOnly, "[") && strings.HasSuffix(hostOnly, "]") {
+		hostOnly = strings.TrimSuffix(strings.TrimPrefix(hostOnly, "["), "]")
+	}
+	template = strings.TrimSpace(template)
+	if hostOnly == "" && template == "" {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	rows, err := tx.QueryContext(ctx, `SELECT id, surface FROM coverage_frontier
+WHERE task_id = $1 AND state IN ('untested', 'running') FOR UPDATE`, taskID)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var surface string
+		if err := rows.Scan(&id, &surface); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if frontierCellMatchesStall(surface, host, hostOnly, template) {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	updated := 0
+	for _, id := range ids {
+		res, err := tx.ExecContext(ctx, `UPDATE coverage_frontier
+SET stagnation_count = stagnation_count + 1,
+    last_stagnation_exchange_id = CASE
+        WHEN $2 = '' OR COALESCE(last_stagnation_exchange_id, '') = '' OR $2 >= last_stagnation_exchange_id
+        THEN $2 ELSE last_stagnation_exchange_id END,
+    last_stagnation_at = CASE
+        WHEN $2 = '' OR COALESCE(last_stagnation_exchange_id, '') = '' OR $2 >= last_stagnation_exchange_id
+        THEN now() ELSE last_stagnation_at END,
+    updated_at = now()
+WHERE id = $1`, id, strings.TrimSpace(exchangeID))
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		updated += int(n)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return updated, nil
+}
+
+// frontierCellMatchesStall matches URL-shaped surfaces by parsed host and path,
+// and host-level surfaces by exact host (with or without a port).
+func frontierCellMatchesStall(surface, host, hostOnly, template string) bool {
+	surface = strings.TrimSpace(surface)
+	if surface == "" {
+		return false
+	}
+	if strings.Contains(surface, "://") {
+		u, err := url.Parse(surface)
+		if err == nil && u.Host != "" {
+			if hostOnly == "" || !strings.EqualFold(u.Hostname(), hostOnly) {
+				return false
+			}
+			trafficPort := ""
+			if _, p, splitErr := net.SplitHostPort(host); splitErr == nil {
+				trafficPort = p
+			}
+			if cellPort := u.Port(); cellPort != "" && cellPort != trafficPort {
+				return false
+			}
+			if template == "" {
+				return true
+			}
+			path := u.EscapedPath()
+			if path == "" {
+				path = "/"
+			}
+			return path == template || TemplatePath(path) == template
+		}
+	}
+	if hostOnly == "" {
+		return false
+	}
+	return strings.EqualFold(surface, host) || strings.EqualFold(surface, hostOnly)
+}
+
 // WaiveFrontierCells marks one or more open frontier cells as waived by an
 // operator. A non-empty reason is required.
 func (s *AssetStore) WaiveFrontierCells(taskID int64, keys []FrontierKey, reason, waivedBy string) (int, error) {
@@ -913,7 +1037,7 @@ func (s *AssetStore) CoverageFrontierSummary(taskID int64, topN int) (*CoverageF
 		return nil, err
 	}
 	rows, err := s.db.Query(`SELECT surface, risk_area, COALESCE(vector,''), COALESCE(actor,''), requires_device, state, COALESCE(asset_id,0), COALESCE(intent_id,0),
-COALESCE(evidence,''), COALESCE(waiver_reason,''), COALESCE(waived_by,''), updated_at
+COALESCE(evidence,''), COALESCE(waiver_reason,''), COALESCE(waived_by,''), COALESCE(stagnation_count,0), COALESCE(last_stagnation_exchange_id,''), last_stagnation_at, updated_at
 FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vector`, taskID)
 	if err != nil {
 		return nil, err
@@ -922,9 +1046,15 @@ FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vect
 	var cells []FrontierCell
 	for rows.Next() {
 		var c FrontierCell
-		if err := rows.Scan(&c.Surface, &c.RiskArea, &c.Vector, &c.Actor, &c.RequiresDevice, &c.State, &c.AssetID, &c.IntentID, &c.Evidence, &c.WaiverReason, &c.WaivedBy, &c.UpdatedAt); err != nil {
+		var lastStagnation sql.NullTime
+		if err := rows.Scan(&c.Surface, &c.RiskArea, &c.Vector, &c.Actor, &c.RequiresDevice, &c.State, &c.AssetID, &c.IntentID, &c.Evidence, &c.WaiverReason, &c.WaivedBy, &c.StagnationCount, &c.LastStagnationExchangeID, &lastStagnation, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
+		if lastStagnation.Valid {
+			t := lastStagnation.Time
+			c.LastStagnationAt = &t
+		}
+		c.Stalled = c.StagnationCount > 0
 		cells = append(cells, c)
 	}
 	if err := rows.Err(); err != nil {
